@@ -64,11 +64,13 @@ const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', te
 
 const trackedCwdDirs = new Set()
 const rmTempDir = (dir) => {
-  try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) } catch {}
-  trackedCwdDirs.delete(dir)
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    trackedCwdDirs.delete(dir)
+  } catch {}
 }
-const mkTrackedCwdDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dsb-cwd-'))
+const mkTrackedCwdDir = (prefix = 'dsb-cwd-') => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
   trackedCwdDirs.add(dir)
   return dir
 }
@@ -101,11 +103,15 @@ function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engine
     recordUsage: entry => usage.push(entry),
     presetFor: () => 'workspace-write',
     cwdFor: async () => {
-      const dir = mkTrackedCwdDir()
+      const dir = mkTrackedCwdDir('dsb-cwd-')
       ownedCwds.push(dir)
       return dir
     },
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    probeCwd: () => {
+      const dir = mkTrackedCwdDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: () => [],
   })
   const origDispose = adapter.dispose.bind(adapter)
@@ -1316,11 +1322,15 @@ test('settling, suspending on call/permission, or collecting flushes CLI context
     },
     presetFor: () => 'workspace-write',
     cwdFor: async () => {
-      const dir = mkTrackedCwdDir()
+      const dir = mkTrackedCwdDir('dsb-cwd-')
       ownedCwds.push(dir)
       return dir
     },
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    probeCwd: () => {
+      const dir = mkTrackedCwdDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: () => [],
   })
 

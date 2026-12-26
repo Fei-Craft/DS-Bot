@@ -88,9 +88,9 @@ test('readFileWithinRoot never serves a partial read of a concurrently truncated
   }
   const root = fixture(t, 'truncate')
   const target = join(root, 'shrinking.bin')
-  // 2 MiB is still 32× Node's 64 KiB read chunk size, exercising multi-chunk
-  // concurrent truncation without allocating 640 MiB of UTF-8 string copies.
-  const original = Buffer.alloc(2 * 1024 * 1024, 'x')
+  // Large enough that Node's multi-chunk read crosses several loop turns,
+  // giving the in-place truncate a real window to land mid-read.
+  const original = Buffer.alloc(8 * 1024 * 1024, 'x')
   const truncatedBuf = original.subarray(0, 3)
 
   // Truncate in place at staggered moments around the open/read window. Any
@@ -102,7 +102,7 @@ test('readFileWithinRoot never serves a partial read of a concurrently truncated
   // window exercise the fix; rounds that miss it still assert the invariant.
   for (let round = 0; round < 40; round += 1) {
     writeFileSync(target, original)
-    const attempt = readFileWithinRoot(root, target, 4 * 1024 * 1024).then(
+    const attempt = readFileWithinRoot(root, target, 16 * 1024 * 1024).then(
       bytes => ({ ok: true, bytes }),
       error => ({ ok: false, reason: error?.safeFileReason }),
     )
@@ -121,7 +121,7 @@ test('readFileWithinRoot never serves a partial read of a concurrently truncated
 
   // A stable file is still served whole.
   writeFileSync(target, original)
-  const stable = await readFileWithinRoot(root, target, 4 * 1024 * 1024)
+  const stable = await readFileWithinRoot(root, target, 16 * 1024 * 1024)
   assert.equal(stable.length, original.length)
   assert.equal(stable.equals(original), true)
 })

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createRuntime } from '../index.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
@@ -635,6 +635,22 @@ test('state, models and a model menu start no CLI; a local Bot\'s menu starts it
 
 const message = (id, text, source = { kind: 'user' }) => ({ id, role: 'user', content: [{ type: 'text', text }], source })
 
+const trackedTempDirs = new Set()
+const rmTempDir = (dir) => {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    trackedTempDirs.delete(dir)
+  } catch {}
+}
+const mkTrackedTempDir = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  trackedTempDirs.add(dir)
+  return dir
+}
+after(() => {
+  for (const dir of trackedTempDirs) rmTempDir(dir)
+})
+
 function adapterFor(t, records = {}) {
   const engines = []
   const ownedCwds = []
@@ -652,20 +668,22 @@ function adapterFor(t, records = {}) {
     saveRecord: (sessionId, record) => { records[sessionId] = record },
     presetFor: () => 'workspace-write',
     cwdFor: async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'dsb-cwd-'))
+      const dir = mkTrackedTempDir('dsb-cwd-')
       ownedCwds.push(dir)
       return dir
     },
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    probeCwd: () => {
+      const dir = mkTrackedTempDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: () => [],
   })
   t.after(async () => {
     try {
       await adapter.dispose()
     } finally {
-      for (const dir of ownedCwds.splice(0)) {
-        try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) } catch {}
-      }
+      for (const dir of ownedCwds.splice(0)) rmTempDir(dir)
     }
   })
   return { adapter, engines, records }

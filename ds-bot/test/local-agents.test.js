@@ -35,8 +35,10 @@ const toolResult = (id, callId, text, isError = false) => ({ id, role: 'tool', c
 
 const trackedTempDirs = new Set()
 const rmTempDir = (dir) => {
-  try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) } catch {}
-  trackedTempDirs.delete(dir)
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    trackedTempDirs.delete(dir)
+  } catch {}
 }
 const mkTrackedTempDir = (prefix = 'dsb-cwd-') => {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -81,7 +83,11 @@ function makeAdapter({ records = {}, preset = 'workspace-write', review = false,
       ownedCwds.push(dir)
       return dir
     }),
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    probeCwd: () => {
+      const dir = mkTrackedTempDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: toolsFor ?? (() => [{ name: 'message_bot', description: 'Message another Bot', parameters: { type: 'object', properties: { bot: { type: 'string' }, text: { type: 'string' } } } }]),
     versionForBase,
   })

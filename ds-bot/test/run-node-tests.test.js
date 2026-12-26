@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { constants as osConstants, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   BYTES_PER_WORKER,
   buildNodeTestArgs,
   computeDefaultTestConcurrency,
   hasTestConcurrencyArg,
+  isCliEntrypoint,
   parseEnvConcurrency,
   runNodeTests,
 } from '../../scripts/run-node-tests.mjs'
@@ -186,8 +187,16 @@ test('runNodeTests delegates cleanly to spawnImpl, forwards signals, cleans up l
     assert.equal(signalTarget.listenerCount(sig), 0, `${sig} listener must be removed after exit`)
   }
 
-  // Verify signal forwarding to child.kill(sig), 128 + signum status, and listener cleanup.
-  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  // Verify signal forwarding: SIGTERM/SIGINT forward directly, while SIGHUP translates to
+  // SIGTERM for the child (so `node --test` gracefully reaps worker processes) yet preserves
+  // SIGHUP + 128 + signum for the parent exit outcome regardless of child exit shape.
+  const signalCases = [
+    { sig: 'SIGTERM', expectedChildSig: 'SIGTERM', childExit: [1, null] },
+    { sig: 'SIGINT', expectedChildSig: 'SIGINT', childExit: [1, null] },
+    { sig: 'SIGHUP', expectedChildSig: 'SIGTERM', childExit: [1, null] },
+    { sig: 'SIGHUP', expectedChildSig: 'SIGTERM', childExit: [null, 'SIGTERM'] },
+  ]
+  for (const { sig, expectedChildSig, childExit } of signalCases) {
     const target = new EventEmitter()
     const killed = []
     let fakeChild
@@ -198,10 +207,7 @@ test('runNodeTests delegates cleanly to spawnImpl, forwards signals, cleans up l
         fakeChild = Object.assign(new EventEmitter(), {
           kill(s) {
             killed.push(s)
-            // Simulate Node --test catching SIGTERM/SIGINT and exiting with code 1 (signal=null)
-            // or dying directly on SIGHUP (code=null, signal=SIGHUP).
-            if (s === 'SIGHUP') fakeChild.emit('exit', null, 'SIGHUP')
-            else fakeChild.emit('exit', 1, null)
+            fakeChild.emit('exit', childExit[0], childExit[1])
             return true
           },
         })
@@ -211,7 +217,7 @@ test('runNodeTests delegates cleanly to spawnImpl, forwards signals, cleans up l
     assert.equal(target.listenerCount(sig), 1)
     target.emit(sig)
     const sigOutcome = await pending
-    assert.deepEqual(killed, [sig])
+    assert.deepEqual(killed, [expectedChildSig])
     assert.equal(sigOutcome.signal, sig)
     assert.equal(sigOutcome.status, 128 + osConstants.signals[sig])
     for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
@@ -275,101 +281,183 @@ test('runNodeTests delegates cleanly to spawnImpl, forwards signals, cleans up l
   assert.match(invalidEnv.stderr, /Invalid DSB_TEST_CONCURRENCY/u)
 })
 
-test('run-node-tests CLI forwards SIGTERM to terminate both the child node --test runner and its worker process', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dsb-launcher-sigterm-'))
+test('isCliEntrypoint resolves symlinks and normalizes Windows path casing', () => {
+  const launcherUrl = pathToFileURL(LAUNCHER).href
+  assert.equal(isCliEntrypoint(undefined, launcherUrl), false)
+  assert.equal(isCliEntrypoint('', launcherUrl), false)
+  assert.equal(isCliEntrypoint(LAUNCHER, launcherUrl), true)
+  assert.equal(isCliEntrypoint(join(REPO_ROOT, 'scripts', 'other.mjs'), launcherUrl), false)
+
+  // Symlinked argv[1] resolving to the canonical launcher path must match.
+  assert.equal(
+    isCliEntrypoint('/tmp/symlink-to-launcher.mjs', launcherUrl, {
+      realpath: p => (p === resolve('/tmp/symlink-to-launcher.mjs') ? LAUNCHER : p),
+      platform: 'linux',
+    }),
+    true,
+  )
+
+  // Windows path casing differences must still recognize the CLI entrypoint.
+  const winUrl = 'file:///C:/Work/DS-Bot/scripts/run-node-tests.mjs'
+  const winFile = fileURLToPath(winUrl)
+  assert.equal(
+    isCliEntrypoint(winFile.toLowerCase(), winUrl, {
+      realpath: p => p,
+      platform: 'win32',
+    }),
+    true,
+  )
+
+  // Fallback to resolve() when realpath throws.
+  assert.equal(
+    isCliEntrypoint(LAUNCHER, launcherUrl, {
+      realpath: () => { throw new Error('EACCES') },
+      platform: 'linux',
+    }),
+    true,
+  )
+})
+
+test('run-node-tests CLI executes tests when invoked via a symlinked script or symlinked parent directory', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-launcher-symlink-'))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
 
-  const pidsFile = join(dir, 'pids.json')
-  const slowFile = join(dir, 'slow.test.mjs')
+  const passFile = join(dir, 'ok.test.mjs')
+  const markerFile = join(dir, 'ran.txt')
   writeFileSync(
-    slowFile,
-    `import { test } from 'node:test'
+    passFile,
+    `import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { appendFileSync } from 'node:fs'\ntest('symlinked launcher runs me', () => { appendFileSync(${JSON.stringify(markerFile)}, 'ok\\n'); assert.equal(2 + 2, 4) })\n`,
+  )
+
+  const fileLink = join(dir, 'run-node-tests-link.mjs')
+  const dirLink = join(dir, 'scripts-link')
+  try {
+    symlinkSync(LAUNCHER, fileLink, 'file')
+    symlinkSync(dirname(LAUNCHER), dirLink, 'dir')
+  } catch (error) {
+    if (process.platform === 'win32' && (error?.code === 'EPERM' || error?.code === 'EACCES')) {
+      t.skip(`symlink creation requires elevated privilege on Windows: ${error.code}`)
+      return
+    }
+    throw error
+  }
+
+  const childEnv = { ...process.env, DSB_TEST_CONCURRENCY: '2' }
+  delete childEnv.NODE_TEST_CONTEXT
+
+  for (const [label, entry] of [
+    ['file symlink', fileLink],
+    ['parent dir symlink', join(dirLink, 'run-node-tests.mjs')],
+  ]) {
+    writeFileSync(markerFile, '')
+    const res = spawnSync(process.execPath, [entry, '--test', '--test-timeout=30000', passFile], {
+      encoding: 'utf8',
+      env: childEnv,
+    })
+    assert.equal(res.status, 0, `${label}: ${res.stdout}\n${res.stderr}`)
+    assert.equal(readFileSync(markerFile, 'utf8').trim(), 'ok', `${label} must execute test rather than silently exiting 0`)
+    assert.match(res.stdout, /pass\s+1/i, `${label} output must report passing test count:\n${res.stdout}`)
+  }
+})
+
+test(
+  'run-node-tests CLI forwards SIGTERM and SIGHUP to terminate both the child node --test runner and its worker process',
+  { skip: process.platform === 'win32' ? 'POSIX catchable SIGTERM/SIGHUP only' : false },
+  async (t) => {
+    const isAlive = (pid) => {
+      if (!Number.isInteger(pid) || pid <= 0) return false
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    for (const sig of ['SIGTERM', 'SIGHUP']) {
+      const dir = mkdtempSync(join(tmpdir(), `dsb-launcher-${sig.toLowerCase()}-`))
+      t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+
+      const pidsFile = join(dir, 'pids.json')
+      const slowFile = join(dir, 'slow.test.mjs')
+      writeFileSync(
+        slowFile,
+        `import { test } from 'node:test'
 import { writeFileSync } from 'node:fs'
 test('waits until cancelled', async () => {
   writeFileSync(${JSON.stringify(pidsFile)}, JSON.stringify({ workerPid: process.pid, runnerPid: process.ppid }))
   await new Promise(resolve => setTimeout(resolve, 60_000))
 })
 `,
-  )
+      )
 
-  const childEnv = { ...process.env, DSB_TEST_CONCURRENCY: '2' }
-  delete childEnv.NODE_TEST_CONTEXT
+      const childEnv = { ...process.env, DSB_TEST_CONCURRENCY: '2' }
+      delete childEnv.NODE_TEST_CONTEXT
 
-  const launcher = spawn(process.execPath, [LAUNCHER, '--test', '--test-timeout=60000', slowFile], {
-    env: childEnv,
-    stdio: 'pipe',
-  })
+      const launcher = spawn(process.execPath, [LAUNCHER, '--test', '--test-timeout=60000', slowFile], {
+        env: childEnv,
+        stdio: 'pipe',
+      })
 
-  let recordedPids = null
-  const isAlive = (pid) => {
-    if (!Number.isInteger(pid) || pid <= 0) return false
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  t.after(() => {
-    if (launcher.exitCode === null && launcher.signalCode === null) {
-      try { launcher.kill('SIGKILL') } catch {}
-    }
-    if (recordedPids) {
-      for (const pid of [recordedPids.workerPid, recordedPids.runnerPid]) {
-        if (isAlive(pid)) {
-          try { process.kill(pid, 'SIGKILL') } catch {}
+      let recordedPids = null
+      t.after(() => {
+        if (launcher.exitCode === null && launcher.signalCode === null) {
+          try { launcher.kill('SIGKILL') } catch {}
         }
+        if (recordedPids) {
+          for (const pid of [recordedPids.workerPid, recordedPids.runnerPid]) {
+            if (isAlive(pid)) {
+              try { process.kill(pid, 'SIGKILL') } catch {}
+            }
+          }
+        }
+      })
+
+      const exitPromise = new Promise((resolveExit) => {
+        launcher.once('exit', (code, signal) => resolveExit({ code, signal }))
+      })
+
+      // Wait for the child `node --test` runner to spawn the worker and enter the test body.
+      const waitStart = Date.now()
+      while (Date.now() - waitStart < 10_000) {
+        try {
+          const raw = readFileSync(pidsFile, 'utf8').trim()
+          if (raw) {
+            recordedPids = JSON.parse(raw)
+            break
+          }
+        } catch {}
+        await new Promise(resolve => setTimeout(resolve, 25))
       }
+      assert.ok(recordedPids, `${sig}: expected slow test worker to start and write PIDs`)
+      assert.notEqual(recordedPids.runnerPid, launcher.pid, `${sig}: expected runner PID to be a child of launcher`)
+      assert.equal(isAlive(recordedPids.runnerPid), true)
+      assert.equal(isAlive(recordedPids.workerPid), true)
+
+      // Send signal ONLY to the launcher PID (the exact supervisor cancellation path).
+      launcher.kill(sig)
+
+      const outcome = await Promise.race([
+        exitPromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(`launcher did not exit promptly after ${sig}`)), 5_000)),
+      ])
+
+      const expectedCode = 128 + osConstants.signals[sig]
+      assert.ok(
+        outcome.signal === sig || outcome.code === expectedCode,
+        `expected ${sig} termination or exit ${expectedCode}, got ${JSON.stringify(outcome)}`,
+      )
+
+      // Allow a brief grace window for kernel process reaping, then verify neither runner nor worker survived.
+      const reapDeadline = Date.now() + 2_000
+      while ((isAlive(recordedPids.runnerPid) || isAlive(recordedPids.workerPid)) && Date.now() < reapDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+      assert.equal(isAlive(recordedPids.runnerPid), false, `child node --test runner pid=${recordedPids.runnerPid} must not survive ${sig}`)
+      assert.equal(isAlive(recordedPids.workerPid), false, `test worker pid=${recordedPids.workerPid} must not survive ${sig}`)
     }
-  })
-
-  const exitPromise = new Promise((resolveExit) => {
-    launcher.once('exit', (code, signal) => resolveExit({ code, signal }))
-  })
-
-  // Wait for the child `node --test` runner to spawn the worker and enter the test body.
-  const waitStart = Date.now()
-  while (Date.now() - waitStart < 10_000) {
-    try {
-      const raw = readFileSync(pidsFile, 'utf8').trim()
-      if (raw) {
-        recordedPids = JSON.parse(raw)
-        break
-      }
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 25))
-  }
-  assert.ok(recordedPids, 'expected slow test worker to start and write PIDs')
-  assert.notEqual(recordedPids.runnerPid, launcher.pid, 'expected runner PID to be a child of launcher')
-  assert.equal(isAlive(recordedPids.runnerPid), true)
-  assert.equal(isAlive(recordedPids.workerPid), true)
-
-  // Send SIGTERM ONLY to the launcher PID (the exact supervisor cancellation path).
-  launcher.kill('SIGTERM')
-
-  const outcome = await Promise.race([
-    exitPromise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('launcher did not exit promptly after SIGTERM')), 5_000)),
-  ])
-
-  if (process.platform === 'win32') {
-    assert.notEqual(outcome.code, 0)
-  } else {
-    assert.ok(
-      outcome.signal === 'SIGTERM' || outcome.code === 128 + osConstants.signals.SIGTERM,
-      `expected SIGTERM termination or exit 143, got ${JSON.stringify(outcome)}`,
-    )
-  }
-
-  // Allow a brief grace window for kernel process reaping, then verify neither runner nor worker survived.
-  const reapDeadline = Date.now() + 2_000
-  while ((isAlive(recordedPids.runnerPid) || isAlive(recordedPids.workerPid)) && Date.now() < reapDeadline) {
-    await new Promise(resolve => setTimeout(resolve, 25))
-  }
-  assert.equal(isAlive(recordedPids.runnerPid), false, `child node --test runner pid=${recordedPids.runnerPid} must not survive SIGTERM`)
-  assert.equal(isAlive(recordedPids.workerPid), false, `test worker pid=${recordedPids.workerPid} must not survive SIGTERM`)
-})
+  },
+)
 
 test('ds-bot/package.json and app/package.json wire npm test through scripts/run-node-tests.mjs with exact preloads and globs', () => {
   const dsBotPkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))

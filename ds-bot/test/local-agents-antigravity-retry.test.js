@@ -22,8 +22,10 @@ const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }
 
 const trackedCwdDirs = new Set()
 const rmTempDir = (dir) => {
-  try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) } catch {}
-  trackedCwdDirs.delete(dir)
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    trackedCwdDirs.delete(dir)
+  } catch {}
 }
 after(() => {
   for (const dir of trackedCwdDirs) rmTempDir(dir)
@@ -56,7 +58,12 @@ function makeAdapter({ idleCloseMs, idleSessionCloseMs, activeToolCloseMs, turnI
       ownedCwds.push(dir)
       return dir
     }),
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    probeCwd: () => {
+      const dir = mkdtempSync(join(tmpdir(), 'dsb-probe-'))
+      trackedCwdDirs.add(dir)
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: () => [],
   })
   const origDispose = adapter.dispose.bind(adapter)

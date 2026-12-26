@@ -4,6 +4,7 @@
 // total RAM, and platform whenever neither `--test-concurrency` nor
 // `DSB_TEST_CONCURRENCY` is explicitly supplied.
 import { spawn } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import os, { constants as osConstants } from 'node:os'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -104,6 +105,31 @@ function takesSeparateValue(arg) {
 function signalExitCode(signal) {
   const num = typeof signal === 'string' ? osConstants.signals?.[signal] : undefined
   return Number.isInteger(num) ? 128 + num : 1
+}
+
+function canonicalPath(filePath, { realpath = realpathSync.native ?? realpathSync, platform = process.platform } = {}) {
+  const resolved = resolve(filePath)
+  let canonical
+  try {
+    canonical = realpath(resolved)
+  } catch {
+    canonical = resolved
+  }
+  return platform === 'win32' ? canonical.toLowerCase() : canonical
+}
+
+/**
+ * Determine whether this module was executed directly as the Node CLI entrypoint,
+ * resolving symlinks via `realpathSync.native` (falling back to `path.resolve`) and
+ * normalizing path casing on Windows.
+ * @param {string | undefined} [argv1]
+ * @param {string} [moduleUrl]
+ * @param {{ realpath?: (p: string) => string, platform?: string }} [options]
+ * @returns {boolean}
+ */
+export function isCliEntrypoint(argv1 = process.argv[1], moduleUrl = import.meta.url, options) {
+  if (!argv1) return false
+  return canonicalPath(argv1, options) === canonicalPath(fileURLToPath(moduleUrl), options)
 }
 
 /**
@@ -278,8 +304,13 @@ export async function runNodeTests(argv, {
     for (const sig of FORWARDED_SIGNALS) {
       const handler = () => {
         forwardedSignal ??= sig
+        // Node's `--test` runner gracefully terminates worker subprocesses on SIGTERM/SIGINT,
+        // whereas raw SIGHUP kills the runner immediately and can orphan workers. Translate
+        // SIGHUP to SIGTERM for the child while keeping `forwardedSignal = 'SIGHUP'` so the
+        // parent still reports the SIGHUP exit outcome.
+        const childSignal = sig === 'SIGHUP' ? 'SIGTERM' : sig
         try {
-          child.kill(sig)
+          child.kill(childSignal)
         } catch {
           // Child already exited or cannot be signaled.
         }
@@ -297,7 +328,7 @@ export async function runNodeTests(argv, {
     })
 
     child.once('exit', (code, signal) => {
-      const effectiveSignal = signal ?? forwardedSignal
+      const effectiveSignal = forwardedSignal ?? signal
       if (effectiveSignal) {
         finish({ status: signalExitCode(effectiveSignal), signal: effectiveSignal, args })
         return
@@ -332,6 +363,6 @@ async function main(argv) {
   process.exit(outcome.status)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliEntrypoint()) {
   await main(process.argv.slice(2))
 }

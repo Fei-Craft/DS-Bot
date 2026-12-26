@@ -40,11 +40,13 @@ const TEAM_SCHEMAS = () => TEAM.map(name => ({
 
 const trackedCwdDirs = new Set()
 const rmTempDir = (dir) => {
-  try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }) } catch {}
-  trackedCwdDirs.delete(dir)
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    trackedCwdDirs.delete(dir)
+  } catch {}
 }
-const mkTrackedCwdDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dsb-cwd-'))
+const mkTrackedCwdDir = (prefix = 'dsb-cwd-') => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
   trackedCwdDirs.add(dir)
   return dir
 }
@@ -63,11 +65,15 @@ function makeAdapter(ctx, records = {}, { args = [], ...deps } = {}) {
     saveRecord: (sessionId, record) => { records[sessionId] = record },
     presetFor: () => 'workspace-write',
     cwdFor: async () => {
-      const dir = mkTrackedCwdDir()
+      const dir = mkTrackedCwdDir('dsb-cwd-')
       ownedCwds.push(dir)
       return dir
     },
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    probeCwd: () => {
+      const dir = mkTrackedCwdDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: options => (options.tools ?? []).filter(tool => TEAM.includes(tool.name)),
     ...deps,
   })

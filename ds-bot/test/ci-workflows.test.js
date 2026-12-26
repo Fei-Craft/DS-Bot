@@ -1116,10 +1116,15 @@ describe('CI workflow separation and path classification', () => {
       'scripts/check-release-milestone.mjs',
       'scripts/release-auto-fixes.mjs',
       'scripts/issue-housekeeping.mjs',
+      'scripts/run-node-tests.mjs',
     ]) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
     }
+
+    const runnerOnly = runClassifier('test.yml', ['scripts/run-node-tests.mjs'])
+    assert.equal(runnerOnly.ds_bot, 'true', 'scripts/run-node-tests.mjs must trigger ds_bot in test.yml')
+    assert.equal(runnerOnly.app_unit, 'true', 'scripts/run-node-tests.mjs must trigger app_unit in test.yml')
   })
 
   it('runs full matrix and pins checkout_ref on release PRs to main (without macos-26-intel), workflow edits, ci/full-package label, and daily dev Nightly', () => {
