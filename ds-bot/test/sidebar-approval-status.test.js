@@ -90,6 +90,8 @@ function renderSidebar({
   unread = {},
   activeSession = null,
   wide = true,
+  viewport = 1280,
+  leftDrawer = false,
   actions = noopActions,
   sectionFolds,
 } = {}) {
@@ -110,8 +112,9 @@ function renderSidebar({
   const tree = TeamSidebar({
     actions,
     useSidebarPref: () => (wide ? 'open' : 'rail'),
+    useFrame: pick => pick({ viewport, sidebarWidth: 280 }),
     useRoster: pick => pick(roster),
-    useUi: pick => pick({ unread: { ...unread, ...markedUnread }, sectionFolds }),
+    useUi: pick => pick({ unread: { ...unread, ...markedUnread }, sectionFolds, leftDrawer }),
     useRegistry: pick => pick({}),
     useSessions: pick => pick(list),
     useBotCompletions: pick => pick(botCompletions),
@@ -125,6 +128,27 @@ function renderSidebar({
   })
   return expand(tree)
 }
+
+test('the primary Bot stays outside the scrollable list in the wide sidebar, rail and narrow drawer', () => {
+  const bots = [{ id: 'main', name: 'Chief' }, { id: 'staff', name: 'Writer', sectionId: 'team' }]
+  const sections = [{ id: 'team', name: 'Team' }]
+  for (const [layout, viewport, leftDrawer] of [['open', 1280, false], ['rail', 540, false], ['drawer', 540, true]]) {
+    const opened = []
+    const tree = renderSidebar({
+      bots, sections, viewport, leftDrawer, rosterExtra: { mainBotId: 'main', mainBotIds: ['main'] },
+      actions: { ...noopActions, openSession: id => opened.push(id) },
+    })
+    assert.equal(walk(tree, node => classes(node).includes('bt-leftcol'))[0].props['data-left'], layout)
+    const [list] = walk(tree, node => classes(node).includes('bt-list'))
+    const isPrimary = node => node.props['data-bot-id'] === 'main'
+    assert.equal(walk(list, isPrimary).length, 0, layout)
+    assert.equal(walk(list, node => node.props['data-bot-id'] === 'staff').length, 1, layout)
+    const primary = walk(tree, isPrimary)
+    assert.equal(primary.length, 1, layout)
+    primary[0].props.onClick()
+    assert.deepEqual(opened, ['main'], layout)
+  }
+})
 
 test('a sidebar section folds before the save finishes and opens again if saving fails', async () => {
   const sections = [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }]

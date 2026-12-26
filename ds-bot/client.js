@@ -45465,7 +45465,7 @@ body[data-bt-motion=lively] :is(.bt-row,.bt-tile)>.bt-mark:hover .bt-badge-alert
 .bt-side:not(.bt-rail)>.bt-list::-webkit-scrollbar-thumb{border:4px solid transparent;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) calc(var(--bt-sb-alpha) * 100%),transparent) padding-box}
 .bt-side:not(.bt-rail)>.bt-list::-webkit-scrollbar-thumb:hover,.bt-side:not(.bt-rail)>.bt-list::-webkit-scrollbar-thumb:active{background:color-mix(in srgb,var(--bt-ink) 32%,transparent) padding-box}
 @media (prefers-reduced-motion:reduce){.bt-side:not(.bt-rail)>.bt-list{transition:none}}
-.bt-tile-wrap{display:flex;justify-content:center;padding:8px 0 14px}
+.bt-tile-wrap{display:flex;flex:none;justify-content:center;padding:8px 0 14px}
 .bt-tile{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;min-width:95px;max-width:100%;box-sizing:border-box;padding:10px 10px 4px;border-radius:16px;border:0;background:transparent;color:var(--bt-ink);cursor:pointer;font-family:inherit;transition:background-color .12s ease}
 .bt-tile:hover{background:var(--bt-hover)}
 .bt-tile:active{background:var(--bt-active)}
@@ -45512,8 +45512,8 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol-foot{display:flex;align-items:center;gap:9px;padding-top:8px;flex:none}
 .bt-rail{align-items:center;gap:6px;padding:0}
 .bt-rail .bt-row{justify-content:center;width:56px;height:56px;min-height:56px;padding:0;border-radius:16px;--bt-q-top:1px}
-.bt-rail-top{display:flex;flex-direction:column;align-items:center;gap:8px;padding-bottom:8px}
-@media (max-width:600px) and (min-height:501px){
+.bt-rail-top{display:flex;flex:none;flex-direction:column;align-items:center;gap:8px;padding-bottom:8px}
+@media (max-width:600px) and (min-height:640px){
 .bt-rail-top .bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account),.bt-leftcol-foot-rail .bt-you{width:56px;height:56px;flex:none}
 .bt-rail-top>.bt-round svg,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account) svg{width:22px;height:22px}
 }
@@ -45534,6 +45534,18 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-rail-top>.bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account){border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-rail-top>.bt-round:hover,.bt-leftcol-foot-rail>.bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-leftcol-foot-rail .bt-you{background:transparent;box-shadow:none}
+/* Short sidebars scroll as a whole below 480px (540px on the rail). The 56px
+   tall-rail buttons only turn on at 640px, well past the point where fixed chrome
+   plus 56px buttons would exceed the viewport and crush .bt-list to 0px. */
+@media (max-height:480px){
+.bt-leftcol>.bt-side{overflow-y:auto;overscroll-behavior:contain}
+.bt-leftcol>.bt-side>.bt-list{flex:none;overflow:visible}
+}
+@media (max-height:540px){
+.bt-leftcol[data-left=rail]>.bt-side{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.bt-leftcol[data-left=rail]>.bt-side::-webkit-scrollbar{display:none}
+.bt-leftcol[data-left=rail]>.bt-side>.bt-list{flex:none;overflow:visible}
+}
 /* A drag that crosses the rail's snap line rides the spring to its target: the
    content is pinned at the target size so only the column's edge moves. */
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
@@ -88564,6 +88576,7 @@ function TeamSidebar(props) {
     { className: wideContent ? "bt-side" : "bt-side bt-rail", onKeyDown: typeToSearch },
     top,
     wideContent && roster.readOnly ? (0, import_react75.createElement)("div", { className: "bt-hint bt-read-only", role: "status" }, hostText(roster.readOnly)) : null,
+    wideContent && main ? (0, import_react75.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : null,
     (0, import_react75.createElement)(
       "div",
       {
@@ -88584,7 +88597,7 @@ function TeamSidebar(props) {
         }
       },
       props.renderPluginRows?.(wideContent),
-      wideContent ? main ? (0, import_react75.createElement)(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? (0, import_react75.createElement)(BootFailed, { actions }) : (0, import_react75.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
+      wideContent && !main && !roster.ready ? bootFailed ? (0, import_react75.createElement)(BootFailed, { actions }) : (0, import_react75.createElement)("div", { className: "bt-hint" }, t("Setting up your Main Bot…")) : null,
       sections.length > 0 && wideContent ? (0, import_react75.createElement)("div", {
         className: "bt-sec-ungrouped",
         "data-dragging": dragItem?.kind === "entry" ? "true" : void 0,
