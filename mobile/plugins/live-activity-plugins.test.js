@@ -426,6 +426,7 @@ test('Android native notification channels and live activity support all 8 local
     assert.ok(liveContentKt.includes(locale), `DsBotLiveContent.kt missing locale ${locale}`)
   }
   assert.match(notifyKt, /fun normalizeLocale\(/, 'DsBotNotifyHelper.kt must expose normalizeLocale()')
+  assert.match(notifyKt, /matchesLang\(trimmed,\s*"zh-tw"\)/, 'DsBotNotifyHelper.kt normalizeLocale must match BCP-47 subtag boundaries')
   assert.match(notifyKt, /trimmed == "auto" \|\| trimmed == "system"/, 'DsBotNotifyHelper.kt must treat auto and system as follow-system')
   assert.match(notifyKt, /KEY_LOCALE_FOLLOW_SYSTEM/, 'DsBotNotifyHelper.kt must persist an explicit follow-system flag')
   assert.match(notifyKt, /KEY_LOCALE_SCHEMA_VERSION/, 'DsBotNotifyHelper.kt must track locale schema version')
@@ -446,13 +447,13 @@ test('Android native notification channels and live activity support all 8 local
   )
   assert.match(
     resolveBody,
-    /val\s+stored\s*=\s*normalizeLocale\(\s*p\s*\.\s*getString\(\s*KEY_LOCALE\s*,\s*null\s*\)\s*\)\s*if\s*\(\s*\(\s*stored\s*==\s*"zh"\s*\|\|\s*stored\s*==\s*"en"\s*\)\s*&&\s*stored\s*==\s*systemLocale\s*\)\s*\{\s*p\s*\.\s*edit\(\)\s*\.\s*remove\(\s*KEY_LOCALE\s*\)\s*\.\s*apply\(\)\s*return\s+systemLocale\s*\}\s*return\s+stored\s*\?:\s*systemLocale/,
-    'resolveEffectiveLocale must only clear legacy KEY_LOCALE when it matches systemLocale (zh/en) and otherwise return stored ?: systemLocale',
+    /val\s+stored\s*=\s*normalizeLocale\(\s*p\s*\.\s*getString\(\s*KEY_LOCALE\s*,\s*null\s*\)\s*\)\s*return\s+stored\s*\?:\s*systemLocale/,
+    'resolveEffectiveLocale pre-v2 branch must stay read-only and return stored ?: systemLocale',
   )
   assert.doesNotMatch(
     resolveBody,
-    /putInt\(\s*KEY_LOCALE_SCHEMA_VERSION/,
-    'resolveEffectiveLocale must not prematurely commit KEY_LOCALE_SCHEMA_VERSION before JS syncs',
+    /\.edit\s*\(|putInt\(\s*KEY_LOCALE_SCHEMA_VERSION/,
+    'resolveEffectiveLocale must not mutate SharedPreferences or prematurely commit schema version before JS syncs',
   )
   assert.match(liveContentKt, /DsBotNotifyHelper\.normalizeLocale\(/, 'DsBotLiveContent.kt must use DsBotNotifyHelper.normalizeLocale()')
   assert.doesNotMatch(liveActivityKt, /DsBotNotifyHelper\.ensureChannels\(ctx,\s*(?:locale|content\.locale)\)/, 'DsBotLiveActivity.kt must not overwrite persisted KEY_LOCALE with resolved payload locale')

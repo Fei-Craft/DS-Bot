@@ -2,7 +2,7 @@ import { AppState, Platform } from 'react-native'
 import { openPushEnvelope, parsePushEnvelope } from '../../../link/src/index.ts'
 import { callBot, openLink, type TeamState } from '../connection.ts'
 import { listComputers, loadComputer, loadIdentity, readPrefs } from '../store.ts'
-import { ensureLang, normalizeMobileLangPref, resolvedLang, setLang, t, type LangPref } from '../ui/i18n.ts'
+import { ensureLang, isForegroundLanguageActive, normalizeMobileLangPref, resolvedLang, setLang, t, type LangPref } from '../ui/i18n.ts'
 import {
   emptyLiveActivitySnapshot,
   reduceLiveActivity,
@@ -35,11 +35,16 @@ export interface BackgroundTaskParams {
 }
 
 async function applyStoredLanguage(): Promise<void> {
+  // When the foreground UI ReactContext is alive (e.g. a push wakeup reusing the
+  // active JS runtime), App.tsx owns global language state and native channel sync;
+  // do not overwrite an in-flight LanguageSettings selection or clobber KEY_LOCALE.
+  if (isForegroundLanguageActive()) return
   const prefs = await readPrefs().catch(() => ({} as Record<string, string>))
+  if (isForegroundLanguageActive()) return
   const lang = normalizeMobileLangPref(prefs.lang) as LangPref
   setLang(lang)
   await ensureLang(lang).catch(() => {})
-  if (Platform.OS === 'android') {
+  if (Platform.OS === 'android' && !isForegroundLanguageActive()) {
     await refreshNotificationChannels(lang === 'system' ? 'auto' : lang).catch(() => {})
   }
 }

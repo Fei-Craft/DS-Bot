@@ -760,7 +760,7 @@ test('shared 8-locale registry routes Traditional Chinese separately from Simpli
 test('all 7 non-English locales have 100% HOST_ERRORS and LOCAL_AGENT_HOST_ERRORS rule parity', async () => {
   const zh = await import('../src/client/locales/zh.js')
   const packs = [
-    ['zh-TW', await import('../src/client/locales/zh-tw.js'), 'HOST_ERRORS_TW', 'LOCAL_AGENT_HOST_ERRORS_TW'],
+    ['zh-TW', await import('../src/shared/locales/zh-tw.js'), 'HOST_ERRORS_TW', 'LOCAL_AGENT_HOST_ERRORS_TW'],
     ['ja', await import('../src/client/locales/ja.js'), 'HOST_ERRORS_JA', 'LOCAL_AGENT_HOST_ERRORS_JA'],
     ['ko', await import('../src/client/locales/ko.js'), 'HOST_ERRORS_KO', 'LOCAL_AGENT_HOST_ERRORS_KO'],
     ['es', await import('../src/client/locales/es.js'), 'HOST_ERRORS_ES', 'LOCAL_AGENT_HOST_ERRORS_ES'],
@@ -824,14 +824,22 @@ test('hostText and localAgentHostText localize across all 7 non-English locales'
 })
 
 test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan MOE chars, and mobile parity', async () => {
-  const { ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW, toTraditional } = await import('../src/client/locales/zh-tw.js')
+  const { ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW, toTraditional } = await import('../src/shared/locales/zh-tw.js')
+  const clientZhTw = await import('../src/client/locales/zh-tw.js')
+  assert.deepEqual(
+    Object.keys(clientZhTw).sort(),
+    ['convertDict', 'convertHostErrors', 'toTraditional'],
+    'client/locales/zh-tw.js must only re-export lightweight runtime helpers without pulling in ZH_TW/zh.js',
+  )
   const {
     convertZhToTw,
     findSimplifiedLeaks,
     generateMobileZhTwModule,
     generateZhTwModule,
+    generateZhTwRuntimeModule,
     MOBILE_ZH_TW_OUTPUT,
     ZH_TW_OUTPUT,
+    ZH_TW_RUNTIME_OUTPUT,
   } = await import('../scripts/build-zh-tw.mjs')
   assert.equal(ZH_TW['Revoke'], '撤銷')
   assert.equal(ZH_TW['Undo'], '復原')
@@ -933,26 +941,32 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
 
   // Runtime `toTraditional()` must convert zh release notes without Simplified leaks.
   const releaseNotes = JSON.parse(readFileSync(new URL('../src/shared/release-notes.json', import.meta.url), 'utf8'))
+  assert.ok(Array.isArray(releaseNotes) && releaseNotes.length > 0, 'release-notes.json must be a non-empty top-level array')
   const releaseNoteLeaks = []
-  for (const entry of releaseNotes.releases ?? []) {
+  let checkedReleaseEntries = 0
+  for (const entry of releaseNotes) {
     const zhNote = entry?.notes?.zh
     if (!zhNote) continue
+    checkedReleaseEntries += 1
     const converted = toTraditional(JSON.stringify(zhNote))
     const found = findSimplifiedLeaks(converted)
     if (found.length) releaseNoteLeaks.push(`${entry.version}: ${[...new Set(found)].join('')}`)
   }
+  assert.ok(checkedReleaseEntries > 0, 'expected at least one zh release note entry to be checked')
   assert.deepEqual(releaseNoteLeaks, [], `Simplified leaks in runtime-converted release notes:\n${releaseNoteLeaks.join('\n')}`)
 
-  // Compact delta module must stay small instead of duplicating all ~4k ZH entries.
+  // Compact delta module and runtime converter must stay small and decoupled.
+  const zhTwRuntimeSrc = readFileSync(ZH_TW_RUNTIME_OUTPUT, 'utf8')
+  assert.doesNotMatch(zhTwRuntimeSrc, /from\s+['"]\.\/zh\.js['"]/, 'zh-tw-runtime.js must not import ./zh.js')
   const zhTwSrc = readFileSync(ZH_TW_OUTPUT, 'utf8')
   assert.ok(
-    Buffer.byteLength(zhTwSrc, 'utf8') < 60_000,
-    `src/shared/locales/zh-tw.js should stay compact (<60 KB), got ${Buffer.byteLength(zhTwSrc, 'utf8')} bytes`,
+    Buffer.byteLength(zhTwRuntimeSrc, 'utf8') + Buffer.byteLength(zhTwSrc, 'utf8') < 60_000,
+    `src/shared/locales/zh-tw*.js should stay compact (<60 KB combined), got ${Buffer.byteLength(zhTwRuntimeSrc, 'utf8') + Buffer.byteLength(zhTwSrc, 'utf8')} bytes`,
   )
 
   // RUNTIME_HANT must use Taiwan MOE standard forms (為/裡/啟/鐘/帳), not HK/classical variants (爲/佔/裏/啓/鍾/賬).
-  const runtimeHantMatch = zhTwSrc.match(/const RUNTIME_HANT = ("(?:\\.|[^"\\])*")/)
-  assert.ok(runtimeHantMatch, 'expected RUNTIME_HANT declaration in zh-tw.js')
+  const runtimeHantMatch = zhTwRuntimeSrc.match(/const RUNTIME_HANT = ("(?:\\.|[^"\\])*")/)
+  assert.ok(runtimeHantMatch, 'expected RUNTIME_HANT declaration in zh-tw-runtime.js')
   const runtimeHant = JSON.parse(runtimeHantMatch[1])
   for (const forbidden of ['爲', '佔', '裏', '啓', '鍾', '賬']) {
     assert.ok(!runtimeHant.includes(forbidden), `RUNTIME_HANT must not contain non-TW variant ${forbidden}`)
@@ -976,6 +990,7 @@ test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan M
   }
 
   // Generated zh-tw modules must stay in exact sync with build-zh-tw.mjs (quotes + phrases + s2twp).
+  assert.equal(zhTwRuntimeSrc.replace(/\r\n/g, '\n'), generateZhTwRuntimeModule(), 'src/shared/locales/zh-tw-runtime.js drifted from build-zh-tw.mjs')
   assert.equal(zhTwSrc.replace(/\r\n/g, '\n'), generateZhTwModule(), 'src/shared/locales/zh-tw.js drifted from build-zh-tw.mjs')
   const mobileZhTwSrc = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8')
   assert.equal(mobileZhTwSrc.replace(/\r\n/g, '\n'), generateMobileZhTwModule(), 'mobile/src/ui/locales/zh-tw.ts drifted from build-zh-tw.mjs')

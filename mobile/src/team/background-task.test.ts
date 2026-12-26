@@ -14,12 +14,14 @@ const hostDeviceId = deviceIdFor(hostKeys.publicKey)
 interface BgMocks {
   appState: string
   foregroundOnline: boolean
+  foregroundLangActive: boolean
   prefs: Record<string, string>
   savedCursor: { boot: string; seq: number } | null
   savedCursors: { hostId: string; boot: string; seq: number }[]
   delivered: { notice: any; options: any }[]
   statusTexts: string[]
   refreshedChannelLocales: string[]
+  setLangCalls: string[]
   liveUpdates: any[]
   liveClears: number
   openImpl: () => Promise<any>
@@ -33,12 +35,14 @@ interface BgMocks {
 const mocks: BgMocks = {
   appState: 'background',
   foregroundOnline: false,
+  foregroundLangActive: false,
   prefs: { notifyEnabled: 'on', notifyBgMode: 'periodic' },
   savedCursor: null,
   savedCursors: [],
   delivered: [],
   statusTexts: [],
   refreshedChannelLocales: [],
+  setLangCalls: [],
   liveUpdates: [],
   liveClears: 0,
   openImpl: async () => ({
@@ -102,7 +106,7 @@ before(async () => {
         }
       }
       if (url === 'mock:bg:../ui/i18n.ts') {
-        return { format: 'module', shortCircuit: true, source: `export const setLang = () => {}; export const ensureLang = async () => 'en'; export const normalizeMobileLangPref = (v) => v || 'system'; export const getLang = () => 'en'; export const resolvedLang = () => 'en'; export const withResolvedLocale = (_locale, fn) => fn(); export const t = (s) => s` }
+        return { format: 'module', shortCircuit: true, source: `export const isForegroundLanguageActive = () => globalThis.__bgMocks.foregroundLangActive; export const setLang = (v) => { globalThis.__bgMocks.setLangCalls.push(v) }; export const ensureLang = async () => 'en'; export const normalizeMobileLangPref = (v) => v || 'system'; export const getLang = () => 'en'; export const resolvedLang = () => 'en'; export const withResolvedLocale = (_locale, fn) => fn(); export const t = (s) => s` }
       }
       if (url === 'mock:bg:./notice-cursor-store.ts') {
         return {
@@ -194,11 +198,14 @@ function resetMocks() {
   bgMod.stopHeadlessKeepalive()
   mocks.appState = 'background'
   mocks.foregroundOnline = false
+  mocks.foregroundLangActive = false
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'periodic' }
   mocks.savedCursor = null
   mocks.savedCursors = []
   mocks.delivered = []
   mocks.statusTexts = []
+  mocks.refreshedChannelLocales = []
+  mocks.setLangCalls = []
   mocks.liveUpdates = []
   mocks.liveClears = 0
   mocks.deliverImpl = undefined
@@ -798,4 +805,13 @@ test('background task refreshes Android notification channels with auto in follo
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off', lang: 'ja' }
   await bgMod.runBackgroundTask({ kind: 'sync' })
   assert.deepEqual(mocks.refreshedChannelLocales, ['ja'])
+})
+
+test('background task does not overwrite foreground language state when UI owns the ReactContext', async () => {
+  resetMocks()
+  mocks.foregroundLangActive = true
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'off', lang: 'ja' }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.deepEqual(mocks.setLangCalls, [])
+  assert.deepEqual(mocks.refreshedChannelLocales, [])
 })

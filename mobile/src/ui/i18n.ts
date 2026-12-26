@@ -608,10 +608,28 @@ export function resolveTargetLocale(pref: LangPref = langOverride, systemLocale?
   return resolveLocale(systemLocale ?? getSystemLocale()) as LocaleId
 }
 
+export interface LangLoadError {
+  pref: LangPref
+  locale: LocaleId
+  message: string
+}
+
 let langOverride: LangPref = 'system'
 let displayLocale: LocaleId | null = null
 let scopedLocale: LocaleId | null = null
 let langSelectionSeq = 0
+let langLoadError: LangLoadError | null = null
+let foregroundLanguageActive = false
+
+export function getLangLoadError(): LangLoadError | null { return langLoadError }
+export function setForegroundLanguageActive(active: boolean): void { foregroundLanguageActive = active }
+export function isForegroundLanguageActive(): boolean { return foregroundLanguageActive }
+
+const extractErrorMessage = (err: unknown): string => {
+  if (err instanceof Error && err.message.trim()) return err.message.trim()
+  if (typeof err === 'string' && err.trim()) return err.trim()
+  return ''
+}
 
 export function resolvedLang(): LocaleId {
   if (scopedLocale !== null) {
@@ -667,25 +685,45 @@ export async function ensureLang(pref: LangPref = langOverride, systemLocale?: s
     await job
   }
   if (resolveTargetLocale(langOverride, systemLocale) === target) {
-    const changed = displayLocale !== target
+    const changed = displayLocale !== target || langLoadError !== null
     displayLocale = target
+    langLoadError = null
     if (changed) notifyLangListeners()
   }
   return target
 }
 
 export function setLang(lang: LangPref): void {
-  langSelectionSeq++
   const normalized = normalizeMobileLangPref(lang) as LangPref
-  langOverride = normalized
   const target = resolveTargetLocale(normalized)
   if (isLangLoaded(target)) {
+    if (normalized === langOverride && displayLocale === target && langLoadError === null) return
+    langSelectionSeq++
+    langOverride = normalized
     displayLocale = target
+    langLoadError = null
     notifyLangListeners()
     return
   }
+  if (normalized === langOverride && pendingLoads.has(target)) return
+  const prevPref = langOverride
+  const seq = ++langSelectionSeq
+  langOverride = normalized
+  langLoadError = null
   // Keep the last loaded language visible while the newly selected pack loads.
-  void ensureLang(normalized).catch(() => {})
+  void ensureLang(normalized).then(
+    () => {
+      if (langSelectionSeq !== seq) return
+      langLoadError = null
+    },
+    (err: unknown) => {
+      if (langSelectionSeq !== seq) return
+      const prevTarget = resolveTargetLocale(prevPref)
+      langOverride = isLangLoaded(prevTarget) ? prevPref : (displayLocale ?? 'en')
+      langLoadError = { pref: normalized, locale: target, message: extractErrorMessage(err) }
+      notifyLangListeners()
+    },
+  )
 }
 
 // Loads and applies a user-selected language preference with a monotonic module-level
@@ -696,17 +734,25 @@ export async function selectLang(lang: LangPref): Promise<boolean> {
   const seq = ++langSelectionSeq
   const target = resolveTargetLocale(normalized)
   if (isLangLoaded(target)) {
-    setLang(normalized)
+    langOverride = normalized
+    displayLocale = target
+    langLoadError = null
+    notifyLangListeners()
     return true
   }
   try {
     await ensureLang(normalized)
   } catch (err) {
     if (langSelectionSeq !== seq) return false
+    langLoadError = { pref: normalized, locale: target, message: extractErrorMessage(err) }
+    notifyLangListeners()
     throw err
   }
   if (langSelectionSeq !== seq) return false
-  setLang(normalized)
+  langOverride = normalized
+  displayLocale = target
+  langLoadError = null
+  notifyLangListeners()
   return true
 }
 

@@ -487,7 +487,7 @@ export function resolveLocalizedMetaText(value, lang = language()) {
   }
   const direct = pick(lower)
   if (direct) return direct
-  if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-hant') {
+  if (/^zh-(?:hant(?:-|$)|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/.test(lower.replaceAll('_', '-'))) {
     const zh = pick('zh') || pick('zh-cn')
     if (zh) return toTraditional(zh)
   }

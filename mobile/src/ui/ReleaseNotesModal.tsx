@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { toTraditional } from '../../../ds-bot/src/shared/locales/zh-tw-runtime.js'
 import {
   cleanSemver,
   getReleaseEntry,
@@ -9,13 +10,46 @@ import {
 } from '../../../ds-bot/src/shared/release-notes.js'
 import { currentAppVersion } from '../team/app-version.ts'
 import { closeMobileReleaseNotes, useMobileReleaseNotes, type MobileReleaseNotesEntry, type MobileReleaseSponsorNote } from '../team/release-notes.ts'
-import { resolvedLang, t } from './i18n.ts'
+import { onLangChange, resolvedLang, t } from './i18n.ts'
 import { radius, shadow, type, useTheme } from './tokens.ts'
 
 const RELEASES_URL = 'https://github.com/Fei-Craft/DS-Bot/releases'
 
-function activeLocale(): string {
-  return resolvedLang()
+type LocalizedReleaseBlock = {
+  locale: string
+  intro?: string
+  items: string[]
+  outro?: string
+  sponsor?: MobileReleaseSponsorNote
+}
+
+function localizeSponsor(sponsor: MobileReleaseSponsorNote): MobileReleaseSponsorNote {
+  return {
+    ...sponsor,
+    title: toTraditional(sponsor.title),
+    body: toTraditional(sponsor.body),
+    ...(sponsor.ctaLabel ? { ctaLabel: toTraditional(sponsor.ctaLabel) } : {}),
+    ...(sponsor.setupLabel ? { setupLabel: toTraditional(sponsor.setupLabel) } : {}),
+  }
+}
+
+export function localizeMobileReleaseBlock(
+  entry: MobileReleaseNotesEntry,
+  locale: string,
+): LocalizedReleaseBlock | null {
+  const picked = selectReleaseNotes(entry, locale) as LocalizedReleaseBlock | null
+  if (picked === null) return null
+  const wantsTraditional = /^zh-(?:tw|hk|mo|hant)(?:-|$)/iu.test(String(locale ?? '').replaceAll('_', '-'))
+  if (wantsTraditional && picked.locale.toLowerCase() === 'zh') {
+    return {
+      ...picked,
+      ...(picked.intro ? { intro: toTraditional(picked.intro) } : {}),
+      items: picked.items.map(toTraditional),
+      ...(picked.outro ? { outro: toTraditional(picked.outro) } : {}),
+      ...(picked.sponsor ? { sponsor: localizeSponsor(picked.sponsor) } : {}),
+    }
+  }
+  return picked
 }
 
 export function ReleaseNotesModal({
@@ -27,7 +61,8 @@ export function ReleaseNotesModal({
 } = {}) {
   const { p } = useTheme()
   const modal = useMobileReleaseNotes()
-  const locale = activeLocale()
+  const [locale, setLocale] = useState<string>(() => resolvedLang())
+  useEffect(() => onLangChange(() => setLocale(resolvedLang())), [])
   const current = cleanSemver(modal.current ?? currentAppVersion())
   const ownsModal = host === 'all' || modal.mode === host
 
@@ -57,7 +92,7 @@ export function ReleaseNotesModal({
     [current, releases],
   )
   const block = useMemo(
-    () => (entry ? (selectReleaseNotes(entry, locale) as { intro?: string; items: string[]; outro?: string; sponsor?: MobileReleaseSponsorNote } | null) : null),
+    () => (entry ? localizeMobileReleaseBlock(entry, locale) : null),
     [entry, locale],
   )
 

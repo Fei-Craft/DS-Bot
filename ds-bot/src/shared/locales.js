@@ -66,7 +66,7 @@ export const MOBILE_LANGUAGE_OPTIONS = /* @__PURE__ */ (() => freeze([
   ...LOCALE_CATALOG.map(entry => freeze({ id: entry.id, label: entry.label })),
 ]))()
 
-const ZH_HANT_RE = /^zh-(?:hant|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/
+const ZH_HANT_RE = /^zh-(?:hant(?:-|$)|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/
 const PRIMARY_RE = /^(?:en|ja|ko|es|fr|de)(?:-|$)/
 
 /**

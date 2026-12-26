@@ -3,12 +3,12 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { writePrefs } from '../store.ts'
 import {
   getLang,
+  getLangLoadError,
   isLangLoaded,
   MOBILE_LANGUAGE_OPTIONS,
   onLangChange,
   resolveTargetLocale,
   selectLang,
-  setLang,
   t,
   type LangPref,
 } from '../ui/i18n.ts'
@@ -16,11 +16,16 @@ import { CheckIcon } from '../ui/icons.tsx'
 import { radius, shadow, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { SettingsBack, SettingsScreen } from './settings-primitives.tsx'
 
+function readLoadError(): { id: LangPref; message: string } | null {
+  const err = getLangLoadError()
+  return err ? { id: err.pref, message: err.message || t('Something went wrong') } : null
+}
+
 export function LanguageSettings({ navigation }: { navigation: any }) {
   const { p } = useTheme()
   const [selected, setSelected] = useState<LangPref>(() => getLang())
   const [loadingId, setLoadingId] = useState<LangPref | null>(null)
-  const [failed, setFailed] = useState<{ id: LangPref; message: string } | null>(null)
+  const [failed, setFailed] = useState<{ id: LangPref; message: string } | null>(() => readLoadError())
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -29,7 +34,7 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
       if (!mountedRef.current) return
       setSelected(getLang())
       setLoadingId(null)
-      setFailed(null)
+      setFailed(readLoadError())
     })
     return () => {
       mountedRef.current = false
@@ -44,7 +49,7 @@ export function LanguageSettings({ navigation }: { navigation: any }) {
     if (!needsLoad) {
       setLoadingId(null)
       setSelected(next)
-      setLang(next)
+      void selectLang(next)
       void writePrefs({ lang: next })
       return
     }

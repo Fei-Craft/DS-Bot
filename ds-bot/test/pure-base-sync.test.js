@@ -690,6 +690,7 @@ describe('checkPureBaseSync', () => {
     const repo = makeRepo()
     try {
       repo.write('ds-bot/src/shared/locales/zh.js', 'export const ZH = { a: "甲" }\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// v0\n')
       repo.write('ds-bot/src/shared/locales/zh-tw.js', '// v0\n')
       repo.write('mobile/src/ui/i18n.ts', 'export const MOBILE_ZH = { a: "甲" }\n')
       repo.write('mobile/src/ui/locales/zh-tw.ts', '// v0\n')
@@ -699,6 +700,7 @@ describe('checkPureBaseSync', () => {
       repo.git(['checkout', '-b', 'feat/pr'])
       repo.write('ds-bot/src/shared/locales/zh.js', 'export const ZH = { a: "甲", b: "乙" }\n')
       repo.write('mobile/src/ui/i18n.ts', 'export const MOBILE_ZH = { a: "甲", b: "乙" }\n')
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// pr\n')
       repo.write('ds-bot/src/shared/locales/zh-tw.js', '// pr\n')
       repo.write('mobile/src/ui/locales/zh-tw.ts', '// pr\n')
       repo.git(['add', '.'])
@@ -712,9 +714,10 @@ describe('checkPureBaseSync', () => {
 
       repo.git(['checkout', 'feat/pr'])
       repo.git(['merge', '--no-edit', 'dev'])
+      repo.write('ds-bot/src/shared/locales/zh-tw-runtime.js', '// rebuilt\n')
       repo.write('ds-bot/src/shared/locales/zh-tw.js', '// rebuilt\n')
       repo.write('mobile/src/ui/locales/zh-tw.ts', '// rebuilt\n')
-      repo.git(['add', 'ds-bot/src/shared/locales/zh-tw.js', 'mobile/src/ui/locales/zh-tw.ts'])
+      repo.git(['add', 'ds-bot/src/shared/locales/zh-tw-runtime.js', 'ds-bot/src/shared/locales/zh-tw.js', 'mobile/src/ui/locales/zh-tw.ts'])
       repo.git(['commit', '-m', 'Rebuild zh-tw bundles after merging dev'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
@@ -728,7 +731,7 @@ describe('checkPureBaseSync', () => {
       assert.equal(result.reason, 'base-merge-with-generated-rebuild')
       assert.deepEqual(
         [...result.changedFiles].sort(),
-        ['ds-bot/src/shared/locales/zh-tw.js', 'mobile/src/ui/locales/zh-tw.ts'],
+        ['ds-bot/src/shared/locales/zh-tw-runtime.js', 'ds-bot/src/shared/locales/zh-tw.js', 'mobile/src/ui/locales/zh-tw.ts'],
       )
     } finally {
       repo.cleanup()

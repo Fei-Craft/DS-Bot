@@ -67,19 +67,24 @@ object DsBotNotifyHelper {
     val bgActiveSubtitle: String,
   )
 
+  private fun matchesLang(tag: String, code: String): Boolean =
+    tag == code || tag.startsWith("$code-")
+
   fun normalizeLocale(raw: String?): String? {
     val trimmed = raw?.trim()?.replace('_', '-')?.lowercase(Locale.US) ?: return null
     if (trimmed.isEmpty() || trimmed == "auto" || trimmed == "system") return null
     return when {
-      trimmed == "zh-tw" || trimmed == "zh-hk" || trimmed == "zh-mo" ||
-        trimmed.startsWith("zh-hant") -> "zh-TW"
-      trimmed.startsWith("zh") -> "zh"
-      trimmed.startsWith("ja") -> "ja"
-      trimmed.startsWith("ko") -> "ko"
-      trimmed.startsWith("es") -> "es"
-      trimmed.startsWith("fr") -> "fr"
-      trimmed.startsWith("de") -> "de"
-      trimmed.startsWith("en") -> "en"
+      matchesLang(trimmed, "zh-tw") ||
+        matchesLang(trimmed, "zh-hk") ||
+        matchesLang(trimmed, "zh-mo") ||
+        matchesLang(trimmed, "zh-hant") -> "zh-TW"
+      matchesLang(trimmed, "zh") -> "zh"
+      matchesLang(trimmed, "ja") -> "ja"
+      matchesLang(trimmed, "ko") -> "ko"
+      matchesLang(trimmed, "es") -> "es"
+      matchesLang(trimmed, "fr") -> "fr"
+      matchesLang(trimmed, "de") -> "de"
+      matchesLang(trimmed, "en") -> "en"
       else -> null
     }
   }
@@ -124,17 +129,10 @@ object DsBotNotifyHelper {
       return normalizeLocale(p.getString(KEY_LOCALE, null)) ?: systemLocale
     }
     // Pre-v2 legacy preferences (before JS performs its first v2 sync):
-    // v1 persisted resolved "zh"/"en" even in follow-system mode without a
-    // separate follow-system flag. Do not guess or prematurely consume
-    // KEY_LOCALE_SCHEMA_VERSION here; only clear KEY_LOCALE when it already
-    // equals resolveSystemLocale() (safe no-op for the current effective locale),
-    // and defer committing KEY_LOCALE_FOLLOW_SYSTEM + LOCALE_SCHEMA_VERSION until
-    // JS calls ensureChannels(context, localeOverride) with the authoritative preference.
+    // Stay strictly read-only here (never guess or delete KEY_LOCALE) and defer
+    // committing KEY_LOCALE, KEY_LOCALE_FOLLOW_SYSTEM, and LOCALE_SCHEMA_VERSION
+    // until JS calls ensureChannels(context, localeOverride) with the authoritative preference.
     val stored = normalizeLocale(p.getString(KEY_LOCALE, null))
-    if ((stored == "zh" || stored == "en") && stored == systemLocale) {
-      p.edit().remove(KEY_LOCALE).apply()
-      return systemLocale
-    }
     return stored ?: systemLocale
   }
 

@@ -40,6 +40,15 @@ const DEFAULT_GENERATED_SPECS = {
     /^ds-bot\/scripts\/build-release-notes\.mjs$/,
     /^CHANGELOG\.md$/,
   ],
+  'ds-bot/src/shared/locales/zh-tw-runtime.js': [
+    /^ds-bot\/src\/shared\/locales\/zh-tw-runtime\.js$/,
+    /^ds-bot\/src\/shared\/locales\/zh\.js$/,
+    /^ds-bot\/src\/shared\/release-notes\.json$/,
+    /^ds-bot\/package\.json$/,
+    /^ds-bot\/package-lock\.json$/,
+    /^ds-bot\/scripts\/build-client\.mjs$/,
+    /^ds-bot\/scripts\/build-zh-tw\.mjs$/,
+  ],
   'ds-bot/src/shared/locales/zh-tw.js': [
     /^ds-bot\/src\/shared\/locales\/zh-tw\.js$/,
     /^ds-bot\/src\/shared\/locales\/zh\.js$/,

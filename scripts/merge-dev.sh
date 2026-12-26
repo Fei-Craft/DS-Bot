@@ -27,7 +27,7 @@ else
 fi
 
 if [ "$merged" -eq 0 ]; then
-  for generated in ds-bot/client.js ds-bot/src/shared/release-notes-generated.js ds-bot/src/shared/locales/zh-tw.js mobile/src/ui/locales/zh-tw.ts; do
+  for generated in ds-bot/client.js ds-bot/src/shared/release-notes-generated.js ds-bot/src/shared/locales/zh-tw-runtime.js ds-bot/src/shared/locales/zh-tw.js mobile/src/ui/locales/zh-tw.ts; do
     if git diff --name-only --diff-filter=U | grep -qx "$generated"; then
       git checkout --theirs -- "$generated"
       git add "$generated"
@@ -48,7 +48,7 @@ if [ ! -d ds-bot/node_modules ] || ! git diff --quiet ORIG_HEAD -- ds-bot/packag
 fi
 # The merged sources may differ from both sides' bundles even without a conflict.
 (cd ds-bot && npm run build >/dev/null)
-git add ds-bot/client.js ds-bot/src/shared/release-notes-generated.js ds-bot/src/shared/locales/zh-tw.js mobile/src/ui/locales/zh-tw.ts
+git add ds-bot/client.js ds-bot/src/shared/release-notes-generated.js ds-bot/src/shared/locales/zh-tw-runtime.js ds-bot/src/shared/locales/zh-tw.js mobile/src/ui/locales/zh-tw.ts
 if [ "$merged" -eq 0 ]; then
   git commit --no-edit
 elif ! git diff --cached --quiet; then

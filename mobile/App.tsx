@@ -6,7 +6,7 @@ import { takePairingFragment } from './src/team/pair-fragment.ts'
 import { completeCloudSignIn, parseMobileAuthCallbackUrl, takeWebAuthCallbackParams } from './src/team/cloud-auth.ts'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { DefaultTheme, NavigationContainer, type NavigationState } from '@react-navigation/native'
-import { ensureLang, getLang, isLangLoaded, normalizeMobileLangPref, onLangChange, resolvedLang, resolveTargetLocale, setLang, type LangPref } from './src/ui/i18n.ts'
+import { ensureLang, getLang, getLangLoadError, isLangLoaded, normalizeMobileLangPref, onLangChange, resolvedLang, resolveTargetLocale, setForegroundLanguageActive, setLang, type LangPref } from './src/ui/i18n.ts'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { listComputers, loadComputer, loadIdentityWithMeta, onPrefsChange, readPrefs, setActiveComputer, type PhoneIdentity, type SavedComputer } from './src/store.ts'
 import { ComputersCtx, type ComputerActions } from './src/nav/computers.ts'
@@ -47,6 +47,7 @@ function useLang(): string | undefined {
   const [langKey, setLangKey] = useState<string | undefined>(undefined)
   useEffect(() => {
     let alive = true
+    setForegroundLanguageActive(true)
     const syncDisplay = () => {
       if (!alive) return
       setLangKey(`${getLang()}:${resolvedLang()}`)
@@ -66,9 +67,9 @@ function useLang(): string | undefined {
     const offPrefs = onPrefsChange(read)
     const offLang = onLangChange(syncDisplay)
     const appSub = AppState.addEventListener('change', state => {
-      if (state === 'active' && getLang() === 'system') read()
+      if (state === 'active' && (getLang() === 'system' || getLangLoadError() !== null)) read()
     })
-    return () => { alive = false; offPrefs(); offLang(); appSub.remove() }
+    return () => { alive = false; setForegroundLanguageActive(false); offPrefs(); offLang(); appSub.remove() }
   }, [])
   return langKey
 }

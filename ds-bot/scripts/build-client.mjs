@@ -15,9 +15,11 @@ import { generateReleaseNotesModule, RELEASE_NOTES_OUTPUT } from './build-releas
 import {
   generateMobileZhTwModule,
   generateZhTwModule,
+  generateZhTwRuntimeModule,
   MOBILE_ZH_SOURCE,
   MOBILE_ZH_TW_OUTPUT,
   ZH_TW_OUTPUT,
+  ZH_TW_RUNTIME_OUTPUT,
 } from './build-zh-tw.mjs'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -140,6 +142,7 @@ function writeIfChanged(path, content) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const releaseNotes = bundleReleaseNotes()
+  const zhTwRuntime = generateZhTwRuntimeModule()
   const zhTw = generateZhTwModule()
   if (!existsSync(MOBILE_ZH_SOURCE)) {
     console.error(`Missing mobile i18n source: ${MOBILE_ZH_SOURCE}`)
@@ -147,8 +150,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   const mobileZhTw = generateMobileZhTwModule()
   if (process.argv.includes('--check')) {
-    let currentNotes = null, currentZhTw = null, currentMobileZhTw = null, current = null, currentRich = null, currentOffice = null
+    let currentNotes = null, currentZhTwRuntime = null, currentZhTw = null, currentMobileZhTw = null, current = null, currentRich = null, currentOffice = null
     try { currentNotes = readFileSync(RELEASE_NOTES_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
+    try { currentZhTwRuntime = readFileSync(ZH_TW_RUNTIME_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
     try { currentZhTw = readFileSync(ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
     try { currentMobileZhTw = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8').replaceAll('\r\n', '\n') } catch { /* missing counts as stale */ }
     const next = await bundleClient()
@@ -159,17 +163,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     try { currentOffice = readFileSync(OFFICE_OUTPUT, 'utf8') } catch { /* missing counts as stale */ }
     if (
       currentNotes !== releaseNotes
+      || currentZhTwRuntime !== zhTwRuntime
       || currentZhTw !== zhTw
       || currentMobileZhTw !== mobileZhTw
       || current !== next
       || currentRich !== rich
       || currentOffice !== office
     ) {
-      console.error('release-notes-generated.js, locales/zh-tw.js, mobile/src/ui/locales/zh-tw.ts, client.js, assets/deep-view-rich.js or office.js is stale: run `npm run build` in ds-bot and commit the result')
+      console.error('release-notes-generated.js, locales/zh-tw-runtime.js, locales/zh-tw.js, mobile/src/ui/locales/zh-tw.ts, client.js, assets/deep-view-rich.js or office.js is stale: run `npm run build` in ds-bot and commit the result')
       process.exit(1)
     }
   } else {
     writeIfChanged(RELEASE_NOTES_OUTPUT, releaseNotes)
+    writeIfChanged(ZH_TW_RUNTIME_OUTPUT, zhTwRuntime)
     writeIfChanged(ZH_TW_OUTPUT, zhTw)
     writeIfChanged(MOBILE_ZH_TW_OUTPUT, mobileZhTw)
     const next = await bundleClient()

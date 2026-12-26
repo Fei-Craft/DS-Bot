@@ -2,16 +2,16 @@
 // and the desktop renderer (app/ui/src/locale.js). Lives under app/src/ so electron-builder
 // ships it inside packaged desktop builds.
 
-const SUPPORTED = new Set(['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'])
+const ZH_HANT_RE = /^zh-(?:hant(?:-|$)|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/
+const PRIMARY_RE = /^(?:en|ja|ko|es|fr|de)(?:-|$)/
 
 export function matchSupportedLocale(tag) {
-  const lower = String(tag ?? '').trim().toLowerCase()
+  const lower = String(tag ?? '').trim().replaceAll('_', '-').toLowerCase()
   if (lower === '') return null
-  if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo' || lower.startsWith('zh-hant')) return 'zh-TW'
-  if (lower.startsWith('zh')) return 'zh'
-  const primary = lower.split('-')[0]
-  if (primary === 'en') return 'en'
-  return SUPPORTED.has(primary) ? primary : null
+  if (ZH_HANT_RE.test(lower)) return 'zh-TW'
+  if (lower === 'zh' || lower.startsWith('zh-')) return 'zh'
+  const match = PRIMARY_RE.exec(lower)
+  return match ? match[0].slice(0, 2) : null
 }
 
 export function resolveLocale(tag) {

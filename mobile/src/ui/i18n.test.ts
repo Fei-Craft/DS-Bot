@@ -5,15 +5,19 @@ import {
   dayLabel,
   ensureLang,
   getLang,
+  getLangLoadError,
   hostText,
+  isForegroundLanguageActive,
   isLangLoaded,
   localAgentHostText,
   messageClock,
   MOBILE_LANGUAGE_OPTIONS,
   normalizeMobileLangPref,
+  onLangChange,
   resolvedLang,
   resolveTargetLocale,
   selectLang,
+  setForegroundLanguageActive,
   setLang,
   SUPPORTED_LOCALES,
   t,
@@ -102,6 +106,40 @@ test('selectLang ignores stale async completions superseded by a newer selection
   assert.equal(applied, false, 'stale selectLang must report false when superseded')
   assert.equal(getLang(), 'zh', 'stale selectLang must not overwrite newer lang preference')
   assert.equal(resolvedLang(), 'zh', 'stale selectLang must not overwrite active display locale')
+})
+
+test('no-op setLang with unchanged active locale does not cancel in-flight selectLang or notify listeners', async ctx => {
+  const prev = getLang()
+  ctx.after(() => {
+    setForegroundLanguageActive(false)
+    setLang(prev)
+  })
+
+  assert.equal(isLangLoaded('de'), false)
+  setLang('en')
+  assert.equal(getLang(), 'en')
+  assert.equal(resolvedLang(), 'en')
+  assert.equal(getLangLoadError(), null)
+
+  let notifications = 0
+  const off = onLangChange(() => { notifications += 1 })
+  ctx.after(off)
+
+  const inFlight = selectLang('de')
+  // Calling setLang with the already-active language must be a no-op so it
+  // never silently cancels an in-flight selectLang.
+  setLang('en')
+  assert.equal(notifications, 0, 'no-op setLang must not notify listeners')
+
+  const applied = await inFlight
+  assert.equal(applied, true, 'no-op setLang must not cancel in-flight selectLang')
+  assert.equal(getLang(), 'de')
+  assert.equal(resolvedLang(), 'de')
+
+  setForegroundLanguageActive(true)
+  assert.equal(isForegroundLanguageActive(), true)
+  setForegroundLanguageActive(false)
+  assert.equal(isForegroundLanguageActive(), false)
 })
 
 test('mobile-only packs cover all keys with matching placeholders and zero Simplified leaks in zh-TW', async () => {

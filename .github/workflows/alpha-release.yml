@@ -853,10 +853,14 @@ jobs:
           else
             node scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
             tar -xOzf - package/client.js < "$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz" > ds-bot/client.js
+            tar -xOzf - package/src/shared/locales/zh-tw-runtime.js < "$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz" > ds-bot/src/shared/locales/zh-tw-runtime.js
+            tar -xOzf - package/src/shared/locales/zh-tw.js < "$RUNNER_TEMP/packages/ds-bot-${ALPHA_VERSION}.tgz" > ds-bot/src/shared/locales/zh-tw.js
             test -s ds-bot/client.js
+            test -s ds-bot/src/shared/locales/zh-tw-runtime.js
+            test -s ds-bot/src/shared/locales/zh-tw.js
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add ds-bot/package.json ds-bot/package-lock.json app/package.json app/package-lock.json ds-bot/src/shared/release-notes.json ds-bot/src/shared/release-notes-generated.js ds-bot/client.js
+            git add ds-bot/package.json ds-bot/package-lock.json app/package.json app/package-lock.json ds-bot/src/shared/release-notes.json ds-bot/src/shared/release-notes-generated.js ds-bot/src/shared/locales/zh-tw-runtime.js ds-bot/src/shared/locales/zh-tw.js ds-bot/client.js
             git commit -m "release: $ALPHA_TAG" -m "Alpha-Source-Sha: $DEV_SHA"
             git tag "$ALPHA_TAG" HEAD
             git push origin "refs/tags/$ALPHA_TAG"
