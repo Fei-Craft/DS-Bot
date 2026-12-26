@@ -292,24 +292,48 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: |
-            ds-bot/package-lock.json
-            link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json', 'link/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('ds-bot/package-lock.json', 'link/package-lock.json')) || '' }}
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          matrix.shard == 1 &&
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
         with:
           path: ds-bot/dev/harness/node_modules
-          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('dsh-harness-{0}-{1}-node24-{2}', runner.os, runner.arch, hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json')) || '' }}
       - name: Install DSH test harness
-        if: steps.harness-cache.outputs.cache-hit != 'true'
+        if: steps.harness-cache.outputs.cache-matched-key == ''
         run: npm run harness
       - name: Save DSH test harness
-        if: matrix.shard == 1 && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.harness-cache.outputs.cache-hit != 'true'
+        if: >-
+          matrix.shard == 1 &&
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
           path: ds-bot/dev/harness/node_modules
@@ -337,24 +361,48 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: |
-            ds-bot/package-lock.json
-            link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json', 'link/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('ds-bot/package-lock.json', 'link/package-lock.json')) || '' }}
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          needs.changes.outputs.ds_bot != 'true' &&
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
         with:
           path: ds-bot/dev/harness/node_modules
-          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('dsh-harness-{0}-{1}-node24-{2}', runner.os, runner.arch, hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json')) || '' }}
       - name: Install DSH test harness
-        if: steps.harness-cache.outputs.cache-hit != 'true'
+        if: steps.harness-cache.outputs.cache-matched-key == ''
         run: npm run harness
       - name: Save DSH test harness
-        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.harness-cache.outputs.cache-hit != 'true'
+        if: >-
+          needs.changes.outputs.ds_bot != 'true' &&
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
           path: ds-bot/dev/harness/node_modules
@@ -372,7 +420,10 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright-core install --only-shell chromium
       - name: Save Playwright Chromium
-        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.playwright-cache.outputs.cache-hit != 'true'
+        if: >-
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.playwright-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/ms-playwright
@@ -401,24 +452,48 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: |
-            ds-bot/package-lock.json
-            link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json', 'link/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('ds-bot/package-lock.json', 'link/package-lock.json')) || '' }}
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          matrix.shard == 1 &&
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
         with:
           path: ds-bot/dev/harness/node_modules
-          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('dsh-harness-{0}-{1}-node24-{2}', runner.os, runner.arch, hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json')) || '' }}
       - name: Install DSH test harness
-        if: steps.harness-cache.outputs.cache-hit != 'true'
+        if: steps.harness-cache.outputs.cache-matched-key == ''
         run: npm run harness
       - name: Save DSH test harness
-        if: matrix.shard == 1 && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.harness-cache.outputs.cache-hit != 'true'
+        if: >-
+          matrix.shard == 1 &&
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
           path: ds-bot/dev/harness/node_modules
@@ -453,12 +528,16 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ds-bot/dev/harness/node_modules
-          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('dsh-harness-{0}-{1}-node24-{2}', runner.os, runner.arch, hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json')) || '' }}
       - name: Install DSH test harness
-        if: steps.harness-cache.outputs.cache-hit != 'true'
+        if: steps.harness-cache.outputs.cache-matched-key == ''
         run: npm run harness
       - name: Save DSH test harness
-        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.harness-cache.outputs.cache-hit != 'true'
+        if: >-
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
           path: ds-bot/dev/harness/node_modules
@@ -481,24 +560,47 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: |
-            ds-bot/package-lock.json
-            link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json', 'link/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('ds-bot/package-lock.json', 'link/package-lock.json')) || '' }}
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          needs.changes.outputs.ds_bot != 'true' &&
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
         with:
           path: ds-bot/dev/harness/node_modules
-          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}dsh-harness-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('dsh-harness-{0}-{1}-node22-{2}', runner.os, runner.arch, hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json')) || '' }}
       - name: Install DSH test harness
-        if: steps.harness-cache.outputs.cache-hit != 'true'
+        if: steps.harness-cache.outputs.cache-matched-key == ''
         run: npm run harness
       - name: Save DSH test harness
-        if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.harness-cache.outputs.cache-hit != 'true'
+        if: >-
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.harness-cache.outputs.cache-matched-key == ''
         uses: actions/cache/save@v4
         with:
           path: ds-bot/dev/harness/node_modules
@@ -607,30 +709,56 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('app/package-lock.json')) || '' }}
       # The UI build and unit tests start no Electron binary.
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Check desktop selectors
         run: node ../scripts/check-desktop-selectors.mjs
       - name: Build desktop UI bundle
         run: npm run build
       - run: npm test
+      - name: Restore ds-bot npm cache for cross-package guards
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache-ds-bot
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json', 'link/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('ds-bot/package-lock.json', 'link/package-lock.json')) || '' }}
       - name: Install ds-bot deps for cross-package guards
         if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
         working-directory: ds-bot
         run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache-ds-bot
       - name: Restore DSH test harness for desktop hook lint
         if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
         id: harness-cache
         uses: actions/cache/restore@v4
         with:
           path: ds-bot/dev/harness/node_modules
-          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('dsh-harness-{0}-{1}-node24-{2}', runner.os, runner.arch, hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json')) || '' }}
       - name: Install DSH test harness for desktop hook lint
-        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '') && steps.harness-cache.outputs.cache-hit != 'true'
+        if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '') && steps.harness-cache.outputs.cache-matched-key == ''
         working-directory: ds-bot
         run: npm run harness
       - name: Run desktop hook lint and cross-package guards
@@ -660,11 +788,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('app/package-lock.json')) || '' }}
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Build desktop UI bundle
         run: npm run build
       - run: npm test
@@ -686,14 +830,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: |
-            mobile/package-lock.json
-            link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json', 'link/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('mobile/package-lock.json', 'link/package-lock.json')) || '' }}
       # The app type-checks the shared code in ../link, which has its own packages.
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
       - run: npm test
 
@@ -714,9 +875,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
-          cache-dependency-path: link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && 'dev-' || '' }}npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('link/package-lock.json') }}
+          restore-keys: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == ''))) && format('npm-cache-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('link/package-lock.json')) || '' }}
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.event.inputs.ref == '')) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
       - run: npm test
 

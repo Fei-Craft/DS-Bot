@@ -243,15 +243,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            ds-bot/package-lock.json
-            link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json', 'link/package-lock.json') }}
 
       # The tests rebuild link.js from ../link and run its Relay Server, which have their own packages.
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Restore DSH test harness
         id: harness-cache
         uses: actions/cache/restore@v4
@@ -262,7 +274,7 @@ jobs:
         if: steps.harness-cache.outputs.cache-hit != 'true'
         run: npm run harness
       - name: Save DSH test harness
-        if: github.event_name != 'release' && steps.harness-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.harness-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ds-bot/dev/harness/node_modules
@@ -339,8 +351,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
       - name: Name the download cache
         id: downloads-key
         env:
@@ -363,6 +379,13 @@ jobs:
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
@@ -372,13 +395,13 @@ jobs:
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && steps.downloads.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -420,8 +443,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
       - name: Name the download cache
         id: downloads-key
         env:
@@ -444,6 +471,13 @@ jobs:
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
@@ -456,13 +490,13 @@ jobs:
           # Standard Deflate level 5 cuts macOS zip time substantially with ~1% size difference.
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && steps.downloads.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -501,8 +535,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
       - name: Name the download cache
         id: downloads-key
         env:
@@ -525,6 +563,13 @@ jobs:
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
@@ -536,13 +581,13 @@ jobs:
         env:
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && steps.downloads.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -578,8 +623,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
       - name: Name the download cache
         id: downloads-key
         env:
@@ -602,6 +651,13 @@ jobs:
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
@@ -611,13 +667,13 @@ jobs:
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
       - name: Save the locked runtime archives
-        if: github.event_name != 'release' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: app/build/runtime-cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
       - name: Save Electron and the build tools
-        if: github.event_name != 'release' && steps.downloads.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -667,16 +723,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            mobile/package-lock.json
-            link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json', 'link/package-lock.json') }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
       - run: npm ci --no-fund --no-audit --prefix ../link
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
       - run: npm test
       - run: npx expo prebuild --platform android --no-install
@@ -725,7 +793,7 @@ jobs:
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/DS-Bot-$version-android.apk"
       - name: Save Android C++ ccache
-        if: github.event_name != 'release' && steps.ccache.outputs.cache-hit != 'true'
+        if: github.event_name != 'release' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.ccache

@@ -288,10 +288,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            ds-bot/package-lock.json
-            link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: dev-npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json', 'link/package-lock.json') }}
+          restore-keys: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json', 'link/package-lock.json') }}
       - name: Download Alpha release notes draft
         uses: actions/download-artifact@v4
         with:
@@ -303,7 +306,20 @@ jobs:
         run: node ../scripts/alpha-version.mjs stamp "$ALPHA_VERSION" --notes-entry "$RUNNER_TEMP/notes/alpha-notes-entry.json"
       - name: Install the phone link's packages
         run: npm ci --no-fund --no-audit --prefix ../link
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Rebuild plugin client bundle for Alpha release notes
         run: node scripts/build-client.mjs
       - name: Restore DSH test harness
@@ -311,10 +327,20 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ds-bot/dev/harness/node_modules
-          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          key: dev-dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+          restore-keys: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
       - name: Install DSH test harness
-        if: steps.harness-cache.outputs.cache-hit != 'true'
+        if: steps.harness-cache.outputs.cache-matched-key == ''
         run: npm run harness
+      - name: Save DSH test harness
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.harness-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - run: npm test
       - run: npm run lint
       - name: Pack plugin tarball
@@ -344,8 +370,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: dev-npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
       - name: Download Alpha release notes draft
         uses: actions/download-artifact@v4
         with:
@@ -382,19 +413,54 @@ jobs:
           path: |
             ~/AppData/Local/electron/Cache
             ~/AppData/Local/electron-builder/Cache
-          key: ${{ steps.downloads-key.outputs.key }}
-          restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+          key: dev-${{ steps.downloads-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.downloads-key.outputs.key }}
+            dev-${{ steps.downloads-key.outputs.prefix }}
+            ${{ steps.downloads-key.outputs.prefix }}
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
         uses: actions/cache/restore@v4
         with:
           path: app/build/runtime-cache
-          key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+          key: dev-runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+          restore-keys: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
+      - name: Save the locked runtime archives
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.runtime-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: app/build/runtime-cache
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+      - name: Save Electron and the build tools
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.downloads.outputs.cache-hit != 'true' &&
+          steps.downloads.outputs.cache-matched-key != steps.downloads-key.outputs.key
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Check the packaged app
         run: node scripts/check-packed.mjs
       - name: Verify Alpha update metadata
@@ -430,8 +496,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: dev-npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
       - name: Download Alpha release notes draft
         uses: actions/download-artifact@v4
         with:
@@ -468,21 +539,56 @@ jobs:
           path: |
             ~/Library/Caches/electron
             ~/Library/Caches/electron-builder
-          key: ${{ steps.downloads-key.outputs.key }}
-          restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+          key: dev-${{ steps.downloads-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.downloads-key.outputs.key }}
+            dev-${{ steps.downloads-key.outputs.prefix }}
+            ${{ steps.downloads-key.outputs.prefix }}
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
         uses: actions/cache/restore@v4
         with:
           path: app/build/runtime-cache
-          key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+          key: dev-runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+          restore-keys: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
         env:
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
+      - name: Save the locked runtime archives
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.runtime-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: app/build/runtime-cache
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+      - name: Save Electron and the build tools
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.downloads.outputs.cache-hit != 'true' &&
+          steps.downloads.outputs.cache-matched-key != steps.downloads-key.outputs.key
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Check packaged binary architecture
         run: |
           exe="dist-pack/mac-arm64/DS Bot.app/Contents/MacOS/DS Bot"
@@ -515,8 +621,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: dev-npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
       - name: Download Alpha release notes draft
         uses: actions/download-artifact@v4
         with:
@@ -553,21 +664,56 @@ jobs:
           path: |
             ~/Library/Caches/electron
             ~/Library/Caches/electron-builder
-          key: ${{ steps.downloads-key.outputs.key }}
-          restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+          key: dev-${{ steps.downloads-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.downloads-key.outputs.key }}
+            dev-${{ steps.downloads-key.outputs.prefix }}
+            ${{ steps.downloads-key.outputs.prefix }}
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
         uses: actions/cache/restore@v4
         with:
           path: app/build/runtime-cache
-          key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+          key: dev-runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+          restore-keys: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
         env:
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
+      - name: Save the locked runtime archives
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.runtime-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: app/build/runtime-cache
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+      - name: Save Electron and the build tools
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.downloads.outputs.cache-hit != 'true' &&
+          steps.downloads.outputs.cache-matched-key != steps.downloads-key.outputs.key
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Check packaged binary architecture
         run: |
           exe="dist-pack/mac/DS Bot.app/Contents/MacOS/DS Bot"
@@ -600,8 +746,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: dev-npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
       - name: Download Alpha release notes draft
         uses: actions/download-artifact@v4
         with:
@@ -638,19 +789,54 @@ jobs:
           path: |
             ~/.cache/electron
             ~/.cache/electron-builder
-          key: ${{ steps.downloads-key.outputs.key }}
-          restore-keys: ${{ steps.downloads-key.outputs.prefix }}
+          key: dev-${{ steps.downloads-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.downloads-key.outputs.key }}
+            dev-${{ steps.downloads-key.outputs.prefix }}
+            ${{ steps.downloads-key.outputs.prefix }}
       - run: npm ci --no-fund --no-audit
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node scripts/seed-electron-checksums.mjs
       - name: Restore the locked runtime archives
         id: runtime-cache
         uses: actions/cache/restore@v4
         with:
           path: app/build/runtime-cache
-          key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+          key: dev-runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
+          restore-keys: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
       - run: npm run dist
+      - name: Save the locked runtime archives
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.runtime-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: app/build/runtime-cache
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
+      - name: Save Electron and the build tools
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.downloads.outputs.cache-hit != 'true' &&
+          steps.downloads.outputs.cache-matched-key != steps.downloads-key.outputs.key
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
       - name: Check the packaged app
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -688,10 +874,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: |
-            mobile/package-lock.json
-            link/package-lock.json
+      - name: Restore npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: dev-npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json', 'link/package-lock.json') }}
+          restore-keys: npm-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json', 'link/package-lock.json') }}
       - name: Download Alpha release notes draft
         uses: actions/download-artifact@v4
         with:
@@ -706,7 +895,20 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: npm ci --no-fund --no-audit --prefix ../link
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
       - run: npm ci --no-fund --no-audit
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
+      - name: Save npm cache
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.npm-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
       - run: npm test
       - run: npx expo prebuild --platform android --no-install
@@ -721,8 +923,11 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.ccache
-          key: android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/plugins/**', '.github/gradle/ccache.init.gradle') }}
-          restore-keys: android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-
+          key: dev-android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/plugins/**', '.github/gradle/ccache.init.gradle') }}
+          restore-keys: |
+            android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/plugins/**', '.github/gradle/ccache.init.gradle') }}
+            dev-android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-
+            android-ccache-v2-${{ runner.os }}-${{ runner.arch }}-
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
@@ -751,6 +956,16 @@ jobs:
           version="$(node -p "require('../ds-bot/package.json').version")"
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/DS-Bot-$version-android.apk"
+      - name: Save Android C++ ccache
+        if: >-
+          (github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'))) &&
+          steps.ccache.outputs.cache-hit != 'true' &&
+          steps.ccache.outputs.cache-matched-key != format('android-ccache-v2-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/plugins/**', '.github/gradle/ccache.init.gradle'))
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Check the signature
         run: |
           if unzip -l dist/DS-Bot-*-android.apk | grep -Eq 'lib/(x86|x86_64)/'; then
