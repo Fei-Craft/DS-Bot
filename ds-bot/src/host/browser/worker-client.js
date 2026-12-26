@@ -128,6 +128,8 @@ export async function openIsolatedBotBrowser({
   subscribeHolds,
   onActivity,
   uploadRoots,
+  resolveCredential,
+  vaultHintForOrigin,
   logger,
   workerEntry = WORKER_ENTRY,
   forkImpl = fork,
@@ -438,6 +440,18 @@ export async function openIsolatedBotBrowser({
           } else if (name === 'resume') {
             const msg = performResume(args[0])
             value = { message: msg }
+          } else if (name === 'resolveCredential') {
+            const callEntry = pending.get(callId)
+            if (callEntry?.abortError) throw callEntry.abortError
+            if (typeof resolveCredential !== 'function') {
+              value = { ok: false, code: 'unavailable', message: 'Account vault is unavailable.' }
+            } else {
+              cbAbort = new AbortController()
+              pendingCbAborts.set(cbId, { callId, controller: cbAbort })
+              value = await resolveCredential(args[0], cbAbort.signal)
+            }
+          } else if (name === 'vaultHintForOrigin') {
+            value = typeof vaultHintForOrigin === 'function' ? await vaultHintForOrigin(args[0]) : null
           } else {
             throw new Error(`Unknown browser worker callback: ${String(name)}`)
           }
@@ -490,6 +504,8 @@ export async function openIsolatedBotBrowser({
           hasDownloadDirFn: typeof downloadDir === 'function',
           staticDownloadDir: typeof downloadDir === 'string' ? downloadDir : undefined,
           hasUploadRootsFn: typeof uploadRoots === 'function',
+          hasResolveCredential: typeof resolveCredential === 'function',
+          hasVaultHintForOrigin: typeof vaultHintForOrigin === 'function',
           hasGetHold: typeof getHold === 'function',
           initialHold: getHold?.() ?? null,
           hasOnActivity: typeof onActivity === 'function',
@@ -639,6 +655,9 @@ export async function openIsolatedBotBrowser({
     clickWithOptions: (ref, options) => rpc('clickWithOptions', [ref, options]),
     type: (ref, text, submit = false) => rpc('type', [ref, text, submit]),
     fill: (ref, text) => rpc('fill', [ref, text]),
+    fillCredential: (ref, credential, submit = false, signal) => rpc('fillCredential', [ref, credential, submit], { signal }),
+    captureTotp: (options = {}) => rpc('captureTotp', [options]),
+    captureRecovery: (options = {}) => rpc('captureRecovery', [options]),
     select: (ref, values) => rpc('select', [ref, values]),
     press: key => rpc('press', [key]),
     upload: (ref, paths) => rpc('upload', [ref, paths]),

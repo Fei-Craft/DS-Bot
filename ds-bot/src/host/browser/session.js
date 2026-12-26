@@ -10,6 +10,25 @@ import { resolveBrowserLaunch } from './executable.js'
 import { gateScope } from './gate.js'
 import { createBrowserGuardProxy, detectOsSystemProxy, hasEnvProxy } from './proxy.js'
 import { runIsolatedScript } from './script-runner.js'
+import { decodeQrFromImageBuffer } from './qr-decode.js'
+import {
+  SECRET_MASK_CSS,
+  extractRecoveryCodesFromText,
+  extractTotpFromText,
+  formatVaultHint,
+  inspectCredentialTarget,
+  inspectElementFrameOrigin,
+  inspectRecoveryElement,
+  inspectTotpElement,
+  normalizeCredentialArg,
+  parseHttpOrigin,
+  parseOtpauthTotpUri,
+  parseScriptTypeArgs,
+  scanPageForRecovery,
+  scanPageForTotp,
+  scrubSecretError,
+  scrubSecretText,
+} from './credential-helpers.js'
 
 // Login cookies are the session's only state: writing them in place would leave a
 // truncated or empty file behind when the process dies mid-write, so the write goes to
@@ -434,7 +453,13 @@ function inspectWriteTarget(el, { url, mode, active = false }) {
     for (const input of Array.from(form?.elements ?? [])) {
       const type = String(input.type ?? '').toLowerCase()
       const name = input.name || input.getAttribute?.('aria-label') || input.id || type
-      if (type === 'password' || /token|secret|password|authorization|api.?key/i.test(name)) {
+      const ac = String(input.getAttribute?.('autocomplete') ?? '').toLowerCase()
+      if (
+        type === 'password'
+        || input.hasAttribute?.('data-dsbot-blind-secret')
+        || /\b(?:current-password|new-password)\b/.test(ac)
+        || /token|secret|password|authorization|api.?key/i.test(name)
+      ) {
         continue
       }
       if (type === 'hidden') continue
@@ -643,9 +668,9 @@ async function installNavigationGuard(context, dnsLookup) {
 }
 
 /**
- * @param {{ botId: string, profileRoot: string, headless?: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, downloadDir?: string | (() => Promise<string | undefined>), uploadRoots?: () => Promise<string[]>, connect?: (botId: string) => Promise<string>, getHold?: () => any, onHold?: (hold: any) => void, onActivity?: () => void, dnsLookup?: Function, detectSystemProxy?: () => Promise<any>, upstreamResolver?: (url: string) => Promise<string | null> }} options
+ * @param {{ botId: string, profileRoot: string, headless?: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, downloadDir?: string | (() => Promise<string | undefined>), uploadRoots?: () => Promise<string[]>, resolveCredential?: (req: { accountId: string, field: string, pageOrigin: string, frameOrigin: string }, signal?: AbortSignal) => Promise<any>, vaultHintForOrigin?: (origin: string) => Promise<any>, connect?: (botId: string) => Promise<string>, getHold?: () => any, onHold?: (hold: any) => void, onActivity?: () => void, dnsLookup?: Function, detectSystemProxy?: () => Promise<any>, upstreamResolver?: (url: string) => Promise<string | null> }} options
  */
-export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver, signal }) {
+export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, resolveCredential, vaultHintForOrigin, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver, signal }) {
   const getDownloadDir = typeof downloadDir === 'function' ? downloadDir : async () => downloadDir
   const userDataDir = join(profileRoot, botId)
   if (signal?.aborted) throw new Error('The browser startup was aborted.')
@@ -750,7 +775,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
       }
     }
     assertAlive()
-    const session = createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, headless: launchHeadless, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, disposeGuard, dnsLookup })
+    const session = createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, headless: launchHeadless, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, resolveCredential, vaultHintForOrigin, disposeGuard, dnsLookup })
     detachEarlyClose()
     return session
   } catch (error) {
@@ -763,11 +788,12 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
   }
 }
 
-export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, headless = true, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, disposeGuard, dnsLookup }) {
+export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, headless = true, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, resolveCredential, vaultHintForOrigin, disposeGuard, dnsLookup }) {
   const pages = new Set()
   const unknownByOrigin = new Map()
   const unknownPageOrigins = new WeakMap()
   const crashedPages = new WeakSet()
+  const secretMaskedPages = new WeakSet()
   const downloadNotices = new WeakMap()
   const snapshotRefs = new WeakMap()
   const snapshotRefUrls = new WeakMap()
@@ -1003,7 +1029,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         if (text.toLowerCase().includes(lower)) matched = true
       }
       if (!matched) {
-        const snap = await bounded(target.ariaSnapshot({ mode: 'ai' })).catch(() => '')
+        const snap = await withMaskedAriaInputs(target, () => bounded(target.ariaSnapshot({ mode: 'ai' }))).catch(() => '')
         if (snap.toLowerCase().includes(lower)) matched = true
       }
       if (matched) return
@@ -1039,17 +1065,24 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       if (signal?.aborted) throw (signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser script was aborted.')))
     }
     const searchQuery = typeof query === 'string' ? query.trim() : ''
-    const [title, rawYaml, openTabs, scrollInfo] = await Promise.all([
+    const [title, rawYaml, openTabs, pageMeta] = await Promise.all([
       target.title().catch(() => ''),
-      target.ariaSnapshot({ mode: 'ai' }),
+      withMaskedAriaInputs(target, () => target.ariaSnapshot({ mode: 'ai' })),
       tabs(),
       typeof target.evaluate === 'function'
         ? bounded(target.evaluate(() => ({
           y: Math.round(window.scrollY || 0),
           maxY: Math.max(0, Math.round((document.documentElement?.scrollHeight || 0) - (window.innerHeight || 0))),
+          hasPasswordField: Boolean(
+            document.querySelector('input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"]'),
+          ),
+          hasOtpField: Boolean(
+            document.querySelector('input[autocomplete~="one-time-code"], input[name*="totp" i], input[name*="otp" i], input[name*="2fa" i], input[id*="totp" i], input[id*="otp" i], input[id*="2fa" i], a[href^="otpauth://totp/"]'),
+          ),
         }))).catch(() => null)
         : Promise.resolve(null),
     ])
+    const scrollInfo = pageMeta
     const yaml = compactAriaSnapshot(rawYaml, { truncateUrls: !searchQuery && rawYaml.length > 20_000 })
     const currentUrl = target.url()
     const lines = [
@@ -1147,6 +1180,40 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     if (observe) {
       const unknown = unknownByOrigin.get(originOf(target))
       if (unknown) unknown.observed = true
+    }
+    if (typeof vaultHintForOrigin === 'function' && !searchQuery && requestedStart === 0) {
+      const pageOrigin = parseHttpOrigin(currentUrl)
+      if (pageOrigin) {
+        let hasPasswordField = Boolean(pageMeta?.hasPasswordField)
+        let hasOtpField = Boolean(pageMeta?.hasOtpField)
+        if (!hasPasswordField && !hasOtpField && typeof target.frames === 'function') {
+          const extraFrames = target.frames().slice(1, 6)
+          if (extraFrames.length > 0) {
+            const frameFlags = await Promise.all(extraFrames.map(frame => (
+              typeof frame?.evaluate === 'function'
+                ? bounded(frame.evaluate(() => ({
+                  pw: Boolean(document.querySelector('input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"]')),
+                  otp: Boolean(document.querySelector('input[autocomplete~="one-time-code"], input[name*="totp" i], input[name*="otp" i], input[name*="2fa" i], a[href^="otpauth://totp/"]')),
+                }))).catch(() => null)
+                : Promise.resolve(null)
+            )))
+            for (const flags of frameFlags) {
+              if (flags?.pw) hasPasswordField = true
+              if (flags?.otp) hasOtpField = true
+            }
+          }
+        }
+        const matchedAccounts = await vaultHintForOrigin(pageOrigin).catch(() => null)
+        if (Array.isArray(matchedAccounts)) {
+          const hint = formatVaultHint({
+            origin: pageOrigin,
+            accounts: matchedAccounts,
+            hasPasswordField,
+            hasOtpField,
+          })
+          if (hint) lines.push('', hint)
+        }
+      }
     }
     return lines.join('\n')
   }
@@ -1779,15 +1846,263 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     }, { target, waitForDownload, resolvedAt: () => resolvedAt })
   }
 
+  function framesOf(target) {
+    if (typeof target?.frames === 'function') {
+      try {
+        const list = target.frames()
+        if (Array.isArray(list) && list.length > 0) return list
+      } catch {}
+    }
+    return target ? [target] : []
+  }
+
+  // Layer 3 text defense: Playwright's ariaSnapshot({ mode: 'ai' }) reads input.value
+  // directly (even for type="password" and when a "show password" eye icon switches type
+  // to "text"). Once a page has received a blind secret fill, temporarily replace masked
+  // input values with fixed-length bullets via the native prototype setter (zero DOM events,
+  // zero globals via JSHandle closure) during ariaSnapshot and restore synchronously in finally.
+  async function withMaskedAriaInputs(target, fn) {
+    if (!target || !secretMaskedPages.has(target)) return fn()
+    const frames = framesOf(target)
+    const handles = []
+    const fallbackFrames = []
+    const token = randomUUID()
+    await Promise.all(frames.map(async frame => {
+      if (typeof frame?.evaluateHandle === 'function') {
+        const handle = await bounded(frame.evaluateHandle(() => {
+          const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+          if (!desc?.get || !desc?.set) return null
+          const selector = [
+            '[data-dsbot-blind-secret="1"]',
+            'input[type="password"]',
+            'input[autocomplete~="current-password"]',
+            'input[autocomplete~="new-password"]',
+            'input[type="text"][name*="pass" i]',
+            'input[type="text"][id*="pass" i]',
+            'input[type="text"][aria-label*="pass" i]',
+            'input[type="text"][placeholder*="pass" i]',
+            'input[type="text"][aria-label*="密码"]',
+            'input[type="text"][placeholder*="密码"]',
+          ].join(',')
+          const saved = []
+          for (const el of document.querySelectorAll(selector)) {
+            if (String(el.tagName || '').toLowerCase() !== 'input') continue
+            const val = desc.get.call(el)
+            const origVt = el.hasAttribute('aria-valuetext') ? el.getAttribute('aria-valuetext') : null
+            if (!val && origVt === null) continue
+            let ss = null
+            let se = null
+            try { ss = el.selectionStart; se = el.selectionEnd } catch {}
+            saved.push([el, val, ss, se, origVt])
+            if (val) desc.set.call(el, '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022')
+            if (origVt !== null) el.removeAttribute('aria-valuetext')
+          }
+          return () => {
+            for (const [el, val, ss, se, origVt] of saved) {
+              try {
+                if (val) desc.set.call(el, val)
+                if (origVt !== null) el.setAttribute('aria-valuetext', origVt)
+                if (document.activeElement === el && ss !== null && se !== null) {
+                  el.setSelectionRange(ss, se)
+                }
+              } catch {}
+            }
+          }
+        })).catch(() => null)
+        if (handle) handles.push(handle)
+        return
+      }
+      if (typeof frame?.evaluate === 'function') {
+        fallbackFrames.push(frame)
+        await bounded(frame.evaluate(tok => {
+          const selector = [
+            '[data-dsbot-blind-secret="1"]',
+            'input[autocomplete~="current-password"]',
+            'input[autocomplete~="new-password"]',
+          ].join(',')
+          for (const el of document.querySelectorAll(selector)) {
+            if (String(el.tagName || '').toLowerCase() !== 'input') continue
+            if (el.type !== 'password') {
+              el.setAttribute('data-dsbot-aria-tok', tok)
+              el.setAttribute('data-dsbot-aria-orig-type', el.getAttribute('type') ?? '')
+              el.type = 'password'
+            }
+          }
+        }, token)).catch(() => {})
+      }
+    }))
+    try {
+      return await fn()
+    } finally {
+      await Promise.all([
+        ...handles.map(async handle => {
+          try { await bounded(handle.evaluate(restore => { if (typeof restore === 'function') restore() })) } catch {}
+          try { await handle.dispose?.() } catch {}
+        }),
+        ...fallbackFrames.map(frame => bounded(frame.evaluate(tok => {
+          for (const el of document.querySelectorAll(`[data-dsbot-aria-tok="${tok}"]`)) {
+            if (el.hasAttribute('data-dsbot-aria-orig-type')) {
+              const orig = el.getAttribute('data-dsbot-aria-orig-type')
+              if (orig) el.setAttribute('type', orig)
+              else el.removeAttribute('type')
+              el.removeAttribute('data-dsbot-aria-orig-type')
+            }
+            el.removeAttribute('data-dsbot-aria-tok')
+          }
+        }, token)).catch(() => {})),
+      ])
+    }
+  }
+
+  // Layer 3 visual defense: temporarily apply CSS blur/masking to password & blind-filled
+  // inputs across all frames before browser_screenshot captures pixels.
+  async function withMaskedScreenshotCss(target, fn) {
+    if (!target || !secretMaskedPages.has(target)) return fn()
+    const frames = framesOf(target).filter(f => typeof f?.evaluate === 'function')
+    const styleId = `dsbot-shot-mask-${randomUUID()}`
+    await Promise.all(frames.map(frame => bounded(frame.evaluate(({ id, css }) => {
+      try { window.getSelection?.()?.removeAllRanges?.() } catch {}
+      const style = document.createElement('style')
+      style.id = id
+      style.setAttribute('data-dsbot-shot-mask', '1')
+      style.textContent = css
+      ;(document.head || document.documentElement || document.body)?.appendChild(style)
+    }, { id: styleId, css: SECRET_MASK_CSS })).catch(() => {})))
+    try {
+      return await fn()
+    } finally {
+      await Promise.all(frames.map(frame => bounded(frame.evaluate(id => {
+        document.getElementById(id)?.remove()
+      }, styleId)).catch(() => {})))
+    }
+  }
+
   async function shot() {
     ready()
     const target = activePage()
     if (!target) throw new Error('The browser has no open tabs.')
-    const image = await target.screenshot({ type: 'jpeg', quality: 32 })
+    const image = await withMaskedScreenshotCss(target, () => target.screenshot({ type: 'jpeg', quality: 32 }))
     if (image.length > 180_000) return { text: `Screenshot of ${target.url()} was too large to attach.` }
     const encoded = image.toString('base64')
     if (inScriptDepth > 0) lastImage = encoded
     return { text: `Screenshot of ${target.url()}.`, image: encoded }
+  }
+
+  // Shared Layer 1 origin + ancestor frame chain + opaque-document guard for targeted
+  // captureTotp({ ref }) / captureRecovery({ ref }) (prevents cross-origin iframe injection).
+  async function verifySameOriginFrameTarget(target, locator, reference, actionLabel) {
+    const pageOrigin = parseHttpOrigin(target.url())
+    if (!pageOrigin) {
+      throw new Error(`Refused to ${actionLabel} on a non-HTTP(S) page.`)
+    }
+    let ownerFrame = null
+    if (typeof locator.elementHandle === 'function') {
+      const handle = await bounded(locator.elementHandle({ timeout: actionTimeout }))
+      if (!handle) throw missingRef(reference)
+      try {
+        ownerFrame = typeof handle.ownerFrame === 'function' ? await handle.ownerFrame() : null
+      } finally {
+        await handle.dispose?.().catch(() => {})
+      }
+      if (ownerFrame) {
+        for (let frame = ownerFrame; frame; frame = frame.parentFrame?.()) {
+          const ancestorOrigin = parseHttpOrigin(frame.url?.())
+          if (!ancestorOrigin || ancestorOrigin !== pageOrigin) {
+            throw new Error(`Refused to ${actionLabel} from a cross-origin or non-HTTP(S) iframe.`)
+          }
+        }
+      }
+    }
+    const frameMeta = await bounded(locator.evaluate(inspectElementFrameOrigin)).catch(() => null)
+    if (frameMeta?.docOrigin === 'null') {
+      throw new Error(`Refused to ${actionLabel} from a sandboxed or opaque-origin frame.`)
+    }
+    const frameUrl = ownerFrame?.url?.() || frameMeta?.docUrl || frameMeta?.docOrigin || target.url()
+    const frameOrigin = parseHttpOrigin(frameUrl)
+    if (!frameOrigin || frameOrigin !== pageOrigin) {
+      throw new Error(`Refused to ${actionLabel} from a cross-origin or non-HTTP(S) iframe.`)
+    }
+    if (frameMeta?.docOrigin && frameMeta.docOrigin !== pageOrigin) {
+      throw new Error(`Refused to ${actionLabel} because the frame document origin does not match the page origin.`)
+    }
+    return { pageOrigin, frameOrigin }
+  }
+
+  // Return accessible same-origin non-sandboxed frames whose full ancestor chain matches pageOrigin.
+  async function sameOriginCaptureFrames(target, pageOrigin) {
+    const candidates = framesOf(target).filter(frame => {
+      if (typeof frame?.evaluate !== 'function') return false
+      if (frame === target) return true
+      for (let anc = frame; anc; anc = anc.parentFrame?.()) {
+        if (parseHttpOrigin(anc.url?.()) !== pageOrigin) return false
+      }
+      return true
+    })
+    const verified = []
+    for (const frame of candidates) {
+      const liveOrigin = await bounded(frame.evaluate(() => (
+        typeof window !== 'undefined' && typeof window.origin === 'string' ? window.origin : ''
+      ))).catch(() => null)
+      if (liveOrigin === 'null' || (liveOrigin && liveOrigin !== pageOrigin)) continue
+      verified.push(frame)
+    }
+    return verified
+  }
+
+  // Shared Layer 1 + Layer 2 + Layer 5 verifier used both BEFORE and AFTER single-shot Host RPC
+  // to eliminate TOCTOU navigation or input-type mutation races.
+  async function inspectAndVerifyCredentialTarget(target, locator, reference, field, expectedNonce) {
+    const pageOrigin = parseHttpOrigin(target.url())
+    if (!pageOrigin) {
+      throw new Error('Refused to fill credential on a non-HTTP(S) page.')
+    }
+    let ownerFrame = null
+    if (typeof locator.elementHandle === 'function') {
+      const handle = await bounded(locator.elementHandle({ timeout: actionTimeout }))
+      if (!handle) throw missingRef(reference)
+      try {
+        ownerFrame = typeof handle.ownerFrame === 'function' ? await handle.ownerFrame() : null
+      } finally {
+        await handle.dispose?.().catch(() => {})
+      }
+      if (ownerFrame) {
+        // Walk the entire ancestor chain to block cross-origin iframes and A->B->A sandwich framing.
+        for (let frame = ownerFrame; frame; frame = frame.parentFrame?.()) {
+          const ancestorOrigin = parseHttpOrigin(frame.url?.())
+          if (!ancestorOrigin || ancestorOrigin !== pageOrigin) {
+            throw new Error('Refused to fill credential into a cross-origin or non-HTTP(S) iframe.')
+          }
+        }
+      }
+    }
+    const [paymentField, domCheck] = await Promise.all([
+      bounded(locator.evaluate(inspectPaymentElement)),
+      bounded(locator.evaluate(inspectCredentialTarget, { field })),
+    ])
+    if (paymentField) {
+      throw new Error('Payment details are entered by the user. Call browser_handoff with reason "payment". Nothing was typed.')
+    }
+    if (!domCheck || domCheck.ok !== true) {
+      throw new Error(domCheck?.reason || 'Target element is not valid for this credential field.')
+    }
+    if (domCheck.docOrigin === 'null') {
+      throw new Error('Refused to fill credential into a sandboxed or opaque-origin frame.')
+    }
+    const frameUrl = ownerFrame?.url?.() || domCheck.docUrl || domCheck.docOrigin || target.url()
+    const frameOrigin = parseHttpOrigin(frameUrl)
+    if (!frameOrigin || frameOrigin !== pageOrigin) {
+      throw new Error('Refused to fill credential into a cross-origin or non-HTTP(S) iframe.')
+    }
+    if (domCheck.docOrigin && domCheck.docOrigin !== pageOrigin) {
+      throw new Error('Refused to fill credential because the frame document origin does not match the page origin.')
+    }
+    if (expectedNonce !== undefined) {
+      const currentNonce = await bounded(locator.evaluate(el => el?.getAttribute?.('data-dsbot-cred-nonce') ?? null)).catch(() => null)
+      if (currentNonce !== expectedNonce) {
+        throw new Error('The target field changed before the credential could be filled. Inspect the page and retry.')
+      }
+    }
+    return { pageOrigin, frameOrigin }
   }
 
   return {
@@ -2006,6 +2321,248 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     async fill(ref, text) {
       return this.type(ref, text)
     },
+    async fillCredential(ref, credential, submit = false, signal) {
+      ready()
+      const { accountId, field } = normalizeCredentialArg(credential)
+      if (typeof resolveCredential !== 'function') {
+        throw new Error('Account vault is unavailable in this browser session.')
+      }
+      const { target, locator, ref: reference } = await refLocator(ref)
+      // Layers 1, 2, 5 MUST pass BEFORE asking Host for the single-shot secret.
+      const { pageOrigin, frameOrigin } = await inspectAndVerifyCredentialTarget(target, locator, reference, field)
+      const fillNonce = randomUUID()
+      const nonceStamped = await bounded(locator.evaluate((el, nonce) => {
+        if (!el?.setAttribute) return false
+        el.setAttribute('data-dsbot-cred-nonce', nonce)
+        return el.getAttribute('data-dsbot-cred-nonce') === nonce
+      }, fillNonce)).catch(() => false)
+
+      let resolved
+      try {
+        resolved = await resolveCredential({ accountId, field, pageOrigin, frameOrigin }, signal)
+      } catch (error) {
+        await bounded(locator.evaluate((el, nonce) => {
+          if (el?.getAttribute?.('data-dsbot-cred-nonce') === nonce) el.removeAttribute('data-dsbot-cred-nonce')
+        }, fillNonce)).catch(() => {})
+        throw error
+      }
+      if (!resolved || resolved.ok !== true || typeof resolved.value !== 'string') {
+        await bounded(locator.evaluate((el, nonce) => {
+          if (el?.getAttribute?.('data-dsbot-cred-nonce') === nonce) el.removeAttribute('data-dsbot-cred-nonce')
+        }, fillNonce)).catch(() => {})
+        throw new Error(resolved?.message || 'Could not resolve credential from the account vault.')
+      }
+
+      let secretValue = resolved.value
+      const isSensitiveSecret = field === 'password' || field === 'recovery_code'
+      const scrub = value => {
+        if (!isSensitiveSecret) return value
+        if (typeof value === 'string') return scrubSecretText(value, secretValue)
+        if (value && typeof value.text === 'string') return { ...value, text: scrubSecretText(value.text, secretValue) }
+        return value
+      }
+      try {
+        ready()
+        // Post-RPC TOCTOU re-check: abort without filling if page origin, frame, or element mutated.
+        const post = await inspectAndVerifyCredentialTarget(target, locator, reference, field, nonceStamped ? fillNonce : undefined)
+        if (post.pageOrigin !== pageOrigin || post.frameOrigin !== frameOrigin) {
+          throw new Error('The page origin changed before the credential could be filled. Inspect the page and retry.')
+        }
+        await bounded(locator.evaluate((el, { nonce, markSecret }) => {
+          if (el?.getAttribute?.('data-dsbot-cred-nonce') === nonce) el.removeAttribute('data-dsbot-cred-nonce')
+          if (markSecret) el?.setAttribute?.('data-dsbot-blind-secret', '1')
+        }, { nonce: fillNonce, markSecret: isSensitiveSecret })).catch(() => {})
+        if (isSensitiveSecret) secretMaskedPages.add(target)
+
+        const result = await captureAction(async () => {
+          try {
+            await locator.fill(secretValue, { timeout: actionTimeout })
+          } catch (error) {
+            throw scrubSecretError(compactPlaywrightError(error), secretValue)
+          }
+          if (submit) {
+            const inspectSubmit = async () => {
+              const [direct, focused, differentSubmitForm] = await Promise.all([
+                bounded(locator.evaluate(inspectWriteTarget, { url: target.url(), mode: 'submit' })),
+                focusedAction(target),
+                bounded(locator.evaluate(el => {
+                  const active = el?.ownerDocument?.activeElement
+                  if (!active || active === el) return false
+                  const formOf = node => node?.form ?? node?.closest?.('form') ?? null
+                  const activeForm = formOf(active)
+                  return Boolean(activeForm && activeForm !== formOf(el))
+                })),
+              ])
+              if (direct?.kind === 'payment') return direct
+              if (focused?.kind === 'payment') return focused
+              if (focused && (differentSubmitForm || JSON.stringify(focused) !== JSON.stringify(direct))) {
+                throw new Error('Focus moved to a different write action while typing. Inspect the page before submitting. Nothing was submitted.')
+              }
+              return direct
+            }
+            const action = await inspectSubmit()
+            const pressEnter = async () => {
+              try {
+                await locator.press('Enter', { timeout: actionTimeout })
+              } catch (error) {
+                throw scrubSecretError(compactPlaywrightError(error), secretValue)
+              }
+            }
+            if (action?.kind === 'payment') throw paymentError(action)
+            if (action) return performWrite(action, target, pressEnter, inspectSubmit)
+            return finishAction(pressEnter, target, true, { allowDiff: inScriptDepth === 0 })
+          }
+          return finishAction(async () => {}, target, false, { allowDiff: inScriptDepth === 0 })
+        })
+        const scrubbed = scrub(result)
+        if (isSensitiveSecret && scrubbed !== result) lastSnapshots.delete(target)
+        return scrubbed
+      } catch (error) {
+        throw isSensitiveSecret ? scrubSecretError(error, secretValue) : error
+      } finally {
+        secretValue = ''
+      }
+    },
+    async captureTotp({ ref } = {}) {
+      ready()
+      await pendingPageReady
+      const target = activePage()
+      if (!target) return { ok: false, message: 'The browser has no open tabs.' }
+      await waitForPageReady(target)
+
+      if (typeof ref === 'string' && ref.trim() !== '') {
+        let locator
+        let reference
+        let pageOrigin
+        let frameOrigin
+        try {
+          ({ locator, ref: reference } = await refLocator(ref))
+          ;({ pageOrigin, frameOrigin } = await verifySameOriginFrameTarget(target, locator, reference, 'capture TOTP'))
+        } catch (error) {
+          return { ok: false, message: String(error?.message ?? error) }
+        }
+        const info = await bounded(locator.evaluate(inspectTotpElement)).catch(() => null)
+        if (info) {
+          for (const uri of info.uris ?? []) {
+            const parsed = parseOtpauthTotpUri(uri)
+            if (parsed) return { ok: true, ...parsed, source: 'uri', pageOrigin, frameOrigin }
+          }
+          if (info.barcodeText) {
+            const parsed = parseOtpauthTotpUri(info.barcodeText)
+            if (parsed) return { ok: true, ...parsed, source: 'qr', pageOrigin, frameOrigin }
+          }
+          if (info.imageDataUrl) {
+            const decoded = decodeQrFromImageBuffer(info.imageDataUrl)
+            const parsed = decoded ? parseOtpauthTotpUri(decoded) : null
+            if (parsed) return { ok: true, ...parsed, source: 'qr', pageOrigin, frameOrigin }
+          }
+          if (info.isVisualCandidate && typeof locator.screenshot === 'function') {
+            const png = await bounded(locator.screenshot({ type: 'png', timeout: actionTimeout })).catch(() => null)
+            const decoded = png ? decodeQrFromImageBuffer(png) : null
+            const parsed = decoded ? parseOtpauthTotpUri(decoded) : null
+            if (parsed) return { ok: true, ...parsed, source: 'qr', pageOrigin, frameOrigin }
+          }
+          for (const txt of info.texts ?? []) {
+            const hit = extractTotpFromText(txt, { strict: false })
+            if (hit?.kind === 'uri') return { ok: true, ...hit.parsed, source: 'uri', pageOrigin, frameOrigin }
+            if (hit?.kind === 'text') {
+              return { ok: true, secret: hit.secret, algorithm: 'SHA1', digits: 6, period: 30, source: 'text', pageOrigin, frameOrigin }
+            }
+          }
+        }
+        return { ok: false, message: `No TOTP otpauth:// URI, QR code, or Base32 setup key found in ${normalizedRef(ref)}.` }
+      }
+
+      // Auto-scan current page (main frame + verified same-origin non-sandboxed child frames).
+      const pageOrigin = parseHttpOrigin(target.url())
+      if (!pageOrigin) {
+        return { ok: false, message: 'Refused to capture TOTP on a non-HTTP(S) page.' }
+      }
+      const scanFrames = await sameOriginCaptureFrames(target, pageOrigin)
+      for (const frame of scanFrames) {
+        const scanned = await bounded(frame.evaluate(scanPageForTotp)).catch(() => null)
+        try {
+          if (!scanned) continue
+          for (const uri of scanned.uris ?? []) {
+            const parsed = parseOtpauthTotpUri(uri)
+            if (parsed) return { ok: true, ...parsed, source: 'uri', pageOrigin, frameOrigin: pageOrigin }
+          }
+          for (const cand of scanned.qrCandidates ?? []) {
+            if (cand.barcodeText) {
+              const parsed = parseOtpauthTotpUri(cand.barcodeText)
+              if (parsed) return { ok: true, ...parsed, source: 'qr', pageOrigin, frameOrigin: pageOrigin }
+            }
+            if (cand.imageDataUrl) {
+              const decoded = decodeQrFromImageBuffer(cand.imageDataUrl)
+              const parsed = decoded ? parseOtpauthTotpUri(decoded) : null
+              if (parsed) return { ok: true, ...parsed, source: 'qr', pageOrigin, frameOrigin: pageOrigin }
+            }
+            if (typeof frame.locator === 'function') {
+              const candLoc = frame.locator(`[data-dsbot-qr-idx="${cand.index}"]`).first()
+              if (typeof candLoc?.screenshot === 'function') {
+                const png = await bounded(candLoc.screenshot({ type: 'png', timeout: actionTimeout })).catch(() => null)
+                const decoded = png ? decodeQrFromImageBuffer(png) : null
+                const parsed = decoded ? parseOtpauthTotpUri(decoded) : null
+                if (parsed) return { ok: true, ...parsed, source: 'qr', pageOrigin, frameOrigin: pageOrigin }
+              }
+            }
+          }
+          for (const entry of scanned.secretTexts ?? []) {
+            const hit = extractTotpFromText(entry.text, { strict: !entry.explicit })
+            if (hit?.kind === 'uri') return { ok: true, ...hit.parsed, source: 'uri', pageOrigin, frameOrigin: pageOrigin }
+            if (hit?.kind === 'text') {
+              return { ok: true, secret: hit.secret, algorithm: 'SHA1', digits: 6, period: 30, source: 'text', pageOrigin, frameOrigin: pageOrigin }
+            }
+          }
+        } finally {
+          await bounded(frame.evaluate(() => {
+            for (const el of document.querySelectorAll('[data-dsbot-qr-idx]')) {
+              el.removeAttribute('data-dsbot-qr-idx')
+            }
+          })).catch(() => {})
+        }
+      }
+      return { ok: false, message: 'No TOTP QR code, otpauth:// URI, or Base32 setup key found on the current page. Pass ref pointing to the QR code or setup key element.' }
+    },
+    async captureRecovery({ ref } = {}) {
+      ready()
+      await pendingPageReady
+      const target = activePage()
+      if (!target) return { ok: false, message: 'The browser has no open tabs.' }
+      await waitForPageReady(target)
+
+      if (typeof ref === 'string' && ref.trim() !== '') {
+        let locator
+        let reference
+        let pageOrigin
+        let frameOrigin
+        try {
+          ({ locator, ref: reference } = await refLocator(ref))
+          ;({ pageOrigin, frameOrigin } = await verifySameOriginFrameTarget(target, locator, reference, 'capture recovery codes'))
+        } catch (error) {
+          return { ok: false, message: String(error?.message ?? error) }
+        }
+        const rawText = await bounded(locator.evaluate(inspectRecoveryElement)).catch(() => '')
+        const codes = extractRecoveryCodesFromText(rawText, { minCount: 1 })
+        if (codes.length > 0) return { ok: true, codes, pageOrigin, frameOrigin }
+        return { ok: false, message: `No recovery codes found in ${normalizedRef(ref)}.` }
+      }
+
+      const pageOrigin = parseHttpOrigin(target.url())
+      if (!pageOrigin) {
+        return { ok: false, message: 'Refused to capture recovery codes on a non-HTTP(S) page.' }
+      }
+      const scanFrames = await sameOriginCaptureFrames(target, pageOrigin)
+      for (const frame of scanFrames) {
+        const blocks = await bounded(frame.evaluate(scanPageForRecovery)).catch(() => null)
+        if (!Array.isArray(blocks)) continue
+        for (const block of blocks) {
+          const codes = extractRecoveryCodesFromText(block.text, { minCount: 2 })
+          if (codes.length >= 2) return { ok: true, codes, pageOrigin, frameOrigin: pageOrigin }
+        }
+      }
+      return { ok: false, message: 'No recovery codes found on the current page. Pass ref pointing to the recovery codes list.' }
+    },
     async select(ref, values) {
       const { target, locator, ref: reference } = await refLocator(ref)
       return finishAction(async () => {
@@ -2160,7 +2717,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             await waitBeforeSnapshot(target, { waitMs: opts.waitMs, waitFor: opts.waitFor, signal: scriptAbort.signal })
             if (scriptAbort.signal.aborted) throw (scriptAbort.signal.reason instanceof Error ? scriptAbort.signal.reason : new Error('The browser script was aborted.'))
           }
-          const rawYaml = await bounded(target.ariaSnapshot({ mode: 'ai' }))
+          const rawYaml = await withMaskedAriaInputs(target, () => bounded(target.ariaSnapshot({ mode: 'ai' })))
           return parseSnapshotItems(compactAriaSnapshot(rawYaml, { truncateUrls: false }))
         },
         findRef: async (query, role) => {
@@ -2170,7 +2727,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           if (!target) throw new Error('The browser has no open tabs.')
           const needle = String(query ?? '').trim().toLowerCase()
           const wantRole = role ? String(role).trim().toLowerCase() : ''
-          const rawYaml = await bounded(target.ariaSnapshot({ mode: 'ai' }))
+          const rawYaml = await withMaskedAriaInputs(target, () => bounded(target.ariaSnapshot({ mode: 'ai' })))
           const yaml = compactAriaSnapshot(rawYaml, { truncateUrls: false })
           const list = parseSnapshotItems(yaml)
           const matchRole = item => !wantRole || item.type.toLowerCase() === wantRole || item.role.toLowerCase() === wantRole
@@ -2185,8 +2742,20 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         },
         click: (ref, options) => this.clickWithOptions(ref, options),
         hover: ref => this.hover(ref),
-        type: (ref, text, submit) => this.type(ref, text, submit),
-        fill: (ref, text) => this.type(ref, text),
+        type: (ref, textOrOptions, submit) => {
+          const parsed = parseScriptTypeArgs(textOrOptions, submit)
+          if (parsed.credential) {
+            return this.fillCredential(ref, parsed.credential, parsed.submit, scriptAbort.signal)
+          }
+          return this.type(ref, parsed.text, parsed.submit)
+        },
+        fill: (ref, textOrOptions) => {
+          const parsed = parseScriptTypeArgs(textOrOptions, false)
+          if (parsed.credential) {
+            return this.fillCredential(ref, parsed.credential, false, scriptAbort.signal)
+          }
+          return this.type(ref, parsed.text)
+        },
         select: (ref, values) => this.select(ref, values),
         press: key => this.press(key),
         scroll: direction => this.scroll(direction),

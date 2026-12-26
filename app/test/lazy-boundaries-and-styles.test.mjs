@@ -699,6 +699,7 @@ test('a Settings page that fails to load leaves the window, its input and the ot
               export const SecretsPage = ok('secrets')
               export const ShortcutsPage = ok('shortcuts')
               export const UsagePage = ok('usage')
+              export const UserProfilePage = ok('user-profile')
             `,
             loader: 'js',
             resolveDir: appDir,

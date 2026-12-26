@@ -15,6 +15,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'show_view',
   'present',
   'request_secret',
+  'vault_account',
   'request_connector',
   'retry_connector',
   'browser_handoff',
@@ -93,6 +94,7 @@ export const DEFAULT_PROGRAM_TOOLS = new Set([
   'bot_remember',
   'bot_forget',
   'bot_recall',
+  'user_profile',
   // Office tools: `document_*` since DSH 0.3.0, `office_*` before it.
   'document_render',
   'document_convert',
@@ -225,6 +227,7 @@ const NAMESPACE_TEAM_TOOLS = new Set([
   'bot_remember',
   'bot_recall',
   'bot_forget',
+  'user_profile',
   'use_pack',
   'drop_pack',
   'open_canvas',
@@ -246,6 +249,7 @@ const NAMESPACE_CONNECTOR_TOOLS = new Set([
   'retry_connector',
   'list_secrets',
   'request_secret',
+  'vault_account',
 ])
 const NAMESPACE_BROWSER_EXTRAS = new Set(['read_browser', 'open_browser'])
 const NAMESPACE_OFFICE_EXTRAS = new Set(['read_document'])

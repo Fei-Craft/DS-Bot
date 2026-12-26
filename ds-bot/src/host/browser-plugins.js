@@ -17,7 +17,7 @@ const rawBrowserExecDef = (script.tools ?? script.toolDefs ?? []).find(tool => t
 const browserExecDef = rawBrowserExecDef
   ? {
       ...rawBrowserExecDef,
-      description: 'Run a JavaScript function body in this Bot\'s browser. Async helpers in scope: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type, fill, select, upload, press, scroll, wait(msOrText), tabs("list"|"select"|"close", index?), screenshot, back, done. Batch multi-step actions into one script and return or call done(value). For login, payment, or captcha handoff, stop and call browser_handoff.',
+      description: 'Run a JavaScript function body in this Bot\'s browser. Async helpers in scope: goto, snapshot(opts?), items, findRef(text, role?), click, hover, type(ref, text|{credential}, submit?), fill(ref, text|{credential}), select, upload, press, scroll, wait(msOrText), tabs("list"|"select"|"close", index?), screenshot, back, done. Batch multi-step actions into one script and return or call done(value). For login, payment, or captcha handoff, stop and call browser_handoff.',
       execute: (args, ctx) => rawBrowserExecDef.execute(args, {
         ...ctx,
         origin: {
@@ -238,6 +238,18 @@ export function install(rt) {
 
   let activeMounted = null
   rt.browserFrame = undefined
+  rt.browserCaptureTotp = async (botId, options = {}) => {
+    if (typeof activeMounted?.captureTotp !== 'function') {
+      return { ok: false, message: 'No interactive browser plugin is active.' }
+    }
+    return activeMounted.captureTotp(botId, options)
+  }
+  rt.browserCaptureRecovery = async (botId, options = {}) => {
+    if (typeof activeMounted?.captureRecovery !== 'function') {
+      return { ok: false, message: 'No interactive browser plugin is active.' }
+    }
+    return activeMounted.captureRecovery(botId, options)
+  }
   // Invoked from time-context.js's agent/pre-step hook so parts.js stays the outermost
   // pre-step middleware even when Bot Browser is mounted at startup.
   const preStepHooks = new Set()
@@ -289,6 +301,16 @@ export function install(rt) {
       completeFor: rt.config.browserComplete
         ? () => rt.config.browserComplete
         : exec => sessionComplete(rt.ctx, exec, rt),
+      resolveCredential: req => (
+        typeof rt.vaultResolveCredential === 'function'
+          ? rt.vaultResolveCredential(req)
+          : Promise.resolve({ ok: false, code: 'unavailable', message: 'Account vault is unavailable.' })
+      ),
+      vaultHintForOrigin: (botId, origin) => (
+        typeof rt.vaultAccountsForOrigin === 'function'
+          ? rt.vaultAccountsForOrigin(botId, origin)
+          : Promise.resolve(null)
+      ),
       keyOf,
       ...(resolvedOpenSession ? { openSession: resolvedOpenSession } : {}),
     })

@@ -756,6 +756,9 @@ export function installTidy(rt, memory) {
     running = true
     try {
       await rt.load()
+      if (typeof rt.userProfileTidy === 'function') {
+        await rt.userProfileTidy().catch(error => rt.warn('ds-bot: the user-profile tidy failed: %s', error?.message ?? error))
+      }
       const list = jobs()
       if (list.length === 0) return
       const now = Date.now()
@@ -845,6 +848,9 @@ export function installTidy(rt, memory) {
 
   const tidyNow = async (key) => {
     await rt.load()
+    if (key === 'user-profile') {
+      return await rt.userProfileTidy?.()
+    }
     const job = jobs().find(item => scopeKey(item.scope) === key)
     if (job === undefined) return
     const last = await doneOfAsync(job.scope)

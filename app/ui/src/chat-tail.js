@@ -15,7 +15,7 @@ import { SecretTail } from '../../../ds-bot/src/client/secret-card.js'
 import { SessionRecoveryTail } from '../../../ds-bot/src/client/session-recovery-card.js'
 import { RequestTail } from '../../../ds-bot/src/client/transcript-tail.js'
 import { ViewTail } from '../../../ds-bot/src/client/widget-cell.js'
-import { ApprovalTail } from './approval-tail.js'
+import { AccountSignupTail, ApprovalTail } from './approval-tail.js'
 import { ClassicPlanReviewTail, ClassicQuestionTail } from './classic-questions.js'
 
 const entry = (kind, order, scope, Comp) => ({ kind, order, scope, render: ctx => h(Comp, { ctx }) })
@@ -26,6 +26,7 @@ export const DESKTOP_REQUEST_KINDS = defineRequestKinds([
   entry('ask_user', TAIL_ORDER.ASK_USER, 'any', QuestionTail),
   entry('show_view', TAIL_ORDER.SHOW_VIEW, 'dm', ViewTail),
   entry('request_secret', TAIL_ORDER.REQUEST_SECRET, 'dm', SecretTail),
+  entry('vault-signup', TAIL_ORDER.VAULT_SIGNUP, 'dm', AccountSignupTail),
   entry('request_connector', TAIL_ORDER.REQUEST_CONNECTOR, 'dm', ConnectorTail),
   entry('mail_send', TAIL_ORDER.MAIL_SEND, 'dm', MailTail),
   entry('browser_handoff', TAIL_ORDER.BROWSER_HANDOFF, 'dm', HandoffTail),
