@@ -82270,28 +82270,81 @@ function failureFacts(data, blocked) {
   if (!isAuthLikeFailure(data.code, status) && data.message) facts2.push(["Message", t("Provider message"), data.message]);
   return facts2;
 }
-async function copyFactsText(facts2) {
-  const text = facts2.map(([name, , value]) => `${name}: ${value}`).join("\n");
+async function copyFactsText(text) {
   const writer = typeof navigator !== "undefined" ? navigator.clipboard?.writeText : null;
   if (typeof writer !== "function") return false;
   await writer.call(navigator.clipboard, text);
   return true;
 }
-function TechnicalDetails({ facts: facts2 }) {
+function useCopyFacts(facts2) {
   const [copied, setCopied] = (0, import_react69.useState)(false);
   const [copyError, setCopyError] = (0, import_react69.useState)("");
-  if (facts2.length === 0) return null;
-  const copy2 = async () => {
+  const [copying, setCopying] = (0, import_react69.useState)(false);
+  const reqRef = (0, import_react69.useRef)(0);
+  const busyRef = (0, import_react69.useRef)(false);
+  const timerRef = (0, import_react69.useRef)(null);
+  const text = facts2.map(([name, , value]) => `${name}: ${value}`).join("\n");
+  const prevTextRef = (0, import_react69.useRef)(text);
+  (0, import_react69.useEffect)(() => {
+    if (prevTextRef.current === text) return;
+    prevTextRef.current = text;
+    reqRef.current += 1;
+    busyRef.current = false;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setCopied(false);
     setCopyError("");
+    setCopying(false);
+  }, [text]);
+  (0, import_react69.useEffect)(() => () => {
+    reqRef.current += 1;
+    busyRef.current = false;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+  const copy2 = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const seq = ++reqRef.current;
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setCopying(true);
+    setCopied(false);
+    setCopyError("");
+    let errorText = "";
     const result = await runDesktopAction(
-      () => copyFactsText(facts2),
-      { where: "copy", fallback: t("Copy failed"), silentToast: true, onError: (text) => setCopyError(text) }
+      () => copyFactsText(text),
+      { where: "copy", fallback: t("Copy failed"), silentToast: true, onError: (message) => {
+        errorText = message;
+      } }
     );
+    if (seq !== reqRef.current) return;
+    busyRef.current = false;
+    setCopying(false);
     if (result.ok) {
+      setCopyError("");
       setCopied(true);
-      setTimeout(() => setCopied(false), 1e3);
+      timerRef.current = setTimeout(() => {
+        if (seq !== reqRef.current) return;
+        timerRef.current = null;
+        setCopied(false);
+      }, 1e3);
+    } else {
+      setCopied(false);
+      setCopyError(errorText || result.error || t("Copy failed"));
     }
   };
+  return { copied, copyError, copying, copy: copy2 };
+}
+function TechnicalDetails({ facts: facts2 }) {
+  const { copied, copyError, copying, copy: copy2 } = useCopyFacts(facts2);
+  if (facts2.length === 0) return null;
   return (0, import_react69.createElement)(
     "details",
     { className: "bt-fail-tech" },
@@ -82302,7 +82355,7 @@ function TechnicalDetails({ facts: facts2 }) {
       t("Technical details")
     ),
     (0, import_react69.createElement)("dl", null, facts2.map(([name, label, value]) => [(0, import_react69.createElement)("dt", { key: `${name}:t` }, label), (0, import_react69.createElement)("dd", { key: `${name}:d` }, value)])),
-    (0, import_react69.createElement)("button", { type: "button", className: "bt-mini bt-fail-copy", onClick: () => {
+    (0, import_react69.createElement)("button", { type: "button", className: "bt-mini bt-fail-copy", disabled: copying, onClick: () => {
       void copy2();
     } }, copied ? (0, import_react69.createElement)(CheckIcon) : (0, import_react69.createElement)(CopyIcon), copied ? t("Copied") : t("Copy")),
     copyError ? (0, import_react69.createElement)(StatusAlert, { error: copyError, className: "bt-fail-error" }) : null
@@ -82538,8 +82591,6 @@ function groupFailureHint(code) {
 }
 function GroupFailureEvent({ reply, bot }) {
   const [open, setOpen] = (0, import_react69.useState)(false);
-  const [copied, setCopied] = (0, import_react69.useState)(false);
-  const [copyError, setCopyError] = (0, import_react69.useState)("");
   const reason = failureLabelWithStatus(reply.code, reply.status, reply.text);
   const hint = groupFailureHint(reply.code);
   const extracted = shouldShowProviderReason(reply.code, reply.status, reply.text) ? extractProviderReason(reply.text, reply.code, reply.status) : "";
@@ -82550,18 +82601,8 @@ function GroupFailureEvent({ reply, bot }) {
     requestId: reply.requestId,
     message: reply.text
   });
+  const { copied, copyError, copying, copy: copy2 } = useCopyFacts(facts2);
   const title = [reply.code, reply.status, isAuthLikeFailure(reply.code, reply.status) ? "" : reply.text].filter(Boolean).join(" · ") || void 0;
-  const copy2 = async () => {
-    setCopyError("");
-    const result = await runDesktopAction(
-      () => copyFactsText(facts2),
-      { where: "copy", fallback: t("Copy failed"), silentToast: true, onError: (text) => setCopyError(text) }
-    );
-    if (result.ok) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1e3);
-    }
-  };
   const repeatCount = Number.isInteger(reply.repeatCount) && reply.repeatCount > 1 ? reply.repeatCount : 1;
   const failBadges = [
     renderRepeatBadge(repeatCount, "repeat"),
@@ -82586,7 +82627,7 @@ function GroupFailureEvent({ reply, bot }) {
       "div",
       { className: "bt-fail-row-details" },
       (0, import_react69.createElement)("dl", null, facts2.map(([name, label, value]) => [(0, import_react69.createElement)("dt", { key: `${name}:t` }, label), (0, import_react69.createElement)("dd", { key: `${name}:d` }, value)])),
-      (0, import_react69.createElement)("button", { type: "button", className: "bt-fail-copy", onClick: () => {
+      (0, import_react69.createElement)("button", { type: "button", className: "bt-fail-copy", disabled: copying, onClick: () => {
         void copy2();
       } }, copied ? (0, import_react69.createElement)(CheckIcon) : (0, import_react69.createElement)(CopyIcon), copied ? t("Copied") : t("Copy")),
       copyError ? (0, import_react69.createElement)(StatusAlert, { error: copyError, className: "bt-fail-error" }) : null

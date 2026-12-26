@@ -319,3 +319,150 @@ test('TechnicalDetails and GroupFailureEvent report copy failures inline without
   assert.ok(walk(tree, n => n.props?.role === 'alert').some(n => /Permission denied/.test(textOf(n))))
   assert.equal(ui.getSnapshot().toast, null, 'GroupFailureEvent must not emit a duplicate global toast')
 })
+
+test('TechnicalDetails copy deduplicates in-flight clicks, prevents Copied + error coexistence, cancels stale timers, and cleans up on facts change / unmount', async () => {
+  resetRender()
+  const deferreds = []
+  clipboardImpl = {
+    writeText: () => new Promise((resolve, reject) => {
+      deferreds.push({ resolve, reject })
+    }),
+  }
+
+  const factsA = [['Code', 'Code', 'RATE_LIMIT']]
+  let tree = expand(react.createElement(TechnicalDetails, { facts: factsA }))
+  flushEffects()
+  let copyBtn = walk(tree, n => n.type === 'button' && n.props?.className?.includes('bt-fail-copy'))[0]
+  assert.equal(copyBtn.props.disabled, false)
+
+  // 1. Rapid double-click while first write is in flight deduplicates and disables button
+  copyBtn.props.onClick()
+  copyBtn.props.onClick()
+  await tick()
+  assert.equal(deferreds.length, 1, 'second click while copy is in flight must be ignored')
+  tree = expand(react.createElement(TechnicalDetails, { facts: factsA }))
+  copyBtn = walk(tree, n => n.type === 'button' && n.props?.className?.includes('bt-fail-copy'))[0]
+  assert.equal(copyBtn.props.disabled, true, 'copy button should be disabled while writeText is pending')
+
+  // First copy succeeds -> shows Copied and schedules 1s timer #1
+  deferreds.shift().resolve()
+  await tick()
+  tree = expand(react.createElement(TechnicalDetails, { facts: factsA }))
+  copyBtn = walk(tree, n => n.type === 'button' && n.props?.className?.includes('bt-fail-copy'))[0]
+  assert.equal(copyBtn.props.disabled, false)
+  assert.equal(textOf(copyBtn), 'Copied')
+  assert.equal(walk(tree, n => n.props?.role === 'alert').length, 0)
+  assert.equal(timers.length, 1)
+  const firstSuccessTimer = timers[0]
+  assert.equal(firstSuccessTimer.cleared, false)
+
+  // 2. Re-click within 1s and succeed again -> cancels timer #1 so it cannot prematurely clear Copied
+  copyBtn.props.onClick()
+  assert.equal(firstSuccessTimer.cleared, true, 'starting a new copy must clear the previous Copied timer')
+  await tick()
+  deferreds.shift().resolve()
+  await tick()
+  tree = expand(react.createElement(TechnicalDetails, { facts: factsA }))
+  copyBtn = walk(tree, n => n.type === 'button' && n.props?.className?.includes('bt-fail-copy'))[0]
+  assert.equal(textOf(copyBtn), 'Copied')
+  assert.equal(timers.length, 2)
+  const secondSuccessTimer = timers[1]
+  assert.equal(secondSuccessTimer.cleared, false)
+  // Even if timer #1 callback were invoked manually, it must not clear the newer Copied state
+  firstSuccessTimer.fn()
+  tree = expand(react.createElement(TechnicalDetails, { facts: factsA }))
+  copyBtn = walk(tree, n => n.type === 'button' && n.props?.className?.includes('bt-fail-copy'))[0]
+  assert.equal(textOf(copyBtn), 'Copied')
+
+  // 3. Re-click within 1s and fail -> clears Copied + timer #2 so Copied and StatusAlert never coexist
+  copyBtn.props.onClick()
+  assert.equal(secondSuccessTimer.cleared, true, 'failing re-copy must cancel the active Copied timer')
+  await tick()
+  deferreds.shift().reject(new Error('Clipboard locked'))
+  await tick()
+  tree = expand(react.createElement(TechnicalDetails, { facts: factsA }))
+  copyBtn = walk(tree, n => n.type === 'button' && n.props?.className?.includes('bt-fail-copy'))[0]
+  assert.equal(textOf(copyBtn), 'Copy', 'Copied label must be cleared when a subsequent copy fails')
+  assert.ok(walk(tree, n => n.props?.role === 'alert').some(n => /Clipboard locked/.test(textOf(n))))
+
+  // 4. Changing facts while a copy is in flight invalidates the stale promise and resets state
+  copyBtn.props.onClick()
+  await tick()
+  assert.equal(deferreds.length, 1)
+  const staleDeferred = deferreds.shift()
+  const factsB = [['Code', 'Code', 'SERVER']]
+  tree = expand(react.createElement(TechnicalDetails, { facts: factsB }))
+  flushEffects()
+  staleDeferred.reject(new Error('Stale failure'))
+  await tick()
+  tree = expand(react.createElement(TechnicalDetails, { facts: factsB }))
+  copyBtn = walk(tree, n => n.type === 'button' && n.props?.className?.includes('bt-fail-copy'))[0]
+  assert.equal(copyBtn.props.disabled, false, 'changing facts must release busy state for new facts')
+  assert.equal(walk(tree, n => n.props?.role === 'alert').length, 0, 'stale rejection after facts change must be ignored')
+
+  // 5. Unmount clears active Copied timer and ignores late settlement
+  copyBtn.props.onClick()
+  await tick()
+  deferreds.shift().resolve()
+  await tick()
+  const activeTimer = timers[timers.length - 1]
+  assert.equal(activeTimer.cleared, false)
+  for (const stop of cleanups.splice(0)) stop()
+  assert.equal(activeTimer.cleared, true, 'unmounting TechnicalDetails must clear the Copied timer')
+})
+
+test('GroupFailureEvent copy prevents Copied + error coexistence, cancels stale timers, and cleans up on unmount', async () => {
+  resetRender()
+  const deferreds = []
+  clipboardImpl = {
+    writeText: () => new Promise((resolve, reject) => {
+      deferreds.push({ resolve, reject })
+    }),
+  }
+
+  const reply = { code: 'TIMEOUT', status: 504, text: 'Gateway timeout' }
+  const bot = { id: 'b1', name: 'Chief' }
+  let tree = expand(react.createElement(GroupFailureEvent, { reply, bot }))
+  flushEffects()
+  const toggleBtn = walk(tree, n => n.type === 'button' && n.props?.className?.includes('bt-fail-row-toggle'))[0]
+  toggleBtn.props.onClick()
+  tree = expand(react.createElement(GroupFailureEvent, { reply, bot }))
+  let groupCopyBtn = walk(tree, n => n.type === 'button' && n.props?.className === 'bt-fail-copy')[0]
+  assert.ok(groupCopyBtn)
+
+  // First click succeeds
+  groupCopyBtn.props.onClick()
+  groupCopyBtn.props.onClick()
+  await tick()
+  assert.equal(deferreds.length, 1, 'concurrent click in GroupFailureEvent must be deduplicated')
+  deferreds.shift().resolve()
+  await tick()
+  tree = expand(react.createElement(GroupFailureEvent, { reply, bot }))
+  groupCopyBtn = walk(tree, n => n.type === 'button' && n.props?.className === 'bt-fail-copy')[0]
+  assert.equal(textOf(groupCopyBtn), 'Copied')
+  const timer1 = timers[timers.length - 1]
+  assert.equal(timer1.ms, 1000)
+  assert.equal(timer1.cleared, false)
+
+  // Second click within 1s fails -> clears Copied and cancels timer1
+  groupCopyBtn.props.onClick()
+  assert.equal(timer1.cleared, true)
+  await tick()
+  deferreds.shift().reject(new Error('Write failed'))
+  await tick()
+  tree = expand(react.createElement(GroupFailureEvent, { reply, bot }))
+  groupCopyBtn = walk(tree, n => n.type === 'button' && n.props?.className === 'bt-fail-copy')[0]
+  assert.equal(textOf(groupCopyBtn), 'Copy')
+  assert.ok(walk(tree, n => n.props?.role === 'alert').some(n => /Write failed/.test(textOf(n))))
+
+  // Succeed again, then unmount -> timer cleared
+  groupCopyBtn.props.onClick()
+  await tick()
+  deferreds.shift().resolve()
+  await tick()
+  const timer2 = timers[timers.length - 1]
+  assert.equal(timer2.cleared, false)
+  for (const stop of cleanups.splice(0)) stop()
+  assert.equal(timer2.cleared, true, 'unmounting GroupFailureEvent must clear the Copied timer')
+})
+
