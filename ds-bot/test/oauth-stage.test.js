@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { build as esbuild } from 'esbuild'
 import * as sharedStage from '../src/shared/oauth-stage.js'
 import * as loopbackPage from '../src/host/oauth-callback-page.js'
 import * as cloudPages from '../../cloud-auth/src/oauth-pages.js'
@@ -59,12 +61,36 @@ test('shared Whale SVG constants, favicon data URI, and renderWhaleMark render c
   assert.match(heroInteractive, /id="dsb-whale"/)
   assert.match(heroInteractive, /id="dsb-eyes"/)
   assert.match(heroInteractive, /id="dsb-whale-tilt"/)
+  assert.match(heroInteractive, /<mask id="dsb-whale-eyes-hero">/)
+  assert.match(heroInteractive, /mask="url\(#dsb-whale-eyes-hero\)"/)
   assert.match(heroInteractive, /mark-badge-ok/)
 
   const smallStatic = sharedStage.renderWhaleMark({ size: 26, hero: false, interactive: true })
   assert.match(smallStatic, /class="mark-wrap"/)
+  assert.match(smallStatic, /<mask id="dsb-whale-eyes-brand">/)
+  assert.match(smallStatic, /mask="url\(#dsb-whale-eyes-brand\)"/)
   assert.doesNotMatch(smallStatic, /id="dsb-whale"/)
   assert.doesNotMatch(smallStatic, /mark-badge/)
+
+  const customMask = sharedStage.renderWhaleMark({ hero: false, maskId: 'custom_mask-1' })
+  assert.match(customMask, /<mask id="custom_mask-1">/)
+  assert.match(customMask, /mask="url\(#custom_mask-1\)"/)
+
+  const unsafeMask = sharedStage.renderWhaleMark({ hero: true, maskId: '"><script>alert(1)</script>' })
+  assert.match(unsafeMask, /<mask id="dsb-whale-eyes-hero">/)
+  assert.doesNotMatch(unsafeMask, /<script>/)
+
+  // Combining showBrandRow=true with a hero Whale mark must not emit duplicate DOM IDs.
+  const combinedHtml = sharedStage.renderOAuthStagePage({
+    title: 'Brand + Hero',
+    showBrandRow: true,
+    bodyHtml: sharedStage.renderWhaleMark({ size: 76, hero: true, interactive: true }),
+    scriptNonce: 'AbCdEfGhIjKlMnOpQrStUv',
+  })
+  assert.match(combinedHtml, /<mask id="dsb-whale-eyes-brand">/)
+  assert.match(combinedHtml, /<mask id="dsb-whale-eyes-hero">/)
+  const domIds = [...combinedHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1])
+  assert.equal(new Set(domIds).size, domIds.length, `expected unique DOM IDs, got duplicates in: ${domIds.join(', ')}`)
 })
 
 test('buildInteractiveCanvasScript emits valid, 100% static JS variants with zero dynamic interpolation', () => {
@@ -142,3 +168,23 @@ test('cross-package contract: ds-bot loopback and cloud-auth share primitives wi
     assert.doesNotMatch(src, /function\s+drawFrame\b/, `${label} must not duplicate the dot-matrix canvas script`)
   }
 })
+
+test('cloud-auth/src/index.js bundles cleanly with esbuild resolving ../../ds-bot/src/shared/oauth-stage.js', async () => {
+  const entryPoint = fileURLToPath(new URL('../../cloud-auth/src/index.js', import.meta.url))
+  const result = await esbuild({
+    entryPoints: [entryPoint],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'neutral',
+    mainFields: ['module', 'main'],
+  })
+  assert.equal(result.errors.length, 0)
+  assert.equal(result.warnings.length, 0)
+  assert.equal(result.outputFiles.length, 1)
+  const bundled = result.outputFiles[0].text
+  assert.ok(bundled.includes('dsb-whale-eyes-hero'), 'bundle must inline ds-bot/src/shared/oauth-stage.js')
+  assert.doesNotMatch(bundled, /from\s+['"]node:/, 'Worker bundle must not reference node:* built-ins')
+  assert.doesNotMatch(bundled, /oauth-stage\.js['"]/, 'Worker bundle must inline oauth-stage.js rather than leaving an unresolved import')
+})
+

@@ -61,13 +61,16 @@ export function parseAcceptLanguage(acceptLanguage) {
   return bestLang
 }
 
-export function renderWhaleMark({ size = 76, badge = null, hero = true, interactive = false } = {}) {
+export function renderWhaleMark({ size = 76, badge = null, hero = true, interactive = false, maskId = null } = {}) {
   const badgeHtml = badge === 'ok'
     ? '<span class="mark-badge mark-badge-ok" aria-hidden="true"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.8"/></svg></span>'
     : badge === 'err'
       ? '<span class="mark-badge mark-badge-err" aria-hidden="true"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"/></svg></span>'
       : ''
   const isInteractiveHero = Boolean(hero && interactive)
+  const resolvedMaskId = typeof maskId === 'string' && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(maskId)
+    ? maskId
+    : (hero ? 'dsb-whale-eyes-hero' : 'dsb-whale-eyes-brand')
   const cls = `mark-wrap${hero ? ' mark-wrap-hero' : ''}${isInteractiveHero ? ' mark-wrap-interactive' : ''}`
   const attrs = isInteractiveHero ? ' id="dsb-whale" role="button" tabindex="-1" aria-label="DS Bot"' : ''
   const svgA11y = isInteractiveHero ? ' aria-hidden="true"' : ' role="img" aria-label="DS Bot"'
@@ -78,7 +81,7 @@ export function renderWhaleMark({ size = 76, badge = null, hero = true, interact
       <div class="mark-tilt"${tiltAttr}>
         <svg class="mark-svg" viewBox="0 0 100 100" width="${size}" height="${size}"${svgA11y}>
           <defs>
-            <mask id="dsb-whale-eyes">
+            <mask id="${resolvedMaskId}">
               <rect width="100" height="100" fill="#fff"/>
               <g${eyesGroupAttr}>
                 <g class="mark-eye" transform="translate(72.5 48.4) rotate(-15.8)"><rect x="-4.65" y="-11.5" width="9.3" height="23" rx="4.65" fill="#000"/></g>
@@ -86,7 +89,7 @@ export function renderWhaleMark({ size = 76, badge = null, hero = true, interact
               </g>
             </mask>
           </defs>
-          <g mask="url(#dsb-whale-eyes)">
+          <g mask="url(#${resolvedMaskId})">
             <path d="${WHALE_BODY_PATH}" fill="var(--accent)"/>
             <path d="${WHALE_BELLY_PATH}" fill="#ffffff" fill-opacity="0.92"/>
           </g>
