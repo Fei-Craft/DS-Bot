@@ -1569,6 +1569,36 @@ test('PR #3859 R11b: toggling showThinking keeps measured heights for unaffected
     `showThinking toggle must not bounce the window: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
 })
 
+test('one far jump saves the row on screen, and returning at another width restores it', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const records = historyOf(120, 'text')
+  await openChat(page, 'A')
+  await deliver(page, records)
+  await page.waitForSelector('[data-bt-virtual]', { timeout: 10000 })
+  await position(page)
+  let anchor
+  // Only one scroll event each time: a second one would hide an anchor saved before its rows mounted.
+  for (const part of [0, 0.8, 0.05, 0.5]) {
+    await page.locator('.dsb-scroll').evaluate((node, ratio) => { node.scrollTop = Math.round((node.scrollHeight - node.clientHeight) * ratio) }, part)
+    await position(page)
+    anchor = (await page.evaluate(() => window.cached('A')))?.anchor
+    assert.ok(anchor && Math.abs(anchor.offset) < 600, `the anchor saved at ${part} must be on screen: ${JSON.stringify(anchor)}`)
+  }
+  await openChat(page, 'B')
+  await deliver(page, historyOf(4))
+  await page.setViewportSize({ width: 520, height: 600 })
+  await openChat(page, 'A', true)
+  await deliver(page, records)
+  await page.waitForSelector(`[data-bt-vrow="${anchor.key}"]`, { timeout: 10000 })
+  await position(page)
+  const y = await page.evaluate(key => {
+    const top = document.querySelector('.dsb-scroll').getBoundingClientRect().top
+    return document.querySelector(`[data-bt-vrow="${key}"]`).getBoundingClientRect().top - top
+  }, anchor.key)
+  assert.ok(Math.abs(y - anchor.offset) <= 4, `the reader's row must come back in place: ${y} vs ${anchor.offset}`)
+})
+
 test('PR #3859 R11b: a synchronous programmatic scroll event does not cancel the pending restore', async t => {
   const page = await fixture(t)
   if (!page) return
