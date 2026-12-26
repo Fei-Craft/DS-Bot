@@ -5,7 +5,7 @@
 // `deep-view`. Layout/placement is owned by the enclosing container (`.bt-q-inline` in
 // transcript and tail, or panel body inside DynamicIsland / Inbox / details), never by
 // frame props.
-import { createElement as h, useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CheckIcon, ChevronDownIcon, CloseIcon, CopyIcon } from '../icons.js'
 import { SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, spring } from '../motion.js'
 import { t } from '../i18n.js'
@@ -336,6 +336,18 @@ export function DeepViewCode({
 }) {
   const [expanded, setExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
+  const mountedRef = useRef(true)
+  const copiedTimerRef = useRef(null)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = null
+      }
+    }
+  }, [])
   const ansiResult = useMemo(() => {
     if (!ansi || typeof renderAnsi !== 'function') return null
     return renderAnsi(text, { expanded, foldLines, foldChars })
@@ -350,9 +362,13 @@ export function DeepViewCode({
   const copy = () => {
     const runCopy = typeof onCopy === 'function' ? onCopy(copyText) : defaultCopyText(copyText)
     void Promise.resolve(runCopy).then((ok) => {
-      if (ok === false) return
+      if (!mountedRef.current || ok === false) return
       setCopied(true)
-      setTimeout(() => setCopied(false), 1000)
+      if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null
+        if (mountedRef.current) setCopied(false)
+      }, 1000)
     })
   }
 

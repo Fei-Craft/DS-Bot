@@ -48357,6 +48357,18 @@ function DeepViewCode({
 }) {
   const [expanded, setExpanded] = (0, import_react9.useState)(false);
   const [copied, setCopied] = (0, import_react9.useState)(false);
+  const mountedRef = (0, import_react9.useRef)(true);
+  const copiedTimerRef = (0, import_react9.useRef)(null);
+  (0, import_react9.useEffect)(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
   const ansiResult = (0, import_react9.useMemo)(() => {
     if (!ansi || typeof renderAnsi !== "function") return null;
     return renderAnsi(text, { expanded, foldLines, foldChars });
@@ -48370,9 +48382,13 @@ function DeepViewCode({
   const copy2 = () => {
     const runCopy = typeof onCopy === "function" ? onCopy(copyText) : defaultCopyText(copyText);
     void Promise.resolve(runCopy).then((ok) => {
-      if (ok === false) return;
+      if (!mountedRef.current || ok === false) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 1e3);
+      if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        if (mountedRef.current) setCopied(false);
+      }, 1e3);
     });
   };
   if (label === null && !copyable) {
