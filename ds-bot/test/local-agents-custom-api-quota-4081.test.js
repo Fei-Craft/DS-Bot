@@ -401,7 +401,7 @@ test('Switching a cooled route to custom API immediately unblocks only that exac
   })
   const bots = {
     bProxy: { id: 'bProxy', name: 'ProxyBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli' } },
-    bSibling: { id: 'bSibling', name: 'SiblingBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work' } },
+    bSibling: { id: 'bSibling', name: 'SiblingBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work', cooldownUntil: Date.now() + 3_600_000 } },
   }
   const { root, codexHome, adapter, rt } = await setupHost(t, {
     codexConfig: OFFICIAL_CODEX_TOML,
@@ -1626,7 +1626,7 @@ test('Custom-route turn unblocks exact-route LOCAL_AGENT_QUOTA bot.blocked even 
 
   const bots = {
     bMain: { id: 'bMain', name: 'MainBot' },
-    bSibling: { id: 'bSibling', name: 'WorkBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work', at: Date.now() } },
+    bSibling: { id: 'bSibling', name: 'WorkBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work', cooldownUntil: Date.now() + 3_600_000, at: Date.now() } },
   }
   const userToml = `${CUSTOM_CODEX_TOML}
 [projects.${JSON.stringify(officialRepo)}]
@@ -2170,7 +2170,7 @@ test('projectOfficialCooldownRoutes keeps official-override bots blocked while u
     bOfficial: { id: 'bOfficial', name: 'OfficialSessionBot' },
     bOfficialDir: { id: 'bOfficialDir', name: 'OfficialWorkDirBot', workDir: officialRepo },
     bCustom: { id: 'bCustom', name: 'CustomBot', workDir: customRepo },
-    bSibling: { id: 'bSibling', name: 'SiblingBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work', at: clock } },
+    bSibling: { id: 'bSibling', name: 'SiblingBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work', cooldownUntil: clock + 3_600_000, at: clock } },
   }
   const userToml = `${CUSTOM_CODEX_TOML}
 [projects.${JSON.stringify(officialRepo)}]
@@ -2934,7 +2934,7 @@ test('readLiveQuota and cold forkSession track cached Codex driver in engineInUs
 test('local-agent-profile-update only calls releaseCustomRouteCooldown after rt.save() succeeds', async (t) => {
   const kickoffs = []
   const bots = {
-    bWork: { id: 'bWork', name: 'WorkBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work', at: Date.now() } },
+    bWork: { id: 'bWork', name: 'WorkBot', blocked: { code: 'LOCAL_AGENT_QUOTA', provider: 'local-codex-cli@work', cooldownUntil: Date.now() + 3_600_000, at: Date.now() } },
   }
   const officialDir = mkdtempSync(join(tmpdir(), 'dsb-4081-upd-off-'))
   const customDir = mkdtempSync(join(tmpdir(), 'dsb-4081-upd-cust-'))

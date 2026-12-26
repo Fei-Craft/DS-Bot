@@ -3521,7 +3521,7 @@ export function install(rt) {
     })
   }
 
-  const blockBot = (id, session, failure) => {
+  const blockBot = (id, session, failure, quotaAttempt, onSuppressedQuota) => {
     const bot = rt.botOf(rt.selfOf(id))
     if (bot === undefined || failure?.code === undefined) return false
     const roomId = (rt.groupOwners.get(id) ?? rt.pastOwners?.get(id))?.roomId
@@ -3537,11 +3537,29 @@ export function install(rt) {
       if (room?.sessions?.[bot.id] !== id || !room.members.includes(bot.id) || rt.deletingRooms?.has(roomId)) return false
     }
     const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel)?.provider
+    const quotaFailure = failure.code === 'LOCAL_AGENT_QUOTA'
+    const quotaRoute = quotaAttempt?.route ?? provider
+    // A route change can end the old worker before its queued quota error arrives.
+    // Suppression must compare fingerprints on the route that actually served the
+    // attempt (e.g. failover sibling route), while bot.blocked.provider keeps
+    // the route selected by the Session and bot.blocked.quotaRoute names the route
+    // that owns the cooldown metadata.
+    const account = provider && (quotaFailure || (quotaAttempt && failure.code === 'LOCAL_AGENT_EXIT'))
+      ? rt.localAgentQuotaBlockMeta?.(quotaRoute, quotaAttempt)
+      : undefined
+    if (account === null) {
+      onSuppressedQuota?.()
+      return false
+    }
+    const quotaMeta = quotaFailure ? account : undefined
     bot.blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
       ...(provider ? { provider } : {}),
+      ...(quotaFailure && quotaRoute ? { quotaRoute } : {}),
+      ...(quotaMeta?.accountFingerprint ? { accountFingerprint: quotaMeta.accountFingerprint } : {}),
+      ...(Number.isFinite(quotaMeta?.cooldownUntil) ? { cooldownUntil: quotaMeta.cooldownUntil } : {}),
       sessionId: id,
       ...(roomId === undefined ? {} : { roomId }),
       at: Date.now(),
@@ -3866,6 +3884,9 @@ export function install(rt) {
     if (rt.readOnly?.() !== undefined) return
     const currentId = rt.chatOf(bot.id)
     const blocked = bot.blocked
+    if (blocked?.code === 'LOCAL_AGENT_QUOTA' && typeof blocked.provider === 'string') {
+      await rt.reconcileLocalAgentQuota?.(blocked.provider)
+    }
     const targetId = sessionId ?? (roomId === undefined || roomId === blocked?.roomId ? blocked?.sessionId : undefined)
     const targetRoom = roomId ?? rt.groupOwners.get(targetId)?.roomId
       ?? (sessionId === undefined ? blocked?.roomId : undefined)
@@ -5137,6 +5158,8 @@ export function install(rt) {
         break
       }
       case 'turn/end': {
+        const quotaAttempt = entry.quotaAttempt
+        delete entry.quotaAttempt
         entry.quietHandoffPending = false
         setActivity(id, undefined)
         const cut = entry.cut
@@ -5325,21 +5348,34 @@ export function install(rt) {
         const premature = cutOff && prematureCutOff(usage, route)
         rt.noteCutOffTurn?.(id, { withoutText: wroteNothing, premature })
         if (cutOff) noteCutOffTurn(id, { session, wroteNothing, ...(premature ? { outputTokens } : {}) })
+        let suppressedQuota = false
         if (!suppressed && failure !== undefined) {
+          const blockedNow = blockBot(id, session, failure, quotaAttempt, () => { suppressedQuota = true })
           if (claimedUser.length > 0) rememberLostUserPrompt(id, claimedUser)
           const endedGuard = runawayGuards.get(id)
           endedGuard?.pendingArgs.clear()
           endedGuard?.ptcChildren.clear()
-          if (watched) rememberFailure(id, turn, failure, session)
-          if (blockBot(id, session, failure) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
-          if (groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
+          if (watched && !suppressedQuota) rememberFailure(id, turn, failure, session)
+          if ((blockedNow || suppressedQuota) && owner !== undefined && info?.role === 'kickoff') rt.holdKickoffAgain(owner)
+          if (!suppressedQuota && groupOwner !== undefined) rt.blockTasks?.(groupOwner.roomId, groupOwner.botId, { cause: 'failed', code: failure.code, ...(failure.status ? { status: failure.status } : {}) })
         } else if (!suppressed && (reason?.kind === 'completed' || reason?.kind === 'yielded')) {
           if (!replayingLostTurn) dropLostUserPrompt(id)
           clearRunawayGuard(id)
           rt.clearAutoSwitchChain?.(id, { turn, respectHandoffTurn: true })
           rt.clearToolHistoryRecovery?.(id, { turn, respectHandoffTurn: true })
           forgetFailure(id)
-          unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
+          const bot = rt.botOf(rt.selfOf(id))
+          const blocked = bot?.blocked
+          // A late success is evidence only for the account that served the turn,
+          // or for a healthy sibling route in the same engine pool.
+          const canLift = blocked?.code !== 'LOCAL_AGENT_QUOTA' || !quotaAttempt
+            || (typeof rt.canLiftLocalAgentQuotaBlock === 'function'
+              ? rt.canLiftLocalAgentQuotaBlock(blocked, quotaAttempt)
+              : ((blocked.quotaRoute ?? blocked.provider) === quotaAttempt.route && blocked.accountFingerprint === quotaAttempt.accountFingerprint
+                && !rt.localAgentQuotaBlockMeta?.(blocked.quotaRoute ?? blocked.provider, quotaAttempt)?.cooldownUntil))
+          if (canLift) {
+            unblockBot(bot, id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId)
+          }
           // Reasoning markup a gateway inlined comes off before the pass test:
           // `<think>…</think>[PASS]` is still a pass, never an unblock signal.
           const rawReply = stripReasoning(texts.join('\n\n').trim())
@@ -5546,6 +5582,7 @@ export function install(rt) {
             reasonKind,
             ...(cancelCause !== undefined ? { cancelCause } : {}),
             ...(failure !== undefined ? { failure } : {}),
+            ...(suppressedQuota ? { suppressedQuota: true } : {}),
             text: replyText(),
             toolCount: toolCount + localSideEffectTools,
             toolNames,
@@ -5739,7 +5776,7 @@ export function install(rt) {
               releaseDisposedCoordClaim(item.info)
               continue
             }
-            if (!suppressed && unrecoverableFailure && settleBlockedCoordDelivery(item.info, failure, { toolCount: 0 })) {
+            if (!suppressed && !suppressedQuota && unrecoverableFailure && settleBlockedCoordDelivery(item.info, failure, { toolCount: 0 })) {
               continue
             }
           }
@@ -5838,7 +5875,7 @@ export function install(rt) {
               // through coordDb so blocked/paused sessions are never auto-woken or stranded.
               // If the item cannot be settled through coordDb (e.g. room_work or claimless wait),
               // fall back to legacy `answer()` rather than silently dropping it.
-              if (unrecoverableFailure) {
+              if (!suppressedQuota && unrecoverableFailure) {
                 if (!settleBlockedCoordDelivery(request.info, failure, { toolCount: 0 })) {
                   answer(request.info, '')
                 }

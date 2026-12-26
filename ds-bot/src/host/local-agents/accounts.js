@@ -1,14 +1,20 @@
 // The account center: per-CLI AccountAdapter definitions and the AccountManager
 // that runs official login processes, tracks their state machines, and keeps
-// every account's writes under a per-account mutex. It never sees a token: the
-// official CLI owns the credential store, and only sanitized challenge metadata
-// (URL, user code, expiry) crosses back into DS Bot.
-import { lstatSync, readFileSync, unlinkSync } from 'node:fs'
+// every account's writes under a per-account mutex. The official CLI owns the
+// credential store and login flow. For per-account quota attribution only, the
+// fingerprint reader inspects local credential metadata in-process and derives a
+// salted HMAC-SHA256 fingerprint from non-secret identity claims (account id,
+// subject, user_id, or OS keyring account metadata, with explicit route env API
+// keys for key-authenticated routes); rotating Claude refresh tokens are never
+// used as identity. Plaintext tokens are never logged, exported, or persisted —
+// only the keyed HMAC digest (with a truncated key id) crosses into state.json.
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { chmodSync, linkSync, lstatSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, isAbsolute, join, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { cleanEnv, findExecutable, launchOf, probeSignIn, processGroupAlive, runProbeCommand, signalProcessGroup, spawnAgent, terminateChild } from './discover.js'
-import { ENGINES, antigravityUnifiedLoginAvailable, ensureSecureSocketDir, grokSocketIsolationAvailable, MIN_GROK_SOCKET_VERSION, signedInFor, splitProfileRoute, supportsProfiles } from './engines.js'
+import { ENGINES, antigravityUnifiedLoginAvailable, ensureSecureSocketDir, grokSocketIsolationAvailable, legacyAntigravityVersion, MIN_GROK_SOCKET_VERSION, signedInFor, splitProfileRoute, supportsProfiles } from './engines.js'
 
 const LOGIN_TIMEOUT_MS = 10 * 60_000
 // Terminal states linger so the polling UI sees how the login ended; after this
@@ -17,6 +23,10 @@ const LOGIN_LINGER_MS = 5 * 60_000
 const LOGIN_STATUS_TTL_MS = 30_000
 const IDENTITY_TTL_MS = 60_000
 const IDENTITY_RETRY_TTL_MS = 15_000
+export const KEYRING_META_TTL_MS = 10_000
+const KEYRING_META_RETRY_TTL_MS = 2_000
+const keyringMetaCache = new Map()
+const keyringMetaInFlight = new Map()
 // Verified empirically against agy 1.5.20 with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 // + `--gemini-dir <profileDir> --app-data-dir antigravity-acp`: agy reads/writes
 // `<profileDir>/antigravity-acp/antigravity-oauth-token` with JSON schema
@@ -24,6 +34,9 @@ const IDENTITY_RETRY_TTL_MS = 15_000
 // `acp_token.json` is retained as a legacy fallback filename.
 const ANTIGRAVITY_APP_DATA_DIR = 'antigravity-acp'
 const ANTIGRAVITY_TOKEN_FILES = ['antigravity-oauth-token', 'acp_token.json']
+const ANTIGRAVITY_KEYRING_ACCOUNTS = ['antigravity-unified', 'antigravity']
+const ANTIGRAVITY_WIN_TARGETS = ['gemini:antigravity-unified', 'gemini:antigravity']
+const ANTIGRAVITY_WIN_CONSTANT_USERS = new Set(['antigravity', 'antigravity-unified'])
 const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled', 'expired'])
 // A login child that floods output is not a login flow: parsing stops rather
 // than buffering unbounded memory, and the run fails with a fixed message.
@@ -257,9 +270,523 @@ function envString(env, key, platform = process.platform) {
   return foundKey !== undefined && typeof env[foundKey] === 'string' ? env[foundKey].trim() : ''
 }
 
+const nonEmptyString = value => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null)
+const isAbsoluteFor = (value, platform = process.platform) => (
+  typeof value === 'string' && value !== '' && (platform === 'win32' ? win32.isAbsolute(value) : isAbsolute(value))
+)
+
+const FINGERPRINT_KEY_ID_RE = /^[a-z0-9-]+:k:([0-9a-f]{12}):[0-9a-f]+$/i
+
+function fingerprintKeyId(key) {
+  return createHash('sha256').update('quota-fingerprint-key-id\0').update(key).digest('hex').slice(0, 12)
+}
+
+export function fingerprintKeyIdOf(fingerprint) {
+  if (typeof fingerprint !== 'string') return null
+  const match = FINGERPRINT_KEY_ID_RE.exec(fingerprint.trim())
+  return match === null ? null : match[1].toLowerCase()
+}
+
+// Fingerprints computed under different host key IDs (including versioned vs
+// legacy unversioned values) cannot prove an account switch and must fail closed.
+// Unversioned pairs (e.g. unit-test labels) remain comparable to each other.
+export function fingerprintsComparable(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.trim() === '' || b.trim() === '') return true
+  const keyA = fingerprintKeyIdOf(a)
+  const keyB = fingerprintKeyIdOf(b)
+  if (keyA === null && keyB === null) return true
+  return keyA === keyB
+}
+
+function writeNewFingerprintKey(path, { replace = false, assertWriteLease } = {}) {
+  const tmp = join(dirname(path), `.quota-fingerprint.key.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  try {
+    writeFileSync(tmp, randomBytes(32), { mode: 0o600, flag: 'wx' })
+    if (process.platform !== 'win32') chmodSync(tmp, 0o600)
+    if (typeof assertWriteLease === 'function') assertWriteLease('quota-fingerprint.key')
+    if (replace) {
+      renameSync(tmp, path)
+    } else {
+      try {
+        linkSync(tmp, path)
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error
+      }
+    }
+  } finally {
+    try { unlinkSync(tmp) } catch {}
+  }
+}
+
+const isValidKeyStat = (stat) => (
+  stat.isFile() && stat.size === 32 && (process.platform === 'win32' || (stat.mode & 0o077) === 0)
+)
+
+// The host key stays outside the exported state. A reader must never replace a
+// missing or damaged key. Writers atomically create or rebuild damaged keys
+// (temp + chmod 0600 + link/rename) under a commit-point write lease assertion;
+// embedded key IDs keep old blocks fail-closed.
+function fingerprintKey(stateDir, readOnly, assertWriteLease) {
+  if (!stateDir || !isAbsolute(stateDir)) return null
+  const path = join(stateDir, 'quota-fingerprint.key')
+  try {
+    const existing = lstatSync(path, { throwIfNoEntry: false })
+    if (!existing) {
+      if (readOnly) return null
+      if (typeof assertWriteLease === 'function') assertWriteLease('quota-fingerprint.key')
+      writeNewFingerprintKey(path, { replace: false, assertWriteLease })
+    } else if (!isValidKeyStat(existing)) {
+      if (readOnly || existing.isDirectory()) return null
+      if (typeof assertWriteLease === 'function') assertWriteLease('quota-fingerprint.key')
+      writeNewFingerprintKey(path, { replace: true, assertWriteLease })
+    }
+    const stat = lstatSync(path)
+    if (!isValidKeyStat(stat)) return null
+    return readFileSync(path)
+  } catch { return null }
+}
+
+// Keep fixed priority order (`antigravity-oauth-token` before legacy
+// `acp_token.json`) for both profiles and global routes so a newer legacy
+// mtime can never shadow the active CLI login.
+function antigravityFiles(spec, home) {
+  const paths = spec.profile === true
+    ? (spec.profileDir ? ANTIGRAVITY_TOKEN_FILES.map(name => join(spec.profileDir, ANTIGRAVITY_APP_DATA_DIR, name)) : [])
+    : [
+        join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+        join(home, '.gemini', 'antigravity-acp', 'acp_token.json'),
+      ]
+  return paths.flatMap(path => {
+    try {
+      const stat = statSync(path)
+      return stat.isFile() ? [{ path, time: stat.mtimeMs }] : []
+    } catch { return [] }
+  })
+}
+
+// Non-profile file fallback order aligned with probeSignIn once the OS keyring
+// has no usable identity: the CLI token file first, then legacy acp_token.json
+// (never mtime-mixed so a newer legacy file cannot shadow the active CLI login).
+function antigravityGlobalFallbackPaths(home) {
+  return [
+    join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    join(home, '.gemini', 'antigravity-acp', 'acp_token.json'),
+  ].filter((path) => {
+    try { return statSync(path).isFile() } catch { return false }
+  })
+}
+
+// Matches `cleanEnv` + `probeGrokAuth`: isolated profiles use `profileDir/auth.json`;
+// non-profiles honor `GROK_HOME` (which strips `GROK_AUTH_PATH` in `cleanEnv`), then
+// absolute `GROK_AUTH_PATH`, then `~/.grok/auth.json`.
+function grokAuthFile(spec, home, platform, env) {
+  if (spec.profile === true) {
+    return isAbsoluteFor(spec.profileDir, platform) ? join(spec.profileDir, 'auth.json') : null
+  }
+  const grokHome = envString(spec.env, 'GROK_HOME', platform) || envString(env, 'GROK_HOME', platform)
+  if (grokHome !== '') {
+    return isAbsoluteFor(grokHome, platform) ? join(grokHome, 'auth.json') : null
+  }
+  const authPath = envString(spec.env, 'GROK_AUTH_PATH', platform) || envString(env, 'GROK_AUTH_PATH', platform)
+  if (authPath !== '') {
+    return isAbsoluteFor(authPath, platform) ? authPath : null
+  }
+  return isAbsoluteFor(home, platform) ? join(home, '.grok', 'auth.json') : null
+}
+
+// Matches `probeGrokAuth` in discover.js so legacy or expired sessions never
+// shadow the active OIDC login when deriving a fingerprint or label.
+function isActiveGrokSession(session, nowMs = Date.now()) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) return false
+  if (session.auth_mode !== 'oidc' || nonEmptyString(session.key) === null) return false
+  if ([session.refresh_token, session.oidc_issuer, session.oidc_client_id].every(v => nonEmptyString(v) !== null)) {
+    return true
+  }
+  const expiresAt = session.expires_at == null
+    ? Date.parse(session.create_time) + 30 * 24 * 60 * 60 * 1000
+    : Date.parse(session.expires_at)
+  return Number.isFinite(expiresAt) && expiresAt > nowMs
+}
+
+function winCmdkeyEntryTarget(rawLine) {
+  const trimmed = rawLine.trim()
+  const typed = /(?:^|[\s:：\ufffd])(?:[A-Za-z]+:)?target=(.+)$/u.exec(trimmed)
+  if (typed !== null) return typed[1].trim().toLowerCase()
+  const sep = trimmed.search(/[:：]/u)
+  return sep !== -1 ? trimmed.slice(sep + 1).trim().toLowerCase() : ''
+}
+
+// Detects whether cmdkey /list reports the target Antigravity entry even when
+// Windows OEM prefixes decode with U+FFFD or `User:` holds go-keyring's constant
+// `antigravity` / `antigravity-unified` label.
+export function hasAntigravityKeyringEntry(platform, stdout, { target = 'gemini:antigravity' } = {}) {
+  if (platform !== 'win32') return false
+  const wanted = String(target).trim().toLowerCase()
+  const lines = String(stdout ?? '').split(/\r?\n/u)
+  let prevIndented = false
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim()
+    if (trimmed === '') {
+      prevIndented = false
+      continue
+    }
+    const indented = /^[ \t]/u.test(rawLine)
+    const isEntryFirstLine = indented && !prevIndented
+    prevIndented = indented
+    if (isEntryFirstLine && winCmdkeyEntryTarget(rawLine) === wanted) return true
+  }
+  return false
+}
+
+// Parses non-secret OS keyring metadata for Antigravity without ever reading
+// secrets (-w/-g are never passed to `security`). OS metadata carries no
+// email/sub claim. On macOS, `mdat` is intentionally excluded because OAuth
+// token refreshes update it for the same account; `acct` + `cdat` tracks
+// credential creation/replacement without false switches on refresh.
+// On Windows, `zalando/go-keyring` writes a constant `User: antigravity` (or
+// `antigravity-unified`), so constant labels return null (and localized
+// non-User lines are never guessed by block index).
+export function parseAntigravityKeyringMeta(platform, stdout, { target = 'gemini:antigravity' } = {}) {
+  const text = String(stdout ?? '')
+  if (platform === 'darwin') {
+    const attr = (name) => {
+      const hex = new RegExp(`"${name}"<[^>]+>=0x([0-9A-Fa-f]+)`).exec(text)
+      if (hex !== null) return hex[1].toLowerCase()
+      const quoted = new RegExp(`"${name}"<[^>]+>="([^"]*)"`).exec(text)
+      return quoted !== null ? quoted[1].trim() : ''
+    }
+    const acct = attr('acct')
+    const cdat = attr('cdat')
+    if (cdat === '') return null
+    return `keyring|darwin|acct=${acct}|cdat=${cdat}`
+  }
+  if (platform === 'win32') {
+    const wanted = String(target).trim().toLowerCase()
+    const lines = text.split(/\r?\n/u)
+    let inMatch = false
+    let prevIndented = false
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim()
+      if (trimmed === '') {
+        if (inMatch) break
+        prevIndented = false
+        continue
+      }
+      const indented = /^[ \t]/u.test(rawLine)
+      const isEntryFirstLine = indented && !prevIndented
+      prevIndented = indented
+      if (isEntryFirstLine) {
+        inMatch = winCmdkeyEntryTarget(rawLine) === wanted
+        continue
+      }
+      if (!inMatch) continue
+      const userMatch = /^(?:User|用户|ユーザー|Benutzer|Utilisateur|Usuario|Nombre de usuario)\s*[:：]\s*(.+)$/i.exec(trimmed)
+      if (userMatch === null) continue
+      const user = userMatch[1].trim()
+      if (user !== '') {
+        if (ANTIGRAVITY_WIN_CONSTANT_USERS.has(user.toLowerCase())) return null
+        return `keyring|win32|target=${wanted}|user=${user}`
+      }
+    }
+    return null
+  }
+  return null
+}
+
+function isMacKeychainNotFound(res) {
+  if (!res || res.ok || res.timedOut || res.aborted || res.overflowed || res.signal != null) return false
+  if (res.code === 44) return true
+  if (res.code !== null && res.code !== undefined && res.code !== 0) {
+    return /could not be found in the keychain/i.test(String(res.stderr ?? ''))
+  }
+  return false
+}
+
+function keyringCacheKey(platform, env, { version } = {}) {
+  const base = platform === 'win32'
+    ? `win32:${envString(env, 'SystemRoot', 'win32').toLowerCase()}`
+    : platform
+  return legacyAntigravityVersion(version) ? `${base}:legacy` : base
+}
+
+export function peekAntigravityKeyringMeta({ platform = process.platform, env = process.env, version, now = Date.now } = {}) {
+  if (platform !== process.platform || (platform !== 'darwin' && platform !== 'win32')) return null
+  const entry = keyringMetaCache.get(keyringCacheKey(platform, env, { version }))
+  if (entry === undefined) return null
+  const nowMs = typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now())
+  return { ...entry, stale: nowMs >= entry.expiresAt }
+}
+
+export function invalidateAntigravityKeyringMeta() {
+  keyringMetaCache.clear()
+}
+
+// Asynchronous OS keyring metadata probe backed by `runProbeCommand` (bounded
+// timeout, SIGTERM->SIGKILL escalation, `windowsHide: true` on Windows). Never
+// blocks the host event loop and never passes secret-reading flags (-w/-g).
+export async function probeAntigravityKeyringMeta({
+  platform = process.platform,
+  env = process.env,
+  version,
+  force = false,
+  runCommand = runProbeCommand,
+  now = Date.now,
+  signal,
+} = {}) {
+  const nowMs = () => (typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now()))
+  if (platform !== process.platform || (platform !== 'darwin' && platform !== 'win32')) {
+    return { present: false, meta: null, checkedAt: nowMs(), expiresAt: nowMs() + KEYRING_META_TTL_MS }
+  }
+  const legacy = legacyAntigravityVersion(version)
+  const key = keyringCacheKey(platform, env, { version })
+  const cached = keyringMetaCache.get(key)
+  if (!force && cached !== undefined && nowMs() < cached.expiresAt) return { ...cached }
+  const inFlight = keyringMetaInFlight.get(key)
+  if (inFlight !== undefined && !force) return inFlight
+
+  const storeResult = (present, meta, ttlMs = KEYRING_META_TTL_MS) => {
+    const t = nowMs()
+    const entry = { present, meta, checkedAt: t, expiresAt: t + ttlMs }
+    keyringMetaCache.set(key, entry)
+    return { ...entry }
+  }
+
+  const probePromise = (async () => {
+    if (platform === 'darwin') {
+      // Metadata only — never pass -w or -g. Match engines.js priority:
+      // agy 1.5.30+ unified entry first, legacy `antigravity` only when the
+      // unified item is explicitly absent (or version < 1.5.30).
+      const accounts = legacy ? ['antigravity'] : ANTIGRAVITY_KEYRING_ACCOUNTS
+      for (const account of accounts) {
+        const res = await runCommand('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', account], {
+          env,
+          timeoutMs: 1500,
+          signal,
+        })
+        if (res?.ok) {
+          return storeResult(true, parseAntigravityKeyringMeta('darwin', res.stdout))
+        }
+        if (isMacKeychainNotFound(res)) continue
+        if (res?.error?.code === 'ENOENT') return storeResult(false, null)
+        return storeResult(cached?.present ?? true, cached?.meta ?? null, KEYRING_META_RETRY_TTL_MS)
+      }
+      return storeResult(false, null)
+    }
+    const root = envString(env, 'SystemRoot', 'win32')
+    const primary = root !== '' && win32.isAbsolute(root) ? win32.join(root, 'System32', 'cmdkey.exe') : 'cmdkey.exe'
+    const candidates = primary === 'cmdkey.exe' ? [primary] : [primary, 'cmdkey.exe']
+    const targets = legacy ? ['gemini:antigravity'] : ANTIGRAVITY_WIN_TARGETS
+    for (const file of candidates) {
+      const res = await runCommand(file, ['/list'], {
+        env,
+        timeoutMs: 1500,
+        signal,
+      })
+      if (res?.error?.code === 'ENOENT' && file !== 'cmdkey.exe') continue
+      if (res?.ok) {
+        for (const target of targets) {
+          if (hasAntigravityKeyringEntry('win32', res.stdout, { target })) {
+            return storeResult(true, parseAntigravityKeyringMeta('win32', res.stdout, { target }))
+          }
+        }
+        return storeResult(false, null)
+      }
+      if (res?.timedOut || res?.aborted || (res?.error && res.error.code !== 'ENOENT')) {
+        return storeResult(cached?.present ?? true, cached?.meta ?? null, KEYRING_META_RETRY_TTL_MS)
+      }
+      return storeResult(false, null)
+    }
+    return storeResult(false, null)
+  })().finally(() => {
+    if (keyringMetaInFlight.get(key) === probePromise) keyringMetaInFlight.delete(key)
+  })
+  keyringMetaInFlight.set(key, probePromise)
+  return probePromise
+}
+
+// Prefer a stable account identifier over a rotating token. No raw identity
+// or credential leaves this function.
+export function readRouteAccountFingerprint(spec, {
+  home = homedir(),
+  platform = process.platform,
+  env = process.env,
+  stateDir,
+  readOnly = false,
+  assertWriteLease,
+  now = Date.now,
+  version,
+  readKeyringMeta,
+} = {}) {
+  if (!spec) return null
+  const nowMs = typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now())
+  const hashFingerprint = (prefix, material) => {
+    const key = fingerprintKey(stateDir, readOnly, assertWriteLease)
+    if (key === null) return null
+    const keyId = fingerprintKeyId(key)
+    return `${prefix}:k:${keyId}:${createHmac('sha256', key).update(prefix + '|' + material).digest('hex').slice(0, 24)}`
+  }
+  // Only explicit route settings (`spec.env`) are inspected; host API keys are
+  // stripped by `cleanEnv` and never reach the CLI child process.
+  const fromEnv = (source, names, prefix) => {
+    for (const name of names) {
+      const value = envString(source, name, platform)
+      if (value) return hashFingerprint(prefix, 'apikey|' + value)
+    }
+    return null
+  }
+  if (spec.id === 'claude-code' || spec.id === 'grok-cli') {
+    const claude = spec.id === 'claude-code'
+    const prefix = claude ? 'claude' : 'grok'
+    const names = claude ? ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'] : ['XAI_API_KEY']
+    const configured = fromEnv(spec.env, names, prefix)
+    if (configured) return configured
+    let file = null
+    if (claude) {
+      const dir = spec.profile ? spec.profileDir
+        : (envString(spec.env, 'CLAUDE_CONFIG_DIR', platform) || envString(env, 'CLAUDE_CONFIG_DIR', platform) || join(home, '.claude'))
+      if (!dir || !isAbsoluteFor(dir, platform)) return null
+      file = join(dir, '.credentials.json')
+    } else {
+      file = grokAuthFile(spec, home, platform, env)
+      if (file === null) return null
+    }
+    const data = readJsonSilent(file)
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      const entries = claude
+        ? [data.claudeAiOauth ?? data]
+        : Object.values(data).filter(entry => isActiveGrokSession(entry, nowMs))
+      for (const entry of entries) {
+        if (!claude) {
+          const issuer = nonEmptyString(entry?.oidc_issuer)
+          const userId = nonEmptyString(entry?.user_id)
+          if (userId) {
+            return hashFingerprint('grok', issuer ? `account|iss=${issuer}|user=${userId}` : `account|user=${userId}`)
+          }
+          const subject = nonEmptyString(entry?.accountUuid ?? entry?.account_id ?? entry?.sub ?? entry?.email ?? entry?.username)
+          if (subject) return hashFingerprint('grok', issuer ? `account|iss=${issuer}|sub=${subject}` : `account|${subject}`)
+          const refresh = nonEmptyString(entry?.refresh_token ?? entry?.refreshToken)
+          if (refresh) return hashFingerprint('grok', 'refresh|' + refresh)
+          continue
+        }
+        // Claude OAuth refresh tokens rotate on ordinary refresh and are never
+        // an account identity: without a stable non-secret id, fail closed (null).
+        const subject = nonEmptyString(entry?.accountUuid ?? entry?.account_id ?? entry?.sub)
+        if (subject) return hashFingerprint(prefix, 'account|' + subject)
+      }
+    }
+    return null
+  }
+  if (spec.id === 'codex-cli') {
+    const names = ['OPENAI_API_KEY']
+    const configured = fromEnv(spec.env, names, 'codex')
+    if (configured) return configured
+    const dir = spec.profile === true
+      ? spec.profileDir
+      : (envString(spec.env, 'CODEX_HOME', platform) || envString(env, 'CODEX_HOME', platform) || join(home, '.codex'))
+    if (typeof dir !== 'string' || dir.trim() === '') return null
+    const data = readJsonSilent(join(dir, 'auth.json'))
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) return null
+    const idPayload = decodeJwtPayload(data?.tokens?.id_token)
+    const accessPayload = decodeJwtPayload(data?.tokens?.access_token)
+    const idAuthClaim = idPayload?.['https://api.openai.com/auth']
+    const accessAuthClaim = accessPayload?.['https://api.openai.com/auth']
+    const accountId = nonEmptyString(
+      data?.tokens?.account_id
+      ?? data?.account_id
+      ?? idAuthClaim?.chatgpt_account_id
+      ?? idAuthClaim?.account_id
+      ?? accessAuthClaim?.chatgpt_account_id
+      ?? accessAuthClaim?.account_id
+      ?? idPayload?.account_id
+      ?? accessPayload?.account_id,
+    )
+    const userId = nonEmptyString(
+      idAuthClaim?.chatgpt_user_id
+      ?? idAuthClaim?.user_id
+      ?? accessAuthClaim?.chatgpt_user_id
+      ?? accessAuthClaim?.user_id
+      ?? idPayload?.sub
+      ?? accessPayload?.sub,
+    )
+    const email = nonEmptyString(
+      idPayload?.email
+      ?? idPayload?.preferred_username
+      ?? accessPayload?.email
+      ?? accessPayload?.preferred_username,
+    )?.toLowerCase() ?? null
+    if (accountId !== null || userId !== null) {
+      return hashFingerprint('codex', `oauth|acct=${accountId ?? ''}|sub=${userId ?? ''}`)
+    }
+    if (email !== null) return hashFingerprint('codex', `oauth-email|${email}`)
+    const apiKey = nonEmptyString(data?.OPENAI_API_KEY)
+    if (apiKey !== null) return hashFingerprint('codex', `apikey|${apiKey}`)
+    const refreshToken = nonEmptyString(data?.tokens?.refresh_token ?? data?.refresh_token)
+    if (refreshToken !== null) return hashFingerprint('codex', `refresh|${refreshToken}`)
+    return null
+  }
+  if (spec.id === 'antigravity') {
+    // Hash only the stable subject (`sub`/`account_id`) when present, without
+    // mutable email or an optional iss claim that may appear on later refreshes.
+    const agyMaterial = (data) => {
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) return null
+      const jwtPayload = decodeJwtPayload(data.id_token ?? data.token?.id_token)
+        ?? decodeJwtPayload(data.access_token ?? data.token?.access_token)
+      const sub = nonEmptyString(data.sub ?? data.account_id ?? jwtPayload?.sub)
+      if (sub !== null) return `account|sub=${sub}`
+      const email = nonEmptyString(data.id_token_email ?? data.email ?? data.token?.email ?? jwtPayload?.email)?.toLowerCase() ?? null
+      if (email !== null) return `email|${email}`
+      const refreshToken = nonEmptyString(data.refresh_token ?? data.token?.refresh_token)
+      return refreshToken !== null ? `refresh|${refreshToken}` : null
+    }
+    if (spec.profile === true) {
+      for (const { path } of antigravityFiles(spec, home)) {
+        const material = agyMaterial(readJsonSilent(path))
+        if (material !== null) return hashFingerprint('agy', material)
+      }
+      return null
+    }
+    // Non-profile global route matches probeSignIn order: OS keyring/Credential
+    // Manager first, then the CLI token file, then legacy acp_token.json; each
+    // layer is consulted only when no earlier layer yields a usable identity.
+    // When the keyring entry is confirmed present without a usable account ID
+    // (e.g. Windows go-keyring constant `User: antigravity`), fail closed to
+    // null instead of reading stale disk token files shadowed by the keyring.
+    if (typeof readKeyringMeta === 'function') {
+      let result = null
+      try {
+        result = readKeyringMeta(spec, { platform, env })
+      } catch { result = null }
+      if (result !== null && typeof result === 'object') {
+        if (result.present === true) {
+          return typeof result.meta === 'string' && result.meta.trim() !== ''
+            ? hashFingerprint('agy', result.meta.trim())
+            : null
+        }
+      } else if (typeof result === 'string' && result.trim() !== '') {
+        return hashFingerprint('agy', result.trim())
+      }
+    } else if (platform === process.platform && (platform === 'darwin' || platform === 'win32')) {
+      const cached = peekAntigravityKeyringMeta({ platform, env, version, now: nowMs })
+      if (cached === null) return null
+      if (cached.present === true) {
+        return typeof cached.meta === 'string' && cached.meta.trim() !== ''
+          ? hashFingerprint('agy', cached.meta.trim())
+          : null
+      }
+    }
+    for (const path of antigravityGlobalFallbackPaths(home)) {
+      const material = agyMaterial(readJsonSilent(path))
+      if (material !== null) return hashFingerprint('agy', material)
+    }
+    return null
+  }
+  return null
+}
+
 // Extracts strictly non-secret account identity (email/username + plan) from a
 // CLI's local credential file when available. Never returns or logs tokens.
-export function readFileAccountIdentity(spec, { home = homedir(), platform = process.platform, env = process.env } = {}) {
+export function readFileAccountIdentity(spec, { home = homedir(), platform = process.platform, env = process.env, now = Date.now } = {}) {
+  const nowMs = typeof now === 'function' ? now() : (Number.isFinite(now) ? now : Date.now())
   if (spec === undefined || spec === null) return { accountLabel: null, plan: null }
   if (spec.id === 'codex-cli') {
     const dir = spec.profile === true
@@ -276,16 +803,11 @@ export function readFileAccountIdentity(spec, { home = homedir(), platform = pro
     }
   }
   if (spec.id === 'antigravity') {
-    const candidates = spec.profile === true
-      ? (typeof spec.profileDir === 'string' && spec.profileDir.trim() !== ''
-          ? ANTIGRAVITY_TOKEN_FILES.map(name => join(spec.profileDir, ANTIGRAVITY_APP_DATA_DIR, name))
-          : [])
-      : [
-          join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
-          join(home, '.gemini', 'antigravity-acp', 'acp_token.json'),
-        ]
-    for (const file of candidates) {
-      const data = readJsonSilent(file)
+    const paths = spec.profile === true
+      ? antigravityFiles(spec, home).map(entry => entry.path)
+      : antigravityGlobalFallbackPaths(home)
+    for (const path of paths) {
+      const data = readJsonSilent(path)
       if (data === null || typeof data !== 'object') continue
       const direct = sanitizeIdentityValue(data.id_token_email ?? data.email ?? data.token?.email)
       if (direct !== null) return { accountLabel: direct, plan: null }
@@ -296,13 +818,12 @@ export function readFileAccountIdentity(spec, { home = homedir(), platform = pro
     return { accountLabel: null, plan: null }
   }
   if (spec.id === 'grok-cli') {
-    const dir = spec.profile === true
-      ? spec.profileDir
-      : (envString(spec.env, 'GROK_HOME', platform) || envString(env, 'GROK_HOME', platform) || join(home, '.grok'))
-    if (typeof dir !== 'string' || dir.trim() === '') return { accountLabel: null, plan: null }
-    const data = readJsonSilent(join(dir, 'auth.json'))
+    const file = grokAuthFile(spec, home, platform, env)
+    if (file === null) return { accountLabel: null, plan: null }
+    const data = readJsonSilent(file)
     if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
       for (const session of Object.values(data)) {
+        if (!isActiveGrokSession(session, nowMs)) continue
         const label = sanitizeIdentityValue(session?.email ?? session?.username)
         if (label !== null) return { accountLabel: label, plan: null }
       }

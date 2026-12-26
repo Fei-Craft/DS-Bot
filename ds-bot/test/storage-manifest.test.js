@@ -190,7 +190,7 @@ test('privacy.js derives host protection lists from storage-manifest.js and prot
   for (const suffix of ['', ...SQLITE_SIDECAR_SUFFIXES]) {
     assert.ok(lists.apiProtectedFiles.includes(`coordination.sqlite${suffix}`), `apiProtectedFiles missing coordination.sqlite${suffix}`)
   }
-  for (const file of ['state.json', 'state.lock', 'secrets.json', 'secrets.lock', 'phone.json', 'plugin-kill-list.json', 'ui-plugin-consent.json', '.env']) {
+  for (const file of ['state.json', 'state.lock', 'secrets.json', 'secrets.lock', 'quota-fingerprint.key', 'phone.json', 'plugin-kill-list.json', 'ui-plugin-consent.json', '.env']) {
     assert.ok(lists.hostProtectedBotHomeFiles.includes(file), `hostProtectedBotHomeFiles missing ${file}`)
   }
   assert.equal(manifestEntry('connectors')?.privacyTier, 'host', 'connector credential stores are host-owned in every team')
