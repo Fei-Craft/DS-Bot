@@ -2947,6 +2947,64 @@ test('offline replace rolls back backupOldDir cleanly when stageBotDir swap fail
   }
 })
 
+test('readZipFile and readZipBuffer enforce per-entry uncompSize cap and unencrypted STORE size equality', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-zip-cap-'))
+  const cdSig = Buffer.from([0x50, 0x4b, 0x01, 0x02])
+  try {
+    // 1. Forged DEFLATE entry: declares uncompSize=1 while inflating to 256 KiB under large global budget.
+    const bigDeflate = createZipBuffer([{ name: 'bomb.txt', data: Buffer.alloc(256 * 1024, 0x41), compress: true }])
+    const forgedDeflate = Buffer.from(bigDeflate)
+    const defCdOff = forgedDeflate.indexOf(cdSig)
+    assert.ok(defCdOff > 0)
+    forgedDeflate.writeUInt32LE(1, defCdOff + 24)
+    const defPath = join(dir, 'forged-deflate.zip')
+    writeFileSync(defPath, forgedDeflate)
+
+    let yieldedDeflateBytes = 0
+    await assert.rejects(
+      () => readZipFile(defPath, async ({ chunks }) => {
+        for await (const chunk of chunks) {
+          yieldedDeflateBytes += chunk.length
+        }
+      }),
+      /ZIP entry bomb\.txt exceeds maximum uncompressed size \(1 bytes\)/i,
+    )
+    assert.equal(yieldedDeflateBytes, 0, 'no oversized chunk may be yielded to consumer before per-entry cap triggers')
+
+    assert.throws(
+      () => readZipBuffer(forgedDeflate),
+      /ZIP entry bomb\.txt exceeds maximum uncompressed size \(1 bytes\)/i,
+    )
+
+    // 2. Forged unencrypted STORE entry: compSize=4096 but uncompSize=1 must fail before invoking onEntry.
+    const bigStore = createZipBuffer([{ name: 'store-bomb.bin', data: Buffer.alloc(4096, 0x42), compress: false }])
+    const forgedStore = Buffer.from(bigStore)
+    const storeCdOff = forgedStore.indexOf(cdSig)
+    assert.ok(storeCdOff > 0)
+    forgedStore.writeUInt32LE(1, storeCdOff + 24)
+    const storePath = join(dir, 'forged-store.zip')
+    writeFileSync(storePath, forgedStore)
+
+    let storeCallbackCalled = false
+    await assert.rejects(
+      () => readZipFile(storePath, async ({ chunks }) => {
+        storeCallbackCalled = true
+        for await (const chunk of chunks) void chunk
+      }),
+      /ZIP entry size mismatch for store-bomb\.bin/i,
+    )
+    assert.equal(storeCallbackCalled, false, 'unencrypted STORE compSize!==uncompSize must reject before calling onEntry')
+
+    assert.throws(
+      () => readZipBuffer(forgedStore),
+      /ZIP entry size mismatch for store-bomb\.bin/i,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
 
 
 

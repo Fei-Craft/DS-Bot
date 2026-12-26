@@ -61,6 +61,7 @@ function decodeZipEntryName(rawNameBytes, flags, extraBuf) {
     return latin1Decoder.decode(rawNameBytes)
   }
 }
+const ENCRYPTED_FLAG = 0x0001
 const DATA_DESCRIPTOR_FLAG = 0x0008
 const METHOD_STORE = 0
 const METHOD_DEFLATE = 8
@@ -594,6 +595,10 @@ export async function readZipFile(
       if (uncompSize > remainingBudget) {
         throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
       }
+      if (method === METHOD_STORE && (flags & ENCRYPTED_FLAG) === 0 && compSize !== uncompSize) {
+        throw new Error(`ZIP entry size mismatch for ${name}`)
+      }
+      const entryLimit = Math.min(uncompSize, remainingBudget)
 
       let actualCrc = 0
       let actualLen = 0
@@ -605,8 +610,11 @@ export async function readZipFile(
           try {
             for await (const chunk of rawStream) {
               actualLen += chunk.length
-              if (actualLen > remainingBudget) {
-                throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+              if (actualLen > entryLimit) {
+                if (actualLen > remainingBudget) {
+                  throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+                }
+                throw new Error(`ZIP entry ${name} exceeds maximum uncompressed size (${entryLimit} bytes)`)
               }
               actualCrc = crc32Update(actualCrc, chunk)
               yield chunk
@@ -626,8 +634,11 @@ export async function readZipFile(
           try {
             for await (const chunk of inflater) {
               actualLen += chunk.length
-              if (actualLen > remainingBudget) {
-                throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+              if (actualLen > entryLimit) {
+                if (actualLen > remainingBudget) {
+                  throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+                }
+                throw new Error(`ZIP entry ${name} exceeds maximum uncompressed size (${entryLimit} bytes)`)
               }
               actualCrc = crc32Update(actualCrc, chunk)
               yield chunk
@@ -915,25 +926,38 @@ export function readZipBuffer(
     if (uncompSize > remainingBudget) {
       throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
     }
+    if (method === METHOD_STORE && (flags & ENCRYPTED_FLAG) === 0 && compSize !== uncompSize) {
+      throw new Error(`ZIP entry size mismatch for ${name}`)
+    }
+    const entryLimit = Math.min(uncompSize, remainingBudget)
 
     const compressed = buf.subarray(dataStart, dataEnd)
     let data
     if (method === METHOD_STORE) {
-      if (compressed.length > remainingBudget) {
-        throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+      if (compressed.length > entryLimit) {
+        if (compressed.length > remainingBudget) {
+          throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+        }
+        throw new Error(`ZIP entry ${name} exceeds maximum uncompressed size (${entryLimit} bytes)`)
       }
       data = Buffer.from(compressed)
     } else if (method === METHOD_DEFLATE) {
       try {
-        data = inflateRawSync(compressed, { maxOutputLength: Math.max(1, remainingBudget) })
+        data = inflateRawSync(compressed, { maxOutputLength: Math.max(1, entryLimit) })
       } catch (err) {
         if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
+          if (entryLimit < remainingBudget) {
+            throw new Error(`ZIP entry ${name} exceeds maximum uncompressed size (${entryLimit} bytes)`, { cause: err })
+          }
           throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`, { cause: err })
         }
         throw err
       }
-      if (data.length > remainingBudget) {
-        throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+      if (data.length > entryLimit) {
+        if (data.length > remainingBudget) {
+          throw new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`)
+        }
+        throw new Error(`ZIP entry ${name} exceeds maximum uncompressed size (${entryLimit} bytes)`)
       }
     } else {
       throw new Error(`Unsupported ZIP compression method ${method} for ${name}`)
