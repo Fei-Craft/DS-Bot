@@ -1,4 +1,4 @@
-import { isHex } from '../shared/inks.js'
+import { INKS, isHex } from '../shared/inks.js'
 import { SHAPES, markupCache, maskCache, bumpShapeRevision } from '../shared/characters.js'
 import { createSource } from './sources.js'
 import { THEME_KEYS } from '../shared/appearance.js'
@@ -37,6 +37,18 @@ export const washColor = (mode, alpha) => rgba(mode.bg, alpha)
 export const surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`
 export const surfaceColors = theme => ({ light: { bg: 'transparent', sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: 'transparent', sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } })
 export const veilColors = alpha => ({ light: rgba('#ffffff', alpha), dark: rgba('#000000', alpha) })
+const channels = hex => [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16))
+const distance = (a, b) => Math.max(...channels(a).map((value, index) => Math.abs(value - channels(b)[index])))
+// Series colors of charts after the first, which takes the accent. An ink the accent sits on
+// goes last in a muted shade, so no two series look the same.
+const CHART_INKS = ['tangerine', 'green', 'violet', 'sky', 'rose', 'yellow', 'brown']
+export function chartInks(accent, dark) {
+  const taken = ink => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40
+  return [
+    ...CHART_INKS.filter(ink => !taken(ink)).map(ink => `var(--bt-ink-${ink})`),
+    ...CHART_INKS.filter(taken).map(ink => `color-mix(in srgb,var(--bt-ink-${ink}) 45%,var(--bt-ink))`),
+  ]
+}
 export function themeVars(mode, dark, accent = mode.accent) {
   const tokens = derivePaletteTokens(mode, dark, accent)
   return {
@@ -51,6 +63,7 @@ export function themeVars(mode, dark, accent = mode.accent) {
     '--bt-green': tokens.green, '--bt-star': tokens.star,
     '--bt-danger': tokens.danger, '--bt-danger-ink': tokens.dangerInk,
     '--bt-warn': tokens.warn,
+    ...Object.fromEntries(chartInks(tokens.accent, dark).map((color, index) => [`--bt-chart-${index + 2}`, color])),
   }
 }
 const declarations = vars => Object.entries(vars).map(([name, value]) => `${name}:${value}`).join(';')
