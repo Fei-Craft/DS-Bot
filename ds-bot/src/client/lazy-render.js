@@ -17,13 +17,14 @@ export function rememberLazyText(node, text) {
 export function rowSearchText(row) {
   const bubbles = row?.querySelectorAll?.('.bt-bubble, .bt-ububble')
   if (!bubbles || bubbles.length === 0) return row?.textContent ?? ''
-  let text = ''
-  for (const bubble of bubbles) text += lazyTexts.get(bubble) ?? bubble.textContent ?? ''
-  return text
+  const parts = []
+  for (const bubble of bubbles) parts.push(lazyTexts.get(bubble) ?? bubble.textContent ?? '')
+  return parts.join('\u0000')
 }
 
 // Markdown-free text for snippet matching against lazy rows: strip fence markers,
 // emphasis markers, link targets, heading/list markers and inline code ticks.
+// Intraword underscores (identifiers/URLs) are kept; only boundary `_`/`__` emphasis is removed.
 export function plainSearchText(text) {
   return String(text ?? '')
     .replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$/gm, '')
@@ -32,8 +33,10 @@ export function plainSearchText(text) {
     .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
     .replace(/^[ \t]{0,3}(?:[-*+]|\d+[.)])[ \t]+/gm, '')
     .replace(/^[ \t]{0,3}>[ \t]?/gm, '')
-    .replace(/(\*\*|__)(.*?)\1/g, '$2')
-    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/\*\*([^\n]+?)\*\*/g, '$1')
+    .replace(/(^|[^\p{L}\p{N}_])__([^_\n]+?)__(?![\p{L}\p{N}_])/gu, '$1$2')
+    .replace(/\*([^*\n]+?)\*/g, '$1')
+    .replace(/(^|[^\p{L}\p{N}_])_([^_\n]+?)_(?![\p{L}\p{N}_])/gu, '$1$2')
     .replace(/~~(.*?)~~/g, '$1')
     .replace(/`/g, '')
 }

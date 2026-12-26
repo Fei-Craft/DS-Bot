@@ -44201,12 +44201,12 @@ function rememberLazyText(node, text) {
 function rowSearchText(row) {
   const bubbles = row?.querySelectorAll?.(".bt-bubble, .bt-ububble");
   if (!bubbles || bubbles.length === 0) return row?.textContent ?? "";
-  let text = "";
-  for (const bubble of bubbles) text += lazyTexts.get(bubble) ?? bubble.textContent ?? "";
-  return text;
+  const parts = [];
+  for (const bubble of bubbles) parts.push(lazyTexts.get(bubble) ?? bubble.textContent ?? "");
+  return parts.join("\0");
 }
 function plainSearchText(text) {
-  return String(text ?? "").replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$/gm, "").replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "").replace(/^[ \t]{0,3}(?:[-*+]|\d+[.)])[ \t]+/gm, "").replace(/^[ \t]{0,3}>[ \t]?/gm, "").replace(/(\*\*|__)(.*?)\1/g, "$2").replace(/(\*|_)(.*?)\1/g, "$2").replace(/~~(.*?)~~/g, "$1").replace(/`/g, "");
+  return String(text ?? "").replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$/gm, "").replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "").replace(/^[ \t]{0,3}(?:[-*+]|\d+[.)])[ \t]+/gm, "").replace(/^[ \t]{0,3}>[ \t]?/gm, "").replace(/\*\*([^\n]+?)\*\*/g, "$1").replace(/(^|[^\p{L}\p{N}_])__([^_\n]+?)__(?![\p{L}\p{N}_])/gu, "$1$2").replace(/\*([^*\n]+?)\*/g, "$1").replace(/(^|[^\p{L}\p{N}_])_([^_\n]+?)_(?![\p{L}\p{N}_])/gu, "$1$2").replace(/~~(.*?)~~/g, "$1").replace(/`/g, "");
 }
 function estimateBubbleSize(text, { folded = false } = {}) {
   const value = typeof text === "string" ? text : "";
@@ -44231,7 +44231,8 @@ function estimateBubbleSize(text, { folded = false } = {}) {
 
 // src/client/message-jump.js
 var HIGHLIGHT_MS = 1800;
-var RECENTER_FALLBACK_MS = 120;
+var RECENTER_RETRY_MS = 80;
+var RECENTER_TIMEOUT_MS = 2e3;
 var HIGHLIGHT_CLASS = "bt-message-jump";
 var hasMessageId = (target) => typeof target?.messageId === "string" && target.messageId !== "";
 var messageJumpTarget = (sessionId, target) => (Number.isInteger(target?.turn) || hasMessageId(target)) && !(target.group && target.synthetic && !hasMessageId(target)) ? {
@@ -44267,7 +44268,7 @@ function findMessageRow(root, { sessionId, sessionIds, turn, snippet, synthetic,
   const match = normalized(snippet).replace(/^…/, "");
   const matches = match ? preferred.filter((row) => {
     const raw = rowSearchText(row);
-    return normalized(raw).includes(match) || normalized(plainSearchText(raw)).includes(match) || normalized(row.textContent).includes(match);
+    return normalized(raw).includes(match) || normalized(plainSearchText(raw)).includes(match);
   }) : [];
   if (synthetic) return matches.length === 1 ? matches[0] : void 0;
   return matches[0] ?? (allowFallback ? preferred[0] ?? rows2[0] : void 0);
@@ -44295,7 +44296,9 @@ function highlightMessage(row, onClear) {
   row.classList.add(HIGHLIGHT_CLASS);
   let recenterObserver = null;
   let recenterTimer = 0;
-  let recentered = false;
+  let recenterDeadline = 0;
+  let recenterDone = false;
+  const hasLazy = () => typeof row.querySelector === "function" && Boolean(row.querySelector("[data-bt-lazy]"));
   const stopRecenter = () => {
     if (recenterObserver) {
       recenterObserver.disconnect();
@@ -44306,24 +44309,39 @@ function highlightMessage(row, onClear) {
       recenterTimer = 0;
     }
   };
-  const recenter = () => {
-    if (recentered) return;
+  const finishRecenter = () => {
+    if (recenterDone) return;
+    recenterDone = true;
     stopRecenter();
-    if (!rowOnScreen(row)) return;
-    recentered = true;
     row.scrollIntoView({ block: "center", behavior: "instant" });
   };
-  if (typeof row.querySelector === "function" && row.querySelector("[data-bt-lazy]")) {
+  const retryRecenter = () => {
+    recenterTimer = 0;
+    if (recenterDone) return;
+    if (!hasLazy() && rowOnScreen(row)) {
+      finishRecenter();
+      return;
+    }
+    if (Date.now() >= recenterDeadline) {
+      recenterDone = true;
+      stopRecenter();
+      return;
+    }
+    recenterTimer = setTimeout(retryRecenter, RECENTER_RETRY_MS);
+  };
+  if (hasLazy()) {
+    recenterDeadline = Date.now() + RECENTER_TIMEOUT_MS;
     if (typeof MutationObserver === "function") {
       recenterObserver = new MutationObserver(() => {
-        if (!row.querySelector("[data-bt-lazy]")) recenter();
+        if (!recenterDone && !hasLazy() && rowOnScreen(row)) finishRecenter();
       });
       recenterObserver.observe(row, { attributes: true, attributeFilter: ["data-bt-lazy"], subtree: true });
     }
-    recenterTimer = setTimeout(recenter, RECENTER_FALLBACK_MS);
+    recenterTimer = setTimeout(retryRecenter, RECENTER_RETRY_MS);
   }
   const clear = () => {
     clearTimeout(timer3);
+    recenterDone = true;
     stopRecenter();
     row.classList.remove(HIGHLIGHT_CLASS);
     highlights.delete(row);
@@ -47346,7 +47364,13 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-bubble,.bt-ububble{content-visibility:auto;contain-intrinsic-size:auto 160px}
 [data-bt-flow]>:nth-last-child(-n+12):not(.bt-earlier) :is(.bt-bubble,.bt-ububble){content-visibility:visible}
 .bt-bubble[data-bt-rendered],.bt-ububble[data-bt-rendered]{content-visibility:visible}
-.bt-bubble[data-bt-lazy],.bt-ububble[data-bt-lazy]{background:transparent}
+.bt-bubble[data-bt-lazy],.bt-ububble[data-bt-lazy]{background:transparent;height:var(--bt-lazy-height);width:var(--bt-lazy-width)}
+@media print{
+.bt-bubble,.bt-ububble{content-visibility:visible}
+.bt-bubble[data-bt-lazy],.bt-ububble[data-bt-lazy]{height:auto;width:auto;background:var(--bt-bubble);content-visibility:visible;print-color-adjust:exact}
+.bt-ububble[data-bt-lazy]{background:var(--bt-user)}
+.bt-lazy-fallback{position:static;width:auto;height:auto;margin:0;padding:0;overflow:visible;clip:auto;white-space:normal;border:0}
+}
 .bt-time-sep{display:flex;justify-content:center;align-items:center;height:28px;margin:14px 0 8px;font-size:12px;line-height:16px;color:var(--bt-ink-2);white-space:nowrap}
 .bt-activity{display:flex;align-items:center;gap:10px;margin:8px 0 4px 2px;font-size:14px;color:var(--bt-ink-2)}
 .bt-group-replies{display:contents}
@@ -84498,8 +84522,8 @@ var sameMentionBots = (a, b2) => {
   }
   return true;
 };
-var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.tooltipTime === b2.tooltipTime && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
-var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, tooltipTime = time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+var sameBubbles = (a, b2) => sameStringList(a.texts, b2.texts) && a.selfId === b2.selfId && a.actions === b2.actions && a.streaming === b2.streaming && a.lang === b2.lang && a.sessionId === b2.sessionId && a.anchorSessionId === b2.anchorSessionId && a.anchor === b2.anchor && a.turn === b2.turn && a.messageId === b2.messageId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.useUi === b2.useUi && a.lead === b2.lead && a.mentions === b2.mentions && a.fold === b2.fold && a.whole === b2.whole && a.time === b2.time && a.tooltipTime === b2.tooltipTime && a.mentionTime === b2.mentionTime && sameStringList(a.mentionTimesByText, b2.mentionTimesByText) && a.mentionRefsByText === b2.mentionRefsByText && a.textInteractionSource === b2.textInteractionSource && a.eager === b2.eager && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
+var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole: whole2, time, tooltipTime = time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource, eager = false }) {
   const onClick = (event) => {
     const target = mentionTarget(event);
     if (target === null) return;
@@ -84550,6 +84574,7 @@ var Bubbles = memo(function Bubbles2({ texts: texts2, roster, selfId, actions, s
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? void 0,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
         live: streaming && last,
+        eager,
         lead: lead && last ? lead : null,
         whole: last ? whole2 : void 0
       });
@@ -84591,15 +84616,15 @@ var foldArea = (body, code, codeHead, actions, uiPlaceholder) => {
   }
   return body;
 };
-var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.time === b2.time && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
-var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, time, mentionTime, mentionRefs, textInteractionSource }) {
+var sameBubble = (a, b2) => a.text === b2.text && a.index === b2.index && a.first === b2.first && a.last === b2.last && a.selfId === b2.selfId && a.lang === b2.lang && a.actions === b2.actions && a.sessionId === b2.sessionId && a.imageSessionId === b2.imageSessionId && a.msgKey === b2.msgKey && sameLegacyList(a.legacyMsgKeys, b2.legacyMsgKeys) && a.mentions === b2.mentions && a.time === b2.time && a.mentionTime === b2.mentionTime && a.mentionRefs === b2.mentionRefs && a.fold === b2.fold && sameStringList(a.picked, b2.picked) && a.live === b2.live && a.eager === b2.eager && a.lead === b2.lead && a.whole === b2.whole && a.textInteractionSource === b2.textInteractionSource && sameMentionBots(a.roster?.bots, b2.roster?.bots) && a.roster?.byId?.[a.selfId]?.name === b2.roster?.byId?.[b2.selfId]?.name && a.roster?.prefs?.deepseekServices === b2.roster?.prefs?.deepseekServices;
+var Bubble = memo(function Bubble2({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live: live2, lead, whole: whole2, time, mentionTime, mentionRefs, textInteractionSource, eager = false }) {
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole: whole2, live: live2, mentionRefs });
   const key = msgKey ? `${msgKey}:${index}` : void 0;
   const labels2 = mdLabels();
   const row = (0, import_react71.useRef)(null);
   const bubble = (0, import_react71.useRef)(null);
-  const near = useNearViewport(row, { eager: live2 });
-  const lazy = !near;
+  const { mounted: mounted2, visible } = useNearViewport(row, { eager: live2 || eager });
+  const lazy = !mounted2;
   const linked = (0, import_react71.useMemo)(
     () => lazy ? "" : normalizeFileLinks(linkMentions(shown, roster.bots, selfId, mentionTime, shownMentionRefs)),
     [lazy, shown, roster.bots, selfId, mentionTime, shownMentionRefs]
@@ -84624,6 +84649,7 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
     [lazy, linked, live2, labels2, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl]
   );
   const size = (0, import_react71.useMemo)(() => lazy ? estimateBubbleSize(shown, { folded }) : null, [lazy, shown, folded]);
+  const fallbackText = (0, import_react71.useMemo)(() => lazy ? plainSearchText(shown) : "", [lazy, shown]);
   (0, import_react71.useLayoutEffect)(() => {
     rememberLazyText(bubble.current, text);
   }, [text]);
@@ -84658,16 +84684,16 @@ var Bubble = memo(function Bubble2({ text, index, first = true, last = true, ros
           title: Number.isFinite(time) ? clockLabel(time) : void 0,
           "data-folded": folded || void 0,
           "data-bt-lazy": lazy ? "" : void 0,
-          "data-bt-rendered": near ? "" : void 0,
-          "aria-hidden": lazy ? "true" : void 0,
+          "data-bt-rendered": visible ? "" : void 0,
           "data-text-interaction-source": textInteractionSource ? "" : void 0,
-          style: lazy ? { height: size.height, width: size.width } : void 0
+          style: lazy ? { "--bt-lazy-height": `${size.height}px`, "--bt-lazy-width": `${size.width}px` } : void 0
         },
-        near ? control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area : null,
-        near ? control : null
+        lazy ? (0, import_react71.createElement)("span", { className: "bt-sr bt-lazy-fallback" }, fallbackText) : null,
+        mounted2 ? control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area : null,
+        mounted2 ? control : null
       ),
-      near ? (0, import_react71.createElement)(ReplyGuide, { box: bubble, active: !live2 && !folded }) : null,
-      near && !live2 ? (0, import_react71.createElement)(MessageTools, { text: folded ? text : shown, fullText: text, msgKey: key ?? `${sessionId ?? ""}:${index}`, name: roster.byId[selfId]?.name ?? t("Bot"), sessionId, roster, react: key ? (emoji) => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : void 0, actions, open: toolsOpen }) : null
+      mounted2 ? (0, import_react71.createElement)(ReplyGuide, { box: bubble, active: !live2 && !folded }) : null,
+      mounted2 && !live2 ? (0, import_react71.createElement)(MessageTools, { text: folded ? text : shown, fullText: text, msgKey: key ?? `${sessionId ?? ""}:${index}`, name: roster.byId[selfId]?.name ?? t("Bot"), sessionId, roster, react: key ? (emoji) => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : void 0, actions, open: toolsOpen }) : null
     ),
     picked.length ? (0, import_react71.createElement)("div", { className: "bt-reacts" }, picked.map((emoji) => (0, import_react71.createElement)("button", {
       key: emoji,
@@ -85212,11 +85238,21 @@ var scrollParent = (node) => {
 var lazyScrollRoots = /* @__PURE__ */ new WeakMap();
 var lazyObservers = /* @__PURE__ */ new WeakMap();
 var lazyCheckQueue = /* @__PURE__ */ new Set();
+var lazyBindings = /* @__PURE__ */ new Set();
+var lazyForceListeners = /* @__PURE__ */ new Set();
+var lazyMountAllListeners = /* @__PURE__ */ new Set();
+var lazyForced = /* @__PURE__ */ new WeakSet();
 var lazyCheckScheduled = false;
+var lazyRootCheckScheduled = false;
+var lazyRootListenersBound = false;
+var lazyGlobalListenersBound = false;
+var lazySelectionQueued = false;
+var lazyPrinting = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("print").matches;
+var lazyRootUsable = (root, node) => root.isConnected !== false && (typeof root.contains !== "function" || root.contains(node)) && /(auto|scroll)/.test(getComputedStyle(root).overflowY);
 var lazyScrollRootOf = (node) => {
   if (!node) return null;
   const cached = lazyScrollRoots.get(node);
-  if (cached !== void 0 && cached.parent === node.parentElement) return cached.root;
+  if (cached !== void 0 && cached.parent === node.parentElement && cached.root !== null && lazyRootUsable(cached.root, node)) return cached.root;
   const root = scrollParent(node);
   lazyScrollRoots.set(node, { root, parent: node.parentElement });
   return root;
@@ -85247,38 +85283,71 @@ var lazyWithinMargin = (node, margin2, rootRects) => {
   const height = typeof window !== "undefined" ? window.innerHeight : 0;
   return rect.bottom >= -margin2 && rect.top <= height + margin2;
 };
-var lazyObserveNear = (node, margin2, callback) => {
-  const root = lazyScrollRootOf(node);
-  const key = root ?? (typeof document !== "undefined" ? document : null);
-  if (key === null) return () => {
-  };
-  let entry = lazyObservers.get(key);
-  if (!entry) {
-    const callbacks = /* @__PURE__ */ new Map();
-    const observer2 = new IntersectionObserver((entries3) => {
-      for (const item of entries3) {
-        if (!item.isIntersecting) continue;
-        const notify2 = callbacks.get(item.target);
-        if (!notify2) continue;
-        callbacks.delete(item.target);
-        observer2.unobserve(item.target);
-        notify2();
-      }
-    }, { root, rootMargin: `${margin2}px 0px`, threshold: 0 });
-    entry = { observer: observer2, callbacks };
-    lazyObservers.set(key, entry);
-  }
-  entry.callbacks.set(node, callback);
-  entry.observer.observe(node);
-  return () => {
-    if (entry.callbacks.get(node) !== callback) return;
+var lazyReleaseObserver = (node, callback, current2) => {
+  if (!current2) return;
+  const { key, margin: margin2, entry } = current2;
+  if (entry.callbacks.get(node) === callback) {
     entry.callbacks.delete(node);
     entry.observer.unobserve(node);
-    if (entry.callbacks.size === 0) {
-      entry.observer.disconnect();
-      lazyObservers.delete(key);
+  }
+  if (entry.callbacks.size === 0) {
+    entry.observer.disconnect();
+    const entries3 = lazyObservers.get(key);
+    if (entries3?.get(margin2) === entry) {
+      entries3.delete(margin2);
+      if (entries3.size === 0) lazyObservers.delete(key);
+    }
+  }
+};
+var lazyObserve = (node, margin2, callback) => {
+  let current2 = null;
+  const bind = () => {
+    const root = lazyScrollRootOf(node);
+    const key = root ?? (typeof document !== "undefined" ? document : null);
+    if (key === null) return;
+    let entries3 = lazyObservers.get(key);
+    if (!entries3) {
+      entries3 = /* @__PURE__ */ new Map();
+      lazyObservers.set(key, entries3);
+    }
+    let entry = entries3.get(margin2);
+    if (!entry) {
+      const callbacks = /* @__PURE__ */ new Map();
+      const observer2 = new IntersectionObserver((items) => {
+        for (const item of items) {
+          const notify2 = callbacks.get(item.target);
+          if (notify2) notify2(item.isIntersecting);
+        }
+      }, { root, rootMargin: `${margin2}px 0px`, threshold: 0 });
+      entry = { observer: observer2, callbacks };
+      entries3.set(margin2, entry);
+    }
+    entry.callbacks.set(node, callback);
+    entry.observer.observe(node);
+    current2 = { key, margin: margin2, entry };
+  };
+  const unbind = () => {
+    if (!current2) return;
+    lazyReleaseObserver(node, callback, current2);
+    current2 = null;
+  };
+  bind();
+  const binding = {
+    checkRoot: () => {
+      const root = lazyScrollRootOf(node);
+      const nextKey = root ?? (typeof document !== "undefined" ? document : null);
+      if (current2 && nextKey === current2.key) return;
+      unbind();
+      if (nextKey !== null) bind();
+    },
+    dispose: () => {
+      unbind();
+      lazyBindings.delete(binding);
     }
   };
+  lazyBindings.add(binding);
+  lazyBindRootListeners();
+  return binding.dispose;
 };
 var lazyRunChecks = (tasks) => {
   const lastByFlow = /* @__PURE__ */ new Map();
@@ -85302,36 +85371,135 @@ var scheduleLazyCheck = (task) => {
     lazyRunChecks(tasks);
   });
 };
-function useNearViewport(ref, { eager = false, margin: margin2 = 800 } = {}) {
-  const [near, setNear] = (0, import_react71.useState)(() => eager || typeof IntersectionObserver !== "function" || typeof document === "undefined" || (document.documentElement?.clientHeight ?? 0) === 0 || document.documentElement?.dataset?.dsbDesktop !== void 0);
-  (0, import_react71.useLayoutEffect)(() => {
-    if (near) return void 0;
-    if (eager) {
-      setNear(true);
-      return void 0;
+var lazyCheckRoots = () => {
+  for (const binding of lazyBindings) binding.checkRoot();
+};
+var scheduleLazyRootCheck = () => {
+  if (lazyRootCheckScheduled) return;
+  if (typeof requestAnimationFrame !== "function") {
+    lazyCheckRoots();
+    return;
+  }
+  lazyRootCheckScheduled = true;
+  requestAnimationFrame(() => {
+    lazyRootCheckScheduled = false;
+    lazyCheckRoots();
+  });
+};
+var lazyBindRootListeners = () => {
+  if (lazyRootListenersBound || typeof document === "undefined") return;
+  lazyRootListenersBound = true;
+  document.addEventListener("scroll", scheduleLazyRootCheck, true);
+  if (typeof window !== "undefined") window.addEventListener("resize", scheduleLazyRootCheck);
+};
+var lazyForceRow = (row) => {
+  if (!row || lazyForced.has(row)) return;
+  lazyForced.add(row);
+  for (const listener of lazyForceListeners) listener(row);
+};
+var lazyMountAll = () => {
+  for (const listener of lazyMountAllListeners) listener();
+};
+var lazySelectionRows = () => {
+  if (typeof document === "undefined" || typeof document.getSelection !== "function") return;
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+  const rows2 = document.querySelectorAll("[data-bt-message-session]");
+  for (let i = 0; i < selection.rangeCount; i += 1) {
+    const range = selection.getRangeAt(i);
+    for (const row of rows2) {
+      if (!row.querySelector?.("[data-bt-lazy]")) continue;
+      if (typeof range.intersectsNode === "function" && range.intersectsNode(row)) lazyForceRow(row);
     }
+  }
+};
+var lazyBindGlobalListeners = () => {
+  if (lazyGlobalListenersBound || typeof document === "undefined") return;
+  lazyGlobalListenersBound = true;
+  document.addEventListener("selectionchange", () => {
+    if (lazySelectionQueued) return;
+    lazySelectionQueued = true;
+    const run2 = () => {
+      lazySelectionQueued = false;
+      lazySelectionRows();
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run2);
+    else run2();
+  });
+  document.addEventListener("focusin", (event) => {
+    const row = event.target?.closest?.("[data-bt-message-session]");
+    if (row?.querySelector?.("[data-bt-lazy]")) lazyForceRow(row);
+  }, true);
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeprint", () => {
+      lazyPrinting = true;
+      lazyMountAll();
+    });
+    window.addEventListener("afterprint", () => {
+      lazyPrinting = false;
+    });
+    if (typeof window.matchMedia === "function") {
+      const media = window.matchMedia("print");
+      if (media?.matches) lazyPrinting = true;
+      media?.addEventListener?.("change", (event) => {
+        lazyPrinting = event.matches;
+        if (event.matches) lazyMountAll();
+      });
+    }
+  }
+};
+function useNearViewport(ref, { eager = false, margin: margin2 = 800 } = {}) {
+  const bypass = eager || lazyPrinting || typeof IntersectionObserver !== "function" || typeof document === "undefined" || (document.documentElement?.clientHeight ?? 0) === 0 || document.documentElement?.dataset?.dsbDesktop !== void 0;
+  const [state, setState] = (0, import_react71.useState)(() => ({ mounted: bypass, visible: bypass }));
+  (0, import_react71.useLayoutEffect)(() => {
     const node = ref.current;
     if (!node) return void 0;
+    const rowNode = node.closest?.("[data-bt-message-session]") ?? node;
+    if (bypass || lazyForced.has(rowNode)) {
+      setState((prev) => prev.mounted && prev.visible ? prev : { mounted: true, visible: true });
+      return void 0;
+    }
     let cancelled = false;
-    let unsubscribe = null;
-    const task = (lastByFlow, rootRects) => {
+    let stopObserve = null;
+    const mountVisible = () => {
+      if (!cancelled) setState((prev) => prev.mounted && prev.visible ? prev : { mounted: true, visible: true });
+    };
+    const mountOnly = () => {
+      if (!cancelled) setState((prev) => prev.mounted ? prev : { ...prev, mounted: true });
+    };
+    const onForce = (row) => {
+      if (row === rowNode) mountVisible();
+    };
+    const onIntersect = (isIntersecting) => {
       if (cancelled) return;
-      if (lazyIsLastMessageRow(node, lastByFlow) || lazyWithinMargin(node, margin2, rootRects)) {
-        setNear(true);
+      if (isIntersecting) {
+        mountVisible();
         return;
       }
-      unsubscribe = lazyObserveNear(node, margin2, () => {
-        if (!cancelled) setNear(true);
-      });
+      setState((prev) => prev.visible ? { ...prev, visible: false } : prev);
     };
+    const task = (lastByFlow, rootRects) => {
+      if (cancelled) return;
+      if (lazyIsLastMessageRow(node, lastByFlow)) {
+        mountVisible();
+        return;
+      }
+      if (lazyWithinMargin(node, margin2, rootRects)) mountVisible();
+      if (!stopObserve) stopObserve = lazyObserve(node, margin2, onIntersect);
+    };
+    lazyForceListeners.add(onForce);
+    lazyMountAllListeners.add(mountOnly);
+    lazyBindGlobalListeners();
     scheduleLazyCheck(task);
     return () => {
       cancelled = true;
       lazyCheckQueue.delete(task);
-      unsubscribe?.();
+      lazyForceListeners.delete(onForce);
+      lazyMountAllListeners.delete(mountOnly);
+      stopObserve?.();
     };
-  }, [near, eager, margin2]);
-  return near;
+  }, [bypass, margin2]);
+  return state;
 }
 function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, onToggle = null }) {
   const [localRevealed, setLocalRevealed] = (0, import_react71.useState)(() => /* @__PURE__ */ new Set());
@@ -85388,11 +85556,13 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const customRender = typeof renderUserText === "function" ? renderUserText : typeof actions?.renderUserText === "function" ? actions.renderUserText : null;
   const hasRich = typeof renderUserAttachments === "function" && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0);
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0 ? row.fileRefs.map((file) => file.name).filter(Boolean).join(", ") : "";
+  const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
   const rowRef = (0, import_react71.useRef)(null);
   const bubbleRef = (0, import_react71.useRef)(null);
-  const near = useNearViewport(rowRef, { eager: hasRich || Boolean(row.images) || fileNames !== "" });
-  const lazy = !near;
-  const fullSecrets = (0, import_react71.useMemo)(() => detectSecrets(fullText), [fullText]);
+  const { mounted: mounted2, visible } = useNearViewport(rowRef, {
+    eager: hasRich || Boolean(row.images) || fileNames !== "" || fullSecrets.length > 0
+  });
+  const lazy = !mounted2;
   const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
     mentionRefs: row.mentionRefs,
@@ -85440,6 +85610,7 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const attachments = hasRich ? renderUserAttachments(row) : null;
   const showBubble = Boolean(hasBody || code !== void 0 || uiPlaceholder !== void 0 || !hasRich && (row.images || fileNames));
   const size = (0, import_react71.useMemo)(() => lazy ? estimateBubbleSize(shown, { folded }) : null, [lazy, shown, folded]);
+  const fallbackText = (0, import_react71.useMemo)(() => lazy && hasBody ? plainSearchText(shown) : "", [lazy, hasBody, shown]);
   (0, import_react71.useLayoutEffect)(() => {
     rememberLazyText(bubbleRef.current, fullText);
   }, [fullText]);
@@ -85454,15 +85625,15 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
         className: "bt-ububble",
         "data-folded": folded || void 0,
         "data-bt-lazy": lazy ? "" : void 0,
-        "data-bt-rendered": near ? "" : void 0,
-        "aria-hidden": lazy ? "true" : void 0,
+        "data-bt-rendered": visible ? "" : void 0,
         "data-text-interaction-source": hasBody || code !== void 0 ? "" : void 0,
-        style: lazy ? { height: size.height, width: size.width } : void 0
+        style: lazy ? { "--bt-lazy-height": `${size.height}px`, "--bt-lazy-width": `${size.width}px` } : void 0
       },
-      near ? control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area : null,
-      near ? control : null,
-      near && !hasRich && row.images ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
-      near && fileNames ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
+      lazy && fallbackText ? (0, import_react71.createElement)("span", { className: "bt-sr bt-lazy-fallback" }, fallbackText) : null,
+      mounted2 ? control && fade ? (0, import_react71.createElement)("div", { className: "bt-fold-body" }, area) : area : null,
+      mounted2 ? control : null,
+      mounted2 && !hasRich && row.images ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, row.images === 1 ? t("1 image") : t("{count} images", { count: row.images })) : null,
+      mounted2 && fileNames ? (0, import_react71.createElement)("span", { className: "bt-uimages", "data-text-interaction-exclude": "" }, fileNames) : null
     ) : null,
     row.via !== void 0 ? (0, import_react71.createElement)("div", { className: "bt-utime" }, (0, import_react71.createElement)(ViaTag, { via: row.via })) : null
   );
@@ -126797,9 +126968,23 @@ function ExchangeDialog({ pair: pair2, paneLeft, roster, actions }) {
   const [entries3, setEntries] = (0, import_react141.useState)(null);
   const [leaving, setLeaving] = (0, import_react141.useState)(false);
   const log = (0, import_react141.useRef)(null);
+  const content = (0, import_react141.useRef)(null);
   const atEnd = (0, import_react141.useRef)(true);
   (0, import_react141.useLayoutEffect)(() => {
     if (entries3 !== null && atEnd.current && log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [entries3]);
+  (0, import_react141.useEffect)(() => {
+    const node = log.current;
+    const body = content.current;
+    if (!node || !body) return void 0;
+    const stick = () => {
+      if (atEnd.current) node.scrollTop = node.scrollHeight;
+    };
+    stick();
+    if (typeof ResizeObserver !== "function") return void 0;
+    const observer2 = new ResizeObserver(stick);
+    observer2.observe(body);
+    return () => observer2.disconnect();
   }, [entries3]);
   const close = () => {
     if (leaving) return;
@@ -126832,6 +127017,7 @@ function ExchangeDialog({ pair: pair2, paneLeft, roster, actions }) {
   const right = roster.byId[pair2[1]];
   const flat = layoutOf(roster.prefs) === "flat";
   let lastDay = 0;
+  const lastBubbleIndex = entries3 ? entries3.reduce((last, entry, index) => entry.role === "cancelled" || entry.role === "stopped" ? last : index, -1) : -1;
   return (0, import_react141.createElement)(
     "div",
     { className: "bt-pane bt-exchange", style: { left: paneLeft }, "data-leaving": leaving || void 0 },
@@ -126853,7 +127039,7 @@ function ExchangeDialog({ pair: pair2, paneLeft, roster, actions }) {
           const node = event.currentTarget;
           atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight < 2;
         } },
-        entries3 === null ? (0, import_react141.createElement)("div", { className: "bt-hint" }, t("Loading…")) : entries3.length === 0 ? (0, import_react141.createElement)("div", { className: "bt-hint" }, t("No messages yet")) : entries3.map((entry) => {
+        entries3 === null ? (0, import_react141.createElement)("div", { className: "bt-hint" }, t("Loading…")) : entries3.length === 0 ? (0, import_react141.createElement)("div", { className: "bt-hint" }, t("No messages yet")) : (0, import_react141.createElement)("div", { ref: content, className: "bt-exchange-body" }, entries3.map((entry, index) => {
           const bot = roster.byId[entry.from] ?? { id: entry.from, name: t("You"), color: "gray" };
           const showDay = entry.time - lastDay > 30 * 60 * 1e3;
           lastDay = entry.time;
@@ -126891,10 +127077,10 @@ function ExchangeDialog({ pair: pair2, paneLeft, roster, actions }) {
                 entry.workRef ? (0, import_react141.createElement)("span", { className: "bt-tag", style: { marginLeft: "6px" } }, `#${entry.workRef}`) : null,
                 tag ? (0, import_react141.createElement)("span", { className: "bt-tag", style: { marginLeft: "4px" } }, tag) : null
               ),
-              (0, import_react141.createElement)(Bubbles, { texts: [stripLongNote(entry.text)], roster, selfId: bot.id, actions, ...exchangeSessionId ? { sessionId: exchangeSessionId } : {}, whole: whole2, lead: flat ? null : lead })
+              (0, import_react141.createElement)(Bubbles, { texts: [stripLongNote(entry.text)], roster, selfId: bot.id, actions, ...exchangeSessionId ? { sessionId: exchangeSessionId } : {}, whole: whole2, lead: flat ? null : lead, eager: index === lastBubbleIndex })
             )
           );
-        })
+        }))
       ),
       (0, import_react141.createElement)("div", { className: "bt-dialog-foot" }, (0, import_react141.createElement)("button", { type: "button", className: "bt-soft", onClick: close }, t("Close Chat")))
     )

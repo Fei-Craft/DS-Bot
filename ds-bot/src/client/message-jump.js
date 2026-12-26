@@ -1,7 +1,8 @@
 import { plainSearchText, rowSearchText } from './lazy-render.js'
 
 const HIGHLIGHT_MS = 1800
-const RECENTER_FALLBACK_MS = 120
+const RECENTER_RETRY_MS = 80
+const RECENTER_TIMEOUT_MS = 2000
 const HIGHLIGHT_CLASS = 'bt-message-jump'
 
 const hasMessageId = target => typeof target?.messageId === 'string' && target.messageId !== ''
@@ -55,7 +56,6 @@ export function findMessageRow(root, { sessionId, sessionIds, turn, snippet, syn
     const raw = rowSearchText(row)
     return normalized(raw).includes(match)
       || normalized(plainSearchText(raw)).includes(match)
-      || normalized(row.textContent).includes(match)
   }) : []
   if (synthetic) return matches.length === 1 ? matches[0] : undefined
   return matches[0] ?? (allowFallback ? (preferred[0] ?? rows[0]) : undefined)
@@ -86,29 +86,39 @@ export function highlightMessage(row, onClear) {
   row.classList.add(HIGHLIGHT_CLASS)
   let recenterObserver = null
   let recenterTimer = 0
-  let recentered = false
+  let recenterDeadline = 0
+  let recenterDone = false
+  const hasLazy = () => typeof row.querySelector === 'function' && Boolean(row.querySelector('[data-bt-lazy]'))
   const stopRecenter = () => {
     if (recenterObserver) { recenterObserver.disconnect(); recenterObserver = null }
     if (recenterTimer) { clearTimeout(recenterTimer); recenterTimer = 0 }
   }
-  const recenter = () => {
-    if (recentered) return
+  const finishRecenter = () => {
+    if (recenterDone) return
+    recenterDone = true
     stopRecenter()
-    if (!rowOnScreen(row)) return
-    recentered = true
     row.scrollIntoView({ block: 'center', behavior: 'instant' })
   }
-  if (typeof row.querySelector === 'function' && row.querySelector('[data-bt-lazy]')) {
+  const retryRecenter = () => {
+    recenterTimer = 0
+    if (recenterDone) return
+    if (!hasLazy() && rowOnScreen(row)) { finishRecenter(); return }
+    if (Date.now() >= recenterDeadline) { recenterDone = true; stopRecenter(); return }
+    recenterTimer = setTimeout(retryRecenter, RECENTER_RETRY_MS)
+  }
+  if (hasLazy()) {
+    recenterDeadline = Date.now() + RECENTER_TIMEOUT_MS
     if (typeof MutationObserver === 'function') {
       recenterObserver = new MutationObserver(() => {
-        if (!row.querySelector('[data-bt-lazy]')) recenter()
+        if (!recenterDone && !hasLazy() && rowOnScreen(row)) finishRecenter()
       })
       recenterObserver.observe(row, { attributes: true, attributeFilter: ['data-bt-lazy'], subtree: true })
     }
-    recenterTimer = setTimeout(recenter, RECENTER_FALLBACK_MS)
+    recenterTimer = setTimeout(retryRecenter, RECENTER_RETRY_MS)
   }
   const clear = () => {
     clearTimeout(timer)
+    recenterDone = true
     stopRecenter()
     row.classList.remove(HIGHLIGHT_CLASS)
     highlights.delete(row)
