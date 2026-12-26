@@ -150,7 +150,7 @@ export function install(rt) {
   const launched = new Map()
   // The same for the turn that such an ending opened, by Session.
   const openedFor = new Map()
-  // When the last turn in a Bot's own chat ended, by Session.
+  // When the last turn in a Bot's own chat ended, by Bot: the chat may go on in a new part.
   const endedAt = new Map()
   let stopped = false
 
@@ -229,7 +229,8 @@ export function install(rt) {
     if (type === 'turn/end') {
       openedFor.delete(id)
       changedIn.delete(id)
-      endedAt.set(id, Date.now())
+      const bot = ownChatOf(id)
+      if (bot !== undefined) endedAt.set(bot.id, Date.now())
       if (givenIn.has(id) && givenIn.get(id) !== data?.turn) givenIn.delete(id)
     } else if (type === 'job/registered') {
       if (data?.owner === id) launches(id, `job:${data.jobId}`)
@@ -272,10 +273,7 @@ export function install(rt) {
 
   // Whether the Bot has worked in its chat since then. What changed meanwhile in a folder it
   // looks after is taken for its own doing.
-  const workedSince = (botId, at) => {
-    const id = rt.chatOf(botId)
-    return rt.live?.get(id)?.turn !== undefined || (endedAt.get(id) ?? 0) >= at
-  }
+  const workedSince = (botId, at) => rt.live?.get(rt.chatOf(botId))?.turn !== undefined || (endedAt.get(botId) ?? 0) >= at
 
   // A watch set here goes with the duty: it stops when that does.
   const watchesForDuty = (id) => {
@@ -558,7 +556,7 @@ export function install(rt) {
     if (pace?.turn !== turn) return
     delete pace.turn
     if (turn.back !== undefined) pace.next ??= { ...turn.back, at: turn.joined === true ? turn.back.at : at }
-    else if (bot.duty?.on === true && pace.look?.held !== true) pace.look = { ...pace.look, at }
+    else if (turn.kind === OWN_TIME && bot.duty?.on === true && pace.look?.held !== true) pace.look = { ...pace.look, at }
   }
 
   function tick() {
@@ -691,7 +689,8 @@ export function install(rt) {
     timer.unref?.()
     const offBotDelete = rt.onBotDelete?.((botId) => {
       talkedAt.delete(botId)
-      for (const kept of [endedAt, givenIn, changedIn, openedFor]) kept.delete(rt.chatOf(botId))
+      endedAt.delete(botId)
+      for (const kept of [givenIn, changedIn, openedFor]) kept.delete(rt.chatOf(botId))
     })
     return () => {
       stopped = true

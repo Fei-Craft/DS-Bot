@@ -689,6 +689,21 @@ test('a look that fails is not made again sooner than the Bot planned', async (t
   assert.ok(look.at > Date.now() + 4 * HOUR)
 })
 
+test('a return the user wrote into and that then got lost does not make the Bot ask again what to take care of', async (t) => {
+  const host = await start(t, { times: { lostMs: 60 } })
+  await host.rt.updateBot('b', { duty: { on: true } })
+  host.open('b', host.userWrites('b')); await host.comeBack({ in_minutes: 5, for: 'See the build' }); host.end('b')
+  // It has asked, and the user has not answered.
+  host.rt.state.questions.b = { id: 'q1', question: 'Take care of the shop?', askedAt: Date.now() }
+  host.bot().pace.look = {}
+  host.bot().pace.next.at = Date.now()
+  await host.until(() => host.started('come-back')[0], 'the return')
+  host.open('b', host.userWrites('b', 'How is it going?')); host.end('b')
+  await host.until(() => host.bot().pace.turn === undefined, 'the return is given up')
+  assert.deepEqual(host.bot().pace.look, {})
+  await host.quiet()
+})
+
 test('what another Bot asks for does not undo the return the user was told of', async (t) => {
   const host = await start(t)
   host.open('b', host.userWrites('b'))
@@ -779,6 +794,14 @@ test('a Bot does not have a teammate set in its place what it may not schedule i
     host.end('b')
     host.open('a', first)
     assert.equal(refused('a'), own)
+    // Nor a watch that would outlast the duty. One that waits for something once ends by itself.
+    const watch = async (args) => {
+      const { watch: { id } } = await host.call('watch', { kind: 'session', name: 'The links', config: { botId: third }, ...args }, 'a')
+      await host.call('unwatch', { id }, 'a')
+    }
+    if (own) await assert.rejects(watch(), /for the user to decide/)
+    else await watch()
+    await watch({ once: true })
     // Nor in what comes back to the teammate for it, as it is tried again or comes back to it.
     const job = host.runs('a')
     host.say('a', UNFINISHED_CALL)
@@ -1011,7 +1034,10 @@ test('a look says what wakes the Bot already, and what it does in a folder it wa
   assert.equal(await passes(), 0, 'while it works')
   writeFileSync(join(folder, 'coverage.json'), 'by its tests')
   host.say('b', 'The login test is fixed.', 'bash'); host.end('b')
+  // Also when the chat has gone on in a new part since.
+  host.bot().sessionId = 'b2'; host.rt.chatOwners.set('b2', 'b')
   assert.equal(await passes(), 0, 'when it has ended')
+  host.bot().sessionId = 'b'
   assert.match((await host.look()).content[0].text, /What wakes you when something happens: The project \(folder\)\.\n/)
   host.say('b', '[PASS]'); host.end('b')
   assert.equal(await passes(), 0)

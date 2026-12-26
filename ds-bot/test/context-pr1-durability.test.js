@@ -3029,7 +3029,8 @@ test('held recovery clears missing source sessions (byTarget and samePart) witho
   await host.rt.load()
 
   const warnings = []
-  host.rt.warn = (...args) => warnings.push(args)
+  // Without a browser on the machine a start warns about that as well.
+  host.rt.warn = (...args) => { if (!args[0].startsWith('ds-bot: plugin slot ')) warnings.push(args) }
   let movedSilentNotes = 0
   let movedSchedules = 0
   const released = []
