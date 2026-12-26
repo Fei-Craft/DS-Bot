@@ -671,18 +671,18 @@ test('index eviction boundary never skips cold scan or inspectBurnedPrompt and r
 
   const filePath = join(home, 'send-admissions.jsonl')
   const now = Date.now()
-  // Seed 2,005 entries (> MAX_DURABLE_ADMISSIONS = 2000) so the earliest entries are evicted from
+  // Seed 4,005 entries (> MAX_DURABLE_SEND_INDEX_ENTRIES = 4000) so the earliest entries are evicted from
   // in-memory durableSendIndex upon load while still retained in send-admissions.jsonl:
   // - req-part-a: on part-A (within recent-6 scan window)
   // - req-ancient: on part-ancient (outside recent-6 scan window, only discoverable via retained journal)
   // - req-burned: burned pre-user/message on part-B (cold)
   const seedLines = [
-    JSON.stringify({ o: 'bot:b1', r: 'req-ancient', s: 'part-ancient', t: now - 3000 }),
-    JSON.stringify({ o: 'bot:b1', r: 'req-part-a', s: 'part-A', t: now - 2999 }),
-    JSON.stringify({ o: 'bot:b1', r: 'req-burned', s: 'part-B', t: now - 2998 }),
+    JSON.stringify({ o: 'bot:b1', r: 'req-ancient', s: 'part-ancient', t: now - 5000 }),
+    JSON.stringify({ o: 'bot:b1', r: 'req-part-a', s: 'part-A', t: now - 4999 }),
+    JSON.stringify({ o: 'bot:b1', r: 'req-burned', s: 'part-B', t: now - 4998 }),
   ]
-  for (let i = 0; i < 2005; i += 1) {
-    seedLines.push(JSON.stringify({ o: 'bot:b1', r: `later-${i}`, s: 'part-B', t: now - 2005 + i }))
+  for (let i = 0; i < 4005; i += 1) {
+    seedLines.push(JSON.stringify({ o: 'bot:b1', r: `later-${i}`, s: 'part-B', t: now - 4005 + i }))
   }
   writeFileSync(filePath, `${seedLines.join('\n')}\n`, 'utf8')
 
@@ -1088,4 +1088,336 @@ test('concurrent duplicate recordSendAttempt returns consistent flush status on 
   assert.ok(h2.warnings.length > 0, '2 MiB newline-less tail must emit corruption warning')
   assert.equal(statSync(filePath2).size, sizeBefore, 'reading 2 MiB newline-less tail must preserve file intact')
   await h2.ctx.dispose()
+})
+
+test('sendUser aborts before prompt() when shutdown, lease loss, or reissue disk write prevents recording the send attempt, while allowing intentional journal bypasses', async (t) => {
+  // 1. In-flight burned DM reissue reaches recordSendAttempt AFTER onBeforeLockRelease starts shutdown:
+  //    MUST reject pre-dispatch with bot/unavailable (original requestId) and NEVER call prompt().
+  const home1 = mkdtempSync(join(tmpdir(), 'dsb-reissue-shutdown-'))
+  t.after(() => rmSync(home1, { recursive: true, force: true }))
+
+  const beforeLockReleaseHooks = new Set()
+  const promptCalls1 = []
+  let releaseCapGate
+  const capGate = new Promise((resolve) => { releaseCapGate = resolve })
+  let enteredCapGate
+  const capGateEntered = new Promise((resolve) => { enteredCapGate = resolve })
+  const burnedEvents = [
+    {
+      seq: 0,
+      type: 'agent/inbox/spliced',
+      data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [{ id: 'm-shut', source: { kind: 'user', rpcId: 'req-burned-shut' } }] },
+    },
+    {
+      seq: 1,
+      type: 'agent/inbox/spliced',
+      data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] },
+    },
+    {
+      seq: 2,
+      type: 'turn/end',
+      data: { reason: { kind: 'error', error: { code: 'PROVIDER', message: 'burned before shutdown' } } },
+    },
+  ]
+
+  const h1 = makeHarness({
+    home: home1,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+    withChannel: true,
+    onBeforeLockRelease: (hook) => {
+      beforeLockReleaseHooks.add(hook)
+      return () => beforeLockReleaseHooks.delete(hook)
+    },
+    readSessionEvidence: async () => ({ status: 'ok', persisted: true, source: 'persisted', events: burnedEvents }),
+    onPrompt: async (req) => {
+      promptCalls1.push(req)
+      return { accepted: true }
+    },
+  })
+  h1.rt.ensureCapabilities = async () => {
+    enteredCapGate()
+    await capGate
+  }
+
+  const inflightReissue = h1.rt.channelCall('send', {
+    sessionId: 'b1',
+    text: 'retry during shutdown',
+    requestId: 'req-burned-shut',
+    fresh: false,
+  })
+  await capGateEntered
+  // Shutdown begins while the send is already past the HTTP write gate.
+  await Promise.allSettled([...beforeLockReleaseHooks].map(h => h()))
+  releaseCapGate()
+
+  const shutRes = await inflightReissue
+  assert.equal(shutRes.ok, false, 'reissued send during shutdown must not succeed')
+  assert.equal(shutRes.error.code, 'bot/unavailable')
+  assert.equal(shutRes.error.details.requestId, 'req-burned-shut', 'caller must receive original requestId for safe retry')
+  assert.deepEqual(promptCalls1, [], 'sendUser must NEVER dispatch an unrecorded replacement prompt during shutdown')
+  await h1.ctx.dispose()
+
+  // 2. Write lease loss mid-flight rejects before prompt() as well.
+  const home2 = mkdtempSync(join(tmpdir(), 'dsb-lease-reject-'))
+  t.after(() => rmSync(home2, { recursive: true, force: true }))
+  const promptCalls2 = []
+  let hasLease = true
+  const leaseObj = Object.freeze({ epoch: 1, serial: 1, access: 'locked' })
+  const h2 = makeHarness({
+    home: home2,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+    withChannel: true,
+    teamWriteLease: () => (hasLease ? leaseObj : undefined),
+    assertTeamWriteLease: (lease) => {
+      if (!hasLease || lease !== leaseObj) throw Object.assign(new Error('lost state lock'), { code: 'ELOCKLOST' })
+    },
+    onPrompt: async (req) => {
+      promptCalls2.push(req)
+      return { accepted: true }
+    },
+  })
+  h2.rt.ensureCapabilities = async () => { hasLease = false }
+
+  const leaseRes = await h2.rt.channelCall('send', {
+    sessionId: 'b1',
+    text: 'send during lease loss',
+    requestId: 'req-lease-lost',
+    fresh: true,
+  })
+  assert.equal(leaseRes.ok, false)
+  assert.equal(leaseRes.error.code, 'bot/unavailable')
+  assert.equal(leaseRes.error.details.requestId, 'req-lease-lost')
+  assert.deepEqual(promptCalls2, [], 'sendUser must not dispatch prompt after losing write lease')
+  await h2.ctx.dispose()
+
+  // 3. Disk I/O failure on a reissued burned prompt aborts pre-dispatch instead of sending an unlinked UUID.
+  const home3 = mkdtempSync(join(tmpdir(), 'dsb-reissue-iofail-'))
+  t.after(() => rmSync(home3, { recursive: true, force: true }))
+  const promptCalls3 = []
+  const originalOpen = fsp.open
+  t.mock.method(fsp, 'open', async (targetPath, flags, mode) => {
+    if (String(targetPath).endsWith('send-admissions.jsonl') && flags === 'a') {
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    }
+    return originalOpen.call(fsp, targetPath, flags, mode)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+
+  const h3 = makeHarness({
+    home: home3,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+    withChannel: true,
+    readSessionEvidence: async () => ({ status: 'ok', persisted: true, source: 'persisted', events: burnedEvents }),
+    onPrompt: async (req) => {
+      promptCalls3.push(req)
+      return { accepted: true }
+    },
+  })
+  const ioFailRes = await h3.rt.channelCall('send', {
+    sessionId: 'b1',
+    text: 'retry burned with ENOSPC',
+    requestId: 'req-burned-shut',
+    fresh: false,
+  })
+  assert.equal(ioFailRes.ok, false)
+  assert.equal(ioFailRes.error.code, 'bot/unavailable')
+  assert.equal(ioFailRes.error.details.requestId, 'req-burned-shut')
+  assert.deepEqual(promptCalls3, [], 'reissued prompt must not dispatch when alias write fails on disk')
+  await h3.ctx.dispose()
+
+  // 4. Intentional journal bypasses (ephemeral host without rt.home, or unowned orphan session) still dispatch.
+  const promptCalls4 = []
+  const h4 = makeHarness({
+    home: undefined,
+    bots: { b1: { id: 'b1', sessionId: 'seg-1', segments: [] } },
+    withChannel: true,
+    onPrompt: async (req) => {
+      promptCalls4.push(req)
+      return { accepted: true }
+    },
+  })
+  const bypassRes = await h4.rt.channelCall('send', {
+    sessionId: 'b1',
+    text: 'ephemeral host send',
+    requestId: 'req-ephemeral-1',
+    fresh: true,
+  })
+  assert.equal(bypassRes.ok, true, JSON.stringify(bypassRes))
+  assert.deepEqual(promptCalls4.map(p => p.requestId), ['req-ephemeral-1'])
+  await h4.ctx.dispose()
+})
+
+test('after compaction drops historical records, new sends do not re-read send-admissions.jsonl while keeping conservative cold transcript scans until memory evicts a disk entry', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-compact-no-rescan-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  const filePath = join(home, 'send-admissions.jsonl')
+  const now = Date.now()
+  const oldTs = now - (10 * 24 * 3600_000)
+  const seedLines = []
+  // 2500 expired retired-session records (including an expired alias) -> dropped by compaction.
+  seedLines.push(JSON.stringify({ o: 'bot:b1', r: 'expired-alias-orig', s: 'seg-retired', a: 'expired-alias-new', t: oldTs }))
+  for (let i = 0; i < 2500; i += 1) {
+    seedLines.push(JSON.stringify({ o: 'bot:b1', r: `expired-${i}`, s: 'seg-retired', t: oldTs }))
+  }
+  // 1 active-session old record that compaction RETAINS even though it predates the 1600 fresh rows.
+  seedLines.push(JSON.stringify({ o: 'bot:b1', r: 'old-active-keep', s: 'seg-active', t: oldTs }))
+  // 1600 fresh records (total > 4000 compaction threshold, all retained entries fit within 2000 cap).
+  for (let i = 0; i < 1600; i += 1) {
+    seedLines.push(JSON.stringify({ o: 'bot:b1', r: `recent-${i}`, s: 'seg-recent', t: now - (1600 - i) }))
+  }
+  writeFileSync(filePath, `${seedLines.join('\n')}\n`, 'utf8')
+
+  const originalOpen = fsp.open
+  let journalReadOpens = 0
+  t.mock.method(fsp, 'open', async (targetPath, flags, mode) => {
+    if (String(targetPath).endsWith('send-admissions.jsonl') && flags === 'r') {
+      journalReadOpens += 1
+    }
+    return originalOpen.call(fsp, targetPath, flags, mode)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+
+  const coldReads = []
+  const persistedBySession = new Map([
+    ['seg-active', [{ seq: 0, type: 'user/message', data: { source: { kind: 'user', rpcId: 'old-active-keep' } } }]],
+  ])
+  const { ctx, rt } = makeHarness({
+    home,
+    bots: {
+      b1: {
+        id: 'b1',
+        sessionId: 'seg-active',
+        segments: [{ sessionId: 'seg-retired' }, { sessionId: 'seg-recent' }],
+      },
+    },
+    withChannel: true,
+    readSessionEvidence: async (sid) => {
+      coldReads.push(sid)
+      return { status: 'ok', persisted: true, source: 'persisted', events: persistedBySession.get(sid) ?? [] }
+    },
+    onPrompt: async ({ sessionId, requestId }) => {
+      const list = persistedBySession.get(sessionId) ?? []
+      list.push({ seq: list.length, type: 'user/message', data: { source: { kind: 'user', rpcId: requestId } } })
+      persistedBySession.set(sessionId, list)
+      return { accepted: true }
+    },
+  })
+
+  // Trigger append + atomic compaction (drops 2501 expired entries; keeps 1602 entries, all covered in RAM).
+  const compactTrigger = await rt.recordSendAttempt({ ref: 'b1', sessionId: 'seg-active', requestId: 'req-trigger-compact' })
+  assert.equal(compactTrigger, true)
+
+  // Reset counters after compaction finishes.
+  journalReadOpens = 0
+  coldReads.length = 0
+
+  // 1. New fresh:true DMs through channelCall('send') perform BOTH admission lookups and
+  //    resolveReissuedRpcId WITHOUT rereading send-admissions.jsonl from disk, while STILL
+  //    performing conservative cold transcript scans because compaction dropped history!
+  const send1 = await rt.channelCall('send', {
+    sessionId: 'b1',
+    text: 'post-compact dm 1',
+    requestId: 'req-post-compact-1',
+    fresh: true,
+  })
+  const send2 = await rt.channelCall('send', {
+    sessionId: 'b1',
+    text: 'post-compact dm 2',
+    requestId: 'req-post-compact-2',
+    fresh: true,
+  })
+  assert.equal(send1.ok, true, JSON.stringify(send1))
+  assert.equal(send2.ok, true, JSON.stringify(send2))
+  assert.equal(journalReadOpens, 0, 'new sends after compaction must NOT re-read send-admissions.jsonl when memory covers all retained rows')
+  assert.ok(coldReads.includes('seg-active'), 'compaction dropping historical entries must keep conservative cold transcript scans enabled')
+
+  // 2. Active entry retained across compaction (`old-active-keep`) resolves directly from memory with 0 disk journal scans.
+  coldReads.length = 0
+  const retainedHit = await rt.findAdmittedForSend({
+    ref: 'b1',
+    sessionId: 'seg-active',
+    requestId: 'old-active-keep',
+    callerSupplied: true,
+    freshAttempt: true,
+  })
+  assert.equal(retainedHit.admitted, true)
+  assert.equal(retainedHit.sessionId, 'seg-active')
+  assert.equal(journalReadOpens, 0, 'retained post-compaction record must resolve without scanning disk journal')
+
+  // 3. Also test compaction to the full 2,000-entry recent cap (all non-expired):
+  //    sending multiple new DMs immediately after a 2,000-entry compaction must STILL perform
+  //    0 disk journal reads (memory cap covers the full compaction cycle up to 4,000 lines).
+  const homeFull = mkdtempSync(join(tmpdir(), 'dsb-compact-full-2000-'))
+  t.after(() => rmSync(homeFull, { recursive: true, force: true }))
+  const fullPath = join(homeFull, 'send-admissions.jsonl')
+  const recent4005 = Array.from({ length: 4005 }, (_, i) =>
+    JSON.stringify({ o: 'bot:b1', r: `fresh-rec-${i}`, s: 'seg-active', t: now - (4005 - i) }),
+  )
+  writeFileSync(fullPath, `${recent4005.join('\n')}\n`, 'utf8')
+  const fullColdReads = []
+  const fullHost = makeHarness({
+    home: homeFull,
+    bots: { b1: { id: 'b1', sessionId: 'seg-active', segments: [] } },
+    withChannel: true,
+    readSessionEvidence: async (sid) => {
+      fullColdReads.push(sid)
+      return { status: 'ok', persisted: true, source: 'persisted', events: [] }
+    },
+    onPrompt: async () => ({ accepted: true }),
+  })
+  assert.equal(await fullHost.rt.recordSendAttempt({ ref: 'b1', sessionId: 'seg-active', requestId: 'req-compact-2000' }), true)
+  const compacted2000 = readFileSync(fullPath, 'utf8').trim().split('\n')
+  assert.equal(compacted2000.length, 2000, 'compaction keeps latest 2,000 non-expired entries')
+
+  journalReadOpens = 0
+  fullColdReads.length = 0
+  for (let i = 0; i < 3; i += 1) {
+    const res = await fullHost.rt.channelCall('send', {
+      sessionId: 'b1',
+      text: `after full 2000 compact ${i}`,
+      requestId: `req-after-2000-${i}`,
+      fresh: true,
+    })
+    assert.equal(res.ok, true, JSON.stringify(res))
+  }
+  assert.equal(journalReadOpens, 0, 'multiple new DMs after a full 2,000-entry compaction must perform 0 journal reads')
+  assert.ok(fullColdReads.includes('seg-active'), 'conservative cold transcript scan remains active after dropping historical records')
+  await fullHost.ctx.dispose()
+
+  // 4. Once subsequent appends push past the in-memory cap (e.g. >256 owners evicted before compaction),
+  //    memory no longer covers disk and disk journal scanning re-enables for evicted lookups.
+  const botsMany = {}
+  for (let i = 0; i < 270; i += 1) {
+    botsMany[`m-${i}`] = { id: `m-${i}`, sessionId: `ms-${i}`, segments: [] }
+  }
+  const homeEvict = mkdtempSync(join(tmpdir(), 'dsb-post-compact-evict-'))
+  t.after(() => rmSync(homeEvict, { recursive: true, force: true }))
+  const hEvict = makeHarness({
+    home: homeEvict,
+    bots: botsMany,
+    readSessionEvidence: async () => ({ status: 'ok', persisted: true, source: 'persisted', events: [] }),
+  })
+  await Promise.all(Array.from({ length: 270 }, (_, i) =>
+    hEvict.rt.recordSendAttempt({ ref: `m-${i}`, sessionId: `ms-${i}`, requestId: `m-req-${i}` }),
+  ))
+  journalReadOpens = 0
+  await hEvict.rt.findAdmittedForSend({
+    ref: 'm-0',
+    sessionId: 'ms-0',
+    requestId: 'm-req-0',
+    callerSupplied: true,
+    freshAttempt: true,
+  })
+  assert.ok(journalReadOpens >= 1, 'once in-memory owner eviction drops a disk-retained row, disk journal scan must re-enable')
+  await hEvict.ctx.dispose()
+  await ctx.dispose()
 })

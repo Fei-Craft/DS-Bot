@@ -3256,6 +3256,7 @@ export function install(rt) {
               sessionId,
               requestId,
               ...(promptRequestId !== requestId ? { promptRequestId } : {}),
+              rejectOnFailure: true,
             })
           }
           let effectiveMode = modeToUse
