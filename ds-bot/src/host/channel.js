@@ -3133,7 +3133,7 @@ export function install(rt) {
     }
   }
 
-  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
+  async function sendUser({ sessionId: ref, content, files = [], requestId: providedRequestId, callerSupplied = providedRequestId !== undefined, freshAttempt = false, mode = 'queue', canSteer, ownerComposer = false, timeZone: providedTimeZone, checkFileDispatch, beforePrompt, dispatchSignal, fileReceipts }) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
@@ -3210,12 +3210,13 @@ export function install(rt) {
       }
     }
     const isHiddenPeerTurnNow = () => isHiddenPeerTurnFor(rt, sessionId)
+    const canSteerNow = () => mode === 'steer' && !isHiddenPeerTurnNow() && (typeof canSteer !== 'function' || canSteer(sessionId) === true)
     const capabilitiesReadyNow = rt.capabilitiesReady?.(sessionId) === true
     // When steering an already-running session (not downgraded to 'queue' by a
-    // hidden peer turn) AND capabilities are already prepared/healthy, do not
-    // stall mid-turn user input behind a background reconciliation pass.
-    const liveRunningSteer = mode === 'steer'
-      && !isHiddenPeerTurnNow()
+    // hidden peer turn or caller steer guard) AND capabilities are already
+    // prepared/healthy, do not stall mid-turn user input behind a background
+    // reconciliation pass.
+    const liveRunningSteer = canSteerNow()
       && ctx.get?.('agents')?.get?.(sessionId)?.status === 'running'
       && capabilitiesReadyNow
     if (liveRunningSteer) {
@@ -3251,9 +3252,10 @@ export function install(rt) {
       ? await rt.inspectBurnedPrompt?.(sessionId, requestId, { checkCold: true, freshAttempt, ref })
       : undefined
     const promptRequestId = burnedBefore?.burned === true ? randomUUID() : requestId
-    // Never inject user `mode: 'steer'` into a running hidden peer delegation turn:
-    // degrade cleanly to `'queue'` so foreground user input stays in the user's turn.
-    const promptMode = mode === 'steer' && !isHiddenPeerTurnNow() ? 'steer' : 'queue'
+    // Never inject user `mode: 'steer'` into a running hidden peer delegation turn
+    // or a turn that failed the caller's live steer guard: degrade cleanly to
+    // `'queue'` so foreground user input stays in the user's turn.
+    const promptMode = canSteerNow() ? 'steer' : 'queue'
     let ensuredVisible = !liveRunningSteer
     const ensureVisibleIfNeeded = async () => {
       if (ensuredVisible) return
@@ -3291,12 +3293,17 @@ export function install(rt) {
               ...(promptRequestId !== requestId ? { promptRequestId } : {}),
             })
           }
+          let effectiveMode = modeToUse
+          if (effectiveMode === 'steer' && !canSteerNow()) {
+            await ensureVisibleIfNeeded()
+            effectiveMode = 'queue'
+          }
           beforePrompt?.()
           const timeZone = validPromptTimeZone(providedTimeZone)
           await ctx.sessionController.prompt({
             requestId: promptRequestId,
             sessionId,
-            mode: modeToUse,
+            mode: effectiveMode,
             ...(timeZone !== undefined ? { timeZone } : {}),
             content: blocks,
           }, AbortSignal.timeout(30_000))
@@ -3641,6 +3648,15 @@ export function install(rt) {
     }
   }
 
+  const offCardClosed = rt.onCardClosed?.(({ sessionId, card, outcome }) => {
+    resolveUserQuestionWait({
+      sessionId,
+      kind: card?.view !== undefined ? 'view' : 'question',
+      cardId: card?.id,
+      status: outcome === 'replied' ? 'resolved' : 'cancelled',
+      resolution: { outcome },
+    })
+  })
   // An exact Fetch route on the shared /api channel; the browser authenticates with its session cookie.
   ctx.effect(() => {
     const timer = setInterval(() => stagedUploads.sweep(Date.now()), STAGED_SWEEP_MS)
@@ -3677,6 +3693,7 @@ export function install(rt) {
       },
     })
     return () => {
+      offCardClosed?.()
       clearInterval(timer)
       void stagedUploads.dispose()
       staged.clear()
