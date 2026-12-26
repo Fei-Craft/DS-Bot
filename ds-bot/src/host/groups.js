@@ -1095,6 +1095,12 @@ export function install(rt) {
             if (sawCleanTrigger) break
             clearedTargetTurn = true
             phase = 'earlier'
+          } else {
+            // Crossing `turn/start(T' > turn)` exits a later completed turn `T'`: reset
+            // `sawAnyTurnEnd` so turnless events inside an earlier unclosed turn `T`
+            // (between `turn/start(T)` and `turn/start(T')`) are evaluated independently
+            // of `T'`'s `turn/end(T')`.
+            sawAnyTurnEnd = false
           }
           seenUntrustedInUnclosedTail = false
           seenCleanInUnclosedTail = false
@@ -1127,6 +1133,13 @@ export function install(rt) {
             || (Number.isInteger(resetFloor.tailLen) && i < resetFloor.tailLen))) {
           break
         }
+      }
+      // While seeking backwards across an unclosed gap below a later `turn/start(T' > turn)`,
+      // crossing an `assistant/message` means we entered the body of an earlier unclosed turn,
+      // so any clean trigger seen AFTER that `assistant/message` belonged to `T'`'s pre-turn
+      // inbox and must not count as a clean trigger for the earlier unclosed turn.
+      if (phase === 'seeking' && !sawAnyTurnEnd && ev.type === 'assistant/message') {
+        seenCleanInUnclosedTail = false
       }
       if (ev.type === 'user/message') {
         const src = ev.data?.source
@@ -9777,16 +9790,29 @@ export function install(rt) {
             recordTaintedSessionTurn(sid, startedTurn)
             pending.consumed = true
             pending.consumingTurn = startedTurn
+            pending.bumpRoomSeqOnEnd = true
           } else if (pending.consumingTurn !== undefined && pending.consumingTurn !== startedTurn) {
             // A previous consuming turn ended abnormally without `turn/end`; unlock owner reset
             // for this new turn without bumping `roomSeq` past this turn's own owner trigger.
             pending.consumingTurn = undefined
+            pending.bumpRoomSeqOnEnd = false
           }
         }
         const owner = rt.groupOwners.get(sid)
         const ownerRoom = owner ? rt.roomOf?.(owner.roomId) : undefined
         const pendingState = pendingUntrustedWatchState(sid, ownerRoom)
-        if (pendingState !== 'tainted' && taintedSessionTurns.get(sid)?.has(startedTurn) !== true) {
+        if (pendingState === 'tainted' && ownerRoom !== undefined) {
+          // A non-initial turn started on this group session while Watch taint was still
+          // unreset (e.g., background subagent/job/retry wake before any owner reset in
+          // `room.log`): pin taint onto this turn until its own `turn/end` so a concurrent
+          // owner message arriving mid-turn cannot strip taint from this in-flight turn.
+          recordTaintedSessionTurn(sid, startedTurn)
+          const activePending = sessionUntrustedContext.get(sid)
+          if (activePending !== undefined) {
+            activePending.consumed = true
+            activePending.consumingTurn = startedTurn
+          }
+        } else if (pendingState !== 'tainted' && taintedSessionTurns.get(sid)?.has(startedTurn) !== true) {
           if (pendingState === 'reset') {
             recordCleanObservedTurn(sid, startedTurn)
           } else if (sessionSnapshotHasUntrustedEvent(sid, startedTurn)) {
@@ -9801,10 +9827,13 @@ export function install(rt) {
         const pending = sessionUntrustedContext.get(sid)
         if (pending !== undefined && pending.consumingTurn === endedTurn) {
           pending.consumingTurn = undefined
-          const owner = rt.groupOwners.get(sid)
-          const ownerRoom = owner ? rt.roomOf?.(owner.roomId) : undefined
-          if (ownerRoom && Number.isInteger(ownerRoom.seq)) {
-            pending.roomSeq = Math.max(pending.roomSeq, ownerRoom.seq)
+          if (pending.bumpRoomSeqOnEnd === true) {
+            pending.bumpRoomSeqOnEnd = false
+            const owner = rt.groupOwners.get(sid)
+            const ownerRoom = owner ? rt.roomOf?.(owner.roomId) : undefined
+            if (ownerRoom && Number.isInteger(ownerRoom.seq)) {
+              pending.roomSeq = Math.max(pending.roomSeq, ownerRoom.seq)
+            }
           }
         }
       } else if (event?.type === 'user/message') {
@@ -9818,6 +9847,7 @@ export function install(rt) {
           setBoundedSessionMap(sessionUntrustedContext, sid, {
             consumed: Number.isInteger(openTurn),
             consumingTurn: Number.isInteger(openTurn) ? openTurn : undefined,
+            bumpRoomSeqOnEnd: true,
             roomId: owner?.roomId,
             roomSeq: ownerRoom?.seq ?? 0,
             watchEventSeq: Number.isInteger(event?.seq) ? event.seq : undefined,
@@ -9837,6 +9867,7 @@ export function install(rt) {
                 recordTaintedSessionTurn(sid, msgTurn)
                 pending.consumed = true
                 pending.consumingTurn = msgTurn
+                pending.bumpRoomSeqOnEnd = true
               }
             } else if (pending.consumingTurn === undefined
               && !(Number.isInteger(msgTurn) && taintedSessionTurns.get(sid)?.has(msgTurn) === true)) {

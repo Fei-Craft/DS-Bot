@@ -2612,3 +2612,134 @@ test('groups Watch isolation: multiline Watch User: prefix indentation, splitRou
   assert.equal(deliveredPrompts[0].trust, 'external_untrusted', 'tainted Bot post round carries external_untrusted')
   assert.equal(deliveredPrompts[1].trust, undefined, 'clean Bot post round runs cleanly without stale slot.trust')
 })
+
+test('groups taint P1s: unclosed turn T with turnless Watch before closed turn T+1, and non-initial Turn 2 pinned tainted across concurrent mid-turn owner post', async (t) => {
+  const cleanRoom = {
+    ...TEAM.rooms.r1,
+    sessions: { b2: 'g2', b3: 'g3' },
+    seq: 1,
+    log: [{ who: 'User', text: 'Owner baseline', seq: 1 }],
+  }
+  const { ctx, rt, call, stop } = start({
+    rooms: { r1: cleanRoom },
+    config: { memoryReview: false },
+  })
+  t.after(stop)
+
+  const emitSessionEvent = (session, event) => {
+    for (const listener of [...(ctx.listeners.get('session/event') ?? [])]) {
+      listener(session, event)
+    }
+  }
+  ctx.sessions.flush = async () => {}
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    const resolved = await origResolve(sessionId)
+    return {
+      ...resolved,
+      agent: {
+        ...resolved.agent,
+        id: sessionId,
+        inbox: { nextStep: [], nextTurn: [] },
+        followup(msg) {
+          emitSessionEvent({ id: sessionId }, {
+            type: 'user/message',
+            data: { source: msg.source, content: msg.content },
+          })
+        },
+      },
+    }
+  }
+  let relaySeq = 0
+  const drainRelay = async (roomId, expectedText) => {
+    relaySeq += 1
+    const relayTool = rt.teamTools.find(d => d.name === 'group_relay')
+    await relayTool.execute({ roundId: `p1-round-${relaySeq}` }, {
+      agent: { id: roomId, session: { id: roomId }, inbox: { nextStep: [], nextTurn: [] } },
+      callId: `p1-call-${relaySeq}`,
+      concludeTurn() {},
+    })
+    for (let i = 0; i < 100 && (rt.roomProgress.size > 0 || rt.roomActive(roomId) || (expectedText && !rt.roomOf(roomId).log.some(line => line.text?.includes(expectedText)))); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  let g2Session = { id: 'g2', snapshotEvents: () => [] }
+  const g3Session = { id: 'g3', snapshotEvents: () => [] }
+  const origGet = ctx.get
+  ctx.get = name => (name === 'agents'
+    ? new Map([
+        ['g2', { id: 'g2', session: g2Session }],
+        ['g3', { id: 'g3', session: g3Session }],
+      ])
+    : origGet(name))
+
+  await call('state', {})
+  rt.ledger.open('group-r1')
+  rt.ledger.append('group-r1', { event: 'anchor', from: 1 })
+  await rt.ledger.written?.('group-r1')
+  const room = rt.roomOf('r1')
+  const chief = rt.botOf('b3')
+
+  // P1 #1: Cold snapshot (no in-memory taintedSessionTurns) has unclosed Turn 1 containing a
+  // turnless untrusted Watch `user/message` + `assistant/message`, followed by a closed Turn 2
+  // (`turn/start(2)` + clean `user/message` + `turn/end(2)`). Checking Turn 1 MUST return tainted!
+  g2Session = {
+    id: 'g2',
+    snapshotEvents: () => [
+      { seq: 1, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, type: 'user/message', data: { source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted', silent: true, contextId: 'ctx-unclosed-body-1' }, content: [{ type: 'text', text: 'UNCLOSED_TURN1_TURNLESS_WATCH' }] } },
+      { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'UNCLOSED_TURN1_TAINTED_REPLY' }] } } },
+      // Missing turn/end(1)!
+      { seq: 4, type: 'user/message', data: { source: { kind: 'bot', role: 'room', userOriginated: true }, content: [{ type: 'text', text: 'Clean Turn 2 pre-turn trigger' }] } },
+      { seq: 5, type: 'turn/start', data: { turn: 2 } },
+      { seq: 6, type: 'user/message', data: { turn: 2, source: { kind: 'bot', role: 'room', userOriginated: true }, content: [{ type: 'text', text: 'Clean Turn 2' }] } },
+      { seq: 7, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Clean Turn 2 reply' }] } } },
+      { seq: 8, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+    ],
+  }
+  await rt.lateRoomReply('g2', { roomId: 'r1' }, 'UNCLOSED_TURN1_TAINTED_REPLY', { turn: 1 })
+  await drainRelay('r1', 'UNCLOSED_TURN1_TAINTED_REPLY')
+  const unclosedTurn1Line = room.log.find(line => line.text?.includes('UNCLOSED_TURN1_TAINTED_REPLY'))
+  assert.ok(unclosedTurn1Line)
+  assert.equal(unclosedTurn1Line.trust, 'external_untrusted', 'unclosed Turn 1 with turnless Watch before closed Turn 2 must be detected as tainted')
+
+  // P1 #2: Silent context-mode Watch arrives -> Turn 1 runs & ends -> non-initial Turn 2 starts
+  // BEFORE any owner reset in room.log -> owner posts clean message at room.seq = 7 WHILE Turn 2
+  // is running -> Turn 2 posts to room -> MUST still carry `trust: 'external_untrusted'`, AND
+  // subsequent Turn 3 triggered after that owner message recovers cleanly (`trust: undefined`)!
+  emitSessionEvent(g3Session, {
+    seq: 1,
+    type: 'user/message',
+    data: {
+      source: { kind: 'bot', form: 'event', role: 'event', trust: 'external_untrusted', silent: true, contextId: 'ctx-non-initial-2' },
+      content: [{ type: 'text', text: 'SILENT_WATCH_TURN1' }],
+    },
+  })
+  emitSessionEvent(g3Session, { seq: 2, type: 'turn/start', data: { turn: 1 } })
+  emitSessionEvent(g3Session, { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+
+  // Turn 2 opens via background/internal wake BEFORE any owner message in room.log.
+  emitSessionEvent(g3Session, { seq: 4, type: 'turn/start', data: { turn: 2 } })
+
+  // Concurrent clean owner message lands in room.log WHILE Turn 2 is still in flight!
+  room.seq = Math.max(room.seq + 1, 7)
+  const concurrentOwner = { who: 'User', text: 'Clean owner message during Turn 2', seq: room.seq, time: Date.now() }
+  rt.ledger.append('group-r1', concurrentOwner)
+  room.log.push(concurrentOwner)
+
+  // In-flight Turn 2 posts to room: MUST stay tainted (`external_untrusted`)!
+  await rt.postToRoom(room, chief, 'TURN2_INFLIGHT_AFTER_CONCURRENT_OWNER', { callerSessionId: 'g3', route: { kind: 'visible' } })
+  const turn2InflightLine = room.log.find(line => line.text?.includes('TURN2_INFLIGHT_AFTER_CONCURRENT_OWNER'))
+  assert.ok(turn2InflightLine)
+  assert.equal(turn2InflightLine.trust, 'external_untrusted', 'non-initial Turn 2 started while tainted must stay tainted across concurrent mid-turn owner post')
+  emitSessionEvent(g3Session, { seq: 5, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
+
+  // Fresh Turn 3 starting AFTER Turn 2 ended and AFTER the owner message recovers cleanly!
+  emitSessionEvent(g3Session, { seq: 6, type: 'turn/start', data: { turn: 3 } })
+  await rt.postToRoom(room, chief, 'TURN3_CLEAN_AFTER_OWNER_RESET', { callerSessionId: 'g3', route: { kind: 'visible' } })
+  const turn3CleanLine = room.log.find(line => line.text?.includes('TURN3_CLEAN_AFTER_OWNER_RESET'))
+  assert.ok(turn3CleanLine)
+  assert.equal(turn3CleanLine.trust, undefined, 'Turn 3 starting after owner reset recovers cleanly')
+  emitSessionEvent(g3Session, { seq: 7, type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
+})
