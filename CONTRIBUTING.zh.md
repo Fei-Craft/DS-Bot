@@ -126,6 +126,9 @@ npm ci --prefix ../link
 
 # 单元测试和 lint 要加载的 DSH 包，按 dev/harness/package-lock.json 可复现安装。
 npm run harness
+
+# 启用仓库版本化的 pre-commit 钩子（.githooks/pre-commit）。
+node ../scripts/setup-hooks.mjs
 ```
 
 测试台需要把 DeepSeek Harness 源码放在插件目录旁边（这个目录被 Git 忽略）：
@@ -189,11 +192,14 @@ npm ci --prefix ../link && npm ci && npm run typecheck && npm test
 npm test
 ```
 
-CI（`.github/workflows/test.yml`）按改动路径在 PR 上分包运行 `ds-bot`（Linux 分片单测 + 生成产物校验 + lint；路径过滤覆盖 `ds-bot/`、`link/` 与源码启动器 `start.cmd`、`start.command`、`start.sh`、`start.ps1`、`scripts/start.mjs`）、`ds-bot-browser`、`app`、`mobile`、`link`、`cloud-auth`、`telemetry`、`docker`，并对所有 PR 执行 `scan`，统一汇总到必检项 **Test result**（与 `.github/workflows/pr-merge-guard.yml` 的 **PR merge guard** 并列）。Draft PR 默认运行 **draft light（轻量模式）**：仅跑 `changes` 与 `scan`，跳过重型与发版任务，且 **Test result** 会故意保持失败并提示转为 Ready 后再合并。给 draft PR 挂上 `ci/run-draft` 标签可通过 `.github/workflows/run-draft.yml` 按需触发完整测试矩阵；只要 PR 仍处于 draft 状态且标签未移除，后续 push（`synchronize`）与 `reopened` 也会继续触发全量测试。Windows 跨平台测试、Node 22、Docker 与桌面/移动端原生打包在每日 `dev` Nightly CI、合向 `main` 的发版/热修 PR、手动触发或带 `ci/full-package` 标签的 PR 中运行。想在本地运行泄漏与规范扫描，在仓库根目录执行：
+CI（`.github/workflows/test.yml`）按改动路径在 PR 上分包运行 `ds-bot`（Linux 分片单测 + 生成产物校验 + lint；路径过滤覆盖 `ds-bot/`、`link/` 与源码启动器 `start.cmd`、`start.command`、`start.sh`、`start.ps1`、`scripts/start.mjs`）、`ds-bot-browser`、`app`、`mobile`、`link`、`cloud-auth`、`telemetry`、`docker`，并对所有 PR 执行 `scan`（泄漏扫描 + `.editorconfig` 格式校验），统一汇总到必检项 **Test result**（与 `.github/workflows/pr-merge-guard.yml` 的 **PR merge guard** 并列）。Draft PR 默认运行 **draft light（轻量模式）**：仅跑 `changes` 与 `scan`，跳过重型与发版任务，且 **Test result** 会故意保持失败并提示转为 Ready 后再合并。给 draft PR 挂上 `ci/run-draft` 标签可通过 `.github/workflows/run-draft.yml` 按需触发完整测试矩阵；只要 PR 仍处于 draft 状态且标签未移除，后续 push（`synchronize`）与 `reopened` 也会继续触发全量测试。Windows 跨平台测试、Node 22、Docker 与桌面/移动端原生打包在每日 `dev` Nightly CI、合向 `main` 的发版/热修 PR、手动触发或带 `ci/full-package` 标签的 PR 中运行。想在本地运行格式校验与泄漏扫描，在仓库根目录执行：
 
 ```sh
+node scripts/check-format.mjs
 mkdir -p /tmp/ds-bot-tree && git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree
 ```
+
+如果已运行 `node scripts/setup-hooks.mjs`，`.githooks/pre-commit` 会在每次提交前自动对暂存区执行 `node scripts/check-format.mjs --staged` 和暂存区泄漏扫描（`scripts/scan.mjs`），不会检查未暂存的工作区改动，也不要求提前安装 `ds-bot/dev/harness`。完整的 `oxlint` 与生成产物校验请运行 `npm run lint` 或 `ds-bot/dev/check.sh`。
 
 「must fix」的结果会让 CI 失败；「can stay」的结果仅供阅读。分支规则只要求一项检查 **Test result**，所有检查都通过它才通过。
 

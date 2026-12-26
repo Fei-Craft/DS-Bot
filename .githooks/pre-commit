@@ -1,0 +1,59 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+# Fast-exit when nothing is staged (ignoring intent-to-add entries).
+# Capture outside `if` so a non-zero `git diff` exit aborts under `set -eu`.
+STAGED_FILES="$(git -c core.quotepath=false diff --cached --name-only --ita-invisible-in-index)"
+if [ -z "$STAGED_FILES" ]; then
+  exit 0
+fi
+
+echo "pre-commit: checking .editorconfig formatting on staged files..."
+node scripts/check-format.mjs --staged
+
+echo "pre-commit: running leak scan on staged files..."
+TMPBASE="${TMPDIR:-/tmp}"
+TMPBASE="${TMPBASE%/}"
+WORK="$(mktemp -d "${TMPBASE:-/tmp}/ds-bot-precommit.XXXXXX")"
+cleanup() {
+  rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+mkdir -p "$WORK/tree"
+SCAN_DIR="$WORK/tree"
+if command -v cygpath >/dev/null 2>&1; then
+  SCAN_DIR="$(cygpath -m "$WORK/tree")"
+fi
+
+# Export only staged added/copied/modified/renamed/typechanged regular files
+# (skipping symlinks 120000, gitlinks 160000, and intent-to-add entries via
+# scripts/check-format.mjs's getStagedEntries) plus the root/package metadata
+# files that scripts/scan.mjs requires, avoiding a full-tree copy on every
+# commit and keeping pre-commit strictly isolated to the staged index.
+# Write the NUL-delimited path list sequentially to a temp file (no pipes) so
+# any failure in staged-file enumeration or `git ls-files` aborts under `set -eu`.
+# Heavy working-tree checks (oxlint, bundle --check) remain in dev/check.sh and CI.
+PATHS_FILE="$WORK/paths.z"
+node --input-type=module -e '
+  import { getStagedEntries } from "./scripts/check-format.mjs";
+  for (const { path } of getStagedEntries(process.cwd())) {
+    process.stdout.write(path + "\0");
+  }
+' > "$PATHS_FILE"
+git ls-files -z -- \
+  LICENSE \
+  ds-bot/package.json \
+  ds-bot/LICENSE \
+  README.md \
+  README.zh.md \
+  CONTRIBUTING.md \
+  CHANGELOG.md \
+  AGENTS.md \
+  .gitignore >> "$PATHS_FILE"
+git checkout-index --force --prefix="$SCAN_DIR/" -z --stdin < "$PATHS_FILE"
+
+node scripts/scan.mjs "$SCAN_DIR"

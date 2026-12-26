@@ -344,7 +344,7 @@ ${prose}
 
 - item
 
-	[x]: /url
+\t[x]: /url
 
 tail
 `,

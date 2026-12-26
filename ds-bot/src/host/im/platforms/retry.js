@@ -19,10 +19,13 @@ export const retryDelay = (attempt) => {
   return RETRY_DELAYS_MS[index]
 }
 
-// A wait a stopped adapter leaves behind: it does not hold the process, clamps
-// delays so a huge Retry-After never overflows 32-bit setTimeout into a 1ms
-// spin, and resolves immediately when `signal` aborts.
-export const retryWait = (ms, signal) => {
+// A wait a stopped adapter leaves behind: it does not hold the process by
+// default, clamps delays so a huge Retry-After never overflows 32-bit
+// setTimeout into a 1ms spin, and resolves immediately when `signal` aborts.
+// Callers with a bounded delay and a live stop `signal` (e.g. REST rate-limit
+// pacing) can pass `{ unref: false }` so the timer keeps the event loop alive
+// on Node 22 when no other ref'd handle is open.
+export const retryWait = (ms, signal, { unref = true } = {}) => {
   if (signal?.aborted) return Promise.resolve()
   const raw = Number(ms)
   const delay = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), MAX_TIMER_MS) : 0
@@ -35,7 +38,7 @@ export const retryWait = (ms, signal) => {
       signal?.removeEventListener?.('abort', onAbort)
       resolve()
     }, delay)
-    timer.unref?.()
+    if (unref !== false) timer.unref?.()
     signal?.addEventListener?.('abort', onAbort, { once: true })
   })
 }

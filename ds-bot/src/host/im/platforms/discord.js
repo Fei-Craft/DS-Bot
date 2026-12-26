@@ -154,7 +154,7 @@ export default {
         const waitUntil = Math.max(globalResetAt, routeUntil)
         if (waitUntil <= now) return
         if (background && (stopped || stopping.signal.aborted)) throw stoppedError()
-        await retryWait(Math.min(waitUntil - now, RATE_LIMIT_CAP_MS), stopping.signal)
+        await retryWait(Math.min(waitUntil - now, RATE_LIMIT_CAP_MS), stopping.signal, { unref: false })
         if (stopped || stopping.signal.aborted) {
           throw background ? stoppedError() : interruptedByStopError()
         }

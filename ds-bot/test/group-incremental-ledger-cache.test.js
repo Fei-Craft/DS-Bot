@@ -20,7 +20,7 @@ async function startHost(t, services = {}) {
   t.after(async () => {
     await ctx.dispose?.()
     rt.coordDb?.close?.()
-    rmSync(home, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
   return { ctx, rt, home }
 }
@@ -343,9 +343,15 @@ test('5,000-record room benchmark: optimized pending-head and empty-inbox round 
   await Promise.all(rt.roomRounds(room.id))
   assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, agent), 0)
 
-  // Measure median across 3 interleaved trials to avoid single-stall CI wall-clock jitter.
+  // Warm up both paths before timing so V8 JIT compilation does not skew early samples,
+  // then measure median across 5 interleaved trials to tolerate Windows CI scheduler jitter.
   // Also count ledger lookups during optimized checks so any regression that re-introduces
   // redundant open/records/state.lock reads on an unchanged room fails deterministically.
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(baselineUncachedPendingHeadScan(rt, book, events).blocked, false)
+    assert.equal(await rt.recoverPendingRoomLedgerDispatches(room.id, agent), 0)
+  }
+
   const origRecords = rt.ledger.records
   const origOpenAsync = rt.ledger.openAsync
   const origHasBookAsync = rt.ledger.hasBookAsync
@@ -366,7 +372,7 @@ test('5,000-record room benchmark: optimized pending-head and empty-inbox round 
     return origHasBookAsync.call(this, requested)
   }
 
-  const trials = 3
+  const trials = 5
   const iterations = 25
   const baselineSamples = []
   const optSamples = []
@@ -534,6 +540,7 @@ test('incremental ledger cache advances on append and invalidates accurately on 
   probe.reset()
 
   // 1. Append a single new record -> incremental advance must touch only the appended tail, not all 1,500 records.
+  const genBefore = rt.ledger.persistedGen(book)
   seq += 1
   const appendedSeq = seq
   room.seq = appendedSeq
@@ -561,7 +568,6 @@ test('incremental ledger cache advances on append and invalidates accurately on 
   assert.ok(probe.indexReads() < 50, `incremental append should only inspect newly appended records, got ${probe.indexReads()} reads`)
 
   // 2. persistedGen advances once write flushes to disk -> must immediately unblock without stale cache!
-  const genBefore = rt.ledger.persistedGen(book)
   await rt.ledger.written(book)
   assert.ok(rt.ledger.persistedGen(book) > genBefore, 'persistedGen should advance after ledger.written()')
   probe.reset()
