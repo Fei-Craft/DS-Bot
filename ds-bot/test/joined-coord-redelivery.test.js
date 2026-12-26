@@ -727,6 +727,10 @@ test('S13-4 (d2): blocking (AUTH) and paused (TURN_PAUSED_LOOP) user turn failur
   emit('dm-a', 'user/message', { content: authNotice.content, source: authNotice.source })
   emit('dm-a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
 
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'retry before repair' }, 'dm-a'), /Writer is faulted/)
+  rt.unblockBots({ ref: 'DEEPSEEK_API_KEY' })
+  assert.equal(rt.botOf('b').blocked, undefined)
+
   // Case 2: PAUSED_CODES (TURN_PAUSED_LOOP)
   const dmACallsBeforePause = agents.get('dm-a').calls.length
   const dmBCallsBeforePause = agents.get('dm-b').calls.length

@@ -12,10 +12,13 @@ import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
 import { CoordinationError } from './coordination-db.js'
 import { replaceFile, replaceFileSync, syncDir, syncDirSync, writeFileFlushed, writeFileFlushedSync } from './files.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
+import { isCallRoute, resolveOpeningCall, roomCall, roomResult, roomVisible } from './room-message.js'
 import { headOf, textOf } from './text.js'
 import { terminalWorkContinuation, terminalWorkResultText } from './work-result.js'
 import { mentionSpans } from '../shared/mentions.js'
 import {
+  activeTasksOf,
+  currentSession,
   foregroundAddress,
   install as installThreads,
   ownChatSessions,
@@ -23,8 +26,56 @@ import {
   roomMemberAddress,
   taskAddress,
 } from './threads.js'
+import { HOST_BLOCKING_CODES, PAUSED_CODES } from './turn-failure-codes.js'
 
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
+
+// Share the repair card's lifetime across model and local-agent Bots. A transient
+// turn failure alone (e.g. an overloaded provider) does not close the inbox.
+function botFaulted(rt, bot, roomId, logicalAddress) {
+  if (bot === undefined) return false
+  const chat = currentSession(bot)
+  const sessionId = roomId === undefined ? (rt.resolveLogicalSession?.(logicalAddress) ?? chat) : undefined
+  if (roomId === undefined && bot.sessionMissing != null && bot.sessionMissing === chat && sessionId === chat) return true
+  const blocked = bot.blocked
+  if (blocked == null || PAUSED_CODES.has(blocked.code)) return false
+  if (!HOST_BLOCKING_CODES.has(blocked.code)) return true
+  if (blocked.roomId !== roomId) return false
+  if (roomId !== undefined) return true
+  // Background rollover repairs are displayed in the private chat, not necessarily owned by it.
+  // Only stalled switches belong to PART_SWITCH_FAILED; a healthy in-progress rollover on
+  // another thread of the same Bot must not make that thread look faulted.
+  if (rt.hasPendingPartSwitch?.(bot.id, roomId, { stalledOnly: true })) {
+    return rt.hasPendingPartSwitch(bot.id, roomId, { targetSessionId: sessionId, stalledOnly: true })
+  }
+  return blocked.sessionId === sessionId
+}
+
+export function checkGroupPostRoute(rt, room, opener) {
+  let route = opener.route
+  if (!route && (opener.done || opener.stopped || opener.failed || opener.resumed)) {
+    route = opener.askedBy && !opener.quiet ? roomResult(opener.askedBy, opener.parentWorkId) : roomVisible()
+  }
+  if (!route && opener.mentions && opener.quiet !== true) {
+    const { speakers, ordered } = resolveOpeningCall(rt, room, opener)
+    route = speakers.length
+      ? { ...roomCall(speakers.map(bot => bot.id)), ...(ordered ? { ordered: true } : {}) }
+      : roomVisible()
+  }
+  if (isCallRoute(route)) {
+    for (const target of resolveOpeningCall(rt, room, { ...opener, route }).speakers) {
+      assertBotCanReceive(rt, target, room.id)
+    }
+  }
+  return route ?? roomVisible()
+}
+
+export function assertBotCanReceive(rt, bot, roomId, logicalAddress) {
+  if (!botFaulted(rt, bot, roomId, logicalAddress)) return
+  const error = new Error(`Not sent: ${bot.name} is faulted and cannot receive messages from other Bots. Ask the user to repair it before retrying.`)
+  error.requestOutcome = 'unsent'
+  throw error
+}
 
 // --- Admission dedup (#2551): goal-level keys and external-reference claim keys.
 // The key is the explicit delegation goal, never the display title: titles are labels
@@ -2490,6 +2541,28 @@ export function install(rt) {
       return what.said ? `: "${what.said.slice(0, 100)}"` : ''
     }
     const lines = []
+    // Report the destinations that actually refuse Bot-to-Bot messages, not one global flag:
+    // model/ACP failures block every conversation, while sessionMissing and PART_SWITCH_FAILED
+    // are scoped to their private chat, group, or background task.
+    const blocked = bot?.blocked
+    const globalFault = blocked != null && !PAUSED_CODES.has(blocked.code) && !HOST_BLOCKING_CODES.has(blocked.code)
+    if (globalFault) {
+      lines.push('faulted, cannot receive messages from other Bots until repaired')
+    } else if (bot !== undefined) {
+      if (botFaulted(rt, bot, undefined, undefined)) {
+        lines.push('faulted in its own chat, cannot receive private messages from other Bots until repaired')
+      }
+      for (const room of Object.values(state.rooms ?? {})) {
+        if (room?.members?.includes(botId) && botFaulted(rt, bot, room.id)) {
+          lines.push(`faulted in group "${room.name}", cannot receive messages from other Bots in this group until repaired`)
+        }
+      }
+      for (const task of activeTasksOf(bot)) {
+        if (botFaulted(rt, bot, undefined, taskAddress(task.id))) {
+          lines.push(`faulted in background task "${task.title}", cannot receive messages from other Bots on this task until repaired`)
+        }
+      }
+    }
     const approval = (rt.approvalsView?.() ?? []).find(entry => entry.botId === botId)
     const switching = [...(rt.switchJobs?.() ?? [])].find(job => job.botId === botId)
     const running = sessions.filter(sessionId => rt.live.get(sessionId)?.turn !== undefined)
