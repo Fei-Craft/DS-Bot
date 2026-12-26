@@ -4164,6 +4164,7 @@ export function install(rt) {
         clearInterval(runner.typing)
         runner.typing = undefined
       }
+      for (const queue of runner.queues.values()) clearSendRetry(queue)
       const handle = runner.handle
       runner.handle = undefined
       if (handle !== undefined) void Promise.resolve(handle.stop?.()).catch(() => {})
