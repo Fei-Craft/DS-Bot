@@ -503,3 +503,45 @@ test('custom relay hostnames and paths inside percent-encoded URLs are redacted 
   assert.equal(report3.markdown.includes('private-loop'), false, report3.markdown)
   assert.ok(report3.markdown.includes('ws%3A%2F%2F127.0.0.1%3A8787%2F[custom-relay]'), report3.markdown)
 })
+
+test('phone relay diagnostics redact CLI flag and escaped JSON/quoted credentials in phoneView and host report', async (t) => {
+  const { rt, sockets } = makeHarness(t, { relayDiagCooldownMs: 60_000 })
+  await rt.phoneEndpoint('phone-set', { mode: 'official', on: true })
+
+  await waitFor(() => sockets.length === 1)
+  sockets[0].onerror?.({
+    error: Object.assign(
+      new Error('proxy helper --token=mySecret123 --password=hunter2 --api-key=customKey999 -password=shortFlagPass non-secret=ok'),
+      { code: 'ECONNREFUSED' },
+    ),
+  })
+
+  const view1 = rt.phoneView()
+  for (const leaked of ['mySecret123', 'hunter2', 'customKey999', 'shortFlagPass']) {
+    assert.equal(view1.error?.includes(leaked) ?? false, false, `phoneView leaked ${leaked}: ${view1.error}`)
+  }
+  assert.ok(view1.error?.includes('--token=[hidden] --password=[hidden] --api-key=[hidden] -password=[hidden] non-secret=ok'), view1.error)
+
+  await waitFor(() => sockets.length === 2)
+  sockets[1].onclose?.({
+    code: 1008,
+    reason: 'rejected {\\"token\\":\\"escTok123\\",\\"password\\":\\"escPass456\\"} token=\\"escVal789\\" password=\\\'escSq012\\\'',
+    wasClean: true,
+  })
+
+  const view2 = rt.phoneView()
+  for (const leaked of ['escTok123', 'escPass456', 'escVal789', 'escSq012']) {
+    assert.equal(view2.error?.includes(leaked) ?? false, false, `phoneView close leaked ${leaked}: ${view2.error}`)
+  }
+  assert.ok(view2.error?.includes('{\\"token\\":\\"[hidden]\\",\\"password\\":\\"[hidden]\\"} token=\\"[hidden]\\" password=\\\'[hidden]\\\''), view2.error)
+
+  const report = await rt.diagnostics.report()
+  for (const leaked of [
+    'mySecret123', 'hunter2', 'customKey999', 'shortFlagPass',
+    'escTok123', 'escPass456', 'escVal789', 'escSq012',
+  ]) {
+    assert.equal(report.markdown.includes(leaked), false, `report leaked ${leaked}:\n${report.markdown}`)
+  }
+  assert.ok(report.markdown.includes('--token=[hidden] --password=[hidden] --api-key=[hidden] -password=[hidden] non-secret=ok'), report.markdown)
+  assert.ok(report.markdown.includes('{\\"token\\":\\"[hidden]\\",\\"password\\":\\"[hidden]\\"} token=\\"[hidden]\\" password=\\\'[hidden]\\\''), report.markdown)
+})

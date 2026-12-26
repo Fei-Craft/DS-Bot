@@ -1285,3 +1285,88 @@ test('HostLink upgrades pending empty onerror when a detailed or HTTP capacity s
   await new Promise(resolve => setTimeout(resolve, 90))
   assert.equal(diagnostics.length, 2)
 })
+
+test('sanitizeSocketDiagnosticText redacts CLI flag credentials and backslash-escaped JSON/quoted credentials without breaking non-flag keys or placeholders', () => {
+  // 1. CLI flag credentials (`--flag=` and `-flag=`) are redacted while hyphenated non-flag keys stay intact.
+  const cliInput = [
+    'Command failed: tool',
+    '--token=mySecret123',
+    '--password=hunter2',
+    '--api-key=customKey999',
+    '--client-secret=cliClientSec42',
+    '-password=shortFlagPass',
+    '--token="quoted flag secret"',
+    '--password=\'single quoted pass\'',
+    '--token=\\"escapedFlagSecret\\"',
+    'non-secret=ok',
+    '123-secret=ok',
+    'my_non-token=ok',
+    '--code=1006',
+  ].join(' ')
+  const cliOut = sanitizeSocketDiagnosticText(cliInput, 1024)
+  for (const leaked of [
+    'mySecret123', 'hunter2', 'customKey999', 'cliClientSec42',
+    'shortFlagPass', 'quoted flag secret', 'single quoted pass', 'escapedFlagSecret',
+  ]) {
+    assert.equal(cliOut.includes(leaked), false, `CLI flag leaked ${leaked}: ${cliOut}`)
+  }
+  assert.equal(
+    cliOut,
+    'Command failed: tool --token=[hidden] --password=[hidden] --api-key=[hidden] --client-secret=[hidden] -password=[hidden] --token="[hidden]" --password=\'[hidden]\' --token=\\"[hidden]\\" non-secret=ok 123-secret=ok my_non-token=ok --code=1006',
+  )
+  assert.equal(sanitizeSocketDiagnosticText(cliOut, 1024), cliOut, 'CLI flag redaction must be idempotent')
+
+  // 2. Backslash-escaped JSON (single-escaped, double-backslash, and true double-JSON-stringified)
+  //    plus escaped-quote key=value and Authorization forms.
+  const singleJson = JSON.stringify(JSON.stringify({
+    token: 'mysecret123',
+    password: 'a"b',
+    api_key: 'end\\',
+  }))
+  const doubleJson = JSON.stringify(singleJson)
+  const escapedInput = [
+    'body: {\\"token\\":\\"mysecret123\\",\\"password\\":\\"hunter2\\",\\"api_key\\":\\"abc123456\\"}',
+    'single: {\\\'token\\\':\\\'sqSecret1\\\',\\\'password\\\':\\\'sqPass2\\\'}',
+    'kv: token=\\"kvEscSecret\\" password=\\\'kvEscPass\\\' token=\\"abc\\\\\\\\\\" next=1',
+    'doubleBs: {\\\\"token\\\\":\\\\"dblBsTok\\\\",\\\\"password\\\\":\\\\"dblBsPass\\\\"}',
+    `str1: ${singleJson}`,
+    `str2: ${doubleJson}`,
+    'authJson: {\\"Authorization\\":\\"Token escAuthTok99\\",\\"Proxy-Authorization\\":\\"Digest username=\\\\\\"alice\\\\\\", response=\\\\\\"deadbeef\\\\\\"\\"}',
+    'authMsg: {"error": "Authorization: Digest username=\\"alice\\", realm=\\"corp\\", response=\\"deadbeef\\""}',
+    'enclosing: {\\"msg\\": \\"password=innerPass99\\"}',
+    'empty: {\\"token\\":\\"\\",\\"password\\":\\"afterEmpty99\\"}',
+    'unclosed: {"msg": "token=\\"unclosedVal", "safe": "visible"}',
+    'trailingAuth: {"msg": "Authorization: Bearer "}',
+    'placeholders: [secret:DEMO] [secret:name] [redacted:x] [hidden] [custom-relay]',
+  ].join(' ')
+  const escapedOut = sanitizeSocketDiagnosticText(escapedInput, 4096)
+  for (const leaked of [
+    'mysecret123', 'hunter2', 'abc123456', 'sqSecret1', 'sqPass2',
+    'kvEscSecret', 'kvEscPass', 'dblBsTok', 'dblBsPass',
+    'escAuthTok99', 'alice', 'deadbeef', 'innerPass99', 'afterEmpty99', 'unclosedVal',
+    'a\\"b', 'end\\\\',
+  ]) {
+    assert.equal(escapedOut.includes(leaked), false, `escaped credential leaked ${leaked}: ${escapedOut}`)
+  }
+  assert.ok(escapedOut.includes('body: {\\"token\\":\\"[hidden]\\",\\"password\\":\\"[hidden]\\",\\"api_key\\":\\"[hidden]\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('single: {\\\'token\\\':\\\'[hidden]\\\',\\\'password\\\':\\\'[hidden]\\\'}'), escapedOut)
+  assert.ok(escapedOut.includes('kv: token=\\"[hidden]\\" password=\\\'[hidden]\\\' token=\\"[hidden]\\" next=1'), escapedOut)
+  assert.ok(escapedOut.includes('doubleBs: {\\\\"token\\\\":\\\\"[hidden]\\\\",\\\\"password\\\\":\\\\"[hidden]\\\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('str1: "{\\"token\\":\\"[hidden]\\",\\"password\\":\\"[hidden]\\",\\"api_key\\":\\"[hidden]\\"}"'), escapedOut)
+  assert.ok(escapedOut.includes('str2: "\\"{\\\\\\"token\\\\\\":\\\\\\"[hidden]\\\\\\",\\\\\\"password\\\\\\":\\\\\\"[hidden]\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"[hidden]\\\\\\"}\\""'), escapedOut)
+  assert.ok(escapedOut.includes('authJson: {\\"Authorization\\":\\"Token [hidden]\\",\\"Proxy-Authorization\\":\\"Digest [hidden]\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('authMsg: {"error": "Authorization: Digest [hidden]"}'), escapedOut)
+  assert.ok(escapedOut.includes('enclosing: {\\"msg\\": \\"password=[hidden]\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('empty: {\\"token\\":\\"\\",\\"password\\":\\"[hidden]\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('unclosed: {"msg": "token=\\"[hidden]", "safe": "visible"}'), escapedOut)
+  assert.ok(escapedOut.includes('trailingAuth: {"msg": "Authorization: [hidden] "}'), escapedOut)
+  assert.ok(escapedOut.includes('placeholders: [secret:DEMO] [secret:name] [redacted:x] [hidden] [custom-relay]'), escapedOut)
+  assert.equal(sanitizeSocketDiagnosticText(escapedOut, 4096), escapedOut, 'escaped credential redaction must be idempotent')
+
+  // 3. Linear-time ReDoS check for pathological backslash/escaped-quote sequences.
+  const redosStart = performance.now()
+  sanitizeSocketDiagnosticText(`token=\\"${'a\\\\\\"'.repeat(8_000)}`, 1024)
+  sanitizeSocketDiagnosticText(`${'\\\\\\'.repeat(8_000)}token=ok`, 1024)
+  const redosElapsed = performance.now() - redosStart
+  assert.ok(redosElapsed < 100, `escaped-quote sanitization must run in linear time (<100ms), took ${redosElapsed.toFixed(1)}ms`)
+})

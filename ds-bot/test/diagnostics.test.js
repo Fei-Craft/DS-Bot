@@ -1425,3 +1425,88 @@ test('cleanText redacts %XX/+ prefixed encoded userinfo, non-Bearer Authorizatio
   // Re-running cleanText (as report() does on stored entries) must be idempotent.
   assert.equal(cleanText(out, { home: '' }), out)
 })
+
+test('cleanText redacts CLI flag credentials and backslash-escaped JSON/quoted credentials without breaking non-flag keys or placeholders', () => {
+  // 1. CLI flags (`--token=`, `--password=`, `--api-key=`, `--client-secret=`, `-password=`)
+  //    are redacted while hyphenated non-flag keys (`non-secret=ok`, `123-secret=ok`) stay intact.
+  const cliInput = [
+    'Command failed: tool',
+    '--token=mySecret123',
+    '--password=hunter2',
+    '--api-key=customKey999',
+    '--client-secret=cliClientSec42',
+    '-password=shortFlagPass',
+    '--token="quoted flag secret"',
+    '--password=\'single quoted pass\'',
+    '--token=\\"escapedFlagSecret\\"',
+    'non-secret=ok',
+    '123-secret=ok',
+    'my_non-token=ok',
+    '--code=1006',
+  ].join(' ')
+  const cliOut = cleanText(cliInput, { home: '' })
+  for (const leaked of [
+    'mySecret123', 'hunter2', 'customKey999', 'cliClientSec42',
+    'shortFlagPass', 'quoted flag secret', 'single quoted pass', 'escapedFlagSecret',
+  ]) {
+    assert.equal(cliOut.includes(leaked), false, `cleanText CLI flag leaked ${leaked}: ${cliOut}`)
+  }
+  assert.equal(
+    cliOut,
+    'Command failed: tool --token=[hidden] --password=[hidden] --api-key=[hidden] --client-secret=[hidden] -password=[hidden] --token="[hidden]" --password=\'[hidden]\' --token=\\"[hidden]\\" non-secret=ok 123-secret=ok my_non-token=ok --code=1006',
+  )
+  assert.equal(cleanText(cliOut, { home: '' }), cliOut)
+
+  // 2. Backslash-escaped JSON (single-escaped, double-backslash, and true double-JSON-stringified)
+  //    plus escaped-quote key=value and Authorization forms.
+  const singleJson = JSON.stringify(JSON.stringify({
+    token: 'mysecret123',
+    password: 'a"b',
+    api_key: 'end\\',
+  }))
+  const doubleJson = JSON.stringify(singleJson)
+  const escapedInput = [
+    '{\\"token\\":\\"mysecret123\\",\\"password\\":\\"hunter2\\",\\"api_key\\":\\"abc123456\\"}',
+    '{\\\'token\\\':\\\'sqSecret1\\\',\\\'password\\\':\\\'sqPass2\\\'}',
+    'token=\\"mysecret123\\" password=\\\'hunter2\\\' token=\\"abc\\\\\\\\\\" next=1',
+    '{\\\\"token\\\\":\\\\"dblBsTok\\\\",\\\\"password\\\\":\\\\"dblBsPass\\\\"}',
+    `str1: ${singleJson}`,
+    `str2: ${doubleJson}`,
+    '{\\"Authorization\\":\\"Token escAuthTok99\\",\\"Proxy-Authorization\\":\\"Digest username=\\\\\\"alice\\\\\\", response=\\\\\\"deadbeef\\\\\\"\\"}',
+    '{"error": "Authorization: Digest username=\\"alice\\", realm=\\"corp\\", response=\\"deadbeef\\""}',
+    '{\\"msg\\": \\"password=innerPass99\\"}',
+    '{\\"token\\":\\"\\",\\"password\\":\\"afterEmpty99\\"}',
+    '{"msg": "token=\\"unclosedVal", "safe": "visible"}',
+    '{"msg": "Authorization: Bearer "}',
+    'saved [secret:DEMO] [secret:name] [redacted:x] [hidden] [custom-relay]',
+  ].join('\n')
+  const escapedOut = cleanText(escapedInput, { home: '', maxLength: 8192 })
+  for (const leaked of [
+    'mysecret123', 'hunter2', 'abc123456', 'sqSecret1', 'sqPass2',
+    'dblBsTok', 'dblBsPass', 'escAuthTok99', 'alice', 'deadbeef',
+    'innerPass99', 'afterEmpty99', 'unclosedVal', 'a\\"b', 'end\\\\',
+  ]) {
+    assert.equal(escapedOut.includes(leaked), false, `cleanText escaped credential leaked ${leaked}:\n${escapedOut}`)
+  }
+  assert.ok(escapedOut.includes('{\\"token\\":\\"[hidden]\\",\\"password\\":\\"[hidden]\\",\\"api_key\\":\\"[hidden]\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('{\\\'token\\\':\\\'[hidden]\\\',\\\'password\\\':\\\'[hidden]\\\'}'), escapedOut)
+  assert.ok(escapedOut.includes('token=\\"[hidden]\\" password=\\\'[hidden]\\\' token=\\"[hidden]\\" next=1'), escapedOut)
+  assert.ok(escapedOut.includes('{\\\\"token\\\\":\\\\"[hidden]\\\\",\\\\"password\\\\":\\\\"[hidden]\\\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('str1: "{\\"token\\":\\"[hidden]\\",\\"password\\":\\"[hidden]\\",\\"api_key\\":\\"[hidden]\\"}"'), escapedOut)
+  assert.ok(escapedOut.includes('str2: "\\"{\\\\\\"token\\\\\\":\\\\\\"[hidden]\\\\\\",\\\\\\"password\\\\\\":\\\\\\"[hidden]\\\\\\",\\\\\\"api_key\\\\\\":\\\\\\"[hidden]\\\\\\"}\\""'), escapedOut)
+  assert.ok(escapedOut.includes('{\\"Authorization\\":\\"Token [hidden]\\",\\"Proxy-Authorization\\":\\"Digest [hidden]\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('{"error": "Authorization: Digest [hidden]"}'), escapedOut)
+  assert.ok(escapedOut.includes('{\\"msg\\": \\"password=[hidden]\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('{\\"token\\":\\"\\",\\"password\\":\\"[hidden]\\"}'), escapedOut)
+  assert.ok(escapedOut.includes('{"msg": "token=\\"[hidden]", "safe": "visible"}'), escapedOut)
+  assert.ok(escapedOut.includes('{"msg": "Authorization: [hidden] "}'), escapedOut)
+  assert.ok(escapedOut.includes('saved [secret:DEMO] [secret:name] [redacted:x] [hidden] [custom-relay]'), escapedOut)
+  assert.equal(cleanText(escapedOut, { home: '', maxLength: 8192 }), escapedOut)
+
+  // 3. Linear-time ReDoS check for pathological backslash/escaped-quote sequences.
+  const started = performance.now()
+  cleanText(`token=\\"${'a\\\\\\"'.repeat(8_000)}`, { home: '' })
+  cleanText(`${'\\\\\\'.repeat(8_000)}token=ok`, { home: '' })
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 100, `escaped-quote cleanText must finish in linear time (<100ms), took ${elapsed.toFixed(1)}ms`)
+})

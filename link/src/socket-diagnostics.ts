@@ -126,9 +126,10 @@ function isSensitiveCredentialKey(rawKey: string, mode: 'query' | 'keyValue'): b
 const QUERY_KEY_BREAK = /[\s=&?#"'`()<>\]{}[]/
 const QUERY_VALUE_BREAK = /[\s&#"'`<>{}]/
 
-// Matches candidate key=value / "key": "value" / Header: value prefixes without consuming
-// the value, so non-sensitive outer fields (e.g. `detail="auth_token=..."`) still scan nested secrets.
-const KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#-])(["']?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*(["']?)/g
+// Matches candidate key=value / "key": "value" / \"key\":\"value\" / --flag=value / Header: value
+// prefixes without consuming the value, so non-sensitive outer fields (e.g. `detail="auth_token=..."`)
+// still scan nested secrets while hyphenated non-flag keys (e.g. `non-secret=ok`) stay intact.
+const KEY_VALUE_CANDIDATE_RE = /(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t]*[:=][ \t]*((?:\\{0,3}["'])?)/g
 const KEY_VALUE_BREAK = /[\s"',}]/
 const COOKIE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/
 // Standard RFC 9110 / proxy / cloud HTTP authentication schemes whose prefix may be preserved
@@ -502,6 +503,70 @@ function insideAnySpan(spans: ReadonlyArray<readonly [number, number]>, offset: 
   return false
 }
 
+function readQuoteDelimiter(text: string, pos: number): string {
+  let bs = 0
+  while (bs < 3 && text[pos + bs] === '\\') bs += 1
+  const ch = text[pos + bs]
+  if (ch === '"' || ch === "'") return text.slice(pos, pos + bs + 1)
+  return ''
+}
+
+function scanQuotedEnd(text: string, valueStart: number, openQuote: string): { valueEnd: number; closeEnd: number } | undefined {
+  const bsLen = openQuote.length - 1
+  const quoteChar = openQuote[bsLen]!
+  let j = valueStart
+  while (j < text.length) {
+    const ch = text[j]!
+    if (ch === '\r' || ch === '\n') return undefined
+    if (ch === '\\') {
+      let bs = 1
+      while (j + bs < text.length && text[j + bs] === '\\') bs += 1
+      const quotePos = j + bs
+      if (text[quotePos] !== quoteChar) {
+        j = quotePos
+        continue
+      }
+      if (bsLen === 0) {
+        if (bs % 2 === 0) return { valueEnd: quotePos, closeEnd: quotePos + 1 }
+        j = quotePos + 1
+        continue
+      }
+      if (bsLen === 1) {
+        // Single-escaped JSON (`\"`): closing quotes carry 1, 5, 9, ... backslashes (`\\\\\"`),
+        // inner escaped quotes carry 3, 7, ... (`\\\"`), and even counts terminate the outer string.
+        if (bs % 4 === 1) return { valueEnd: quotePos - 1, closeEnd: quotePos + 1 }
+        if (bs % 4 === 3) {
+          j = quotePos + 1
+          continue
+        }
+        return undefined
+      }
+      if (bsLen === 2) {
+        if (bs < 2) return undefined
+        if (bs % 2 === 1 || bs % 8 === 6) {
+          j = quotePos + 1
+          continue
+        }
+        return { valueEnd: quotePos - 2, closeEnd: quotePos + 1 }
+      }
+      // Double-escaped JSON (`\\\"`): closing quotes carry 3, 11, ... backslashes,
+      // inner escaped quotes carry 7, 15, ..., and lower-depth quotes terminate an outer string.
+      if (bs % 8 === 3) return { valueEnd: quotePos - 3, closeEnd: quotePos + 1 }
+      if (bs % 8 === 7) {
+        j = quotePos + 1
+        continue
+      }
+      return undefined
+    }
+    if (ch === quoteChar) {
+      if (bsLen === 0) return { valueEnd: j, closeEnd: j + 1 }
+      return undefined
+    }
+    j += 1
+  }
+  return undefined
+}
+
 function scanUnquotedKeyValueEnd(text: string, valueStart: number, isCookie: boolean): number {
   let valueEnd = valueStart
   let parenDepth = 0
@@ -509,6 +574,18 @@ function scanUnquotedKeyValueEnd(text: string, valueStart: number, isCookie: boo
   while (valueEnd < text.length) {
     const ch = text[valueEnd]!
     if (KEY_VALUE_BREAK.test(ch)) break
+    if (ch === '\\') {
+      let bs = 1
+      while (valueEnd + bs < text.length && text[valueEnd + bs] === '\\') bs += 1
+      const afterBs = text[valueEnd + bs]
+      if (afterBs === '"' || afterBs === "'") {
+        // Preserve a trailing escaped quote delimiter (`\"` / `\'`) belonging to an enclosing escaped string.
+        valueEnd += bs % 2 === 1 ? bs - 1 : bs
+        break
+      }
+      valueEnd += bs
+      continue
+    }
     if (ch === '(') {
       parenDepth += 1
     } else if (ch === ')') {
@@ -551,19 +628,15 @@ function scanSingleAuthParam(text: string, pos: number): number {
   if (keyMatch === null) return -1
   const valStart = pos + keyMatch[0].length
   if (valStart >= text.length) return -1
-  const ch = text[valStart]!
-  if (ch === '"' || ch === "'") {
-    for (let j = valStart + 1; j < text.length; j += 1) {
-      const c = text[j]!
-      if (c === '\r' || c === '\n') return j
-      if (c === '\\' && j + 1 < text.length) {
-        j += 1
-        continue
-      }
-      if (c === ch) return j + 1
-    }
-    return scanUnquotedKeyValueEnd(text, valStart + 1, false)
+  const openQuote = readQuoteDelimiter(text, valStart)
+  if (openQuote !== '') {
+    const innerStart = valStart + openQuote.length
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
+    if (quotedEnd !== undefined) return quotedEnd.closeEnd
+    const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+    return unquotedEnd > innerStart ? unquotedEnd : -1
   }
+  const ch = text[valStart]!
   if (ch === '=' || KEY_VALUE_BREAK.test(ch) || ch === ';' || ch === ')' || ch === ']') return -1
   const end = scanUnquotedKeyValueEnd(text, valStart, false)
   return end > valStart ? end : -1
@@ -590,36 +663,32 @@ function scanAuthPayloadEnd(text: string, start: number): number {
   if (start >= text.length) return start
   const paramEnd = scanAuthParamListEnd(text, start)
   if (paramEnd > start) return paramEnd
-  const ch = text[start]!
-  if (ch === '"' || ch === "'") {
-    for (let j = start + 1; j < text.length; j += 1) {
-      const c = text[j]!
-      if (c === '\r' || c === '\n') return j
-      if (c === '\\' && j + 1 < text.length) {
-        j += 1
-        continue
-      }
-      if (c === ch) return j + 1
-    }
-    return scanUnquotedKeyValueEnd(text, start + 1, false)
+  const openQuote = readQuoteDelimiter(text, start)
+  if (openQuote !== '') {
+    const innerStart = start + openQuote.length
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
+    if (quotedEnd !== undefined) return quotedEnd.closeEnd
+    const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+    return unquotedEnd > innerStart ? unquotedEnd : start
   }
   return scanUnquotedKeyValueEnd(text, start, false)
 }
 
-function scanKeyValueEnd(text: string, valueStart: number, openQuote: string, normalizedKey: string): { valueEnd: number; quoted: boolean } {
-  if (openQuote === '"' || openQuote === "'") {
-    for (let j = valueStart; j < text.length; j += 1) {
-      const ch = text[j]!
-      if (ch === '\r' || ch === '\n') break
-      if (ch === '\\' && j + 1 < text.length) {
-        j += 1
-        continue
-      }
-      if (ch === openQuote) return { valueEnd: j, quoted: true }
+function scanKeyValueEnd(
+  text: string,
+  valueStart: number,
+  openQuote: string,
+  normalizedKey: string,
+): { valueEnd: number; closeEnd: number; quoted: boolean } {
+  if (openQuote !== '') {
+    const quotedEnd = scanQuotedEnd(text, valueStart, openQuote)
+    if (quotedEnd !== undefined) {
+      return { valueEnd: quotedEnd.valueEnd, closeEnd: quotedEnd.closeEnd, quoted: true }
     }
   }
   const isCookie = normalizedKey === 'cookie' || normalizedKey === 'setcookie'
-  return { valueEnd: scanUnquotedKeyValueEnd(text, valueStart, isCookie), quoted: false }
+  const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, isCookie)
+  return { valueEnd, closeEnd: valueEnd, quoted: false }
 }
 
 function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonly [number, number]>): string {
@@ -642,7 +711,7 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
     let valueEnd = scanned.valueEnd
     const quoted = scanned.quoted
     if (valueEnd === valueStart) {
-      if (quoted) KEY_VALUE_CANDIDATE_RE.lastIndex = valueEnd + 1
+      if (quoted) KEY_VALUE_CANDIDATE_RE.lastIndex = scanned.closeEnd
       continue
     }
     let authSchemePrefix = ''
@@ -665,9 +734,24 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
         const isNextHeader = HEADER_NAME_START_RE.test(text.slice(afterSpace, afterSpace + 48))
         if (!isNextHeader) {
           if (firstWord === 'bearer' || firstWord === 'basic' || (isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord))) {
-            const nextEnd = isAuthHeader
-              ? scanAuthPayloadEnd(text, afterSpace)
-              : scanUnquotedKeyValueEnd(text, afterSpace, false)
+            let nextEnd: number
+            if (isAuthHeader) {
+              nextEnd = scanAuthPayloadEnd(text, afterSpace)
+            } else {
+              const afterQuote = readQuoteDelimiter(text, afterSpace)
+              if (afterQuote !== '') {
+                const innerStart = afterSpace + afterQuote.length
+                const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote)
+                if (quotedEnd !== undefined) {
+                  nextEnd = quotedEnd.closeEnd
+                } else {
+                  const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+                  nextEnd = unquotedEnd > innerStart ? unquotedEnd : afterSpace
+                }
+              } else {
+                nextEnd = scanUnquotedKeyValueEnd(text, afterSpace, false)
+              }
+            }
             if (nextEnd > afterSpace) {
               authSchemePrefix = text.slice(valueStart, afterSpace)
               valueEnd = nextEnd
@@ -682,7 +766,7 @@ function redactKeyValueCredentials(text: string, keySpans: ReadonlyArray<readonl
       }
     }
     const rawValue = text.slice(valueStart, valueEnd)
-    const nextIndex = quoted ? valueEnd + 1 : valueEnd
+    const nextIndex = quoted ? scanned.closeEnd : valueEnd
     if (
       ALREADY_REDACTED_VALUE_RE.test(rawValue)
       || (authSchemePrefix !== '' && rawValue.slice(authSchemePrefix.length) === '[hidden]')
