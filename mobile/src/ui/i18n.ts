@@ -1,4 +1,16 @@
-import { LOCAL_AGENT_HOST_ERRORS as DESKTOP_LOCAL_AGENT_HOST_ERRORS, ZH as DESKTOP_ZH } from '../../../ds-bot/src/client/locales/zh.js'
+import {
+  HOST_ERRORS as DESKTOP_HOST_ERRORS,
+  LOCAL_AGENT_HOST_ERRORS as DESKTOP_LOCAL_AGENT_HOST_ERRORS,
+  ZH as DESKTOP_ZH,
+} from '../../../ds-bot/src/shared/locales/zh.js'
+import {
+  LOCALE_CATALOG,
+  LOCALE_LABELS,
+  MOBILE_LANGUAGE_OPTIONS,
+  normalizeMobileLangPref,
+  resolveLocale,
+  SUPPORTED_LOCALES,
+} from '../../../ds-bot/src/shared/locales.js'
 import {
   extractFailureReason,
   FAILURE_SHORT_LABELS,
@@ -8,10 +20,23 @@ import {
   shouldShowProviderReason,
 } from '../../../ds-bot/src/shared/failure-reason.js'
 
+export { LOCALE_CATALOG, LOCALE_LABELS, MOBILE_LANGUAGE_OPTIONS, normalizeMobileLangPref, SUPPORTED_LOCALES }
+
+export type LocaleId = 'en' | 'zh' | 'zh-TW' | 'ja' | 'ko' | 'es' | 'fr' | 'de'
+export type LangPref = 'system' | LocaleId
+type ErrorRule = readonly [RegExp, string]
+interface LocalePack {
+  ui: Record<string, string>
+  mobile: Record<string, string>
+  hostErrors: readonly ErrorRule[]
+  localAgentHostErrors: readonly ErrorRule[]
+}
+
 // Phone copy shares the desktop dictionary. Mobile-only strings have their own
 // Chinese entries here; the English source stays the key, as on the desktop.
 const ZH = DESKTOP_ZH as Record<string, string>
-const LOCAL_AGENT_HOST_ZH = DESKTOP_LOCAL_AGENT_HOST_ERRORS as unknown as readonly (readonly [RegExp, string])[]
+const HOST_ERRORS_ZH = DESKTOP_HOST_ERRORS as unknown as readonly ErrorRule[]
+const LOCAL_AGENT_HOST_ZH = DESKTOP_LOCAL_AGENT_HOST_ERRORS as unknown as readonly ErrorRule[]
 // Words the desktop uses in another sense (its "New" badge, "Light" motion, the
 // browser's "Back", the "Not parsed" meaning of "Unknown", OAuth "Verified");
 // the phone's own meaning wins for these.
@@ -92,6 +117,7 @@ const MOBILE_ZH: Record<string, string> = {
   'Message {name}': '发消息给 {name}',
   'Your answer': '你的回答',
   'No messages yet': '还没有消息',
+  '1 new': '1 条新消息',
   '{count} new': '{count} 条新消息',
   'asked for work': '来要工作',
   'replied': '回复了',
@@ -468,12 +494,295 @@ const MOBILE_ZH: Record<string, string> = {
   '1 Bot also working': '还有 1 个 Bot 也在跑',
   '{count} Bots also working': '还有 {count} 个 Bot 也在跑',
   'Stuck': '卡住',
+  'Matches device language': '与设备语言保持一致',
 }
 
-const systemZh = (): boolean => {
-  try { return Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase().startsWith('zh') } catch { return false }
+const ZH_PACK: LocalePack = {
+  ui: ZH,
+  mobile: MOBILE_ZH,
+  hostErrors: HOST_ERRORS_ZH,
+  localAgentHostErrors: LOCAL_AGENT_HOST_ZH,
 }
-export const isZh = (): boolean => langOverride === 'zh' || (langOverride === 'system' && systemZh())
+
+const PACK_LOADERS: Record<Exclude<LocaleId, 'en' | 'zh'>, () => Promise<LocalePack>> = {
+  'zh-TW': async () => {
+    const [desk, mob] = await Promise.all([
+      import('../../../ds-bot/src/shared/locales/zh-tw.js'),
+      import('./locales/zh-tw.ts'),
+    ])
+    return {
+      ui: desk.ZH_TW as Record<string, string>,
+      mobile: mob.MOBILE_ZH_TW,
+      hostErrors: desk.HOST_ERRORS_TW as unknown as readonly ErrorRule[],
+      localAgentHostErrors: desk.LOCAL_AGENT_HOST_ERRORS_TW as unknown as readonly ErrorRule[],
+    }
+  },
+  ja: async () => {
+    const [desk, mob] = await Promise.all([
+      import('../../../ds-bot/src/shared/locales/ja.js'),
+      import('./locales/ja.ts'),
+    ])
+    return {
+      ui: desk.JA as Record<string, string>,
+      mobile: mob.MOBILE_JA,
+      hostErrors: desk.HOST_ERRORS_JA as unknown as readonly ErrorRule[],
+      localAgentHostErrors: desk.LOCAL_AGENT_HOST_ERRORS_JA as unknown as readonly ErrorRule[],
+    }
+  },
+  ko: async () => {
+    const [desk, mob] = await Promise.all([
+      import('../../../ds-bot/src/shared/locales/ko.js'),
+      import('./locales/ko.ts'),
+    ])
+    return {
+      ui: desk.KO as Record<string, string>,
+      mobile: mob.MOBILE_KO,
+      hostErrors: desk.HOST_ERRORS_KO as unknown as readonly ErrorRule[],
+      localAgentHostErrors: desk.LOCAL_AGENT_HOST_ERRORS_KO as unknown as readonly ErrorRule[],
+    }
+  },
+  es: async () => {
+    const [desk, mob] = await Promise.all([
+      import('../../../ds-bot/src/shared/locales/es.js'),
+      import('./locales/es.ts'),
+    ])
+    return {
+      ui: desk.ES as Record<string, string>,
+      mobile: mob.MOBILE_ES,
+      hostErrors: desk.HOST_ERRORS_ES as unknown as readonly ErrorRule[],
+      localAgentHostErrors: desk.LOCAL_AGENT_HOST_ERRORS_ES as unknown as readonly ErrorRule[],
+    }
+  },
+  fr: async () => {
+    const [desk, mob] = await Promise.all([
+      import('../../../ds-bot/src/shared/locales/fr.js'),
+      import('./locales/fr.ts'),
+    ])
+    return {
+      ui: desk.FR as Record<string, string>,
+      mobile: mob.MOBILE_FR,
+      hostErrors: desk.HOST_ERRORS_FR as unknown as readonly ErrorRule[],
+      localAgentHostErrors: desk.LOCAL_AGENT_HOST_ERRORS_FR as unknown as readonly ErrorRule[],
+    }
+  },
+  de: async () => {
+    const [desk, mob] = await Promise.all([
+      import('../../../ds-bot/src/shared/locales/de.js'),
+      import('./locales/de.ts'),
+    ])
+    return {
+      ui: desk.DE as Record<string, string>,
+      mobile: mob.MOBILE_DE,
+      hostErrors: desk.HOST_ERRORS_DE as unknown as readonly ErrorRule[],
+      localAgentHostErrors: desk.LOCAL_AGENT_HOST_ERRORS_DE as unknown as readonly ErrorRule[],
+    }
+  },
+}
+
+const loadedPacks = new Map<LocaleId, LocalePack>([['zh', ZH_PACK]])
+const pendingLoads = new Map<LocaleId, Promise<LocalePack>>()
+const langListeners = new Set<() => void>()
+
+const notifyLangListeners = (): void => {
+  for (const listener of langListeners) {
+    try { listener() } catch {}
+  }
+}
+
+export function onLangChange(listener: () => void): () => void {
+  langListeners.add(listener)
+  return () => { langListeners.delete(listener) }
+}
+
+const getSystemLocale = (): string => {
+  try { return Intl.DateTimeFormat().resolvedOptions().locale || 'en' } catch { return 'en' }
+}
+
+export function isLangLoaded(locale: LocaleId): boolean {
+  return locale === 'en' || locale === 'zh' || loadedPacks.has(locale)
+}
+
+export function resolveTargetLocale(pref: LangPref = langOverride, systemLocale?: string): LocaleId {
+  const normalized = normalizeMobileLangPref(pref)
+  if (normalized !== 'system') return normalized as LocaleId
+  return resolveLocale(systemLocale ?? getSystemLocale()) as LocaleId
+}
+
+export interface LangLoadError {
+  pref: LangPref
+  locale: LocaleId
+  message: string
+}
+
+let langOverride: LangPref = 'system'
+let committedPref: LangPref = 'system'
+let displayLocale: LocaleId | null = null
+let scopedLocale: LocaleId | null = null
+let langSelectionSeq = 0
+let activeSelectionSeq = 0
+let langLoadError: LangLoadError | null = null
+let foregroundLanguageActive = false
+
+export function getLangLoadError(): LangLoadError | null { return langLoadError }
+export function setForegroundLanguageActive(active: boolean): void { foregroundLanguageActive = active }
+export function isForegroundLanguageActive(): boolean { return foregroundLanguageActive }
+export function isSelectLangInFlight(): boolean {
+  return activeSelectionSeq !== 0 && activeSelectionSeq === langSelectionSeq
+}
+
+const rollbackLoadedPref = (): LangPref => {
+  const committedTarget = resolveTargetLocale(committedPref)
+  return isLangLoaded(committedTarget) ? committedPref : (displayLocale ?? 'en')
+}
+
+const extractErrorMessage = (err: unknown): string => {
+  if (err instanceof Error && err.message.trim()) return err.message.trim()
+  if (typeof err === 'string' && err.trim()) return err.trim()
+  return ''
+}
+
+export function resolvedLang(): LocaleId {
+  if (scopedLocale !== null) {
+    return isLangLoaded(scopedLocale) ? scopedLocale : (displayLocale ?? 'en')
+  }
+  const target = resolveTargetLocale(langOverride)
+  if (isLangLoaded(target)) return target
+  return displayLocale ?? 'en'
+}
+
+// Pure, synchronous locale override for reducers (e.g. Live Activity) without
+// mutating global langOverride, notifying listeners, or triggering async loads.
+export function withResolvedLocale<T>(locale: LocaleId, fn: () => T): T {
+  const prev = scopedLocale
+  scopedLocale = locale
+  try {
+    return fn()
+  } finally {
+    scopedLocale = prev
+  }
+}
+
+export const isZh = (): boolean => {
+  const active = resolvedLang()
+  return active === 'zh' || active === 'zh-TW'
+}
+
+export async function ensureLang(pref: LangPref = langOverride, systemLocale?: string): Promise<LocaleId> {
+  const normalized = normalizeMobileLangPref(pref) as LangPref
+  const target = resolveTargetLocale(normalized, systemLocale)
+  if (target === 'en' || target === 'zh') {
+    if (langOverride === normalized) {
+      const changed = displayLocale !== target
+      committedPref = normalized
+      displayLocale = target
+      if (changed) notifyLangListeners()
+    }
+    return target
+  }
+  if (!loadedPacks.has(target)) {
+    let job = pendingLoads.get(target)
+    if (job === undefined) {
+      const loader = PACK_LOADERS[target]
+      job = loader().then(pack => {
+        loadedPacks.set(target, pack)
+        pendingLoads.delete(target)
+        return pack
+      }, error => {
+        pendingLoads.delete(target)
+        throw error
+      })
+      pendingLoads.set(target, job)
+    }
+    await job
+  }
+  if (resolveTargetLocale(langOverride, systemLocale) === target) {
+    const changed = displayLocale !== target || langLoadError !== null
+    committedPref = langOverride
+    displayLocale = target
+    langLoadError = null
+    if (changed) notifyLangListeners()
+  }
+  return target
+}
+
+export function setLang(lang: LangPref): void {
+  const normalized = normalizeMobileLangPref(lang) as LangPref
+  const target = resolveTargetLocale(normalized)
+  if (isLangLoaded(target)) {
+    if (
+      normalized === langOverride &&
+      displayLocale === target &&
+      (langLoadError === null || langLoadError.pref !== normalized)
+    ) {
+      return
+    }
+    langSelectionSeq++
+    langOverride = normalized
+    committedPref = normalized
+    displayLocale = target
+    langLoadError = null
+    notifyLangListeners()
+    return
+  }
+  if (normalized === langOverride && pendingLoads.has(target)) return
+  const seq = ++langSelectionSeq
+  langOverride = normalized
+  langLoadError = null
+  // Keep the last loaded language visible while the newly selected pack loads.
+  void ensureLang(normalized).then(
+    () => {
+      if (langSelectionSeq !== seq) return
+      committedPref = normalized
+      langLoadError = null
+    },
+    (err: unknown) => {
+      if (langSelectionSeq !== seq) return
+      langOverride = rollbackLoadedPref()
+      langLoadError = { pref: normalized, locale: target, message: extractErrorMessage(err) }
+      notifyLangListeners()
+    },
+  )
+}
+
+// Loads and applies a user-selected language preference with a monotonic module-level
+// sequence token so stale async loads from unmounted screens or superseded taps never
+// overwrite a newer selection. Returns true only if this selection was committed.
+export async function selectLang(lang: LangPref): Promise<boolean> {
+  const normalized = normalizeMobileLangPref(lang) as LangPref
+  const seq = ++langSelectionSeq
+  const target = resolveTargetLocale(normalized)
+  if (isLangLoaded(target)) {
+    langOverride = normalized
+    committedPref = normalized
+    displayLocale = target
+    langLoadError = null
+    notifyLangListeners()
+    return true
+  }
+  activeSelectionSeq = seq
+  try {
+    await ensureLang(normalized)
+  } catch (err) {
+    if (langSelectionSeq !== seq) return false
+    if (!isLangLoaded(resolveTargetLocale(langOverride))) {
+      langOverride = rollbackLoadedPref()
+    }
+    langLoadError = { pref: normalized, locale: target, message: extractErrorMessage(err) }
+    notifyLangListeners()
+    throw err
+  } finally {
+    if (activeSelectionSeq === seq) activeSelectionSeq = 0
+  }
+  if (langSelectionSeq !== seq) return false
+  langOverride = normalized
+  committedPref = normalized
+  displayLocale = target
+  langLoadError = null
+  notifyLangListeners()
+  return true
+}
+
+export function getLang(): LangPref { return langOverride }
 
 const fill = (text: string, params?: Record<string, string | number>) =>
   params === undefined ? text : text.replace(/\{(\w+)\}/g, (match, name: string) => (params[name] === undefined ? match : String(params[name])))
@@ -483,34 +792,63 @@ const fill = (text: string, params?: Record<string, string | number>) =>
 const autospaced = (text: string) =>
   text.replace(/([\u4e00-\u9fff])([A-Za-z0-9])/g, '$1 $2').replace(/([A-Za-z0-9])([\u4e00-\u9fff])/g, '$1 $2')
 
-let langOverride: 'system' | 'zh' | 'en' = 'system'
-export function setLang(lang: 'system' | 'zh' | 'en'): void { langOverride = lang }
-export function getLang(): 'system' | 'zh' | 'en' { return langOverride }
-export function resolvedLang(): 'zh' | 'en' { return isZh() ? 'zh' : 'en' }
-
 export function t(key: string, params?: Record<string, string | number>): string {
   let text = key
-  const zh = isZh()
-  if (zh) {
-    if (MOBILE_SENSE.has(key) && Object.hasOwn(MOBILE_ZH, key)) text = MOBILE_ZH[key]
-    else if (Object.hasOwn(ZH, key)) text = ZH[key]
-    else if (Object.hasOwn(MOBILE_ZH, key)) text = MOBILE_ZH[key]
+  const locale = resolvedLang()
+  if (locale !== 'en') {
+    const pack = loadedPacks.get(locale)
+    if (pack !== undefined) {
+      if (MOBILE_SENSE.has(key) && Object.hasOwn(pack.mobile, key)) text = pack.mobile[key]
+      else if (Object.hasOwn(pack.ui, key)) text = pack.ui[key]
+      else if (Object.hasOwn(pack.mobile, key)) text = pack.mobile[key]
+    }
   }
   text = fill(text, params)
-  return zh ? autospaced(text) : text
+  return locale === 'zh' || locale === 'zh-TW' ? autospaced(text) : text
 }
 
-// A detail that already ends with a period must not print a doubled one once the
-// localized guidance follows it (mirrors i18n.js joinLocalizedSentence on the desktop).
-const joinLocalizedSentence = (text: string) => text.replace(/[.。]+\s*(?=[请請])/g, '。').replace(/。。+/g, '。')
+// Normalizes only the seam where a localized template appends a sentence period
+// (`.` before whitespace/end, or `。`) right after a captured detail that already
+// ends in `.` or `。`, leaving punctuation inside verbatim stderr/provider text untouched
+// (mirrors i18n.js applyLocalAgentTemplate on the desktop).
+const applyLocalAgentTemplate = (trimmed: string, pattern: RegExp, template: string): string => {
+  return trimmed.replace(pattern, (...args) => {
+    const captures = args.slice(1, -2) as (string | undefined)[]
+    return template.replace(/\$(\d+)(\.(?=\s|$)|。)?/g, (_match, idx: string, seam: string | undefined) => {
+      const value = captures[Number(idx) - 1] ?? ''
+      if (!seam) return value
+      return `${value.replace(/[.。]+$/, '')}${seam}`
+    })
+  })
+}
 
-// Local-agent host failure messages reuse the desktop local-agent rules in Chinese
+// General host error messages reuse the desktop HOST_ERRORS rules across all 8 locales.
+export function hostText(message: string): string {
+  const normalized = message === 'session observation was aborted'
+    ? 'Reading session history timed out. Try again.'
+    : message
+  const locale = resolvedLang()
+  if (normalized === '' || locale === 'en') return normalized
+  const pack = loadedPacks.get(locale)
+  if (pack === undefined) return normalized
+  if (Object.hasOwn(pack.ui, normalized)) return t(normalized)
+  const trimmed = normalized.trim()
+  for (const [pattern, template] of pack.hostErrors) {
+    if (pattern.test(trimmed)) return trimmed.replace(pattern, template)
+  }
+  return normalized
+}
+
+// Local-agent host failure messages reuse the desktop local-agent rules across all 8 locales
 // and fall back verbatim for unknown reasons.
 export function localAgentHostText(message: string): string {
-  if (message === '' || !isZh()) return message
+  const locale = resolvedLang()
+  if (message === '' || locale === 'en') return message
+  const pack = loadedPacks.get(locale)
+  if (pack === undefined) return message
   const trimmed = message.trim()
-  for (const [pattern, template] of LOCAL_AGENT_HOST_ZH) {
-    if (pattern.test(trimmed)) return joinLocalizedSentence(trimmed.replace(pattern, template))
+  for (const [pattern, template] of pack.localAgentHostErrors) {
+    if (pattern.test(trimmed)) return applyLocalAgentTemplate(trimmed, pattern, template)
   }
   return message
 }
@@ -532,7 +870,7 @@ export function cardFailureReasonText(message: string | undefined, code: string 
   if (message === undefined || message.trim() === '') return ''
   const extracted = extractFailureReason(message, { code, max: false })
   if (extracted === '') return ''
-  const localized = isZh() && typeof code === 'string' && LOCAL_AGENT_HOST_REASON_CODES.has(code)
+  const localized = resolvedLang() !== 'en' && typeof code === 'string' && LOCAL_AGENT_HOST_REASON_CODES.has(code)
     ? localAgentHostText(extracted)
     : extracted
   return localized.length > PROVIDER_REASON_MAX ? `${localized.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : localized
@@ -553,31 +891,105 @@ export function failureReasonText(text: string | undefined, code: string | undef
 }
 
 // Built by hand: Hermes formats dates in the system locale whatever locale is
-// asked for, so a phone set to English would show English dates in a Chinese UI.
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
-const pad = (n: number) => String(n).padStart(2, '0')
-export const dayLabel = (time: number) => {
-  const d = new Date(time)
-  return isZh() ? `${d.getMonth() + 1}月${d.getDate()}日` : `${MONTHS[d.getMonth()]} ${d.getDate()}`
+// asked for, so a phone set to English would show English dates in another UI locale.
+const MONTHS_BY_LOCALE: Record<'en' | 'es' | 'fr' | 'de', readonly string[]> = {
+  en: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
+  es: ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'],
+  fr: ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'],
+  de: ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'],
 }
-export const timeLabel = (time: number) => `${dayLabel(time)} ${pad(new Date(time).getHours())}:${pad(new Date(time).getMinutes())}`
+const MONTHS_SHORT_BY_LOCALE: Record<'en' | 'es' | 'fr' | 'de', readonly string[]> = {
+  en: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+  es: ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'],
+  fr: ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'],
+  de: ['Jan.', 'Feb.', 'März', 'Apr.', 'Mai', 'Juni', 'Juli', 'Aug.', 'Sept.', 'Okt.', 'Nov.', 'Dez.'],
+}
+const WEEK_BY_LOCALE: Record<LocaleId, readonly string[]> = {
+  en: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+  zh: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+  'zh-TW': ['週日', '週一', '週二', '週三', '週四', '週五', '週六'],
+  ja: ['日', '月', '火', '水', '木', '金', '土'],
+  ko: ['일', '월', '화', '수', '목', '금', '토'],
+  es: ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'],
+  fr: ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'],
+  de: ['So.', 'Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.'],
+}
+const ISO_WEEK_BY_LOCALE: Record<LocaleId, readonly string[]> = {
+  en: ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+  zh: ['', '一', '二', '三', '四', '五', '六', '日'],
+  'zh-TW': ['', '一', '二', '三', '四', '五', '六', '日'],
+  ja: ['', '月', '火', '水', '木', '金', '土', '日'],
+  ko: ['', '월', '화', '수', '목', '금', '토', '일'],
+  es: ['', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom'],
+  fr: ['', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.'],
+  de: ['', 'Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.', 'So.'],
+}
+const pad = (n: number) => String(n).padStart(2, '0')
+export const dayLabel = (time: number): string => {
+  const d = new Date(time)
+  const month = d.getMonth()
+  const day = d.getDate()
+  const locale = resolvedLang()
+  switch (locale) {
+    case 'zh':
+    case 'zh-TW':
+    case 'ja':
+      return `${month + 1}月${day}日`
+    case 'ko':
+      return `${month + 1}월 ${day}일`
+    case 'es':
+      return `${day} de ${MONTHS_BY_LOCALE.es[month]}`
+    case 'fr':
+      return `${day} ${MONTHS_BY_LOCALE.fr[month]}`
+    case 'de':
+      return `${day}. ${MONTHS_BY_LOCALE.de[month]}`
+    default:
+      return `${MONTHS_BY_LOCALE.en[month]} ${day}`
+  }
+}
+export const timeLabel = (time: number): string => `${dayLabel(time)} ${pad(new Date(time).getHours())}:${pad(new Date(time).getMinutes())}`
 
 // The desktop's message stamps (text.js clockLabel / messageClock), built by hand
 // for the same Hermes reason as dayLabel.
 const clock = (time: number) => `${new Date(time).getHours()}:${pad(new Date(time).getMinutes())}`
 const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 const daysBefore = (time: number, now: number) => Math.round((midnight(new Date(now)) - midnight(new Date(time))) / 86400000)
-const WEEK_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-const WEEK_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-const ISO_WEEK_ZH = ['', '一', '二', '三', '四', '五', '六', '日']
-const ISO_WEEK_EN = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-export const weekdayShort = (day: number) => (isZh() ? ISO_WEEK_ZH[day] : ISO_WEEK_EN[day]) ?? String(day)
+export const weekdayShort = (day: number): string => ISO_WEEK_BY_LOCALE[resolvedLang()][day] ?? String(day)
+// Formats ISO weekday numbers (1 = Mon … 7 = Sun) for schedule copy like
+// "Every {days} at {time}" without guessing locale from character scripts.
+export function weekdayList(days: readonly number[]): string {
+  const locale = resolvedLang()
+  const names = WEEK_BY_LOCALE[locale]
+  const sep = locale === 'zh' || locale === 'zh-TW' || locale === 'ja' ? '、' : ', '
+  return days.map(day => names[day === 7 ? 0 : day] ?? String(day)).join(sep)
+}
 export function clockLabel(time: number, now = Date.now()): string {
   const days = daysBefore(time, now)
   if (days === 0) return t('Today {time}', { time: clock(time) })
   if (days === 1) return t('Yesterday {time}', { time: clock(time) })
   const d = new Date(time)
-  const year = d.getFullYear() === new Date(now).getFullYear() ? '' : isZh() ? `${d.getFullYear()}年` : `, ${d.getFullYear()}`
-  return isZh() ? `${year}${d.getMonth() + 1}月${d.getDate()}日 ${WEEK_ZH[d.getDay()]} ${clock(time)}` : `${WEEK_EN[d.getDay()]}, ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}${year} ${clock(time)}`
+  const sameYear = d.getFullYear() === new Date(now).getFullYear()
+  const locale = resolvedLang()
+  const month = d.getMonth()
+  const day = d.getDate()
+  const wk = WEEK_BY_LOCALE[locale][d.getDay()]
+  const timeStr = clock(time)
+  switch (locale) {
+    case 'zh':
+    case 'zh-TW':
+      return `${sameYear ? '' : `${d.getFullYear()}年`}${month + 1}月${day}日 ${wk} ${timeStr}`
+    case 'ja':
+      return `${sameYear ? '' : `${d.getFullYear()}年`}${month + 1}月${day}日(${wk}) ${timeStr}`
+    case 'ko':
+      return `${sameYear ? '' : `${d.getFullYear()}년 `}${month + 1}월 ${day}일 (${wk}) ${timeStr}`
+    case 'es':
+      return `${wk}, ${day} ${MONTHS_SHORT_BY_LOCALE.es[month]}${sameYear ? '' : ` ${d.getFullYear()}`} ${timeStr}`
+    case 'fr':
+      return `${wk} ${day} ${MONTHS_SHORT_BY_LOCALE.fr[month]}${sameYear ? '' : ` ${d.getFullYear()}`} ${timeStr}`
+    case 'de':
+      return `${wk}, ${day}. ${MONTHS_SHORT_BY_LOCALE.de[month]}${sameYear ? '' : ` ${d.getFullYear()}`} ${timeStr}`
+    default:
+      return `${wk}, ${MONTHS_SHORT_BY_LOCALE.en[month]} ${day}${sameYear ? '' : `, ${d.getFullYear()}`} ${timeStr}`
+  }
 }
 export const messageClock = (time: number, now = Date.now()) => (daysBefore(time, now) === 0 ? clock(time) : clockLabel(time, now))

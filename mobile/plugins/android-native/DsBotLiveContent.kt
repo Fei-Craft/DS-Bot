@@ -2,7 +2,6 @@ package io.github.fei2411.dsbot.system
 
 import android.graphics.Color
 import org.json.JSONObject
-import java.util.Locale
 
 /** Parsed JS -> Android Live Activity wire payload (Wire Contract A). */
 data class DsBotLivePayload(
@@ -96,13 +95,8 @@ data class DsBotLiveContent(
       val active = json.optBoolean("active", false)
       val isForeground = json.optBoolean("isForeground", false)
       val forceRefresh = json.optBoolean("forceRefresh", false)
-      val rawLocale = optTrimmed(json, "locale", 16)?.lowercase(Locale.US)
-      val normalizedLocale = when {
-        rawLocale == null -> null
-        rawLocale.startsWith("zh") -> "zh"
-        rawLocale.startsWith("en") -> "en"
-        else -> null
-      }
+      val rawLocale = optTrimmed(json, "locale", 16)
+      val normalizedLocale = DsBotNotifyHelper.normalizeLocale(rawLocale)
       if (!enabled || !active) {
         return DsBotLivePayload(
           enabled = enabled,
@@ -121,8 +115,7 @@ data class DsBotLiveContent(
         locale = normalizedLocale,
         content = null,
       )
-      val effectiveLocale = normalizedLocale
-        ?: if (Locale.getDefault().language.startsWith("zh")) "zh" else "en"
+      val effectiveLocale = normalizedLocale ?: DsBotNotifyHelper.resolveSystemLocale()
       val title = optTrimmed(json, "title", TITLE_MAX) ?: "DS Bot"
       val text = optTrimmed(json, "text", TEXT_MAX) ?: ""
       val publicText = optTrimmed(json, "publicText", TEXT_MAX) ?: defaultPublicText(kind, effectiveLocale)
@@ -202,23 +195,105 @@ data class DsBotLiveContent(
       return null
     }
 
-    private fun defaultFocusWord(kind: Kind, locale: String): String {
-      val zh = locale.startsWith("zh")
-      return when (kind) {
-        Kind.RUNNING -> if (zh) "工作中" else "Busy"
-        Kind.WAITING -> if (zh) "待处理" else "Action"
-        Kind.DONE -> if (zh) "已完成" else "Done"
-        Kind.FAILED -> if (zh) "已失败" else "Failed"
+    private fun defaultFocusWord(kind: Kind, locale: String): String = when (locale) {
+      "zh" -> when (kind) {
+        Kind.RUNNING -> "工作中"
+        Kind.WAITING -> "待处理"
+        Kind.DONE -> "已完成"
+        Kind.FAILED -> "已失败"
+      }
+      "zh-TW" -> when (kind) {
+        Kind.RUNNING -> "工作中"
+        Kind.WAITING -> "待處理"
+        Kind.DONE -> "已完成"
+        Kind.FAILED -> "已失敗"
+      }
+      "ja" -> when (kind) {
+        Kind.RUNNING -> "作業"
+        Kind.WAITING -> "要対応"
+        Kind.DONE -> "完了"
+        Kind.FAILED -> "失敗"
+      }
+      "ko" -> when (kind) {
+        Kind.RUNNING -> "작업 중"
+        Kind.WAITING -> "확인"
+        Kind.DONE -> "완료"
+        Kind.FAILED -> "실패"
+      }
+      "es" -> when (kind) {
+        Kind.RUNNING -> "Activo"
+        Kind.WAITING -> "Acción"
+        Kind.DONE -> "Listo"
+        Kind.FAILED -> "Error"
+      }
+      "fr" -> when (kind) {
+        Kind.RUNNING -> "Actif"
+        Kind.WAITING -> "Action"
+        Kind.DONE -> "Fini"
+        Kind.FAILED -> "Échec"
+      }
+      "de" -> when (kind) {
+        Kind.RUNNING -> "Aktiv"
+        Kind.WAITING -> "Aktion"
+        Kind.DONE -> "Fertig"
+        Kind.FAILED -> "Fehler"
+      }
+      else -> when (kind) {
+        Kind.RUNNING -> "Busy"
+        Kind.WAITING -> "Action"
+        Kind.DONE -> "Done"
+        Kind.FAILED -> "Failed"
       }
     }
 
-    private fun defaultPublicText(kind: Kind, locale: String): String {
-      val zh = locale.startsWith("zh")
-      return when (kind) {
-        Kind.RUNNING -> if (zh) "Bot 正在处理任务" else "Bot is working"
-        Kind.WAITING -> if (zh) "有需要你处理的事项" else "Waiting for your input"
-        Kind.DONE -> if (zh) "任务已完成" else "Task finished"
-        Kind.FAILED -> if (zh) "任务遇到问题" else "Task needs attention"
+    private fun defaultPublicText(kind: Kind, locale: String): String = when (locale) {
+      "zh" -> when (kind) {
+        Kind.RUNNING -> "Bot 正在处理任务"
+        Kind.WAITING -> "有需要你处理的事项"
+        Kind.DONE -> "任务已完成"
+        Kind.FAILED -> "任务遇到问题"
+      }
+      "zh-TW" -> when (kind) {
+        Kind.RUNNING -> "Bot 正在處理任務"
+        Kind.WAITING -> "有需要你處理的事項"
+        Kind.DONE -> "任務已完成"
+        Kind.FAILED -> "任務遇到問題"
+      }
+      "ja" -> when (kind) {
+        Kind.RUNNING -> "Bot が作業中です"
+        Kind.WAITING -> "確認が必要な項目があります"
+        Kind.DONE -> "タスクが完了しました"
+        Kind.FAILED -> "タスクに問題が発生しました"
+      }
+      "ko" -> when (kind) {
+        Kind.RUNNING -> "Bot이 작업 중입니다"
+        Kind.WAITING -> "확인이 필요한 항목이 있습니다"
+        Kind.DONE -> "작업이 완료되었습니다"
+        Kind.FAILED -> "작업에 문제가 발생했습니다"
+      }
+      "es" -> when (kind) {
+        Kind.RUNNING -> "El Bot está trabajando"
+        Kind.WAITING -> "Esperando tu respuesta"
+        Kind.DONE -> "Tarea completada"
+        Kind.FAILED -> "La tarea requiere atención"
+      }
+      "fr" -> when (kind) {
+        Kind.RUNNING -> "Le Bot est au travail"
+        Kind.WAITING -> "En attente de votre réponse"
+        Kind.DONE -> "Tâche terminée"
+        Kind.FAILED -> "La tâche requiert votre attention"
+      }
+      "de" -> when (kind) {
+        Kind.RUNNING -> "Bot arbeitet"
+        Kind.WAITING -> "Wartet auf deine Eingabe"
+        Kind.DONE -> "Aufgabe abgeschlossen"
+        Kind.FAILED -> "Aufgabe erfordert Aufmerksamkeit"
+      }
+      else -> when (kind) {
+        Kind.RUNNING -> "Bot is working"
+        Kind.WAITING -> "Waiting for your input"
+        Kind.DONE -> "Task finished"
+        Kind.FAILED -> "Task needs attention"
       }
     }
   }

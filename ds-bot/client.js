@@ -39,7 +39,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// src/client/locales/zh.js
+// src/shared/locales/zh.js
 var zh_exports = {};
 __export(zh_exports, {
   HOST_ERRORS: () => HOST_ERRORS,
@@ -48,7 +48,7 @@ __export(zh_exports, {
 });
 var ZH, HOST_ERRORS, LOCAL_AGENT_HOST_ERRORS, HOST_ZH;
 var init_zh = __esm({
-  "src/client/locales/zh.js"() {
+  "src/shared/locales/zh.js"() {
     ZH = {
       "Now {value}": "现在：{value}",
       "What would you like to change?": "想改什么？",
@@ -3619,8 +3619,8 @@ var init_zh = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 是隐私 Bot，不能加入群聊：群成员都能看到群里的内容"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 与总工作区重叠，$2 不能在这里设为隐私 Bot。请给它一个独立文件夹"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 与「$2」的文件夹重叠，$3 不能在这里设为隐私 Bot。请给它一个独立文件夹"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 在隐私 Bot「$2」的文件夹内或外层，$3 不能在这里工作"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 在隐私 Bot「$2」的文件夹内或外层，群聊不能在这里工作"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 在隐私 Bot「$2」的文件夹内或外层，$3 不能在这里工作"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 在隐私 Bot「$2」的文件夹内或外层，不能作为总工作区"],
       [/^A Bot or a group can have at most (\d+) extra folders$/, "一个 Bot 或群聊最多有 $1 个额外工作文件夹"],
       [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 运行在本地 Agent 上，文件权限由它自己管理，没有额外工作文件夹"],
@@ -4243,153 +4243,445 @@ var init_zh = __esm({
   }
 });
 
-// src/client/locales/zh-tw.js
-var zh_tw_exports = {};
-__export(zh_tw_exports, {
-  convertDict: () => convertDict,
-  convertHostErrors: () => convertHostErrors,
-  toTraditional: () => toTraditional
-});
+// src/shared/locales/zh-tw-runtime.js
+function hasPhraseAt(text, pos) {
+  const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - pos);
+  for (let len2 = limit; len2 >= 2; len2--) {
+    if (RUNTIME_PHRASE_MAP.has(text.slice(pos, pos + len2))) return true;
+  }
+  return false;
+}
 function toTraditional(text) {
   if (typeof text !== "string" || !text) return text;
-  let out = text;
-  for (const [src, dst] of PHRASES) {
-    if (out.includes(src)) out = out.replaceAll(src, dst);
-  }
   let res = "";
-  for (const ch of out) res += CHAR_MAP.get(ch) ?? ch;
+  let i = 0;
+  while (i < text.length) {
+    let matched = false;
+    const limit = Math.min(RUNTIME_MAX_PHRASE_LEN, text.length - i);
+    for (let len2 = limit; len2 >= 2; len2--) {
+      const sub2 = text.slice(i, i + len2);
+      const hit = RUNTIME_PHRASE_MAP.get(sub2);
+      if (hit !== void 0) {
+        const tailPos = i + len2 - 1;
+        if (RUNTIME_RIGHT_YIELD.has(sub2) && tailPos < text.length && hasPhraseAt(text, tailPos)) continue;
+        res += hit;
+        i += len2;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      const ch = text[i];
+      res += RUNTIME_CHAR_MAP.get(ch) ?? ch;
+      i++;
+    }
+  }
   return res;
 }
 function convertDict(dict) {
   const out = {};
-  for (const [k, v] of Object.entries(dict)) out[k] = DICT_OVERRIDES[k] ?? toTraditional(v);
+  for (const [k, v] of Object.entries(dict)) out[k] = Object.hasOwn(RUNTIME_OVERRIDES, k) ? RUNTIME_OVERRIDES[k] : toTraditional(v);
   return out;
 }
 function convertHostErrors(pairs) {
   return pairs.map(([re2, replacement]) => [re2, toTraditional(replacement)]);
 }
-var PHRASES, HANS, HANT, CHAR_MAP, DICT_OVERRIDES;
-var init_zh_tw = __esm({
-  "src/client/locales/zh-tw.js"() {
-    PHRASES = [
-      ["剪贴板", "剪貼簿"],
-      ["文件夹", "資料夾"],
-      ["服务商", "供應商"],
-      ["联系人", "聯絡人"],
-      ["快捷键", "快捷鍵"],
-      ["终端机", "終端機"],
-      ["全屏", "全螢幕"],
-      ["屏幕", "螢幕"],
-      ["窗口", "視窗"],
-      ["界面", "介面"],
-      ["菜单", "選單"],
-      ["消息", "訊息"],
-      ["鼠标", "滑鼠"],
-      ["光标", "游標"],
-      ["默认 Agent 预设", "預設的 Agent 預設集"],
-      ["默认预设", "預設的預設集"],
-      ["默认", "預設"],
-      ["设置", "設定"],
-      ["搜索", "搜尋"],
-      ["链接", "連結"],
-      ["粘贴", "貼上"],
-      ["代码", "程式碼"],
-      ["网络", "網路"],
-      ["登录", "登入"],
-      ["账号", "帳號"],
-      ["账户", "帳戶"],
-      ["刷新", "重新整理"],
-      ["视频", "影片"],
-      ["音频", "音訊"],
-      ["发送", "傳送"],
-      ["撤销", "復原"],
-      ["字符", "字元"],
-      ["插件", "外掛"],
-      ["软件", "軟體"],
-      ["硬盘", "硬碟"],
-      ["磁盘", "磁碟"],
-      ["内存", "記憶體"],
-      ["终端", "終端機"],
-      ["激活", "啟用"],
-      ["归档", "封存"],
-      ["只读", "唯讀"],
-      ["密钥", "金鑰"],
-      ["缓存", "快取"],
-      ["调用", "呼叫"],
-      ["信息", "資訊"],
-      ["复制", "複製"],
-      ["恢复", "恢復"],
-      ["修复", "修復"],
-      ["复原", "復原"],
-      ["重复", "重複"],
-      ["回复", "回覆"],
-      ["答复", "答覆"],
-      ["反复", "反覆"],
-      ["录制", "錄製"],
-      ["制作", "製作"],
-      ["定制", "自訂"],
-      ["自定义", "自訂"],
-      ["准备", "準備"],
-      ["标准", "標準"],
-      ["为准", "為準"],
-      ["关系", "關係"],
-      ["配置文件", "設定檔"],
-      ["折叠", "摺疊"]
-    ];
-    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅";
-    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢";
-    CHAR_MAP = /* @__PURE__ */ new Map();
-    for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i]);
-    DICT_OVERRIDES = {
-      // "撤销" means Undo (復原) in edit history, but Revoke (撤銷) for permissions.
-      Revoke: "撤銷",
-      "Preview after": "預覽門檻",
-      "View quota": "查看額度",
-      "Hide quota": "收合額度",
-      "Checking quota…": "正在查詢額度…",
-      "Quotas": "額度",
-      "5h": "5 小時",
-      "Weekly": "每週",
-      "Monthly": "每月",
-      "Monthly spend": "月度消費",
-      "Now": "現在",
-      "{m}m": "{m}分",
-      "{h}h": "{h}小時",
-      "{h}h {m}m": "{h}小時 {m}分",
-      "{d}d": "{d}天",
-      "{d}d {h}h": "{d}天 {h}小時",
-      "Cached": "快取",
-      "Refresh failed — showing cached data": "重新整理失敗，目前顯示上次快取資料",
-      "Update CLI to view quota": "升級 CLI 後可查看額度",
-      "Quota rate limited — try again later.": "額度查詢受限，請稍後再試。",
-      "Quota is unavailable.": "額度暫時無法使用。",
-      "Quota is not supported.": "不支援查詢額度。",
-      "Last checked: {time}": "上次查詢：{time}",
-      "Refresh quota": "重新整理額度",
-      "Could not check quota.": "無法查詢額度。",
-      "No quota data reported.": "未回傳額度資料。",
-      "Unnamed model": "未命名模型",
-      "Weekly quota": "每週額度",
-      "5-hour quota": "5 小時額度",
-      "Quota disabled": "額度已停用",
-      "Remaining quota unknown": "剩餘額度未知",
-      "Quota exhausted": "額度已用盡",
-      "{percent} remaining": "剩餘 {percent}",
-      "Resets: {time}": "重設時間：{time}"
-    };
+var RUNTIME_OVERRIDES, RUNTIME_PHRASES, RUNTIME_RIGHT_YIELD, RUNTIME_PHRASE_MAP, RUNTIME_MAX_PHRASE_LEN, RUNTIME_HANS, RUNTIME_HANT, RUNTIME_CHAR_MAP;
+var init_zh_tw_runtime = __esm({
+  "src/shared/locales/zh-tw-runtime.js"() {
+    RUNTIME_OVERRIDES = { "Revoke": "撤銷", "Undo": "復原", "Undone": "已復原", "Undo this change": "復原這條更改", "Click again to undo": "再點一次復原", "Extensions": "擴充功能", "Items": "項目", "No items": "沒有項目", "In catalog: the Bot loads this only when it needs it.": "清單：Bot 僅在需要時載入此項目。", "Allow it in Shared capabilities.": "請在共享能力中允許此項目。", "One-time reference: not saved to Settings → Secrets, deleted on first use, and expires in 24 hours.": "一次性參考：不會存進「設定 → 金鑰」，首次使用即刪除，24 小時後失效。", "Choose the agent’s tools and how it works. Use Standard mode for everyday tasks, or Creator mode to add capabilities to DSH.": "選擇 Agent 的工具和工作方式。日常任務用「標準模式」，擴充 DSH 的能力用「創造模式」。", "Preview after": "預覽門檻", "View quota": "查看額度", "Hide quota": "收合額度", "Checking quota…": "正在查詢額度…", "Quotas": "額度", "5h": "5 小時", "Weekly": "每週", "Monthly": "每月", "Monthly spend": "月度消費", "Now": "現在", "{m}m": "{m}分", "{h}h": "{h}小時", "{h}h {m}m": "{h}小時 {m}分", "{d}d": "{d}天", "{d}d {h}h": "{d}天 {h}小時", "Cached": "快取", "Refresh failed — showing cached data": "重新整理失敗，目前顯示上次快取資料", "Update CLI to view quota": "升級 CLI 後可查看額度", "Quota rate limited — try again later.": "額度查詢受限，請稍後再試。", "Quota is unavailable.": "額度暫時無法使用。", "Quota is not supported.": "不支援查詢額度。", "Last checked: {time}": "上次查詢：{time}", "Refresh quota": "重新整理額度", "Could not check quota.": "無法查詢額度。", "No quota data reported.": "未回傳額度資料。", "Unnamed model": "未命名模型", "Weekly quota": "每週額度", "5-hour quota": "5 小時額度", "Quota disabled": "額度已停用", "Remaining quota unknown": "剩餘額度未知", "Quota exhausted": "額度已用盡", "{percent} remaining": "剩餘 {percent}", "Resets: {time}": "重設時間：{time}" };
+    RUNTIME_PHRASES = [["默认 Agent 预设集", "預設的 Agent 預設集"], ["默认 Agent 预设", "預設的 Agent 預設集"], ["默认预设集", "預設的預設集"], ["默认预设", "預設的預設集"], ["配置文件", "設定檔"], ["允许的对象", "允許的對象"], ["对话对象", "對話對象"], ["服务商", "供應商"], ["联系人", "聯絡人"], ["剪贴板", "剪貼簿"], ["粘贴板", "剪貼簿"], ["板子", "板子"], ["板面", "板面"], ["板块", "板塊"], ["板材", "板材"], ["文件夹", "資料夾"], ["快捷键", "快捷鍵"], ["终端机", "終端機"], ["二维码", "QR Code"], ["标签页", "分頁"], ["标签", "標籤"], ["书签", "書籤"], ["签名", "簽名"], ["签收", "簽收"], ["签署", "簽署"], ["签字", "簽字"], ["签约", "簽約"], ["签发", "簽發"], ["签到", "簽到"], ["签章", "簽章"], ["签证", "簽證"], ["签核", "簽核"], ["签呈", "簽呈"], ["签注", "簽註"], ["牙签", "牙籤"], ["抽签", "抽籤"], ["求签", "求籤"], ["签筒", "籤筒"], ["竹签", "竹籤"], ["签诗", "籤詩"], ["签文", "籤文"], ["签条", "籤條"], ["请求", "請求"], ["要求", "要求"], ["央求", "央求"], ["恳求", "懇求"], ["祈求", "祈求"], ["乞求", "乞求"], ["征求", "徵求"], ["谋求", "謀求"], ["追求", "追求"], ["寻求", "尋求"], ["需求", "需求"], ["需要", "需要"], ["力求", "力求"], ["强求", "強求"], ["哀求", "哀求"], ["苛求", "苛求"], ["诉求", "訴求"], ["企求", "企求"], ["希求", "希求"], ["渴求", "渴求"], ["奢求", "奢求"], ["服务器", "伺服器"], ["二进位制", "二進位"], ["二进制", "二進位"], ["扩充套件", "擴充功能"], ["安装扩展", "安裝擴充功能"], ["全屏", "全螢幕"], ["屏幕", "螢幕"], ["窗口", "視窗"], ["界面", "介面"], ["菜单", "選單"], ["消息", "訊息"], ["鼠标", "滑鼠"], ["光标", "游標"], ["默认", "預設"], ["设置", "設定"], ["搜索", "搜尋"], ["链接", "連結"], ["粘贴", "貼上"], ["代码", "程式碼"], ["网卡", "網路卡"], ["网络", "網路"], ["登录", "登入"], ["账号", "帳號"], ["账户", "帳戶"], ["账单", "帳單"], ["刷新", "重新整理"], ["重载", "重新載入"], ["视频", "影片"], ["音频", "音訊"], ["发送", "傳送"], ["字符", "字元"], ["插件", "外掛"], ["软件", "軟體"], ["硬盘", "硬碟"], ["磁盘", "磁碟"], ["内存", "記憶體"], ["终端", "終端機"], ["激活", "啟用"], ["归档", "封存"], ["只读", "唯讀"], ["密钥", "金鑰"], ["缓存", "快取"], ["调用", "呼叫"], ["信息", "資訊"], ["复制", "複製"], ["恢复", "恢復"], ["修复", "修復"], ["复原", "復原"], ["重复", "重複"], ["回复", "回覆"], ["答复", "答覆"], ["反复", "反覆"], ["录制", "錄製"], ["制作", "製作"], ["定制", "自訂"], ["自定义", "自訂"], ["准备", "準備"], ["标准", "標準"], ["为准", "為準"], ["准确", "準確"], ["精准", "精準"], ["基准", "基準"], ["干净", "乾淨"], ["干脆", "乾脆"], ["干燥", "乾燥"], ["饼干", "餅乾"], ["干粮", "乾糧"], ["干货", "乾貨"], ["干果", "乾果"], ["干洗", "乾洗"], ["烘干", "烘乾"], ["晾干", "晾乾"], ["擦干", "擦乾"], ["风干", "風乾"], ["晒干", "曬乾"], ["干涸", "乾涸"], ["干枯", "乾枯"], ["干旱", "乾旱"], ["干杯", "乾杯"], ["干扰", "干擾"], ["干预", "干預"], ["干涉", "干涉"], ["干系", "干係"], ["不相干", "不相干"], ["相干", "相干"], ["若干", "若干"], ["无干", "無干"], ["干活", "幹活"], ["干劲", "幹勁"], ["干部", "幹部"], ["干事", "幹事"], ["干将", "幹將"], ["干练", "幹練"], ["干线", "幹線"], ["干道", "幹道"], ["干流", "幹流"], ["干员", "幹員"], ["干才", "幹才"], ["互相", "互相"], ["真相", "真相"], ["长相", "長相"], ["变相", "變相"], ["面相", "面相"], ["首相", "首相"], ["丞相", "丞相"], ["宰相", "宰相"], ["照相", "照相"], ["假若", "假若"], ["倘若", "倘若"], ["如若", "如若"], ["宛若", "宛若"], ["恍若", "恍若"], ["仿若", "仿若"], ["莫若", "莫若"], ["毫无", "毫無"], ["并无", "並無"], ["绝无", "絕無"], ["全无", "全無"], ["再无", "再無"], ["尚无", "尚無"], ["暂无", "暫無"], ["已无", "已無"], ["别无", "別無"], ["虚无", "虛無"], ["关系", "關係"], ["折叠", "摺疊"], ["已通过", "已通過"], ["全部通过", "全部通過"], ["未通过", "未通過"], ["通过的", "通過的"], ["通过验证", "通過驗證"], ["通过校验", "通過校驗"], ["通过审核", "通過審核"], ["通过审批", "通過審批"], ["通过检查", "通過檢查"], ["通过测试", "通過測試"], ["通过", "透過"], ["镜像", "鏡像"], ["全局性", "全域"], ["全局", "全域"], ["性能", "效能"], ["性质", "性質"], ["性格", "性格"], ["性别", "性別"], ["集合", "集合"], ["集群", "叢集"], ["集中", "集中"], ["集成", "整合"], ["访问", "存取"], ["许可权", "權限"], ["权限", "權限"], ["这台", "這台"], ["平台", "平台"], ["后台", "後台"], ["只能", "只能"], ["审核", "審核"], ["添加", "新增"], ["运行", "執行"], ["加载", "載入"], ["连接", "連線"], ["保存", "儲存"], ["文件", "檔案"], ["数据", "資料"], ["支持", "支援"], ["查看", "檢視"], ["实时", "即時"], ["用户", "使用者"], ["创建", "建立"], ["禁用", "停用"], ["卸载", "解除安裝"], ["导入", "匯入"], ["导出", "匯出"], ["打印", "列印"], ["回调", "回呼"], ["进程", "處理程序"], ["线程", "執行緒"], ["日志", "日誌"], ["异步", "非同步"], ["变量", "變數"], ["当前", "目前"], ["脚本", "指令碼"], ["视图", "檢視"], ["交互", "互動"], ["了解", "瞭解"], ["合并", "合併"], ["并入", "併入"], ["并购", "併購"], ["归并", "歸併"], ["吞并", "吞併"], ["兼并", "兼併"], ["一并", "一併"], ["头发", "頭髮"], ["理发", "理髮"], ["发型", "髮型"], ["毛发", "毛髮"], ["白发", "白髮"], ["黑发", "黑髮"], ["长发", "長髮"], ["短发", "短髮"], ["发丝", "髮絲"], ["字段", "欄位"]];
+    RUNTIME_RIGHT_YIELD = /* @__PURE__ */ new Set(["求签", "无干", "全局性", "粘贴板", "许可权", "默认预设集", "默认 Agent 预设集"]);
+    RUNTIME_PHRASE_MAP = new Map(RUNTIME_PHRASES);
+    RUNTIME_MAX_PHRASE_LEN = RUNTIME_PHRASES.reduce((m, [src]) => Math.max(m, src.length), 0);
+    RUNTIME_HANS = "‘’“”签账钟万与丑专业丛东丝丢两严丧个丰临为丽举么义乌乐乔习乡书买乱争于亏云亘亚产亩亲亵亸亿仅仆从仑仓仪们价众优伙会伛伞伟传伡伣伤伥伦伧伪伫体余佣佥侠侣侥侦侧侨侩侪侬侭俣俦俨俩俪俫俭债倾偬偻偾偿傤傥傧储傩僞儿兑兖党兰关兴兹养兽冁内冈册写军农冯冲决况冻净凄凉减凑凛几凤凫凭凯凶击凿刍划刘则刚创删别刬刭刹刽刾刿剀剂剐剑剥剧劝办务劢动励劲劳势勋勚匀匦匮区医华协单卖卢卤卧卫却卺厂厅历厉压厌厍厐厕厘厢厣厦厨厩厮县叁参叆叇双发变叙叠叶号叹叽吁后吓吕吗吨听启吴呐呒呓呕呖呗员呙呛呜咏咙咛咝咤咨咸响哑哒哓哔哕哗哙哜哝哟唛唝唠唡唢唤啓啧啬啭啮啯啰啴啸喫喷喽喾嗫嗳嘘嘤嘱噜嚣团园囱围囵国图圆圣圹场坏块坚坛坜坝坞坟坠垄垅垆垒垦垩垫垭垯垱垲垴埘埙埚堑堕塆墙壮声壳壶壸处备复够头夸夹夺奁奂奋奖奥妆妇妈妩妪妫姗姹娄娅娆娇娈娱娲娴婳婴婵婶媪媭嫒嫔嫱嫺嬀嬷孙学孪宁宝实宠审宪宫宽宾寝对寻导寿将尔尘尝尧尴尸尽层屃屉届属屡屦屿岁岂岖岗岘岚岛岩岭岳岽岿峃峄峡峣峤峥峦峯崂崃崄崭嵘嵚嵝巅巩巯币帅师帏帐帘帜带帧帮帱帻帼幂干并幺广庄庆庐庑库应庙庞废庼廪开异弃弑张弥弪弯弹强归当录彟彦彨彻征径徕忆忏忧忾怀态怂怃怄怅怆怜总怼怿恋恒恳恶恸恹恺恻恼恽悦悫悬悭悮悯惊惧惨惩惫惬惭惮惯愠愤愦愿慑慭懑懒懔戆戋戏戗战戬戯户扑执扩扪扫扬扰抚抛抟抠抡抢护报担拟拢拣拥拦拧拨择挂挚挛挜挝挞挟挠挡挢挣挤挥挦捝捞损捡换捣据掳掴掷掸掺掼揽揾揿搀搁搂搄搅携摄摅摆摇摈摊撄撑撵撷撸撺擜擞攒敌敚敛敩数斋斓斗斩断无旧时旷旸昙昵昼昽显晋晒晓晔晕晖暂暧术朴机杀杂权杠条来杨杩杰极构枞枢枣枥枧枨枪枫枭柜柠柽栀栅标栈栉栊栋栌栎栏树栖样栾桠桡桢档桤桥桦桧桨桩桪梦梼梾梿检棁棂棱椁椝椟椠椢椤椫椭椮楼榄榅榇榈榉榝槚槛槟槠樑横樯樱橥橱橹橼檐檩欢欤欧歼殁殇残殒殓殚殡殴毁毂毕毙毡毵氇气氢氩氲汇汉污汤汹沄沟没沣沤沥沦沧沨沩沪泄泞泪泶泷泸泺泻泼泽泾洁洒洼浃浅浆浇浈浉浊测浍济浏浐浑浒浓浔浕涂涌涚涛涝涞涟涠涡涢涣涤润涧涨涩淀渊渌渍渎渐渑渔渖渗温湾湿溁溃溅溆溇滗滚滞滟滠满滢滤滥滦滨滩滪潆潇潋潍潙潜潨潴澛澜濑濒灏灭灯灵灾灿炀炉炖炜炝点炼炽烁烂烃烛烟烦烧烨烩烫烬热焕焖焘煴熏爱爲爷牀牍牦牵牺犊状犷犸犹狈狝狞独狭狮狯狰狱狲猃猎猕猡猪猫猬献獭玑玙玚玛玮环现玱玺珐珑珰珲琎琏琐琼瑶瑷瑸璎瓒瓮瓯电画畅畴疖疗疟疠疡疬疭疮疯疱疴痈痉痒痖痨痪痫痹瘅瘆瘗瘘瘪瘫瘾瘿癞癡癣癫皁皑皱皲盏盐监盖盗盘眍眦眬着睁睐睑睾瞆瞒瞩矫矶矾矿砀码砖砗砚砜砹砺砻砾础硁硅硕硖硗硙硚确硵碍碛碜碱礼祃祎祕祢祯祷祸禀禄禅离秃秆种积称秽秾稆税稣稳穑穞穷窃窍窎窑窜窝窥窦窭竈竖竞笃笋笔笕笺笼笾筑筚筛筜筝筹筼筿简箓箦箧箨箩箪箫篑篓篮篯篱簖籁籴类籼粜粝粤粪粮糁糇糉糍紧絷緼縆繮纔纟纠纡红纣纤纥约级纨纩纪纫纬纭纮纯纰纱纲纳纴纵纶纷纸纹纺纻纼纽纾线绀绁绂练组绅细织终绉绊绋绌绍绎经绐绑绒结绔绕绖绗绘给绚绛络绝绞统绠绡绢绣绤绥绦继绨绩绪绫绬续绮绯绰绱绲绳维绵绶绷绸绹绺绻综绽绾绿缀缁缂缃缄缅缆缇缈缉缊缋缌缍缎缏缐缑缒缓缔缕编缗缘缙缚缛缜缝缞缟缠缡缢缣缤缥缦缧缨缩缪缫缬缭缮缯缰缱缲缳缴缵罂网罗罚罢罴羁羟羡羣翘翙翚耢耧耸耻聂聋职聍联聩聪肃肠肤肮肴肾肿胀胁胆胜胧胨胪胫胶脉脍脏脐脑脓脔脚脣脱脶脸腊腌腘腭腻腼腽腾膑膻臜舆舣舰舱舻艰艳艺节芈芗芜芦苁苇苈苋苌苍苎苏苧苹范茎茏茑茔茕茧荆荐荙荚荛荜荝荞荟荠荡荣荤荥荦荧荨荩荪荫荬荭荮药莅莱莲莳莴莶获莸莹莺莼萚萝萤营萦萧萨葱蒀蒇蒉蒋蒌蒏蓝蓟蓠蓣蓥蓦蔂蔘蔷蔹蔺蔼蔿蕰蕲蕴薮藓藴蘖虏虑虚虫虬虮虱虽虾虿蚀蚁蚂蚃蚕蚝蚬蛊蛎蛏蛮蛰蛱蛲蛳蛴蜕蜗蜡蝇蝈蝉蝎蝼蝾螀螨蟏衅衆衔补衬衮袄袅袆袜袭袯装裆裈裏裢裣裤裥褛褴襕覈见观觃规觅视觇览觉觊觋觌觍觎觏觐觑觞触觯訚詟誉誊讠计订讣认讥讦讧讨让讪讫讬训议讯记讱讲讳讴讵讶讷许讹论讻讼讽设访诀证诂诃评诅识诇诈诉诊诋诌词诎诏诐译诒诓诔试诖诗诘诙诚诛诜话诞诟诠诡询诣诤该详诧诨诩诪诫诬语诮误诰诱诲诳说诵诶请诸诹诺读诼诽课诿谀谁谂调谄谅谆谇谈谉谊谋谌谍谎谏谐谑谒谓谔谕谖谗谘谙谚谛谜谝谞谟谠谡谢谣谤谥谦谧谨谩谪谫谬谭谮谯谰谱谲谳谴谵谶豮贝贞负贠贡财责贤败货质贩贪贫贬购贮贯贰贱贲贳贴贵贶贷贸费贺贻贼贽贾贿赀赁赂赃资赅赆赇赈赉赊赋赌赍赎赏赐赑赒赓赔赕赖赗赘赙赚赛赜赝赞赟赠赡赢赣赪赵赶趋趱趸跃跄跖跞践跶跷跸跹跻踊踌踪踬踯蹑蹒蹰蹿躏躜躯輼车轧轨轩轪轫转轭轮软轰轱轲轳轴轵轶轷轸轹轺轻轼载轾轿辀辁辂较辄辅辆辇辈辉辊辋辌辍辎辏辐辑辒输辔辕辖辗辘辙辚辞辟辩辫边辽达迁过迈运还这进远违连迟迩迳迹适选逊递逦逻遗遥邓邝邬邮邹邺邻郁郏郐郑郓郦郧郸酂酝酦酰酱酽酾酿醖采释里鈁鈈鉢鉴銮錇錾鍀鍼鎄鎇鎿鐦鑥钅钆钇针钉钊钋钌钍钎钏钐钑钒钓钔钕钖钗钘钙钚钛钜钝钞钠钡钢钣钤钥钦钧钨钩钪钫钬钭钮钯钰钱钲钳钴钵钶钷钸钹钺钻钼钽钾钿铀铁铂铃铄铅铆铇铈铉铊铋铌铍铎铏铐铑铒铓铔铕铖铗铘铙铚铛铜铝铞铟铠铡铢铣铤铥铦铧铨铩铪铫铬铭铮铯铰铱铲铳铴铵银铷铸铹铺铻铼铽链铿销锁锂锃锄锅锆锇锈锉锊锋锌锍锎锏锐锑锒锓锔锕锖锗锘错锚锛锜锝锞锟锠锡锢锣锤锥锦锧锨锩锪锫锬锭键锯锰锱锲锳锴锵锶锷锸锹锺锻锼锽锾锿镀镁镂镃镄镅镆镇镈镉镊镋镌镍镎镏镐镑镒镓镔镕镖镗镘镙镚镛镜镝镞镟镠镡镢镣镤镥镦镧镨镩镪镫镬镭镮镯镰镱镲镳镴镵镶长门闩闪闫闬闭问闯闰闱闲闳间闵闶闷闸闹闺闻闼闽闾闿阀阁阂阃阄阅阆阇阈阉阊阋阌阍阎阏阐阑阒阓阔阕阖阗阘阙阚阛队阳阴阵阶际陆陇陈陉陕陦陧陨险随隐隶隽难雇雏雠雳雾霁霉霡霭靓靔静靥鞑鞒鞯鞲韦韧韨韩韪韫韬韵页顶顷顸项顺须顼顽顾顿颀颁颂颃预颅领颇颈颉颊颋颌颍颎颏颐频颒颓颔颕颖颗题颙颚颛颜额颞颟颠颡颢颣颤颥颦颧风飏飐飑飒飓飔飕飖飗飘飙飚飞飨餍饣饤饥饦饧饨饩饪饫饬饭饮饯饰饱饲饳饴饵饶饷饸饹饺饻饼饽饾饿馀馁馂馃馄馅馆馇馈馉馊馋馌馍馎馏馐馑馒馓馔馕马驭驮驯驰驱驲驳驴驵驶驷驸驹驺驻驼驽驾驿骀骁骂骃骄骅骆骇骈骉骊骋验骍骎骏骐骑骒骓骔骕骖骗骘骙骚骛骜骝骞骟骠骡骢骣骤骥骦骧髅髋髌鬓鬶魇魉鮎鱼鱽鱾鱿鲀鲁鲂鲃鲄鲅鲆鲇鲈鲉鲊鲋鲌鲍鲎鲏鲐鲑鲒鲓鲔鲕鲖鲗鲘鲙鲚鲛鲜鲝鲞鲟鲠鲡鲢鲣鲤鲥鲦鲧鲨鲩鲪鲫鲬鲭鲮鲯鲰鲱鲲鲳鲴鲵鲶鲷鲸鲹鲺鲻鲼鲽鲾鲿鳀鳁鳂鳃鳄鳅鳆鳇鳈鳉鳊鳋鳌鳍鳎鳏鳐鳑鳒鳓鳔鳕鳖鳗鳘鳙鳚鳛鳜鳝鳞鳟鳠鳡鳢鳣鳤鸟鸠鸡鸢鸣鸤鸥鸦鸧鸨鸩鸪鸫鸬鸭鸮鸯鸰鸱鸲鸳鸴鸵鸶鸷鸸鸹鸺鸻鸼鸽鸾鸿鹀鹁鹂鹃鹄鹅鹆鹇鹈鹉鹊鹋鹌鹍鹎鹏鹐鹑鹒鹓鹔鹕鹖鹗鹘鹙鹚鹛鹜鹝鹞鹟鹠鹡鹢鹣鹤鹥鹦鹧鹨鹩鹪鹫鹬鹭鹮鹯鹰鹱鹲鹳鹴鹾麦麪麸麹麺麽黄黉黡黩黪黾鼋鼌鼍鼹齐齑齶齿龀龁龂龃龄龅龆龇龈龉龊龋龌龙龚龛龟鿎鿏鿒鿔";
+    RUNTIME_HANT = "『』「」簽帳鐘萬與醜專業叢東絲丟兩嚴喪個豐臨為麗舉麼義烏樂喬習鄉書買亂爭於虧雲亙亞產畝親褻嚲億僅僕從侖倉儀們價眾優夥會傴傘偉傳俥俔傷倀倫傖偽佇體餘傭僉俠侶僥偵側僑儈儕儂儘俁儔儼倆儷倈儉債傾傯僂僨償儎儻儐儲儺偽兒兌兗黨蘭關興茲養獸囅內岡冊寫軍農馮衝決況凍淨悽涼減湊凜幾鳳鳧憑凱兇擊鑿芻劃劉則剛創刪別剗剄剎劊㓨劌剴劑剮劍剝劇勸辦務勱動勵勁勞勢勳勩勻匭匱區醫華協單賣盧滷臥衛卻巹廠廳歷厲壓厭厙龎廁釐廂厴廈廚廄廝縣叄參靉靆雙發變敘疊葉號嘆嘰籲後嚇呂嗎噸聽啟吳吶嘸囈嘔嚦唄員咼嗆嗚詠嚨嚀噝吒諮鹹響啞噠嘵嗶噦譁噲嚌噥喲嘜嗊嘮啢嗩喚啟嘖嗇囀齧嘓囉嘽嘯吃噴嘍嚳囁噯噓嚶囑嚕囂團園囪圍圇國圖圓聖壙場壞塊堅壇壢壩塢墳墜壟壠壚壘墾堊墊埡墶壋塏堖塒壎堝塹墮壪牆壯聲殼壺壼處備復夠頭誇夾奪奩奐奮獎奧妝婦媽嫵嫗媯姍奼婁婭嬈嬌孌娛媧嫻嫿嬰嬋嬸媼嬃嬡嬪嬙嫻媯嬤孫學孿寧寶實寵審憲宮寬賓寢對尋導壽將爾塵嘗堯尷屍盡層屓屜屆屬屢屨嶼歲豈嶇崗峴嵐島巖嶺嶽崬巋嶨嶧峽嶢嶠崢巒峰嶗崍嶮嶄嶸嶔嶁巔鞏巰幣帥師幃帳簾幟帶幀幫幬幘幗冪幹並么廣莊慶廬廡庫應廟龐廢廎廩開異棄弒張彌弳彎彈強歸當錄彠彥彲徹徵徑徠憶懺憂愾懷態慫憮慪悵愴憐總懟懌戀恆懇惡慟懨愷惻惱惲悅愨懸慳悞憫驚懼慘懲憊愜慚憚慣慍憤憒願懾憖懣懶懍戇戔戲戧戰戩戱戶撲執擴捫掃揚擾撫拋摶摳掄搶護報擔擬攏揀擁攔擰撥擇掛摯攣掗撾撻挾撓擋撟掙擠揮撏挩撈損撿換搗據擄摑擲撣摻摜攬搵撳攙擱摟揯攪攜攝攄擺搖擯攤攖撐攆擷擼攛㩵擻攢敵敓斂斆數齋斕鬥斬斷無舊時曠暘曇暱晝曨顯晉曬曉曄暈暉暫曖術樸機殺雜權槓條來楊榪傑極構樅樞棗櫪梘棖槍楓梟櫃檸檉梔柵標棧櫛櫳棟櫨櫟欄樹棲樣欒椏橈楨檔榿橋樺檜槳樁樳夢檮棶槤檢梲欞稜槨槼櫝槧槶欏樿橢槮樓欖榲櫬櫚櫸樧檟檻檳櫧梁橫檣櫻櫫櫥櫓櫞簷檁歡歟歐殲歿殤殘殞殮殫殯毆毀轂畢斃氈毿氌氣氫氬氳匯漢汙湯洶澐溝沒灃漚瀝淪滄渢溈滬洩濘淚澩瀧瀘濼瀉潑澤涇潔灑窪浹淺漿澆湞溮濁測澮濟瀏滻渾滸濃潯濜塗湧涗濤澇淶漣潿渦溳渙滌潤澗漲澀澱淵淥漬瀆漸澠漁瀋滲溫灣溼濚潰濺漵漊潷滾滯灩灄滿瀅濾濫灤濱灘澦瀠瀟瀲濰溈潛潀瀦瀂瀾瀨瀕灝滅燈靈災燦煬爐燉煒熗點煉熾爍爛烴燭煙煩燒燁燴燙燼熱煥燜燾熅燻愛為爺床牘犛牽犧犢狀獷獁猶狽獮獰獨狹獅獪猙獄猻獫獵獼玀豬貓蝟獻獺璣璵瑒瑪瑋環現瑲璽琺瓏璫琿璡璉瑣瓊瑤璦璸瓔瓚甕甌電畫暢疇癤療瘧癘瘍癧瘲瘡瘋皰痾癰痙癢瘂癆瘓癇痺癉瘮瘞瘻癟癱癮癭癩痴癬癲皂皚皺皸盞鹽監蓋盜盤瞘眥矓著睜睞瞼睪瞶瞞矚矯磯礬礦碭碼磚硨硯碸砈礪礱礫礎硜矽碩硤磽磑礄確磠礙磧磣鹼禮禡禕秘禰禎禱禍稟祿禪離禿稈種積稱穢穠穭稅穌穩穡穭窮竊竅窵窯竄窩窺竇窶灶豎競篤筍筆筧箋籠籩築篳篩簹箏籌篔篠簡籙簀篋籜籮簞簫簣簍籃籛籬籪籟糴類秈糶糲粵糞糧糝餱粽餈緊縶縕緪韁才糹糾紆紅紂纖紇約級紈纊紀紉緯紜紘純紕紗綱納紝縱綸紛紙紋紡紵紖紐紓線紺紲紱練組紳細織終縐絆紼絀紹繹經紿綁絨結絝繞絰絎繪給絢絳絡絕絞統綆綃絹繡綌綏絛繼綈績緒綾緓續綺緋綽鞝緄繩維綿綬繃綢綯綹綣綜綻綰綠綴緇緙緗緘緬纜緹緲緝縕繢緦綞緞緶線緱縋緩締縷編緡緣縉縛縟縝縫縗縞纏縭縊縑繽縹縵縲纓縮繆繅纈繚繕繒韁繾繰繯繳纘罌網羅罰罷羆羈羥羨群翹翽翬耮耬聳恥聶聾職聹聯聵聰肅腸膚骯餚腎腫脹脅膽勝朧腖臚脛膠脈膾髒臍腦膿臠腳唇脫腡臉臘醃膕顎膩靦膃騰臏羶臢輿艤艦艙艫艱豔藝節羋薌蕪蘆蓯葦藶莧萇蒼苧蘇薴蘋範莖蘢蔦塋煢繭荊薦薘莢蕘蓽萴蕎薈薺蕩榮葷滎犖熒蕁藎蓀蔭蕒葒葤藥蒞萊蓮蒔萵薟獲蕕瑩鶯蓴蘀蘿螢營縈蕭薩蔥蒕蕆蕢蔣蔞醟藍薊蘺蕷鎣驀虆參薔蘞藺藹蒍薀蘄蘊藪蘚蘊櫱虜慮虛蟲虯蟣蝨雖蝦蠆蝕蟻螞蠁蠶蠔蜆蠱蠣蟶蠻蟄蛺蟯螄蠐蛻蝸蠟蠅蟈蟬蠍螻蠑螿蟎蠨釁眾銜補襯袞襖嫋褘襪襲襏裝襠褌裡褳襝褲襉褸襤襴核見觀覎規覓視覘覽覺覬覡覿覥覦覯覲覷觴觸觶誾讋譽謄訁計訂訃認譏訐訌討讓訕訖託訓議訊記訒講諱謳詎訝訥許訛論訩訟諷設訪訣證詁訶評詛識詗詐訴診詆謅詞詘詔詖譯詒誆誄試詿詩詰詼誠誅詵話誕詬詮詭詢詣諍該詳詫諢詡譸誡誣語誚誤誥誘誨誑說誦誒請諸諏諾讀諑誹課諉諛誰諗調諂諒諄誶談讅誼謀諶諜謊諫諧謔謁謂諤諭諼讒諮諳諺諦謎諞諝謨讜謖謝謠謗諡謙謐謹謾謫譾謬譚譖譙讕譜譎讞譴譫讖豶貝貞負貟貢財責賢敗貨質販貪貧貶購貯貫貳賤賁貰貼貴貺貸貿費賀貽賊贄賈賄貲賃賂贓資賅贐賕賑賚賒賦賭齎贖賞賜贔賙賡賠賧賴賵贅賻賺賽賾贗贊贇贈贍贏贛赬趙趕趨趲躉躍蹌蹠躒踐躂蹺蹕躚躋踴躊蹤躓躑躡蹣躕躥躪躦軀轀車軋軌軒軑軔轉軛輪軟轟軲軻轤軸軹軼軤軫轢軺輕軾載輊轎輈輇輅較輒輔輛輦輩輝輥輞輬輟輜輳輻輯轀輸轡轅轄輾轆轍轔辭闢辯辮邊遼達遷過邁運還這進遠違連遲邇逕跡適選遜遞邐邏遺遙鄧鄺鄔郵鄒鄴鄰鬱郟鄶鄭鄆酈鄖鄲酇醞醱醯醬釅釃釀醞採釋裡鍅鈽缽鑑鑾鉳鏨鎝針鑀鋂錼鉲鎦釒釓釔針釘釗釙釕釷釺釧釤鈒釩釣鍆釹鍚釵鈃鈣鈽鈦鉅鈍鈔鈉鋇鋼鈑鈐鑰欽鈞鎢鉤鈧鍅鈥鈄鈕鈀鈺錢鉦鉗鈷缽鈳鉕鈽鈸鉞鑽鉬鉭鉀鈿鈾鐵鉑鈴鑠鉛鉚鉋鈰鉉鉈鉍鈮鈹鐸鉶銬銠鉺鋩錏銪鋮鋏鋣鐃銍鐺銅鋁銱銦鎧鍘銖銑鋌銩銛鏵銓鎩鉿銚鉻銘錚銫鉸銥鏟銃鐋銨銀銣鑄鐒鋪鋙錸鋱鏈鏗銷鎖鋰鋥鋤鍋鋯鋨鏽銼鋝鋒鋅鋶鉲鐧銳銻鋃鋟鋦錒錆鍺鍩錯錨錛錡鎝錁錕錩錫錮鑼錘錐錦鑕鍁錈鍃鉳錟錠鍵鋸錳錙鍥鍈鍇鏘鍶鍔鍤鍬鍾鍛鎪鍠鍰鑀鍍鎂鏤鎡鐨鋂鏌鎮鎛鎘鑷钂鐫鎳錼鎦鎬鎊鎰鎵鑌鎔鏢鏜鏝鏍鏰鏞鏡鏑鏃鏇鏐鐔钁鐐鏷鎦鐓鑭鐠鑹鏹鐙鑊鐳鐶鐲鐮鐿鑔鑣鑞鑱鑲長門閂閃閆閈閉問闖閏闈閒閎間閔閌悶閘鬧閨聞闥閩閭闓閥閣閡閫鬮閱閬闍閾閹閶鬩閿閽閻閼闡闌闃闠闊闋闔闐闒闕闞闤隊陽陰陣階際陸隴陳陘陝隯隉隕險隨隱隸雋難僱雛讎靂霧霽黴霢靄靚靝靜靨韃鞽韉韝韋韌韍韓韙韞韜韻頁頂頃頇項順須頊頑顧頓頎頒頌頏預顱領頗頸頡頰頲頜潁熲頦頤頻頮頹頷頴穎顆題顒顎顓顏額顳顢顛顙顥纇顫顬顰顴風颺颭颮颯颶颸颼颻飀飄飆飈飛饗饜飠飣飢飥餳飩餼飪飫飭飯飲餞飾飽飼飿飴餌饒餉餄餎餃餏餅餑餖餓餘餒餕餜餛餡館餷饋餶餿饞饁饃餺餾饈饉饅饊饌饢馬馭馱馴馳驅馹駁驢駔駛駟駙駒騶駐駝駑駕驛駘驍罵駰驕驊駱駭駢驫驪騁驗騂駸駿騏騎騍騅騌驌驂騙騭騤騷騖驁騮騫騸驃騾驄驏驟驥驦驤髏髖髕鬢鬹魘魎鯰魚魛魢魷魨魯魴䰾魺鮁鮃鯰鱸鮋鮓鮒鮊鮑鱟鮍鮐鮭鮚鮳鮪鮞鮦鰂鮜鱠鱭鮫鮮鮺鯗鱘鯁鱺鰱鰹鯉鰣鰷鯀鯊鯇鮶鯽鯒鯖鯪鯕鯫鯡鯤鯧鯝鯢鯰鯛鯨鰺鯴鯔鱝鰈鰏鱨鯷鰮鰃鰓鱷鰍鰒鰉鰁鱂鯿鰠鰲鰭鰨鰥鰩鰟鰜鰳鰾鱈鱉鰻鰵鱅䲁鰼鱖鱔鱗鱒鱯鱤鱧鱣䲘鳥鳩雞鳶鳴鳲鷗鴉鶬鴇鴆鴣鶇鸕鴨鴞鴦鴒鴟鴝鴛鷽鴕鷥鷙鴯鴰鵂鴴鵃鴿鸞鴻鵐鵓鸝鵑鵠鵝鵒鷳鵜鵡鵲鶓鵪鵾鵯鵬鵮鶉鶊鵷鷫鶘鶡鶚鶻鶖鷀鶥鶩鷊鷂鶲鶹鶺鷁鶼鶴鷖鸚鷓鷚鷯鷦鷲鷸鷺䴉鸇鷹鸌鸏鸛鸘鹺麥麵麩麴麵麼黃黌黶黷黲黽黿鼂鼉鼴齊齏顎齒齔齕齗齟齡齙齠齜齦齬齪齲齷龍龔龕龜䃮䥑鿓鎶";
+    RUNTIME_CHAR_MAP = /* @__PURE__ */ new Map();
+    for (let i = 0; i < RUNTIME_HANS.length; i++) RUNTIME_CHAR_MAP.set(RUNTIME_HANS[i], RUNTIME_HANT[i]);
   }
 });
 
-// src/client/locales/ja.js
+// src/shared/locales/zh-tw.js
+var zh_tw_exports = {};
+__export(zh_tw_exports, {
+  HOST_ERRORS_TW: () => HOST_ERRORS_TW,
+  LOCAL_AGENT_HOST_ERRORS_TW: () => LOCAL_AGENT_HOST_ERRORS_TW,
+  ZH_TW: () => ZH_TW,
+  convertDict: () => convertDict,
+  convertHostErrors: () => convertHostErrors,
+  toTraditional: () => toTraditional
+});
+var DELTA_DICT, DELTA_HOST_ERRORS, DELTA_LOCAL_AGENT_HOST_ERRORS, ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW;
+var init_zh_tw = __esm({
+  "src/shared/locales/zh-tw.js"() {
+    init_zh();
+    init_zh_tw_runtime();
+    DELTA_DICT = {
+      "Session is open in another window": "該會話已在其他視窗開啟",
+      "Open X Developer Console": "開啟 X 開發者控制台",
+      "Follow the profile setting (Layered by default).": "跟隨配置預設設定（預設分層併發）。",
+      "Layered": "分層併發",
+      "Open DS Bot": "開啟 DS Bot",
+      "One-time reference: not saved to Settings → Secrets, deleted on first use, and expires in 24 hours.": "一次性參考：不會存進「設定 → 金鑰」，首次使用即刪除，24 小時後失效。",
+      "ChatGPT sign-in requires the DS Bot desktop app and OS-backed secure storage.": "ChatGPT 登入需要 DS Bot 桌面應用和作業系統安全儲存支援。",
+      "Use a device code instead": "改用裝置碼登入",
+      "Local credentials were cleared, but remote revocation was not confirmed.": "本地憑據已清除，但未能確認遠端憑據已撤銷。",
+      "For {names}": "受 {names} 委託",
+      "Rename section": "重新命名分組",
+      "Open {name}'s chat": "開啟 {name} 的對話",
+      "Open {site}": "開啟 {site}",
+      "In Telegram, open @BotFather and send /newbot.": "在 Telegram 裡開啟 @BotFather，傳送 /newbot。",
+      "Under Events & callbacks, receive events through a long connection, add the receive message event, and publish a version.": "在「事件與回呼」裡選擇長連線接收事件，新增「接收訊息」事件，然後釋出版本。",
+      "Set the robot to receive messages in Stream mode, then publish it.": "訊息接收模式選 Stream 模式，然後釋出。",
+      "In WeCom, create an intelligent robot in API mode with a long connection.": "在企業微信裡建立智慧機器人，選 API 模式、長連線。",
+      "Create an application in the Developer Portal and open Bot.": "在 Developer Portal 建立應用，開啟 Bot 頁。",
+      "Turn on Message Content Intent, then reset and copy the token.": "開啟 Message Content Intent，再重置並複製 token。",
+      "Create an app and turn on Socket Mode.": "建立應用，開啟 Socket Mode。",
+      "Bound to": "繫結到",
+      "Not bound": "未繫結",
+      "Type": "型別",
+      "Arguments (one per line)": "引數（每行一個）",
+      "{label} must be a JSON object.": "{label}必須是 JSON 物件。",
+      "Looking for agent CLIs…": "正在查詢 Agent CLI…",
+      "Open sign-in page": "開啟登入頁面",
+      "Open the page and enter the code.": "開啟頁面並輸入驗證碼。",
+      "Open the page, sign in, then paste the code here.": "開啟頁面登入，然後把授權碼貼上到這裡。",
+      "This DSH cannot register local agent routes.": "這個 DSH 不能註冊本地 Agent 路由。",
+      "ACP-compatible agents, added by command.": "按命令新增的 ACP 相容 Agent。",
+      "Arguments": "引數",
+      "Kind of provider": "供應商型別",
+      "Open settings to set up a custom model": "開啟設定配置自訂模型",
+      "Open model settings": "開啟模型設定",
+      "{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.": "{name} 的工具呼叫連續失敗或重複迴圈，已自動暫停。回覆指導或點選「繼續」。",
+      "{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.": "{name} 已連續多次自動換段仍未結束，已自動暫停。回覆指導或點選「繼續」。",
+      "Paused to prevent a repeating loop": "已自動暫停以防重複迴圈",
+      "A Bot can read the page you have open: its title, address and visible text. By default it cannot click, type, scroll or open pages.": "Bot 可以讀取你開啟的頁面：標題、地址和可見文字。預設不能點選、輸入、滾動或開啟頁面。",
+      "With an interactive plugin, Bots browse, click and fill in forms. Posting, uploading, downloading and deleting ask you first unless you allow them here. Payments are always yours: the Bot hands the page to you.": "啟用互動外掛後，Bot 可以瀏覽、點選和填寫表單。釋出、上傳、下載和刪除會先徵求你的同意，除非你在這裡預先允許。付款始終由你自己完成：Bot 會把頁面交給你。",
+      "Post": "釋出",
+      "Rename {name}": "重新命名 {name}",
+      "Rename": "重新命名",
+      "Open {title}": "開啟 {title}",
+      "It must close for a moment so its cookies can be copied. It will reopen with your tabs.": "需要先把它關掉一下才能複製 cookie，之後會自動重新開啟並恢復你的分頁。",
+      "the browser was restarted": "瀏覽器已重新開啟",
+      "Remote debugging permission was declined in the browser. Try again and click Allow.": "瀏覽器拒絕了遠端除錯授權。請重試並在彈窗裡點「允許」。",
+      "{name} protects its cookies on Windows. Enable its built-in remote debugging switch once — no extension needed.": "{name} 在 Windows 上對 cookie 做了保護。開啟它自帶的遠端除錯開關一次即可，無需安裝擴充功能。",
+      "1. Open this address in {name}:": "1. 在 {name} 中開啟這個地址：",
+      "2. Turn on “Allow remote debugging for this browser instance”, then click Allow when {name} prompts.": "2. 開啟「Allow remote debugging for this browser instance」開關，{name} 彈窗時點「允許」。",
+      "Remote debugging detected — ready to import.": "已檢測到遠端除錯，可以匯入了。",
+      "Open {name}": "開啟 {name}",
+      "{count} storage entries": "{count} 條本地儲存",
+      "storage": "含儲存",
+      "Imported storage for {count} sites": "已匯入 {count} 個網站的本地儲存",
+      "{count} sites storage": "{count} 個網站本地儲存",
+      "1. Open Full Disk Access in System Settings and turn on DS Bot.": "1. 在系統設定中開啟「完全磁碟存取權限」，開啟 DS Bot。",
+      "2. If macOS asks to quit and reopen DS Bot, click Quit & Reopen, then try again.": "2. 如果 macOS 提示退出並重新開啟 DS Bot，點選確認後再重試。",
+      "Open System Settings": "開啟系統設定",
+      "This browser’s cookie database is busy. Quit the browser and try again.": "這個瀏覽器的 cookie 資料庫正被佔用。請退出該瀏覽器後重試。",
+      "Colors for the whole team, on every device.": "整個團隊的配色，所有裝置同步。",
+      "Unread marks, badges, and the brand mark.": "未讀標記、徽標和品牌標誌。",
+      "Message layout": "訊息佈局",
+      "Advanced settings": "高階設定",
+      "Open Plugins": "開啟外掛頁",
+      "Open settings": "開啟設定",
+      "Open settings file": "開啟設定檔",
+      "Could not open the settings file": "無法開啟設定檔",
+      "Connection lost. Reconnect now": "連線異常，點選立即重連",
+      "Connection dropped and retrying. Reconnect now": "連線中斷，正在重試，點選立即重連",
+      "Advanced": "高階",
+      "Phone online": "手機已線上",
+      "Click a preview card to switch the visual theme.": "點選預覽卡片即可切換介面主題。",
+      "Click any provider row to expand it and enter your API key.": "點選任意供應商展開面板，填入 API 金鑰並儲存。",
+      "Check the Bots whose model you want to switch together.": "勾選需要批次切換模型的 Bot。",
+      "Turn on this switch to read images and documents with DeepSeek.": "開啟開關，用 DeepSeek 識別圖片和文件文字。",
+      "Click any Bot row to edit its role, model, folder, and permissions.": "點選任意 Bot 進入詳情，配置角色、模型、資料夾和權限。",
+      "Click a group row to change its members, admin, or shared folder.": "點選已有群聊可調整成員、管理員和群資料夾。",
+      "Click a platform below and follow its steps to bind a Bot.": "選一個聊天平台點選「連線」，按步驟填好憑證並繫結 Bot。",
+      "Turn on this switch so other local agents can reach your Bots.": "開啟開關，允許本機其他本地 Agent 存取你的 Bot 團隊。",
+      "Turn on this switch and grant system permissions when prompted.": "開啟開關，按提示授予輔助功能和錄屏權限。",
+      "Switch time ranges here or pick custom dates from the calendar.": "在這裡切換時間範圍，或點日曆選擇自訂日期。",
+      "Image and document reading": "圖片與文件識別",
+      "Use DeepSeek to read images and documents": "用 DeepSeek 識別圖片和文件",
+      "Port": "埠",
+      "Only programs on this computer can connect.": "只有本機上的程式可以連線。",
+      "Open in a browser": "在瀏覽器中開啟",
+      "Turn on phone access first": "請先開啟手機存取",
+      "Off. External apps cannot reach DS Bot.": "已關閉，外部程式無法存取 DS Bot。",
+      "Port must be a whole number from 0 to 65535": "埠必須是 0 到 65535 之間的整數",
+      "OpenAI compatibility": "OpenAI 相容層",
+      "I understand this binds outside 127.0.0.1 and exposes the API on the local network.": "我瞭解這會繫結到 127.0.0.1 之外，並在區域網暴露該 API。",
+      "Max concurrent runs": "最大併發 Run",
+      "Rename Bot": "重新命名 Bot",
+      "Rename group": "重新命名群聊",
+      "Extensions": "擴充功能",
+      "Open updates": "開啟更新",
+      "Annotate": "批註",
+      "Annotate quote": "批註引用",
+      "Annotation": "批註",
+      "Add an annotation…": "寫下批註…",
+      "Add quote and annotation to the composer · Enter": "將引用和批註新增到輸入框 · Enter",
+      "Send quote and annotation · Ctrl+Enter": "傳送引用和批註 · Ctrl+Enter",
+      "Footnotes": "腳註",
+      "Opening a file": "開啟檔案",
+      "Looking through files": "查詢檔案",
+      "{name} looked up its own chat for “{text}”": "{name} 在自己的對話裡查詢「{text}」",
+      "This view tried to open a page and was stopped.": "這個檢視想開啟一個網頁，已被攔下。",
+      "Encrypt keys at rest": "加密儲存金鑰",
+      "Undo": "復原",
+      "Undone": "已復原",
+      "Undo this change": "復原這條更改",
+      "Click again to undo": "再點一次復原",
+      "Review these changes": "開啟這次改動審查",
+      "This window cannot open the change review": "目前視窗無法開啟改動審查",
+      "Memory updated. Open {name}'s memory": "記憶已更新，開啟 {name} 的記憶",
+      "Open browser": "開啟瀏覽器",
+      "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "在這裡開啟網頁，{name} 就能和你一起讀。登入狀態和 cookie 只屬於 {name}，其他 Bot 看不到。",
+      "Only http and https addresses open here.": "這裡只能開啟 http 和 https 地址。",
+      "Open the issue": "開啟問題頁面",
+      "Cloud metadata addresses do not open here.": "這裡不能開啟雲元資料地址。",
+      "Note: {text}": "備註：{text}",
+      "{share}% of all usage in the last {range}": "佔最近 {range}全部用量的 {share}%",
+      "{share}% of all usage from {span}": "佔 {span} 全部用量的 {share}%",
+      "{version} is available": "{version} 已釋出",
+      "Release notes": "釋出說明",
+      "Open": "開啟",
+      "Opened a new GitHub issue with the diagnostics filled in. Check it before you submit.": "已開啟新的 GitHub issue，診斷資訊已填好。提交前請檢查一遍。",
+      "Opened a new GitHub issue. The diagnostics are long, so they are on the clipboard: paste them into the issue.": "已開啟新的 GitHub issue。診斷資訊太長，已複製到剪貼簿，請貼上到 issue 裡。",
+      "Opened a new GitHub issue. Copy the diagnostics below into it.": "已開啟新的 GitHub issue。請把下面的診斷資訊複製進去。",
+      "Daily active count, versions, OS, built-in features, and rough token totals.": "日活、版本、系統、內建功能和大致用量。",
+      "Error codes and DS Bot source frames only. No messages, file paths, or chats.": "僅包含錯誤碼與 DS Bot 原始碼位置，不含報錯原文、檔案路徑和聊天內容。",
+      "Daily active count, versions, OS, built-in features, and rough token totals. Random ID rotates monthly.": "日活、版本、系統、內建功能和大致用量，隨機 ID 每月自動輪換。",
+      "Error codes and DS Bot source line frames only — no messages, paths, or chats.": "僅錯誤碼與 DS Bot 原始碼行號，不含報錯文本、路徑和聊天內容。",
+      "Use /new-part with no arguments in a direct chat.": "單聊中請直接輸入 /new-part，不需要附加引數。",
+      "This model does not support one of the request settings": "目前模型不支援某項請求引數",
+      "Its group conversation could not open": "群聊會話無法開啟",
+      "Its group conversation could not open, so it starts a new one next time": "群聊會話無法開啟，下次將新建會話",
+      "Opening…": "正在開啟…",
+      "Still opening…": "還在開啟…",
+      "This session is not available yet.": "會話暫時無法開啟。",
+      "Open the scheduled tasks of this chat": "開啟這個會話的定時任務",
+      "Every weekend at {time}": "每個週末 {time}",
+      "Every week": "每週",
+      "Turn on Automation tasks in DSH": "在 DSH 裡開啟「自動化任務」",
+      "Scheduled tasks are not available in this installation.": "目前安裝未包含定時任務元件。",
+      "Automation tasks are off in DSH": "DSH 的「自動化任務」沒有開啟",
+      "The Bot also works in these project folders.": "Bot 也會在這些專案資料夾裡工作。",
+      "Remote MCP unavailable": "暫不支援遠端連線",
+      "{name} remote MCP only allows approved clients.": "{name} 遠端 MCP 目前僅對官方白名單客戶端開放。",
+      "Open {host}": "開啟 {host}",
+      "Turn on the MCP features and scopes the app needs.": "開啟應用需要的 MCP 功能和權限範圍。",
+      "Open app settings": "開啟應用設定",
+      "Open again": "重新開啟",
+      "Kind of server": "伺服器型別",
+      "Turn on IMAP/SMTP and send the text message it asks for.": "開啟 IMAP/SMTP 服務，按提示發簡訊驗證。",
+      "Open App passwords, create one, and paste the 16-character password below.": "開啟「應用專用密碼」，新建一個，把 16 位密碼貼上到下面。",
+      "Issues, projects, and cycles": "Issue、專案和迭代",
+      "Errors, traces, and releases": "錯誤、呼叫鏈和釋出",
+      "Projects, deployments, and logs": "專案、部署和日誌",
+      "Databases, tables, and project settings": "資料庫、資料表和專案設定",
+      "Design files, components, and comments": "設計檔案、元件和評論",
+      "Tasks, lists, and docs": "任務、清單和文件",
+      "Tasks and projects": "任務和專案",
+      "CRM records, lists, and notes": "CRM 記錄、列表和備註",
+      "Tasks, projects, and workspaces": "任務、專案和工作區",
+      "Documentation for public code repositories": "公開程式碼倉庫的文件",
+      "Library documentation and code examples": "庫文件和程式碼示例",
+      "Microsoft product documentation": "微軟產品文件",
+      "Cloudflare product documentation": "Cloudflare 產品文件",
+      "Docs, messages, and calendars": "文件、訊息和日曆",
+      "Presentations, decks, and documents": "簡報、幻燈片和文件",
+      "Availability, bookings, and event types": "空閒時段、預約和日程型別",
+      "AWS documentation and regional availability": "AWS 官方文件與區域可用性",
+      "Docs & files": "文件與檔案",
+      "Change several Bots": "批次更換 Bot 模型",
+      "Click & forms": "點選與表單",
+      "Batch steps": "批次步驟",
+      "{plugin} runs in an external window, so {name} does not use pages opened here. Switch to a built-in browser plugin to browse in this sidebar.": "{plugin} 在外部獨立視窗執行，{name} 不會使用這裡開啟的網頁。切換為內建瀏覽器外掛即可在此側邊欄裡直接瀏覽與操控。",
+      "Network debug": "網路除錯",
+      "Built-in": "內建",
+      "Tool prefixes": "工具字首",
+      "Community plugins": "社群外掛",
+      "Safe appearance: the background and your stylesheet are off in this window. Turn them back on in Settings → Appearance.": "安全外觀：這個視窗關掉了背景和自訂樣式表。到 設定 → 外觀 可以重新開啟。",
+      "Interface font": "介面字型",
+      "Code font": "程式碼字型",
+      "This window opened in safe appearance: the background and your stylesheet are off here.": "這個視窗以安全外觀開啟：背景和自訂樣式表在這裡關掉了。",
+      "Turn them back on": "重新開啟",
+      "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "最後載入，在所有樣式之後。開啟視窗時按住 Shift 可以不載入它。",
+      "This chat history can’t be opened": "這段對話記錄損壞，無法開啟",
+      "signal {signal}": "訊號 {signal}",
+      "Drop files to attach": "鬆開以新增附件",
+      "Open Inbox": "開啟收件箱",
+      "Toggle Bot browser": "開啟 / 關閉 Bot 瀏覽器",
+      "Open terminal": "開啟終端機",
+      "Open memory": "開啟記憶",
+      "Already used by {name}": "已被「{name}」佔用",
+      "Reserved system shortcut": "系統保留快捷鍵，無法繫結",
+      "Speaker notes": "演講者備註",
+      "Font cannot be rendered in preview": "目前環境無法渲染此字型",
+      "Type to preview font…": "輸入文字以預覽字型…",
+      "Click to copy": "點選複製",
+      "Click a value to copy": "點選值即可複製",
+      "Open file": "開啟檔案",
+      "Double-click to rename": "雙擊重新命名",
+      "Rename terminal": "重新命名終端機",
+      "No open terminals": "暫無已開啟的終端機",
+      "Open in app": "在應用中開啟",
+      "Open in {app}": "在 {app} 中開啟",
+      "Drawings": "圖形與批註物件",
+      "Comments": "批註",
+      "Document conversion timed out. Try opening it in a local app.": "文件轉換超時，請嘗試在本地應用中開啟。",
+      "Office preview is busy with another document. Try again in a moment.": "目前正在轉換其他文件，請稍後再試。",
+      "This document is password-protected or encrypted and cannot be previewed.": "文件已加密或受密碼保護，無法預覽。",
+      "Document conversion failed due to missing system fonts.": "系統缺少所需字型，文件轉換失敗。",
+      "Open sign-in": "開啟登入頁",
+      "Choose the agent’s tools and how it works. Use Standard mode for everyday tasks, or Creator mode to add capabilities to DSH.": "選擇 Agent 的工具和工作方式。日常任務用「標準模式」，擴充 DSH 的能力用「創造模式」。",
+      "Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.": "包含標準模式的所有能力，更適合批次呼叫工具，並對結果進行篩選、整理、去重、統計或彙總的任務。",
+      "Roomy": "寬鬆",
+      "Max output bytes": "最大輸出位元組數",
+      "Max spill bytes": "最大轉存位元組數",
+      "Max depth": "最大遞迴深度",
+      "Max active subagents": "最大併發子 Agent 數",
+      "View quota": "查看額度",
+      "Hide quota": "收合額度",
+      "Weekly": "每週",
+      "Update CLI to view quota": "升級 CLI 後可查看額度",
+      "Quota is unavailable.": "額度暫時無法使用。",
+      "No quota data reported.": "未回傳額度資料。",
+      "Weekly quota": "每週額度",
+      "Resets: {time}": "重設時間：{time}",
+      "Open Engine configuration": "開啟引擎配置",
+      "Open a workspace terminal": "開啟工作區終端機",
+      "Built-in plugin settings": "內建外掛配置",
+      "Paired devices": "已配對裝置",
+      "Recommended fonts": "推薦字型",
+      "Installed fonts": "本機字型",
+      "Custom font…": "自訂字型…",
+      "Search fonts…": "搜尋字型…",
+      "No matching fonts": "沒有匹配的字型",
+      "Open file {path}": "開啟檔案 {path}",
+      "Note is too long (max {bytes} bytes)": "說明過長（最多 {bytes} 位元組）",
+      "Could not open folder": "無法開啟資料夾",
+      "Click to enlarge": "點選檢視大圖",
+      "Missing fonts": "缺少字型",
+      "Document": "文件",
+      "Render document": "渲染文件",
+      "Convert document": "轉換文件",
+      "Word document": "Word 文件",
+      "Presentation": "簡報",
+      "Check document": "檢查文件",
+      "Pack document": "打包文件",
+      "Unpack document": "解包文件",
+      "Open page": "開啟頁面",
+      "Click": "點選",
+      "Right click": "右鍵點選",
+      "Find apps": "查詢應用",
+      "Launch app": "開啟應用",
+      "App icons": "應用圖示",
+      "Open permission settings": "開啟權限設定",
+      "Open computer panel": "開啟電腦面板",
+      "Contact sheet": "縮圖總覽",
+      "Open chat": "開啟對話",
+      "Model ids, e.g. gpt-5, o3": "模型 ID，可逗號分隔批次輸入，如 gpt-5, o3",
+      "Save to restore the built-in reasoning levels.": "儲存後將恢復內建推理檔位。",
+      "Use built-in": "恢復內建",
+      "Choose built-in models": "選擇內建模型",
+      "Restore the built-in model list": "恢復內建模型列表",
+      "Invalid tool arguments": "工具引數無效",
+      "The provider settings changed in another window; open the provider again and retry": "供應商設定已在別的視窗改過，請重新開啟這個供應商再試",
+      "Click a provider to set its API key, endpoint, and models.": "點選供應商，設定它的 API 金鑰、接口和模型。",
+      "Could not open this file": "無法開啟此檔案",
+      "Open externally": "用外部應用開啟",
+      "Drop to reference file": "鬆手以引用檔案",
+      "Context usage: {pct}%": "上下文佔用：{pct}%",
+      "Context usage": "上下文佔用",
+      "This endpoint has not been approved for paired devices": "此端點尚未允許配對裝置使用",
+      "Nothing to open": "沒有要開啟的內容",
+      "This Bot has no open browser": "這個 Bot 沒有開啟的瀏覽器",
+      "Write a note first.": "請先寫下備註。",
+      "A webhook or another program uses this bot": "已有 Webhook 或其他程式在使用這個機器人",
+      "Discord gave no usable gateway URL": "Discord 沒有返回可用的閘道器地址",
+      "Arguments must be a list of text values.": "引數必須是文本列表。",
+      "A capability cannot change its kind. Delete it and save a new one.": "能力不能更改型別，請刪除後新建。",
+      "Foreground": "可以動前臺",
+      "In the foreground": "前臺",
+      "Built-in computer use is turned off": "內建電腦操控已關閉",
+      "{name} · foreground": "{name} · 前臺",
+      "Click a cell to inspect": "點選單元格檢視內容",
+      "Open a page beside your session. Enter an address above to get started.": "在會話旁開啟網頁。在上方輸入網址開始瀏覽。",
+      "Open in default app": "用預設應用開啟",
+      "Toggle browser": "開啟/關閉瀏覽器",
+      "Incompatible": "版本不相容",
+      "Open config file": "開啟設定檔",
+      "Open folder": "開啟資料夾",
+      "Open a side chat": "開啟側邊對話",
+      "Source of {path}": "{path} 的原始碼",
+      "Changes since this tab opened or was reviewed": "自此標籤開啟或上次已閱以來的變更",
+      "Both versions are longer than {count} lines. The source view still works.": "兩個版本都超過 {count} 行，仍可檢視原始碼。",
+      "The source view still works.": "仍可檢視原始碼。",
+      "Show source": "檢視原始碼",
+      "Couldn't open {path}": "無法開啟 {path}",
+      "Opening {path}…": "正在開啟 {path}…",
+      "Terminal signal": "傳送終端機訊號",
+      "Ralph loop": "Ralph 迴圈",
+      "Open in panel": "在右側面板開啟",
+      "Types": "型別",
+      "Signal": "訊號",
+      "Open in browser": "在瀏覽器中開啟",
+      "Hiding ignored files — click to show": "已隱藏被忽略的檔案，點選顯示",
+      "Showing ignored files — click to hide": "已顯示被忽略的檔案，點選隱藏",
+      "Open in system browser": "在系統瀏覽器中開啟",
+      "This link does not match the current sign-in attempt. Copy the full callback URL from your browser and try again.": "該連結與本次登入不匹配，請從瀏覽器位址列複製完整的回呼地址後重試。",
+      "This link is missing the authorization code. Copy the full callback URL from your browser and try again.": "該連結缺少授權碼，請從瀏覽器位址列複製完整的回呼地址後重試。",
+      "Could not start remote sign-in. Try again.": "無法啟動遠端登入，請重試。",
+      "Exposes port on all interfaces; use a wss:// proxy": "會在全部網路卡暴露埠，請配合 wss:// 代理使用",
+      "Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "請在 Tailscale 管理後台 DNS 頁開啟 HTTPS 證書後點選重新整理，或關閉 Tailscale HTTPS",
+      "Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS": "目前 Tailnet 未開啟 HTTPS 證書；請在 Tailscale 管理後台 DNS 頁開啟 HTTPS 證書後點選重新整理，或關閉 Tailscale HTTPS",
+      "HTTPS port": "HTTPS 埠",
+      "Local port": "本地埠",
+      "Remote port": "遠端埠",
+      "SSH port": "SSH 埠"
+    };
+    DELTA_HOST_ERRORS = {
+      "9": "外掛檔案無法驗證（$1）。目錄可安全讀取前它不能執行；請重啟 DS Bot 再試，問題依舊的話更新或重灌桌面端。",
+      "10": "外掛檔案無法驗證（$1）。目錄可安全讀取前無法批准；請重啟 DS Bot 再試，問題依舊的話更新或重灌桌面端。",
+      "13": "外掛檔案超過內容雜湊上限（$1），未能完成檔案校驗。如仍需執行，請在「設定 → 外掛」中明確批准，或移除後重新安裝。",
+      "51": "$1 裡的 Bot 團隊已在另一個 dsh 中開啟（$2）。這個視窗只能檢視，不能修改；關掉另一個後重新整理。",
+      "80": "語音識別提供方正在註冊",
+      "81": "這個 DSH 沒有憑據儲存"
+    };
+    DELTA_LOCAL_AGENT_HOST_ERRORS = {
+      "6": "$1 會話開啟過程中意外關閉",
+      "7": "$1 會話尚未開啟即已關閉",
+      "20": "$1 開啟過程中權限模式反覆變更"
+    };
+    ZH_TW = (() => {
+      const out = {};
+      for (const [k, v] of Object.entries(ZH)) {
+        out[k] = Object.hasOwn(DELTA_DICT, k) ? DELTA_DICT[k] : toTraditional(v);
+      }
+      return out;
+    })();
+    HOST_ERRORS_TW = HOST_ERRORS.map(([re2, replacement], i) => [
+      re2,
+      Object.hasOwn(DELTA_HOST_ERRORS, i) ? DELTA_HOST_ERRORS[i] : toTraditional(replacement)
+    ]);
+    LOCAL_AGENT_HOST_ERRORS_TW = LOCAL_AGENT_HOST_ERRORS.map(([re2, replacement], i) => [
+      re2,
+      Object.hasOwn(DELTA_LOCAL_AGENT_HOST_ERRORS, i) ? DELTA_LOCAL_AGENT_HOST_ERRORS[i] : toTraditional(replacement)
+    ]);
+  }
+});
+
+// src/shared/locales/ja.js
 var ja_exports = {};
 __export(ja_exports, {
   DSH_JA: () => DSH_JA,
   HOST_ERRORS_JA: () => HOST_ERRORS_JA,
-  JA: () => JA
+  JA: () => JA,
+  LOCAL_AGENT_HOST_ERRORS_JA: () => LOCAL_AGENT_HOST_ERRORS_JA
 });
-var JA, HOST_ERRORS_JA, DSH_JA;
+var JA, HOST_ERRORS_JA, LOCAL_AGENT_HOST_ERRORS_JA, DSH_JA;
 var init_ja = __esm({
-  "src/client/locales/ja.js"() {
+  "src/shared/locales/ja.js"() {
     JA = {
       "Now {value}": "現在：{value}",
       "What would you like to change?": "何を変更しますか？",
@@ -8443,8 +8735,8 @@ var init_ja = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 はプライベート Bot のため、発言がメンバー全員に共有されるグループチャットには参加できません"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 はチームワークスペースと重複しているため、$2 をそこでプライベートにはできません。専用のフォルダを指定してください"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 は「$2」のフォルダと重複しているため、$3 をそこでプライベートにはできません。専用のフォルダを指定してください"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、$3 はそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、グループチャットはそこで作業できません"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、$3 はそこで作業できません"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、チームワークスペースには設定できません"],
       [/^This looks like a key, token, or password[\s\S]*$/, "シークレット、トークン、またはパスワードのように見えるため、メモリには保存されません"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "1 つのメモリ項目は最大 $1 文字までですが、$2 文字あります"],
@@ -8475,7 +8767,52 @@ var init_ja = __esm({
       [/^A theme needs a name and its light and dark colors$/, "テーマには名前とライト・ダークの色が必要です"],
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
-      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"]
+      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Bot またはグループに追加できる作業フォルダは最大 $1 個です"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 はローカル Agent 上で動作し、ファイル権限を自身で管理するため、追加の作業フォルダはありません"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 には追加の作業フォルダがありますが、プライベート Bot は自身のフォルダ内でのみ動作します。先に追加の作業フォルダを削除してください"],
+      [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API キー（$1）が未設定です"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "音声入力プラグインが有効になっていません"],
+      [/^The speech provider is registering$/, "音声認識プロバイダーを登録中です"],
+      [/^This DSH has no credential store\.$/, "この DSH には認証情報ストアがありません"],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot は DeepSeek キーと他サーバーのキーを区別できないため、これらのサービスはオフのままです。"]
+    ];
+    LOCAL_AGENT_HOST_ERRORS_JA = [
+      [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 はモデル $2 に切り替えられませんでした：$3。Bot の設定で別のモデルを選んでください"],
+      [/^(.+?) did not switch to the model (.+?)\.?$/, "$1 はモデル $2 に切り替えられませんでした。Bot の設定で別のモデルを選んでください"],
+      [/^(.+?) did not switch to a (.+?) mode, so the turn did not start(?:\.\s*Pick a permission preset for this Session\.?)?$/, "$1 は $2 権限モードに切り替えられなかったため、ターンを開始できませんでした。このセッションの権限プリセットを選んでください"],
+      [/^(.+?) could not start: ([\s\S]+)$/, "$1 を起動できませんでした：$2"],
+      [/^(.+?) could not start\.?$/, "$1 を起動できませんでした"],
+      [/^(.+?) closed while starting\.?$/, "$1 は起動中に予期せず終了しました"],
+      [/^(.+?) session closed while opening\.?$/, "$1 セッションを開く途中で予期せず閉じました"],
+      [/^(.+?) session closed before opening\.?$/, "$1 セッションが開く前に閉じました"],
+      [/^(.+?) session closed before MCP started\.?$/, "$1 セッションは MCP の起動前に閉じました"],
+      [/^(.+?) session closed while (?:claiming|starting) MCP\.?$/, "$1 セッションは MCP の起動中に予期せず閉じました"],
+      [/^the (.+?) session closed before its prompt was sent\.?$/i, "$1 セッションはプロンプト送信前に閉じました"],
+      [/^the session closed\.?$/i, "セッションが閉じました"],
+      [/^(.+?) session closed\.?$/, "$1 セッションが閉じました"],
+      [/^(.+?) worker is closed\.?$/, "$1 ワーカープロセスが閉じました"],
+      [/^(.+?) stalled: no activity before the local-agent idle timeout\.?$/, "$1 が応答せず、ローカル Agent のアイドルタイムアウトに達しました"],
+      [/^(.+?) stopped reading input: ([\s\S]+)$/, "$1 が入力の読み取りを停止しました：$2"],
+      [/^(.+?) stopped reading input\.?$/, "$1 が入力の読み取りを停止しました"],
+      [/^(.+?) stopped: the local agent configuration changed\.?$/, "$1 は停止しました：実行中にローカル Agent の設定が変更されました"],
+      [/^(.+?) stopped: the local agent profile was removed\.?$/, "$1 は停止しました：実行中にローカル Agent のプロファイルが削除されました"],
+      [/^(.+?) stopped: the account on this route changed\.?$/, "$1 は停止しました：実行中にこのルートのアカウントが切り替わりました"],
+      [/^(.+?) permission mode changed repeatedly while opening\.?$/, "$1 を開く途中で権限モードが繰り返し変更されました"],
+      [/^(.+?) stdin is closed\.?$/, "$1 の入力ストリームが閉じました"],
+      [/^(.+?) exited while cancelling\.?$/, "$1 はキャンセル中に予期せず終了しました"],
+      [/^(.+?) exited with code ([^:]+): ([\s\S]+)$/, "$1 が予期せず終了しました（終了コード $2）：$3"],
+      [/^(.+?) exited with code ([^:]+?)\.?$/, "$1 が予期せず終了しました（終了コード $2）"],
+      [/^(.+?) exited on ([^:]+): ([\s\S]+)$/, "$1 が予期せず終了しました（$2）：$3"],
+      [/^(.+?) exited on ([^:]+?)\.?$/, "$1 が予期せず終了しました（$2）"],
+      [/^(.+?) exited \(([^)]+)\): ([\s\S]+)$/, "$1 が予期せず終了しました（$2）：$3"],
+      [/^(.+?) exited \(([^)]+)\)\.?$/, "$1 が予期せず終了しました（$2）"],
+      [/^(.+?) exited: ([\s\S]+)$/, "$1 が予期せず終了しました：$2"],
+      [/^(.+?) exited\.?$/, "$1 が予期せず終了しました"],
+      [/^(.+?) no longer has this conversation\.?$/, "$1 にこの会話が見つかりません"],
+      [/^(.+?) did not acknowledge (?:cancel|interrupt) in time\.?$/, "$1 が時間内に中断要求へ応答しませんでした"],
+      [/^(.+?) previous turn start timed out\.?$/, "$1 の前回ターンの開始がタイムアウトしました"],
+      [/^the saved local agent session could not be resumed(?: for maintenance)?\.?$/i, "保存されたローカル Agent セッションを再開できませんでした"]
     ];
     DSH_JA = {
       "common": {
@@ -9121,16 +9458,17 @@ var init_ja = __esm({
   }
 });
 
-// src/client/locales/ko.js
+// src/shared/locales/ko.js
 var ko_exports = {};
 __export(ko_exports, {
   DSH_KO: () => DSH_KO,
   HOST_ERRORS_KO: () => HOST_ERRORS_KO,
-  KO: () => KO
+  KO: () => KO,
+  LOCAL_AGENT_HOST_ERRORS_KO: () => LOCAL_AGENT_HOST_ERRORS_KO
 });
-var KO, HOST_ERRORS_KO, DSH_KO;
+var KO, HOST_ERRORS_KO, LOCAL_AGENT_HOST_ERRORS_KO, DSH_KO;
 var init_ko = __esm({
-  "src/client/locales/ko.js"() {
+  "src/shared/locales/ko.js"() {
     KO = {
       "Now {value}": "현재 {value}",
       "What would you like to change?": "무엇을 바꿀까요?",
@@ -13228,8 +13566,8 @@ var init_ko = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1은(는) 비공개 Bot이므로 모든 멤버가 대화 내용을 읽는 그룹 채팅에 참여할 수 없습니다"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1이(가) 팀 작업 공간과 겹치므로 $2을(를) 여기서 비공개 Bot으로 설정할 수 없습니다. 별도의 전용 폴더를 지정하세요"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, '$1이(가) "$2"의 폴더와 겹치므로 $3을(를) 여기서 비공개 Bot으로 설정할 수 없습니다. 별도의 전용 폴더를 지정하세요'],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 그룹 채팅에서 이 폴더를 사용할 수 없습니다'],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 $3이(가) 여기서 작업할 수 없습니다'],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, '$1이(가) 비공개 Bot "$2"의 폴더 내부 또는 상위 경로에 있으므로 팀 작업 공간으로 설정할 수 없습니다'],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "키, 토큰 또는 비밀번호로 보이는 내용은 메모리에 저장하지 않습니다"],
@@ -13261,7 +13599,52 @@ var init_ko = __esm({
       [/^A theme needs a name and its light and dark colors$/, "테마에는 이름과 라이트·다크 색상이 필요합니다"],
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
-      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"]
+      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Bot 또는 그룹에는 추가 작업 폴더를 최대 $1개까지 설정할 수 있습니다"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1은(는) 로컬 Agent에서 실행되며 파일 권한을 자체 관리하므로 추가 작업 폴더가 없습니다"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1에 추가 작업 폴더가 있지만, 비공개 Bot은 자신의 폴더에서만 작업합니다. 먼저 추가 작업 폴더를 제거하세요"],
+      [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API 키($1)가 설정되지 않았습니다"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "음성 입력 플러그인이 활성화되지 않았습니다"],
+      [/^The speech provider is registering$/, "음성 인식 제공자를 등록하는 중입니다"],
+      [/^This DSH has no credential store\.$/, "이 DSH에는 자격 증명 저장소가 없습니다"],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot이 DeepSeek 키와 다른 서버의 키를 구분할 수 없어 해당 서비스는 꺼진 상태로 유지됩니다."]
+    ];
+    LOCAL_AGENT_HOST_ERRORS_KO = [
+      [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1이(가) 모델 $2(으)로 전환하지 못했습니다: $3. Bot 설정에서 다른 모델을 선택하세요"],
+      [/^(.+?) did not switch to the model (.+?)\.?$/, "$1이(가) 모델 $2(으)로 전환하지 못했습니다. Bot 설정에서 다른 모델을 선택하세요"],
+      [/^(.+?) did not switch to a (.+?) mode, so the turn did not start(?:\.\s*Pick a permission preset for this Session\.?)?$/, "$1이(가) $2 권한 모드로 전환하지 못해 이번 턴이 시작되지 않았습니다. 이 세션의 권한 프리셋을 선택하세요"],
+      [/^(.+?) could not start: ([\s\S]+)$/, "$1 시작 실패: $2"],
+      [/^(.+?) could not start\.?$/, "$1 시작 실패"],
+      [/^(.+?) closed while starting\.?$/, "$1이(가) 시작 중에 예기치 않게 종료되었습니다"],
+      [/^(.+?) session closed while opening\.?$/, "$1 세션을 여는 중에 예기치 않게 닫혔습니다"],
+      [/^(.+?) session closed before opening\.?$/, "$1 세션이 열리기 전에 닫혔습니다"],
+      [/^(.+?) session closed before MCP started\.?$/, "$1 세션이 MCP 시작 전에 닫혔습니다"],
+      [/^(.+?) session closed while (?:claiming|starting) MCP\.?$/, "$1 세션이 MCP를 시작하는 중에 예기치 않게 닫혔습니다"],
+      [/^the (.+?) session closed before its prompt was sent\.?$/i, "$1 세션이 프롬프트를 보내기 전에 닫혔습니다"],
+      [/^the session closed\.?$/i, "세션이 닫혔습니다"],
+      [/^(.+?) session closed\.?$/, "$1 세션이 닫혔습니다"],
+      [/^(.+?) worker is closed\.?$/, "$1 워커 프로세스가 닫혔습니다"],
+      [/^(.+?) stalled: no activity before the local-agent idle timeout\.?$/, "$1의 응답이 없어 로컬 Agent 유휴 제한 시간을 초과했습니다"],
+      [/^(.+?) stopped reading input: ([\s\S]+)$/, "$1이(가) 입력 읽기를 중단했습니다: $2"],
+      [/^(.+?) stopped reading input\.?$/, "$1이(가) 입력 읽기를 중단했습니다"],
+      [/^(.+?) stopped: the local agent configuration changed\.?$/, "$1이(가) 중지되었습니다: 실행 중 로컬 Agent 설정이 변경되었습니다"],
+      [/^(.+?) stopped: the local agent profile was removed\.?$/, "$1이(가) 중지되었습니다: 실행 중 로컬 Agent 프로필이 삭제되었습니다"],
+      [/^(.+?) stopped: the account on this route changed\.?$/, "$1이(가) 중지되었습니다: 실행 중 이 경로의 계정이 변경되었습니다"],
+      [/^(.+?) permission mode changed repeatedly while opening\.?$/, "$1을(를) 여는 중 권한 모드가 반복적으로 변경되었습니다"],
+      [/^(.+?) stdin is closed\.?$/, "$1의 입력 채널이 닫혔습니다"],
+      [/^(.+?) exited while cancelling\.?$/, "$1이(가) 취소하는 중 예기치 않게 종료되었습니다"],
+      [/^(.+?) exited with code ([^:]+): ([\s\S]+)$/, "$1이(가) 예기치 않게 종료되었습니다(종료 코드 $2): $3"],
+      [/^(.+?) exited with code ([^:]+?)\.?$/, "$1이(가) 예기치 않게 종료되었습니다(종료 코드 $2)"],
+      [/^(.+?) exited on ([^:]+): ([\s\S]+)$/, "$1이(가) 예기치 않게 종료되었습니다($2): $3"],
+      [/^(.+?) exited on ([^:]+?)\.?$/, "$1이(가) 예기치 않게 종료되었습니다($2)"],
+      [/^(.+?) exited \(([^)]+)\): ([\s\S]+)$/, "$1이(가) 예기치 않게 종료되었습니다($2): $3"],
+      [/^(.+?) exited \(([^)]+)\)\.?$/, "$1이(가) 예기치 않게 종료되었습니다($2)"],
+      [/^(.+?) exited: ([\s\S]+)$/, "$1이(가) 예기치 않게 종료되었습니다: $2"],
+      [/^(.+?) exited\.?$/, "$1이(가) 예기치 않게 종료되었습니다"],
+      [/^(.+?) no longer has this conversation\.?$/, "$1에서 이 대화를 더 이상 찾을 수 없습니다"],
+      [/^(.+?) did not acknowledge (?:cancel|interrupt) in time\.?$/, "$1이(가) 제한 시간 내에 중단 요청에 응답하지 않았습니다"],
+      [/^(.+?) previous turn start timed out\.?$/, "$1의 이전 턴 시작 시간이 초과되었습니다"],
+      [/^the saved local agent session could not be resumed(?: for maintenance)?\.?$/i, "저장된 로컬 Agent 세션을 재개할 수 없습니다"]
     ];
     DSH_KO = {
       common: {
@@ -13907,16 +14290,17 @@ var init_ko = __esm({
   }
 });
 
-// src/client/locales/es.js
+// src/shared/locales/es.js
 var es_exports = {};
 __export(es_exports, {
   DSH_ES: () => DSH_ES,
   ES: () => ES,
-  HOST_ERRORS_ES: () => HOST_ERRORS_ES
+  HOST_ERRORS_ES: () => HOST_ERRORS_ES,
+  LOCAL_AGENT_HOST_ERRORS_ES: () => LOCAL_AGENT_HOST_ERRORS_ES
 });
-var ES, HOST_ERRORS_ES, DSH_ES;
+var ES, HOST_ERRORS_ES, LOCAL_AGENT_HOST_ERRORS_ES, DSH_ES;
 var init_es = __esm({
-  "src/client/locales/es.js"() {
+  "src/shared/locales/es.js"() {
     ES = {
       "Now {value}": "Ahora {value}",
       "What would you like to change?": "¿Qué quieres cambiar?",
@@ -18014,8 +18398,8 @@ var init_es = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 es un Bot privado y no puede estar en un chat grupal: todo miembro lee lo que se dice en un grupo"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 coincide o se solapa con el espacio de trabajo del equipo, por lo que $2 no puede ser privado ahí. Asígnale una carpeta propia"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 coincide o se solapa con la carpeta de $2, por lo que $3 no puede ser privado ahí. Asígnale una carpeta propia"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que $3 no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que un grupo no puede trabajar ahí"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que $3 no puede trabajar ahí"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 está dentro o alrededor de la carpeta de $2, un Bot privado, por lo que no puede ser el espacio de trabajo del equipo"],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Esto parece una clave, token o contraseña; la memoria no guarda este tipo de contenido"],
@@ -18047,7 +18431,52 @@ var init_es = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un tema necesita un nombre y sus colores claros y oscuros"],
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"]
+      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot o un grupo puede tener como máximo $1 carpetas adicionales"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 se ejecuta en un agente local que gestiona sus propios permisos de archivos, por lo que no tiene carpetas adicionales"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 usa carpetas adicionales, y un Bot privado solo trabaja en su propia carpeta. Quita primero sus carpetas adicionales"],
+      [/^The DeepSeek API key \((.+)\) is not set$/, "La clave de API de DeepSeek ($1) no está configurada"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Este DSH no tiene servicio de voz a texto (la entrada de voz no está activada)"],
+      [/^The speech provider is registering$/, "El proveedor de reconocimiento de voz se está registrando"],
+      [/^This DSH has no credential store\.$/, "Este DSH no tiene almacén de credenciales"],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot no puede distinguir la clave de DeepSeek de la de otro servidor; estos servicios permanecen desactivados."]
+    ];
+    LOCAL_AGENT_HOST_ERRORS_ES = [
+      [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 no pudo cambiar al modelo $2: $3. Elige otro modelo en la configuración del Bot"],
+      [/^(.+?) did not switch to the model (.+?)\.?$/, "$1 no pudo cambiar al modelo $2. Elige otro modelo en la configuración del Bot"],
+      [/^(.+?) did not switch to a (.+?) mode, so the turn did not start(?:\.\s*Pick a permission preset for this Session\.?)?$/, "$1 no pudo cambiar al modo de permisos $2, por lo que el turno no comenzó. Elige un ajuste de permisos para esta sesión"],
+      [/^(.+?) could not start: ([\s\S]+)$/, "$1 no pudo iniciarse: $2"],
+      [/^(.+?) could not start\.?$/, "$1 no pudo iniciarse"],
+      [/^(.+?) closed while starting\.?$/, "$1 se cerró inesperadamente al iniciarse"],
+      [/^(.+?) session closed while opening\.?$/, "La sesión de $1 se cerró inesperadamente al abrirse"],
+      [/^(.+?) session closed before opening\.?$/, "La sesión de $1 se cerró antes de abrirse"],
+      [/^(.+?) session closed before MCP started\.?$/, "La sesión de $1 se cerró antes de que iniciara MCP"],
+      [/^(.+?) session closed while (?:claiming|starting) MCP\.?$/, "La sesión de $1 se cerró inesperadamente al iniciar MCP"],
+      [/^the (.+?) session closed before its prompt was sent\.?$/i, "La sesión de $1 se cerró antes de enviar el mensaje"],
+      [/^the session closed\.?$/i, "La sesión se cerró"],
+      [/^(.+?) session closed\.?$/, "La sesión de $1 se cerró"],
+      [/^(.+?) worker is closed\.?$/, "El proceso de trabajo de $1 está cerrado"],
+      [/^(.+?) stalled: no activity before the local-agent idle timeout\.?$/, "$1 dejó de responder y alcanzó el tiempo límite de inactividad del agente local"],
+      [/^(.+?) stopped reading input: ([\s\S]+)$/, "$1 dejó de leer la entrada: $2"],
+      [/^(.+?) stopped reading input\.?$/, "$1 dejó de leer la entrada"],
+      [/^(.+?) stopped: the local agent configuration changed\.?$/, "$1 se detuvo: cambió la configuración del agente local"],
+      [/^(.+?) stopped: the local agent profile was removed\.?$/, "$1 se detuvo: se eliminó el perfil del agente local"],
+      [/^(.+?) stopped: the account on this route changed\.?$/, "$1 se detuvo: cambió la cuenta de esta ruta"],
+      [/^(.+?) permission mode changed repeatedly while opening\.?$/, "El modo de permisos de $1 cambió repetidamente al abrirse"],
+      [/^(.+?) stdin is closed\.?$/, "La entrada estándar de $1 está cerrada"],
+      [/^(.+?) exited while cancelling\.?$/, "$1 se cerró inesperadamente al cancelar"],
+      [/^(.+?) exited with code ([^:]+): ([\s\S]+)$/, "$1 salió inesperadamente (código $2): $3"],
+      [/^(.+?) exited with code ([^:]+?)\.?$/, "$1 salió inesperadamente (código $2)"],
+      [/^(.+?) exited on ([^:]+): ([\s\S]+)$/, "$1 salió inesperadamente ($2): $3"],
+      [/^(.+?) exited on ([^:]+?)\.?$/, "$1 salió inesperadamente ($2)"],
+      [/^(.+?) exited \(([^)]+)\): ([\s\S]+)$/, "$1 salió inesperadamente ($2): $3"],
+      [/^(.+?) exited \(([^)]+)\)\.?$/, "$1 salió inesperadamente ($2)"],
+      [/^(.+?) exited: ([\s\S]+)$/, "$1 salió inesperadamente: $2"],
+      [/^(.+?) exited\.?$/, "$1 salió inesperadamente"],
+      [/^(.+?) no longer has this conversation\.?$/, "$1 ya no tiene esta conversación"],
+      [/^(.+?) did not acknowledge (?:cancel|interrupt) in time\.?$/, "$1 no respondió a la interrupción a tiempo"],
+      [/^(.+?) previous turn start timed out\.?$/, "El inicio del turno anterior de $1 agotó el tiempo de espera"],
+      [/^the saved local agent session could not be resumed(?: for maintenance)?\.?$/i, "No se pudo reanudar la sesión guardada del agente local"]
     ];
     DSH_ES = {
       common: {
@@ -18693,16 +19122,17 @@ var init_es = __esm({
   }
 });
 
-// src/client/locales/fr.js
+// src/shared/locales/fr.js
 var fr_exports = {};
 __export(fr_exports, {
   DSH_FR: () => DSH_FR,
   FR: () => FR,
-  HOST_ERRORS_FR: () => HOST_ERRORS_FR
+  HOST_ERRORS_FR: () => HOST_ERRORS_FR,
+  LOCAL_AGENT_HOST_ERRORS_FR: () => LOCAL_AGENT_HOST_ERRORS_FR
 });
-var FR, HOST_ERRORS_FR, DSH_FR;
+var FR, HOST_ERRORS_FR, LOCAL_AGENT_HOST_ERRORS_FR, DSH_FR;
 var init_fr = __esm({
-  "src/client/locales/fr.js"() {
+  "src/shared/locales/fr.js"() {
     FR = {
       "Now {value}": "Actuellement {value}",
       "What would you like to change?": "Que voulez-vous changer ?",
@@ -22756,8 +23186,8 @@ var init_fr = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 est un Bot privé et ne peut pas rejoindre une discussion de groupe : les messages d’un groupe sont lus par tous ses membres"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 chevauche l’espace de travail de l’équipe ; $2 ne peut pas y être privé. Donnez-lui un dossier dédié"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 chevauche le dossier de « $2 » ; $3 ne peut pas y être privé. Donnez-lui un dossier dédié"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; $3 ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; un groupe ne peut pas y travailler"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; $3 ne peut pas y travailler"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » et ne peut donc pas servir d’espace de travail de l’équipe"],
       [/^This looks like a key, token, or password[\s\S]*$/, "Cela ressemble à une clé, un jeton ou un mot de passe ; la mémoire n’enregistre pas ce type d’information"],
       [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Une entrée peut contenir au maximum $1 caractères ; celle-ci en compte $2."],
@@ -22788,7 +23218,52 @@ var init_fr = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un thème a besoin d'un nom et de ses couleurs claires et sombres"],
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"]
+      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot ou un groupe peut avoir au plus $1 dossiers supplémentaires"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 s’exécute sur un agent local qui gère ses propres permissions de fichiers et n’a donc pas de dossiers supplémentaires"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 utilise des dossiers supplémentaires, et un Bot privé ne travaille que dans son propre dossier. Retirez d’abord ses dossiers supplémentaires"],
+      [/^The DeepSeek API key \((.+)\) is not set$/, "La clé API DeepSeek ($1) n’est pas configurée"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Ce DSH n’a pas de service de transcription vocale (la saisie vocale n’est pas activée)"],
+      [/^The speech provider is registering$/, "Le fournisseur de reconnaissance vocale est en cours d’enregistrement"],
+      [/^This DSH has no credential store\.$/, "Ce DSH n’a pas de coffre d’identifiants"],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot ne peut pas distinguer la clé DeepSeek de celle d’un autre serveur ; ces services restent désactivés."]
+    ];
+    LOCAL_AGENT_HOST_ERRORS_FR = [
+      [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 n’a pas pu passer au modèle $2 : $3. Choisissez un autre modèle dans les paramètres du Bot"],
+      [/^(.+?) did not switch to the model (.+?)\.?$/, "$1 n’a pas pu passer au modèle $2. Choisissez un autre modèle dans les paramètres du Bot"],
+      [/^(.+?) did not switch to a (.+?) mode, so the turn did not start(?:\.\s*Pick a permission preset for this Session\.?)?$/, "$1 n’a pas pu passer en mode de permissions $2, le tour n’a donc pas démarré. Choisissez un préréglage de permissions pour cette session"],
+      [/^(.+?) could not start: ([\s\S]+)$/, "$1 n’a pas pu démarrer : $2"],
+      [/^(.+?) could not start\.?$/, "$1 n’a pas pu démarrer"],
+      [/^(.+?) closed while starting\.?$/, "$1 s’est fermé de manière inattendue au démarrage"],
+      [/^(.+?) session closed while opening\.?$/, "La session $1 s’est fermée de manière inattendue à l’ouverture"],
+      [/^(.+?) session closed before opening\.?$/, "La session $1 s’est fermée avant son ouverture"],
+      [/^(.+?) session closed before MCP started\.?$/, "La session $1 s’est fermée avant le démarrage de MCP"],
+      [/^(.+?) session closed while (?:claiming|starting) MCP\.?$/, "La session $1 s’est fermée de manière inattendue lors du démarrage de MCP"],
+      [/^the (.+?) session closed before its prompt was sent\.?$/i, "La session $1 s’est fermée avant l’envoi du prompt"],
+      [/^the session closed\.?$/i, "La session s’est fermée"],
+      [/^(.+?) session closed\.?$/, "La session $1 s’est fermée"],
+      [/^(.+?) worker is closed\.?$/, "Le processus worker $1 est fermé"],
+      [/^(.+?) stalled: no activity before the local-agent idle timeout\.?$/, "$1 ne répond plus et a atteint le délai d’inactivité de l’agent local"],
+      [/^(.+?) stopped reading input: ([\s\S]+)$/, "$1 a cessé de lire l’entrée : $2"],
+      [/^(.+?) stopped reading input\.?$/, "$1 a cessé de lire l’entrée"],
+      [/^(.+?) stopped: the local agent configuration changed\.?$/, "$1 s’est arrêté : la configuration de l’agent local a changé"],
+      [/^(.+?) stopped: the local agent profile was removed\.?$/, "$1 s’est arrêté : le profil de l’agent local a été supprimé"],
+      [/^(.+?) stopped: the account on this route changed\.?$/, "$1 s’est arrêté : le compte de cette route a changé"],
+      [/^(.+?) permission mode changed repeatedly while opening\.?$/, "Le mode de permissions de $1 a changé de façon répétée à l’ouverture"],
+      [/^(.+?) stdin is closed\.?$/, "L’entrée standard de $1 est fermée"],
+      [/^(.+?) exited while cancelling\.?$/, "$1 s’est arrêté de manière inattendue pendant l’annulation"],
+      [/^(.+?) exited with code ([^:]+): ([\s\S]+)$/, "$1 s’est arrêté de manière inattendue (code $2) : $3"],
+      [/^(.+?) exited with code ([^:]+?)\.?$/, "$1 s’est arrêté de manière inattendue (code $2)"],
+      [/^(.+?) exited on ([^:]+): ([\s\S]+)$/, "$1 s’est arrêté de manière inattendue ($2) : $3"],
+      [/^(.+?) exited on ([^:]+?)\.?$/, "$1 s’est arrêté de manière inattendue ($2)"],
+      [/^(.+?) exited \(([^)]+)\): ([\s\S]+)$/, "$1 s’est arrêté de manière inattendue ($2) : $3"],
+      [/^(.+?) exited \(([^)]+)\)\.?$/, "$1 s’est arrêté de manière inattendue ($2)"],
+      [/^(.+?) exited: ([\s\S]+)$/, "$1 s’est arrêté de manière inattendue : $2"],
+      [/^(.+?) exited\.?$/, "$1 s’est arrêté de manière inattendue"],
+      [/^(.+?) no longer has this conversation\.?$/, "$1 ne contient plus cette conversation"],
+      [/^(.+?) did not acknowledge (?:cancel|interrupt) in time\.?$/, "$1 n’a pas accusé réception de l’interruption à temps"],
+      [/^(.+?) previous turn start timed out\.?$/, "Le démarrage du tour précédent de $1 a expiré"],
+      [/^the saved local agent session could not be resumed(?: for maintenance)?\.?$/i, "Impossible de reprendre la session enregistrée de l’agent local"]
     ];
     DSH_FR = {
       "common": {
@@ -23434,16 +23909,17 @@ var init_fr = __esm({
   }
 });
 
-// src/client/locales/de.js
+// src/shared/locales/de.js
 var de_exports = {};
 __export(de_exports, {
   DE: () => DE,
   DSH_DE: () => DSH_DE,
-  HOST_ERRORS_DE: () => HOST_ERRORS_DE
+  HOST_ERRORS_DE: () => HOST_ERRORS_DE,
+  LOCAL_AGENT_HOST_ERRORS_DE: () => LOCAL_AGENT_HOST_ERRORS_DE
 });
-var DE, HOST_ERRORS_DE, DSH_DE;
+var DE, HOST_ERRORS_DE, LOCAL_AGENT_HOST_ERRORS_DE, DSH_DE;
 var init_de = __esm({
-  "src/client/locales/de.js"() {
+  "src/shared/locales/de.js"() {
     DE = {
       "Now {value}": "Jetzt {value}",
       "What would you like to change?": "Was möchtest du ändern?",
@@ -27541,8 +28017,8 @@ var init_de = __esm({
       [/^(.+) is a private Bot and cannot be in a group chat: what is said in a group is read by every member$/, "$1 ist ein privater Bot und kann keinem Gruppenchat beitreten: In einer Gruppe lesen alle Mitglieder mit"],
       [/^(.+) is in or around the team workspace, so (.+) cannot be private there\. Give it a folder of its own$/, "$1 überschneidet sich mit dem Team-Arbeitsbereich, daher kann $2 dort nicht privat sein. Gib ihm einen eigenen Ordner"],
       [/^(.+) is in or around the folder of (.+), so (.+) cannot be private there\. Give it a folder of its own$/, "$1 überschneidet sich mit dem Ordner von „$2“, daher kann $3 dort nicht privat sein. Gib ihm einen eigenen Ordner"],
-      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann ein Gruppenchat dort nicht arbeiten"],
+      [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“, daher kann $3 dort nicht arbeiten"],
       [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 liegt innerhalb oder über dem Ordner des privaten Bots „$2“ und kann nicht als Team-Arbeitsbereich genutzt werden"],
       // Memory changes the memory panel asked for; the whole message is matched.
       [/^This looks like a key, token, or password[\s\S]*$/, "Dies sieht wie ein Schlüssel, Token oder Passwort aus; solche Daten werden nicht im Gedächtnis gespeichert"],
@@ -27574,7 +28050,52 @@ var init_de = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Ein Design braucht einen Namen und seine hellen und dunklen Farben"],
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
-      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"]
+      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      [/^A Bot or a group can have at most (\d+) extra folders$/, "Ein Bot oder eine Gruppe kann höchstens $1 zusätzliche Ordner haben"],
+      [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 läuft auf einem lokalen Agenten mit eigenen Dateiberechtigungen und hat daher keine zusätzlichen Ordner"],
+      [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 arbeitet in zusätzlichen Ordnern, aber ein privater Bot arbeitet nur im eigenen Ordner. Entferne zuerst die zusätzlichen Ordner"],
+      [/^The DeepSeek API key \((.+)\) is not set$/, "Der DeepSeek-API-Schlüssel ($1) ist nicht festgelegt"],
+      [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Dieses DSH hat keinen Sprache-zu-Text-Dienst (Spracheingabe ist nicht aktiviert)"],
+      [/^The speech provider is registering$/, "Der Spracherkennungsanbieter wird gerade registriert"],
+      [/^This DSH has no credential store\.$/, "Dieses DSH verfügt über keinen Anmeldedatenspeicher"],
+      [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot kann den DeepSeek-Schlüssel nicht von dem eines anderen Servers unterscheiden; diese Dienste bleiben deaktiviert."]
+    ];
+    LOCAL_AGENT_HOST_ERRORS_DE = [
+      [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 konnte nicht zum Modell $2 wechseln: $3. Wähle in den Bot-Einstellungen ein anderes Modell"],
+      [/^(.+?) did not switch to the model (.+?)\.?$/, "$1 konnte nicht zum Modell $2 wechseln. Wähle in den Bot-Einstellungen ein anderes Modell"],
+      [/^(.+?) did not switch to a (.+?) mode, so the turn did not start(?:\.\s*Pick a permission preset for this Session\.?)?$/, "$1 konnte nicht in den Berechtigungsmodus $2 wechseln, daher wurde der Durchlauf nicht gestartet. Wähle eine Berechtigungsvorgabe für diese Sitzung"],
+      [/^(.+?) could not start: ([\s\S]+)$/, "$1 konnte nicht gestartet werden: $2"],
+      [/^(.+?) could not start\.?$/, "$1 konnte nicht gestartet werden"],
+      [/^(.+?) closed while starting\.?$/, "$1 wurde beim Starten unerwartet beendet"],
+      [/^(.+?) session closed while opening\.?$/, "Die $1-Sitzung wurde beim Öffnen unerwartet geschlossen"],
+      [/^(.+?) session closed before opening\.?$/, "Die $1-Sitzung wurde vor dem Öffnen geschlossen"],
+      [/^(.+?) session closed before MCP started\.?$/, "Die $1-Sitzung wurde geschlossen, bevor MCP gestartet wurde"],
+      [/^(.+?) session closed while (?:claiming|starting) MCP\.?$/, "Die $1-Sitzung wurde beim Starten von MCP unerwartet geschlossen"],
+      [/^the (.+?) session closed before its prompt was sent\.?$/i, "Die $1-Sitzung wurde geschlossen, bevor der Prompt gesendet wurde"],
+      [/^the session closed\.?$/i, "Die Sitzung wurde geschlossen"],
+      [/^(.+?) session closed\.?$/, "Die $1-Sitzung wurde geschlossen"],
+      [/^(.+?) worker is closed\.?$/, "Der $1-Worker-Prozess ist geschlossen"],
+      [/^(.+?) stalled: no activity before the local-agent idle timeout\.?$/, "$1 reagiert nicht mehr und hat das Leerlauf-Zeitlimit des lokalen Agenten erreicht"],
+      [/^(.+?) stopped reading input: ([\s\S]+)$/, "$1 liest keine Eingaben mehr: $2"],
+      [/^(.+?) stopped reading input\.?$/, "$1 liest keine Eingaben mehr"],
+      [/^(.+?) stopped: the local agent configuration changed\.?$/, "$1 wurde gestoppt: Die Konfiguration des lokalen Agenten wurde geändert"],
+      [/^(.+?) stopped: the local agent profile was removed\.?$/, "$1 wurde gestoppt: Das Profil des lokalen Agenten wurde entfernt"],
+      [/^(.+?) stopped: the account on this route changed\.?$/, "$1 wurde gestoppt: Das Konto auf dieser Route wurde geändert"],
+      [/^(.+?) permission mode changed repeatedly while opening\.?$/, "Der Berechtigungsmodus von $1 wurde beim Öffnen wiederholt geändert"],
+      [/^(.+?) stdin is closed\.?$/, "Die Standardeingabe von $1 ist geschlossen"],
+      [/^(.+?) exited while cancelling\.?$/, "$1 wurde beim Abbrechen unerwartet beendet"],
+      [/^(.+?) exited with code ([^:]+): ([\s\S]+)$/, "$1 wurde unerwartet beendet (Code $2): $3"],
+      [/^(.+?) exited with code ([^:]+?)\.?$/, "$1 wurde unerwartet beendet (Code $2)"],
+      [/^(.+?) exited on ([^:]+): ([\s\S]+)$/, "$1 wurde unerwartet beendet ($2): $3"],
+      [/^(.+?) exited on ([^:]+?)\.?$/, "$1 wurde unerwartet beendet ($2)"],
+      [/^(.+?) exited \(([^)]+)\): ([\s\S]+)$/, "$1 wurde unerwartet beendet ($2): $3"],
+      [/^(.+?) exited \(([^)]+)\)\.?$/, "$1 wurde unerwartet beendet ($2)"],
+      [/^(.+?) exited: ([\s\S]+)$/, "$1 wurde unerwartet beendet: $2"],
+      [/^(.+?) exited\.?$/, "$1 wurde unerwartet beendet"],
+      [/^(.+?) no longer has this conversation\.?$/, "$1 enthält diese Unterhaltung nicht mehr"],
+      [/^(.+?) did not acknowledge (?:cancel|interrupt) in time\.?$/, "$1 hat die Unterbrechung nicht rechtzeitig bestätigt"],
+      [/^(.+?) previous turn start timed out\.?$/, "Zeitüberschreitung beim Start des vorherigen Durchlaufs von $1"],
+      [/^the saved local agent session could not be resumed(?: for maintenance)?\.?$/i, "Die gespeicherte lokale Agent-Sitzung konnte nicht fortgesetzt werden"]
     ];
     DSH_DE = {
       common: {
@@ -28220,6 +28741,71 @@ var init_de = __esm({
   }
 });
 
+// src/shared/locales.js
+function matchSupportedLocale(tag) {
+  const lower = String(tag ?? "").trim().replaceAll("_", "-").toLowerCase();
+  if (!lower) return null;
+  if (ZH_HANT_RE.test(lower)) return "zh-TW";
+  if (lower === "zh" || lower.startsWith("zh-")) return "zh";
+  const match = PRIMARY_RE.exec(lower);
+  return match ? (
+    /** @type {LocaleId} */
+    match[0].slice(0, 2)
+  ) : null;
+}
+function resolveLocale(tag) {
+  return matchSupportedLocale(tag) ?? "en";
+}
+function isSupportedLocale(value) {
+  return typeof value === "string" && LOCALE_CATALOG.some((entry) => entry.id === value);
+}
+function normalizeMobileLangPref(value) {
+  if (value === "system" || value === "auto") return "system";
+  if (isSupportedLocale(value)) return value;
+  return "system";
+}
+var freeze, CATALOG_ROWS, LOCALE_CATALOG, SUPPORTED_LOCALES, NON_ENGLISH_LOCALES, LOCALE_LABELS, DATE_LOCALES, DESKTOP_LANGUAGE_OPTIONS, MOBILE_LANGUAGE_OPTIONS, ZH_HANT_RE, PRIMARY_RE;
+var init_locales = __esm({
+  "src/shared/locales.js"() {
+    freeze = Object.freeze;
+    CATALOG_ROWS = [
+      ["en", "English", "en-US"],
+      ["zh", "简体中文", "zh-CN", "en"],
+      ["zh-TW", "繁體中文", "zh-TW", "zh"],
+      ["ja", "日本語", "ja-JP", "en"],
+      ["ko", "한국어", "ko-KR", "en"],
+      ["es", "Español", "es-ES", "en"],
+      ["fr", "Français", "fr-FR", "en"],
+      ["de", "Deutsch", "de-DE", "en"]
+    ];
+    LOCALE_CATALOG = /* @__PURE__ */ (() => freeze(
+      CATALOG_ROWS.map(([id, label, dateLocale2, fallback]) => freeze(
+        fallback ? { id, label, fallback, dateLocale: dateLocale2 } : { id, label, dateLocale: dateLocale2 }
+      ))
+    ))();
+    SUPPORTED_LOCALES = /* @__PURE__ */ (() => freeze(LOCALE_CATALOG.map((entry) => entry.id)))();
+    NON_ENGLISH_LOCALES = /* @__PURE__ */ (() => freeze(
+      LOCALE_CATALOG.filter((entry) => entry.id !== "en").map((entry) => entry.id)
+    ))();
+    LOCALE_LABELS = /* @__PURE__ */ (() => freeze(
+      Object.fromEntries(LOCALE_CATALOG.map((entry) => [entry.id, entry.label]))
+    ))();
+    DATE_LOCALES = /* @__PURE__ */ (() => freeze(
+      Object.fromEntries(LOCALE_CATALOG.map((entry) => [entry.id, entry.dateLocale]))
+    ))();
+    DESKTOP_LANGUAGE_OPTIONS = /* @__PURE__ */ (() => freeze([
+      freeze(["auto", null]),
+      ...LOCALE_CATALOG.map((entry) => freeze([entry.id, entry.label]))
+    ]))();
+    MOBILE_LANGUAGE_OPTIONS = /* @__PURE__ */ (() => freeze([
+      freeze({ id: "system", label: null }),
+      ...LOCALE_CATALOG.map((entry) => freeze({ id: entry.id, label: entry.label }))
+    ]))();
+    ZH_HANT_RE = /^zh-(?:hant(?:-|$)|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/;
+    PRIMARY_RE = /^(?:en|ja|ko|es|fr|de)(?:-|$)/;
+  }
+});
+
 // src/client/i18n.js
 function bustLocaleUrl(url, attempt) {
   if (typeof url !== "string" || !url) return url;
@@ -28277,18 +28863,14 @@ function setLocaleTestHooks(hooks) {
   }
 }
 function resolveLangKey(tag) {
-  const lower = String(tag ?? "").toLowerCase();
-  if (lower === "zh-tw" || lower === "zh-hk" || lower === "zh-mo" || lower.startsWith("zh-hant")) return "zh-TW";
-  if (lower.startsWith("zh")) return "zh";
-  const primary = lower.split("-")[0];
-  return SUPPORTED_LOCALES.has(primary) ? primary : "en";
+  return resolveLocale(tag);
 }
 function isLocaleLoaded(tag) {
   const lang = resolveLangKey(tag);
   return lang === "en" || loadedPacks.has(lang);
 }
 function registerLocalePack(langId, pack) {
-  if (!SUPPORTED_LOCALES.has(langId) || !pack?.dict) return;
+  if (!Object.hasOwn(LOCALE_LOADERS, langId) || !pack?.dict) return;
   loadedPacks.set(langId, pack);
   DICTIONARY[langId] = pack.dict;
   if (pack.hostErrors) HOST_ERROR_TABLE[langId] = pack.hostErrors;
@@ -28489,7 +29071,7 @@ function hostText(message) {
 function applyLocalAgentTemplate(message, pattern, template) {
   return message.replace(pattern, (...args) => {
     const captures = args.slice(1, -2);
-    return template.replace(/\$(\d+)(。(?=[请請]))?/g, (_match, idx, seam) => {
+    return template.replace(/\$(\d+)(\.(?=\s|$)|。)?/g, (_match, idx, seam) => {
       const value = captures[Number(idx) - 1] ?? "";
       if (!seam) return value;
       return `${value.replace(/[.。]+$/, "")}${seam}`;
@@ -28522,76 +29104,50 @@ function mdLabels() {
   }
   return labels;
 }
-var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, SUPPORTED_LOCALES, DATE_LOCALES, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
+var NAMESPACE, LANGUAGES, DICTIONARY, HOST_ERROR_TABLE, LOCAL_AGENT_HOST_ERROR_TABLE, DSH_LOCALE_PACKS, DEFAULT_LOCALE_RETRIES, DEFAULT_LOCALE_RETRY_DELAY_MS, lastFailedChunkUrls, localeAttempts, localeTestHooks, loadStdLocale, LOCALE_LOADERS, loadedPacks, pendingLoads, activeSyncHooks, zhTwTools, fill, service, bound, dateLocale, labels;
 var init_i18n = __esm({
   "src/client/i18n.js"() {
+    init_locales();
     NAMESPACE = "ds-bot";
-    LANGUAGES = [
-      { id: "zh-TW", label: "繁體中文", fallback: "zh" },
-      { id: "ja", label: "日本語", fallback: "en" },
-      { id: "ko", label: "한국어", fallback: "en" },
-      { id: "es", label: "Español", fallback: "en" },
-      { id: "fr", label: "Français", fallback: "en" },
-      { id: "de", label: "Deutsch", fallback: "en" }
-    ];
+    LANGUAGES = /* @__PURE__ */ (() => LOCALE_CATALOG.filter((entry) => entry.id !== "en" && entry.id !== "zh").map(({ id, label, fallback }) => ({ id, label, fallback })))();
     DICTIONARY = {};
     HOST_ERROR_TABLE = {};
     LOCAL_AGENT_HOST_ERROR_TABLE = {};
     DSH_LOCALE_PACKS = {};
-    SUPPORTED_LOCALES = /* @__PURE__ */ new Set(["zh", "zh-TW", "ja", "ko", "es", "fr", "de"]);
-    DATE_LOCALES = {
-      zh: "zh-CN",
-      "zh-TW": "zh-TW",
-      ja: "ja-JP",
-      ko: "ko-KR",
-      es: "es-ES",
-      fr: "fr-FR",
-      de: "de-DE",
-      en: "en-US"
-    };
     DEFAULT_LOCALE_RETRIES = 2;
     DEFAULT_LOCALE_RETRY_DELAY_MS = 150;
     lastFailedChunkUrls = /* @__PURE__ */ new Map();
     localeAttempts = /* @__PURE__ */ new Map();
     localeTestHooks = null;
+    loadStdLocale = (key, tag, loader) => async (attempt = 0) => {
+      const mod = await importLocaleChunk(key, loader, attempt);
+      return {
+        dict: mod[tag],
+        hostErrors: mod[`HOST_ERRORS_${tag}`],
+        localAgentHostErrors: mod[`LOCAL_AGENT_HOST_ERRORS_${tag}`],
+        dsh: mod[`DSH_${tag}`]
+      };
+    };
     LOCALE_LOADERS = {
       zh: async (attempt = 0) => {
-        const { ZH: ZH2, HOST_ERRORS: HOST_ERRORS2, LOCAL_AGENT_HOST_ERRORS: LOCAL_AGENT_HOST_ERRORS2 } = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
-        return { dict: ZH2, hostErrors: HOST_ERRORS2, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS2 };
+        const mod = await importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt);
+        return { dict: mod.ZH, hostErrors: mod.HOST_ERRORS, localAgentHostErrors: mod.LOCAL_AGENT_HOST_ERRORS };
       },
       "zh-TW": async (attempt = 0) => {
-        const [{ ZH: ZH2, HOST_ERRORS: HOST_ERRORS2, LOCAL_AGENT_HOST_ERRORS: LOCAL_AGENT_HOST_ERRORS2 }, { convertDict: convertDict2, convertHostErrors: convertHostErrors2, toTraditional: toTraditional2 }] = await Promise.all([
-          importLocaleChunk("zh", () => Promise.resolve().then(() => (init_zh(), zh_exports)), attempt),
-          importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw(), zh_tw_exports)), attempt)
-        ]);
+        const mod = await importLocaleChunk("zh-tw", () => Promise.resolve().then(() => (init_zh_tw(), zh_tw_exports)), attempt);
         return {
-          dict: convertDict2(ZH2),
-          hostErrors: convertHostErrors2(HOST_ERRORS2),
-          localAgentHostErrors: convertHostErrors2(LOCAL_AGENT_HOST_ERRORS2),
-          convertDict: convertDict2,
-          toTraditional: toTraditional2
+          dict: mod.ZH_TW,
+          hostErrors: mod.HOST_ERRORS_TW,
+          localAgentHostErrors: mod.LOCAL_AGENT_HOST_ERRORS_TW,
+          convertDict: mod.convertDict,
+          toTraditional: mod.toTraditional
         };
       },
-      ja: async (attempt = 0) => {
-        const { DSH_JA: DSH_JA2, HOST_ERRORS_JA: HOST_ERRORS_JA2, JA: JA2 } = await importLocaleChunk("ja", () => Promise.resolve().then(() => (init_ja(), ja_exports)), attempt);
-        return { dict: JA2, hostErrors: HOST_ERRORS_JA2, dsh: DSH_JA2 };
-      },
-      ko: async (attempt = 0) => {
-        const { DSH_KO: DSH_KO2, HOST_ERRORS_KO: HOST_ERRORS_KO2, KO: KO2 } = await importLocaleChunk("ko", () => Promise.resolve().then(() => (init_ko(), ko_exports)), attempt);
-        return { dict: KO2, hostErrors: HOST_ERRORS_KO2, dsh: DSH_KO2 };
-      },
-      es: async (attempt = 0) => {
-        const { DSH_ES: DSH_ES2, HOST_ERRORS_ES: HOST_ERRORS_ES2, ES: ES2 } = await importLocaleChunk("es", () => Promise.resolve().then(() => (init_es(), es_exports)), attempt);
-        return { dict: ES2, hostErrors: HOST_ERRORS_ES2, dsh: DSH_ES2 };
-      },
-      fr: async (attempt = 0) => {
-        const { DSH_FR: DSH_FR2, HOST_ERRORS_FR: HOST_ERRORS_FR2, FR: FR2 } = await importLocaleChunk("fr", () => Promise.resolve().then(() => (init_fr(), fr_exports)), attempt);
-        return { dict: FR2, hostErrors: HOST_ERRORS_FR2, dsh: DSH_FR2 };
-      },
-      de: async (attempt = 0) => {
-        const { DSH_DE: DSH_DE2, HOST_ERRORS_DE: HOST_ERRORS_DE2, DE: DE2 } = await importLocaleChunk("de", () => Promise.resolve().then(() => (init_de(), de_exports)), attempt);
-        return { dict: DE2, hostErrors: HOST_ERRORS_DE2, dsh: DSH_DE2 };
-      }
+      ja: loadStdLocale("ja", "JA", () => Promise.resolve().then(() => (init_ja(), ja_exports))),
+      ko: loadStdLocale("ko", "KO", () => Promise.resolve().then(() => (init_ko(), ko_exports))),
+      es: loadStdLocale("es", "ES", () => Promise.resolve().then(() => (init_es(), es_exports))),
+      fr: loadStdLocale("fr", "FR", () => Promise.resolve().then(() => (init_fr(), fr_exports))),
+      de: loadStdLocale("de", "DE", () => Promise.resolve().then(() => (init_de(), de_exports)))
     };
     loadedPacks = /* @__PURE__ */ new Map();
     pendingLoads = /* @__PURE__ */ new Map();
@@ -28600,7 +29156,7 @@ var init_i18n = __esm({
     fill = (text, params) => params ? text.replace(/\{(\w+)\}/g, (match, name) => name in params ? String(params[name]) : match) : text;
     service = null;
     bound = null;
-    dateLocale = () => DATE_LOCALES[resolveLangKey(language())] ?? "en-US";
+    dateLocale = () => LOCALE_CATALOG.find((entry) => entry.id === resolveLangKey(language()))?.dateLocale ?? "en-US";
     labels = null;
   }
 });
@@ -54750,9 +55306,11 @@ var HANDOFF_CSS = `
 .bt-handoff .bt-q-foot{flex-wrap:wrap}
 `;
 
+// src/client/locales/zh-tw.js
+init_zh_tw_runtime();
+
 // src/client/approval-helpers.js
 init_i18n();
-init_zh_tw();
 var ESCALATION_PREFIX = /^(?:Allow this operation with danger-full-access permissions:|escalate sandbox to danger-full-access:)\s*/i;
 function resolveApprovalReason(entry, lang = language()) {
   const map = entry?.displayReason;
@@ -86233,7 +86791,7 @@ function Elapsed({ at: at3, className, dot: dot2 = true }) {
   const label = elapsedLabel(Math.max(1e3, now3 - at3));
   return (0, import_react71.createElement)("span", { className }, dot2 ? `· ${label}` : label);
 }
-var PHRASES2 = {
+var PHRASES = {
   thinking: ["Thinking about it", "Weighing the options", "Working out a plan", "Sorting out the details"],
   working: ["On it", "Busy with it", "Moving ahead", "Taking care of it", "Making headway"]
 };
@@ -86870,7 +87428,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
   const fgVisible = rowVisible({ running, preparing, streaming, tools: selected ? [selected] : [], relaying, bot, room: room2 });
   const visible = moveAt !== 0 || fgVisible;
   const prepLabel = preparing ? workPhrase({ tool: "capabilities", ...dmPrep.note ? { note: dmPrep.note } : {} }) : "";
-  const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : preparing ? { mode: "prepare", key: `prepare:${prepLabel}`, label: prepLabel, state: "working" } : inputAt > (selected?.at ?? 0) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES2.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES2.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES2.thinking, state: "thinking" };
+  const want = !visible ? null : moveAt !== 0 ? { mode: "move", key: "move", label: t("Switching working folder"), state: "thinking" } : preparing ? { mode: "prepare", key: `prepare:${prepLabel}`, label: prepLabel, state: "working" } : inputAt > (selected?.at ?? 0) ? { mode: "fg", key: `input:${inputAt}`, pool: PHRASES.thinking, state: "thinking" } : selected ? { mode: "fg", key: selected.label ? `${selected.source}:${selected.label}` : `${selected.source}:working`, label: selected.label, pool: PHRASES.working, state: selected.state ?? "working" } : { mode: "fg", key: "thinking", pool: PHRASES.thinking, state: "thinking" };
   const [shown, setShown] = (0, import_react72.useState)(null);
   const wantKey = want?.key ?? null;
   const markState = (0, import_react72.useRef)("thinking");
@@ -115430,9 +115988,9 @@ function selectReleaseNotes(entry, locale = "en") {
   if (byLower.size === 0) return null;
   const raw = String(locale ?? "en").trim().toLowerCase().replace(/_/gu, "-");
   const candidates = [];
-  if (raw === "zh-tw" || raw === "zh-hk" || raw === "zh-mo" || raw === "zh-hant" || raw.startsWith("zh-hant-")) {
+  if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/u.test(raw)) {
     candidates.push("zh-tw", "zh", "en");
-  } else if (raw === "zh" || raw === "zh-cn" || raw === "zh-sg" || raw === "zh-hans" || raw.startsWith("zh-hans-")) {
+  } else if (/^zh(?:-(?:cn|sg|hans)(?:-|$)|$)/u.test(raw)) {
     candidates.push("zh", "en");
   } else {
     if (raw) candidates.push(raw);
@@ -115455,8 +116013,8 @@ function selectReleaseNotes(entry, locale = "en") {
 
 // src/client/release-notes-dialog.js
 var import_react117 = require("react");
+init_locales();
 init_i18n();
-init_zh_tw();
 var DEFAULT_RELEASES_URL = "https://github.com/Fei-Craft/DS-Bot/releases";
 function localizeSponsor(sponsor) {
   if (!sponsor) return void 0;
@@ -115471,7 +116029,7 @@ function localizeSponsor(sponsor) {
 function localizeBlock(entry, loc) {
   const picked = selectReleaseNotes(entry, loc);
   if (picked === null) return null;
-  const wantsTraditional = /^zh-(tw|hk|mo|hant)/iu.test(String(loc ?? ""));
+  const wantsTraditional = matchSupportedLocale(loc) === "zh-TW";
   if (wantsTraditional && picked.locale.toLowerCase() === "zh") {
     return {
       ...picked,
@@ -132861,17 +133419,17 @@ init_fr();
 init_de();
 registerLocalePack("zh", { dict: ZH, hostErrors: HOST_ERRORS, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS });
 registerLocalePack("zh-TW", {
-  dict: convertDict(ZH),
-  hostErrors: convertHostErrors(HOST_ERRORS),
-  localAgentHostErrors: convertHostErrors(LOCAL_AGENT_HOST_ERRORS),
+  dict: ZH_TW,
+  hostErrors: HOST_ERRORS_TW,
+  localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_TW,
   convertDict,
   toTraditional
 });
-registerLocalePack("ja", { dict: JA, hostErrors: HOST_ERRORS_JA, dsh: DSH_JA });
-registerLocalePack("ko", { dict: KO, hostErrors: HOST_ERRORS_KO, dsh: DSH_KO });
-registerLocalePack("es", { dict: ES, hostErrors: HOST_ERRORS_ES, dsh: DSH_ES });
-registerLocalePack("fr", { dict: FR, hostErrors: HOST_ERRORS_FR, dsh: DSH_FR });
-registerLocalePack("de", { dict: DE, hostErrors: HOST_ERRORS_DE, dsh: DSH_DE });
+registerLocalePack("ja", { dict: JA, hostErrors: HOST_ERRORS_JA, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_JA, dsh: DSH_JA });
+registerLocalePack("ko", { dict: KO, hostErrors: HOST_ERRORS_KO, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_KO, dsh: DSH_KO });
+registerLocalePack("es", { dict: ES, hostErrors: HOST_ERRORS_ES, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_ES, dsh: DSH_ES });
+registerLocalePack("fr", { dict: FR, hostErrors: HOST_ERRORS_FR, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_FR, dsh: DSH_FR });
+registerLocalePack("de", { dict: DE, hostErrors: HOST_ERRORS_DE, localAgentHostErrors: LOCAL_AGENT_HOST_ERRORS_DE, dsh: DSH_DE });
 
 // src/client/command-actions.js
 init_i18n();

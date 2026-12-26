@@ -37,6 +37,9 @@ object DsBotNotifyHelper {
   const val KEY_BG_SUBTITLE = "bg_subtitle"
   const val KEY_LIVE_ENABLED = "live_enabled"
   const val KEY_LOCALE = "locale"
+  const val KEY_LOCALE_FOLLOW_SYSTEM = "locale_follow_system"
+  private const val KEY_LOCALE_SCHEMA_VERSION = "locale_schema_version"
+  private const val LOCALE_SCHEMA_VERSION = 2
   const val KEY_UP_DISTRIBUTOR = "up_distributor"
   const val KEY_UP_TOKEN = "up_token"
   const val KEY_UP_ENDPOINT = "up_endpoint"
@@ -52,51 +55,215 @@ object DsBotNotifyHelper {
 
   fun smallIconRes(): Int = R.drawable.ic_dsbot_notification
 
+  private data class ChannelCopy(
+    val needsYouName: String,
+    val needsYouDesc: String,
+    val repliesName: String,
+    val repliesDesc: String,
+    val bgName: String,
+    val bgDesc: String,
+    val liveName: String,
+    val liveDesc: String,
+    val bgActiveSubtitle: String,
+  )
+
+  private fun matchesLang(tag: String, code: String): Boolean =
+    tag == code || tag.startsWith("$code-")
+
+  fun normalizeLocale(raw: String?): String? {
+    val trimmed = raw?.trim()?.replace('_', '-')?.lowercase(Locale.US) ?: return null
+    if (trimmed.isEmpty() || trimmed == "auto" || trimmed == "system") return null
+    return when {
+      matchesLang(trimmed, "zh-tw") ||
+        matchesLang(trimmed, "zh-hk") ||
+        matchesLang(trimmed, "zh-mo") ||
+        matchesLang(trimmed, "zh-hant") -> "zh-TW"
+      matchesLang(trimmed, "zh") -> "zh"
+      matchesLang(trimmed, "ja") -> "ja"
+      matchesLang(trimmed, "ko") -> "ko"
+      matchesLang(trimmed, "es") -> "es"
+      matchesLang(trimmed, "fr") -> "fr"
+      matchesLang(trimmed, "de") -> "de"
+      matchesLang(trimmed, "en") -> "en"
+      else -> null
+    }
+  }
+
+  fun resolveSystemLocale(locale: Locale = Locale.getDefault()): String {
+    val tag = locale.toLanguageTag()
+    normalizeLocale(tag)?.let { return it }
+    val lang = locale.language.lowercase(Locale.US)
+    if (lang == "zh") {
+      val script = locale.script.lowercase(Locale.US)
+      val country = locale.country.uppercase(Locale.US)
+      return if (script == "hant" || country == "TW" || country == "HK" || country == "MO") "zh-TW" else "zh"
+    }
+    return normalizeLocale(lang) ?: "en"
+  }
+
+  private fun persistLocalePreference(p: SharedPreferences, localeOverride: String) {
+    val trimmed = localeOverride.trim()
+    val normalized = normalizeLocale(trimmed)
+    if (normalized != null) {
+      p.edit()
+        .putString(KEY_LOCALE, normalized)
+        .putBoolean(KEY_LOCALE_FOLLOW_SYSTEM, false)
+        .putInt(KEY_LOCALE_SCHEMA_VERSION, LOCALE_SCHEMA_VERSION)
+        .apply()
+    } else if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true) || trimmed.equals("system", ignoreCase = true)) {
+      p.edit()
+        .remove(KEY_LOCALE)
+        .putBoolean(KEY_LOCALE_FOLLOW_SYSTEM, true)
+        .putInt(KEY_LOCALE_SCHEMA_VERSION, LOCALE_SCHEMA_VERSION)
+        .apply()
+    }
+  }
+
+  fun resolveEffectiveLocale(context: Context): String {
+    val p = prefs(context)
+    val systemLocale = resolveSystemLocale()
+    if (p.getInt(KEY_LOCALE_SCHEMA_VERSION, 0) >= LOCALE_SCHEMA_VERSION) {
+      if (p.getBoolean(KEY_LOCALE_FOLLOW_SYSTEM, false)) {
+        return systemLocale
+      }
+      return normalizeLocale(p.getString(KEY_LOCALE, null)) ?: systemLocale
+    }
+    // Pre-v2 legacy preferences (before JS performs its first v2 sync):
+    // Stay strictly read-only here (never guess or delete KEY_LOCALE) and defer
+    // committing KEY_LOCALE, KEY_LOCALE_FOLLOW_SYSTEM, and LOCALE_SCHEMA_VERSION
+    // until JS calls ensureChannels(context, localeOverride) with the authoritative preference.
+    val stored = normalizeLocale(p.getString(KEY_LOCALE, null))
+    return stored ?: systemLocale
+  }
+
+  private fun channelCopyFor(locale: String): ChannelCopy = when (locale) {
+    "zh" -> ChannelCopy(
+      needsYouName = "等你处理",
+      needsYouDesc = "审批、提问、密钥与浏览器接管提醒",
+      repliesName = "回复与完成",
+      repliesDesc = "Bot 私聊回复、群聊消息与任务完成提醒",
+      bgName = "后台连接",
+      bgDesc = "保持实时后台提醒连接",
+      liveName = "实时活动",
+      liveDesc = "在状态栏、锁屏与灵动岛显示 Bot 实时进度",
+      bgActiveSubtitle = "后台实时通知已开启",
+    )
+    "zh-TW" -> ChannelCopy(
+      needsYouName = "等你處理",
+      needsYouDesc = "審批、提問、金鑰與瀏覽器接管提醒",
+      repliesName = "回覆與完成",
+      repliesDesc = "Bot 私聊回覆、群聊訊息與任務完成提醒",
+      bgName = "後台連線",
+      bgDesc = "保持即時後台提醒連線",
+      liveName = "即時活動",
+      liveDesc = "在狀態列、鎖定畫面與動態島顯示 Bot 即時進度",
+      bgActiveSubtitle = "後台即時通知已開啟",
+    )
+    "ja" -> ChannelCopy(
+      needsYouName = "対応待ち",
+      needsYouDesc = "承認、質問、シークレット、ブラウザ引き継ぎの通知",
+      repliesName = "返信と完了",
+      repliesDesc = "Bot の返信、グループメッセージ、タスク完了の通知",
+      bgName = "バックグラウンド接続",
+      bgDesc = "リアルタイムのバックグラウンド通知接続を維持します",
+      liveName = "ライブアクティビティ",
+      liveDesc = "ステータスバー、ロック画面、Dynamic Island に Bot の進行状況を表示します",
+      bgActiveSubtitle = "バックグラウンド通知が有効です",
+    )
+    "ko" -> ChannelCopy(
+      needsYouName = "확인 필요",
+      needsYouDesc = "승인, 질문, 시크릿 및 브라우저 인계 알림",
+      repliesName = "답장 및 완료",
+      repliesDesc = "Bot 답장, 그룹 메시지 및 작업 완료 알림",
+      bgName = "백그라운드 연결",
+      bgDesc = "실시간 백그라운드 알림 연결을 유지합니다",
+      liveName = "실시간 현황",
+      liveDesc = "상태 표시줄, 잠금 화면 및 Dynamic Island에 Bot 진행 상황을 표시합니다",
+      bgActiveSubtitle = "백그라운드 알림 활성화됨",
+    )
+    "es" -> ChannelCopy(
+      needsYouName = "Te necesita",
+      needsYouDesc = "Aprobaciones, preguntas, secretos y entregas del navegador",
+      repliesName = "Respuestas y finalizaciones",
+      repliesDesc = "Respuestas de Bots, mensajes de grupo y tareas terminadas",
+      bgName = "Conexión en segundo plano",
+      bgDesc = "Mantiene conectadas las notificaciones en tiempo real en segundo plano",
+      liveName = "Actividad en directo",
+      liveDesc = "Muestra el progreso del Bot en la barra de estado, pantalla de bloqueo y Dynamic Island",
+      bgActiveSubtitle = "Notificaciones en segundo plano activas",
+    )
+    "fr" -> ChannelCopy(
+      needsYouName = "Vous attend",
+      needsYouDesc = "Approbations, questions, secrets et relais navigateur",
+      repliesName = "Réponses et tâches terminées",
+      repliesDesc = "Réponses des Bots, messages de groupe et tâches terminées",
+      bgName = "Connexion en arrière-plan",
+      bgDesc = "Maintient les notifications en temps réel en arrière-plan",
+      liveName = "Activité en direct",
+      liveDesc = "Affiche la progression du Bot dans la barre d’état, l’écran verrouillé et Dynamic Island",
+      bgActiveSubtitle = "Notifications en arrière-plan actives",
+    )
+    "de" -> ChannelCopy(
+      needsYouName = "Braucht dich",
+      needsYouDesc = "Genehmigungen, Fragen, Geheimnisse und Browser-Übergaben",
+      repliesName = "Antworten & Abschlüsse",
+      repliesDesc = "Bot-Antworten, Gruppennachrichten und abgeschlossene Aufgaben",
+      bgName = "Hintergrundverbindung",
+      bgDesc = "Hält Echtzeit-Hintergrundbenachrichtigungen verbunden",
+      liveName = "Live-Aktivität",
+      liveDesc = "Zeigt den Live-Fortschritt des Bots in Statusleiste, Sperrbildschirm und Dynamic Island",
+      bgActiveSubtitle = "Hintergrundbenachrichtigungen aktiv",
+    )
+    else -> ChannelCopy(
+      needsYouName = "Needs you",
+      needsYouDesc = "Approvals, questions, secrets, and browser handoffs",
+      repliesName = "Replies & updates",
+      repliesDesc = "Bot replies, group messages, and finished tasks",
+      bgName = "Background connection",
+      bgDesc = "Keeps real-time background notifications connected",
+      liveName = "Live activity",
+      liveDesc = "Shows live Bot progress in the status bar, lock screen, and Dynamic Island",
+      bgActiveSubtitle = "Background notifications active",
+    )
+  }
+
+  fun defaultBackgroundSubtitle(context: Context): String =
+    channelCopyFor(resolveEffectiveLocale(context)).bgActiveSubtitle
+
   fun ensureChannels(context: Context, localeOverride: String? = null) {
+    val p = prefs(context)
+    if (localeOverride != null) {
+      persistLocalePreference(p, localeOverride)
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    val p = prefs(context)
-    val normalizedOverride = localeOverride?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
-    if (normalizedOverride != null) {
-      val stored = if (normalizedOverride.startsWith("zh")) "zh" else if (normalizedOverride.startsWith("en")) "en" else ""
-      if (stored.isNotEmpty()) {
-        p.edit().putString(KEY_LOCALE, stored).apply()
-      } else {
-        p.edit().remove(KEY_LOCALE).apply()
-      }
-    }
-    val effectiveLocale = p.getString(KEY_LOCALE, null)
-    val zh = when (effectiveLocale) {
-      "zh" -> true
-      "en" -> false
-      else -> Locale.getDefault().language.startsWith("zh")
-    }
+    val copy = channelCopyFor(resolveEffectiveLocale(context))
 
     val needsYou = NotificationChannel(
       CHANNEL_NEEDS_YOU,
-      if (zh) "等你处理" else "Needs you",
+      copy.needsYouName,
       NotificationManager.IMPORTANCE_HIGH,
     ).apply {
-      description = if (zh) "审批、提问、密钥与浏览器接管提醒" else "Approvals, questions, secrets, and browser handoffs"
+      description = copy.needsYouDesc
       enableVibration(true)
       setShowBadge(true)
     }
 
     val replies = NotificationChannel(
       CHANNEL_REPLIES,
-      if (zh) "回复与完成" else "Replies & updates",
+      copy.repliesName,
       NotificationManager.IMPORTANCE_DEFAULT,
     ).apply {
-      description = if (zh) "Bot 私聊回复、群聊消息与任务完成提醒" else "Bot replies, group messages, and finished tasks"
+      description = copy.repliesDesc
       setShowBadge(true)
     }
 
     val background = NotificationChannel(
       CHANNEL_BACKGROUND,
-      if (zh) "后台连接" else "Background connection",
+      copy.bgName,
       NotificationManager.IMPORTANCE_MIN,
     ).apply {
-      description = if (zh) "保持实时后台提醒连接" else "Keeps real-time background notifications connected"
+      description = copy.bgDesc
       setShowBadge(false)
       setSound(null, null)
       enableVibration(false)
@@ -104,10 +271,10 @@ object DsBotNotifyHelper {
 
     val live = NotificationChannel(
       CHANNEL_LIVE,
-      if (zh) "实时活动" else "Live activity",
+      copy.liveName,
       NotificationManager.IMPORTANCE_DEFAULT,
     ).apply {
-      description = if (zh) "在状态栏、锁屏与灵动岛显示 Bot 实时进度" else "Shows live Bot progress in the status bar, lock screen, and Dynamic Island"
+      description = copy.liveDesc
       setShowBadge(false)
       setSound(null, null)
       enableVibration(false)

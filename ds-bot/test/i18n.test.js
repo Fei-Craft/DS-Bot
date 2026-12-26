@@ -161,7 +161,7 @@ test('every literal the client translates has an entry in all supported locales'
   await loadAllLocales()
   const roots = [
     { label: 'client', dir: new URL('../src/client/', import.meta.url), skip: name => name.startsWith('locales/') },
-    { label: 'shared', dir: new URL('../src/shared/', import.meta.url), skip: () => false },
+    { label: 'shared', dir: new URL('../src/shared/', import.meta.url), skip: name => name.startsWith('locales/') },
     { label: 'app-ui', dir: new URL('../../app/ui/src/', import.meta.url), skip: () => false },
   ]
   const missing = []
@@ -689,7 +689,7 @@ test('localAgentHostText matches only local-agent rules in zh/zh-TW and leaves u
     )
     assert.equal(
       localAgentHostText('the saved local agent session could not be resumed'),
-      '無法恢復已保存的本地 Agent 會話',
+      '無法恢復已儲存的本地 Agent 會話',
     )
     assert.equal(localAgentHostText('configuration is required'), 'configuration is required')
 
@@ -716,7 +716,291 @@ test('localAgentHostText never prints a doubled period before the Traditional Ch
     assert.equal(simplified, 'Antigravity 无法切换模型 gemini-4-neon：Model not supported。请在 Bot 设置中更换模型')
     const innerPunct = localAgentHostText('Codex did not switch to the model m: 失败. 请重试')
     assert.equal(innerPunct, 'Codex 无法切换模型 m：失败. 请重试。请在 Bot 设置中更换模型')
+    const verbatim = localAgentHostText('Codex did not switch to the model m: see ../foo, range a..b, wait...')
+    assert.equal(verbatim, 'Codex 无法切换模型 m：see ../foo, range a..b, wait。请在 Bot 设置中更换模型')
+    const verbatimMiddle = localAgentHostText('Codex did not switch to the model m: wait... see ../foo (a..b).')
+    assert.equal(verbatimMiddle, 'Codex 无法切换模型 m：wait... see ../foo (a..b)。请在 Bot 设置中更换模型')
   } finally {
     off()
   }
+})
+
+test('shared 8-locale registry routes Traditional Chinese separately from Simplified Chinese', async () => {
+  const {
+    LOCALE_CATALOG,
+    SUPPORTED_LOCALES,
+    DESKTOP_LANGUAGE_OPTIONS,
+    MOBILE_LANGUAGE_OPTIONS,
+    resolveLocale,
+    normalizeMobileLangPref,
+  } = await import('../src/shared/locales.js')
+  assert.deepEqual(SUPPORTED_LOCALES, ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'])
+  assert.equal(LOCALE_CATALOG.length, 8)
+  assert.equal(DESKTOP_LANGUAGE_OPTIONS.length, 9)
+  assert.equal(MOBILE_LANGUAGE_OPTIONS.length, 9)
+  for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh-Hant', 'zh-Hant-TW']) {
+    assert.equal(resolveLocale(tag), 'zh-TW', `expected ${tag} -> zh-TW`)
+  }
+  for (const tag of ['zh', 'zh-CN', 'zh-SG', 'zh-Hans', 'zh-Hans-CN']) {
+    assert.equal(resolveLocale(tag), 'zh', `expected ${tag} -> zh`)
+  }
+  assert.equal(resolveLocale('ja-JP'), 'ja')
+  assert.equal(resolveLocale('ko-KR'), 'ko')
+  assert.equal(resolveLocale('es-MX'), 'es')
+  assert.equal(resolveLocale('fr-CA'), 'fr')
+  assert.equal(resolveLocale('de-AT'), 'de')
+  assert.equal(resolveLocale('pt-BR'), 'en')
+  for (const id of SUPPORTED_LOCALES) {
+    assert.equal(normalizeMobileLangPref(id), id)
+  }
+  assert.equal(normalizeMobileLangPref('system'), 'system')
+  assert.equal(normalizeMobileLangPref('unknown'), 'system')
+})
+
+test('all 7 non-English locales have 100% HOST_ERRORS and LOCAL_AGENT_HOST_ERRORS rule parity', async () => {
+  const zh = await import('../src/client/locales/zh.js')
+  const packs = [
+    ['zh-TW', await import('../src/shared/locales/zh-tw.js'), 'HOST_ERRORS_TW', 'LOCAL_AGENT_HOST_ERRORS_TW'],
+    ['ja', await import('../src/client/locales/ja.js'), 'HOST_ERRORS_JA', 'LOCAL_AGENT_HOST_ERRORS_JA'],
+    ['ko', await import('../src/client/locales/ko.js'), 'HOST_ERRORS_KO', 'LOCAL_AGENT_HOST_ERRORS_KO'],
+    ['es', await import('../src/client/locales/es.js'), 'HOST_ERRORS_ES', 'LOCAL_AGENT_HOST_ERRORS_ES'],
+    ['fr', await import('../src/client/locales/fr.js'), 'HOST_ERRORS_FR', 'LOCAL_AGENT_HOST_ERRORS_FR'],
+    ['de', await import('../src/client/locales/de.js'), 'HOST_ERRORS_DE', 'LOCAL_AGENT_HOST_ERRORS_DE'],
+  ]
+  assert.ok(zh.HOST_ERRORS.length >= 110, `expected at least 110 HOST_ERRORS, got ${zh.HOST_ERRORS.length}`)
+  assert.ok(zh.LOCAL_AGENT_HOST_ERRORS.length >= 35, `expected at least 35 LOCAL_AGENT_HOST_ERRORS, got ${zh.LOCAL_AGENT_HOST_ERRORS.length}`)
+  const keyOf = ([re]) => `${re.source}/${re.flags}`
+  const zhHostSet = new Set(zh.HOST_ERRORS.map(keyOf))
+  const zhLocalSet = new Set(zh.LOCAL_AGENT_HOST_ERRORS.map(keyOf))
+  for (const [locale, mod, hostKey, localKey] of packs) {
+    const hostRules = mod[hostKey]
+    const localRules = mod[localKey]
+    assert.equal(hostRules.length, zh.HOST_ERRORS.length, `${locale} HOST_ERRORS count mismatch`)
+    assert.equal(localRules.length, zh.LOCAL_AGENT_HOST_ERRORS.length, `${locale} LOCAL_AGENT_HOST_ERRORS count mismatch`)
+    const hostSet = new Set(hostRules.map(keyOf))
+    const localSet = new Set(localRules.map(keyOf))
+    assert.deepEqual(hostSet, zhHostSet, `${locale} HOST_ERRORS regex set mismatch`)
+    assert.deepEqual(localSet, zhLocalSet, `${locale} LOCAL_AGENT_HOST_ERRORS regex set mismatch`)
+    for (let i = 0; i < hostRules.length; i++) {
+      assert.equal(typeof hostRules[i][1], 'string')
+      assert.ok(hostRules[i][1].length > 0, `${locale} HOST_ERRORS[${i}] empty template`)
+    }
+    for (let i = 0; i < localRules.length; i++) {
+      assert.equal(typeof localRules[i][1], 'string')
+      assert.ok(localRules[i][1].length > 0, `${locale} LOCAL_AGENT_HOST_ERRORS[${i}] empty template`)
+    }
+  }
+})
+
+test('hostText and localAgentHostText localize across all 7 non-English locales', async () => {
+  await loadAllLocales()
+  const mock = fakeLocale('ja')
+  const off = installLocale(mock)
+  try {
+    const sampleHost = 'name is required'
+    const sampleGroupFolder = '/tmp/work is in or around the folder of Alice, a private Bot, so a group cannot work there'
+    const sampleBotFolder = '/tmp/work is in or around the folder of Alice, a private Bot, so Bob cannot work there'
+    const sampleLocal = 'the saved local agent session could not be resumed'
+    const sampleSeam = 'Antigravity did not switch to the model gemini-4: Model not supported.'
+    for (const locale of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de']) {
+      mock.setActive(locale)
+      const h = hostText(sampleHost)
+      assert.notEqual(h, sampleHost, `${locale} hostText did not translate`)
+      const groupMsg = hostText(sampleGroupFolder)
+      assert.notEqual(groupMsg, sampleGroupFolder, `${locale} group folder error did not translate`)
+      assert.ok(!groupMsg.includes('a group'), `${locale} group folder error leaked English "a group": ${groupMsg}`)
+      const botMsg = hostText(sampleBotFolder)
+      assert.notEqual(botMsg, sampleBotFolder, `${locale} bot folder error did not translate`)
+      assert.ok(botMsg.includes('Bob'), `${locale} bot folder error lost bot name: ${botMsg}`)
+      const l = localAgentHostText(sampleLocal)
+      assert.notEqual(l, sampleLocal, `${locale} localAgentHostText did not translate`)
+      const s = localAgentHostText(sampleSeam)
+      assert.notEqual(s, sampleSeam, `${locale} localAgentHostText seam did not translate`)
+      assert.doesNotMatch(s, /\.\.|。。/, `${locale} localAgentHostText produced doubled period: ${s}`)
+    }
+  } finally {
+    off()
+  }
+})
+
+test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan MOE chars, and mobile parity', async () => {
+  const { ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW, toTraditional } = await import('../src/shared/locales/zh-tw.js')
+  const clientZhTw = await import('../src/client/locales/zh-tw.js')
+  assert.deepEqual(
+    Object.keys(clientZhTw).sort(),
+    ['convertDict', 'convertHostErrors', 'toTraditional'],
+    'client/locales/zh-tw.js must only re-export lightweight runtime helpers without pulling in ZH_TW/zh.js',
+  )
+  const {
+    convertZhToTw,
+    findSimplifiedLeaks,
+    generateMobileZhTwModule,
+    generateZhTwModule,
+    generateZhTwRuntimeModule,
+    MOBILE_ZH_TW_OUTPUT,
+    ZH_TW_OUTPUT,
+    ZH_TW_RUNTIME_OUTPUT,
+  } = await import('../scripts/build-zh-tw.mjs')
+  assert.equal(ZH_TW['Revoke'], '撤銷')
+  assert.equal(ZH_TW['Undo'], '復原')
+  assert.equal(ZH_TW['Preview after'], '預覽門檻')
+
+  // Guard against semantic reversals and polysemous mis-substitutions in zh-TW.
+  assert.equal(
+    ZH_TW['Local credentials were cleared, but remote revocation was not confirmed.'],
+    '本地憑據已清除，但未能確認遠端憑據已撤銷。',
+  )
+  assert.equal(
+    ZH_TW['Your ChatGPT session expired or was revoked. Sign in again.'],
+    '你的 ChatGPT 會話已過期或被撤銷，請重新登入。',
+  )
+  assert.equal(toTraditional('会话已过期或被撤销'), '會話已過期或被撤銷')
+  assert.equal(
+    ZH_TW['Unsent messages and attachments could not be saved and will be removed.'],
+    '未傳送的訊息和附件未能儲存，重新載入後將會丟失。',
+  )
+  assert.equal(ZH_TW['Talks to'], '對話對象')
+  assert.equal(ZH_TW['Talks to {bot}'], '對話對象 {bot}')
+  assert.equal(ZH_TW['Custom API'], '自訂接口')
+  assert.equal(ZH_TW['Endpoint'], '接口地址')
+  assert.equal(ZH_TW['No items'], '沒有項目')
+  assert.equal(ZH_TW['Items'], '項目')
+  assert.equal(ZH_TW['Connection lost. Reconnect now'], '連線異常，點選立即重連')
+  assert.equal(ZH_TW['Stage {n} passed · now stage {m}: {next}'], '階段 {n} 已通過 · 進入階段 {m}：{next}')
+  assert.equal(ZH_TW['All {count} stages passed'], '{count} 個階段全部通過')
+  assert.equal(ZH_TW['Evidence: {text}'], '通過的依據：{text}')
+  assert.equal(ZH_TW['Orchestrate tools via run_code; interactive tools stay direct.'], '透過 run_code 編排工具；互動類工具保持直調。')
+  assert.equal(ZH_TW['On. Agents with a token can reach DS Bot at {url}'], '已開啟。持有令牌的 Agent 可透過 {url} 存取 DS Bot')
+  assert.equal(toTraditional('新增代码模式，Bot 可通过写代码一次完成多步任务'), '新增程式碼模式，Bot 可透過寫程式碼一次完成多步任務')
+  assert.equal(ZH_TW['Create an app in the developer console and add a robot.'], '在開發者後台建立應用，新增機器人。')
+  assert.equal(ZH_TW['The model service blocked the content'], '模型服務的內容審核攔截了這條內容')
+  assert.equal(ZH_TW['Binary'], '二進位')
+  assert.equal(ZH_TW['Binary file'], '二進位檔案')
+  assert.equal(ZH_TW['At most {max} models can be kept'], '最多只能保留 {max} 個模型')
+  assert.ok(
+    HOST_ERRORS_TW.some(([, tmpl]) => tmpl === '最多只能保留 $1 個模型'),
+    'HOST_ERRORS_TW must keep 只能 (not 隻能) for model limit error',
+  )
+  assert.equal(ZH_TW['Extensions'], '擴充功能')
+  assert.match(
+    ZH_TW['Choose the agent’s tools and how it works. Use Standard mode for everyday tasks, or Creator mode to add capabilities to DSH.'],
+    /擴充 DSH 的能力/,
+  )
+  assert.equal(ZH_TW['Global plugins'], '全域外掛')
+  assert.equal(ZH_TW['Disabled globally; agent presets provide it per session'], '全域已停用，由 Agent 預設按會話提供')
+  assert.equal(ZH_TW['Exposes port on all interfaces; use a wss:// proxy'], '會在全部網路卡暴露埠，請配合 wss:// 代理使用')
+  assert.equal(toTraditional('优化桌面端文字选中'), '優化桌面端文字選中')
+  assert.equal(toTraditional('打开团队列表'), '打開團隊列表')
+  assert.equal(toTraditional('Android 安装包补齐 v1 / v2 / v3 签名，首次安装识别更顺畅'), 'Android 安裝包補齊 v1 / v2 / v3 簽名，首次安裝識別更順暢')
+  assert.equal(toTraditional('添加标签与标签页'), '新增標籤與分頁')
+  assert.equal(toTraditional('牙签'), '牙籤')
+  assert.equal(toTraditional('抽签'), '抽籤')
+  assert.equal(toTraditional('允许抽签助手求签并查看签筒，签收并签署协议'), '允許抽籤助手求籤並檢視籤筒，簽收並簽署協議')
+  assert.equal(toTraditional('请求签名并要求签收，请求签一下'), '請求簽名並要求簽收，請求簽一下')
+  assert.equal(toTraditional('需要求签，央求签个名，求签名'), '需要求籤，央求簽個名，求簽名')
+  assert.equal(toTraditional('互相干活却毫无干劲，与我无干，若干活动继续'), '互相幹活卻毫無幹勁，與我無干，若干活動繼續')
+  assert.equal(toTraditional('不相干部门，无干部，假若干活，若干干部'), '不相干部門，無幹部，假若幹活，若干幹部')
+  assert.equal(toTraditional('为群内空闲 Bot 开启干净新段，干脆利落继续干活'), '為群內空閒 Bot 開啟乾淨新段，乾脆利落繼續幹活')
+  assert.equal(
+    toTraditional('优化记忆去重与资料整理，减少团队记录中的无效干扰信息'),
+    '優化記憶去重與資料整理，減少團隊記錄中的無效干擾資訊',
+  )
+  assert.equal(toTraditional('避免干预或干涉不相干的若干任务'), '避免干預或干涉不相干的若干任務')
+  assert.equal(toTraditional('中文粗体更准确，搜索更精准，等待批准'), '中文粗體更準確，搜尋更精準，等待批准')
+  // Runtime `toTraditional()` and build-time `convertZhToTw()` must handle Taiwan terminology
+  // in a single longest-match pass without post-pass cross-word rewrites or corrupting Traditional text.
+  for (const [sample, expected] of [
+    ['全局性设置', '全域設定'],
+    ['粘贴板', '剪貼簿'],
+    ['扩充套件', '擴充功能'],
+    ['许可权与二进位制', '權限與二進位'],
+    ['许可权限', '許可權限'],
+    ['許可權限', '許可權限'],
+    ['默认预设集', '預設的預設集'],
+    ['默认 Agent 预设集', '預設的 Agent 預設集'],
+    ['全局性能', '全域效能'],
+    ['全局性质', '全域性質'],
+    ['把纸粘贴板子上', '把紙貼上板子上'],
+    ['粘贴板块', '貼上板塊'],
+    ['默认预设集合', '預設的預設集集合'],
+    ['默认 Agent 预设集合', '預設的 Agent 預設集集合'],
+    ['這是一隻能飛的鳥', '這是一隻能飛的鳥'],
+    ['在牆上貼上板子', '在牆上貼上板子'],
+    ['稽核', '稽核'],
+    ['系統稽核日誌', '系統稽核日誌'],
+    ['全域性能監控', '全域效能監控'],
+    ['全域性質', '全域性質'],
+    ['預設集集合', '預設集集合'],
+    ['檢視帳號與權限，透過設定檔管理伺服器', '檢視帳號與權限，透過設定檔管理伺服器'],
+    ['“测试”与‘引用’', '「測試」與『引用』'],
+    ['繁荣', '繁榮'],
+    ['乐购买练爱汉卖', '樂購買練愛漢賣'],
+    ['合并分支并入主线', '合併分支併入主線'],
+    ['头发与发型', '頭髮與髮型'],
+    ['字段名称', '欄位名稱'],
+  ]) {
+    assert.equal(toTraditional(sample), expected, `toTraditional(${sample})`)
+    assert.equal(toTraditional(sample), convertZhToTw(sample), `runtime/build parity for ${sample}`)
+  }
+
+  // Runtime `toTraditional()` must convert zh release notes without Simplified leaks.
+  const releaseNotes = JSON.parse(readFileSync(new URL('../src/shared/release-notes.json', import.meta.url), 'utf8'))
+  assert.ok(Array.isArray(releaseNotes) && releaseNotes.length > 0, 'release-notes.json must be a non-empty top-level array')
+  const releaseNoteLeaks = []
+  let checkedReleaseEntries = 0
+  for (const entry of releaseNotes) {
+    const zhNote = entry?.notes?.zh
+    if (!zhNote) continue
+    checkedReleaseEntries += 1
+    const converted = toTraditional(JSON.stringify(zhNote))
+    const found = findSimplifiedLeaks(converted)
+    if (found.length) releaseNoteLeaks.push(`${entry.version}: ${[...new Set(found)].join('')}`)
+  }
+  assert.ok(checkedReleaseEntries > 0, 'expected at least one zh release note entry to be checked')
+  assert.deepEqual(releaseNoteLeaks, [], `Simplified leaks in runtime-converted release notes:\n${releaseNoteLeaks.join('\n')}`)
+
+  // Compact delta module and runtime converter must stay small and decoupled.
+  const zhTwRuntimeSrc = readFileSync(ZH_TW_RUNTIME_OUTPUT, 'utf8')
+  assert.doesNotMatch(zhTwRuntimeSrc, /from\s+['"]\.\/zh\.js['"]/, 'zh-tw-runtime.js must not import ./zh.js')
+  const zhTwSrc = readFileSync(ZH_TW_OUTPUT, 'utf8')
+  assert.ok(
+    Buffer.byteLength(zhTwRuntimeSrc, 'utf8') + Buffer.byteLength(zhTwSrc, 'utf8') < 60_000,
+    `src/shared/locales/zh-tw*.js should stay compact (<60 KB combined), got ${Buffer.byteLength(zhTwRuntimeSrc, 'utf8') + Buffer.byteLength(zhTwSrc, 'utf8')} bytes`,
+  )
+
+  // RUNTIME_HANT must use Taiwan MOE standard forms (為/裡/啟/鐘/帳), not HK/classical variants (爲/佔/裏/啓/賬).
+  // Note: surname `锺` (U+953A) legitimately maps to `鍾`, while `钟` (U+949F) must map to `鐘`.
+  const runtimeHantMatch = zhTwRuntimeSrc.match(/const RUNTIME_HANT = ("(?:\\.|[^"\\])*")/)
+  assert.ok(runtimeHantMatch, 'expected RUNTIME_HANT declaration in zh-tw-runtime.js')
+  const runtimeHant = JSON.parse(runtimeHantMatch[1])
+  for (const forbidden of ['爲', '佔', '裏', '啓', '賬']) {
+    assert.ok(!runtimeHant.includes(forbidden), `RUNTIME_HANT must not contain non-TW variant ${forbidden}`)
+  }
+  assert.equal(toTraditional('为占里启钟账优'), '為占裡啟鐘帳優', 'runtime single-char Taiwan MOE standard forms')
+  for (const required of ['為', '裡', '啟', '鐘', '帳', '優']) {
+    assert.ok(runtimeHant.includes(required), `RUNTIME_HANT must contain Taiwan standard ${required}`)
+  }
+
+  const leaks = []
+  for (const [k, v] of Object.entries(ZH_TW)) {
+    const found = findSimplifiedLeaks(v)
+    if (found.length) leaks.push(`ZH_TW[${JSON.stringify(k)}]: ${found.join('')}`)
+  }
+  for (let i = 0; i < HOST_ERRORS_TW.length; i++) {
+    const found = findSimplifiedLeaks(HOST_ERRORS_TW[i][1])
+    if (found.length) leaks.push(`HOST_ERRORS_TW[${i}]: ${found.join('')}`)
+  }
+  for (let i = 0; i < LOCAL_AGENT_HOST_ERRORS_TW.length; i++) {
+    const found = findSimplifiedLeaks(LOCAL_AGENT_HOST_ERRORS_TW[i][1])
+    if (found.length) leaks.push(`LOCAL_AGENT_HOST_ERRORS_TW[${i}]: ${found.join('')}`)
+  }
+
+  // Generated zh-tw modules must stay in exact sync with build-zh-tw.mjs (quotes + phrases + s2twp).
+  assert.equal(zhTwRuntimeSrc.replace(/\r\n/g, '\n'), generateZhTwRuntimeModule(), 'src/shared/locales/zh-tw-runtime.js drifted from build-zh-tw.mjs')
+  assert.equal(zhTwSrc.replace(/\r\n/g, '\n'), generateZhTwModule(), 'src/shared/locales/zh-tw.js drifted from build-zh-tw.mjs')
+  const mobileZhTwSrc = readFileSync(MOBILE_ZH_TW_OUTPUT, 'utf8')
+  assert.equal(mobileZhTwSrc.replace(/\r\n/g, '\n'), generateMobileZhTwModule(), 'mobile/src/ui/locales/zh-tw.ts drifted from build-zh-tw.mjs')
+  assert.doesNotMatch(mobileZhTwSrc, /[“”‘’]/, 'mobile/src/ui/locales/zh-tw.ts must use Taiwan corner brackets 「」')
+  assert.doesNotMatch(mobileZhTwSrc, /二維碼|標籤頁|許可權|這臺|映象|團佇列表/, 'mobile/src/ui/locales/zh-tw.ts contains Mainland/corrupted terms')
+  assert.deepEqual(leaks, [], `Simplified character leaks in zh-tw:\n${leaks.join('\n')}`)
 })

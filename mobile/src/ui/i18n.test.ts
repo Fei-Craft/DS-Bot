@@ -1,0 +1,333 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import {
+  clockLabel,
+  dayLabel,
+  ensureLang,
+  getLang,
+  getLangLoadError,
+  hostText,
+  isForegroundLanguageActive,
+  isLangLoaded,
+  isSelectLangInFlight,
+  localAgentHostText,
+  messageClock,
+  MOBILE_LANGUAGE_OPTIONS,
+  normalizeMobileLangPref,
+  onLangChange,
+  resolvedLang,
+  resolveTargetLocale,
+  selectLang,
+  setForegroundLanguageActive,
+  setLang,
+  SUPPORTED_LOCALES,
+  t,
+  timeLabel,
+  weekdayList,
+  weekdayShort,
+  type LocaleId,
+} from './i18n.ts'
+
+const placeholders = (text: string): string[] => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort()
+
+test('shared 8-locale registry and Traditional Chinese resolution on mobile', () => {
+  assert.deepEqual(SUPPORTED_LOCALES, ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'])
+  assert.deepEqual(
+    MOBILE_LANGUAGE_OPTIONS.map(o => o.id),
+    ['system', 'en', 'zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'],
+  )
+  assert.deepEqual(
+    MOBILE_LANGUAGE_OPTIONS.slice(1).map(o => o.label),
+    ['English', '简体中文', '繁體中文', '日本語', '한국어', 'Español', 'Français', 'Deutsch'],
+  )
+
+  for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh-Hant', 'zh-Hant-TW']) {
+    assert.equal(resolveTargetLocale('system', tag), 'zh-TW', `expected ${tag} -> zh-TW`)
+  }
+  for (const tag of ['zh', 'zh-CN', 'zh-SG', 'zh-Hans']) {
+    assert.equal(resolveTargetLocale('system', tag), 'zh', `expected ${tag} -> zh`)
+  }
+  assert.equal(resolveTargetLocale('system', 'ja-JP'), 'ja')
+  assert.equal(resolveTargetLocale('system', 'ko-KR'), 'ko')
+  assert.equal(resolveTargetLocale('system', 'es-ES'), 'es')
+  assert.equal(resolveTargetLocale('system', 'fr-FR'), 'fr')
+  assert.equal(resolveTargetLocale('system', 'de-DE'), 'de')
+  assert.equal(resolveTargetLocale('system', 'it-IT'), 'en')
+
+  for (const id of SUPPORTED_LOCALES) {
+    assert.equal(normalizeMobileLangPref(id), id)
+  }
+  assert.equal(normalizeMobileLangPref('system'), 'system')
+  assert.equal(normalizeMobileLangPref('invalid'), 'system')
+})
+
+test('non-default locale packs load lazily and keep the last loaded language visible while loading', async ctx => {
+  const prev = getLang()
+  ctx.after(() => setLang(prev))
+
+  // Default locales are ready synchronously; non-default packs are not eagerly parsed.
+  assert.equal(isLangLoaded('en'), true)
+  assert.equal(isLangLoaded('zh'), true)
+  assert.equal(isLangLoaded('ko'), false)
+
+  setLang('zh')
+  assert.equal(resolvedLang(), 'zh')
+  assert.equal(t('Language'), '语言')
+
+  // Switching to an unloaded pack keeps the last loaded language visible synchronously.
+  setLang('ko')
+  assert.equal(getLang(), 'ko')
+  assert.equal(resolvedLang(), 'zh')
+  assert.equal(t('Language'), '语言')
+
+  // Once the async pack finishes loading, the UI switches to the newly selected locale.
+  await ensureLang('ko')
+  assert.equal(isLangLoaded('ko'), true)
+  assert.equal(resolvedLang(), 'ko')
+  assert.equal(t('Language'), '언어')
+  assert.equal(t('Matches device language'), '기기 언어에 맞춤')
+})
+
+test('selectLang ignores stale async completions superseded by a newer selection across remounts', async ctx => {
+  const prev = getLang()
+  ctx.after(() => setLang(prev))
+
+  assert.equal(isLangLoaded('ja'), false)
+  setLang('en')
+  assert.equal(getLang(), 'en')
+
+  // Start an async selection for an unloaded pack ('ja'), then supersede it synchronously
+  // with 'zh' (as when LanguageSettings unmounts and a fresh mount picks another language).
+  const stalePick = selectLang('ja')
+  setLang('zh')
+  assert.equal(getLang(), 'zh')
+  assert.equal(resolvedLang(), 'zh')
+
+  const applied = await stalePick
+  assert.equal(applied, false, 'stale selectLang must report false when superseded')
+  assert.equal(getLang(), 'zh', 'stale selectLang must not overwrite newer lang preference')
+  assert.equal(resolvedLang(), 'zh', 'stale selectLang must not overwrite active display locale')
+})
+
+test('no-op setLang with unchanged active locale does not cancel in-flight selectLang or notify listeners', async ctx => {
+  const prev = getLang()
+  ctx.after(() => {
+    setForegroundLanguageActive(false)
+    setLang(prev)
+  })
+
+  assert.equal(isLangLoaded('de'), false)
+  setLang('en')
+  assert.equal(getLang(), 'en')
+  assert.equal(resolvedLang(), 'en')
+  assert.equal(getLangLoadError(), null)
+
+  let notifications = 0
+  const off = onLangChange(() => { notifications += 1 })
+  ctx.after(off)
+
+  const inFlight = selectLang('de')
+  assert.equal(isSelectLangInFlight(), true, 'isSelectLangInFlight must be true while selectLang awaits an unloaded pack')
+  // Calling setLang with the already-active language must be a no-op so it
+  // never silently cancels an in-flight selectLang.
+  setLang('en')
+  assert.equal(notifications, 0, 'no-op setLang must not notify listeners')
+
+  const applied = await inFlight
+  assert.equal(isSelectLangInFlight(), false, 'isSelectLangInFlight must reset once selectLang settles')
+  assert.equal(applied, true, 'no-op setLang must not cancel in-flight selectLang')
+  assert.equal(getLang(), 'de')
+  assert.equal(resolvedLang(), 'de')
+
+  setForegroundLanguageActive(true)
+  assert.equal(isForegroundLanguageActive(), true)
+  setForegroundLanguageActive(false)
+  assert.equal(isForegroundLanguageActive(), false)
+})
+
+test('mobile-only packs cover all keys with matching placeholders and zero Simplified leaks in zh-TW', async () => {
+  const [tw, ja, ko, es, fr, de, { ZH }, { toTraditional }] = await Promise.all([
+    import('./locales/zh-tw.ts'),
+    import('./locales/ja.ts'),
+    import('./locales/ko.ts'),
+    import('./locales/es.ts'),
+    import('./locales/fr.ts'),
+    import('./locales/de.ts'),
+    import('../../../ds-bot/src/shared/locales/zh.js'),
+    import('../../../ds-bot/src/shared/locales/zh-tw.js'),
+  ])
+
+  // Anchor key parity directly to MOBILE_ZH + MOBILE_SENSE in mobile/src/ui/i18n.ts so
+  // mobile-only PRs catch missing/stale keys in zh-tw.ts and every other locale pack.
+  const i18nSource = readFileSync(new URL('./i18n.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const mobileZhMatch = i18nSource.match(/const MOBILE_ZH:\s*Record<string,\s*string>\s*=\s*(\{[\s\S]*?\n\})/)
+  assert.ok(mobileZhMatch, 'expected MOBILE_ZH dictionary in mobile/src/ui/i18n.ts')
+  const allMobileZh = runInNewContext(`(${mobileZhMatch[1]})`, Object.create(null)) as Record<string, string>
+  const senseMatch = i18nSource.match(/const MOBILE_SENSE\s*=\s*new Set\((\[[\s\S]*?\])\)/)
+  const mobileSense = new Set<string>(senseMatch ? (runInNewContext(senseMatch[1], Object.create(null)) as string[]) : [])
+  const referenceKeys = Object.keys(allMobileZh)
+    .filter(k => !Object.hasOwn(ZH, k) || mobileSense.has(k))
+    .sort()
+  assert.ok(referenceKeys.length >= 332, `expected at least 332 mobile-only keys, got ${referenceKeys.length}`)
+  assert.ok(referenceKeys.includes('Matches device language'))
+
+  const packs: [string, Record<string, string>][] = [
+    ['zh-TW', tw.MOBILE_ZH_TW],
+    ['ja', ja.MOBILE_JA],
+    ['ko', ko.MOBILE_KO],
+    ['es', es.MOBILE_ES],
+    ['fr', fr.MOBILE_FR],
+    ['de', de.MOBILE_DE],
+  ]
+
+  for (const [locale, dict] of packs) {
+    assert.deepEqual(Object.keys(dict).sort(), referenceKeys, `${locale} mobile key set mismatch`)
+    for (const key of referenceKeys) {
+      const value = dict[key]
+      assert.equal(typeof value, 'string', `${locale}[${key}] must be string`)
+      assert.ok(value.trim().length > 0, `${locale}[${key}] must be non-empty`)
+      assert.deepEqual(
+        placeholders(value),
+        placeholders(key),
+        `${locale}[${key}] placeholder mismatch: ${value}`,
+      )
+    }
+  }
+
+  const leaks: string[] = []
+  for (const [key, value] of Object.entries(tw.MOBILE_ZH_TW)) {
+    const converted = toTraditional(value)
+    if (converted !== value) leaks.push(`${key}: ${value} -> ${converted}`)
+    if (/[“”‘’]/.test(value)) leaks.push(`${key}: Mainland curly quote in ${value}`)
+    if (/二維碼|標籤頁|許可權|這臺/.test(value)) leaks.push(`${key}: Mainland term in ${value}`)
+  }
+  assert.deepEqual(leaks, [], `Simplified/Mainland leaks in MOBILE_ZH_TW:\n${leaks.join('\n')}`)
+})
+
+test('hostText and localAgentHostText localize across all 8 locales on mobile', async ctx => {
+  const prev = getLang()
+  ctx.after(() => setLang(prev))
+
+  const sampleHost = 'name is required'
+  const sampleLocal = 'the saved local agent session could not be resumed'
+  const sampleSeam = 'Antigravity did not switch to the model m: Model not supported.'
+
+  setLang('en')
+  assert.equal(hostText(sampleHost), sampleHost)
+  assert.equal(localAgentHostText(sampleLocal), sampleLocal)
+
+  for (const locale of ['zh', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de'] as LocaleId[]) {
+    setLang(locale)
+    await ensureLang(locale)
+    assert.equal(resolvedLang(), locale)
+    assert.notEqual(hostText(sampleHost), sampleHost, `${locale} hostText did not translate`)
+    assert.notEqual(localAgentHostText(sampleLocal), sampleLocal, `${locale} localAgentHostText did not translate`)
+    const seam = localAgentHostText(sampleSeam)
+    assert.notEqual(seam, sampleSeam, `${locale} localAgentHostText seam did not translate`)
+    assert.doesNotMatch(seam, /\.\.|。。/, `${locale} doubled period: ${seam}`)
+
+    // Verbatim stderr/provider punctuation (..., ../foo, a..b) must stay intact.
+    const verbatim = localAgentHostText('Antigravity did not switch to the model m: wait... see ../foo (a..b).')
+    assert.ok(verbatim.includes('wait... see ../foo (a..b)'), `${locale} mutated verbatim punctuation: ${verbatim}`)
+    assert.doesNotMatch(verbatim, /\(a\.\.b\)[.。]{2}/, `${locale} doubled seam period: ${verbatim}`)
+  }
+})
+
+test('Hermes-safe explicit date and weekday labels work across all 8 locales', async ctx => {
+  const prev = getLang()
+  ctx.after(() => setLang(prev))
+
+  const now = new Date(2026, 4, 10, 15, 0).getTime() // Sun May 10, 2026
+  const earlier = new Date(2026, 0, 5, 14, 5).getTime() // Mon Jan 5, 2026 14:05
+  const today = new Date(2026, 4, 10, 9, 30).getTime()
+
+  const expectedDay: Record<LocaleId, string> = {
+    en: 'January 5',
+    zh: '1月5日',
+    'zh-TW': '1月5日',
+    ja: '1月5日',
+    ko: '1월 5일',
+    es: '5 de enero',
+    fr: '5 janvier',
+    de: '5. Januar',
+  }
+  const expectedIsoMon: Record<LocaleId, string> = {
+    en: 'Mon',
+    zh: '一',
+    'zh-TW': '一',
+    ja: '月',
+    ko: '월',
+    es: 'lun',
+    fr: 'lun.',
+    de: 'Mo.',
+  }
+  const expectedWeekly: Record<LocaleId, string> = {
+    en: 'Every Mon, Wed at 09:00',
+    zh: '每周一、周三 09:00',
+    'zh-TW': '每週一、週三 09:00',
+    ja: '毎週月、水 09:00',
+    ko: '매주 월, 수 09:00',
+    es: 'Cada lun, mié a las 09:00',
+    fr: 'Chaque lun., mer. à 09:00',
+    de: 'Jeden Mo., Mi. um 09:00',
+  }
+
+  for (const locale of SUPPORTED_LOCALES as readonly LocaleId[]) {
+    setLang(locale)
+    await ensureLang(locale)
+    assert.equal(dayLabel(earlier), expectedDay[locale], `${locale} dayLabel`)
+    assert.equal(timeLabel(earlier), `${expectedDay[locale]} 14:05`, `${locale} timeLabel`)
+    assert.equal(weekdayShort(1), expectedIsoMon[locale], `${locale} weekdayShort(1)`)
+    assert.equal(
+      t('Every {days} at {time}', { days: weekdayList([1, 3]), time: '09:00' }),
+      expectedWeekly[locale],
+      `${locale} weekly schedule copy`,
+    )
+    assert.equal(messageClock(today, now), '9:30', `${locale} messageClock today`)
+    const stamp = clockLabel(earlier, now)
+    assert.ok(stamp.includes('14:05'), `${locale} clockLabel includes time: ${stamp}`)
+    if (locale !== 'en') {
+      assert.notEqual(stamp, 'Mon, Jan 5 14:05', `${locale} clockLabel should not fall back to English`)
+    }
+  }
+})
+
+test('mobile locale terminology consistency and singular unread copy', async ctx => {
+  const prev = getLang()
+  ctx.after(() => setLang(prev))
+
+  setLang('zh-TW')
+  await ensureLang('zh-TW')
+  assert.equal(t('Open team list'), '開啟團隊列表')
+  assert.equal(t('Close team list'), '關閉團隊列表')
+  assert.equal(t('Download mirror'), '下載鏡像')
+  assert.equal(t('Mirror address must start with https://'), '鏡像地址必須以 https:// 開頭')
+
+  setLang('ja')
+  await ensureLang('ja')
+  assert.match(t("This is the phone app's code. In Settings → Phone on the computer, use Open in a browser or Copy browser link."), /設定 → スマートフォン.*ブラウザーで開く.*ブラウザーのリンクをコピー/)
+  assert.equal(t('Forget {name}?', { name: 'Office PC' }), 'Office PC を忘れますか？')
+  assert.equal(t('Tap again to forget'), 'もう一度タップして忘れる')
+
+  setLang('de')
+  await ensureLang('de')
+  assert.equal(t('Ask memory'), 'Gedächtnis fragen')
+
+  setLang('es')
+  await ensureLang('es')
+  assert.equal(t('Use Full access?'), '¿Usar Acceso total?')
+  assert.match(t('Members with Full access can edit files and run commands without asking.'), /Acceso total/)
+  assert.equal(t('1 new'), '1 nuevo')
+  assert.equal(t('{count} new', { count: 3 }), '3 nuevos')
+  assert.match(t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.'), /bucle local/)
+
+  setLang('fr')
+  await ensureLang('fr')
+  assert.equal(t('1 new'), '1 nouveau')
+  assert.equal(t('{count} new', { count: 3 }), '3 nouveaux')
+  assert.equal(t('In-app banners'), 'Bannières dans l’application')
+  assert.equal(t('Replies channel'), 'Canal « Réponses et tâches terminées »')
+})
+

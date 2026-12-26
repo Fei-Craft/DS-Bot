@@ -1584,10 +1584,12 @@ export function t(lang, key, vars) {
   return vars ? fill(text, vars) : text
 }
 
+const ZH_HANT_RE = /^zh-(?:hant(?:-|$)|tw(?:-|$)|hk(?:-|$)|mo(?:-|$))/
+
 export const langOf = (locale) => {
-  const tag = String(locale ?? '').toLowerCase()
-  if (tag === 'zh-tw' || tag === 'zh-hk' || tag === 'zh-mo' || tag.startsWith('zh-hant')) return 'zh-TW'
-  if (tag.startsWith('zh')) return 'zh'
+  const tag = String(locale ?? '').trim().replaceAll('_', '-').toLowerCase()
+  if (ZH_HANT_RE.test(tag)) return 'zh-TW'
+  if (tag === 'zh' || tag.startsWith('zh-')) return 'zh'
   const primary = tag.split('-')[0]
   return primary in TEXT ? primary : 'en'
 }

@@ -252,7 +252,7 @@ test('ApprovalTail keeps Allow once primary, scopes shortcuts to card focus with
   assert.equal(resolveApprovalReason({
     reason: 'English fallback',
     displayReason: { en: 'English text', zh: '允许下载文件吗？' },
-  }, 'zh-TW'), '允許下載文件嗎？')
+  }, 'zh-TW'), '允許下載檔案嗎？')
 
   const calls = []
   const approvals = [{

@@ -7,7 +7,8 @@ import { build } from 'esbuild'
 import { scaleCss } from '../../ds-bot/src/client/css-scale.js'
 import { ensureLocale, installLocale } from '../../ds-bot/src/client/i18n.js'
 import { presetRows, presetState } from '../../ds-bot/src/client/agent-preset.js'
-import { createLocale, registerBuiltinPresetLocales } from '../ui/src/locale.js'
+import { createLocale } from '../ui/src/locale.js'
+import { registerBuiltinPresetLocales } from '../ui/src/preset-locales.js'
 import { openFeed } from '../ui/src/api.js'
 
 const APP_DIR = fileURLToPath(new URL('..', import.meta.url))

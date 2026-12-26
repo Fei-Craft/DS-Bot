@@ -414,3 +414,50 @@ let dsBotAvatarShapes: [String: DsBotAvatarShape] = [
   const actual = readFileSync(join(__dirname, 'ios-native/DsBotAvatarShapes.swift'), 'utf8')
   assert.equal(actual, expected, 'DsBotAvatarShapes.swift is out of sync with characters.js — run: node mobile/scripts/gen-island-avatar-shapes.mjs')
 })
+
+test('Android native notification channels and live activity support all 8 locales', () => {
+  const notifyKt = readFileSync(join(__dirname, 'android-native/DsBotNotifyHelper.kt'), 'utf8')
+  const liveContentKt = readFileSync(join(__dirname, 'android-native/DsBotLiveContent.kt'), 'utf8')
+  const liveActivityKt = readFileSync(join(__dirname, 'android-native/DsBotLiveActivity.kt'), 'utf8')
+  const bridgeTs = readFileSync(join(__dirname, '../src/team/live-activity-bridge.ts'), 'utf8')
+  const appTsx = readFileSync(join(__dirname, '../App.tsx'), 'utf8')
+  for (const locale of ['"zh"', '"zh-TW"', '"ja"', '"ko"', '"es"', '"fr"', '"de"']) {
+    assert.ok(notifyKt.includes(locale), `DsBotNotifyHelper.kt missing locale ${locale}`)
+    assert.ok(liveContentKt.includes(locale), `DsBotLiveContent.kt missing locale ${locale}`)
+  }
+  assert.match(notifyKt, /fun normalizeLocale\(/, 'DsBotNotifyHelper.kt must expose normalizeLocale()')
+  assert.match(notifyKt, /matchesLang\(trimmed,\s*"zh-tw"\)/, 'DsBotNotifyHelper.kt normalizeLocale must match BCP-47 subtag boundaries')
+  assert.match(notifyKt, /trimmed == "auto" \|\| trimmed == "system"/, 'DsBotNotifyHelper.kt must treat auto and system as follow-system')
+  assert.match(notifyKt, /KEY_LOCALE_FOLLOW_SYSTEM/, 'DsBotNotifyHelper.kt must persist an explicit follow-system flag')
+  assert.match(notifyKt, /KEY_LOCALE_SCHEMA_VERSION/, 'DsBotNotifyHelper.kt must track locale schema version')
+  assert.match(
+    notifyKt,
+    /fun persistLocalePreference\([\s\S]*?\.putString\(KEY_LOCALE,\s*normalized\)[\s\S]*?\.putBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*false\)[\s\S]*?\.putInt\(KEY_LOCALE_SCHEMA_VERSION,\s*LOCALE_SCHEMA_VERSION\)[\s\S]*?\.remove\(KEY_LOCALE\)[\s\S]*?\.putBoolean\(KEY_LOCALE_FOLLOW_SYSTEM,\s*true\)[\s\S]*?\.putInt\(KEY_LOCALE_SCHEMA_VERSION,\s*LOCALE_SCHEMA_VERSION\)/,
+    'DsBotNotifyHelper.kt must atomically commit KEY_LOCALE_FOLLOW_SYSTEM and KEY_LOCALE_SCHEMA_VERSION on JS sync',
+  )
+  const resolveBodyMatch = notifyKt.match(/fun resolveEffectiveLocale\([\s\S]*?\n  \}/)
+  assert.ok(resolveBodyMatch, 'DsBotNotifyHelper.kt must define resolveEffectiveLocale')
+  const resolveBody = resolveBodyMatch[0]
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+  assert.match(
+    resolveBody,
+    /if\s*\(\s*p\s*\.\s*getInt\(\s*KEY_LOCALE_SCHEMA_VERSION\s*,\s*0\s*\)\s*>=\s*LOCALE_SCHEMA_VERSION\s*\)\s*\{\s*if\s*\(\s*p\s*\.\s*getBoolean\(\s*KEY_LOCALE_FOLLOW_SYSTEM\s*,\s*false\s*\)\s*\)\s*\{\s*return\s+systemLocale\s*\}\s*return\s+normalizeLocale\(\s*p\s*\.\s*getString\(\s*KEY_LOCALE\s*,\s*null\s*\)\s*\)\s*\?:\s*systemLocale\s*\}/,
+    'resolveEffectiveLocale must return systemLocale when v2 KEY_LOCALE_FOLLOW_SYSTEM is true, otherwise normalized KEY_LOCALE ?: systemLocale',
+  )
+  assert.match(
+    resolveBody,
+    /val\s+stored\s*=\s*normalizeLocale\(\s*p\s*\.\s*getString\(\s*KEY_LOCALE\s*,\s*null\s*\)\s*\)\s*return\s+stored\s*\?:\s*systemLocale/,
+    'resolveEffectiveLocale pre-v2 branch must stay read-only and return stored ?: systemLocale',
+  )
+  assert.doesNotMatch(
+    resolveBody,
+    /\.edit\s*\(|putInt\(\s*KEY_LOCALE_SCHEMA_VERSION/,
+    'resolveEffectiveLocale must not mutate SharedPreferences or prematurely commit schema version before JS syncs',
+  )
+  assert.match(liveContentKt, /DsBotNotifyHelper\.normalizeLocale\(/, 'DsBotLiveContent.kt must use DsBotNotifyHelper.normalizeLocale()')
+  assert.doesNotMatch(liveActivityKt, /DsBotNotifyHelper\.ensureChannels\(ctx,\s*(?:locale|content\.locale)\)/, 'DsBotLiveActivity.kt must not overwrite persisted KEY_LOCALE with resolved payload locale')
+  assert.match(bridgeTs, /pref === 'system' \? 'auto' : pref/, 'refreshNativeLocaleChannels must pass auto in follow-system mode')
+  assert.match(appTsx, /refreshBackgroundSubtitle\(computer\?\.name,\s*computer\?\.hostDeviceId\)[\s\S]*?applyBackgroundDeliveryPrefs\(computer\?\.name,\s*computer\?\.hostDeviceId\)[\s\S]*?\},\s*\[computer,\s*lang\]\)/, 'App.tsx must refresh background subtitle without resetting connection status when only lang changes')
+})
+

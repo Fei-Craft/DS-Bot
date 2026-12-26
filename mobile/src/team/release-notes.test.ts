@@ -81,6 +81,8 @@ before(async () => {
           shortCircuit: true,
           source: `
             export const getLang = () => 'en'
+            export const resolvedLang = () => 'en'
+            export const onLangChange = () => () => {}
             export const t = (key, vars = {}) => key.replace(/\\{(\\w+)\\}/g, (_, k) => String(vars[k] ?? ''))
           `,
         }
@@ -382,4 +384,53 @@ test('mobile release notes fall back to base version for Alpha prereleases and a
   assert.deepEqual(stablePromotion.versions, ['0.3.10'])
 
   mod.closeMobileReleaseNotes()
+})
+
+test('localizeMobileReleaseBlock converts Simplified zh fallback to Traditional Chinese for zh-TW', () => {
+  const entry: MobileReleaseNotesEntry = {
+    version: '0.4.15',
+    date: '2026-12-20',
+    notes: {
+      zh: {
+        intro: '本次更新优化了默认设置和网络状态。',
+        items: ['修复无效干扰信息'],
+        outro: '请点击确认保存。',
+        sponsor: {
+          title: '社区支持',
+          body: '由团队提供默认网络支持',
+          url: 'https://example.com',
+          ctaLabel: '立即查看',
+          setupLabel: '前往设置',
+        },
+      },
+      en: {
+        items: ['Fixed noise'],
+      },
+    },
+  }
+  const tw = modalMod.localizeMobileReleaseBlock(entry, 'zh-TW')
+  assert.ok(tw)
+  assert.equal(tw.intro, '本次更新優化了預設設定和網路狀態。')
+  assert.deepEqual(tw.items, ['修復無效干擾資訊'])
+  assert.equal(tw.outro, '請點擊確認儲存。')
+  assert.deepEqual(tw.sponsor, {
+    title: '社區支援',
+    body: '由團隊提供預設網路支援',
+    url: 'https://example.com/',
+    ctaLabel: '立即檢視',
+    setupLabel: '前往設定',
+  })
+
+  const explicitEntry: MobileReleaseNotesEntry = {
+    version: '0.4.16',
+    date: '2026-12-21',
+    notes: {
+      'zh-TW': { items: ['原生繁中項目'] },
+      zh: { items: ['简体项目'] },
+    },
+  }
+  assert.deepEqual(modalMod.localizeMobileReleaseBlock(explicitEntry, 'zh-TW')?.items, ['原生繁中項目'])
+  assert.deepEqual(modalMod.localizeMobileReleaseBlock(explicitEntry, 'zh-TW-u-ca-roc')?.items, ['原生繁中項目'])
+  assert.equal(modalMod.localizeMobileReleaseBlock(entry, 'zh-TW-u-ca-roc')?.intro, '本次更新優化了預設設定和網路狀態。')
+  assert.equal(modalMod.localizeMobileReleaseBlock(entry, ' zh-TW ')?.intro, '本次更新優化了預設設定和網路狀態。')
 })

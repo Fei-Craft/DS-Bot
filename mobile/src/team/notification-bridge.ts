@@ -27,6 +27,7 @@ import { recordNoticeSeen } from './notice-cursor-store.ts'
 
 const onlineHosts = new Set<string>()
 const dialingHosts = new Set<string>()
+const hostOnlineStates = new Map<string, boolean>()
 const hostPushStates = new Map<string, 'unknown' | 'synced' | 'failed'>()
 const pushSyncListeners = new Set<() => void>()
 const hostDeliveryQueues = new Map<string, Promise<unknown>>()
@@ -62,6 +63,7 @@ export function resetHostPushSyncState(hostId?: string): void {
 
 export function setForegroundLinkOnline(hostId: string, online: boolean): void {
   if (!hostId) return
+  hostOnlineStates.set(hostId, online)
   if (online) onlineHosts.add(hostId)
   else onlineHosts.delete(hostId)
 }
@@ -167,14 +169,23 @@ export async function clearChatNotifications(hostId: string, target: ChatTarget 
   }
 }
 
-export async function applyBackgroundDeliveryPrefs(computerName?: string): Promise<void> {
+function formatBackgroundSubtitle(computerName?: string, online?: boolean): string {
+  if (online === false) return t('Reconnecting…')
+  if (online === true) {
+    return computerName ? t('Connected to {name}', { name: computerName }) : t('Connected')
+  }
+  return computerName
+    ? t('Connected to {name}', { name: computerName })
+    : t('Background notifications active')
+}
+
+export async function applyBackgroundDeliveryPrefs(computerName?: string, hostId?: string): Promise<void> {
   if (Platform.OS !== 'android' || !isAndroidNotificationsAvailable()) return
   await ensureNotificationChannels()
   const prefs = readNotifyPrefsFromRecord(await readPrefs())
   const mode = prefs.enabled ? prefs.bgMode : 'off'
-  const subtitle = computerName
-    ? t('Connected to {name}', { name: computerName })
-    : t('Background notifications active')
+  const online = hostId ? hostOnlineStates.get(hostId) : undefined
+  const subtitle = formatBackgroundSubtitle(computerName, online)
   await setBackgroundDeliveryConfig({
     mode,
     title: 'DS Bot',
@@ -186,9 +197,16 @@ export async function syncBackgroundConnectionSubtitle(online: boolean, computer
   if (Platform.OS !== 'android' || !isAndroidNotificationsAvailable()) return
   const prefs = readNotifyPrefsFromRecord(await readPrefs())
   if (!prefs.enabled || prefs.bgMode !== 'instant') return
-  const text = online
-    ? (computerName ? t('Connected to {name}', { name: computerName }) : t('Connected'))
-    : t('Reconnecting…')
+  const text = formatBackgroundSubtitle(computerName, online)
+  await updateBackgroundStatusText(text)
+}
+
+export async function refreshBackgroundSubtitle(computerName?: string, hostId?: string): Promise<void> {
+  if (Platform.OS !== 'android' || !isAndroidNotificationsAvailable()) return
+  const prefs = readNotifyPrefsFromRecord(await readPrefs())
+  if (!prefs.enabled || prefs.bgMode !== 'instant') return
+  const online = hostId ? hostOnlineStates.get(hostId) : undefined
+  const text = formatBackgroundSubtitle(computerName, online)
   await updateBackgroundStatusText(text)
 }
 
