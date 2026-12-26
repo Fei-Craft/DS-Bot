@@ -78,6 +78,7 @@ function opensLinkDefinitionStripped(rest: string): boolean {
 interface LineContainerInfo {
   bqDepth: number
   hasListMarker: boolean
+  canInterruptParagraph: boolean
   innerBlank: boolean
   innerIndent: number
 }
@@ -92,6 +93,7 @@ function inspectLineContainer(line: string): LineContainerInfo {
   const len = line.length
   let bqDepth = 0
   let hasListMarker = false
+  let canInterruptParagraph = true
 
   const consumeSpaces = (): number => {
     let width = pendingSpaces
@@ -117,10 +119,10 @@ function inspectLineContainer(line: string): LineContainerInfo {
   for (;;) {
     const indent = consumeSpaces()
     if (pos >= len) {
-      return { bqDepth, hasListMarker, innerBlank: true, innerIndent: indent }
+      return { bqDepth, hasListMarker, canInterruptParagraph, innerBlank: true, innerIndent: indent }
     }
     if (indent >= 4) {
-      return { bqDepth, hasListMarker, innerBlank: false, innerIndent: indent }
+      return { bqDepth, hasListMarker, canInterruptParagraph, innerBlank: false, innerIndent: indent }
     }
     const ch = line[pos]
     if (ch === '>') {
@@ -141,6 +143,7 @@ function inspectLineContainer(line: string): LineContainerInfo {
       continue
     }
     let markerEnd = -1
+    let orderedNonOne = false
     if (ch === '-' || ch === '+' || ch === '*') {
       if (!THEMATIC_BREAK.test(line.slice(pos))) {
         markerEnd = pos + 1
@@ -152,10 +155,12 @@ function inspectLineContainer(line: string): LineContainerInfo {
       }
       if (digitsEnd < len && (line[digitsEnd] === '.' || line[digitsEnd] === ')')) {
         markerEnd = digitsEnd + 1
+        orderedNonOne = line.slice(pos, digitsEnd) !== '1'
       }
     }
     if (markerEnd !== -1 && (markerEnd === len || line[markerEnd] === ' ' || line[markerEnd] === '\t')) {
       hasListMarker = true
+      if (orderedNonOne) canInterruptParagraph = false
       col += markerEnd - pos
       pos = markerEnd
       if (pos < len) {
@@ -171,7 +176,7 @@ function inspectLineContainer(line: string): LineContainerInfo {
       }
       continue
     }
-    return { bqDepth, hasListMarker, innerBlank: false, innerIndent: indent }
+    return { bqDepth, hasListMarker, canInterruptParagraph, innerBlank: false, innerIndent: indent }
   }
 }
 
@@ -495,13 +500,19 @@ export function splitMarkdownBlocks(text: string): string[] | null {
           prevBqDepth = 0
         } else {
           const container = inspectLineContainer(line)
+          // Only skip inline HTML scanning when indentation and container context
+          // unambiguously establish an indented code block under CommonMark/Marked:
+          // - ordered markers other than `1.`/`1)` cannot interrupt a paragraph;
+          // - lines with fewer `>` markers than an active nested quote paragraph
+          //   are lazy paragraph continuations, not fresh code blocks.
           const isIndentedCode = !container.innerBlank
             && container.innerIndent >= 4
             && (
               container.hasListMarker
-              || (container.bqDepth > 0
-                ? (!inParagraph || container.bqDepth !== prevBqDepth)
-                : (!inList && !inParagraph))
+                ? (!inParagraph || (container.canInterruptParagraph && container.bqDepth >= prevBqDepth))
+                : (container.bqDepth > 0
+                  ? (!inParagraph || container.bqDepth > prevBqDepth)
+                  : (!inList && !inParagraph))
             )
           if (isIndentedCode) {
             inParagraph = false
@@ -514,7 +525,9 @@ export function splitMarkdownBlocks(text: string): string[] | null {
             const mayBeIndentedCode = container.innerIndent >= 4 || leadingSpaces(line) >= 4 || line.startsWith('\t')
             scanInlineHtmlState(line, inlineHtml, !mayBeIndentedCode)
             inParagraph = true
-            prevBqDepth = container.bqDepth
+            // Preserve the deeper quote depth across lazy continuations so subsequent
+            // lines with fewer `>` markers are still recognized as paragraph continuations.
+            prevBqDepth = Math.max(prevBqDepth, container.bqDepth)
           }
         }
         if (isListMarker) inList = true

@@ -393,6 +393,50 @@ test('long streaming replies (> STREAMING_BLOCKS_KEPT) preserve Token identity w
   assert.ok(elapsedMs < 500, `expected linear scan on repeated unclosed comments, took ${elapsedMs.toFixed(1)} ms`)
 })
 
+test('non-1 ordered list markers and lazy nested quote continuations preserve inline anchor parity with marked.lexer', () => {
+  const inlineHtmlCases = [
+    // Ordered marker `2.` cannot interrupt a top-level paragraph, so `2.     <a ...>` is inline HTML.
+    'Overview\n2.     <a href="https://a.example">Read more\n\nhttps://b.example\n\nEnd </a>',
+    // Lazy continuation of a nested blockquote (`bqDepth` drops from 2 -> 1) continues the paragraph.
+    '> > Overview\n>     <a href="https://a.example">Read more\n\nhttps://b.example\n\nEnd </a>',
+    // Multi-line lazy continuation keeps `prevBqDepth` at 2 across consecutive `>` lines.
+    '> > Overview\n> mid line\n>     <a href="https://a.example">Read more\n\nhttps://b.example\n\nEnd </a>',
+  ]
+
+  for (const sample of inlineHtmlCases) {
+    clearLexedCache()
+    const streamingTokens = blockTokensOf(sample, true)
+    const wholeTokens = lexer(sample).filter(token => token.type !== 'space')
+    assert.deepEqual(
+      normalizeTokens(streamingTokens),
+      normalizeTokens(wholeTokens),
+      `streaming parity mismatch for: ${JSON.stringify(sample)}`,
+    )
+    // Verify `https://b.example` is NOT turned into a spurious clickable link token.
+    const serialized = JSON.stringify(streamingTokens)
+    assert.doesNotMatch(serialized, /"type":"link","raw":"https:\/\/b\.example"/, `spurious link emitted for: ${JSON.stringify(sample)}`)
+  }
+
+  // Nested quote followed by a shallower `> 2.     <a ...>` matches whole-document marked.lexer too.
+  clearLexedCache()
+  const nestedQuoteOrdered = '> > Overview\n> 2.     <a href="https://a.example">Read more\n\nhttps://b.example\n\nEnd </a>'
+  assert.deepEqual(
+    normalizeTokens(blockTokensOf(nestedQuoteOrdered, true)),
+    normalizeTokens(lexer(nestedQuoteOrdered).filter(token => token.type !== 'space')),
+  )
+
+  // After a blank line, `2.     <a ...>` IS a genuine indented code block inside a list item,
+  // so subsequent paragraphs still split incrementally.
+  clearLexedCache()
+  const afterBlank = 'Overview\n\n2.     <a href="https://a.example">code</a>\n\nFirst para.\n\nSecond para.'
+  const pieces = splitMarkdownBlocks(afterBlank)
+  assert.ok(pieces !== null && pieces.length === 4, `expected 4-block split after blank line, got ${pieces?.length}`)
+  assert.deepEqual(
+    normalizeTokens(blockTokensOf(afterBlank, true)),
+    normalizeTokens(lexer(afterBlank).filter(token => token.type !== 'space')),
+  )
+})
+
 test('markdown.tsx, items.tsx, and Chat.tsx wire incremental streaming, React.memo(Block), and memoized ink', () => {
   const markdownSrc = readFileSync(new URL('./markdown.tsx', import.meta.url), 'utf8')
   const itemsSrc = readFileSync(new URL('./items.tsx', import.meta.url), 'utf8')
