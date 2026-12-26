@@ -22,11 +22,13 @@ const fakeAdapter = () => {
       handlers.onStatus({ state: 'ready', account: { id: 'bot1', name: '@feishubot' } })
       return {
         send: async (chat, body) => {
+          await adapter.beforeSend?.()
           const messageId = String(++nextMessage)
           sent.push({ chat, messageId, ...body })
           return { messageId }
         },
         edit: async () => {},
+        sendImage: async () => {},
         typing: async () => {},
         stop: () => {},
       }
@@ -51,9 +53,9 @@ const TEAM = () => ({
   revision: 0,
 })
 
-async function start({ platform = 'feishu' } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'dsb-im-withheld-'))
-  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM()))
+async function start({ platform = 'feishu', home: restored } = {}) {
+  const home = restored ?? mkdtempSync(join(tmpdir(), 'dsb-im-withheld-'))
+  if (!restored) writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM()))
   const ctx = fakeContext()
   const prompts = []
   const agents = new Map()
@@ -142,12 +144,15 @@ async function start({ platform = 'feishu' } = {}) {
     await delay(10)
     await rt.imWhenIdle()
   }
-  const stop = async () => {
+  const dispose = async () => {
     adapters[platform] = real
     await ctx.dispose()
+  }
+  const stop = async () => {
+    await dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
-  return { rt, home, fake, prompts, emitEvent, call, questions, ask, dm, imTurn, addAndPair, flush, stop }
+  return { rt, home, fake, prompts, emitEvent, call, questions, ask, dm, imTurn, addAndPair, flush, dispose, stop }
 }
 
 test('withheld Feishu private question on conflicting IM claims stays in app with explanation and never persists imWithheld', async (t) => {
@@ -210,20 +215,51 @@ test('withheld Feishu private question after earlier withheld text in the same t
   assert.equal(warnings[0][1], 'unknown IM request')
 })
 
-test('withheld Feishu private question when origin becomes unroutable mid-turn explains unroutable state', async (t) => {
+for (const change of ['unpairing', 'rebinding']) {
+  test(`a private question stays on Web after ${change} and restoring the original chat (#4337)`, async t => {
+    const s = await start()
+    t.after(s.stop)
+    const one = await s.addAndPair(['u1'])
+
+    await s.dm('u1', 'please ask me')
+    s.imTurn('a')
+    const paired = one.paired
+    const chat = one.chats['dm-u1']
+    const target = chat.target
+    if (change === 'unpairing') one.paired = []
+    else chat.target = { botId: 'b' }
+    await s.ask('a', 'Proceed?')
+    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await s.flush()
+
+    assert.deepEqual(s.fake.sent, [])
+    assert.deepEqual((await s.questions()).a?.imWithheld, { reason: 'unroutable', platform: 'feishu' })
+
+    one.paired = paired
+    chat.target = target
+    await s.rt.save()
+    await s.flush()
+    assert.deepEqual(s.fake.sent, [], 'restoring the route must not revive a withheld question')
+    assert.equal((await s.questions()).a.imWithheld.reason, 'unroutable')
+    assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, null)
+  })
+}
+
+test('a stopped Feishu runner alone does not revoke a pending private question (#4337)', async t => {
   const s = await start()
   t.after(s.stop)
-  const one = await s.addAndPair(['u1'])
-
+  const conn = await s.addAndPair()
   await s.dm('u1', 'please ask me')
   s.imTurn('a')
-  one.paired = []
-  await s.ask('a', 'Proceed?')
-  s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+  await s.ask('a', 'Retry on reconnect?')
   await s.flush()
-
   assert.deepEqual(s.fake.sent, [])
-  assert.deepEqual((await s.questions()).a?.imWithheld, { reason: 'unroutable', platform: 'feishu' })
+  assert.equal(s.rt.state.questions.a.imOrigin?.chatKey, 'dm-u1')
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => entry.chat.key), ['dm-u1'])
+  assert.match(s.fake.sent[0].text, /Retry on reconnect/)
 })
 
 test('withheld Feishu private question on an API turn that also received an IM message explains api-turn', async (t) => {
@@ -348,3 +384,235 @@ test('group ask_user cards stay separate and do not receive private imWithheld s
   assert.equal(projected?.imOrigin, undefined)
 })
 
+test('a private Feishu question keeps its buttons when its turn ends before IM delivery (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  await s.addAndPair()
+  s.emitEvent('a', 'turn/start', { turn: 0 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'web' } })
+  s.emitEvent('a', 'turn/end', { turn: 0, reason: { kind: 'completed' } })
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  // Deliver turn/end on the save boundary, before the asynchronous IM scan.
+  let ended = false
+  s.rt.onSaved(() => {
+    if (ended || !s.rt.state.questions.a) return
+    ended = true
+    s.emitEvent('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  })
+  await s.ask('a', 'Pick a format')
+  assert.ok(ended)
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => entry.chat.key), ['dm-u1'])
+  assert.match(s.fake.sent[0].text, /Pick a format/)
+  assert.ok(s.fake.sent[0].buttons?.length)
+  const question = (await s.questions()).a
+  assert.equal(question.imOrigin, undefined)
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `q:${question.id}:1` })
+  assert.equal((await s.questions()).a, undefined)
+})
+
+test('a later Feishu turn cannot adopt a Web question or send it to another paired chat (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  await s.addAndPair(['u1', 'u2'])
+  await s.dm('u2', 'queued IM request')
+  s.emitEvent('a', 'turn/start', { turn: 0 })
+  s.emitEvent('a', 'user/message', { source: { kind: 'web' } })
+  await s.ask('a', 'Desktop only')
+  const desktop = s.rt.state.questions.a
+  assert.equal(desktop.question, 'Desktop only')
+  assert.equal(desktop.imOrigin, null, 'the Web turn records an explicit absence of IM delivery')
+  s.emitEvent('a', 'turn/end', { turn: 0, reason: { kind: 'completed' } })
+  s.imTurn()
+  await s.rt.save()
+  await s.flush()
+  assert.deepEqual(s.fake.sent, [])
+  // The lifetime of Web cards is independent of delivery to a paired chat.
+  assert.equal(desktop.imOrigin, null, 'the later turn cannot adopt the Web card')
+  await s.ask('a', 'From the paired chat')
+  await s.flush()
+  assert.equal(s.fake.sent.length, 1)
+  assert.equal(s.fake.sent[0].chat.key, 'dm-u2')
+  assert.match(s.fake.sent[0].text, /From the paired chat/)
+  assert.doesNotMatch(s.fake.sent[0].text, /Desktop only/)
+})
+
+test('unpairing while a private question waits behind another send cancels its delivery (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await s.addAndPair()
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  const paired = conn.paired
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  s.fake.beforeSend = async () => {
+    started.resolve()
+    await gate.promise
+  }
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'First reply' }] } })
+  await started.promise
+  try {
+    await s.ask('a', 'Still paired?')
+    conn.paired = []
+  } finally {
+    gate.resolve()
+  }
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => entry.text), ['First reply'])
+  assert.deepEqual((await s.questions()).a.imWithheld, { reason: 'unroutable', platform: 'feishu' })
+  conn.paired = paired
+  await s.rt.save()
+  await s.flush()
+  assert.deepEqual(s.fake.sent.map(entry => entry.text), ['First reply'], 're-pairing must not resend a withheld card')
+  assert.equal((await s.questions()).a.imWithheld.reason, 'unroutable')
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, null)
+  await s.ask('a', 'A new question')
+  await s.flush()
+  assert.equal(s.fake.sent.length, 2)
+  assert.match(s.fake.sent[1].text, /A new question/)
+})
+
+test('a dropped question behind image staging cannot be delivered after unpair and reconnect (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await s.addAndPair()
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  s.rt.mobileEndpoint = async endpoint => {
+    assert.equal(endpoint, 'markdown-image')
+    started.resolve()
+    await gate.promise
+    return { error: 'image unavailable' }
+  }
+  s.emitEvent('a', 'assistant/message', { message: { content: [{ type: 'text', text: 'Preview ![A](./output/a.png)' }] } })
+  await started.promise
+  try {
+    await s.ask('a', 'Question behind the image')
+    await s.rt.imEndpoint('im-update', { id: conn.id, enabled: false })
+  } finally {
+    gate.resolve()
+  }
+  await s.flush()
+  assert.equal(s.rt.state.questions.a.imOrigin?.chatKey, 'dm-u1', 'stopping alone preserves the route')
+  await s.rt.imEndpoint('im-unpair', { id: conn.id, senderId: 'u1' })
+  await s.flush()
+  await s.rt.imEndpoint('im-update', { id: conn.id, enabled: true })
+  await s.dm('u1', 'pair again')
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+  await s.flush()
+  assert.ok(!s.fake.sent.some(entry => entry.text.includes('Question behind the image')),
+    'an unsent question cannot cross a pairing change')
+  assert.deepEqual((await s.questions()).a.imWithheld, { reason: 'unroutable', platform: 'feishu' })
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, null)
+})
+
+for (const receipt of ['delivered', 'legacy', 'reservation', 'incomplete', 'other binding', 'other chat']) {
+  test(`restart checks the original private question receipt before revocation: ${receipt} (#4337)`, async t => {
+    let s = await start()
+    t.after(() => s.stop())
+    const conn = await s.addAndPair()
+    await s.dm('u1', 'ask me')
+    s.imTurn()
+    await s.ask('a', 'Keep my answer?')
+    await s.flush()
+    assert.equal(s.fake.sent.length, 1)
+    const { id, imOrigin } = s.rt.state.questions.a
+    await s.rt.imEndpoint('im-unpair', { id: conn.id, senderId: 'u1' })
+    await s.flush()
+    await s.dispose()
+
+    const file = join(s.home, 'im', `${conn.id}.json`)
+    const data = JSON.parse(readFileSync(file, 'utf8'))
+    const entry = data.cards[`q:${id}`][0]
+    assert.equal(entry.delivered, true)
+    if (receipt === 'legacy') delete entry.delivered
+    if (receipt === 'reservation') {
+      delete entry.messageId
+      delete entry.delivered
+    }
+    if (receipt === 'incomplete') entry.delivered = false
+    if (receipt === 'delivered') delete entry.messageId
+    if (receipt === 'other binding') entry.binding = 'bot:b'
+    if (receipt === 'other chat') entry.chatKey = 'dm-u2'
+    writeFileSync(file, JSON.stringify(data))
+
+    s = await start({ home: s.home })
+    await s.questions()
+    await s.rt.save()
+    await s.flush()
+    const delivered = receipt === 'delivered' || receipt === 'legacy'
+    assert.deepEqual(s.rt.state.questions.a.imOrigin, delivered ? imOrigin : null)
+    assert.equal((await s.questions()).a.imWithheld?.reason, delivered ? undefined : 'unroutable')
+    await s.dm('u1', 'pair again')
+    await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+    await s.flush()
+    assert.ok(!s.fake.sent.some(item => item.text.includes('Keep my answer?')))
+    if (delivered) {
+      await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `q:${id}:1` })
+      assert.equal((await s.questions()).a, undefined, 'the original button works after pairing is restored')
+    }
+  })
+}
+
+test('a positive receipt after unpair preserves only the original private question route (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await s.addAndPair()
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  s.fake.beforeSend = () => { started.resolve(); return gate.promise }
+  const asking = s.ask('a', 'Deliver once?')
+  await started.promise
+  const { id, imOrigin } = s.rt.state.questions.a
+  try {
+    await s.rt.imEndpoint('im-unpair', { id: conn.id, senderId: 'u1' })
+  } finally {
+    gate.resolve()
+  }
+  await asking
+  await s.flush()
+  assert.equal(s.fake.sent.length, 1)
+  assert.deepEqual(s.rt.state.questions.a.imOrigin, imOrigin)
+  assert.deepEqual(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, imOrigin)
+  await s.dm('u1', 'pair again')
+  await s.rt.imEndpoint('im-pair', { id: conn.id, senderId: 'u1', allow: true })
+  await s.flush()
+  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `q:${id}:1` })
+  assert.equal((await s.questions()).a, undefined)
+})
+
+test('a failed question-route save is reported and retried on the next card diff (#4337)', async t => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await s.addAndPair()
+  await s.dm('u1', 'ask me')
+  s.imTurn()
+  await s.ask('a', 'Original?')
+  await s.flush()
+  const question = s.rt.state.questions.a
+  question.id += '-unsent'
+  conn.paired = []
+  const save = s.rt.save
+  const warnings = []
+  s.rt.warn = (...args) => warnings.push(args.join(' '))
+  let tries = 0
+  s.rt.save = async (...args) => {
+    tries++
+    if (tries === 1) throw new Error('test route write failed')
+    return save(...args)
+  }
+  await save()
+  await s.flush()
+  assert.equal(question.imOrigin, null)
+  assert.ok(warnings.some(line => line.includes('test route write failed')))
+  await save()
+  await s.flush()
+  assert.ok(tries >= 2)
+  assert.equal(JSON.parse(readFileSync(join(s.home, 'state.json'), 'utf8')).questions.a.imOrigin, null)
+})

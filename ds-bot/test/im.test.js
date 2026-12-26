@@ -2072,9 +2072,13 @@ test('legacy own-chat question deliveries accept existing answers after restart 
     s.imTurn('a')
     await s.rt.teamTools.find(tool => tool.name === 'ask_user').execute({ question: 'Pre-upgrade route?', options: [{ label: 'A' }, { label: 'B' }] }, { agent: { id: 'a' }, concludeTurn() {} })
     const question = s.rt.state.questions.a
-    assert.equal(question.imOrigin, undefined)
     await s.flush()
     await s.close()
+    // Recreate a pre-upgrade private card, before questions stored the route.
+    const statePath = join(s.home, 'state.json')
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+    delete saved.questions.a.imOrigin
+    writeFileSync(statePath, JSON.stringify(saved))
     const path = join(s.home, 'im', `${one.id}.json`)
     const data = JSON.parse(readFileSync(path, 'utf8'))
     delete data.cards[`q:${question.id}`][0].binding
@@ -2344,7 +2348,10 @@ test('a member question preserves its unshown lead-in in the room and originatin
   s.emitEvent('r1', 'turn/start', { turn: 2 })
   s.emitEvent('r1', 'user/message', post)
   await s.rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent: { id: 'r1', inbox: s.agentOf('r1').inbox }, callId: 'question-lead-in', signal: new AbortController().signal })
-  await s.flush()
+  // The relay and the question are queued separately. A fixed 10 ms flush
+  // can observe just one of them while the receipt is being persisted.
+  await waitFor(() => s.fake.sent.some(job => job.text.includes('Both routes are safe; A is shorter.'))
+    && s.fake.sent.some(job => job.text.includes('Which route?')), { label: 'both the lead-in and question reached IM' })
   assert.equal(room.log.filter(line => line.text?.includes('Both routes are safe; A is shorter.')).length, 1)
   assert.equal(s.fake.sent.filter(job => job.text.includes('Both routes are safe; A is shorter.')).length, 1)
   assert.equal(s.fake.sent.filter(job => job.text.includes('Which route?')).length, 1)
