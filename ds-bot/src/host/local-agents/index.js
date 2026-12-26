@@ -9,6 +9,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
+import { executionRoomId } from '../threads.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
@@ -106,7 +107,7 @@ export function versionSupportsFork(kind, version) {
 // instead of the mode they asked for (#1539).
 export function presetOf(rt, sessionId) {
   const bot = rt.botOf(rt.selfOf(sessionId))
-  const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.workerOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const room = rt.roomOf(executionRoomId(rt, sessionId))
   // Approval review is DS Bot's own policy, not a sandbox preset: the Session
   // runs on workspace-write while the review policy does the asking.
   const permission = room?.permission ?? bot?.permission
@@ -121,7 +122,7 @@ export function presetOf(rt, sessionId) {
 // holds it only if the CLI takes the mode, so its turns need the mode.
 function requiredPresetOf(rt, sessionId) {
   const bot = rt.botOf(rt.selfOf(sessionId))
-  const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.workerOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const room = rt.roomOf(executionRoomId(rt, sessionId))
   return bot === undefined && room === undefined && presetOf(rt, sessionId) === 'read-only' ? 'read-only' : undefined
 }
 

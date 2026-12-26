@@ -928,6 +928,8 @@ export function install(rt) {
               scope,
               sessionId: owner.ownerSessionId,
               taskId: owner.taskId,
+              workerId: owner.workerId,
+              workerRun: owner.workerRun,
               session: grantSession,
               context: grantContext,
             })

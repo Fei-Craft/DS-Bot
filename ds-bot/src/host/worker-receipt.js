@@ -90,7 +90,7 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
     results.push({ seq: e.seq, name, ok, ...(Number.isInteger(exit) ? { exit } : {}) })
   }
   const failures = results.filter(r => !r.ok)
-  const gap = [job?.summary, clean(candidate?.gap)].filter(Boolean).join(' ')
+  let gap = [job?.summary, clean(candidate?.gap)].filter(Boolean).join(' ')
   const artifacts = clean(candidate?.artifacts)
   const verification = clean(candidate?.verification)
   const status = !summary ? 'needs_verification'
@@ -99,18 +99,19 @@ export function workerReceipt(turn, candidate, redact, { answerOnly, job } = {})
     : candidate?.status === 'failed' ? 'failed'
     : candidate?.status === 'partial' || failures.length || gap ? 'partial'
     : answerOnly ? 'completed' : 'reported'
-  const failedNames = [...new Set(failures.map(r => clean(r.name)).filter(Boolean))].join(', ')
+  if (failures.length && !gap) {
+    const failedNames = [...new Set(failures.map(r => clean(r.name)).filter(Boolean))].join(', ')
+    gap = `Not confirmed: ${failedNames || 'a tool'} failed or was denied.`
+  }
   return {
     status, tools: results.length, errors: failures.length + (job?.errors ?? 0), evidence: results,
     ...(job?.status === 'failed' ? { failedJobs: job.errors } : {}),
-    summary: status === 'partial' && failures.length && !gap
-      ? `Not confirmed: ${failedNames || 'a tool'} failed or was denied.`
-      : summary || 'No result was returned. Check the execution before continuing.',
+    summary: summary || 'No result was returned. Check the execution before continuing.',
     ...(gap ? { gap } : {}),
     ...(candidate?.askRouter && status === 'blocked' ? { askRouter: true } : {}),
     ...(verification ? { verification } : {}),
     ...(artifacts ? { artifacts } : {}),
-    reported: true,
+    reported: !!summary,
   }
 }
 
@@ -134,7 +135,9 @@ export function compactResult(w) {
     worker_id: w.id, title: short(w.title, 90), revision: w.revision, status: w.status,
     ...(w.edits?.length ? { queued_edits: w.edits.length } : {}),
     summary: short(summary, 420), gap: short(gap, 180), artifacts: short(artifacts, 120),
-    worker_check: short(verification, 120), measured: w.report.measured && { ...w.report.measured, file: short(w.report.measured.file, 90) },
+    worker_check: short(verification, 120),
+    // Older SQLite receipts may still include an independently measured artifact.
+    measured: w.report.measured && { ...w.report.measured, file: short(w.report.measured.file, 90) },
     confidence: w.report.confidence, reported, tool_results: tools, tool_errors: errors,
   }
 }

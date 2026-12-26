@@ -3628,6 +3628,7 @@ export function install(rt) {
       return `Tool "${exec.name}" is disabled for this Bot: its connector is switched off in DS Bot settings.`
     }
     if (rt.taskOwners?.has(exec.agent?.id) || rt.workerOwners?.has(exec.agent?.id)) {
+      if (exec.name === 'computer_handoff') return 'Background tasks cannot hand the computer to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'browser_resume') return 'Background tasks cannot resume a browser handoff. Wait for the main chat or user to give the browser back.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'

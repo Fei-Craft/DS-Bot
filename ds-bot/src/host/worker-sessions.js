@@ -60,6 +60,8 @@ export function install(rt) {
   const journal = () => rt.coordDb?.workers
   const roomIdOf = id => rt.groupOwners?.get(id)?.roomId
   const pendingPeerTurns = new Set()
+  const peerTurn = (id, source) => source?.role === 'request'
+    || (!rt.groupOwners?.has(id) && rt.isHiddenBotWorkTurn?.(rt.chatOwners.get(id), source))
   const router = (id, { includePeerTurns = false, executing = false } = {}) => {
     const group = rt.groupOwners?.get(id)
     const botId = group?.botId ?? rt.chatOwners.get(id)
@@ -69,9 +71,11 @@ export function install(rt) {
     // caller's work with a dispatch acknowledgement or leak its result to the DM.
     const info = rt.live?.get(id)?.info
     if (!executing && !info && pendingPeerTurns.has(id)) return false
-    return info?.role !== 'request' && (group !== undefined || !rt.isHiddenBotWorkTurn?.(botId, info))
+    return !peerTurn(id, info)
   }
   const workerOf = id => owners.get(id)
+  const redact = (w, value) => w.roomId && rt.redactGroupVaultScope
+    ? rt.redactGroupVaultScope(w, value) : rt.redactSecrets?.(value) ?? value
   let disposed = false
 
   function remember(w) {
@@ -340,7 +344,7 @@ export function install(rt) {
     }
     let report
     try {
-      report = workerReceipt(turn, w.candidate, value => rt.redactSecrets?.(value) ?? value, { answerOnly: w.answerOnly, job })
+      report = workerReceipt(turn, w.candidate, value => redact(w, value), { answerOnly: w.answerOnly, job })
     } catch (error) {
       rt.warn('ds-bot: could not verify Worker evidence: %s', error.code)
       report = unknown
@@ -370,8 +374,8 @@ export function install(rt) {
       pendingPeerTurns.delete(session.id)
       if (router(session.id) && !rt.live?.get(session.id)?.info) {
         const inbox = ctx.get?.('agents')?.get?.(session.id)?.inbox
-        const source = (inbox?.nextStep?.find(wakesTurn) ?? inbox?.nextTurn?.find(wakesTurn))?.source
-        if (source?.kind === SOURCE_KIND && source.role === 'request') pendingPeerTurns.add(session.id)
+        const first = inbox?.nextStep?.find(wakesTurn) ?? inbox?.nextTurn?.[0]
+        if (first?.source?.kind === SOURCE_KIND && wakesTurn(first) && peerTurn(session.id, first.source)) pendingPeerTurns.add(session.id)
       }
     } else if (event.type === 'turn/end' || (event.type === 'user/message' && wakesTurn(event.data))) {
       pendingPeerTurns.delete(session.id)
@@ -477,7 +481,7 @@ export function install(rt) {
         rt.warn('ds-bot: worker flush failed: %s', error.code)
         return
       }
-      finish(w, sent ? unknown : { status: 'failed', summary: rt.redactSecrets(String(error.message ?? error)) })
+      finish(w, sent ? unknown : { status: 'failed', summary: redact(w, String(error.message ?? error)) })
     }
   }
   function schedule() {
@@ -600,9 +604,9 @@ export function install(rt) {
       const evidence = await rt.readSessionEvidence(sid)
       if (access(botId, id, roomId).runId !== w.runId) throw new Error('Worker changed; check its status first')
       if (evidence?.status !== 'ok') throw new Error('Worker history is unavailable')
-      lines.push(...workerHistory(evidence.events, text => rt.redactSecrets(text)))
+      lines.push(...workerHistory(evidence.events, text => redact(w, text)))
     }
-    for (const edit of w.unapplied ?? []) lines.push({ role: 'unapplied', text: `Not executed: ${rt.redactSecrets(edit)}` })
+    for (const edit of w.unapplied ?? []) lines.push({ role: 'unapplied', text: `Not executed: ${redact(w, edit)}` })
     return lines
   }
   async function retireWorkers(botId, roomId) {
@@ -714,7 +718,7 @@ export function install(rt) {
       botId: bot.id, roomId, ...route, answerOnly: args.answer_only === true,
       parentSessionId: exec.agent.id, parentTurn, delivery,
       imOrigin: rt.captureImOrigin?.(exec.agent.id, roomId),
-      title: rt.redactSecrets((args.title?.trim() || args.goal.trim().split('\n')[0]).slice(0, 120)),
+      title: redact({ botId: bot.id, roomId }, (args.title?.trim() || args.goal.trim().split('\n')[0]).slice(0, 120)),
       workDir: rt.workDirOf({ botId: bot.id, roomId }) ?? rt.teamFolder(), input, attachments,
     }
   }

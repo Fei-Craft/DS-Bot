@@ -4,7 +4,7 @@ import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 // Session it speaks from, so a fresh part or a new group Session keeps it. A group may
 // set one preset for all its members there, in place of each member's own, as it may
 // set one working folder.
-import { activeTasksOf } from './threads.js'
+import { activeTasksOf, executionRoomId } from './threads.js'
 
 // DSH offers Auto review for the current Session only, so neither a Bot nor a group keeps it.
 const SESSION_ONLY = 'auto'
@@ -25,7 +25,7 @@ export function install(rt) {
     return { options: choices, defaultPreset }
   }
 
-  const roomOfSession = sessionId => rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.workerOwners?.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const roomOfSession = sessionId => rt.roomOf(executionRoomId(rt, sessionId))
   // Update resident Workers now. Cold Workers reapply the effective preset
   // before followup, without paging every historical session into memory.
   const workersOf = bot => Array.from(rt.workerOwners?.values() ?? []).filter(w => w.botId === bot.id && w.sessionId

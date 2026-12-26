@@ -626,7 +626,7 @@ test('a warm Router executes a peer request and restores dispatch on the same Ag
     async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 100000 } } }
     async *stream(options) {
       requests.push(options.tools.map(tool => tool.name))
-      if (requests.length === 2) {
+      if (requests.length === 2 || requests.length === 5 || requests.length === 8) {
         yield { type: 'tool-call-delta', index: 0, id: 'peer', name: 'read_fixture', argumentsDelta: '{}' }
         yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'peer', name: 'read_fixture', arguments: '{}' } }
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
@@ -644,23 +644,27 @@ test('a warm Router executes a peer request and restores dispatch on the same Ag
   root.on('session/event', host.ctx.listeners.get('session/event').find(fn => fn.name === 'trackToolTurn'))
   root.on('agent/pre-step', host.ctx.listeners.get('agent/pre-step').find(fn => fn.name === 'flushToolMasks'))
   root.on('tools/execute', host.ctx.listeners.get('tools/execute').find(fn => fn.name === 'guardWorkerTools'))
+  rt.ownsWork = (botId, workId) => botId === 'b' && workId === 'peer-job'
   for (const id of ['b', 'gb']) {
     const agent = await root.agentLoop.create(SessionId(id), { provider: 'peer-test', model: 'test' })
     liveAgents.set(id, agent)
     await rt.hideBotUnusedTools(agent)
     requests.length = 0
-    for (const role of ['user', 'request', 'user']) {
+    const roles = ['user', 'request', 'user']
+    if (id === 'b') roles.push('answer', 'user', 'reply', 'user')
+    for (const role of roles) {
       // A trigger may already be claimed or only become known at user/message.
       if (id === 'gb') rt.live.set(id, { info: { role } })
-      const source = role === 'request' ? { kind: SOURCE_KIND, role, exchangeId: 'peer-job' } : { kind: 'user' }
+      const source = role === 'user' ? { kind: 'user' } : { kind: SOURCE_KIND, role, exchangeId: 'peer-job', work: 'peer-job' }
       agent.followup(createUserMessage({ source, content: [{ type: 'text', text: role }] }))
       await agent.whenIdle()
     }
-    assert.deepEqual(requests.map(names => names.includes('read_fixture')), [false, true, true, false], id)
-    assert.deepEqual(requests.map(names => names.includes('worker_start')), [true, false, false, true], id)
+    const peerSteps = roles.flatMap(role => role === 'user' ? [false] : [true, true])
+    assert.deepEqual(requests.map(names => names.includes('read_fixture')), peerSteps, id)
+    assert.deepEqual(requests.map(names => names.includes('worker_start')), peerSteps.map(peer => !peer), id)
     assert.equal(executed.at(-1), id)
   }
-  assert.deepEqual(executed, ['b', 'gb'])
+  assert.deepEqual(executed, ['b', 'b', 'b', 'gb'])
 })
 
 test('previewing a queued peer request cannot authorize execution or displace an earlier user request', async t => {
@@ -678,6 +682,9 @@ test('previewing a queued peer request cannot authorize execution or displace an
   track(agent.session, { type: 'turn/start' })
   assert.equal(rt.workerToolAllowed('b', 'worker_start'), true)
   agent.inbox.nextTurn[0] = { source: { kind: SOURCE_KIND, role: 'note', silent: true } }
+  track(agent.session, { type: 'turn/start' })
+  assert.equal(rt.workerToolAllowed('b', 'worker_start'), true, 'next-turn only claims its head')
+  agent.inbox.nextTurn.shift()
   track(agent.session, { type: 'turn/start' })
   assert.equal(rt.workerToolAllowed('b', 'worker_start'), false)
   assert.equal(rt.workerToolAllowed('b', 'read_fixture'), true)
@@ -703,7 +710,7 @@ test('Worker execution refuses hidden global tools even for nested calls', async
   await host.call('state', {})
   rt.workerOwners.set('ws', { id: 'w', sessionId: 'ws', botId: 'a', status: 'running', model: 'test/a' })
   await host.agentCreated('ws')
-  for (const name of ['plugin_manager', 'browser_handoff', 'browser_resume', 'schedule_create', 'schedule_edit']) {
+  for (const name of ['plugin_manager', 'browser_handoff', 'browser_resume', 'computer_handoff', 'schedule_create', 'schedule_edit']) {
     const exec = { agent: host.agentOf('ws'), name, arguments: { target: 'this_session' }, parent: 'ptc' }
     assert.equal(rt.workerToolAllowed('ws', name), false, name)
     assert.ok(host.ctx.guards.some(guard => guard(exec)), name)

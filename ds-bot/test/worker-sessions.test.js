@@ -963,7 +963,24 @@ test('a rejected report cannot turn a fallback answer into an apparent success',
   ], undefined, value => value, { answerOnly: true })
   assert.equal(result.status, 'partial')
   assert.equal(result.errors, 1)
-  assert.doesNotMatch(result.summary, /Done/)
+  assert.equal(result.summary, 'Done')
+  assert.match(result.gap, /worker_report failed/)
+})
+
+test('a later success preserves both the Worker conclusion and evidence of the earlier failure', () => {
+  const turn = [
+    ...[1, 0].map(exitCode => ({ type: 'tool/result', data: { name: 'bash', exitCode } })),
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ]
+  const summary = 'Fixed the parser. All 12 tests now pass.'
+  const result = workerReceipt(turn, { status: 'completed', summary }, s => s)
+  assert.equal(result.summary, summary)
+  assert.equal(result.status, 'partial')
+  assert.match(result.gap, /bash failed/)
+  assert.deepEqual(result.evidence.map(r => r.exit), [1, 0])
+  const empty = workerReceipt(turn.slice(-1), undefined, s => s)
+  assert.equal(empty.status, 'needs_verification')
+  assert.equal(empty.reported, false)
 })
 
 test('CJK receipts preserve a blocking question inside the byte budget', () => {

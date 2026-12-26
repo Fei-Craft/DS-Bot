@@ -152,7 +152,7 @@ export function WorkerRoutingSection({ roster, actions, run, readOnly = false })
     cfg.defaultModel ? h('button', {
       type: 'button',
       className: 'bt-soft bt-soft-sm',
-      disabled: readOnly,
+      disabled: readOnly || saving,
       onClick: () => void saveConfig({ ...cfg, defaultModel: undefined }),
     }, t('Reset')) : null),
   ...profiles.map(profile => h('div', { key: profile.id, className: 'bt-set-row bt-wk-profile-row' },
@@ -201,7 +201,7 @@ export function WorkerRoutingSection({ roster, actions, run, readOnly = false })
       value: draftModel,
       placeholder: t('Choose a model or local agent'),
       options: profileModelOptions,
-      disabled: readOnly,
+      disabled: readOnly || saving,
       onChange: setDraftModel,
     }),
     h('input', {

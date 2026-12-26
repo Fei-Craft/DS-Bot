@@ -30,11 +30,12 @@ const visibleReceipt = w => w.report && !waiting(w)
   && (!w.delivery || w.delivery === 'direct' || ['failed', 'needs_verification', 'partial', 'stopped'].includes(w.status))
 
 export function WorkerQuestionTail({ ctx }) {
-  const workers = ctx.use.roster(r => (r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId])?.workers)
-  if (ctx.isClassic || !workers) return null
-  return workers.map(worker => {
+  const owner = ctx.use.roster(r => r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId])
+  if (ctx.isClassic || !owner?.workers) return null
+  const current = (owner.sessionId ?? owner.id) === ctx.sessionId
+  return owner.workers.map(worker => {
     const props = { key: worker.id, botId: worker.botId ?? ctx.botId, worker, actions: ctx.actions }
-    if (waiting(worker) && !worker.report?.askRouter) return h(WorkerReply, { ...props, readOnly: ctx.readOnly })
+    if (current && waiting(worker) && !worker.report?.askRouter) return h(WorkerReply, { ...props, readOnly: ctx.readOnly })
     return worker.resultSessionId === ctx.sessionId && worker.resultTurn === null && visibleReceipt(worker)
       ? h(WorkerResult, props) : null
   })

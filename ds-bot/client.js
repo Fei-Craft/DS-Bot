@@ -33081,11 +33081,12 @@ function WorkerReply({ botId, worker, actions, readOnly }) {
   );
 }
 function WorkerQuestionTail({ ctx }) {
-  const workers = ctx.use.roster((r) => (r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId])?.workers);
-  if (ctx.isClassic || !workers) return null;
-  return workers.map((worker) => {
+  const owner = ctx.use.roster((r) => r?.byId?.[ctx.sessionId] ?? r?.roomsById?.[ctx.sessionId]);
+  if (ctx.isClassic || !owner?.workers) return null;
+  const current2 = (owner.sessionId ?? owner.id) === ctx.sessionId;
+  return owner.workers.map((worker) => {
     const props = { key: worker.id, botId: worker.botId ?? ctx.botId, worker, actions: ctx.actions };
-    if (waiting(worker) && !worker.report?.askRouter) return (0, import_react16.createElement)(WorkerReply, { ...props, readOnly: ctx.readOnly });
+    if (current2 && waiting(worker) && !worker.report?.askRouter) return (0, import_react16.createElement)(WorkerReply, { ...props, readOnly: ctx.readOnly });
     return worker.resultSessionId === ctx.sessionId && worker.resultTurn === null && visibleReceipt(worker) ? (0, import_react16.createElement)(WorkerResult, props) : null;
   });
 }
@@ -110476,7 +110477,7 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
       cfg.defaultModel ? (0, import_react113.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
-        disabled: readOnly,
+        disabled: readOnly || saving,
         onClick: () => void saveConfig({ ...cfg, defaultModel: void 0 })
       }, t("Reset")) : null
     ),
@@ -110540,7 +110541,7 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
         value: draftModel,
         placeholder: t("Choose a model or local agent"),
         options: profileModelOptions,
-        disabled: readOnly,
+        disabled: readOnly || saving,
         onChange: setDraftModel
       }),
       (0, import_react113.createElement)("input", {
@@ -113582,6 +113583,7 @@ var SEARCH_ENTRIES = [
   { id: "general", label: "General", group: "General", page: "general", icon: "general", isPage: true, keywords: "basics language workspace 通用 基础 语言 工作区" },
   { id: "default-model", label: "Default model", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-model", keywords: "new bots model default 默认模型 新建 机器人 模型" },
   { id: "default-agent-preset", label: "Agent preset", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "default-agent-preset", keywords: "new bots team default preset agent 新建 默认预设 预设 角色" },
+  { id: "worker-routing", label: "Worker routing", group: "General", page: "general", icon: "general", settingId: "worker-routing", keywords: "router worker executor profile routing 执行器 路由 工作会话" },
   { id: "permission", label: "Default permissions", group: "General", section: "New Bots", page: "general", icon: "general", settingId: "permission", requiresDshItem: "permission", keywords: "permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问" },
   { id: "language", label: "Language", group: "General", section: "Basics", page: "general", icon: "general", settingId: "language", requiresDshItem: "language", keywords: "language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言" },
   { id: "enter-send", label: "Enter sends message", group: "General", section: "Basics", page: "general", icon: "general", settingId: "enter-send", keywords: "input keyboard enter send newline 回车 发送 换行 输入" },

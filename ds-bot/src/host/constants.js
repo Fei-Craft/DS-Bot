@@ -195,7 +195,7 @@ export const GROUP_ONLY_TOOLS = [
 export const CATALOG_PACK_TOOLS = ['use_pack', 'drop_pack']
 export const LAZY_MCP_TOOLS = ['mcp_search', 'mcp_call']
 export const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-export const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
+export const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'computer_handoff', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
 
 // Team tools unconditionally refused inside legacy background task sessions.
 export const TASK_HIDDEN_TEAM_TOOLS = [

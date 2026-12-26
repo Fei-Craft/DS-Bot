@@ -574,9 +574,10 @@ test('slots registry declares DSH 0.3.0 general group item slots, settings.notic
 test('desktop and plugin admit group Worker questions without exposing private cards', () => {
   const { DESKTOP_REQUEST_KINDS, PLUGIN_REQUEST_KINDS, visibleKinds } = mod.exports
   const question = { id: 'w1', botId: 'a', roomId: 'r', status: 'needs_input', title: 'Group check', report: { summary: 'Which file?' } }
+  const room = { id: 'r', sessionId: 'r-current', workers: [question] }
   const ctx = makeTailContext({
-    sessionId: 'r', isRoom: true,
-    hooks: { useRoster: select => select({ roomsById: { r: { workers: [question] } }, byId: {} }) },
+    sessionId: room.sessionId, isRoom: true,
+    hooks: { useRoster: select => select({ roomsById: { r: room, [room.sessionId]: room }, byId: {} }) },
   })
   for (const registry of [DESKTOP_REQUEST_KINDS, PLUGIN_REQUEST_KINDS]) {
     const kinds = visibleKinds(registry, ctx).map(item => item.kind)
@@ -585,6 +586,7 @@ test('desktop and plugin admit group Worker questions without exposing private c
   }
   const card = PLUGIN_REQUEST_KINDS.find(item => item.kind === 'worker-question')
   assert.match(renderToStaticMarkup(card.render(ctx)), /Which file\?/)
+  assert.equal(renderToStaticMarkup(card.render({ ...ctx, sessionId: room.id })), '')
   assert.equal(renderToStaticMarkup(card.render({ ...ctx, sessionId: 'another-room' })), '')
 })
 
