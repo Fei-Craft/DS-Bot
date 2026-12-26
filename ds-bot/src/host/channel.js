@@ -802,9 +802,10 @@ export function install(rt) {
         // Read-only hosts detect external DB commits via PRAGMA data_version.
         bumpLive('work', 'activity', 'botTails')
       } else if (coordDb !== null) {
-        // On writable hosts, `total_changes()` fires on every SQLite write (including
-        // call/API metadata that does not affect `work`/`activity`). Only bump when the
-        // DB-derived `work`/`activity` projections actually changed.
+        // On writable hosts, `changeVersion()` combines `PRAGMA data_version` and
+        // `total_changes()`, so it fires on both external and local SQLite writes
+        // (including call/API metadata that does not affect `work`/`activity`). Only
+        // bump when the DB-derived `work`/`activity` projections actually changed.
         const nextView = readCoordDbView()
         const prevView = lastCoordDbView
         lastCoordDbView = nextView

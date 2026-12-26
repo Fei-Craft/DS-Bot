@@ -9,6 +9,7 @@ import { build } from 'esbuild'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { install as installChannel } from '../src/host/channel.js'
+import { openCoordinationDb } from '../src/host/coordination-db.js'
 import { install as installLiveVersions, LIVE_DOMAINS, LIVE_DOMAIN_DEPENDENTS, REMOTE_EXCLUDED_LIVE_DOMAINS } from '../src/host/live-versions.js'
 import { install as installPhone } from '../src/host/phone.js'
 import { createTeamPull, createTeamStore, indexRoster, LIVE_ROSTER_FIELDS, mergeLiveRosterDelta } from '../src/client/team-core/index.js'
@@ -1246,6 +1247,80 @@ test('resolveExternalForBot bumps secrets, work, and memoryNews on external stat
   const afterFail = await poll()
   assert.equal(afterFail.liveDelta, true)
   assert.equal(afterFail.secrets.find(s => s.name === 'EXT_DELTA_KEY')?.externalStatus, 'error')
+})
+
+test('writable host coordDb changeVersion() detects external connection writes via PRAGMA data_version', async (t) => {
+  const { rt, home, call, stop } = startRealHost({
+    version: 1,
+    revision: 1,
+    mainBotIds: ['bot-1'],
+    bots: {
+      'bot-1': { id: 'bot-1', name: 'Alice', color: 'blue', model: 'm1', createdAt: 1 },
+    },
+    rooms: {},
+    agents: {},
+    sections: [],
+  })
+  let externalDb = null
+  t.after(async () => {
+    try { externalDb?.close() } catch {}
+    await stop()
+  })
+
+  let liveVersions = {}
+  let revision = -1
+  let modelsKey = ''
+  const poll = async () => {
+    const res = await call('state', { since: revision, models: modelsKey, liveVersions })
+    assert.equal(res.ok, true)
+    const val = res.value
+    if (val.revision !== undefined) revision = val.revision
+    if (val.modelsKey !== undefined) modelsKey = val.modelsKey
+    if (val.liveVersions) liveVersions = { ...liveVersions, ...val.liveVersions }
+    return val
+  }
+
+  await poll()
+  // Ensure the host's writable coordination DB handle is open and probed.
+  const hostDb = rt.coordDb
+  const verBefore = hostDb.changeVersion()
+  assert.equal(typeof verBefore, 'string')
+  await poll()
+  const steady = await poll()
+  assert.equal(steady.liveDelta, undefined, 'idle poll before external write must be unchanged')
+
+  // Simulate another process writing directly to coordination.sqlite (e.g. lockBroken fallback)
+  // without touching state.json or calling any method on the host's own DB handle.
+  externalDb = openCoordinationDb({ home })
+  const created = externalDb.createWork({
+    workId: 'w-ext-paused',
+    botId: 'bot-1',
+    kind: 'task',
+    originKind: 'user',
+    title: 'External paused work',
+    status: 'paused',
+    pauseReason: 'no_progress',
+  })
+  assert.ok(created?.work?.workId)
+  assert.notEqual(hostDb.changeVersion(), verBefore, 'writable changeVersion() must advance on external DB commit')
+
+  const afterExternalPaused = await poll()
+  assert.equal(afterExternalPaused.liveDelta, true, 'external coordDb paused work must trigger delta')
+  assert.ok('work' in afterExternalPaused, 'external coordDb paused work must include work domain')
+  assert.ok('inbox' in afterExternalPaused, 'external coordDb paused work must propagate to inbox')
+  assert.ok(afterExternalPaused.work.paused.some(w => w.id === 'w-ext-paused'))
+
+  // An external write that does not change waiting/paused/delegations must not emit a spurious delta.
+  externalDb.createWork({
+    workId: 'w-ext-running',
+    botId: 'bot-1',
+    kind: 'task',
+    originKind: 'user',
+    title: 'External running work',
+    status: 'running',
+  })
+  const afterExternalNoop = await poll()
+  assert.equal(afterExternalNoop.liveDelta, undefined, 'external write without projection change must not emit spurious delta')
 })
 
 

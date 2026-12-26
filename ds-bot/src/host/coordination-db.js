@@ -6096,9 +6096,10 @@ export function openCoordinationDb({
   const dataVersionStmt = db.prepare('PRAGMA data_version')
   function changeVersion() {
     if (closed) return 0
-    return readonly
-      ? (dataVersionStmt.get()?.data_version ?? 0)
-      : (totalChangesStmt.get()?.n ?? 0)
+    const dataVersion = dataVersionStmt.get()?.data_version ?? 0
+    if (readonly) return dataVersion
+    const totalChanges = totalChangesStmt.get()?.n ?? 0
+    return `${dataVersion}:${totalChanges}`
   }
   function close() {
     if (closed) return
