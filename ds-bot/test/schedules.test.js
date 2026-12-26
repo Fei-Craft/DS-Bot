@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as realDelay } from 'node:timers/promises'
@@ -1517,7 +1517,11 @@ async function groupReminder(t) {
   const { ctx, home, call, rt } = setup({ schedule }, team, undefined, (context) => {
     context.workspaceRegistry = { archiveSession: async () => {} }
   })
-  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const contexts = [ctx]
+  t.after(async () => {
+    for (const context of contexts) await context.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
   await call('schedules', {})
   const sessionId = 'member-job'
   rt.state.bots.w1.tasks = [{ id: 'job', sessionId, roomId: 'g1', status: 'running', title: 'Group job', from: 'member-current', createdAt: 6 }]
@@ -1525,7 +1529,12 @@ async function groupReminder(t) {
   const task = { id: 'p', sessionId }
   schedule.tasks.set(task.id, { record: { id: task.id, kind: 'daily', title: 'Reminder', prompt: 'x', scheduledAt: '2030-01-01T09:00:00.000Z' }, target: { kind: 'session', sessionId }, status: 'paused' })
   schedule.touch(task.id)
-  return { ctx, schedule, call, rt, task }
+  const reopen = archiveSession => {
+    const next = setup({ schedule }, TEAM, home, context => { context.workspaceRegistry = { archiveSession } })
+    contexts.push(next.ctx)
+    return next
+  }
+  return { ctx, home, schedule, call, rt, task, reopen }
 }
 
 test('a stale part move cannot overwrite a concurrent group reminder resume', async (t) => {
@@ -1576,6 +1585,7 @@ test('a pending group archive keeps only past ownership until a retry succeeds',
   archive.resolve()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(rt.pastOwners.has('member-current'), false)
+  await rt.save()
 })
 
 test('a failed group archive does not strand an active reminder', async (t) => {
@@ -1595,6 +1605,100 @@ test('a failed group archive does not strand an active reminder', async (t) => {
   const paused = await call('schedule-pause', { ...handle, active: false })
   const deleted = await call('schedule-delete', handle)
   assert.deepEqual([view.value.tasks.map(item => item.id), paused.ok, deleted.ok, schedule.tasks.has(task.id)], [['p'], true, true, false])
+})
+
+async function failedRemoval(t, encrypt = false) {
+  const rig = await groupReminder(t)
+  const { ctx, call, task } = rig
+  assert.equal((await call('schedule-pause', { ...task, active: true })).ok, true)
+  if (encrypt) {
+    assert.equal((await call('secret-set', { name: 'TEST', purpose: 'fixture', value: 'synthetic-value', scope: 'all' })).ok, true)
+    assert.equal((await call('secret-encrypt', { passphrase: 'synthetic-passphrase' })).ok, true)
+  }
+  ctx.workspaceRegistry.archiveSession = async () => { throw Object.assign(new Error('archive failed'), { code: 'EIO' }) }
+  const removed = await call('update-room', { id: 'g1', members: ['m1', 'b2'] })
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  assert.deepEqual((await call('schedules', {})).value.tasks.map(item => item.id), ['p'])
+  return rig
+}
+
+test('an unarchived removed group member reminder remains manageable after runtime restart', async (t) => {
+  const { ctx, schedule, task, reopen } = await failedRemoval(t)
+  await ctx.dispose()
+  const restarted = reopen(async () => { throw new Error('EIO') })
+  const view = await restarted.call('schedules', {})
+  const handle = { id: task.id, sessionId: 'member-current' }
+  const paused = await restarted.call('schedule-pause', { ...handle, active: false })
+  const deleted = await restarted.call('schedule-delete', handle)
+  assert.deepEqual([view.value.tasks.map(item => item.id), paused.ok, deleted.ok, schedule.tasks.has(task.id)], [['p'], true, true, false])
+})
+
+test('a locked vault still masks a pending member after restart without restoring a live session', async (t) => {
+  const { ctx, reopen } = await failedRemoval(t, true)
+  await ctx.dispose()
+  const { rt, call } = reopen(async () => { throw new Error('EIO') })
+  const task = (await call('schedules', {})).value.tasks[0]
+  assert.equal(task.title, '[hidden until vault unlocks]')
+  assert.equal(task.canEdit, false)
+  assert.equal(rt.isBotSession('member-current'), false)
+  assert.equal(rt.hasGroupVaultHistory('w1'), true)
+  const room = (await call('state', {})).value.rooms.find(item => item.id === 'g1')
+  assert.equal(Object.hasOwn(room, 'pendingMemberArchives'), false)
+  assert.ok(!room.parts.includes('member-current'))
+})
+
+test('a reader defers archive until lock takeover and persists successful cleanup', async (t) => {
+  const { ctx, home, reopen } = await failedRemoval(t)
+  await ctx.dispose()
+  const lock = join(home, 'state.lock')
+  writeFileSync(lock, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other-host' }))
+  const stopped = []
+  const reader = reopen(async (id, opts) => { if (opts.stopActivity) stopped.push(id) })
+  await reader.call('schedules', {})
+  assert.deepEqual(stopped, [])
+  assert.deepEqual(reader.rt.pastOwners.get('member-current'), { botId: 'w1', roomId: 'g1' })
+  assert.match(reader.rt.readOnly(), /another dsh/)
+  rmSync(lock)
+  await reader.call('state', {})
+  await reader.rt.save()
+  assert.deepEqual(stopped, ['member-current'])
+  assert.equal(reader.rt.pastOwners.has('member-current'), false)
+  assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms.g1.pendingMemberArchives, undefined)
+})
+
+test('deleting the group waits for a pending member archive and can retry after failure', async (t) => {
+  const { ctx, reopen } = await failedRemoval(t)
+  await ctx.dispose()
+  let fail = true
+  const stopped = []
+  const { call, rt } = reopen(async (id, opts) => {
+    if (id !== 'member-current') return
+    if (fail) throw new Error('EIO')
+    if (opts.stopActivity) stopped.push(id)
+  })
+  assert.equal((await call('delete-room', { id: 'g1' })).ok, false)
+  assert.ok(rt.roomOf('g1'))
+  fail = false
+  const result = await call('delete-room', { id: 'g1' })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.ok(stopped.includes('member-current'))
+  assert.equal(rt.pastOwners.has('member-current'), false)
+  assert.equal(rt.roomOf('g1'), undefined)
+})
+
+test('a stale pending archive cannot take over an active session on restart', async (t) => {
+  const { ctx, home, reopen } = await failedRemoval(t)
+  await ctx.dispose()
+  const file = join(home, 'state.json')
+  const state = JSON.parse(readFileSync(file, 'utf8'))
+  state.rooms.g1.sessions.b2 = 'member-current'
+  writeFileSync(file, JSON.stringify(state))
+  const stopped = []
+  const { rt, call } = reopen(async id => { stopped.push(id) })
+  await call('schedules', {})
+  assert.deepEqual(stopped, [])
+  assert.deepEqual(rt.groupOwners.get('member-current'), { botId: 'b2', roomId: 'g1' })
+  assert.equal(rt.pastOwners.has('member-current'), false)
 })
 
 test('resuming a group job reminder returns it to the member chat and keeps the old handle valid', async (t) => {
