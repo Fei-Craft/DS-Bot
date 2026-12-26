@@ -12,6 +12,7 @@ import {
   install as installAccountVault,
   normalizeOriginEntry,
   originMatchesAccount,
+  siteKeyOfOrigin,
 } from '../src/host/account-vault.js'
 import { generateTotp } from '../src/host/totp.js'
 import { PASSPHRASE_ENV, PASSPHRASE_FILE_ENV } from '../src/host/secrets-crypto.js'
@@ -215,7 +216,18 @@ test('origin normalization and Layer-1 matching strictly enforce host/scheme bou
   assert.equal(originMatchesAccount('null', ['github.com']), false)
   assert.equal(originMatchesAccount('http://127.0.0.1:4321', ['http://127.0.0.1:4321']), true)
   assert.equal(originMatchesAccount('http://127.0.0.1:9999', ['http://127.0.0.1:4321']), false)
-  assert.equal(originMatchesAccount('http://localhost:3000', ['localhost']), true)
+  // Bare loopback bindings require default port; non-default ports must be explicitly bound.
+  assert.equal(originMatchesAccount('http://localhost', ['localhost']), true)
+  assert.equal(originMatchesAccount('http://localhost:3000', ['localhost']), false)
+  assert.equal(originMatchesAccount('http://localhost:3000', ['localhost:3000']), true)
+  assert.equal(originMatchesAccount('http://localhost:3000', ['http://localhost:3000']), true)
+
+  // siteKeyOfOrigin preserves explicit http:// scheme so HTTPS rules never auto-approve HTTP.
+  assert.equal(siteKeyOfOrigin('https://example.com'), 'example.com')
+  assert.equal(siteKeyOfOrigin('https://example.com:8443'), 'example.com:8443')
+  assert.equal(siteKeyOfOrigin('http://example.com'), 'http://example.com')
+  assert.equal(siteKeyOfOrigin('http://example.com:8080'), 'http://example.com:8080')
+  assert.notEqual(siteKeyOfOrigin('http://example.com'), siteKeyOfOrigin('https://example.com'))
 })
 
 test('install registers 0 new systemPrompt sections and unified account CRUD + derivation tree works', async (t) => {
@@ -305,10 +317,20 @@ test('install registers 0 new systemPrompt sections and unified account CRUD + d
   assert.equal(revealedRecovery.ok, true)
   assert.deepEqual(revealedRecovery.value.recoveryCodes, ['ABCD-1111', 'EFGH-2222'])
 
-  // Remote reveal is strictly refused.
-  const remoteReveal = await bench.callVault('vault-account-reveal', { id: mail.value.account.id, field: 'password' }, { remote: true })
-  assert.equal(remoteReveal.ok, false)
-  assert.equal(remoteReveal.error.code, 'bot/refused')
+  // All 7 computer-only vault routes strictly refuse remote callers.
+  for (const [ep, payload] of [
+    ['vault-accounts-list', {}],
+    ['vault-account-create', { origins: ['r.example.com'], identifier: 'u' }],
+    ['vault-account-update', { id: mail.value.account.id, label: 'Remote' }],
+    ['vault-account-delete', { id: mail.value.account.id }],
+    ['vault-account-reveal', { id: mail.value.account.id, field: 'password' }],
+    ['vault-account-generate-password', { length: 16 }],
+    ['vault-signup-rule-delete', { id: 'rule_any' }],
+  ]) {
+    const res = await bench.callVault(ep, payload, { remote: true })
+    assert.equal(res.ok, false, `${ep} must reject remote=true`)
+    assert.equal(res.error.code, 'bot/refused', `${ep} must return bot/refused`)
+  }
 
   // vaultAccountsForOrigin returns OAuth chain parent metadata and zero secrets.
   const hints = await bench.rt.vaultAccountsForOrigin('b2', 'https://vercel.com/login')
@@ -352,11 +374,17 @@ test('redactor and containsVaultPlaintext cover passwords, passwordHistory, totp
   assert.equal(created.ok, true)
   assert.equal((await bench.callVault('vault-account-update', { id: created.value.account.id, password: pwNew })).ok, true)
 
-  // Global redactor masks current password, historical password, TOTP seed (upper & lower), and recovery code.
+  // Global redactor masks current password, historical password, TOTP seed (raw + 4-char grouped/hyphenated, upper & lower), and recovery code.
   assert.equal(bench.rt.redactSecrets(`pw=${pwNew}`), 'pw=[secret:VAULT_PASSWORD]')
   assert.equal(bench.rt.redactSecrets(`old=${pwOld}`), 'old=[secret:VAULT_PASSWORD]')
   assert.equal(bench.rt.redactSecrets(`seed=${totpSecret}`), 'seed=[secret:VAULT_TOTP_SECRET]')
   assert.equal(bench.rt.redactSecrets(`seed=${totpSecret.toLowerCase()}`), 'seed=[secret:VAULT_TOTP_SECRET]')
+  const groupedSpace = ['JBSW', 'Y3DP', 'EHPK', '3PXP'].join(' ')
+  const groupedHyphen = ['JBSW', 'Y3DP', 'EHPK', '3PXP'].join('-')
+  assert.equal(bench.rt.redactSecrets(`setup ${groupedSpace}`), 'setup [secret:VAULT_TOTP_SECRET]')
+  assert.equal(bench.rt.redactSecrets(`setup ${groupedSpace.toLowerCase()}`), 'setup [secret:VAULT_TOTP_SECRET]')
+  assert.equal(bench.rt.redactSecrets(`setup ${groupedHyphen}`), 'setup [secret:VAULT_TOTP_SECRET]')
+  assert.equal(bench.rt.redactSecrets(`setup ${groupedHyphen.toLowerCase()}`), 'setup [secret:VAULT_TOTP_SECRET]')
   assert.equal(bench.rt.redactSecrets(`rec=${recCode}`), 'rec=[secret:VAULT_RECOVERY]')
 
   // Live 6-digit TOTP code MUST NOT be added to global redactor()!
@@ -430,6 +458,37 @@ test('4-state signup approval policy works for allow-once, always-allow, deny-on
   assert.match(thirdPrep, /Prepared pending signup account acct_/)
   assert.deepEqual(bench.rt.vaultSignupAsksView(), {})
 
+  // HTTPS-to-HTTP scheme boundary: always-allow for HTTPS `alpha.example.com` MUST NOT auto-approve `http://alpha.example.com` in prepare or update!
+  const httpPrep = bench.tool({ action: 'prepare', origins: ['http://alpha.example.com'] }, 'b2')
+  const httpAsk = await waitForSignupAsk(bench.rt)
+  assert.equal(httpAsk.site, 'http://alpha.example.com')
+  // Remote callers CAN answer one-time deny-once / allow-once on signup cards (only always-* is refused).
+  assert.equal((await bench.callVault('vault-signup-answer', { id: httpAsk.id, choice: 'deny-once' }, { remote: true })).ok, true)
+  assert.match(await httpPrep, /denied/i)
+
+  const httpUpdate = bench.tool({ action: 'update', accountId: acct1Id, origins: ['alpha.example.com', 'http://alpha.example.com'] }, 'b2')
+  const httpUpdateAsk = await waitForSignupAsk(bench.rt)
+  assert.equal(httpUpdateAsk.site, 'http://alpha.example.com')
+  assert.equal((await bench.callVault('vault-signup-answer', { id: httpUpdateAsk.id, choice: 'deny-once' })).ok, true)
+  assert.match(await httpUpdate, /denied/i)
+
+  // TOCTOU guard in action='update': if an origin is removed concurrently while update waits on approval
+  // for another origin, re-adding the concurrently removed origin must be refused inside mutateVault.
+  assert.equal((await bench.callVault('vault-account-update', { id: acct1Id, origins: ['alpha.example.com', 'beta.example.com'] })).ok, true)
+  const racedUpdate = bench.tool({
+    action: 'update',
+    accountId: acct1Id,
+    origins: ['alpha.example.com', 'beta.example.com', 'gamma.example.com'],
+  }, 'b2')
+  const gammaAsk = await waitForSignupAsk(bench.rt)
+  assert.equal(gammaAsk.site, 'gamma.example.com')
+  // Concurrently remove beta.example.com before answering gamma's prompt.
+  assert.equal((await bench.callVault('vault-account-update', { id: acct1Id, origins: ['alpha.example.com'] })).ok, true)
+  assert.equal((await bench.callVault('vault-signup-answer', { id: gammaAsk.id, choice: 'allow-once' })).ok, true)
+  const racedUpdateRes = await racedUpdate
+  assert.match(racedUpdateRes, /not authorized/i)
+  assert.deepEqual((await bench.callVault('vault-accounts-list')).value.accounts.find(a => a.id === acct1Id).origins, ['alpha.example.com'])
+
   // Multi-origin defense: always-allow on alpha.example.com must NOT auto-allow adding evil.example.com!
   const multiPrep = bench.tool({ action: 'prepare', origins: ['alpha.example.com', 'evil.example.com'] }, 'b2')
   const multiAsk = await waitForSignupAsk(bench.rt)
@@ -492,12 +551,19 @@ test('capture_totp and capture_recovery bridge Worker -> Host storage without ev
     return {
       ok: true,
       otpauthUri: `otpauth://totp/WorkSite:bot?secret=${totpSeed}&issuer=WorkSite&digits=6&period=30`,
+      pageOrigin: 'https://work.example.com',
+      frameOrigin: 'https://work.example.com',
       source: 'qr',
     }
   }
   bench.rt.browserCaptureRecovery = async (botId) => {
     assert.equal(botId, 'b2')
-    return { ok: true, codes: [rec1, rec2] }
+    return {
+      ok: true,
+      codes: [rec1, rec2],
+      pageOrigin: 'https://work.example.com',
+      frameOrigin: 'https://work.example.com',
+    }
   }
 
   const totpOut = await bench.tool({ action: 'capture_totp', accountId, ref: 'e42' }, 'b2')
@@ -575,6 +641,35 @@ test('capture_totp and capture_recovery reject mismatched frameOrigin and enforc
   const accountId = userAcc.value.account.id
   const b32Attacker = ['ORSXG5A', 'ON2XEZL', 'UNFXGOI'].join('')
   const b32Legit = ['JBSWY3DP', 'EHPK3PXP'].join('')
+
+  // 0) Fail-closed: missing pageOrigin or missing frameOrigin MUST be rejected for both capture_totp and capture_recovery.
+  bench.rt.browserCaptureTotp = async () => ({
+    ok: true,
+    otpauthUri: `otpauth://totp/Secure:alice?secret=${b32Attacker}`,
+    source: 'qr',
+  })
+  assert.match(await bench.tool({ action: 'capture_totp', accountId }, 'b2'), /page origin does not match/i)
+
+  bench.rt.browserCaptureTotp = async () => ({
+    ok: true,
+    otpauthUri: `otpauth://totp/Secure:alice?secret=${b32Attacker}`,
+    pageOrigin: 'https://secure.example.com',
+    source: 'qr',
+  })
+  assert.match(await bench.tool({ action: 'capture_totp', accountId }, 'b2'), /frame origin does not match/i)
+
+  bench.rt.browserCaptureRecovery = async () => ({
+    ok: true,
+    codes: ['MISS-1111'],
+  })
+  assert.match(await bench.tool({ action: 'capture_recovery', accountId }, 'b2'), /page origin does not match/i)
+
+  bench.rt.browserCaptureRecovery = async () => ({
+    ok: true,
+    codes: ['MISS-2222'],
+    pageOrigin: 'https://secure.example.com',
+  })
+  assert.match(await bench.tool({ action: 'capture_recovery', accountId }, 'b2'), /frame origin does not match/i)
 
   // 1) Cross-origin iframe frameOrigin is rejected for both capture_totp and capture_recovery.
   bench.rt.browserCaptureTotp = async () => ({

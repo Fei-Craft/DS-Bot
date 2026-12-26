@@ -356,6 +356,22 @@ function matchesAllTags(entry, wantedTags) {
   return wantedTags.every(tag => have.has(tag))
 }
 
+function mergeBoundedList(primaryItems, secondaryItems) {
+  const seen = new Set()
+  const merged = []
+  for (const raw of [...primaryItems, ...secondaryItems]) {
+    if (typeof raw !== 'string') continue
+    const cleaned = raw.replace(/\s+/g, ' ').trim()
+    if (cleaned === '') continue
+    const fold = cleaned.toLowerCase()
+    if (seen.has(fold)) continue
+    seen.add(fold)
+    merged.push(cleaned)
+    if (merged.length >= LIST_MAX_ITEMS) break
+  }
+  return merged
+}
+
 function namespaceCounts(entries) {
   const counts = Object.fromEntries(ALLOWED_NAMESPACES.map(ns => [ns, 0]))
   let total = 0
@@ -1196,7 +1212,7 @@ export function install(rt) {
           let nextValue = target.value
           let nextKind = target.kind
           if (target.kind === 'list' && aliasSnap.kind === 'list') {
-            nextValue = normalizeProfileValue([...target.value, ...aliasSnap.value], 'list', canonical).value
+            nextValue = normalizeProfileValue(mergeBoundedList(target.value, aliasSnap.value), 'list', canonical).value
           } else if ((aliasSnap.updatedAt ?? 0) > (target.updatedAt ?? 0)) {
             nextValue = aliasSnap.value
             nextKind = aliasSnap.kind
@@ -1250,18 +1266,28 @@ export function install(rt) {
 
   // ---------------------------------------------------------------------------
   // Private Bot explicit-write approval card (matches `privacy.js`'s `approve()`).
-  async function approvePrivateBotWrite(exec, bot, { action, key, value, currentValue, until, reason }) {
+  async function approvePrivateBotWrite(exec, bot, { action, key, value, currentValue, tags, tagsCleared = false, until, reason }) {
     if (exec.signal?.aborted) throw invalid('The approval was cancelled, so User Profile was not changed.', 'user-profile/cancelled')
     const approval = ctx.get?.('approval')
     if (approval === undefined || exec.agent?.session === undefined) {
       throw invalid('A private Bot needs user approval before modifying the global User Profile, and approval is unavailable here.', 'user-profile/denied')
     }
+    const tagsEn = Array.isArray(tags) && tags.length > 0
+      ? `\nTags: ${tags.join(', ')}`
+      : tagsCleared
+        ? '\nTags: (clear existing tags)'
+        : ''
+    const tagsZh = Array.isArray(tags) && tags.length > 0
+      ? `\n标签：${tags.join(', ')}`
+      : tagsCleared
+        ? '\n标签：（清空原有标签）'
+        : ''
     const en = action === 'delete'
       ? `Private Bot ${bot.name} wants to delete a global User Profile entry:\n${key} = ${formatProfileValue(currentValue)}${reason ? `\nReason: ${reason}` : ''}`
-      : `Private Bot ${bot.name} wants to write to your global User Profile:\n${key} = ${formatProfileValue(value)}${until ? ` (until ${until})` : ''}${reason ? `\nReason: ${reason}` : ''}`
+      : `Private Bot ${bot.name} wants to write to your global User Profile:\n${key} = ${formatProfileValue(value)}${until ? ` (until ${until})` : ''}${tagsEn}${reason ? `\nReason: ${reason}` : ''}`
     const zh = action === 'delete'
       ? `隐私 Bot「${bot.name}」请求删除全局用户画像条目：\n${key} = ${formatProfileValue(currentValue)}${reason ? `\n原因：${reason}` : ''}`
-      : `隐私 Bot「${bot.name}」请求写入全局用户画像：\n${key} = ${formatProfileValue(value)}${until ? `（有效期至 ${until}）` : ''}${reason ? `\n原因：${reason}` : ''}`
+      : `隐私 Bot「${bot.name}」请求写入全局用户画像：\n${key} = ${formatProfileValue(value)}${until ? `（有效期至 ${until}）` : ''}${tagsZh}${reason ? `\n原因：${reason}` : ''}`
     const outcome = await (rt.requestActionApproval ?? (request => approval.request(request)))({
       agent: exec.agent,
       toolName: 'user_profile',
@@ -1274,7 +1300,13 @@ export function install(rt) {
       kind: 'privacy',
       action,
       key,
-      ...(action === 'set' ? { value } : {}),
+      ...(action === 'set'
+        ? {
+            value,
+            ...(tags !== undefined ? { tags } : {}),
+            ...(tagsCleared ? { tagsCleared: true } : {}),
+          }
+        : {}),
       arguments: exec.arguments,
     })
     if (outcome === 'allowed-once') return
@@ -1406,7 +1438,12 @@ export function install(rt) {
         }
         const until = normalizeUntil(args.until, existing?.until ?? null)
         if (rt.isPrivate?.(bot.id) === true) {
-          await approvePrivateBotWrite(exec, bot, { action: 'set', key, value, until, reason })
+          const tagsCleared = args.tags !== undefined
+            && Array.isArray(tags)
+            && tags.length === 0
+            && Array.isArray(existing?.tags)
+            && existing.tags.length > 0
+          await approvePrivateBotWrite(exec, bot, { action: 'set', key, value, tags, tagsCleared, until, reason })
         }
         const source = await sourceLabelFor(sessionId, roomId)
         const { entry } = await setEntry({
@@ -1478,10 +1515,16 @@ export function install(rt) {
 }
 
 export function userProfileRoutes(rt) {
+  const assertLocal = (remote) => {
+    if (remote === true) {
+      throw invalid('User Profile is managed on the computer.', 'bot/refused')
+    }
+  }
   return {
     'user-profile-list': {
       readOnly: true,
-      handler: async ({ body }) => {
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
         await rt.load()
         return await rt.userProfile.list({
           prefix: body?.prefix,
@@ -1494,7 +1537,8 @@ export function userProfileRoutes(rt) {
     },
     'user-profile-set': {
       readOnly: false,
-      handler: async ({ body }) => {
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
         await rt.load()
         return await rt.userProfile.set({
           key: body?.key,
@@ -1510,7 +1554,8 @@ export function userProfileRoutes(rt) {
     },
     'user-profile-delete': {
       readOnly: false,
-      handler: async ({ body }) => {
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
         await rt.load()
         return await rt.userProfile.remove({
           key: body?.key,
@@ -1520,7 +1565,8 @@ export function userProfileRoutes(rt) {
     },
     'user-profile-history': {
       readOnly: true,
-      handler: async ({ body }) => {
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
         await rt.load()
         return await rt.userProfile.history({
           limit: body?.limit,
@@ -1530,7 +1576,8 @@ export function userProfileRoutes(rt) {
     },
     'user-profile-undo': {
       readOnly: false,
-      handler: async ({ body }) => {
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
         await rt.load()
         return await rt.userProfile.undo(body?.journalId)
       },

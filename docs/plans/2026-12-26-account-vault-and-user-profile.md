@@ -44,7 +44,7 @@
 
 ### 4. 五层浏览器纵深安全防线
 
-1. **Origin + Frame 强校验**：盲填前同时核验顶层页面与目标元素所在 Frame 的 `origin` 均命中 `account.origins`，拒绝 `data:`、非 HTTP(S) 与跨域钓鱼 `iframe`，校验通过后 Host 才解析单次值。
+1. **Origin + Frame 强校验**：盲填与捕获前同时核验顶层页面与目标元素所在 Frame 及其祖先链的 `origin` 均命中 `account.origins`，拒绝 `data:`、非 HTTP(S)、沙箱 opaque origin 与跨域钓鱼 `iframe`，校验通过后 Host 才解析单次值；裸环回主机绑定（`localhost` / `127.0.0.1` / `[::1]`）仅匹配默认端口，匹配非默认端口须显式绑定端口（如 `localhost:3000` 或 `http://localhost:3000`）。
 2. **DOM 语义校验**：`field === "password"` 仅允许原生 `<input type="password">` 或显式 `autocomplete="current-password" | "new-password"` 的 `<input>`，硬拒绝普通文本框、`<textarea>` 与 `contenteditable`。
 3. **文本 + 视觉双脱敏**：文本经 `redactor()` 脱敏；一旦页面发生过密码盲填，`browser_screenshot` 在截屏前对密码框施加临时 CSS 遮罩/模糊，防止“点显示密码眼睛再截屏”的侧信道窃取。
 4. **Worker 与脚本隔离**：不向 Browser Worker 全量同步保管箱；单次 IPC 瞬时下发、零缓存、零日志；`browser_exec` QuickJS 沙箱无法读取密码框 `.value`。
@@ -61,7 +61,7 @@
   - 后台空闲复盘 `memory-review.js`（仅消费 `trust === 'owner'` 行，零主对话 token）携带规范 Key 字典并顺带输出 `profilePatches`；
   - 定期整理 `memory-tidy.js` 归一化同义 Key 并退场已过 `until` 的条目；
   - **隐私 Bot 单向边界**：隐私 Bot 可读全局用户画像，空闲复盘绝不自动写入；显式 `set`/`delete` 必须走人工审批卡展示待公开键值，批准后才落盘；
-  - **反密钥硬门禁**：任何写入落盘前同时校验 `looksSecret()` 与 `rt.containsVaultPlaintext()`，命中即硬拒绝。
+  - **反密钥硬门禁**：任何写入落盘前同时校验 `looksSecret()`、`otpauth://` URI 与敏感键名规则，以及 `rt.containsVaultPlaintext()`（保管箱加密锁定期间内存中无明文，自动回退至上述静态启发式检查），命中即硬拒绝。
 - **自动召回与 `always` 硬上限**：用户画像 BM25 命中接入既有 `MEMORY_RECALL_SOURCE` 自动召回（未命中 = 0 token）；仅极少数 `always: true` 条目（硬上限 **5 条 / 300 字符**）并入既有段首 `OWN_MEMORY_SOURCE` 快照。
 
 ### 6. 设置页与卡片交互落位
@@ -84,6 +84,7 @@
 ## 已知限制
 
 - 与既有 `secrets.json` 威胁模型一致：运行中的 Host 进程内存持有解锁后的凭据，静态加密防磁盘/备份泄露，不防已被入侵的本机同用户进程。
+- 当静态加密的保管箱处于锁定状态时，Host 内存中不持有已解密凭据，`containsVaultPlaintext()` 仅做无状态回退，此时用户画像写入仍由静态 `looksSecret()`、`otpauth://` 与敏感键名门禁保护。
 - 部分站点采用非标准自定义组件替代原生 `<input type="password">`，无法明确识别密码输入时安全拒绝盲填并交由用户接管。
 - 被反爬混淆的非常规 Canvas 二维码若本地解码失败，需回退到页面的手动密钥文本节点捕获或设置页手动录入。
 - 用户画像自动召回基于词法 BM25，深层同义词依赖规范命名空间、标签与按需 `user_profile` 查询补足。

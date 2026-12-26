@@ -117,13 +117,13 @@ function start({
   }
 
   const routes = userProfileRoutes(rt)
-  const callRoute = async (endpoint, body = {}) => {
+  const callRoute = async (endpoint, body = {}, opts = {}) => {
     const spec = routes[endpoint]
     assert.ok(spec, `missing route ${endpoint}`)
     if (rt.readOnly?.() !== undefined && spec.readOnly !== true) {
       throw Object.assign(new Error('read-only'), { code: 'bot/read-only' })
     }
-    return await spec.handler({ body })
+    return await spec.handler({ body, ...opts })
   }
 
   const tool = (args, sessionId = 'b2', extraExec = {}) => {
@@ -482,23 +482,40 @@ test('Private Bot one-way boundary: can read, requires approval card on explicit
   )
   assert.equal(actionApprovals.length, 0)
 
-  // Explicit set when user REJECTS -> approval card shown with exact key/value, no write occurs
+  // Explicit set when user REJECTS -> approval card shown with exact key/value/tags, no write occurs
   decision = 'rejected'
   await assert.rejects(
-    () => tool({ action: 'set', key: 'interests.tea', value: 'Longjing green tea', reason: 'User mentioned liking it' }, 'p1'),
+    () => tool({ action: 'set', key: 'interests.tea', value: 'Longjing green tea', tags: ['drink', 'favorite'], reason: 'User mentioned liking it' }, 'p1'),
     err => err.code === 'user-profile/denied',
   )
   assert.equal(actionApprovals.length, 1)
   assert.equal(actionApprovals[0].req.privacy, true)
   assert.equal(actionApprovals[0].evidence.kind, 'privacy')
   assert.match(actionApprovals[0].req.reason, /interests\.tea = Longjing green tea/)
+  assert.match(actionApprovals[0].req.reason, /Tags: drink, favorite/)
   assert.match(actionApprovals[0].req.displayReason.zh, /interests\.tea = Longjing green tea/)
+  assert.match(actionApprovals[0].req.displayReason.zh, /标签：drink, favorite/)
+  assert.deepEqual(actionApprovals[0].evidence.tags, ['drink', 'favorite'])
   assert.equal(readJson('profile.json').entries['interests.tea'], undefined)
 
-  // Explicit set when user ALLOWS -> writes cleanly
+  // Explicit set when user ALLOWS -> writes cleanly (including tags)
   decision = 'allowed-once'
-  await tool({ action: 'set', key: 'interests.tea', value: 'Longjing green tea' }, 'p1')
+  await tool({ action: 'set', key: 'interests.tea', value: 'Longjing green tea', tags: ['drink', 'favorite'] }, 'p1')
   assert.equal(readJson('profile.json').entries['interests.tea'].value, 'Longjing green tea')
+  assert.deepEqual(readJson('profile.json').entries['interests.tea'].tags, ['drink', 'favorite'])
+
+  // Explicit set clearing existing tags via tags: [] surfaces cleared-tags notice in en, zh, and evidence
+  decision = 'rejected'
+  await assert.rejects(
+    () => tool({ action: 'set', key: 'interests.tea', value: 'Longjing green tea', tags: [] }, 'p1'),
+    err => err.code === 'user-profile/denied',
+  )
+  const clearApproval = actionApprovals.at(-1)
+  assert.match(clearApproval.req.reason, /Tags: \(clear existing tags\)/)
+  assert.match(clearApproval.req.displayReason.zh, /标签：（清空原有标签）/)
+  assert.deepEqual(clearApproval.evidence.tags, [])
+  assert.equal(clearApproval.evidence.tagsCleared, true)
+  assert.deepEqual(readJson('profile.json').entries['interests.tea'].tags, ['drink', 'favorite'])
 
   // Explicit delete requires approval card too
   decision = 'rejected'
@@ -724,4 +741,59 @@ test('scheduled check scripts can read user_profile but cannot set or delete', a
     err => err.code === 'user-profile/denied' && /read-only/i.test(err.message),
   )
   assert.equal(readJson('profile.json').entries['identity.language'].value, 'zh-CN')
+})
+
+test('userProfileTidy caps oversized list merges to 30 items without aborting expired retirements', async (t) => {
+  const { callRoute, rt, readJson, readJsonl, stop } = start()
+  t.after(() => stop())
+
+  const canonicalItems = Array.from({ length: 20 }, (_, i) => `TargetTool-${i + 1}`)
+  // Include 5 case-insensitive duplicates of canonicalItems + 20 new distinct items -> 40 unique combined (> 30 cap)
+  const aliasItems = [
+    ...Array.from({ length: 5 }, (_, i) => `targettool-${i + 1}`),
+    ...Array.from({ length: 20 }, (_, i) => `AliasTool-${i + 1}`),
+  ]
+  await callRoute('user-profile-set', { key: 'context.expired_trip', value: 'Old trip', until: '2020-01-01' })
+  await callRoute('user-profile-set', { key: 'work.primary_stack', value: canonicalItems, kind: 'list' })
+  await callRoute('user-profile-set', { key: 'work.tech_stack', value: aliasItems, kind: 'list' })
+
+  const res = await rt.tidyMemoryNow('user-profile')
+  assert.deepEqual(res, { expired: 1, merged: 1 })
+
+  const disk = readJson('profile.json')
+  assert.equal(disk.entries['context.expired_trip'], undefined)
+  assert.equal(disk.entries['work.tech_stack'], undefined)
+  assert.equal(disk.entries['work.primary_stack'].value.length, 30)
+  // All 20 canonical items preserved in order, followed by first 10 deduplicated alias items
+  assert.deepEqual(disk.entries['work.primary_stack'].value.slice(0, 20), canonicalItems)
+  assert.deepEqual(
+    disk.entries['work.primary_stack'].value.slice(20),
+    Array.from({ length: 10 }, (_, i) => `AliasTool-${i + 1}`),
+  )
+  const retired = readJsonl('retired.jsonl')
+  assert.ok(retired.some(row => row.key === 'context.expired_trip' && row.why === 'expired'))
+  assert.ok(retired.some(row => row.key === 'work.tech_stack' && row.why === 'merged' && row.into === 'work.primary_stack'))
+})
+
+test('userProfileRoutes refuse remote === true on all 5 computer-only endpoints', async (t) => {
+  const { callRoute, stop } = start()
+  t.after(() => stop())
+
+  await callRoute('user-profile-set', { key: 'identity.language', value: 'zh-CN' })
+  const history = await callRoute('user-profile-history', {})
+  const journalId = history.entries[0].id
+
+  for (const [endpoint, body] of [
+    ['user-profile-list', {}],
+    ['user-profile-set', { key: 'identity.name', value: 'Remote' }],
+    ['user-profile-delete', { key: 'identity.language' }],
+    ['user-profile-history', {}],
+    ['user-profile-undo', { journalId }],
+  ]) {
+    await assert.rejects(
+      () => callRoute(endpoint, body, { remote: true }),
+      err => err.code === 'bot/refused' && /managed on the computer/i.test(err.message),
+      `expected remote refusal for ${endpoint}`,
+    )
+  }
 })

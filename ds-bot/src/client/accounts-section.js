@@ -882,7 +882,7 @@ function AccountRow({
   ].filter(Boolean)
   const hasPassword = account.hasPassword === true || (account.hasPassword === undefined && account.authMethod !== 'oauth')
   const hasRecovery = account.hasRecoveryCodes === true || (account.recoveryCodesCount ?? 0) > 0
-  const hasHistory = account.hasPasswordHistory === true || (account.passwordHistoryCount ?? 0) > 0 || hasPassword
+  const hasHistory = account.hasPasswordHistory === true || (account.passwordHistoryCount ?? 0) > 0
   const isDisabled = account.status === 'disabled'
   const isPending = account.status === 'pending_signup'
 

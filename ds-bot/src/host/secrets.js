@@ -491,9 +491,20 @@ export function install(rt) {
       }
       if (typeof creds.totp?.secret === 'string' && creds.totp.secret.length >= MIN_VALUE) {
         const secret = creds.totp.secret
-        out.push({ name: 'VAULT_TOTP_SECRET', value: secret })
-        const lower = secret.toLowerCase()
-        if (lower !== secret) out.push({ name: 'VAULT_TOTP_SECRET', value: lower })
+        const addTotpVariant = (variant) => {
+          out.push({ name: 'VAULT_TOTP_SECRET', value: variant })
+          const lower = variant.toLowerCase()
+          if (lower !== variant) out.push({ name: 'VAULT_TOTP_SECRET', value: lower })
+        }
+        addTotpVariant(secret)
+        // Standard 2FA setup screens display Base32 seeds in 4-char space- or hyphen-grouped chunks.
+        if (secret.length >= WHOLE_VALUE) {
+          const groups = secret.match(/.{1,4}/g)
+          if (groups !== null && groups.length > 1) {
+            addTotpVariant(groups.join(' '))
+            addTotpVariant(groups.join('-'))
+          }
+        }
       }
       if (Array.isArray(creds.recoveryCodes)) {
         for (const code of creds.recoveryCodes) {

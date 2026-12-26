@@ -167,9 +167,9 @@ export function normalizeOrigins(raw, { required = true } = {}) {
 
 export function siteKeyOfOrigin(originEntry) {
   const normalized = normalizeOriginEntry(originEntry)
-  if (normalized.startsWith('http://') || normalized.startsWith('https://')) {
-    return new URL(normalized).host.toLowerCase()
-  }
+  // Keep explicit `http://` distinct so an HTTPS rule for `example.com` never auto-approves `http://example.com`.
+  if (normalized.startsWith('http://')) return normalized
+  if (normalized.startsWith('https://')) return new URL(normalized).host.toLowerCase()
   return normalized.toLowerCase()
 }
 
@@ -200,9 +200,10 @@ function parseCandidateOrigin(raw) {
  * Strict Layer-1 origin verification: matches a live browser `pageOrigin` or
  * `frameOrigin` against an account's `origins[]`.
  * - Rejects `data:`, `javascript:`, `file:`, `blob:`, `about:`, `null`, and invalid URLs.
- * - Bare host bindings require `https:` (except loopback `localhost`/`127.0.0.1`/`[::1]`)
- *   and exact hostname match (no implicit wildcard subdomains).
- * - Explicit `http://` or `https://host:port` bindings require exact origin equality.
+ * - Bare host bindings require `https:` (except loopback `localhost`/`127.0.0.1`/`[::1]`),
+ *   exact hostname match (no implicit wildcard subdomains), and default port (`port === ''`).
+ * - Non-default ports require an explicit port binding (`localhost:3000`, `http://localhost:3000`,
+ *   or `https://example.com:8443`).
  */
 export function originMatchesAccount(candidateOrigin, accountOrigins) {
   const candidate = parseCandidateOrigin(candidateOrigin)
@@ -224,7 +225,7 @@ export function originMatchesAccount(candidateOrigin, accountOrigins) {
       : /:\d+$/.test(bound)
     if (hasExplicitPort) {
       if (candidate.host === bound) return true
-    } else if (candidate.hostname === bound && (candidate.port === '' || loopback)) {
+    } else if (candidate.hostname === bound && candidate.port === '') {
       return true
     }
   }
@@ -1052,6 +1053,7 @@ export function install(rt) {
         }
         // Any newly added origin on an existing account must pass the 4-state policy so
         // prompt injection cannot expand an account's bound origins to an attacker site.
+        const authorizedAddedOrigins = new Set()
         if (nextOrigins !== undefined) {
           const existingSet = new Set(snapshot.origins)
           const addedOrigins = nextOrigins.filter(origin => !existingSet.has(origin))
@@ -1070,6 +1072,7 @@ export function install(rt) {
               signal: exec.signal,
             })
             if (!auth.allowed) return auth.reason
+            for (const origin of addedOrigins) authorizedAddedOrigins.add(origin)
           }
         }
         try {
@@ -1081,6 +1084,16 @@ export function install(rt) {
             const current = accounts[idx]
             if (current.owner !== 'agent') {
               throw codedError('bot/refused', 'Only the user can edit user-owned accounts in Settings → Secrets.')
+            }
+            // Re-verify inside the serialized mutation so a concurrent origin removal
+            // cannot be silently re-added without passing signup authorization.
+            if (nextOrigins !== undefined) {
+              const currentOriginSet = new Set(current.origins)
+              for (const origin of nextOrigins) {
+                if (!currentOriginSet.has(origin) && !authorizedAddedOrigins.has(origin)) {
+                  throw codedError('bot/refused', `Origin "${origin}" was not authorized for this account update.`)
+                }
+              }
             }
             let nextParent = current.parentAccountId ?? null
             if (args.parentAccountId !== undefined) {
@@ -1142,10 +1155,10 @@ export function install(rt) {
         if (!captured || captured.ok !== true) {
           return captured?.message || 'Could not find a TOTP QR code or setup key on the current page.'
         }
-        if (captured.pageOrigin !== undefined && !originMatchesAccount(captured.pageOrigin, existing.origins)) {
+        if (typeof captured.pageOrigin !== 'string' || !originMatchesAccount(captured.pageOrigin, existing.origins)) {
           return 'Current browser page origin does not match the origins bound to this account; refusing to bind TOTP.'
         }
-        if (captured.frameOrigin !== undefined && !originMatchesAccount(captured.frameOrigin, existing.origins)) {
+        if (typeof captured.frameOrigin !== 'string' || !originMatchesAccount(captured.frameOrigin, existing.origins)) {
           return 'Current browser frame origin does not match the origins bound to this account; refusing to bind TOTP.'
         }
         let totp
@@ -1167,10 +1180,10 @@ export function install(rt) {
             if (current.owner === 'user' && current.credentials?.totp?.secret) {
               throw codedError('bot/refused', 'This user-owned account already has TOTP configured. Only the user can replace it in Settings → Secrets.')
             }
-            if (captured.pageOrigin !== undefined && !originMatchesAccount(captured.pageOrigin, current.origins)) {
+            if (typeof captured.pageOrigin !== 'string' || !originMatchesAccount(captured.pageOrigin, current.origins)) {
               throw codedError('bot/refused', 'Current browser page origin does not match the origins bound to this account; refusing to bind TOTP.')
             }
-            if (captured.frameOrigin !== undefined && !originMatchesAccount(captured.frameOrigin, current.origins)) {
+            if (typeof captured.frameOrigin !== 'string' || !originMatchesAccount(captured.frameOrigin, current.origins)) {
               throw codedError('bot/refused', 'Current browser frame origin does not match the origins bound to this account; refusing to bind TOTP.')
             }
             const next = {
@@ -1218,10 +1231,10 @@ export function install(rt) {
         if (!captured || captured.ok !== true || !Array.isArray(captured.codes)) {
           return captured?.message || 'Could not find recovery codes on the current page.'
         }
-        if (captured.pageOrigin !== undefined && !originMatchesAccount(captured.pageOrigin, existing.origins)) {
+        if (typeof captured.pageOrigin !== 'string' || !originMatchesAccount(captured.pageOrigin, existing.origins)) {
           return 'Current browser page origin does not match the origins bound to this account; refusing to save recovery codes.'
         }
-        if (captured.frameOrigin !== undefined && !originMatchesAccount(captured.frameOrigin, existing.origins)) {
+        if (typeof captured.frameOrigin !== 'string' || !originMatchesAccount(captured.frameOrigin, existing.origins)) {
           return 'Current browser frame origin does not match the origins bound to this account; refusing to save recovery codes.'
         }
         let codes
@@ -1246,10 +1259,10 @@ export function install(rt) {
             if (current.owner === 'user' && Array.isArray(current.credentials?.recoveryCodes) && current.credentials.recoveryCodes.length > 0) {
               throw codedError('bot/refused', 'This user-owned account already has recovery codes stored. Only the user can replace them in Settings → Secrets.')
             }
-            if (captured.pageOrigin !== undefined && !originMatchesAccount(captured.pageOrigin, current.origins)) {
+            if (typeof captured.pageOrigin !== 'string' || !originMatchesAccount(captured.pageOrigin, current.origins)) {
               throw codedError('bot/refused', 'Current browser page origin does not match the origins bound to this account; refusing to save recovery codes.')
             }
-            if (captured.frameOrigin !== undefined && !originMatchesAccount(captured.frameOrigin, current.origins)) {
+            if (typeof captured.frameOrigin !== 'string' || !originMatchesAccount(captured.frameOrigin, current.origins)) {
               throw codedError('bot/refused', 'Current browser frame origin does not match the origins bound to this account; refusing to save recovery codes.')
             }
             const next = {
@@ -1581,35 +1594,51 @@ export function accountVaultRoutes(rt) {
     if (!ctrl) throw new Error('Account vault is not installed on this runtime.')
     return ctrl
   }
+  const assertLocal = (remote, message = 'Account Vault is managed locally on your computer.') => {
+    if (remote === true) throw codedError('bot/refused', message)
+  }
   return {
     'vault-accounts-list': {
       readOnly: true,
-      handler: async () => getController().listAccounts(),
+      handler: async ({ remote }) => {
+        assertLocal(remote)
+        return getController().listAccounts()
+      },
     },
     'vault-account-create': {
       readOnly: false,
-      handler: async ({ body }) => getController().createAccount(body ?? {}),
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
+        return getController().createAccount(body ?? {})
+      },
     },
     'vault-account-update': {
       readOnly: false,
-      handler: async ({ body }) => getController().updateAccount(body ?? {}),
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
+        return getController().updateAccount(body ?? {})
+      },
     },
     'vault-account-delete': {
       readOnly: false,
-      handler: async ({ body }) => getController().deleteAccount(body ?? {}),
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
+        return getController().deleteAccount(body ?? {})
+      },
     },
     'vault-account-reveal': {
       readOnly: true,
       handler: async ({ body, remote }) => {
-        if (remote === true) {
-          throw codedError('bot/refused', 'Account credentials can only be revealed locally on your computer.')
-        }
+        assertLocal(remote, 'Account credentials can only be revealed locally on your computer.')
         return getController().revealAccountField(body ?? {})
       },
     },
     'vault-account-generate-password': {
       readOnly: true,
-      handler: async ({ body }) => ({ password: generatePassword(body ?? {}) }),
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
+        return { password: generatePassword(body ?? {}) }
+      },
     },
     'vault-signup-answer': {
       readOnly: false,
@@ -1624,7 +1653,10 @@ export function accountVaultRoutes(rt) {
     },
     'vault-signup-rule-delete': {
       readOnly: false,
-      handler: async ({ body }) => getController().deleteSignupRule(body ?? {}),
+      handler: async ({ body, remote }) => {
+        assertLocal(remote)
+        return getController().deleteSignupRule(body ?? {})
+      },
     },
   }
 }
