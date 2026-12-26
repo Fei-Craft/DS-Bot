@@ -137,7 +137,7 @@ function ChatRow({ mark, name, main = false, pinned = false, at, line, unread = 
 }) {
   const { p } = useTheme()
   return (
-    <Press clip={[styles.rowShape, selected ? { backgroundColor: p.active } : null]} accessibilityLabel={main ? `${name}, ${t('Main Bot')}` : undefined} accessibilityState={{ selected }} onPress={onPress} style={styles.row}>
+    <Press clip={[styles.rowShape, selected ? { backgroundColor: p.active } : null]} accessibilityLabel={main ? [name, t('Main Bot'), at !== undefined && at > 0 ? rowClock(at) : '', line?.text].filter(Boolean).join(', ') : undefined} accessibilityState={{ selected }} onPress={onPress} style={styles.row}>
       {mark}
       <View style={styles.rowBody}>
         <View style={styles.line}>

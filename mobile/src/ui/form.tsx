@@ -192,21 +192,24 @@ export function Field({ label, value, placeholder, multiline, disabled, onSave }
   const latest = useRef({ draft, value, disabled, onSave })
   latest.current = { draft, value, disabled, onSave }
   const sending = useRef<string | null>(null)
-  const commit = useCallback(() => {
+  const refused = useRef<string | null>(null)
+  const commit = useCallback((leaving: boolean) => {
     const { draft: typed, value: saved, disabled: off, onSave: save } = latest.current
     if (typed === null || typed === sending.current) return
+    // Its failure was shown on the page: leaving gives it up.
+    if (leaving && typed === refused.current) return
     const next = typed.trim()
     // What was typed on top of it while it was on its way stays.
     const settle = () => setDraft(now => now === typed ? null : now)
     if (off === true || next === (saved ?? '')) { settle(); return }
     sending.current = typed
-    void save(next).then(landed => { if (landed) settle() })
+    void save(next).catch(() => false).then(landed => { refused.current = landed ? null : typed; if (landed) settle() })
       .finally(() => { if (sending.current === typed) sending.current = null })
   }, [])
-  useEffect(() => commit, [commit])
+  useEffect(() => () => commit(true), [commit])
   return (
     <InputRow label={label} value={draft ?? value ?? ''} placeholder={placeholder} multiline={multiline} disabled={disabled} onChangeText={setDraft}
-      onBlur={commit} />
+      onBlur={() => commit(false)} />
   )
 }
 

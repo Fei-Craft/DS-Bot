@@ -121,6 +121,25 @@ test('what was typed stays until it is saved, and is sent again after a failure'
   assert.deepEqual(drafts, [null])
 })
 
+test('leaving gives up what was refused, and saves what was never sent', async () => {
+  const leave = async (blurFirst: boolean) => {
+    let gone = () => {}
+    let sent = 0
+    const own = load({
+      Fragment: 'fragment', isValidElement: isNode, Children: { toArray }, useCallback: (run: unknown) => run, useRef: (value: unknown) => ({ current: value }),
+      useEffect: (run: () => () => void) => { gone = run() }, useState: () => ['Taken name', () => {}],
+    })
+    const input = own.Field({ label: 'Name', value: 'Old name', onSave: async () => { sent += 1; throw new Error('refused') } })
+    if (blurFirst) input.props.onBlur()
+    await new Promise(resolve => setImmediate(resolve))
+    gone()
+    await new Promise(resolve => setImmediate(resolve))
+    return sent
+  }
+  assert.equal(await leave(true), 1)
+  assert.equal(await leave(false), 1)
+})
+
 test('a row that comes or goes leaves the keys of its neighbours alone', () => {
   const require = createRequire(import.meta.url)
   const React = require('react')

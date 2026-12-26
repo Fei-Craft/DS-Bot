@@ -622,7 +622,7 @@ export function GroupSettings({ route, navigation }: any) {
 export function NewGroup({ navigation }: any) {
   const { p, dark } = useTheme()
   const { team } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { once, error, busy } = useWrite(navigation)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [admin, setAdmin] = useState<string | null>(null)
   const bots = team?.bots ?? []
@@ -634,11 +634,11 @@ export function NewGroup({ navigation }: any) {
   const create = () => {
     if (!ready) return
     const members = [lead, ...[...picked].filter(id => id !== lead)]
-    void run('create-room', { members, admin: lead, greet: true }, value => open({ kind: 'room', id: (value as Room).id }))
+    void once('create-room', { members, admin: lead, greet: true }, value => open({ kind: 'room', id: (value as Room).id }))
   }
   return (
     <Sheet>
-      <SheetHeader title={t('Create group chat')} onClose={() => navigation.goBack()} action={{ label: t('Create'), onPress: create, disabled: !ready }} />
+      <SheetHeader title={t('Create group chat')} onClose={() => navigation.goBack()} action={{ label: t('Create'), onPress: create, disabled: !ready || busy }} />
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
         <ErrorNote text={error} />
         {/* One list: tick the members; among them, the admin is marked and another

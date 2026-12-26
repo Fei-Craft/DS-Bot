@@ -48,7 +48,9 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
   useEffect(() => gone, [gone])
   const windowed = useRef(mounted)
   windowed.current = mounted
+  const open = useSharedValue(visible)
   useEffect(() => {
+    open.value = visible
     if (visible) {
       setMounted(true)
       if (settled.current) y.value = reduced ? 0 : withSpring(0, GLIDE)
@@ -81,8 +83,8 @@ export function BottomSheet({ visible, onClose, title, locked = false, children 
       if ((height.value > 0 && e.translationY > height.value / 3) || e.velocityY > 700) runOnJS(onClose)()
       else y.value = withSpring(0, GLIDE)
     })
-    // A second finger or a system gesture can cut the drag short of an end.
-    .onFinalize((_e, finished) => { if (!finished && y.value > 0) y.value = withSpring(0, GLIDE) })
+    // A second finger or a system gesture can cut the drag short of an end; closing does too, and slides on out.
+    .onFinalize((_e, finished) => { if (!finished && open.value && y.value > 0) y.value = withSpring(0, GLIDE) })
 
   const scrim = useAnimatedStyle(() => ({ opacity: height.value > 0 ? interpolate(y.value, [0, height.value], [1, 0], 'clamp') : 0 }))
   const panel = useAnimatedStyle(() => ({ transform: [{ translateY: y.value }] }))
