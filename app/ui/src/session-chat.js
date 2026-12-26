@@ -2143,8 +2143,11 @@ function resolveAnchorTarget(anchor, scroller) {
   }
   if (!el && anchor.rowKey) {
     const baseKey = baseTurnTailKey(anchor.rowKey)
-    el = findMatchingAnchorNode(root, 'data-bt-vrow', baseKey, 'data-bt-row-session', anchor.rowSession)
-      ?? findMatchingAnchorNode(root, 'data-bt-row-key', anchor.rowKey, 'data-bt-row-session', anchor.rowSession)
+    el = baseKey !== anchor.rowKey
+      ? (findMatchingAnchorNode(root, 'data-bt-row-key', anchor.rowKey, 'data-bt-row-session', anchor.rowSession)
+        ?? findMatchingAnchorNode(root, 'data-bt-vrow', baseKey, 'data-bt-row-session', anchor.rowSession))
+      : (findMatchingAnchorNode(root, 'data-bt-vrow', baseKey, 'data-bt-row-session', anchor.rowSession)
+        ?? findMatchingAnchorNode(root, 'data-bt-row-key', anchor.rowKey, 'data-bt-row-session', anchor.rowSession))
   }
   if (!el && anchor.msgKey) {
     el = findMatchingAnchorNode(root, 'data-bt-message-id', anchor.msgKey, 'data-bt-message-session', anchor.msgSession)
@@ -2340,7 +2343,7 @@ export function SessionTranscript({
   // anchors scroll position to the first visible DOM element before/after window slides, and
   // keeps only rows near the viewport (plus generous overscan) mounted in the DOM.
   const emptyShift = (sid = null) => ({ sessionId: sid, deltaPx: 0, applied: false })
-  const emptyPrevTop = () => ({ sessionId: null, start: 0, topPx: 0, firstKey: null })
+  const emptyPrevTop = () => ({ sessionId: null, start: 0, topPx: 0, firstKey: null, markers: [] })
   const rowModeKey = `${classic ? 1 : 0}:${showThinking ? 1 : 0}`
   const measuredHeightsRef = useRef({ sessionId: null, width: 0, modeKey: '', map: new Map(), needsHydrate: true })
   const pendingShrinkKeysRef = useRef(new Set())
@@ -2765,10 +2768,26 @@ export function SessionTranscript({
       : null
     let livePrependDelta = 0
     if (!following && prevFirstKey !== null && prevFirstKey !== firstKey) {
+      let matched = false
       for (let i = 1; i < n; i += 1) {
         if (rows[i].key === prevFirstKey) {
           livePrependDelta = offsets[i]
+          matched = true
           break
+        }
+      }
+      // If the old first row was absorbed into a merged leading `event-group`, `computerGroup`,
+      // or repeated `turn-error` during `loadEarlier`, locate the earliest surviving marker row
+      // from the previous commit and shift by its offset delta so the reading anchor stays mounted.
+      if (!matched && Array.isArray(prevTopRef.current.markers) && prevTopRef.current.markers.length > 0) {
+        const rowOffsetByKey = new Map()
+        for (let i = 0; i < n; i += 1) rowOffsetByKey.set(rows[i].key, offsets[i])
+        for (const marker of prevTopRef.current.markers) {
+          const nextOffset = rowOffsetByKey.get(marker.key)
+          if (nextOffset !== undefined) {
+            livePrependDelta = Math.max(0, nextOffset - marker.offset)
+            break
+          }
         }
       }
     }
@@ -2858,6 +2877,28 @@ export function SessionTranscript({
         }
       }
     }
+    // Sample surviving visible row keys (leading head, mounted slice, and current reading anchor)
+    // so a subsequent `loadEarlier` prepend still computes its exact offset delta even if
+    // `firstKey` merges into a leading `event-group`, `computerGroup`, or repeated `turn-error`.
+    const markers = []
+    const seenMarkers = new Set()
+    const pushMarker = (idx) => {
+      if (idx < 0 || idx >= n) return
+      const key = rows[idx].key
+      if (!key || seenMarkers.has(key)) return
+      seenMarkers.add(key)
+      markers.push({ key, offset: offsets[idx] })
+    }
+    for (let i = 0; i < n && markers.length < 6; i += 1) {
+      if (offsets[i + 1] > offsets[i]) pushMarker(i)
+    }
+    if (anchorRef.current) pushMarker(findCommittedIndexByAnchor(rows, anchorRef.current, sessionId))
+    for (let i = start; i < end; i += 1) {
+      if (offsets[i + 1] > offsets[i]) { pushMarker(i); break }
+    }
+    for (let i = Math.floor((start + end) / 2); i < end; i += 1) {
+      if (offsets[i + 1] > offsets[i]) { pushMarker(i); break }
+    }
     return {
       start,
       end,
@@ -2865,6 +2906,7 @@ export function SessionTranscript({
       bottomPx: Math.max(0, acc - offsets[end]),
       totalPx: acc,
       firstKey,
+      markers,
       livePrependDelta,
       offsets,
     }
@@ -3066,12 +3108,19 @@ export function SessionTranscript({
       const hidden = Boolean(scroller && (scroller.clientHeight === 0 || scroller.clientWidth === 0))
       const hasAnchor = Boolean(resolveAnchorTarget(anchorRef.current, scroller))
       let anchored = keepRestored
-      if (!hidden && !keepRestored && !followingNow && scroller && hasAnchor) {
-        const drift = computeAnchorDrift(anchorRef.current, scroller)
-        if (Math.abs(drift) > 0.5 && (!atEnd || drift < -0.5)) {
-          applyScrollDrift(scroller, drift)
-          anchored = true
-        } else if (virtualLayout.livePrependDelta === 0) {
+      if (!hidden && !keepRestored && !followingNow && scroller) {
+        if (hasAnchor) {
+          const drift = computeAnchorDrift(anchorRef.current, scroller)
+          if (Math.abs(drift) > 0.5 && (!atEnd || drift < -0.5)) {
+            applyScrollDrift(scroller, drift)
+            anchored = true
+          } else if (virtualLayout.livePrependDelta === 0) {
+            anchored = true
+          }
+        } else if (virtualLayout.livePrependDelta > 0) {
+          // If the anchored leading row itself merged into a prepended group/coalesced row,
+          // preserve the reader's position at the prepend boundary instead of jumping to top.
+          applyScrollDrift(scroller, virtualLayout.livePrependDelta)
           anchored = true
         }
       }
@@ -3089,7 +3138,13 @@ export function SessionTranscript({
           syncedPrependMetrics = true
         }
       }
-      prevTopRef.current = { sessionId, start: virtualLayout.start, topPx: virtualLayout.topPx, firstKey: virtualLayout.firstKey }
+      prevTopRef.current = {
+        sessionId,
+        start: virtualLayout.start,
+        topPx: virtualLayout.topPx,
+        firstKey: virtualLayout.firstKey,
+        markers: virtualLayout.markers,
+      }
       measureMountedSlice()
       if (
         pendingPrependShiftRef.current.sessionId === sessionId

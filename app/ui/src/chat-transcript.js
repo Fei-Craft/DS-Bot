@@ -192,6 +192,22 @@ export function findAnchorElement(root, anchor) {
   }
   const attr = anchor.kind === 'vrow' ? 'data-bt-vrow' : 'data-bt-message-id'
   const baseKey = anchor.kind === 'vrow' ? baseTurnTailKey(anchor.key) : anchor.key
+  // When a turn-tail anchor specifically targets `:btw` or `:learning`, match the exact
+  // `[data-bt-row-key]` child before falling back to the enclosing `[data-bt-vrow="turn-tail:N"]`
+  // wrapper so a Learning card below a BTW card keeps its exact scroll offset.
+  if (anchor.kind === 'vrow' && baseKey !== anchor.key) {
+    const exactRows = root.querySelectorAll('[data-bt-row-key]')
+    for (let i = 0; i < exactRows.length; i += 1) {
+      const el = exactRows[i]
+      if (el.getAttribute('data-bt-row-key') !== anchor.key) continue
+      if (!matchesRowSession(el)) continue
+      const parentVrow = el.closest?.('[data-bt-vrow]')
+      if (parentVrow && !parentVrow.querySelector?.('.bt-earlier')
+        && typeof parentVrow.getBoundingClientRect === 'function'
+        && !(parentVrow.getBoundingClientRect().height > 0)) continue
+      if (typeof el.getBoundingClientRect !== 'function' || el.getBoundingClientRect().height > 0) return el
+    }
+  }
   const elements = root.querySelectorAll(`[${attr}]`)
   for (let i = 0; i < elements.length; i += 1) {
     const el = elements[i]

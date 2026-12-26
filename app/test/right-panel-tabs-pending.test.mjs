@@ -494,4 +494,48 @@ test('PR #4710 review: opening the right panel while Wave 1 is still in flight q
     await flush()
   }
   assert.deepEqual(callsTabClose, [0, 1, 2, 3, 4, 5], 'adding a new tab launches one fresh bounded retry wave')
+
+  // Unregistering a plugin (pluginCount decreases 2 -> 1) after Wave 1 exhausted must NOT launch a fresh retry wave.
+  const uiUnreg = { details: null, view: 'details', rightPanel: null }
+  const callsUnreg = []
+  const unregSlots = [{ id: 'p1', meta: { label: 'P1' } }, { id: 'p2', meta: { label: 'P2' } }]
+  const appUnreg = mountApp((attempt) => {
+    callsUnreg.push(attempt)
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiUnreg, roster, slotEntries: unregSlots })
+  for (let i = 0; i < 6; i += 1) {
+    appUnreg.render()
+    await flush()
+  }
+  assert.deepEqual(callsUnreg, [0, 1, 2])
+  unregSlots.pop()
+  for (let i = 0; i < 6; i += 1) {
+    appUnreg.render()
+    await flush()
+  }
+  assert.deepEqual(callsUnreg, [0, 1, 2], 'unregistering a plugin must not launch a fresh retry wave')
+
+  // Closing the panel in the same render as a plugin/tab update must still cancel retryQueued.
+  const uiCloseRace = { details: null, view: 'workspace', rightPanel: { tab: 'files', tabs: ['files'] } }
+  const callsCloseRace = []
+  const pendingCloseRace = []
+  const raceSlots = [{ id: 'p1', meta: { label: 'P1' } }]
+  const appCloseRace = mountApp((attempt) => {
+    callsCloseRace.push(attempt)
+    if (attempt === 0) return new Promise((_, reject) => { pendingCloseRace.push(() => reject(new Error('fail #0'))) })
+    return Promise.reject(new Error(`fail #${attempt}`))
+  }, { ui: uiCloseRace, roster, slotEntries: raceSlots })
+  appCloseRace.render()
+  uiCloseRace.details = 'b1'
+  appCloseRace.render()
+  // Close panel AND register a plugin in the same commit -> closedPanel must still cancel retryQueued.
+  uiCloseRace.details = null
+  raceSlots.push({ id: 'p2', meta: { label: 'P2' } })
+  appCloseRace.render()
+  pendingCloseRace.shift()()
+  for (let i = 0; i < 8; i += 1) {
+    await flush()
+    appCloseRace.render()
+  }
+  assert.deepEqual(callsCloseRace, [0, 1, 2], 'closing panel cancels retryQueued even if pluginsChanged in the same render')
 })

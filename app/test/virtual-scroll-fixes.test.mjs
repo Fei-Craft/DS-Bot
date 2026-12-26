@@ -2836,3 +2836,207 @@ test('PR #4710 R7 review: prepend with cached heights never double-applies prepe
     domG.cleanup()
   }
 })
+
+test('PR #4710 R8 review: virtualized loadEarlier preserves scroll position when prevFirstKey merges into a leading event-group, and :learning turn-tail anchor matches exact child before wrapper fallback', async () => {
+  // Part A [P1 — Neon XHigh]: Virtualized prepend where displayCommitted[0] (`ev:162`) merges with
+  // the prepended page's trailing foldable event (`ev:158`) into `event-group:ev:158` so `prevFirstKey`
+  // disappears from `rows`. Surviving `markers` must still compute `livePrependDelta > 0` so both
+  // mid-tail readers (Scenario 1) and readers parked right on the merged leading row (Scenario 2)
+  // stay anchored instead of jumping thousands of pixels to the top!
+  const buildMergedPrependLogs = (sessionId) => {
+    const makeRecords = (startTurn, endTurn) => {
+      const records = []
+      for (let turn = startTurn; turn <= endTurn; turn += 1) {
+        const baseSeq = (turn - 1) * 4 + 1
+        const t0 = 1700000000000 + turn * 10000
+        records.push({ type: 'event', event: { type: 'turn/start', seq: baseSeq, time: t0, data: { turn } } })
+        if (turn === 40 || turn === 41) {
+          records.push({
+            type: 'event',
+            event: {
+              type: 'user/message',
+              seq: baseSeq + 1,
+              time: t0 + 10,
+              data: { turn, source: { kind: 'bot', role: 'update' }, content: [{ type: 'text', text: `Update ${turn}` }] },
+            },
+          })
+        } else {
+          records.push({ type: 'event', event: { type: 'user/message', seq: baseSeq + 1, time: t0 + 10, data: { turn, source: { kind: 'user' }, content: [{ type: 'text', text: `Prompt ${turn}` }] } } })
+          records.push({ type: 'event', event: { type: 'assistant/message', seq: baseSeq + 2, time: t0 + 20, data: { turn, step: 1, message: { content: [{ type: 'text', text: `Reply ${turn}` }] } } } })
+        }
+        records.push({ type: 'event', event: { type: 'turn/end', seq: baseSeq + 3, time: t0 + 30, data: { turn, reason: { kind: 'completed' } } } })
+      }
+      return records
+    }
+    const tailRecords = makeRecords(41, 80)
+    const fullRecords = makeRecords(1, 80)
+    return {
+      tailLog: applyFrame(emptyLog(), { type: 'snapshot', header: { id: sessionId, cwd: '/repo' }, records: tailRecords, cursor: tailRecords.at(-1).event.seq, hasMore: true }).log,
+      fullLog: applyFrame(emptyLog(), { type: 'snapshot', header: { id: sessionId, cwd: '/repo' }, records: fullRecords, cursor: fullRecords.at(-1).event.seq, hasMore: false }).log,
+    }
+  }
+
+  // Scenario 1: Reader mid-tail (~2000px) when prevFirstKey (`ev:162`) disappears into `event-group:ev:158`.
+  const dom1 = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const root1 = createRoot(dom1.flow)
+  const { tailLog: tailLog1, fullLog: fullLog1 } = buildMergedPrependLogs('s-r8-merge-mid')
+  const bot1 = { id: 's-r8-merge-mid', name: 'Bot', sessionId: 's-r8-merge-mid', parts: [] }
+  const roster1 = { ready: true, bots: [bot1], byId: { 's-r8-merge-mid': bot1 }, rooms: [], roomsById: {}, prefs: {} }
+  const render1 = curLog => flushSync(() => {
+    root1.render(h(SessionTranscript, {
+      log: curLog,
+      sessionId: 's-r8-merge-mid',
+      bot: bot1,
+      roster: roster1,
+      actions: { openSession() {}, noteTurnTime() {} },
+      scrollerRef: { current: dom1.scroller },
+      following: false,
+      followRef: { current: false },
+    }))
+  })
+  try {
+    render1(tailLog1)
+    dom1.runRafs()
+    await flushPassive()
+    // Confirm the leading row of tailLog1 is `ev:162`.
+    assert.ok(dom1.flow.querySelector('[data-bt-vrow="ev:162"]'), 'tail window starts with foldable event ev:162')
+
+    dom1.scroller.scrollTop = 2000
+    dom1.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    dom1.runRafs()
+    await flushPassive()
+    dom1.runRafs()
+    await flushPassive()
+
+    const visibleBefore = [...dom1.flow.querySelectorAll('[data-bt-vrow]')].find((el) => {
+      const r = el.getBoundingClientRect()
+      return r.height > 0 && r.bottom > 0 && r.top < 600
+    })
+    assert.ok(visibleBefore, 'anchored visible row mounted before prepend')
+    const anchorKey = visibleBefore.getAttribute('data-bt-vrow')
+    const anchorTopBefore = visibleBefore.getBoundingClientRect().top
+    const scrollTopBefore = dom1.scroller.scrollTop
+
+    // Prepend turns 1..40: ev:158 merges with ev:162 into event-group:ev:158 (ev:162 disappears!).
+    render1(fullLog1)
+    const afterPrependEl = dom1.flow.querySelector(`[data-bt-vrow="${anchorKey}"]`)
+    assert.ok(afterPrependEl, `P1: reading anchor ${anchorKey} must remain mounted even though prevFirstKey ev:162 merged into event-group:ev:158`)
+    assert.ok(
+      Math.abs(afterPrependEl.getBoundingClientRect().top - anchorTopBefore) <= 2,
+      `P1: reading anchor ${anchorKey} must keep its viewport offset (before=${anchorTopBefore}, after=${afterPrependEl.getBoundingClientRect().top})`,
+    )
+    assert.ok(
+      dom1.scroller.scrollTop > scrollTopBefore + 1000,
+      `P1: scrollTop must shift by +D instead of jumping to top (before=${scrollTopBefore}, after=${dom1.scroller.scrollTop})`,
+    )
+    assert.equal(Boolean(dom1.flow.querySelector('[data-bt-vrow="ev:162"]')), false, 'ev:162 merged away into event-group:ev:158')
+  } finally {
+    flushSync(() => { root1.unmount() })
+    dom1.cleanup()
+  }
+
+  // Scenario 2: Reader parked at scrollTop=0 directly on `ev:162` when `ev:162` itself merges into `event-group:ev:158`.
+  const dom2 = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  const root2 = createRoot(dom2.flow)
+  const { tailLog: tailLog2, fullLog: fullLog2 } = buildMergedPrependLogs('s-r8-merge-top')
+  const bot2 = { id: 's-r8-merge-top', name: 'Bot', sessionId: 's-r8-merge-top', parts: [] }
+  const roster2 = { ready: true, bots: [bot2], byId: { 's-r8-merge-top': bot2 }, rooms: [], roomsById: {}, prefs: {} }
+  const render2 = curLog => flushSync(() => {
+    root2.render(h(SessionTranscript, {
+      log: curLog,
+      sessionId: 's-r8-merge-top',
+      bot: bot2,
+      roster: roster2,
+      actions: { openSession() {}, noteTurnTime() {} },
+      scrollerRef: { current: dom2.scroller },
+      following: false,
+      followRef: { current: false },
+    }))
+  })
+  try {
+    render2(tailLog2)
+    dom2.runRafs()
+    await flushPassive()
+    dom2.scroller.scrollTop = 0
+    dom2.scroller.dispatchEvent({ type: 'scroll', bubbles: false })
+    dom2.runRafs()
+    await flushPassive()
+    assert.ok(dom2.flow.querySelector('[data-bt-vrow="ev:162"]'), 'anchored directly on ev:162 at scrollTop=0')
+
+    render2(fullLog2)
+    dom2.runRafs()
+    await flushPassive()
+    assert.ok(
+      dom2.scroller.scrollTop > 1000,
+      `P1: when anchored row ev:162 itself merges into event-group:ev:158, scrollTop must shift by +D to prepend boundary (got ${dom2.scroller.scrollTop})`,
+    )
+    assert.ok(
+      dom2.flow.querySelector('[data-bt-vrow="event-group:ev:158"]'),
+      'merged event-group:ev:158 must be mounted near the preserved prepend boundary',
+    )
+  } finally {
+    flushSync(() => { root2.unmount() })
+    dom2.cleanup()
+  }
+
+  // Part B [P2 — Helium XHigh]: When a turn-tail anchor specifically targets `:learning` or `:btw`
+  // inside a virtualized `[data-bt-vrow="turn-tail:1"]` wrapper, both `findAnchorElement` and
+  // `computeAnchorDrift` must match the exact `[data-bt-row-key]` child BEFORE falling back to
+  // the outer `[data-bt-vrow="turn-tail:1"]` wrapper.
+  const domP2 = setupVirtualDom({ clientHeight: 600, defaultRowHeight: 120 })
+  try {
+    const vrow = document.createElement('div')
+    vrow.setAttribute('data-bt-vrow', 'turn-tail:1')
+    vrow.setAttribute('data-bt-row-session', 's-r8-tail')
+    const btwStack = document.createElement('div')
+    btwStack.setAttribute('data-bt-row-key', 'turn-tail:1:btw')
+    btwStack.setAttribute('data-bt-row-session', 's-r8-tail')
+    const learnStack = document.createElement('div')
+    learnStack.setAttribute('data-bt-row-key', 'turn-tail:1:learning')
+    learnStack.setAttribute('data-bt-row-session', 's-r8-tail')
+    vrow.appendChild(btwStack)
+    vrow.appendChild(learnStack)
+    domP2.flow.appendChild(vrow)
+
+    let vrowHeight = 260
+    vrow.getBoundingClientRect = () => ({ top: 0, bottom: vrowHeight, height: vrowHeight, width: 600, left: 0, right: 600 })
+    btwStack.getBoundingClientRect = () => ({ top: 0, bottom: 120, height: 120, width: 600, left: 0, right: 600 })
+    learnStack.getBoundingClientRect = () => ({ top: 120, bottom: 260, height: 140, width: 600, left: 0, right: 600 })
+
+    // 1. findAnchorElement returns exact `:learning` child (top: 120), NOT outer vrow (top: 0).
+    const foundLearn = findAnchorElement(domP2.scroller, { kind: 'vrow', key: 'turn-tail:1:learning', rowSession: 's-r8-tail', offset: 10 })
+    assert.equal(foundLearn, learnStack, 'P2: findAnchorElement must match exact turn-tail:1:learning child before outer vrow wrapper')
+
+    // 2. computeAnchorDrift with disconnected `:learning` rowKey re-resolves to learnStack (top: 120 -> 0px drift, NOT -120px wrapper drift).
+    const disconnectedEl = document.createElement('div')
+    const drift = computeAnchorDrift({
+      el: disconnectedEl,
+      docTop: 120,
+      viewportTop: 120,
+      rowDocTop: 120,
+      rowViewportTop: 120,
+      rowKey: 'turn-tail:1:learning',
+      rowSession: 's-r8-tail',
+    }, domP2.scroller)
+    assert.equal(drift, 0, 'P2: computeAnchorDrift must re-resolve :learning child without shifting upward by BTW card height')
+
+    // 3. If the outer committed vrow collapsed to 0px, do NOT bypass it via an inner child.
+    vrowHeight = 0
+    assert.equal(
+      findAnchorElement(domP2.scroller, { kind: 'vrow', key: 'turn-tail:1:learning', rowSession: 's-r8-tail', offset: 10 }),
+      null,
+      'P2: zero-height committed vrow wrapper must not be bypassed by inner :learning child',
+    )
+
+    // 4. If `:learning` was removed while vrow still renders `:btw`, fall back cleanly to outer vrow.
+    vrowHeight = 120
+    vrow.removeChild(learnStack)
+    assert.equal(
+      findAnchorElement(domP2.scroller, { kind: 'vrow', key: 'turn-tail:1:learning', rowSession: 's-r8-tail', offset: 10 }),
+      vrow,
+      'P2: missing :learning child falls back cleanly to visible outer turn-tail:1 wrapper',
+    )
+  } finally {
+    domP2.cleanup()
+  }
+})

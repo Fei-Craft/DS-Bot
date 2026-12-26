@@ -1052,9 +1052,11 @@ export function App({ initialTeam } = {}) {
     const tabChanged = next.tab !== prev.tab && next.tab !== null
     const tabsChanged = next.tabsCount > prev.tabsCount
     const refreshed = next.refreshNonce !== prev.refreshNonce
-    const pluginsChanged = next.pluginCount !== prev.pluginCount && next.pluginCount > 0
+    const pluginsChanged = next.pluginCount > prev.pluginCount
     const userTrigger = openedPanel || tabChanged || tabsChanged || refreshed
-    if (userTrigger || pluginsChanged || becameNeeded) {
+    if (closedPanel) {
+      setRightPanelTabsWave(wave => (wave.retryQueued ? { ...wave, retryQueued: false } : wave))
+    } else if (userTrigger || pluginsChanged || becameNeeded) {
       setRightPanelTabsWave(wave => {
         if (wave.exhausted) {
           return { attempt: wave.attempt + 1, limit: wave.attempt + 3, exhausted: false, retryQueued: false }
@@ -1063,13 +1065,11 @@ export function App({ initialTeam } = {}) {
         // when the user opened the panel or switched tabs, queue one bounded follow-up wave so
         // the trigger is never silently lost if the in-flight wave fails. Background plugin
         // registration alone only starts a fresh wave when the previous wave already exhausted.
-        if (prev.needs && userTrigger && !wave.retryQueued) {
+        if (prev.needs && userTrigger && next.panelOpen && !wave.retryQueued) {
           return { ...wave, retryQueued: true }
         }
         return wave
       })
-    } else if (closedPanel) {
-      setRightPanelTabsWave(wave => (wave.retryQueued ? { ...wave, retryQueued: false } : wave))
     }
   }, [needsRightPanelTabs, rightPanelTabsMod, panelOpen, rightPanelTab, rightPanelTabsCount, rightPanelRefreshNonce, rightPluginEntries.length])
   useEffect(() => {
