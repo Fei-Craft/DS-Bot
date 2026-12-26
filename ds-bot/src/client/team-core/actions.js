@@ -1388,6 +1388,7 @@ export function startComputerBridge({
   store,
   onStop,
   onAllowForeground,
+  onLocaleChange,
   appComputer = globalThis.dsBotApp,
 }) {
   if (!appComputer) return () => {}
@@ -1429,6 +1430,7 @@ export function startComputerBridge({
     }
     syncComputer()
     cleanups.push(computer.subscribe(syncComputer))
+    if (typeof onLocaleChange === 'function') cleanups.push(onLocaleChange(syncComputer))
     cleanups.push(roster.subscribe(() => {
       const live = computer.getSnapshot()
       if ((live.leases?.length ?? 0) > 0 || Object.values(live.bots ?? {}).some(entry => entry?.waitingFor === 'user-idle')) {

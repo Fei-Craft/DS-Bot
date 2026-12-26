@@ -86,8 +86,8 @@ import {
 } from './session-history.js'
 import { STORAGE } from './storage.js'
 import { freePriority, groupsFor, surfaceGroups, watchPluginSurface, writeMode } from './surface.js'
-import './locales/all.js'
-import { installLocale, t } from './i18n.js'
+import { loadPluginLocaleChunk } from './locales/plugin-loader.js'
+import { installLocale, onLocaleChange, setLocaleChunkLoader, t } from './i18n.js'
 import { noteClientError, quietly } from './diagnostics.js'
 import { steerQueued } from './enter-steer.js'
 import { installCommandActions } from './command-actions.js'
@@ -132,6 +132,7 @@ export function apply(ctx) {
   // and desktop tray labels use the user's language on the first tick, while the child
   // `ctx.inject(['locale'], ...)` fiber handles late arrival and reloads.
   ctx.effect(() => {
+    setLocaleChunkLoader(loadPluginLocaleChunk)
     const initialLocale = ctx.get('locale')
     let offInitial = initialLocale ? installLocale(initialLocale) : null
     const releaseInitial = () => {
@@ -147,6 +148,7 @@ export function apply(ctx) {
     })
     return () => {
       releaseInitial()
+      setLocaleChunkLoader(null)
       return fiber.dispose()
     }
   }, 'ds-bot: interface copy lifecycle')
@@ -1092,6 +1094,7 @@ export function apply(ctx) {
     store,
     onStop: (botId, all) => actions.computerStop(botId, all),
     onAllowForeground: botId => actions.computerAllowForeground(botId),
+    onLocaleChange,
   }), 'ds-bot: computer bridge')
   const face = () => ({ actions, hooks: { roster, ui, activity, work, memoryNews, registry, turnClock, live, computer, cards, heldCards, rescuedDrafts: questionDrafts.rescued, browserPages, browserTabs, browserHolds, botCompletions, surface, update, frame, sidebarPref, settingsShellHeld, pendingInteractions: sessionStatus.pendingInteractions, mergedSessionStatus: sessionStatus.source } })
   // Since DSH 0.2.1-alpha.3 user text is drawn by rules and a content factory, not the
