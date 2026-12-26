@@ -5,6 +5,7 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { detectSecrets } from '../shared/secret-mask.js'
 import { cleanSpecs, INTENT_TEXT_MAX, readPlan } from '../shared/settings-intent.js'
+import { BUILT_IN_THEMES } from '../shared/theme-palette.js'
 import { stableCacheKey } from './cache-key.js'
 import { splitRef } from './text.js'
 
@@ -39,6 +40,97 @@ const cleanModels = list => (Array.isArray(list) ? list : [])
   .filter(model => typeof model?.ref === 'string' && model.ref !== '' && model.ref.length <= 200)
   .map(model => ({ ref: model.ref, name: String(model.name ?? model.ref).slice(0, 120) }))
 
+const HEX_COLOR = /^#[0-9a-f]{6}$/i
+
+const BUILT_IN_CHOICE_OPTIONS = {
+  'color-mode': new Set(['light', 'dark', 'system']),
+  density: new Set(['compact', 'standard', 'roomy']),
+  layout: new Set(['bubble', 'flat']),
+  'interface-motion': new Set(['off', 'reduced', 'full']),
+  'bot-animation': new Set(['quiet', 'normal', 'lively']),
+  'enter-while-running': new Set(['queue', 'steer']),
+  network: new Set(['system', 'custom', 'direct']),
+  'update-channel': new Set(['stable', 'alpha']),
+}
+const ROOM_MODE_OPTIONS = new Set(['admin', 'everyone'])
+const LOCALE_CODE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/
+
+const isKnownChoiceOption = (specId, optionId) => {
+  if (specId === 'theme-picker') return Object.hasOwn(BUILT_IN_THEMES, optionId)
+  if (specId === 'language') return LOCALE_CODE.test(optionId)
+  if (specId.startsWith('room:') && specId.endsWith(':mode')) return ROOM_MODE_OPTIONS.has(optionId)
+  return BUILT_IN_CHOICE_OPTIONS[specId]?.has(optionId) === true
+}
+
+const userValueOf = (spec, models) => {
+  if (typeof spec.value !== 'string' || spec.value === '') return undefined
+  if (spec.kind === 'choice' && spec.options?.some(([id]) => id === spec.value) && isKnownChoiceOption(spec.id, spec.value)) return undefined
+  if (spec.kind === 'model' && models.some(model => model.ref === spec.value)) return undefined
+  if (spec.kind === 'color' && HEX_COLOR.test(spec.value)) return undefined
+  return spec.value
+}
+
+const DYNAMIC_OPEN_PATTERNS = [
+  ['go:bot:', /^Bot:\s*(.+?)(?:,\s*all settings)?$/],
+  ['go:room:', /^Group chat:\s*(.+?)(?:,\s*all settings)?$/],
+  ['go:plugin:', /^Plugin:\s*(.+?)(?:,\s*install, turn on or off)?$/],
+  ['go:app:', /^Connector:\s*(.+?)(?:,\s*connect or disconnect)?$/],
+  ['go:provider:', /^Model provider:\s*(.+?)(?:,\s*API key and models)?$/],
+  ['dsh-item:', null],
+  ['dsh:', null],
+]
+
+const BOT_CONTROL_SUFFIXES = {
+  model: /: Model(?: \([^()]+\))?$/,
+  name: /: Name(?: \([^()]+\))?$/,
+  role: /: Label(?: \([^()]+\))?$/,
+  main: /: Main Bot(?: \([^()]+\))?$/,
+  pinned: /: Pin(?: \([^()]+\))?$/,
+  hidden: /: Hide from sidebar(?: \([^()]+\))?$/,
+}
+
+const ROOM_CONTROL_SUFFIXES = {
+  name: /: Group name(?: \([^()]+\))?$/,
+  mode: /: Who answers(?: \([^()]+\))?$/,
+  pinned: /: Pin(?: \([^()]+\))?$/,
+  hidden: /: Hide from sidebar(?: \([^()]+\))?$/,
+}
+
+const dynamicEntityTextsOf = (spec) => {
+  const out = []
+  if (spec.kind === 'open') {
+    for (const [prefix, pattern] of DYNAMIC_OPEN_PATTERNS) {
+      if (spec.id.startsWith(prefix)) {
+        const extracted = pattern ? pattern.exec(spec.name)?.[1] : undefined
+        out.push(extracted || spec.name)
+        const suffix = spec.id.slice(prefix.length)
+        if (suffix && spec.id !== 'go:app:mail') out.push(suffix)
+        break
+      }
+    }
+    return out
+  }
+  if (spec.id.startsWith('bot:') || spec.id.startsWith('room:')) {
+    const firstColon = spec.id.indexOf(':')
+    const lastColon = spec.id.lastIndexOf(':')
+    const entityId = lastColon > firstColon ? spec.id.slice(firstColon + 1, lastColon) : spec.id.slice(firstColon + 1)
+    const field = lastColon > firstColon ? spec.id.slice(lastColon + 1) : ''
+    const suffixPattern = (spec.id.startsWith('bot:') ? BOT_CONTROL_SUFFIXES : ROOM_CONTROL_SUFFIXES)[field]
+    const stripped = suffixPattern ? spec.name.replace(suffixPattern, '') : spec.name
+    out.push(stripped || spec.name)
+    if (entityId) out.push(entityId)
+  }
+  if (spec.kind === 'choice' && Array.isArray(spec.options)) {
+    for (const [id, label] of spec.options) {
+      if (!isKnownChoiceOption(spec.id, id)) {
+        out.push(id)
+        if (label && label !== id) out.push(label)
+      }
+    }
+  }
+  return out
+}
+
 /**
  * @param {any} rt
  * @param {{ text?: unknown, settings?: unknown, models?: unknown }} body
@@ -54,11 +146,18 @@ export async function planSettings(rt, body, signal) {
   const ref = await rt.defaultBotModel()
   const route = splitRef(ref)
   if (!route?.model || rt.isLocalAgentRef?.(ref)) throw refused('No model is available yet. Add one in Settings.')
-  const input = JSON.stringify({ settings: [...specs.values()], models, request })
+  const specList = [...specs.values()]
+  const input = JSON.stringify({ settings: specList, models, request })
   // A saved secret in the request stays on this computer, and so does one nobody saved yet.
+  // Structured credential detection scans the full outbound payload (never false-positiving
+  // on short static words like "dark"/"auto"/"code"/"1000"), while saved-secret redaction
+  // scans user input, free-text values, dynamic entity/theme names, and model refs/names.
   await rt.loadSecrets?.()
-  if ([request, ...[...specs.values()].map(spec => spec.value)].some(text => typeof text === 'string' && detectSecrets(text).length > 0)) throw refused('The request contains a secret')
-  if (rt.redactSecrets && rt.redactSecrets(input) !== input) throw refused('The request contains a saved secret')
+  if (detectSecrets(input).length > 0) throw refused('The request contains a secret')
+  const entityTexts = specList.flatMap(dynamicEntityTextsOf).filter(text => typeof text === 'string' && text !== '')
+  const modelTexts = models.flatMap(model => [model.ref, model.name]).filter(text => typeof text === 'string' && text !== '')
+  const userTexts = [request, ...specList.map(spec => userValueOf(spec, models)), ...entityTexts, ...modelTexts]
+  if (rt.redactSecrets && userTexts.some(text => typeof text === 'string' && rt.redactSecrets(text) !== text)) throw refused('The request contains a saved secret')
   const info = await rt.ctx.llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
   const messages = rt.tagUsage([createUserMessage({ content: [{ type: 'text', text: input }], source: { kind: 'user' } })], { sessionId: '', kind: 'settings' })
   const settingsSessionId = rt.isPiAiProvider?.(route.provider) === true ? stableCacheKey('settings', ref) : undefined
