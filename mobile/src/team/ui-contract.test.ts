@@ -199,9 +199,9 @@ test('stripLongNote preserves leading indentation and relayReplyText decodes arc
   setLang('system')
 })
 
-test('the web build hides what the endpoints refuse: computer-stop, secret answers, mail-send, learning-answer', async () => {
+test('the client endpoint gate hides what the host refuses on native and web', async () => {
   const { canCallEndpoint } = await import('../../../ds-bot/src/shared/browser-endpoints.js')
-  // Native answers everything; the browser only what the allowlist carries.
+  // Native allows team endpoints (excluding computer-only); web allows only BROWSER_ALLOWED.
   assert.equal(canCallEndpoint('computer-stop', 'ios'), true)
   assert.equal(canCallEndpoint('computer-stop', 'web'), false)
   assert.equal(canCallEndpoint('secret-allow', 'web'), false)
@@ -209,7 +209,10 @@ test('the web build hides what the endpoints refuse: computer-stop, secret answe
   assert.equal(canCallEndpoint('secret-cancel', 'web'), true)
   assert.equal(canCallEndpoint('mail-send-answer', 'web'), false)
   assert.equal(canCallEndpoint('learning-answer', 'web'), false)
+  assert.equal(canCallEndpoint('computer-app-answer', 'ios'), true)
   assert.equal(canCallEndpoint('computer-app-answer', 'web'), false)
+  assert.equal(canCallEndpoint('computer-hold-answer', 'ios'), false)
+  assert.equal(canCallEndpoint('computer-hold-answer', 'android'), false)
   assert.equal(canCallEndpoint('computer-hold-answer', 'web'), false)
 })
 

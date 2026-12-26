@@ -1,27 +1,157 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { parseModule, unwrapExpr, walkAst } from '../scripts/lib/acorn.mjs'
 import { accentInk, accentIn, BUILT_IN_THEMES, darkAccent, derivePaletteTokens, DARK_INK, resolveInkColor, resolveThemes, rgba } from '../src/shared/theme-palette.js'
 import { SPRINGS, springOf } from '../src/shared/motion-springs.js'
 import { canCallEndpoint } from '../src/shared/browser-endpoints.js'
 import { contrast } from '../src/shared/appearance.js'
 import { themesOf, themeVars } from '../src/client/themes.js'
 
+const DOM_GLOBALS = new Set(['window', 'document', 'CSS'])
+
+function staticSpecifier(node) {
+  if (!node) return null
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value
+  if (node.type === 'TemplateLiteral' && node.quasis.length === 1) return node.quasis[0].value.cooked ?? null
+  return null
+}
+
+function staticPropertyName(memberNode) {
+  if (!memberNode || memberNode.type !== 'MemberExpression') return null
+  if (!memberNode.computed && memberNode.property.type === 'Identifier') return memberNode.property.name
+  if (memberNode.computed) return staticSpecifier(memberNode.property)
+  return null
+}
+
+function calleeName(callee) {
+  const target = unwrapExpr(callee)
+  if (!target) return null
+  if (target.type === 'Identifier') return target.name
+  if (target.type === 'MemberExpression') return staticPropertyName(target)
+  return null
+}
+
+function assertPlatformPure(source, file) {
+  const ast = parseModule(source, file)
+  walkAst(ast, (node) => {
+    if (
+      node.type === 'ImportDeclaration'
+      || node.type === 'ExportNamedDeclaration'
+      || node.type === 'ExportAllDeclaration'
+      || node.type === 'ImportExpression'
+    ) {
+      const spec = staticSpecifier(node.source)
+      if (spec !== null) {
+        assert.ok(!spec.startsWith('node:'), `${file}: no node builtins (${spec})`)
+        assert.ok(spec !== 'react' && !spec.startsWith('react/'), `${file}: no react (${spec})`)
+      }
+    }
+    if (node.type === 'CallExpression' && calleeName(node.callee) === 'require') {
+      assert.fail(`${file}: pure ESM (found require())`)
+    }
+    if (node.type === 'Identifier' && DOM_GLOBALS.has(node.name)) {
+      assert.fail(`${file}: no DOM globals (found ${node.name})`)
+    }
+    if (node.type === 'MemberExpression' && node.computed) {
+      const prop = staticSpecifier(node.property)
+      if (prop !== null && DOM_GLOBALS.has(prop)) {
+        assert.fail(`${file}: no DOM globals (found ${prop})`)
+      }
+    }
+  })
+}
+
 // The shared/ modules the phone imports must stay platform-pure: Metro and React
 // Native have no Node builtins, and Node tests have no DOM. A leak either way breaks
 // one side's bundle or test run.
-const SHARED = ['theme-palette.js', 'motion-springs.js', 'browser-endpoints.js', 'learning-card-model.js', 'learning-answer.js', 'inks.js', 'appearance.js', 'presented-files.js']
+const SHARED = ['theme-palette.js', 'motion-springs.js', 'browser-endpoints.js', 'remote-endpoints.js', 'learning-card-model.js', 'learning-answer.js', 'inks.js', 'appearance.js', 'presented-files.js']
 for (const name of SHARED) {
   test(`shared/${name} stays free of Node, React and DOM`, () => {
-    // Comments may name what a module avoids; the code itself may not use it.
     const source = readFileSync(new URL(`../src/shared/${name}`, import.meta.url), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
-    assert.doesNotMatch(source, /from\s+['"]node:/, 'no node builtins')
-    assert.doesNotMatch(source, /from\s+['"]react['"]/, 'no react')
-    assert.doesNotMatch(source, /\bwindow\b|\bdocument\b|\bCSS\b/, 'no DOM globals')
-    assert.doesNotMatch(source, /require\s*\(/, 'pure ESM')
+    assertPlatformPure(source, `shared/${name}`)
   })
 }
+
+test('assertPlatformPure ignores strings, comments and regex literals while catching code leaks', () => {
+  assertPlatformPure(`
+    // window, document, CSS, require('fs'), from 'node:fs', from 'react'
+    /* window.location */
+    export const copy = 'This action is available in the window on the computer'
+    export const url = 'https://example.com/window/document/CSS'
+    export const tpl = \`open in the computer window (CSS)\`
+    export const re = /'window'|document|CSS/g
+  `, 'safe.js')
+
+  assert.throws(
+    () => assertPlatformPure('export const x = `width=${window.innerWidth}`', 'tpl-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure('export const x = `title=${`${document.title}`}`', 'tpl-nested-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure('export const x = `${CSS.escape("a")}`', 'tpl-css.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`const re = /'/; export const x = window.innerWidth`, 'regex-quote.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const url = 'https://example.com/' + document.title`, 'string-slashes.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const w = globalThis['window']`, 'computed-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const d = globalThis['document']`, 'computed-document.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure('export const c = globalThis[`CSS`]', 'computed-css.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const w = globalThis?.['window']`, 'optional-computed-window.js'),
+    /no DOM globals/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`import fs from 'node:fs'; export { fs }`, 'node-import.js'),
+    /no node builtins/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const load = () => import('node:path')`, 'node-dynamic-import.js'),
+    /no node builtins/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`import React from 'react'; export { React }`, 'react-import.js'),
+    /no react/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`import { jsx } from 'react/jsx-runtime'; export { jsx }`, 'react-subpath.js'),
+    /no react/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const x = require('fs')`, 'cjs-require.js'),
+    /pure ESM/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const x = globalThis.require('fs')`, 'member-require.js'),
+    /pure ESM/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const x = globalThis['require']('fs')`, 'computed-require.js'),
+    /pure ESM/,
+  )
+  assert.throws(
+    () => assertPlatformPure(`export const x = globalThis?.require?.('fs')`, 'optional-member-require.js'),
+    /pure ESM/,
+  )
+})
 
 test('the built-in themes in shared/ are exactly the themes the desktop serves', () => {
   const desktop = themesOf({})
@@ -145,11 +275,17 @@ test('motion-springs numbers are the desktop springs, and motion.js consumes the
   assert.doesNotMatch(springs, /springEasing\(\d/, 'no hard-coded spring numbers left in springs.js')
 })
 
-test('canCallEndpoint allows everything natively and only allowlisted endpoints on the web', () => {
+test('canCallEndpoint enforces team endpoints natively and allowlisted endpoints on the web', () => {
   assert.equal(canCallEndpoint('computer-stop', 'ios'), true)
   assert.equal(canCallEndpoint('computer-stop', 'android'), true)
   assert.equal(canCallEndpoint('computer-stop', 'web'), false)
+  assert.equal(canCallEndpoint('computer-app-answer', 'ios'), true)
+  assert.equal(canCallEndpoint('computer-app-answer', 'android'), true)
   assert.equal(canCallEndpoint('computer-app-answer', 'web'), false)
+  assert.equal(canCallEndpoint('computer-hold-answer', 'ios'), false)
+  assert.equal(canCallEndpoint('computer-hold-answer', 'android'), false)
+  assert.equal(canCallEndpoint('computer-hold-answer', 'web'), false)
+  assert.equal(canCallEndpoint('folder-pick', 'ios'), false)
   assert.equal(canCallEndpoint('answer-question', 'web'), true)
   assert.equal(canCallEndpoint('view-reply', 'web'), true)
   assert.equal(canCallEndpoint('browser-give-back', 'web'), true)
@@ -157,5 +293,7 @@ test('canCallEndpoint allows everything natively and only allowlisted endpoints 
   assert.equal(canCallEndpoint('secret-set', 'web'), false)
   assert.equal(canCallEndpoint('secret-cancel', 'web'), true)
   assert.equal(canCallEndpoint('learning-answer', 'web'), false)
-  assert.equal(canCallEndpoint('anything', undefined), true)
+  assert.equal(canCallEndpoint('answer-question', undefined), true)
+  assert.equal(canCallEndpoint('anything', undefined), false)
+  assert.equal(canCallEndpoint('anything', 'ios'), false)
 })
