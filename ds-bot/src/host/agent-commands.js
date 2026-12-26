@@ -79,7 +79,7 @@ export function install(rt) {
   const ownChange = (run) => {
     const owed = ownChangeEvents
     ownChangeEvents += 1
-    try { return run() } finally { ownChangeEvents = owed }
+    try { return run() } finally { ownChangeEvents = Math.min(ownChangeEvents, owed) }
   }
 
   const isFiberInactive = (fiber) => (

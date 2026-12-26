@@ -9,7 +9,7 @@ async function flushMicrotasks(rounds = 4) {
   for (let i = 0; i < rounds; i += 1) await Promise.resolve()
 }
 
-async function createRealDshWorld(t, { config = {} } = {}) {
+async function createRealDshWorld(t, { config = {}, beforeInstall } = {}) {
   const ctx = new Context()
   await ctx.plugin(CommandRuntime)
   const warnings = []
@@ -46,6 +46,7 @@ async function createRealDshWorld(t, { config = {} } = {}) {
     sessionOfRoom: () => undefined,
     warn: (...args) => warnings.push(args.map(String).join(' ')),
   }
+  beforeInstall?.(ctx, commandsService, globalCtx)
   install(rt)
 
   const scopes = []
@@ -880,4 +881,59 @@ test('shield-owned command registrations and lifts do not schedule echo resyncs'
   await flushMicrotasks(10)
   assert.equal(listCalls, 3, 'one external removal must produce exactly one resync pass')
   assert.equal(w.commands.find(bot.agent, 'extra'), undefined)
+})
+
+test('a nested ownChange fired by an earlier listener cannot resurrect spent echo credit', async (t) => {
+  let victim
+  let arm = false
+  let depth = 0
+  let injected = false
+  let globalCommands
+  const w = await createRealDshWorld(t, {
+    beforeInstall: (ctx, _commands, globalCtx) => {
+      globalCommands = globalCtx
+      // Registered before agent-commands.install(rt), so it runs before onCommandsChange.
+      ctx.on('commands/change', () => {
+        if (!arm) return
+        depth += 1
+        try {
+          if (depth === 1 && !injected) {
+            // The outer ownChange's echo runs this listener; teardown re-enters ownChange.
+            ctx.emit('agent/disposed', { agent: victim.agent })
+          } else if (depth === 2 && !injected) {
+            // Inside the nested echo (before onCommandsChange handles it), add an external command.
+            injected = true
+            globalCommands.commands.register({
+              name: 'late',
+              description: 'External late command',
+              handler: () => ({ kind: 'success', text: 'late' }),
+            })
+          }
+        } finally {
+          depth -= 1
+        }
+      })
+    },
+  })
+  w.globalCtx.commands.register({
+    name: 'plan',
+    description: 'Global plan',
+    handler: () => ({ kind: 'success', text: 'plan' }),
+  })
+  victim = w.makeAgent('nested-victim', { covered: 'bot' })
+  await w.ctx.serial('agent/created', { agent: victim.agent })
+  await flushMicrotasks()
+
+  const outer = w.makeAgent('nested-outer', { covered: 'bot' })
+  arm = true
+  await w.ctx.serial('agent/created', { agent: outer.agent })
+  await flushMicrotasks(12)
+  arm = false
+
+  assert.equal(injected, true, 'the nested listener must have fired')
+  const late = w.commands.find(outer.agent, 'late')
+  assert.ok(late, 'the external late command must be visible to the outer shield')
+  assert.match(late.description, /Not available/, 'the external late command must end up shadowed')
+  const signal = new AbortController().signal
+  assert.equal((await w.commands.execute(outer.agent, '/late', [], signal)).result.kind, 'error')
 })
