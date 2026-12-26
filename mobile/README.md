@@ -17,13 +17,15 @@ Requires Node `24`. iOS requires Xcode on macOS; Android requires the Android SD
 ```sh
 npm ci --prefix ../link && npm ci
 npm run typecheck    # TypeScript check
-npm run lint         # React hook lint (oxlint)
+npm run lint         # React hook lint (oxlint; needs ../ds-bot harness or DSH_HARNESS)
 npm test             # Node unit tests & UI architecture guard
 npm run ios          # build and open in the iOS Simulator
 npm run android      # build and open in the Android emulator
 npm run web          # run the browser remote client locally
 npm run export:web   # export static browser remote bundle into dist/
 ```
+
+`npm run lint` uses `oxlint` from `../ds-bot/dev/harness` (run `npm run harness --prefix ../ds-bot` once in a fresh clone, or set `DSH_HARNESS` to a `deepseek-harness` checkout).
 
 `EXPO_PUBLIC_DSB_DEMO=1` skips pairing and fills the app with a demo team (must be set at bundle time):
 

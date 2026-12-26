@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
@@ -145,11 +145,36 @@ describe('mobile/scripts/run-tests.mjs argument parsing', () => {
     )
   })
 
-  it('recursively discovers tests under src/, plugins/, and scripts/', () => {
+  it('recursively discovers tests under src/, plugins/, and scripts/', t => {
     const files = discoverTestFiles()
     assert.ok(files.some(f => f.startsWith('src/')), 'expected tests under src/')
     assert.ok(files.some(f => f.startsWith('plugins/')), 'expected tests under plugins/')
     assert.ok(files.includes('scripts/run-tests.test.mjs'), 'expected self-test under scripts/')
+
+    const fixtureDir = mkdtempSync(join(tmpdir(), 'mobile-run-tests-discover-'))
+    const emptyDir = mkdtempSync(join(tmpdir(), 'mobile-run-tests-empty-'))
+    t.after(() => {
+      rmSync(fixtureDir, { recursive: true, force: true })
+      rmSync(emptyDir, { recursive: true, force: true })
+    })
+
+    mkdirSync(join(fixtureDir, 'src', 'a', 'b'), { recursive: true })
+    mkdirSync(join(fixtureDir, 'src', 'node_modules', 'pkg'), { recursive: true })
+    mkdirSync(join(fixtureDir, 'plugins', 'sub'), { recursive: true })
+    writeFileSync(join(fixtureDir, 'src', 'a', 'b', 'nested.test.mjs'), '')
+    writeFileSync(join(fixtureDir, 'src', 'a', 'b', 'helper.ts'), '')
+    writeFileSync(join(fixtureDir, 'src', 'node_modules', 'pkg', 'ignored.test.mjs'), '')
+    writeFileSync(join(fixtureDir, 'plugins', 'sub', 'plugin.test.js'), '')
+
+    assert.deepEqual(discoverTestFiles(fixtureDir), [
+      'plugins/sub/plugin.test.js',
+      'src/a/b/nested.test.mjs',
+    ])
+    assert.deepEqual(discoverTestFiles(emptyDir), [])
+    assert.throws(
+      () => buildNodeArgs([], emptyDir),
+      /no mobile test files discovered under src\/, plugins\/, or scripts\//,
+    )
   })
 
   it('propagates child exit codes and CLI argument errors via spawnSync', t => {
