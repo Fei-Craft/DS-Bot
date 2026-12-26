@@ -26,7 +26,7 @@ import {
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { within } from '../folders.js'
-import { writeJsonAtomic } from './router.js'
+import { foldHostPath, pathsOverlap, realOrResolve, sameHostPath, writeJsonAtomic } from './router.js'
 import { assertSafeProbeUrl, fetchSafeProbe, readBoundedText } from './ssrf.js'
 
 export const EXTERNAL_WATCH_KINDS = new Set(['github', 'http', 'folder', 'mail'])
@@ -79,19 +79,6 @@ function valuesOf(collection) {
   if (Array.isArray(collection)) return collection
   if (collection && typeof collection === 'object') return Object.values(collection)
   return []
-}
-
-function realOrResolve(p) {
-  const abs = resolve(String(p))
-  try { return realpathSync(abs) } catch { return abs }
-}
-
-function pathsOverlap(a, b) {
-  const ra = realOrResolve(a)
-  const rb = realOrResolve(b)
-  const aa = resolve(String(a))
-  const ab = resolve(String(b))
-  return within(ra, rb) || within(rb, ra) || within(aa, ab) || within(ab, aa)
 }
 
 function defaultRuntimeState() {
@@ -262,9 +249,18 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   let disposed = false
 
   const eventsCfg = () => rt.config?.events ?? {}
+  // Object-identity (device/inode) comparison for folder-watch root pinning. When either
+  // side reports a real inode both fields must match exactly; zero-inode filesystems fall
+  // back to the path-string fences that guard every resolution step.
+  const identityMatches = (a, b) => {
+    if (!a || !b) return false
+    if (a.ino !== 0 || b.ino !== 0) return a.dev === b.dev && a.ino === b.ino
+    return true
+  }
   const fetchImpl = () => eventsCfg().fetch
   const requestImpl = () => eventsCfg().request
   const lookupImpl = () => eventsCfg().lookup
+  const proxyEnv = () => (requestImpl() !== undefined ? null : eventsCfg().env)
   const allowLoopbackHttp = () => eventsCfg().allowLoopbackHttp === true
   const fetchTimeoutMs = () => {
     const raw = Number(eventsCfg().fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS)
@@ -563,11 +559,12 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
   }
 
   function isGuardedDataPath(realPath) {
+    const candidate = realOrResolve(realPath)
     const team = teamWorkspaceReal()
     for (const root of dataRoots()) {
       const data = realOrResolve(root)
-      if (within(data, realPath)) return true
-      if (within(realPath, data) && !(team !== undefined && within(realPath, team) && team !== data && within(team, data))) {
+      if (within(data, candidate)) return true
+      if (within(candidate, data) && !(team !== undefined && within(candidate, team) && !sameHostPath(team, data) && within(team, data))) {
         return true
       }
     }
@@ -586,7 +583,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     return undefined
   }
 
-  async function assertSafeFolderPath(rawPath, { isUser = true, callerBotId, target } = {}) {
+  async function assertSafeFolderPath(rawPath, { isUser = true, callerBotId, target, withIdentity = false } = {}) {
     if (typeof rawPath !== 'string' || rawPath.trim() === '' || rawPath.includes('\0')) {
       throw invalid('Folder watch requires a valid directory path')
     }
@@ -610,7 +607,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       if (isGuardedDataPath(candidatePath)) {
         throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
       }
-      if (typeof rt.guarded === 'function' && (await rt.guarded(candidatePath))) {
+      if (typeof rt.guarded === 'function' && (await rt.guarded(realOrResolve(candidatePath)))) {
         throw forbidden('Folder watch cannot access DS Bot or DeepSeek Harness internal data directories')
       }
 
@@ -645,7 +642,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           rt.workDirOf?.({ botId: callerBotId }) ?? teamWorkspaceReal(),
           ...(Array.isArray(bot?.extraDirs) ? bot.extraDirs : []),
         ].filter(Boolean)
-        const allowed = rawAllowed.map(realOrResolve)
+        const allowed = rawAllowed.map(dir => realOrResolve(dir))
         const candidateReal = realOrResolve(candidatePath)
         const ok = allowed.some(root => within(candidateReal, root))
           || (preStat && rawAllowed.some(root => within(candidatePath, resolve(root))))
@@ -672,10 +669,54 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       throw invalid(`Folder watch path cannot be resolved: ${trimmed}`)
     }
 
+    // Capture the candidate directory's filesystem object identity (device/inode) BEFORE
+    // running async policy checks, and verify it matches the initial stat target.
+    let prePolicyLst
+    try { prePolicyLst = await lstatAsync(realPath) } catch { prePolicyLst = null }
+    if (!prePolicyLst || prePolicyLst.isSymbolicLink() || !prePolicyLst.isDirectory()) {
+      throw invalid(`Folder watch root cannot be verified: ${trimmed}`)
+    }
+    const prePolicyIdentity = { dev: prePolicyLst.dev, ino: prePolicyLst.ino }
+    if (!identityMatches(prePolicyIdentity, { dev: st.dev, ino: st.ino })) {
+      throw invalid(`Folder watch root changed during validation: ${trimmed}`)
+    }
+
     // Re-check policy strictly on the resolved realpath to defeat symlinks pointing outside allowed roots.
     await checkFolderPolicy(realPath, { preStat: false })
 
+    // Re-verify the approved root's filesystem object identity AFTER async policy checks
+    // complete: if a real-directory rename swap landed during policy evaluation, the post-policy
+    // dev/ino (or canonical path) diverges from prePolicyIdentity and validation MUST fail
+    // closed instead of blessing the newly swapped directory object as approved.
+    let postPolicyLst
+    try { postPolicyLst = await lstatAsync(realPath) } catch { postPolicyLst = null }
+    if (!postPolicyLst || postPolicyLst.isSymbolicLink() || !postPolicyLst.isDirectory()) {
+      throw invalid(`Folder watch root cannot be verified: ${trimmed}`)
+    }
+    const postPolicyIdentity = { dev: postPolicyLst.dev, ino: postPolicyLst.ino }
+    if (!identityMatches(postPolicyIdentity, prePolicyIdentity)) {
+      throw invalid(`Folder watch root changed during validation: ${trimmed}`)
+    }
+    let postRealPath
+    try { postRealPath = await realpathAsync(realPath) } catch { postRealPath = null }
+    if (!postRealPath || !sameHostPath(postRealPath, realPath)) {
+      throw invalid(`Folder watch root changed during validation: ${trimmed}`)
+    }
+    const rootIdentity = postPolicyIdentity
+
+    if (withIdentity === true) return { realPath, rootIdentity }
     return realPath
+  }
+
+  // resolveSafeFolderRoot applies the exact assertSafeFolderPath validation and additionally
+  // returns the approved root's object identity verified both before and after policy checks.
+  // Security boundary: Node.js `node:fs` exposes no cross-platform `openat`/`fdopendir`
+  // fd-relative traversal (and Windows lacks POSIX `openat`), so folder watches enforce
+  // best-effort object-identity pinning across validation and traversal checkpoints. A same-UID
+  // local process capable of racing bidirectional renames against a private directory already
+  // holds direct read access to that directory outside folder watches.
+  async function resolveSafeFolderRoot(rawPath, options = {}) {
+    return await assertSafeFolderPath(rawPath, { ...options, withIdentity: true })
   }
 
   async function validateConfig(kind, rawConfig, ctx = {}) {
@@ -709,13 +750,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       const maxPrs = Math.max(1, Math.min(MAX_PRS_CAP, Number.isFinite(rawMaxPrs) ? Math.round(rawMaxPrs) : DEFAULT_MAX_PRS))
       const parsedBase = parseGithubApiBase(cfg.apiBase)
       const rawBase = parsedBase.normalized
+      // Save-time DNS validation is bounded so offline or slow resolvers never stall watch
+      // creation; only definitive SSRF rejections (`bot/invalid`) fail saving while poll-time
+      // `fetchSafeProbe` enforces full SSRF validation on every live connection.
+      const githubValidateCtrl = new AbortController()
+      const githubValidateTimer = setTimeout(() => githubValidateCtrl.abort(new Error('Validation DNS lookup timed out')), 5_000)
+      githubValidateTimer.unref?.()
       try {
         await assertSafeProbeUrl(rawBase, {
           lookup: lookupImpl(),
           allowLoopbackHttp: allowLoopbackHttp(),
+          env: proxyEnv(),
+          signal: githubValidateCtrl.signal,
         })
       } catch (error) {
         if (error?.code === 'bot/invalid') throw error
+      } finally {
+        clearTimeout(githubValidateTimer)
       }
       // Never default tokenSecret to 'GITHUB_TOKEN': public repos poll unauthenticated
       // unless a secret is explicitly requested and authorized for the caller + origin.
@@ -758,13 +809,23 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     if (kind === 'http') {
       const url = String(cfg.url ?? '').trim()
       if (url === '') throw invalid('HTTP watch requires a url')
+      // Save-time DNS validation is bounded so offline or slow resolvers never stall watch
+      // creation; only definitive SSRF rejections (`bot/invalid`) fail saving while poll-time
+      // `fetchSafeProbe` enforces full SSRF validation on every live connection.
+      const httpValidateCtrl = new AbortController()
+      const httpValidateTimer = setTimeout(() => httpValidateCtrl.abort(new Error('Validation DNS lookup timed out')), 5_000)
+      httpValidateTimer.unref?.()
       try {
         await assertSafeProbeUrl(url, {
           lookup: lookupImpl(),
           allowLoopbackHttp: allowLoopbackHttp(),
+          env: proxyEnv(),
+          signal: httpValidateCtrl.signal,
         })
       } catch (error) {
         if (error?.code === 'bot/invalid') throw error
+      } finally {
+        clearTimeout(httpValidateTimer)
       }
       const method = String(cfg.method ?? 'GET').trim().toUpperCase()
       if (!HTTP_METHODS.has(method)) throw invalid(`Unsupported HTTP watch method: ${method}`)
@@ -894,6 +955,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
       lookup: lookupImpl(),
       allowLoopbackHttp: allowLoopbackHttp(),
       timeoutMs: fetchTimeoutMs(),
+      env: proxyEnv(),
     })
     if (res.status === 304) {
       await res.body?.cancel?.().catch(() => {})
@@ -1423,6 +1485,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         lookup: lookupImpl(),
         allowLoopbackHttp: allowLoopbackHttp(),
         timeoutMs: fetchTimeoutMs(),
+        env: proxyEnv(),
       })
       res = fetched.response
     } catch (error) {
@@ -1603,13 +1666,108 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     let visitedEntries = 0
     let truncated = false
     let truncatedReason = null
+    let rootWalked = false
 
-    const canNoFollowDir = fsConstants.O_NOFOLLOW !== undefined && fsConstants.O_DIRECTORY !== undefined
+    const canNoFollowDir = process.platform !== 'win32'
+      && fsConstants.O_NOFOLLOW !== undefined
+      && fsConstants.O_DIRECTORY !== undefined
     const yieldToEventLoop = () => new Promise(resolveYield => setImmediate(resolveYield))
 
-    async function verifyRealDir(dirPath, expectedParentReal, entryName) {
+    const reject = () => ({
+      snapshot,
+      truncated,
+      truncatedReason,
+      visitedEntries,
+      elapsedMs: Date.now() - startedAt,
+      canonicalRoot: null,
+      rootIdentity: null,
+      rootErrorCode: rootError?.code ?? null,
+      rootErrorMessage: rootError?.message ?? null,
+    })
+
+    // Permission/IO failures on the ROOT directory (EACCES/EPERM/EIO) are NOT the same as a
+    // transient root swap: the watch path is broken and the operator must find out through
+    // consecutive-error circuit breaking instead of a silent healthy-looking no-op. Only the
+    // first root-level failure is recorded; swap rejections (symlink, identity mismatch,
+    // ENOENT/ENOTDIR disappearance) never set it.
+    const ROOT_IO_CODES = new Set(['EACCES', 'EPERM', 'EIO'])
+    let rootError = null
+    const recordRootIoError = (error) => {
+      if (rootError === null && error && ROOT_IO_CODES.has(error.code)) {
+        rootError = { code: error.code, message: String(error.message ?? error.code) }
+      }
+    }
+
+    const rootAbs = resolve(String(rootReal))
+    let rootLst
+    try { rootLst = await lstatAsync(rootAbs) } catch (error) { recordRootIoError(error); rootLst = null }
+    if (!rootLst || rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
+      return reject()
+    }
+    const rootIdentity = { dev: rootLst.dev, ino: rootLst.ino }
+    // When the caller pins the root identity approved during policy validation (probeFolder),
+    // the object observed at walk start must BE that very object — otherwise the path was
+    // re-pointed at a different real directory between validation and traversal.
+    if (cfg.expectedRootIdentity && !identityMatches(rootIdentity, cfg.expectedRootIdentity)) {
+      return reject()
+    }
+    // Open the root itself with O_NOFOLLOW and confirm the opened directory is the same
+    // filesystem object lstat just saw. lstat, realpathSync and realpathAsync are separate
+    // lookups; without this an attacker racing a rename/symlink swap between them could
+    // redirect the canonical resolution into another Bot's private tree while every string
+    // check still passes for the pre-swap path. Same discipline verifyRealDir applies below.
+    if (canNoFollowDir) {
+      let rootHandle = null
+      try {
+        rootHandle = await openAsync(rootAbs, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+        const fst = await rootHandle.stat()
+        if (!fst.isDirectory() || fst.dev !== rootLst.dev || fst.ino !== rootLst.ino) return reject()
+      } catch (error) {
+        recordRootIoError(error)
+        return reject()
+      } finally {
+        if (rootHandle !== null) {
+          try { await rootHandle.close() } catch { /* ignore */ }
+        }
+      }
+    }
+    // Reject any symlink or NTFS junction in ancestor segments (JS realpathSync resolves
+    // symlinks/junctions while preserving Windows 8.3 short names, so mismatch proves a link).
+    let jsRealRoot
+    try { jsRealRoot = realpathSync(rootAbs) } catch (error) { recordRootIoError(error); jsRealRoot = null }
+    if (!jsRealRoot || !sameHostPath(jsRealRoot, rootAbs)) {
+      return reject()
+    }
+    let canonicalRoot
+    try { canonicalRoot = await realpathAsync(rootAbs) } catch (error) { recordRootIoError(error); canonicalRoot = null }
+    if (!canonicalRoot || isGuardedDataPath(canonicalRoot)) {
+      return reject()
+    }
+    // Re-verify the RESOLVED root's own identity: lstat the canonical path, require a real
+    // directory (never a symlink), and when either side reports an inode demand both paths
+    // resolve to the same filesystem object. Re-resolving the canonical path must be a
+    // fixpoint and it must stay outside guarded data roots — otherwise the two independent
+    // resolutions disagreed mid-flight (a swap) and nothing about this root is trustworthy.
+    let canonLst
+    try { canonLst = await lstatAsync(canonicalRoot) } catch (error) { recordRootIoError(error); canonLst = null }
+    if (!canonLst || canonLst.isSymbolicLink() || !canonLst.isDirectory()) {
+      return reject()
+    }
+    if ((rootLst.ino !== 0 || canonLst.ino !== 0) && (canonLst.dev !== rootLst.dev || canonLst.ino !== rootLst.ino)) {
+      return reject()
+    }
+    let canonFixpoint
+    try { canonFixpoint = await realpathAsync(canonicalRoot) } catch (error) { recordRootIoError(error); canonFixpoint = null }
+    if (!canonFixpoint || !sameHostPath(canonFixpoint, canonicalRoot) || isGuardedDataPath(canonicalRoot)) {
+      return reject()
+    }
+    if (cfg.strictRootReal === true && !sameHostPath(canonicalRoot, rootAbs)) {
+      return reject()
+    }
+
+    async function verifyRealDir(dirPath, expectedParentReal, entryName, errSink = null) {
       let lst
-      try { lst = await lstatAsync(dirPath) } catch { return null }
+      try { lst = await lstatAsync(dirPath) } catch (error) { errSink?.(error); return null }
       if (lst.isSymbolicLink() || !lst.isDirectory()) return null
       if (canNoFollowDir) {
         let handle = null
@@ -1617,7 +1775,8 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           handle = await openAsync(dirPath, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
           const fst = await handle.stat()
           if (!fst.isDirectory() || fst.dev !== lst.dev || fst.ino !== lst.ino) return null
-        } catch {
+        } catch (error) {
+          errSink?.(error)
           return null
         } finally {
           if (handle !== null) {
@@ -1626,13 +1785,56 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         }
       }
       let real
-      try { real = await realpathAsync(dirPath) } catch { return null }
-      if (!within(real, rootReal) || isGuardedDataPath(real)) return null
-      if (expectedParentReal !== null && real !== resolve(expectedParentReal, entryName)) return null
-      return { real, key: `${lst.dev}:${lst.ino}` }
+      try { real = await realpathAsync(dirPath) } catch (error) { errSink?.(error); return null }
+      if (!within(real, canonicalRoot) || isGuardedDataPath(real)) return null
+      if (expectedParentReal !== null && !sameHostPath(real, resolve(expectedParentReal, entryName))) return null
+      const key = lst.ino !== 0 ? `${lst.dev}:${lst.ino}` : foldHostPath(real)
+      return { real, key, dev: lst.dev, ino: lst.ino }
     }
 
-    async function visit(dirReal, depth) {
+    // Re-observe the ROOT directory object at any point during the walk: lstat the canonical
+    // path, require a real directory (never a symlink), and demand the device/inode identity
+    // observed at walk start. On non-Windows the O_NOFOLLOW fd cross-check closes the
+    // lstat-then-open window. A mid-walk real-directory rename swap never involves a symlink
+    // and leaves every path string unchanged, so only this object re-verification can catch
+    // it; a compromised or unreadable root yields ok:false and the entire snapshot must be
+    // discarded rather than committed partially.
+    async function verifyRootObject() {
+      let obs
+      try { obs = await lstatAsync(canonicalRoot) } catch (error) {
+        recordRootIoError(error)
+        return { ok: false, identity: null }
+      }
+      if (!obs || obs.isSymbolicLink() || !obs.isDirectory()) return { ok: false, identity: null }
+      if (canNoFollowDir) {
+        let handle = null
+        try {
+          handle = await openAsync(canonicalRoot, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+          const fst = await handle.stat()
+          if (!fst.isDirectory() || fst.dev !== obs.dev || fst.ino !== obs.ino) return { ok: false, identity: null }
+        } catch (error) {
+          recordRootIoError(error)
+          return { ok: false, identity: null }
+        } finally {
+          if (handle !== null) {
+            try { await handle.close() } catch { /* ignore */ }
+          }
+        }
+      }
+      if (!identityMatches({ dev: obs.dev, ino: obs.ino }, rootIdentity)) return { ok: false, identity: null }
+      return { ok: true, identity: { dev: obs.dev, ino: obs.ino } }
+    }
+
+    // Control-flow signal for a compromised/unreadable root or swapped child directory
+    // detected mid-walk: the outer driver catches it, discards the whole snapshot, and fails closed.
+    const rootCompromised = () => Object.assign(new Error('folder watch directory object changed or became unreadable mid-walk'), { code: 'dsbot/root-compromised' })
+
+    // Start the traversal time budget AFTER initial root verification succeeds so slow root
+    // pre-flight syscalls cannot exhaust maxWalkMs before depth-0 is walked and misclassify a
+    // budget timeout as a root-verification security failure.
+    const walkStartedAt = now()
+
+    async function visit(dirReal, depth, expectedDirIdentity = null) {
       if (depth > maxDepth) return
       if (count >= maxFiles) {
         truncated = true
@@ -1644,29 +1846,115 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         truncatedReason ??= 'max_visited'
         return
       }
-      if (now() - startedAt >= maxWalkMs) {
+      if (depth > 0 && now() - walkStartedAt >= maxWalkMs) {
         truncated = true
         truncatedReason ??= 'max_walk_ms'
         return
       }
 
-      const dirInfo = await verifyRealDir(dirReal, null, null)
-      if (!dirInfo || dirInfo.real !== dirReal) return
+      const dirInfo = await verifyRealDir(dirReal, null, null, depth === 0 ? recordRootIoError : null)
+      if (!dirInfo || !sameHostPath(dirInfo.real, dirReal)) return
+      // Pin EVERY visited directory (depth-0 root AND every descended child directory) to the
+      // filesystem object identity verified before entering visit(). A real-directory rename
+      // swap on either the root or a child directory leaves path strings unchanged and never
+      // involves a symlink, so only device/inode comparison catches it.
+      const pinnedIdentity = depth === 0 ? rootIdentity : expectedDirIdentity
+      if (pinnedIdentity && !identityMatches({ dev: dirInfo.dev, ino: dirInfo.ino }, pinnedIdentity)) {
+        if (depth === 0) return
+        throw rootCompromised()
+      }
       if (visitedDirs.has(dirInfo.key)) return
       visitedDirs.add(dirInfo.key)
+
+      // Internal seam (never part of the public watch config surface — validateConfig strips
+      // unknown keys and probeFolder pins it through rt.config.events): lets regression tests
+      // inject a deterministic root swap exactly between root validation and readdir.
+      if (depth === 0) {
+        const rootHook = cfg._onBeforeRootReaddir ?? eventsCfg()._onBeforeRootReaddir
+        if (typeof rootHook === 'function') await rootHook(dirReal)
+        // Deterministic root IO fault injection: containers running as root (Colab, most CI)
+        // bypass chmod-based permission enforcement entirely, so EACCES on the root listing
+        // cannot be reproduced with real permissions there. This seam reproduces the exact
+        // state transition a failed listing produces; every downstream behavior — error
+        // surfacing, circuit breaking, snapshot preservation — is real production code.
+        const ioFault = cfg._rootIoFault ?? eventsCfg()._rootIoFault
+        if (typeof ioFault === 'function') {
+          const injected = await ioFault(dirReal)
+          if (injected) {
+            const injectedError = injected instanceof Error
+              ? injected
+              : Object.assign(new Error(`simulated root IO failure: ${injected}`), { code: String(injected) })
+            recordRootIoError(injectedError)
+            return
+          }
+        }
+      }
 
       let entries
       try {
         entries = await readdirAsync(dirReal, { withFileTypes: true })
-      } catch {
+      } catch (error) {
+        if (depth === 0) recordRootIoError(error)
         return
       }
-      // Post-readdir realpath check closes symlink-swap TOCTOU windows.
+      // Post-readdir checks close swap windows: the path must still resolve to the same
+      // real location, and the directory object itself must still match its pinned dev/ino
+      // identity (both for the depth-0 root and for every descended child directory).
       try {
         const afterReal = await realpathAsync(dirReal)
-        if (afterReal !== dirReal || !within(afterReal, rootReal) || isGuardedDataPath(afterReal)) return
-      } catch {
+        if (!sameHostPath(afterReal, dirReal) || !within(afterReal, canonicalRoot) || isGuardedDataPath(afterReal)) {
+          if (depth === 0) return
+          throw rootCompromised()
+        }
+      } catch (error) {
+        if (error?.code === 'dsbot/root-compromised') throw error
+        if (depth === 0) recordRootIoError(error)
         return
+      }
+      if (pinnedIdentity) {
+        let afterLst
+        let afterLstErr = null
+        try { afterLst = await lstatAsync(dirReal) } catch (error) {
+          afterLstErr = error
+          if (depth === 0) recordRootIoError(error)
+          afterLst = null
+        }
+        if (!afterLst) {
+          if (depth === 0 || afterLstErr?.code === 'ENOENT') return
+          throw rootCompromised()
+        }
+        if (afterLst.isSymbolicLink() || !afterLst.isDirectory()) {
+          if (depth === 0) return
+          throw rootCompromised()
+        }
+        if (canNoFollowDir) {
+          let afterHandle = null
+          try {
+            afterHandle = await openAsync(dirReal, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+            const fst = await afterHandle.stat()
+            if (!fst.isDirectory() || fst.dev !== afterLst.dev || fst.ino !== afterLst.ino) {
+              if (depth === 0) return
+              throw rootCompromised()
+            }
+          } catch (error) {
+            if (error?.code === 'dsbot/root-compromised') throw error
+            if (depth === 0) {
+              recordRootIoError(error)
+              return
+            }
+            if (error?.code === 'ELOOP' || error?.code === 'ENOTDIR') throw rootCompromised()
+            return
+          } finally {
+            if (afterHandle !== null) {
+              try { await afterHandle.close() } catch { /* ignore */ }
+            }
+          }
+        }
+        if (!identityMatches({ dev: afterLst.dev, ino: afterLst.ino }, pinnedIdentity)) {
+          if (depth === 0) return
+          throw rootCompromised()
+        }
+        if (depth === 0) rootWalked = true
       }
 
       for (const entry of entries) {
@@ -1679,7 +1967,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
           truncatedReason ??= 'max_visited'
           break
         }
-        if ((typeof cfg.now === 'function' || (visitedEntries & 63) === 0) && now() - startedAt >= maxWalkMs) {
+        if ((typeof cfg.now === 'function' || (visitedEntries & 63) === 0) && now() - walkStartedAt >= maxWalkMs) {
           truncated = true
           truncatedReason ??= 'max_walk_ms'
           break
@@ -1705,7 +1993,20 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
         if (lst.isDirectory()) {
           const child = await verifyRealDir(full, dirReal, entry.name)
           if (!child) continue
-          await visit(child.real, depth + 1)
+          if (!identityMatches({ dev: child.dev, ino: child.ino }, { dev: lst.dev, ino: lst.ino })) {
+            throw rootCompromised()
+          }
+          // Internal seam (same discipline as _onBeforeRootReaddir): regression tests inject a
+          // deterministic swap (root OR child directory) exactly before descending.
+          const descendHook = cfg._onBeforeChildDescend ?? eventsCfg()._onBeforeChildDescend
+          if (typeof descendHook === 'function') await descendHook({ childReal: child.real, parentReal: dirReal, depth })
+          // Re-verify the ROOT object before every descent, and pass the verified child's
+          // dev/ino into visit() so swapping either the root OR the child directory is caught
+          // within Node.js's path-based `node:fs` API (no cross-platform `openat`/`fdopendir`
+          // primitive exists in `node:fs` or on Windows).
+          const rootCheck = await verifyRootObject()
+          if (!rootCheck.ok) throw rootCompromised()
+          await visit(child.real, depth + 1, { dev: child.dev, ino: child.ino })
           continue
         }
         if (!lst.isFile()) continue
@@ -1713,22 +2014,47 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
 
         let fileReal
         try { fileReal = await realpathAsync(full) } catch { continue }
-        if (fileReal !== resolve(dirReal, entry.name) || !within(fileReal, rootReal) || isGuardedDataPath(fileReal)) {
+        if (!sameHostPath(fileReal, resolve(dirReal, entry.name)) || !within(fileReal, canonicalRoot) || isGuardedDataPath(fileReal)) {
           continue
         }
-        const rel = relative(rootReal, fileReal).replace(/\\/g, '/')
+        const rel = relative(canonicalRoot, fileReal).replace(/\\/g, '/')
         snapshot[rel] = { size: lst.size, mtimeMs: Math.round(lst.mtimeMs) }
         count += 1
       }
     }
 
-    await visit(rootReal, 0)
+    try {
+      await visit(canonicalRoot, 0, rootIdentity)
+    } catch (error) {
+      if (error?.code !== 'dsbot/root-compromised') throw error
+      // The root object changed or became unreadable mid-walk: every byte already collected
+      // may belong to a foreign tree, so the entire snapshot is discarded and the walk fails
+      // closed. Permission/IO failures surface through rootErrorCode for circuit breaking.
+      for (const key of Object.keys(snapshot)) delete snapshot[key]
+      return reject()
+    }
+    // Final post-walk verification: the object identity is re-read NOW (never the stale
+    // walk-start copy), so a swap landing inside the iteration window but stable at walk end
+    // is still caught, and probeFolder's approval-time comparison binds to a fresh identity.
+    const finalRoot = await verifyRootObject()
+    if (!finalRoot.ok) {
+      for (const key of Object.keys(snapshot)) delete snapshot[key]
+      return reject()
+    }
+    // canonicalRoot is exposed ONLY when the root itself was verified, read, and re-verified
+    // as the approved filesystem object. When depth-0 verification or reading fails (swap,
+    // deletion, permission loss) the walk may hold a partial or empty snapshot but callers
+    // must fail closed instead of committing it — hence canonicalRoot/rootIdentity null.
     return {
       snapshot,
       truncated,
       truncatedReason,
       visitedEntries,
       elapsedMs: Date.now() - startedAt,
+      canonicalRoot: rootWalked ? canonicalRoot : null,
+      rootIdentity: rootWalked ? finalRoot.identity : null,
+      rootErrorCode: rootError?.code ?? null,
+      rootErrorMessage: rootError?.message ?? null,
     }
   }
 
@@ -1741,10 +2067,37 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     const cfg = watchObj.config
     const isUser = watchObj.createdBy === 'user'
     const callerBotId = isUser ? undefined : watchObj.createdBy
-    // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots.
-    const realRoot = await assertSafeFolderPath(cfg.path, { isUser, callerBotId, target: watchObj.target })
+    // Re-validate path on EVERY poll against symlink swaps or deleted/moved roots, and capture
+    // the approved root's filesystem object identity at validation time.
+    const approvedRoot = await resolveSafeFolderRoot(cfg.path, { isUser, callerBotId, target: watchObj.target })
+    const realRoot = approvedRoot.realPath
     const privateOwnerBotId = findPrivateOwnerBotIdForFolder(realRoot)
-    const walk = await walkFolderSafe(realRoot, cfg)
+    const walk = await walkFolderSafe(realRoot, { ...cfg, strictRootReal: true, expectedRootIdentity: approvedRoot.rootIdentity })
+    // A permission/IO failure on the root directory is NOT a transient swap: the watch path
+    // is broken and must surface through consecutive-error circuit breaking instead of a
+    // silent healthy-looking no-op. The previous folderSnapshot is preserved untouched by
+    // throwing before any commit — pollWatch increments errorCount and eventually pauses the
+    // watch with an operator-visible alert.
+    if (walk.rootErrorCode) {
+      throw Object.assign(
+        new Error(`Folder watch root unreadable (${walk.rootErrorCode}): ${walk.rootErrorMessage ?? realRoot}`),
+        { code: 'bot/folder-root-unreadable' },
+      )
+    }
+    // Fail closed — never commit a snapshot — unless the walk re-verified the root it actually
+    // traversed is the very same directory object resolveSafeFolderRoot approved. Throwing
+    // `bot/folder-root-unverified` preserves the prior snapshot untouched and surfaces the
+    // failure to pollWatch (incrementing errorCount/lastError) instead of treating repeated
+    // root-swap rejections as healthy polls that silently reset errorCount to zero.
+    if (!walk.canonicalRoot
+      || !sameHostPath(walk.canonicalRoot, realRoot)
+      || !identityMatches(walk.rootIdentity, approvedRoot.rootIdentity)
+      || findPrivateOwnerBotIdForFolder(walk.canonicalRoot) !== privateOwnerBotId) {
+      throw Object.assign(
+        new Error(`Folder watch root verification failed during walk: ${realRoot}`),
+        { code: 'bot/folder-root-unverified' },
+      )
+    }
     const current = walk.snapshot
     const prev = rtState.folderSnapshot
 
@@ -2416,6 +2769,7 @@ export function createProbeRunner(rt, router, { leaseFence, onEvent, onPausedTra
     verifyWatchEnable,
     verifyWatchSecretAtRuntime,
     assertSafeFolderPath,
+    resolveSafeFolderRoot,
     walkFolderSafe,
     readRuntime,
     clearRuntime,
