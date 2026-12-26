@@ -14,6 +14,7 @@ import { install as installHandoffs } from '../src/host/handoffs.js'
 import { bookFile, install as installLedger } from '../src/host/ledger.js'
 import { createRoomReports } from '../src/host/room-reports.js'
 import { install as installStore } from '../src/host/store.js'
+import { cleanup } from './cleanup.js'
 import { fakeContext } from './fake-ctx.js'
 
 function patchFsSync(methods, observer) {
@@ -34,7 +35,7 @@ function patchFsSync(methods, observer) {
 
 function makeTempHome(t, prefix) {
   const home = mkdtempSync(join(tmpdir(), prefix))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
   return home
 }
 
@@ -1148,7 +1149,7 @@ test('deliverRoomReport bails out on dispose/readOnly/closed coordDb across open
   for (const mode of ['dispose', 'readOnly', 'closedDb']) {
     const subHome = join(home, `guard-${mode}`)
     const db = openCoordinationDb({ home: subHome })
-    t.after(() => { try { db.close() } catch {} })
+    cleanup(t, () => { try { db.close() } catch {} })
     const room = { id: 'r1', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
     writeBookFile(subHome, 'group-r1', [{ seq: 1, who: 'Beta', botId: 'b', text: 'done', time: Date.now() }])
 
@@ -1230,7 +1231,7 @@ test('deliverRoomReport bails out on dispose/readOnly/closed coordDb across open
   for (const withScheduler of [true, false]) {
     const subHome = join(home, `deleted-mid-open-${withScheduler ? 'sched' : 'fallback'}`)
     const db = openCoordinationDb({ home: subHome })
-    t.after(() => { try { db.close() } catch {} })
+    cleanup(t, () => { try { db.close() } catch {} })
     const room = { id: 'r-del', name: 'Ephemeral', members: ['a', 'b'], seq: 1, log: [], seen: {} }
     writeBookFile(subHome, 'group-r-del', [{ seq: 1, who: 'Beta', botId: 'b', text: 'partial', time: Date.now() }])
 
@@ -1306,7 +1307,7 @@ test('deliverRoomReport bails out on dispose/readOnly/closed coordDb across open
   {
     const subHome = join(home, 'settle-mid-loop-dispose')
     const db = openCoordinationDb({ home: subHome })
-    t.after(() => { try { db.close() } catch {} })
+    cleanup(t, () => { try { db.close() } catch {} })
     const room = { id: 'r-loop', name: 'LoopRoom', members: ['a', 'b'], seq: 1, log: [], seen: {} }
     writeBookFile(subHome, 'group-r-loop', [{ seq: 1, who: 'Beta', botId: 'b', text: 'done', time: Date.now() }])
 
@@ -1662,9 +1663,9 @@ test('deliverRoomReport bails out without settling as deleted/stopped when state
   for (const mode of ['room-replaced-and-reclaimed-db', 'room-replaced-same-db', 'lease-epoch-changed']) {
     const subHome = join(home, mode)
     const db1 = openCoordinationDb({ home: subHome })
-    t.after(() => { try { db1.close() } catch {} })
+    cleanup(t, () => { try { db1.close() } catch {} })
     let db2 = null
-    t.after(() => { try { db2?.close() } catch {} })
+    cleanup(t, () => { try { db2?.close() } catch {} })
 
     const room = { id: 'r-adopt', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
     writeBookFile(subHome, 'group-r-adopt', [{ seq: 1, who: 'Beta', botId: 'b', text: 'real report body', time: Date.now() }])
@@ -1923,7 +1924,7 @@ test('R2 P1 #2: group_relay does not resurrect deleted group ledger after ensure
 test('R2 P2 #1: legacy migrated room report with caller Bot deleted during attachLong does not recreate fg:<botId> or wake deleted Bot', async (t) => {
   const home = makeTempHome(t, 'dsb-legacy-report-deleted-caller-')
   const db = openCoordinationDb({ home })
-  t.after(() => { try { db.close() } catch {} })
+  cleanup(t, () => { try { db.close() } catch {} })
 
   const room = { id: 'r-leg', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
   // Long body (> MESSAGE_INLINE_MAX) so deliverRoomReport awaits rt.attachLong after the openAsync roster check.
@@ -2012,9 +2013,9 @@ test('R2 P2 #1: legacy migrated room report with caller Bot deleted during attac
 test('adopted idle room re-settles waiting room report once after in-flight deliverRoomReport bails on state adoption', async (t) => {
   const home = makeTempHome(t, 'dsb-room-report-adopt-resettle-')
   const db1 = openCoordinationDb({ home })
-  t.after(() => { try { db1.close() } catch {} })
+  cleanup(t, () => { try { db1.close() } catch {} })
   let db2 = null
-  t.after(() => { try { db2?.close() } catch {} })
+  cleanup(t, () => { try { db2?.close() } catch {} })
 
   const room = { id: 'r-resettle', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
   writeBookFile(home, 'group-r-resettle', [{ seq: 1, who: 'Beta', botId: 'b', text: 'adopted report body', time: Date.now() }])
@@ -2115,11 +2116,11 @@ test('adopted idle room re-settles waiting room report once after in-flight deli
 test('R3 P1 #1: deliverRoomReport bails out when rt.ledger disposes mid-openAsync instead of settling an empty report', async (t) => {
   const home = makeTempHome(t, 'dsb-report-ledger-dispose-')
   const db = openCoordinationDb({ home })
-  t.after(() => { try { db.close() } catch {} })
+  cleanup(t, () => { try { db.close() } catch {} })
 
   // Separate context so rt.ledger disposes while groups' isDisposed() is still false (teardown ordering race).
   const ledgerCtx = fakeContext()
-  t.after(() => ledgerCtx.dispose?.())
+  cleanup(t, () => ledgerCtx.dispose?.())
 
   const room = { id: 'r-ledger-dispose', name: 'Ops', members: ['a', 'b'], seq: 1, log: [], seen: {} }
   writeBookFile(home, 'group-r-ledger-dispose', [

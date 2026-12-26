@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
+import { cleanup } from './cleanup.js'
 import { fakeContext } from './fake-ctx.js'
 
 const textOf = content => (Array.isArray(content) ? content.map(block => block?.text ?? '').join('\n') : String(content ?? ''))
@@ -684,7 +685,7 @@ test('#4620-R2: dispatched session wait persists across host restart and recover
   // Host #1: dispatch rev-persist and yield #W1 to waiting.
   const host1 = await start(team(), { keepHome: true })
   const home = host1.home
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
 
   await host1.tool('delegate_work', { to: 'Writer', goal: 'Survive host restart', deliver_to: 'me' }, 'a')
   const w1Msg = host1.agents.get('b').calls[0][1]
@@ -742,7 +743,7 @@ test('#4620-R2: dispatched session wait persists across host restart and recover
   await host2.stop({ removeHome: false })
 
   const host3 = await start(null, { home, keepHome: true })
-  t.after(() => host3.stop({ removeHome: false }))
+  cleanup(t, () => host3.stop({ removeHome: false }))
   host3.rt.hydrateDispatchedSessions()
   await settled(() => (host3.agents.get('b')?.calls.length ?? 0) >= 1)
   const timeoutWake = host3.agents.get('b').calls[0][1]
@@ -857,7 +858,7 @@ test('#4620-R3: reconcileDeliveryStatus preserves dispatchedSessions, parallel s
 test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices & restart hydration, activity persists bounded deadline, and group sessions stay excluded', async (t) => {
   // 1) R3-P1-1: turn/yielded while a dispatched session is active must park #W in waiting (not idle).
   const { rt, agents, emit, tool, stop } = await start(team())
-  t.after(stop)
+  cleanup(t, stop)
   const followupsOf = sid => (agents.get(sid)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
 
   await tool('delegate_work', { to: 'Writer', goal: 'Yielded turn with dispatched child', deliver_to: 'me' }, 'a')
@@ -924,7 +925,7 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   // 4) R3-P1-3: hydrateDispatchedSessions restores active dispatchedSessions on a queued work across restart.
   const hostA = await start(team(), { keepHome: true })
   const homeQ = hostA.home
-  t.after(() => rmSync(homeQ, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => rmSync(homeQ, { recursive: true, force: true, maxRetries: 5 }))
   await hostA.tool('delegate_work', { to: 'Writer', goal: 'Queued work restart hydration', deliver_to: 'me' }, 'a')
   const qMsg = hostA.agents.get('b').calls[0][1]
   const qId = qMsg.source.coordWorkId
@@ -942,13 +943,13 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   await hostA.stop({ removeHome: false })
 
   const hostB = await start(null, { home: homeQ, keepHome: true })
-  t.after(() => hostB.stop({ removeHome: false }))
+  cleanup(t, () => hostB.stop({ removeHome: false }))
   hostB.rt.hydrateDispatchedSessions()
   assert.equal(hostB.rt.hasDispatchedSessions('b', qId), true, 'queued work must rehydrate its active dispatchedSessions on restart')
 
   // 5) R3-P2-1: group room_work sessions must not leak into dispatchedSessions tracking.
   const grp = await start(team({ group: true }))
-  t.after(grp.stop)
+  cleanup(t, grp.stop)
   grp.emit('gb', 'turn/start', { turn: 1 })
   grp.emit('gb', 'tool/call', { callId: 'c-grp', name: 'create_session', arguments: '{"title":"grp-helper"}' })
   grp.emit('gb', 'tool/result', { message: { toolCallId: 'c-grp', content: [{ type: 'text', text: '{"session_id":"grp-child"}' }] } })
@@ -1113,7 +1114,7 @@ test('#4620-R6: yielded/fast-completing children stay tracked, adopted receipts 
 
 test('#4620-R7: user-turn create_session ignores parked #W claim, non-matching senderSid blocks body match, repeated hydration clears stale records, and child turn/end classifies cancelled/inbox consistently', async (t) => {
   const { rt, agents, agentOf, emit, tool, stop } = await start(team())
-  t.after(stop)
+  cleanup(t, stop)
   const followupsOf = sid => (agents.get(sid)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
 
   // R6-P1-1: #W1 is claimed on session 'b' (activeClaims populated), but a foreground user turn opens first and calls create_session.
@@ -1202,7 +1203,7 @@ test('#4620-R7: user-turn create_session ignores parked #W claim, non-matching s
   // R7-P1: restart hydration also restores and prunes dispatchedSessions on paused / needs_verification works without un-pausing them.
   const hostP1 = await start(team(), { keepHome: true })
   const homeP = hostP1.home
-  t.after(() => rmSync(homeP, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => rmSync(homeP, { recursive: true, force: true, maxRetries: 5 }))
   await hostP1.tool('delegate_work', { to: 'Writer', goal: 'Paused restart hydration', deliver_to: 'me' }, 'a')
   const pMsg = hostP1.agents.get('b').calls[0][1]
   const pId = pMsg.source.coordWorkId
@@ -1216,7 +1217,7 @@ test('#4620-R7: user-turn create_session ignores parked #W claim, non-matching s
   await hostP1.stop({ removeHome: false })
 
   const hostP2 = await start(null, { home: homeP, keepHome: true })
-  t.after(() => hostP2.stop({ removeHome: false }))
+  cleanup(t, () => hostP2.stop({ removeHome: false }))
   hostP2.rt.hydrateDispatchedSessions()
   assert.equal(hostP2.rt.hasDispatchedSessions('b', pId), true, 'needs_verification work must rehydrate live dispatchedSessions across restart')
   assert.equal(hostP2.rt.coordDb.getWork(pId).status, 'needs_verification')
@@ -2055,7 +2056,7 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
   //    d) While `#W2` claim is parked on session b, an unmatched `agent-message` turn calls `create_session` ->
   //       MUST NOT attach its child to parked `#W2`.
   const { rt, agents, emit, tool, stop } = await start(team())
-  t.after(stop)
+  cleanup(t, stop)
   const followupsOf = id => (agents.get(id)?.calls ?? []).filter(([kind]) => kind === 'followup').map(([, msg]) => msg)
 
   // Foreground user turn spawns `fg-helper-1`.
@@ -2113,7 +2114,7 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
   // 2) Devin P1 #2: stopped/cancelled dispatched child suppression persists in state.json across host restart.
   const host1 = await start(team(), { keepHome: true })
   const home = host1.home
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
 
   await host1.tool('delegate_work', { to: 'Writer', goal: 'Cancel then restart suppression', deliver_to: 'me' }, 'a')
   const rMsg = host1.agents.get('b').calls[0][1]
@@ -2129,7 +2130,7 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
 
   // Host #2 restarts and hydrates suppression tombstones; late receipt from `ext-late-restart-1` must be hidden & cancelled.
   const host2 = await start(null, { home, keepHome: true })
-  t.after(() => host2.stop({ removeHome: false }))
+  cleanup(t, () => host2.stop({ removeHome: false }))
   host2.rt.hydrateDispatchedSessions()
   const cancelsBeforeLate = host2.agentOf('b').calls.filter(([k]) => k === 'cancel').length
   host2.emit('b', 'turn/start', { turn: 2 })
@@ -2424,7 +2425,7 @@ test('#4620-R25: persisted foreground helpers stay excluded after restart, and c
   //    hijack a hydrated synthetic `call:*` wait on the same Bot session.
   const host1 = await start(team(), { keepHome: true })
   const sharedHome = host1.home
-  t.after(() => rmSync(sharedHome, { recursive: true, force: true }))
+  cleanup(t, () => rmSync(sharedHome, { recursive: true, force: true }))
   const h1Followups = () => (host1.agents.get('b')?.calls ?? []).filter(([k]) => k === 'followup').map(([, msg]) => msg)
 
   // Foreground user turn calls `create_session` -> gets `fg-persist-helper-1`.
@@ -2453,7 +2454,7 @@ test('#4620-R25: persisted foreground helpers stay excluded after restart, and c
 
   // Restart host on same home and hydrate both dispatched waits and persisted foreground helpers.
   const host2 = await start(null, { home: sharedHome, keepHome: true })
-  t.after(() => host2.stop({ removeHome: false }))
+  cleanup(t, () => host2.stop({ removeHome: false }))
   host2.rt.hydrateDispatchedSessions()
   assert.equal(host2.rt.hasDispatchedSessions('b', w1Id), true)
 

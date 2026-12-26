@@ -8,11 +8,12 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { createWinProcessTimeProbe, homeLock, pidAlive, processStartDefault, procStatStart, psLstart, WIN_NATIVE_UNAVAILABLE } from '../src/host/home-lock.js'
+import { cleanup } from './cleanup.js'
 import { fakeContext } from './fake-ctx.js'
 
 const tempHome = (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-lock-'))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
   return home
 }
 
@@ -213,7 +214,7 @@ function start(t, home) {
     return register(options)
   }
   rt = createRuntime(ctx, { home })
-  t.after(() => ctx.dispose())
+  cleanup(t, () => ctx.dispose())
   const call = async (endpoint, payload) => (await route.fetch(new Request('http://localhost/api/bot', { method: 'POST', body: JSON.stringify({ endpoint, payload }) }))).json()
   call.ctx = ctx
   return call
