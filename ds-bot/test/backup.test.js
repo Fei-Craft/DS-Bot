@@ -2782,6 +2782,172 @@ test('restoreBackupArchive acquires withSecretsLock outside withStateLock to pre
   }
 })
 
+test('offline replace aborts before directory swap if copying state.lock into staging fails', async () => {
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-new': { id: 'bot-new', name: 'New Bot' } },
+      rooms: {},
+      revision: 2,
+    }))
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-orig': { id: 'bot-orig', name: 'Original Bot' } },
+      rooms: {},
+      revision: 1,
+    }))
+
+    await assert.rejects(
+      () => restoreBackupArchive({
+        archiveBuffer: backup.buffer,
+        home: dstHome,
+        dshHome: dstRoot,
+        mode: 'replace',
+        beforeSwapHook: async ({ stageBotDir }) => {
+          // Force copyFile(existingLockPath, join(stageBotDir, 'state.lock')) to fail with EISDIR.
+          mkdirSync(join(stageBotDir, 'state.lock'), { recursive: true })
+        },
+      }),
+      (err) => err?.code === 'bot/lock-copy-failed' && /state\.lock/i.test(err.message),
+    )
+
+    // Original home must remain untouched in place and no .pre-restore-* directory should be created.
+    const onDisk = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.ok(onDisk.bots['bot-orig'], 'original state.json must remain intact')
+    assert.equal(onDisk.bots['bot-new'], undefined)
+    const preRestoreDirs = readdirSync(dstRoot).filter(n => n.startsWith('.bot.pre-restore-'))
+    assert.deepEqual(preRestoreDirs, [], 'directory swap must not start when state.lock copy fails')
+  } finally {
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('offline replace preserves backupOldDir and surfaces rollbackBackupDir if resolvedHome is concurrently recreated during swap', async () => {
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-new': { id: 'bot-new', name: 'New Bot' } },
+      rooms: {},
+      revision: 2,
+    }))
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-orig': { id: 'bot-orig', name: 'Original Bot' } },
+      rooms: {},
+      revision: 1,
+    }))
+
+    let capturedError = null
+    try {
+      await restoreBackupArchive({
+        archiveBuffer: backup.buffer,
+        home: dstHome,
+        dshHome: dstRoot,
+        mode: 'replace',
+        afterBackupOldHomeHook: async () => {
+          // Simulate another host starting in the brief rename window and creating a non-empty dstHome.
+          mkdirSync(dstHome, { recursive: true })
+          writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+            version: 1,
+            bots: { 'bot-concurrent': { id: 'bot-concurrent', name: 'Concurrent Host Bot' } },
+            rooms: {},
+            revision: 1,
+          }))
+          writeFileSync(join(dstHome, 'state.lock'), JSON.stringify({
+            pid: process.pid + 999,
+            host: 'other-host',
+            token: 'concurrent-token',
+            since: Date.now(),
+          }))
+        },
+      })
+    } catch (err) {
+      capturedError = err
+    }
+
+    assert.ok(capturedError, 'replace restore must reject when swap collides with concurrently recreated home')
+    assert.equal(capturedError.code, 'bot/swap-conflict')
+    assert.ok(capturedError.rollbackBackupDir && existsSync(capturedError.rollbackBackupDir), 'backupOldDir must be preserved and reported on error')
+
+    // Original data must be intact in backupOldDir.
+    const preservedState = JSON.parse(readFileSync(join(capturedError.rollbackBackupDir, 'state.json'), 'utf8'))
+    assert.ok(preservedState.bots['bot-orig'], 'original state.json must be preserved in backupOldDir')
+
+    // Concurrently created home directory must not be clobbered or deleted.
+    const concurrentState = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.ok(concurrentState.bots['bot-concurrent'], 'concurrently created home must not be overwritten')
+    const concurrentLock = JSON.parse(readFileSync(join(dstHome, 'state.lock'), 'utf8'))
+    assert.equal(concurrentLock.token, 'concurrent-token', 'concurrent host lock must not be deleted by offlineLock.release()')
+  } finally {
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+test('offline replace rolls back backupOldDir cleanly when stageBotDir swap fails without conflict', async () => {
+  const srcRoot = makeTempHome()
+  const dstRoot = makeTempHome()
+  const srcHome = join(srcRoot, 'bot')
+  const dstHome = join(dstRoot, 'bot')
+  try {
+    mkdirSync(srcHome, { recursive: true })
+    writeFileSync(join(srcHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-new': { id: 'bot-new', name: 'New Bot' } },
+      rooms: {},
+      revision: 2,
+    }))
+    const backup = await createBackupArchive({ home: srcHome, dshHome: srcRoot, skipDeferralCheck: true })
+
+    mkdirSync(dstHome, { recursive: true })
+    writeFileSync(join(dstHome, 'state.json'), JSON.stringify({
+      version: 1,
+      bots: { 'bot-orig': { id: 'bot-orig', name: 'Original Bot' } },
+      rooms: {},
+      revision: 1,
+    }))
+
+    await assert.rejects(
+      () => restoreBackupArchive({
+        archiveBuffer: backup.buffer,
+        home: dstHome,
+        dshHome: dstRoot,
+        mode: 'replace',
+        afterBackupOldHomeHook: async ({ stageBotDir }) => {
+          // Force rename(stageBotDir, resolvedHome) to fail with ENOENT.
+          rmSync(stageBotDir, { recursive: true, force: true })
+        },
+      }),
+      /ENOENT/i,
+    )
+
+    const onDisk = JSON.parse(readFileSync(join(dstHome, 'state.json'), 'utf8'))
+    assert.ok(onDisk.bots['bot-orig'], 'original home must be restored from backupOldDir')
+    assert.equal(readdirSync(dstRoot).filter(n => n.startsWith('.bot.pre-restore-')).length, 0)
+  } finally {
+    rmSync(srcRoot, { recursive: true, force: true })
+    rmSync(dstRoot, { recursive: true, force: true })
+  }
+})
+
+
 
 
 

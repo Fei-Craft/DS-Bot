@@ -1159,6 +1159,7 @@ export async function restoreBackupArchive({
   withSecretsLock = null,
   withStateLock = null,
   beforeSwapHook = null,
+  afterBackupOldHomeHook = null,
 } = {}) {
   if (!home) throw new Error('home directory is required for restore')
   if (mode !== 'replace' && mode !== 'merge') {
@@ -1194,6 +1195,7 @@ export async function restoreBackupArchive({
       withSecretsLock,
       withStateLock,
       beforeSwapHook,
+      afterBackupOldHomeHook,
     })
   } finally {
     releaseQueue()
@@ -1256,6 +1258,7 @@ async function restoreBackupArchiveUnlocked({
   withSecretsLock = null,
   withStateLock = null,
   beforeSwapHook = null,
+  afterBackupOldHomeHook = null,
 }) {
   const resolvedHome = resolve(home)
   const resolvedDshHome = resolve(dshHome)
@@ -1320,6 +1323,7 @@ async function restoreBackupArchiveUnlocked({
   let restoredBackupConfigBuf = null
   let committed = false
   let preserveStageForRecovery = false
+  let concurrentHomeConflict = false
   const stagedSessionGroups = new Map() // sessionId -> groupDir
 
   let report = {
@@ -1654,19 +1658,62 @@ async function restoreBackupArchiveUnlocked({
           await preserveLocalFilesForReplace(resolvedHome, stageBotDir)
         }
         // Keep offlineLock's state.lock continuously present across the directory swap.
-        const existingLockPath = join(resolvedHome, 'state.lock')
-        if (offlineLock && existsSync(existingLockPath)) {
-          await copyFile(existingLockPath, join(stageBotDir, 'state.lock')).catch(() => {})
+        // Abort immediately if ownership is lost or copying state.lock fails so we never
+        // swap in an unlocked home directory.
+        if (offlineLock) {
+          if (!offlineLock.owns()) {
+            throw Object.assign(
+              new Error('Cannot commit replace restore because state.lock was lost to another DS Bot host'),
+              { code: 'bot/active-writer' },
+            )
+          }
+          const existingLockPath = join(resolvedHome, 'state.lock')
+          try {
+            await copyFile(existingLockPath, join(stageBotDir, 'state.lock'))
+          } catch (lockCopyErr) {
+            throw Object.assign(
+              new Error(`Cannot commit replace restore because state.lock could not be copied into staging directory: ${lockCopyErr?.message ?? lockCopyErr}`),
+              { code: 'bot/lock-copy-failed', cause: lockCopyErr },
+            )
+          }
         }
         backupOldDir = join(parentDir, `.${homeBase}.pre-restore-${stageId}`)
         if (existsSync(resolvedHome)) {
           await rename(resolvedHome, backupOldDir)
         }
         try {
+          if (typeof afterBackupOldHomeHook === 'function') {
+            await afterBackupOldHomeHook({ stageDir, stageBotDir, stageDshDir, backupOldDir })
+          }
           await rename(stageBotDir, resolvedHome)
         } catch (swapError) {
-          if (existsSync(backupOldDir) && !existsSync(resolvedHome)) {
-            await rename(backupOldDir, resolvedHome).catch(() => {})
+          if (existsSync(backupOldDir)) {
+            if (!existsSync(resolvedHome)) {
+              try {
+                await rename(backupOldDir, resolvedHome)
+              } catch (rollbackError) {
+                throw Object.assign(
+                  new Error(`Replace restore swap failed (${swapError?.message ?? swapError}) and restoring original home directory failed (${rollbackError?.message ?? rollbackError}). Original data is preserved at ${backupOldDir}.`),
+                  {
+                    cause: swapError,
+                    rollbackError,
+                    rollbackBackupDir: backupOldDir,
+                  },
+                )
+              }
+            } else {
+              // Another process recreated resolvedHome in the brief window between renames.
+              // Do not clobber the concurrent directory; preserve backupOldDir and surface its path.
+              concurrentHomeConflict = true
+              throw Object.assign(
+                new Error(`Replace restore swap failed (${swapError?.message ?? swapError}) because "${resolvedHome}" was concurrently recreated before rollback. Original data is preserved at ${backupOldDir}.`),
+                {
+                  code: 'bot/swap-conflict',
+                  cause: swapError,
+                  rollbackBackupDir: backupOldDir,
+                },
+              )
+            }
           }
           throw swapError
         }
@@ -1741,22 +1788,53 @@ async function restoreBackupArchiveUnlocked({
         const rb = await rollbackMergeFiles(rollbackLog)
         await handleRollbackResult(rb, dshError)
         if (mode === 'replace') {
+          const replaceRollbackFailures = []
           if (backupOldSessionsDir && existsSync(backupOldSessionsDir)) {
             const targetSessionsDir = join(resolvedDshHome, 'sessions')
             const failedSessionsDir = join(resolvedDshHome, `.sessions.failed-restore-${stageId}`)
-            if (existsSync(targetSessionsDir)) {
-              await rename(targetSessionsDir, failedSessionsDir).catch(() => {})
+            try {
+              if (existsSync(targetSessionsDir)) {
+                await rename(targetSessionsDir, failedSessionsDir)
+              }
+              await rename(backupOldSessionsDir, targetSessionsDir)
+              await rm(failedSessionsDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+            } catch (rbErr) {
+              replaceRollbackFailures.push({
+                dstPath: targetSessionsDir,
+                backupCopy: backupOldSessionsDir,
+                message: rbErr?.message ?? String(rbErr),
+              })
             }
-            await rename(backupOldSessionsDir, targetSessionsDir).catch(() => {})
-            await rm(failedSessionsDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
           }
           if (hadExistingHome && backupOldDir && existsSync(backupOldDir)) {
             const failedSwapDir = join(parentDir, `.${homeBase}.failed-restore-${stageId}`)
-            await rename(resolvedHome, failedSwapDir).catch(() => {})
-            await rename(backupOldDir, resolvedHome).catch(() => {})
-            await rm(failedSwapDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+            try {
+              if (existsSync(resolvedHome)) {
+                await rename(resolvedHome, failedSwapDir)
+              }
+              await rename(backupOldDir, resolvedHome)
+              await rm(failedSwapDir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+            } catch (rbErr) {
+              replaceRollbackFailures.push({
+                dstPath: resolvedHome,
+                backupCopy: backupOldDir,
+                message: rbErr?.message ?? String(rbErr),
+              })
+            }
           } else if (!hadExistingHome && existsSync(resolvedHome)) {
             await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+          }
+          if (replaceRollbackFailures.length > 0) {
+            const summary = replaceRollbackFailures.map(f => `${f.dstPath}: ${f.message}`).join('; ')
+            const preservedPaths = replaceRollbackFailures.map(f => f.backupCopy).filter(Boolean)
+            throw Object.assign(
+              new Error(`Restore failed (${dshError?.message ?? dshError}) and rollback encountered ${replaceRollbackFailures.length} error(s) (${summary}). Original data is preserved at ${preservedPaths.join(', ')}.`),
+              {
+                cause: dshError,
+                rollbackFailures: replaceRollbackFailures,
+                rollbackBackupDir: preservedPaths[0] ?? backupOldDir ?? backupOldSessionsDir,
+              },
+            )
           }
         } else if (!hadExistingHome && existsSync(resolvedHome)) {
           await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
@@ -1799,7 +1877,7 @@ async function restoreBackupArchiveUnlocked({
     if (offlineLock) {
       offlineLock.release()
     }
-    if (!hadExistingHome && !committed && existsSync(resolvedHome)) {
+    if (!hadExistingHome && !committed && !concurrentHomeConflict && existsSync(resolvedHome)) {
       await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
     }
     if (!preserveStageForRecovery) {
