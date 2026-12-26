@@ -607,7 +607,8 @@ function usageQuery(rangeId, span, focusId) {
 }
 
 export function UsagePage({ roster, actions, focusId, active = true }) {
-  const [view, setView] = useState(null)
+  const [loaded, setLoaded] = useState(null)
+  const view = loaded?.view ?? null
   const [error, setError] = useState('')
   const [rangeId, setRangeId] = useState('7d')
   const [span, setSpan] = useState(null)
@@ -725,12 +726,14 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
       if (stopped || isHidden()) return
       timer = setTimeout(load, ms)
     }
+    const queryRangeId = rangeId
+    const querySpan = span ? { from: span.from, to: span.to } : null
     const load = async () => {
       try {
-        const value = await actionsRef.current.usage(usageQuery(rangeId, span, focusId))
+        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, focusId))
         if (stopped) return
         // A large render: as a transition it yields to the browser while it runs.
-        startTransition(() => setView(value))
+        startTransition(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan }))
         setError('')
         // While older chats are still being read, totals catch up quickly.
         schedule(value.scanning ? 3000 : 20000)
@@ -753,10 +756,17 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     }
   }, [active, rangeId, span?.from, span?.to, focusId])
 
+  const loadedRangeId = loaded?.rangeId ?? rangeId
+  const loadedSpan = loaded?.span ?? span
+  const rangePending = loaded !== null && (
+    loaded.rangeId !== rangeId
+    || loaded.span?.from !== span?.from
+    || loaded.span?.to !== span?.to
+  )
   const today = view?.now.slice(0, 10)
-  const range = rangeId === 'custom' && span
-    ? { ...spanRange(span.from, span.to), ends: span.to >= today }
-    : RANGES.find(item => item.id === rangeId)
+  const range = loadedRangeId === 'custom' && loadedSpan
+    ? { ...spanRange(loadedSpan.from, loadedSpan.to), ends: loadedSpan.to >= today }
+    : RANGES.find(item => item.id === loadedRangeId)
   const shaped = useMemo(() => {
     if (!view) return null
     const faces = view.owners.map(owner => ownerFace(owner, roster))
@@ -855,7 +865,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
       return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf(range, bucket), total: bucket.sum.total, parts, tip }
     })
     return { faces, models, ownerAt, modelAt, face, keep, all, part, series, tipSeries, fillOf, columns, ranked, isBot, activeDays, oldest }
-  }, [view, rangeId, span, by, focusId, roster, modelColors])
+  }, [view, loadedRangeId, loadedSpan, by, focusId, roster, modelColors])
   // A Bot or model opens at the top of its page, and so does the way back.
   const root = useRef(null)
   useEffect(() => { root.current?.closest('.bt-settings-scroll')?.scrollTo?.({ top: 0 }) }, [focusId])
@@ -965,7 +975,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
     ]
   }
 
-  return h('div', { ref: root, className: 'bt-us', key: focusId ?? 'all' },
+  return h('div', { ref: root, className: 'bt-us', key: focusId ?? 'all', 'aria-busy': rangePending || undefined },
     h('div', { className: 'bt-us-top', 'data-tour': 'usage-tabs' },
       h(Tabs, { label: t('Time range'), value: rangeId, onChange: chooseRange, options: rangeOptions, boxRef: tabs }),
       view.scanning ? h('span', { className: 'bt-us-note', role: 'status' }, t('Still reading older chats; totals may grow.')) : null,

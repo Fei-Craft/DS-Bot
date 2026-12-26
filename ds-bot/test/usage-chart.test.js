@@ -252,3 +252,53 @@ test('Usage page uses inline-size container queries, minmax stat tracks, 2x2 div
   assert.deepEqual(wrapClasses, ['bt-us-heat-months', 'bt-us-heat-plot'])
   harness.unmount()
 })
+
+test('UsagePage keeps displayed range paired with loaded view during range reload and error', async (t) => {
+  const { harness, UsagePage } = await load()
+  t.after(() => harness.unmount())
+  const roster = { byId: {}, roomsById: {} }
+  const resolvers = []
+  const view7d = {
+    owners: [{ kind: 'bot', id: 'b1', key: 'b1', name: 'Helper' }],
+    models: [{ key: 'deepseek/v4', provider: 'deepseek', model: 'v4', name: 'DeepSeek-V4' }],
+    kinds: ['chat'],
+    rows: [['2026-12-20 11', 0, 0, 0, 1000, 0, 0, 500, 2]],
+    now: '2026-12-20 12',
+    scanning: false,
+    firstHour: '2026-11-01 00',
+    modelTotals: { 'deepseek/v4': 1500 },
+    dailyTotals: { '2026-12-20': 1500 },
+    activeDays: ['2026-12-20'],
+    metaFocus: null,
+  }
+  const actions = {
+    usage: () => new Promise((resolve, reject) => resolvers.push({ resolve, reject })),
+  }
+  harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  assert.equal(resolvers.length, 1)
+  resolvers[0].resolve(view7d)
+  await Promise.resolve()
+  await Promise.resolve()
+
+  let tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  // 7d has 7 columns (one per day).
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-us-col').length, 7)
+
+  // Click the 30d tab: RPC is still pending, so columns stay bound to loaded 7d view and aria-busy is set.
+  const tabButtons = findAll(tree, n => n.type === 'button' && n.props?.['aria-pressed'] !== undefined)
+  const tab30d = tabButtons.find(btn => JSON.stringify(btn.children).includes('30'))
+  assert.ok(tab30d, 'expected 30d tab button')
+  tab30d.props.onClick()
+  tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  assert.equal(resolvers.length, 2)
+  assert.equal(tree.props?.['aria-busy'], true)
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-us-col').length, 7)
+
+  // If the 30d request fails, error is shown while columns still stay bound to loaded 7d view (no mismatched 30d summary).
+  resolvers[1].reject(new Error('network down'))
+  await Promise.resolve()
+  await Promise.resolve()
+  tree = harness.render(harness.React.createElement(UsagePage, { actions, roster, active: true }))
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-error').length, 1)
+  assert.equal(findAll(tree, n => n.props?.className === 'bt-us-col').length, 7)
+})

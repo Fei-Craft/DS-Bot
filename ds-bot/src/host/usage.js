@@ -20,7 +20,7 @@ import { isLocalAgentRoute } from './local-agents/engines.js'
 import { serviceOf } from './services.js'
 import { clearPendingSentRequests, clearPendingSentRequestsByOwner, noteSentRequest, releaseSentRequests, settleSentRequests } from './cache-prefix.js'
 
-const LEDGER_VERSION = 6
+const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
 const PAGE_TIMEOUT_MS = 20_000
 const SCAN_TIMEOUT_MS = 180_000
@@ -361,14 +361,9 @@ export function sqliteLedger(DatabaseSync, path) {
       try {
         const version = db.prepare('PRAGMA user_version').get().user_version
         if (version === LEDGER_VERSION) {
+          // Additive upgrades stay compatible with v5 readers (explicit column lists + optional index) so downgrades never drop metered calls.
           if (!hasRevisionColumn()) db.exec('ALTER TABLE marks ADD COLUMN revision TEXT')
           if (!hasSlotIndex()) db.exec('CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot)')
-        } else if (version === 5) {
-          // Keep existing call_slots rows intact on v5 -> v6; add revision if missing and index slot.
-          if (!hasRevisionColumn()) db.exec('ALTER TABLE marks ADD COLUMN revision TEXT')
-          db.exec(`
-            CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot);
-            PRAGMA user_version = ${LEDGER_VERSION};`)
         } else {
           if (version === 2 || version === 3 || version === 4) {
             const markCols = db.prepare('PRAGMA table_info(marks)').all().map(col => col.name)

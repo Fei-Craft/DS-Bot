@@ -109013,7 +109013,8 @@ function usageQuery(rangeId, span, focusId) {
   return query;
 }
 function UsagePage({ roster, actions, focusId, active = true }) {
-  const [view, setView] = (0, import_react110.useState)(null);
+  const [loaded, setLoaded] = (0, import_react110.useState)(null);
+  const view = loaded?.view ?? null;
   const [error, setError] = (0, import_react110.useState)("");
   const [rangeId, setRangeId] = (0, import_react110.useState)("7d");
   const [span, setSpan] = (0, import_react110.useState)(null);
@@ -109131,11 +109132,13 @@ function UsagePage({ roster, actions, focusId, active = true }) {
       if (stopped || isHidden()) return;
       timer3 = setTimeout(load, ms);
     };
+    const queryRangeId = rangeId;
+    const querySpan = span ? { from: span.from, to: span.to } : null;
     const load = async () => {
       try {
-        const value = await actionsRef.current.usage(usageQuery(rangeId, span, focusId));
+        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, focusId));
         if (stopped) return;
-        (0, import_react110.startTransition)(() => setView(value));
+        (0, import_react110.startTransition)(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan }));
         setError("");
         schedule(value.scanning ? 3e3 : 2e4);
       } catch (failure) {
@@ -109156,8 +109159,11 @@ function UsagePage({ roster, actions, focusId, active = true }) {
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
     };
   }, [active, rangeId, span?.from, span?.to, focusId]);
+  const loadedRangeId = loaded?.rangeId ?? rangeId;
+  const loadedSpan = loaded?.span ?? span;
+  const rangePending = loaded !== null && (loaded.rangeId !== rangeId || loaded.span?.from !== span?.from || loaded.span?.to !== span?.to);
   const today = view?.now.slice(0, 10);
-  const range = rangeId === "custom" && span ? { ...spanRange(span.from, span.to), ends: span.to >= today } : RANGES.find((item) => item.id === rangeId);
+  const range = loadedRangeId === "custom" && loadedSpan ? { ...spanRange(loadedSpan.from, loadedSpan.to), ends: loadedSpan.to >= today } : RANGES.find((item) => item.id === loadedRangeId);
   const shaped = (0, import_react110.useMemo)(() => {
     if (!view) return null;
     const faces2 = view.owners.map((owner) => ownerFace(owner, roster));
@@ -109242,7 +109248,7 @@ function UsagePage({ roster, actions, focusId, active = true }) {
       return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
     });
     return { faces: faces2, models: models3, ownerAt: ownerAt2, modelAt: modelAt2, face: face3, keep, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
-  }, [view, rangeId, span, by, focusId, roster, modelColors]);
+  }, [view, loadedRangeId, loadedSpan, by, focusId, roster, modelColors]);
   const root = (0, import_react110.useRef)(null);
   (0, import_react110.useEffect)(() => {
     root.current?.closest(".bt-settings-scroll")?.scrollTo?.({ top: 0 });
@@ -109386,7 +109392,7 @@ function UsagePage({ roster, actions, focusId, active = true }) {
   }
   return (0, import_react110.createElement)(
     "div",
-    { ref: root, className: "bt-us", key: focusId ?? "all" },
+    { ref: root, className: "bt-us", key: focusId ?? "all", "aria-busy": rangePending || void 0 },
     (0, import_react110.createElement)(
       "div",
       { className: "bt-us-top", "data-tour": "usage-tabs" },

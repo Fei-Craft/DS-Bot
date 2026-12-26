@@ -147,7 +147,8 @@ for (const version of [2, 3, 4, 5]) test(`SQLite v${version} backfills slots wit
   const migrated = sqliteLedger(DatabaseSync, path)
   try {
     checkSlots(migrated, db)
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 6)
+    // Stay on user_version = 5 with additive revision column + call_slots_slot index so downgrades never drop metered calls.
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5)
     assert.ok(db.prepare('PRAGMA table_info(marks)').all().some(col => col.name === 'revision'))
     assert.ok(db.prepare('PRAGMA index_list(call_slots)').all().some(idx => idx.name === 'call_slots_slot'))
     assert.equal(migrated.mark('s').through, 1)
