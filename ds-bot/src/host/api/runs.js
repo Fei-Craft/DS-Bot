@@ -116,14 +116,56 @@ export function createRunCoordinator(rt, auth, { maxMemRuns = MAX_MEM_RUNS } = {
     }
   }
 
+  function deleteMemIdemKey(key, runId = memIdem.get(key)?.runId) {
+    memIdem.delete(key)
+    if (runId !== undefined) {
+      const set = memIdemByRun.get(runId)
+      if (set !== undefined) {
+        set.delete(key)
+        if (set.size === 0) memIdemByRun.delete(runId)
+      }
+    }
+  }
+
+  function isLiveMemRun(runId) {
+    const tracker = active.get(runId)
+    if (tracker !== undefined && !isTerminal(tracker.run.status)) return true
+    const rec = memRuns.get(runId)
+    return rec !== undefined && !isTerminal(rec.status)
+  }
+
+  function evictMemIdemIfNeeded() {
+    if (memIdem.size <= memRunCap) return
+    // Pass 1: evict orphaned entries or keys for terminal runs not retained in `active`.
+    for (const [k, entry] of memIdem) {
+      if (memIdem.size <= memRunCap) return
+      if (isLiveMemRun(entry.runId)) continue
+      const rec = memRuns.get(entry.runId)
+      if (!active.has(entry.runId) && (rec === undefined || isTerminal(rec.status))) {
+        deleteMemIdemKey(k, entry.runId)
+      }
+    }
+    // Pass 2: evict keys for terminal runs even during the post-finish tail window,
+    // without ever dropping keys belonging to live runs.
+    for (const [k, entry] of memIdem) {
+      if (memIdem.size <= memRunCap) return
+      if (isLiveMemRun(entry.runId)) continue
+      const rec = memRuns.get(entry.runId)
+      if (rec === undefined || isTerminal(rec.status)) {
+        deleteMemIdemKey(k, entry.runId)
+      }
+    }
+  }
+
   function storeMemRun(record) {
     if (memRuns.has(record.runId)) memRuns.delete(record.runId)
     memRuns.set(record.runId, record)
     evictMemRunsIfNeeded()
+    evictMemIdemIfNeeded()
   }
 
   function storeMemIdem(key, entry) {
-    if (memIdem.has(key)) memIdem.delete(key)
+    if (memIdem.has(key)) deleteMemIdemKey(key)
     memIdem.set(key, entry)
     let keys = memIdemByRun.get(entry.runId)
     if (keys === undefined) {
@@ -131,19 +173,7 @@ export function createRunCoordinator(rt, auth, { maxMemRuns = MAX_MEM_RUNS } = {
       memIdemByRun.set(entry.runId, keys)
     }
     keys.add(key)
-    while (memIdem.size > memRunCap) {
-      const oldestKey = memIdem.keys().next().value
-      if (oldestKey === undefined) break
-      const oldest = memIdem.get(oldestKey)
-      memIdem.delete(oldestKey)
-      if (oldest !== undefined) {
-        const set = memIdemByRun.get(oldest.runId)
-        if (set !== undefined) {
-          set.delete(oldestKey)
-          if (set.size === 0) memIdemByRun.delete(oldest.runId)
-        }
-      }
-    }
+    evictMemIdemIfNeeded()
   }
 
   // API-originated user messages, keyed by sessionId -> { [seq]: tokenName }, for chat UI badges.
@@ -2528,7 +2558,7 @@ export function createRunCoordinator(rt, auth, { maxMemRuns = MAX_MEM_RUNS } = {
         if (existing.fingerprint !== fingerprint) {
           throw Object.assign(new Error('Idempotency-Key was already used with a different request payload'), { status: 409, code: 'api/idempotency-conflict' })
         }
-        const prev = memRuns.get(existing.runId)
+        const prev = active.get(existing.runId)?.run ?? memRuns.get(existing.runId)
         if (prev !== undefined) return { replay: toPublicView(prev) }
       }
     }

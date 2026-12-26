@@ -1577,6 +1577,7 @@ describe('PR #2951 concurrency review regressions', () => {
     installLedger(rt)
     installCoordDb(rt)
     if (synchronous !== undefined) {
+      if (rt.hasExistingCoordDb?.()) rt.coordDb?.close?.()
       rt.coordDb = openCoordinationDb({
         home,
         synchronous,

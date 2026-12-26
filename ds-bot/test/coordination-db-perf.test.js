@@ -565,6 +565,96 @@ test('Fix D: listApiRunWorks & findWorkByTaskId bypass >1000 non-API works via i
     () => runsMem.startBotRun({ principal: principalMem, bot: bots.b1, text: 'conflicting payload', idempotencyKey: 'k5' }),
     err => err?.status === 409 && err?.code === 'api/idempotency-conflict',
   )
+
+  // Live keyed runs exceeding memRunCap must NOT have their idempotency keys evicted,
+  // or a client retry while the run is still live would dispatch a duplicate prompt.
+  let liveSendCount = 0
+  const liveDir = tempDir('dsb-perf-memidem-live-')
+  const rtLiveMem = {
+    home: liveDir,
+    coordDb: null,
+    existingCoordDb: () => null,
+    hasExistingCoordDb: () => false,
+    readOnly: () => undefined,
+    ctx: { on: () => () => {} },
+    state: { bots, rooms: {}, questions: {}, views: {}, secretRequests: {} },
+    live: new Map(),
+    chatOwners: new Map(),
+    roomOwners: new Map(),
+    groupOwners: new Map(),
+    botOf: id => bots[id],
+    roomOf: () => undefined,
+    chatOf: id => id,
+    isMain: () => false,
+    own: () => false,
+    sendUser: async () => { liveSendCount += 1 },
+  }
+  const authLive = createApiAuth(rtLiveMem)
+  const tokLive = authLive.createToken({ name: 'LiveMemTok', scopes: ['read', 'message'], targetScope: 'all_public' })
+  const principalLive = (await authLive.authenticate({ headers: { host: 'localhost', authorization: `Bearer ${tokLive.token}` }, socket: { remoteAddress: 'local' } })).token
+  const runsLive = createRunCoordinator(rtLiveMem, authLive, { maxMemRuns: 2 })
+  t.after(async () => {
+    runsLive.dispose()
+    await authLive.dispose()
+  })
+
+  const liveRuns = []
+  for (let i = 1; i <= 4; i += 1) {
+    const res = await runsLive.startBotRun({
+      principal: principalLive,
+      bot: bots.b1,
+      text: `live-prompt-${i}`,
+      idempotencyKey: `live-key-${i}`,
+    })
+    assert.equal(res.replayed, false)
+    liveRuns.push(res.run)
+  }
+  assert.equal(liveSendCount, 4)
+
+  // Retrying the oldest live run's key (beyond maxMemRuns=2) must replay instead of dispatching again.
+  const retryOldest = await runsLive.startBotRun({
+    principal: principalLive,
+    bot: bots.b1,
+    text: 'live-prompt-1',
+    idempotencyKey: 'live-key-1',
+  })
+  assert.equal(retryOldest.replayed, true, 'retrying oldest live run after overflowing memRunCap must replay')
+  assert.equal(retryOldest.run.runId, liveRuns[0].runId)
+  assert.equal(liveSendCount, 4, 'retrying oldest live run must NOT dispatch a duplicate prompt')
+
+  // Conflicting payload on the oldest live run's key must still raise 409.
+  await assert.rejects(
+    () => runsLive.startBotRun({
+      principal: principalLive,
+      bot: bots.b1,
+      text: 'different-prompt',
+      idempotencyKey: 'live-key-1',
+    }),
+    err => err?.status === 409 && err?.code === 'api/idempotency-conflict',
+  )
+
+  // Once liveRuns[0] becomes terminal while over cap, it and its idempotency key are evicted,
+  // while the remaining live runs and their keys stay protected.
+  await runsLive.cancelRun(liveRuns[0].runId, principalLive)
+  const retrySecond = await runsLive.startBotRun({
+    principal: principalLive,
+    bot: bots.b1,
+    text: 'live-prompt-2',
+    idempotencyKey: 'live-key-2',
+  })
+  assert.equal(retrySecond.replayed, true)
+  assert.equal(retrySecond.run.runId, liveRuns[1].runId)
+  assert.equal(liveSendCount, 4)
+
+  const reusedSettled = await runsLive.startBotRun({
+    principal: principalLive,
+    bot: bots.b1,
+    text: 'fresh-after-evict',
+    idempotencyKey: 'live-key-1',
+  })
+  assert.equal(reusedSettled.replayed, false, 'evicted terminal run key must be released once settled while over cap')
+  assert.notEqual(reusedSettled.run.runId, liveRuns[0].runId)
+  assert.equal(liveSendCount, 5)
 })
 
 test('Fix E: synchronous pragma defaults strictly to FULL, supports allowlisted opt-in & env var, and rejects invalid values', (t) => {
