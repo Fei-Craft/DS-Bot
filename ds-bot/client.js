@@ -84992,15 +84992,17 @@ var activityParts = (line) => line.split("`").map((part, index) => index % 2 ===
 var eventText = (text) => (0, import_react72.createElement)("div", { className: "bt-event" }, text);
 function EventLine({ prefix, bots, joiner = t("and"), onOpen, whole: whole2 = false }) {
   if (whole2 && bots.length === 1) {
+    const line = (0, import_react72.createElement)("span", null, prefix), mark2 = (0, import_react72.createElement)(BotMark, { bot: bots[0], size: 16 }), name = (0, import_react72.createElement)("span", { className: "bt-event-name" }, bots[0].name);
+    if (!onOpen) return (0, import_react72.createElement)("div", { className: "bt-event" }, line, mark2, name);
     return (0, import_react72.createElement)(
       "div",
       { className: "bt-event" },
       (0, import_react72.createElement)(
         "button",
         { type: "button", className: "bt-event-whole", title: bots[0].name, onClick: () => onOpen?.(bots[0]) },
-        (0, import_react72.createElement)("span", null, prefix),
-        (0, import_react72.createElement)(BotMark, { bot: bots[0], size: 16 }),
-        (0, import_react72.createElement)("span", { className: "bt-event-name" }, bots[0].name)
+        line,
+        mark2,
+        name
       )
     );
   }
@@ -86486,11 +86488,11 @@ function renderCall(call2, { sessionId, roster, actions, useRoster, useUi, useWo
       return (0, import_react72.createElement)(EventLine, { prefix: t("Created"), bots: [created], onOpen: (bot) => actions.openSession(bot.id) });
     }
     case "delete_bot": {
-      if (!done) return (0, import_react71.createElement)(CellEmpty);
+      if (!done) return (0, import_react72.createElement)(CellEmpty);
       const result = contentText(call2.content);
       const deletedName = call2.isError ? void 0 : (result.match(DELETE_BOT_OK) ?? [])[1];
-      if (deletedName === void 0) return (0, import_react71.createElement)("div", { className: "bt-event" }, t("Couldn't delete the Bot"));
-      return (0, import_react71.createElement)(EventLine, { prefix: t("Deleted"), bots: [{ name: deletedName, color: "gray" }], whole: true });
+      if (deletedName === void 0) return (0, import_react72.createElement)("div", { className: "bt-event" }, t("Couldn't delete the Bot"));
+      return (0, import_react72.createElement)(EventLine, { prefix: t("Deleted"), bots: [{ name: deletedName, color: "gray" }], whole: true });
     }
     case "update_bot": {
       if (!done) return (0, import_react72.createElement)(CellEmpty);
