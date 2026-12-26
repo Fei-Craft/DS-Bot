@@ -1091,6 +1091,61 @@ const GLUED_NEXT_ASSIGNMENT_RE = /[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]*[:=]/y
 const OUTER_META_KEYS = new Set([
   'detail', 'status', 'code', 'error', 'reason', 'msg', 'message', 'ok', 'retry', 'attempt', 'level',
 ])
+function scanNestedQuotedEnd(
+  text: string,
+  valueStart: number,
+  openQuote: string,
+): { valueEnd: number; closeEnd: number } | { stopPos: number } {
+  const bsLen = openQuote.length - 1
+  const quoteChar = openQuote[bsLen]!
+  let j = valueStart
+  while (j < text.length) {
+    const ch = text[j]!
+    if (ch === '\r' || ch === '\n') return { stopPos: j }
+    if (ch === '\\') {
+      let bs = 1
+      while (j + bs < text.length && text[j + bs] === '\\') bs += 1
+      const quotePos = j + bs
+      if (text[quotePos] !== quoteChar) {
+        j = quotePos
+        continue
+      }
+      if (bsLen === 0) {
+        if (bs % 2 === 0) return { valueEnd: quotePos, closeEnd: quotePos + 1 }
+        j = quotePos + 1
+        continue
+      }
+      if (bsLen === 1) {
+        if (bs % 4 === 1) return { valueEnd: quotePos - 1, closeEnd: quotePos + 1 }
+        if (bs % 4 === 3) {
+          j = quotePos + 1
+          continue
+        }
+        return { stopPos: j }
+      }
+      if (bsLen === 2) {
+        if (bs < 2) return { stopPos: j }
+        if (bs % 2 === 1 || bs % 8 === 6) {
+          j = quotePos + 1
+          continue
+        }
+        return { valueEnd: quotePos - 2, closeEnd: quotePos + 1 }
+      }
+      if (bs % 8 === 3) return { valueEnd: quotePos - 3, closeEnd: quotePos + 1 }
+      if (bs % 8 === 7) {
+        j = quotePos + 1
+        continue
+      }
+      return { stopPos: j }
+    }
+    if (ch === quoteChar) {
+      if (bsLen === 0) return { valueEnd: j, closeEnd: j + 1 }
+      return { stopPos: j }
+    }
+    j += 1
+  }
+  return { stopPos: text.length }
+}
 function scanQuotedEndMemo(
   text: string,
   innerStart: number,
@@ -1101,15 +1156,13 @@ function scanQuotedEndMemo(
   if (cached !== undefined && innerStart >= cached.start && innerStart < cached.end && text[innerStart - 1] !== '\\') {
     return undefined
   }
-  const result = scanQuotedEnd(text, innerStart, openQuote)
-  if (result === undefined && tracker !== undefined) {
-    const nl = text.indexOf('\n', innerStart)
-    const cr = text.indexOf('\r', innerStart)
-    const lineEnd = nl === -1 ? (cr === -1 ? text.length : cr) : (cr === -1 ? nl : Math.min(nl, cr))
-    const start = cached !== undefined && cached.end === lineEnd ? Math.min(cached.start, innerStart) : innerStart
-    tracker.unclosedQuotes.set(openQuote, { start, end: lineEnd })
+  const result = scanNestedQuotedEnd(text, innerStart, openQuote)
+  if ('valueEnd' in result) return result
+  if (tracker !== undefined && result.stopPos > innerStart) {
+    const start = cached !== undefined && cached.end === result.stopPos ? Math.min(cached.start, innerStart) : innerStart
+    tracker.unclosedQuotes.set(openQuote, { start, end: result.stopPos })
   }
-  return result
+  return undefined
 }
 function isQuotedJsonKey(text: string, innerStart: number, quotedEnd: { valueEnd: number; closeEnd: number }): boolean {
   const inner = text.slice(innerStart, quotedEnd.valueEnd)
@@ -1129,24 +1182,26 @@ function quoteOpensJsonKey(text: string, quoteStart: number, openQuote: string, 
   const keyEnd = scanQuotedEndMemo(text, innerStart, openQuote, tracker)
   return keyEnd !== undefined && isQuotedJsonKey(text, innerStart, keyEnd)
 }
-function opensNextString(
+function nextOpenedString(
   text: string,
   quotedEnd: { valueEnd: number; closeEnd: number },
   openQuote: string,
   tracker?: QuoteTracker,
-): boolean {
+): string | undefined {
   const nextChar = text[quotedEnd.closeEnd]
-  if (nextChar === undefined || /[\s,;:})[\]]/.test(nextChar) || text.startsWith(openQuote, quotedEnd.closeEnd)) return false
+  if (nextChar === undefined || /[\s,;:})[\]]/.test(nextChar) || text.startsWith(openQuote, quotedEnd.closeEnd)) return undefined
   const nextEnd = scanQuotedEndMemo(text, quotedEnd.closeEnd, openQuote, tracker)
-  return nextEnd !== undefined && nextEnd.valueEnd > quotedEnd.closeEnd
+  if (nextEnd === undefined || nextEnd.valueEnd <= quotedEnd.closeEnd) return undefined
+  return text.slice(quotedEnd.closeEnd, nextEnd.valueEnd)
 }
 function isJsonLiteralGap(inner: string, openQuote: string): boolean {
+  if (!/^\s*[,;:})[\]]/.test(inner)) return false
   const stripped = openQuote.length === 1
     ? inner.replace(/(?:^|[\s,;:})[\]])(?:[rbuf]|rb|br|rf|fr)$/i, m => m.length > 1 && /[\s,;:})[\]]/.test(m[0]!) ? m[0]! : '')
     : inner
-  return stripped !== '' && /[,;:})[\]]/.test(stripped) && JSON_LITERAL_GAP_RE.test(stripped)
+  return stripped !== '' && JSON_LITERAL_GAP_RE.test(stripped)
 }
-function scanNestedQuotedValueAt(text: string, quotePos: number, tracker?: QuoteTracker): number {
+function scanNestedQuotedValueAt(text: string, quotePos: number, tracker?: QuoteTracker, isCookie = false): number {
   const openQuote = readQuoteDelimiter(text, quotePos)
   if (openQuote === '') return -1
   const innerStart = quotePos + openQuote.length
@@ -1162,7 +1217,8 @@ function scanNestedQuotedValueAt(text: string, quotePos: number, tracker?: Quote
       return -1
     }
     const opensKey = quoteOpensJsonKey(text, quotedEnd.valueEnd, openQuote, tracker)
-    const opensStr = opensNextString(text, quotedEnd, openQuote, tracker)
+    const nextStr = nextOpenedString(text, quotedEnd, openQuote, tracker)
+    const opensStr = nextStr !== undefined
     const hasOuterEvidence = enclosingOpen || opensKey || opensStr
     if (
       inner !== ''
@@ -1184,14 +1240,26 @@ function scanNestedQuotedValueAt(text: string, quotePos: number, tracker?: Quote
     }
     const nextAfterClose = text[quotedEnd.closeEnd]
     const opensValue = nextAfterClose !== undefined && !/[\s,;})[\]]/.test(nextAfterClose) && !text.startsWith(openQuote, quotedEnd.closeEnd)
+    const isRealProseNextString = nextStr !== undefined
+      && (nextStr.length >= 3 || /[:=/\s]/.test(nextStr))
+      && !/,\s*[A-Za-z][A-Za-z0-9_.-]{0,40}\s*[:=]/.test(nextStr)
     if (inner !== '' && isHorizontalSpace(inner[0])) {
       if (opensKey && (enclosingOpen || /[{}]/.test(inner) || jsonLiteralGap)) return -1
       if (
         enclosingOpen
         && LOWERCASE_PROSE_GAP_RE.test(inner)
-        && (opensStr || (/\s$/.test(inner) && startsWithNextHeader(text.slice(quotedEnd.closeEnd, quotedEnd.closeEnd + 48))))
+        && /[([{\s]$/.test(inner)
+        && (isRealProseNextString || (/\s$/.test(inner) && startsWithNextHeader(text.slice(quotedEnd.closeEnd, quotedEnd.closeEnd + 48))))
       ) {
         return -1
+      }
+    }
+    if (isCookie && isHorizontalSpace(nextAfterClose) && TRAILING_ASSIGNMENT_RE.test(inner)) {
+      let uStart = quotedEnd.closeEnd
+      while (isHorizontalSpace(text[uStart])) uStart += 1
+      if (uStart < text.length && !/[,;})\]]/.test(text[uStart]!)) {
+        const cookieRest = scanUnquotedKeyValueEnd(text, uStart, true)
+        if (cookieRest > uStart) return cookieRest
       }
     }
     const innerPairEnd = opensValue ? scanQuotedEndMemo(text, quotedEnd.closeEnd, openQuote, tracker) : undefined
@@ -1228,20 +1296,20 @@ function scanNestedQuotedValueAt(text: string, quotePos: number, tracker?: Quote
     return endPos
   }
   if (innerStart >= text.length || /[,;})\]]/.test(text[innerStart]!)) return -1
-  if (enclosingOpen && /^[\s,;:})[\].!?]/.test(text[innerStart]!)) return -1
+  if (enclosingOpen && !(isCookie && isHorizontalSpace(text[innerStart])) && /^[\s,;:})[\].!?]/.test(text[innerStart]!)) return -1
   let uStart = innerStart
   if (isHorizontalSpace(text[uStart])) {
     while (isHorizontalSpace(text[uStart])) uStart += 1
     if (uStart >= text.length || text[uStart] === '[' || /[,;})\]{]/.test(text[uStart]!) || startsWithNextHeader(text.slice(uStart, uStart + 48))) return -1
   }
-  const unquotedEnd = scanUnquotedKeyValueEnd(text, uStart, false)
+  const unquotedEnd = scanUnquotedKeyValueEnd(text, uStart, isCookie)
   return unquotedEnd > uStart ? unquotedEnd : -1
 }
-function scanNestedQuotedAssignmentEnd(text: string, start: number, tracker?: QuoteTracker): number {
+function scanNestedQuotedAssignmentEnd(text: string, start: number, tracker?: QuoteTracker, isCookie = false): number {
   NESTED_ASSIGNMENT_PREFIX_RE.lastIndex = start
   const prefix = NESTED_ASSIGNMENT_PREFIX_RE.exec(text)
   if (prefix === null) return -1
-  return scanNestedQuotedValueAt(text, start + prefix[0].length, tracker)
+  return scanNestedQuotedValueAt(text, start + prefix[0].length, tracker, isCookie)
 }
 const BEARER_PREFIX_RE = /(?:\b|(?<=%(?:3[DdFfBbAa]|2[02678CcFf]|5[Bb]|7[Bb]|0[9AaDd])))(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+/gi
 const BEARER_BOUNDARY_RE = /(?:\b|(?<=%(?:3[DdFfBbAa]|2[02678CcFf]|5[Bb]|7[Bb]|0[9AaDd])))(?:bearer|basic)\b/i
@@ -1273,6 +1341,12 @@ function redactBearerNestedAssignments(text: string, resetOnTab = false): string
   let copied = 0
   for (let match = BEARER_PREFIX_RE.exec(text); match !== null; match = BEARER_PREFIX_RE.exec(text)) {
     const start = match.index + match[0].length
+    if (resetOnTab && match[0].includes('\t')) {
+      const slice = text.slice(start, start + 48)
+      if (startsWithNextHeader(slice)) continue
+      const metaMatch = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*[:=]/.exec(slice)
+      if (metaMatch !== null && OUTER_META_KEYS.has(metaMatch[1]!.toLowerCase())) continue
+    }
     const isEncodedSep = /%20/i.test(match[0])
     const isQuerySep = isEncodedSep || match[0].includes('+')
     let end = scanNestedQuotedAssignmentEnd(text, start, tracker)
@@ -1313,7 +1387,7 @@ function redactBearerNestedAssignments(text: string, resetOnTab = false): string
             pos: tracker.pos,
             stack: tracker.stack.slice(),
             resetOnTab: tracker.resetOnTab,
-            unclosedQuotes: tracker.unclosedQuotes,
+            unclosedQuotes: new Map(tracker.unclosedQuotes),
           }
         }
         const candidateEnd = scanNestedQuotedValueAt(text, next + quotedPrefix[0].length, lookaheadTracker ?? activeTracker)
@@ -1359,7 +1433,7 @@ function redactBearerNestedAssignments(text: string, resetOnTab = false): string
             pos: tracker.pos,
             stack: tracker.stack.slice(),
             resetOnTab: tracker.resetOnTab,
-            unclosedQuotes: tracker.unclosedQuotes,
+            unclosedQuotes: new Map(tracker.unclosedQuotes),
           }
         }
         pendingMetaPositions.push(next)
@@ -1425,6 +1499,9 @@ function redactKeyValueCredentials(
     if (placeholderSpans.length > 0 && insideAnySpan(placeholderSpans, keyStart)) continue
     const normalizedKey = normalizeSensitiveKey(rawKey)
     const isAuthHeader = normalizedKey === 'authorization' || normalizedKey === 'proxyauthorization'
+    const isCookie = normalizedKey === 'cookie' || normalizedKey === 'setcookie'
+    const trackerPosBefore = tracker.pos
+    const trackerStackBefore = tracker.stack.slice()
     const valueStart = match.index + match[0].length
     if (openQuote === '' && startsWithNextHeader(text.slice(valueStart, valueStart + 48))) {
       KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart
@@ -1466,7 +1543,9 @@ function redactKeyValueCredentials(
                 const innerStart = afterSpace + afterQuote.length
                 const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote)
                 if (quotedEnd !== undefined) {
-                  nextEnd = quotedEnd.closeEnd
+                  nextEnd = isSensitiveCredentialKey(text.slice(innerStart, quotedEnd.valueEnd), 'keyValue') && isQuotedJsonKey(text, innerStart, quotedEnd)
+                    ? afterSpace
+                    : quotedEnd.closeEnd
                 } else {
                   const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
                   nextEnd = unquotedEnd > innerStart ? unquotedEnd : afterSpace
@@ -1491,7 +1570,9 @@ function redactKeyValueCredentials(
               const innerStart = afterSpace + afterQuote.length
               const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote)
               if (quotedEnd !== undefined) {
-                nextEnd = quotedEnd.closeEnd
+                nextEnd = isSensitiveCredentialKey(text.slice(innerStart, quotedEnd.valueEnd), 'keyValue') && isQuotedJsonKey(text, innerStart, quotedEnd)
+                  ? afterSpace
+                  : quotedEnd.closeEnd
               } else {
                 const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
                 nextEnd = unquotedEnd > innerStart ? unquotedEnd : afterSpace
@@ -1507,12 +1588,12 @@ function redactKeyValueCredentials(
       }
     }
     if (!quoted && valueEnd === scanned.valueEnd) {
-      const nestedEnd = scanNestedQuotedAssignmentEnd(text, valueStart, tracker)
+      const nestedEnd = scanNestedQuotedAssignmentEnd(text, valueStart, tracker, isCookie)
       if (nestedEnd > valueEnd) valueEnd = nestedEnd
-      if (normalizedKey === 'cookie' || normalizedKey === 'setcookie') {
+      if (isCookie) {
         while (valueEnd < text.length) {
           if (valueEnd > valueStart && text[valueEnd - 1] === '=' && readQuoteDelimiter(text, valueEnd) !== '') {
-            const pairEnd = scanNestedQuotedValueAt(text, valueEnd, tracker)
+            const pairEnd = scanNestedQuotedValueAt(text, valueEnd, tracker, true)
             if (pairEnd > valueEnd) {
               valueEnd = pairEnd
               continue
@@ -1524,7 +1605,7 @@ function redactKeyValueCredentials(
           let next = semi + 1
           while (isHorizontalSpace(text[next])) next += 1
           if (!COOKIE_PAIR_START_RE.test(text.slice(next, next + 128))) break
-          const rest = Math.max(scanUnquotedKeyValueEnd(text, next, true), scanNestedQuotedAssignmentEnd(text, next, tracker))
+          const rest = Math.max(scanUnquotedKeyValueEnd(text, next, true), scanNestedQuotedAssignmentEnd(text, next, tracker, true))
           if (rest <= next) break
           valueEnd = rest
         }
@@ -1533,15 +1614,24 @@ function redactKeyValueCredentials(
     const rawValue = text.slice(valueStart, valueEnd)
     const nextIndex = quoted ? scanned.closeEnd : valueEnd
     const maskedStart = valueStart + authSchemePrefix.length
-    const afterMasked = !quoted && text.startsWith('[hidden]', maskedStart) ? text[maskedStart + 8] : undefined
+    const afterMasked = !quoted && !isCookie && text.startsWith('[hidden]', maskedStart) ? text[maskedStart + 8] : undefined
     if (afterMasked !== undefined && !/[A-Za-z0-9_\s]/.test(afterMasked)) {
       let nextPos = maskedStart + 9
       while (isHorizontalSpace(text[nextPos])) nextPos += 1
       const nextMaskedKey = /^([A-Za-z][A-Za-z0-9_-]{1,40})[ \t\u00A0]*[:=]/.exec(text.slice(nextPos, nextPos + 56))
+      const tailBeforeQuote = valueEnd > maskedStart + 8 && readQuoteDelimiter(text, valueEnd) !== ''
+        ? /[^A-Za-z0-9_]([A-Za-z][A-Za-z0-9_-]{1,40})[ \t\u00A0]*[:=]$/.exec(text.slice(maskedStart + 8, valueEnd))
+        : null
       if (
         (afterMasked === ':' && isHorizontalSpace(text[maskedStart + 9]))
         || (nextMaskedKey !== null && isSensitiveCredentialKey(nextMaskedKey[1]!, 'keyValue'))
+        || (tailBeforeQuote !== null && isSensitiveCredentialKey(tailBeforeQuote[1]!, 'keyValue'))
       ) {
+        if (tracker.pos > maskedStart + 8) {
+          tracker.pos = trackerPosBefore
+          tracker.stack = trackerStackBefore
+          tracker.unclosedQuotes.clear()
+        }
         KEY_VALUE_CANDIDATE_RE.lastIndex = maskedStart + 8
         continue
       }

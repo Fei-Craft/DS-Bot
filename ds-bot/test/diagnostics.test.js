@@ -2102,6 +2102,27 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     ['Authorization: Bearer token="MY_SECRET"@token="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden]@token="[hidden]"'],
     ['error="line1\nBasic Ym9iOnNlY3JldDE=" next="hello"', ['Ym9iOnNlY3JldDE='], 'error="line1\nBasic [hidden]" next="hello"'],
     ['...Basic Ym9iOnNlY3JldDE=" next="hello"', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]" next="hello"'],
+    // Multi-field JSON / double-escaped JSON / JSONL memoization boundaries, Cookie afterMasked + unclosed quotes, numeric/glued prose gaps, and quoted JSON keys.
+    [JSON.stringify({ a: 'Bearer id="k1"', b: 'Bearer id="my id", sig="SUPER_SECRET_KEY"' }), ['k1', 'my id', 'SUPER_SECRET_KEY'], JSON.stringify({ a: 'Bearer [hidden]', b: 'Bearer [hidden]' })],
+    [JSON.stringify({ a: 'password: token="ok" status=500', b: 'password: token="SUPER SECRET TOKEN"' }), ['SUPER SECRET TOKEN'], JSON.stringify({ a: 'password: [hidden] status=500', b: 'password: [hidden]' })],
+    [JSON.stringify({ a: 'Bearer id="1", detail="unclosed', b: 'Bearer id="2", sig="SUPER_SECRET_TOKEN"' }), ['SUPER_SECRET_TOKEN'], JSON.stringify({ a: 'Bearer [hidden], detail="unclosed', b: 'Bearer [hidden]' })],
+    [JSON.stringify({ a: 'password: msg="unclosed', b: 'password: token="my secret" status=500' }), ['my secret'], JSON.stringify({ a: 'password: [hidden]', b: 'password: [hidden] status=500' })],
+    [JSON.stringify({ a: 'Bearer x="foo\\', b: 'Bearer id="2", sig="SUPER_SECRET_TOKEN"' }), ['SUPER_SECRET_TOKEN'], JSON.stringify({ a: 'Bearer [hidden]', b: 'Bearer [hidden]' })],
+    [JSON.stringify({ body: JSON.stringify({ first: 'Bearer id="k1"', second: 'Bearer id="my id", sig="INNER_SIGNING_SECRET"' }) }), ['k1', 'my id', 'INNER_SIGNING_SECRET'], JSON.stringify({ body: JSON.stringify({ first: 'Bearer [hidden]', second: 'Bearer [hidden]' }) })],
+    [`${JSON.stringify({ msg: 'Bearer id="k1"' })}\n${JSON.stringify({ msg: 'Bearer id="my id", sig="LINE2_SECRET_KEY"' })}`, ['k1', 'my id', 'LINE2_SECRET_KEY'], `${JSON.stringify({ msg: 'Bearer [hidden]' })}\n${JSON.stringify({ msg: 'Bearer [hidden]' })}`],
+    ['Cookie: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c; token=abc; JSESSIONID=TOP_SECRET_SESSION', ['TOP_SECRET_SESSION', 'SflKxw'], 'Cookie: [hidden]'],
+    ["Cookie: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c; password=token=\" my secret \"x; a=\"unclosed; b=' 2'", ['my secret', 'SflKxw'], 'Cookie: [hidden]'],
+    ['Authorization: Bearer token="MY_SECRET";foo=1;api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden];foo=1;api_key="[hidden]"'],
+    ['detail="Bearer id="123, 456", sig="MY_SECRET""', ['123, 456', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
+    ['{"msg": "Error: unclosed \\" in payload; Bearer id=\\"123, 456\\", sig=\\"MY_SECRET\\""}', ['123, 456', 'MY_SECRET'], '{"msg": "Error: unclosed \\" in payload; Bearer [hidden]"}'],
+    ['detail="password: token="123, 456""', ['123, 456'], 'detail="password: [hidden]"'],
+    ['detail="Bearer id=" my secret "x, sig="TOP_SECRET""', ['my secret', 'TOP_SECRET'], 'detail="Bearer [hidden]"'],
+    ['detail="password: token=" my secret "x"', ['my secret'], 'detail="password: [hidden]"'],
+    ['token: Bearer "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'token: [hidden] "api_key": "[hidden]"'],
+    ['password: env: "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'password: [hidden] "api_key": "[hidden]"'],
+    ['Cookie: a=" SECRET1; b=" SECRET2', ['SECRET1', 'SECRET2'], 'Cookie: [hidden]'],
+    ['Cookie: a=" SECRET1; b=" SECRET2; c=SECRET3', ['SECRET1', 'SECRET2', 'SECRET3'], 'Cookie: [hidden]'],
+    ['{"msg": "Cookie: a=\\" SECRET1; b=\\" SECRET2"}', ['SECRET1', 'SECRET2'], '{"msg": "Cookie: [hidden]"}'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
   ]
 
@@ -2124,6 +2145,7 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
   cleanText(`password: a="${','.repeat(20_000)}X"`, { home: '' })
   cleanText(`Bearer id="1", ${"detail=\"Bearer id='2', ".repeat(2_000)}`, { home: '' })
   cleanText(`Bearer a="1", ${'detail="Bearer id=\\"2\\", '.repeat(2_000)}`, { home: '' })
+  cleanText(`{"a":"${'password: a=\\"1 '.repeat(2_000)}"}`, { home: '' })
   cleanText(`Failed "Basic Ym9iOnNlY3JldDE=" ${'a '.repeat(40)}! "x"`, { home: '' })
   cleanText(`Bearer id="k1", ${'detail="Bearer x", '.repeat(2_000)}`, { home: '' })
   cleanText(`Bearer id="k1", ${'code=401, '.repeat(5_000)}`, { home: '' })
