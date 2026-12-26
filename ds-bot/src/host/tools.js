@@ -32,6 +32,7 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+import { isWaitingCall } from '../shared/closed-cards.js'
 import { isDrawn, keepViewApart, placeView, placedViewKey, savedCallKey, savedCallView, staleViewNote, trimSavedCalls, unknownViewNote, viewRevisionNote } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
@@ -2152,11 +2153,11 @@ export function install(rt) {
         .slice(0, 6)
       if (options.length === 0) return 'Give at least one option.'
       const prevQuestion = rt.own(state.questions, id)
-      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || prevQuestion.callId !== exec.callId)) {
-        rt.closeCard(id, prevQuestion, 'dismissed')
-      }
       const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
       const callTime = exec.callId ? rt.callTime?.(id, exec.callId) : undefined
+      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || !isWaitingCall(prevQuestion, { callId: exec.callId, callSeq, callTime }))) {
+        rt.closeCard(id, prevQuestion, 'dismissed')
+      }
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
@@ -2307,11 +2308,11 @@ export function install(rt) {
       }
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
       const prevView = rt.own(state.views, id)
-      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || prevView.callId !== exec.callId)) {
-        rt.closeCard(id, prevView, 'dismissed')
-      }
       const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
       const callTime = exec.callId ? rt.callTime?.(id, exec.callId) : undefined
+      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || !isWaitingCall(prevView, { callId: exec.callId, callSeq, callTime }))) {
+        rt.closeCard(id, prevView, 'dismissed')
+      }
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),

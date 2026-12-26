@@ -158,6 +158,35 @@ test('a question under the id of a card already drawn stays on the phone, with o
   }
 })
 
+test('a card replaced by one with the same call id is closed as any other', async (t) => {
+  const { rt, show } = await bot(t)
+  const ask = rt.teamTools.find(entry => entry.name === 'ask_user')
+  const question = (seq) => {
+    rt.live.set('s1', { texts: [], shown: 0, turn: seq, calls: new Map([['call_0', { name: 'ask_user', step: 1, seq, since: 1000 + seq }]]) })
+    return ask.execute({ question: `Question ${seq}`, options: [{ label: 'Yes' }] }, { agent: { id: 's1' }, callId: 'call_0' })
+  }
+  await show(1, 'call_0', { view: { type: 'confirm', id: 'go' } })
+  const first = rt.state.views.s1
+  await show(2, 'call_0', { view: { type: 'confirm', id: 'again' } })
+  assert.notEqual(rt.state.views.s1.id, first.id)
+  assert.deepEqual({ ...rt.state.closedCardSeqs.s1 }, { 'call_0@1': 'dismissed', 'call_0@t1001': 'dismissed' })
+  assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 2, callTime: 1002 }), undefined)
+  await question(5)
+  await question(6)
+  assert.equal(rt.state.questions.s1.question, 'Question 6')
+  assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 5 }), 'dismissed')
+  assert.equal(closedOutcome(rt.state, 's1', { callId: 'call_0', callSeq: 6 }), undefined)
+})
+
+test('a view sent again draws no second card while the call is still being written', async (t) => {
+  const { rt, show } = await bot(t)
+  await show(1, 'call_0', { view_id: 'report', view: metric(1) })
+  const { savedView } = await import('../src/shared/view-in-place.js')
+  const drawn = known => savedView(rt.state.resolvedViews.s1, { turn: 1, viewId: 'report', callId: 'call_0', ...known })
+  assert.equal(drawn({}), null)
+  assert.equal(drawn({ callTime: 1001 }), undefined, 'the first call draws from its arguments')
+})
+
 test('a view that waits tells its revision, so the Bot can update it', async (t) => {
   const { show } = await bot(t)
   const result = await show(1, 'a', { view_id: 'report', view: { type: 'confirm', id: 'go' } })
@@ -345,10 +374,13 @@ test('cards closed before their time was saved get it from the log when the chat
   rt.state.closedCards.s1 = { call_0: 'dismissed', other: 'replied' }
   // The id was used once more: until the log is read, one record can be either call.
   rt.state.closedCardSeqs.s1 = { 'call_0@5': 'dismissed', 'other@24': 'replied' }
+  rt.state.questions.s1 = { id: 'q', callId: 'other', callSeq: 25, question: 'Now?', options: [] }
+  rt.state.views.s1 = { id: 'v', callId: 'other', callSeq: 26, view: {} }
   assert.deepEqual([1005, 1015].map(outcome), ['dismissed', 'dismissed'])
   await open()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual([1005, 1015].map(outcome), ['dismissed', undefined])
+  assert.deepEqual([rt.state.questions.s1.callTime, rt.state.views.s1.callTime], [1025, undefined])
   assert.equal(Object.keys(rt.state.closedCardSeqs.s1).some(key => key.startsWith('other@t')), false, 'the log has another call there')
   assert.equal(closedOutcome(rt.state, 's1', { callId: 'other', callTime: 1024 }), 'replied', 'a card whose call is not found keeps its label')
   reads = 0

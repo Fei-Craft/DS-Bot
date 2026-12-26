@@ -31,10 +31,10 @@ const isCall = (mark, call) => {
   return known === undefined ? mark.base === placeOf(call.baseRevision) : mark[known] === call[known]
 }
 
-// The call that drew a card has its revision in the result, so one that settled without any
-// (`revision: null`) is another call, a refused one.
+// The call that drew a card is in the log and has its revision in the result, so one of which
+// nothing is known is another call: a refused one, or one still being written.
 const drewIt = (mark, call) => isCall(mark, call)
-  && !(call.revision === null && !Number.isFinite(call.callTime) && !Number.isInteger(call.step) && Number.isInteger(mark.revision))
+  && (KNOWN_BY.some(key => Number.isFinite(call[key])) || !Number.isInteger(mark.revision))
 
 // What a call tells the Bot about the view it drew, and the revision read back from it.
 export const viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`

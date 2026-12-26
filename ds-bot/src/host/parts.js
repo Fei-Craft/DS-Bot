@@ -1059,27 +1059,29 @@ export function install(rt) {
     }
     adoptedEngines.add(engine)
   }
-  // Cards closed before their time was saved get it from the log when their chat opens: it is
-  // what DSH's own page knows a call by.
+  // Cards that were closed, or already waited, before their time was saved get it from the log
+  // when their chat opens: it is what DSH's own page knows a call by.
   const timedSessions = new Set()
-  async function timeClosedCards(sessionId) {
-    const untimed = timedSessions.has(sessionId) ? [] : untimedCards(rt.own(state.closedCardSeqs, sessionId))
-    if (untimed.length === 0 || rt.readOnly?.() !== undefined) return
-    const timed = await rt.observeSession?.(sessionId, ({ events }) => {
-      const cards = new Map(untimed.map(card => [card.seq, card]))
-      return (Array.isArray(events) ? events : []).flatMap((event) => {
-        const card = event.type === 'tool/call' ? cards.get(event.seq) : undefined
-        return card === undefined || event.data?.callId !== card.callId
-          ? []
-          : closedCardKeys({ callId: card.callId, callTime: event.time }).map(key => [key, card.outcome])
-      })
+  async function timeCards(sessionId) {
+    if (timedSessions.has(sessionId) || rt.readOnly?.() !== undefined) return
+    const waiting = () => [rt.own(state.questions, sessionId), rt.own(state.views, sessionId)]
+      .filter(card => Number.isInteger(card?.callSeq) && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
+    const untimed = [...untimedCards(rt.own(state.closedCardSeqs, sessionId)), ...waiting().map(card => ({ callId: card.callId, seq: card.callSeq }))]
+    if (untimed.length === 0) return
+    const calls = await rt.observeSession?.(sessionId, ({ events }) => {
+      const wanted = new Map(untimed.map(card => [card.seq, card.callId]))
+      return (Array.isArray(events) ? events : []).filter(event => event.type === 'tool/call' && wanted.has(event.seq) && wanted.get(event.seq) === event.data?.callId)
     }, { projectionMode: 'none' })
-    if (timed === undefined) return
+    if (calls === undefined) return
     // A card whose call is not in the log is not looked up again.
     timedSessions.add(sessionId)
+    if (calls.length === 0) return
+    const timeOf = new Map(calls.map(event => [event.seq, event.time]))
+    for (const card of waiting()) if (timeOf.has(card.callSeq)) card.callTime = timeOf.get(card.callSeq)
     const saved = rt.own(state.closedCardSeqs, sessionId)
-    if (timed.length === 0 || saved === undefined) return
-    state.closedCardSeqs[sessionId] = { ...Object.fromEntries(timed), ...saved }
+    const timed = untimedCards(saved).filter(({ seq }) => timeOf.has(seq))
+      .flatMap(({ callId, seq, outcome }) => closedCardKeys({ callId, callTime: timeOf.get(seq) }).map(key => [key, outcome]))
+    if (timed.length > 0) state.closedCardSeqs[sessionId] = { ...Object.fromEntries(timed), ...saved }
     await rt.save()
   }
   let offSessionForgotten
@@ -1096,7 +1098,7 @@ export function install(rt) {
   }, 'ds-bot: Bot compaction')
   ctx.on('agent/created', ({ agent }) => {
     adoptCompaction(agent)
-    void timeClosedCards(agent?.session?.id).catch(() => {})
+    void timeCards(agent?.session?.id).catch(() => {})
   })
   // Every written answer feeds the per-route prefix-retention evidence that decides
   // when a wakeup counts as cold (see isSessionPrefixWarm).

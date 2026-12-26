@@ -753,7 +753,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
   const addTopTool = (block, { seq, time, turn, step }) => {
     const row = {
       kind: 'tool',
-      key: releasedIds.has(block.callId) ? repeatedCallKey({ callId: block.callId, turn, step }) : `call:${block.callId}`,
+      key: releasedIds.has(block.callId) ? repeatedCallKey({ callId: block.callId, turn, step: step ?? `r${seq}` }) : `call:${block.callId}`,
       seq,
       time,
       turn,

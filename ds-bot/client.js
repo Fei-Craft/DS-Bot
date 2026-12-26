@@ -54705,7 +54705,7 @@ var isCall = (mark2, call2) => {
   const known = KNOWN_BY.find((key) => Number.isFinite(mark2[key]) && Number.isFinite(call2[key]));
   return known === void 0 ? mark2.base === placeOf(call2.baseRevision) : mark2[known] === call2[known];
 };
-var drewIt = (mark2, call2) => isCall(mark2, call2) && !(call2.revision === null && !Number.isFinite(call2.callTime) && !Number.isInteger(call2.step) && Number.isInteger(mark2.revision));
+var drewIt = (mark2, call2) => isCall(mark2, call2) && (KNOWN_BY.some((key) => Number.isFinite(call2[key])) || !Number.isInteger(mark2.revision));
 var viewRevisionNote = (viewId, revision) => ` (view_id: ${viewId}, revision: ${revision})`;
 function viewRevisionOf(text) {
   const found = /, revision: (\d+)\)\s*$/.exec(typeof text === "string" ? text : "");
