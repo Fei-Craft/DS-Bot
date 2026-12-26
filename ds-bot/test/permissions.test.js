@@ -247,3 +247,63 @@ test('a stricter preset reaches active background tasks too', async () => {
   assert.equal(bot.permission, 'workspace-write')
   assert.deepEqual(writes, ['b1-chat=workspace-write', 'b1-task=workspace-write', 'b1-group=workspace-write'])
 })
+
+test('prepareBotPermission tracks newly staged sessions and updates the live Bot object across store reload (#2561)', async () => {
+  const { rt, writes, bots, releases, settle } = runtime({ hold: true })
+  const oldBot = { id: 'b1', name: 'Ada', permission: 'workspace-write', tasks: [] }
+  bots.b1 = oldBot
+
+  const prepared = await rt.prepareBotPermission(oldBot, 'danger-full-access')
+  const refreshing = prepared.refresh()
+  assert.equal(releases.length, 1)
+
+  // Simulate store.adopt() replacing bots.b1 with a fresh object that has an active task,
+  // and a fresh part calling applyPermission(liveBot, 'b1-fresh') while prepare is in flight.
+  const newBot = { id: 'b1', name: 'Ada', permission: 'workspace-write', tasks: [{ id: 't1', sessionId: 'b1-task', status: 'running', segments: [] }] }
+  bots.b1 = newBot
+  const applyingFresh = rt.applyPermission(newBot, 'b1-fresh')
+
+  while (releases.length) await settle(0)
+  await refreshing
+  await applyingFresh
+
+  // First apply() detects the newly staged & task sessions, refresh() prepares them, second apply() commits.
+  assert.equal(prepared.apply(), undefined)
+  const refreshing2 = prepared.refresh()
+  while (releases.length) await settle(0)
+  await refreshing2
+  const restarts = prepared.apply()
+  assert.ok(restarts !== undefined)
+  await restarts
+  prepared.dispose()
+
+  assert.equal(newBot.permission, 'danger-full-access')
+  assert.equal(oldBot.permission, 'workspace-write', 'stale pre-reload Bot instance must not absorb the write')
+  assert.ok(writes.includes('b1-chat=danger-full-access'))
+  assert.ok(writes.includes('b1-group=danger-full-access'))
+  assert.ok(writes.includes('b1-task=danger-full-access'))
+  assert.ok(writes.includes('b1-fresh=danger-full-access'))
+})
+
+test('overlapping setRoomPermission calls supersede cleanly when store replaces the room object (#2561)', async () => {
+  const { rt, writes, bots, releases, settle } = runtime({ hold: true })
+  bots.b1 = { id: 'b1', name: 'Ada' }
+  bots.b2 = { id: 'b2', name: 'Ben' }
+  let liveRoom = { id: 'r1', name: 'Ops', sessions: { b1: 's1', b2: 's2' } }
+  rt.roomOf = id => (id === 'r1' ? liveRoom : undefined)
+
+  const first = rt.setRoomPermission(liveRoom, 'workspace-write')
+  assert.equal(releases.length, 1)
+  // Simulate store.adopt() replacing the room instance before a newer change arrives.
+  liveRoom = { id: 'r1', name: 'Ops', permission: 'workspace-write', sessions: { b1: 's1', b2: 's2' } }
+  const second = rt.setRoomPermission(liveRoom, 'danger-full-access')
+  assert.equal(releases.length, 2)
+  await settle(1) // newer request applies s1, then s2
+  await settle(1)
+  await settle(0) // older request must see it was superseded via room.id and write nothing
+  await first
+  await second
+
+  assert.equal(liveRoom.permission, 'danger-full-access')
+  assert.deepEqual(writes, ['s1=danger-full-access', 's2=danger-full-access'])
+})

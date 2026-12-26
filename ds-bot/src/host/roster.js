@@ -902,8 +902,14 @@ export function install(rt) {
   }
 
   async function updateBot(id, patch, actorId, fromSessionId, assertApiAccess) {
-    const bot = liveBot(id)
+    let bot = liveBot(id)
     if (bot === undefined) throw new Error('Unknown Bot')
+    const currentBot = () => {
+      const current = liveBot(id)
+      if (current === undefined) throw new Error('Unknown Bot')
+      bot = current
+      return current
+    }
     const checkAccess = () => {
       if (actorId === API_ACTOR) assertApiAccess()
       else rt.checkBotSettingsAccess?.(bot, actorId)
@@ -931,7 +937,6 @@ export function install(rt) {
     checkAccess()
     // Checked first, so a pick that is gone or broken leaves everything else unchanged.
     const presetPick = cleanPreset(patch.agentPreset)
-    const presetBefore = bot.agentPreset
     if ((patch.section !== undefined || patch.sectionId !== undefined) && actorId !== undefined && !rt.isMain(actorId)) {
       throw new Error(`Only the user or a Main Bot can move ${bot.name} between sidebar sections`)
     }
@@ -945,11 +950,13 @@ export function install(rt) {
     const workDir = moving ? await rt.cleanWorkDir(patch.workDir ?? '') : undefined
     const extraDirs = patch.extraDirs === undefined ? undefined : await rt.cleanExtraDirs(patch.extraDirs ?? [])
     const flag = patch.private === undefined ? undefined : patch.private === true
-    const checkPrivacy = defer => rt.checkPrivacyChange(bot, { flag, moving, workDir, extraDirs, defer })
+    const checkPrivacy = defer => rt.checkPrivacyChange(currentBot(), { flag, moving, workDir, extraDirs, defer })
     await checkPrivacy()
     async function prepareLookupAccess() {
+      currentBot()
       const verifyPrivacy = moving ? await checkPrivacy(true) : undefined
       return () => {
+        currentBot()
         verifyPrivacy?.()
         checkAccess()
       }
@@ -963,6 +970,7 @@ export function install(rt) {
         throw error
       }
     }
+    currentBot()
     const folderScope = { cwd: moving ? workDir ?? rt.teamFolder?.() : bot.workDir }
     const modelScope = moving ? folderScope
       : await rt.sessionModelScope?.(rt.chatOf(id), folderScope, patch.model || bot.model || bot.appliedModel) ?? folderScope
@@ -970,6 +978,7 @@ export function install(rt) {
     const modelRef = patch.model === undefined ? undefined
       : patch.model === null || patch.model === '' ? null
       : await checkLookup(() => rt.resolveModel(patch.model, lookupScope))
+    currentBot()
     // What a Bot runs on changes only from its settings, after the user confirmed: every
     // conversation of the Bot starts a new part for it. A Bot without a model runs on the
     // one it last ran on, and one that never ran runs on DS Bot's models.
@@ -995,6 +1004,7 @@ export function install(rt) {
         effortId = await checkLookup(() => rt.resolveEffort(effortRef, patch.effort, lookupScope))
       }
     }
+    currentBot()
     const nextName = patch.name === undefined ? undefined : String(patch.name).trim().slice(0, 40)
     function checkName() {
       if (nextName === undefined) return
@@ -1015,25 +1025,33 @@ export function install(rt) {
         await ctx.sessionTitle.rename(agent.session, nextName)
         renamedSession = agent.session
       }
-      permission = patch.permission === undefined ? undefined : await rt.prepareBotPermission(bot, patch.permission)
+      permission = patch.permission === undefined ? undefined : await rt.prepareBotPermission(currentBot(), patch.permission)
+      let privacyStale
       do {
+        privacyStale = false
         if (permission !== undefined) await permission.refresh()
+        const beforePrivacy = currentBot()
         const verifyPrivacy = moving || extraDirs !== undefined || flag !== undefined ? await checkPrivacy(true) : undefined
-        if (liveBot(id) !== bot) throw new Error('Unknown Bot')
+        if (verifyPrivacy !== undefined && currentBot() !== beforePrivacy) {
+          privacyStale = true
+          continue
+        }
+        currentBot()
         checkAccess()
         checkName()
         if ((patch.section !== undefined || patch.sectionId !== undefined) && id !== state.mainBotIds[0]) {
           resolveSectionInput({ section: patch.section, sectionId: patch.sectionId }, { allowCreate: false })
         }
         verifyPrivacy?.()
-        permissionRestarts = permission?.apply()
-      } while (permission !== undefined && permissionRestarts === undefined)
+        permissionRestarts = permission?.apply(bot)
+      } while (privacyStale || (permission !== undefined && permissionRestarts === undefined))
     } catch (error) {
-      if (renamedSession !== undefined && liveBot(id)) {
+      const current = liveBot(id)
+      if (renamedSession !== undefined && current !== undefined) {
         try {
-          await ctx.sessionTitle.rename(renamedSession, bot.name)
+          await ctx.sessionTitle.rename(renamedSession, current.name)
         } catch (restoreError) {
-          rt.warn('ds-bot: title for %s not restored: %s', bot.name, restoreError)
+          rt.warn('ds-bot: title for %s not restored: %s', current.name, restoreError)
         }
       }
       throw error
@@ -1044,6 +1062,7 @@ export function install(rt) {
     const workDirBefore = bot.workDir
     const roleBefore = bot.role
     const instructionsBefore = bot.instructions
+    const presetBefore = bot.agentPreset
     if (nextName !== undefined) {
       if (nextName !== bot.name) bot.mentionNames = [...(bot.mentionNames ?? []), { name: bot.name, until: Date.now() }]
       bot.name = nextName

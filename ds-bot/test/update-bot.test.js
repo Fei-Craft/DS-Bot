@@ -29,11 +29,12 @@ const TEAM = {
 }
 
 let rt
-function start(team = TEAM) {
+function start(team = TEAM, { presets = false, onResolveAgent } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-update-'))
   if (!existsSync(join(home, 'state.json'))) writeFileSync(join(home, 'state.json'), JSON.stringify(team))
   const sent = []
   const notes = []
+  const permissionWrites = []
   const agents = new Map()
   const agentFor = (sessionId) => {
     if (!agents.has(sessionId)) {
@@ -46,7 +47,19 @@ function start(team = TEAM) {
     return agents.get(sessionId)
   }
   for (const bot of Object.values(team.bots)) agentFor(bot.sessionId)
-  const ctx = fakeContext({ services: { agents } })
+  const services = { agents }
+  if (presets) {
+    const allowed = ['read-only', 'workspace-write', 'danger-full-access']
+    services.permissionPresets = {
+      catalog: () => ({ options: allowed.map(value => ({ value, name: value })), defaultOptions: [], defaultPreset: 'workspace-write' }),
+      resolve: (name) => {
+        if (!allowed.includes(name)) throw new Error(`unknown preset "${name}"`)
+        return { sandbox: name, approval: name === 'danger-full-access' ? 'never' : 'ask' }
+      },
+      set: (session, name) => { permissionWrites.push(`${session.id}=${name}`) },
+    }
+  }
+  const ctx = fakeContext({ services })
   Object.assign(ctx, {
     llm: {
       listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
@@ -54,7 +67,10 @@ function start(team = TEAM) {
       resolveModelInfo: async () => ({}),
     },
     sessionController: {
-      resolveAgent: async sessionId => ({ agent: agentFor(sessionId) }),
+      resolveAgent: async (sessionId) => {
+        if (typeof onResolveAgent === 'function') await onResolveAgent(sessionId)
+        return { agent: agentFor(sessionId) }
+      },
       selectModel: async () => {},
     },
     sessionTitle: { rename: async () => {} },
@@ -72,7 +88,7 @@ function start(team = TEAM) {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
   }
-  return { ctx, tool, call, state, sent, notes, stop }
+  return { ctx, tool, call, state, sent, notes, permissionWrites, home, stop }
 }
 
 test('a Bot changes itself by leaving out bot, or by naming itself', async (t) => {
@@ -173,4 +189,57 @@ test('a role label over 24 characters is refused with its limit, and nothing cha
   assert.equal(Object.values(state().bots).some(bot => bot.name === 'Reviewer'), false)
   assert.equal(await tool('update_bot', { bot: 'Writer', role: `  ${'x'.repeat(24)}  ` }, 'm1'), 'Updated Writer.')
   assert.equal(state().bots.b2.role, 'x'.repeat(24))
+})
+
+test('update-bot permission change succeeds when store adopts state during async preparation (#2561)', async (t) => {
+  let triggered = false
+  let homeDir
+  const { call, state, permissionWrites, home, stop } = start(TEAM, {
+    presets: true,
+    onResolveAgent: async (sessionId) => {
+      if (triggered || sessionId !== 'b3') return
+      triggered = true
+      // Simulate a lock reclaim + external state.json reload replacing state.bots object references
+      // while prepareBotPermission awaits resolveAgent (store.adopt() rebuilds state.bots).
+      const onDisk = JSON.parse(readFileSync(join(homeDir, 'state.json'), 'utf8'))
+      onDisk.revision = (onDisk.revision ?? 1) + 1
+      writeFileSync(join(homeDir, 'state.json'), JSON.stringify(onDisk))
+      rmSync(join(homeDir, 'state.lock'), { force: true })
+      await rt.refresh()
+    },
+  })
+  homeDir = home
+  t.after(stop)
+
+  await rt.load()
+  const beforeRef = rt.botOf('b3')
+  const res = await call('update-bot', { id: 'b3', permission: 'danger-full-access' })
+  assert.equal(triggered, true, 'expected store.adopt() reload during prepareBotPermission')
+  assert.notEqual(rt.botOf('b3'), beforeRef, 'expected state.bots[b3] object reference to be replaced by adopt()')
+  assert.equal(res.ok, true, `expected update-bot to succeed across adopt, got ${JSON.stringify(res)}`)
+  assert.equal(res.value.permission, 'danger-full-access')
+  assert.equal(rt.botOf('b3').permission, 'danger-full-access')
+  assert.equal(state().bots.b3.permission, 'danger-full-access')
+  assert.deepEqual(permissionWrites, ['b3=danger-full-access', 'g3=danger-full-access'])
+})
+
+test('update-bot still rejects with Unknown Bot and never resurrects a Bot deleted during async preparation (#2561)', async (t) => {
+  let triggered = false
+  const { call, state, permissionWrites, stop } = start(TEAM, {
+    presets: true,
+    onResolveAgent: async (sessionId) => {
+      if (triggered || sessionId !== 'b2') return
+      triggered = true
+      delete rt.state.bots.b2
+    },
+  })
+  t.after(stop)
+
+  const res = await call('update-bot', { id: 'b2', permission: 'danger-full-access' })
+  assert.equal(triggered, true)
+  assert.equal(res.ok, false)
+  assert.match(res.error?.message ?? '', /Unknown Bot/)
+  assert.equal(rt.botOf('b2'), undefined)
+  assert.equal(state().bots.b2?.permission, undefined)
+  assert.deepEqual(permissionWrites, [])
 })
