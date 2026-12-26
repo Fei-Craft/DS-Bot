@@ -7,7 +7,7 @@ import { copyFile, mkdir, open as openFile, readdir, readFile, stat, unlink, wri
 import { dirname, join } from 'node:path'
 import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_MAX, TEXT_KEPT } from './constants.js'
 import { warnPersistenceError } from './errors.js'
-import { replaceFile, syncDir, syncDirRequired } from './files.js'
+import { replaceFile, replaceFileSync, syncDir, syncDirRequired } from './files.js'
 import { homeLock } from './home-lock.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
 import { isActiveTask } from './threads.js'
@@ -1456,7 +1456,7 @@ export function install(rt) {
   )
 
   let queued
-  const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
+  const save = ({ required = false, stage, commit, lease, beforeCommit, beforeReplace, syncRename = false, requireDurable = false } = {}) => {
     if (stopped) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
     if (lease !== undefined) {
       try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
@@ -1486,12 +1486,13 @@ export function install(rt) {
     // never joining or letting concurrent `save()` calls coalesce onto uncommitted state.
     // A durability barrier is transactional by nature: joining it onto a queued write
     // would settle it on a flush timing the caller cannot tie to its own mutation.
-    if (typeof stage === 'function' || typeof commit === 'function' || lease !== undefined || typeof beforeCommit === 'function' || requireDurable === true) {
+    if (typeof stage === 'function' || typeof commit === 'function' || lease !== undefined || typeof beforeCommit === 'function' || typeof beforeReplace === 'function' || requireDurable === true) {
       queued = undefined
       const job = queueWrite({
         stage,
         commit,
         beforeCommit,
+        beforeReplace,
         syncRename,
         requireDurable,
         expectedEpoch: required ? epoch : undefined,
@@ -1515,7 +1516,7 @@ export function install(rt) {
       return queued.then(settle)
     })
   }
-  const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
+  const queueWrite = ({ stage, commit, beforeCommit, beforeReplace, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
       // Re-check writability once the queued write runs: an adopt queued before
@@ -1620,8 +1621,21 @@ export function install(rt) {
             indexSessions()
           }
         }
-        const sync = lease !== undefined || syncRename === true
-        await replaceFile(temp, statePath, ensureLock, { sync, onReplaced: sync ? applyCommit : undefined })
+        if (beforeReplace) {
+          // Fallible synchronous effects (Session presets) must run exactly once,
+          // after the flush but before publication. Never yield before undo/commit.
+          ensureLock()
+          const undo = beforeReplace()
+          try {
+            replaceFileSync(temp, statePath, ensureLock)
+          } catch (error) {
+            undo()
+            throw error
+          }
+        } else {
+          const sync = lease !== undefined || syncRename === true
+          await replaceFile(temp, statePath, ensureLock, { sync, onReplaced: sync ? applyCommit : undefined })
+        }
         applyCommit()
         // The pre-rename stamp is final: rename(2) preserves dev, inode, mtime
         // and size, so refreshing it from statePath after the rename could only

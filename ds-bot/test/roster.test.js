@@ -3058,6 +3058,188 @@ async function permissionEditHost(t) {
   return { ...host, modes, savedBot, reload }
 }
 
+for (const failure of ['external edit', 'lock loss', 'rename error']) {
+  test(`issue #3496 R2 failed save (${failure}) leaves the profile, policies and live Sessions intact`, async t => {
+    const { rt, ctx, modes, home, savedBot } = await permissionEditHost(t)
+    const file = join(home, 'state.json')
+    rt.state.approvalPolicies = { b: 'ask' }
+    rt.state.rooms.r = { id: 'r', members: ['a', 'b'], name: 'You, Chief, Writer', sessions: {} }
+    await rt.save({ required: true })
+    const before = savedBot()
+    const sections = structuredClone(rt.state.sections)
+    const roomName = rt.state.rooms.r.name
+    let title = before.name
+    let cancelled = 0
+    let restarted = 0
+    rt.cancelApprovalReviews = () => { cancelled++ }
+    rt.closeLocalAgentSession = () => { restarted++ }
+    ctx.sessionTitle.rename = async (session, name) => { if (session.id === 'b') title = name }
+    const rename = fs.renameSync
+    const write = fsp.writeFile
+    if (failure === 'external edit') {
+      const disk = JSON.parse(readFileSync(file, 'utf8'))
+      disk.bots.b.instructions = 'From outside the host'
+      writeFileSync(file, JSON.stringify(disk))
+    } else if (failure === 'lock loss') {
+      fsp.writeFile = async (path, ...args) => {
+        if (String(path).startsWith(file + '.')) rmSync(join(home, 'state.lock'))
+        return write(path, ...args)
+      }
+      syncBuiltinESMExports()
+    } else {
+      fs.renameSync = (from, to) => {
+        if (to === file) throw Object.assign(new Error('rename error'), { code: 'EIO' })
+        return rename(from, to)
+      }
+      syncBuiltinESMExports()
+    }
+    try {
+      await assert.rejects(rt.updateBot('b', {
+        name: 'Editor', role: 'Review', section: 'Ops', permission: 'danger-full-access',
+      }), { code: failure === 'rename error' ? 'EIO' : 'ELOCKLOST' })
+    } finally {
+      fsp.writeFile = write
+      fs.renameSync = rename
+      syncBuiltinESMExports()
+    }
+    if (failure !== 'rename error') await rt.refresh()
+    if (failure === 'external edit') {
+      assert.equal(rt.botOf('b').instructions, 'From outside the host')
+    }
+    assert.equal(modes.get('b'), before.permission)
+    assert.equal(title, before.name)
+    assert.equal(cancelled, 0)
+    assert.equal(restarted, 0)
+    assert.equal(rt.state.approvalPolicies.b, 'ask')
+    assert.deepEqual(rt.state.sections, sections)
+    assert.equal(rt.state.rooms.r.name, roomName)
+    for (const key of ['permission', 'role', 'name', 'sectionId', 'mentionNames']) {
+      assert.deepEqual(rt.botOf('b')[key], before[key])
+      assert.deepEqual(savedBot()[key], before[key])
+    }
+    await rt.updateBot('b', { permission: 'read-only' })
+    assert.equal(modes.get('b'), 'read-only')
+    assert.equal(savedBot().permission, 'read-only')
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).approvalPolicies?.b, undefined)
+  })
+}
+
+test('issue #3496 R2 a forgotten request cannot overwrite a new edit after failed deletion', async t => {
+  const { rt, ctx, modes, savedBot } = await permissionEditHost(t)
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const resolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async id => {
+    ctx.sessionController.resolveAgent = resolve
+    entered.resolve()
+    await resume.promise
+    return resolve(id)
+  }
+  const first = rt.updateBot('b', { permission: 'danger-full-access' })
+  try {
+    await Promise.race([entered.promise, first])
+    rt.archiveBotMemory = () => { throw new Error('archive failed') }
+    await assert.rejects(rt.deleteBot('b'), /archive failed/)
+    await rt.updateBot('b', { permission: 'read-only' })
+  } finally {
+    resume.resolve()
+  }
+  await assert.rejects(first, /The permission changed while editing the Bot/)
+  assert.equal(modes.get('b'), 'read-only')
+  assert.equal(savedBot().permission, 'read-only')
+  assert.equal(rt.botOf('b').permission, 'read-only')
+})
+
+test('issue #3496 R2 a rename follows the new part after adoption and restores the archived title', async t => {
+  const { rt, ctx, home, savedBot, modes } = await permissionEditHost(t)
+  const titles = new Map([['b', 'Writer'], ['b-next', 'Writer']])
+  ctx.sessionTitle.rename = async (session, name) => {
+    titles.set(session.id, name)
+    if (session.id !== 'b' || name !== 'Editor') return
+    const file = join(home, 'state.json')
+    const disk = JSON.parse(readFileSync(file, 'utf8'))
+    disk.bots.b.sessionId = 'b-next'
+    disk.bots.b.segments = [{ sessionId: 'b' }]
+    rmSync(join(home, 'state.lock'))
+    writeFileSync(file, JSON.stringify(disk))
+    await rt.refresh()
+  }
+  await rt.updateBot('b', { name: 'Editor', permission: 'read-only' })
+  assert.equal(savedBot().sessionId, 'b-next')
+  assert.equal(savedBot().name, 'Editor')
+  assert.equal(modes.get('b-next'), 'read-only')
+  assert.deepEqual([...titles], [['b', 'Writer'], ['b-next', 'Editor']])
+})
+
+test('issue #3496 R2 a demoted Main Bot cannot finish a pending section move', async t => {
+  const { rt, savedBot } = await permissionEditHost(t)
+  rt.state.mainBotIds.push('b')
+  const sections = structuredClone(rt.state.sections)
+  const refresh = rt.refresh
+  rt.refresh = async () => {
+    rt.state.mainBotIds = ['a']
+    await refresh()
+  }
+  await assert.rejects(rt.updateBot('b', { section: 'Ops' }, 'b'), /Only the user or a Main Bot/)
+  assert.deepEqual(rt.state.sections, sections)
+  assert.equal(savedBot().sectionId, undefined)
+})
+
+test('issue #3496 R2 a removed room or Bot cannot supply a preset to a fresh Session', async t => {
+  const { rt, modes } = await permissionEditHost(t)
+  const bot = rt.botOf('b')
+  const room = { id: 'r', members: ['b'], permission: 'danger-full-access' }
+  rt.state.rooms.r = room
+  delete rt.state.rooms.r
+  await rt.applyPermission(bot, 'orphan-group', room)
+  delete rt.state.bots.b
+  await rt.applyPermission(bot, 'orphan-chat')
+  assert.deepEqual([...modes], [['b', 'workspace-write']])
+})
+
+test('issue #3496 R2 a part opened during the save observes only committed permissions and joins the edit', async t => {
+  const { rt, home, modes, savedBot } = await permissionEditHost(t)
+  const write = fsp.writeFile
+  let during
+  fsp.writeFile = async (file, ...args) => {
+    if (!during && String(file).startsWith(join(home, 'state.json.'))) {
+      await rt.applyPermission(rt.botOf('b'), 'joining')
+      during = [rt.botOf('b').name, modes.get('b'), modes.get('joining')]
+    }
+    return write(file, ...args)
+  }
+  syncBuiltinESMExports()
+  try {
+    await rt.updateBot('b', { name: 'Editor', permission: 'read-only' })
+  } finally {
+    fsp.writeFile = write
+    syncBuiltinESMExports()
+  }
+  assert.deepEqual(during, ['Writer', 'workspace-write', 'workspace-write'])
+  assert.equal(modes.get('b'), 'read-only')
+  assert.equal(modes.get('joining'), 'read-only')
+  assert.equal(savedBot().permission, 'read-only')
+  assert.equal(savedBot().name, 'Editor')
+})
+
+test('issue #3496 R2 a throwing Session setter cannot publish a partial update', async t => {
+  const { rt, ctx, modes, savedBot } = await permissionEditHost(t)
+  const get = ctx.get
+  const presets = get('permissionPresets')
+  ctx.get = name => name === 'permissionPresets' ? {
+    ...presets,
+    set(session, mode) {
+      presets.set(session, mode)
+      if (mode === 'danger-full-access') throw new Error('preset rejected')
+    },
+  } : get(name)
+  await assert.rejects(rt.updateBot('b', { permission: 'danger-full-access', role: 'Review' }), /preset rejected/)
+  assert.equal(rt.botOf('b').role, undefined)
+  assert.equal(savedBot().role, undefined)
+  assert.equal(savedBot().permission, 'workspace-write')
+  assert.equal(modes.get('b'), 'workspace-write')
+})
+
 test('issue #3496 an ordinary permission edit does not reload the Bot', async t => {
   const { rt: host, call, modes, savedBot } = await permissionEditHost(t)
   const before = host.botOf('b')
