@@ -37,7 +37,9 @@ import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
 import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
-import { createOutboxHistory, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
+import { createOutboxHistory, keepSame, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
+import { startChainedPoll } from './chat/polling.ts'
+import { useAppActive } from './use-foreground-active.ts'
 import { DocumentView } from './chat/document-view'
 import { Actions, Item, PhotoViewer, PhotoViewerCtx, type ChatItem, type ImageRef } from './chat/items.tsx'
 import { bumpMarkdownImageCache } from './chat/markdown.tsx'
@@ -55,22 +57,6 @@ const KEYBOARD_GAP = 6
 
 interface ChatPage { sessionId?: string; items: ChatItem[]; cursor: unknown; read: number; tip?: { part?: number; sessionId?: string } }
 interface Row { item: ChatItem; key: string }
-
-// A refreshed page reuses the item objects that did not change, so the memoized
-// rows keep their identity and only new or changed rows render again.
-function keepSame(prev: ChatItem[], next: ChatItem[]): ChatItem[] {
-  const prevKeys = keysOf(prev)
-  const known = new Map(prev.map((item, index) => [prevKeys[index], item]))
-  const nextKeys = keysOf(next)
-  let same = prev.length === next.length
-  const merged = next.map((item, index) => {
-    const old = known.get(nextKeys[index])
-    if (old !== undefined && JSON.stringify(old) === JSON.stringify(item)) { if (prev[index] !== old) same = false; return old }
-    same = false
-    return item
-  })
-  return same ? prev : merged
-}
 
 // The last page of each chat opened in this run, so going back to a chat shows it at
 // once and the read only brings what changed. Kept in memory only.
@@ -169,6 +155,11 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   const kind: ChatKind = room !== undefined ? 'room' : agent !== undefined ? 'agent' : 'bot'
   const id = bot?.id ?? room?.id ?? agent?.id ?? ''
   const chatKey = `${computer?.hostDeviceId ?? ''}:${kind}:${id}`
+  const isFocused = useIsFocused()
+  const focusedRef = useRef(isFocused)
+  focusedRef.current = isFocused
+  const appActive = useAppActive()
+  const foregroundActive = isFocused && appActive
   const [prefs, setPrefs] = useState(peekPrefs)
   useEffect(() => {
     const read = () => void readPrefs().then(setPrefs)
@@ -320,14 +311,21 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
     setUnreadBelow(0)
     setFileError(null)
     setLoadError(null)
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const loop = async () => {
-      await refresh(gen)
-      if (generation.current === gen) timer = setTimeout(() => void loop(), POLL_MS)
-    }
-    void loop()
-    return () => { clearTimeout(timer); if (generation.current === gen) generation.current += 1 }
-  }, [refresh, chatKey, kind])
+    return () => { if (generation.current === gen) generation.current += 1 }
+  }, [chatKey, kind])
+
+  // Poll only while this chat screen is focused and the app is active in the foreground;
+  // resume refreshes immediately to pick up anything missed while away.
+  useEffect(() => {
+    if (!foregroundActive) return
+    const gen = generation.current
+    const poller = startChainedPoll({
+      task: () => refresh(gen),
+      intervalMs: POLL_MS,
+      immediate: true,
+    })
+    return () => poller.stop()
+  }, [refresh, chatKey, foregroundActive])
 
   // Track newly appended messages while scrolled up reading history.
   const latestItemsLen = page?.items.length ?? 0
@@ -527,15 +525,16 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [call, callBinary, readLongMessage, saveFile, sessionId])
   // One stable toggle per steps row, so a memoized row is not redrawn for a new closure.
   const toggles = useRef(new Map<string, () => void>())
+  useEffect(() => {
+    toggles.current.clear()
+    return () => { toggles.current.clear() }
+  }, [chatKey])
   const toggleOf = (key: string) => {
     let toggle = toggles.current.get(key)
     if (toggle === undefined) { toggle = () => setOpenSteps(prev => ({ ...prev, [key]: !prev[key] })); toggles.current.set(key, toggle) }
     return toggle
   }
   const hostId = computer?.hostDeviceId ?? ''
-  const isFocused = useIsFocused()
-  const focusedRef = useRef(isFocused)
-  focusedRef.current = isFocused
   const latestAt = useMemo(() => {
     let max = bot?.lastAt ?? room?.lastAt ?? 0
     for (const item of page?.items ?? []) {
@@ -1317,7 +1316,7 @@ function GoalBar({ goal, p }: { goal: Goal; p: ReturnType<typeof useTheme>['p'] 
 function StreamingRow({ store, p, flat, maxWidth, inRoom, sessionId }: { store: ReturnType<typeof streamingStoreFor>; p: ReturnType<typeof useTheme>['p']; flat: boolean; maxWidth: number; inRoom: boolean; sessionId: string }) {
   const text = useSyncExternalStore(store.subscribeText, store.getSnapshot)
   if (text === '') return null
-  return <Item item={{ kind: 'bot', text }} p={p} flat={flat} maxWidth={maxWidth} inRoom={inRoom} sessionId={sessionId} />
+  return <Item item={{ kind: 'bot', text }} p={p} flat={flat} maxWidth={maxWidth} inRoom={inRoom} sessionId={sessionId} streaming />
 }
 
 // A recoverable failure in a conversation — a file that would not download, a page
