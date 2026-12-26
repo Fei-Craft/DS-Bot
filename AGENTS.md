@@ -23,3 +23,7 @@ Instructions for AI coding agents. Policy & setup: [CONTRIBUTING.md](CONTRIBUTIN
 - Other touched packages: `app/` (`npm run build && npm test && node ../scripts/check-desktop-selectors.mjs`), `link/` & `mobile/` (`npm run typecheck && npm test`), `cloud-auth/` & `telemetry/` (`npm test`).
 - Repo-wide: `git archive HEAD | tar -x -C /tmp/ds-bot-tree && node scripts/scan.mjs /tmp/ds-bot-tree`.
 - Commit messages in English (imperative subject, why in body); comment **why**, not **what**.
+
+## Review labels
+
+- Use `reviewed-by/gemini` for Gemini App reviews.

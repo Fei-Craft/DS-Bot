@@ -36,6 +36,16 @@ function loadWorkflow(filename) {
   return parseYaml(readFileSync(join(WORKFLOWS_DIR, filename), 'utf8'))
 }
 
+const workflowRequire = createRequire(join(REPO_ROOT, 'package.json'))
+
+// Runs a github-script step body the way actions/github-script does: an async function with
+// context, github, core and require in scope.
+function loadWorkflowScript(filename, jobId, predicate) {
+  const step = loadWorkflow(filename).jobs[jobId].steps.find(predicate)
+  assert.ok(step?.with?.script, `${filename} ${jobId}: missing github-script step`)
+  return new Function('context', 'github', 'core', 'require', `return (async () => { ${step.with.script} })()`)
+}
+
 function walkFiles(dir, predicate) {
   const out = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -211,6 +221,100 @@ function runResultCheck({ results = {}, outputs = {} } = {}) {
 }
 
 describe('CI workflow separation and path classification', () => {
+  it('labels Gemini App reviews without changing PR author classification and clears stale attribution', async () => {
+    const run = loadWorkflowScript('pr-triage-labels.yml', 'sync-labels', (step) => step.with?.script)
+    const headSha = 'a'.repeat(40)
+    const pr = {
+      number: 1,
+      state: 'open',
+      body: 'Agent: Gemini App (Gemini)',
+      base: { repo: { full_name: 'owner/repo' } },
+      head: { sha: headSha, repo: { full_name: 'owner/repo' } },
+    }
+    const labels = new Set()
+    const github = { rest: {
+      pulls: { get: async () => ({ data: pr }) },
+      issues: {
+        listLabelsOnIssue: async () => ({ data: [...labels].map((name) => ({ name })) }),
+        addLabels: async ({ labels: added }) => added.forEach((name) => labels.add(name)),
+        removeLabel: async ({ name }) => labels.delete(name),
+      },
+    } }
+    const core = { info: () => {}, warning: () => {} }
+    const runEvent = (eventName, payload) => run({
+      repo: { owner: 'owner', repo: 'repo' },
+      eventName,
+      payload: { pull_request: pr, ...payload },
+    }, github, core, workflowRequire)
+
+    await runEvent('pull_request_target', { action: 'opened' })
+    assert.deepEqual([...labels], ['agent/other'])
+
+    const marker = {
+      user: { type: 'User', login: 'klarkxy' },
+      author_association: 'COLLABORATOR',
+      body: `Review: changes-requested\nReviewer: Gemini App (Gemini) @ ${headSha.slice(0, 8)}`,
+    }
+    const review = { ...marker, id: 4242, state: 'COMMENTED', commit_id: headSha }
+    await runEvent('pull_request_review', { review })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/changes-requested', 'reviewed-by/gemini'])
+
+    await runEvent('pull_request_target', { action: 'synchronize' })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/re-review'])
+
+    await runEvent('issue_comment', {
+      issue: { number: pr.number, state: 'open', pull_request: {} },
+      comment: { ...marker, body: marker.body.replace('changes-requested', 'approved') },
+    })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/approved', 'reviewed-by/gemini'])
+
+    await runEvent('pull_request_target', { action: 'edited', changes: { base: { ref: { from: 'dev' } } } })
+    assert.deepEqual([...labels].sort(), ['agent/other', 'review/re-review'])
+  })
+
+  it('rejects forged and stale review markers before writing any label', async () => {
+    const run = loadWorkflowScript('pr-triage-labels.yml', 'sync-labels', (step) => step.with?.script)
+    const headSha = 'a'.repeat(40)
+    const staleSha = 'b'.repeat(40)
+    const pr = {
+      number: 7,
+      state: 'open',
+      body: '',
+      base: { repo: { full_name: 'owner/repo' } },
+      head: { sha: headSha, repo: { full_name: 'owner/repo' } },
+    }
+    const labels = new Set()
+    const github = { rest: {
+      pulls: { get: async () => ({ data: pr }) },
+      issues: {
+        listLabelsOnIssue: async () => ({ data: [...labels].map((name) => ({ name })) }),
+        addLabels: async ({ labels: added }) => added.forEach((name) => labels.add(name)),
+        removeLabel: async ({ name }) => labels.delete(name),
+      },
+    } }
+    const core = { info: () => {}, warning: () => {} }
+    const runReview = (review) => run({
+      repo: { owner: 'owner', repo: 'repo' },
+      eventName: 'pull_request_review',
+      payload: { pull_request: pr, review },
+    }, github, core, workflowRequire)
+
+    const body = `Review: approved\nReviewer: Gemini App (Gemini) @ ${headSha.slice(0, 8)}`
+    const trusted = { user: { type: 'User', login: 'klarkxy' }, author_association: 'COLLABORATOR' }
+    for (const association of ['CONTRIBUTOR', 'NONE']) {
+      await runReview({ id: 1, ...trusted, author_association: association, body, commit_id: headSha })
+    }
+    await runReview({ id: 2, user: { type: 'Bot', login: 'forger' }, author_association: 'OWNER', body, commit_id: headSha })
+    await runReview({ id: 3, ...trusted, body, commit_id: staleSha })
+    await runReview({
+      id: 4,
+      ...trusted,
+      body: `Review: approved\nReviewer: Gemini App (Gemini) @ ${staleSha.slice(0, 8)}`,
+      commit_id: headSha,
+    })
+    assert.deepEqual([...labels], [])
+  })
+
   it('only updates the nightly Docker tag after verifying the existing revision or its absence', (t) => {
     if (spawnSync(BASH_EXE, ['-c', 'command -v jq'], { stdio: 'ignore' }).status !== 0) {
       t.skip('jq is required to run the Docker publish step locally')
