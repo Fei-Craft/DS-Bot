@@ -763,9 +763,26 @@ export function install(rt) {
           target,
           ...(privateBotId ? { privateBotId } : {}),
         }
+        const tKey = router.targetKey(target)
+        const dKey = router.deliveryKeyOf(eventId, watchObj.id, tKey)
+        const primaryExpectedVersion = watchObj.status === 'paused'
+          ? (Number.isInteger(watchObj.version) && watchObj.version > 1 ? watchObj.version - 1 : null)
+          : (watchObj.version ?? null)
+        const primaryPlanEntry = {
+          deliveryKey: dKey,
+          watchId: watchObj.id,
+          watchVersion: primaryExpectedVersion,
+          target,
+          targetKey: tKey,
+          mode: watchObj.mode === 'context' || watchObj.mode === 'notify' ? watchObj.mode : 'wake',
+          isVirtual: false,
+          privateBotId: privateBotId ?? null,
+          isPrimaryWatch: true,
+        }
         const fanoutPlan = router.planEventDeliveries(eventPreview, {
           privateBotId,
         }).filter(entry => entry.watchId !== watchObj?.id)
+        const persistedDeliveryPlan = [primaryPlanEntry, ...fanoutPlan]
 
         const record = await eventLedger.recordEvent({
           ...ev,
@@ -773,7 +790,7 @@ export function install(rt) {
           watchId: ev.watchId ?? watchObj?.id ?? null,
           trust,
           target,
-          ...(fanoutPlan.length > 0 ? { deliveryPlan: fanoutPlan } : {}),
+          deliveryPlan: persistedDeliveryPlan,
         }, { privateBotId, nowMs })
         const dlqEntry = router.recordDeadLetter(record, watchObj, {
           privateBotId,
@@ -782,8 +799,6 @@ export function install(rt) {
           nowMs,
           token,
         })
-        const tKey = router.targetKey(target)
-        const dKey = router.deliveryKeyOf(record.id, watchObj.id, tKey)
         await eventLedger.recordDecision({
           eventId: record.id,
           deliveryKey: dKey,

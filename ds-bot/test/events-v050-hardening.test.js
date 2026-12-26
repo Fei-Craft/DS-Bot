@@ -4705,3 +4705,276 @@ test('PR4697-R9-2: dispatchPlanEntry principal-denial completes claimed one-shot
   const b2After = hFan.followups.filter(f => f.sessionId === 'b2').length
   assert.equal(b2After - b2Before, 3, 'independent push watch must receive ALL 3 PR events including trailing PR 12 after source watch paused')
 })
+
+// =============================================================================
+// PR #4697 R10-1 (Both P1s in flushCoalescedEntry):
+//  (a) deleted watch with unaccepted attemptedSessionIds settles cleanly to
+//      skipped_stale_watch without throwing on liveWatch.mode or looping
+//  (b) revoked/narrowed API principal on coalesced retry with unaccepted
+//      attemptedSessionIds rejects with denied_source_scope instead of delivering
+// =============================================================================
+test('PR4697-R10-1: flushCoalescedEntry with unaccepted attemptedSessionIds settles cleanly on deleted watch and enforces revoked principal recoveryAccess', async (t) => {
+  const h = createHost(t, { eventsConfig: { statusRetryMs: 60_000 } })
+  await h.rt.load()
+
+  // --- Subcase A: deleted coalescing watch with unaccepted attemptedSessionIds ---
+  const wDel = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Deleted coalesced attempt watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { match: { sourceId: 'r10-del-coal' }, fastPath: { coalesceMs: 60_000 } },
+    },
+  })).value.watch
+  const eFold = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r10-del-coal', name: 'R10Del' },
+    eventType: 'alert',
+    entityKey: 'ent-del',
+    summary: 'Folded event before watch delete',
+    dedupeKey: 'pr4697-r10-del-1',
+  })
+  const eLead = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r10-del-coal', name: 'R10Del' },
+    eventType: 'alert',
+    entityKey: 'ent-del',
+    summary: 'Leader event before watch delete',
+    dedupeKey: 'pr4697-r10-del-2',
+  })
+  const kFold = h.rt.events.router.deliveryKeyOf(eFold.event.id, wDel.id, 'bot:b1')
+  const kLead = h.rt.events.router.deliveryKeyOf(eLead.event.id, wDel.id, 'bot:b1')
+
+  // Simulate an unsettled prior attempt (attemptedSessionIds set on disk, target status = claimed initially -> enters coalesceRetryMap)
+  const pendingPath = join(h.home, 'events', 'pending-deliveries.json')
+  const rawPendingA = JSON.parse(readFileSync(pendingPath, 'utf8'))
+  const recA = rawPendingA.find(p => p.deliveryKey === kLead)
+  recA.attemptedSessionIds = ['b1']
+  writeFileSync(pendingPath, JSON.stringify(rawPendingA, null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  const origQuery = h.rt.queryDeliveryStatus
+  let queryMode = 'claimed'
+  h.rt.queryDeliveryStatus = async () => (
+    queryMode === 'claimed'
+      ? { status: 'claimed', consumed: false }
+      : { status: 'not_found', consumed: false }
+  )
+  const firstRec = await h.rt.events.router.recoverPendingDeliveries({ nowMs: Date.now() + 120_000 })
+  assert.ok(firstRec.deferred >= 1, 'claimed target status must defer and keep entry in coalesceRetryMap')
+
+  // Now delete the watch while kLead is in coalesceRetryMap with attemptedSessionIds,
+  // then target confirms not_found -> recoverPendingDeliveries MUST settle to skipped_stale_watch (NO throw, NO loop)!
+  h.rt.events.router.deleteWatch(wDel.id)
+  queryMode = 'not_found'
+  const recDel = await h.rt.events.router.recoverPendingDeliveries({ nowMs: Date.now() + 240_000 })
+  h.rt.queryDeliveryStatus = origQuery
+  assert.equal(recDel.deferred, 0, 'deleted watch with unaccepted attemptedSessionIds must not loop or remain deferred')
+  assert.equal(h.followups.length, 0, 'deleted watch must not deliver')
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kLead), false)
+  assert.ok(h.rt.events.ledger.readEvent(eLead.event.id).decisions.some(d => d.deliveryKey === kLead && d.outcome === 'skipped_stale_watch'))
+  assert.ok(h.rt.events.ledger.readEvent(eFold.event.id).decisions.some(d => d.deliveryKey === kFold && d.outcome === 'skipped_stale_watch'))
+
+  // --- Subcase B: revoked API principal on coalescing retry with unaccepted attemptedSessionIds ---
+  const wPrin = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Revoked principal coalesced retry watch',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'b2' },
+      config: { match: { sourceId: 'r10-revoked-coal' }, fastPath: { coalesceMs: 60_000 } },
+    },
+  })).value.watch
+  let principalActive = true
+  h.rt.apiPrincipalByKeyId = keyId => (
+    keyId === 'key_r10_revokable' && principalActive
+      ? { keyId, hasScope: () => true, canAccessBot: () => true }
+      : null
+  )
+  const ePrin = await h.rt.events.acceptEvent({
+    source: { kind: 'api', id: 'r10-revoked-coal', name: 'R10Revoked' },
+    eventType: 'alert',
+    entityKey: 'ent-prin',
+    summary: 'Principal-scoped coalesced event',
+    dedupeKey: 'pr4697-r10-prin-1',
+    meta: { principalScoped: true, keyId: 'key_r10_revokable' },
+  })
+  const kPrin = h.rt.events.router.deliveryKeyOf(ePrin.event.id, wPrin.id, 'bot:b2')
+  // Stamp attemptedSessionIds (simulating unsettled prior attempt where target did NOT accept)
+  const rawPendingB = JSON.parse(readFileSync(pendingPath, 'utf8'))
+  const recB = rawPendingB.find(p => p.deliveryKey === kPrin)
+  recB.attemptedSessionIds = ['b2']
+  writeFileSync(pendingPath, JSON.stringify(rawPendingB, null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  // Revoke principal BEFORE coalesced retry flushes; target reports not_found -> MUST reject with denied_source_scope!
+  principalActive = false
+  const recPrin = await h.rt.events.router.recoverPendingDeliveries({ nowMs: Date.now() + 120_000 })
+  delete h.rt.apiPrincipalByKeyId
+  assert.equal(recPrin.deferred, 0, 'revoked API principal coalesced retry must settle cleanly without deferring')
+  assert.equal(h.followups.length, 0, 'revoked API principal must NEVER deliver to target')
+  assert.equal(h.rt.events.router.listPendingDeliveries().some(p => p.deliveryKey === kPrin), false)
+  assert.ok(h.rt.events.ledger.readEvent(ePrin.event.id).decisions.some(d => d.deliveryKey === kPrin && d.outcome === 'denied_source_scope'))
+})
+
+// =============================================================================
+// PR #4697 R10-2 (P2s): pauseWatch preserves non-terminal folded items even when
+// leader is terminal and preserves legacy private-Bot folded shard resolution;
+// onPausedTrailingEvent persists primary plan entry so crash before DLQ recovers
+// =============================================================================
+test('PR4697-R10-2: pauseWatch preserves non-terminal folded items on terminal leader with private shard fallback, and onPausedTrailingEvent persists primary deliveryPlan for crash recovery', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  // --- 1) pauseWatch: leader already terminal, folded legacy private item non-terminal -> still preserved to DLQ ---
+  h.rt.state.bots.bPriv10 = {
+    id: 'bPriv10',
+    name: 'PrivateBot10',
+    sessionId: 'bPriv10',
+    private: true,
+    workspace: h.workRoot,
+  }
+  const wFoldTerm = (await h.call('events-watch-save', {
+    watch: {
+      name: 'Private folded watch on terminal leader',
+      kind: 'push',
+      target: { kind: 'bot', botId: 'bPriv10' },
+      config: { match: { sourceId: 'r10-fold-term' }, fastPath: { coalesceMs: 0 } },
+    },
+  })).value.watch
+  const evFoldPriv = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r10-fold-term', name: 'R10FoldTerm' },
+    trust: 'external_untrusted',
+    eventType: 'alert',
+    summary: 'Legacy private folded event',
+    dedupeKey: 'pr4697-r10-fold-priv-1',
+    privateBotId: 'bPriv10',
+  }, { privateBotId: 'bPriv10' })
+  const evLeadPriv = await h.rt.events.ledger.recordEvent({
+    source: { kind: 'api', id: 'r10-fold-term', name: 'R10FoldTerm' },
+    trust: 'external_untrusted',
+    eventType: 'alert',
+    summary: 'Terminal leader private event',
+    dedupeKey: 'pr4697-r10-fold-priv-2',
+    privateBotId: 'bPriv10',
+  }, { privateBotId: 'bPriv10' })
+  const kFoldPriv = h.rt.events.router.deliveryKeyOf(evFoldPriv.id, wFoldTerm.id, 'bot:bPriv10')
+  const kLeadPriv = h.rt.events.router.deliveryKeyOf(evLeadPriv.id, wFoldTerm.id, 'bot:bPriv10')
+  await h.rt.events.ledger.recordDecision({
+    eventId: evLeadPriv.id,
+    deliveryKey: kLeadPriv,
+    watchId: wFoldTerm.id,
+    subId: wFoldTerm.id,
+    outcome: 'delivered',
+    target: { kind: 'bot', botId: 'bPriv10' },
+  }, { privateBotId: 'bPriv10' })
+  // Seed pending entry with terminal leader and legacy folded item (omitting eventPrivateBotId!)
+  writeFileSync(join(h.home, 'events', 'pending-deliveries.json'), JSON.stringify([{
+    deliveryKey: kLeadPriv,
+    kind: 'immediate',
+    eventId: evLeadPriv.id,
+    event: evLeadPriv,
+    watchId: wFoldTerm.id,
+    watchVersion: wFoldTerm.version,
+    mode: 'wake',
+    target: { kind: 'bot', botId: 'bPriv10' },
+    targetKey: 'bot:bPriv10',
+    privateBotId: 'bPriv10',
+    isVirtual: false,
+    coalescedCount: 2,
+    folded: [{ eventId: evFoldPriv.id, deliveryKey: kFoldPriv, privateBotId: 'bPriv10' }],
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }], null, 2))
+  h.rt.events.router.reloadForLease(h.rt.events.leaseFence.sync())
+
+  h.rt.events.router.pauseWatch(wFoldTerm.id, 'rate_limit', { lastError: 'Rate limit exceeded' })
+  await delay(25)
+  const dlqItems = h.rt.events.router.listDeadLetters({ limit: 50 }).filter(d => d.watchId === wFoldTerm.id)
+  assert.equal(dlqItems.some(d => d.deliveryKey === kLeadPriv), false, 'already terminal leader must not be duplicated into DLQ')
+  const foldedDlq = dlqItems.find(d => d.deliveryKey === kFoldPriv)
+  assert.ok(foldedDlq, 'non-terminal folded item on a terminal leader pending entry must be preserved into DLQ')
+  assert.equal(foldedDlq.summary, 'Legacy private folded event', 'legacy private folded entry without eventPrivateBotId must still resolve its private shard')
+
+  // --- 2) onPausedTrailingEvent persists primary plan entry in record.deliveryPlan for crash recovery ---
+  const { baseUrl: ghR10Url } = await startHttpServer(t, (req, res) => {
+    const s = req.url ?? ''
+    if (s.includes('/pulls?state=open')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('[]')
+      return
+    }
+    const m = /\/pulls\/(\d+)$/.exec(s)
+    if (m) {
+      const n = Number(m[1])
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        number: n,
+        title: `PR ${n}`,
+        state: 'closed',
+        merged: true,
+        merged_at: '2026-12-26T12:00:00Z',
+        draft: false,
+        head: { sha: `r10s${n}` },
+        html_url: `https://github.com/acme/r10-crash/pull/${n}`,
+        user: { login: 'dev' },
+        merged_by: { login: 'dev' },
+      }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end('[]')
+  })
+  const hCrash = createHost(t, { eventsConfig: { allowLoopbackHttp: true } })
+  await hCrash.rt.load()
+  const wCrashSrc = (await hCrash.call('events-watch-save', {
+    watch: {
+      name: 'GH trailing crash-recovery watch',
+      kind: 'github',
+      target: { kind: 'bot', botId: 'b1' },
+      config: {
+        repo: 'acme/r10-crash',
+        apiBase: ghR10Url,
+        watch: ['pr_state'],
+        maxPrs: 10,
+        tokenSecret: '',
+        fastPath: { coalesceMs: 0, maxPerHour: 1 },
+      },
+    },
+  })).value.watch
+  const rtCrashPath = join(hCrash.home, 'events', 'runtime', `${wCrashSrc.id}.json`)
+  mkdirSync(join(hCrash.home, 'events', 'runtime'), { recursive: true })
+  writeFileSync(rtCrashPath, JSON.stringify({
+    baselined: true,
+    openPageTracked: true,
+    etags: {},
+    trackedPrs: {
+      '20': { number: 20, title: 'PR 20', state: 'open', merged: false, draft: false, headSha: 'r10s20', url: 'https://github.com/acme/r10-crash/pull/20', author: 'alice', actor: 'alice', trackedAt: 1000, onOpenPage: true },
+      '21': { number: 21, title: 'PR 21', state: 'open', merged: false, draft: false, headSha: 'r10s21', url: 'https://github.com/acme/r10-crash/pull/21', author: 'bob', actor: 'bob', trackedAt: 1000, onOpenPage: true },
+      '22': { number: 22, title: 'PR 22', state: 'open', merged: false, draft: false, headSha: 'r10s22', url: 'https://github.com/acme/r10-crash/pull/22', author: 'carol', actor: 'carol', trackedAt: 1000, onOpenPage: true },
+    },
+  }, null, 2))
+  // Simulate crash right AFTER recordEvent on trailing PR 22 by throwing in recordDeadLetter!
+  const origRecordDlq = hCrash.rt.events.router.recordDeadLetter
+  let trailingFailOnce = true
+  hCrash.rt.events.router.recordDeadLetter = (...args) => {
+    if (trailingFailOnce && args[0]?.summary?.includes('PR #22')) {
+      trailingFailOnce = false
+      throw new Error('Simulated crash between recordEvent and recordDeadLetter on trailing PR 22')
+    }
+    return origRecordDlq(...args)
+  }
+  await hCrash.rt.events.probes.pollWatch(wCrashSrc.id, { nowMs: Date.now() })
+  hCrash.rt.events.router.recordDeadLetter = origRecordDlq
+
+  // Before recovery, PR 22 is recorded in ledger with deliveryPlan containing wCrashSrc, NOT in DLQ yet
+  assert.equal(
+    hCrash.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.summary?.includes('PR #22')),
+    false,
+    'simulated crash must have aborted before recordDeadLetter for PR #22',
+  )
+  // Cold-start / orphan recovery MUST recover PR #22 via its persisted primary deliveryPlan entry into DLQ!
+  await hCrash.rt.events.router.recoverPendingDeliveries()
+  assert.equal(
+    hCrash.rt.events.router.listDeadLetters({ limit: 50 }).some(d => d.summary?.includes('PR #22') && d.pauseReason === 'rate_limit'),
+    true,
+    'orphan recovery must recover crashed trailing event into DLQ via persisted primary deliveryPlan entry',
+  )
+})
