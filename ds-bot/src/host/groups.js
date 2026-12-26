@@ -36,6 +36,7 @@ import {
 } from './constants.js'
 import { goalSkillPath } from './goal-skills.js'
 import { boundedDispatchStage, positiveTimeoutMs } from './dispatch-stage.js'
+import { receiptCallFields } from './receipt-identity.js'
 import { warnPersistenceError } from './errors.js'
 import { searchGroupBook } from './group-search.js'
 import { extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
@@ -4691,6 +4692,7 @@ export function install(rt) {
           for (const result of unreadChildResultsOf(workId)) handle.ackInboxSeq(workId, result.seq)
         }
       }
+      const answerCallFields = kind === 'answer' ? receiptCallFields(payload.callId, payload.rootCallId) : {}
       await rt.deliver({
         fromId: message.senderBotId,
         toId: member.id,
@@ -4704,6 +4706,7 @@ export function install(rt) {
         work: workId,
         workRef: payload.workRef,
         askWork: payload.askWork,
+        ...answerCallFields,
         coordWorkId: workId,
         coordExactSeq: seq,
         shouldEnqueue: kind === 'ask'

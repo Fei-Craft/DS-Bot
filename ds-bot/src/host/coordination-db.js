@@ -11,6 +11,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isSqliteBusyError } from './errors.js'
 import { homeLock, processStartDefault } from './home-lock.js'
+import { receiptCallFields } from './receipt-identity.js'
 import { terminalWorkResultText } from './work-result.js'
 
 export { isSqliteBusyError }
@@ -377,6 +378,12 @@ function mapWait(row) {
     updatedAt: row.updated_at,
     resolvedAt: row.resolved_at,
   }
+}
+
+function askBackCallFields(metaJson) {
+  const meta = fromJson(metaJson)
+  const fields = receiptCallFields(meta?.askCallId, meta?.askRootCallId)
+  return fields.callId === undefined ? undefined : { role: 'answer', ...fields }
 }
 
 function mapReady(row) {
@@ -3980,7 +3987,7 @@ export function openCoordinationDb({
               work.revision,
               null,
               `Target work ${workId} ended (${outcome}) before answering.`,
-              toJson({ targetTerminal: true, targetWorkId: workId, outcome }),
+              toJson({ targetTerminal: true, targetWorkId: workId, outcome, ...askBackCallFields(askWait.meta_json) }),
               null,
               0,
               null,
@@ -4818,7 +4825,7 @@ export function openCoordinationDb({
           askWait.target_revision ?? 1,
           null,
           `Target work ${askWait.target_work_id} ended (${outcome}) before answering.`,
-          toJson({ targetTerminal: true, targetWorkId: askWait.target_work_id, outcome }),
+          toJson({ targetTerminal: true, targetWorkId: askWait.target_work_id, outcome, ...askBackCallFields(askWait.meta_json) }),
           null,
           0,
           null,

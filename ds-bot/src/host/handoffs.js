@@ -12,6 +12,7 @@ import { LATE_ANSWER, TEXT_KEPT } from './constants.js'
 import { CoordinationError } from './coordination-db.js'
 import { replaceFile, replaceFileSync, syncDir, syncDirSync, writeFileFlushed, writeFileFlushedSync } from './files.js'
 import { normalizeImOrigin, sameImOrigin } from './im/origin.js'
+import { receiptCallFields } from './receipt-identity.js'
 import { headOf, textOf } from './text.js'
 import { terminalWorkContinuation, terminalWorkResultText } from './work-result.js'
 import { mentionSpans } from '../shared/mentions.js'
@@ -1751,6 +1752,7 @@ export function install(rt) {
     const text = String(answerText ?? '').trim()
     const callerName = (senderBotId ? nameOf(senderBotId) : undefined) ?? 'the caller'
     const tag = work.workRef ? ` #${work.workRef}` : ''
+    const askCallFields = receiptCallFields(askWait.meta?.askCallId, askWait.meta?.askRootCallId)
     const res = rt.coordDb.resolveWait({
       waitId: askWait.waitId,
       status: 'resolved',
@@ -1774,6 +1776,7 @@ export function install(rt) {
             ...(payload?.source ?? {}),
           },
           ...(payload ?? {}),
+          ...askCallFields,
         },
       },
     })
