@@ -184,9 +184,9 @@ export function AgentPresetsSettingsPage({ readOnly = false, close, onStartPrese
       broken ? h('p', { className: 'dsb-preset-err', role: 'alert' }, preset.broken) : null),
     h('div', { className: 'dsb-preset-foot' },
       preset.isDefault
-        ? h('span', { className: 'dsb-preset-state' }, h(CheckIcon), t('New task default'))
+        ? h('span', { className: 'dsb-preset-state' }, h(CheckIcon), h('span', { className: 'dsb-preset-state-text' }, t('New task default')))
         : broken
-          ? h('span', { className: 'dsb-preset-state' }, t('Failed to load'))
+          ? h('span', { className: 'dsb-preset-state' }, h('span', { className: 'dsb-preset-state-text' }, t('Failed to load')))
           : canSelect
             ? h('button', {
               type: 'button',
@@ -196,7 +196,7 @@ export function AgentPresetsSettingsPage({ readOnly = false, close, onStartPrese
                 event.stopPropagation()
                 void selectDefault(preset.id)
               },
-            }, t('Set as new task default'))
+            }, h('span', { className: 'dsb-preset-state-text' }, t('Set as new task default')))
             : h('span', { className: 'dsb-preset-state' }),
       h('button', {
         type: 'button',

@@ -377,14 +377,14 @@ function renderSegments(segments, {
           'data-session-ref': seg.sessionId,
           title: seg.label,
           onClick: () => openSession(seg.sessionId),
-        }, chipLabel)
+        }, h('span', { className: 'dsb-chip-text' }, chipLabel))
       }
       return h('span', {
         key: `${keyPrefix}sr:${index}`,
         className: 'dsb-sref-chip is-static',
         'data-session-ref': seg.sessionId || undefined,
         title: seg.label,
-      }, chipLabel)
+      }, h('span', { className: 'dsb-chip-text' }, chipLabel))
     }
     if (seg.kind === 'mention') {
       if (!interactive || typeof onOpenBot !== 'function') {
@@ -416,14 +416,14 @@ function renderSegments(segments, {
           'data-skill': seg.name,
           title: seg.raw,
           onClick: () => onOpenSkill(seg.name),
-        }, seg.raw)
+        }, h('span', { className: 'dsb-chip-text' }, seg.raw))
       }
       return h('span', {
         key: `${keyPrefix}sk:${index}`,
         className: 'dsb-skill-chip is-static',
         'data-skill': seg.name,
         title: seg.raw,
-      }, seg.raw)
+      }, h('span', { className: 'dsb-chip-text' }, seg.raw))
     }
     return h(Fragment, { key: `${keyPrefix}t:${index}` }, seg.text)
   })

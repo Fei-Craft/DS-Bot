@@ -19,7 +19,7 @@ export const SIDE_APP_CSS = `
 .bt-sapp-device[aria-pressed=true]{background:var(--bt-active);color:var(--bt-ink)}
 .bt-sapp-live{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 6px;border:.5px solid var(--bt-line-2);border-radius:999px;background:none;color:var(--bt-ink-2);font:inherit;font-size:11px;cursor:pointer;flex:none}
 .bt-sapp-live:hover{background:var(--bt-hover)}
-.bt-sapp-live-dot{width:6px;height:6px;border-radius:999px;background:var(--bt-ink-3)}
+.bt-sapp-live-dot{flex:none;width:6px;height:6px;border-radius:999px;background:var(--bt-ink-3)}
 .bt-sapp-live[aria-pressed=true] .bt-sapp-live-dot{background:var(--bt-green)}
 .bt-sapp-bar>.bt-sapp-seg:first-child{margin-left:0}
 .bt-sapp-status{display:flex;align-items:center;gap:8px;flex:none;height:24px;padding:0 12px;font-size:11px;line-height:16px;color:var(--bt-ink-3);min-width:0;border-bottom:.5px solid var(--bt-line)}
