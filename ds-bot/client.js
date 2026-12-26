@@ -54072,8 +54072,7 @@ function isWaitingCall(record, { callId, modelCallId = callId, callSeq, callTime
   if (record.callId !== modelCallId) return false;
   if (Number.isInteger(record.callSeq) && Number.isInteger(callSeq)) return record.callSeq === callSeq;
   if (Number.isFinite(record.callTime) && Number.isFinite(callTime)) return record.callTime === callTime;
-  const isNoted = Number.isInteger(record.callSeq) || Number.isFinite(record.callTime);
-  return record.callId === callId && (!isNoted || Number.isInteger(callSeq) || Number.isFinite(callTime));
+  return record.callId === callId && !Number.isInteger(record.callSeq) && !Number.isFinite(record.callTime);
 }
 
 // src/shared/im-platforms.js

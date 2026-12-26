@@ -846,7 +846,7 @@ function latestRetryableFailure(events, { bot, roster, sessionId, isAgent }) {
 const TRANSCRIPT_ROSTER_FIELDS = [
   'bots', 'byId', 'rooms', 'roomsById', 'agentOf', 'prefs', 'workspace',
   'api', 'apiVia', 'imVia',
-  'exchangeTurns', 'questions', 'views', 'closedCards', 'closedCardSeqs', 'secrets', 'secretRequests',
+  'exchangeTurns', 'questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'secrets', 'secretRequests',
   'connectors', 'connectorRequests', 'mailRequests', 'learning', 'learningSettled',
   'btwCards', 'browser', 'computer', 'readOnly', 'ready',
 ]

@@ -1211,6 +1211,18 @@ test("on DSH's own page a waiting card goes to the dock while an earlier call wi
   }
 })
 
+test('a waiting card whose call cannot be told is in the dock, not at another call with its id', () => {
+  const ask = { question: 'Which draft?', options: [{ label: 'Short' }] }
+  for (const [known, seen] of [[{ callSeq: 3 }, { callTime: 1009 }], [{ callTime: 1003 }, { callSeq: 9 }], [{ callSeq: 3 }, {}]]) {
+    const roster = team({ questions: { [chief.id]: { id: 'q', ...ask, callId: 'call_0', ...known } } })
+    const store = cardStore()
+    const cell = draw({ ...call('ask_user', 'call_0', { args: { question: 'First?', options: [] } }), ...seen }, store, { roster })
+    assert.doesNotMatch(text(cell.out), /Which draft/)
+    assert.match(text(expand(QuestionTail(dockProps(store, roster)))), /Which draft\?/)
+    cell.unmount()
+  }
+})
+
 test('a card that still waits stays at its call when a later call takes its id', () => {
   const pick = { title: 'Pick a lane', view: { type: 'options', id: 'lane', options: [{ label: 'Ship now' }] } }
   const ask = { question: 'Which draft?', options: [{ label: 'Short' }] }

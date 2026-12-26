@@ -41,12 +41,11 @@ export function untimedCards(exact) {
 }
 
 // Whether a question or view waits for its answer at this call: the one with its number in the log,
-// or with its time. A card saved without what the page knows is at the call that has the id now. A
-// call the log does not have yet has asked nothing.
+// or with its time. The id alone counts only for a card saved with neither; any other one stays in
+// the dock until its call is known.
 export function isWaitingCall(record, { callId, modelCallId = callId, callSeq, callTime }) {
   if (record.callId !== modelCallId) return false
   if (Number.isInteger(record.callSeq) && Number.isInteger(callSeq)) return record.callSeq === callSeq
   if (Number.isFinite(record.callTime) && Number.isFinite(callTime)) return record.callTime === callTime
-  const isNoted = Number.isInteger(record.callSeq) || Number.isFinite(record.callTime)
-  return record.callId === callId && (!isNoted || Number.isInteger(callSeq) || Number.isFinite(callTime))
+  return record.callId === callId && !Number.isInteger(record.callSeq) && !Number.isFinite(record.callTime)
 }
