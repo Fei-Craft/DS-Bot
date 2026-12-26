@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { devNull, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -28,24 +28,38 @@ function syntheticToken() {
   return ['gh', 'p_'].join('') + '7K9mN2pQ4rS6tU8vW0xY1zA3bC5dE7fG9hJ1'
 }
 
-const GIT_ENV = {
-  ...process.env,
-  GIT_CONFIG_NOSYSTEM: '1',
-  GIT_CONFIG_GLOBAL: devNull,
-  GIT_TERMINAL_PROMPT: '0',
+let emptyGitConfigPath = null
+function getEmptyGitConfig() {
+  if (!emptyGitConfigPath) {
+    const configDir = tempDir('ds-bot-hooks-gitconfig-')
+    emptyGitConfigPath = join(configDir, 'gitconfig')
+    writeFileSync(emptyGitConfigPath, '')
+  }
+  return emptyGitConfigPath
+}
+
+function gitEnv() {
+  const emptyConfig = getEmptyGitConfig()
+  return {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_SYSTEM: emptyConfig,
+    GIT_CONFIG_GLOBAL: emptyConfig,
+    GIT_TERMINAL_PROMPT: '0',
+  }
 }
 
 function runGit(cwd, args, input) {
   return spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], {
     cwd,
     encoding: 'utf8',
-    env: GIT_ENV,
+    env: gitEnv(),
     ...(input !== undefined ? { input } : {}),
   })
 }
 
 function runNode(cwd, args) {
-  return spawnSync(process.execPath, args, { cwd, encoding: 'utf8', env: GIT_ENV })
+  return spawnSync(process.execPath, args, { cwd, encoding: 'utf8', env: gitEnv() })
 }
 
 function gitOk(cwd, args, input) {
