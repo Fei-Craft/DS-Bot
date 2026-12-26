@@ -1323,6 +1323,31 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(depHotfix.app_package_full, 'true')
     assert.equal(depHotfix.mobile_ios, 'true')
     assert.equal(depHotfix.mobile_android, 'true')
+
+    // Hotfix PRs touching Electron main-process/host runtime or sandbox/code-mode/browser host
+    // modules must trigger full 4-OS desktop packaging, while everyday dev PRs keep it deferred.
+    for (const file of [
+      'app/src/main.mjs',
+      'app/src/host.mjs',
+      'app/src/host-process.mjs',
+      'app/src/bot-views.mjs',
+      'app/src/proxy-bridge.mjs',
+      'ds-bot/src/host/sandbox-permission.js',
+      'ds-bot/src/host/code-mode/index.js',
+      'ds-bot/src/host/browser/gate.js',
+    ]) {
+      const hotfixRes = runClassifier('package.yml', [file], {
+        BASE_REF: 'main',
+        HEAD_REF: 'hotfix/0.5.0-runtime',
+        IS_SAME_REPO: 'true',
+      })
+      assert.equal(hotfixRes.hotfix, 'true', `${file} hotfix classification`)
+      assert.equal(hotfixRes.app_package_full, 'true', `${file} must trigger app_package_full on hotfix to main`)
+      assert.equal(hotfixRes.app_package_macos_x64, 'false', `${file} hotfix must still skip macos-26-intel`)
+
+      const devRes = runClassifier('package.yml', [file])
+      assert.equal(devRes.app_package_full, 'false', `${file} must stay deferred on everyday dev PRs`)
+    }
   })
 
   it('keeps push to dev Linux-only and fast, falls back to full when BEFORE is missing or test.yml changes, and keeps push to main off Windows/macOS runners', () => {
