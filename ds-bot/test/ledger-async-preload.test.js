@@ -129,7 +129,7 @@ test('read-only openAsync loads external appends via async I/O and skips statSyn
 test('HTTP ingestEvent and async group read paths avoid synchronous disk reads on cache miss (>32 books)', async (t) => {
   const home = makeTempHome(t, 'dsb-cache-miss-async-')
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
 
   const now = new Date()
   const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
@@ -187,7 +187,7 @@ test('HTTP ingestEvent and async group read paths avoid synchronous disk reads o
     auth: { listTokens: () => [], reloadTokensAsync: async () => {} },
     emitGlobal: () => {},
   })
-  t.after(() => routes.dispose())
+  cleanup(t, () => routes.dispose())
 
   const syncCalls = []
   const restore = patchFsSync(['statSync', 'openSync', 'fstatSync', 'readFileSync', 'readSync'], (method, target) => {
@@ -239,7 +239,7 @@ test('HTTP ingestEvent and async group read paths avoid synchronous disk reads o
 test('deliverRoomReport, delivery markLedgerDelivered/deliver, and handoffs markPairExchangeDelivered warm via openAsync on cache miss', async (t) => {
   const home = makeTempHome(t, 'dsb-handlers-openasync-')
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
 
   const roomBook = 'group-r-report'
   const pairBook = 'pair-a-b'
@@ -362,7 +362,7 @@ test('store startup load() and read-only adoption call rt.ledger.preload with ac
   }))
 
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
   const preloadCalls = []
   const rt = {
     ctx,
@@ -408,7 +408,7 @@ test('openAsync and preload have active callers across store, routes, groups, de
 test('preload/openAsync on a legacy unversioned room imports room.log lines with 1-based seq', async (t) => {
   const home = makeTempHome(t, 'dsb-legacy-room-preload-')
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
   const room = {
     id: 'r1',
     name: 'Legacy',
@@ -465,7 +465,7 @@ test('preload/openAsync on a legacy unversioned room imports room.log lines with
 test('preload() does not pin empty non-existent books in cache or flip hasBook() to true', async (t) => {
   const home = makeTempHome(t, 'dsb-preload-no-empty-pin-')
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
   const rt = { ctx, home, readOnly: () => undefined, warn: () => {} }
   installLedger(rt)
 
@@ -475,7 +475,7 @@ test('preload() does not pin empty non-existent books in cache or flip hasBook()
 
   // Fresh host instance to simulate startup preload.
   const ctx2 = fakeContext()
-  t.after(() => ctx2.dispose?.())
+  cleanup(t, () => ctx2.dispose?.())
   const rt2 = { ctx: ctx2, home, readOnly: () => undefined, warn: () => {} }
   installLedger(rt2)
 
@@ -537,7 +537,7 @@ test('activeLedgerBooks() caps at 32 books and preload() keeps hottest books at 
   }))
 
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
   const preloadCalls = []
   const preloadPromises = []
   const rt = {
@@ -608,7 +608,7 @@ test('room-progress RPC does not openAsync or pin empty books for unknown rooms 
     return register(options)
   }
   const rt = createRuntime(ctx, { home })
-  t.after(async () => {
+  cleanup(t, async () => {
     await rt.ledger.flush()
     await ctx.dispose()
   })
@@ -649,7 +649,7 @@ test('room-progress RPC does not openAsync or pin empty books for unknown rooms 
 test('markPairExchangeDelivered appends synchronously when cached and uses openAsync on cache miss', async (t) => {
   const home = makeTempHome(t, 'dsb-mark-pair-sync-fastpath-')
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
 
   const pairBook = 'pair-a-b'
   writeBookFile(home, pairBook, [
@@ -734,7 +734,7 @@ test('markPairExchangeDelivered appends synchronously when cached and uses openA
 test('delivery markLedgerDelivered uses sync fast-path when cached, re-checks readOnly after openAsync, and catches errors', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-delivery-guard-'))
   const ctx = fakeContext()
-  t.after(() => {
+  cleanup(t, () => {
     ctx.dispose?.()
     rmSync(home, { recursive: true, force: true })
   })
@@ -798,7 +798,7 @@ test('delivery markLedgerDelivered uses sync fast-path when cached, re-checks re
   const unhandled = []
   const onUnhandled = (err) => unhandled.push(err)
   process.on('unhandledRejection', onUnhandled)
-  t.after(() => process.off('unhandledRejection', onUnhandled))
+  cleanup(t, () => process.off('unhandledRejection', onUnhandled))
 
   // Case 1: uncached openAsync loses write lock before resolving -> must skip delivered append.
   await rt.deliver({ fromId: 'a', toId: 'b', text: 'hello 1', role: 'request' }).catch(() => {})
@@ -846,7 +846,7 @@ test('delivery markLedgerDelivered uses sync fast-path when cached, re-checks re
 test('ledger invalidateReadOnlyFreshness forces immediate re-stat after external write', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'dsb-ledger-ro-inv-'))
   const ctx = fakeContext()
-  t.after(() => {
+  cleanup(t, () => {
     ctx.dispose?.()
     rmSync(home, { recursive: true, force: true })
   })
@@ -922,7 +922,7 @@ test('post-openAsync write guards prevent dropped pair/group books from resurrec
   // 1. handoffs.markPairExchangeDelivered: bot deleted + pair book dropped during openAsync -> must NOT resurrect file.
   {
     const ctx = fakeContext()
-    t.after(() => ctx.dispose?.())
+    cleanup(t, () => ctx.dispose?.())
     const state = {
       bots: {
         a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' },
@@ -973,7 +973,7 @@ test('post-openAsync write guards prevent dropped pair/group books from resurrec
   // 2. delivery.deliver + delivery.markReplyDelivered: bot deleted / readOnly during openAsync -> must NOT append/resurrect.
   {
     const ctx = fakeContext()
-    t.after(() => ctx.dispose?.())
+    cleanup(t, () => ctx.dispose?.())
     const state = {
       bots: {
         a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' },
@@ -1056,7 +1056,7 @@ test('post-openAsync write guards prevent dropped pair/group books from resurrec
   // 3. groups.supersedeRoomLedgerLine: room deleted + group book dropped during second openAsync -> must NOT resurrect group-r1.jsonl.
   {
     const ctx = fakeContext()
-    t.after(() => ctx.dispose?.())
+    cleanup(t, () => ctx.dispose?.())
     const room = { id: 'r1', name: 'Ops', members: ['a'], mode: 'everyone', admin: 'a', notice: '', seq: 1, log: [], seen: {}, sessionId: 'room-sess-1' }
     const state = {
       bots: { a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' } },
@@ -1378,7 +1378,7 @@ test('deliverRoomReport bails out on dispose/readOnly/closed coordDb across open
 test('ingestEvent refuses appending to shared team ledger if target Bot switches to private: true during openAsync', async (t) => {
   const home = makeTempHome(t, 'dsb-ingest-privacy-race-')
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
 
   const now = new Date()
   const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
@@ -1423,7 +1423,7 @@ test('ingestEvent refuses appending to shared team ledger if target Bot switches
       auth: { listTokens: () => [], reloadTokensAsync: async () => {} },
       emitGlobal: () => {},
     })
-    t.after(() => routes.dispose())
+    cleanup(t, () => routes.dispose())
 
     const principal = {
       keyId: 'k1',
@@ -1481,7 +1481,7 @@ test('deliver() aborts without injecting when recipient or sender Bot is deleted
 
   for (const stage of ['written', 'resolveAgent', 'ensureCapabilities-steer', 'ensureCapabilities-note']) {
     const ctx = fakeContext()
-    t.after(() => ctx.dispose?.())
+    cleanup(t, () => ctx.dispose?.())
     const state = {
       bots: {
         a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' },
@@ -1564,7 +1564,7 @@ test('deliver() aborts without injecting when recipient or sender Bot is deleted
   // Sender Bot deleted inside session lease during ensureCapabilities must abort cleanly with zero injection.
   {
     const ctx = fakeContext()
-    t.after(() => ctx.dispose?.())
+    cleanup(t, () => ctx.dispose?.())
     const state = {
       bots: {
         a: { id: 'a', name: 'Alpha', sessionId: 'sess-a' },
@@ -1620,7 +1620,7 @@ test('deliver() aborts without injecting when recipient or sender Bot is deleted
   // System/report deliveries where fromId/bookPeer is undefined must still succeed normally.
   {
     const ctx = fakeContext()
-    t.after(() => ctx.dispose?.())
+    cleanup(t, () => ctx.dispose?.())
     const state = {
       bots: {
         b: { id: 'b', name: 'Beta', sessionId: 'sess-b' },
@@ -1774,7 +1774,7 @@ test('R2 P1 #1: disposed ledger throws ledger/disposed on append, aborts deliver
   // Use separate contexts so ledger disposes BEFORE delivery/handoffs cleanup runs (teardown ordering race).
   const ledgerCtx = fakeContext()
   const moduleCtx = fakeContext()
-  t.after(() => moduleCtx.dispose?.())
+  cleanup(t, () => moduleCtx.dispose?.())
 
   const state = {
     bots: {
@@ -1855,7 +1855,7 @@ test('R2 P1 #2: group_relay does not resurrect deleted group ledger after ensure
   const { existsSync } = await import('node:fs')
   const home = makeTempHome(t, 'dsb-relay-delete-resurrect-')
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
 
   const room = { id: 'r-del', name: 'Ephemeral', members: ['a'], mode: 'everyone', admin: 'a', notice: '', seq: 1, log: [], seen: {}, sessionId: 'room-sess-del' }
   const state = {
@@ -2212,7 +2212,7 @@ test('R4 P1 #2: postToRoom rejects with delivered:false on deleted/read-only/dis
   const { install: installTools } = await import('../src/host/tools.js')
   const home = makeTempHome(t, 'dsb-post-to-room-unavailable-')
   const ctx = fakeContext()
-  t.after(() => ctx.dispose?.())
+  cleanup(t, () => ctx.dispose?.())
 
   const makeRoom = (id, name) => ({
     id,

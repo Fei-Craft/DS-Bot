@@ -686,6 +686,7 @@ test('#4620-R2: dispatched session wait persists across host restart and recover
   const host1 = await start(team(), { keepHome: true })
   const home = host1.home
   cleanup(t, () => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => host1.stop({ removeHome: false }))
 
   await host1.tool('delegate_work', { to: 'Writer', goal: 'Survive host restart', deliver_to: 'me' }, 'a')
   const w1Msg = host1.agents.get('b').calls[0][1]
@@ -706,6 +707,7 @@ test('#4620-R2: dispatched session wait persists across host restart and recover
 
   // Host #2: fresh runtime on same home dir -> sweep must keep #W1 waiting; late receipt settles it.
   const host2 = await start(null, { home, keepHome: true })
+  cleanup(t, () => host2.stop({ removeHome: false }))
   host2.rt.hydrateDispatchedSessions()
   const sweepRes = host2.rt.coordDb.sweepStarvedWaitingWorks({ busySessionIds: new Set() })
   assert.equal(sweepRes.swept, 0, 'persisted dispatchedSessions must prevent premature unstarve')
@@ -926,6 +928,7 @@ test('#4620-R4: yielded turns stay waiting, queued works retain sibling notices 
   const hostA = await start(team(), { keepHome: true })
   const homeQ = hostA.home
   cleanup(t, () => rmSync(homeQ, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => hostA.stop({ removeHome: false }))
   await hostA.tool('delegate_work', { to: 'Writer', goal: 'Queued work restart hydration', deliver_to: 'me' }, 'a')
   const qMsg = hostA.agents.get('b').calls[0][1]
   const qId = qMsg.source.coordWorkId
@@ -1204,6 +1207,7 @@ test('#4620-R7: user-turn create_session ignores parked #W claim, non-matching s
   const hostP1 = await start(team(), { keepHome: true })
   const homeP = hostP1.home
   cleanup(t, () => rmSync(homeP, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => hostP1.stop({ removeHome: false }))
   await hostP1.tool('delegate_work', { to: 'Writer', goal: 'Paused restart hydration', deliver_to: 'me' }, 'a')
   const pMsg = hostP1.agents.get('b').calls[0][1]
   const pId = pMsg.source.coordWorkId
@@ -2115,6 +2119,7 @@ test('#4620-R20: unmatched agent-message never hijacks parked #W, stopped suppre
   const host1 = await start(team(), { keepHome: true })
   const home = host1.home
   cleanup(t, () => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  cleanup(t, () => host1.stop({ removeHome: false }))
 
   await host1.tool('delegate_work', { to: 'Writer', goal: 'Cancel then restart suppression', deliver_to: 'me' }, 'a')
   const rMsg = host1.agents.get('b').calls[0][1]
@@ -2426,6 +2431,7 @@ test('#4620-R25: persisted foreground helpers stay excluded after restart, and c
   const host1 = await start(team(), { keepHome: true })
   const sharedHome = host1.home
   cleanup(t, () => rmSync(sharedHome, { recursive: true, force: true }))
+  cleanup(t, () => host1.stop({ removeHome: false }))
   const h1Followups = () => (host1.agents.get('b')?.calls ?? []).filter(([k]) => k === 'followup').map(([, msg]) => msg)
 
   // Foreground user turn calls `create_session` -> gets `fg-persist-helper-1`.
