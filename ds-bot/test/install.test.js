@@ -316,6 +316,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on session/event',
     'on agent/status',
     'on agent/assistant-stream',
+    'on agent/disposed',
     'effect ds-bot: events',
     'effect ds-bot: local agents',
   ])

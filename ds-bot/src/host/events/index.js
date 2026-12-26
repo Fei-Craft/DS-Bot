@@ -18,6 +18,9 @@ import { createEventRouter, normalizeMode, WATCH_KIND_SET } from './router.js'
 import { registerWatchTools } from './tools.js'
 
 const LOCK_SYNC_MS = 5_000
+const RECOVERY_RETRY_BASE_MS = 2_000
+const RECOVERY_RETRY_MAX_MS = 60_000
+const STALE_RECOVERY_UNWIND_MS = 5_000
 const PAUSE_ALERTS_MAX = 40
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
 const forbidden = message => Object.assign(new Error(message), { code: 'bot/refused' })
@@ -103,9 +106,107 @@ export function install(rt) {
   const eventLedger = createEventLedger(rt)
   const leaseFence = createLeaseFence(rt)
   const pauseAlerts = []
-  const activeSessionCausal = new Map() // sessionId -> causalChain
-  const activeBotCausal = new Map() // botId -> { sessionId, chain }
+  const activeSessionCausal = new Map() // sessionId -> { chain, botId, roomId }
+  const activeBotCausal = new Map() // botId -> { sessionId, roomId, chain }
+  const activeAgentSessions = new Set() // sessionIds currently in a non-terminal agent/status
   let recoveryInFlight = null
+  let recoveryInFlightGen = null
+  let recoveryRetryRequestedWhileInFlight = false
+  let recoveredGeneration = null
+  let recoveryRetryTimer = null
+  let cancelStaleUnwindWait = null
+  let recoveryRetryAttempt = 0
+  let nextRecoveryRetryAt = 0
+  let effectDisposed = false
+
+  function clearRecoveryRetryTimer() {
+    if (recoveryRetryTimer !== null) {
+      clearTimeout(recoveryRetryTimer)
+      recoveryRetryTimer = null
+    }
+    if (cancelStaleUnwindWait !== null) {
+      const cancel = cancelStaleUnwindWait
+      cancelStaleUnwindWait = null
+      cancel()
+    }
+  }
+
+  function clearSessionCausal(sessionId, { botId } = {}) {
+    if (!sessionId) return
+    const existing = activeSessionCausal.get(sessionId)
+    activeSessionCausal.delete(sessionId)
+    const resolvedBotId = botId ?? existing?.botId ?? rt.selfOf?.(sessionId) ?? rt.chatOwners?.get(sessionId)
+    if (resolvedBotId && activeBotCausal.get(resolvedBotId)?.sessionId === sessionId) {
+      activeBotCausal.delete(resolvedBotId)
+    } else {
+      for (const [bid, entry] of activeBotCausal.entries()) {
+        if (entry?.sessionId === sessionId) activeBotCausal.delete(bid)
+      }
+    }
+  }
+
+  function scheduleClearSessionCausal(sessionId) {
+    if (!sessionId) return
+    const expectedSessionEntry = activeSessionCausal.get(sessionId)
+    const expectedBotEntries = []
+    for (const [bid, entry] of activeBotCausal.entries()) {
+      if (entry?.sessionId === sessionId) expectedBotEntries.push([bid, entry])
+    }
+    if (expectedSessionEntry === undefined && expectedBotEntries.length === 0) return
+    queueMicrotask(() => {
+      if (expectedSessionEntry !== undefined && activeSessionCausal.get(sessionId) === expectedSessionEntry) {
+        activeSessionCausal.delete(sessionId)
+      }
+      for (const [bid, entry] of expectedBotEntries) {
+        if (activeBotCausal.get(bid) === entry) {
+          activeBotCausal.delete(bid)
+        }
+      }
+    })
+  }
+
+  function clearBotCausal(botId) {
+    if (!botId) return
+    const entry = activeBotCausal.get(botId)
+    if (entry?.sessionId) {
+      activeSessionCausal.delete(entry.sessionId)
+      activeAgentSessions.delete(entry.sessionId)
+    }
+    activeBotCausal.delete(botId)
+    activeAgentSessions.delete(botId)
+    for (const [sid, meta] of Array.from(activeSessionCausal.entries())) {
+      const owner = meta?.botId ?? rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)
+      if (owner === botId || sid === botId) {
+        activeSessionCausal.delete(sid)
+        activeAgentSessions.delete(sid)
+      }
+    }
+    for (const sid of Array.from(activeAgentSessions)) {
+      const owner = rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)
+      if (owner === botId || sid === botId) activeAgentSessions.delete(sid)
+    }
+  }
+
+  function clearRoomCausal(roomId) {
+    if (!roomId) return
+    for (const [sid, meta] of Array.from(activeSessionCausal.entries())) {
+      if (meta?.roomId === roomId || rt.groupOwners?.get(sid)?.roomId === roomId || rt.roomOwners?.get?.(sid) === roomId || sid === roomId) {
+        activeAgentSessions.delete(sid)
+        clearSessionCausal(sid, { botId: meta?.botId ?? undefined })
+      }
+    }
+    for (const [bid, entry] of Array.from(activeBotCausal.entries())) {
+      if (entry?.roomId === roomId) {
+        if (entry.sessionId) activeAgentSessions.delete(entry.sessionId)
+        activeBotCausal.delete(bid)
+      }
+    }
+    for (const sid of Array.from(activeAgentSessions)) {
+      if (rt.groupOwners?.get(sid)?.roomId === roomId || rt.roomOwners?.get?.(sid) === roomId || sid === roomId) {
+        activeAgentSessions.delete(sid)
+      }
+    }
+  }
 
   const pushPauseAlert = async (watch, reason) => {
     const label = watch?.name || watch?.id || 'watch'
@@ -158,33 +259,175 @@ export function install(rt) {
     onWatchResume: (watch) => {
       probes?.onWatchResume(watch)
     },
+    onRecoveryNeeded: (token) => {
+      notifyRecoveryNeeded(token)
+    },
+    onRecoverySettled: (token) => {
+      notifyRecoverySettled(token)
+    },
   })
 
-  function schedulePendingRecovery(token) {
-    if (!token || !leaseFence.isCurrent(token)) return null
+  function notifyRecoverySettled(token) {
+    if (effectDisposed || !token || !leaseFence.isCurrent(token)) return
+    if (recoveryInFlight && recoveryInFlightGen === token.generation) return
+    clearRecoveryRetryTimer()
+    recoveryRetryRequestedWhileInFlight = false
+    recoveredGeneration = token.generation
+    recoveryRetryAttempt = 0
+    nextRecoveryRetryAt = 0
+  }
+
+  function notifyRecoveryNeeded(token) {
+    if (effectDisposed || !token || !leaseFence.isCurrent(token)) return
+    if (rt.hasLoaded?.() === false) return
+    if (recoveryInFlight && recoveryInFlightGen === token.generation) {
+      recoveryRetryRequestedWhileInFlight = true
+      return
+    }
+    if (recoveredGeneration === token.generation) {
+      recoveredGeneration = null
+      recoveryRetryAttempt = 0
+      nextRecoveryRetryAt = 0
+    }
+    if (recoveryRetryTimer === null) {
+      scheduleRecoveryRetry(token)
+    }
+  }
+
+  function scheduleRecoveryRetry(token) {
+    if (effectDisposed || !token || !leaseFence.isCurrent(token)) return
+    const rawBase = Number(rt.config?.events?.recoveryRetryMs)
+    const baseMs = Number.isFinite(rawBase) && rawBase >= 10
+      ? Math.min(RECOVERY_RETRY_MAX_MS, Math.round(rawBase))
+      : RECOVERY_RETRY_BASE_MS
+    const delayMs = Math.min(RECOVERY_RETRY_MAX_MS, baseMs * (2 ** Math.min(recoveryRetryAttempt, 5)))
+    recoveryRetryAttempt += 1
+    nextRecoveryRetryAt = Date.now() + delayMs
+    clearRecoveryRetryTimer()
+    recoveryRetryTimer = setTimeout(() => {
+      recoveryRetryTimer = null
+      if (effectDisposed || !leaseFence.isCurrent(token)) return
+      if (recoveredGeneration !== token.generation) {
+        schedulePendingRecovery(token, { force: true })
+      }
+    }, delayMs)
+    recoveryRetryTimer.unref?.()
+  }
+
+  function schedulePendingRecovery(token, { force = false } = {}) {
+    if (effectDisposed || !token || !leaseFence.isCurrent(token)) return null
     if (rt.hasLoaded?.() === false) return null
-    const run = Promise.resolve().then(async () => {
-      if (!leaseFence.isCurrent(token)) return { recovered: 0, pruned: 0 }
-      return await router.recoverPendingDeliveries({ token })
+    if (recoveredGeneration === token.generation) {
+      return recoveryInFlightGen === token.generation ? recoveryInFlight : null
+    }
+    if (recoveryInFlight && recoveryInFlightGen === token.generation) {
+      return recoveryInFlight
+    }
+    if (!force && nextRecoveryRetryAt > Date.now()) return null
+    clearRecoveryRetryTimer()
+    const prevRun = recoveryInFlight
+    const gen = token.generation
+    let waitForPrev = Promise.resolve()
+    if (prevRun) {
+      const rawUnwind = Number(rt.config?.events?.staleRecoveryUnwindMs)
+      const unwindMs = Number.isFinite(rawUnwind) && rawUnwind >= 10
+        ? Math.round(rawUnwind)
+        : STALE_RECOVERY_UNWIND_MS
+      let unwindTimer = null
+      let resolveUnwind = null
+      const unwindCap = new Promise((resolve) => {
+        resolveUnwind = resolve
+        unwindTimer = setTimeout(() => {
+          unwindTimer = null
+          if (cancelStaleUnwindWait === cancelThisWait) cancelStaleUnwindWait = null
+          if (!effectDisposed && leaseFence.isCurrent(token)) {
+            rt.warn?.('ds-bot: previous-generation recovery did not unwind within %dms; proceeding with generation %d', unwindMs, gen)
+          }
+          resolve(null)
+        }, unwindMs)
+        unwindTimer.unref?.()
+      })
+      const cancelThisWait = () => {
+        if (unwindTimer !== null) {
+          clearTimeout(unwindTimer)
+          unwindTimer = null
+        }
+        resolveUnwind?.(null)
+      }
+      cancelStaleUnwindWait = cancelThisWait
+      waitForPrev = Promise.race([
+        prevRun.catch(() => null),
+        unwindCap,
+      ]).finally(() => {
+        if (unwindTimer !== null) {
+          clearTimeout(unwindTimer)
+          unwindTimer = null
+        }
+        if (cancelStaleUnwindWait === cancelThisWait) cancelStaleUnwindWait = null
+      })
+    }
+    const run = waitForPrev.then(async () => {
+      if (effectDisposed || !leaseFence.isCurrent(token)) {
+        return { recovered: 0, pruned: 0, deferred: 0, remaining: 0 }
+      }
+      recoveryRetryRequestedWhileInFlight = false
+      const res = await router.recoverPendingDeliveries({ token })
+      if (effectDisposed || !leaseFence.isCurrent(token)) {
+        return res ?? { recovered: 0, pruned: 0, deferred: 0, remaining: 0 }
+      }
+      const unresolved = (res?.deferred ?? 0) + (res?.remaining ?? 0)
+      if (unresolved > 0 || recoveryRetryRequestedWhileInFlight) {
+        recoveryRetryRequestedWhileInFlight = false
+        scheduleRecoveryRetry(token)
+      } else {
+        recoveredGeneration = gen
+        recoveryRetryAttempt = 0
+        nextRecoveryRetryAt = 0
+      }
+      return res
     }).catch((err) => {
-      rt.warn?.('ds-bot: pending event recovery failed: %s', err)
-      return { recovered: 0, pruned: 0 }
+      if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only' && leaseFence.isCurrent(token)) {
+        rt.warn?.('ds-bot: pending event recovery failed: %s', err)
+      }
+      if (!effectDisposed && leaseFence.isCurrent(token)) {
+        scheduleRecoveryRetry(token)
+      }
+      return { recovered: 0, pruned: 0, deferred: 1, remaining: 0 }
     }).finally(() => {
-      if (recoveryInFlight === run) recoveryInFlight = null
+      if (recoveryInFlight === run) {
+        recoveryInFlight = null
+        recoveryInFlightGen = null
+      }
     })
     recoveryInFlight = run
+    recoveryInFlightGen = gen
     return run
   }
 
   // On lock acquisition or reclaim: reload all durable state from disk BEFORE
   // any write or timer fires, then recover any pending deliveries.
   leaseFence.onTakeover((token) => {
+    clearRecoveryRetryTimer()
+    recoveryRetryRequestedWhileInFlight = false
+    recoveryRetryAttempt = 0
+    nextRecoveryRetryAt = 0
+    activeSessionCausal.clear()
+    activeBotCausal.clear()
+    activeAgentSessions.clear()
     router.reloadForLease(token)
     probes?.reloadForLease(token)
     internal?.reloadForLease(token)
-    schedulePendingRecovery(token)
+    schedulePendingRecovery(token, { force: true })
   })
   leaseFence.onLost(() => {
+    clearRecoveryRetryTimer()
+    recoveryRetryRequestedWhileInFlight = false
+    recoveredGeneration = null
+    recoveryRetryAttempt = 0
+    nextRecoveryRetryAt = 0
+    activeSessionCausal.clear()
+    activeBotCausal.clear()
+    activeAgentSessions.clear()
     probes?.stopForLostLease()
     internal?.stopForLostLease()
     router.stopForLostLease()
@@ -193,7 +436,7 @@ export function install(rt) {
   function getActiveCausalChain({ sessionId, botId } = {}) {
     const chains = []
     if (sessionId && activeSessionCausal.has(sessionId)) {
-      chains.push(activeSessionCausal.get(sessionId))
+      chains.push(activeSessionCausal.get(sessionId)?.chain)
     }
     if (botId && activeBotCausal.has(botId)) {
       chains.push(activeBotCausal.get(botId)?.chain)
@@ -542,11 +785,50 @@ export function install(rt) {
         ? 'blocked_causal_loop'
         : (pauseReason === 'context_queue_full' ? 'paused_context_queue_full' : 'paused_rate_limit')
       return await eventLedger.withDedupeGuard(ev.dedupeKey, { privateBotId, nowMs }, async () => {
+        const eventId = ev.id || eventLedger.newEventId()
+        const eventPreview = {
+          ...ev,
+          id: eventId,
+          watchId: ev.watchId ?? watchObj?.id ?? null,
+          source: {
+            kind: sourceKind,
+            id: String(ev.source?.id ?? ''),
+            name: String(ev.source?.name ?? ev.source?.id ?? sourceKind),
+            actor: ev.source?.actor ? String(ev.source.actor) : '',
+            actorTrusted: Boolean(ev.source?.actorTrusted),
+          },
+          trust,
+          target,
+          ...(privateBotId ? { privateBotId } : {}),
+        }
+        const tKey = router.targetKey(target)
+        const dKey = router.deliveryKeyOf(eventId, watchObj.id, tKey)
+        const primaryExpectedVersion = watchObj.status === 'paused'
+          ? (Number.isInteger(watchObj.version) && watchObj.version > 1 ? watchObj.version - 1 : null)
+          : (watchObj.version ?? null)
+        const primaryPlanEntry = {
+          deliveryKey: dKey,
+          watchId: watchObj.id,
+          watchVersion: primaryExpectedVersion,
+          target,
+          targetKey: tKey,
+          mode: watchObj.mode === 'context' || watchObj.mode === 'notify' ? watchObj.mode : 'wake',
+          isVirtual: false,
+          privateBotId: privateBotId ?? null,
+          isPrimaryWatch: true,
+        }
+        const fanoutPlan = router.planEventDeliveries(eventPreview, {
+          privateBotId,
+        }).filter(entry => entry.watchId !== watchObj?.id)
+        const persistedDeliveryPlan = [primaryPlanEntry, ...fanoutPlan]
+
         const record = await eventLedger.recordEvent({
           ...ev,
+          id: eventId,
           watchId: ev.watchId ?? watchObj?.id ?? null,
           trust,
           target,
+          deliveryPlan: persistedDeliveryPlan,
         }, { privateBotId, nowMs })
         const dlqEntry = router.recordDeadLetter(record, watchObj, {
           privateBotId,
@@ -555,8 +837,6 @@ export function install(rt) {
           nowMs,
           token,
         })
-        const tKey = router.targetKey(target)
-        const dKey = router.deliveryKeyOf(record.id, watchObj.id, tKey)
         await eventLedger.recordDecision({
           eventId: record.id,
           deliveryKey: dKey,
@@ -566,7 +846,16 @@ export function install(rt) {
           reason,
           target,
         }, { privateBotId, nowMs })
-        return { eventId: record.id, record, dlqEntry, outcome }
+        let fanoutDecisions = []
+        if (fanoutPlan.length > 0) {
+          fanoutDecisions = await router.executeDeliveryPlan(record, fanoutPlan, {
+            nowMs,
+            token,
+            privateBotId,
+            recordNoMatchIfEmpty: false,
+          })
+        }
+        return { eventId: record.id, record, dlqEntry, outcome, decisions: fanoutDecisions }
       })
     },
     onPauseAlert: async (watchObj, reason) => {
@@ -577,6 +866,10 @@ export function install(rt) {
   internal = createInternalWatchRunner(rt, router, {
     leaseFence,
     getActiveCausalChain,
+    onPartSwitch: ({ botId, previousSessionId }) => {
+      if (previousSessionId) activeAgentSessions.delete(previousSessionId)
+      clearSessionCausal(previousSessionId, { botId })
+    },
     onEvent: async (ev, watchObj, opts) => {
       return await acceptEvent(ev, {
         watch: watchObj,
@@ -897,6 +1190,7 @@ export function install(rt) {
       return decision
     }
     const botId = sid ? (rt.selfOf?.(sid) ?? rt.chatOwners?.get(sid)) : undefined
+    const roomId = sid ? (rt.groupOwners?.get(sid)?.roomId ?? rt.roomOwners?.get?.(sid) ?? null) : null
     const isSyntheticPreStepMessage = (msg) => {
       const src = msg?.source
       if (!src || typeof src !== 'object') return false
@@ -907,13 +1201,13 @@ export function install(rt) {
     }
     const hasSubstantiveIncoming = decision.messages.some(m => !isSyntheticPreStepMessage(m))
     const msgChains = decision.messages.map(m => m?.source?.causalChain).filter(Boolean)
-    const priorChain = !hasSubstantiveIncoming && sid ? activeSessionCausal.get(sid) : null
+    const priorChain = !hasSubstantiveIncoming && sid ? activeSessionCausal.get(sid)?.chain : null
     const baseChain = mergeCausalChains([priorChain, ...msgChains])
     const applyActiveCausal = (chain) => {
       if (!sid) return
       if (chain) {
-        activeSessionCausal.set(sid, chain)
-        if (botId) activeBotCausal.set(botId, { sessionId: sid, chain })
+        activeSessionCausal.set(sid, { chain, botId: botId ?? null, roomId })
+        if (botId) activeBotCausal.set(botId, { sessionId: sid, roomId, chain })
       } else if (hasSubstantiveIncoming) {
         activeSessionCausal.delete(sid)
         if (botId && activeBotCausal.get(botId)?.sessionId === sid) activeBotCausal.delete(botId)
@@ -923,15 +1217,19 @@ export function install(rt) {
       applyActiveCausal(baseChain)
       return decision
     }
-    const handedOff = router.markContextHandedOff(claim.sessionId, claim.claimId, stagedIds)
-    if (!handedOff) {
+    const confirmedIds = new Set()
+    const handedOff = router.markContextHandedOff(claim.sessionId, claim.claimId, stagedIds, { confirmedIds })
+    const confirmedItems = handedOff
+      ? claim.items.filter(item => confirmedIds.has(item.id))
+      : []
+    if (confirmedItems.length === 0) {
       releaseStaged()
       applyActiveCausal(baseChain)
       return decision
     }
-    const stagedChains = claim.items.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
+    const stagedChains = confirmedItems.map(item => item?.sourceMeta?.causalChain).filter(Boolean)
     applyActiveCausal(mergeCausalChains([baseChain, ...stagedChains]))
-    const injected = claim.items.map(item => createUserMessage({
+    const injected = confirmedItems.map(item => createUserMessage({
       content: [
         { type: 'text', text: item.text },
         ...(Array.isArray(item.files) ? item.files.map(attachment => ({ type: 'file', attachment })) : []),
@@ -964,6 +1262,7 @@ export function install(rt) {
 
   // --- Internal session / stream / status hooks ---
   ctx.on('session/event', (session, event) => {
+    const isTurnEnd = event?.type === 'turn/end' || event?.type === 'turn_end'
     if (event?.type === 'user/message' && session?.id) {
       const src = event.data?.source
       if (src && typeof src === 'object' && (src.contextId || src.contextClaimId || (src.role === 'event' && src.silent === true))) {
@@ -976,29 +1275,42 @@ export function install(rt) {
           })
         } catch { /* best effort; cold restart reconciliation will settle */ }
       }
-    } else if ((event?.type === 'turn/end' || event?.type === 'turn_end') && session?.id) {
+    } else if (isTurnEnd && session?.id) {
       scheduleSessionContextReconcile(session.id)
     }
     internal.onSessionEvent({ session, event })
+    if (isTurnEnd && session?.id && !activeAgentSessions.has(session.id)) {
+      scheduleClearSessionCausal(session.id)
+    }
   })
   ctx.on('agent/status', ({ agent, status } = {}) => {
-    if (agent?.id && (status === 'idle' || status === 'error' || status === 'aborted' || status === 'stopped')) {
-      scheduleSessionContextReconcile(agent.id)
+    const sid = agent?.id ?? agent?.session?.id
+    const isTerminalStatus = status === 'idle' || status === 'error' || status === 'aborted' || status === 'stopped'
+    if (sid) {
+      if (isTerminalStatus) activeAgentSessions.delete(sid)
+      else if (typeof status === 'string' && status !== '') activeAgentSessions.add(sid)
+    }
+    if (sid && isTerminalStatus) {
+      scheduleSessionContextReconcile(sid)
     }
     internal.onAgentStatus({ agent, status })
+    if (sid && isTerminalStatus) {
+      clearSessionCausal(sid)
+    }
   })
   ctx.on('agent/assistant-stream', ({ agent } = {}) => {
     internal.onAssistantStream({ agent })
   })
-
-  rt.onSaved?.(() => {
-    void internal.onStateSaved().catch((err) => {
-      if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only') return
-      rt.warn?.('ds-bot: state watch diff failed: %s', err)
-    })
+  ctx.on('agent/disposed', ({ agent } = {}) => {
+    const sid = agent?.id ?? agent?.session?.id
+    if (!sid) return
+    const live = ctx.get?.('agents')?.get?.(sid)
+    if (live !== undefined && live !== agent) return
+    activeAgentSessions.delete(sid)
+    clearSessionCausal(sid)
+    internal.onSessionReleased(sid)
   })
-  rt.onBotDelete?.(id => router.handleTargetRemoved('bot', id))
-  rt.onRoomDelete?.(id => router.handleTargetRemoved('room', id))
+
   rt.addInboxSource?.(() => [...pauseAlerts, ...router.inboxItems()])
 
   // --- Register Bot native tools (`watch`, `unwatch`, `list_watches`, `read_event`) ---
@@ -1226,37 +1538,111 @@ export function install(rt) {
 
   // --- Host lock lifecycle effect ---
   ctx.effect(() => {
+    effectDisposed = false
+    let pendingForceReload = false
     const sync = () => {
-      if (rt.hasLoaded?.() === false) return
-      const token = leaseFence.sync()
+      if (effectDisposed || rt.hasLoaded?.() === false) return
+      const forceReload = pendingForceReload
+      pendingForceReload = false
+      const token = leaseFence.sync(forceReload ? { forceReload: true } : undefined)
       if (token) {
         probes.reconcile(token)
         internal.reconcile(token)
+        if (recoveredGeneration !== token.generation) {
+          schedulePendingRecovery(token)
+        }
       }
     }
     const offAdopted = rt.onAdopted?.(() => {
+      if (effectDisposed) return
+      if (rt.hasLoaded?.() === false) {
+        pendingForceReload = true
+        queueMicrotask(() => {
+          if (!effectDisposed) sync()
+        })
+        return
+      }
+      pendingForceReload = false
       leaseFence.sync({ forceReload: true })
+    })
+    const offLoad = rt.onLoad?.(() => {
+      if (!effectDisposed) sync()
+    })
+    const offSaved = rt.onSaved?.(() => {
+      if (effectDisposed) return
+      void internal.onStateSaved().catch((err) => {
+        if (err?.code === 'ELOCKLOST' || err?.code === 'bot/read-only') return
+        rt.warn?.('ds-bot: state watch diff failed: %s', err)
+      })
+    })
+    const offSessionReleased = rt.onSessionReleased?.((sessionId) => {
+      if (effectDisposed) return
+      activeAgentSessions.delete(sessionId)
+      clearSessionCausal(sessionId)
+      internal.onSessionReleased(sessionId)
+    })
+    const offBotDelete = rt.onBotDelete?.((id) => {
+      if (effectDisposed) return
+      clearBotCausal(id)
+      internal.onEntityDeleted('bot', id)
+      router.handleTargetRemoved('bot', id)
+    })
+    const offRoomDelete = rt.onRoomDelete?.((id) => {
+      if (effectDisposed) return
+      clearRoomCausal(id)
+      internal.onEntityDeleted('room', id)
+      router.handleTargetRemoved('room', id)
     })
     const timer = setInterval(sync, LOCK_SYNC_MS)
     timer.unref?.()
     if (rt.hasLoaded?.() !== false) {
-      leaseFence.sync()
+      const token = leaseFence.sync()
+      if (token && recoveredGeneration !== token.generation) {
+        schedulePendingRecovery(token)
+      }
     }
     return () => {
+      effectDisposed = true
       clearInterval(timer)
+      clearRecoveryRetryTimer()
+      offLoad?.()
       offAdopted?.()
+      offSaved?.()
+      offSessionReleased?.()
+      offBotDelete?.()
+      offRoomDelete?.()
+      recoveredGeneration = null
+      recoveryRetryAttempt = 0
+      nextRecoveryRetryAt = 0
       activeSessionCausal.clear()
       activeBotCausal.clear()
+      activeAgentSessions.clear()
       probes.dispose()
       internal.dispose()
       router.dispose()
     }
   }, 'ds-bot: events')
 
+  const runSignalHandler = (fn, signal, label) => {
+    try {
+      return Promise.resolve(fn(signal)).catch((err) => {
+        if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
+          rt.warn?.(`ds-bot: ${label} watch dispatch failed: %s`, err)
+        }
+        return 0
+      })
+    } catch (err) {
+      if (err?.code !== 'ELOCKLOST' && err?.code !== 'bot/read-only') {
+        rt.warn?.(`ds-bot: ${label} watch dispatch failed: %s`, err)
+      }
+      return Promise.resolve(0)
+    }
+  }
+
   Object.assign(rt, {
     eventsIngest,
-    eventsOnSessionSignal: signal => internal.onSessionSignal(signal),
-    eventsOnRoomSignal: signal => internal.onRoomSignal(signal),
+    eventsOnSessionSignal: signal => runSignalHandler(internal.onSessionSignal, signal, 'session'),
+    eventsOnRoomSignal: signal => runSignalHandler(internal.onRoomSignal, signal, 'room'),
     events: {
       ledger: eventLedger,
       router,
@@ -1268,10 +1654,25 @@ export function install(rt) {
       deleteWatch,
       pollWatch,
       pauseAlerts,
-      syncLease: (opts) => leaseFence.sync(opts),
+      syncLease: (opts) => {
+        const token = leaseFence.sync(opts)
+        if (token && rt.hasLoaded?.() !== false && recoveredGeneration !== token.generation) {
+          schedulePendingRecovery(token, { force: true })
+        }
+        return token
+      },
       leaseGeneration: () => leaseFence.generation(),
+      waitForRecovery: async () => {
+        let last = null
+        while (recoveryInFlight) {
+          const current = recoveryInFlight
+          last = await current
+          if (recoveryInFlight === current) break
+        }
+        return last
+      },
       recoverPending: async (opts) => {
-        if (recoveryInFlight) await recoveryInFlight
+        while (recoveryInFlight) await recoveryInFlight
         return await router.recoverPendingDeliveries(opts)
       },
       getActiveCausalChain,
