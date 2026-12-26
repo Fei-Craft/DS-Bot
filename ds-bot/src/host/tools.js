@@ -2774,6 +2774,7 @@ export function install(rt) {
   }
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
+    ...(rt.prefixTracker !== undefined ? { prefixTracker: rt.prefixTracker } : {}),
   })
   const offSessionsIndexed = rt.onSessionsIndexed?.(() => syncScopedTools())
   ctx.effect(() => {
