@@ -23,6 +23,7 @@ export function createRoomReports(rt, deps) {
   const {
     hasActiveRoomCalls,
     exitMemberRoomCalls,
+    releaseOrphanedCallerWork,
     activeInRoom,
     runningRound,
     isFinalizing,
@@ -348,6 +349,7 @@ export function createRoomReports(rt, deps) {
     const work = handle.getWork(wId)
     if (!work || ['done', 'failed', 'stopped'].includes(work.status)) return
     handle.stopWork(wId, { reason: 'Report cancelled before delivery' })
+    if (work.parentWorkId !== undefined) releaseOrphanedCallerWork?.(work.parentWorkId)
   }
 
   // Only already-tracking non-scoped reports carry whole-room outcomes (such as group_goal
@@ -873,7 +875,12 @@ export function createRoomReports(rt, deps) {
           privacyScoped: isPrivateBot(revalidatedBot),
         },
       })
-      if (settled.alreadyTerminal) return
+      if (settled.alreadyTerminal) {
+        if ((deleted || report.stopped === true || settled.work?.status === 'stopped') && report.parentWorkId !== undefined) {
+          releaseOrphanedCallerWork?.(report.parentWorkId)
+        }
+        return
+      }
       const kickIds = new Set(settled.wokenParents ?? [])
       for (const call of settled.settledCalls ?? []) {
         if (call?.parentWorkId && liveHandle.getWork(call.parentWorkId)?.status === 'queued') {
@@ -909,6 +916,9 @@ export function createRoomReports(rt, deps) {
         if (!writeLease.isStillValid()) return
         await rt.kickScheduler({ workId: parentId }).catch(error => rt.warn('ds-bot: kicking scheduler for group report to %s failed: %s', report.name, error))
       }
+      // The scheduler defers group callers to the group relay. A stopped or deleted-room
+      // report can be the last remaining obligation after its queued call was discarded.
+      if ((deleted || report.stopped === true) && report.parentWorkId !== undefined) releaseOrphanedCallerWork?.(report.parentWorkId)
       return
     }
 
@@ -925,7 +935,12 @@ export function createRoomReports(rt, deps) {
         summary: body,
         resultRef: long?.files?.[0]?.attachmentId,
       })
-      if (settled.alreadyTerminal) return
+      if (settled.alreadyTerminal) {
+        if ((deleted || report.stopped === true || settled.work?.status === 'stopped') && report.parentWorkId !== undefined) {
+          releaseOrphanedCallerWork?.(report.parentWorkId)
+        }
+        return
+      }
     }
     if (revalidatedFallbackBot === undefined) return
     await rt.deliver({
@@ -938,6 +953,7 @@ export function createRoomReports(rt, deps) {
       replyTo: reportKey,
       ...(work ? { work } : {}),
     }).catch(error => rt.warn('ds-bot: group report to %s failed: %s', report.name, error))
+    if ((deleted || report.stopped === true) && report.parentWorkId !== undefined) releaseOrphanedCallerWork?.(report.parentWorkId)
   }
 
   const preStepRecheckRooms = new Set()
