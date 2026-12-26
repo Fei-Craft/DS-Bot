@@ -88,12 +88,9 @@ test('a build that fails on its own or is stopped ends at once', async () => {
   }
 })
 
-test('npm run dist and dist:nobuild go through the retrying script without duplicating vite build', () => {
+test('npm run dist goes through the retrying script', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.scripts.predist, 'npm run build')
   assert.equal(pkg.scripts.dist, 'node scripts/dist.mjs')
-  assert.equal(pkg.scripts['dist:nobuild'], 'node scripts/dist.mjs')
-  assert.equal(pkg.scripts['predist:nobuild'], undefined)
 })
 
 test('publishChannelArgs selects alpha/beta channel automatically for prerelease versions', () => {

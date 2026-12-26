@@ -18,7 +18,6 @@
     "pack": "electron-builder --dir --publish never",
     "predist": "npm run build",
     "dist": "node scripts/dist.mjs",
-    "dist:nobuild": "node scripts/dist.mjs",
     "check-packed": "node scripts/check-packed.mjs",
     "runtime": "node scripts/prepare-runtime.mjs",
     "check-lifecycle": "node scripts/check-lifecycle.mjs",

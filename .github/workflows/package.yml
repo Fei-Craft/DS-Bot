@@ -462,8 +462,9 @@ jobs:
           # stored under their sha256 and every read is verified against it again.
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
-      # ui/dist was just built above; use dist:nobuild to avoid running vite build twice via predist.
-      - run: npm run dist:nobuild
+      # ui/dist was just built above; skip predist via --ignore-scripts to avoid running vite build
+      # twice while remaining compatible with older workflow_dispatch refs.
+      - run: npm --ignore-scripts run dist
         env:
           # CI packages are never published; fast compression cuts archive time dramatically.
           ELECTRON_BUILDER_COMPRESSION_LEVEL: '1'
@@ -623,9 +624,9 @@ jobs:
           # stored under their sha256 and every read is verified against it again.
           path: app/build/runtime-cache
           key: runtime-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/scripts/primary-runtime.lock.json') }}
-      # ui/dist was just built above for both arm64 and x64; use dist:nobuild so arm64 does not
-      # run vite build a second time via predist while x64 still runs vite build exactly once.
-      - run: npm run dist:nobuild
+      # ui/dist was just built above for both arm64 and x64; skip predist via --ignore-scripts so
+      # vite build runs once per job while remaining compatible with older workflow_dispatch refs.
+      - run: npm --ignore-scripts run dist
         env:
           # Ad-hoc identity '-' uses no certificate or secret, so PR signing is safe; otherwise electron-builder skips signing and leaves an unsealed bundle.
           CSC_FOR_PULL_REQUEST: 'true'
