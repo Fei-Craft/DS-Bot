@@ -21,6 +21,7 @@ import {
   installLedgerAppendHook,
   interceptRoomLedgerWrite,
   ioTimeoutSignal,
+  isSnapshotBusyError,
   openSseReader,
   readAllHistoryEvents,
   reconstructedDiskInbox,
@@ -2856,7 +2857,7 @@ test('PR #3128 R12 P1-1: room-side native handover never writes durable supersed
   assert.equal(memberEvA.events.filter(e => e.type === 'user/message' && e.data?.source?.ledgerDispatchSeqs?.includes(record.seq)).length, 1)
 })
 
-test('PR #3128 R12 P1-2: member dispatched requires persisted native user/message (three-point crash cut, legacy marker guard, and stop guard)', { timeout: 60000 }, async (t) => {
+test('PR #3128 R12 P1-2: member dispatched requires persisted native user/message (three-point crash cut, legacy marker guard, and stop guard)', { timeout: 120000 }, async (t) => {
   clearFailedSends()
   t.after(() => clearFailedSends())
 
@@ -2943,9 +2944,54 @@ test('PR #3128 R12 P1-2: member dispatched requires persisted native user/messag
     live.rt.deliver = baseDeliver
   })
 
+  const isTransientDiskReadError = err => (
+    isSnapshotBusyError(err?.code)
+    || isSnapshotBusyError(err?.cause?.code)
+    || err?.name === 'AbortError'
+    || err?.name === 'TimeoutError'
+    || err?.code === 'ABORT_ERR'
+  )
+
+  const readPersistedDiskInboxCount = async () => {
+    const persistence = live.root.get('sessionPersistence')
+    const handle = await persistence.open(unreceived.writerSid, 'read', { signal: ioTimeoutSignal(5000) })
+    try {
+      const { events } = await handle.read(0, Number.MAX_SAFE_INTEGER, { signal: ioTimeoutSignal(5000) })
+      return replayDiskInboxMessages(events).filter(e => e?.source?.idempotencyKey === unreceived.key).length
+    } finally {
+      handle[Symbol.dispose]?.()
+      await handle.close?.()
+    }
+  }
+
+  const waitPersistedInboxCount = async (expected, label) => {
+    const budget = process.platform === 'win32' ? 20_000 : 10_000
+    const until = Date.now() + budget
+    let lastCount = null
+    let lastErr = null
+    for (;;) {
+      try {
+        const count = await readPersistedDiskInboxCount()
+        lastCount = count
+        lastErr = null
+        if (count === expected) return
+      } catch (err) {
+        if (!isTransientDiskReadError(err)) throw err
+        lastErr = err
+      }
+      if (Date.now() >= until) {
+        const detail = lastErr
+          ? `last transient read error=${lastErr.code || lastErr.name}: ${lastErr.message}`
+          : `disk inbox=${lastCount}`
+        assert.fail(`${label} (${detail}, expected=${expected})`)
+      }
+      await delay(50)
+    }
+  }
+
   assert.deepEqual((await live.postBot('send', { sessionId: room.id, requestId: rid, text })).body, { ok: true, value: true })
   await settle(() => inMaint, 5000, 'member entered maintenance')
-  await delay(600)
+  await waitPersistedInboxCount(1, 'real JSONL background flush did not persist queued inbox before Snapshot 1')
   await live.rt.ledger.flush()
 
   // Snapshot 1: queued on disk (inbox=1, native=0) -> MUST NOT have dispatched mark yet!
@@ -2956,10 +3002,10 @@ test('PR #3128 R12 P1-2: member dispatched requires persisted native user/messag
   const checkQueued = await createRealDshWebHost(t, { baseDir: cutQueued })
   assert.deepEqual(await readColdState(checkQueued, seq), { inbox: 1, native: 0, nativeMarks: 0 }, 'queued inbox alone must NOT seal dispatched')
 
-  // Snapshot 2: release maintenance, pause before user/message, wait 500ms for real JSONL background flush (no forced flush).
+  // Snapshot 2: release maintenance, pause before user/message, wait for real JSONL background flush (no forced flush).
   maintain.resolve()
   await withTimeout(reqEntered.promise, 5000, 'DSH never entered agent/request')
-  await delay(500)
+  await waitPersistedInboxCount(0, 'real JSONL background flush did not persist inbox removal before Snapshot 2')
   await live.rt.ledger.flush()
   const cutClaimed = live.snapshotCrashDisk()
   const cutClaimedLegacy = mkdtempSync(join(tmpdir(), 'ds-bot-r12-claimed-legacy-'))
