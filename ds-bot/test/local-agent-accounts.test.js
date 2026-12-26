@@ -161,6 +161,13 @@ async function until(check, timeoutMs = 8000, label = 'condition') {
   }
 }
 
+// The device fixture prints the URL, user code and expiry separately. The URL
+// alone can already put the login in 'waiting'. Leave value checks to each test.
+function hasDeviceChallenge(status) {
+  return status?.state === 'waiting' && status.url !== undefined
+    && status.userCode !== undefined && status.expiresAt !== undefined
+}
+
 // ---------------------------------------------------------------------------
 // 1. Remote boundary and sanitization helpers.
 
@@ -284,8 +291,8 @@ test('login challenge wire shape: flat fields, frozen terminal spelling (contrac
   await rt.localAgentsEndpoint('local-agent-login-begin', { route: base })
   const waiting = await until(async () => {
     const status = await rt.localAgentsEndpoint('local-agent-login-status', { route: base }).catch(() => null)
-    return status?.state === 'waiting' ? status : null
-  }, 6000, 'device challenge')
+    return hasDeviceChallenge(status) ? status : null
+  }, 6000, 'device URL, user code and expiry')
   // Flat, not nested: the UI reads these directly off the status payload.
   assert.equal('challenge' in waiting, false, 'the wire shape is flat, not nested under `challenge`')
   assert.equal(typeof waiting.url, 'string')
@@ -325,11 +332,10 @@ test('login begin→status→complete: device flow yields url+userCode, completi
   const begin = await rt.localAgentsEndpoint('local-agent-login-begin', { route: base })
   assert.equal(begin.state === 'starting' || begin.state === 'waiting', true, 'the login run begins immediately')
 
-  // The challenge arrives asynchronously as the CLI prints it: poll until waiting.
   const waiting = await until(async () => {
     const status = flatOf(await rt.localAgentsEndpoint('local-agent-login-status', { route: base }).catch(() => null))
-    return status?.state === 'waiting' ? status : null
-  }, 6000, 'device challenge')
+    return hasDeviceChallenge(status) ? status : null
+  }, 6000, 'device URL, user code and expiry')
   assert.equal(waiting.flow, 'device')
   const parsed = new URL(waiting.url)
   assert.equal(parsed.protocol, 'https:', 'the challenge url is https')
