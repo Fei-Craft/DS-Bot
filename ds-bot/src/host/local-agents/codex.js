@@ -548,8 +548,9 @@ export class CodexEngine {
   // Forks an existing Codex thread via `thread/fork` (Codex app-server v2) so a
   // background task can inherit the parent thread's working context natively.
   // Caches `forkSupported = false` if an older Codex returns JSON-RPC -32601.
-  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral } = {}) {
+  async fork(sourceThreadId, newDshSessionId, { cwd, mcp, mode, instructions, model, review, ephemeral, signal } = {}) {
     if (this.forkSupported === false || typeof sourceThreadId !== 'string' || sourceThreadId === '') return undefined
+    if (signal?.aborted) return undefined
     const params = {
       threadId: sourceThreadId,
       approvalsReviewer: 'user',
@@ -561,14 +562,32 @@ export class CodexEngine {
       ...(ephemeral ? { ephemeral: true } : {}),
     }
     try {
-      const peer = await this.ensure()
-      const reply = await peer.request('thread/fork', params, { timeout: 60_000 })
+      let peer
+      if (signal === undefined) {
+        peer = await this.ensure()
+      } else {
+        let onAbort
+        const ensurePromise = this.ensure()
+        try {
+          peer = await new Promise((resolve, reject) => {
+            if (signal.aborted) { reject(signal.reason ?? new Error('aborted')); return }
+            onAbort = () => reject(signal.reason ?? new Error('aborted'))
+            signal.addEventListener('abort', onAbort, { once: true })
+            ensurePromise.then(resolve, reject)
+          })
+        } finally {
+          if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+        }
+      }
+      if (signal?.aborted || this.peer !== peer) return undefined
+      const reply = await peer.request('thread/fork', params, { timeout: 60_000, ...(signal === undefined ? {} : { signal }) })
+      if (signal?.aborted) return undefined
       const forkedId = reply?.thread?.id ?? reply?.threadId
       if (typeof forkedId !== 'string' || forkedId === '') return undefined
       this.forkSupported = true
       return { cliSessionId: forkedId }
     } catch (error) {
-      if (error?.code === -32601) this.forkSupported = false
+      if (!signal?.aborted && error?.code === -32601) this.forkSupported = false
       return undefined
     }
   }
@@ -815,9 +834,12 @@ export class CodexEngine {
     if (expectedTurnId === undefined) throw new Error('the turn this input steers has already ended')
     const blocks = Array.isArray(input) ? input : [{ type: 'text', text: input }]
     signal?.throwIfAborted()
-    beforeDispatch?.(true)
     const peer = this.peer
     if (peer === undefined || this.threadDetached(thread)) {
+      throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
+    }
+    beforeDispatch?.(true)
+    if (this.peer !== peer || this.threadDetached(thread)) {
       throw Object.assign(new Error(`${this.engine.name} exited`), { code: 'LOCAL_AGENT_EXIT' })
     }
     await peer.request('turn/steer', { threadId: thread.threadId, expectedTurnId, input: codexInput(blocks) }, { timeout: 15_000 })

@@ -1111,3 +1111,106 @@ test('P2-15 review: warm forkSession tracks sideRequests for closeRoute/closeLiv
     assert.equal(adapter2.isForkUnsupported(codexRoute), false, 'invalidated in-flight fork must not re-poison forkUnsupportedRoutes')
   }
 })
+
+test('P2-15/P1-20 review P2s: forkSession forwards abort signal to CodexEngine.fork and steer checks peer before beforeDispatch(true)', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'dsb-codex-p2-guards-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const codexRoute = 'local-codex-cli'
+
+  // 1. forkSession passes request.controller.signal to engine.fork and closeRoute() aborts it.
+  {
+    const records = new Map([
+      ['parent-sig', { route: codexRoute, cliSessionId: 'thr-sig-1', cwd, model: 'o3' }],
+    ])
+    let receivedSignal
+    const forkStarted = Promise.withResolvers()
+    const adapter = new LocalAgentAdapter({
+      customAgents: () => [],
+      findExecutable: () => '/bin/codex',
+      spawnEngine: () => ({
+        forkSupported: undefined,
+        async fork(_sourceId, _toId, opts) {
+          receivedSignal = opts?.signal
+          forkStarted.resolve()
+          await new Promise((resolve) => {
+            if (receivedSignal?.aborted) resolve()
+            else receivedSignal?.addEventListener('abort', resolve, { once: true })
+          })
+          return undefined
+        },
+        async close() {},
+      }),
+      record: sid => records.get(sid),
+      saveRecord: (sid, rec) => records.set(sid, rec),
+      presetFor: () => 'workspace-write',
+      cwdFor: async () => cwd,
+      probeCwd: () => cwd,
+      toolsFor: () => [],
+    })
+    t.after(() => adapter.dispose())
+
+    const forkP = adapter.forkSession('parent-sig', 'child-sig', { cwd })
+    await forkStarted.promise
+    assert.ok(receivedSignal instanceof AbortSignal, 'forkSession must forward AbortSignal to engine.fork')
+    assert.equal(receivedSignal.aborted, false)
+
+    await adapter.closeRoute(codexRoute, 'config changed')
+    assert.equal(receivedSignal.aborted, true, 'closeRoute must abort the signal passed to engine.fork')
+    assert.equal(await forkP, undefined)
+    assert.equal(records.has('child-sig'), false)
+  }
+
+  // 2. CodexEngine.fork() aborts promptly during ensure() and during peer.request('thread/fork') without poisoning forkSupported.
+  {
+    const ensureGate = Promise.withResolvers()
+    const engineEnsure = makeCodexEngine([])
+    engineEnsure.ensure = () => ensureGate.promise
+    const ctrlEnsure = new AbortController()
+    const ensureForkP = engineEnsure.fork('thr-ensure-1', 'child-ensure-1', { cwd, signal: ctrlEnsure.signal })
+    ctrlEnsure.abort(new Error('cancelled during ensure'))
+    assert.equal(await ensureForkP, undefined)
+    assert.equal(engineEnsure.forkSupported, undefined, 'aborted ensure() must not mark forkSupported false')
+    ensureGate.reject(new Error('late ensure failure'))
+
+    const engineRpc = makeCodexEngine([])
+    const fakePeer = new JsonRpcPeer(() => {})
+    engineRpc.peer = fakePeer
+    engineRpc.ensure = async () => fakePeer
+    const ctrlRpc = new AbortController()
+    const rpcForkP = engineRpc.fork('thr-rpc-1', 'child-rpc-1', { cwd, signal: ctrlRpc.signal })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(fakePeer.pending.size, 1, 'thread/fork RPC should be pending before abort')
+    ctrlRpc.abort(new Error('cancelled during thread/fork'))
+    assert.equal(await rpcForkP, undefined)
+    assert.equal(fakePeer.pending.size, 0, 'aborted thread/fork must remove pending RPC entry')
+    assert.equal(engineRpc.forkSupported, undefined, 'aborted thread/fork must not mark forkSupported false')
+  }
+
+  // 3. CodexEngine.steer() guards peer/threadDetached before invoking beforeDispatch(true).
+  {
+    const engine = makeCodexEngine([])
+    const fakePeer = new JsonRpcPeer(() => {})
+    engine.peer = fakePeer
+    const thread = engine.threadFor('s-steer-order')
+    thread.threadId = 'thr-order-1'
+    thread.peer = fakePeer
+    Object.defineProperty(thread, 'turnId', {
+      configurable: true,
+      get() {
+        engine.peer = undefined
+        return 'turn-order-1'
+      },
+    })
+
+    const calls = []
+    await assert.rejects(
+      () => engine.steer(thread, 'detached between guards', {
+        beforeDispatch(committed) {
+          calls.push(Boolean(committed))
+        },
+      }),
+      error => error?.code === 'LOCAL_AGENT_EXIT',
+    )
+    assert.deepEqual(calls, [false], 'beforeDispatch(true) must not run when peer disappeared before commit guard')
+  }
+})

@@ -361,7 +361,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.maintainingSessions = new Map() // sessionId -> Array<{ promise, route, isolated, controller, cancelError, cancel }> FIFO queue
     this.windows = new Map()   // route\0model -> the window the CLI reported for it
     this.probes = new Map()    // route -> { epoch, promise }
-    this.activeProbes = new Set() // active askModels / readLiveQuota / forkSession runs, so in-flight RPC drivers stay protected
+    this.activeProbes = new Set() // active askModels / readLiveQuota runs, so in-flight RPC drivers stay protected
     this.sideRequests = new Set()
     this.approvalDecisions = new Map() // sessionId -> Map(callId -> structured approval decision)
     this.carriedSessionState = new Map() // sessionId -> { orphanedPending?: Map, pendingContext?: Array }
@@ -2250,6 +2250,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             mode,
             model: resolvedModel,
             review: this.deps.reviewFor?.(toId) === true,
+            signal: request.controller.signal,
           })
         } catch (error) {
           if (request.controller.signal.aborted || isRouteInvalidated() || error?.code === 'LOCAL_AGENT_EXIT') return undefined
