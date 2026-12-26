@@ -6,11 +6,20 @@ import { t } from '../i18n.js'
 
 const baseNameOf = path => String(path ?? '').split(/[\\/]/).filter(Boolean).at(-1) || String(path ?? '')
 
+function hasTextSelectionIn(node) {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function' || !node?.contains) return false
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || String(selection.toString?.() ?? '') === '') return false
+  const { anchorNode, focusNode } = selection
+  return Boolean((anchorNode && node.contains(anchorNode)) || (focusNode && node.contains(focusNode)))
+}
+
 export function DeepViewFileRows({
   files = [],
   collapseAt = 3,
   onOpen = null,
   actions = null,
+  onContextMenu = null,
   renderImage = null,
   variant = 'list',
   ariaLabel = undefined,
@@ -59,7 +68,17 @@ export function DeepViewFileRows({
     const iconNode = file.icon
       ? file.icon
       : h('span', { className: 'dsb-deliverable-icon', 'aria-hidden': true }, h(FileIcon))
-    const card = h('div', { key, className: 'dsb-deliverable' },
+    const card = h('div', {
+      key,
+      className: 'dsb-deliverable',
+      onContextMenu: typeof onContextMenu === 'function'
+        ? (event) => {
+            if (hasTextSelectionIn(event?.currentTarget)) return
+            event?.preventDefault?.()
+            onContextMenu(file, index, event)
+          }
+        : undefined,
+    },
       iconNode,
       h('span', { className: 'dsb-deliverable-text' },
         canOpen

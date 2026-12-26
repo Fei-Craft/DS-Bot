@@ -8,13 +8,14 @@ import { ChangesCard } from '../../../ds-bot/src/client/changes-card.js'
 import { isAuthLikeFailure } from '../../../ds-bot/src/client/diagnostics.js'
 import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { ChevronDownIcon, ChevronRightIcon, FolderIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
+import { ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, FolderIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
 import { clockLabel, clockTitle, elapsedLabel, messageClock } from '../../../ds-bot/src/client/text.js'
 import { EventGroup } from '../../../ds-bot/src/client/transcript-grouping.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
 import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-view.js'
 import { Collapse, useScrollFade } from '../../../ds-bot/src/client/ui/popover.js'
+import { DeliverableContextMenu, OpenExternalFileIcon, copyDeliverablePath, isRemoteBrowser } from '../../../ds-bot/src/client/user-message.js'
 import { DeliveredImage } from './delivered-image.js'
 
 export const CompactionRow = memo(function CompactionRow({ row }) {
@@ -254,14 +255,11 @@ export const TurnErrorRow = memo(function TurnErrorRow({ row, bot, sessionId, us
 
 const COLLAPSED_DELIVERABLES = 4
 
-const OpenExternalDeliverableIcon = () => h('svg', {
-  width: 14, height: 14, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor',
-  strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
-}, h('path', { d: 'M11 4h5v5' }), h('path', { d: 'M16 4l-7 7' }), h('path', { d: 'M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 15V6.5A1.5 1.5 0 0 1 5.5 5H9' }))
-
 export const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, cwd, onOpenFile, onRevealFolder, actions }) {
+  const [menu, setMenu] = useState(null)
   const files = Array.isArray(row.files) ? row.files : []
   if (files.length === 0) return null
+  const remote = isRemoteBrowser()
 
   const openExternal = (filePath) => {
     if (!sessionId || !filePath) return
@@ -306,8 +304,11 @@ export const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, c
     }
   })
 
+  const canReveal = !remote && Boolean(sessionId || typeof onRevealFolder === 'function')
+  const canOpenExternal = !remote && Boolean(sessionId)
+
   const rowActions = (item) => [
-    (sessionId || typeof onRevealFolder === 'function')
+    canReveal
       ? {
           key: 'reveal',
           dataAction: 'reveal',
@@ -316,12 +317,12 @@ export const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, c
           onClick: () => revealInFolder(item.path),
         }
       : null,
-    sessionId
+    canOpenExternal
       ? {
           key: 'open-external',
           dataAction: 'open-external',
           label: t('Open externally'),
-          icon: h(OpenExternalDeliverableIcon),
+          icon: h(OpenExternalFileIcon),
           onClick: () => openExternal(item.path),
         }
       : null,
@@ -330,20 +331,44 @@ export const DeliverablesRow = memo(function DeliverablesRow({ row, sessionId, c
       : null,
   ]
 
-  return h(DeepViewFileRows, {
-    files: items,
-    collapseAt: COLLAPSED_DELIVERABLES,
-    ariaLabel: t('Delivered files'),
-    onOpen: typeof onOpenFile === 'function' ? item => onOpenFile(item.path) : null,
-    actions: rowActions,
-    renderImage: (item, card) => h(DeliveredImage, {
-      key: item.key,
-      card,
-      actionUrl: item.actionUrl,
+  const onContextMenu = (item, _index, event) => {
+    const primary = [
+      typeof onOpenFile === 'function' ? { key: 'open', icon: FileIcon, label: t('Open'), onClick: () => onOpenFile(item.path) } : null,
+      canReveal ? { key: 'reveal', icon: FolderIcon, label: t('Reveal in folder'), onClick: () => revealInFolder(item.path) } : null,
+      canOpenExternal ? { key: 'open-external', icon: OpenExternalFileIcon, label: t('Open externally'), onClick: () => openExternal(item.path) } : null,
+    ].filter(Boolean)
+    const menuItems = [
+      ...primary,
+      primary.length > 0 && item.path ? { sep: true } : null,
+      item.path ? { key: 'copy-path', icon: CopyIcon, label: t('Copy path'), onClick: () => copyDeliverablePath(item.path, actions) } : null,
+    ].filter(Boolean)
+    if (menuItems.length === 0) return
+    setMenu({
+      x: event?.clientX ?? 0,
+      y: event?.clientY ?? 0,
       name: item.name,
-      description: item.description,
+      trigger: event?.currentTarget ?? null,
+      items: menuItems,
+    })
+  }
+
+  return h(Fragment, null,
+    h(DeepViewFileRows, {
+      files: items,
+      collapseAt: COLLAPSED_DELIVERABLES,
+      ariaLabel: t('Delivered files'),
+      onOpen: typeof onOpenFile === 'function' ? item => onOpenFile(item.path) : null,
+      actions: rowActions,
+      onContextMenu,
+      renderImage: (item, card) => h(DeliveredImage, {
+        key: item.key,
+        card,
+        actionUrl: item.actionUrl,
+        name: item.name,
+        description: item.description,
+      }),
     }),
-  })
+    h(DeliverableContextMenu, { menu, onClose: () => setMenu(null) }))
 })
 
 const SESSION_CHANGES_CACHE_MAX = 128

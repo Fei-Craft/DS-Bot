@@ -47958,11 +47958,19 @@ function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELE
 var import_react8 = require("react");
 init_i18n();
 var baseNameOf = (path2) => String(path2 ?? "").split(/[\\/]/).filter(Boolean).at(-1) || String(path2 ?? "");
+function hasTextSelectionIn(node) {
+  if (typeof window === "undefined" || typeof window.getSelection !== "function" || !node?.contains) return false;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || String(selection.toString?.() ?? "") === "") return false;
+  const { anchorNode, focusNode } = selection;
+  return Boolean(anchorNode && node.contains(anchorNode) || focusNode && node.contains(focusNode));
+}
 function DeepViewFileRows({
   files = [],
   collapseAt = 3,
   onOpen = null,
   actions = null,
+  onContextMenu = null,
   renderImage = null,
   variant = "list",
   ariaLabel = void 0,
@@ -48011,7 +48019,15 @@ function DeepViewFileRows({
       const iconNode = file.icon ? file.icon : (0, import_react8.createElement)("span", { className: "dsb-deliverable-icon", "aria-hidden": true }, (0, import_react8.createElement)(FileIcon));
       const card = (0, import_react8.createElement)(
         "div",
-        { key, className: "dsb-deliverable" },
+        {
+          key,
+          className: "dsb-deliverable",
+          onContextMenu: typeof onContextMenu === "function" ? (event) => {
+            if (hasTextSelectionIn(event?.currentTarget)) return;
+            event?.preventDefault?.();
+            onContextMenu(file, index, event);
+          } : void 0
+        },
         iconNode,
         (0, import_react8.createElement)(
           "span",
@@ -51813,6 +51829,28 @@ function useInlineMenu() {
   }, isOpen, { priority: ESCAPE_PRIORITY.MENU });
   return { isOpen, root, button, menu, open: () => setOpen(true), close };
 }
+function isFocusableElement(node) {
+  if (!node || node.isConnected === false || typeof node.focus !== "function" || node.disabled === true) return false;
+  const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
+  if (tag === "BODY" || tag === "HTML") return false;
+  if (typeof node.tabIndex === "number" && node.tabIndex >= 0) return true;
+  if (typeof node.matches === "function") {
+    try {
+      if (node.matches('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])')) return true;
+    } catch {
+    }
+  }
+  return tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+}
+function findFirstMenuItem(menuNode) {
+  if (!menuNode || typeof menuNode.querySelector !== "function") return null;
+  return menuNode.querySelector('button[role^="menuitem"]:not(:disabled), a[role^="menuitem"]:not([aria-disabled="true"]), button[role="switch"]:not(:disabled)');
+}
+function fallbackCursorPlace(target) {
+  const rawX = Number.isFinite(target?.x) ? target.x : 0;
+  const rawY = Number.isFinite(target?.y) ? target.y : 0;
+  return { left: Math.max(8, rawX), top: Math.max(8, rawY) };
+}
 function PopoverMenu({
   menuRef,
   place,
@@ -51821,6 +51859,7 @@ function PopoverMenu({
   role = "menu",
   className = "",
   style = null,
+  tabIndex = void 0,
   children
 }) {
   const scrollRef = (0, import_react20.useRef)(null);
@@ -51834,8 +51873,103 @@ function PopoverMenu({
     role,
     "aria-label": label,
     "data-leaving": leaving ? "" : void 0,
+    tabIndex,
     style: style ? { ...place, ...style } : place
   }, (0, import_react20.createElement)("div", { ref: scrollRef, className: "bt-menu-scroll", role: "none" }, children)), document.body);
+}
+function CursorMenu({
+  menu,
+  onClose,
+  label,
+  role = "menu",
+  className = "",
+  measureKey = void 0,
+  children
+}) {
+  const [shownMenu, leaving] = useLinger(menu, MENU_EXIT_MS2);
+  const menuRef = (0, import_react20.useRef)(null);
+  const ownerRef = (0, import_react20.useRef)(null);
+  const restoreRef = (0, import_react20.useRef)(null);
+  const dismissRef = (0, import_react20.useRef)(onClose);
+  dismissRef.current = onClose;
+  if (menu) ownerRef.current = menu.trigger ?? null;
+  (0, import_react20.useLayoutEffect)(() => registerPopupOwner(ownerRef, menuRef), []);
+  const [place, setPlace] = (0, import_react20.useState)(null);
+  const tick = useViewport(Boolean(menu || shownMenu));
+  const closeMenu = (0, import_react20.useCallback)(() => {
+    dismissRef.current?.();
+  }, []);
+  const closeWithFocus = (0, import_react20.useCallback)(() => {
+    const prev = restoreRef.current;
+    dismissRef.current?.();
+    if (isFocusableElement(prev)) prev.focus();
+  }, []);
+  useEscape(closeWithFocus, Boolean(menu), { priority: ESCAPE_PRIORITY.MENU });
+  (0, import_react20.useEffect)(() => {
+    if (!menu || typeof window === "undefined") return void 0;
+    const onDown = (event) => {
+      if (event.target?.nodeType && menuRef.current?.contains?.(event.target)) return;
+      closeMenu();
+    };
+    const onKey = (event) => {
+      stepMenuFocus(menuRef.current, event, ownerRef.current);
+    };
+    const onScroll = (event) => {
+      if (event.target?.nodeType && menuRef.current?.contains?.(event.target)) return;
+      closeMenu();
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [menu, closeMenu]);
+  (0, import_react20.useLayoutEffect)(() => {
+    if (!shownMenu) {
+      setPlace(null);
+      ownerRef.current = null;
+      restoreRef.current = null;
+      return;
+    }
+    if (!menu) return;
+    const rawX = Number.isFinite(menu.x) ? menu.x : 0;
+    const rawY = Number.isFinite(menu.y) ? menu.y : 0;
+    const box = menuRef.current?.getBoundingClientRect?.();
+    const vw = typeof window !== "undefined" && Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
+    const vh = Number.isFinite(viewBottom()) ? viewBottom() : 0;
+    const bw = box && Number.isFinite(box.width) ? box.width : 0;
+    const bh = box && Number.isFinite(box.height) ? box.height : 0;
+    setPlace({
+      left: vw > 0 ? Math.max(8, Math.min(rawX, vw - bw - 8)) : Math.max(8, rawX),
+      top: vh > 0 ? Math.max(8, Math.min(rawY, vh - bh - 8)) : Math.max(8, rawY),
+      ...vh > 16 ? { maxHeight: vh - 16 } : {}
+    });
+  }, [menu, menu?.x, menu?.y, shownMenu, tick, measureKey]);
+  (0, import_react20.useLayoutEffect)(() => {
+    if (!menu || typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (!menuRef.current?.contains?.(active)) {
+      restoreRef.current = isFocusableElement(active) ? active : isFocusableElement(menu.trigger) ? menu.trigger : null;
+    }
+    const first = findFirstMenuItem(menuRef.current);
+    if (first && typeof first.focus === "function") first.focus();
+    else if (menuRef.current && typeof menuRef.current.focus === "function") menuRef.current.focus();
+  }, [menu]);
+  if (!shownMenu) return null;
+  const activePlace = place ?? fallbackCursorPlace(shownMenu);
+  const content = typeof children === "function" ? children(shownMenu, { leaving, close: closeMenu }) : children;
+  return (0, import_react20.createElement)(PopoverMenu, {
+    menuRef,
+    place: activePlace,
+    leaving,
+    label: label ?? shownMenu.name,
+    role,
+    className,
+    tabIndex: -1
+  }, content);
 }
 
 // src/client/ui/index.js
@@ -84113,14 +84247,75 @@ async function savePresentedFile(target) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1e4);
 }
+var OpenExternalFileIcon = () => (0, import_react70.createElement)("svg", {
+  width: 14,
+  height: 14,
+  viewBox: "0 0 20 20",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.6,
+  strokeLinecap: "round",
+  strokeLinejoin: "round",
+  "aria-hidden": true
+}, (0, import_react70.createElement)("path", { d: "M11 4h5v5" }), (0, import_react70.createElement)("path", { d: "M16 4l-7 7" }), (0, import_react70.createElement)("path", { d: "M15 11.5V15a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 4 15V6.5A1.5 1.5 0 0 1 5.5 5H9" }));
+function isRemoteBrowser() {
+  if (typeof window === "undefined" || !window.location) return false;
+  const { protocol, hostname } = window.location;
+  if (protocol !== "http:" && protocol !== "https:" || !hostname) return false;
+  const lower = hostname.toLowerCase();
+  return lower !== "127.0.0.1" && lower !== "localhost" && lower !== "[::1]" && lower !== "::1";
+}
+function copyDeliverablePath(path2, actions) {
+  if (typeof path2 !== "string" || path2 === "") return;
+  const write = typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function" ? navigator.clipboard.writeText(path2) : Promise.reject(new Error("clipboard unavailable"));
+  void Promise.resolve(write).then(
+    () => {
+      actions?.notice?.(t("Copied"));
+    },
+    () => {
+      actions?.notice?.(t("Copy failed"));
+    }
+  );
+}
+function DeliverableContextMenu({ menu, onClose }) {
+  const activeMenu = menu && Array.isArray(menu.items) && menu.items.length > 0 ? menu : null;
+  return (0, import_react70.createElement)(CursorMenu, {
+    menu: activeMenu,
+    onClose,
+    className: "dsb-deliverable-menu",
+    measureKey: activeMenu?.items?.length
+  }, (shown, { leaving, close }) => shown.items.map((item, idx) => item.sep ? (0, import_react70.createElement)("div", { key: `sep:${idx}`, className: "bt-menu-sep", role: "separator" }) : (0, import_react70.createElement)(
+    import_react70.Fragment,
+    { key: item.key ?? idx },
+    (0, import_react70.createElement)(
+      "button",
+      {
+        type: "button",
+        role: "menuitem",
+        className: "bt-menu-item",
+        "data-deliverable-menu-action": item.key,
+        onClick: () => {
+          if (leaving) return;
+          close();
+          item.onClick?.();
+        }
+      },
+      item.icon ? (0, import_react70.createElement)(item.icon) : null,
+      (0, import_react70.createElement)("span", { className: "bt-menu-label" }, item.label)
+    )
+  )));
+}
 function PresentedFiles({ files, openFile, actions }) {
+  const [menu, setMenu] = (0, import_react70.useState)(null);
   if (!files?.length) return null;
   const canOpen = typeof openFile === "function" || typeof actions?.openFile === "function";
+  const remote = isRemoteBrowser();
   const items = files.map((file, index) => {
     const name = file.name || presentedFileName(file.path);
     const meta = file.description ?? import_dsh_client_ui_primitives.fileExtension?.(name)?.toUpperCase().slice(0, 8);
     const icon4 = import_dsh_client_ui_primitives.FileTypeIcon ? (0, import_react70.createElement)(import_dsh_client_ui_primitives.FileTypeIcon, { path: name, className: "dsb-deliverable-icon" }) : null;
     const target = typeof file.sessionId === "string" && file.sessionId !== "" && Number.isInteger(file.seq) && Number.isInteger(file.index) ? { sessionId: file.sessionId, seq: file.seq, index: file.index } : null;
+    const fileSessionId = typeof file.sessionId === "string" && file.sessionId !== "" ? file.sessionId : null;
     return {
       key: `${file.path}:${index}`,
       name,
@@ -84129,7 +84324,8 @@ function PresentedFiles({ files, openFile, actions }) {
       icon: icon4,
       canOpen: canOpen || target !== null,
       raw: file,
-      target
+      target,
+      fileSessionId
     };
   });
   const open = (item) => {
@@ -84140,12 +84336,88 @@ function PresentedFiles({ files, openFile, actions }) {
       actions?.notice?.(t("Could not save this file"));
     });
   };
-  return (0, import_react70.createElement)(DeepViewFileRows, {
-    className: "bt-pfiles",
-    files: items,
-    collapseAt: 0,
-    onOpen: open
-  });
+  const revealInFolder = (item) => {
+    if (!item.fileSessionId || !item.path) return;
+    void call("workspace-open", { sessionId: item.fileSessionId, path: item.path, action: "reveal" }).catch(() => {
+      if (typeof actions?.revealFolder === "function") actions.revealFolder({ path: item.path, sessionId: item.fileSessionId });
+      else actions?.notice?.(t("Could not reveal this file"));
+    });
+  };
+  const openExternal = (item) => {
+    if (!item.fileSessionId || !item.path) return;
+    void call("workspace-open", { sessionId: item.fileSessionId, path: item.path, action: "open" }).catch(() => {
+      actions?.notice?.(t("Could not open this file"));
+    });
+  };
+  const saveItem = (item) => {
+    if (!item.target) return;
+    void savePresentedFile(item.target).catch(() => {
+      actions?.notice?.(t("Could not save this file"));
+    });
+  };
+  const rowActions = (item) => {
+    const canReveal = !remote && Boolean(item.fileSessionId);
+    const canOpenExternal = !remote && Boolean(item.fileSessionId);
+    return [
+      canReveal ? {
+        key: "reveal",
+        dataAction: "reveal",
+        label: t("Reveal in folder"),
+        icon: (0, import_react70.createElement)(FolderIcon),
+        onClick: () => revealInFolder(item)
+      } : null,
+      canOpenExternal ? {
+        key: "open-external",
+        dataAction: "open-external",
+        label: t("Open externally"),
+        icon: (0, import_react70.createElement)(OpenExternalFileIcon),
+        onClick: () => openExternal(item)
+      } : null,
+      item.target !== null ? {
+        key: "save",
+        dataAction: "save",
+        label: t("Save"),
+        icon: (0, import_react70.createElement)(DownloadIcon),
+        onClick: () => saveItem(item)
+      } : null
+    ];
+  };
+  const onContextMenu = (item, _index, event) => {
+    const canReveal = !remote && Boolean(item.fileSessionId);
+    const canOpenExternal = !remote && Boolean(item.fileSessionId);
+    const primary = [
+      item.canOpen ? { key: "open", icon: FileIcon, label: t("Open"), onClick: () => open(item) } : null,
+      canReveal ? { key: "reveal", icon: FolderIcon, label: t("Reveal in folder"), onClick: () => revealInFolder(item) } : null,
+      canOpenExternal ? { key: "open-external", icon: OpenExternalFileIcon, label: t("Open externally"), onClick: () => openExternal(item) } : null,
+      item.target !== null ? { key: "save", icon: DownloadIcon, label: t("Save"), onClick: () => saveItem(item) } : null
+    ].filter(Boolean);
+    const menuItems = [
+      ...primary,
+      primary.length > 0 && item.path ? { sep: true } : null,
+      item.path ? { key: "copy-path", icon: CopyIcon, label: t("Copy path"), onClick: () => copyDeliverablePath(item.path, actions) } : null
+    ].filter(Boolean);
+    if (menuItems.length === 0) return;
+    setMenu({
+      x: event?.clientX ?? 0,
+      y: event?.clientY ?? 0,
+      name: item.name,
+      trigger: event?.currentTarget ?? null,
+      items: menuItems
+    });
+  };
+  return (0, import_react70.createElement)(
+    import_react70.Fragment,
+    null,
+    (0, import_react70.createElement)(DeepViewFileRows, {
+      className: "bt-pfiles",
+      files: items,
+      collapseAt: 0,
+      onOpen: open,
+      actions: rowActions,
+      onContextMenu
+    }),
+    (0, import_react70.createElement)(DeliverableContextMenu, { menu, onClose: () => setMenu(null) })
+  );
 }
 function CopyButton({ text }) {
   const [copied, setCopied] = (0, import_react70.useState)(false);
@@ -93493,7 +93765,7 @@ var FALLBACK_PROVIDERS = [
   { id: "github", label: "GitHub" },
   { id: "zhihu", label: "Zhihu" }
 ];
-function isRemoteBrowser() {
+function isRemoteBrowser2() {
   if (typeof window === "undefined" || !window.location) return false;
   const { protocol, hostname } = window.location;
   if (protocol !== "http:" && protocol !== "https:" || !hostname) return false;
@@ -93603,7 +93875,7 @@ function CloudAccountPage({ roster, actions, Section: Section2, Row: Row4 }) {
     setBusy(true);
     setError("");
     try {
-      const remote = isRemoteBrowser();
+      const remote = isRemoteBrowser2();
       const next = remote ? await actions.cloudAuthStart(providerId, { remote: true }) : await actions.cloudAuthStart(providerId);
       if (live2.current && next) setStatus(next);
       if (typeof next?.authorizeUrl === "string" && next.authorizeUrl !== "") {
