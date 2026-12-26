@@ -7,7 +7,7 @@
 // window is up (docs/plans/2026-10-26-start-window.md §11).
 import './install-socket-tos-guard.mjs'
 import './install-h2-idle-guard.mjs'
-import { app, BrowserWindow, clipboard, crashReporter, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
+import { app, BrowserWindow, clipboard, crashReporter, desktopCapturer, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, systemPreferences, Tray, WebContentsView } from 'electron'
 import { startCrashDumps } from './crash-dumps.mjs'
 import {
   MAIN_RENDERER_READY_MS,
@@ -23,6 +23,7 @@ import { readEnvProxyConfig, readProxyPrefs, stripBrackets, toChromiumProxyConfi
 import { createWebFetchBridge } from './web-fetch.mjs'
 import { createComputerIndicator, indicatorHtml } from './computer-indicator.mjs'
 import { createComputerCursor } from './computer-cursor.mjs'
+import { createScreenCapture, MACOS_SCREEN_RECORDING_URL } from './screen-capture.mjs'
 import { badgeCount, createNotifications } from './notifications.mjs'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -103,6 +104,7 @@ const IPC = {
   reloadTeam: 'ds-bot:reload-team', reloadTeamReply: 'ds-bot:reload-team-reply',
   openInAppList: 'ds-bot:open-in-app-list', openInAppOpen: 'ds-bot:open-in-app-open',
   startDrag: 'ds-bot:start-drag', copyText: 'ds-bot:copy-text', copyImage: 'ds-bot:copy-image', saveImage: 'ds-bot:save-image',
+  captureScreen: 'ds-bot:capture-screen',
   systemLanguage: 'ds-bot:system-language',
   proxyGet: 'ds-bot:proxy-get', proxySet: 'ds-bot:proxy-set',
 }
@@ -1408,6 +1410,21 @@ function handleIpc() {
   powerMonitor.on('lock-screen', onLockScreen)
   powerMonitor.on('resume', onResume)
   powerMonitor.on('unlock-screen', onUnlockScreen)
+  const screenCapture = createScreenCapture({
+    BrowserWindow,
+    desktopCapturer,
+    screen,
+    systemPreferences,
+    nativeTheme,
+    ipcMain,
+    openExternal: (url) => {
+      if (url === MACOS_SCREEN_RECORDING_URL) return electronShell.openExternal(url)
+    },
+    getMainWindow: () => mainWindow,
+    platform: process.platform,
+    preload: join(here, 'screen-capture-preload.cjs'),
+    log: logs,
+  })
   app.on('before-quit', () => {
     pendingMainAction = undefined
     powerMonitor.off?.('suspend', onSuspend)
@@ -1416,6 +1433,7 @@ function handleIpc() {
     powerMonitor.off?.('unlock-screen', onUnlockScreen)
     computerIndicator.dispose()
     computerCursor.dispose()
+    screenCapture.dispose()
   })
   ipcMain.handle(IPC.systemLanguage, (event) => {
     if (!fromWindow(event)) return ''
@@ -1961,6 +1979,10 @@ function handleIpc() {
     if (picked === undefined) return { ok: false, canceled: true }
     await writeFile(picked, buf)
     return { ok: true, path: picked }
+  })
+  ipcMain.handle(IPC.captureScreen, async (event, options) => {
+    assertWindow(event)
+    return await screenCapture.capture(options)
   })
   if (process.platform === 'win32') {
     // Windows ignores the alpha of the caption buttons' color, so they take the opaque color

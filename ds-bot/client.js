@@ -3172,6 +3172,9 @@ var init_zh = __esm({
       "{count} issues": "{count} 个问题",
       "Confirmed": "已确认",
       "Screenshot": "截图",
+      "Drag to select a region · Esc to cancel": "拖动框选区域 · Esc 取消",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "需要屏幕录制权限。请在系统设置 > 隐私与安全性 > 录屏与系统录音中启用 DS Bot。",
+      "Couldn’t capture screen": "无法截取屏幕",
       "{count} steps": "{count} 步",
       "Script": "脚本",
       "Steps": "步骤",
@@ -7738,6 +7741,9 @@ var init_ja = __esm({
       "{count} issues": "{count} 件の問題",
       "Confirmed": "確認済み",
       "Screenshot": "スクリーンショット",
+      "Drag to select a region · Esc to cancel": "ドラッグして範囲を選択 · Esc でキャンセル",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "画面収録の権限が必要です。システム設定 > プライバシーとセキュリティ > 画面収録で DS Bot を有効にしてください。",
+      "Couldn’t capture screen": "画面をキャプチャできませんでした",
       "{count} steps": "{count} ステップ",
       "Script": "スクリプト",
       "Steps": "ステップ",
@@ -12532,6 +12538,9 @@ var init_ko = __esm({
       "{count} issues": "문제 {count}개",
       "Confirmed": "확인됨",
       "Screenshot": "스크린샷",
+      "Drag to select a region · Esc to cancel": "드래그하여 영역 선택 · Esc로 취소",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "화면 기록 권한이 필요합니다. 시스템 설정 > 개인정보 보호 및 보안 > 화면 기록에서 DS Bot을 활성화하세요.",
+      "Couldn’t capture screen": "화면을 캡처할 수 없습니다",
       "{count} steps": "{count}단계",
       "Script": "스크립트",
       "Steps": "단계",
@@ -17327,6 +17336,9 @@ var init_es = __esm({
       "{count} issues": "{count} problemas",
       "Confirmed": "Confirmado",
       "Screenshot": "Captura de pantalla",
+      "Drag to select a region · Esc to cancel": "Arrastra para seleccionar un área · Esc para cancelar",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "Se requiere permiso de grabación de pantalla. Activa DS Bot en Ajustes del Sistema > Privacidad y seguridad > Grabación de pantalla.",
+      "Couldn’t capture screen": "No se pudo capturar la pantalla",
       "{count} steps": "{count} pasos",
       "Script": "Script",
       "Steps": "Pasos",
@@ -22078,6 +22090,9 @@ var init_fr = __esm({
       "{count} issues": "{count} problèmes",
       "Confirmed": "Confirmé",
       "Screenshot": "Capture d’écran",
+      "Drag to select a region · Esc to cancel": "Glissez pour sélectionner une zone · Échap pour annuler",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "L’autorisation d’enregistrement d’écran est requise. Activez DS Bot dans Réglages Système > Confidentialité et sécurité > Enregistrement de l’écran.",
+      "Couldn’t capture screen": "Impossible de capturer l’écran",
       "{count} steps": "{count} étapes",
       "Script": "Script",
       "Steps": "Étapes",
@@ -26872,6 +26887,9 @@ var init_de = __esm({
       "{count} issues": "{count} Probleme",
       "Confirmed": "Bestätigt",
       "Screenshot": "Screenshot",
+      "Drag to select a region · Esc to cancel": "Bereich durch Ziehen auswählen · Esc zum Abbrechen",
+      "Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.": "Die Berechtigung für Bildschirmaufnahmen ist erforderlich. Aktiviere DS Bot unter Systemeinstellungen > Datenschutz & Sicherheit > Bildschirmaufnahme.",
+      "Couldn’t capture screen": "Bildschirm konnte nicht aufgenommen werden",
       "{count} steps": "{count} Schritte",
       "Script": "Skript",
       "Steps": "Schritte",
@@ -29969,6 +29987,71 @@ var init_read_page = __esm({
     };
     readPageScript = (limits = READ_LIMITS) => `(${readPage})(${JSON.stringify(limits)})`;
     READ_PAGE_SCRIPT = readPageScript();
+  }
+});
+
+// src/client/screen-capture-client.js
+var screen_capture_client_exports = {};
+__export(screen_capture_client_exports, {
+  captureResultToFile: () => captureResultToFile,
+  runScreenCapture: () => runScreenCapture
+});
+function captureResultToFile(result) {
+  if (!result || result.ok !== true || typeof File !== "function") return null;
+  let bytes = null;
+  if (result.bytes instanceof Uint8Array) {
+    bytes = result.bytes;
+  } else if (result.bytes instanceof ArrayBuffer) {
+    bytes = new Uint8Array(result.bytes);
+  } else if (ArrayBuffer.isView(result.bytes)) {
+    bytes = new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength);
+  } else if (typeof result.base64 === "string" && result.base64 !== "" && typeof atob === "function") {
+    const bin = atob(result.base64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  }
+  if (!bytes || bytes.length === 0) return null;
+  const name = typeof result.name === "string" && result.name.trim() !== "" ? result.name.trim() : "screenshot.png";
+  const type = typeof result.mime === "string" && result.mime.trim() !== "" ? result.mime.trim() : "image/png";
+  return new File([bytes], name, { type });
+}
+async function runScreenCapture({ onFile, fileInput, onError, onFinally } = {}) {
+  const capture = typeof window !== "undefined" ? window.dsBotApp?.captureScreen : null;
+  if (typeof capture !== "function") return;
+  try {
+    const result = await capture({
+      labels: {
+        instruction: t("Drag to select a region · Esc to cancel"),
+        cancel: t("Cancel"),
+        confirm: t("Confirm")
+      }
+    });
+    if (!result || result.canceled || result.busy) return;
+    if (!result.ok) {
+      onError?.(result.error === "permission-denied" ? t("Screen Recording permission is required. Enable DS Bot in System Settings > Privacy & Security > Screen Recording.") : t("Couldn’t capture screen"));
+      return;
+    }
+    const file = captureResultToFile(result);
+    if (!file) return;
+    if (typeof onFile === "function") {
+      onFile(file);
+    } else if (typeof fileInput === "function" && typeof DataTransfer === "function") {
+      const input = fileInput();
+      if (!input) return;
+      const dt2 = new DataTransfer();
+      dt2.items.add(file);
+      input.files = dt2.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  } catch {
+    onError?.(t("Couldn’t capture screen"));
+  } finally {
+    onFinally?.();
+  }
+}
+var init_screen_capture_client = __esm({
+  "src/client/screen-capture-client.js"() {
+    init_i18n();
   }
 });
 
@@ -47796,6 +47879,9 @@ var SwitchIcon = lineIcon(["M4 7h9.5M10.5 3.5L14 7l-3.5 3.5", "M16 13H6.5M9.5 9.
 var SignOutIcon = lineIcon(["M8.5 17H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h2.5", "M10 10h6.5", "M13.5 7l3 3-3 3"]);
 var SignInIcon = lineIcon(["M11.5 3H14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2.5", "M3.5 10H10", "M7 7l3 3-3 3"]);
 var PaperclipIcon = lineIcon(["M15.5 9.5l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l6.1-6.1a2.25 2.25 0 0 1 3.2 3.2l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.5-5.5"]);
+var ScreenshotIcon = lineIcon([
+  "M3.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2M13 3.5h2A1.5 1.5 0 0 1 16.5 5v2M16.5 13v2a1.5 1.5 0 0 1-1.5 1.5h-2M7 16.5H5A1.5 1.5 0 0 1 3.5 15v-2M10 7.75v4.5M7.75 10h4.5"
+]);
 var ClockIcon = lineIcon(["M10 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13z", "M10 6.5V10l2.5 1.5"]);
 var GearIcon = lineIcon(["M10 7.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2z", "M7.85 4.4l.29-1.87a7.7 7.7 0 0 1 3.72 0l.29 1.87a6 6 0 0 1 1.63.94l1.76-.69a7.7 7.7 0 0 1 1.86 3.23l-1.47 1.18a6 6 0 0 1 0 1.88l1.47 1.18a7.7 7.7 0 0 1-1.86 3.23l-1.76-.69a6 6 0 0 1-1.63.94l-.29 1.87a7.7 7.7 0 0 1-3.72 0l-.29-1.87a6 6 0 0 1-1.63-.94l-1.76.69a7.7 7.7 0 0 1-1.86-3.23l1.47-1.18a6 6 0 0 1 0-1.88L2.6 7.88a7.7 7.7 0 0 1 1.86-3.23l1.76.69a6 6 0 0 1 1.63-.94z"]);
 function PinMarkIcon() {
@@ -53510,6 +53596,7 @@ function createSpeechController() {
 var speechController = createSpeechController();
 
 // src/client/speech.js
+init_i18n();
 var VOICE_BUNDLE = "@deepseek-ai/dsh-experimental-voice-input-bundle";
 var USABLE = /* @__PURE__ */ new Set(["ready", "standby", "waking"]);
 function selectedSpeechProvider(catalog, options = void 0) {
@@ -53706,6 +53793,52 @@ function turnDetector({ loud = 0.12, quiet: quiet2 = 0.06, quietMs = 1200 } = {}
     if (level < quiet2) quietSince ||= now3;
     return quietSince && now3 - quietSince >= quietMs ? "done" : "speech";
   };
+}
+function dictationLimitMs(catalog) {
+  const byDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120;
+  const byBytes = Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32e3) : byDuration;
+  return Math.max(1e3, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1e3));
+}
+async function startHostDictation({ speech, allowDeepseekAsr, isActive, onFallback, onStarted, onNotice }) {
+  try {
+    const { catalog, usable } = await speechCatalog(speech, { allowDeepseekAsr });
+    if (!isActive()) return;
+    if (!usable) {
+      onFallback();
+      return;
+    }
+    const cap = await openCapture();
+    if (!isActive()) {
+      cap.cancel();
+      return;
+    }
+    onStarted(catalog, cap, dictationLimitMs(catalog));
+  } catch (error) {
+    if (!isActive()) return;
+    const kind = error?.kind;
+    onNotice(kind === "blocked" ? t("Microphone access is blocked") : t("Couldn't start dictation"));
+  }
+}
+async function completeHostDictation({ cap, catalog, speech, signal, allowDeepseekAsr, limitReached, isMounted, onText, onNotice }) {
+  const maxSec = Math.min(
+    Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120,
+    Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32e3) : 120
+  );
+  try {
+    const wave2 = await cap.finish(maxSec);
+    if (!wave2 || signal.aborted || !isMounted()) return;
+    const text = await transcribeWave(speech, catalog, wave2, signal, { allowDeepseekAsr });
+    if (text && !signal.aborted && isMounted()) {
+      onText(text);
+    } else if (!text && !limitReached && isMounted() && !signal.aborted) {
+      onNotice(t("Couldn't hear that"));
+    }
+    if (limitReached && isMounted()) onNotice(t("That was too long to recognize"));
+  } catch (error) {
+    if (signal.aborted || !isMounted()) return;
+    const kind = error?.kind;
+    onNotice(kind === "too-long" ? t("That was too long to recognize") : t("Couldn't reach the speech service"));
+  }
 }
 
 // src/shared/secret-mask.js
@@ -121873,11 +122006,6 @@ function spacedDictation(text, beforeChar = "", afterChar = "") {
   const needAfter = Boolean(afterChar) && WORD_EDGE.test(last) && WORD_EDGE.test(afterChar) && !NON_SPACED.test(last) && !NON_SPACED.test(afterChar);
   return `${needBefore ? " " : ""}${text}${needAfter ? " " : ""}`;
 }
-function dictationLimitMs(catalog) {
-  const byDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120;
-  const byBytes = Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32e3) : byDuration;
-  return Math.max(1e3, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1e3));
-}
 function useDictation(onText) {
   const [listening2, setListening] = (0, import_react130.useState)(false);
   const [note, setNote] = (0, import_react130.useState)("");
@@ -122081,25 +122209,26 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     setHostBusy(true);
     const ctl = new AbortController();
     hostAbort.current = ctl;
-    const maxSec = Math.min(
-      Number.isFinite(cat?.maxDurationSeconds) ? cat.maxDurationSeconds : 120,
-      Number.isFinite(cat?.maxAudioBytes) ? Math.max(1, (cat.maxAudioBytes - 44) / 32e3) : 120
-    );
-    void cap.finish(maxSec).then(async (wave2) => {
-      if (!wave2 || ctl.signal.aborted || !mounted2.current) return;
-      const text = await transcribeWave(speech, cat, wave2, ctl.signal, { allowDeepseekAsr });
-      if (text && inputActions && !ctl.signal.aborted && mounted2.current) {
+    void completeHostDictation({
+      cap,
+      catalog: cat,
+      speech,
+      signal: ctl.signal,
+      allowDeepseekAsr,
+      limitReached,
+      isMounted: () => mounted2.current,
+      onText: (text) => {
+        if (!inputActions) return;
         const at3 = inputActions.captureInsertion();
         const area = composerRoot.current?.closest?.("[data-bt-composer]")?.querySelector?.("textarea");
         const value = typeof area?.value === "string" ? area.value : "";
         const beforeChar = at3 && at3.start > 0 ? value[at3.start - 1] ?? "" : "";
         const afterChar = at3 && at3.end < value.length ? value[at3.end] ?? "" : "";
         inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at3);
-      } else if (!text && !limitReached && mounted2.current && !ctl.signal.aborted) {
-        actions.notice?.(t("Couldn't hear that"), { tone: "warn" });
-      }
-      if (limitReached && mounted2.current) actions.notice?.(t("That was too long to recognize"), { tone: "warn" });
+      },
+      onNotice: (msg) => actions.notice?.(msg, { tone: "warn" })
     }).catch((error) => {
+      cap.cancel?.();
       if (ctl.signal.aborted || !mounted2.current) return;
       const kind = error?.kind;
       actions.notice?.(kind === "too-long" ? t("That was too long to recognize") : t("Couldn't reach the speech service"), { tone: "warn" });
@@ -122138,28 +122267,24 @@ function ComposerVoice({ sessionId, inputActions, actions, useUi, useRoster, voi
     }
     const gen = ++hostGen.current;
     setHostBusy(true);
-    void speechCatalog(speech, { allowDeepseekAsr }).then(async ({ catalog, usable }) => {
-      if (!mounted2.current || hostGen.current !== gen) return;
-      if (!usable) {
-        if (browserDictationUsable()) {
-          dictation.start();
-          return;
-        }
-        notifyMissingSpeechModel();
-        return;
-      }
-      const cap = await openCapture();
-      if (!mounted2.current || hostGen.current !== gen) {
-        cap.cancel();
-        return;
-      }
-      hostCatalog.current = catalog;
-      hostCapture.current = cap;
-      setHostListening(true);
-      clearHostTimer();
-      hostTimer.current = setTimeout(() => {
-        finishHostDictation(true);
-      }, dictationLimitMs(catalog));
+    void startHostDictation({
+      speech,
+      allowDeepseekAsr,
+      isActive: () => mounted2.current && hostGen.current === gen,
+      onFallback: () => {
+        if (browserDictationUsable()) dictation.start();
+        else notifyMissingSpeechModel();
+      },
+      onStarted: (catalog, cap, limitMs) => {
+        hostCatalog.current = catalog;
+        hostCapture.current = cap;
+        setHostListening(true);
+        clearHostTimer();
+        hostTimer.current = setTimeout(() => {
+          finishHostDictation(true);
+        }, limitMs);
+      },
+      onNotice: (msg) => actions.notice?.(msg, { tone: "warn" })
     }).catch((error) => {
       if (!mounted2.current || hostGen.current !== gen) return;
       const kind = error?.kind;
@@ -122312,7 +122437,34 @@ function menuIcons(roster) {
     return Icon;
   };
 }
-function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+var screenCaptureMod = null;
+var screenCaptureAttempt = 0;
+var runScreenCapture2 = async (options = {}) => {
+  try {
+    if (!screenCaptureMod) {
+      try {
+        screenCaptureMod = await Promise.resolve().then(() => (init_screen_capture_client(), screen_capture_client_exports));
+      } catch (err) {
+        screenCaptureAttempt += 1;
+        const match = String(err?.message ?? "").match(/(?:https?|dsh-app|file):\/\/[^\s'")]+screen-capture-client[^\s'")]+/i);
+        if (match) {
+          const sep = match[0].includes("?") ? "&" : "?";
+          screenCaptureMod = await import(
+            /* @vite-ignore */
+            `${match[0]}${sep}retry=${screenCaptureAttempt}`
+          );
+        } else {
+          throw err;
+        }
+      }
+    }
+    return await screenCaptureMod.runScreenCapture(options);
+  } catch {
+    options?.onError?.(t("Couldn’t capture screen"));
+    options?.onFinally?.();
+  }
+};
+function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen, disabled = false }) {
   const roster = useRoster((value) => value);
   const enterToSend = sendsOnEnter(roster.prefs);
   const isRoom = Boolean(roster.roomsById?.[sessionId]);
@@ -122399,11 +122551,23 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
       setOpen(null);
       return;
     }
-    setOpen({ files: Boolean(fileInput()) });
+    const hasFiles = Boolean(fileInput());
+    setOpen({
+      files: hasFiles,
+      screenshot: !disabled && (hasFiles || typeof onCaptureScreen === "function") && typeof window !== "undefined" && typeof window.dsBotApp?.captureScreen === "function"
+    });
   };
   const attach = () => {
     setOpen(null);
     fileInput()?.click();
+  };
+  const screenshot = () => {
+    setOpen(null);
+    if (typeof onCaptureScreen === "function") {
+      onCaptureScreen();
+      return;
+    }
+    void runScreenCapture2({ fileInput, onError: (m) => actions.notice?.(m, { tone: "warn" }) });
   };
   const schedule = () => {
     setOpen(null);
@@ -122444,6 +122608,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
         "data-leaving": leaving || void 0
       },
       shown.files ? (0, import_react130.createElement)("button", { type: "button", role: "menuitem", onClick: attach }, (0, import_react130.createElement)(PaperclipIcon), (0, import_react130.createElement)("span", { className: "bt-menu-label" }, t("Add files"))) : null,
+      shown.screenshot ? (0, import_react130.createElement)("button", { type: "button", role: "menuitem", onClick: screenshot }, (0, import_react130.createElement)(ScreenshotIcon), (0, import_react130.createElement)("span", { className: "bt-menu-label" }, t("Screenshot"))) : null,
       canReference ? (0, import_react130.createElement)("button", { type: "button", role: "menuitem", onMouseDown: keepComposerFocus, onClick: reference }, (0, import_react130.createElement)(ChatsIcon), (0, import_react130.createElement)("span", { className: "bt-menu-label" }, t("Reference a chat"))) : null,
       canSetGoal(room2, roster) ? (0, import_react130.createElement)("button", { type: "button", role: "menuitem", onClick: goal }, (0, import_react130.createElement)(GoalIcon), (0, import_react130.createElement)("span", { className: "bt-menu-label" }, t("Set a goal"))) : null,
       (0, import_react130.createElement)("button", { type: "button", role: "menuitem", onClick: schedule }, (0, import_react130.createElement)(ClockIcon), (0, import_react130.createElement)("span", { className: "bt-menu-label" }, t("Scheduled task")))

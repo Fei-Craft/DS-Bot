@@ -1,0 +1,946 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import vm from 'node:vm'
+import {
+  computeCropRect,
+  createScreenCapture,
+  isWaylandSession,
+  MACOS_SCREEN_RECORDING_URL,
+  overlayHtml,
+  sanitizeCaptureLabels,
+} from '../src/screen-capture.mjs'
+
+function makeFakeImage(width, height, pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), { jpegBytes = null } = {}) {
+  const crops = []
+  const resizes = []
+  const img = {
+    crops,
+    resizes,
+    isEmpty: () => false,
+    getSize: () => ({ width, height }),
+    toDataURL: () => `data:image/png;base64,${pngBytes.toString('base64')}`,
+    ...(jpegBytes ? { toJPEG: () => jpegBytes } : {}),
+    toPNG: () => pngBytes,
+    resize(opts) {
+      resizes.push(opts)
+      return makeFakeImage(opts.width, opts.height, pngBytes, { jpegBytes })
+    },
+    crop(rect) {
+      crops.push(rect)
+      return {
+        isEmpty: () => rect.width <= 0 || rect.height <= 0,
+        getSize: () => ({ width: rect.width, height: rect.height }),
+        toPNG: () => Buffer.concat([pngBytes, Buffer.from(`:${rect.x},${rect.y},${rect.width}x${rect.height}`)]),
+      }
+    },
+  }
+  return img
+}
+
+function makeFakeEnv({
+  displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 }],
+  sources = null,
+  getSources = null,
+  platform = 'darwin',
+  env = {},
+  mediaAccessStatus = 'granted',
+  shouldUseDarkColors = false,
+  mainMinimized = false,
+  mainFullScreen = false,
+  autoLeaveFullScreen = false,
+  throwOnSetFullScreen = false,
+  fullScreenExitTimeoutMs = 1000,
+} = {}) {
+  const windows = []
+  const ipcListeners = new Map()
+  const openedUrls = []
+  const mainListeners = new Map()
+  const mainEventLog = []
+  const mainWin = {
+    visible: true,
+    minimized: mainMinimized,
+    fullScreen: mainFullScreen,
+    destroyed: false,
+    hides: 0,
+    shows: 0,
+    focuses: 0,
+    fullScreenCalls: [],
+    eventLog: mainEventLog,
+    isDestroyed: () => mainWin.destroyed,
+    isVisible: () => mainWin.visible,
+    isMinimized: () => mainWin.minimized,
+    isFullScreen: () => mainWin.fullScreen,
+    setFullScreen(flag) {
+      mainWin.fullScreenCalls.push(flag)
+      mainEventLog.push(`setFullScreen:${flag}`)
+      if (throwOnSetFullScreen && flag === false) {
+        throw new Error('setFullScreen failed')
+      }
+      mainWin.fullScreen = Boolean(flag)
+      if (!flag && autoLeaveFullScreen) {
+        queueMicrotask(() => mainWin.emit('leave-full-screen'))
+      }
+    },
+    once(event, fn) {
+      const list = mainListeners.get(event) ?? []
+      list.push(fn)
+      mainListeners.set(event, list)
+    },
+    removeListener(event, fn) {
+      const list = mainListeners.get(event)
+      if (!list) return
+      mainListeners.set(event, list.filter(item => item !== fn))
+    },
+    emit(event, ...args) {
+      const list = [...(mainListeners.get(event) ?? [])]
+      mainListeners.delete(event)
+      for (const fn of list) fn(...args)
+    },
+    hide() { mainWin.visible = false; mainWin.hides += 1; mainEventLog.push('hide') },
+    show() { mainWin.visible = true; mainWin.shows += 1; mainEventLog.push('show') },
+    focus() { mainWin.focuses += 1; mainEventLog.push('focus') },
+  }
+
+  class FakeOverlayWindow {
+    constructor(options) {
+      this.options = options
+      this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height }
+      this.setBoundsCalls = []
+      this.destroyed = false
+      this.shown = false
+      this.focused = false
+      this.shownInactive = false
+      this.alwaysOnTopArgs = null
+      this.workspacesArgs = null
+      this.listeners = new Map()
+      this.onceListeners = new Map()
+      this.sent = []
+      this.windowOpenHandler = null
+      this.wcListeners = new Map()
+      const mainFrame = { id: `main-frame-${windows.length}` }
+      this.webContents = {
+        mainFrame,
+        send: (channel, payload) => { this.sent.push([channel, payload]) },
+        setWindowOpenHandler: (fn) => { this.windowOpenHandler = fn },
+        on: (event, fn) => { (this.wcListeners.get(event) ?? this.wcListeners.set(event, []).get(event)).push(fn) },
+      }
+      windows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    setBounds(rect) { this.setBoundsCalls.push(rect); this.bounds = { ...rect } }
+    setAlwaysOnTop(flag, level) { this.alwaysOnTopArgs = [flag, level] }
+    setVisibleOnAllWorkspaces(flag, opts) { this.workspacesArgs = [flag, opts] }
+    on(event, fn) { (this.listeners.get(event) ?? this.listeners.set(event, []).get(event)).push(fn) }
+    once(event, fn) { (this.onceListeners.get(event) ?? this.onceListeners.set(event, []).get(event)).push(fn) }
+    emit(event, ...args) {
+      for (const fn of this.onceListeners.get(event) ?? []) fn(...args)
+      this.onceListeners.delete(event)
+      for (const fn of this.listeners.get(event) ?? []) fn(...args)
+    }
+    show() { this.shown = true }
+    showInactive() { this.shownInactive = true }
+    focus() { this.focused = true }
+    destroy() {
+      if (this.destroyed) return
+      this.destroyed = true
+      this.emit('closed')
+    }
+    close() { this.destroy() }
+    loadURL(url) {
+      this.url = url
+      queueMicrotask(() => {
+        if (!this.destroyed) this.emit('ready-to-show')
+      })
+      return Promise.resolve()
+    }
+  }
+
+  const builtSources = sources ?? displays.map((d) => ({
+    id: `screen:${d.id}:0`,
+    display_id: String(d.id),
+    thumbnail: makeFakeImage(Math.round(d.bounds.width * d.scaleFactor), Math.round(d.bounds.height * d.scaleFactor)),
+  }))
+
+  const sourceOptionsHistory = []
+  const capturedThumbnailsByDisplay = new Map()
+  const desktopCapturer = {
+    getSources: async (opts) => {
+      sourceOptionsHistory.push(opts)
+      mainEventLog.push('getSources')
+      if (typeof getSources === 'function') return await getSources(opts)
+      if (sources !== null) return builtSources
+      // Simulate real Electron behavior: every source thumbnail is scaled to opts.thumbnailSize.
+      const w = opts?.thumbnailSize?.width ?? 150
+      const h = opts?.thumbnailSize?.height ?? 150
+      return displays.map((d) => {
+        const thumb = makeFakeImage(w, h)
+        const list = capturedThumbnailsByDisplay.get(String(d.id)) ?? []
+        list.push(thumb)
+        capturedThumbnailsByDisplay.set(String(d.id), list)
+        return {
+          id: `screen:${d.id}:0`,
+          display_id: String(d.id),
+          thumbnail: thumb,
+        }
+      })
+    },
+  }
+
+  const screen = {
+    getAllDisplays: () => displays,
+    getPrimaryDisplay: () => displays[0],
+    getCursorScreenPoint: () => ({ x: displays[0].bounds.x + 10, y: displays[0].bounds.y + 10 }),
+    getDisplayNearestPoint: () => displays[0],
+  }
+
+  const systemPreferences = {
+    getMediaAccessStatus: () => mediaAccessStatus,
+  }
+
+  const nativeTheme = { shouldUseDarkColors }
+
+  const ipcMain = {
+    on: (channel, fn) => { ipcListeners.set(channel, fn) },
+  }
+
+  const controller = createScreenCapture({
+    BrowserWindow: FakeOverlayWindow,
+    desktopCapturer,
+    screen,
+    systemPreferences,
+    nativeTheme,
+    ipcMain,
+    openExternal: async (url) => { openedUrls.push(url) },
+    getMainWindow: () => mainWin,
+    platform,
+    env,
+    preload: '/app/src/screen-capture-preload.cjs',
+    hideDelayMs: 0,
+    fullScreenExitTimeoutMs,
+    now: () => Date.UTC(2026, 11, 19, 12, 0, 0),
+    log: { warn: () => {} },
+  })
+
+  return {
+    controller,
+    windows,
+    ipcListeners,
+    openedUrls,
+    mainWin,
+    sources: builtSources,
+    capturedThumbnailsByDisplay,
+    getSourceOptionsHistory: () => sourceOptionsHistory,
+    getLastSourceOptions: () => sourceOptionsHistory.at(-1) ?? null,
+  }
+}
+
+test('computeCropRect maps HiDPI display-local selection accurately and clamps bounds', () => {
+  const rect = computeCropRect(
+    { x: 620, y: 210, width: 520, height: 320 },
+    { width: 1280, height: 800 },
+    { width: 2560, height: 1600 },
+  )
+  assert.deepEqual(rect, { x: 1240, y: 420, width: 1040, height: 640 })
+
+  // Clamps selections extending past viewport edges
+  const clamped = computeCropRect(
+    { x: 1200, y: 750, width: 200, height: 200 },
+    { width: 1280, height: 800 },
+    { width: 2560, height: 1600 },
+  )
+  assert.deepEqual(clamped, { x: 2400, y: 1500, width: 160, height: 100 })
+
+  // Rejects invalid/empty selections
+  assert.equal(computeCropRect({ x: 0, y: 0, width: 0, height: 10 }, { width: 100, height: 100 }, { width: 100, height: 100 }), null)
+  assert.equal(computeCropRect(null, { width: 100, height: 100 }, { width: 100, height: 100 }), null)
+})
+
+test('multi-display HiDPI capture with negative coordinates crops accurately and restores main window', async () => {
+  const displays = [
+    { id: 10, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },
+    { id: 20, bounds: { x: -1920, y: -120, width: 1920, height: 1080 }, scaleFactor: 1.5 },
+  ]
+  const env = makeFakeEnv({ displays, platform: 'darwin' })
+
+  const capturePromise = env.controller.capture({
+    labels: { instruction: 'Select area', cancel: 'No', confirm: 'Yes' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(env.controller.isActive(), true)
+  assert.equal(env.mainWin.hides, 1)
+  assert.equal(env.mainWin.visible, false)
+  assert.deepEqual(env.getSourceOptionsHistory(), [
+    {
+      types: ['screen'],
+      thumbnailSize: { width: 2880, height: 1800 },
+      fetchWindowIcons: false,
+    },
+    {
+      types: ['screen'],
+      thumbnailSize: { width: 2880, height: 1620 },
+      fetchWindowIcons: false,
+    },
+  ])
+  assert.equal(env.windows.length, 2)
+
+  // Verify overlay window security and platform panel options
+  const [winPrimary, winSecondary] = env.windows
+  assert.equal(winPrimary.options.frame, false)
+  assert.equal(winPrimary.options.transparent, true)
+  assert.equal(winPrimary.options.alwaysOnTop, true)
+  assert.equal(winPrimary.options.type, 'panel')
+  assert.equal(winPrimary.options.webPreferences.sandbox, true)
+  assert.equal(winPrimary.options.webPreferences.preload, '/app/src/screen-capture-preload.cjs')
+  assert.deepEqual(winPrimary.workspacesArgs, [true, { visibleOnFullScreen: true, skipTransformProcessType: true }])
+  assert.deepEqual(winSecondary.bounds, { x: -1920, y: -120, width: 1920, height: 1080 })
+
+  // Overlay ready handshake delivers frozen screenshot dataUrl and labels
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: winSecondary.webContents,
+    senderFrame: winSecondary.webContents.mainFrame,
+  })
+  assert.equal(winSecondary.sent.length, 1)
+  assert.equal(winSecondary.sent[0][0], 'ds-bot:screen-capture:init')
+  assert.equal(winSecondary.sent[0][1].displayId, '20')
+  assert.equal(winSecondary.sent[0][1].scaleFactor, 1.5)
+  assert.equal(winSecondary.sent[0][1].labels.confirm, 'Yes')
+  assert.equal(winSecondary.sent[0][1].theme, 'light')
+
+  // Unauthorized sender, missing senderFrame, and non-main subframe are ignored
+  env.ipcListeners.get('ds-bot:screen-capture:confirm')({ sender: {} }, { x: 10, y: 10, width: 50, height: 50 })
+  env.ipcListeners.get('ds-bot:screen-capture:confirm')({ sender: winSecondary.webContents }, { x: 10, y: 10, width: 50, height: 50 })
+  env.ipcListeners.get('ds-bot:screen-capture:confirm')(
+    { sender: winSecondary.webContents, senderFrame: { id: 'subframe' } },
+    { x: 10, y: 10, width: 50, height: 50 },
+  )
+  assert.equal(env.controller.isActive(), true)
+
+  // Active-display broadcast clears other overlays
+  env.ipcListeners.get('ds-bot:screen-capture:active-display')({
+    sender: winSecondary.webContents,
+    senderFrame: winSecondary.webContents.mainFrame,
+  })
+  assert.equal(winPrimary.sent.some(([ch]) => ch === 'ds-bot:screen-capture:clear'), true)
+
+  // Confirm region on secondary negative-coordinate 1.5x display
+  env.ipcListeners.get('ds-bot:screen-capture:confirm')(
+    { sender: winSecondary.webContents, senderFrame: winSecondary.webContents.mainFrame },
+    { x: 100, y: 200, width: 400, height: 300, viewportWidth: 1920, viewportHeight: 1080 },
+  )
+
+  const result = await capturePromise
+  assert.equal(result.ok, true)
+  assert.equal(result.mime, 'image/png')
+  assert.equal(result.name, 'screenshot-2026-12-19T12-00-00.png')
+  assert.equal(result.width, 600)
+  assert.equal(result.height, 450)
+  assert.ok(result.bytes instanceof Uint8Array)
+  // The secondary display was captured in the second getSources call at its exact 2880x1620 native size
+  const secondaryThumb = env.capturedThumbnailsByDisplay.get('20').at(-1)
+  assert.deepEqual(secondaryThumb.getSize(), { width: 2880, height: 1620 })
+  assert.deepEqual(secondaryThumb.crops, [{ x: 150, y: 300, width: 600, height: 450 }])
+
+  // All overlays destroyed and main window restored + focused
+  assert.equal(env.controller.isActive(), false)
+  assert.equal(winPrimary.destroyed, true)
+  assert.equal(winSecondary.destroyed, true)
+  assert.equal(env.mainWin.visible, true)
+  assert.equal(env.mainWin.shows, 1)
+  assert.equal(env.mainWin.focuses, 1)
+})
+
+test('concurrent capture calls return busy immediately while a session is active', async () => {
+  const env = makeFakeEnv({ platform: 'win32' })
+  const first = env.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(env.windows[0].options.type, undefined, 'Windows overlay does not set macOS panel type')
+  const second = await env.controller.capture()
+  assert.deepEqual(second, { ok: false, busy: true })
+
+  // Cancel first capture
+  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: env.windows[0].webContents,
+    senderFrame: env.windows[0].webContents.mainFrame,
+  })
+  const res = await first
+  assert.deepEqual(res, { ok: false, canceled: true })
+  assert.equal(env.controller.isActive(), false)
+  assert.equal(env.mainWin.visible, true)
+  assert.equal(env.mainWin.focuses, 1)
+})
+
+test('macOS Screen Recording permission denied returns structured error and opens System Settings', async () => {
+  const env = makeFakeEnv({ platform: 'darwin', mediaAccessStatus: 'denied' })
+  const result = await env.controller.capture()
+  assert.deepEqual(result, {
+    ok: false,
+    error: 'permission-denied',
+    status: 'denied',
+    platform: 'darwin',
+  })
+  assert.deepEqual(env.openedUrls, [MACOS_SCREEN_RECORDING_URL])
+  assert.equal(env.windows.length, 0)
+  assert.equal(env.mainWin.hides, 0, 'main window must not be hidden when permission is already denied')
+})
+
+test('closing an overlay window externally cancels cleanly and restores main window', async () => {
+  const env = makeFakeEnv({ platform: 'linux' })
+  const promise = env.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+  env.windows[0].destroy()
+  const result = await promise
+  assert.deepEqual(result, { ok: false, canceled: true })
+  assert.equal(env.mainWin.visible, true)
+  assert.equal(env.mainWin.focuses, 1)
+})
+
+test('overlayHtml renders approved overlay chrome, dark theme tokens, 28px handle hit targets, and escapes untrusted labels', () => {
+  const html = overlayHtml({
+    instruction: 'Drag <script>alert(1)</script>',
+    cancel: 'Cancel',
+    confirm: 'Confirm',
+  }, { theme: 'dark' })
+  assert.match(html, /<html lang="en" data-theme="dark">/)
+  assert.match(html, /@media \(prefers-color-scheme: dark\)/)
+  assert.match(html, /--bt-accent:\s*#4d6bfe/)
+  assert.match(html, /\.handle::after[\s\S]*width:\s*28px;[\s\S]*height:\s*28px;/)
+  assert.match(html, /http-equiv="Content-Security-Policy"/)
+  assert.match(html, /default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';/)
+  assert.doesNotMatch(html, /__dsBotSetSelection/)
+  assert.match(html, /class="dim-veil"/)
+  assert.match(html, /class="selection-frame"/)
+  assert.match(html, /class="dimension-badge"/)
+  assert.match(html, /class="action-bar"/)
+  assert.match(html, /completedMode === 'create'[\s\S]*confirmCapture\(\)/)
+  assert.match(html, /Drag &lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/)
+  assert.deepEqual(sanitizeCaptureLabels({}), {
+    instruction: 'Drag to select a region · Esc to cancel',
+    cancel: 'Cancel',
+    confirm: 'Confirm',
+  })
+})
+
+test('overlay webContents denies popups and blocks top-level navigation and redirects', async () => {
+  const env = makeFakeEnv({ platform: 'win32' })
+  const promise = env.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+
+  const win = env.windows[0]
+  assert.equal(typeof win.windowOpenHandler, 'function')
+  assert.deepEqual(win.windowOpenHandler({ url: 'https://example.com' }), { action: 'deny' })
+
+  let navPrevented = false
+  for (const fn of win.wcListeners.get('will-navigate') ?? []) {
+    fn({ preventDefault: () => { navPrevented = true } }, 'https://example.com')
+  }
+  assert.equal(navPrevented, true, 'will-navigate must be prevented on overlay windows')
+
+  let redirPrevented = false
+  for (const fn of win.wcListeners.get('will-redirect') ?? []) {
+    fn({ preventDefault: () => { redirPrevented = true } }, 'https://example.com')
+  }
+  assert.equal(redirPrevented, true, 'will-redirect must be prevented on overlay windows')
+
+  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  await promise
+})
+
+test('minimized main window on Windows is not hidden or forcibly restored', async () => {
+  const env = makeFakeEnv({ platform: 'win32', mainMinimized: true })
+  const promise = env.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(env.mainWin.hides, 0, 'minimized main window must not be hidden')
+  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: env.windows[0].webContents,
+    senderFrame: env.windows[0].webContents.mainFrame,
+  })
+  const result = await promise
+  assert.deepEqual(result, { ok: false, canceled: true })
+  assert.equal(env.mainWin.shows, 0, 'minimized main window must not be forcibly shown')
+  assert.equal(env.mainWin.focuses, 0, 'minimized main window must not be forcibly focused')
+})
+
+test('Linux Wayland detection and portal cancel/fullscreen lifecycle', async () => {
+  assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: 'wayland' }), true)
+  assert.equal(isWaylandSession('linux', { WAYLAND_DISPLAY: 'wayland-0' }), true)
+  assert.equal(isWaylandSession('linux', { XDG_SESSION_TYPE: 'x11' }), false)
+  assert.equal(isWaylandSession('darwin', { WAYLAND_DISPLAY: 'wayland-0' }), false)
+
+  // 1. Portal cancel returning empty sources hides main window before getSources and restores it on cancel
+  let mainHiddenDuringPortal = null
+  const cancelEmptyEnv = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    getSources: async () => {
+      mainHiddenDuringPortal = cancelEmptyEnv.mainWin.hides > 0
+      return []
+    },
+  })
+  const emptyRes = await cancelEmptyEnv.controller.capture()
+  assert.equal(mainHiddenDuringPortal, true, 'main window must hide before getSources on Wayland so it is not captured')
+  assert.deepEqual(emptyRes, { ok: false, canceled: true })
+  assert.equal(cancelEmptyEnv.mainWin.hides, 1)
+  assert.equal(cancelEmptyEnv.mainWin.shows, 1, 'main window must be restored when portal cancels')
+  assert.equal(cancelEmptyEnv.mainWin.focuses, 1)
+
+  // 2. Portal cancel throwing dismissal error returns canceled and restores main window
+  const cancelThrowEnv = makeFakeEnv({
+    platform: 'linux',
+    env: { WAYLAND_DISPLAY: 'wayland-0' },
+    getSources: async () => { throw new Error('User cancelled screen share portal') },
+  })
+  const throwRes = await cancelThrowEnv.controller.capture()
+  assert.deepEqual(throwRes, { ok: false, canceled: true })
+  assert.equal(cancelThrowEnv.mainWin.hides, 1)
+  assert.equal(cancelThrowEnv.mainWin.shows, 1)
+
+  // 3. Portal success hides main window before getSources, opens a single fullscreen overlay
+  //    without client-side setBounds, and normalizes stretched multi-display thumbnails to
+  //    the portal-chosen display's native physical resolution
+  const displays = [
+    { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },
+    { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, scaleFactor: 1.5 },
+  ]
+  const okEnv = makeFakeEnv({
+    displays,
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'wayland' },
+    shouldUseDarkColors: true,
+    getSources: async (opts) => {
+      assert.equal(okEnv.mainWin.hides, 1, 'main window must be hidden before getSources on Wayland')
+      assert.deepEqual(opts.thumbnailSize, { width: 2880, height: 1800 }, 'Wayland requests max physical size across displays so larger monitors are not downscaled')
+      // Simulate user picking Display 2 (1920x1080@1.5x = 2880x1620) in portal while Electron
+      // returns a thumbnail scaled to opts.thumbnailSize (2880x1800)
+      return [{
+        id: 'screen:2:0',
+        display_id: '2',
+        thumbnail: makeFakeImage(opts.thumbnailSize.width, opts.thumbnailSize.height),
+      }]
+    },
+  })
+  const okPromise = okEnv.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(okEnv.getSourceOptionsHistory().length, 1, 'Wayland must invoke getSources only once')
+  assert.equal(okEnv.windows.length, 1, 'Wayland opens a single fullscreen overlay for the portal source')
+  const win = okEnv.windows[0]
+  assert.equal(win.options.fullscreen, true)
+  assert.equal(win.options.fullscreenable, true)
+  assert.equal(win.options.x, undefined)
+  assert.equal(win.setBoundsCalls.length, 0, 'Wayland must not call setBounds across monitors')
+  assert.equal(okEnv.mainWin.hides, 1)
+
+  okEnv.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  assert.equal(win.sent[0][1].theme, 'dark')
+
+  // Selecting 400x300 DIP on Display 2 (1920x1080@1.5x) must crop unstretched 600x450 physical pixels
+  okEnv.ipcListeners.get('ds-bot:screen-capture:confirm')(
+    { sender: win.webContents, senderFrame: win.webContents.mainFrame },
+    { x: 100, y: 100, width: 400, height: 300, viewportWidth: 1920, viewportHeight: 1080 },
+  )
+  const okRes = await okPromise
+  assert.equal(okRes.ok, true)
+  assert.equal(okRes.width, 600, 'Wayland crop width must match Display 2 native 1.5x pixels without stretching')
+  assert.equal(okRes.height, 450, 'Wayland crop height must match Display 2 native 1.5x pixels without stretching')
+  assert.equal(okEnv.mainWin.shows, 1)
+  assert.equal(okEnv.mainWin.focuses, 1)
+})
+
+test('uses JPEG preview dataUrl when toJPEG is available while keeping lossless PNG crop', async () => {
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 }, scaleFactor: 2 }]
+  const sources = [{
+    id: 'screen:1:0',
+    display_id: '1',
+    thumbnail: makeFakeImage(2560, 1600, pngBytes, { jpegBytes }),
+  }]
+  const env = makeFakeEnv({ displays, sources, platform: 'darwin' })
+  const promise = env.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+
+  const win = env.windows[0]
+  env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  assert.match(win.sent[0][1].dataUrl, /^data:image\/jpeg;base64,/)
+
+  env.ipcListeners.get('ds-bot:screen-capture:confirm')(
+    { sender: win.webContents, senderFrame: win.webContents.mainFrame },
+    { x: 100, y: 100, width: 200, height: 150, viewportWidth: 1280, viewportHeight: 800 },
+  )
+  const res = await promise
+  assert.equal(res.ok, true)
+  assert.equal(res.mime, 'image/png')
+  assert.deepEqual(Array.from(res.bytes.slice(0, 8)), Array.from(pngBytes))
+})
+
+test('macOS native fullscreen main window exits fullscreen before hide and restores fullscreen on finish', async () => {
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 5000,
+  })
+
+  const capturePromise = env.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Must exit fullscreen first and wait for leave-full-screen before hiding or calling getSources
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false])
+  assert.equal(env.mainWin.hides, 0, 'must not hide before leave-full-screen fires')
+  assert.equal(env.getSourceOptionsHistory().length, 0, 'must not capture before leave-full-screen fires')
+
+  env.mainWin.emit('leave-full-screen')
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(env.mainWin.hides, 1, 'main window hides once leave-full-screen fires')
+  assert.equal(env.getSourceOptionsHistory().length, 1)
+  assert.deepEqual(env.mainWin.eventLog.slice(0, 3), ['setFullScreen:false', 'hide', 'getSources'])
+  assert.equal(env.windows.length, 1)
+
+  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: env.windows[0].webContents,
+    senderFrame: env.windows[0].webContents.mainFrame,
+  })
+  const result = await capturePromise
+  assert.deepEqual(result, { ok: false, canceled: true })
+  assert.equal(env.mainWin.shows, 1)
+  assert.equal(env.mainWin.focuses, 1)
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false, true], 'restores native fullscreen after capture finishes')
+  assert.equal(env.mainWin.fullScreen, true)
+})
+
+test('macOS fullscreen exit timeout or setFullScreen error aborts without hiding fullscreen window', async () => {
+  // 1. Timeout before leave-full-screen fires
+  const timeoutEnv = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 15,
+  })
+  const timeoutRes = await timeoutEnv.controller.capture()
+  assert.deepEqual(timeoutRes, { ok: false, error: 'fullscreen-exit-failed' })
+  assert.equal(timeoutEnv.mainWin.hides, 0, 'must not hide when fullscreen exit times out')
+  assert.equal(timeoutEnv.getSourceOptionsHistory().length, 0, 'must not capture when fullscreen exit times out')
+  assert.deepEqual(timeoutEnv.mainWin.fullScreenCalls, [false, true])
+
+  // 2. setFullScreen(false) throws
+  const throwEnv = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    throwOnSetFullScreen: true,
+    fullScreenExitTimeoutMs: 5000,
+  })
+  const throwRes = await throwEnv.controller.capture()
+  assert.deepEqual(throwRes, { ok: false, error: 'fullscreen-exit-failed' })
+  assert.equal(throwEnv.mainWin.hides, 0, 'must not hide when setFullScreen(false) throws')
+  assert.equal(throwEnv.getSourceOptionsHistory().length, 0)
+  assert.deepEqual(throwEnv.mainWin.fullScreenCalls, [false], 'must not re-enter fullscreen when exit threw')
+})
+
+test('dispose() during quit tears down cleanly without re-showing, focusing, or re-fullscreening main window', async () => {
+  // 1. Dispose mid-fullscreen-exit
+  const fsEnv = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 5000,
+  })
+  const fsPromise = fsEnv.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(fsEnv.mainWin.fullScreenCalls, [false])
+  assert.equal(fsEnv.mainWin.hides, 0)
+
+  fsEnv.controller.dispose()
+  const fsResult = await fsPromise
+  assert.deepEqual(fsResult, { ok: false, canceled: true })
+  assert.equal(fsEnv.mainWin.hides, 0, 'must not hide after session was disposed mid-fullscreen-exit')
+  assert.equal(fsEnv.mainWin.shows, 0, 'dispose must not show main window during quit')
+  assert.equal(fsEnv.mainWin.focuses, 0, 'dispose must not focus main window during quit')
+  assert.deepEqual(fsEnv.mainWin.fullScreenCalls, [false], 'dispose must not re-enter fullscreen during quit')
+
+  // Emitting late leave-full-screen must not hide the window
+  fsEnv.mainWin.emit('leave-full-screen')
+  assert.equal(fsEnv.mainWin.hides, 0)
+
+  // 2. Dispose while overlays are open and main window is hidden
+  const activeEnv = makeFakeEnv({ platform: 'darwin' })
+  const activePromise = activeEnv.controller.capture()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(activeEnv.windows.length, 1)
+  assert.equal(activeEnv.mainWin.hides, 1)
+
+  activeEnv.controller.dispose()
+  const activeResult = await activePromise
+  assert.deepEqual(activeResult, { ok: false, canceled: true })
+  assert.equal(activeEnv.windows[0].destroyed, true, 'dispose must destroy open overlays')
+  assert.equal(activeEnv.mainWin.shows, 0, 'dispose must not re-show hidden main window on quit')
+  assert.equal(activeEnv.mainWin.focuses, 0, 'dispose must not re-focus main window on quit')
+})
+
+test('overlay reload re-delivers init payload and blocks reload shortcuts', async () => {
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    shouldUseDarkColors: true,
+  })
+  const promise = env.controller.capture({
+    labels: { instruction: 'Drag area', cancel: 'No', confirm: 'Yes' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const win = env.windows[0]
+  const emitReady = () => env.ipcListeners.get('ds-bot:screen-capture:ready')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+
+  // Initial ready sends init once; duplicate ready in the same load is ignored
+  emitReady()
+  emitReady()
+  assert.equal(win.sent.length, 1)
+  assert.equal(win.sent[0][0], 'ds-bot:screen-capture:init')
+  const initialPayload = win.sent[0][1]
+
+  // Subframe navigation must not reset initialized state
+  for (const fn of win.wcListeners.get('did-start-navigation') ?? []) {
+    fn({ isMainFrame: false }, 'about:blank', false, false)
+  }
+  emitReady()
+  assert.equal(win.sent.length, 1, 'subframe navigation must not re-trigger init')
+
+  // Reloading the overlay (e.g. macOS menu Reload / forceReload) resets initialized and re-sends init
+  for (const fn of win.wcListeners.get('did-start-loading') ?? []) fn()
+  emitReady()
+  assert.equal(win.sent.length, 2, 'did-start-loading must allow reloaded overlay to receive init again')
+  assert.deepEqual(win.sent[1][1], initialPayload)
+
+  // Main-frame did-start-navigation also resets initialized state
+  for (const fn of win.wcListeners.get('did-start-navigation') ?? []) {
+    fn({ isMainFrame: true }, win.url, false, true)
+  }
+  emitReady()
+  assert.equal(win.sent.length, 3, 'main-frame did-start-navigation must allow re-init')
+  assert.deepEqual(win.sent[2][1], initialPayload)
+
+  // Reload shortcuts (Cmd+R, Ctrl+R, F5) are prevented on overlay webContents, while Escape is allowed
+  const dispatchInput = (input) => {
+    let prevented = false
+    for (const fn of win.wcListeners.get('before-input-event') ?? []) {
+      fn({ preventDefault: () => { prevented = true } }, input)
+    }
+    return prevented
+  }
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'r', meta: true }), true, 'Cmd+R must be prevented')
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'R', control: true }), true, 'Ctrl+R must be prevented')
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'F5' }), true, 'F5 must be prevented')
+  assert.equal(dispatchInput({ type: 'keyDown', key: 'Escape' }), false, 'Escape must not be prevented')
+
+  env.ipcListeners.get('ds-bot:screen-capture:cancel')({
+    sender: win.webContents,
+    senderFrame: win.webContents.mainFrame,
+  })
+  await promise
+})
+
+function runOverlayScriptHarness({ width = 1280, height = 800, scaleFactor = 2 } = {}) {
+  const html = overlayHtml()
+  const match = html.match(/<script>([\s\S]*?)<\/script>/)
+  assert.ok(match, 'overlayHtml must contain inline script')
+
+  const makeEl = (id, { dataset = {} } = {}) => {
+    const classes = new Set()
+    const listeners = new Map()
+    const el = {
+      id,
+      dataset,
+      style: {},
+      src: '',
+      textContent: '',
+      offsetWidth: id === 'actionBar' ? 200 : 92,
+      offsetHeight: id === 'actionBar' ? 42 : 24,
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      addEventListener: (type, fn) => {
+        const list = listeners.get(type) ?? []
+        list.push(fn)
+        listeners.set(type, list)
+      },
+      dispatch: (type, event = {}) => {
+        const ev = {
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          target: el,
+          ...event,
+        }
+        for (const fn of listeners.get(type) ?? []) fn(ev)
+      },
+      closest: (selector) => {
+        if (selector === '#actionBar' && (id === 'actionBar' || id === 'btnCancel' || id === 'btnConfirm')) return el
+        if (selector === '[data-handle]' && dataset.handle) return el
+        return null
+      },
+    }
+    return el
+  }
+
+  const elements = new Map([
+    ['stage', makeEl('stage')],
+    ['backdrop', makeEl('backdrop')],
+    ['veil', makeEl('veil')],
+    ['guideTop', makeEl('guideTop')],
+    ['guideBottom', makeEl('guideBottom')],
+    ['guideLeft', makeEl('guideLeft')],
+    ['guideRight', makeEl('guideRight')],
+    ['instruction', makeEl('instruction')],
+    ['frame', makeEl('frame')],
+    ['badge', makeEl('badge')],
+    ['actionBar', makeEl('actionBar')],
+    ['btnCancel', makeEl('btnCancel')],
+    ['btnConfirm', makeEl('btnConfirm')],
+    ['labelCancel', makeEl('labelCancel')],
+    ['labelConfirm', makeEl('labelConfirm')],
+  ])
+  const handleBr = makeEl('handleBr', { dataset: { handle: 'br' } })
+
+  const windowListeners = new Map()
+  const confirmed = []
+  let canceled = 0
+  let readyCalls = 0
+  let focusCalls = 0
+  let onInitCb = null
+  let onClearCb = null
+
+  const winObj = {
+    innerWidth: width,
+    innerHeight: height,
+    devicePixelRatio: scaleFactor,
+    addEventListener: (type, fn) => {
+      const list = windowListeners.get(type) ?? []
+      list.push(fn)
+      windowListeners.set(type, list)
+    },
+    screenCaptureOverlay: {
+      onInit: (cb) => { onInitCb = cb },
+      onClear: (cb) => { onClearCb = cb },
+      ready: () => { readyCalls += 1 },
+      focusDisplay: () => { focusCalls += 1 },
+      confirm: (payload) => { confirmed.push({ ...payload }) },
+      cancel: () => { canceled += 1 },
+    },
+  }
+
+  const docObj = {
+    documentElement: { clientWidth: width, clientHeight: height, dataset: {} },
+    getElementById: (id) => elements.get(id) ?? null,
+  }
+
+  vm.runInNewContext(match[1], {
+    window: winObj,
+    document: docObj,
+    Math,
+  })
+
+  const dispatchWindow = (type, event = {}) => {
+    const ev = { preventDefault: () => {}, stopPropagation: () => {}, ...event }
+    for (const fn of windowListeners.get(type) ?? []) fn(ev)
+  }
+
+  return {
+    elements,
+    handleBr,
+    confirmed,
+    getCanceled: () => canceled,
+    getReadyCalls: () => readyCalls,
+    getFocusCalls: () => focusCalls,
+    triggerInit: (payload) => onInitCb?.(payload),
+    triggerClear: () => onClearCb?.(),
+    dispatchStage: (type, event) => elements.get('stage').dispatch(type, event),
+    dispatchWindow,
+  }
+}
+
+test('overlay drag-selection preserves dragMode across <2px intermediate mousemove frames and confirms on mouseup', () => {
+  const h = runOverlayScriptHarness({ width: 1280, height: 800, scaleFactor: 2 })
+  assert.equal(h.getReadyCalls(), 1)
+  h.triggerInit({ dataUrl: 'data:image/jpeg;base64,abc', scaleFactor: 2 })
+
+  // 1. Create drag starting horizontally (height = 0 on first mousemove), then diagonally
+  h.dispatchStage('mousedown', { button: 0, clientX: 200, clientY: 150, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 260, clientY: 150 }) // height === 0 (< 2px)
+  assert.equal(h.elements.get('frame').style.display, 'none', 'sub-2px frame hides selection visuals while dragging')
+
+  h.dispatchWindow('mousemove', { clientX: 400, clientY: 310 })
+  assert.equal(h.elements.get('frame').style.display, 'block', 'selection resumes rendering once >= 2x2')
+  assert.equal(h.elements.get('badge').textContent, '400 \u00d7 320')
+
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 1, 'mouseup must still confirm after an intermediate 0-height mousemove')
+  assert.deepEqual(h.confirmed[0], {
+    x: 200,
+    y: 150,
+    width: 200,
+    height: 160,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  })
+
+  // 2. Create drag starting vertically (width = 0 on first mousemove), then diagonally
+  h.triggerClear()
+  h.dispatchStage('mousedown', { button: 0, clientX: 100, clientY: 100, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 100, clientY: 180 }) // width === 0 (< 2px)
+  h.dispatchWindow('mousemove', { clientX: 220, clientY: 200 })
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 2, 'mouseup must confirm after an intermediate 0-width mousemove')
+  assert.deepEqual(h.confirmed[1], {
+    x: 100,
+    y: 100,
+    width: 120,
+    height: 100,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  })
+
+  // 3. Resize drag crossing opposite edge (intermediate width = 0) preserves dragMode and shows actionBar on mouseup
+  // Use the active selection { x: 100, y: 100, width: 120, height: 100 } from step 2
+  h.dispatchStage('mousedown', { button: 0, clientX: 220, clientY: 200, target: h.handleBr })
+  h.dispatchWindow('mousemove', { clientX: 100, clientY: 180 }) // width === 0 across left edge
+  assert.equal(h.elements.get('frame').style.display, 'none')
+  h.dispatchWindow('mousemove', { clientX: 40, clientY: 260 }) // inverted past left edge: x=40..100 (w=60), y=100..260 (h=160)
+  assert.equal(h.elements.get('frame').style.display, 'block')
+  h.dispatchWindow('mouseup')
+  assert.equal(h.elements.get('actionBar').classList.contains('visible'), true, 'action bar must appear after resize crosses opposite edge')
+  h.elements.get('btnConfirm').dispatch('click')
+  assert.equal(h.confirmed.length, 3)
+  assert.deepEqual(h.confirmed[2], {
+    x: 40,
+    y: 100,
+    width: 60,
+    height: 160,
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  })
+
+  // 4. Tiny < 4x4 click-release clears selection without confirming
+  h.triggerClear()
+  h.dispatchStage('mousedown', { button: 0, clientX: 50, clientY: 50, target: h.elements.get('stage') })
+  h.dispatchWindow('mousemove', { clientX: 51, clientY: 51 })
+  h.dispatchWindow('mouseup')
+  assert.equal(h.confirmed.length, 3, 'sub-4px drag must not confirm')
+  assert.equal(h.elements.get('frame').style.display, 'none')
+})

@@ -1,6 +1,6 @@
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChatsIcon, CheckIcon, ClockIcon, CloseIcon, GoalIcon, MicIcon, PaperclipIcon, PeopleIcon, PlusIcon, WaveIcon } from './icons.js'
+import { ChatsIcon, CheckIcon, ClockIcon, CloseIcon, GoalIcon, MicIcon, PaperclipIcon, PeopleIcon, PlusIcon, ScreenshotIcon, WaveIcon } from './icons.js'
 import { canSetGoal } from './goal-model.js'
 import { BotMark } from './mark.js'
 import { stepMenuFocus, useLinger, useViewport, viewBottom } from './motion.js'
@@ -15,7 +15,7 @@ import {
 } from './draft-keep.js'
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
-import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { completeHostDictation, startHostDictation } from './speech.js'
 import { isSameLiveTarget } from './live/target.js'
 
 // -------------------------------------------------------------------------
@@ -49,13 +49,6 @@ export function spacedDictation(text, beforeChar = '', afterChar = '') {
   const needBefore = Boolean(beforeChar) && WORD_EDGE.test(beforeChar) && WORD_EDGE.test(first) && !NON_SPACED.test(beforeChar) && !NON_SPACED.test(first)
   const needAfter = Boolean(afterChar) && WORD_EDGE.test(last) && WORD_EDGE.test(afterChar) && !NON_SPACED.test(last) && !NON_SPACED.test(afterChar)
   return `${needBefore ? ' ' : ''}${text}${needAfter ? ' ' : ''}`
-}
-
-function dictationLimitMs(catalog) {
-  const byDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120
-  // 16 kHz mono PCM16 WAV = 32,000 bytes/sec + 44-byte header.
-  const byBytes = Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32000) : byDuration
-  return Math.max(1000, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1000))
 }
 
 export function useDictation(onText) {
@@ -244,30 +237,27 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     setHostBusy(true)
     const ctl = new AbortController()
     hostAbort.current = ctl
-    const maxSec = Math.min(
-      Number.isFinite(cat?.maxDurationSeconds) ? cat.maxDurationSeconds : 120,
-      Number.isFinite(cat?.maxAudioBytes) ? Math.max(1, (cat.maxAudioBytes - 44) / 32000) : 120,
-    )
-    void cap.finish(maxSec)
-      .then(async (wave) => {
-        if (!wave || ctl.signal.aborted || !mounted.current) return
-        const text = await transcribeWave(speech, cat, wave, ctl.signal, { allowDeepseekAsr })
-        if (text && inputActions && !ctl.signal.aborted && mounted.current) {
-          const at = inputActions.captureInsertion()
-          const area = composerRoot.current?.closest?.('[data-bt-composer]')?.querySelector?.('textarea')
-          const value = typeof area?.value === 'string' ? area.value : ''
-          const beforeChar = at && at.start > 0 ? value[at.start - 1] ?? '' : ''
-          const afterChar = at && at.end < value.length ? value[at.end] ?? '' : ''
-          inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at)
-        } else if (!text && !limitReached && mounted.current && !ctl.signal.aborted) {
-          // The service answered with an empty transcript for what it received: that
-          // is the recording, not the microphone or the service, so say so instead of
-          // finishing silently (#2425).
-          actions.notice?.(t("Couldn't hear that"), { tone: 'warn' })
-        }
-        if (limitReached && mounted.current) actions.notice?.(t('That was too long to recognize'), { tone: 'warn' })
-      })
+    void completeHostDictation({
+      cap,
+      catalog: cat,
+      speech,
+      signal: ctl.signal,
+      allowDeepseekAsr,
+      limitReached,
+      isMounted: () => mounted.current,
+      onText: (text) => {
+        if (!inputActions) return
+        const at = inputActions.captureInsertion()
+        const area = composerRoot.current?.closest?.('[data-bt-composer]')?.querySelector?.('textarea')
+        const value = typeof area?.value === 'string' ? area.value : ''
+        const beforeChar = at && at.start > 0 ? value[at.start - 1] ?? '' : ''
+        const afterChar = at && at.end < value.length ? value[at.end] ?? '' : ''
+        inputActions.insertText(spacedDictation(text, beforeChar, afterChar), at)
+      },
+      onNotice: msg => actions.notice?.(msg, { tone: 'warn' }),
+    })
       .catch((error) => {
+        cap.cancel?.()
         if (ctl.signal.aborted || !mounted.current) return
         const kind = error?.kind
         actions.notice?.(kind === 'too-long' ? t('That was too long to recognize') : t("Couldn't reach the speech service"), { tone: 'warn' })
@@ -306,28 +296,26 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     }
     const gen = ++hostGen.current
     setHostBusy(true)
-    void speechCatalog(speech, { allowDeepseekAsr })
-      .then(async ({ catalog, usable }) => {
-        if (!mounted.current || hostGen.current !== gen) return
-        if (!usable) {
-          // The selected provider is not prepared: the browser's engine cannot stand
-          // in for it in the desktop app, so point at the settings page that prepares
-          // the provider or moves the selection (#2425).
-          if (browserDictationUsable()) {
-            dictation.start()
-            return
-          }
-          notifyMissingSpeechModel()
-          return
-        }
-        const cap = await openCapture()
-        if (!mounted.current || hostGen.current !== gen) { cap.cancel(); return }
+    void startHostDictation({
+      speech,
+      allowDeepseekAsr,
+      isActive: () => mounted.current && hostGen.current === gen,
+      onFallback: () => {
+        // The selected provider is not prepared: the browser's engine cannot stand
+        // in for it in the desktop app, so point at the settings page that prepares
+        // the provider or moves the selection (#2425).
+        if (browserDictationUsable()) dictation.start()
+        else notifyMissingSpeechModel()
+      },
+      onStarted: (catalog, cap, limitMs) => {
         hostCatalog.current = catalog
         hostCapture.current = cap
         setHostListening(true)
         clearHostTimer()
-        hostTimer.current = setTimeout(() => { finishHostDictation(true) }, dictationLimitMs(catalog))
-      })
+        hostTimer.current = setTimeout(() => { finishHostDictation(true) }, limitMs)
+      },
+      onNotice: msg => actions.notice?.(msg, { tone: 'warn' }),
+    })
       .catch((error) => {
         if (!mounted.current || hostGen.current !== gen) return
         const kind = error?.kind
@@ -468,12 +456,37 @@ export function menuIcons(roster) {
   }
 }
 
+let screenCaptureMod = null
+let screenCaptureAttempt = 0
+export const runScreenCapture = async (options = {}) => {
+  try {
+    if (!screenCaptureMod) {
+      try {
+        screenCaptureMod = await import('./screen-capture-client.js')
+      } catch (err) {
+        screenCaptureAttempt += 1
+        const match = String(err?.message ?? '').match(/(?:https?|dsh-app|file):\/\/[^\s'")]+screen-capture-client[^\s'")]+/i)
+        if (match) {
+          const sep = match[0].includes('?') ? '&' : '?'
+          screenCaptureMod = await import(/* @vite-ignore */ `${match[0]}${sep}retry=${screenCaptureAttempt}`)
+        } else {
+          throw err
+        }
+      }
+    }
+    return await screenCaptureMod.runScreenCapture(options)
+  } catch {
+    options?.onError?.(t('Couldn’t capture screen'))
+    options?.onFinally?.()
+  }
+}
+
 // The composer's "+" in a Bot's chat or a group chat: add files, reference another
 // chat, or set a scheduled task for this chat. It stands in for the shell's command
 // menu, whose plan, permission, model and compact rows reach past what DS Bot keeps
 // for its Bots; "/" still opens that menu. Files go through the shell's own file
 // input beside it.
-export function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions }) {
+export function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster, actions, onCaptureScreen, disabled = false }) {
   const roster = useRoster(value => value)
   const enterToSend = sendsOnEnter(roster.prefs)
   const isRoom = Boolean(roster.roomsById?.[sessionId])
@@ -549,11 +562,25 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
   const toggle = () => {
     if (open) { setOpen(null); return }
     // Files go through the composer's own file input; a composer without one takes none.
-    setOpen({ files: Boolean(fileInput()) })
+    const hasFiles = Boolean(fileInput())
+    setOpen({
+      files: hasFiles,
+      screenshot: !disabled
+        && (hasFiles || typeof onCaptureScreen === 'function')
+        && typeof window !== 'undefined' && typeof window.dsBotApp?.captureScreen === 'function',
+    })
   }
   const attach = () => {
     setOpen(null)
     fileInput()?.click()
+  }
+  const screenshot = () => {
+    setOpen(null)
+    if (typeof onCaptureScreen === 'function') {
+      onCaptureScreen()
+      return
+    }
+    void runScreenCapture({ fileInput, onError: m => actions.notice?.(m, { tone: 'warn' }) })
   }
   const schedule = () => {
     setOpen(null)
@@ -581,6 +608,7 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useSession, us
       style: place ?? {}, 'data-leaving': leaving || undefined,
     },
     shown.files ? h('button', { type: 'button', role: 'menuitem', onClick: attach }, h(PaperclipIcon), h('span', { className: 'bt-menu-label' }, t('Add files'))) : null,
+    shown.screenshot ? h('button', { type: 'button', role: 'menuitem', onClick: screenshot }, h(ScreenshotIcon), h('span', { className: 'bt-menu-label' }, t('Screenshot'))) : null,
     canReference ? h('button', { type: 'button', role: 'menuitem', onMouseDown: keepComposerFocus, onClick: reference }, h(ChatsIcon), h('span', { className: 'bt-menu-label' }, t('Reference a chat'))) : null,
     canSetGoal(room, roster) ? h('button', { type: 'button', role: 'menuitem', onClick: goal }, h(GoalIcon), h('span', { className: 'bt-menu-label' }, t('Set a goal'))) : null,
     h('button', { type: 'button', role: 'menuitem', onClick: schedule }, h(ClockIcon), h('span', { className: 'bt-menu-label' }, t('Scheduled task')))), document.body) : null)

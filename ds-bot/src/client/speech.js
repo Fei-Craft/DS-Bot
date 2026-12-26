@@ -2,6 +2,7 @@
 // provider such as deepseek-asr). Its `speech` Remote exists only while that
 // plugin is on; the browser's own speech service stays the fallback. The
 // plugin takes one complete 16 kHz mono PCM16 WAV per request.
+import { t } from './i18n.js'
 export { speechController } from './speech-playback.js'
 export const VOICE_BUNDLE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
 const USABLE = new Set(['ready', 'standby', 'waking'])
@@ -226,5 +227,55 @@ export function turnDetector({ loud = 0.12, quiet = 0.06, quietMs = 1200 } = {})
     if (!spokeAt) return 'waiting'
     if (level < quiet) quietSince ||= now
     return quietSince && now - quietSince >= quietMs ? 'done' : 'speech'
+  }
+}
+
+function dictationLimitMs(catalog) {
+  const byDuration = Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120
+  // 16 kHz mono PCM16 WAV = 32,000 bytes/sec + 44-byte header.
+  const byBytes = Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32000) : byDuration
+  return Math.max(1000, Math.floor((Math.min(byDuration, byBytes) - 0.5) * 1000))
+}
+
+export async function startHostDictation({ speech, allowDeepseekAsr, isActive, onFallback, onStarted, onNotice }) {
+  try {
+    const { catalog, usable } = await speechCatalog(speech, { allowDeepseekAsr })
+    if (!isActive()) return
+    if (!usable) {
+      onFallback()
+      return
+    }
+    const cap = await openCapture()
+    if (!isActive()) { cap.cancel(); return }
+    onStarted(catalog, cap, dictationLimitMs(catalog))
+  } catch (error) {
+    if (!isActive()) return
+    const kind = error?.kind
+    onNotice(kind === 'blocked' ? t('Microphone access is blocked') : t("Couldn't start dictation"))
+  }
+}
+
+export async function completeHostDictation({ cap, catalog, speech, signal, allowDeepseekAsr, limitReached, isMounted, onText, onNotice }) {
+  const maxSec = Math.min(
+    Number.isFinite(catalog?.maxDurationSeconds) ? catalog.maxDurationSeconds : 120,
+    Number.isFinite(catalog?.maxAudioBytes) ? Math.max(1, (catalog.maxAudioBytes - 44) / 32000) : 120,
+  )
+  try {
+    const wave = await cap.finish(maxSec)
+    if (!wave || signal.aborted || !isMounted()) return
+    const text = await transcribeWave(speech, catalog, wave, signal, { allowDeepseekAsr })
+    if (text && !signal.aborted && isMounted()) {
+      onText(text)
+    } else if (!text && !limitReached && isMounted() && !signal.aborted) {
+      // The service answered with an empty transcript for what it received: that
+      // is the recording, not the microphone or the service, so say so instead of
+      // finishing silently (#2425).
+      onNotice(t("Couldn't hear that"))
+    }
+    if (limitReached && isMounted()) onNotice(t('That was too long to recognize'))
+  } catch (error) {
+    if (signal.aborted || !isMounted()) return
+    const kind = error?.kind
+    onNotice(kind === 'too-long' ? t('That was too long to recognize') : t("Couldn't reach the speech service"))
   }
 }
