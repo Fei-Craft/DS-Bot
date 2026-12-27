@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import { readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { appendInboxItems, prependInbox } from './inbox-ops.js'
 import { serviceOf } from './services.js'
 import { splitRef } from './text.js'
 import { windowError } from './session-follow.js'
@@ -1309,13 +1310,7 @@ export function install(rt) {
       : agent.inbox.remove(message.id))
 
     const appendToLane = (agent, lane, items) => {
-      if (items.length === 0) return
-      if (typeof agent.inbox?.splice === 'function') {
-        const list = lane === 'next-step' ? (agent.inbox.nextStep ?? []) : (agent.inbox.nextTurn ?? [])
-        agent.inbox.splice(lane, list.length, 0, items)
-      } else {
-        for (const message of items) agent.inbox.append(lane, message)
-      }
+      appendInboxItems(agent.inbox, lane, items)
     }
 
     const steerAll = async (ids) => {
@@ -1461,7 +1456,7 @@ export function install(rt) {
         }
         if (typeof agent.send === 'function') agent.send(tail, 'next-turn', true)
         else if (typeof agent.followup === 'function') agent.followup(tail)
-        else agent.inbox.prepend('next-turn', tail)
+        else prependInbox(agent.inbox, 'next-turn', tail)
       } catch (error) {
         try {
           for (const message of removedSelected) {

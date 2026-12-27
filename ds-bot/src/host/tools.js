@@ -4079,15 +4079,16 @@ export function install(rt) {
 
   let goals = null
   const attachGoals = (sub) => {
-    const own = sub.goals
+    const own = sub?.goals
+    if (own == null) return
     goals = own
     sub.effect(() => () => { if (goals === own) goals = null }, 'ds-bot: goal service')
   }
   if (typeof ctx.inject === 'function') ctx.inject(['goals'], attachGoals)
-  else if (ctx.get?.('goals') !== undefined) attachGoals({ goals: ctx.get('goals'), effect: (execute, label) => ctx.effect(execute, label) })
+  else if (ctx.get?.('goals') != null) attachGoals({ goals: ctx.get('goals'), effect: (execute, label) => ctx.effect(execute, label) })
   const blockGoal = async (sessionId) => {
     const service = goals
-    if (service === null) return
+    if (service == null) return
     try {
       const agent = await rt.resolveAgent(sessionId)
       const goal = service.get(agent)

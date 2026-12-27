@@ -15,6 +15,7 @@ import { boundContextSummary, createUserMessage, HarnessError } from '@deepseek-
 import { TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
 import { BACKGROUND_WAIT_MS, STEER_CUT } from './constants.js'
 import { resolveExecutionDefinition } from './dsh-tools-compat.js'
+import { appendInbox, appendInboxItems, canAppendInbox, canPrependInbox, prependInbox } from './inbox-ops.js'
 
 const SHELL_TOOLS = ['pwsh', 'bash']
 const STEER_GRACE_MS = 150
@@ -172,8 +173,8 @@ export function install(rt) {
       rt.markSteerCut(id)
       agent.cancel({ kind: 'hook', reason: STEER_CUT }, { keepInbox: true })
       agent.send(last, 'next-turn', true)
-      if (agent.inbox.nextTurn[0]?.id !== last.id && agent.inbox.remove(last.id)) {
-        agent.inbox.prepend('next-turn', last)
+      if (agent.inbox.nextTurn[0]?.id !== last.id && canPrependInbox(agent.inbox) && agent.inbox.remove(last.id)) {
+        prependInbox(agent.inbox, 'next-turn', last)
       }
     } finally {
       track.folding = false
@@ -201,29 +202,30 @@ export function install(rt) {
     // Re-steering the active cut anchor via updateQueue moves it to the tail of
     // next-turn during `wakingAfterAbort`; keep it pinned at index 0.
     if (messageId === track.cutAnchorId) {
-      if (nextTurn[0]?.id === messageId) return
+      if (nextTurn[0]?.id === messageId || !canPrependInbox(agent.inbox)) return
       track.folding = true
       try {
-        if (agent.inbox.remove(incoming.id)) agent.inbox.prepend('next-turn', incoming)
+        if (agent.inbox.remove(incoming.id)) prependInbox(agent.inbox, 'next-turn', incoming)
       } finally {
         track.folding = false
       }
       return
     }
     const anchor = nextTurn[0]?.id === track.cutAnchorId ? nextTurn[0] : undefined
+    if (!canPrependInbox(agent.inbox) || (anchor !== undefined && !canAppendInbox(agent.inbox))) return
     const previousAnchorId = track.cutAnchorId
     track.folding = true
     try {
       if (!agent.inbox.remove(incoming.id)) return
       if (anchor !== undefined) {
         if (!agent.inbox.remove(anchor.id)) {
-          agent.inbox.append('next-turn', incoming)
+          appendInbox(agent.inbox, 'next-turn', incoming)
           return
         }
-        agent.inbox.append('next-step', anchor)
+        appendInbox(agent.inbox, 'next-step', anchor)
       }
       track.cutAnchorId = incoming.id
-      agent.inbox.prepend('next-turn', incoming)
+      prependInbox(agent.inbox, 'next-turn', incoming)
     } catch (error) {
       track.cutAnchorId = previousAnchorId
       throw error
@@ -260,6 +262,9 @@ export function install(rt) {
       const anchor = nextTurn[0]?.id === track.cutAnchorId ? nextTurn[0] : undefined
       const additions = selected.filter(message => message.id !== track.cutAnchorId)
       if (additions.length === 0) return { steered: 0 }
+      if (!canPrependInbox(agent.inbox) || ((anchor !== undefined || additions.length > 1) && !canAppendInbox(agent.inbox))) {
+        return { steered: 0 }
+      }
       const previousAnchorId = track.cutAnchorId
       track.folding = true
       try {
@@ -269,20 +274,14 @@ export function install(rt) {
         }
         if (removed.length === 0) return { steered: 0 }
         if (anchor !== undefined && !agent.inbox.remove(anchor.id)) {
-          for (const message of removed) agent.inbox.append('next-turn', message)
+          appendInboxItems(agent.inbox, 'next-turn', removed)
           return { steered: 0 }
         }
         const tail = removed.pop()
         const toNextStep = anchor !== undefined ? [anchor, ...removed] : removed
-        if (toNextStep.length > 0) {
-          if (typeof agent.inbox.splice === 'function') {
-            agent.inbox.splice('next-step', agent.inbox.nextStep.length, 0, toNextStep)
-          } else {
-            for (const message of toNextStep) agent.inbox.append('next-step', message)
-          }
-        }
+        appendInboxItems(agent.inbox, 'next-step', toNextStep)
         track.cutAnchorId = tail.id
-        agent.inbox.prepend('next-turn', tail)
+        prependInbox(agent.inbox, 'next-turn', tail)
         return { steered: removed.length + 1 }
       } catch (error) {
         track.cutAnchorId = previousAnchorId
@@ -290,6 +289,10 @@ export function install(rt) {
       } finally {
         track.folding = false
       }
+    }
+    if ((selected.length > 1 || (typeof agent.steer !== 'function' && typeof agent.send !== 'function'))
+      && !canAppendInbox(agent.inbox)) {
+      return { steered: 0 }
     }
     track.folding = true
     try {
@@ -299,23 +302,18 @@ export function install(rt) {
       }
       if (removed.length === 0) return { steered: 0 }
       const tail = removed.pop()
-      if (removed.length > 0) {
-        if (typeof agent.inbox.splice === 'function') {
-          agent.inbox.splice('next-step', agent.inbox.nextStep.length, 0, removed)
-        } else {
-          for (const message of removed) agent.inbox.append('next-step', message)
-        }
-      }
+      appendInboxItems(agent.inbox, 'next-step', removed)
       if (typeof agent.steer === 'function') agent.steer(tail)
       else if (typeof agent.send === 'function') agent.send(tail, 'next-step', true)
-      else agent.inbox.append('next-step', tail)
+      else appendInbox(agent.inbox, 'next-step', tail)
       // If a non-cut abort was winding down (`wakingAfterAbort`), DSH placed `tail`
       // at the end of `next-turn`: keep it at index 0 so the next turn claims the
       // full steered batch `[...removed, tail]` ahead of any unsteered rows.
       if ((agent.inbox.nextTurn ?? []).some(message => message?.id === tail.id)
         && agent.inbox.nextTurn[0]?.id !== tail.id
+        && canPrependInbox(agent.inbox)
         && agent.inbox.remove(tail.id)) {
-        agent.inbox.prepend('next-turn', tail)
+        prependInbox(agent.inbox, 'next-turn', tail)
       }
       return { steered: removed.length + 1 }
     } finally {

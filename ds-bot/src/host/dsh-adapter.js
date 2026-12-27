@@ -434,14 +434,9 @@ export function createPersistedSessionFileProbe(resolveRoots, { scan = scanPersi
 export function install(rt) {
   const { ctx } = rt
   const claimedInputs = new WeakMap()
-  // Only web DM user prompts are captured by turns.js (`claimedUser` ->
-  // `rememberLostUserPrompt`) and eligible for fresh-rpcId burned-prompt
-  // reissue (`canReissueBurned` in channel.js). Group/room, IM (`im:`), and
-  // API (`api:`) inputs cannot mint a replacement rpcId, so removing a
-  // returned pre-step claim from agent.inbox would permanently lose them.
-  const isRecoverableWebDmUserClaim = (sessionId, message) => {
+  const isWebUserRpcClaim = (message) => {
     const source = message?.source
-    if (source?.kind !== 'user' || !rt.chatOwners?.has(sessionId)) return false
+    if (source?.kind !== 'user') return false
     if (!Array.isArray(message?.content) || message.content.length === 0) return false
     const rpcId = typeof source.rpcId === 'string' && source.rpcId !== '' ? source.rpcId : undefined
     if (rpcId === undefined) return false
@@ -450,12 +445,33 @@ export function install(rt) {
       && !rpcId.startsWith('im:')
       && !rpcId.startsWith('api:')
   }
+  // Web DM user prompts are captured by turns.js (`claimedUser` ->
+  // `rememberLostUserPrompt` on all non-suppressed `turn/end` errors, both
+  // blocking and non-blocking) and reissued with a fresh rpcId by channel.js
+  // (`canReissueBurned` -> `inspectBurnedPrompt`). IM (`im:`), API (`api:`),
+  // handoff, principal, and group member (`rt.groupOwners`) inputs cannot mint
+  // a replacement rpcId, so removing them would permanently lose them.
+  const isRecoverableWebDmUserClaim = (sessionId, message) => (
+    Boolean(rt.chatOwners?.has(sessionId)) && isWebUserRpcClaim(message)
+  )
+  // Synthetic room relay sessions (`rt.roomOf(sessionId)`) never call an LLM;
+  // if a web room prompt fails in `agent/pre-step` with a non-blocking,
+  // non-adapter error (e.g. handover/pre-step failure), DSH 0.3 returns the
+  // claim to an idle unwoken inbox. Leaving it there makes `findAdmittedForSend`
+  // falsely confirm `admitted: true` with 0 `user/message` on same-ID retry;
+  // blocking/adapter errors (`BLOCKING_CODES`, `NO_ADAPTER`, `UNKNOWN_MODEL`)
+  // and all IM/API prompts stay in the inbox for recovery.
+  const isRoomRelayWebUserClaim = (sessionId, message) => (
+    rt.roomOf?.(sessionId) !== undefined && isWebUserRpcClaim(message)
+  )
 
   ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
     const source = message?.source
     const sessionId = agent?.session?.id ?? agent?.id
     if (!agent?.session || !Number.isInteger(turn)
-      || (source?.coordWorkId === undefined && !isRecoverableWebDmUserClaim(sessionId, message))) return
+      || (source?.coordWorkId === undefined
+        && !isRecoverableWebDmUserClaim(sessionId, message)
+        && !isRoomRelayWebUserClaim(sessionId, message))) return
     const batch = claimedInputs.get(agent.session)
     if (batch?.turn === turn) batch.messages.push(message)
     else claimedInputs.set(agent.session, { agent, turn, messages: [message] })
@@ -474,12 +490,14 @@ export function install(rt) {
       if (disposed || rt.readOnly?.() !== undefined) return
       const active = activeClaims.get(session.id)
       const blocking = BLOCKING_CODES.has(failure.code)
+      const roomAdapterBlocked = blocking || failure.code === 'NO_ADAPTER' || failure.code === 'UNKNOWN_MODEL'
       let removedActiveCoord = false
       for (const message of batch.messages) {
         const webDmInput = isRecoverableWebDmUserClaim(session.id, message)
-        const matchingCoord = !webDmInput && blocking && infoMatchesClaim(message.source, active)
+        const roomWebPreStepFailure = !webDmInput && !roomAdapterBlocked && isRoomRelayWebUserClaim(session.id, message)
+        const matchingCoord = !webDmInput && !roomWebPreStepFailure && blocking && infoMatchesClaim(message.source, active)
           && sourceClaimsDeliveryKey(message.source, active.deliveryKey)
-        if (!webDmInput && !matchingCoord) continue
+        if (!webDmInput && !roomWebPreStepFailure && !matchingCoord) continue
         try {
           if (!batch.agent.inbox.remove(message.id)) continue
         } catch (error) {

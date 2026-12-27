@@ -20,6 +20,7 @@ import { lstat, mkdir, open, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { replaceFile, replaceFileSync } from './files.js'
+import { canPrependInbox, prependInbox } from './inbox-ops.js'
 import { createTrackedMap } from './live-versions.js'
 import { LlmError, createAssistantMessage, createSystemMessage, createUserMessage, isContextWindowExceededError } from '@deepseek-ai/dsh-llm'
 import { openTurnAt } from './btw.js'
@@ -3704,6 +3705,7 @@ export function install(rt) {
   // the next step. agent.inbox writes do not touch this plugin's context, so they
   // still work while it is being unloaded.
   const restore = (agent, messages) => {
+    if (!canPrependInbox(agent?.inbox)) return false
     for (const message of [...messages].reverse()) {
       const key = transferKeyOf(message)
       const exchangeId = message.source?.exchangeId
@@ -3711,8 +3713,9 @@ export function install(rt) {
       if (pending.some(queued => (key !== undefined && transferKeyOf(queued) === key)
         || (message.source?.transferId === undefined && queued.source?.transferId === undefined
           && exchangeId !== undefined && queued.source?.exchangeId === exchangeId))) continue
-      agent.inbox.prepend(inboxTargetOf(message), message)
+      prependInbox(agent.inbox, inboxTargetOf(message), message)
     }
+    return true
   }
 
   // Input in the inbox is durable but does not wake the driver; send() is what wakes
@@ -6696,12 +6699,13 @@ export function install(rt) {
   // user input even when DSH buffers JSONL session writes.
   async function parkClaimedMessages(agent, messages, carriedIds, fallbackCarry) {
     if (!Array.isArray(messages) || messages.length === 0) return
-    if (typeof agent.inbox?.prepend === 'function' && !messages.some(m => m?.id === undefined)) {
+    if (canPrependInbox(agent.inbox) && !messages.some(m => m?.id === undefined)) {
       let restored = false
       try {
-        restore(agent, messages)
-        restored = true
-        for (const message of messages) carriedIds.add(message.id)
+        restored = restore(agent, messages)
+        if (restored) {
+          for (const message of messages) carriedIds.add(message.id)
+        }
       } catch {}
       if (restored) {
         try {

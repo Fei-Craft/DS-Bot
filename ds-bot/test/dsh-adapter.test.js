@@ -6280,26 +6280,30 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
 
     const dmSid = 'sess-dm-claim'
     const roomSid = 'sess-room-claim'
+    const memberSid = 'sess-group-member-claim'
     const coordSid = 'sess-coord-batch'
-    const dmInbox = makeInbox(['web-dm-1', 'im-dm-1', 'api-dm-1', 'handoff-dm-1', 'principal-dm-1'])
-    const roomInbox = makeInbox(['room-u-1'])
+    const dmInbox = makeInbox(['web-dm-1', 'web-dm-unknown', 'im-dm-1', 'api-dm-1', 'handoff-dm-1', 'principal-dm-1'])
+    const roomInbox = makeInbox(['room-u-auth', 'room-u-noadapter', 'room-u-web-err', 'room-im-err', 'room-api-err'])
+    const memberInbox = makeInbox(['member-u-err'])
     const coordInbox = makeInbox(['coord-m-1', 'coord-m-2'])
     const dmAgent = { id: dmSid, session: { id: dmSid, snapshotEvents: () => [] }, inbox: dmInbox, send: () => {} }
     const roomAgent = { id: roomSid, session: { id: roomSid, snapshotEvents: () => [] }, inbox: roomInbox, send: () => {} }
+    const memberAgent = { id: memberSid, session: { id: memberSid, snapshotEvents: () => [] }, inbox: memberInbox, send: () => {} }
     const coordAgent = { id: coordSid, session: { id: coordSid, snapshotEvents: () => [] }, inbox: coordInbox, send: () => {} }
     agentsMap.set(dmSid, dmAgent)
     agentsMap.set(roomSid, roomAgent)
+    agentsMap.set(memberSid, memberAgent)
     agentsMap.set(coordSid, coordAgent)
 
     const rt = {
       ctx,
       home,
       chatOwners: new Map([[dmSid, 'botA']]),
-      groupOwners: new Map(),
+      groupOwners: new Map([[memberSid, { roomId: 'r1', botId: 'botA' }]]),
       taskOwners: new Map(),
       state: {
         bots: { botA: { id: 'botA', name: 'Alpha', sessionId: dmSid } },
-        rooms: { r1: { id: 'r1', sessionId: roomSid, members: ['botA'] } },
+        rooms: { r1: { id: 'r1', sessionId: roomSid, members: ['botA'], sessions: { botA: memberSid } } },
         works: {},
       },
       load: async () => {},
@@ -6313,8 +6317,11 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     installAdapter(rt)
 
     const authErr = { code: 'AUTH', status: 401, message: 'invalid api key' }
+    const noAdapterErr = { code: 'NO_ADAPTER', message: 'provider adapter missing' }
+    const preStepErr = { code: 'UNKNOWN', message: 'isolated pre-step failure' }
 
-    // 1. DM session: only normal web DM user claim is removed; IM, API, handoff, and principal stay in inbox.
+    // 1. DM session: only normal web DM user claims are removed (for both blocking and non-blocking errors);
+    //    IM, API, handoff, and principal stay in inbox.
     const dmMessages = [
       { id: 'web-dm-1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user', rpcId: 'web-1' } },
       { id: 'im-dm-1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user', rpcId: 'im:tg:1' } },
@@ -6333,15 +6340,57 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     assert.equal(dmInbox.present.has('handoff-dm-1'), true)
     assert.equal(dmInbox.present.has('principal-dm-1'), true)
 
-    // 2. Room/group session: user prompt is NEVER removed on pre-step error (cannot reissue fresh rpcId).
+    emit('agent/inbox/claimed', {
+      agent: dmAgent,
+      message: { id: 'web-dm-unknown', content: [{ type: 'text', text: 'hi again' }], source: { kind: 'user', rpcId: 'web-4' } },
+      turn: 2,
+    })
+    emit('session/event', dmAgent.session, { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', error: preStepErr } } })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(dmInbox.removed, ['web-dm-1', 'web-dm-unknown'], 'non-blocking web DM pre-step failure is captured by turns.js and removed')
+
+    // 2. Room relay session: blocking / adapter errors and all IM/API prompts stay in inbox;
+    //    non-blocking web pre-step failures are removed so findAdmittedForSend never falsely confirms them.
     emit('agent/inbox/claimed', {
       agent: roomAgent,
-      message: { id: 'room-u-1', content: [{ type: 'text', text: 'hello room' }], source: { kind: 'user', rpcId: 'room-rpc-1' } },
+      message: { id: 'room-u-auth', content: [{ type: 'text', text: 'hello room' }], source: { kind: 'user', rpcId: 'room-rpc-1' } },
       turn: 1,
     })
     emit('session/event', roomAgent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: authErr } } })
     await new Promise(resolve => setTimeout(resolve, 10))
-    assert.deepEqual(roomInbox.removed, [], 'group/room user claim must stay in inbox for retry')
+    assert.deepEqual(roomInbox.removed, [], 'blocking auth error keeps room user claim in inbox')
+
+    emit('agent/inbox/claimed', {
+      agent: roomAgent,
+      message: { id: 'room-u-noadapter', content: [{ type: 'text', text: 'hello room' }], source: { kind: 'user', rpcId: 'room-rpc-2' } },
+      turn: 2,
+    })
+    emit('session/event', roomAgent.session, { type: 'turn/end', data: { turn: 2, reason: { kind: 'error', error: noAdapterErr } } })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(roomInbox.removed, [], 'NO_ADAPTER error keeps room user claim in inbox')
+
+    for (const message of [
+      { id: 'room-u-web-err', content: [{ type: 'text', text: 'web room' }], source: { kind: 'user', rpcId: 'room-rpc-3' } },
+      { id: 'room-im-err', content: [{ type: 'text', text: 'im room' }], source: { kind: 'user', rpcId: 'im:tg:room:1' } },
+      { id: 'room-api-err', content: [{ type: 'text', text: 'api room' }], source: { kind: 'user', rpcId: 'api:room:1' } },
+    ]) {
+      emit('agent/inbox/claimed', { agent: roomAgent, message, turn: 3 })
+    }
+    emit('session/event', roomAgent.session, { type: 'turn/end', data: { turn: 3, reason: { kind: 'error', error: preStepErr } } })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(roomInbox.removed, ['room-u-web-err'], 'non-blocking room pre-step failure removes only web room prompt, preserving IM/API')
+    assert.equal(roomInbox.present.has('room-im-err'), true)
+    assert.equal(roomInbox.present.has('room-api-err'), true)
+
+    // Group member session (groupOwners, not room relay): user claim is always preserved.
+    emit('agent/inbox/claimed', {
+      agent: memberAgent,
+      message: { id: 'member-u-err', content: [{ type: 'text', text: 'member msg' }], source: { kind: 'user', rpcId: 'member-rpc-1' } },
+      turn: 1,
+    })
+    emit('session/event', memberAgent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: preStepErr } } })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(memberInbox.removed, [], 'group member session user claim must never be removed')
 
     // 3. Coalesced multi-message coordination batch on a blocking failure: BOTH messages must be removed
     //    before notifyTurnLifecycle settles/clears activeClaims (no stranded 2nd message).

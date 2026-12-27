@@ -39,6 +39,7 @@ import { boundedDispatchStage, positiveTimeoutMs } from './dispatch-stage.js'
 import { warnPersistenceError } from './errors.js'
 import { searchGroupBook } from './group-search.js'
 import { extractClaimKeys, mergeDuplicateRevision, normalizeGoalKey, stripLeadingMentions } from './handoffs.js'
+import { canPrependInbox, prependInbox } from './inbox-ops.js'
 import { parseBook } from './ledger.js'
 import {
   addressedMembers,
@@ -12790,7 +12791,7 @@ export function install(rt) {
   }
 
   const prependRoomClaimEntries = (roomAgent, entries) => {
-    if (typeof roomAgent?.inbox?.prepend !== 'function' || !Array.isArray(entries) || entries.length === 0) {
+    if (!canPrependInbox(roomAgent?.inbox) || !Array.isArray(entries) || entries.length === 0) {
       return { restored: false, restoredUsers: 0, expectedUsers: 0 }
     }
     const existingPendingIds = new Set([
@@ -12808,7 +12809,7 @@ export function install(rt) {
       for (const msg of [...bundle].reverse()) {
         if (msg === undefined) continue
         if (msg.id !== undefined && existingPendingIds.has(msg.id)) continue
-        roomAgent.inbox.prepend(lane, msg)
+        prependInbox(roomAgent.inbox, lane, msg)
         if (msg.id !== undefined) existingPendingIds.add(msg.id)
         if (msg === entry.message) userAvailable = true
       }
@@ -13265,7 +13266,7 @@ export function install(rt) {
           } else if (postStopRoomAgent.status === 'idle') {
             wakePendingRoomAgentInbox(room, postStopRoomAgent)
           }
-        } else if (typeof postStopRoomAgent.inbox?.prepend === 'function') {
+        } else if (canPrependInbox(postStopRoomAgent.inbox)) {
           let restored = false
           stopGuard.restoring = true
           try {

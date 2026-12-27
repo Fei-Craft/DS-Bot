@@ -20,7 +20,7 @@ import { deliverCodeModeNotice } from '../src/host/bot-code-mode.js'
 import { install as installChatIndex } from '../src/host/chat-index.js'
 import { SessionCatalogLock } from '../src/host/code-mode/catalog-lock.js'
 import { ScriptSessionStore } from '../src/host/code-mode/session-store.js'
-import { capResultText, CodeModeExecutor } from '../src/host/code-mode.js'
+import { capResultText, CodeModeRegistry } from '../src/host/code-mode.js'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, REPLY_KIND, SOURCE_KIND } from '../src/host/constants.js'
 import { isContextOnlyMessage, isContextOnlySource } from '../src/host/context-messages.js'
 import { buildReplayPack, extractToolTrail } from '../src/host/context-pack.js'
@@ -125,7 +125,7 @@ test('B3 P0: background run_code after turn/end and across turn 2 never appends 
         return {
           toolCall: {
             id: 'turn2-tool',
-            name: 'turn2_waiter',
+            name: 'present',
             args: {},
           },
         }
@@ -155,8 +155,9 @@ test('B3 P0: background run_code after turn/end and across turn 2 never appends 
       return 'p2'
     },
   }))
+  // Register a control-plane tool directly exposed in layered mode to hold Turn 2 open.
   tools.register(defineTool({
-    name: 'turn2_waiter',
+    name: 'present',
     description: 'Hold turn 2 open while background script from turn 1 runs',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
@@ -1439,10 +1440,9 @@ test('B4 P2: SessionCatalogLock.forgetSession and CodeModeExecutor agent/dispose
   assert.deepEqual(lock.unlockedTools('s1'), [])
   assert.equal(lock.forgetSession('s1'), false)
 
-  // Wired through CodeModeExecutor on agent/disposed (preserving shared 'section' lock).
+  // Wired through CodeModeRegistry on agent/disposed (preserving shared 'section' lock).
   const ctx = fakeContext()
-  ctx.tools = { setExecutor: () => () => {} }
-  const executor = new CodeModeExecutor(ctx, { mode: 'layered' })
+  const executor = new CodeModeRegistry(ctx, { mode: 'layered' })
   t.after(async () => {
     executor.dispose()
     await ctx.dispose()
@@ -2260,11 +2260,10 @@ test('PR #4709 P2-1: turns.js ds-bot/ptc-dispatch isolates late Turn 1 dispatche
   )
 })
 
-test('PR #4709 P2-2: CodeModeExecutor agent/disposed ignores stale superseded agents and only forgets when the owning agent disposes', async (t) => {
+test('PR #4709 P2-2: CodeModeRegistry agent/disposed ignores stale superseded agents and only forgets when the owning agent disposes', async (t) => {
   const agentsMap = new Map()
   const ctx = fakeContext({ services: { agents: agentsMap } })
-  ctx.tools = { setExecutor: () => () => {} }
-  const executor = new CodeModeExecutor(ctx, { mode: 'layered' })
+  const executor = new CodeModeRegistry(ctx, { mode: 'layered' })
   t.after(async () => {
     executor.dispose()
     await ctx.dispose()

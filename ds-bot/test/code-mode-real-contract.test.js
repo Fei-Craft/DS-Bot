@@ -597,3 +597,89 @@ test('CodeModeRegistry.execute() on an installed registry emits at most one soft
   const nudges = (batch.results[0].result.additionalContexts ?? []).filter(msg => msg?.source?.kind === 'code-mode')
   assert.equal(nudges.length, 1, `expected exactly 1 soft direct-call nudge, got ${nudges.length}`)
 })
+
+test('CodeModeRegistry.execute() refuses appending tool/call or tool/result outside an open turn/step', async (t) => {
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  t.after(() => root.fiber?.dispose?.())
+
+  const events = [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'step/start', data: { turn: 1, step: 1 } },
+    { type: 'step/end', data: { turn: 1, step: 1 } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const session = {
+    id: 'sess-closed-turn',
+    get seq() { return events.length },
+    eventAt: i => events[i],
+    append: () => ({ seq: events.length }),
+  }
+  const disposeTool = root.tools.register(defineTool({
+    name: 'close_mid_call',
+    description: 'Closes the turn while running',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value ?? '') }] },
+    execute: async () => {
+      events.push({ type: 'turn/end', data: { turn: 2, reason: { kind: 'aborted' } } })
+      return 'done'
+    },
+  }))
+  t.after(() => disposeTool())
+
+  const agent = { id: 'sess-closed-turn', session }
+  const scope = createScope(root, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+
+  let registry
+  const fiber = scope.ctx.plugin({
+    name: 'test-closed-turn-guard',
+    inject: ['tools', 'systemPrompt'],
+    apply(child) {
+      registry = codeModePlugin.apply(child, { mode: 'script', dryRunPreflight: false })
+    },
+  })
+  await fiber
+  t.after(async () => {
+    registry?.disposeSync?.()
+    await fiber.dispose()
+  })
+
+  // Stub agents.turnBoundaryOf so canAppendToolEvent tracks the synthetic events array.
+  const origGet = registry.ctx.get.bind(registry.ctx)
+  registry.ctx.get = name => (name === 'agents'
+    ? {
+        turnBoundaryOf: () => {
+          for (let i = events.length - 1; i >= 0; i -= 1) {
+            if (events[i].type === 'turn/end') return { openTurnStartSeq: null }
+            if (events[i].type === 'turn/start') return { openTurnStartSeq: i }
+          }
+          return { openTurnStartSeq: null }
+        },
+      }
+    : origGet(name))
+
+  // 1. Pre-batch guard: turn 1 already ended.
+  await assert.rejects(
+    () => registry.execute({
+      calls: [{ id: 'c-1', name: 'close_mid_call', arguments: {} }],
+      agent,
+      log: { turn: 1, step: 1 },
+      signal: new AbortController().signal,
+    }),
+    err => err?.code === 'CODE_MODE_CLOSED_TURN' && /tool\/call/.test(err.message),
+  )
+
+  // 2. Post-completion guard: turn 2 opens, tool closes it mid-execution -> refuses tool/result.
+  events.push({ type: 'turn/start', data: { turn: 2 } }, { type: 'step/start', data: { turn: 2, step: 1 } })
+  await assert.rejects(
+    () => registry.execute({
+      calls: [{ id: 'c-2', name: 'close_mid_call', arguments: {} }],
+      agent,
+      log: { turn: 2, step: 1 },
+      signal: new AbortController().signal,
+    }),
+    err => err?.code === 'CODE_MODE_CLOSED_TURN' && /tool\/result/.test(err.message),
+  )
+})

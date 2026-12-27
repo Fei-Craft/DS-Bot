@@ -237,6 +237,48 @@ test('without DSH\'s goal service a goal change is left alone', async (t) => {
   assert.deepEqual(warnings, [])
 })
 
+test('ctx.inject delivering undefined goals service leaves goal/change alone without warning', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-goals-undef-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(team()))
+  const ctx = fakeContext()
+  ctx.inject = (deps, cb) => {
+    if (Array.isArray(deps) && deps.includes('goals')) {
+      cb({ goals: undefined, effect: (execute, label) => ctx.effect(execute, label) })
+    }
+  }
+  Object.assign(ctx, {
+    llm: {
+      listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+      listModels: async () => [{ id: 'deepseek-v4-flash' }],
+      resolveModelInfo: async () => ({}),
+    },
+    workspaceRegistry: {
+      get: () => undefined,
+      resolveByPath: async () => undefined,
+      create: async path => ({ id: 'w1', path }),
+      archiveSession: async () => {},
+    },
+    sessionController: {
+      create: async () => ({ sessionId: 'new1' }),
+      resolveAgent: async id => ({ agent: { id, session: { id } } }),
+      selectModel: async () => {},
+    },
+    sessionTitle: { rename: async () => {} },
+    sessions: { flush: async () => {} },
+  })
+  const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
+  t.after(async () => {
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  await rt.load()
+  const warnings = []
+  rt.warn = (...args) => warnings.push(args)
+  startGoal(ctx, undefined, 'writer')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(warnings, [])
+})
+
 // Fei2411/DS-Bot#798: a Bot could call dsh's delegation tools; the child agents they
 // start run out of the user's sight and die with the part that started them.
 test('a Bot\'s chat and its group Sessions lose the delegation tools; other Sessions keep them', async (t) => {

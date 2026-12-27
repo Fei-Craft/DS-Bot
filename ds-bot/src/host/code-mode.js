@@ -1431,6 +1431,15 @@ export class CodeModeRegistry extends NativeToolRegistry {
     const registry = this
     const sessionId = input?.agent?.session?.id ?? input?.agent?.id
     this.#noteSessionAgent(sessionId, input?.agent)
+    const refuseClosedTurn = (kind) => {
+      const err = new Error(`Refused to append ${kind} outside an open turn/step`)
+      err.code = 'CODE_MODE_CLOSED_TURN'
+      this.ctx.logger?.warn?.('ds-bot: %s (session=%s)', err.message, input.agent?.session?.id ?? 'unknown')
+      throw err
+    }
+    if (input.log !== undefined && Array.isArray(input.calls) && input.calls.length > 0 && !this.canAppendToolEvent(input.agent, input.log)) {
+      refuseClosedTurn('tool/call')
+    }
     const open = new Set((input.calls ?? []).filter(call => call.name === 'wait_for_script').map(call => call.id))
     this._waitCalls += open.size
     const close = id => {
@@ -1449,6 +1458,9 @@ export class CodeModeRegistry extends NativeToolRegistry {
       complete: async (exec, outcome) => {
         const result = await pipeline.complete(exec, outcome)
         close(exec.callId)
+        if (input.log !== undefined && !registry.canAppendToolEvent(input.agent, input.log)) {
+          refuseClosedTurn('tool/result')
+        }
         if (exec.name === 'run_code' || exec.name === 'wait_for_script' || exec.name === 'tool_search') {
           return capResultContent(result, outerCap)
         }
@@ -1480,7 +1492,11 @@ export class CodeModeRegistry extends NativeToolRegistry {
       },
     }
     try {
+      // DSH 0.3's `executeToolBatch` enforces `input.maxParallelToolCalls ?? 10` internally.
       return await executeToolBatch(input, batchPipeline)
+    } catch (error) {
+      if (error?.cause?.code === 'CODE_MODE_CLOSED_TURN') throw error.cause
+      throw error
     } finally {
       for (const id of [...open]) close(id)
     }

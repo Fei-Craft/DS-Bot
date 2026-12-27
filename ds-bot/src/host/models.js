@@ -3,6 +3,7 @@
 // user picks one in its chat. The Session keeps the selection durably.
 import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
+import { prependInbox } from './inbox-ops.js'
 import { normalize, splitRef } from './text.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
 import { isPrefixReusableCompaction, markPrefixReusableCompaction } from './cache-prefix.js'
@@ -468,8 +469,9 @@ export function install(rt) {
       const pending = new Set([...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => message.id))
       for (const message of [...batch.messages.values()].reverse()) {
         if (!claimed.has(message.id) && !pending.has(message.id)) {
-          agent.inbox.prepend(batch.nextStep.has(message.id) ? 'next-step' : 'next-turn', message)
-          restored = true
+          if (prependInbox(agent.inbox, batch.nextStep.has(message.id) ? 'next-step' : 'next-turn', message)) {
+            restored = true
+          }
         }
       }
     }
