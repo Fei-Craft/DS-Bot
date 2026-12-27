@@ -13567,7 +13567,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     computerHandback: (botId) => after(call2("computer-handback", { botId })),
     computerAllowForeground: (botId) => call2("computer-allow-foreground", { botId }),
     computerAppAnswer: (id, answer) => after(call2("computer-app-answer", { id, answer })),
-    computerHoldAnswer: (botId, { callId, outcome } = {}) => after(call2("computer-hold-answer", { botId, ...callId !== void 0 ? { callId } : {}, outcome })),
+    computerHoldAnswer: (botId, { callId, holdId, outcome } = {}) => after(call2("computer-hold-answer", { botId, ...callId !== void 0 ? { callId } : {}, ...holdId !== void 0 ? { holdId } : {}, outcome })),
     computerShot: (attachmentId) => call2("computer-shot", { attachmentId }),
     computerTargetIcon: (kind, target) => call2("computer-target-icon", { kind, target }),
     computerUserActive: (idleSeconds) => call2("computer-user-active", { idleSeconds }),
@@ -14291,7 +14291,7 @@ function createBrowserController({
         await bridge3.views.hold(botId, true);
         return result;
       } : void 0,
-      // `answer` is a handoff card's { callId, outcome }; the panel's Give back sends none.
+      // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
       browserGiveBack: bridge3.views ? async (botId, answer = {}) => {
         const result = await call2("browser-give-back", { botId, ...answer });
         await bridge3.views.hold(botId, false);
@@ -26099,6 +26099,11 @@ function isWaitingCall(record, { callId, modelCallId = callId, callSeq, callTime
   if (Number.isFinite(record.callTime) && Number.isFinite(callTime)) return record.callTime === callTime;
   return record.callId === callId && !Number.isInteger(record.callSeq) && !Number.isFinite(record.callTime);
 }
+var callTimeOf = (call2) => (call2.kind === "tool-result" || call2.phase === "result" ? call2.callTime : call2.phase === "start" ? call2.time : void 0) ?? void 0;
+var callMarks = (call2) => ({ callId: call2.callId, modelCallId: call2.modelCallId, callSeq: call2.callSeq, callTime: callTimeOf(call2) });
+var isRequestOf = (request2, sessionId, marks2) => typeof request2?.callId === "string" && (request2.sessionId ?? sessionId) === sessionId && isWaitingCall(request2, marks2);
+var requestOfCall = (requests, sessionId, marks2) => (requests ?? []).findLast((request2) => isRequestOf(request2, sessionId, marks2));
+var holdIdOf = (hold) => hold?.id ?? hold?.callId;
 
 // src/shared/im-platforms.js
 var IM_PLATFORMS = [
@@ -26188,6 +26193,15 @@ var viaIsIm = (via) => typeof via === "string" && imPlatform(via) !== void 0;
 
 // src/client/card-hold.js
 var import_react26 = require("react");
+function useShownCards(actions, sessionId, shownIds) {
+  const key = JSON.stringify(shownIds);
+  (0, import_react26.useLayoutEffect)(() => {
+    const ids = JSON.parse(key);
+    if (ids.length === 0 || !actions.noteCards) return void 0;
+    actions.noteCards(sessionId, ids, 1);
+    return () => actions.noteCards(sessionId, ids, -1);
+  }, [sessionId, key]);
+}
 function useDockHold(sessionId, kind, requestId, actions, inline) {
   const release2 = (0, import_react26.useRef)(null);
   const note = actions.noteHeldCard;
@@ -26837,7 +26851,7 @@ function useSiteHost(hooks, botId) {
 function PendingHandoff({ sessionId, bot, hold, hooks, actions, inline }) {
   const [closed, setClosed] = (0, import_react28.useState)(false);
   const titleId = (0, import_react28.useId)();
-  const keep = useDockHold(sessionId, "handoff", hold.callId, actions, inline);
+  const keep = useDockHold(sessionId, "handoff", holdIdOf(hold), actions, inline);
   const host = useSiteHost(hooks, bot.id);
   const taken = hold.by === "user";
   const { busy, run: run2 } = useCardAction(
@@ -26854,7 +26868,7 @@ function PendingHandoff({ sessionId, bot, hold, hooks, actions, inline }) {
     }
   );
   const answer = (outcome) => {
-    void run2(() => actions.browserGiveBack(bot.id, { callId: hold.callId, outcome }), true);
+    void run2(() => actions.browserGiveBack(bot.id, { callId: hold.callId, holdId: hold.id, outcome }), true);
   };
   const takeOver = () => {
     void run2(async () => {
@@ -26887,22 +26901,26 @@ function PendingHandoff({ sessionId, bot, hold, hooks, actions, inline }) {
     ]
   });
 }
-function HandoffCall({ sessionId, callId, roster, actions, heldCards, hooks }) {
+function HandoffCall({ sessionId, callId, modelCallId, callSeq, callTime, roster, actions, heldCards, hooks }) {
   const bot = roster.byId[sessionId];
   const hold = hooks.useBrowserHolds?.((map) => bot ? map[bot.id] : void 0);
-  if (!bot || hold?.callId !== callId || !actions.browserGiveBack) return (0, import_react28.createElement)(CellEmpty, { className: "bt-q-gone" });
-  if (heldCards?.[heldCardKey("handoff", callId)] > 0) return (0, import_react28.createElement)(CellEmpty);
-  return (0, import_react28.createElement)("div", { className: "bt-q-inline" }, (0, import_react28.createElement)(PendingHandoff, { key: callId, sessionId, bot, hold, hooks, actions, inline: true }));
+  const isHere = Boolean(bot) && isRequestOf(hold, sessionId, { callId, modelCallId, callSeq, callTime }) && Boolean(actions.browserGiveBack);
+  const holdId = holdIdOf(hold);
+  useShownCards(actions, sessionId, isHere ? [holdId] : []);
+  if (!isHere) return (0, import_react28.createElement)(CellEmpty, { className: "bt-q-gone" });
+  if (heldCards?.[heldCardKey("handoff", holdId)] > 0) return (0, import_react28.createElement)(CellEmpty);
+  return (0, import_react28.createElement)("div", { className: "bt-q-inline" }, (0, import_react28.createElement)(PendingHandoff, { key: holdId, sessionId, bot, hold, hooks, actions, inline: true }));
 }
 function HandoffTail({ ctx }) {
   const { sessionId, actions, use } = ctx;
   const bot = use.roster((value) => value.byId?.[sessionId]);
   const hold = use.browserHolds((map) => bot ? map[bot.id] : void 0);
-  const drawn = ctx.useDrawn(hold?.callId);
-  const held = ctx.useHeld("handoff", hold?.callId);
+  const holdId = holdIdOf(hold);
+  const drawn = ctx.useDrawn(holdId);
+  const held = ctx.useHeld("handoff", holdId);
   if (!bot || hold?.callId === void 0 || !actions.browserGiveBack || drawn && !held) return null;
   return (0, import_react28.createElement)("div", { className: "bt-q-inline" }, (0, import_react28.createElement)(PendingHandoff, {
-    key: JSON.stringify([sessionId, hold.callId]),
+    key: JSON.stringify([sessionId, holdId]),
     sessionId,
     bot,
     hold,
@@ -28176,10 +28194,12 @@ function ComputerRunRow({ sessionId, calls, roster, actions, hooks, defaultOpen 
 function ComputerCallRow({ sessionId, call: call2, calls, roster, actions, hooks, defaultOpen = false, forceRunning = false }) {
   return ComputerRunRow({ sessionId, calls: calls ?? (call2 ? [call2] : []), roster, actions, hooks, defaultOpen, forceRunning });
 }
-function AppAccessCall({ sessionId, callId, roster, actions, heldCards, hooks }) {
+function AppAccessCall({ sessionId, callId, modelCallId, callSeq, callTime, roster, actions, heldCards, hooks }) {
   const bot = roster.byId[sessionId];
-  const ask = hooks.useComputer?.((map) => Object.values(map.asks ?? {}).find((item) => item.callId === callId));
-  if (!bot || ask === void 0 || !actions.computerAppAnswer) return (0, import_react30.createElement)(CellEmpty);
+  const ask = hooks.useComputer?.((map) => Object.values(map.asks ?? {}).find((item) => isRequestOf(item, sessionId, { callId, modelCallId, callSeq, callTime })));
+  const isHere = Boolean(bot) && ask !== void 0 && Boolean(actions.computerAppAnswer);
+  useShownCards(actions, sessionId, isHere ? [ask.id] : []);
+  if (!isHere) return (0, import_react30.createElement)(CellEmpty);
   if (heldCards?.[heldCardKey("computer-app", ask.id)] > 0) return (0, import_react30.createElement)(CellEmpty);
   return (0, import_react30.createElement)("div", { className: "bt-q-inline" }, (0, import_react30.createElement)(PendingAppAccess, { key: ask.id, ask: { ...ask, botName: bot.name }, actions, inline: true, readOnly: Boolean(roster?.readOnly) }));
 }
@@ -28188,7 +28208,7 @@ function AppAccessTail({ ctx }) {
   const bot = use.roster((value) => value.byId?.[sessionId]);
   const readOnly = use.roster((value) => Boolean(value?.readOnly));
   const ask = use.computer((map) => bot ? Object.values(map.asks ?? {}).find((item) => item.botId === bot.id && item.roomId === void 0) : void 0);
-  const drawn = ctx.useDrawn(ask?.callId);
+  const drawn = ctx.useDrawn(ask?.id);
   const held = ctx.useHeld("computer-app", ask?.id);
   if (!bot || ask === void 0 || !actions.computerAppAnswer || drawn && !held) return null;
   return (0, import_react30.createElement)("div", { className: "bt-q-inline" }, (0, import_react30.createElement)(PendingAppAccess, { key: ask.id, ask: { ...ask, botName: bot.name }, actions, inline: false, readOnly }));
@@ -28204,7 +28224,7 @@ var handoffTitle = (hold) => t(HANDOFF_TITLES[hold.reason] ?? HANDOFF_TITLES.oth
 function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
   const [closed, setClosed] = (0, import_react30.useState)(false);
   const titleId = (0, import_react30.useId)();
-  const keep = useDockHold(sessionId, "handoff", hold.callId ?? hold.id, actions, inline);
+  const keep = useDockHold(sessionId, "handoff", holdIdOf(hold), actions, inline);
   const taken = hold.by === "user";
   const { busy, run: run2 } = useCardAction(
     (make, close) => {
@@ -28220,7 +28240,7 @@ function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
     }
   );
   const answer = (outcome) => {
-    void run2(() => actions.computerHoldAnswer(bot.id, { callId: hold.callId ?? hold.id, outcome }), true);
+    void run2(() => actions.computerHoldAnswer(bot.id, { callId: hold.callId ?? hold.id, holdId: hold.id, outcome }), true);
   };
   const takeOver = () => {
     void run2(async () => {
@@ -28250,18 +28270,21 @@ function PendingComputerHandoff({ sessionId, bot, hold, actions, inline }) {
     ]
   });
 }
-function ComputerHandoffCall({ sessionId, callId, roster, actions, heldCards, hooks }) {
+function ComputerHandoffCall({ sessionId, callId, modelCallId, callSeq, callTime, roster, actions, heldCards, hooks }) {
   const bot = roster.byId[sessionId];
   const hold = hooks.useComputer?.((map) => bot ? map.holds?.[bot.id] : void 0);
-  if (!bot || hold?.callId !== callId || !actions.computerHoldAnswer) return (0, import_react30.createElement)(CellEmpty, { className: "bt-q-gone" });
-  if (heldCards?.[heldCardKey("handoff", callId)] > 0) return (0, import_react30.createElement)(CellEmpty);
-  return (0, import_react30.createElement)("div", { className: "bt-q-inline" }, (0, import_react30.createElement)(PendingComputerHandoff, { key: callId, sessionId, bot, hold, actions, inline: true }));
+  const isHere = Boolean(bot) && isRequestOf(hold, sessionId, { callId, modelCallId, callSeq, callTime }) && Boolean(actions.computerHoldAnswer);
+  const holdId = holdIdOf(hold);
+  useShownCards(actions, sessionId, isHere ? [holdId] : []);
+  if (!isHere) return (0, import_react30.createElement)(CellEmpty, { className: "bt-q-gone" });
+  if (heldCards?.[heldCardKey("handoff", holdId)] > 0) return (0, import_react30.createElement)(CellEmpty);
+  return (0, import_react30.createElement)("div", { className: "bt-q-inline" }, (0, import_react30.createElement)(PendingComputerHandoff, { key: holdId, sessionId, bot, hold, actions, inline: true }));
 }
 function ComputerHandoffTail({ ctx }) {
   const { sessionId, actions, use } = ctx;
   const bot = use.roster((value) => value.byId?.[sessionId]);
   const hold = use.computer((map) => bot ? map.holds?.[bot.id] : void 0);
-  const holdKey = hold?.callId ?? hold?.id;
+  const holdKey = holdIdOf(hold);
   const drawn = ctx.useDrawn(holdKey);
   const held = ctx.useHeld("handoff", holdKey);
   if (!bot || holdKey === void 0 || !actions.computerHoldAnswer || drawn && !held) return null;
@@ -44299,10 +44322,10 @@ function SettledSecret({ bot, request: request2, roster }) {
 function RequestView({ sessionId, bot, request: request2, roster, actions }) {
   return request2.status === "pending" ? (0, import_react49.createElement)(SecretCard, { key: JSON.stringify([sessionId, request2.id, request2.kind]), sessionId, bot, request: request2, roster, actions, inline: true }) : (0, import_react49.createElement)(SettledSecret, { bot, request: request2, roster });
 }
-function SecretToolCell({ sessionId, callId, name, done, content, roster, actions, heldCards = NONE }) {
+function SecretToolCell({ sessionId, callId, modelCallId, callSeq, callTime, name, done, content, roster, actions, heldCards = NONE }) {
   const bot = roster.byId[sessionId];
   if (!bot) return (0, import_react49.createElement)(CellEmpty);
-  const request2 = (roster.secretRequests?.[bot.id] ?? []).find((entry) => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId);
+  const request2 = requestOfCall(roster.secretRequests?.[bot.id], sessionId, { callId, modelCallId, callSeq, callTime });
   if (request2?.roomId !== void 0) return (0, import_react49.createElement)(CellEmpty);
   if (request2?.status === "pending" && heldCards[heldCardKey("secret", request2.id)] > 0) return (0, import_react49.createElement)(CellEmpty);
   if (request2) return (0, import_react49.createElement)("div", { className: "bt-q-inline" }, (0, import_react49.createElement)(RequestView, { sessionId, bot, request: request2, roster, actions }));
@@ -44321,7 +44344,7 @@ function SecretTail({ ctx }) {
   const held = use.heldCards((state) => state[sessionId]) ?? NONE;
   const bot = roster.byId?.[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
-  const drawn = (entry) => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey("secret", entry.id)] > 0);
+  const drawn = (entry) => shown[entry.id] > 0 && !(held[heldCardKey("secret", entry.id)] > 0);
   const waiting = (roster.secretRequests?.[bot.id] ?? []).filter((entry) => entry.roomId === void 0 && entry.status === "pending" && !drawn(entry));
   if (waiting.length === 0) return null;
   return waiting.map((request2) => (0, import_react49.createElement)(
@@ -52749,10 +52772,10 @@ function SettledConnector({ bot, request: request2 }) {
 }
 var humanSize = (bytes) => bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;
 var NONE2 = {};
-function ConnectorToolCell({ sessionId, callId, done, content, roster, actions, heldCards = NONE2 }) {
+function ConnectorToolCell({ sessionId, callId, modelCallId, callSeq, callTime, done, content, roster, actions, heldCards = NONE2 }) {
   const bot = roster.byId[sessionId];
   if (!bot) return (0, import_react65.createElement)(CellEmpty);
-  const request2 = (roster.connectorRequests?.[bot.id] ?? []).find((entry) => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId);
+  const request2 = requestOfCall(roster.connectorRequests?.[bot.id], sessionId, { callId, modelCallId, callSeq, callTime });
   if (request2?.status === "pending" && heldCards[heldCardKey("connector", request2.id)] > 0) return (0, import_react65.createElement)(CellEmpty);
   if (request2) {
     return request2.status === "pending" ? (0, import_react65.createElement)("div", { className: "bt-q-inline" }, (0, import_react65.createElement)(ConnectorCard, { sessionId, bot, request: request2, actions, inline: true })) : (0, import_react65.createElement)("div", { className: "bt-q-inline" }, (0, import_react65.createElement)(SettledConnector, { bot, request: request2 }));
@@ -52767,7 +52790,7 @@ function ConnectorTail({ ctx }) {
   const held = use.heldCards((state) => state[sessionId]) ?? NONE2;
   const bot = roster.byId?.[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
-  const drawn = (entry) => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey("connector", entry.id)] > 0);
+  const drawn = (entry) => shown[entry.id] > 0 && !(held[heldCardKey("connector", entry.id)] > 0);
   const waiting = (roster.connectorRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn(entry));
   if (waiting.length === 0) return null;
   return waiting.map((request2) => (0, import_react65.createElement)(
@@ -52927,10 +52950,10 @@ function SettledMail({ request: request2 }) {
     badge: (0, import_react65.createElement)("span", { className: "bt-q-badge" }, badgeText)
   });
 }
-function MailToolCell({ sessionId, callId, roster, actions, heldCards = NONE2 }) {
+function MailToolCell({ sessionId, callId, modelCallId, callSeq, callTime, roster, actions, heldCards = NONE2 }) {
   const bot = roster.byId[sessionId];
   if (!bot) return (0, import_react65.createElement)(CellEmpty);
-  const request2 = (roster.mailRequests?.[bot.id] ?? []).find((entry) => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId);
+  const request2 = requestOfCall(roster.mailRequests?.[bot.id], sessionId, { callId, modelCallId, callSeq, callTime });
   if (request2?.status === "pending" && heldCards[heldCardKey("mail", request2.id)] > 0) return (0, import_react65.createElement)(CellEmpty);
   if (request2) {
     return request2.status === "pending" ? (0, import_react65.createElement)("div", { className: "bt-q-inline" }, (0, import_react65.createElement)(MailSendCard, { sessionId, bot, request: request2, roster, actions, inline: true })) : (0, import_react65.createElement)("div", { className: "bt-q-inline" }, (0, import_react65.createElement)(SettledMail, { bot, request: request2, roster }));
@@ -52944,7 +52967,7 @@ function MailTail({ ctx }) {
   const held = use.heldCards((state) => state[sessionId]) ?? NONE2;
   const bot = roster.byId?.[sessionId];
   if (!bot || currentPart(bot) !== sessionId) return null;
-  const drawn = (entry) => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey("mail", entry.id)] > 0);
+  const drawn = (entry) => shown[entry.id] > 0 && !(held[heldCardKey("mail", entry.id)] > 0);
   const waiting = (roster.mailRequests?.[bot.id] ?? []).filter((entry) => entry.status === "pending" && !drawn(entry));
   if (waiting.length === 0) return null;
   return waiting.map((request2) => (0, import_react65.createElement)(
@@ -59494,24 +59517,14 @@ function useLiveNote(actions, sessionId, id, entry) {
 }
 var GROUP_REPLY_PARTS = { GroupMessage, EarlierUser, Shimmer, workPhrase };
 var DRAWN = /* @__PURE__ */ new Set([...EVENT_TOOLS, ...CARD_TOOLS]);
-var CARDS = /* @__PURE__ */ new Set(["ask_user", "request_secret", "request_connector", "mail_send", "show_view", "browser_handoff", "computer_handoff"]);
 var isBotTool = (name) => DRAWN.has(name) || isCua(name);
 var callTree = walkCalls;
-var callTimeOf = (call2) => (call2.kind === "tool-result" || call2.phase === "result" ? call2.callTime : call2.phase === "start" ? call2.time : void 0) ?? void 0;
-function useShownCards(actions, sessionId, shownIds) {
-  const key = JSON.stringify(shownIds);
-  (0, import_react73.useLayoutEffect)(() => {
-    const ids = JSON.parse(key);
-    if (ids.length === 0 || !actions.noteCards) return void 0;
-    actions.noteCards(sessionId, ids, 1);
-    return () => actions.noteCards(sessionId, ids, -1);
-  }, [sessionId, key]);
-}
 function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, hooks, openFile }) {
   const tool = toolName(call2);
   const done = call2.kind === "tool-result";
   const { text: arg, value: argValue } = toolArgs(call2);
   const self = roster.byId[sessionId];
+  const marks2 = callMarks(call2);
   switch (tool) {
     case "tool_search":
     case "wait_for_script": {
@@ -59592,22 +59605,22 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
       return (0, import_react73.createElement)(GroupEvent, { prefix: t(verbs[0]), room: tool === "delete_group" ? void 0 : room2, name, roster, actions });
     }
     case "ask_user":
-      return (0, import_react73.createElement)(AskUserCell, { sessionId, callId: call2.callId, modelCallId: call2.modelCallId, callSeq: call2.callSeq, callTime: callTimeOf(call2), closed: closedOutcome(roster, sessionId, { ...call2, callTime: callTimeOf(call2) }), arg, argValue, roster, actions, heldCards });
+      return (0, import_react73.createElement)(AskUserCell, { sessionId, ...marks2, closed: closedOutcome(roster, sessionId, marks2), arg, argValue, roster, actions, heldCards });
     case "show_view":
-      return (0, import_react73.createElement)(WidgetCell, { sessionId, turn, step: call2.step, callSeq: call2.callSeq, callTime: callTimeOf(call2), revision: done ? viewRevisionOf(contentText(call2.content)) ?? null : void 0, refused: done && isRefusedViewResult(contentText(call2.content), call2.isError === true), callId: call2.callId, modelCallId: call2.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call2, callTime: callTimeOf(call2) }), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
+      return (0, import_react73.createElement)(WidgetCell, { sessionId, turn, step: call2.step, ...marks2, revision: done ? viewRevisionOf(contentText(call2.content)) ?? null : void 0, refused: done && isRefusedViewResult(contentText(call2.content), call2.isError === true), closedAs: closedOutcome(roster, sessionId, marks2), args: { text: arg, value: argValue }, done, isError: call2.isError, roster, actions, heldCards });
     case "request_secret":
-      return (0, import_react73.createElement)(SecretToolCell, { sessionId, callId: call2.callId, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
+      return (0, import_react73.createElement)(SecretToolCell, { sessionId, ...marks2, name: arg("name"), done, content: call2.content, roster, actions, heldCards });
     case "request_connector":
-      return (0, import_react73.createElement)(ConnectorToolCell, { sessionId, callId: call2.callId, done, content: call2.content, roster, actions, heldCards });
+      return (0, import_react73.createElement)(ConnectorToolCell, { sessionId, ...marks2, done, content: call2.content, roster, actions, heldCards });
     case "mail_send":
-      return (0, import_react73.createElement)(MailToolCell, { sessionId, callId: call2.callId, done, content: call2.content, roster, actions, heldCards });
+      return (0, import_react73.createElement)(MailToolCell, { sessionId, ...marks2, roster, actions, heldCards });
     case "open_canvas":
     case "open_reader":
       return (0, import_react73.createElement)(SideAppCard, { tool, done, isError: call2.isError === true, content: call2.content, arg, sessionId, actions });
     case "browser_handoff":
-      return (0, import_react73.createElement)(HandoffCall, { sessionId, callId: call2.callId, roster, actions, heldCards, hooks });
+      return (0, import_react73.createElement)(HandoffCall, { sessionId, ...marks2, roster, actions, heldCards, hooks });
     case "computer_handoff":
-      return (0, import_react73.createElement)(ComputerHandoffCall, { sessionId, callId: call2.callId, roster, actions, heldCards, hooks });
+      return (0, import_react73.createElement)(ComputerHandoffCall, { sessionId, ...marks2, roster, actions, heldCards, hooks });
     case "ask_user_question": {
       if (!done) return (0, import_react73.createElement)(CellEmpty);
       let parsed = null;
@@ -59634,7 +59647,7 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
       return done ? (0, import_react73.createElement)(MemoryEvent, { sessionId, scope: arg("scope"), tool, result: contentText(call2.content), failed: call2.isError === true, code: call2.error?.code, roster, actions, findBot: findBot2 }) : (0, import_react73.createElement)(CellEmpty);
     default:
       if (isCua(tool)) {
-        return (0, import_react73.createElement)(AppAccessCall, { sessionId, callId: call2.callId, roster, actions, heldCards, hooks });
+        return (0, import_react73.createElement)(AppAccessCall, { sessionId, ...marks2, roster, actions, heldCards, hooks });
       }
       return (0, import_react73.createElement)(CellEmpty);
   }
@@ -59646,7 +59659,7 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn;
   const hidden = isHiddenTurn(roster, sessionId, turn);
   const findBot2 = (nameOrId) => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots) ? roster.bots.find((bot2) => typeof bot2?.name === "string" && bot2.name.toLowerCase() === String(nameOrId ?? "").toLowerCase()) : void 0);
-  const calls = !safeRoot ? [] : hidden ? callTree(safeRoot).filter((call2) => (toolName(call2) === "ask_user" || toolName(call2) === "show_view") && closedOutcome(roster, sessionId, { ...call2, callTime: callTimeOf(call2) }) !== void 0) : callTree(safeRoot);
+  const calls = !safeRoot ? [] : hidden ? callTree(safeRoot).filter((call2) => (toolName(call2) === "ask_user" || toolName(call2) === "show_view") && closedOutcome(roster, sessionId, callMarks(call2)) !== void 0) : callTree(safeRoot);
   const drawn = calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)));
   const bot = roster?.byId?.[sessionId];
   const readOnly = Boolean(roster?.readOnly);
@@ -59668,10 +59681,24 @@ function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHel
   const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot2, bot) : null;
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ""}`, note);
   const waitingHere = (call2) => {
-    const record = toolName(call2) === "ask_user" ? roster?.questions?.[sessionId] : toolName(call2) === "show_view" ? roster?.views?.[sessionId] : void 0;
-    return record && isWaitingCall(record, { ...call2, callTime: callTimeOf(call2) }) ? [record.id] : [];
+    const marks2 = callMarks(call2);
+    const single = (record) => record && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, marks2) ? record : void 0;
+    switch (toolName(call2)) {
+      case "ask_user":
+        return single(roster?.questions?.[sessionId]);
+      case "show_view":
+        return single(roster?.views?.[sessionId]);
+      case "request_secret":
+        return requestOfCall(roster?.secretRequests?.[bot?.id], sessionId, marks2);
+      case "request_connector":
+        return requestOfCall(roster?.connectorRequests?.[bot?.id], sessionId, marks2);
+      case "mail_send":
+        return requestOfCall(roster?.mailRequests?.[bot?.id], sessionId, marks2);
+      default:
+        return void 0;
+    }
   };
-  useShownCards(actions, sessionId, drawn.filter((call2) => CARDS.has(toolName(call2)) || isCua(toolName(call2))).flatMap((call2) => [call2.callId, ...waitingHere(call2)]).filter(Boolean));
+  useShownCards(actions, sessionId, drawn.map((call2) => waitingHere(call2)?.id).filter(Boolean));
   const visibleCalls = inlineApprovals.length === 0 ? drawn : calls.filter((call2) => DRAWN.has(toolName(call2)) || isCua(toolName(call2)) || !isSettledCall(call2) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call2.callId, turn }).length > 0);
   if (visibleCalls.length === 0) return (0, import_react73.createElement)(CellEmpty);
   const env = { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot: findBot2, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } };
