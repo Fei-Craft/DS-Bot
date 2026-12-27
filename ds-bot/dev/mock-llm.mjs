@@ -658,14 +658,14 @@ function decideCalls(body) {
   if ((order = /^插话\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'now' })]
   if ((order = /^排队\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'queue' })]
   if ((order = /^约定\s*(\d+)\s*[:：]\s*(.+)$/.exec(userText)) && tools.has('come_back')) return [tool('come_back', { in_minutes: Number(order[1]), for: order[2] })]
-  if (/^干活/.test(userText) && dmShell) return [tool(dmShell, { command: 'echo worked', description: '整理这周的发布说明' })]
+  if (userText.startsWith('干活') && dmShell) return [tool(dmShell, { command: 'echo worked', description: '整理这周的发布说明' })]
   if ((order = /^负责\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [takeCareOf(order[1].trim())]
-  if (/^\[Your own time/.test(userText) && dmShell) {
+  if (userText.startsWith('[Your own time') && dmShell) {
     if (/has not said what/.test(userText)) return [tool('ask_user', { question: '以后发布说明由我管？', detail: '每次合并后我更新内容、核对链接，有问题直接改好。', options: ['好，交给你', '先不用'], allowCustom: true })]
-    const done = messages.filter(m => Array.isArray(m.content) && m.content.some(b => /^echo own-time/.test(b.input?.command ?? ''))).length
+    const done = messages.filter(m => Array.isArray(m.content) && m.content.some(b => String(b.input?.command ?? '').startsWith('echo own-time'))).length
     return [tool(dmShell, { command: `echo own-time ${done + 1}`, description: OWN_LOOKS[done] ?? '看发布说明的现状' })]
   }
-  if (/^\[You are back/.test(userText)) return [text('构建通过了，安装包已经放在发布目录里。')]
+  if (userText.startsWith('[You are back')) return [text('构建通过了，安装包已经放在发布目录里。')]
   if ((order = /^留条\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('note_bot', { to: order[1], note: order[2] })]
   if ((order = /^撤单\s*(\S+?)(?:\s*[:：]\s*(.+))?$/.exec(userText))) return [tool('cancel_work', { target: order[1], ...(order[2] ? { reason: order[2] } : {}) })]
   if ((order = /^叫停\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('stop_bot', { bot: order[1], reason: order[2] })]
