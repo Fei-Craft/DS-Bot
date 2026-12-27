@@ -3052,14 +3052,18 @@ test('concurrent purgeExpiredDeletedBots overlap awaits in-flight purge without 
   await host.rt.save({ required: true })
 
   let releasePurge
+  let markPurgeEntered
+  const purgeEntered = new Promise((resolve) => { markPurgeEntered = resolve })
   const origPurgeMem = host.rt.purgeBotMemory
   host.rt.purgeBotMemory = async (path, botId) => {
-    await new Promise((resolve) => { releasePurge = resolve })
+    const wait = new Promise((resolve) => { releasePurge = resolve })
+    markPurgeEntered()
+    await wait
     return origPurgeMem(path, botId)
   }
 
   const p1 = host.rt.purgeExpiredDeletedBots(Date.now())
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await purgeEntered
   const p2 = host.rt.purgeExpiredDeletedBots(Date.now())
   await new Promise(resolve => setTimeout(resolve, 20))
   releasePurge()
