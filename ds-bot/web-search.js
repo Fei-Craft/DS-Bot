@@ -403,11 +403,17 @@ const safeToolLabel = name => clip(plain(name), 80)
 const UNKNOWN_TOOL_RE = /\b(?:unknown\s+tool|invalid\s+tool\s+name|no\s+such\s+tool|tool\s+(?:['"`]?[a-z0-9_.:/-]+['"`]?\s+)?(?:is\s+unknown|(?:is\s+)?not\s+found|does\s+not\s+exist))\b/i
 const isUnknownToolRpcError = (error) => {
   const code = error?.code
-  if (code === -32000) return false
-  const message = plain(str(error?.message) ?? '')
-  if (message === '') return false
-  if (code === -32601 || code === -32602) return /\btool\b/i.test(message) && UNKNOWN_TOOL_RE.test(message)
-  return UNKNOWN_TOOL_RE.test(message)
+  if (code !== undefined && code !== -32601 && code !== -32602) return false
+  return UNKNOWN_TOOL_RE.test(plain(str(error?.message) ?? ''))
+}
+
+// A lone tool may be unrelated. Some older endpoints only advertise a web-search name.
+const acceptsSearch = (tool, args) => {
+  const schema = tool.inputSchema
+  if (schema === undefined) return /^(?:web[_-]?search(?:[_-]?prime)?|search[_-]?web)\b/i.test(tool.name)
+  if (!isRecord(schema?.properties)) return false
+  const hasQuery = ['search_query', 'query'].some(key => Object.hasOwn(args, key) && Object.hasOwn(schema.properties, key))
+  return hasQuery && (schema.required === undefined || (Array.isArray(schema.required) && schema.required.every(key => Object.hasOwn(args, key))))
 }
 
 /** A text block or structured payload that is a JSON string, decoded once or twice. */
@@ -966,7 +972,7 @@ export function createAutoSearchProvider(deps, config = {}) {
       return { reason: 'answered without running a search, so it does not seem to support this one', skip: 'ignored' }
     }
     // The name the service actually registers: the preferred one, a listed tool that
-    // matches an alias, or a lone registered tool. Auth/fatal refusals abort discovery.
+    // matches an alias, or a compatible lone search tool. Auth/fatal refusals abort discovery.
     const resolveTool = async (sessionId, protocolVersion) => {
       const listed = await post(sessionId, protocolVersion, { jsonrpc: '2.0', id: 3, method: 'tools/list' })
       if (listed.reason !== undefined) {
@@ -986,7 +992,7 @@ export function createAutoSearchProvider(deps, config = {}) {
           const wanted = declared.map(normalized)
           const match = names.find(name => wanted.includes(normalized(name)))
           if (match !== undefined) return { tool: match, speculative: false }
-          if (names.length === 1) return { tool: names[0], speculative: false }
+          if (tools.length === 1 && names.length === 1 && acceptsSearch(tools[0], argumentsOf())) return { tool: names[0], speculative: false }
         }
       }
       return { tool: declared.find(name => name !== preferred), speculative: true }
@@ -1014,7 +1020,9 @@ export function createAutoSearchProvider(deps, config = {}) {
     if (left() <= 0) return { reason: 'ran out of time before sending the MCP initialized notification', timedOut: true }
     const ackBudget = Math.min(left(), Math.max(250, Math.floor(left() / 4)))
     const ack = await post(sessionId, protocolVersion, { jsonrpc: '2.0', method: 'notifications/initialized' }, ackBudget)
-    if (ack.timedOut === true || (ack.reason !== undefined && ack.final === true)) return ack
+    // A notification timeout ends this attempt, but other candidates can use the rest.
+    if (ack.timedOut === true) return left() > 0 ? { reason: ack.reason } : ack
+    if (ack.reason !== undefined && ack.final === true) return ack
     if (left() <= 0) return { reason: 'ran out of time before calling the MCP tool', timedOut: true }
 
     const first = await callTool(sessionId, protocolVersion, preferred, 2)
@@ -1031,7 +1039,8 @@ export function createAutoSearchProvider(deps, config = {}) {
     const retried = await callTool(sessionId, protocolVersion, resolved, 4)
     const retriedResult = await failedCall(retried, resolved, 4)
     if (retriedResult.result !== undefined) return finish(retriedResult.result, resolved)
-    if (retriedResult.skip === 'absent' || (discovery.speculative && retriedResult.final !== true && !credential.rejected)) {
+    const unsupported = retriedResult.unknownTool === true || retriedResult.skip === 'rejected' || retriedResult.skip === 'ignored'
+    if (retriedResult.skip === 'absent' || (discovery.speculative && unsupported)) {
       return firstResult
     }
     return retriedResult

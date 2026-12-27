@@ -448,6 +448,7 @@ test('#3893 non-tool-name errors never trigger tools/list, alias retry, or 30m e
     ['HTTP 400', () => json({ error: { message: 'bad query' } }, 400), /HTTP 400/],
     ['HTTP 415', () => json({ error: { message: 'bad media' } }, 415), /HTTP 415/],
     ['HTTP 422', () => json({ error: { message: 'unprocessable' } }, 422), /HTTP 422/],
+    ['JSON-RPC -32042', () => json({ jsonrpc: '2.0', id: 2, error: { code: -32042, message: 'unknown tool' } }), /unknown tool/],
     ['JSON-RPC -32000', () => json({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'unknown tool' } }), /unknown tool/],
     ['JSON-RPC -32602 query message', () => json({ jsonrpc: '2.0', id: 2, error: { code: -32602, message: 'the tool failed: query not found' } }), /query not found/],
     ['isError result not found', () => toolCall({ isError: true, content: [{ type: 'text', text: 'result not found' }] }), /result not found/],
@@ -536,6 +537,88 @@ test('#3893 tools/list 401 aborts discovery without retrying, and failed specula
   await assert.rejects(absentRetry.search({ query: 'q2' }), /webSearchPrime.*unknown tool/)
   assert.equal(retryCalls, 4, 'failed speculative alias retry must not install a 24h absent cooldown')
 })
+
+const unknownPrimary = id => json({ jsonrpc: '2.0', id, error: { code: -32602, message: 'unknown tool' } })
+
+for (const [label, answer, pattern, denied] of [
+  ['query error', () => json({ jsonrpc: '2.0', id: 4, result: { isError: true, content: [{ type: 'text', text: 'bad query' }] } }), /bad query/],
+  ['RPC error', () => json({ jsonrpc: '2.0', id: 4, error: { code: -32000, message: 'quota exceeded' } }), /quota exceeded/],
+  ['network failure', () => { throw new Error('disconnected') }, /disconnected/],
+  ...[429, 503, 401, 403].map(status => [String(status), () => json({}, status), new RegExp(`HTTP ${status}`), status === 401 || status === 403]),
+]) {
+  test(`#3893 speculative alias preserves ${label} and its cooldown policy`, async () => {
+    let attempts = 0
+    const { provider } = mcpHarness({
+      route: CN_CODING, keyEnv: CN_CODING.apiKeyEnv, key: 'plan-key', fallback: false,
+      answer(body) {
+        if (body.method === 'initialize') return initializeOk()
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+        if (body.method === 'tools/list') return json({}, 404)
+        if (body.params.name === 'webSearchPrime') return unknownPrimary(body.id)
+        attempts++
+        return answer()
+      },
+    })
+    await assert.rejects(provider.search({ query: 'first' }), pattern)
+    await assert.rejects(provider.search({ query: 'second' }), pattern)
+    assert.equal(attempts, denied ? 1 : 2)
+  })
+}
+
+for (const [label, tool, expected] of [
+  ['unrelated name', { name: 'get_status' }, 'web_search_prime'],
+  ['wrong input', { name: 'search_web', inputSchema: { properties: { url: {} } } }, 'web_search_prime'],
+  ['missing argument', { name: 'search_web', inputSchema: { properties: { search_query: {}, scope: {} }, required: ['scope'] } }, 'web_search_prime'],
+  ['compatible query', { name: 'lookup', inputSchema: { properties: { search_query: {} }, required: ['search_query'] } }, 'lookup'],
+]) {
+  test(`#3893 lone tool discovery checks ${label}`, async () => {
+    const { provider, calls } = mcpHarness({
+      route: CN_CODING, keyEnv: CN_CODING.apiKeyEnv, key: 'plan-key', fallback: false,
+      answer(body) {
+        if (body.method === 'initialize') return initializeOk()
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+        if (body.method === 'tools/list') return json({ jsonrpc: '2.0', id: body.id, result: { tools: [tool] } })
+        if (body.params.name === 'webSearchPrime') return unknownPrimary(body.id)
+        return mcpAnswer(JSON.stringify(body))
+      },
+    })
+    await provider.search({ query: 'glm' })
+    assert.deepEqual(calls.fetch.filter(c => c.body.method === 'tools/call').map(c => c.body.params.name), ['webSearchPrime', expected])
+  })
+}
+
+for (const phase of ['notification', 'alias']) {
+  test(`#3893 a slow ${phase} uses only its allotted native budget`, async () => {
+    const urls = []
+    const provider = createAutoSearchProvider({
+      route: () => CN_CODING,
+      resolveKey: async () => 'plan-key',
+      resolveAccountToken: async () => undefined,
+      now: () => 0, // Only a full-budget timeout should stop the next candidate.
+      fetch: async (url, init) => {
+        urls.push(url)
+        if (url === CN_MCP) return mcpAnswer(init.body)
+        const body = JSON.parse(init.body)
+        if (body.method === 'initialize') return initializeOk()
+        if (body.method === 'tools/list') return json({}, 404)
+        if (body.params?.name === 'primary') return unknownPrimary(body.id)
+        if (phase === 'alias' && body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+        return new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+      },
+    }, {
+      fallback: false, nativeTimeoutMs: 1000,
+      searchApis: [{ id: 'first', hosts: ['open.bigmodel.cn'], path: '/first', transport: 'mcp', tool: 'primary', toolAliases: ['alias'], body: { query: '$query' } }],
+    })
+    if (phase === 'notification') {
+      const result = await provider.search({ query: 'glm' })
+      assert.equal(result.sources.length, 1)
+      assert.equal(urls.at(-1), CN_MCP)
+    } else {
+      await assert.rejects(provider.search({ query: 'glm' }), /timed out.*skipped, out of time/)
+      assert.ok(!urls.includes(CN_MCP))
+    }
+  })
+}
 
 test('#3893 discovered undeclared tool name is reused and preserved across endpoint cooldown', async () => {
   let clock = 0
