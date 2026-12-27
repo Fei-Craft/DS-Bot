@@ -48,6 +48,11 @@ export function UpdateButton({ useUpdate, actions }) {
     setError('')
     void actions.installUpdate().catch(failure => setError(errText(failure)))
   }
+  const startRollback = () => {
+    if (!update?.targetVersion || typeof actions.rollbackUpdate !== 'function') return
+    setError('')
+    void actions.rollbackUpdate(update.targetVersion).catch(failure => setError(errText(failure)))
+  }
   const failDsh = reason => t('The update did not finish: {reason}', { reason })
   const startDsh = () => {
     setDshError('')
@@ -64,15 +69,21 @@ export function UpdateButton({ useUpdate, actions }) {
       onError: setDshError,
     }).finally(() => setOpeningUpdates(false))
   }
-  const label = phase === 'installing' ? t('Updating DS Bot…')
-    : dshPhase === 'installing' ? t('Updating DSH…')
-      : phase === 'installed' ? t('DS Bot {version} is installed. Restart DSH to use it.', { version: update.installed ?? update.latest })
-        : phase === 'updated' ? t('DS Bot {version} is installed.', { version: update.installed ?? update.latest })
-        : dshPhase === 'installed' ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
-          : update?.available ? t('DS Bot {version} is available', { version: update.latest })
-            : t('DSH {version} is available', { version: dsh?.verified })
+  const isRollback = phase !== 'idle' && update?.action === 'rollback'
+  const botTargetVersion = phase === 'idle' ? update?.latest : (update?.installed ?? update?.targetVersion ?? update?.latest)
   const message = error || (phase === 'failed' ? update.error : '')
-  const dshErrorText = dshError || (dshPhase === 'failed' && dsh?.error ? failDsh(dsh.error) : '')
+  const dshErrorText = dshError || (dshPhase === 'failed' && dsh?.error ? failDsh(hostText(dsh.error)) : '')
+  const label = phase === 'installing' ? (isRollback ? t('Rolling back DS Bot…') : t('Updating DS Bot…'))
+    : dshPhase === 'installing' ? t('Updating DSH…')
+      : phase === 'installed' ? t('DS Bot {version} is installed. Restart DSH to use it.', { version: botTargetVersion })
+        : phase === 'updated' ? t('DS Bot {version} is installed.', { version: botTargetVersion })
+          : dshPhase === 'installed' ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
+            : phase === 'failed' ? (isRollback
+                ? (botTargetVersion ? t('Could not roll back to {version}.', { version: botTargetVersion }) : t('Could not roll back.'))
+                : (message ? t('The update did not finish: {reason}', { reason: hostText(message) }) : t('DS Bot update')))
+              : dshPhase === 'failed' ? (dshErrorText || t('DSH update'))
+                : update?.available ? t('DS Bot {version} is available', { version: update.latest })
+                  : dsh?.verified ? t('DSH {version} is available', { version: dsh.verified }) : t('DS Bot update')
   const dshText = dshPhase === 'installed'
     ? t('Restart DSH to start using DSH {version}.', { version: dsh.installed ?? dsh.verified })
     : dsh?.available === false && dsh?.blockedBy
@@ -85,17 +96,28 @@ export function UpdateButton({ useUpdate, actions }) {
     }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
     shown && box ? h(Dialog, { variant: 'anchored', dismiss: 'none', portal: true, leaving, label: update?.available || phase !== 'idle' ? t('DS Bot update') : t('DSH update'), style: box, className: 'bt-update-pop' },
       update?.available || phase !== 'idle' ? h(Fragment, null,
-        h('div', { className: 'bt-update-title' }, phase === 'installed' || phase === 'updated' ? t('Update installed') : t('DS Bot {version}', { version: update.latest })),
+        h('div', { className: 'bt-update-title' }, (phase === 'installed' || phase === 'updated') && !isRollback ? t('Update installed') : t('DS Bot {version}', { version: botTargetVersion })),
         h('div', { className: 'bt-update-text' }, phase === 'installed'
-          ? t('Restart DSH to start using DS Bot {version}.', { version: update.installed ?? update.latest })
-          : phase === 'updated' ? t('DS Bot {version} is installed.', { version: update.installed ?? update.latest })
+          ? t('Restart DSH to start using DS Bot {version}.', { version: botTargetVersion })
+          : phase === 'updated' ? t('DS Bot {version} is installed.', { version: botTargetVersion })
             : t('You have {version}.', { version: update.current })),
-        message ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: message })) : null,
+        message ? h('div', { className: 'bt-update-error', role: 'alert' }, isRollback ? t('The rollback did not finish: {reason}', { reason: hostText(message) }) : t('The update did not finish: {reason}', { reason: hostText(message) })) : null,
         h('div', { className: 'bt-update-actions' },
           update.notesUrl ? h('a', { className: 'bt-update-notes', href: update.notesUrl, target: '_blank', rel: 'noopener noreferrer' }, t("What's new")) : null,
-          phase === 'installed' || phase === 'updated' ? null : h('button', {
-            type: 'button', className: 'bt-update-go', disabled: phase === 'installing', onClick: start,
-          }, phase === 'installing' ? t('Updating…') : phase === 'failed' ? t('Try again') : t('Update')))) : null,
+          phase === 'installed' || phase === 'updated'
+            ? null
+            : isRollback && phase === 'failed'
+              ? (update.targetVersion && typeof actions.rollbackUpdate === 'function'
+                  ? h('button', { type: 'button', className: 'bt-update-go', onClick: startRollback }, t('Try again'))
+                  : null)
+              : h('button', {
+                  type: 'button', className: 'bt-update-go', disabled: phase === 'installing', onClick: start,
+                }, phase === 'installing' ? (isRollback ? t('Rolling back…') : t('Updating…')) : phase === 'failed' ? t('Try again') : t('Update')))) : null,
+      isRollback && phase === 'failed' && update?.available && update?.latest ? h('div', { className: 'bt-update-dsh' },
+        h('div', { className: 'bt-update-title' }, t('DS Bot {version}', { version: update.latest })),
+        h('div', { className: 'bt-update-text' }, t('You have {version}.', { version: update.current })),
+        h('div', { className: 'bt-update-actions' },
+          h('button', { type: 'button', className: 'bt-update-go', onClick: start }, t('Update')))) : null,
       dshRow ? h('div', { className: 'bt-update-dsh' },
         h('div', { className: 'bt-update-title' }, t('DSH {version}', { version: dsh.verified })),
         h('div', { className: 'bt-update-text' }, dshText),

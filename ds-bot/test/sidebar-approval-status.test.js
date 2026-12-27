@@ -16,6 +16,7 @@ const { outputFiles } = await build({
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
 })
 
+let pendingEffects = null
 const react = {
   Component: class {},
   createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
@@ -23,13 +24,15 @@ const react = {
   useCallback: fn => fn,
   useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
   createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: Symbol('Fragment'),
-  useEffect() {}, useLayoutEffect() {}, useState: initial => [initial, () => {}],
+  useEffect(fn) { if (pendingEffects) pendingEffects.push(fn) }, useLayoutEffect() {}, useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
   useMemo: make => make(), useRef: current => ({ current }), useId: () => 'id',
 }
 const module = { exports: {} }
 runInNewContext(outputFiles[0].text, {
-  module, exports: module.exports, window: { innerWidth: 1280 },
-  document: { body: {}, documentElement: { hasAttribute: () => false }, querySelector: () => null },
+  module, exports: module.exports,
+  window: { innerWidth: 1280, addEventListener: () => {}, removeEventListener: () => {} },
+  document: { body: {}, documentElement: { hasAttribute: () => false }, querySelector: () => null, addEventListener: () => {}, removeEventListener: () => {} },
+  setTimeout: () => 0, clearTimeout: () => {},
   require: name => (name === 'react' ? react : name === 'react-dom' ? { createPortal: child => child } : {}),
 })
 const { TeamSidebar, HeaderPill, DetailsDrawer, waitsOf, waitLineOf } = module.exports
@@ -92,6 +95,7 @@ function renderSidebar({
   wide = true,
   actions = noopActions,
   sectionFolds,
+  update = {},
 } = {}) {
   const byId = Object.fromEntries(bots.flatMap(bot => [[bot.id, bot], ...(bot.sessionId ? [[bot.sessionId, bot]] : [])]))
   const roomsById = Object.fromEntries(rooms.flatMap(room => [[room.id, room], ...(room.sessionId ? [[room.sessionId, room]] : [])]))
@@ -115,7 +119,7 @@ function renderSidebar({
     useRegistry: pick => pick({}),
     useSessions: pick => pick(list),
     useBotCompletions: pick => pick(botCompletions),
-    useUpdate: () => ({}),
+    useUpdate: pick => (typeof pick === 'function' ? pick(update) : update),
     useSessionStatus: pick => pick(statusMap),
     useSessionRetainInfo: (id, pick) => pick(id === activeSession ? { retainedBy: { mainView: 1 } } : {}),
     useActivity: pick => pick(activity),
@@ -958,4 +962,53 @@ test('the row keeps the engine badge next to the name and puts the role tag afte
   const [name] = walk(row, node => classes(node).includes('bt-row-name'))
   const order = walk(name, node => ['bt-row-title', 'bt-agent-badge', 'bt-tag'].some(cls => classes(node).includes(cls))).map(node => node.props.className)
   assert.deepEqual(order, ['bt-row-title', 'bt-agent-badge', 'bt-tag'])
+})
+
+test('UpdateButton aria-label and title reflect failed rollback or failed update instead of falling back to undefined DSH version', async () => {
+  pendingEffects = []
+  try {
+    renderSidebar({ update: { available: true, phase: 'idle' } })
+    for (const fn of pendingEffects) fn()
+  } finally {
+    pendingEffects = null
+  }
+  await new Promise(resolve => setImmediate(resolve))
+
+  const buttonFor = (update) => walk(
+    renderSidebar({ update }),
+    node => node.type === 'button' && classes(node).includes('bt-update'),
+  )[0]
+
+  const rollbackFailed = buttonFor({
+    source: 'registry',
+    current: '0.4.14',
+    available: false,
+    phase: 'failed',
+    action: 'rollback',
+    targetVersion: '0.4.6',
+    error: 'network error',
+  })
+  assert.ok(rollbackFailed)
+  assert.equal(rollbackFailed.props['aria-label'], 'Could not roll back to 0.4.6.')
+  assert.equal(rollbackFailed.props.title, 'Could not roll back to 0.4.6.')
+
+  const rollbackFailedNoTarget = buttonFor({
+    source: 'registry',
+    current: '0.4.14',
+    available: false,
+    phase: 'failed',
+    action: 'rollback',
+    error: 'network error',
+  })
+  assert.equal(rollbackFailedNoTarget.props['aria-label'], 'Could not roll back.')
+
+  const updateFailed = buttonFor({
+    source: 'registry',
+    current: '0.4.14',
+    available: false,
+    phase: 'failed',
+    error: 'network timeout',
+  })
+  assert.equal(updateFailed.props['aria-label'], 'The update did not finish: network timeout')
+  assert.equal(updateFailed.props.title, 'The update did not finish: network timeout')
 })
