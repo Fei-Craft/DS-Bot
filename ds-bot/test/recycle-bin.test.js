@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -23,7 +23,7 @@ function assertShellOutput(plugin, value) {
   assert.deepEqual(validateJsonSchemaValue(schema, value), [])
 }
 
-function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false, extraDirsOfSession, readSessionHeader, resolveAgent, isLocalAgentSession, platform, guarded, pastOwners, state } = {}) {
+function harness({ enabled = true, bot = true, extras = [], home, sessionFolder, approval, sandboxPolicy, readOnly, inScheduledCheck, outcome = 'allowed-once', localAgent = false, extraDirsOfSession, readSessionHeader, resolveAgent, isLocalAgentSession, platform, guarded, pastOwners, taskOwners, state } = {}) {
   if (home === undefined) home = mkdtempSync(join(tmpdir(), 'ds-bot-trash-'))
   const workspace = join(home, 'workspace')
   mkdirSync(workspace, { recursive: true })
@@ -45,6 +45,7 @@ function harness({ enabled = true, bot = true, extras = [], home, sessionFolder,
     home,
     guarded,
     pastOwners,
+    ...(taskOwners !== undefined ? { taskOwners } : {}),
     state,
     isBotSession: id => bot === true && id === 'sess',
     isLocalAgentSession: isLocalAgentSession ?? (() => localAgent === true),
@@ -2794,7 +2795,8 @@ test('leaf-only replacement recovery preserves a newer save created after the ab
     }
   }
 
-  // 3) Directory restore uses atomic mkdir and refuses to overwrite a competing entry.
+  // 3) Replaced directory fails closed without multi-step reconstruction, leaving
+  // the entire intact directory in trash and never touching a competing entry.
   {
     const env = harness()
     t.after(env.stop)
@@ -2804,42 +2806,278 @@ test('leaf-only replacement recovery preserves a newer save created after the ab
     const realRename = fs.rename
     const realMkdir = fs.mkdir
     let replaced = false
-    let racedC = false
+    let attemptedRestoreMkdir = false
     const renameMock = t.mock.method(fs, 'rename', async (src, dest) => {
       if (!replaced && String(src).endsWith('box')) {
         replaced = true
         const oldBox = join(env.workspace, 'box.old')
         const newBox = join(env.workspace, 'box.new')
-        mkdirSync(newBox)
+        mkdirSync(join(newBox, 'nested'), { recursive: true })
         writeFileSync(join(newBox, 'item.txt'), 'dir B')
+        writeFileSync(join(newBox, 'nested', 'child.txt'), 'nested B')
         await realRename(dir, oldBox)
         await realRename(newBox, dir)
       }
       return realRename(src, dest)
     })
     const mkdirMock = t.mock.method(fs, 'mkdir', async (target, opts) => {
-      if (!racedC && String(target).endsWith('box')) {
-        racedC = true
-        writeFileSync(dir, 'competing file C')
-      }
+      if (String(target) === dir) attemptedRestoreMkdir = true
       return realMkdir(target, opts)
     })
     syncBuiltinESMExports()
     try {
       const res = await env.run(execOf('bash', env.workspace, { command: 'rm -rf box' }), async () => assert.fail('delegated'))
       assert.equal(res.isError, true)
-      assert.equal(racedC, true)
+      assert.equal(attemptedRestoreMkdir, false, 'directory recovery must not reconstruct via mkdir in workspace')
       assert.match(res.error.message, /preserved payload at/)
-      assert.equal(readFileSync(dir, 'utf8'), 'competing file C', 'competing entry must survive dir recovery unchanged')
+      assert.equal(existsSync(dir), false)
       const payloads = trashPayloads(env.home)
-      assert.equal(payloads.length, 1, 'trash directory payload B must be preserved')
+      assert.equal(payloads.length, 1, 'entire directory payload B must stay intact in trash')
       assert.equal(readFileSync(join(payloads[0].path, 'item.txt'), 'utf8'), 'dir B')
+      assert.equal(readFileSync(join(payloads[0].path, 'nested', 'child.txt'), 'utf8'), 'nested B')
       assert.ok(res.error.message.includes(payloads[0].path))
     } finally {
       mkdirMock.mock.restore()
       renameMock.mock.restore()
       syncBuiltinESMExports()
     }
+  }
+})
+
+test('bash unquoted heredoc matches raw delimiter before backslash-newline continuations', () => {
+  const bypass = [
+    'cat <<EOF > a.txt',
+    'foo \\',
+    'EOF',
+    'rm secret.txt',
+    'cat <<EOF > b.txt',
+    'bar',
+    'EOF',
+  ].join('\n')
+  assert.equal(classifyCommand(bypass).action, 'refuse')
+
+  const stripTabBypass = [
+    'cat <<-EOF > a.txt',
+    '\tfoo \\',
+    '\tEOF',
+    'rm secret.txt',
+  ].join('\n')
+  assert.equal(classifyCommand(stripTabBypass).action, 'refuse')
+
+  const subshellBypass = [
+    'echo "$(cat <<EOF',
+    'foo \\',
+    'EOF',
+    'rm secret.txt)"',
+  ].join('\n')
+  assert.equal(classifyCommand(subshellBypass).action, 'refuse')
+
+  // Unquoted heredoc bodies still expand backslash-newline continuations for $(...).
+  assert.equal(classifyCommand('cat <<EOF\n$\\\n(rm secret.txt)\nEOF').action, 'refuse')
+  assert.equal(classifyCommand('cat <<EOF\n\\\\\n$(rm secret.txt)\nEOF').action, 'refuse')
+  // Plain unquoted heredoc with trailing backslash before EOF has no delete.
+  assert.equal(classifyCommand('cat <<EOF\nfoo \\\nEOF').action, 'passthrough')
+})
+
+test('PowerShell here-strings parse single/double-quoted forms without quote desync', () => {
+  const singleBypass = [
+    "Write-Output @'",
+    'hello',
+    "'@",
+    'Remove-Item secret.txt',
+    "Write-Output 'ok'",
+  ].join('\n')
+  assert.equal(classifyCommand(singleBypass, { tool: 'pwsh' }).action, 'refuse')
+
+  const assignBypass = [
+    "$s=@'",
+    'hello',
+    "'@",
+    'Remove-Item secret.txt',
+  ].join('\n')
+  assert.equal(classifyCommand(assignBypass, { tool: 'pwsh' }).action, 'refuse')
+
+  const sameLineSemi = "Write-Output @'\nhello\n'@; Remove-Item secret.txt"
+  assert.equal(classifyCommand(sameLineSemi, { tool: 'pwsh' }).action, 'refuse')
+
+  const doubleBypass = [
+    'Write-Output @"',
+    'hello',
+    '"@',
+    'Remove-Item secret.txt',
+    'Write-Output "ok"',
+  ].join('\n')
+  assert.equal(classifyCommand(doubleBypass, { tool: 'pwsh' }).action, 'refuse')
+
+  const doubleSub = 'Write-Output @"\nhello $(Remove-Item secret.txt)\n"@'
+  assert.equal(classifyCommand(doubleSub, { tool: 'pwsh' }).action, 'refuse')
+  assert.match(classifyCommand(doubleSub, { tool: 'pwsh' }).reason, /command substitution contains a delete/)
+
+  // Unterminated here-strings fail closed.
+  assert.equal(classifyCommand("Write-Output @'\nhello\n", { tool: 'pwsh' }).action, 'refuse')
+  assert.equal(classifyCommand('Write-Output @"\nhello\n', { tool: 'pwsh' }).action, 'refuse')
+  assert.equal(classifyCommand("Write-Output @'\n  '@\nRemove-Item secret.txt", { tool: 'pwsh' }).action, 'refuse')
+
+  // Here-string inside $(...) containing ) does not close the outer subexpression prematurely.
+  const nestedInSub = 'Write-Output "$(Write-Output @\'\n)\n\'@; Remove-Item secret.txt)"'
+  assert.equal(classifyCommand(nestedInSub, { tool: 'pwsh' }).action, 'refuse')
+
+  // Safe here-strings pass through, including literal $(...) inside single-quoted @'...'@.
+  assert.equal(classifyCommand("Write-Output @'\nhello\n'@", { tool: 'pwsh' }).action, 'passthrough')
+  assert.equal(classifyCommand("Write-Output @'\n$(Remove-Item secret.txt)\n'@", { tool: 'pwsh' }).action, 'passthrough')
+  assert.equal(classifyCommand('Write-Output @"\nhello $(Write-Output ok)\n"@', { tool: 'pwsh' }).action, 'passthrough')
+  assert.equal(classifyCommand("Write-Output @'\n'@", { tool: 'pwsh' }).action, 'passthrough')
+})
+
+test('nested powershell positional command and pwsh positional script operands are classified safely', () => {
+  const posCmd = classifyCommand('powershell "Remove-Item secret.txt"')
+  assert.equal(posCmd.action, 'trash')
+  assert.deepEqual(posCmd.ops[0].paths, ['secret.txt'])
+
+  const posNoProfile = classifyCommand('powershell -NoProfile rm secret.txt')
+  assert.equal(posNoProfile.action, 'trash')
+  assert.deepEqual(posNoProfile.ops[0].paths, ['secret.txt'])
+
+  const posDeletePs1 = classifyCommand('powershell "Remove-Item foo.ps1"')
+  assert.equal(posDeletePs1.action, 'trash')
+  assert.deepEqual(posDeletePs1.ops[0].paths, ['foo.ps1'])
+
+  assert.equal(classifyCommand('powershell "Write-Output hi; Remove-Item secret.txt"').action, 'refuse')
+  assert.equal(classifyCommand('powershell Write-Output hello').action, 'passthrough')
+
+  for (const scriptCmd of ['powershell ./delete.ps1', 'powershell -NoProfile script.ps1', 'pwsh script.ps1', 'pwsh -NoProfile ./delete.ps1']) {
+    assert.equal(classifyCommand(scriptCmd).action, 'refuse', scriptCmd)
+  }
+})
+
+test('background task sessions in rt.taskOwners receive recycle-bin prompt, interception, and task-scoped extraDirs', async t => {
+  const chatExtra = mkdtempSync(join(tmpdir(), 'ds-bot-rb-chat-extra-'))
+  const taskExtra = mkdtempSync(join(tmpdir(), 'ds-bot-rb-task-extra-'))
+  const seenExtraSessionIds = []
+  const env = harness({
+    taskOwners: new Map([['task-sess', { botId: 'bot-1', taskId: 't1', roomId: 'room-1' }]]),
+    extraDirsOfSession: (id) => {
+      seenExtraSessionIds.push(id)
+      return id === 'task-sess' ? [taskExtra] : [chatExtra]
+    },
+  })
+  t.after(() => {
+    env.stop()
+    rmSync(chatExtra, { recursive: true, force: true })
+    rmSync(taskExtra, { recursive: true, force: true })
+  })
+
+  // Prompt applies to the task session and direct subagents of the task session.
+  const promptSection = env.sections[0]
+  assert.match(promptSection.text({ agent: { id: 'task-sess', session: { id: 'task-sess' } } }), /Recycle bin/)
+  assert.match(promptSection.text({
+    agent: { id: 'sub-task', session: { id: 'sub-task', header: { origin: 'subagent', parentSession: 'task-sess' } } },
+  }), /Recycle bin/)
+
+  // Task session delete inside workspace is intercepted even without being in isBotSession.
+  const workFile = join(env.workspace, 'task-note.txt')
+  writeFileSync(workFile, 'from task')
+  const workRes = await env.run({
+    name: 'bash',
+    arguments: { command: 'rm task-note.txt' },
+    agent: { id: 'task-sess', session: { id: 'task-sess', header: { cwd: env.workspace } } },
+  }, async () => assert.fail('task delete was delegated'))
+  assert.equal(workRes.isError, false, workRes.error?.message)
+  assert.equal(existsSync(workFile), false)
+
+  // Group task session whose header points to parent chat 'sess' still resolves
+  // extraDirs via 'task-sess' (not 'sess'), blocking access to chat-only extra dirs.
+  const chatFile = join(chatExtra, 'private.txt')
+  writeFileSync(chatFile, 'stay')
+  const blocked = await env.run({
+    name: 'bash',
+    arguments: { command: `rm "${chatFile}"` },
+    agent: {
+      id: 'task-sess',
+      session: { id: 'task-sess', header: { cwd: env.workspace, origin: 'subagent', parentSession: 'sess' } },
+    },
+  }, async () => assert.fail('chat-extra delete was delegated'))
+  assert.equal(blocked.isError, true)
+  assert.match(blocked.error.message, /outside the working folders/)
+  assert.equal(existsSync(chatFile), true)
+  assert.ok(seenExtraSessionIds.every(id => id === 'task-sess'), `expected task-sess only, saw ${seenExtraSessionIds.join(',')}`)
+})
+
+test('apply_patch rollback restores a Windows NTFS junction without elevation', async t => {
+  if (process.platform !== 'win32') return
+  const env = harness()
+  t.after(env.stop)
+  const targetDir = join(env.workspace, 'real-dir')
+  const junction = join(env.workspace, 'dir-link')
+  mkdirSync(targetDir)
+  writeFileSync(join(targetDir, 'keep.txt'), 'stay')
+  symlinkSync(targetDir, junction, 'junction')
+
+  const input = '*** Begin Patch\n*** Delete File: dir-link\n*** Delete File: dir-link\n*** End Patch'
+  const res = await env.run(execOf('apply_patch', env.workspace, { input }), async () => assert.fail('delegated'))
+  assert.equal(res.isError, true)
+  assert.doesNotMatch(res.error.message, /could not be restored safely/)
+  assert.equal(lstatSync(junction).isSymbolicLink(), true, 'junction must be restored as a link')
+  assert.equal(readFileSync(join(junction, 'keep.txt'), 'utf8'), 'stay')
+  assert.equal(realpathSync(junction), realpathSync(targetDir))
+  assert.deepEqual(trashPayloads(env.home), [])
+
+  // Dangling junction also rolls back cleanly without EPERM.
+  const danglingTarget = join(env.workspace, 'gone-dir')
+  const danglingJunction = join(env.workspace, 'dangling-link')
+  mkdirSync(danglingTarget)
+  symlinkSync(danglingTarget, danglingJunction, 'junction')
+  rmSync(danglingTarget, { recursive: true, force: true })
+  const input2 = '*** Begin Patch\n*** Delete File: dangling-link\n*** Delete File: dangling-link\n*** End Patch'
+  const res2 = await env.run(execOf('apply_patch', env.workspace, { input: input2 }), async () => assert.fail('delegated'))
+  assert.equal(res2.isError, true)
+  assert.doesNotMatch(res2.error.message, /could not be restored safely/)
+  assert.equal(lstatSync(danglingJunction).isSymbolicLink(), true)
+  assert.equal(readlinkSync(danglingJunction).toLowerCase(), realpathSync(env.workspace).toLowerCase() + '\\gone-dir')
+  assert.deepEqual(trashPayloads(env.home), [])
+})
+
+test('multi-target apply_patch refuses before moving an unreadable foreign-owned file on POSIX', async t => {
+  const env = harness({ platform: 'linux' })
+  t.after(env.stop)
+  const a = join(env.workspace, 'foreign.txt')
+  const b = join(env.workspace, 'other.txt')
+  writeFileSync(a, 'secret')
+  writeFileSync(b, 'other')
+
+  const realLstat = fs.lstat
+  const realAccess = fs.access
+  const origGeteuid = process.geteuid
+  const hadGeteuid = Object.prototype.hasOwnProperty.call(process, 'geteuid')
+  Object.defineProperty(process, 'geteuid', { value: () => 1000, configurable: true, writable: true })
+  const lstatMock = t.mock.method(fs, 'lstat', async (target, ...rest) => {
+    const info = await realLstat(target, ...rest)
+    if (String(target) === realpathSync(a)) {
+      return Object.assign(Object.create(Object.getPrototypeOf(info)), info, { uid: 2000 })
+    }
+    return info
+  })
+  const accessMock = t.mock.method(fs, 'access', async (target, mode) => {
+    if (String(target) === realpathSync(a)) {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+    }
+    return realAccess(target, mode)
+  })
+  syncBuiltinESMExports()
+  try {
+    const input = '*** Begin Patch\n*** Delete File: foreign.txt\n*** Delete File: other.txt\n*** End Patch'
+    const res = await env.run(execOf('apply_patch', env.workspace, { input }), async () => assert.fail('delegated'))
+    assert.equal(res.isError, true)
+    assert.match(res.error.message, /cannot safely roll back/)
+    assert.equal(existsSync(a), true, 'foreign file must not be moved')
+    assert.equal(existsSync(b), true, 'second file must not be moved')
+    assert.deepEqual(trashPayloads(env.home), [])
+  } finally {
+    accessMock.mock.restore()
+    lstatMock.mock.restore()
+    syncBuiltinESMExports()
+    if (hadGeteuid) Object.defineProperty(process, 'geteuid', { value: origGeteuid, configurable: true, writable: true })
+    else delete process.geteuid
   }
 })
 

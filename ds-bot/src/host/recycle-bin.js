@@ -4,11 +4,13 @@
 // path inside the Session's working folder or its extra folders. Anything
 // outside stays put, and a delete whose paths cannot be read literally is
 // refused instead of being handed to the real tool.
+import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { copyFile, cp, link, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { access, copyFile, cp, link, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { constants } from 'node:os'
+import { promisify } from 'node:util'
 import { expandHome, within } from './folders.js'
 import { processTerminalInput } from './privacy.js'
 import { sameRealEntry } from './safe-file.js'
@@ -268,25 +270,146 @@ function readHeredocDelimiter(command, start) {
   return { delimiter, quoted, end }
 }
 
-function readHeredocBody(command, start, { delimiter, quoted, stripTabs }) {
+// POSIX/GNU Bash checks each raw physical line (after optional leading-tab
+// stripping for <<-) against the delimiter BEFORE expanding backslash-newline
+// continuations in an unquoted body. Merging `\`-newline here would swallow
+// the closing delimiter and hide commands that follow it.
+function readHeredocBody(command, start, { delimiter, stripTabs }) {
   let text = ''
-  let line = ''
   let end = start
   while (end < command.length) {
     const newline = command.indexOf('\n', end)
     const lineEnd = newline === -1 ? command.length : newline
-    line += command.slice(end, lineEnd).replace(/\r$/, '')
+    let line = command.slice(end, lineEnd).replace(/\r$/, '')
     end = newline === -1 ? command.length : newline + 1
-    if (!quoted && newline !== -1 && /(?<!\\)(?:\\\\)*\\$/.test(line)) {
-      line = line.slice(0, -1)
-      continue
-    }
     if (stripTabs) line = line.replace(/^\t+/, '')
     if (line === delimiter) return { text, end, open: false }
     text += line + '\n'
-    line = ''
   }
   return { text, end, open: true }
+}
+
+// Collapse unescaped backslash-newline continuations in an unquoted heredoc
+// body while keeping escaped pairs (`\\`, `\$`, `\``) intact so `\\` followed
+// by a newline is not treated as a continuation and `$\\\n(cmd)` still expands.
+function unfoldHeredocContinuations(text) {
+  let out = ''
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\\') {
+      const next = text[i + 1]
+      if (next === '\n') { i += 1; continue }
+      if (next === '\r' && text[i + 2] === '\n') { i += 2; continue }
+      if (next !== undefined) { out += '\\' + next; i += 1; continue }
+    }
+    out += text[i]
+  }
+  return out
+}
+
+// PowerShell here-strings: `@'` / `@"` followed only by optional horizontal
+// whitespace and a newline, terminated by `'` / `"` + `@` at column 0 of a
+// later line. Double-quoted `@"..."@` evaluates `$(...)` subexpressions and
+// backtick escapes; single-quoted `@'...'@` is completely verbatim.
+function readPowerShellHereString(text, start) {
+  const quoteChar = text[start + 1]
+  if (text[start] !== '@' || (quoteChar !== "'" && quoteChar !== '"')) return undefined
+  let pos = start + 2
+  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) pos += 1
+  if (text[pos] === '\r') {
+    pos += text[pos + 1] === '\n' ? 2 : 1
+  } else if (text[pos] === '\n') {
+    pos += 1
+  } else {
+    return undefined
+  }
+  const commands = []
+  let body = ''
+  let opaque = false
+  let whitespaceEscape = false
+  if (quoteChar === "'") {
+    while (pos < text.length) {
+      if (text[pos] === "'" && text[pos + 1] === '@') {
+        return {
+          end: pos + 1,
+          open: false,
+          text: body.endsWith('\n') ? body.slice(0, -1) : body,
+          commands,
+          opaque,
+          whitespaceEscape,
+        }
+      }
+      const nl = text.indexOf('\n', pos)
+      const cr = text.indexOf('\r', pos)
+      let lineBreak = -1
+      if (nl !== -1 && cr !== -1) lineBreak = Math.min(nl, cr)
+      else lineBreak = nl !== -1 ? nl : cr
+      if (lineBreak === -1) {
+        body += text.slice(pos)
+        return { end: text.length - 1, open: true, text: body, commands, opaque, whitespaceEscape }
+      }
+      body += text.slice(pos, lineBreak) + '\n'
+      pos = text[lineBreak] === '\r' && text[lineBreak + 1] === '\n' ? lineBreak + 2 : lineBreak + 1
+    }
+    return { end: text.length - 1, open: true, text: body, commands, opaque, whitespaceEscape }
+  }
+  let atLineStart = true
+  for (; pos < text.length; pos += 1) {
+    if (atLineStart && text[pos] === '"' && text[pos + 1] === '@') {
+      return {
+        end: pos + 1,
+        open: false,
+        text: body.endsWith('\n') ? body.slice(0, -1) : body,
+        commands,
+        opaque,
+        whitespaceEscape,
+      }
+    }
+    atLineStart = false
+    const ch = text[pos]
+    if (ch === '\r') {
+      if (text[pos + 1] === '\n') pos += 1
+      body += '\n'
+      atLineStart = true
+      continue
+    }
+    if (ch === '\n') {
+      body += '\n'
+      atLineStart = true
+      continue
+    }
+    if (ch === '`') {
+      const next = text[pos + 1]
+      if (next === undefined) {
+        body += ch
+        continue
+      }
+      if (next === '\r' || next === '\n') {
+        if (next === '\r' && text[pos + 2] === '\n') pos += 2
+        else pos += 1
+        body += '\n'
+        atLineStart = true
+        continue
+      }
+      if (/[nrt]/.test(next)) whitespaceEscape = true
+      else if (/[0abefuv]/.test(next)) opaque = true
+      body += next
+      pos += 1
+      continue
+    }
+    if (ch === '$' && text[pos + 1] === '(') {
+      const subEnd = substitutionEnd(text, pos, { windows: true, powershell: true })
+      if (subEnd === -1 || subEnd <= pos) {
+        body += text.slice(pos)
+        return { end: text.length - 1, open: true, text: body, commands, opaque, whitespaceEscape }
+      }
+      commands.push(text.slice(pos + 2, subEnd))
+      body += text.slice(pos, subEnd + 1)
+      pos = subEnd
+      continue
+    }
+    body += ch
+  }
+  return { end: text.length - 1, open: true, text: body, commands, opaque, whitespaceEscape }
 }
 
 // POSIX backtick substitution unescapes `\\`, `\``, `\$`, backslash-newline,
@@ -662,6 +785,23 @@ function scanCommand(command, tool = 'bash') {
       tokenBraceText += '\0'
       i += 1
       continue
+    }
+    if (powershell && char === '@' && (command[i + 1] === "'" || command[i + 1] === '"')
+      && ((token === '' && !tokenQuoted) || /[=,[:+(]$/.test(token))) {
+      const hereString = readPowerShellHereString(command, i)
+      if (hereString !== undefined) {
+        tokenQuoted = true
+        tokenQuoteAt ??= token.length
+        tokenBraceText += '\0'
+        if (command[i + 1] === '"') tokenSingleQuoted = false
+        token += hereString.text
+        tokenCommands.push(...hereString.commands)
+        if (hereString.open) tokenOpen = true
+        if (hereString.opaque) tokenOpaque = true
+        if (hereString.whitespaceEscape) tokenWhitespaceEscape = true
+        i = hereString.end
+        continue
+      }
     }
     if (char === "'" && (tool === 'cmd' || (powershell && token !== '' && !tokenQuoted))) {
       token += char
@@ -1039,7 +1179,17 @@ function nestedScriptSource(name, rest, outerTool) {
       const token = rest[i]
       const colon = token.text.indexOf(':')
       const flag = (colon < 0 ? token.text : token.text.slice(0, colon)).toLowerCase()
-      if (flag === '-' || !flag.startsWith('-')) return { stdin: stdinScriptOperand(token), process: token.process }
+      if (flag === '-' || !flag.startsWith('-')) {
+        if (flag === '-' || stdinScriptOperand(token) || token.process) {
+          return { stdin: stdinScriptOperand(token), process: token.process }
+        }
+        // Windows PowerShell 5.1 executes positional arguments as -Command (and
+        // runs a bare .ps1 path directly); pwsh 7+ defaults positional args to -File.
+        if (name === 'powershell' && !/^\S+\.ps1$/i.test(token.text)) {
+          return { token: joinedScript(rest.slice(i)) }
+        }
+        return { problem: 'an encoded command or script file could not be checked, so it was not run' }
+      }
       if (flag === '-ec' || (flag !== '-' && ('-encodedcommand'.startsWith(flag) || '-file'.startsWith(flag)))) {
         return { problem: 'an encoded command or script file could not be checked, so it was not run' }
       }
@@ -1823,6 +1973,16 @@ function substitutionEnd(text, start, { windows, powershell }) {
       wordComplex = true
       continue
     }
+    if (powershell && char === '@' && (text[i + 1] === "'" || text[i + 1] === '"')
+      && ((word === '' && !wordComplex) || /[=,[:+(]$/.test(word))) {
+      const hereString = readPowerShellHereString(text, i)
+      if (hereString !== undefined) {
+        if (hereString.open) return -1
+        wordComplex = true
+        i = hereString.end
+        continue
+      }
+    }
     if (char === '"' || char === "'") { quote = char; wordComplex = true; continue }
     if ((windows ? /\s/ : SHELL_WHITE).test(char)) {
       if (finishWord() === -1) return -1
@@ -1923,10 +2083,11 @@ function segmentParts(segment) {
 function refuseHeredocExpansion(heredoc, tool, depth) {
   if (heredoc.open) return refuse('a here-document was not closed, so it was not run')
   if (heredoc.quoted) return undefined
+  const expanded = unfoldHeredocContinuations(heredoc.text)
   const into = { commands: [], open: false, opaque: false, substitution: true }
-  for (let i = 0; i < heredoc.text.length; i += 1) {
-    if (heredoc.text[i] === '\\' && /[\\$`]/.test(heredoc.text[i + 1] ?? '')) { i += 1; continue }
-    const end = absorbInto(heredoc.text, i, { windows: false, inDoubleQuote: true }, into)
+  for (let i = 0; i < expanded.length; i += 1) {
+    if (expanded[i] === '\\' && /[\\$`]/.test(expanded[i + 1] ?? '')) { i += 1; continue }
+    const end = absorbInto(expanded, i, { windows: false, inDoubleQuote: true }, into)
     if (end === -1) break
     if (end !== null) i = end
   }
@@ -2335,7 +2496,7 @@ function sessionIds(exec) {
 }
 
 function ownsBot(rt, id) {
-  return typeof id === 'string' && id !== '' && rt.isBotSession?.(id) === true
+  return typeof id === 'string' && id !== '' && (rt.isBotSession?.(id) === true || rt.taskOwners?.has(id) === true)
 }
 
 async function sessionHeader(rt, sessionId) {
@@ -2937,7 +3098,40 @@ function movedAncestor(from, placed) {
   return placed.some(dir => path !== dir && within(path, dir))
 }
 
+// On POSIX, no-clobber rollback uses link() or COPYFILE_EXCL copyFile().
+// Under Linux fs.protected_hardlinks=1, link() fails with EPERM on files owned
+// by another user, and copyFile() fails with EACCES when the file is unreadable
+// (likewise on cross-device moves of any unreadable file). Verify rollbackability
+// before moving any entry in a multi-target apply_patch batch so rollback cannot
+// strand files in trash.
+async function assertBatchRollbackable(targets, context) {
+  const platform = context.platform ?? process.platform
+  if (platform === 'win32') return
+  const realTargets = targets.filter(target => target.missing !== true && target.skipped !== true && target.to === undefined)
+  if (realTargets.length <= 1) return
+  const euid = typeof process.geteuid === 'function' ? process.geteuid() : undefined
+  const trashStat = context.trashRoot !== undefined
+    ? await lstat(context.trashRoot).catch(() => lstat(dirname(context.trashRoot)).catch(() => undefined))
+    : undefined
+  const trashDev = typeof trashStat?.dev === 'number' ? trashStat.dev : undefined
+  const checked = new Set()
+  for (const target of realTargets) {
+    if (checked.has(target.entry)) continue
+    checked.add(target.entry)
+    const info = await lstat(target.entry).catch(() => undefined)
+    if (!info?.isFile?.()) continue
+    const foreignOwned = typeof euid === 'number' && typeof info.uid === 'number' && info.uid !== euid
+    const crossDevice = trashDev !== undefined && typeof info.dev === 'number' && info.dev !== trashDev
+    if (!foreignOwned && !crossDevice) continue
+    const readable = await access(target.entry, fsConstants.R_OK).then(() => true, () => false)
+    if (!readable) {
+      throw new Error(`cannot safely roll back ${target.from}: file is not readable and cannot be hard-linked back, so nothing was moved`)
+    }
+  }
+}
+
 async function commitTargets(targets, context) {
+  if (context.tool === 'apply_patch') await assertBatchRollbackable(targets, context)
   const moved = []
   const placed = []
   for (const target of targets) {
@@ -2978,18 +3172,55 @@ function reportMoved(moved) {
 }
 
 const LINK_FALLBACK_CODES = new Set(['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS', 'EMLINK'])
+const execFileAsync = promisify(execFile)
+
+// Distinguish an NTFS directory junction (IO_REPARSE_TAG_MOUNT_POINT,
+// 0xa0000003) from a regular Windows symlink (IO_REPARSE_TAG_SYMLINK,
+// 0xa000000c) so rollback restores junctions with type 'junction' (working
+// without elevation and preserving junction semantics) without turning a
+// regular symlink into a junction.
+async function windowsLinkType(src, linkTarget) {
+  try {
+    const { stdout } = await execFileAsync('fsutil', ['reparsepoint', 'query', src], {
+      windowsHide: true,
+      timeout: 3000,
+    })
+    if (/0xa0000003/i.test(stdout)) return 'junction'
+    if (/0xa000000c/i.test(stdout)) return undefined
+  } catch {
+    // Fall through when fsutil is unavailable.
+  }
+  if (isAbsolute(linkTarget)) {
+    const targetInfo = await stat(src).catch(() => undefined)
+    if (targetInfo?.isDirectory?.() === true) return 'junction-fallback'
+  }
+  return undefined
+}
 
 // Place a trash entry back at dst with kernel-enforced no-clobber semantics so
 // a concurrent save arriving after the absence check can never be overwritten.
 // Returns false (leaving src intact in trash) whenever atomic no-clobber fails.
-async function restoreEntryNoClobber(src, dst) {
+async function restoreEntryNoClobber(src, dst, platform = process.platform) {
   const info = await lstat(src).catch(() => undefined)
   if (info === undefined) return false
   if (info.isSymbolicLink()) {
     const linkTarget = await readlink(src).catch(() => undefined)
     if (linkTarget === undefined) return false
+    const linkType = platform === 'win32' ? await windowsLinkType(src, linkTarget) : undefined
     try {
-      await symlink(linkTarget, dst)
+      if (linkType === 'junction') {
+        await symlink(linkTarget, dst, 'junction')
+      } else {
+        try {
+          await symlink(linkTarget, dst)
+        } catch (error) {
+          if (linkType === 'junction-fallback' && error?.code === 'EPERM') {
+            await symlink(linkTarget, dst, 'junction')
+          } else {
+            throw error
+          }
+        }
+      }
     } catch {
       return false
     }
@@ -3018,29 +3249,10 @@ async function restoreEntryNoClobber(src, dst) {
     }
     return true
   }
-  if (info.isDirectory()) {
-    try {
-      await mkdir(dst)
-    } catch {
-      return false
-    }
-    let names
-    try {
-      names = await readdir(src)
-    } catch {
-      return false
-    }
-    for (const name of names) {
-      if (!(await restoreEntryNoClobber(join(src, name), join(dst, name)))) return false
-    }
-    try {
-      await rm(src, { recursive: true })
-    } catch {
-      return false
-    }
-    return true
-  }
-  // Special files (FIFOs, sockets, devices) lack a portable atomic no-clobber restore.
+  // Directories and special files lack a portable atomic no-clobber restore in
+  // node:fs (multi-step mkdir + child copy would race against a symlink swap on
+  // dst, split contents on partial failure, and drop mode/setgid/ownership).
+  // Fail closed and leave the entire payload intact in trash.
   return false
 }
 
@@ -3112,7 +3324,7 @@ async function restoreFile(item, context) {
     // atomic no-clobber placement so concurrent saves can never be overwritten.
     const existing = await lstat(targetPath).catch(error => error?.code === 'ENOENT' ? undefined : null)
     if (existing !== undefined) return false
-    if (!(await restoreEntryNoClobber(to, targetPath))) return false
+    if (!(await restoreEntryNoClobber(to, targetPath, platform))) return false
     const trashDir = dirname(dirname(to))
     if (resolve(dirname(trashDir)) === resolve(realTrash)) {
       await rm(trashDir, { recursive: true, force: true }).catch(() => {})

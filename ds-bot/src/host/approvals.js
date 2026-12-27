@@ -15,6 +15,7 @@ import {
   reviewError,
   reviewSessionIds,
   reverifyInspections,
+  shellCommandOf,
   REVIEW_TIMEOUT_MS,
 } from './approval-review.js'
 import { isFileTool, resolveFileTargets } from './native-targets.js'
@@ -94,7 +95,8 @@ async function nativeEvidence(ctx, exec) {
   if (args.workdir !== undefined && typeof args.workdir !== 'string') return evidence
   // Match the native tools' relative override, then let the execution backend resolve it.
   const workdir = args.workdir === undefined ? sessionCwd : isAbsolute(args.workdir) ? args.workdir : `${sessionCwd}${sep}${args.workdir}`
-  const spec = shell.resolve({ command: args.command, workdir })
+  const command = shellCommandOf(exec.name, args)
+  const spec = shell.resolve({ command, workdir })
   if (typeof spec.workdir !== 'string' || !isAbsolute(spec.workdir)) return evidence
   const target = await fs.resolve(spec.workdir, { signal: exec.signal })
   if ((await fs.stat(target, exec.signal))?.type !== 'directory') return evidence
@@ -107,7 +109,7 @@ async function nativeEvidence(ctx, exec) {
   // missing target or anything but a plain file or directory stays unbound,
   // and the shape of the result is what the drift re-check compares.
   try {
-    const operand = extractDiagnosticOperand(args.command)
+    const operand = extractDiagnosticOperand(command)
     if (operand !== undefined) {
       const resolved = await fs.resolve(isAbsolute(operand) ? operand : `${cwd}${sep}${operand}`, { signal: exec.signal })
       const info = await fs.stat(resolved, exec.signal)

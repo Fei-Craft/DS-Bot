@@ -1163,7 +1163,7 @@ test('recycle-bin apply_patch extra-folder approval preserves native targets, pa
   )
   const outcome = await s.rt.requestActionApproval(
     { agent: s.agents.b, toolName: 'apply_patch', callId: 'rb-patch-1', reason: `Delete ${extraFile} outside the working folder into the recycle bin?` },
-    { kind: 'recycle-bin-delete', paths: [extraFile], arguments: { input: patch } },
+    { kind: 'recycle-bin-delete', cwd: s.project, paths: [extraFile], arguments: { input: patch } },
     { allowFullAccess: true },
   )
   assert.equal(outcome, 'allowed-once')
@@ -1187,7 +1187,7 @@ test('recycle-bin apply_patch extra-folder approval stays manual when secret red
   )
   const secretReq = s.rt.requestActionApproval(
     { agent: s.agents.b, toolName: 'apply_patch', callId: 'rb-patch-secret', reason: 'Delete file?' },
-    { kind: 'recycle-bin-delete', paths: [secretFile], arguments: { input: patch } },
+    { kind: 'recycle-bin-delete', cwd: s.project, paths: [secretFile], arguments: { input: patch } },
     { allowFullAccess: true },
   )
   const secretEntry = await s.waitManual()
@@ -1246,5 +1246,74 @@ test('recycle-bin shell approval checks cwd parity and forwards resolved targets
   assert.equal(s.calls.length, 1)
   const payload = payloadOf(s.calls[0])
   assert.equal(payload.action.kind, 'shell')
+  assert.deepEqual(payload.action.targets, [extraFile])
+})
+
+test('recycle-bin apply_patch approval fails closed on missing or mismatched evidence cwd and paths', async t => {
+  const s = setupV2(t, { reply: review({ risk: 'low', auth: 'high', evidence: ['1'], outcome: 'allow' }) })
+  const extraFile = resolve(s.scratch, 'extra-target.txt')
+  const wrongFile = resolve(s.scratch, 'different-target.txt')
+  const patch = `*** Begin Patch\n*** Delete File: ${extraFile}\n*** End Patch`
+
+  const cases = [
+    ['missing-cwd', { kind: 'recycle-bin-delete', paths: [extraFile], arguments: { input: patch } }],
+    ['wrong-cwd', { kind: 'recycle-bin-delete', cwd: s.scratch, paths: [extraFile], arguments: { input: patch } }],
+    ['empty-paths', { kind: 'recycle-bin-delete', cwd: s.project, paths: [], arguments: { input: patch } }],
+    ['wrong-path', { kind: 'recycle-bin-delete', cwd: s.project, paths: [wrongFile], arguments: { input: patch } }],
+  ]
+  for (const [label, evidence] of cases) {
+    const callId = `rb-patch-${label}`
+    await s.listeners.get('tools/pre-execute')(
+      { agent: s.agents.b, name: 'apply_patch', callId, arguments: { input: patch } },
+      async () => {},
+    )
+    const req = s.rt.requestActionApproval(
+      { agent: s.agents.b, toolName: 'apply_patch', callId, reason: 'Delete file?' },
+      evidence,
+      { allowFullAccess: true },
+    )
+    const entry = await s.waitManual()
+    assert.equal(entry.review.reasonCode, 'target-unknown', label)
+    assert.equal(s.calls.length, 0, label)
+    s.rt.answerApproval(entry.id, 'reject')
+    assert.equal(await req, 'rejected')
+  }
+})
+
+test('Auto-review inspects shell cmd and script aliases for hard-floor checks and review payload', async t => {
+  const s = setupV2(t, { reply: review({ risk: 'low', auth: 'high', evidence: ['1'], outcome: 'allow' }) })
+  const extraDir = join(s.scratch, 'alias-shell-dir')
+  mkdirSync(extraDir, { recursive: true })
+  const extraFile = join(extraDir, 'notes.txt')
+  writeFileSync(extraFile, 'keep')
+
+  // Hard-floor destructive command passed via `cmd` alias is deterministically rejected without a model call.
+  await s.listeners.get('tools/pre-execute')(
+    { agent: s.agents.b, name: 'bash', callId: 'rb-shell-cmd-floor', arguments: { cmd: 'rm -rf /', workdir: extraDir } },
+    async () => {},
+  )
+  const hardRejected = await s.rt.requestActionApproval(
+    { agent: s.agents.b, toolName: 'bash', callId: 'rb-shell-cmd-floor', reason: 'Delete /?' },
+    { kind: 'recycle-bin-delete', cwd: extraDir, paths: [extraFile], arguments: { cmd: 'rm -rf /', workdir: extraDir } },
+    { allowFullAccess: true },
+  )
+  assert.equal(hardRejected, 'rejected')
+  assert.equal(s.calls.length, 0)
+
+  // Command passed via `script` alias reaches Auto-review in payload.action.command.
+  await s.listeners.get('tools/pre-execute')(
+    { agent: s.agents.b, name: 'bash', callId: 'rb-shell-script-alias', arguments: { script: 'rm notes.txt', workdir: extraDir } },
+    async () => {},
+  )
+  const allowed = await s.rt.requestActionApproval(
+    { agent: s.agents.b, toolName: 'bash', callId: 'rb-shell-script-alias', reason: `Delete ${extraFile}?` },
+    { kind: 'recycle-bin-delete', cwd: extraDir, paths: [extraFile], arguments: { script: 'rm notes.txt', workdir: extraDir } },
+    { allowFullAccess: true },
+  )
+  assert.equal(allowed, 'allowed-once')
+  assert.equal(s.calls.length, 1)
+  const payload = payloadOf(s.calls[0])
+  assert.equal(payload.action.kind, 'shell')
+  assert.equal(payload.action.command, 'rm notes.txt')
   assert.deepEqual(payload.action.targets, [extraFile])
 })
