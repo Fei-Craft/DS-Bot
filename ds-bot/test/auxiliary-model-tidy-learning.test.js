@@ -846,6 +846,34 @@ test('learning isolates Private Bot declined skills from non-private prompts and
   assert.equal(routeOf(legacyEnv.requests[0]), 'deepseek/v4', 'legacy untagged declined skill must fail closed against cross-provider auxiliaryModel')
 })
 
+for (const model of ['v4', 'flash']) {
+  test('a stale malformed tidy reply does not delay the next profile audit on ' + model, async t => {
+    const env = start({
+      replies: async () => {
+        if (env.requests.length > 1) return '{"changes":[]}'
+        await env.rt.updateBot('b2', { instructions: 'Current profile' }, 'm1')
+        return '{"changes":[{"op":"retire"}]}'
+      },
+    })
+    t.after(() => env.stop())
+    seedMemoryFile(join(env.home, 'memory', 'bots', 'b2'), 'MEMORY.md', makeMemoryLines('old', 4))
+    await env.call('state')
+    if (model === 'flash') assert.equal((await env.call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
+    await env.rt.updateBot('b2', { instructions: 'Previous profile' }, 'm1')
+
+    await env.rt.tidyMemoryTick()
+    assert.deepEqual(env.requests.map(req => req.model), [model])
+    assert.equal(JSON.parse(env.readMem('bots', 'b2', 'tidied.json')).profileAuditPending, true)
+
+    // A failure recorded against the old profile would skip this tick for 15 minutes.
+    await env.rt.tidyMemoryTick()
+    assert.deepEqual(env.requests.map(req => req.model), [model, model])
+    assert.match(promptOf(env.requests[1]), /Current profile/)
+    assert.equal(JSON.parse(env.readMem('bots', 'b2', 'tidied.json')).profileAuditPending, undefined)
+    assert.doesNotMatch(env.warnings.join('\n'), /no list of changes|memory tidy .* failed/)
+  })
+}
+
 test('memory-tidy rejects unknown ops and malformed change items from auxiliary model during profile audits while keeping empty changes valid', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-aux-tidy-val-'))
   seedMemoryFile(join(home, 'memory', 'bots', 'b2'), 'MEMORY.md', makeMemoryLines('vl', 5))

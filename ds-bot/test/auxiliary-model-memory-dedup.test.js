@@ -896,6 +896,39 @@ test('settings intent, palette search, and all 7 non-English locales include aux
   }
 })
 
+for (const when of ['before fallback', 'while reloading group secrets']) {
+  test('a deleted group does not fall back to the keeper when removed ' + when, async t => {
+    const rooms = {
+      r1: {
+        id: 'r1', name: 'Launch', named: true, members: ['m1', 'b2'], admin: 'm1', mode: 'everyone',
+        sessions: { m1: 'g1', b2: 'g2' }, seq: 1,
+        log: [{ who: 'User', text: 'Remember the launch date.', seq: 1 }],
+      },
+    }
+    const auxiliary = Promise.withResolvers()
+    const { ctx, rt, call, requests, warnings, stop } = start({
+      rooms, replies: [auxiliary.promise, '{"changes":[]}'], config: { memoryReviewDelayMs: 0 },
+    })
+    t.after(() => stop())
+    await call('state', {})
+    assert.equal((await call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
+    ctx.emit('agent/status', { agent: { id: 'g1' }, status: 'idle' })
+    await waitFor(() => requests.length === 1)
+    try {
+      const remove = () => call('delete-room', { id: 'r1' })
+      if (when === 'before fallback') await remove()
+      else t.mock.method(rt, 'loadSecrets', remove, { times: 1 })
+    } finally {
+      auxiliary.resolve(new Error('auxiliary unavailable'))
+    }
+    await waitFor(() => rt.memoryReviews() === 0)
+    assert.equal(rt.roomOf('r1'), undefined)
+    assert.deepEqual(requests.map(req => req.model), ['flash'])
+    assert.doesNotMatch(warnings.join('\n'), /memory review .* failed/)
+    if (when === 'before fallback') assert.doesNotMatch(warnings.join('\n'), /falling back to Bot model/)
+  })
+}
+
 test('mixed-privacy groups block cross-provider auxiliaryModel across group summary, memory-ask, and automatic memory review', async (t) => {
   const rooms = {
     r_mixed: {

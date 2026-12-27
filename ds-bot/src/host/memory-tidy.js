@@ -589,6 +589,9 @@ export function installTidy(rt, memory) {
           throw error
         }
       }
+      // A profile edit clears backoff and schedules a fresh audit. Discard
+      // even malformed replies from the old profile before tick records a failure.
+      if (isStaleNow()) return
       if (!skippedCrossProvider) {
         const parsed = keeperChanges(reply)
         if (parsed === undefined) {

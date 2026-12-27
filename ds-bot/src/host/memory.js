@@ -3514,6 +3514,8 @@ export function install(rt) {
         : (fallbackCrossProviderText ?? shotOpts.crossProviderText)
       const opts = nextCrossProvider === undefined ? shotOpts : { ...shotOpts, crossProviderText: nextCrossProvider }
       shotOpts.signal?.throwIfAborted()
+      // The group can disappear while the fallback prompt reloads its vault.
+      if (afterAuxiliary && canRetryChanges?.() === false) return
       const instructions = correctFormat
         ? nextSystem + '\n\nReturn only one JSON object with a "changes" array. Use the operations and required fields specified above. If nothing needs changing, return {"changes":[]}.'
         : nextSystem
@@ -3536,6 +3538,7 @@ export function install(rt) {
       rt.warn?.('ds-bot: auxiliary model %s/%s returned unparseable reply for %s, falling back to Bot model', auxRoute.provider, auxRoute.model, taskLabel)
     } catch (error) {
       if (shotOpts.signal?.aborted) throw error
+      if (canRetryChanges?.() === false) return
       rt.warn?.('ds-bot: auxiliary model %s/%s failed for %s, falling back to Bot model: %s', auxRoute.provider, auxRoute.model, taskLabel, error?.message ?? error)
     }
     if (shotOpts.signal?.aborted) shotOpts.signal.throwIfAborted()
