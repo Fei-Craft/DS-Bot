@@ -34517,43 +34517,52 @@ function hasNonTailRosterDiff(changed, prevTails) {
   return false;
 }
 var LIVE_ROSTER_FIELDS = [
-  { key: "readOnly", mode: "nullable", fallback: null },
-  { key: "secretStore", mode: "json", fallback: {} },
-  { key: "secrets", mode: "json", fallback: [] },
-  { key: "connectors", mode: "json", fallback: [] },
-  { key: "capabilityStatuses", mode: "json", fallback: {} },
-  { key: "phone", mode: "json", fallback: null },
-  { key: "cloudAuth", mode: "json", fallback: null },
-  { key: "api", mode: "json", fallback: null },
-  { key: "learning", mode: "json", fallback: {} },
-  { key: "learningSettled", mode: "json", fallback: {} },
-  { key: "btwCards", mode: "json", fallback: {} },
-  { key: "sideChats", mode: "json", fallback: {} },
-  { key: "sideAppOpens", mode: "json", fallback: {} },
-  { key: "imStatus", mode: "json", fallback: {} },
-  { key: "imVia", mode: "json", fallback: {} },
-  { key: "apiVia", mode: "json", fallback: {} },
-  { key: "memoryReviews", mode: "json", fallback: {} },
-  { key: "plugins", mode: "json", fallback: null },
-  { key: "inbox", mode: "json", fallback: null },
-  { key: "botTails", mode: "json", fallback: {} },
-  { key: "speech", mode: "boolean", fallback: false },
-  { key: "telemetryPrompt", mode: "boolean", fallback: false },
-  { key: "releaseNotes", mode: "json", fallback: null },
-  { key: "corruptSessions", mode: "json", fallback: {} }
-];
+  ["readOnly", null, "nullable"],
+  "secretStore",
+  ["secrets", []],
+  ["connectors", []],
+  "capabilityStatuses",
+  ["phone", null],
+  ["cloudAuth", null],
+  ["api", null],
+  "learning",
+  "learningSettled",
+  "btwCards",
+  "sideChats",
+  "sideAppOpens",
+  "imStatus",
+  "imVia",
+  "apiVia",
+  "memoryReviews",
+  ["plugins", null],
+  ["inbox", null],
+  "botTails",
+  ["speech", false, "boolean"],
+  ["telemetryPrompt", false, "boolean"],
+  ["releaseNotes", null],
+  "corruptSessions"
+].map((entry) => typeof entry === "string" ? { key: entry, mode: "json", fallback: {} } : { key: entry[0], mode: entry[2] ?? "json", fallback: entry[1] });
+var LIVE_ROSTER_FIELD_MAP = new Map(LIVE_ROSTER_FIELDS.map((field) => [field.key, field]));
+function assignLiveField(next, field, incoming, current2) {
+  if (incoming === void 0) return;
+  if (field.mode === "nullable") {
+    if ((incoming ?? null) !== (current2 ?? null)) next[field.key] = incoming;
+  } else if (field.mode === "boolean") {
+    if (Boolean(incoming) !== Boolean(current2)) next[field.key] = Boolean(incoming);
+  } else if (!deepEqual(incoming, current2 ?? field.fallback)) {
+    next[field.key] = incoming;
+  }
+}
 function diffLiveRosterFields(value, base) {
   const next = {};
-  for (const field of LIVE_ROSTER_FIELDS) {
-    const incoming = value[field.key];
-    if (incoming === void 0) continue;
-    if (field.mode === "nullable") {
-      if ((incoming ?? null) !== (base[field.key] ?? null)) next[field.key] = incoming;
-    } else if (field.mode === "boolean") {
-      if (Boolean(incoming) !== Boolean(base[field.key])) next[field.key] = Boolean(incoming);
-    } else if (!deepEqual(incoming, base[field.key] ?? field.fallback)) {
-      next[field.key] = incoming;
-    }
+  for (const field of LIVE_ROSTER_FIELDS) assignLiveField(next, field, value[field.key], base[field.key]);
+  return next;
+}
+function mergeLiveRosterDelta(value, base) {
+  const next = {};
+  for (const key of Object.keys(value)) {
+    const field = LIVE_ROSTER_FIELD_MAP.get(key);
+    if (field !== void 0) assignLiveField(next, field, value[key], base[key]);
   }
   return next;
 }
@@ -34589,6 +34598,7 @@ function createTeamPull({
   let avatarIncomplete = false;
   let liveKey;
   let appliedRosterLiveKey;
+  let appliedLiveVersions = {};
   let lastSessionQueues;
   const pull = async () => {
     const order = ++pulls;
@@ -34598,13 +34608,16 @@ function createTeamPull({
       since,
       models: known.modelsKey ?? "",
       live: appliedRosterLiveKey,
+      liveVersions: known.ready ? appliedLiveVersions : {},
       locale: language(),
       avatars: "ref"
     });
     if (order < applied) return false;
     applied = order;
+    const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === "object" && !Array.isArray(value.liveVersions);
+    const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0;
     const applyLive = () => {
-      const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+      const liveSame = !isDelta && liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
       if (value.liveKey !== void 0) liveKey = value.liveKey;
       if (liveSame) return false;
       let changed = false;
@@ -34643,7 +34656,7 @@ function createTeamPull({
           changed = true;
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues };
-      } else {
+      } else if (!isDelta) {
         lastSessionQueues = void 0;
       }
       onLiveValue?.(nextLiveValue);
@@ -34651,17 +34664,18 @@ function createTeamPull({
     };
     const applyLiveOnly = (baseRoster) => {
       const prevLiveKey = appliedRosterLiveKey;
-      const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-      const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+      const liveChanged = deltaHasChanges || value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+      const rosterLiveSame = !isDelta && appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
       let nonTailLiveChanged = false;
       let rosterUrgent = false;
       batchSources(() => {
         if (!rosterLiveSame) {
-          const changed = diffLiveRosterFields(value, baseRoster);
+          const changed = isDelta ? mergeLiveRosterDelta(value, baseRoster) : diffLiveRosterFields(value, baseRoster);
           if (Object.keys(changed).length > 0 && baseRoster.ready) {
             rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails);
             roster.set({ ...baseRoster, ...changed });
           }
+          if (deltaHasChanges && baseRoster.ready) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
           if (value.liveKey !== void 0 && baseRoster.ready) appliedRosterLiveKey = value.liveKey;
         }
         nonTailLiveChanged = applyLive();
@@ -34685,11 +34699,23 @@ function createTeamPull({
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
     }
     const sections = foldWrites ? foldWrites.reconcile(hydrated.sections, hydrated.revision) : hydrated.sections;
-    const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
+    const nextState = { ...hydrated, sections };
+    if (nextState.models === void 0 && latest.ready && nextState.modelsKey === latest.modelsKey) {
+      nextState.models = latest.models;
+    }
+    if (isDelta && latest.ready) {
+      for (const field of LIVE_ROSTER_FIELDS) {
+        if (nextState[field.key] === void 0 && latest[field.key] !== void 0) {
+          nextState[field.key] = latest[field.key];
+        }
+      }
+    }
+    const indexed = indexRoster(nextState, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
     batchSources(() => {
       roster.set(indexed);
+      if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
       if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
       applyLive();
     });
@@ -34702,6 +34728,7 @@ function createTeamPull({
     avatarIncomplete = false;
     liveKey = void 0;
     appliedRosterLiveKey = void 0;
+    appliedLiveVersions = {};
     lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
@@ -80604,6 +80631,127 @@ function metaToolTextName(text) {
   return metaToolName(first);
 }
 
+// src/client/repeated-calls.js
+var CALL_ROW_KIND = "ds-bot:tool-call";
+var SAME_ID_KIND = "ds-bot:same-id-calls";
+var keyStart = "";
+var sameIdKey = (callId) => `${keyStart}${callId}`;
+var inStep = (dshDefinition, event) => {
+  const call2 = dshDefinition()?.match(event);
+  const { turn, step } = event.data ?? {};
+  return call2 && Number.isInteger(turn) && Number.isInteger(step) ? { call: call2, turn, step } : null;
+};
+var withState = (context, state) => ({ ...context, state });
+function withCall({ places, size } = { places: /* @__PURE__ */ new Map(), size: 0 }, callId) {
+  const isNewest = places.size === 0 || places.last === size || places.last === size + 1 && places.lastId === callId;
+  const list = isNewest ? places : new Map([...places].filter(([, place]) => place <= size));
+  if (!list.has(callId)) list.set(callId, size + 1);
+  list.last = size + 1;
+  list.lastId = callId;
+  return { seen: { places: list, size: size + 1 }, isRepeated: list.get(callId) <= size };
+}
+function repeatedCallRows(dshDefinition) {
+  const match = (event) => {
+    const found = inStep(dshDefinition, event);
+    return found && { id: JSON.stringify([found.turn, found.step, found.call.id]), role: found.call.role };
+  };
+  return {
+    kind: CALL_ROW_KIND,
+    target: "chat",
+    match: { "assistant/live-chunk": match, "tool/call": match, "tool/result": match },
+    start(context, start, reader) {
+      return {
+        call: dshDefinition().start(context, start, reader),
+        ...withCall(reader.previous(CALL_ROW_KIND)?.state.seen, JSON.parse(context.id)[2])
+      };
+    },
+    update: (context, next) => ({ ...context.state, call: dshDefinition().update(withState(context, context.state.call), next) }),
+    publication: (next) => dshDefinition()?.publication?.(next) ?? "immediate",
+    buildViewNode(context) {
+      if (context.state?.isRepeated) return dshDefinition().buildViewNode(withState(context, context.state.call));
+      const current2 = context.current.get("chat");
+      return !current2 || current2.visibility === "hidden" ? current2 ?? null : { ...current2, visibility: "hidden" };
+    }
+  };
+}
+var stepKey = (turn, step) => `${turn}.${step}`;
+var NO_STEP = stepKey();
+var stepOf = ({ event, location: location2 }) => stepKey(event.data.turn ?? location2.turn?.turn, event.data.step ?? location2.step?.step);
+var asEarlier = (call2, mark2) => ({
+  ...call2,
+  callId: `${call2.callId}@${mark2}`,
+  modelCallId: call2.callId,
+  subCalls: call2.subCalls.map((each) => asEarlier(each, mark2))
+});
+function sameIdCalls(dshDefinition) {
+  const match = (event) => {
+    const call2 = dshDefinition()?.match(event);
+    return call2 ? { id: call2.id, role: "start" } : null;
+  };
+  const callFor = ({ steps, newest }, next) => {
+    const { event } = next;
+    if (event.type === "tool/call") return void 0;
+    if (event.type !== "tool/result") return newest;
+    const step = stepOf(next);
+    if (!steps.has(step) && newest?.step === NO_STEP) {
+      steps.delete(NO_STEP);
+      steps.set(step, Object.assign(newest, { step }));
+    }
+    return steps.get(step);
+  };
+  const follow = (context, state, next) => {
+    const definition = dshDefinition();
+    let call2 = callFor(state, next);
+    if (call2 === void 0) {
+      call2 = { step: stepOf(next), first: next, state: definition.start(withState(context, void 0), next) };
+      if (next.event.type !== "tool/call") call2.state = definition.update(withState(context, call2.state), next);
+      state.steps.set(call2.step, call2);
+      state.newest = call2;
+    } else call2.state = definition.update(withState(context, call2.state), next);
+    return state;
+  };
+  const nodeOf = (context, call2) => dshDefinition()?.buildViewNode({ ...withState(context, call2.state), start: call2.first, current: /* @__PURE__ */ new Map() }) ?? null;
+  return {
+    kind: SAME_ID_KIND,
+    target: "chat",
+    match: { "tool/call": match, "tool/result": match, "tool/ptc-dispatch-start": match, "tool/ptc-dispatch": match },
+    start(context, next) {
+      keyStart = context.key.slice(0, context.key.length - context.id.length);
+      return follow(context, { steps: /* @__PURE__ */ new Map(), newest: void 0 }, next);
+    },
+    update: (context, next) => follow(context, context.state, next),
+    buildViewNode(context) {
+      const { steps, newest } = context.state ?? {};
+      const node = steps?.size > 1 ? nodeOf(context, newest) : null;
+      if (node === null) return context.current.get("chat") ?? null;
+      const callAt = (turn, step) => {
+        const call2 = steps.get(stepKey(turn, step));
+        const root = call2 && nodeOf(context, call2)?.data.root;
+        if (root === void 0 || call2 === newest) return root;
+        if (call2.root !== root) Object.assign(call2, { root, earlier: asEarlier(root, call2.step) });
+        return call2.earlier;
+      };
+      return { ...node, kind: SAME_ID_KIND, visibility: "hidden", data: { callAt } };
+    }
+  };
+}
+function installRepeatedCallRows(uiConversation) {
+  const events = uiConversation?.events;
+  if (typeof events?.register !== "function" || typeof events.entries !== "function") return () => {
+  };
+  const dshDefinition = () => events.entries().find((entry) => entry.kind === "tool-call" && entry.target === "chat");
+  const removers = [sameIdCalls(dshDefinition), repeatedCallRows(dshDefinition)].map((definition) => events.register(definition));
+  return () => {
+    for (const remove of removers.reverse()) remove();
+  };
+}
+function callOf(node, sameId) {
+  const root = node?.data?.root;
+  if (!root || typeof root !== "object") return null;
+  if (sameId?.kind !== SAME_ID_KIND) return root;
+  return sameId.data.callAt(node.location?.turn?.turn, node.location?.step?.step) ?? root;
+}
+
 // src/shared/text-count.js
 var FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 var FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
@@ -87021,11 +87169,10 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
       return (0, import_react72.createElement)(CellEmpty);
   }
 }
-function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions }) {
+function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, useChatNodeOf, actions }) {
   const roster = useRosterPick(useRoster, TOOL_ROSTER_FIELDS);
   const heldCards = useHeldCards?.((state) => state[sessionId]);
-  const root = node?.data?.root;
-  const safeRoot = root && typeof root === "object" ? root : null;
+  const safeRoot = useChatNodeOf?.(sameIdKey(node?.data?.root?.callId), (sameId) => callOf(node, sameId)) ?? callOf(node);
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn;
   const hidden = isHiddenTurn(roster, sessionId, turn);
   const findBot2 = (nameOrId) => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots) ? roster.bots.find((bot2) => typeof bot2?.name === "string" && bot2.name.toLowerCase() === String(nameOrId ?? "").toLowerCase()) : void 0);
@@ -88398,11 +88545,12 @@ function BootFailed({ actions }) {
     typeof actions.setSurface === "function" ? (0, import_react76.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to classic Agent mode")) : null
   );
 }
+var SIDEBAR_ROSTER_FIELDS = "ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth".split(" ");
 function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props;
   const listRef = (0, import_react76.useRef)(null);
   const onListScroll = useAutoHideScrollbar();
-  const roster = useRoster((value) => value);
+  const roster = useRosterPick(useRoster, SIDEBAR_ROSTER_FIELDS);
   const markedUnread = useUi((value) => value.unread);
   const leftDrawer = useUi((value) => value.leftDrawer === true);
   const details = useUi((value) => value.details ?? null);
@@ -90589,7 +90737,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       return void 0;
     }
     let raf = 0;
-    const stepKey2 = `${tourKey}:${index}`;
+    const stepKey3 = `${tourKey}:${index}`;
     const sync2 = () => {
       const box = cardRef.current;
       if (box && box.offsetWidth > 0 && box.offsetHeight > 0) {
@@ -90597,8 +90745,8 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       }
       const resolved = resolveStep(dialogEl, step);
       const shown = resolved.step ?? step;
-      setResolvedStep((prev2) => prev2?.key === stepKey2 && prev2.step === shown ? prev2 : { key: stepKey2, step: shown });
-      const targetKey = `${stepKey2}:${shown.target}`;
+      setResolvedStep((prev2) => prev2?.key === stepKey3 && prev2.step === shown ? prev2 : { key: stepKey3, step: shown });
+      const targetKey = `${stepKey3}:${shown.target}`;
       if (resolved.targetEl && scrolledRef.current !== targetKey) {
         scrolledRef.current = targetKey;
         resolved.targetEl.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -90636,8 +90784,8 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     };
   }, [active, step, currentPage, dialogRef, tourKey, index]);
   if (!active || !step) return null;
-  const stepKey = `${tourKey}:${index}`;
-  const shownStep = resolvedStep?.key === stepKey ? resolvedStep.step : step;
+  const stepKey2 = `${tourKey}:${index}`;
+  const shownStep = resolvedStep?.key === stepKey2 ? resolvedStep.step : step;
   const activeSpot = step.page && step.page !== currentPage ? null : spot;
   const narrowViewport = typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth <= 640;
   const fallbackStyle = narrowViewport ? { left: 12, right: 12, bottom: 12 } : { right: 20, bottom: 20 };
@@ -135405,7 +135553,9 @@ function apply(ctx) {
     call,
     store,
     foldWrites,
-    onLiveValue: (value) => sessionQueues.set(value.sessionQueues),
+    onLiveValue: (value) => {
+      if (value.sessionQueues !== void 0) sessionQueues.set(value.sessionQueues);
+    },
     onChatsRemoved: (gone) => {
       pruneRemovedChatDrafts(gone, questionDrafts);
     },
@@ -136554,6 +136704,18 @@ ${rules.join("\n")}` : rules.join("\n");
     renderSlot: () => null
   });
   const overlayFace = () => ({ ...face2(), dsh: PLUGIN_DSH });
+  const toolFace = (sessionId) => {
+    const binding = ctx.sessions.binding(sessionId);
+    if (binding === void 0) throw new Error(`ds-bot: unknown session "${sessionId}"`);
+    const chat = ctx.uiConversation.binding(binding).target("chat");
+    return { ...face2(), keyedHooks: {
+      chatNodeOf: (key) => {
+        const snapshot = chat.getSnapshot();
+        if (snapshot === void 0) throw new Error("ds-bot: Chat target is unavailable");
+        return snapshot.nodes.source(key);
+      }
+    } };
+  };
   const installShell = () => [
     () => {
       shellSheets += 1;
@@ -136595,7 +136757,8 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.chat.text-interaction", { key: "quote", priority: BOT_PRIORITY, locale: "messageQuotes", inject: face2 }, TextSelectionAction),
     () => shadow("conversation.chat.node", { key: "assistant-step", priority: BOT_PRIORITY, locale: "chat", inject: assistantFace }, AssistantCell),
     () => shadow("conversation.chat.node", { key: "turn-trigger", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, TriggerCell),
-    () => shadow("conversation.chat.node", { key: "tool-call", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, ToolCell),
+    () => shadow("conversation.chat.node", { key: "tool-call", priority: BOT_PRIORITY, locale: "chat", inject: toolFace }, ToolCell),
+    () => installRepeatedCallRows(ctx.uiConversation),
     () => shadow("conversation.chat.node", { key: "turn-process", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, TurnProcessCell),
     // A failed turn shows what the user can do about it instead of the provider's raw text.
     () => shadow("conversation.chat.node", { key: "turn-error", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, FailureCell),
