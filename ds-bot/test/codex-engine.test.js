@@ -1571,3 +1571,33 @@ test('P2-15/P1-20 review P2s: forkSession forwards abort signal to CodexEngine.f
     assert.deepEqual(calls, [false], 'beforeDispatch(true) must not run when peer disappeared before commit guard')
   }
 })
+
+for (const outcome of ['completed', 'cancelled', 'cancel notice', 'failure notice', 'superseded']) {
+  test('Codex MCP late start reply respects terminal or newer turns: ' + outcome, async () => {
+    const engine = makeCodexEngine()
+    const thread = engine.threadFor('s')
+    thread.threadId = 'thread'
+    thread.turnId = 'old'
+    const pending = engine.onRequest('mcpServer/elicitation/request', {
+      threadId: 'thread', turnId: 'old', serverName: 'notion', _meta: { codex_approval_kind: 'mcp_tool_call' },
+    })
+    const event = await thread.next()
+    engine.peer = { request: async (method, params, options) => {
+      await Promise.resolve()
+      const reply = { turn: { id: 'new' } }
+      if (outcome === 'cancelled') thread.cancelledTurns.add('new')
+      else if (outcome === 'cancel notice') engine.onNotice('turn/cancelled', { threadId: 'thread', turnId: 'new' })
+      else if (outcome === 'failure notice') engine.onNotice('turn/failed', { threadId: 'thread', turnId: 'new' })
+      else engine.onNotice('turn/completed', { threadId: 'thread', ...reply })
+      if (outcome === 'superseded') engine.onNotice('turn/started', { threadId: 'thread', turn: { id: 'later' } })
+      if (outcome !== 'cancelled') options.onReply(reply)
+      return reply
+    } }
+    engine.ensure = async () => engine.peer
+    await engine.prompt(thread, [{ type: 'text', text: 'update' }])
+    assert.equal(thread.turnId, outcome === 'superseded' ? 'later' : undefined)
+    assert.equal(engine.canSteer(thread), outcome === 'superseded')
+    assert.equal(event.isSettled(), true)
+    assert.equal((await pending).action, 'cancel')
+  })
+}

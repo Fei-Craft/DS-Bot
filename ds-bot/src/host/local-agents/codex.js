@@ -8,6 +8,8 @@ import { stdioBridgePath } from './mcp-bridge.js'
 
 // The name the loopback MCP server is registered under in each thread's config.
 const MCP_SERVER = 'dsbot'
+// Unlike ordinary model calls, these IDs require a live driver callback.
+export const MCP_APPROVAL_PREFIX = 'perm-mcp-'
 const CANCEL_ACK_TIMEOUT_MS = 3_000
 const DEFAULT_FORCE_KILL_AFTER_MS = 5_000
 const POST_KILL_CLOSE_MS = 250
@@ -349,6 +351,7 @@ export class CodexEngine {
       case 'turn/cancelled': {
         if (thread === undefined) break
         const turnId = params?.turn?.id ?? params?.turnId
+        thread.completedTurnId = turnId
         const becameIdle = this.clearActiveTools(thread, turnId)
         this.settlePendingElicitations(thread, { turnId, action: 'cancel' })
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
@@ -553,7 +556,7 @@ export class CodexEngine {
         }
         thread.push({
           type: 'permission',
-          id: `perm-${Math.random().toString(36).slice(2)}`,
+          id: `${MCP_APPROVAL_PREFIX}${Math.random().toString(36).slice(2)}`,
           turnId: effectiveTurnId,
           isSettled: () => settled,
           mcpApproval: { signal: controller.signal, params },
@@ -776,9 +779,19 @@ export class CodexEngine {
     // `start` so a late reply can never clobber a newer turn.
     // A permission request may follow the reply in the same stdout batch.
     // Update the turn before JsonRpcPeer dispatches that next line.
+    const previousTurnId = thread.turnId
     const acceptStart = reply => {
       const id = reply?.turn?.id ?? reply?.id
-      if (id !== undefined && id !== thread.completedTurnId) this.activateTurn(thread, id)
+      if (id === undefined) return
+      if (id === thread.completedTurnId || thread.cancelledTurns?.has(id)) {
+        // Retire the displaced turn, but leave a newer turn/started notice intact.
+        if (thread.turnId !== undefined && (thread.turnId === previousTurnId || thread.turnId === id)) {
+          this.settlePendingElicitations(thread, { turnId: thread.turnId })
+          thread.turnId = undefined
+        }
+        return
+      }
+      this.activateTurn(thread, id)
     }
     const req = peer.request('turn/start', {
       threadId: thread.threadId,
@@ -1228,8 +1241,9 @@ function mcpTitle(params, redact = text => text) {
 export function mcpApprovalReason(params, redact) {
   const title = mcpTitle(params, redact) + '\n'
   const args = params._meta.tool_params
-  const text = args === undefined ? cleanElicitationText(redact(params.message ?? ''))
-    : redact(JSON.stringify(args, (_, value) => typeof value === 'string' ? redact(value) : value))
+  const preview = args === undefined || args === null ? params.message ?? ''
+    : JSON.stringify(args, (_, value) => typeof value === 'string' ? redact(value) : value)
+  const text = cleanElicitationText(redact(preview))
   const budget = 500 - title.length
   if (text.length <= budget) return title + text
   const half = Math.floor(budget / 2)

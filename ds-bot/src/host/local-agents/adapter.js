@@ -4886,7 +4886,11 @@ export class LocalAgentAdapter extends LlmAdapter {
       const event = await Promise.race([next.event, abortPromise])
         .catch(error => ({ type: 'abort', error }))
         .finally(() => next.drop())
-      if (event.type === 'abort') {
+      // A revoked Codex request must stop before a preset can accept it or
+      // the tool-call stream can carry its arguments to the approval tool.
+      const staleMcp = event.type === 'permission' && event.mcpApproval && live.secretsStale
+      if (event.type === 'abort' || staleMcp) {
+        if (staleMcp) this.stashCarriedState(live)
         live.autoRefused = []
         live.textAfterAutoRefusal = false
         live.readOnlyContinued = false

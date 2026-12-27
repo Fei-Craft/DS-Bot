@@ -12,7 +12,7 @@ import { splitRef } from '../text.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
-import { CodexEngine, mcpApprovalReason } from './codex.js'
+import { CodexEngine, MCP_APPROVAL_PREFIX, mcpApprovalReason } from './codex.js'
 import { ClaudeEngine } from './claude.js'
 import { ACCOUNT_ADAPTERS, AccountManager, accountIdOf } from './accounts.js'
 import {
@@ -1148,17 +1148,21 @@ export function install(rt, {
         adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'deny')
         return JSON.stringify({ decision: 'deny' })
       }
+      const sid = exec.agent?.session?.id
+      const pending = adapter.pendingApproval(sid, exec.callId)
+        ?? (exec.rootCallId !== undefined ? adapter.pendingApproval(sid, exec.rootCallId) : undefined)
+      const mcp = pending?.mcpApproval
+      // A closed session may have removed the callback since the call was emitted.
+      // Never turn its raw detail into a new card or grant it full access.
+      const codexMcp = [exec.callId, exec.rootCallId].some(id => typeof id === 'string' && id.startsWith(MCP_APPROVAL_PREFIX))
+      if (mcp?.signal.aborted || (codexMcp && !mcp)) return JSON.stringify({ decision: 'deny' })
       if (rt.isFullAccessSession?.(exec.agent)) {
         adapter.recordApprovalDecision(exec.agent?.session?.id, exec.rootCallId ?? exec.callId, 'allow')
         return JSON.stringify({ decision: 'allow' })
       }
       const approval = ctx.get?.('approval')
       if (approval === undefined || exec.agent?.session === undefined) return 'denied: approvals are not available here'
-      const sid = exec.agent.session.id
-      const pending = adapter.pendingApproval(sid, exec.callId)
-        ?? (exec.rootCallId !== undefined ? adapter.pendingApproval(sid, exec.rootCallId) : undefined)
       const evidence = pending?.approvalEvidence
-      const mcp = pending?.mcpApproval
       const signal = mcp && exec.signal ? AbortSignal.any([mcp.signal, exec.signal]) : mcp?.signal ?? exec.signal
       const reason = mcp ? mcpApprovalReason(mcp.params, value => {
         const masked = rt.redactSecrets?.(String(value)) ?? String(value)

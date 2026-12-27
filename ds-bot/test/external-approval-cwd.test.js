@@ -500,3 +500,71 @@ test('MCP approval redacts a stored secret before the 500-character preview cuts
   assert.match(card.reason, /\[hidden\]/)
   assert.equal(card.reason, card.displayReason.en)
 })
+
+test('Codex MCP emits no approval call when secret access has already changed', async t => {
+  const { adapter } = setup(t)
+  const engine = new CodexEngine('local-codex-cli', {})
+  const thread = engine.threadFor('s')
+  thread.threadId = 'thread'
+  thread.turnId = 'turn'
+  const response = mcpRequest(engine, thread, {
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { token: 'fixture-secret' } },
+  })
+  const event = await thread.next()
+  const live = {
+    sessionId: 's', pending: new Map(), state: 'running', events: [event], queue: [], waiters: [],
+    engine, engineSession: thread, spec: { kind: 'codex' }, secretsStale: true,
+    next: async () => live.events.shift(),
+  }
+  adapter.live.set('s', live)
+  const chunks = []
+  for await (const chunk of adapter.drain(live, options)) chunks.push(chunk)
+  assert.equal(chunks.some(c => c.type === 'tool-call-delta'), false)
+  assert.equal(chunks.at(-1).reason.kind, 'aborted')
+  assert.equal((await response).action, 'cancel')
+  assert.equal(adapter.live.has('s'), false)
+})
+
+for (const retired of ['closed', 'dead', 'replaced', 'full-access']) {
+  test('Codex MCP denies before opening a card when the request is ' + retired, async t => {
+    const { adapter, rt } = setup(t)
+    const engine = new CodexEngine('local-codex-cli', {})
+    const { live, thread, call, response } = await pendingMcp(adapter, engine, 's', {
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { token: 'fixture-secret' } },
+    })
+    const cards = []
+    rt.requestActionApproval = async request => { cards.push(request); return 'allowed-once' }
+    if (retired === 'dead') await engine.close()
+    else if (retired === 'replaced') engine.onNotice('turn/started', { threadId: thread.threadId, turn: { id: 'next' } })
+    else await adapter.closeLive(live)
+    if (retired === 'full-access') rt.isFullAccessSession = () => true
+    assert.equal((await response).action, 'cancel')
+    const result = await rt.localAgentTools[0].execute(JSON.parse(call.arguments), {
+      agent, name: call.name, signal: new AbortController().signal,
+      ...(retired === 'dead' ? { rootCallId: call.id, callId: 'nested' } : { callId: call.id }),
+    })
+    assert.equal(cards.length, 0)
+    assert.equal(JSON.parse(result).decision, 'deny')
+    assert.equal(adapter.approvalDecisions.has('s'), false)
+    if (retired === 'replaced') assert.equal(thread.turnId, 'next')
+  })
+}
+
+for (const args of [null, { nested: [{ 'pa\u202ege': 'a\u2066b\u2069\u0085c\u007fd', token: 'fixture-secret' }] }]) {
+  test('Codex MCP preview ' + (args === null ? 'uses the message for null arguments' : 'cleans nested keys and values after masking'), async t => {
+    const { adapter, rt } = setup(t)
+    const engine = new CodexEngine('local-codex-cli', {})
+    rt.redactSecrets = text => text.replaceAll('fixture-secret', '[hidden]')
+    let card
+    rt.requestActionApproval = async request => { card = request; return 'rejected' }
+    const { call } = await pendingMcp(adapter, engine, 's', {
+      message: 'Review\u202e fixture-secret',
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: args },
+    })
+    await rt.localAgentTools[0].execute(JSON.parse(call.arguments), { agent, name: call.name, callId: call.id })
+    assert.equal(card.reason, card.displayReason.en)
+    const line = card.reason.split('\n')[1]
+    if (args === null) assert.equal(line, 'Review [hidden]')
+    else assert.deepEqual(JSON.parse(line), { nested: [{ page: 'ab c d', token: '[hidden]' }] })
+  })
+}
