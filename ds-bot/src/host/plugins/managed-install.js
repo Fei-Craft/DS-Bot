@@ -129,7 +129,7 @@ function checkGeneration(record, expected) {
   if (!record || record.generation !== expected) throw new Error('Stale plugin generation')
 }
 
-export function createManagedInstallStore({ root, assertWritable, occupied = async () => [], syncIndexDirectory = syncDir }) {
+export function createManagedInstallStore({ root, assertWritable, occupied = async () => [], syncIndexDirectory = syncDir, platform = process.platform }) {
   if (!isAbsolute(root)) throw new Error('Expected absolute managed plugin directory')
   const configuredRoot = resolve(root)
   const resolveRoot = async () => join(await canonicalParent(dirname(configuredRoot)), basename(configuredRoot))
@@ -204,24 +204,29 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     }
   }
 
+  async function syncIndexDirectories(root) {
+    const syncedRoot = await syncIndexDirectory(root) === true
+    const parent = dirname(root)
+    const syncedParent = parent === root ? true : await syncIndexDirectory(parent) === true
+    return syncedRoot && syncedParent
+  }
+
   async function syncPublished(root, record) {
     // The index is visible after rename. Flush both the managed-plugins root and
     // its parent (for first-install directory creation). Real I/O failures set
-    // durabilityPending so snapshots stay intact for repair; permanent platform
-    // no-ops (`syncDir() === false`) follow syncDir's best-effort file-flush contract.
+    // durabilityPending; on POSIX, an unproven directory sync (`false`) accepts the
+    // best-effort publish while keeping superseded snapshots intact until durable.
     try {
-      await syncIndexDirectory(root)
-      const parent = dirname(root)
-      if (parent !== root) await syncIndexDirectory(parent)
+      const synced = await syncIndexDirectories(root)
+      return { record, canClean: synced || platform === 'win32' }
     } catch {
-      return { ...record, durabilityPending: true }
+      return { record: { ...record, durabilityPending: true }, canClean: false }
     }
-    return record
   }
 
   async function finishInstall(root, records, record) {
-    const published = await syncPublished(root, record)
-    if (!published.durabilityPending) await cleanSnapshots(root, records)
+    const { record: published, canClean } = await syncPublished(root, record)
+    if (canClean) await cleanSnapshots(root, records)
     return published
   }
 
@@ -325,7 +330,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     record.grants = grants
     record.generation = nextGeneration
     await commit(root, records, signal)
-    return syncPublished(root, record)
+    return (await syncPublished(root, record)).record
   }
 
   async function verify(root, record, signal, onMcp) {
@@ -366,12 +371,12 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       signal?.throwIfAborted()
       await verify(root, record, signal)
     }
+    let canClean = true
     if (records.length) {
-      await syncIndexDirectory(root)
-      const parent = dirname(root)
-      if (parent !== root) await syncIndexDirectory(parent)
+      const synced = await syncIndexDirectories(root)
+      canClean = synced || platform === 'win32'
     }
-    await cleanSnapshots(root, records)
+    if (canClean) await cleanSnapshots(root, records)
     return records
   }
 

@@ -443,9 +443,25 @@ test('first install flushes both managed-plugins root and its parent directory b
   const retry = await store.install({ ...input, ...current(first) })
   assert.equal(retry.durabilityPending, undefined)
 
-  // Unsupported directory sync (returns false) cleans superseded snapshots instead of looping forever.
-  const unsupported = open({ syncIndexDirectory: async () => false })
-  const v2 = await unsupported.install({ ...await candidate('a', ['review', 'notes'], '2'), ...current(retry) })
+  // On POSIX, unsupported directory sync (`false`) accepts the publish without deleting
+  // superseded fallback snapshots in either install or recovery until sync succeeds.
+  const posixUnsupported = open({ syncIndexDirectory: async () => false, platform: 'linux' })
+  const v2 = await posixUnsupported.install({ ...await candidate('a', ['review', 'notes'], '2'), ...current(retry) })
   assert.equal(v2.durabilityPending, undefined)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', retry.snapshot, v2.snapshot].sort())
+  assert.deepEqual(await posixUnsupported.recover(), [v2])
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', retry.snapshot, v2.snapshot].sort())
+
+  // Once directory sync is confirmed (`true`), recovery retires the superseded snapshot.
+  assert.deepEqual(await open({ syncIndexDirectory: async () => true, platform: 'linux' }).recover(), [v2])
   assert.deepEqual((await readdir(root)).sort(), ['index.json', v2.snapshot].sort())
+
+  // On Windows, `syncDir` always returns `false` (documented platform exception), so cleanup still proceeds.
+  const winStore = open({ syncIndexDirectory: async () => false, platform: 'win32' })
+  const v3 = await winStore.install({ ...await candidate('a', ['review', 'notes', 'extra'], '3'), ...current(v2) })
+  assert.equal(v3.durabilityPending, undefined)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', v3.snapshot].sort())
+  await mkdir(join(root, 'snapshot-win001'))
+  assert.deepEqual(await winStore.recover(), [v3])
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', v3.snapshot].sort())
 })
