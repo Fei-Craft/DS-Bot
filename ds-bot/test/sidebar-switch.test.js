@@ -635,19 +635,23 @@ test('a zero-width advanced Darwin sidebar resets the inner sidebar for either h
   }
 })
 
-test('rail control enlargement leaves short screens compact', () => {
+test('rail control enlargement leaves short screens compact and keeps 501-540px rails pinned', () => {
   const { document } = new JSDOM('<style></style>').window
   document.querySelector('style').textContent = SHELL_CSS
   const queries = []
+  const wholeScrollQueries = []
   const visit = (rules, media = []) => {
     for (const rule of rules) {
       if (rule.selectorText?.includes('.bt-rail-top .bt-round') && rule.style?.width === '56px') queries.push(media)
+      if (rule.selectorText?.includes('.bt-side') && rule.style?.overflowY === 'auto') wholeScrollQueries.push(media)
       if (rule.cssRules) visit(rule.cssRules, rule.media ? [...media, rule.media.mediaText] : media)
     }
   }
   visit(document.querySelector('style').sheet.cssRules)
   assert.equal(queries.length, 1)
-  assert.ok(queries[0].some(query => /max-width:\s*600px/.test(query) && /min-height:\s*501px/.test(query)))
+  assert.ok(queries[0].some(query => /max-width:\s*600px/.test(query) && /min-height:\s*640px/.test(query)))
+  assert.equal(wholeScrollQueries.length, 1)
+  assert.ok(wholeScrollQueries[0].some(query => /max-height:\s*480px/.test(query)))
 })
 
 test('the column\'s top row hides it, on the rail too, and its edge is a drag grip', () => {

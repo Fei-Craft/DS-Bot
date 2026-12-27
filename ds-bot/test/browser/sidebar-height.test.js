@@ -71,13 +71,22 @@ test('short sidebars scroll to other conversations while normal-height sidebars 
       }
       if (layout === 'rail') {
         // Regression for the 501px-537px band where 56px tall-rail buttons used to
-        // activate above the whole-column scroll fallback and crush .bt-list to 0.
-        for (const height of [501, 520, 537, 540, 541, 639, 640]) {
-          await page.setViewportSize({ width: 560, height })
+        // activate above the whole-column scroll fallback and crush .bt-list to 0,
+        // and for desktop-width rails (1000x520) where Main Bot must stay pinned.
+        for (const [viewWidth, height] of [
+          [560, 501], [560, 520], [560, 537], [560, 540], [560, 541], [560, 639], [560, 640],
+          [1000, 520], [1000, 540],
+        ]) {
+          await page.setViewportSize({ width: viewWidth, height })
           await page.setContent(fixture(layout, { updateButton: true }))
           const box = await list.boundingBox()
-          assert.ok(box && box.height >= 50, `rail@${height} keeps a usable Bot list (${box?.height}px)`)
-          await page.getByRole('button', { name: 'Group', exact: true }).click({ timeout: 3000 })
+          assert.ok(box && box.height >= 50, `rail@${viewWidth}x${height} keeps a usable Bot list (${box?.height}px)`)
+          const before = await primary.boundingBox()
+          assert.ok(await list.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop }), `rail@${viewWidth}x${height} scrolls .bt-list`)
+          assert.deepEqual(await primary.boundingBox(), before, `rail@${viewWidth}x${height} keeps Main Bot pinned`)
+          const group = page.getByRole('button', { name: 'Group', exact: true })
+          await group.click({ timeout: 3000 })
+          assert.equal(await group.getAttribute('data-opened'), 'true', `rail@${viewWidth}x${height}`)
         }
       }
     }

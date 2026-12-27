@@ -153,17 +153,15 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-rail-top>.bt-round,.bt-leftcol-foot-rail>:is(.bt-round,.bt-account){border:0;background:transparent;color:var(--bt-ink-2)}
 .bt-rail-top>.bt-round:hover,.bt-leftcol-foot-rail>.bt-round:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-leftcol-foot-rail .bt-you{background:transparent;box-shadow:none}
-/* Short sidebars scroll as a whole below 480px (540px on the rail). The 56px
-   tall-rail buttons only turn on at 640px, well past the point where fixed chrome
-   plus 56px buttons would exceed the viewport and crush .bt-list to 0px. */
+/* Short sidebars scroll as a whole below 480px; above 480px compact 36px controls
+   leave room for an inner scrolling .bt-list so the Main Bot stays pinned (including
+   desktop-width rails in the 501-540px band). The 56px tall-rail buttons only turn
+   on at 640px, well past the point where fixed chrome would crush .bt-list. */
 @media (max-height:480px){
 .bt-leftcol>.bt-side{overflow-y:auto;overscroll-behavior:contain}
 .bt-leftcol>.bt-side>.bt-list{flex:none;overflow:visible}
-}
-@media (max-height:540px){
-.bt-leftcol[data-left=rail]>.bt-side{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.bt-leftcol[data-left=rail]>.bt-side{scrollbar-width:none}
 .bt-leftcol[data-left=rail]>.bt-side::-webkit-scrollbar{display:none}
-.bt-leftcol[data-left=rail]>.bt-side>.bt-list{flex:none;overflow:visible}
 }
 /* A drag that crosses the rail's snap line rides the spring to its target: the
    content is pinned at the target size so only the column's edge moves. */
