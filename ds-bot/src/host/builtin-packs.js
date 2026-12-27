@@ -48,7 +48,7 @@ export function install(rt) {
   // request's own Session id so per-Agent hooks cannot accumulate or strip
   // another Session's tools.
   rt.ctx.on('llm/stream', function filterBuiltinTools(options, next) {
-    if (rt.isCacheAffinityRewritten?.(options) || options.sessionId === undefined || !Array.isArray(options.tools) || options.tools.length === 0) return next()
+    if (rt.isCacheAffinityRewritten?.(options) || options.purpose === 'browser-task' || options.sessionId === undefined || !Array.isArray(options.tools) || options.tools.length === 0) return next()
     const hidden = rt.hiddenSessionTools?.(options.sessionId) ?? rt.hiddenBuiltinTools(options.sessionId)
     if (!options.tools.some(tool => hidden.has(tool?.name))) return next()
     return rt.ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, tools: options.tools.filter(tool => !hidden.has(tool?.name)) }))

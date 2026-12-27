@@ -10,6 +10,56 @@ import { assertBindingField, resolveManagedMcp } from './managed-mcp-config.js'
 
 const denied = () => new Error('Managed MCP unavailable or authorization expired')
 const text = value => typeof value === 'string' && value.trim() !== ''
+const WHOLE_SECRET_LENGTH = 8
+const WORD_CHAR = /^[\p{L}\p{N}]$/u
+const isWordChar = char => char !== '' && WORD_CHAR.test(char)
+
+function prevCodePoint(str, index) {
+  if (index <= 0) return ''
+  const code = str.codePointAt(index - 1)
+  if (code >= 0xDC00 && code <= 0xDFFF && index >= 2) {
+    const pair = str.codePointAt(index - 2)
+    if (pair >= 0x10000) return String.fromCodePoint(pair)
+  }
+  return String.fromCodePoint(code)
+}
+
+const nextCodePoint = (str, index) => (index >= str.length ? '' : String.fromCodePoint(str.codePointAt(index)))
+
+function containsWholeToken(haystack, needle) {
+  let at = 0
+  while (at <= haystack.length - needle.length) {
+    const pos = haystack.indexOf(needle, at)
+    if (pos === -1) return false
+    if (!isWordChar(prevCodePoint(haystack, pos)) && !isWordChar(nextCodePoint(haystack, pos + needle.length))) return true
+    at = pos + 1
+  }
+  return false
+}
+
+// Match short credentials (< 8 chars, aligned with secrets.js WHOLE_VALUE) only on
+// token boundaries so ordinary prose like "device" does not false-positive on "dev".
+function reflectsCredential(result, secret) {
+  if (!secret) return null
+  const short = secret.length < WHOLE_SECRET_LENGTH
+  const needles = [secret]
+  if (!short) {
+    const encoded = encodeURIComponent(secret)
+    if (encoded !== secret) needles.push(encoded)
+    needles.push(Buffer.from(secret, 'utf8').toString('base64'))
+  }
+  const matches = candidate => typeof candidate === 'string' && candidate.length >= secret.length && (
+    short
+      ? containsWholeToken(candidate, secret)
+      : needles.some(needle => candidate.includes(needle))
+  )
+  let matched = false
+  JSON.stringify(result, (key, part) => {
+    if (!matched && (matches(key) || matches(part))) matched = true
+    return part
+  })
+  return matched ? (short ? 'short' : 'full') : null
+}
 
 // The SDK inherits stderr. Keep server diagnostics out of host logs and forward EOF on disposal.
 const launch = `
@@ -140,12 +190,11 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         else await authorize(operation, snapshot, active, callId)
         const result = await execute(snapshot, { signal: active })
         await check(operation, active)
-        let leaked = false
-        if (value) JSON.stringify(result, (key, part) => {
-          if (key.includes(value) || (typeof part === 'string' && part.includes(value))) leaked = true
-          return part
-        })
-        if (leaked) throw invalidated
+        const leak = reflectsCredential(result, value)
+        // Full-length credential reflection tears down the shared mount; short
+        // token-boundary hits reject the call without aborting sibling calls.
+        if (leak === 'full') throw invalidated
+        if (leak === 'short') throw denied()
         return result
       } catch (error) {
         if (error === invalidated && !closing) {
@@ -200,14 +249,21 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         if (binding) {
           boundFields = config.env
           // Windows spawn keeps the first spelling when the SDK merges the parent environment.
-          // Populate every case-insensitive alias present in config.env so no scrubbed sibling wins.
-          boundKeys = process.platform === 'win32'
+          // Populate every case-insensitive alias present in config.env so no scrubbed sibling wins,
+          // and keep the canonical binding.field spelling for the grandchild allowlist.
+          const aliases = process.platform === 'win32'
             ? Object.keys(boundFields).filter(key => key.toUpperCase() === binding.field.toUpperCase())
             : []
-          if (!boundKeys.length) boundKeys = [binding.field]
+          boundKeys = [...new Set([...aliases, binding.field])]
           for (const key of boundKeys) boundFields[key] = value
         }
-        const names = Object.keys(config.env).filter(key => config.env[key] !== '' || config.declared.includes(key))
+        const bindingUpper = binding?.field.toUpperCase()
+        const names = Object.keys(config.env).filter(key => {
+          const upper = key.toUpperCase()
+          if (upper === 'ELECTRON_RUN_AS_NODE') return false
+          if (process.platform === 'win32' && bindingUpper && upper === bindingUpper && key !== binding.field) return false
+          return config.env[key] !== '' || config.declared.includes(key)
+        })
         delete config.declared
         config.args = ['-e', launch, '--', JSON.stringify(names), config.command, ...config.args]
         const { node } = officeNode()

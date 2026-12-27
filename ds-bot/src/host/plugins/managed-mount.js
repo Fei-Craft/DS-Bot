@@ -129,7 +129,8 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
     if (detail !== undefined && Buffer.byteLength(detail) > 64 * 1024) return false
     const result = await rt.requestActionApproval({ agent, toolName: 'plugin_manager', signal: abort, callId,
       reason: 'Allow ' + item.name + ' / ' + operation + ' for ' + botId + '?' },
-    { kind: 'plugin', action: operation, target: request.target, ...(detail !== undefined && { managedArguments: detail }) })
+    { kind: 'plugin', action: operation, target: request.target, ...(detail !== undefined && { managedArguments: detail }) },
+    { requireTurn: false })
     return !abort.aborted && result === 'allowed-once'
   }
   function register(name, description, parameters, run) {

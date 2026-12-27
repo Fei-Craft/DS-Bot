@@ -2806,3 +2806,58 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   assert.equal(executor.activeSignalApprovalHooks.size, 0)
   if (danglingCard) rt.answerApproval(danglingCard.id, 'reject')
 })
+
+test('idle Full-access Bot mandatory plugin approval opens local card instead of DSH approval:never auto-reject', async (t) => {
+  const stack = await createRealPermissionStack(t)
+  const idleSession = await stack.makeSession('b-idle-mcp', 'danger-full-access', undefined, { openTurn: false })
+  const agent = { id: 'b-idle-mcp', session: idleSession, options: { subagentDepth: 0 } }
+  const agentsMap = new Map([['b-idle-mcp', agent]])
+  const { rt } = makeRuntime(t, {
+    team: {
+      version: 1,
+      mainBotIds: ['b-idle-mcp'],
+      revision: 1,
+      bots: {
+        'b-idle-mcp': { id: 'b-idle-mcp', sessionId: 'b-idle-mcp', name: 'IdleMcp', role: 'Ops', permission: 'danger-full-access', instructions: '', createdAt: 1 },
+      },
+      rooms: {},
+      exchanges: [],
+      exchangeTurns: {},
+      questions: {},
+    },
+    services: {
+      approval: stack.approval,
+      permissionPresets: stack.permissionPresets,
+      sandboxPolicy: stack.sandboxPolicy,
+      agents: stack.agentsOf(agentsMap),
+    },
+  })
+  rt.resolveAgent = async id => agentsMap.get(id)
+  await rt.load()
+
+  assert.equal(rt.isFullAccessSession(agent), false, 'idle session has no open turn')
+  assert.equal(rt.isFullAccessSession(agent, { requireTurn: false }), true, 'standing Full access holds while idle')
+
+  // Mandatory plugin approval with requireTurn:false opens a direct local card instead of DSH auto-rejecting.
+  const { result, card } = await withLocalApproval(
+    rt,
+    () => rt.requestActionApproval(
+      { agent, toolName: 'plugin_manager', reason: 'Allow demo / connect for b-idle-mcp?' },
+      { kind: 'plugin', action: 'connect', target: 'https://example.org/mcp' },
+      { requireTurn: false },
+    ),
+    entry => rt.answerApproval(entry.id, 'allow'),
+  )
+  assert.equal(result, 'allowed-once')
+  assert.equal(card.tool, 'plugin_manager')
+
+  // Without requireTurn:false, or for non-mandatory actions, idle Full-access never auto-allows.
+  await assert.rejects(
+    rt.requestActionApproval(
+      { agent, toolName: 'custom_local_tool', reason: 'Non-mandatory idle check' },
+      { kind: 'tool', tool: 'custom_local_tool' },
+      { allowFullAccess: true, requireTurn: false },
+    ),
+    /outside an open turn/,
+  )
+})

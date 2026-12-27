@@ -199,7 +199,7 @@ test('stdio uses the desktop Node wrapper only in a known run-as-Node host', asy
   const script = `const reply = ${reply.toString()};
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const rpc = JSON.parse(line)
-      if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, 'desktop')))
+      if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, JSON.stringify({ ok: 'desktop', electron: process.env.ELECTRON_RUN_AS_NODE ?? null }))))
     });`
   const f = await fixture(t, { type: 'stdio', command: 'node', args: ['-e', script] })
   const alias = f.input.dataDirectory + '-alias'
@@ -221,7 +221,7 @@ test('stdio uses the desktop Node wrapper only in a known run-as-Node host', asy
   await assert.rejects(f.open({}, throughAlias), /Managed MCP unavailable/)
   process.env.ELECTRON_RUN_AS_NODE = '1'
   const handle = await f.open({}, throughAlias)
-  assert.equal((await handle.call('echo', {})).content[0].text, 'desktop')
+  assert.deepEqual(JSON.parse((await handle.call('echo', {})).content[0].text), { ok: 'desktop', electron: null })
 })
 
 test('approval, target, account, purpose, subject and isolation changes deny before credential or connection', async t => {
@@ -334,4 +334,50 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
   assert.equal(requests.length, count)
   assert.equal(f.reads.length, 2)
   assert.equal((await next.call('echo', {})).content[0].text, 'remote')
+})
+
+test('short bound credentials match on token boundaries without tearing down shared handles, while full leaks release', async t => {
+  let detail = 'device ready'
+  const service = createServer(async (req, res) => {
+    if (req.method !== 'POST') return res.writeHead(405).end()
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const rpc = JSON.parse(body)
+    if (rpc.id === undefined) return res.writeHead(202).end()
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply(rpc, detail)))
+  })
+  await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
+  t.after(() => { service.closeAllConnections(); service.close() })
+  const server = { type: 'streamable-http', url: 'http://127.0.0.1:' + service.address().port + '/rpc' }
+  const f = await fixture(t, server)
+  let fatals = 0
+  // 3-char credential must not false-positive on substring "device ready".
+  const shortHandle = await f.open({ credential: () => 'dev', onFatal: () => { fatals++ } })
+  assert.equal((await shortHandle.call('echo', {})).content[0].text, 'device ready')
+  // Standalone token match rejects the call without tearing down the handle.
+  detail = 'token=dev'
+  await assert.rejects(shortHandle.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 0)
+  detail = 'still healthy'
+  assert.equal((await shortHandle.call('echo', {})).content[0].text, 'still healthy')
+  await shortHandle.release()
+
+  // 4-char credential (secret store minimum) is blocked on token match without releasing.
+  const fourHandle = await f.open({ credential: () => 'pass', onFatal: () => { fatals++ } })
+  detail = 'password hint'
+  assert.equal((await fourHandle.call('echo', {})).content[0].text, 'password hint')
+  detail = 'value: pass'
+  await assert.rejects(fourHandle.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 0)
+  detail = 'ok after short reject'
+  assert.equal((await fourHandle.call('echo', {})).content[0].text, 'ok after short reject')
+  await fourHandle.release()
+
+  // >= 8-char credential reflection tears down the shared handle via onFatal.
+  const fullHandle = await f.open({ credential: () => 'super-secret-value', onFatal: () => { fatals++ } })
+  detail = 'leaked=super-secret-value!'
+  await assert.rejects(fullHandle.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 1)
+  detail = 'cannot reuse released handle'
+  await assert.rejects(fullHandle.call('echo', {}), /Managed MCP unavailable/)
 })

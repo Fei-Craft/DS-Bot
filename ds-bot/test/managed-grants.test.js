@@ -627,3 +627,60 @@ test('catalog refresh and custom MCP save do not silently shadow installed manag
   assert.equal(listed.managed[0].components[0].conflict, 'manual')
   assert.equal(listed.managed[0].components[0].reason, 'conflict')
 })
+
+test('policy-ineligible hidden group session does not poison Bot-level capability status', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-group-status-'))
+  const ctx = fakeContext()
+  t.after(async () => {
+    await ctx.dispose()
+    await rm(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, github: false, pluginFetch: async () => { throw new Error('offline') } })
+  await rt.load()
+  const path = join(home, 'source')
+  await mkdir(join(path, 'skills', 'notes'), { recursive: true })
+  await writeFile(join(path, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'kit', version: '1',
+  }))
+  await writeFile(join(path, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nRead')
+  const { preview } = await rt.pluginEndpoint('preview', { path })
+  const { managed: [record] } = await rt.pluginEndpoint('install-managed', { path, fingerprint: preview.fingerprint })
+  const component = record.components[0].key
+  const dmSessionId = 'dm-alice'
+  const groupSessionId = 'grp-ro-alice'
+  // Private Bot: managed skill is eligible in DM, but policy-ineligible in group sessions.
+  rt.state.bots.alice = { id: 'alice', name: 'Alice', sessionId: dmSessionId, permission: 'workspace-write', private: true, capabilities: ['notes'] }
+  rt.state.rooms.ro = { id: 'ro', name: 'ReadOnly', permission: 'read-only', members: ['alice'], sessions: { alice: groupSessionId } }
+  rt.chatOwners.set(dmSessionId, 'alice')
+  rt.groupOwners.set(groupSessionId, { botId: 'alice', roomId: 'ro' })
+  await rt.pluginEndpoint('grant-managed', {
+    sourceId: record.sourceId, expectedGeneration: 1, component, botId: 'alice', target: component,
+  })
+  const dmTools = { register: () => () => {} }
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { createScope } = await import('@deepseek-ai/dsh-scope')
+  const { SkillRegistry } = await import('@deepseek-ai/dsh-skill')
+  const host = new Context()
+  await host.plugin(SkillRegistry).await()
+  host.provide('tools'); host.set('tools', dmTools)
+  let dmScope, groupScope
+  await host.inject({ skills: null, tools: null }, scoped => {
+    dmScope = createScope(scoped, { id: dmSessionId })
+    groupScope = createScope(scoped, { id: groupSessionId })
+  }).await()
+  t.after(async () => { await host.fiber.dispose() })
+  const dmAgent = { session: { id: dmSessionId, cwd: home }, ctx: dmScope.ctx }
+  const groupAgent = { session: { id: groupSessionId, cwd: home }, ctx: groupScope.ctx }
+  rt.resolveAgent = async id => (id === dmSessionId ? dmAgent : id === groupSessionId ? groupAgent : undefined)
+  // Mount DM first -> ready; then reconcile policy-ineligible group session -> session-only error.
+  await rt.ensureCapabilities(dmSessionId)
+  assert.deepEqual(rt.capabilityStatusesView().alice.notes, { state: 'ready' })
+  await rt.ensureCapabilities(groupSessionId)
+  // Unfiltered Bot-level view stays ready (group session policy denial is session-only).
+  assert.deepEqual(rt.capabilityStatusesView().alice.notes, { state: 'ready' })
+  // Session-filtered view for the group still surfaces the error without internal flags.
+  assert.deepEqual(
+    rt.capabilityStatusesView(new Map([['alice', new Set([groupSessionId])]])).alice.notes,
+    { state: 'error', error: 'Managed capability unavailable for this session' },
+  )
+})

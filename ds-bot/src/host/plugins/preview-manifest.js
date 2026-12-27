@@ -57,19 +57,26 @@ function manifest(bytes, diagnostics) {
 export function parsePluginSkill(id, bytes) {
   if (id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return false
   const front = decode(bytes).replaceAll('\r\n', '\n').match(/^---\n([\s\S]*?)\n---(?:\n|$)/u)
-  if (!front) return false
+  if (!front || front[1].length > 65536) return false
   const values = new Map()
-  let block
+  let block = null
+  let blockLines = []
+  const flushBlock = () => {
+    if (!block) return
+    values.set(block, blockLines.join('\n'))
+    block = null
+    blockLines = []
+  }
   for (const line of front[1].split('\n')) {
     if (!line.trim() || line.startsWith('#')) continue
     if (line.startsWith(' ')) {
-      if (block) values.set(block, values.get(block) + '\n' + line.trim())
+      if (block) blockLines.push(line.trim())
       continue
     }
+    flushBlock()
     const match = /^([\w-]+):(?:\s+(.*))?$/u.exec(line)
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
-    block = null
     let value = raw.trim()
     if (/^['"]/u.test(value)) {
       const quoted = /^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?:\s+#.*)?$/u.exec(value)
@@ -77,13 +84,19 @@ export function parsePluginSkill(id, bytes) {
       value = quoted[1].slice(1, -1)
     } else {
       value = value.replace(/\s+#.*$/u, '').trim()
-      if (['user-invocable', 'disable-model-invocation'].includes(key)) {
-        if (!['true', 'false'].includes(value)) return false
-      } else if (/^[|>][-+]?$/u.test(value)) block = key
-      else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+      if (!['user-invocable', 'disable-model-invocation'].includes(key)) {
+        if (/^[|>][-+]?$/u.test(value)) {
+          block = key
+          blockLines = []
+        } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+      }
+    }
+    if (['user-invocable', 'disable-model-invocation'].includes(key) && !['true', 'false'].includes(value)) {
+      return false
     }
     values.set(key, block ? '' : value)
   }
+  flushBlock()
   const description = values.get('description')?.trim()
   if (values.get('name') !== id || !description || description.length > 1024 || (values.get('compatibility') ?? '').length > 500) return false
   return { description, values, content: front.input.slice(front[0].length).trim() }

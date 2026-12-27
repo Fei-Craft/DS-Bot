@@ -76,6 +76,19 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
       ['Skipped invalid skill (demo)', 'No usable components'], description)
   }
+  // Quoted invocation flags must still validate as boolean literals ('true'/'false').
+  for (const flag of ['user-invocable: "yes"', "disable-model-invocation: '1'", 'user-invocable: ""']) {
+    const bytes = Buffer.from('---\nname: demo\ndescription: ok\n' + flag + '\n---\n')
+    assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
+      ['Skipped invalid skill (demo)', 'No usable components'], flag)
+  }
+  const quotedBool = Buffer.from('---\nname: demo\ndescription: ok\nuser-invocable: "false"\ndisable-model-invocation: \'true\'\n---\n')
+  assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': quotedBool }).components,
+    [{ type: 'skill', id: 'demo', dependencies: [] }])
+  // Oversized frontmatter (> 65536 bytes) is rejected promptly without quadratic concatenation.
+  const huge = Buffer.from('---\nname: demo\ndescription: |\n' + '  x\n'.repeat(20000) + '---\n')
+  assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': huge }).diagnostics,
+    ['Skipped invalid skill (demo)', 'No usable components'])
 })
 
 test('a mismatched MCP schema skips only MCP', () => {
