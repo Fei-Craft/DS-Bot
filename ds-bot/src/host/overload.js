@@ -838,7 +838,7 @@ export function normalizeFailureCode(error) {
   if (status !== 429 && (rawCode === 'CONTEXT_WINDOW_EXCEEDED' || GENERIC_REQUEST_CODES.has(rawCode) || GENERIC_HTTP_REQUEST_CODE.test(rawCode))
     && isRequestTooLargeMessage(error, raw)) return REQUEST_TOO_LARGE
   if (rawCode === 'CONTEXT_WINDOW_EXCEEDED' || rawCode === 'RATE_LIMIT' || rawCode === 'HTTP_429'
-    || (status === 429 && !NON_OVERLOAD_CODES.has(rawCode))) {
+    || (status === 429 && !rawCode.startsWith('LOCAL_AGENT_') && !NON_OVERLOAD_CODES.has(rawCode))) {
     const limit = rateLimitCodeOf(error)
     if (limit !== undefined) return limit
   }

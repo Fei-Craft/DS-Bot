@@ -1000,7 +1000,7 @@ for (const code of ['CONTEXT_WINDOW_EXCEEDED', 'RATE_LIMIT', 'HTTP_429']) {
 }
 
 test('a 429 status does not override explicit account or CLI blocking codes', () => {
-  for (const code of ['ACCOUNT_QUOTA', 'LOCAL_AGENT_QUOTA', 'QUOTA', 'LOCAL_AGENT_SIGNIN', 'AUTH']) {
+  for (const code of ['ACCOUNT_QUOTA', 'LOCAL_AGENT_QUOTA', 'QUOTA', 'LOCAL_AGENT_SIGNIN', 'LOCAL_AGENT_ERROR', 'AUTH']) {
     const failure = { code, status: 429, message: 'Too many tokens' }
     assert.equal(normalizeFailureCode(failure), code)
     assert.equal(isTransientTurnFailure(failure), false)
