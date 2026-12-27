@@ -2192,11 +2192,40 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['token:\nfoo="s3cr3t_value"', ['s3cr3t_value'], 'token: [hidden]'],
     ['Failed "password:\nfoo=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "password: [hidden]" and "api_key": "[hidden]"'],
     // Unclosed quoted parameter before subsequent credential key
-    ['err: Bearer realm="acme, token="SECRET_TOKEN"', ['SECRET_TOKEN'], 'err: Bearer [hidden]"acme, token="[hidden]"'],
-    ['err: Bearer realm="acme, api_key="SECRET_TOKEN"', ['SECRET_TOKEN'], 'err: Bearer [hidden]"acme, api_key="[hidden]"'],
-    ['{"msg":"Bearer realm=\\"acme, token=\\"SECRET_TOKEN\\""}', ['SECRET_TOKEN'], '{"msg":"Bearer [hidden]\\"acme, token=\\"[hidden]\\""}'],
-    ['err: Bearer realm="acme, "api_key": "SECRET_TOKEN"', ['SECRET_TOKEN'], 'err: Bearer [hidden]"acme, "api_key": "[hidden]"'],
-    // Aligned ALREADY_REDACTED_NESTED_RE & Bearer/Basic [hidden] boundary
+    ['err: Bearer realm="acme, token="SECRET_TOKEN"', ['acme', 'SECRET_TOKEN'], 'err: Bearer [hidden]'],
+    ['err: Bearer realm="acme, api_key="SECRET_TOKEN"', ['acme', 'SECRET_TOKEN'], 'err: Bearer [hidden]'],
+    ['{"msg":"Bearer realm=\\"acme, token=\\"SECRET_TOKEN\\""}', ['acme', 'SECRET_TOKEN'], '{"msg":"Bearer [hidden]"}'],
+    ['err: Bearer realm="acme, "api_key": "SECRET_TOKEN"', ['acme', 'SECRET_TOKEN'], 'err: Bearer [hidden], "api_key": "[hidden]"'],
+    ['password: a="unclosed --token="SUPER_SECRET"', ['unclosed', 'SUPER_SECRET'], 'password: [hidden] --token="[hidden]"'],
+    ['err: Bearer realm="acme --api_key="SUPER_SECRET"', ['acme', 'SUPER_SECRET'], 'err: Bearer [hidden] --api_key="[hidden]"'],
+    ['password: a="unclosed (token="SUPER_SECRET")', ['unclosed', 'SUPER_SECRET'], 'password: [hidden] (token="[hidden]")'],
+    ['...password: token="secret="SUPER_SECRET"', ['SUPER_SECRET'], '...password: [hidden]"secret="[hidden]"'],
+    ['err: Bearer realm="acme, token=" SUPER_SECRET"', ['acme', 'SUPER_SECRET'], 'err: Bearer [hidden], token="[hidden]"'],
+    ['err: Bearer realm="acme, token="[SUPER_SECRET]"', ['acme', 'SUPER_SECRET'], 'err: Bearer [hidden], token="[hidden]"'],
+    ['{"msg":"Bearer realm=\\"acme, \\\\\\"token\\\\\\": \\"SUPER_SECRET\\""}', ['acme', 'SUPER_SECRET'], '{"msg":"Bearer [hidden], \\\\\\"token\\\\\\": \\"[hidden]\\""}'],
+    ['{"msg":"Bearer realm=\\"acme, \\"token\\": \\"SUPER_SECRET\\""}', ['acme', 'SUPER_SECRET'], '{"msg":"Bearer [hidden], \\"token\\": \\"[hidden]\\""}'],
+    // URL query boundary bounding (`&`/`#`/`%26`/`%23`) + `%3D` bridging guard
+    ['https://example.com/v1?x=Bearer+id="unclosed&token="SUPER_SECRET"', ['unclosed', 'SUPER_SECRET'], 'https://example.com/v1?x=Bearer+[hidden]&token=[hidden]'],
+    ['https://example.com/v1?x=Bearer%20id="unclosed&api_key="SUPER_SECRET"', ['unclosed', 'SUPER_SECRET'], 'https://example.com/v1?x=Bearer%20[hidden]&api_key=[hidden]'],
+    ['https://example.com/v1?x=Bearer+id="unclosed#token="SUPER_SECRET"', ['unclosed', 'SUPER_SECRET'], 'https://example.com/v1?x=Bearer+[hidden]#token=[hidden]'],
+    ['https://example.com/v1?x=Bearer%20id="1"%2Cmac%3D"unclosed, token="SUPER_SECRET"&ok=1', ['unclosed', 'SUPER_SECRET'], 'https://example.com/v1?x=Bearer%20[hidden]&ok=1'],
+    ['https://example.com/v1?x=Bearer%20id="1"%2Cmac%3D"unclosed, status=500', ['unclosed'], 'https://example.com/v1?x=Bearer%20[hidden], status=500'],
+    // Enclosing/closing quotes on `prefixHasTab`, `scanAuthPayloadEnd`, `bearer`, and `COLON_PREFIX_TOKEN_RE`
+    ['{"msg": "password:\n", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "password: ", "api_key": "[hidden]"}'],
+    ['{"msg": "Authorization: Bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "password: env: ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "password: bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    // Truncated quoted Authorization / Proxy-Authorization headers & `[hidden]` / space-separated auth-param continuation
+    ['{"Authorization": "Bearer id=\\"1\\", code=\\"CODE_SEC\\"', ['CODE_SEC'], '{"Authorization": "Bearer [hidden]'],
+    ['{"Proxy-Authorization": "Bearer id=\\"1\\", code=\\"CODE_SEC\\"', ['CODE_SEC'], '{"Proxy-Authorization": "Bearer [hidden]'],
+    ['Authorization: "Bearer id=\\"1\\", code=\\"CODE_SEC\\"', ['CODE_SEC'], 'Authorization: "Bearer [hidden]'],
+    ['Authorization: \'Bearer id="1", code="CODE_SEC"', ['CODE_SEC'], 'Authorization: \'Bearer [hidden]'],
+    ['{"Authorization": "Bearer id=\\"1\\", url=\\"https://internal.corp/secret\\"', ['internal.corp/secret'], '{"Authorization": "Bearer [hidden]'],
+    ['Authorization: Bearer id=[hidden], mac="MAC_SEC"', ['MAC_SEC'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer realm=acme, sig="SIG_SEC"', ['acme', 'SIG_SEC'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer token="[hidden]" sig="SIG_SEC"', ['SIG_SEC'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer token="SECRET" code=4000', ['SECRET'], 'Authorization: Bearer [hidden] code=4000'],
+    // Aligned ALREADY_REDACTED_NESTED_RE, `[hidden]` percent/glued suffixes, `%09` & 2-pass idempotency
     ['Bearer token=[hidden]', [], 'Bearer token=[hidden]'],
     ['Bearer token  = [hidden]', [], 'Bearer token = [hidden]'],
     ['Bearer token="[hidden]"', [], 'Bearer token="[hidden]"'],
@@ -2204,6 +2233,14 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['Bearer foo=[hidden]SECRET', ['SECRET'], 'Bearer [hidden]'],
     ['Bearer token="[hidden]SECRET"', ['SECRET'], 'Bearer [hidden]'],
     ['Bearer token="[hidden]", sig="SECRET"', ['SECRET'], 'Bearer [hidden]'],
+    [`Bearer foo=${'ghp_'}${'1234567890abcdef123456'}%3DSUPER_SECRET`, ['1234567890', 'SUPER_SECRET'], 'Bearer [hidden]'],
+    ['Bearer token="[hidden]"SECRET', ['SECRET'], 'Bearer [hidden]'],
+    ['Basic user="[hidden]"MY_SEC', ['MY_SEC'], 'Basic [hidden]'],
+    ['password: token="[hidden]"SIG_SEC', ['SIG_SEC'], 'password: [hidden]'],
+    ['https://x/?x=Bearer%09id="SIG_SEC"&ok=1', ['SIG_SEC'], 'https://x/?x=Bearer%09[hidden]&ok=1'],
+    ['Bearer a="foo Bearer b="SEC1 SEC2"', ['foo', 'SEC1', 'SEC2'], 'Bearer [hidden] Bearer [hidden]'],
+    ['password: token="a"b"c"', ['b'], 'password: [hidden]"c"'],
+    ['password:\n"secret": "SIG_SEC"', ['SIG_SEC'], 'password: "secret": "[hidden]"'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2242,6 +2279,11 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     n => `SyntaxError: " ${'password: a="'.repeat(n)}`,
     n => `https://x/?authorization=Bearer%20${'id="1"%2C'.repeat(n)}mac="SECRET"&ok=1`,
     n => `err: Bearer ${'realm="a, '.repeat(n)}token="SECRET"`,
+    n => `"${'Bearer a=\\"x '.repeat(n)}`,
+    n => `{"msg":"Bearer a='1' ${"password: b='x ".repeat(n)}`,
+    n => `Bearer ${'[hidden]'.repeat(n)}x`,
+    n => `a=1 ${'Bearer a=\\"x " '.repeat(n)}`,
+    n => `${'[hidden] '.repeat(n)}${'token=1 '.repeat(n)}`,
   ]
   for (const gen of generators) {
     const t500Start = performance.now()
@@ -2254,5 +2296,5 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     assert.ok(t8000 < Math.max(150, t500 * 35), `O(N) scaling regression (n=500: ${t500.toFixed(1)}ms, n=8000: ${t8000.toFixed(1)}ms)`)
   }
   const elapsed = performance.now() - started
-  assert.ok(elapsed < 1000, `nested quoted assignment sanitizeSocketDiagnosticText must run in linear time (<1000ms), took ${elapsed.toFixed(1)}ms`)
+  assert.ok(elapsed < 1500, `nested quoted assignment sanitizeSocketDiagnosticText must run in linear time (<1500ms), took ${elapsed.toFixed(1)}ms`)
 })
