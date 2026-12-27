@@ -760,7 +760,7 @@ export function install(rt) {
             checkedSessions.add(session)
             return
           }
-          const warm = isSessionPrefixWarm(session)
+          const warm = (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)
           const highPressure = await pressureTriggered(session, { warm })
           if (!isLiveSession()) return
           if (blockedInsideLock()) {
@@ -795,7 +795,7 @@ export function install(rt) {
             checkedSessions.add(session)
             return
           }
-          const warm = isSessionPrefixWarm(session)
+          const warm = (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)
           const highPressure = await pressureTriggered(session, { warm })
           if (!isLiveSession()) return
           if (blockedBeforeLock()) {
