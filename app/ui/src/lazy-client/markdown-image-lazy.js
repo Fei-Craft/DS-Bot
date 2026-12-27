@@ -4,8 +4,9 @@
 // Uses purely inline <span> fallback/error markup and suppresses Retry inside <a>
 // (`inLink`) so chunk failures never inject block <div> or nested <button> elements
 // into inline Markdown paragraphs or links.
-import { Component, createElement as h, Fragment, Suspense, useEffect, useRef } from 'react'
+import { createElement as h, Suspense, useCallback, useEffect, useRef } from 'react'
 import { t } from '../../../../ds-bot/src/client/i18n.js'
+import { ChatErrorBoundary } from '../error-boundary.js'
 import { createChunkLoader, createRetryableLazy } from '../retryable-lazy.js'
 
 export { MarkdownImageSession, isLocalMarkdownImage, normalizeMarkdownImageContext } from '../markdown-image-context.js'
@@ -23,14 +24,23 @@ function fallbackLabel(alt, src) {
   return t('Image unavailable')
 }
 
-function InlineImageFallback({ alt, src, loading = false, inLink = false, onRetry }) {
-  const label = loading
-    ? (typeof alt === 'string' && alt.trim() !== '' ? alt.trim() : t('Loading image…'))
-    : fallbackLabel(alt, src)
-  const canRetry = !loading && !inLink && typeof onRetry === 'function'
+function InlineImageFallback({
+  alt,
+  src,
+  loading = false,
+  inLink = false,
+  notice = null,
+  actionLabel = null,
+  onAction = null,
+}) {
+  const label = notice
+    || (loading
+      ? (typeof alt === 'string' && alt.trim() !== '' ? alt.trim() : t('Loading image…'))
+      : fallbackLabel(alt, src))
+  const canAction = !loading && !inLink && typeof onAction === 'function'
   return h('span', {
     className: loading ? 'dsb-md-img-fallback is-loading' : 'dsb-md-img-fallback is-error',
-    title: src || label,
+    title: notice || src || label,
     'data-bt-img-pending': loading ? '' : undefined,
     'data-boundary': loading ? undefined : 'markdown-image',
   },
@@ -40,42 +50,34 @@ function InlineImageFallback({ alt, src, loading = false, inLink = false, onRetr
     'aria-label': label,
   },
   h('span', { className: 'dsb-md-img-fallback-label' }, label)),
-  canRetry
+  canAction
     ? h('button', {
       type: 'button',
       className: 'dsb-md-img-retry',
-      onClick: onRetry,
-    }, t('Retry'))
+      onClick: onAction,
+    }, actionLabel || t('Retry'))
     : null)
 }
 
-class MarkdownImageErrorBoundary extends Component {
-  constructor(props) {
-    super(props)
-    this.state = { failed: false, remountNonce: 0 }
-    this.retry = this.retry.bind(this)
-  }
+function LoadedSignal({ onLoaded }) {
+  useEffect(() => {
+    const id = setTimeout(() => { onLoaded?.() }, 0)
+    return () => clearTimeout(id)
+  }, [onLoaded])
+  return null
+}
 
-  static getDerivedStateFromError() {
-    return { failed: true }
-  }
-
-  retry() {
-    this.props.onRetry?.()
-    this.setState(prev => ({ failed: false, remountNonce: prev.remountNonce + 1 }))
-  }
-
+class MarkdownImageErrorBoundary extends ChatErrorBoundary {
   render() {
-    if (!this.state.failed) {
-      return this.state.remountNonce > 0
-        ? h(Fragment, { key: this.state.remountNonce }, this.props.children)
-        : this.props.children
-    }
+    if (!this.state.failed) return super.render()
+    const needsReload = (this.state.retryCount ?? 0) >= 1
     return h(InlineImageFallback, {
       alt: this.props.alt,
       src: this.props.src,
       inLink: Boolean(this.props.inLink),
-      onRetry: this.retry,
+      notice: this.state.reloadNotice,
+      actionLabel: needsReload ? t('Reload window') : t('Retry'),
+      onAction: needsReload ? this.reload : this.retry,
     })
   }
 }
@@ -96,7 +98,9 @@ export function createMarkdownImageLazy({ load, chunkPattern, pick }) {
   }
 
   function LazyMarkdownImage(props) {
+    const boundaryRef = useRef(null)
     const attemptedRef = useRef(false)
+    const onLoaded = useCallback(() => { boundaryRef.current?.confirmRecovery?.() }, [])
     useEffect(() => () => {
       if (loadFailed) reset()
     }, [])
@@ -110,8 +114,16 @@ export function createMarkdownImageLazy({ load, chunkPattern, pick }) {
     })
     return h(
       MarkdownImageErrorBoundary,
-      { alt: props?.alt, src: props?.src, inLink: Boolean(props?.inLink), onRetry: reset },
-      h(Suspense, { fallback: loadingFallback }, h(LazyComponent, props)),
+      {
+        ref: boundaryRef,
+        name: 'markdown-image',
+        alt: props?.alt,
+        src: props?.src,
+        inLink: Boolean(props?.inLink),
+        deferRetryReset: true,
+        onRetry: reset,
+      },
+      h(Suspense, { fallback: loadingFallback }, h(LazyComponent, props), h(LoadedSignal, { onLoaded })),
     )
   }
   LazyMarkdownImage.reset = reset

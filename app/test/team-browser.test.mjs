@@ -1550,15 +1550,35 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   assert.equal(mainFocusCalls, 5)
 })
 
-test('markdown-image-lazy renders inline span fallbacks and suppresses Retry button inside links', async () => {
-  const lazyPath = fileURLToPath(new URL('../ui/src/lazy-client/markdown-image-lazy.js', import.meta.url))
+test('markdown-image-lazy renders inline span fallbacks, logs errors, escalates to Reload window, and suppresses buttons inside links', async () => {
+  const lazyDir = fileURLToPath(new URL('../ui/src/lazy-client', import.meta.url))
   const bundled = await build({
-    entryPoints: [lazyPath],
+    stdin: {
+      contents: [
+        "export { createMarkdownImageLazy } from './markdown-image-lazy.js'",
+        "export { clientErrors, clearClientErrors } from '../../../../ds-bot/src/client/diagnostics.js'",
+      ].join('\n'),
+      resolveDir: lazyDir,
+      loader: 'js',
+    },
     bundle: true,
     format: 'cjs',
     platform: 'browser',
     nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
     external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'stub-card-error-fallback',
+      setup(pluginBuild) {
+        pluginBuild.onResolve({ filter: /ds-bot\/src\/client\/error-boundary\.js$/ }, () => ({
+          path: 'stub:card-error-fallback',
+          namespace: 'stub',
+        }))
+        pluginBuild.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: 'export function renderCardErrorFallback() { return null }',
+          loader: 'js',
+        }))
+      },
+    }],
     write: false,
     logLevel: 'silent',
   })
@@ -1580,9 +1600,12 @@ test('markdown-image-lazy renders inline span fallbacks and suppresses Retry but
     createElement: h,
     createContext: (value) => ({ _defaultValue: value }),
     lazy: (factory) => ({ $$lazy: true, _factory: factory }),
+    useCallback: (fn) => fn,
     useRef: (initial) => ({ current: initial }),
     useEffect: () => {},
   }
+  const consoleErrors = []
+  let reloadCalls = 0
   const modObj = { exports: {} }
   const ctx = {
     module: modObj,
@@ -1591,7 +1614,8 @@ test('markdown-image-lazy renders inline span fallbacks and suppresses Retry but
     Error,
     setTimeout,
     clearTimeout,
-    console,
+    console: { ...console, error: (...args) => { consoleErrors.push(args) } },
+    location: { reload: () => { reloadCalls += 1 } },
     require: (name) => {
       if (name === 'react') return lazyReact
       throw new Error(`unexpected require: ${name}`)
@@ -1600,7 +1624,8 @@ test('markdown-image-lazy renders inline span fallbacks and suppresses Retry but
   ctx.globalThis = ctx
   runInNewContext(bundled.outputFiles[0].text, ctx)
 
-  const { createMarkdownImageLazy } = modObj.exports
+  const { createMarkdownImageLazy, clientErrors, clearClientErrors } = modObj.exports
+  clearClientErrors()
   let loadCalls = 0
   let shouldFail = true
   const LazyImg = createMarkdownImageLazy({
@@ -1637,30 +1662,55 @@ test('markdown-image-lazy renders inline span fallbacks and suppresses Retry but
   assert.equal(collect(loadingTree).some(n => n.type === 'div' || n.type === 'button'), false)
 
   const boundaryStandalone = new standaloneEl.type(standaloneEl.props)
-  boundaryStandalone.state = { ...boundaryStandalone.state, ...standaloneEl.type.getDerivedStateFromError() }
+  const firstErr = new Error('ChunkLoadError: markdown-image')
+  boundaryStandalone.state = { ...boundaryStandalone.state, ...standaloneEl.type.getDerivedStateFromError(firstErr) }
+  boundaryStandalone.componentDidCatch(firstErr, { componentStack: '\n    at MarkdownImage' })
+  assert.equal(consoleErrors.length, 1)
+  assert.ok(clientErrors().some(e => e.text.includes('ui:markdown-image') && e.text.includes('ChunkLoadError')))
+
   const errStandalone = renderNode(boundaryStandalone.render())
   const standaloneNodes = collect(errStandalone)
   assert.equal(errStandalone.type, 'span')
   assert.equal(standaloneNodes.some(n => n.type === 'div'), false)
   const retryBtn = standaloneNodes.find(n => n.type === 'button')
   assert.ok(retryBtn, 'standalone image error fallback includes Retry button')
+  assert.equal(retryBtn.props.children[0], 'Retry')
 
-  // Clicking Retry resets the boundary and loader so subsequent load succeeds.
-  shouldFail = false
+  // Clicking Retry resets the boundary/loader and increments retryCount; a second failure escalates to Reload window.
   retryBtn.props.onClick()
   assert.equal(boundaryStandalone.state.failed, false)
+  assert.equal(boundaryStandalone.state.retryCount, 1)
   assert.equal(boundaryStandalone.state.remountNonce, 1)
+
+  const secondErr = new Error('ChunkLoadError: markdown-image retry failed')
+  boundaryStandalone.state = { ...boundaryStandalone.state, ...standaloneEl.type.getDerivedStateFromError(secondErr) }
+  boundaryStandalone.componentDidCatch(secondErr, { componentStack: '\n    at MarkdownImage' })
+  const errEscalated = renderNode(boundaryStandalone.render())
+  const escalatedNodes = collect(errEscalated)
+  assert.equal(errEscalated.type, 'span')
+  assert.equal(escalatedNodes.some(n => n.type === 'div'), false)
+  const reloadBtn = escalatedNodes.find(n => n.type === 'button')
+  assert.ok(reloadBtn, 'persistent failure escalates to Reload window button')
+  assert.equal(reloadBtn.props.children[0], 'Reload window')
+  reloadBtn.props.onClick()
+  assert.equal(reloadCalls, 1)
+
+  // Successful recovery after Retry confirms recovery and clears retryCount.
+  shouldFail = false
+  boundaryStandalone.retry()
   const retriedEl = LazyImg({ alt: 'chart', src: 'charts/plot.png', inLink: false })
   const retryableEl = retriedEl.props.children[0].props.children[0]
   const lazyInner = retryableEl.type(retryableEl.props)
   const loaded = await lazyInner.type._factory()
   assert.equal(typeof loaded.default, 'function')
   assert.equal(loadCalls, 1)
+  boundaryStandalone.confirmRecovery()
+  assert.equal(boundaryStandalone.state.retryCount, 0)
 
-  // Linked image (inLink: true): error state is purely inline <span> with NO <div> and NO <button>.
+  // Linked image (inLink: true): error state is purely inline <span> with NO <div> and NO <button> even after retry escalation.
   const linkedEl = LazyImg({ alt: 'chart', src: 'charts/plot.png', inLink: true })
   const boundaryLinked = new linkedEl.type(linkedEl.props)
-  boundaryLinked.state = { ...boundaryLinked.state, ...linkedEl.type.getDerivedStateFromError() }
+  boundaryLinked.state = { ...boundaryLinked.state, retryCount: 1, ...linkedEl.type.getDerivedStateFromError(firstErr) }
   const errLinked = renderNode(boundaryLinked.render())
   const linkedNodes = collect(errLinked)
   assert.equal(errLinked.type, 'span')
