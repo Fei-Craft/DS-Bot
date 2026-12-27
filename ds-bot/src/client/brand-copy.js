@@ -41,29 +41,29 @@ export function plainAgentSessionSubtitle(scope) {
 }
 
 export function emptyModelsHint(scope) {
-  return isStandaloneDesktop(scope)
+  return STANDALONE_BUILD || isStandaloneDesktop(scope)
     ? t('Add a provider and a model in Settings first, or pick one in the Bot\'s chat later.')
     : t('Add a provider and a model in DeepSeek Harness first, or pick one in the Bot\'s chat later.')
 }
 
 export function noModelsSetUpHint(scope) {
-  return isStandaloneDesktop(scope)
+  return STANDALONE_BUILD || isStandaloneDesktop(scope)
     ? t('No models are set up in DS Bot yet.')
     : t('No models are set up in DeepSeek Harness yet.')
 }
 
 export function defaultPresetName(scope) {
-  return isStandaloneDesktop(scope) ? t('DS Bot default') : t('DSH default')
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('DS Bot default') : t('DSH default')
 }
 
 export function defaultPresetDescription(scope) {
-  return isStandaloneDesktop(scope)
+  return STANDALONE_BUILD || isStandaloneDesktop(scope)
     ? t('The default for new tasks in DS Bot.')
     : t('The default for new tasks in DeepSeek Harness.')
 }
 
 export function presetFallbackDescription(reason, scope) {
-  if (isStandaloneDesktop(scope)) {
+  if (STANDALONE_BUILD || isStandaloneDesktop(scope)) {
     return reason
       ? t('Standard is unavailable ({reason}); DS Bot will choose the preset.', { reason })
       : t('Standard is unavailable; DS Bot will choose the preset.')
@@ -74,7 +74,7 @@ export function presetFallbackDescription(reason, scope) {
 }
 
 export function engineRowLabel(scope) {
-  return isStandaloneDesktop(scope) ? t('Runtime engine') : 'DeepSeek Harness'
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Runtime engine') : 'DeepSeek Harness'
 }
 
 export function botUpdateInstalledLabel(version, scope) {

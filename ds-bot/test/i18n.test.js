@@ -246,8 +246,14 @@ test('copy follows the DSH language across all locales and stays English without
     mock.setActive('zh-TW')
     assert.equal(dateLocale(), 'zh-TW')
     assert.equal(t('Settings'), '設定')
+    assert.equal(t('Start a clean section'), '開啟乾淨上下文')
+    assert.equal(t('Starting a clean section does not take attachments.'), '開啟乾淨上下文不支持攜帶附件。')
     assert.equal(hostText('There is no entry 9.'), '沒有第 9 條')
     assert.equal(hostText(delegationWait), '請等已委派的任務完成後再換到新的一段')
+    for (const [k, v] of Object.entries(DICTIONARY['zh-TW'])) {
+      assert.doesNotMatch(v, /[净携]|幹淨/, `zh-TW value for "${k}" has unconverted simplified or wrong character: ${v}`)
+    }
+    assert.equal(DICTIONARY.fr['Credential ID'], 'ID du secret')
 
     for (const [loc, expectedDate] of [['ja', 'ja-JP'], ['ko', 'ko-KR'], ['es', 'es-ES'], ['fr', 'fr-FR'], ['de', 'de-DE']]) {
       mock.setActive(loc)

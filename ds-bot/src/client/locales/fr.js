@@ -3867,7 +3867,7 @@ export const FR = {
   "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} ne voit jamais cette valeur. Seule la référence 1Password est enregistrée et déverrouillée à la demande.",
   "Enter a valid 1Password secret reference.": "Saisissez une référence de secret 1Password valide.",
   "{bot} never sees this value. It is delivered securely when needed.": "{bot} ne voit jamais cette valeur. Elle est transmise en toute sécurité en cas de besoin.",
-  "Credential ID": "ID d’identifiant",
+  "Credential ID": "ID du secret",
   "Reference format": "Format de référence",
   "Environment variable": "Variable d’environnement",
   "Paste 1Password secret reference": "Coller la référence de secret 1Password",

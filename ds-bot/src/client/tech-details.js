@@ -21,7 +21,7 @@ export function TechnicalDetails({
         type: 'button',
         className: 'bt-tech-toggle',
         'aria-expanded': open,
-        'aria-controls': panelId,
+        'aria-controls': open ? panelId : undefined,
         'data-open': open ? '' : undefined,
         onClick: () => onToggle?.(!open),
       },

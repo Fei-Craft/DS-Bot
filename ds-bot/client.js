@@ -4475,10 +4475,12 @@ var init_zh_tw = __esm({
       ["为准", "為準"],
       ["关系", "關係"],
       ["配置文件", "設定檔"],
-      ["折叠", "摺疊"]
+      ["折叠", "摺疊"],
+      ["干净", "乾淨"],
+      ["携带", "攜帶"]
     ];
-    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅";
-    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢";
+    HANS = "与专业东丢两个丰临为么义书于云产仅从仓们优会传体侧俩储儿关内册写冲决况减凑几凭击则刚创删别划办务动势区协单占历压参双发变叠号叹后吗听启员响唤团围国图圆场坏块垫声处备复够头夹学宝实审宽对导将尝尽层属师带帮干并广库应开异弃张弹强归当录征径忆态总恶悬愿户执扩扫护报拦择挂挤损换据数断无旧时显暂术机杀权杠条来极构标栏树样档检横欢残气汇没泄泼洁浅测浏渐溃滚满潜灯点热状独猫环现电画盖盘着码础确离种称稳笔筛签简类粤紧红约级纯纸线组细织终经绑结绕绘给络绝统继绪续维绿缀缓编缩网联脑脚节范荐获营蓝补装见观规视览触计订认让议记许论设访证评识诉诊词译试话询该详语误说请读谁调谢负责败账贴费资赖赞赠趋跃踪车轨转轮软载较辅辑输边达迁过运还这进远连迟迹适选递邮释鉴钉钟钥钮钴铁铺链销锁错键镜长闭问闲间闻阅阈队阶际陆险随隐隶静韩页顶项顺须预频题颜额风飞饰馈马验骤鱼鲸麦黄齐志里余门畅净携";
+    HANT = "與專業東丟兩個豐臨為麼義書於雲產僅從倉們優會傳體側倆儲兒關內冊寫衝決況減湊幾憑擊則剛創刪別劃辦務動勢區協單佔歷壓參雙發變疊號嘆後嗎聽啟員響喚團圍國圖圓場壞塊墊聲處備複夠頭夾學寶實審寬對導將嘗盡層屬師帶幫幹並廣庫應開異棄張彈強歸當錄徵徑憶態總惡懸願戶執擴掃護報攔擇掛擠損換據數斷無舊時顯暫術機殺權槓條來極構標欄樹樣檔檢橫歡殘氣匯沒洩潑潔淺測瀏漸潰滾滿潛燈點熱狀獨貓環現電畫蓋盤著碼礎確離種稱穩筆篩簽簡類粵緊紅約級純紙線組細織終經綁結繞繪給絡絕統繼緒續維綠綴緩編縮網聯腦腳節範薦獲營藍補裝見觀規視覽觸計訂認讓議記許論設訪證評識訴診詞譯試話詢該詳語誤說請讀誰調謝負責敗賬貼費資賴讚贈趨躍蹤車軌轉輪軟載較輔輯輸邊達遷過運還這進遠連遲跡適選遞郵釋鑑釘鐘鑰鈕鈷鐵鋪鏈銷鎖錯鍵鏡長閉問閒間聞閱閾隊階際陸險隨隱隸靜韓頁頂項順須預頻題顏額風飛飾饋馬驗驟魚鯨麥黃齊誌裡餘門暢淨攜";
     CHAR_MAP = /* @__PURE__ */ new Map();
     for (let i = 0; i < HANS.length; i++) CHAR_MAP.set(HANS[i], HANT[i]);
     DICT_OVERRIDES = {
@@ -23158,7 +23160,7 @@ var init_fr = __esm({
       "{bot} never sees this value. Only the 1Password reference is saved and unlocked on demand.": "{bot} ne voit jamais cette valeur. Seule la référence 1Password est enregistrée et déverrouillée à la demande.",
       "Enter a valid 1Password secret reference.": "Saisissez une référence de secret 1Password valide.",
       "{bot} never sees this value. It is delivered securely when needed.": "{bot} ne voit jamais cette valeur. Elle est transmise en toute sécurité en cas de besoin.",
-      "Credential ID": "ID d’identifiant",
+      "Credential ID": "ID du secret",
       "Reference format": "Format de référence",
       "Environment variable": "Variable d’environnement",
       "Paste 1Password secret reference": "Coller la référence de secret 1Password",
@@ -56839,7 +56841,7 @@ function TechnicalDetails({
           type: "button",
           className: "bt-tech-toggle",
           "aria-expanded": open,
-          "aria-controls": panelId,
+          "aria-controls": open ? panelId : void 0,
           "data-open": open ? "" : void 0,
           onClick: () => onToggle?.(!open)
         },
@@ -73790,6 +73792,8 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const [techOpen, setTechOpen] = (0, import_react52.useState)(false);
   const [techAutoOpened, setTechAutoOpened] = (0, import_react52.useState)(false);
   const [techDismissed, setTechDismissed] = (0, import_react52.useState)(false);
+  const cardRef = (0, import_react52.useRef)(null);
+  const cardControlPointerRef = (0, import_react52.useRef)(false);
   const hold = useDockHold(sessionId, "secret", request2.id, actions, inline);
   const noteId = (0, import_react52.useId)();
   const delivery = request2.delivery ?? "vault";
@@ -73966,13 +73970,19 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       note: noteNode,
       onChange: (next) => {
         hold();
+        cardControlPointerRef.current = false;
         setReference(next);
         if (techAutoOpened && (next === "" || validOpRef(next))) {
           setTechOpen(false);
           setTechAutoOpened(false);
         }
       },
-      onBlur: () => {
+      onBlur: (event) => {
+        const fromCardControl = cardControlPointerRef.current;
+        cardControlPointerRef.current = false;
+        if (fromCardControl) return;
+        const nextTarget = event?.relatedTarget;
+        if (nextTarget && cardRef.current?.contains?.(nextTarget)) return;
         if (reference !== "" && !refReady && !techDismissed) {
           setTechOpen(true);
           setTechAutoOpened(true);
@@ -73998,12 +74008,22 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
     DeepView,
     {
       as: "div",
+      cardRef,
       className: "bt-secret",
       headClassName: "bt-secret-head",
       ariaDescribedBy: noteId,
       dataAttrs: { "data-kind": request2.kind, "data-delivery": delivery },
-      onFocusCapture: hold,
-      onPointerDownCapture: hold,
+      onFocusCapture: () => {
+        hold();
+        cardControlPointerRef.current = false;
+      },
+      onPointerDownCapture: (event) => {
+        hold();
+        const target = event?.target;
+        cardControlPointerRef.current = Boolean(
+          target && typeof target.closest === "function" && target.closest('button, [role="button"], summary, a')
+        );
+      },
       icon: (0, import_react52.createElement)("span", { className: "bt-secret-who" }, (0, import_react52.createElement)(BotMark, { bot, size: 28 }), (0, import_react52.createElement)("span", { className: "bt-secret-lock" }, (0, import_react52.createElement)(LockIcon))),
       title: request2.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request2.name }) : t("{name} needs a key", { name: bot.name }),
       detail: (0, import_react52.createElement)(
@@ -74677,25 +74697,25 @@ function plainAgentSessionSubtitle(scope) {
   return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("Plain chat session") : t("Plain dsh session");
 }
 function emptyModelsHint(scope) {
-  return isStandaloneDesktop(scope) ? t("Add a provider and a model in Settings first, or pick one in the Bot's chat later.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.");
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("Add a provider and a model in Settings first, or pick one in the Bot's chat later.") : t("Add a provider and a model in DeepSeek Harness first, or pick one in the Bot's chat later.");
 }
 function noModelsSetUpHint(scope) {
-  return isStandaloneDesktop(scope) ? t("No models are set up in DS Bot yet.") : t("No models are set up in DeepSeek Harness yet.");
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("No models are set up in DS Bot yet.") : t("No models are set up in DeepSeek Harness yet.");
 }
 function defaultPresetName(scope) {
-  return isStandaloneDesktop(scope) ? t("DS Bot default") : t("DSH default");
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("DS Bot default") : t("DSH default");
 }
 function defaultPresetDescription(scope) {
-  return isStandaloneDesktop(scope) ? t("The default for new tasks in DS Bot.") : t("The default for new tasks in DeepSeek Harness.");
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("The default for new tasks in DS Bot.") : t("The default for new tasks in DeepSeek Harness.");
 }
 function presetFallbackDescription(reason, scope) {
-  if (isStandaloneDesktop(scope)) {
+  if (STANDALONE_BUILD2 || isStandaloneDesktop(scope)) {
     return reason ? t("Standard is unavailable ({reason}); DS Bot will choose the preset.", { reason }) : t("Standard is unavailable; DS Bot will choose the preset.");
   }
   return reason ? t("Standard is unavailable ({reason}); DeepSeek Harness will choose the preset.", { reason }) : t("Standard is unavailable; DeepSeek Harness will choose the preset.");
 }
 function engineRowLabel(scope) {
-  return isStandaloneDesktop(scope) ? t("Runtime engine") : "DeepSeek Harness";
+  return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("Runtime engine") : "DeepSeek Harness";
 }
 function botUpdateInstalledLabel(version2, scope) {
   return STANDALONE_BUILD2 || isStandaloneDesktop(scope) ? t("DS Bot {version} is installed. Restart DS Bot to use it.", { version: version2 }) : t("DS Bot {version} is installed. Restart DSH to use it.", { version: version2 });

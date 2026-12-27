@@ -17,7 +17,7 @@ const entryCode = `
   export { UserMessageText, splitUserMessageBlocks, copyableUserText } from './ui/src/user-text.js'
   export { Composer } from './ui/src/composer-area.js'
   export { TextSelectionOverlay } from './ui/src/chat.js'
-  export { TextSelectionOverlay as LazyTextSelectionOverlay } from './ui/src/lazy-client/text-selection-overlay-lazy.js'
+  export { TextSelectionOverlay as LazyTextSelectionOverlay, createLazyTextSelectionOverlay } from './ui/src/lazy-client/text-selection-overlay-lazy.js'
   export { ChatRows } from '../ds-bot/src/client/cells.js'
 `
 
@@ -108,7 +108,7 @@ sandbox.self = sandbox
 sandbox.module.exports = sandbox.exports
 runInNewContext(outputFiles[0].text, sandbox)
 
-const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay, LazyTextSelectionOverlay, ChatRows } = sandbox.module.exports
+const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay, LazyTextSelectionOverlay, createLazyTextSelectionOverlay, ChatRows } = sandbox.module.exports
 
 function createFreshBundleExports() {
   const fresh = { ...sandbox, module: { exports: {} }, exports: {} }
@@ -982,6 +982,157 @@ test('TextSelectionOverlay skips mount capture after right-click/contextmenu and
     lazyView.unmount()
     if (origPlatform) Object.defineProperty(navigator, 'platform', origPlatform)
     else delete navigator.platform
+    window.requestIdleCallback = origRIC
+    window.cancelIdleCallback = origCIC
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
+test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control released before A) and recovers safely from preload or render failure', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('div')
+  msg.className = 'bt-msg'
+  const textNode = document.createTextNode('Keyboard selectable reply')
+  msg.appendChild(textNode)
+  container.appendChild(msg)
+  document.body.appendChild(container)
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  const origRIC = window.requestIdleCallback
+  const origCIC = window.cancelIdleCallback
+  const prevAct = globalThis.IS_REACT_ACT_ENVIRONMENT
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Keyboard selectable reply',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  try {
+    // 1. Ctrl+A where Control keyup fires BEFORE 'a' keyup must NOT set skipMountCaptureRef;
+    //    the subsequent 'a' keyup must arm and display the floating pill.
+    const kbView = mountDom(React.createElement(LazyTextSelectionOverlay, {
+      sessionId: 's-kb-1',
+      containerRef: { current: container },
+      insertQuoteRef: { current: () => true },
+      canQuote: true,
+      actions: { reportError() {} },
+      useRoster: select => select({ byId: { 's-kb-1': { id: 'bot-1' } }, roomsById: {} }),
+    }))
+    try {
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('keyup', { key: 'Control' }))
+        document.dispatchEvent(makeEvent('keyup', { key: 'a' }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.ok(document.body.querySelector('.bt-selection-action'), 'Ctrl+A with Control released first must still show floating pill')
+    } finally {
+      kbView.unmount()
+    }
+
+    // 2. Failed idle preload calls reset(), stays unarmed (never crashes parent), and retries on next selection.
+    let preloadCalls = 0
+    let resetCalls = 0
+    let renderedCount = 0
+    let shouldFailPreload = true
+    function StubOverlay({ onMount }) {
+      renderedCount += 1
+      React.useEffect(() => { onMount?.() }, [onMount])
+      return React.createElement('div', { className: 'stub-selection-overlay' })
+    }
+    StubOverlay.isLoaded = () => !shouldFailPreload && preloadCalls > 1
+    StubOverlay.preload = async () => {
+      preloadCalls += 1
+      return shouldFailPreload ? null : StubOverlay
+    }
+    StubOverlay.reset = () => { resetCalls += 1 }
+    const RetryableWrapper = createLazyTextSelectionOverlay(StubOverlay)
+
+    let scheduledIdle = null
+    const origSandboxRIC = sandbox.requestIdleCallback
+    const origSandboxCIC = sandbox.cancelIdleCallback
+    sandbox.requestIdleCallback = cb => { scheduledIdle = cb; return 99 }
+    sandbox.cancelIdleCallback = () => { scheduledIdle = null }
+    window.requestIdleCallback = sandbox.requestIdleCallback
+    window.cancelIdleCallback = sandbox.cancelIdleCallback
+    const failView = mountDom(React.createElement(RetryableWrapper, {
+      sessionId: 's-fail-1',
+      containerRef: { current: container },
+    }))
+    try {
+      assert.equal(typeof scheduledIdle, 'function', 'idle preload should be scheduled')
+      await React.act(async () => {
+        scheduledIdle()
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(preloadCalls, 1)
+      assert.equal(resetCalls, 1, 'failed idle preload must call reset()')
+      assert.equal(renderedCount, 0, 'failed idle preload must not arm or mount the overlay')
+
+      // Next user selection retries preload and succeeds.
+      shouldFailPreload = false
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(preloadCalls, 2)
+      assert.equal(renderedCount, 1, 'subsequent selection after failed preload must recover and mount overlay')
+    } finally {
+      failView.unmount()
+      sandbox.requestIdleCallback = origSandboxRIC
+      sandbox.cancelIdleCallback = origSandboxCIC
+    }
+
+    // 3. A synchronous render throw inside the lazy overlay is caught locally by OverlayErrorBoundary
+    //    and calls reset() without bubbling up to a parent ErrorBoundary.
+    let parentCaught = null
+    let throwResetCalls = 0
+    class ParentBoundary extends React.Component {
+      constructor(p) { super(p); this.state = { failed: false } }
+      static getDerivedStateFromError(err) { parentCaught = err; return { failed: true } }
+      render() { return this.state.failed ? React.createElement('div', { className: 'parent-failed' }) : this.props.children }
+    }
+    function ThrowingOverlay() { throw new Error('chunk render boom') }
+    ThrowingOverlay.isLoaded = () => true
+    ThrowingOverlay.preload = async () => ThrowingOverlay
+    ThrowingOverlay.reset = () => { throwResetCalls += 1 }
+    const IsolatedWrapper = createLazyTextSelectionOverlay(ThrowingOverlay)
+    const origConsoleError = console.error
+    console.error = () => {}
+    const isoView = mountDom(React.createElement(ParentBoundary, null, React.createElement(IsolatedWrapper, {
+      sessionId: 's-boom-1',
+      containerRef: { current: container },
+    })))
+    try {
+      const resetBeforeRetry = throwResetCalls
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(parentCaught, null, `lazy overlay error must not bubble to parent chat error boundary: ${parentCaught?.stack || parentCaught}`)
+      assert.equal(throwResetCalls, resetBeforeRetry + 1, 'local error boundary must call reset() once per failure without looping')
+    } finally {
+      console.error = origConsoleError
+      isoView.unmount()
+    }
+  } finally {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct
     window.requestIdleCallback = origRIC
     window.cancelIdleCallback = origCIC
     window.getSelection = previousSelection

@@ -67,6 +67,8 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const [techOpen, setTechOpen] = useState(false)
   const [techAutoOpened, setTechAutoOpened] = useState(false)
   const [techDismissed, setTechDismissed] = useState(false)
+  const cardRef = useRef(null)
+  const cardControlPointerRef = useRef(false)
   const hold = useDockHold(sessionId, 'secret', request.id, actions, inline)
   const noteId = useId()
   const delivery = request.delivery ?? 'vault'
@@ -238,13 +240,19 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
               note: noteNode,
               onChange: next => {
                 hold()
+                cardControlPointerRef.current = false
                 setReference(next)
                 if (techAutoOpened && (next === '' || validOpRef(next))) {
                   setTechOpen(false)
                   setTechAutoOpened(false)
                 }
               },
-              onBlur: () => {
+              onBlur: (event) => {
+                const fromCardControl = cardControlPointerRef.current
+                cardControlPointerRef.current = false
+                if (fromCardControl) return
+                const nextTarget = event?.relatedTarget
+                if (nextTarget && cardRef.current?.contains?.(nextTarget)) return
                 if (reference !== '' && !refReady && !techDismissed) {
                   setTechOpen(true)
                   setTechAutoOpened(true)
@@ -267,12 +275,24 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     : []
   return h(DeepView, {
     as: 'div',
+    cardRef,
     className: 'bt-secret',
     headClassName: 'bt-secret-head',
     ariaDescribedBy: noteId,
     dataAttrs: { 'data-kind': request.kind, 'data-delivery': delivery },
-    onFocusCapture: hold,
-    onPointerDownCapture: hold,
+    onFocusCapture: () => {
+      hold()
+      cardControlPointerRef.current = false
+    },
+    onPointerDownCapture: (event) => {
+      hold()
+      const target = event?.target
+      cardControlPointerRef.current = Boolean(
+        target
+        && typeof target.closest === 'function'
+        && target.closest('button, [role="button"], summary, a'),
+      )
+    },
     icon: h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 28 }), h('span', { className: 'bt-secret-lock' }, h(LockIcon))),
     title: request.kind === 'allow' ? t('Let {bot} use {name}?', { bot: bot.name, name: request.name }) : t('{name} needs a key', { name: bot.name }),
     detail: h('span', { className: 'bt-secret-meta' },

@@ -61,7 +61,11 @@ const createReactHarness = () => {
     useLayoutEffect() {},
     useMemo(fn) { return fn() },
     useCallback(fn) { return fn },
-    useRef(val) { return { current: val } },
+    useRef(val) {
+      const idx = cursor++
+      if (!(idx in states)) states[idx] = { current: val }
+      return states[idx]
+    },
   }
   const render = (Component, props) => {
     cursor = 0
@@ -244,6 +248,15 @@ test('brand helper respects explicit __DS_BOT_STANDALONE__ false vs true build f
   assert.equal(standalone.agentDisplayName(), 'Classic Agent')
   assert.equal(standalone.hostName(), 'DS Bot')
   assert.equal(standalone.isDshPluginDesktop(), false)
+  // All brand-copy helpers stay consistent in a STANDALONE_BUILD=true bundle even when an explicit DSH scope is passed.
+  const pluginScope = { dshDesktop: {} }
+  assert.equal(standalone.hostName(pluginScope), 'DS Bot')
+  assert.equal(standalone.emptyModelsHint(pluginScope), "Add a provider and a model in Settings first, or pick one in the Bot's chat later.")
+  assert.equal(standalone.noModelsSetUpHint(pluginScope), 'No models are set up in DS Bot yet.')
+  assert.equal(standalone.defaultPresetName(pluginScope), 'DS Bot default')
+  assert.equal(standalone.defaultPresetDescription(pluginScope), 'The default for new tasks in DS Bot.')
+  assert.equal(standalone.presetFallbackDescription('missing', pluginScope), 'Standard is unavailable (missing); DS Bot will choose the preset.')
+  assert.equal(standalone.engineRowLabel(pluginScope), 'Runtime engine')
 })
 
 test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_case/camelCase IDs to plain language', () => {
@@ -365,8 +378,13 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
   const toggle = allNodes(tree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0]
   assert.ok(toggle, 'Technical details toggle must exist on SecretCard')
   assert.equal(toggle.props['aria-expanded'], false)
+  assert.equal(toggle.props['aria-controls'], undefined, 'collapsed controlled TechnicalDetails must omit aria-controls for unmounted panel')
   toggle.props.onClick()
   tree = render(SecretCard, regularProps)
+  const expandedToggle = allNodes(tree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0]
+  const expandedPanel = allNodes(tree, n => n.props?.className === 'bt-tech-panel')[0]
+  assert.ok(expandedPanel?.props?.id, 'expanded panel must have an id')
+  assert.equal(expandedToggle.props['aria-controls'], expandedPanel.props.id, 'expanded controlled TechnicalDetails must point aria-controls to mounted panel')
   assert.match(textOf(tree), /\$DSH_SECRET_STRIPE_API_KEY/, 'env var name should appear inside Technical details')
 
   // Switch to 1Password source mode and verify op:// example is hidden until Technical details is expanded
@@ -432,6 +450,61 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
   allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onBlur()
   opTree = render(SecretCard, regularProps)
   assert.equal(allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'], false)
+
+  // Blurring into another control inside the card (e.g. clicking Technical details or Cancel)
+  // MUST NOT auto-expand Technical details during blur (prevents double-toggle and layout shift).
+  reset()
+  tree = render(SecretCard, regularProps)
+  allNodes(tree, n => n.type === 'button' && textOf(n) === '1Password')[0].props.onClick()
+  opTree = render(SecretCard, regularProps)
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'op://Private' } })
+  opTree = render(SecretCard, regularProps)
+  const insideControl = { tagName: 'BUTTON', closest: sel => (sel.includes('button') ? {} : null) }
+  const cardEl = allNodes(opTree, n => n.props?.className?.includes('bt-secret'))[0]
+  assert.ok(cardEl?.props?.ref, 'SecretCard must attach cardRef to DeepView root')
+  cardEl.props.ref.current = { contains: node => node === insideControl }
+  // 1) Focus moves to an element inside cardRef (relatedTarget inside card)
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onBlur({ relatedTarget: insideControl })
+  opTree = render(SecretCard, regularProps)
+  assert.equal(
+    allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'],
+    false,
+    'blurring to a control inside SecretCard must not auto-expand Technical details',
+  )
+  // 2) Pointerdown on a card button followed by blur with null relatedTarget (Safari/WebKit)
+  cardEl.props.onPointerDownCapture({ target: insideControl })
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onBlur({ relatedTarget: null })
+  opTree = render(SecretCard, regularProps)
+  assert.equal(
+    allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'],
+    false,
+    'clicking a button inside SecretCard with null relatedTarget must not auto-expand Technical details',
+  )
+  // Clicking Technical details after that opens it cleanly (not double-toggled back closed).
+  allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props.onClick()
+  opTree = render(SecretCard, regularProps)
+  assert.equal(
+    allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'],
+    true,
+    'clicking Technical details after in-card blur must open cleanly on first click',
+  )
+  // Blurring outside the card still auto-expands Technical details when not dismissed.
+  reset()
+  tree = render(SecretCard, regularProps)
+  allNodes(tree, n => n.type === 'button' && textOf(n) === '1Password')[0].props.onClick()
+  opTree = render(SecretCard, regularProps)
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'op://Private' } })
+  opTree = render(SecretCard, regularProps)
+  const outsideNode = { tagName: 'DIV' }
+  const cardEl2 = allNodes(opTree, n => n.props?.className?.includes('bt-secret'))[0]
+  cardEl2.props.ref.current = { contains: node => node === insideControl }
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onBlur({ relatedTarget: outsideNode })
+  opTree = render(SecretCard, regularProps)
+  assert.equal(
+    allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'],
+    true,
+    'blurring outside SecretCard with invalid 1Password reference still auto-expands Technical details',
+  )
 })
 
 test('plain-language copy glossary avoids banned jargon while preserving /new-part protocol and steer RPC kind', async () => {
