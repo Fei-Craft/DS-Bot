@@ -29,9 +29,23 @@ const BLOCKING_AUX_PURPOSES = new Set([
   'settings-intent',
   'steward',
 ])
+// Only blocking-aux purposes that can genuinely run nested inside an active
+// foreground `llm/stream` interceptor for the same session need same-session
+// re-entrancy (`hasActiveSession`) to avoid self-deadlock at `limit = 1`.
+// Independent UI/panel/tool-phase requests (`memory-ask`, `approval-review`,
+// `settings-intent`, `provider-test`, `browser-task`, `auto-review`, `aside`)
+// cannot self-deadlock on the session's active stream and must obey
+// `blockingAuxPaced`, `state.limit`, and `blockingSlotsFull` uniformly across
+// `pi-ai` and non-`pi-ai` routes.
+const REENTRANT_BLOCKING_AUX_PURPOSES = new Set([
+  'compaction',
+  'handoff',
+  'steward',
+])
 // DSH synchronous subagent delegation tools (`turns.js` SUBAGENT_TOOLS).
 const SUBAGENT_DELEGATION_TOOLS = new Set(['subagent', 'subagent_fork'])
 const STICKY_AUX_SUBAGENTS_MAX = 512
+const PENDING_SUBAGENTS_MAX = 512
 const FOREGROUND_SUBAGENTS_MAX = 512
 const ENDED_SUBAGENTS_MAX = 512
 // Preserve active entries, queued waiters, and learned congestion windows across
@@ -197,6 +211,17 @@ function markStickyAuxSubagent(store, sessionId) {
   }
 }
 
+function rememberPendingSubagent(store, childId, parentId) {
+  if (typeof childId !== 'string' || childId === '') return
+  if (store === undefined || store === null || typeof store !== 'object') return
+  if (!(store.pendingSubagents instanceof Map)) store.pendingSubagents = new Map()
+  store.pendingSubagents.delete(childId)
+  store.pendingSubagents.set(childId, parentId)
+  while (store.pendingSubagents.size > PENDING_SUBAGENTS_MAX) {
+    store.pendingSubagents.delete(store.pendingSubagents.keys().next().value)
+  }
+}
+
 function rememberForegroundSubagent(store, childId, parentId) {
   if (typeof childId !== 'string' || childId === '' || typeof parentId !== 'string' || parentId === '') return
   if (store === undefined || store === null || typeof store !== 'object') return
@@ -233,31 +258,30 @@ function addNonEmptyIds(target, ...values) {
   }
 }
 
-// Verifies that `sessionId` currently has an open turn (`turn/start` without a
-// subsequent `turn/end`) AND at least one unsettled synchronous delegation tool
-// call (`subagent` / `subagent_fork`, either direct `tool/call` or PTC
-// `tool/ptc-dispatch-start`). Fails closed when the agent is explicitly non-running
-// or when no open-turn delegation evidence exists.
-function hasPendingDelegationInOpenTurn(rt, sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '') return false
+// Counts unsettled synchronous delegation tool calls (`subagent` / `subagent_fork`,
+// either direct `tool/call` or PTC `tool/ptc-dispatch-start`) inside an open turn
+// (`turn/start` without a subsequent `turn/end`). Returns 0 when the agent is
+// explicitly non-running or when no open-turn delegation evidence exists.
+function pendingDelegationCountInOpenTurn(rt, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return 0
   const agents = serviceOf(rt.ctx, 'agents')
   const hasAgentsService = typeof agents?.get === 'function'
   const agent = hasAgentsService ? agents.get(sessionId) : undefined
   if (hasAgentsService && (agent === undefined || (typeof agent.status === 'string' && agent.status !== 'running'))) {
-    return false
+    return 0
   }
   const session = agent?.session ?? serviceOf(rt.ctx, 'sessions')?.get?.(sessionId)
-  if (session === undefined || session === null) return false
+  if (session === undefined || session === null) return 0
 
   const useEventAt = typeof session.eventAt === 'function' && Number.isInteger(session.seq) && session.seq > 0
   let snapshot
   if (!useEventAt) {
     if (typeof session.snapshotEvents === 'function') {
-      try { snapshot = session.snapshotEvents() } catch { return false }
+      try { snapshot = session.snapshotEvents() } catch { return 0 }
     } else if (Array.isArray(session.events)) {
       snapshot = session.events
     }
-    if (!Array.isArray(snapshot) || snapshot.length === 0) return false
+    if (!Array.isArray(snapshot) || snapshot.length === 0) return 0
   }
 
   const count = useEventAt ? session.seq : snapshot.length
@@ -265,13 +289,13 @@ function hasPendingDelegationInOpenTurn(rt, sessionId) {
   // A dispatch result with a subCallId settles only that child, never its siblings.
   const settledPtc = new Set()
   const settledOuter = new Set()
-  let hasPendingDelegation = false
+  let pendingDelegations = 0
   let sawTurnStart = false
 
   for (let i = count - 1; i >= 0; i -= 1) {
     const ev = useEventAt ? session.eventAt(i) : snapshot[i]
     if (ev === undefined || ev === null) continue
-    if (ev.type === 'turn/end') return false
+    if (ev.type === 'turn/end') return 0
     if (ev.type === 'turn/start') {
       sawTurnStart = true
       break
@@ -287,7 +311,7 @@ function hasPendingDelegationInOpenTurn(rt, sessionId) {
       const name = String(ev.data?.name ?? '')
       if (SUBAGENT_DELEGATION_TOOLS.has(name)) {
         const callId = firstNonEmptyId(ev.data?.callId, ev.data?.toolCallId, ev.data?.id)
-        if (callId === undefined || !settledDirect.has(callId)) hasPendingDelegation = true
+        if (callId === undefined || !settledDirect.has(callId)) pendingDelegations += 1
       }
     } else if (ev.type === 'tool/ptc-dispatch-start') {
       const name = String(ev.data?.name ?? '')
@@ -296,11 +320,30 @@ function hasPendingDelegationInOpenTurn(rt, sessionId) {
         const settled = subCallId === undefined
           ? settledOuter.has(firstNonEmptyId(ev.data?.callId, ev.data?.id))
           : settledPtc.has(subCallId)
-        if (!settled) hasPendingDelegation = true
+        if (!settled) pendingDelegations += 1
       }
     }
   }
-  return sawTurnStart && hasPendingDelegation
+  return sawTurnStart ? pendingDelegations : 0
+}
+
+function hasPendingDelegationInOpenTurn(rt, sessionId) {
+  return pendingDelegationCountInOpenTurn(rt, sessionId) > 0
+}
+
+function isAmbiguousPendingSubagent(rt, store, childId) {
+  const creator = store?.pendingSubagents instanceof Map ? store.pendingSubagents.get(childId) : undefined
+  if (typeof creator !== 'string' || creator === '') return true
+  const unsettled = pendingDelegationCountInOpenTurn(rt, creator)
+  if (unsettled <= 0) return true
+  let pendingForCreator = 0
+  for (const [id, parent] of store.pendingSubagents) {
+    if (parent !== creator) continue
+    if (store.auxSubagents instanceof Set && store.auxSubagents.has(id)) continue
+    pendingForCreator += 1
+    if (pendingForCreator > unsettled) return true
+  }
+  return false
 }
 
 function isKnownTeamOrAgentSession(rt, sessionId) {
@@ -342,19 +385,78 @@ function hasActiveTeamSessions(rt) {
     || Object.keys(rt.state?.agents ?? {}).length > 0
 }
 
-function isForegroundRootSession(rt, sessionId) {
+function isForegroundRootSession(rt, sessionId, store) {
   if (typeof sessionId !== 'string' || sessionId === '') return true
+  if (store?.auxSubagents?.has(sessionId) || store?.pendingSubagents?.has(sessionId) || store?.endedSubagents?.has(sessionId)) {
+    return false
+  }
+  const session = serviceOf(rt.ctx, 'sessions')?.get?.(sessionId)
+  if (isSubagentObject(session)) return false
   if (isKnownTeamOrAgentSession(rt, sessionId)) return true
   const workspaces = workspaceListOf(rt)
   if (isWorkspaceSession(workspaces, sessionId)) return true
   if (Array.isArray(workspaces) && workspaces.length > 0) return false
   if (!hasActiveTeamSessions(rt)) return true
-  const session = serviceOf(rt.ctx, 'sessions')?.get?.(sessionId)
   return typeof session?.header?.cwd === 'string' && session.header.cwd !== ''
 }
 
 function isSubagentObject(session) {
   return session?.origin === 'subagent' || session?.header?.origin === 'subagent'
+}
+
+function syncForegroundAncestorChain(rt, store, state, sessions, startSession, seen, startDepth = 0) {
+  let current = startSession
+  for (let depth = startDepth; depth < 8; depth += 1) {
+    const parentId = current?.header?.parentSession ?? current?.parentSession
+    if (typeof parentId !== 'string' || parentId === '' || seen.has(parentId)) return undefined
+    seen.add(parentId)
+    if (store?.auxSubagents?.has(parentId) || store?.endedSubagents?.has(parentId)) return undefined
+    // Every ancestor link must NOT currently be streaming an LLM call and MUST be
+    // waiting on an unsettled synchronous delegation tool call in an open turn.
+    if (hasActiveForegroundSession(store, state, parentId) || !hasPendingDelegationInOpenTurn(rt, parentId)) {
+      return undefined
+    }
+    if (store?.foregroundSubagents instanceof Map && store.foregroundSubagents.has(parentId)) {
+      return verifyRegisteredForegroundChain(rt, store, state, sessions, store.foregroundSubagents.get(parentId), seen, depth + 1)
+    }
+    const parent = sessions?.get?.(parentId)
+    if (!isSubagentObject(parent)) {
+      return isForegroundRootSession(rt, parentId, store) ? parentId : undefined
+    }
+    if (store?.pendingSubagents?.has(parentId) && isAmbiguousPendingSubagent(rt, store, parentId)) {
+      return undefined
+    }
+    current = parent
+  }
+  return undefined
+}
+
+function verifyRegisteredForegroundChain(rt, store, state, sessions, startParentId, seen, startDepth = 0) {
+  let parentId = startParentId
+  for (let depth = startDepth; depth < 8; depth += 1) {
+    if (typeof parentId !== 'string' || parentId === '' || seen.has(parentId)) return undefined
+    seen.add(parentId)
+    if (store?.auxSubagents?.has(parentId) || store?.endedSubagents?.has(parentId)) return undefined
+    const nextRegistered = store?.foregroundSubagents instanceof Map
+      ? store.foregroundSubagents.get(parentId)
+      : undefined
+    if (nextRegistered !== undefined) {
+      parentId = nextRegistered
+      continue
+    }
+    const parent = sessions?.get?.(parentId)
+    if (!isSubagentObject(parent)) {
+      return isForegroundRootSession(rt, parentId, store) ? parentId : undefined
+    }
+    if (store?.pendingSubagents?.has(parentId) && isAmbiguousPendingSubagent(rt, store, parentId)) {
+      return undefined
+    }
+    if (hasActiveForegroundSession(store, state, parentId) || !hasPendingDelegationInOpenTurn(rt, parentId)) {
+      return undefined
+    }
+    return syncForegroundAncestorChain(rt, store, state, sessions, parent, seen, depth + 1)
+  }
+  return undefined
 }
 
 function syncForegroundAncestorOfSubagent(rt, store, state, sessionId) {
@@ -369,70 +471,58 @@ function syncForegroundAncestorOfSubagent(rt, store, state, sessionId) {
     // foreground root (and the child itself has not transitioned non-running).
     const childAgent = serviceOf(rt.ctx, 'agents')?.get?.(sessionId)
     if (typeof childAgent?.status === 'string' && childAgent.status !== 'running') return undefined
-    const seen = new Set([sessionId])
-    let parentId = registeredParent
-    for (let depth = 0; depth < 8; depth += 1) {
-      if (typeof parentId !== 'string' || parentId === '' || seen.has(parentId)) return undefined
-      seen.add(parentId)
-      const nextRegistered = store.foregroundSubagents.get(parentId)
-      if (nextRegistered !== undefined) {
-        parentId = nextRegistered
-        continue
-      }
-      const parent = sessions?.get?.(parentId)
-      if (!isSubagentObject(parent)) {
-        return isForegroundRootSession(rt, parentId) ? parentId : undefined
-      }
-      if (hasActiveForegroundSession(store, state, parentId) || !hasPendingDelegationInOpenTurn(rt, parentId)) {
-        return undefined
-      }
-      parentId = parent?.header?.parentSession ?? parent?.parentSession
-    }
-    return undefined
+    return verifyRegisteredForegroundChain(rt, store, state, sessions, registeredParent, new Set([sessionId]), 0)
   }
   if (sessions === undefined || typeof sessions.get !== 'function') return undefined
-  const seen = new Set([sessionId])
-  let current = sessions.get(sessionId)
-  for (let depth = 0; depth < 8; depth += 1) {
-    const parentId = current?.header?.parentSession ?? current?.parentSession
-    if (typeof parentId !== 'string' || parentId === '' || seen.has(parentId)) return undefined
-    seen.add(parentId)
-    // Every ancestor link must NOT currently be streaming an LLM call and MUST be
-    // waiting on an unsettled synchronous delegation tool call in an open turn.
-    if (hasActiveForegroundSession(store, state, parentId) || !hasPendingDelegationInOpenTurn(rt, parentId)) {
-      return undefined
-    }
-    const parent = sessions.get(parentId)
-    if (!isSubagentObject(parent)) {
-      return isForegroundRootSession(rt, parentId) ? parentId : undefined
-    }
-    current = parent
-  }
-  return undefined
+  return syncForegroundAncestorChain(rt, store, state, sessions, sessions.get(sessionId), new Set([sessionId]), 0)
+}
+
+function hasImageContent(options) {
+  const messages = Array.isArray(options?.messages) ? options.messages : []
+  return messages.some(msg => Array.isArray(msg?.content) && msg.content.some(block => block?.type === 'image'))
 }
 
 function isBlockingOwnRequest(options) {
   const sid = options?.sessionId
   if (typeof sid === 'string' && (sid.startsWith('h:approval:') || sid.startsWith('h:browser-task:') || sid.startsWith('h:settings:'))) return true
-  const messages = Array.isArray(options?.messages) ? options.messages : []
-  return messages.some(msg => Array.isArray(msg?.content) && msg.content.some(block => block?.type === 'image'))
+  return hasImageContent(options)
 }
 
 function classifyRequest(rt, options, state, store) {
   const logicalSessionId = rt.originalSessionId?.(options) ?? options?.sessionId
   if (options?.purpose !== undefined) {
     const isBlockingAux = BLOCKING_AUX_PURPOSES.has(options.purpose)
-    return { priority: isBlockingAux ? 1 : 2, isResume: false, isAux: true, isBlockingAux, logicalSessionId }
+    const canReenter = REENTRANT_BLOCKING_AUX_PURPOSES.has(options.purpose)
+    return { priority: isBlockingAux ? 1 : 2, isResume: false, isAux: true, isBlockingAux, canReenter, logicalSessionId }
   }
   if (rt.ownRequest?.(options) === true) {
     const isBlockingAux = isBlockingOwnRequest(options)
-    return { priority: isBlockingAux ? 1 : 2, isResume: false, isAux: true, isBlockingAux, logicalSessionId }
+    const canReenter = hasImageContent(options)
+    return { priority: isBlockingAux ? 1 : 2, isResume: false, isAux: true, isBlockingAux, canReenter, logicalSessionId }
   }
   if (typeof logicalSessionId === 'string' && logicalSessionId !== '') {
     const session = serviceOf(rt.ctx, 'sessions')?.get?.(logicalSessionId)
     if (isSubagentObject(session)) {
-      if (store.pendingSubagents.has(logicalSessionId) || store.endedSubagents.has(logicalSessionId) || store.auxSubagents.has(logicalSessionId)) {
-        return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, logicalSessionId }
+      if (store.endedSubagents.has(logicalSessionId) || store.auxSubagents.has(logicalSessionId)) {
+        return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
+      }
+      if (store.pendingSubagents.has(logicalSessionId)) {
+        const creator = store.pendingSubagents.get(logicalSessionId)
+        if (typeof creator !== 'string' || creator === '' || pendingDelegationCountInOpenTurn(rt, creator) <= 0) {
+          markStickyAuxSubagent(store, logicalSessionId)
+          return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
+        }
+        // Multiple concurrent pending starts exceeding the parent's unsettled
+        // delegation count stay background without sticky pollution until
+        // `tools/result` identifies and promotes the activated child.
+        if (isAmbiguousPendingSubagent(rt, store, logicalSessionId)) {
+          return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
+        }
+        const ancestor = syncForegroundAncestorOfSubagent(rt, store, state, logicalSessionId)
+        if (ancestor === undefined) {
+          return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
+        }
+        return { priority: 1, isResume: false, isAux: false, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
       }
       // Only a subagent whose ancestor chain up to a foreground root is currently
       // waiting on an unsettled synchronous delegation tool (`subagent`/`subagent_fork`)
@@ -442,23 +532,23 @@ function classifyRequest(rt, options, state, store) {
       const ancestor = syncForegroundAncestorOfSubagent(rt, store, state, logicalSessionId)
       if (ancestor === undefined) {
         markStickyAuxSubagent(store, logicalSessionId)
-        return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, logicalSessionId }
+        return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
       }
-      return { priority: 1, isResume: false, isAux: false, isBlockingAux: false, logicalSessionId }
+      return { priority: 1, isResume: false, isAux: false, isBlockingAux: false, canReenter: false, isSubagentStream: true, logicalSessionId }
     }
-    if (!isForegroundRootSession(rt, logicalSessionId)) {
-      return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, logicalSessionId }
+    if (!isForegroundRootSession(rt, logicalSessionId, store)) {
+      return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, canReenter: false, logicalSessionId }
     }
   }
   const currentSources = currentTurnUserSources(rt, logicalSessionId)
   const isResume = isResumeOpeningRequest(rt, options, logicalSessionId, currentSources)
-  if (isResume) return { priority: 2, isResume: true, isAux: false, isBlockingAux: false, logicalSessionId }
+  if (isResume) return { priority: 2, isResume: true, isAux: false, isBlockingAux: false, canReenter: false, logicalSessionId }
   const isInteractiveDm = typeof logicalSessionId === 'string' && logicalSessionId !== ''
     && rt.chatOwners?.has(logicalSessionId) === true
     && rt.taskOwners?.has(logicalSessionId) !== true
     && rt.groupOwners?.has(logicalSessionId) !== true
     && !isBackgroundDmTurn(options, currentSources)
-  return { priority: isInteractiveDm ? 0 : 1, isResume: false, isAux: false, isBlockingAux: false, logicalSessionId }
+  return { priority: isInteractiveDm ? 0 : 1, isResume: false, isAux: false, isBlockingAux: false, canReenter: false, logicalSessionId }
 }
 
 function abortedChunk(message = 'Request aborted') {
@@ -586,8 +676,13 @@ export function install(rt) {
   }
 
   const isBgAux = item => item?.isAux === true && item?.isBlockingAux !== true
+  const isReentrantBlockingAux = (state, item) => (
+    item?.isBlockingAux === true
+    && item?.canReenter === true
+    && hasActiveSession(state, item.logicalSessionId)
+  )
   const isNonReentrantBlockingAux = (state, item) => (
-    item?.isBlockingAux === true && !hasActiveSession(state, item.logicalSessionId)
+    item?.isBlockingAux === true && !isReentrantBlockingAux(state, item)
   )
 
   const blockingSlotsFull = state => (
@@ -604,7 +699,7 @@ export function install(rt) {
     if (!Number.isFinite(state.limit)) return false
     if (waiter.isAux) {
       if (waiter.isBlockingAux) {
-        if (hasActiveSession(state, waiter.logicalSessionId)) return false
+        if (isReentrantBlockingAux(state, waiter)) return false
         if (state.blockingAuxPaced && state.inFlight > 0) return false
         if (blockingSlotsFull(state)) return false
         return state.inFlight >= state.limit
@@ -689,8 +784,16 @@ export function install(rt) {
         state.auxRecoveryStepAt = 0
       }
       changed = true
-      // Only stagger recovery when an auxiliary waiter competes for a real slot.
-      if (state.inFlight > 0 && (queuedBgAux > 0 || queuedBlockingAux > 0)) {
+      // Only stagger foreground limit recovery when either (a) an auxiliary waiter
+      // can actually enter under current `state.limit` right now and compete for a
+      // real slot, or (b) no foreground waiter is blocked by `state.limit` (so an
+      // aux-only queue does not lift `auxPaced` and expand `state.limit` on one tick).
+      const isAuxWaiter = w => isBgAux(w) || isNonReentrantBlockingAux(state, w)
+      const auxCanEnterNow = (isAuxWaiter(extraReq) && canAdmit(state, extraReq))
+        || state.queue.some(w => isAuxWaiter(w) && canAdmit(state, w))
+      const hasFgLimitWaiter = (extraReq !== undefined && !extraReq.isAux && isWaiterBlockedByLimit(state, extraReq))
+        || state.queue.some(w => !w.isAux && isWaiterBlockedByLimit(state, w))
+      if (state.inFlight > 0 && (auxCanEnterNow || (!hasFgLimitWaiter && (queuedBgAux > 0 || queuedBlockingAux > 0)))) {
         if (Number.isFinite(state.limit) && state.lastCongestedAt > 0) state.lastRecoveryStepAt = now
         return true
       }
@@ -736,10 +839,11 @@ export function install(rt) {
     return changed
   }
 
-  const canAdmit = (state, { isResume, isAux, isBlockingAux, logicalSessionId }) => {
+  const canAdmit = (state, req) => {
+    const { isResume, isAux, isBlockingAux } = req
     if (isAux) {
       if (isBlockingAux) {
-        if (hasActiveSession(state, logicalSessionId)) return true
+        if (isReentrantBlockingAux(state, req)) return true
         if (state.blockingAuxPaced && state.inFlight > 0) return false
         if (Number.isFinite(state.limit) && state.inFlight >= state.limit) return false
         if (blockingSlotsFull(state)) return false
@@ -759,7 +863,7 @@ export function install(rt) {
     return true
   }
 
-  const admitEntry = (state, { isResume, isAux, isBlockingAux, logicalSessionId }) => {
+  const admitEntry = (state, { isResume, isAux, isBlockingAux, isSubagentStream, logicalSessionId }) => {
     const blockingAux = Boolean(isBlockingAux)
     const hadBlockingAux = state.blockingAuxInFlight > 0
     state.inFlight += 1
@@ -774,6 +878,7 @@ export function install(rt) {
       isResume,
       isAux,
       isBlockingAux: blockingAux,
+      isSubagentStream: Boolean(isSubagentStream),
       sawBlockingAuxOverlap: hadBlockingAux,
       logicalSessionId,
       epoch: state.congestedEpoch,
@@ -845,6 +950,8 @@ export function install(rt) {
         isResume: classification.isResume,
         isAux: classification.isAux,
         isBlockingAux: classification.isBlockingAux,
+        canReenter: Boolean(classification.canReenter),
+        isSubagentStream: Boolean(classification.isSubagentStream),
         logicalSessionId: classification.logicalSessionId,
         seq: ++store.nextSeq,
         signal,
@@ -952,17 +1059,52 @@ export function install(rt) {
     })
   }
 
+  const promoteSubagentInProviders = (childId) => {
+    for (const state of providers.values()) {
+      let changed = false
+      for (const waiter of state.queue) {
+        if (waiter.logicalSessionId === childId && waiter.isSubagentStream === true && isBgAux(waiter)) {
+          waiter.priority = 1
+          waiter.isAux = false
+          waiter.isBlockingAux = false
+          changed = true
+        }
+      }
+      let upgradedActive = false
+      if (state.active instanceof Set) {
+        for (const entry of state.active) {
+          if (entry && entry.logicalSessionId === childId && entry.isSubagentStream === true && entry.isAux === true && entry.isBlockingAux !== true) {
+            entry.isAux = false
+            entry.isBlockingAux = false
+            upgradedActive = true
+            changed = true
+          }
+        }
+      }
+      if (upgradedActive) {
+        syncInFlightCounts(state)
+        for (const active of state.active) {
+          if (!active || typeof active !== 'object') continue
+          const peakFg = Number.isFinite(active.peakForegroundConcurrency) ? active.peakForegroundConcurrency : 0
+          if (state.foregroundInFlight > peakFg) active.peakForegroundConcurrency = state.foregroundInFlight
+        }
+      }
+      if (changed) drain(state)
+    }
+  }
+
   ctx.on?.('subagent/start', function (info) {
     const childId = info?.id
     if (typeof childId !== 'string' || childId === '') return
     store.endedSubagents.delete(childId)
+    store.auxSubagents.delete(childId)
     // A start identifies a child and its creator, not the tool that started it.
     // Plugin work can share both the carrier and the provider with a delegation.
     const parentId = info.parentSessionId
       ?? serviceOf(ctx, 'sessions')?.get?.(childId)?.header?.parentSession
       ?? carrierKeyOf(this)?.session?.id
     store.foregroundSubagents.delete(childId)
-    store.pendingSubagents.set(childId, parentId)
+    rememberPendingSubagent(store, childId, parentId)
   })
   ctx.on?.('tools/result', (exec, result) => {
     if (!SUBAGENT_DELEGATION_TOOLS.has(exec?.name) || result?.isError === true) return
@@ -972,7 +1114,9 @@ export function install(rt) {
     const parentId = exec?.agent?.id ?? exec?.agent?.session?.id
       ?? (childId && serviceOf(ctx, 'sessions')?.get?.(childId)?.header?.parentSession)
     if (typeof parentId !== 'string' || parentId === '') return
-    if (!isForegroundRootSession(rt, parentId) && !store.foregroundSubagents.has(parentId)) return
+    const parentIsForeground = isForegroundRootSession(rt, parentId, store)
+      || (store.foregroundSubagents.has(parentId) && !store.auxSubagents.has(parentId) && !store.endedSubagents.has(parentId))
+    if (!parentIsForeground) return
     // Current DSH returns the child's model-facing path, older versions return its id.
     if (childId === undefined && value?.kind === 'activation' && firstNonEmptyId(value.name)) {
       const agents = serviceOf(ctx, 'agents')
@@ -989,14 +1133,17 @@ export function install(rt) {
     if (childId === undefined || store.endedSubagents.has(childId)) return
     const creator = store.pendingSubagents.get(childId)
     if (creator !== undefined && creator !== parentId) return
+    store.auxSubagents.delete(childId)
     store.pendingSubagents.delete(childId)
     rememberForegroundSubagent(store, childId, parentId)
+    promoteSubagentInProviders(childId)
   })
   ctx.on?.('subagent/end', (info) => {
     const childId = info?.id
     if (typeof childId !== 'string' || childId === '') return
     store.foregroundSubagents.delete(childId)
     store.pendingSubagents.delete(childId)
+    store.auxSubagents.delete(childId)
     markEndedSubagent(store, childId)
   })
 
@@ -1007,13 +1154,13 @@ export function install(rt) {
     // live DSH turns that the replacement runtime adopts.
     const signal = options.signal
     const state = stateOf(provider)
-    const classification = classifyRequest(rt, options, state, store)
 
     return (async function* gatedStream() {
       if (signal?.aborted) {
         yield abortedChunk('Request aborted before provider dispatch')
         return
       }
+      const classification = classifyRequest(rt, options, state, store)
       const slot = { entry: undefined }
       let iterator
       let completed = false

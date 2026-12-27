@@ -2663,3 +2663,219 @@ test('R4: a PTC sibling result cannot settle an outer-only delegation or vice ve
   hold('sibling')
   assert.equal(state().auxInFlight, 1)
 })
+
+test('R5-1a: synchronous foreground subagent emitting subagent/start before tools/result stays foreground under auxPaced (#3823)', t => {
+  const { rt, hold, state, emitScoped } = delegationHost(t, [
+    { type: 'tool/call', data: { name: 'subagent', callId: 'sync-1' } },
+  ])
+  rt.chatOwners.set('other-fg', 'bot-other')
+  hold('other-fg')
+  assert.equal(state().foregroundInFlight, 1)
+  Object.assign(state(), { auxPaced: true, auxLastCongestedAt: Date.now() })
+  emitScoped('parent', 'subagent/start', { runId: 'r-sync-1', provider: 'spawn', parentSessionId: 'parent', id: 'child', local: true })
+  hold('child')
+  assert.equal(state().foregroundInFlight, 2, 'single synchronous delegated child must not be demoted to aux by pendingSubagents')
+  assert.equal(state().auxInFlight, 0)
+  assert.equal(state().queue.length, 0)
+})
+
+test('R5-1a2: parallel synchronous foreground subagents matching unsettled tool calls stay foreground under auxPaced (#3823)', t => {
+  const { rt, hold, state, emitScoped } = delegationHost(t, [
+    { type: 'tool/call', data: { name: 'subagent', callId: 'sync-p1' } },
+    { type: 'tool/call', data: { name: 'subagent_fork', callId: 'sync-p2' } },
+  ])
+  rt.chatOwners.set('other-fg', 'bot-other')
+  hold('other-fg')
+  Object.assign(state(), { auxPaced: true, auxLastCongestedAt: Date.now() })
+  for (const id of ['child', 'sibling']) {
+    emitScoped('parent', 'subagent/start', { runId: `r-${id}`, provider: 'spawn', parentSessionId: 'parent', id, local: true })
+  }
+  hold('child')
+  hold('sibling')
+  assert.equal(state().foregroundInFlight, 3, 'two parallel synchronous delegations matching two unsettled tool calls must stay foreground')
+  assert.equal(state().auxInFlight, 0)
+})
+
+test('R5-1b: tools/result promotion upgrades queued waiters and drains immediately without promoting purpose-tagged calls (#3823)', t => {
+  const { rt, hold, state, emitScoped, agents } = delegationHost(t, [
+    { type: 'tool/call', data: { name: 'subagent', callId: 'delegate' } },
+  ])
+  rt.chatOwners.set('other-fg', 'bot-other')
+  const get = rt.ctx.get
+  const subagents = { namesOf: agent => ({ self: agent.id === 'child' ? 'helper' : 'other', parent: 'lead' }) }
+  rt.ctx.get = name => name === 'subagents' ? subagents : get(name)
+
+  hold('other-fg')
+  assert.equal(state().foregroundInFlight, 1)
+  Object.assign(state(), { auxPaced: true, auxLastCongestedAt: Date.now() })
+  for (const id of ['child', 'sibling']) {
+    emitScoped('parent', 'subagent/start', { runId: id, provider: 'spawn', parentSessionId: 'parent', id, local: true })
+  }
+  // Ambiguous pending start queues behind auxPaced, alongside an unrelated memory call on the same sessionId.
+  hold('child')
+  hold('child', 'memory')
+  assert.equal(state().queue.length, 2)
+  assert.equal(state().foregroundInFlight, 1)
+
+  emitScoped('parent', 'tools/result', { name: 'subagent', agent: agents.get('parent'), callId: 'delegate' },
+    { value: { kind: 'activation', name: 'helper' } })
+  assert.equal(state().foregroundInFlight, 2, 'promoted child waiter must drain into foreground immediately')
+  assert.equal(state().auxInFlight, 0)
+  assert.equal(state().queue.length, 1, 'unrelated purpose:memory waiter sharing sessionId must remain queued as aux')
+})
+
+test('R5-1b2: tools/result promotion re-accounts already in-flight ambiguous active entry to foreground (#3823)', t => {
+  const { rt, hold, state, emitScoped, agents } = delegationHost(t, [
+    { type: 'tool/call', data: { name: 'subagent', callId: 'delegate-b' } },
+  ])
+  const get = rt.ctx.get
+  const subagents = { namesOf: agent => ({ self: agent.id === 'child' ? 'helper' : 'other', parent: 'lead' }) }
+  rt.ctx.get = name => name === 'subagents' ? subagents : get(name)
+  for (const id of ['child', 'sibling']) {
+    emitScoped('parent', 'subagent/start', { runId: id, provider: 'spawn', parentSessionId: 'parent', id, local: true })
+  }
+  hold('child')
+  assert.equal(state().auxInFlight, 1)
+  assert.equal(state().foregroundInFlight, 0)
+  emitScoped('parent', 'tools/result', { name: 'subagent', agent: agents.get('parent'), callId: 'delegate-b' },
+    { value: { kind: 'activation', name: 'helper' } })
+  assert.equal(state().foregroundInFlight, 1, 'in-flight active entry must re-account to foreground upon promotion')
+  assert.equal(state().auxInFlight, 0)
+})
+
+test('R5-2: background plugin subagent with header.cwd cannot promote nested grandchild to foreground when workspaceRegistry is empty (#3823)', t => {
+  const rootId = 'root-bot'
+  const bgSubId = 'bg-plugin-sub'
+  const grandChildId = 'bg-grandchild'
+  const rootSession = makeEventSession(rootId, { cwd: '/proj' }, [{ type: 'turn/start' }, { type: 'turn/end' }])
+  const bgSubSession = makeEventSession(bgSubId, { origin: 'subagent', parentSession: rootId, cwd: '/proj' }, [
+    { type: 'turn/start' },
+    { type: 'tool/call', data: { name: 'subagent', callId: 'nested-del' } },
+  ])
+  const grandChildSession = makeEventSession(grandChildId, { origin: 'subagent', parentSession: bgSubId, cwd: '/proj' })
+  const sessions = new Map([
+    [rootId, rootSession],
+    [bgSubId, bgSubSession],
+    [grandChildId, grandChildSession],
+  ])
+  const agents = new Map([
+    [rootId, { id: rootId, session: rootSession, status: 'idle' }],
+    [bgSubId, { id: bgSubId, session: bgSubSession, status: 'running' }],
+    [grandChildId, { id: grandChildId, session: grandChildSession, status: 'running' }],
+  ])
+  const host = recoveryHost(t, {
+    sessions,
+    agents,
+    chatOwners: new Map([[rootId, 'bot']]),
+    workspaceRegistry: { list: () => [] },
+  })
+  const get = host.rt.ctx.get
+  const subagents = { namesOf: agent => ({ self: agent.id === grandChildId ? 'grand' : 'bg', parent: 'p' }) }
+  host.rt.ctx.get = name => name === 'subagents' ? subagents : get(name)
+
+  // bgSub starts as a background plugin subagent while root is idle.
+  host.emitScoped(rootId, 'subagent/start', { runId: 'r-bg', provider: 'spawn', parentSessionId: rootId, id: bgSubId, local: true })
+  host.emitScoped(bgSubId, 'subagent/start', { runId: 'r-gc', provider: 'spawn', parentSessionId: bgSubId, id: grandChildId, local: true })
+  host.emitScoped(bgSubId, 'tools/result', { name: 'subagent', agent: agents.get(bgSubId), callId: 'nested-del' },
+    { value: { kind: 'activation', name: 'grand' } })
+  assert.equal(host.store.foregroundSubagents.has(grandChildId), false, 'background subagent must not register grandchild in foregroundSubagents')
+
+  host.hold(grandChildId)
+  assert.equal(host.state().auxInFlight, 1, 'grandchild of background subagent must remain aux')
+  assert.equal(host.state().foregroundInFlight, 0)
+
+  // Even if an ancestor entry were pre-populated in foregroundSubagents, syncForegroundAncestorOfSubagent must reject bgSub.
+  host.store.foregroundSubagents.set(grandChildId, bgSubId)
+  host.store.auxSubagents.delete(grandChildId)
+  host.hold(grandChildId)
+  assert.equal(host.state().auxInFlight, 2, 'registered grandchild under background subagent must still fail ancestor check')
+  assert.equal(host.state().foregroundInFlight, 0)
+})
+
+test('R5-3: store.pendingSubagents enforces bounded 512-entry FIFO eviction (#3823)', t => {
+  const host = recoveryHost(t)
+  for (let i = 0; i < 530; i += 1) {
+    host.emitScoped('parent', 'subagent/start', { runId: `r-${i}`, provider: 'spawn', parentSessionId: 'parent', id: `sub-${i}`, local: true })
+  }
+  assert.equal(host.store.pendingSubagents.size, 512, 'pendingSubagents must be capped at 512 entries')
+  assert.equal(host.store.pendingSubagents.has('sub-0'), false, 'oldest entries must be evicted FIFO')
+  assert.equal(host.store.pendingSubagents.has('sub-17'), false)
+  assert.equal(host.store.pendingSubagents.has('sub-18'), true)
+  assert.equal(host.store.pendingSubagents.has('sub-529'), true)
+})
+
+test('R5-4: non-pi-ai memory-ask, approval-review, and settings-intent do not bypass blockingAuxPaced via hasActiveSession (#3823)', t => {
+  const { hold, state } = recoveryHost(t)
+  hold('owner')
+  Object.assign(state(), {
+    auxPaced: true,
+    blockingAuxPaced: true,
+    auxLastCongestedAt: Date.now(),
+  })
+  for (const purpose of ['memory-ask', 'approval-review', 'settings-intent']) {
+    hold('owner', purpose)
+  }
+  assert.equal(state().blockingAuxInFlight, 0, 'non-reentrant UI/tool blocking-aux must obey blockingAuxPaced even when sessionId matches active foreground')
+  assert.equal(state().queue.length, 3)
+})
+
+test('R5-4b: non-pi-ai memory-ask and approval-review obey finite limit=1 while same-session compaction keeps reentrancy (#3823)', t => {
+  const { hold, state } = recoveryHost(t)
+  hold('owner')
+  Object.assign(state(), { limit: 1, lastCongestedAt: Date.now() })
+  hold('owner', 'memory-ask')
+  hold('owner', 'approval-review')
+  assert.equal(state().blockingAuxInFlight, 0, 'memory-ask and approval-review must respect limit=1 on non-pi-ai routes')
+  assert.equal(state().queue.length, 2)
+  hold('owner', 'compaction')
+  assert.equal(state().blockingAuxInFlight, 1, 'same-session compaction must retain re-entrant bypass to prevent self-deadlock')
+})
+
+test('R5-5: lifting auxPaced/blockingAuxPaced while limit blocks queued aux does not postpone foreground limit recovery (#3823)', t => {
+  const { hold, state } = recoveryHost(t)
+  hold('fg1')
+  Object.assign(state(), {
+    limit: 1,
+    lastCongestedAt: Date.now(),
+    auxPaced: true,
+    blockingAuxPaced: true,
+    auxLastCongestedAt: Date.now(),
+  })
+  hold('fg2')
+  hold('other', 'memory-ask')
+  hold('other', 'memory')
+  assert.equal(state().queue.length, 3)
+
+  t.mock.timers.tick(100)
+  assert.equal(state().auxPaced, false)
+  assert.equal(state().blockingAuxPaced, false)
+  assert.equal(state().limit, 2, 'foreground limit must step 1 -> 2 on the first window when state.limit=1 prevented any aux from entering')
+  assert.equal(state().foregroundInFlight, 2, 'queued foreground fg2 must wake on the first window without a 2x delay')
+})
+
+test('R5-6: pre-aborted requests do not pollute auxSubagents and confirmed foreground activation clears transient auxSubagents mark (#3823)', async t => {
+  const { rt, hold, state, store, emitScoped, agents, stream } = delegationHost(t, [])
+  const get = rt.ctx.get
+  const subagents = { namesOf: agent => ({ self: agent.id === 'child' ? 'helper' : 'other', parent: 'lead' }) }
+  rt.ctx.get = name => name === 'subagents' ? subagents : get(name)
+
+  // Case A: pre-aborted request on unverified subagent must not pollute store.auxSubagents.
+  const aborted = new AbortController()
+  aborted.abort()
+  const chunks = await collectAll(stream({ provider: 'relay', sessionId: 'child', signal: aborted.signal }, async function* () {
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }))
+  assert.equal(chunks[0]?.reason?.kind, 'aborted')
+  assert.equal(store.auxSubagents.has('child'), false, 'already-aborted request must not pollute store.auxSubagents')
+
+  // Case B: transient auxSubagents mark is cleared on confirmed foreground tools/result activation.
+  store.auxSubagents.add('child')
+  emitScoped('parent', 'subagent/start', { runId: 'r-clean', provider: 'spawn', parentSessionId: 'parent', id: 'child', local: true })
+  emitScoped('parent', 'tools/result', { name: 'subagent', agent: agents.get('parent'), callId: 'delegate-clean' },
+    { value: { kind: 'activation', name: 'helper' } })
+  assert.equal(store.auxSubagents.has('child'), false, 'confirmed foreground activation must clear transient auxSubagents mark')
+  assert.equal(store.foregroundSubagents.get('child'), 'parent')
+  hold('child')
+  assert.equal(state().foregroundInFlight, 1)
+  assert.equal(state().auxInFlight, 0)
+})
