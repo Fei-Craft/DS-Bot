@@ -2064,10 +2064,14 @@ export interface HostRuntime {
   updateCheck: any
   /** @owner src/host/models.js */
   updateLocalAgentCatalog: any
+  /** @owner src/host/update.js */
+  updateRollback: any
   /** @owner src/host/roster.js */
   updateRoom: any
   /** @owner src/host/update.js */
   updateStart: any
+  /** @owner src/host/update.js */
+  updateVersions: any
   /** @owner src/host/update.js */
   updateView: any
   /** @owner src/host/handoffs.js */
