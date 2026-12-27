@@ -332,6 +332,186 @@ test('send posts text and an interactive card, edit patches the message', async 
   assert.equal(patchedCard.body.elements.length, 1)
 })
 
+test('Markdown uses a post, but literal mentions and image markup stay inert', async (t) => {
+  const fake = await fakeFeishu()
+  const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
+  t.after(() => { handle.stop(); fake.close() })
+  await until(() => fake.sockets[0])
+  const text = '## Ocean\n**Reef**\n- blue\n- green'
+  const chat = { key: 'oc_1', kind: 'direct' }
+  await handle.send(chat, { text })
+  await handle.send(chat, { text: '**Hi** <at id=all>all</at>' })
+  await handle.send(chat, { text: '![photo](https://example.org/a.png)' })
+  const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.deepEqual(posts.map(call => call.params.msg_type), ['post', 'text', 'text'])
+  const { zh_cn, en_us } = JSON.parse(posts[0].params.content)
+  assert.deepEqual(zh_cn.content, [[{ tag: 'md', text }]])
+  assert.deepEqual(en_us, zh_cn)
+})
+
+test('each message chooses its own format and only prose can activate markup', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  const send = text => handle.send({ key: 'oc_1', kind: 'direct' }, { text })
+  const formatted = '**Reef**\n' + 'x'.repeat(3980)
+  await send(formatted + '\n**Hi** <at id=all>all</at>')
+  await send(formatted + '\nplain continuation')
+  await send('2 * 3 * 4 and 2*3*4')
+  await send('*emphasis*')
+  await send('Use `<img src="x">` or `![alt](url)`')
+  await send('```html\n<at id=all>all</at>\n```')
+  await send('`code` <person id="ou_x">')
+  const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.deepEqual(posts.map(call => call.params.msg_type),
+    ['post', 'text', 'post', 'text', 'text', 'post', 'post', 'post', 'text'])
+})
+
+test('a quote cannot hide live markup between backticks in different blocks', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  const chat = { key: 'oc_1', kind: 'direct' }
+  for (const text of [
+    '**Hi** `x\n> <at id=all>all</at>`',
+    '``x\r\n  >> <person id="ou_x">``',
+    '`x\n> <img src="x">`',
+    '`x\n> ![alt](url)`',
+  ]) {
+    await handle.send(chat, { text })
+    const { params } = fake.calls.at(-1)
+    assert.equal(params.msg_type, 'text')
+    assert.deepEqual(JSON.parse(params.content), { text })
+  }
+})
+
+test('emphasis can follow a number without treating multiplication as emphasis', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  for (const [text, type] of [
+    ['2*foo*', 'post'], ['第2*章*', 'post'], ['2*3*4', 'text'], ['2 * 3 * 4', 'text'],
+  ]) {
+    await handle.send({ key: 'oc_1', kind: 'direct' }, { text })
+    assert.equal(fake.calls.at(-1).params.msg_type, type, text)
+  }
+})
+
+test('long code stays fenced in each post, including an overlong line and a multibyte payload', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  const chat = { key: 'oc_1', kind: 'direct' }
+  for (const marker of ['```', '~~~~']) {
+    const code = '🐟'.repeat(5200) + '\n# comment **kwargs**\n    print("done")'
+    const open = marker + 'python\n'
+    const close = '\n' + marker
+    const before = fake.calls.length
+    await handle.send(chat, { text: '**Intro**\n' + open + code + close + '\nDone' })
+    const posts = fake.calls.slice(before).filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
+    const parts = []
+    for (const [index, { params }] of posts.entries()) {
+      assert.ok(Buffer.byteLength(JSON.stringify(params)) < 30_000)
+      assert.equal(params.msg_type, 'post')
+      const { zh_cn, en_us } = JSON.parse(params.content)
+      assert.deepEqual(en_us, zh_cn)
+      const part = zh_cn.content[0][0].text
+      assert.ok(Array.from(part).length <= 4000)
+      const prefix = index === 0 ? '**Intro**\n' + open : open
+      const suffix = index === posts.length - 1 ? close + '\nDone' : close
+      assert.ok(part.startsWith(prefix) && part.endsWith(suffix))
+      parts.push(part.slice(prefix.length, -suffix.length))
+    }
+    assert.ok(parts.length > 1)
+    assert.equal(parts.join(''), code)
+  }
+})
+
+test('many small fenced examples stay grouped across a message boundary', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  const sample = '```js\n' + 'x'.repeat(91) + '\n```\n'
+  await handle.send({ key: 'oc_1', kind: 'direct' }, { text: sample.repeat(60) })
+  const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.equal(posts.length, 2)
+  const parts = posts.map(call => JSON.parse(call.params.content).zh_cn.content[0][0].text)
+  assert.ok(parts.every(part => part.startsWith('```js\n') && part.endsWith('\n```')))
+  assert.equal(parts.join('\n'), sample.repeat(60).trimEnd())
+})
+
+test('a button card and its edit keep the same last fragment of a long code block', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  const chat = { key: 'oc_1', kind: 'direct' }
+  const text = '```js\n' + 'const flag = true\n'.repeat(300) + '```'
+  const { messageId } = await handle.send(chat, { text, buttons: [{ data: 'q:q1:0', label: 'Yes' }] })
+  await handle.edit(chat, messageId, { text: text + '\n— Yes', sentLength: text.length, buttons: [] })
+  const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.deepEqual(posts.map(call => call.params.msg_type), ['post', 'interactive'])
+  const card = JSON.parse(posts.at(-1).params.content).body.elements[0].content
+  assert.ok(card.startsWith('```js\n') && card.endsWith('\n```'))
+  const patch = fake.calls.find(call => call.method === 'PATCH')
+  assert.equal(JSON.parse(patch.params.content).body.elements[0].content, card + '\n— Yes')
+})
+
+test('settling a full single-line code fragment keeps the command and closes before the answer', async (t) => {
+  const fake = await fakeFeishu()
+  const { handle } = await boot(t, fake)
+  const chat = { key: 'oc_1', kind: 'direct' }
+  const tail = '\n— Yes'
+  const kept = 'x'.repeat(3983) + '🐟'
+  const text = '```js\n' + 'x'.repeat(3990) + kept + 'y'.repeat(tail.length) + '\n```'
+  const { messageId } = await handle.send(chat, { text, buttons: [{ data: 'q:q1:0', label: 'Yes' }] })
+  await handle.edit(chat, messageId, { text: text + tail, sentLength: text.length, buttons: [] })
+  const patch = fake.calls.find(call => call.method === 'PATCH')
+  const body = JSON.parse(patch.params.content).body.elements[0].content
+  assert.equal(body, '```js\n' + kept + '\n```' + tail)
+  assert.equal(Array.from(body).length, 4000)
+})
+
+test('a retry after a text fallback resumes at the next fenced post', async (t) => {
+  const requests = []
+  const fake = await scriptableFeishu(({ params, json, canned }) => {
+    if (canned()) return
+    requests.push(params)
+    if (requests.length === 1) return json({ code: 230001, msg: 'Invalid message content' }, { status: 400 })
+    if (requests.length === 3) return json({ code: 2200, msg: 'busy' })
+    json({ code: 0, data: { message_id: 'om_' + requests.length } })
+  })
+  const { handle } = await boot(t, fake)
+  const chat = { key: 'oc_1', kind: 'direct' }
+  const first = 'a'.repeat(3990)
+  const second = 'b'.repeat(3990)
+  const fence = code => '```js\n' + code + '\n```'
+  const job = { text: fence(first + second) }
+  await assert.rejects(handle.send(chat, job), { code: 2200, permanent: false })
+  assert.deepEqual(await handle.send(chat, job), { messageId: 'om_4' })
+  assert.deepEqual(requests.map(r => r.msg_type), ['post', 'text', 'post', 'post'])
+  assert.equal(JSON.parse(requests[1].content).text, fence(first))
+  assert.equal(JSON.parse(requests[2].content).zh_cn.content[0][0].text, fence(second))
+  assert.deepEqual(requests[3], requests[2])
+})
+
+test('only an explicit Feishu content rejection falls back to text', async (t) => {
+  const fake = await scriptableFeishu(({ json, canned, res }) => {
+    if (canned()) return
+    const count = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?')).length
+    if (count === 1 || count === 3) return json({ code: 230001, msg: 'Invalid message content' }, { status: count === 1 ? 400 : 200 })
+    if (count === 2 || count === 4) return json({ code: 0, data: { message_id: 'om_plain' } })
+    if (count === 5) return json({ code: 999, msg: 'Unavailable' }, { status: 503 })
+    if (count === 6) return json({ code: 999, msg: 'Denied' }, { status: 400 })
+    res.writeHead(200)
+    res.end('{broken json')
+  })
+  const { handle } = await boot(t, fake)
+  const send = () => handle.send({ key: 'oc_1', kind: 'direct' }, { text: '**Hello**' })
+  assert.deepEqual(await send(), { messageId: 'om_plain' })
+  assert.deepEqual(await send(), { messageId: 'om_plain' })
+  await assert.rejects(send(), /Unavailable/)
+  await assert.rejects(send(), /Denied/)
+  await assert.rejects(send(), { unknown: true })
+  const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?'))
+  assert.deepEqual(posts.map(call => call.params.msg_type), ['post', 'text', 'post', 'text', 'post', 'post', 'post'])
+  assert.deepEqual(JSON.parse(posts[1].params.content), { text: '**Hello**' })
+  assert.deepEqual(JSON.parse(posts[3].params.content), { text: '**Hello**' })
+})
+
 test('send drops blank lines at the start and end of the text', async (t) => {
   const fake = await fakeFeishu()
   const handle = feishu.connect(FIELDS, env(fake), { onMessage: () => {}, onAction: () => {}, onStatus: () => {} })
