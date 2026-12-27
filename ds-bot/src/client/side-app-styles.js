@@ -67,7 +67,7 @@ export const SIDE_APP_CSS = `
 .bt-sapp-outline-item[data-depth="2"]{padding-left:28px}
 .bt-sapp-outline-item[aria-current]{color:var(--bt-accent);font-weight:500}
 .bt-sapp-scroll{flex:1;min-width:0;overflow:auto;padding:20px 22px 48px;outline:none}
-.bt-sapp-article{max-width:680px;margin:0 auto;font-size:14.5px;line-height:1.7;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-sapp-article{max-width:680px;margin:0 auto;font-size:15px;line-height:1.7;color:var(--bt-ink);overflow-wrap:anywhere}
 .bt-sapp-article :is(h1,h2,h3,h4){line-height:1.35;margin:1.5em 0 .5em}
 .bt-sapp-article :is(p,ul,ol,blockquote,pre,table){margin:0 0 1em}
 .bt-sapp-article img{max-width:100%;height:auto;display:block;margin:0 auto;border-radius:6px}
