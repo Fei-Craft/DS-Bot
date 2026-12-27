@@ -651,6 +651,12 @@ export function install(rt) {
 
   let managedChangeSeq = 0
   let lastRecoveredManagedLease = null
+  const sameWriteLease = (left, right) => left === right || (
+    left != null && right != null
+    && left.epoch === right.epoch
+    && left.serial === right.serial
+    && left.access === right.access
+  )
   const bumpPlugins = () => rt.bumpLive?.('plugins')
   let ruleRevision = 0
   let cachedBaseRules = null
@@ -5336,7 +5342,7 @@ function oversizedConsentMessage(hashError) {
         if (await abortPassIfReadOnly()) return
         // Clean up any crash-orphaned managed plugin snapshots once per writable lease.
         const managedLease = rt.teamWriteLease?.()
-        if (managedLease && managedLease !== lastRecoveredManagedLease) {
+        if (managedLease && !sameWriteLease(managedLease, lastRecoveredManagedLease)) {
           lastRecoveredManagedLease = managedLease
           await managedStore(managedLease).recover().catch(error => {
             rt.warn?.('ds-bot: could not recover the managed plugin registry: %s', error?.message ?? error)
