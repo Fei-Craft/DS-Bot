@@ -38466,6 +38466,8 @@ function createSessionStore({
   const connection = createSource({ status: "connected", error: null, code: null });
   const chat = createBus();
   const turnFactsBySession = /* @__PURE__ */ new Map();
+  const factsClosedEndSeqBySession = /* @__PURE__ */ new Map();
+  const maxFactsEndSeqBySession = /* @__PURE__ */ new Map();
   const turnWatchers = /* @__PURE__ */ new Map();
   const closingRepliesBySession = /* @__PURE__ */ new Map();
   const outlineReconcileListeners = /* @__PURE__ */ new Set();
@@ -38524,6 +38526,36 @@ function createSessionStore({
     clearMessageJump();
     editRow(before, (row) => ({ ...row, retainedBy: { mainView: 0 } }));
   };
+  const isVisiblyActive = (sessionId) => {
+    if (!sessionId || shown.getSnapshot() !== sessionId) return false;
+    const uiSnap = store.ui?.getSnapshot?.();
+    if (uiSnap?.inbox === true || uiSnap?.chatCovered === true) return false;
+    const rawTarget = typeof uiSnap?.inboxTarget === "string" && uiSnap.inboxTarget !== "" ? uiSnap.inboxTarget : null;
+    if (rawTarget !== null && rawTarget !== sessionId && (sessions2.getSnapshot().byId[rawTarget]?.retainedBy?.mainView ?? 0) === 0) {
+      return false;
+    }
+    return true;
+  };
+  const recordReadFacts = (sessionId, facts2 = turnFactsBySession.get(sessionId)) => {
+    if (!sessionId || !facts2?.turns || facts2.turns.size === 0) return;
+    const closedReplies = facts2.closingReplies;
+    for (const entry of facts2.turns.values()) {
+      if (!Number.isInteger(entry?.turn) || entry.turn < 0) continue;
+      if (entry.status !== "closed" || !closedReplies?.has(entry.turn) || !Number.isInteger(entry.end?.seq)) continue;
+      const endSeq = entry.end.seq;
+      let byTurnEnd = factsClosedEndSeqBySession.get(sessionId);
+      if (!byTurnEnd) {
+        byTurnEnd = /* @__PURE__ */ new Map();
+        factsClosedEndSeqBySession.set(sessionId, byTurnEnd);
+      }
+      if (endSeq > (byTurnEnd.get(entry.turn) ?? -1)) byTurnEnd.set(entry.turn, endSeq);
+      if (endSeq > (maxFactsEndSeqBySession.get(sessionId) ?? -1)) maxFactsEndSeqBySession.set(sessionId, endSeq);
+    }
+  };
+  store.ui?.subscribe?.(() => {
+    const active = shown.getSnapshot();
+    if (active && isVisiblyActive(active)) recordReadFacts(active);
+  });
   const show2 = (id) => {
     if (!id) return;
     onShow?.(id, roster.getSnapshot());
@@ -38534,6 +38566,7 @@ function createSessionStore({
     if (before) editRow(before, (row) => ({ ...row, retainedBy: { mainView: 0 } }));
     editRow(id, (row) => ({ ...row, replyCount: row.replyCount ?? 0, retainedBy: { mainView: 1 } }));
     setStatus(id, { completionUnread: false });
+    if (isVisiblyActive(id)) recordReadFacts(id);
   };
   const mergeSessionQueues = (nextMap) => {
     if (!nextMap || typeof nextMap !== "object") return;
@@ -38607,14 +38640,19 @@ ${text}`, seq });
     return false;
   };
   const maxCoveredSeqOf = (sessionId) => {
+    let maxSeq = maxFactsEndSeqBySession.get(sessionId) ?? -1;
     const facts2 = turnFactsBySession.get(sessionId);
-    if (!facts2?.turns || facts2.turns.size === 0) return -1;
-    let maxSeq = -1;
+    if (!facts2?.turns || facts2.turns.size === 0) return maxSeq;
     for (const entry of facts2.turns.values()) {
       if (Number.isInteger(entry?.end?.seq) && entry.end.seq > maxSeq) maxSeq = entry.end.seq;
       if (Number.isInteger(entry?.start?.seq) && entry.start.seq > maxSeq) maxSeq = entry.start.seq;
     }
     return maxSeq;
+  };
+  const isReplyCoveredByFacts = (sessionId, turn, seq) => {
+    if (!sessionId || !Number.isInteger(turn) || turn < 0 || !Number.isInteger(seq)) return false;
+    const endSeq = factsClosedEndSeqBySession.get(sessionId)?.get(turn);
+    return Number.isInteger(endSeq) && seq <= endSeq;
   };
   const recordConfirmedUser = (sessionId, msg) => {
     const key = confirmedUserKey(msg);
@@ -38696,71 +38734,85 @@ ${text}`, seq });
       return { ...state, [sessionId]: [...queue2.slice(0, index), ...queue2.slice(index + 1)] };
     });
   };
-  const syncOutlineFromFacts = (sessionId, facts2) => {
+  const syncOutlineFromFacts = (sessionId, facts2, hadFactsBefore = false) => {
     if (!facts2?.turns || facts2.turns.size === 0) return;
     const closedReplies = facts2.closingReplies;
     const ordered = [...facts2.turns.values()].filter((entry) => Number.isInteger(entry.turn) && entry.turn >= 0).sort((a, b2) => a.turn - b2.turn);
     if (ordered.length === 0) return;
-    let prunedSynthetic = false;
-    let reconciledMaxTurn = ordered[ordered.length - 1].turn;
-    sessions2.set((list) => {
-      const row = list.byId[sessionId] ?? { id: sessionId };
-      const prev = Array.isArray(row.projectionValues?.turnOutline) ? row.projectionValues.turnOutline : [];
-      const canonicalTurns = new Set(ordered.map((entry) => entry.turn));
-      const byTurn = /* @__PURE__ */ new Map();
-      let droppedSynthetic = false;
-      for (const item of prev) {
-        if (!Number.isInteger(item?.turn) || item.turn < 0) continue;
-        if (item._synthetic && !canonicalTurns.has(item.turn)) {
-          droppedSynthetic = true;
-          continue;
-        }
-        byTurn.set(item.turn, { ...item });
+    const visiblyActive = isVisiblyActive(sessionId);
+    if (visiblyActive) recordReadFacts(sessionId, facts2);
+    const currentList = sessions2.getSnapshot();
+    const currentRow = currentList.byId[sessionId] ?? { id: sessionId };
+    const prev = Array.isArray(currentRow.projectionValues?.turnOutline) ? currentRow.projectionValues.turnOutline : [];
+    const hadOutlineBefore = prev.length > 0;
+    const canonicalTurns = new Set(ordered.map((entry) => entry.turn));
+    const byTurn = /* @__PURE__ */ new Map();
+    let droppedSynthetic = false;
+    for (const item of prev) {
+      if (!Number.isInteger(item?.turn) || item.turn < 0) continue;
+      if (item._synthetic && !canonicalTurns.has(item.turn)) {
+        droppedSynthetic = true;
+        continue;
       }
-      if (droppedSynthetic) prunedSynthetic = true;
-      let changed = droppedSynthetic;
-      for (const entry of ordered) {
-        const hasReply = Boolean(closedReplies?.has(entry.turn));
-        const reply = hasReply ? closedReplies.get(entry.turn) : void 0;
-        const existing = byTurn.get(entry.turn);
-        if (!existing) {
-          byTurn.set(entry.turn, reply ? { turn: entry.turn, response: reply } : { turn: entry.turn });
+      byTurn.set(item.turn, { ...item });
+    }
+    let changed = droppedSynthetic;
+    let newClosedReply = false;
+    for (const entry of ordered) {
+      const hasReply = Boolean(closedReplies?.has(entry.turn));
+      const reply = hasReply ? closedReplies.get(entry.turn) : void 0;
+      const existing = byTurn.get(entry.turn);
+      if (!existing) {
+        byTurn.set(entry.turn, reply ? { turn: entry.turn, response: reply } : { turn: entry.turn });
+        if (entry.status === "closed" && reply && (hadFactsBefore || hadOutlineBefore)) newClosedReply = true;
+        changed = true;
+      } else {
+        const nextEntry = { ...existing };
+        let updated = false;
+        if (nextEntry._synthetic) {
+          delete nextEntry._synthetic;
+          updated = true;
+        }
+        if (hasReply && nextEntry.response !== reply) {
+          if (reply) {
+            nextEntry.response = reply;
+            nextEntry.replyVersion = (nextEntry.replyVersion ?? 0) + 1;
+            if (entry.status === "closed") newClosedReply = true;
+          } else {
+            delete nextEntry.response;
+          }
+          updated = true;
+        }
+        if (updated) {
+          byTurn.set(entry.turn, nextEntry);
           changed = true;
-        } else {
-          const nextEntry = { ...existing };
-          let updated = false;
-          if (nextEntry._synthetic) {
-            delete nextEntry._synthetic;
-            updated = true;
-          }
-          if (hasReply && nextEntry.response !== reply) {
-            if (reply) nextEntry.response = reply;
-            else delete nextEntry.response;
-            updated = true;
-          }
-          if (updated) {
-            byTurn.set(entry.turn, nextEntry);
-            changed = true;
-          }
         }
       }
-      const needReplyCount = typeof row.replyCount !== "number";
-      if (!changed && !needReplyCount) return list;
+    }
+    if (!visiblyActive && newClosedReply) {
+      setStatus(sessionId, { completionUnread: true });
+    }
+    let reconciledMaxTurn = ordered[ordered.length - 1].turn;
+    const needReplyCount = typeof currentRow.replyCount !== "number";
+    if (changed || needReplyCount) {
       const nextOutline = [...byTurn.values()].sort((a, b2) => a.turn - b2.turn);
       if (nextOutline.length > 0) reconciledMaxTurn = nextOutline[nextOutline.length - 1].turn;
-      return {
-        ids: list.ids.includes(sessionId) ? list.ids : [...list.ids, sessionId],
-        byId: {
-          ...list.byId,
-          [sessionId]: {
-            ...row,
-            replyCount: row.replyCount ?? 0,
-            projectionValues: { ...row.projectionValues, turnOutline: nextOutline }
+      sessions2.set((list) => {
+        const row = list.byId[sessionId] ?? { id: sessionId };
+        return {
+          ids: list.ids.includes(sessionId) ? list.ids : [...list.ids, sessionId],
+          byId: {
+            ...list.byId,
+            [sessionId]: {
+              ...row,
+              replyCount: row.replyCount ?? 0,
+              projectionValues: { ...row.projectionValues, turnOutline: nextOutline }
+            }
           }
-        }
-      };
-    });
-    if (prunedSynthetic) {
+        };
+      });
+    }
+    if (droppedSynthetic) {
       notifyOutlineReconciled(sessionId, reconciledMaxTurn);
     }
   };
@@ -38770,8 +38822,9 @@ ${text}`, seq });
       if (!turnFactsBySession.has(sessionId)) return;
       turnFactsBySession.delete(sessionId);
     } else {
+      const hadFactsBefore = turnFactsBySession.has(sessionId);
       turnFactsBySession.set(sessionId, facts2);
-      syncOutlineFromFacts(sessionId, facts2);
+      syncOutlineFromFacts(sessionId, facts2, hadFactsBefore);
       if (Array.isArray(facts2.userMessages)) {
         for (const msg of facts2.userMessages) {
           confirmUserMessage(sessionId, msg, { source: "facts" });
@@ -38988,6 +39041,8 @@ ${text}`, seq });
       return next;
     });
     for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id);
+    for (const id of factsClosedEndSeqBySession.keys()) if (!keep(id)) factsClosedEndSeqBySession.delete(id);
+    for (const id of maxFactsEndSeqBySession.keys()) if (!keep(id)) maxFactsEndSeqBySession.delete(id);
     for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id);
     for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id);
     for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id);
@@ -39032,6 +39087,7 @@ ${text}`, seq });
     recordClosingReply,
     advanceFeedMessageCursor,
     maxCoveredSeqOf,
+    isReplyCoveredByFacts,
     confirmUserMessage,
     noteTurnFacts,
     closingReply,
@@ -40148,6 +40204,7 @@ function createFeedController({
     recordClosingReply,
     advanceFeedMessageCursor,
     maxCoveredSeqOf,
+    isReplyCoveredByFacts,
     confirmUserMessage
   } = sessionStore;
   const onFeed = (event, data) => {
@@ -40161,8 +40218,9 @@ function createFeedController({
       const text = item.kind === "bot" || item.kind === "user" ? item.text : "";
       const hasSeq = Number.isInteger(item.seq);
       const isReplay = Boolean(hasSeq && advanceFeedMessageCursor(sessionId, item.seq, item.block));
+      const hasTurn = Number.isInteger(item.turn) && item.turn >= 0;
       const coveredByFacts = Boolean(
-        text && hasSeq && !(Number.isInteger(item.turn) && item.turn >= 0) && item.seq <= maxCoveredSeqOf(sessionId)
+        text && hasSeq && (hasTurn ? item.kind === "bot" && isReplyCoveredByFacts?.(sessionId, item.turn, item.seq) : item.seq <= maxCoveredSeqOf(sessionId))
       );
       if (item.kind === "user") {
         confirmUserMessage(sessionId, item, { source: "feed" });
@@ -40193,6 +40251,7 @@ function createFeedController({
             seq: hasSeq ? item.seq : null
           });
           const entry = next.outline.find((candidate) => candidate.turn === next.turn);
+          if (item.kind === "bot") entry.replyVersion = (entry.replyVersion ?? 0) + 1;
           if (entry?._synthetic && hasSeq) entry[item.kind === "bot" ? "responseSeq" : "promptSeq"] = item.seq;
           effectiveTurn = next.turn;
           return {
@@ -135152,8 +135211,13 @@ function installAgentForks({ sessions: sessions2, ownerOf, hasAgent, pending, ad
 
 // src/client/bot-completions.js
 init_text();
+var noReply = { turn: -1 };
+function afterRead(entry, read) {
+  return entry.turn > read.turn || entry.turn === read.turn && (entry.replyVersion ?? 0) > (read.replyVersion ?? 0);
+}
 function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui, onReconcile }) {
   const seen = /* @__PURE__ */ new Map();
+  const markRead = (id, { turn, replyVersion }) => seen.set(id, { turn, replyVersion });
   let lastTarget = null;
   let pendingTarget = null;
   const sync2 = () => {
@@ -135187,20 +135251,20 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
         if (!active && (previous[id] === true || !seen.has(id) && hidden.length === 0 && status?.completionUnread === true)) next[id] = true;
         continue;
       }
-      const latest = outline2.at(-1);
-      const running = status?.running === true || row?.running === true;
-      const end = running && !latest?.response ? outline2.length - 2 : outline2.length - 1;
-      const closed = outline2[end]?.turn ?? -1;
+      const end = outline2.findLastIndex((entry) => entry.response);
+      const latest = outline2[end] ?? noReply;
       if (active) {
-        seen.set(id, Math.max(seen.get(id) ?? -1, closed));
+        const read2 = seen.get(id);
+        if (!read2 || afterRead(latest, read2)) markRead(id, latest);
         continue;
       }
       if (!seen.has(id)) {
-        const unreadLatest = status?.completionUnread === true && end === outline2.length - 1 && !hidden.includes(closed);
-        seen.set(id, unreadLatest ? outline2[end - 1]?.turn ?? -1 : closed);
+        const unreadLatest = status?.completionUnread === true && end >= 0 && !hidden.includes(latest.turn);
+        markRead(id, unreadLatest ? outline2[end - 1] ?? noReply : latest);
       }
-      for (let i = end; i >= 0 && outline2[i].turn > seen.get(id); i -= 1) {
-        if (hidden.includes(outline2[i].turn)) continue;
+      const read = seen.get(id);
+      for (let i = end; i >= 0 && afterRead(outline2[i], read); i -= 1) {
+        if (!outline2[i].response || hidden.includes(outline2[i].turn)) continue;
         next[id] = true;
         break;
       }
@@ -135213,9 +135277,13 @@ function watchBotCompletions({ roster, sessions: sessions2, statuses, unread, ui
   const offStatus = statuses?.subscribe(sync2);
   const offUi = ui?.subscribe?.(sync2);
   const offReconcile = typeof onReconcile === "function" ? onReconcile((sessionId, maxTurn) => {
-    if (!seen.has(sessionId) || !Number.isInteger(maxTurn)) return;
-    if (seen.get(sessionId) > maxTurn) {
-      seen.set(sessionId, maxTurn);
+    const read = seen.get(sessionId);
+    if (!read || !Number.isInteger(maxTurn)) return;
+    const outline2 = turnOutlineOf(sessions2.getSnapshot(), sessionId);
+    if (!Array.isArray(outline2)) return;
+    const latest = outline2.findLast((entry) => entry.turn <= maxTurn && entry.response) ?? noReply;
+    if (afterRead(read, latest)) {
+      markRead(sessionId, latest);
       sync2();
     }
   }) : null;

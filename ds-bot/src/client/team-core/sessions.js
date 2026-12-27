@@ -115,6 +115,8 @@ export function createSessionStore({
   const chat = createBus()
 
   const turnFactsBySession = new Map()
+  const factsClosedEndSeqBySession = new Map()
+  const maxFactsEndSeqBySession = new Map()
   const turnWatchers = new Map()
   const closingRepliesBySession = new Map()
   const outlineReconcileListeners = new Set()
@@ -174,6 +176,36 @@ export function createSessionStore({
     editRow(before, row => ({ ...row, retainedBy: { mainView: 0 } }))
   }
 
+  const isVisiblyActive = (sessionId) => {
+    if (!sessionId || shown.getSnapshot() !== sessionId) return false
+    const uiSnap = store.ui?.getSnapshot?.()
+    if (uiSnap?.inbox === true || uiSnap?.chatCovered === true) return false
+    const rawTarget = typeof uiSnap?.inboxTarget === 'string' && uiSnap.inboxTarget !== '' ? uiSnap.inboxTarget : null
+    if (rawTarget !== null && rawTarget !== sessionId && (sessions.getSnapshot().byId[rawTarget]?.retainedBy?.mainView ?? 0) === 0) {
+      return false
+    }
+    return true
+  }
+
+  const recordReadFacts = (sessionId, facts = turnFactsBySession.get(sessionId)) => {
+    if (!sessionId || !facts?.turns || facts.turns.size === 0) return
+    const closedReplies = facts.closingReplies
+    for (const entry of facts.turns.values()) {
+      if (!Number.isInteger(entry?.turn) || entry.turn < 0) continue
+      if (entry.status !== 'closed' || !closedReplies?.has(entry.turn) || !Number.isInteger(entry.end?.seq)) continue
+      const endSeq = entry.end.seq
+      let byTurnEnd = factsClosedEndSeqBySession.get(sessionId)
+      if (!byTurnEnd) { byTurnEnd = new Map(); factsClosedEndSeqBySession.set(sessionId, byTurnEnd) }
+      if (endSeq > (byTurnEnd.get(entry.turn) ?? -1)) byTurnEnd.set(entry.turn, endSeq)
+      if (endSeq > (maxFactsEndSeqBySession.get(sessionId) ?? -1)) maxFactsEndSeqBySession.set(sessionId, endSeq)
+    }
+  }
+
+  store.ui?.subscribe?.(() => {
+    const active = shown.getSnapshot()
+    if (active && isVisiblyActive(active)) recordReadFacts(active)
+  })
+
   const show = (id) => {
     if (!id) return
     onShow?.(id, roster.getSnapshot())
@@ -184,6 +216,7 @@ export function createSessionStore({
     if (before) editRow(before, row => ({ ...row, retainedBy: { mainView: 0 } }))
     editRow(id, row => ({ ...row, replyCount: row.replyCount ?? 0, retainedBy: { mainView: 1 } }))
     setStatus(id, { completionUnread: false })
+    if (isVisiblyActive(id)) recordReadFacts(id)
   }
 
   const mergeSessionQueues = (nextMap) => {
@@ -258,14 +291,20 @@ export function createSessionStore({
   }
 
   const maxCoveredSeqOf = (sessionId) => {
+    let maxSeq = maxFactsEndSeqBySession.get(sessionId) ?? -1
     const facts = turnFactsBySession.get(sessionId)
-    if (!facts?.turns || facts.turns.size === 0) return -1
-    let maxSeq = -1
+    if (!facts?.turns || facts.turns.size === 0) return maxSeq
     for (const entry of facts.turns.values()) {
       if (Number.isInteger(entry?.end?.seq) && entry.end.seq > maxSeq) maxSeq = entry.end.seq
       if (Number.isInteger(entry?.start?.seq) && entry.start.seq > maxSeq) maxSeq = entry.start.seq
     }
     return maxSeq
+  }
+
+  const isReplyCoveredByFacts = (sessionId, turn, seq) => {
+    if (!sessionId || !Number.isInteger(turn) || turn < 0 || !Number.isInteger(seq)) return false
+    const endSeq = factsClosedEndSeqBySession.get(sessionId)?.get(turn)
+    return Number.isInteger(endSeq) && seq <= endSeq
   }
 
   const recordConfirmedUser = (sessionId, msg) => {
@@ -348,73 +387,88 @@ export function createSessionStore({
     })
   }
 
-  const syncOutlineFromFacts = (sessionId, facts) => {
+  const syncOutlineFromFacts = (sessionId, facts, hadFactsBefore = false) => {
     if (!facts?.turns || facts.turns.size === 0) return
     const closedReplies = facts.closingReplies
     const ordered = [...facts.turns.values()]
       .filter(entry => Number.isInteger(entry.turn) && entry.turn >= 0)
       .sort((a, b) => a.turn - b.turn)
     if (ordered.length === 0) return
-    let prunedSynthetic = false
-    let reconciledMaxTurn = ordered[ordered.length - 1].turn
-    sessions.set((list) => {
-      const row = list.byId[sessionId] ?? { id: sessionId }
-      const prev = Array.isArray(row.projectionValues?.turnOutline) ? row.projectionValues.turnOutline : []
-      const canonicalTurns = new Set(ordered.map(entry => entry.turn))
-      const byTurn = new Map()
-      let droppedSynthetic = false
-      for (const item of prev) {
-        if (!Number.isInteger(item?.turn) || item.turn < 0) continue
-        if (item._synthetic && !canonicalTurns.has(item.turn)) {
-          droppedSynthetic = true
-          continue
-        }
-        byTurn.set(item.turn, { ...item })
+    const visiblyActive = isVisiblyActive(sessionId)
+    if (visiblyActive) recordReadFacts(sessionId, facts)
+
+    const currentList = sessions.getSnapshot()
+    const currentRow = currentList.byId[sessionId] ?? { id: sessionId }
+    const prev = Array.isArray(currentRow.projectionValues?.turnOutline) ? currentRow.projectionValues.turnOutline : []
+    const hadOutlineBefore = prev.length > 0
+    const canonicalTurns = new Set(ordered.map(entry => entry.turn))
+    const byTurn = new Map()
+    let droppedSynthetic = false
+    for (const item of prev) {
+      if (!Number.isInteger(item?.turn) || item.turn < 0) continue
+      if (item._synthetic && !canonicalTurns.has(item.turn)) {
+        droppedSynthetic = true
+        continue
       }
-      if (droppedSynthetic) prunedSynthetic = true
-      let changed = droppedSynthetic
-      for (const entry of ordered) {
-        const hasReply = Boolean(closedReplies?.has(entry.turn))
-        const reply = hasReply ? closedReplies.get(entry.turn) : undefined
-        const existing = byTurn.get(entry.turn)
-        if (!existing) {
-          byTurn.set(entry.turn, reply ? { turn: entry.turn, response: reply } : { turn: entry.turn })
+      byTurn.set(item.turn, { ...item })
+    }
+    let changed = droppedSynthetic
+    let newClosedReply = false
+    for (const entry of ordered) {
+      const hasReply = Boolean(closedReplies?.has(entry.turn))
+      const reply = hasReply ? closedReplies.get(entry.turn) : undefined
+      const existing = byTurn.get(entry.turn)
+      if (!existing) {
+        byTurn.set(entry.turn, reply ? { turn: entry.turn, response: reply } : { turn: entry.turn })
+        if (entry.status === 'closed' && reply && (hadFactsBefore || hadOutlineBefore)) newClosedReply = true
+        changed = true
+      } else {
+        const nextEntry = { ...existing }
+        let updated = false
+        if (nextEntry._synthetic) {
+          delete nextEntry._synthetic
+          updated = true
+        }
+        if (hasReply && nextEntry.response !== reply) {
+          if (reply) {
+            nextEntry.response = reply
+            nextEntry.replyVersion = (nextEntry.replyVersion ?? 0) + 1
+            if (entry.status === 'closed') newClosedReply = true
+          } else {
+            delete nextEntry.response
+          }
+          updated = true
+        }
+        if (updated) {
+          byTurn.set(entry.turn, nextEntry)
           changed = true
-        } else {
-          const nextEntry = { ...existing }
-          let updated = false
-          if (nextEntry._synthetic) {
-            delete nextEntry._synthetic
-            updated = true
-          }
-          if (hasReply && nextEntry.response !== reply) {
-            if (reply) nextEntry.response = reply
-            else delete nextEntry.response
-            updated = true
-          }
-          if (updated) {
-            byTurn.set(entry.turn, nextEntry)
-            changed = true
-          }
         }
       }
-      const needReplyCount = typeof row.replyCount !== 'number'
-      if (!changed && !needReplyCount) return list
+    }
+    if (!visiblyActive && newClosedReply) {
+      setStatus(sessionId, { completionUnread: true })
+    }
+    let reconciledMaxTurn = ordered[ordered.length - 1].turn
+    const needReplyCount = typeof currentRow.replyCount !== 'number'
+    if (changed || needReplyCount) {
       const nextOutline = [...byTurn.values()].sort((a, b) => a.turn - b.turn)
       if (nextOutline.length > 0) reconciledMaxTurn = nextOutline[nextOutline.length - 1].turn
-      return {
-        ids: list.ids.includes(sessionId) ? list.ids : [...list.ids, sessionId],
-        byId: {
-          ...list.byId,
-          [sessionId]: {
-            ...row,
-            replyCount: row.replyCount ?? 0,
-            projectionValues: { ...row.projectionValues, turnOutline: nextOutline },
+      sessions.set((list) => {
+        const row = list.byId[sessionId] ?? { id: sessionId }
+        return {
+          ids: list.ids.includes(sessionId) ? list.ids : [...list.ids, sessionId],
+          byId: {
+            ...list.byId,
+            [sessionId]: {
+              ...row,
+              replyCount: row.replyCount ?? 0,
+              projectionValues: { ...row.projectionValues, turnOutline: nextOutline },
+            },
           },
-        },
-      }
-    })
-    if (prunedSynthetic) {
+        }
+      })
+    }
+    if (droppedSynthetic) {
       notifyOutlineReconciled(sessionId, reconciledMaxTurn)
     }
   }
@@ -425,8 +479,9 @@ export function createSessionStore({
       if (!turnFactsBySession.has(sessionId)) return
       turnFactsBySession.delete(sessionId)
     } else {
+      const hadFactsBefore = turnFactsBySession.has(sessionId)
       turnFactsBySession.set(sessionId, facts)
-      syncOutlineFromFacts(sessionId, facts)
+      syncOutlineFromFacts(sessionId, facts, hadFactsBefore)
       if (Array.isArray(facts.userMessages)) {
         for (const msg of facts.userMessages) {
           confirmUserMessage(sessionId, msg, { source: 'facts' })
@@ -652,6 +707,8 @@ export function createSessionStore({
       return next
     })
     for (const id of turnFactsBySession.keys()) if (!keep(id)) turnFactsBySession.delete(id)
+    for (const id of factsClosedEndSeqBySession.keys()) if (!keep(id)) factsClosedEndSeqBySession.delete(id)
+    for (const id of maxFactsEndSeqBySession.keys()) if (!keep(id)) maxFactsEndSeqBySession.delete(id)
     for (const id of closingRepliesBySession.keys()) if (!keep(id)) closingRepliesBySession.delete(id)
     for (const id of lastFeedMessageCursor.keys()) if (!keep(id)) lastFeedMessageCursor.delete(id)
     for (const id of confirmedUsersBySession.keys()) if (!keep(id)) confirmedUsersBySession.delete(id)
@@ -697,6 +754,7 @@ export function createSessionStore({
     recordClosingReply,
     advanceFeedMessageCursor,
     maxCoveredSeqOf,
+    isReplyCoveredByFacts,
     confirmUserMessage,
     noteTurnFacts,
     closingReply,
