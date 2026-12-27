@@ -2147,6 +2147,7 @@ export function install(rt) {
       noteCleanups.push(rt.dropGroupSession(room, botId))
     }
     if (partIds.length > 0) noteCleanups.push(rt.deleteSegmentNotes?.(partIds))
+    if (allSessionIds.size > 0) noteCleanups.push(rt.deleteResolvedViews?.([...allSessionIds]))
     const releaseRetains = [...roomSessions].map(sid => rt.retainLocalAgentSession?.(sid))
     try {
       for (const sid of roomSessions) {
@@ -3251,7 +3252,10 @@ export function install(rt) {
       const stillReferenced = collectReferencedSegmentSessionIds()
       const unreferenced = record.sessionIds.filter(sid => typeof sid === 'string' && sid !== '' && !stillReferenced.has(sid))
       if (unreferenced.length > 0) {
-        await rt.deleteSegmentNotes?.(unreferenced)
+        await Promise.allSettled([
+          rt.deleteSegmentNotes?.(unreferenced),
+          rt.deleteResolvedViews?.(unreferenced),
+        ])
       }
     }
   }

@@ -12,6 +12,7 @@ import { classify, isComputerTool, levelAllows, LEVELS, DRIVER_GLOBAL, DRIVER_LI
 import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { createTargetIconResolver } from './target-icons.js'
+import { callMark } from '../call-mark.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
 import { createTrackedMap, createTrackedObject } from '../live-versions.js'
 import { output, toolNamesOf } from '../tools.js'
@@ -2455,6 +2456,7 @@ export function install(rt) {
       ...(roomId !== undefined ? { roomId } : {}),
       ...(app.icon !== undefined ? { icon: app.icon } : {}),
       ...(callId !== undefined ? { callId } : {}),
+      ...callMark(rt, sessionId, callId),
       resolve: (answer, { cancelled = false } = {}) => {
         if (!pendingAsks.delete(id)) return
         signal?.removeEventListener?.('abort', onAbort)
@@ -3436,7 +3438,10 @@ export function install(rt) {
       at: Number.isFinite(hold?.at) ? hold.at : Date.now(),
       ...(fromBot ? { fromBot: true } : {}),
       ...(hold?.callId !== undefined ? { callId: hold.callId } : {}),
+      ...(hold?.sessionId !== undefined ? { sessionId: hold.sessionId } : {}),
       ...(typeof hold?.rootCallId === 'string' && hold.rootCallId !== '' ? { rootCallId: hold.rootCallId } : {}),
+      ...(hold?.callSeq !== undefined ? { callSeq: hold.callSeq } : {}),
+      ...(hold?.callTime !== undefined ? { callTime: hold.callTime } : {}),
     })
     rt.inboxChanged?.()
     return true
@@ -3486,8 +3491,10 @@ export function install(rt) {
         by: 'bot', fromBot: true, surface: 'computer',
         reason: HANDOFF_REASONS.includes(args.reason) ? args.reason : 'other',
         note: String(args.note ?? '').slice(0, 500),
-        ...(callId !== undefined ? { callId } : {}),
+        // Numbers and ids of calls count per Session, and a Bot's chat has more than one over time.
+        ...(callId !== undefined ? { callId, sessionId } : {}),
         ...(rootCallId !== undefined ? { rootCallId } : {}),
+        ...callMark(rt, sessionId, callId),
         at: Date.now(),
       })
       const ctl = controlOf(bot.id)
@@ -4009,6 +4016,9 @@ export function install(rt) {
           if (!rt.botOf(botId)) throw new Error('Unknown Bot')
           return takeOver(botId)
         }
+        // The answer of a card that is still up in another window must not close a later handoff.
+        const hold = holds.get(botId)
+        if (body.holdId !== undefined && hold !== undefined && body.holdId !== hold.id) throw Object.assign(new Error('This handoff is no longer open'), { code: 'bot/stale' })
         return answerHold(botId, outcome)
       }
       default:
@@ -4053,6 +4063,8 @@ export function install(rt) {
       ...(ask.roomId !== undefined ? { roomId: ask.roomId } : {}),
       ...(ask.icon !== undefined ? { icon: ask.icon } : {}),
       ...(ask.callId !== undefined ? { callId: ask.callId } : {}),
+      ...(ask.callSeq !== undefined ? { callSeq: ask.callSeq } : {}),
+      ...(ask.callTime !== undefined ? { callTime: ask.callTime } : {}),
     }])),
     holds: Object.fromEntries(holds),
   })

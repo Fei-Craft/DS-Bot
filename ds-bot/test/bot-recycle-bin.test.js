@@ -1924,17 +1924,23 @@ test('soft-delete snapshots and restores per-session cards, views, and exchangeT
   assert.equal(host.rt.state.closedCards['analyst-part-1'], undefined)
   assert.equal(host.rt.state.exchangeTurns['analyst-part-2'], undefined)
 
-  // Successful restore writes all 6 tables back and strips sessionState from the active Bot record.
+  // Successful restore writes all persisted session tables back, preserves migrated resolvedViews,
+  // and strips sessionState from the active Bot record.
   await host.rt.restoreBot('analyst')
   assert.equal(host.rt.state.bots.analyst.sessionState, undefined)
   assert.deepEqual(host.rt.state.questions['analyst-part-2'], { callId: 'q1', prompt: 'Pick one' })
   assert.deepEqual(host.rt.state.views['analyst-part-2'], { callId: 'v1', viewId: 'form-1' })
-  assert.deepEqual(host.rt.state.resolvedViews['analyst-part-1'], { 'form-0': { rev: 2 } })
+  assert.deepEqual(await host.rt.loadResolvedViews('analyst-part-1'), { 'form-0': { rev: 2 } })
   assert.deepEqual(host.rt.state.closedCards['analyst-part-1'], { q0: { answer: 'Yes' } })
   assert.deepEqual(host.rt.state.closedCards['analyst-part-2'], { v0: { submitted: true } })
   assert.deepEqual(host.rt.state.closedCardSeqs['analyst-part-2'], { 'v0@3': { submitted: true } })
   assert.deepEqual(host.rt.state.exchangeTurns['analyst-part-1'], [2, 4])
   assert.deepEqual(host.rt.state.exchangeTurns['analyst-part-2'], [1, 3, 5])
+
+  // Permanent purge removes the Bot's external resolved-views files on disk.
+  await host.rt.deleteBot('analyst')
+  await host.rt.purgeDeletedBot('analyst')
+  assert.equal(await host.rt.loadResolvedViews('analyst-part-1'), undefined)
 })
 
 test('client emptyDeletedBots refreshes roster even when host rejects after partial purge', async () => {
