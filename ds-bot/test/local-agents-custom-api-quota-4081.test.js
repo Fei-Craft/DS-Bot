@@ -105,6 +105,7 @@ function patchPrototypeEngine(t, Proto, handler) {
     abortSession: Proto.abortSession,
     readRateLimits: Proto.readRateLimits,
     listModels: Proto.listModels,
+    fork: Proto.fork,
   }
   let seq = 0
   Proto.open = async function open(_sessionId, opts) {
@@ -141,6 +142,11 @@ function patchPrototypeEngine(t, Proto, handler) {
   if (handler.onListModels !== undefined) {
     Proto.listModels = async function listModels(opts) {
       return await handler.onListModels(this, opts)
+    }
+  }
+  if (handler.onFork !== undefined) {
+    Proto.fork = async function fork(...args) {
+      return await handler.onFork(this, ...args)
     }
   }
   Proto.closeSession = async function closeSession(session) {
@@ -2844,7 +2850,7 @@ trust_level = "trusted"
   assert.equal(officialCalls, 1, 'official cooldown must remain active after temporary global-official toggle')
 })
 
-test('readLiveQuota and cold forkSession track cached Codex driver in engineInUse across hot config flips', async (t) => {
+test('readLiveQuota and cold forkSession protect in-flight Codex drivers in engineInUse across hot config flips', async (t) => {
   await t.test('readLiveQuota retires driver on hot-flip and closes only after RPC settles', async (st) => {
     const closedDrivers = []
     let releaseRead
@@ -2884,28 +2890,30 @@ test('readLiveQuota and cold forkSession track cached Codex driver in engineInUs
     assert.equal(adapter.retiredDrivers.has(driverA), false)
   })
 
-  await t.test('cold forkSession retires driver on hot-flip and closes only after fork RPC settles', async (st) => {
+  await t.test('cold forkSession isolates its temporary driver in engineInUse across hot-flip and closes it once fork RPC settles', async (st) => {
     const closedDrivers = []
-    patchPrototypeEngine(st, CodexEngine.prototype, {
-      async onPrompt(_engine, session) {
-        session.push({ type: 'text', text: 'ok' })
-        session.push({ type: 'done' })
-      },
-      onClose(engine) {
-        closedDrivers.push(engine)
-      },
+    let forkDriver
+    let releaseFork
+    const forkStarted = new Promise((resolve) => {
+      patchPrototypeEngine(st, CodexEngine.prototype, {
+        async onPrompt(_engine, session) {
+          session.push({ type: 'text', text: 'ok' })
+          session.push({ type: 'done' })
+        },
+        async onFork(engine) {
+          forkDriver = engine
+          resolve()
+          await new Promise((done) => { releaseFork = done })
+          return { cliSessionId: 'forked-cli-1' }
+        },
+        onClose(engine) {
+          closedDrivers.push(engine)
+        },
+      })
     })
 
     const { root, codexHome, adapter, rt } = await setupHost(st, { codexConfig: OFFICIAL_CODEX_TOML })
     const driverA = adapter.engine('local-codex-cli')
-    let releaseFork
-    const forkStarted = new Promise((resolve) => {
-      driverA.fork = async () => {
-        resolve()
-        await new Promise((done) => { releaseFork = done })
-        return { cliSessionId: 'forked-cli-1' }
-      }
-    })
     rt.state.localAgents.sessions['parent-cold'] = {
       route: 'local-codex-cli',
       cliSessionId: 'parent-cli-1',
@@ -2915,19 +2923,28 @@ test('readLiveQuota and cold forkSession track cached Codex driver in engineInUs
 
     const forking = adapter.forkSession('parent-cold', 'child-fork', { cwd: root, model: 'default' })
     await forkStarted
+    assert.ok(forkDriver, 'cold forkSession must invoke fork() on its spawned Codex driver')
+    assert.notEqual(forkDriver, driverA, 'cold forkSession must use an isolated temporary driver rather than reusing cached driverA')
+    assert.equal(adapter.engineInUse(forkDriver), true, 'cold forkSession must keep forkDriver in engineInUse while RPC is in flight')
 
-    // Hot-flip config and request engine -> driverA must retire, NOT close mid-fork.
+    // Hot-flip config and request engine -> unused cached driverA replaces cleanly with driverB
+    // while isolated forkDriver remains open and undisturbed mid-fork.
     writeFresh(join(codexHome, 'config.toml'), CUSTOM_CODEX_TOML)
     const driverB = adapter.engine('local-codex-cli')
     assert.notEqual(driverB, driverA)
-    assert.equal(adapter.retiredDrivers.has(driverA), true, 'cold forkSession must keep driverA in engineInUse so hot-flip retires it')
-    assert.equal(closedDrivers.includes(driverA), false, 'driverA must stay open while fork RPC is in flight')
+    assert.notEqual(driverB, forkDriver)
+    assert.equal(closedDrivers.includes(driverA), true, 'unused cached driverA must close on hot-flip')
+    assert.equal(closedDrivers.includes(forkDriver), false, 'isolated forkDriver must stay open while fork RPC is in flight')
+    assert.equal(adapter.engineInUse(forkDriver), true, 'isolated forkDriver must stay tracked in engineInUse across hot-flip')
 
     releaseFork()
     const result = await forking
     assert.equal(result?.cliSessionId, 'forked-cli-1')
-    assert.equal(closedDrivers.includes(driverA), true, 'retired driverA must close once cold forkSession settles')
+    assert.equal(closedDrivers.includes(forkDriver), true, 'isolated forkDriver must close once cold forkSession settles')
+    assert.equal(adapter.engineInUse(forkDriver), false)
+    assert.equal(adapter.sideRequests.size, 0)
     assert.equal(adapter.retiredDrivers.has(driverA), false)
+    assert.equal(adapter.retiredDrivers.has(forkDriver), false)
   })
 })
 
