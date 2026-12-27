@@ -27,6 +27,7 @@ import {
   runAnswerCli,
   archiveFiles,
   ANSWER_CLI,
+  MIGRATE_OWNER_CLI,
   SERVER_ENTRY,
 } from "./harness/bridge-env.mjs";
 import { runCli } from "./harness/helpers.mjs";
@@ -1816,6 +1817,214 @@ test("ownerScope survives webhook bearer key rotation and supports stable GROKBO
       const bridgeBadOwner = createBridge({ config: cfgBadOwner, ledger, fetchImpl });
       await assert.rejects(bridgeBadOwner.callTool("status", { jobId: created.jobId }), { code: "config_invalid" });
       await assert.rejects(bridgeBadOwner.callTool("delegate", args), { code: "config_invalid" });
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }
+});
+
+test("explicit ownerScope migration adopts URL-scoped jobs/requests before URL rotation without exposing other Bots", async () => {
+  // 1. CLI migration (`cli/migrate-owner.js`) migrates only records matching the
+  // verified source URL scope, survives subsequent URL + key rotation, and leaves
+  // another Bot's records untouched and isolated.
+  {
+    const stateDir = mkStateDir();
+    const ledger = createLedger({ stateDir });
+    await ledger.ensureDirs();
+    try {
+      let posts = 0;
+      const tokens = new Map();
+      const fetchImpl = async (_url, init) => {
+        posts += 1;
+        const parsed = await new Response(init.body).json();
+        tokens.set(parsed.jobId, parsed.replyToken);
+        return new Response('{"success":true}', { status: 200 });
+      };
+      const urlA1 = "https://hooks.example.com/bot-a/v1";
+      const urlA2 = "https://hooks.example.com/bot-a/v2";
+      const urlB = "https://hooks.example.com/bot-b/v1";
+      const keyA1 = "prod-key-a-v1-initial-01";
+      const keyA2 = "prod-key-a-v2-rotated-02";
+      const keyB = "prod-key-b-v1-other-0001";
+
+      const bridgeA1 = createBridge({
+        config: loadConfig({
+          DSH_SECRET_GROKBOT_WEBHOOK_URL: urlA1,
+          DSH_SECRET_GROKBOT_WEBHOOK_KEY: keyA1,
+          GROKBOT_BRIDGE_STATE_DIR: stateDir,
+        }),
+        ledger,
+        fetchImpl,
+      });
+      const bridgeB = createBridge({
+        config: loadConfig({
+          DSH_SECRET_GROKBOT_WEBHOOK_URL: urlB,
+          DSH_SECRET_GROKBOT_WEBHOOK_KEY: keyB,
+          GROKBOT_BRIDGE_STATE_DIR: stateDir,
+        }),
+        ledger,
+        fetchImpl,
+      });
+
+      const argsA = { requestId: "req-adopt-cli-a-01", target: "research", prompt: "bot a before adoption" };
+      const argsB = { requestId: "req-adopt-cli-b-01", target: "research", prompt: "bot b stays isolated" };
+      const jobA = await bridgeA1.callTool("delegate", argsA);
+      const jobB = await bridgeB.callTool("delegate", argsB);
+      assert.equal(posts, 2);
+
+      const ansA = await runAnswerCli({ jobId: jobA.jobId, token: tokens.get(jobA.jobId), body: "answer A persisted", stateDir });
+      assert.equal(ansA.code, 0, ansA.stderr);
+      const ansB = await runAnswerCli({ jobId: jobB.jobId, token: tokens.get(jobB.jobId), body: "answer B private", stateDir });
+      assert.equal(ansB.code, 0, ansB.stderr);
+
+      // Run explicit migration CLI verifying urlA1 -> bot-alpha.
+      const migEnv = buildServerEnv({
+        stateDir,
+        extra: { DSH_SECRET_GROKBOT_WEBHOOK_URL: urlA1 },
+      });
+      const mig = await runCli(process.execPath, [MIGRATE_OWNER_CLI, "--state-dir", stateDir, "--owner-id", "bot-alpha"], { env: migEnv });
+      assert.equal(mig.code, 0, mig.stderr);
+      assert.deepEqual(JSON.parse(mig.stdout.trim()), {
+        ok: true,
+        jobsMigrated: 1,
+        jobsSkipped: 1,
+        requestsMigrated: 1,
+        requestsSkipped: 1,
+      });
+
+      // Re-running migration is idempotent (0 further changes).
+      const mig2 = await runCli(process.execPath, [MIGRATE_OWNER_CLI, "--state-dir", stateDir, "--owner-id", "bot-alpha"], { env: migEnv });
+      assert.equal(mig2.code, 0, mig2.stderr);
+      assert.deepEqual(JSON.parse(mig2.stdout.trim()), {
+        ok: true,
+        jobsMigrated: 0,
+        jobsSkipped: 2,
+        requestsMigrated: 0,
+        requestsSkipped: 2,
+      });
+
+      // Bot A rotates BOTH webhook URL and bearer key under GROKBOT_BRIDGE_OWNER_ID=bot-alpha.
+      const bridgeA2 = createBridge({
+        config: loadConfig({
+          DSH_SECRET_GROKBOT_WEBHOOK_URL: urlA2,
+          DSH_SECRET_GROKBOT_WEBHOOK_KEY: keyA2,
+          GROKBOT_BRIDGE_OWNER_ID: "bot-alpha",
+          GROKBOT_BRIDGE_STATE_DIR: stateDir,
+        }),
+        ledger,
+        fetchImpl,
+      });
+      const resA = await bridgeA2.callTool("result", { jobId: jobA.jobId });
+      assert.equal(resA.status, "completed");
+      assert.equal(resA.content, "answer A persisted");
+      const replayA = await bridgeA2.callTool("delegate", argsA);
+      assert.equal(replayA.jobId, jobA.jobId);
+      assert.equal(replayA.deduplicated, true);
+      assert.equal(posts, 2, "identical replay after adoption and URL rotation must not re-POST");
+
+      // Cross-Bot isolation still holds in both directions.
+      await assert.rejects(bridgeA2.callTool("result", { jobId: jobB.jobId }), { code: "not_found" });
+      await assert.rejects(bridgeA2.callTool("delegate", argsB), { code: "conflict" });
+      assert.equal((await bridgeB.callTool("result", { jobId: jobB.jobId })).content, "answer B private");
+      await assert.rejects(bridgeB.callTool("result", { jobId: jobA.jobId }), { code: "not_found" });
+      await assert.rejects(bridgeB.callTool("delegate", argsA), { code: "conflict" });
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }
+
+  // 2. Startup opt-in (`GROKBOT_BRIDGE_ADOPT_URL_SCOPE=1`) migrates on first run
+  // while still pointing at the old URL, then survives subsequent URL rotation with
+  // the flag removed; misconfigured adoption without OWNER_ID fails closed.
+  {
+    const stateDir = mkStateDir();
+    const ledger = createLedger({ stateDir });
+    await ledger.ensureDirs();
+    try {
+      let posts = 0;
+      let capturedToken = null;
+      const fetchImpl = async (_url, init) => {
+        posts += 1;
+        capturedToken = (await new Response(init.body).json()).replyToken;
+        return new Response('{"success":true}', { status: 200 });
+      };
+      const url1 = "https://hooks.example.com/bot-optin/v1";
+      const url2 = "https://hooks.example.com/bot-optin/v2";
+      const key1 = "prod-key-optin-v1-0001";
+      const key2 = "prod-key-optin-v2-0002";
+
+      const bridgeBefore = createBridge({
+        config: loadConfig({
+          DSH_SECRET_GROKBOT_WEBHOOK_URL: url1,
+          DSH_SECRET_GROKBOT_WEBHOOK_KEY: key1,
+          GROKBOT_BRIDGE_STATE_DIR: stateDir,
+        }),
+        ledger,
+        fetchImpl,
+      });
+      const args = { requestId: "req-adopt-env-01", target: "research", prompt: "adopt via env" };
+      const created = await bridgeBefore.callTool("delegate", args);
+      const ans = await runAnswerCli({ jobId: created.jobId, token: capturedToken, body: "adopted env answer", stateDir });
+      assert.equal(ans.code, 0, ans.stderr);
+
+      // Step 1: adopt GROKBOT_BRIDGE_OWNER_ID on the current URL with GROKBOT_BRIDGE_ADOPT_URL_SCOPE=1.
+      const bridgeAdopt = createBridge({
+        config: loadConfig({
+          DSH_SECRET_GROKBOT_WEBHOOK_URL: url1,
+          DSH_SECRET_GROKBOT_WEBHOOK_KEY: key1,
+          GROKBOT_BRIDGE_OWNER_ID: "bot-optin",
+          GROKBOT_BRIDGE_ADOPT_URL_SCOPE: "1",
+          GROKBOT_BRIDGE_STATE_DIR: stateDir,
+        }),
+        ledger,
+        fetchImpl,
+      });
+      assert.equal((await bridgeAdopt.callTool("result", { jobId: created.jobId })).content, "adopted env answer");
+      assert.equal((await bridgeAdopt.callTool("delegate", args)).deduplicated, true);
+      assert.equal(posts, 1);
+
+      // Step 2: rotate URL and key without the adoption flag — migrated records remain owned by bot-optin.
+      const bridgeRotated = createBridge({
+        config: loadConfig({
+          DSH_SECRET_GROKBOT_WEBHOOK_URL: url2,
+          DSH_SECRET_GROKBOT_WEBHOOK_KEY: key2,
+          GROKBOT_BRIDGE_OWNER_ID: "bot-optin",
+          GROKBOT_BRIDGE_STATE_DIR: stateDir,
+        }),
+        ledger,
+        fetchImpl,
+      });
+      assert.equal((await bridgeRotated.callTool("result", { jobId: created.jobId })).content, "adopted env answer");
+      assert.equal((await bridgeRotated.callTool("delegate", args)).deduplicated, true);
+      assert.equal(posts, 1);
+
+      // Another Bot attempting GROKBOT_BRIDGE_ADOPT_URL_SCOPE=1 against the already-migrated records stays isolated.
+      const bridgeIntruder = createBridge({
+        config: loadConfig({
+          DSH_SECRET_GROKBOT_WEBHOOK_URL: url1,
+          DSH_SECRET_GROKBOT_WEBHOOK_KEY: key1,
+          GROKBOT_BRIDGE_OWNER_ID: "bot-intruder",
+          GROKBOT_BRIDGE_ADOPT_URL_SCOPE: "1",
+          GROKBOT_BRIDGE_STATE_DIR: stateDir,
+        }),
+        ledger,
+        fetchImpl,
+      });
+      await assert.rejects(bridgeIntruder.callTool("result", { jobId: created.jobId }), { code: "not_found" });
+      await assert.rejects(bridgeIntruder.callTool("delegate", args), { code: "conflict" });
+
+      // GROKBOT_BRIDGE_ADOPT_URL_SCOPE=1 without GROKBOT_BRIDGE_OWNER_ID fails closed.
+      const bridgeMisconfigured = createBridge({
+        config: loadConfig({
+          DSH_SECRET_GROKBOT_WEBHOOK_URL: url1,
+          DSH_SECRET_GROKBOT_WEBHOOK_KEY: key1,
+          GROKBOT_BRIDGE_ADOPT_URL_SCOPE: "1",
+          GROKBOT_BRIDGE_STATE_DIR: stateDir,
+        }),
+        ledger,
+        fetchImpl,
+      });
+      await assert.rejects(bridgeMisconfigured.callTool("status", { jobId: created.jobId }), { code: "config_invalid" });
     } finally {
       fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }

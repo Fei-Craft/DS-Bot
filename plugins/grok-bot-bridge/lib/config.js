@@ -13,6 +13,7 @@ export const TEST_HARNESS_URL_ENV = 'GROKBOT_BRIDGE_TEST_HARNESS_URL'
 export const TEST_KEY_ENV = 'GROKBOT_BRIDGE_TEST_KEY'
 export const STATE_DIR_ENV = 'GROKBOT_BRIDGE_STATE_DIR'
 export const OWNER_ID_ENV = 'GROKBOT_BRIDGE_OWNER_ID'
+export const ADOPT_URL_SCOPE_ENV = 'GROKBOT_BRIDGE_ADOPT_URL_SCOPE'
 
 export const DEFAULT_STATE_DIR = join(os.homedir(), '.grokbot-bridge-mcp')
 // Bound webhook URL and key lengths well below http.js's 16 KiB response read
@@ -328,6 +329,13 @@ export function loadConfig(env = process.env) {
     }
   }
 
+  const adoptUrlScope = env[ADOPT_URL_SCOPE_ENV] === '1'
+  let ownerMigrationInvalid = false
+  if (adoptUrlScope && !testModeConflict && !ownerIdInvalid && (!ownerId || !webhookUrl)) {
+    ownerMigrationInvalid = true
+    problems.push(`${ADOPT_URL_SCOPE_ENV}=1 requires both ${OWNER_ID_ENV} and the current webhook URL`)
+  }
+
   const redactValues = [rawSecretKey, rawSecretUrl, rawTestKey, rawTestUrl].filter(v => v.length > 0)
 
   return {
@@ -341,6 +349,8 @@ export function loadConfig(env = process.env) {
     stateDirConfigured: configuredStateDir !== '',
     ownerId,
     ownerIdInvalid,
+    adoptUrlScope,
+    ownerMigrationInvalid,
     problems,
     warnings,
     redactValues,

@@ -124,20 +124,13 @@ function sleepWithSignal(ms, signal) {
   })
 }
 
-// Hash the stable, operator-configured Bot ownership identity so jobs and
-// idempotency records stay isolated per Bot even if two instances mistakenly
-// point at the same state directory, without binding ownership to the rotatable
-// webhook bearer key (`webhookKey`). When GROKBOT_BRIDGE_OWNER_ID is set, that
-// stable Bot identity is used (surviving both bearer-key and URL rotations);
-// otherwise ownership falls back to the normalized webhook endpoint URL so
-// rotating webhookKey never strands existing jobs or breaks requestId replays.
-function ownerScopeOf(config) {
-  if (!config || config.testModeConflict === true || config.ownerIdInvalid === true) return null
-  const mode = config.testMode || config.testHarness ? 'test' : 'prod'
-  if (typeof config.ownerId === 'string' && config.ownerId !== '') {
-    return sha256hex(`${mode}\0owner\0${config.ownerId}`)
-  }
-  if (!config.webhookUrl) return null
+function scopeModeOf(config) {
+  return config?.testMode || config?.testHarness ? 'test' : 'prod'
+}
+
+export function urlOwnerScopeOf(config) {
+  if (!config || config.testModeConflict === true || !config.webhookUrl) return null
+  const mode = scopeModeOf(config)
   let endpoint
   if (config.testHarness) {
     // Ephemeral loopback ports can change across test-harness restarts; bind
@@ -148,6 +141,48 @@ function ownerScopeOf(config) {
     endpoint = String(config.webhookUrl)
   }
   return sha256hex(`${mode}\0url\0${endpoint}`)
+}
+
+export function explicitOwnerScopeOf(config) {
+  if (!config || config.testModeConflict === true || config.ownerIdInvalid === true) return null
+  if (typeof config.ownerId !== 'string' || config.ownerId === '') return null
+  return sha256hex(`${scopeModeOf(config)}\0owner\0${config.ownerId}`)
+}
+
+// Hash the stable, operator-configured Bot ownership identity so jobs and
+// idempotency records stay isolated per Bot even if two instances mistakenly
+// point at the same state directory, without binding ownership to the rotatable
+// webhook bearer key (`webhookKey`). When GROKBOT_BRIDGE_OWNER_ID is set, that
+// stable Bot identity is used (surviving both bearer-key and URL rotations);
+// otherwise ownership falls back to the normalized webhook endpoint URL so
+// rotating webhookKey never strands existing jobs or breaks requestId replays.
+export function ownerScopeOf(config) {
+  if (!config || config.testModeConflict === true || config.ownerIdInvalid === true) return null
+  return explicitOwnerScopeOf(config) ?? urlOwnerScopeOf(config)
+}
+
+// Explicitly migrate existing job and request records from this Bot's current
+// webhook-URL scope to its configured GROKBOT_BRIDGE_OWNER_ID scope before a
+// URL rotation. Only records matching the verified source URL scope are rewritten.
+export async function migrateOwnerScope({ config, ledger }) {
+  if (!config?.stateDirConfigured) {
+    throw toolError('config_invalid', 'GROKBOT_BRIDGE_STATE_DIR must be set to a directory dedicated to this Bot')
+  }
+  if (config.testModeConflict === true) {
+    throw toolError('config_invalid', 'test mode refuses to run alongside production secrets — remove DSH_SECRET_GROKBOT_WEBHOOK_URL/KEY or disable GROKBOT_BRIDGE_TEST_MODE')
+  }
+  if (config.ownerIdInvalid === true) {
+    throw toolError('config_invalid', `owner configuration rejected: ${config.problems.join('; ')}`)
+  }
+  const fromScope = urlOwnerScopeOf(config)
+  const toScope = explicitOwnerScopeOf(config)
+  if (!fromScope) {
+    throw toolError('config_invalid', 'current webhook URL must be configured to verify source ownership before migrating to GROKBOT_BRIDGE_OWNER_ID')
+  }
+  if (!toScope) {
+    throw toolError('config_invalid', 'GROKBOT_BRIDGE_OWNER_ID must be set to migrate existing URL-scoped records')
+  }
+  return ledger.migrateOwnerScope({ fromScope, toScope })
 }
 
 function isOwnedByCaller(recordOwnerScope, callerOwnerScope) {
@@ -163,8 +198,29 @@ function isOwnedByCaller(recordOwnerScope, callerOwnerScope) {
   return timingSafeEqual(Buffer.from(recordOwnerScope, 'utf8'), Buffer.from(callerOwnerScope, 'utf8'))
 }
 
-export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
+export function createBridge({ config, ledger, notify = () => {}, fetchImpl, ownerScopeAdopted = false }) {
   const callerOwnerScope = ownerScopeOf(config)
+  let adoptionPromise = null
+  let adopted = ownerScopeAdopted === true
+
+  async function ensureOwnerScopeAdopted() {
+    if (adopted || config?.adoptUrlScope !== true) return
+    if (adoptionPromise === null) {
+      adoptionPromise = migrateOwnerScope({ config, ledger })
+        .then((summary) => {
+          adopted = true
+          if (summary.jobsMigrated > 0 || summary.requestsMigrated > 0) {
+            notify(`migrated ${summary.jobsMigrated} job(s) and ${summary.requestsMigrated} request(s) from URL scope to GROKBOT_BRIDGE_OWNER_ID`)
+          }
+          return summary
+        })
+        .catch((error) => {
+          adoptionPromise = null
+          throw error
+        })
+    }
+    await adoptionPromise
+  }
   function answerInstructions(jobId) {
     const stateDirArg = config.stateDir ? ` --state-dir ${quoteForShell(config.stateDir)}` : ''
     return {
@@ -415,8 +471,11 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
       if (!config.stateDirConfigured) {
         throw toolError('config_invalid', 'GROKBOT_BRIDGE_STATE_DIR must be set to a directory dedicated to this Bot')
       }
-      if (config.ownerIdInvalid === true) {
+      if (config.ownerIdInvalid === true || config.ownerMigrationInvalid === true) {
         throw toolError('config_invalid', `owner configuration rejected: ${config.problems.join('; ')}`)
+      }
+      if (config.adoptUrlScope === true) {
+        await ensureOwnerScopeAdopted()
       }
     }
     switch (name) {

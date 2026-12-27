@@ -12,6 +12,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(here, "..", "..");
 export const SERVER_ENTRY = path.join(PLUGIN_ROOT, "server.js");
 export const ANSWER_CLI = path.join(PLUGIN_ROOT, "cli", "answer.js");
+export const MIGRATE_OWNER_CLI = path.join(PLUGIN_ROOT, "cli", "migrate-owner.js");
 
 export const TEST_KEY = "test-key-bridgeformal01"; // explicitly fake, >= 12 chars, test- prefix
 
@@ -26,6 +27,7 @@ export function buildServerEnv({ harnessUrl, stateDir, extra = {} }) {
     "GROKBOT_BRIDGE_TEST_KEY",
     "GROKBOT_BRIDGE_STATE_DIR",
     "GROKBOT_BRIDGE_OWNER_ID",
+    "GROKBOT_BRIDGE_ADOPT_URL_SCOPE",
     "GROKBOT_REPLY_TOKEN",
   ]) {
     delete env[name];
@@ -94,6 +96,7 @@ export function runAnswerCli({ jobId, token, body, stateDir, failure = false, ti
     "GROKBOT_BRIDGE_TEST_HARNESS_URL",
     "GROKBOT_BRIDGE_TEST_KEY",
     "GROKBOT_BRIDGE_OWNER_ID",
+    "GROKBOT_BRIDGE_ADOPT_URL_SCOPE",
     "GROKBOT_REPLY_TOKEN",
   ]) {
     delete env[name];

@@ -127,7 +127,13 @@ SHA-256 ownership scope derived from the stable operator-configured
 `GROKBOT_BRIDGE_OWNER_ID` (when set, surviving both webhook bearer-key and
 URL rotations) or, by default, the normalized webhook endpoint URL (excluding
 the rotatable bearer key so key rotation never strands existing jobs or breaks
-idempotent replays); mismatched callers receive `conflict` / `not_found`. The MCP tools require `GROKBOT_BRIDGE_STATE_DIR`. Relative paths are resolved from
+idempotent replays); mismatched callers receive `conflict` / `not_found`. When
+adopting `GROKBOT_BRIDGE_OWNER_ID` on an existing state directory before
+rotating a webhook URL, migrate existing URL-scoped job and request records
+first by running `node cli/migrate-owner.js --state-dir "<dir>" --owner-id "<id>"`
+(with the current webhook URL in env) or by restarting once with
+`GROKBOT_BRIDGE_ADOPT_URL_SCOPE=1` while still pointing at the current webhook
+URL. The MCP tools require `GROKBOT_BRIDGE_STATE_DIR`. Relative paths are resolved from
 the MCP server's working directory; provide the same absolute path to the
 routine setup command. Use a filesystem that supports hard links for atomic
 publication. Layout:

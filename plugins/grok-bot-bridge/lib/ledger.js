@@ -974,6 +974,96 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
     return view
   }
 
+  // Migrate persisted job and request records whose ownerScope matches
+  // `fromScope` to `toScope`, under each record's per-job / per-request lock.
+  // Records owned by other scopes, legacy unscoped records, and corrupt records
+  // are left untouched. Safe and idempotent to re-run.
+  async function migrateOwnerScope({ fromScope, toScope }) {
+    if (typeof fromScope !== 'string' || fromScope === '' || typeof toScope !== 'string' || toScope === '') {
+      const error = new Error('migrateOwnerScope requires non-empty fromScope and toScope')
+      error.code = 'invalid_args'
+      throw error
+    }
+    const summary = { jobsMigrated: 0, jobsSkipped: 0, requestsMigrated: 0, requestsSkipped: 0 }
+    if (fromScope === toScope) return summary
+    const matchesFrom = (value) => (
+      typeof value === 'string'
+      && value.length === fromScope.length
+      && timingSafeEqual(Buffer.from(value, 'utf8'), Buffer.from(fromScope, 'utf8'))
+    )
+
+    let jobFiles = []
+    try {
+      jobFiles = await readdir(jobsDir)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    for (const file of jobFiles.sort()) {
+      if (!file.endsWith('.json')) continue
+      const jobId = file.slice(0, -5)
+      if (!isValidJobId(jobId)) continue
+      await withLock(jobId, async (lock) => {
+        const current = await readJobRaw(jobId)
+        if (current === null || current.corrupt === true || !matchesFrom(current.ownerScope)) {
+          summary.jobsSkipped += 1
+          return
+        }
+        const next = { ...current, ownerScope: toScope }
+        await writeJob(next, { lock, expectedRevision: current.revision ?? 0 })
+        summary.jobsMigrated += 1
+      })
+    }
+
+    let requestFiles = []
+    try {
+      requestFiles = await readdir(requestsDir)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    for (const file of requestFiles.sort()) {
+      if (!file.endsWith('.json')) continue
+      const key = file.slice(0, -5)
+      if (!/^[0-9a-f]{64}$/.test(key)) continue
+      const reqFile = join(requestsDir, file)
+      const reqLock = join(requestsDir, `${key}.lock`)
+      await withDirLock(reqLock, async (lock) => {
+        let raw
+        try {
+          raw = await retryTransientFs(() => readFile(reqFile, 'utf8'))
+        } catch (error) {
+          if (error?.code === 'ENOENT') {
+            summary.requestsSkipped += 1
+            return
+          }
+          throw error
+        }
+        let record
+        try {
+          record = JSON.parse(raw)
+        } catch {
+          summary.requestsSkipped += 1
+          return
+        }
+        if (
+          !record
+          || typeof record !== 'object'
+          || !isValidRequestId(record.requestId)
+          || sha256hex(record.requestId) !== key
+          || !matchesFrom(record.ownerScope)
+        ) {
+          summary.requestsSkipped += 1
+          return
+        }
+        const next = { ...record, ownerScope: toScope }
+        lock.assertHeld()
+        await writeTextAtomic(reqFile, `${JSON.stringify(next, null, 2)}\n`)
+        summary.requestsMigrated += 1
+      }, { ...lockOptions, label: `request-migrate:${key}` })
+    }
+
+    return summary
+  }
+
   return {
     ensureDirs,
     createJob,
@@ -987,5 +1077,6 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
     withRequestLock,
     readRequestRaw,
     assertRequestId,
+    migrateOwnerScope,
   }
 }

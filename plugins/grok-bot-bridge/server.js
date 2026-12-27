@@ -3,7 +3,7 @@
 // stdout is JSON-RPC only; every log line goes to stderr, secret-redacted.
 import { loadConfig, redact } from './lib/config.js'
 import { createLedger } from './lib/ledger.js'
-import { createBridge } from './lib/server-core.js'
+import { createBridge, migrateOwnerScope } from './lib/server-core.js'
 import { serveStdio } from './lib/mcp-stdio.js'
 
 const SERVER_INFO = { name: 'grok-bot-bridge-mcp', version: '0.1.0' }
@@ -36,6 +36,18 @@ async function main() {
       })
     }
   }
+  let ownerScopeAdopted = false
+  if (!stateDirError && config.adoptUrlScope && !config.testModeConflict && !config.ownerIdInvalid && !config.ownerMigrationInvalid) {
+    try {
+      const summary = await migrateOwnerScope({ config, ledger })
+      ownerScopeAdopted = true
+      if (summary.jobsMigrated > 0 || summary.requestsMigrated > 0) {
+        log(`migrated ${summary.jobsMigrated} job(s) and ${summary.requestsMigrated} request(s) from URL scope to GROKBOT_BRIDGE_OWNER_ID`)
+      }
+    } catch (error) {
+      log(`owner scope migration failed: ${error?.message ?? String(error)}`)
+    }
+  }
 
   if (config.testModeConflict) {
     log('REFUSING WORK: test mode coexists with production secrets — delegate will fail closed')
@@ -54,6 +66,7 @@ async function main() {
     ledger,
     fetchImpl: undefined,
     notify: (message) => log(message),
+    ownerScopeAdopted,
   })
 
   async function handleRequest(message, _mode, { signal, eofSignal } = {}) {
