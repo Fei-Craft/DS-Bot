@@ -1578,6 +1578,12 @@ describe('CI workflow separation and path classification', () => {
     // modules must trigger full 4-OS desktop packaging, while everyday dev PRs keep it deferred.
     for (const file of [
       'app/src/main.mjs',
+      'app/src/main-window.mjs',
+      'app/src/ipc-shell.mjs',
+      'app/src/ipc-browser-views.mjs',
+      'app/src/ipc-cookie-import.mjs',
+      'app/src/ipc-updates-proxy.mjs',
+      'app/src/ipc-workspace-media.mjs',
       'app/src/host.mjs',
       'app/src/host-process.mjs',
       'app/src/bot-views.mjs',
