@@ -1833,6 +1833,10 @@ export function install(rt) {
       const bot = rt.botOf(member)
       if (bot?.blocked?.roomId === room.id) delete bot.blocked
       if (room.seen) delete room.seen[member]
+      if (room.seenGaps !== undefined) {
+        delete room.seenGaps[member]
+        if (Object.keys(room.seenGaps).length === 0) delete room.seenGaps
+      }
       rt.forgetSessionChanges?.(room.sessions?.[member])
       for (const segment of room.segments?.[member] ?? []) rt.forgetSessionChanges?.(segment.sessionId)
       noteCleanups.push(rt.dropGroupSession(room, member))
