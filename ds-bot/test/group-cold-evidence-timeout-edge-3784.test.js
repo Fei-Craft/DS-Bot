@@ -2115,3 +2115,345 @@ for (const reject of [false, true]) {
     assert.equal(reads, 3, 'defer after the initial attempt and two reruns')
   })
 }
+
+// Hold a real non-read gap, so that a second recovery may finish independently.
+test('#3784 R4: a superseded part switch still retries work persisted after the newer pass', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  const agent = installLiveSession(h, h.roomSid, [])
+  const entered = deferred()
+  const release = deferred()
+  const hasBook = h.rt.ledger.hasBookAsync.bind(h.rt.ledger)
+  let paused = false
+  h.rt.ledger.hasBookAsync = async key => {
+    if (key === book && !paused) {
+      paused = true
+      entered.resolve()
+      await release.promise
+    }
+    return hasBook(key)
+  }
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  await entered.promise
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  await queuePendingUserMessage(h.rt, book, { text: 'later', rpcId: 'rpc-later', messageId: 'later' })
+  room.sessionId = 'new-room-part'
+  const timers = t.mock.method(globalThis, 'setTimeout')
+  release.resolve()
+  await first
+  assert.ok(timers.mock.calls.some(call => call.arguments[1] === 200), 'stale successor left pending work without a retry')
+  await waitFor(() => h.delivered.length === 1, 2000, 'scheduled recovery in the new part')
+  await Promise.all(h.rt.roomRounds(room.id))
+  assert.equal(h.delivered.length, 1)
+})
+
+test('#3784 R4: synchronous native observation reentry waits for the shared result', async t => {
+  const { h, room } = await pendingWithReceipt(t)
+  const gate = deferred()
+  let joined
+  let settled = false
+  h.observationPlans.set(h.roomSid, { wait: () => {
+    joined = h.rt.recoverPendingRoomLedgerDispatches(room.id).then(value => {
+      settled = true
+      return value
+    })
+    return gate.promise
+  } })
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await waitFor(() => joined !== undefined, 1000, 'synchronous reentry')
+  const early = settled
+  gate.resolve()
+  const result = await first
+  assert.equal(early, false)
+  assert.equal(await joined, result)
+})
+
+test('#3784 R4: status fallback shares the four member read permits across rooms', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room } = installColdRoom(h)
+  const rooms = Array.from({ length: 6 }, (_, i) => ({
+    ...room, id: 'fallback-' + i, sessionId: 'room-' + i, sessions: { b1: 'member-' + i }, log: [],
+  }))
+  h.rt.state.rooms = Object.fromEntries(rooms.map(r => [r.id, r]))
+  for (const r of rooms) {
+    installLiveSession(h, r.sessionId, [])
+    h.observationPlans.set(r.sessions.b1, { error: new Error('member read failed') })
+    await queuePendingUserMessage(h.rt, 'group-' + r.id, { text: r.id, rpcId: r.id, messageId: r.id })
+  }
+  const gate = deferred()
+  let active = 0
+  let peak = 0
+  const calls = new Set()
+  h.rt.queryDeliveryStatus = async sid => {
+    calls.add(sid)
+    active += 1
+    peak = Math.max(peak, active)
+    await gate.promise
+    active -= 1
+    return { status: 'unknown' }
+  }
+  const runs = rooms.map(r => h.rt.recoverPendingRoomLedgerDispatches(r.id))
+  await waitFor(() => active >= 4, 1500, 'the first four status probes')
+  gate.resolve()
+  await Promise.all(runs)
+  assert.equal(calls.size, 6)
+  assert.equal(peak, 4)
+})
+
+test('#3784 R4: a current member fallback gets priority over older segments', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h, { segments: { b1: [{ sessionId: 'archive', endedAt: 1 }] } })
+  await queuePendingUserMessage(h.rt, book, { text: 'current', rpcId: 'now', messageId: 'current' })
+  h.observationPlans.set(room.sessions.b1, { error: new Error('EIO') })
+  const order = []
+  h.observationPlans.set('archive', { wait: () => { order.push('archive') } })
+  h.rt.queryDeliveryStatus = async sid => {
+    order.push(sid)
+    return { status: 'unknown' }
+  }
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(order[0], room.sessions.b1)
+})
+
+test('#3784 R4: no second persistence attempt after member EIO without an independent observer', async t => {
+  const { h, room, book, member, receipt } = await pendingWithReceipt(t)
+  installLiveSession(h, h.roomSid, [])
+  installLiveSession(h, member, [receipt])
+  const get = h.ctx.get.bind(h.ctx)
+  h.ctx.get = name => name === 'sessionQuery' ? {} : get(name)
+  h.persistencePlans.set(member, { openError: new Error('EIO') })
+  const reader = t.mock.method(h.rt, 'readSessionEvidence')
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.equal(h.persistenceCalls.filter(c => c.sessionId === member).length, 1)
+  assert.equal(h.rt.ledger.records(book).some(r => r.event === 'dispatched'), false)
+  assert.equal(reader.mock.calls.filter(c => c.arguments[0] === member).length, 0)
+})
+
+test('#3784 R4: no second evidence read after native EIO without an independent observer', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  const line = { text: 'native', rpcId: 'native-rpc', messageId: 'native-id' }
+  await queuePendingUserMessage(h.rt, book, line)
+  installLiveSession(h, h.roomSid, [{ type: 'user/message', seq: 1, time: Date.now(), data: {
+    id: line.messageId, content: [{ type: 'text', text: line.text }], source: { kind: 'user', rpcId: line.rpcId },
+  } }])
+  const get = h.ctx.get.bind(h.ctx)
+  h.ctx.get = name => name === 'sessionQuery' ? {} : get(name)
+  h.persistencePlans.set(h.roomSid, { readError: new Error('EIO') })
+  const reader = t.mock.method(h.rt, 'readSessionEvidence')
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.ok(h.persistenceCalls.some(c => c.kind === 'read' && c.sessionId === h.roomSid))
+  assert.equal(h.rt.ledger.records(book).some(r => r.event === 'supersede'), false)
+  assert.equal(reader.mock.calls.filter(c => c.arguments[0] === h.roomSid).length, 0)
+})
+
+
+// Exercise the real inbox drain. A failed append leaves the user copy available
+// for reconstruction when a later session event hands it back to the room.
+async function failInboxWrite(h, room, agent, book) {
+  const post = { text: 'handover', messageId: 'failed-inbox', rpcId: 'failed-rpc', eventSession: agent.id }
+  const ledger = h.rt.ledger
+  const append = ledger.append.bind(ledger)
+  const written = ledger.written.bind(ledger)
+  let missed = false
+  let failed = false
+  ledger.append = (key, row) => {
+    if (key === book && row.rpcId === post.rpcId && !failed) {
+      missed = true
+      return
+    }
+    return append(key, row)
+  }
+  ledger.written = key => {
+    if (missed && key === book) {
+      missed = false
+      failed = true
+      return Promise.reject(new Error('inbox write failed'))
+    }
+    return written(key)
+  }
+  agent.inbox = { nextStep: [], nextTurn: [{
+    id: post.messageId, source: { kind: 'user', rpcId: post.rpcId },
+    content: [{ type: 'text', text: post.text }],
+  }], remove: () => false }
+  await h.rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, {
+    agent, callId: 'inbox-write', signal: new AbortController().signal, concludeTurn() {},
+  })
+  await Promise.all(h.rt.roomRounds(room.id))
+  ledger.append = append
+  ledger.written = written
+  agent.inbox.nextTurn = []
+  assert.ok(failed, 'drain must reach the simulated write failure')
+  return post
+}
+
+test('#3784 R4: a failed handover before the first member scan is recovered before return', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h, { roomId: h.roomSid })
+  const agent = installLiveSession(h, h.roomSid, [])
+  const hasBook = h.rt.ledger.hasBookAsync.bind(h.rt.ledger)
+  let post
+  let paused = false
+  h.rt.ledger.hasBookAsync = async key => {
+    if (key === book && !paused) {
+      paused = true
+      post = await failInboxWrite(h, room, agent, book)
+      h.rt.roomInbox.set(room.id, [post])
+      const seq = room.seq + 1
+      await queuePendingUserMessage(h.rt, book, { seq, text: 'consumed', rpcId: 'other', messageId: 'other' })
+      room.seq = seq
+      h.eventsBySession.set(room.sessions.b1, [{ type: 'user/message', seq: 1, time: Date.now(), data: {
+        content: [{ type: 'text', text: 'consumed' }],
+        source: { kind: 'bot', role: 'room', roomId: room.id, ledgerDispatchSeqs: [seq] },
+      } }])
+    }
+    return hasBook(key)
+  }
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  assert.ok(post)
+  assert.equal(h.rt.ledger.records(book).filter(r => r.rpcId === post.rpcId && r.dispatch === 'pending').length, 1)
+})
+
+test('#3784 R4: a detached inbox reconstruction has its own native read budget', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h, { roomId: h.roomSid })
+  const events = []
+  const agent = installLiveSession(h, h.roomSid, events)
+  const post = await failInboxWrite(h, room, agent, book)
+  const line = { text: 'first', rpcId: 'first', messageId: 'first', seq: room.seq + 1 }
+  await queuePendingUserMessage(h.rt, book, line)
+  room.seq = line.seq
+  events.push({ type: 'user/message', seq: 1, time: Date.now(), data: {
+    id: line.messageId, source: { kind: 'user', rpcId: line.rpcId }, content: [{ type: 'text', text: line.text }],
+  } })
+  h.eventsBySession.set(h.roomSid, events)
+  const budgets = controlHistoryBudgets(t)
+  const persistence = h.ctx.get('sessionPersistence')
+  const open = persistence.open.bind(persistence)
+  let detachedSignal
+  persistence.open = async (sid, mode, options) => {
+    if (sid === agent.id) {
+      if (!h.rt.ledger.records(book).some(r => r.event === 'supersede')) h.rt.roomInbox.set(room.id, [post])
+      else if (!detachedSignal) {
+        detachedSignal = options.signal
+        budgets[0].abort()
+      }
+    }
+    return open(sid, mode, options)
+  }
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  await waitFor(() => detachedSignal !== undefined, 1000, 'detached native confirmation')
+  assert.equal(detachedSignal.aborted, false, 'detached confirmation inherited the parent deadline')
+})
+
+
+test('#3784 R4: later member reads of an older pass remain joinable after a faster pass exits', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  const agent = installLiveSession(h, h.roomSid, [])
+  const lookup = deferred()
+  const resume = deferred()
+  const hasBook = h.rt.ledger.hasBookAsync.bind(h.rt.ledger)
+  let lookups = 0
+  h.rt.ledger.hasBookAsync = async key => {
+    if (key === book && ++lookups === 1) {
+      lookup.resolve()
+      await resume.promise
+    }
+    return hasBook(key)
+  }
+  const first = h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  await lookup.promise
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  await queuePendingUserMessage(h.rt, book, { text: 'late', rpcId: 'late', messageId: 'late' })
+  const gate = deferred()
+  h.observationPlans.set(room.sessions.b1, { wait: () => gate.promise, error: new Error('EIO') })
+  h.rt.queryDeliveryStatus = async () => ({ status: 'unknown' })
+  resume.resolve()
+  await waitFor(() => h.observationCounts.has(room.sessions.b1), 1000, 'older pass member read')
+  const before = lookups
+  const joined = h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  await new Promise(resolve => setImmediate(resolve))
+  const duringRead = lookups
+  gate.resolve()
+  await Promise.all([first, joined])
+  assert.equal(duringRead, before, 'a third caller repeated the ledger scan')
+})
+
+test('#3784 R4: unchanged live agent retries do not spin on unreadable member evidence', async t => {
+  const { h, room, member } = await pendingWithReceipt(t)
+  const agent = installLiveSession(h, h.roomSid, [])
+  const joined = []
+  h.rt.queryDeliveryStatus = async () => ({ status: 'unknown' })
+  h.observationPlans.set(member, { wait: () => {
+    if (joined.length < 4) joined.push(h.rt.recoverPendingRoomLedgerDispatches(room.id, agent))
+  }, error: new Error('EIO') })
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  await Promise.all(joined)
+  assert.equal(h.observationCounts.get(member), 1)
+})
+
+test('#3784 R4: repeated live native persistence timeouts have bounded immediate retries', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room } = installColdRoom(h)
+  const agent = installLiveSession(h, h.roomSid, [{
+    type: 'user/message', seq: 1, time: Date.now(), data: {
+      id: 'timeout', content: [{ type: 'text', text: 'timeout' }], source: { kind: 'user', rpcId: 'rpc-timeout' },
+    },
+  }])
+  const budgets = controlHistoryBudgets(t)
+  const joined = []
+  let reads = 0
+  h.ctx.get('sessionPersistence').open = async () => ({
+    read: async () => {
+      reads++
+      if (reads <= 3) joined.push(h.rt.recoverPendingRoomLedgerDispatches(room.id, agent))
+      budgets.at(-1).abort()
+      throw new Error('aborted')
+    },
+  })
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  await Promise.all(joined)
+  assert.equal(reads, 3)
+})
+
+test('#3784 R4: switching to read-only during member prefetch prevents new ledger marks', async t => {
+  const { h, room, book, member } = await pendingWithReceipt(t)
+  const original = h.rt.readOnly
+  const append = t.mock.method(h.rt.ledger, 'append')
+  h.observationPlans.set(member, { wait: () => { h.rt.readOnly = () => 'lost write lease' } })
+  try {
+    await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+    assert.equal(h.observationCounts.get(member), 1)
+    assert.equal(append.mock.calls.some(c => c.arguments[0] === book && c.arguments[1].event === 'dispatched'), false)
+  } finally {
+    h.rt.readOnly = original
+  }
+})
+
+test('#3784 R4: taking the cold read baseline does not synchronously open an evicted ledger', async t => {
+  const { h, room, book } = await pendingWithReceipt(t)
+  for (let i = 0; i < 35; i++) {
+    const other = 'group-filler-' + i
+    h.rt.ledger.append(other, { seq: 1, who: 'User', text: 'filler', time: Date.now() })
+    await h.rt.ledger.written(other)
+  }
+  assert.equal(h.rt.ledger.isCached(book), false, 'evict room ledger first')
+  const records = h.rt.ledger.records.bind(h.rt.ledger)
+  let coldOpens = 0
+  h.rt.ledger.records = key => {
+    if (key === book && !h.rt.ledger.isCached(key)) coldOpens++
+    return records(key)
+  }
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id)
+  assert.ok(records(book).some(r => r.event === 'dispatched'))
+  assert.equal(coldOpens, 0)
+})

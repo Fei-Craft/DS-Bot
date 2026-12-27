@@ -663,7 +663,6 @@ export function install(rt) {
     reconstructingRoomLedger.delete(roomId)
     inFlightPreStepRoomMessages.delete(roomId)
     clearPendingRoomLedgerRetry(roomId)
-    activeRoomLedgerRecoveries.delete(roomId)
     inFlightRoomLedgerRecoveries.delete(roomId)
     const handle = existingWritableDb()
     if (handle !== null) {
@@ -1129,7 +1128,6 @@ export function install(rt) {
   const rewakeAfterStrippedPreStep = new Map()
   const ROOM_LEDGER_RETRY_DELAYS_MS = [200, 400, 800, 1_600, 3_000, 5_000, 10_000, 30_000]
   const pendingRoomLedgerRetries = new Map()
-  const activeRoomLedgerRecoveries = new Map()
   const inFlightRoomLedgerRecoveries = new Map()
   const MAX_TIMED_OUT_PASS_RERUNS = 2
   // Shared member receipt read semaphore across all concurrent recoveries in this host.
@@ -1187,6 +1185,8 @@ export function install(rt) {
   const persistedPendingRoomLedgerSeqs = (roomId) => {
     const seqs = new Set()
     const book = bookOf(roomId)
+    // The initial scan opens cold books asynchronously. Only sample resident rows here.
+    if (rt.ledger?.isCached?.(book) === false) return seqs
     if (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)) return seqs
     const records = rt.ledger?.records?.(book) ?? []
     const derived = getPendingLedgerState(records)
@@ -1262,7 +1262,7 @@ export function install(rt) {
         clearPendingRoomLedgerRetry(roomId)
         return
       }
-      if ((activeRoomLedgerRecoveries.get(roomId) ?? 0) > 0) {
+      if (inFlightRoomLedgerRecoveries.has(roomId)) {
         schedulePendingRoomLedgerRetry(roomId)
         return
       }
@@ -2274,7 +2274,12 @@ export function install(rt) {
         const diskEvents = Array.isArray(read?.events) ? read.events : []
         return eventsHaveRoomNativeUserMessage(diskEvents, identity)
       } catch {
-        if (readSignal.aborted) return false
+        if (readSignal.aborted) {
+          if (recoveryState) recoveryState.timedOut = true
+          return false
+        }
+        // Without an independent observer the adapter would reopen the same failing file.
+        if (typeof ctx.get?.('sessionQuery')?.observeSession !== 'function') return false
       } finally {
         try { await fileHandle?.close?.() } catch { /* best-effort handle cleanup */ }
       }
@@ -2285,10 +2290,12 @@ export function install(rt) {
         const evidence = await withRecoveryRead(recoveryState, () => (
           rt.readSessionEvidence(roomSid, readSignal, { preferPersisted: true })
         ))
+        if (recoveryState && readSignal.aborted && evidence?.status === 'error') recoveryState.timedOut = true
         return evidence?.status === 'ok'
           && evidence.persisted === true
           && eventsHaveRoomNativeUserMessage(evidence.events, identity)
       } catch {
+        if (recoveryState && readSignal.aborted) recoveryState.timedOut = true
         return false
       }
     }
@@ -2348,11 +2355,11 @@ export function install(rt) {
         && rt.readOnly?.() === undefined
         && ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room))?.status !== 'running'
       ) {
+        // These tasks outlive this pass. Give them their own read deadlines and
+        // follow-up recovery instead of mutating the caller's scan state.
         handoffOrphanedRoomInboxLedgerPosts(room, {
           ownerSessionId: rt.sessionOfRoom(room),
           agent: ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)),
-          signal: options.signal,
-          recoveryState: options.recoveryState,
         })
         if (pendingRoomLedgerDispatches(room).length > 0) {
           schedulePendingRoomLedgerRetry(room.id)
@@ -2594,6 +2601,9 @@ export function install(rt) {
       }
     }
     const hasPersistenceBackend = typeof ctx.get?.('sessionQuery')?.observeSession === 'function'
+    if (persistenceError !== undefined && !hasPersistenceBackend) {
+      return { persistedSeqs: [], unpersistedSeqs: seqList, error: persistenceError }
+    }
     if (typeof rt.readSessionEvidence === 'function' && typeof sessionId === 'string' && sessionId !== '') {
       if (readSignal.aborted) {
         return { persistedSeqs: [], unpersistedSeqs: seqList, error: evidenceAbortError(readSignal) }
@@ -2748,9 +2758,9 @@ export function install(rt) {
           break
         }
         try {
-          const res = await withRecoveryRead(recoveryState, () => (
+          const res = await withMemberReadPermit(querySignal, () => withRecoveryRead(recoveryState, () => (
             rt.queryDeliveryStatus(sid, { idempotencyKey: roomLedgerDispatchKey(room.id, seq, botId) }, { signal: querySignal })
-          ))
+          )))
           if (res?.consumed === true || ['completed', 'failed', 'running', 'yielded'].includes(res?.status)) {
             const liveFallbackAgent = ctx.get?.('agents')?.get?.(sid)
             const check = await confirmLiveMemberReceiptsPersisted(room, botId, [seq], sid, liveFallbackAgent, signal, recoveryState)
@@ -2798,6 +2808,8 @@ export function install(rt) {
     const isAborted = () => (
       disposed
       || rt.deletingRooms?.has(room.id)
+      || rt.roomOf(room.id) !== room
+      || rt.readOnly?.() !== undefined
       || signal?.aborted === true
       || round?.abort?.signal?.aborted === true
       || slot?.status === 'cancelled'
@@ -3020,7 +3032,8 @@ export function install(rt) {
             for (const sid of memberSessionIdsForRoom(room, botId)) {
               if (signal?.aborted || disposed || remaining.size === 0) break
               const state = await readMemberSessionReceiptState(sid, cache, signal, recoveryState)
-              if (signal?.aborted || disposed) break
+              // Resolve this session's delivery status before spending the budget on older parts.
+              if (signal?.aborted || disposed || state.status === 'error' || state.status === 'unavailable') break
               if (state.status === 'ok') {
                 for (const seq of remaining) {
                   const inspected = inspectRoomLedgerReceiptInEvents(state.events, room.id, seq, botId, {
@@ -3041,6 +3054,10 @@ export function install(rt) {
       }
     }
     let marked = 0
+    const stopped = () => (
+      disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined
+    )
+    if (stopped()) return { marked, claimedBySeq, unknownBySeq, cancelledBySeq }
     for (const item of pendingItems) {
       const seq = item.record?.seq
       if (!Number.isInteger(seq)) continue
@@ -3050,9 +3067,12 @@ export function install(rt) {
           continue
         }
         const receipt = await checkMemberRoomLedgerReceipt(room, peer.id, seq, cache, signal, recoveryState)
-        const resolved = receipt.status === 'queued'
-          ? await resolveQueuedMemberLedgerReceipt(room, peer, seq, receipt, { signal, recoveryState })
-          : receipt.status
+        if (stopped()) return { marked, claimedBySeq, unknownBySeq, cancelledBySeq }
+        let resolved = receipt.status
+        if (resolved === 'queued') {
+          resolved = await resolveQueuedMemberLedgerReceipt(room, peer, seq, receipt, { signal, recoveryState })
+          if (stopped()) return { marked, claimedBySeq, unknownBySeq, cancelledBySeq }
+        }
         if (resolved === 'consumed') {
           if (!isRoomLedgerSeqCancelled(room, seq, peer.id)) {
             markRoomLedgerDispatched(room, seq, { botId: peer.id })
@@ -9567,7 +9587,6 @@ export function install(rt) {
     inFlightPreStepRoomMessages.clear()
     rewakeAfterStrippedPreStep.clear()
     for (const roomId of [...pendingRoomLedgerRetries.keys()]) clearPendingRoomLedgerRetry(roomId)
-    activeRoomLedgerRecoveries.clear()
     inFlightRoomLedgerRecoveries.clear()
     activeStopGuards.clear()
     stoppingRoomDepth.clear()
@@ -13785,7 +13804,7 @@ export function install(rt) {
         warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
       }
     }
-    if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+    if (recoverySettled()) {
       clearPendingRoomLedgerRetry(room.id)
       return 0
     }
@@ -14198,7 +14217,8 @@ export function install(rt) {
   }
   const ledgerQuickState = (roomId) => {
     const book = bookOf(roomId)
-    const missing = typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book)
+    const missing = rt.ledger?.isCached?.(book) === false
+      || (typeof rt.ledger?.hasBook === 'function' && !rt.ledger.hasBook(book))
     const records = missing ? null : (rt.ledger?.records?.(book) ?? null)
     return {
       ref: records,
@@ -14254,12 +14274,16 @@ export function install(rt) {
       return 0
     }
     const roomId = room.id
-    const existing = inFlightRoomLedgerRecoveries.get(roomId)
+    // An overlapping pass may finish first. Keep older reads joinable until they settle.
+    const active = inFlightRoomLedgerRecoveries.get(roomId) ?? []
+    const existing = active.at(-1)
     // agent/created passes a live agent and awaits us inside an event serial barrier:
     // only coalesce it on pure cold I/O reads (never across flush/wake gaps it may be part of).
     if (existing !== undefined && (existing.reads > 0 || (agent === undefined && existing.scanActive === true))) {
-      if (agent !== undefined) {
-        existing.agent = currentRecoveryAgent(room, agent) ?? existing.agent
+      const incoming = currentRecoveryAgent(room, agent)
+      if (incoming !== undefined) existing.agentJoined = true
+      if (incoming !== undefined && incoming !== existing.agent) {
+        existing.agent = incoming
         existing.rerun = true
       } else {
         existing.ensureBaseline?.()
@@ -14274,10 +14298,11 @@ export function install(rt) {
       }
       return existing.promise
     }
+    const completion = Promise.withResolvers()
     const entry = {
-      promise: undefined,
+      promise: completion.promise,
       rerun: false,
-      allowRerun: true,
+      agentJoined: false,
       hadReads: false,
       scanActive: false,
       baseline: undefined,
@@ -14291,15 +14316,18 @@ export function install(rt) {
       agent: agent ?? existing?.agent,
       nextPromise: undefined,
     }
-    inFlightRoomLedgerRecoveries.set(roomId, entry)
-    activeRoomLedgerRecoveries.set(roomId, (activeRoomLedgerRecoveries.get(roomId) ?? 0) + 1)
-    entry.promise = (async () => {
+    active.push(entry)
+    inFlightRoomLedgerRecoveries.set(roomId, active)
+    // A host observer can reenter synchronously, before the first await returns.
+    if (existing !== undefined) existing.nextPromise = entry.promise
+    const recover = async () => {
       let total = 0
       let timedOutPasses = 0
       try {
         while (true) {
           entry.agent = currentRecoveryAgent(room, entry.agent)
           entry.timedOut = false
+          entry.agentJoined = false
           entry.hadReads = false
           entry.baseline = undefined
           entry.selfCreatedSeqs.clear()
@@ -14310,7 +14338,9 @@ export function install(rt) {
             if (entry.baseline !== undefined) return
             entry.ledgerBefore = ledgerQuickState(roomId)
             entry.baseline = persistedPendingRoomLedgerSeqs(roomId)
-            entry.inputs = captureRecoveryInputs(roomId, entry.agent, { includeLiveEvents: true })
+            // The handover sweep already ran at pass start, before the first read.
+            const { handovers } = entry.inputs
+            entry.inputs = { ...captureRecoveryInputs(roomId, entry.agent, { includeLiveEvents: true }), handovers }
           }
           entry.rerun = false
           total += await recoverPendingRoomLedgerDispatchesInner(roomId, entry.agent, { recoveryState: entry })
@@ -14324,18 +14354,25 @@ export function install(rt) {
           if (
             disposed
             || rt.deletingRooms?.has(roomId)
-            || rt.roomOf(roomId) === undefined
+            || rt.roomOf(roomId) !== room
             || rt.readOnly?.() !== undefined
             || disposeAbort.signal.aborted
           ) break
-          if (!entry.allowRerun) {
-            if ((needMore || entry.timedOut) && entry.nextPromise !== undefined) await entry.nextPromise
+          if (entry.nextPromise !== undefined) {
+            if (needMore || entry.timedOut) {
+              // The successor may have scanned before this pass discovered new work.
+              try {
+                await entry.nextPromise
+              } finally {
+                if (rt.roomOf(roomId) === room) schedulePendingRoomLedgerRetry(roomId)
+              }
+            }
             break
           }
           if (entry.timedOut) {
             // A timed-out pass only gets a fresh-budget rerun for newly merged live
             // agents or new pending work, bounded so repeated timeouts never spin.
-            if (needMore && timedOutPasses < MAX_TIMED_OUT_PASS_RERUNS) {
+            if ((needMore || entry.agentJoined) && timedOutPasses < MAX_TIMED_OUT_PASS_RERUNS) {
               timedOutPasses += 1
               continue
             }
@@ -14346,20 +14383,13 @@ export function install(rt) {
         }
         return total
       } finally {
-        if (inFlightRoomLedgerRecoveries.get(roomId) === entry) inFlightRoomLedgerRecoveries.delete(roomId)
-        const next = (activeRoomLedgerRecoveries.get(roomId) ?? 1) - 1
-        if (next <= 0) activeRoomLedgerRecoveries.delete(roomId)
-        else activeRoomLedgerRecoveries.set(roomId, next)
+        active.splice(active.indexOf(entry), 1)
+        if (active.length === 0 && inFlightRoomLedgerRecoveries.get(roomId) === active) {
+          inFlightRoomLedgerRecoveries.delete(roomId)
+        }
       }
-    })()
-    // A recovery blocked on a ledger write or dispatch is not holding a cold read; let a
-    // concurrent caller run its own pass while chaining the older entry to await it if
-    // the older entry still has coalesced work to cover.
-    if (existing !== undefined) {
-      existing.allowRerun = false
-      existing.nextPromise = entry.promise
     }
-    entry.promise.catch(() => {})
+    recover().then(completion.resolve, completion.reject)
     return entry.promise
   }
   rt.recoverPendingRoomLedgerDispatches = recoverPendingRoomLedgerDispatches
