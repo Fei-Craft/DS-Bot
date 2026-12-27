@@ -918,6 +918,15 @@ export function apply(ctx) {
           return { turns: undefined, openTurn: undefined }
         }
       },
+      // The chat as DSH's own page shows it (page-calls.js).
+      pageChat: (sessionId) => {
+        try {
+          const binding = ctx.sessions.binding(sessionId)
+          return binding === undefined ? undefined : ctx.uiConversation.binding(binding).target('chat')
+        } catch {
+          return undefined
+        }
+      },
       watchTurns: (sessionId, listener) => {
         try {
           const binding = ctx.sessions.binding(sessionId)

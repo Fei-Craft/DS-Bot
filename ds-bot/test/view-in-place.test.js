@@ -17,7 +17,7 @@ import { fakeContext } from './fake-ctx.js'
 // The cell draws JSX components, so it is bundled the way the client is; the parts DSH
 // supplies at run time are stand-ins here.
 const { outputFiles } = await build({
-  stdin: { contents: "export { WidgetCell } from './src/client/widget-cell.js'; export { AskUserCell } from './src/client/questions.js'; export { earlierClosedKey } from './src/client/cells.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
+  stdin: { contents: "export { WidgetCell } from './src/client/widget-cell.js'; export { AskUserCell } from './src/client/questions.js'; export { ToolCell, earlierClosedKey } from './src/client/cells.js'", resolveDir: fileURLToPath(new URL('..', import.meta.url)) },
   bundle: true, write: false, format: 'cjs', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
   external: ['react', 'react-dom', 'react/jsx-runtime', '@deepseek-ai/*'],
 })
@@ -25,7 +25,7 @@ const load = createRequire(import.meta.url)
 const host = new Proxy({}, { get: (_, name) => (name === '__esModule' ? true : () => null) })
 const cell = { exports: {} }
 new Function('require', 'module', 'exports', outputFiles[0].text)(id => (id.startsWith('@deepseek-ai/') ? host : load(id)), cell, cell.exports)
-const { AskUserCell, WidgetCell, earlierClosedKey } = cell.exports
+const { AskUserCell, ToolCell, WidgetCell, earlierClosedKey } = cell.exports
 
 const metric = value => ({ type: 'metric', label: 'Done', value })
 
@@ -73,7 +73,26 @@ async function bot(t) {
     }))
     return /metric-value[^>]*>(?:<[^>]+>)*([^<]+)/.exec(html)?.[1] ?? null
   })
-  return { rt, show, events, items, phone, web, calls, feed }
+  // DSH's own page: one row per call id, where the id was first used, with the last call that has
+  // it. `others` are calls of other tools.
+  const page = (others = []) => {
+    const rows = new Map()
+    for (const { turn, step, callId, args, result, name = 'show_view' } of [...calls, ...others].sort((a, b) => a.step - b.step)) {
+      const root = { kind: 'tool-result', name, callId, callTime: 1000 + step, call: { name, argsRaw: JSON.stringify(args) }, content: [{ type: 'text', text: result }], subCalls: [] }
+      rows.set(callId, { key: callId, kind: 'tool-call', visibility: 'visible', location: rows.get(callId)?.location ?? { turn: { turn } }, data: { root } })
+    }
+    const firstStep = turn => Math.min(...calls.filter(call => call.turn === turn).map(call => call.step))
+    const turns = new Map(calls.map(({ turn }) => [turn, { turn, start: { time: 1000 + firstStep(turn) - 0.5 } }]))
+    const nodes = [...rows.values()]
+    const chat = { subscribe: () => () => {}, getSnapshot: () => snapshot }
+    const snapshot = { nodes: { values: () => nodes }, timeline: { turns } }
+    const roster = { ...rt.state, bots: [], byId: {}, rooms: [], roomsById: {} }
+    return Object.fromEntries(nodes.map((node) => {
+      const html = renderToStaticMarkup(h(ToolCell, { node, sessionId: 's1', actions: { pageChat: () => chat }, useRoster: select => select(roster), useUi: select => select({}) }))
+      return [node.key, /metric-value[^>]*>(?:<[^>]+>)*([^<]+)/.exec(html)?.[1] ?? null]
+    }))
+  }
+  return { rt, show, events, items, phone, web, page, calls, feed }
 }
 
 test('updates of a view in one turn stay on the card that drew it first', async (t) => {
@@ -181,13 +200,14 @@ test('a card replaced by one with the same call id is closed as any other', asyn
 })
 
 test('a card drawn before the user joined a hidden turn does not swallow its update', async (t) => {
-  const { show, web } = await bot(t)
+  const { show, web, page } = await bot(t)
   const hidden = { live: { info: { kind: SOURCE_KIND, role: 'request' } } }
   await show(1, 'a', { view_id: 'report', view: metric(1) }, hidden)
   await show(1, 'b', { view_id: 'report', base_revision: 1, view: metric(2) }, hidden)
   await show(1, 'c', { view_id: 'report', base_revision: 2, view: metric(3) }, { live: { ...hidden.live, userInput: true } })
   await show(1, 'd', { view_id: 'report', base_revision: 3, view: metric(4) }, { live: { ...hidden.live, userInput: true } })
   assert.deepEqual(web(), [null, null, '4', null])
+  assert.deepEqual(page(), { a: null, b: null, c: '4', d: null })
 })
 
 test('an earlier update that asks is drawn again from the view as it was then', async (t) => {
@@ -384,6 +404,48 @@ test("on DSH's own page a waiting or closed card is only at the call that asked"
   // Closed before the time was saved: the id tells about it, as it did.
   rt.state.closedCardSeqs.s1 = { 'call_0@40': 'replied' }
   assert.equal(gone(question(4000)), false)
+})
+
+test("on DSH's own page a card stays when a later call takes the id of the one that drew it", async (t) => {
+  const { show, page } = await bot(t)
+  await show(1, 'call_0', { view_id: 'report', view: metric(1) })
+  assert.deepEqual(page(), { call_0: '1' })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 1, view: metric(2) })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 2, view: metric(3) })
+  assert.deepEqual(page(), { call_0: '3' })
+  await show(1, 'call_1', { view_id: 'report', base_revision: 3, view: metric(4) })
+  assert.deepEqual(page(), { call_0: '4', call_1: null })
+  // Another tool, or another view, takes the row: the next call of the card has it.
+  assert.deepEqual(page([{ turn: 1, step: 9, name: 'bash', callId: 'call_0', args: {}, result: '' }]), { call_0: null, call_1: '4' })
+  await show(1, 'call_0', { view_id: 'other', view: metric(9) })
+  assert.deepEqual(page(), { call_0: '9', call_1: '4' })
+})
+
+test("on DSH's own page a refused update does not take the card away, nor draw one", async (t) => {
+  const { show, page } = await bot(t)
+  await show(1, 'call_0', { view_id: 'report', view: metric(1) })
+  await show(1, 'call_1', { view_id: 'report', base_revision: 1, view: metric(2) })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 1, view: metric(3) })
+  assert.deepEqual(page(), { call_0: null, call_1: '2' })
+  await show(1, 'call_1', { view_id: 'report', base_revision: 1, view: metric(4) })
+  assert.deepEqual(page(), { call_0: '2', call_1: null })
+})
+
+test("on DSH's own page a later turn draws its card also in the row of an earlier one", async (t) => {
+  const { show, page } = await bot(t)
+  await show(1, 'call_0', { view_id: 'report', view: metric(1) })
+  await show(1, 'call_1', { view_id: 'report', base_revision: 1, view: metric(2) })
+  await show(2, 'call_0', { view_id: 'report', base_revision: 2, view: metric(3) })
+  await show(2, 'call_0', { view_id: 'report', base_revision: 3, view: metric(4) })
+  assert.deepEqual(page(), { call_0: '4', call_1: '2' })
+})
+
+test("on DSH's own page an update that asks is not taken for the card", async (t) => {
+  const { show, page } = await bot(t)
+  await show(1, 'call_0', { view_id: 'report', view: metric(1) })
+  await show(1, 'call_0', { view_id: 'report', base_revision: 1, view: { type: 'confirm', id: 'go' } })
+  await show(1, 'call_1', { view_id: 'report', base_revision: 2, view: metric(3) })
+  assert.equal(page().call_1, '3')
 })
 
 test('an earlier question closed exactly stays while one without its place waits', async (t) => {

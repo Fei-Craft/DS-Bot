@@ -68,16 +68,28 @@ function savedCall(saved, call, viewId) {
   return bare?.viewId === undefined ? bare : undefined
 }
 
+const isApart = (placed, call) => placed?.apart?.some(mark => isCall(mark, call)) === true
+
+// Which of the calls a page has of a view in a turn draws the card: the one that drew it or, if
+// the page has lost that, the first one, a refused one only if there is no other.
+export function drawingCall(saved, { turn, viewId }, calls) {
+  const placed = ownOf(saved ?? {}, placedViewKey(turn, viewId))
+  const own = calls.filter(call => !isApart(placed, call)).sort((a, b) => a.refused - b.refused || a.callTime - b.callTime)
+  return own.find(call => isDrawn(placed) && !call.refused && drewIt(placed, call)) ?? own[0]
+}
+
 // What a show_view call draws: the saved view, null when it draws nothing, undefined when its
-// own arguments count.
+// own arguments count. `drawsView` is for a page that can have lost the call that drew the card:
+// whether the card is drawn at this one.
 export function savedView(saved, call) {
-  if (call.refused) return null
-  if (saved === undefined || saved === null || typeof saved !== 'object') return undefined
+  if (saved === undefined || saved === null || typeof saved !== 'object') return call.refused ? null : undefined
   const id = typeof call.viewId === 'string' ? call.viewId.trim() : ''
   const placed = id !== '' && Number.isInteger(call.turn) ? ownOf(saved, placedViewKey(call.turn, id)) : undefined
+  const isHere = call.drawsView !== undefined && isDrawn(placed) && !isApart(placed, call) ? call.drawsView : undefined
+  if (call.refused && !(isHere && placed.view !== undefined)) return null
   if (placed === undefined) return savedCall(saved, call, id)
-  if (drewIt(placed, call)) return placed.view === undefined ? undefined : placed
-  return placed.apart?.some(mark => isCall(mark, call)) ? savedCall(saved, call, id) : null
+  if (isHere ?? drewIt(placed, call)) return placed.view === undefined ? undefined : placed
+  return isApart(placed, call) ? savedCall(saved, call, id) : null
 }
 
 // The saved views after a display-only call: its content goes to the card of this turn. A card

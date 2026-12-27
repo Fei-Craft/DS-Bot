@@ -14,9 +14,10 @@ import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
 import { closedOutcome, isWaitingCall } from '../shared/closed-cards.js'
-import { isViewRefusal, viewRevisionOf } from '../shared/view-in-place.js'
+import { viewRevisionOf } from '../shared/view-in-place.js'
 import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
+import { callTimeOf, isRefusedCall, usePageTurn } from './page-calls.js'
 import { ConnectorToolCell, MailToolCell } from './connectors.js'
 import { HandoffCall } from './handoff-card.js'
 import { AppAccessCall, ComputerCallRow, ComputerHandoffCall } from './computer.js'
@@ -2265,9 +2266,6 @@ export const isBotTool = name => DRAWN.has(name) || isComputerCall(name)
 // The root and its sub-calls in dispatch order, each call once.
 export const callTree = walkCalls
 
-// When the log has the call. A call still being written has no entry yet.
-const callTimeOf = call => (call.kind === 'tool-result' || call.phase === 'result' ? call.callTime : call.phase === 'start' ? call.time : undefined) ?? undefined
-
 // Tells the docks which card calls, and which waiting cards, the transcript draws, so a card
 // shows in one place.
 // A layout effect: an untouched dock drops its copy before the first paint.
@@ -2373,7 +2371,7 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
     case 'ask_user':
       return h(AskUserCell, { sessionId, callId: call.callId, modelCallId: call.modelCallId, callSeq: call.callSeq, callTime: callTimeOf(call), closed: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), arg, argValue, roster, actions, heldCards })
     case 'show_view':
-      return h(WidgetCell, { sessionId, turn, step: call.step, callSeq: call.callSeq, callTime: callTimeOf(call), revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, refused: done && isViewRefusal(contentText(call.content)), callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
+      return h(WidgetCell, { sessionId, turn, step: call.step, callSeq: call.callSeq, callTime: callTimeOf(call), revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, refused: isRefusedCall(call), callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
     case 'request_secret':
       return h(SecretToolCell, { sessionId, callId: call.callId, name: arg('name'), done, content: call.content, roster, actions, heldCards })
     case 'request_connector':
@@ -2420,7 +2418,7 @@ export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork,
   const heldCards = useHeldCards?.(state => state[sessionId])
   const root = node?.data?.root
   const safeRoot = root && typeof root === 'object' ? root : null
-  const turn = node?.location?.turn?.turn ?? safeRoot?.turn
+  const turn = usePageTurn(actions, sessionId, node) ?? node?.location?.turn?.turn ?? safeRoot?.turn
   const hidden = isHiddenTurn(roster, sessionId, turn)
   const findBot = nameOrId => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots)
     ? roster.bots.find(bot => typeof bot?.name === 'string' && bot.name.toLowerCase() === String(nameOrId ?? '').toLowerCase())

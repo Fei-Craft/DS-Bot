@@ -7,6 +7,7 @@ import { useDockHold } from './card-hold.js'
 import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
+import { useDrawsView } from './page-calls.js'
 import { DEEP_VIEW_CSS } from '../deep-view/styles.js'
 import { isWaitingCall } from '../shared/closed-cards.js'
 import { savedView } from '../shared/view-in-place.js'
@@ -229,7 +230,9 @@ export function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision,
   // Display-only and closed interactive cards draw from the recorded call arguments,
   // or the persisted resolved snapshot when the call drew or updated a view with a `view_id`.
   const saved = !skipShown && callId !== undefined ? roster.resolvedViews?.[sessionId] : undefined
-  const savedResolved = savedView(saved, { turn, step, callTime, revision, refused, viewId: args?.text?.('view_id'), baseRevision: args?.value?.('base_revision'), callId: modelCallId })
+  const viewId = args?.text?.('view_id')?.trim()
+  const drawsView = useDrawsView(actions, sessionId, { callId: modelCallId, callTime, turn, viewId }, saved)
+  const savedResolved = savedView(saved, { turn, step, callTime, revision, refused, viewId, baseRevision: args?.value?.('base_revision'), callId: modelCallId, drawsView })
   const rawView = skipShown || savedResolved !== undefined ? null : (args?.value?.('view') ?? args?.text?.('view'))
   const resolved = skipShown || savedResolved === null ? null : (savedResolved !== undefined ? { shown: savedResolved } : resolveViewInput(args?.text?.('title'), rawView))
   const shown = resolved === null ? null : (resolved.error === undefined ? resolved.shown : { error: resolved.error })

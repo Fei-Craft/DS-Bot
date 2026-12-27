@@ -1086,6 +1086,7 @@ test('built client.js mounts cleanly on strict split-service DSH host (#2383/#23
   actions.releaseDraftFiles([])
   assert.equal(actions.closingReply('bot-main', 1), undefined)
   assert.ok(actions.turnFacts('bot-main'))
+  assert.ok(actions.pageChat('bot-main').getSnapshot().timeline)
   const offTurns = actions.watchTurns('bot-main', () => {})
   offTurns()
 
