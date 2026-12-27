@@ -2428,6 +2428,35 @@ test('#3784 R4: unchanged live agent retries do not spin on unreadable member ev
   assert.equal(h.observationCounts.get(member), 1)
 })
 
+test('#3784: a running room shares a native deadline across matching ledger rows', async t => {
+  const h = makeHarness(t)
+  await h.rt.load()
+  const { room, book } = installColdRoom(h)
+  const events = []
+  for (const seq of [1, 2]) {
+    const text = 'native-' + seq
+    const rpcId = 'rpc-' + seq
+    await queuePendingUserMessage(h.rt, book, { seq, text, rpcId, messageId: text })
+    events.push({ type: 'user/message', seq, time: Date.now(), data: {
+      id: text, content: [{ type: 'text', text }], source: { kind: 'user', rpcId },
+    } })
+  }
+  const agent = installLiveSession(h, h.roomSid, events)
+  agent.status = 'running'
+  const budgets = controlHistoryBudgets(t)
+  let reads = 0
+  h.ctx.get('sessionPersistence').open = async () => ({
+    read: async () => {
+      reads++
+      for (const budget of budgets) budget.abort()
+      throw new Error('aborted')
+    },
+  })
+  await h.rt.recoverPendingRoomLedgerDispatches(room.id, agent)
+  assert.equal(reads, 1, 'the second row must not start another read after the native deadline')
+  assert.equal(h.rt.ledger.records(book).some(r => r.event === 'supersede'), false)
+})
+
 test('#3784 R4: repeated live native persistence timeouts have bounded immediate retries', async t => {
   const h = makeHarness(t)
   await h.rt.load()

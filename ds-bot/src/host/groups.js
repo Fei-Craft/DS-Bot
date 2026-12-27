@@ -14254,6 +14254,8 @@ export function install(rt) {
       }
     }
     if (typeof liveRoomSession?.snapshotEvents === 'function') {
+      // A running room skips the idle scan. Share one deadline across its native rows.
+      if (recoverySignal === disposeController.signal) recoverySignal = evidenceReadSignal()
       const roomSessionEvents = liveRoomSession.snapshotEvents()
       recordSessionRefs(currentRoomSid, roomSessionEvents, true)
       await reconcileRoomLedgerWithSessionEvents(room, roomSessionEvents, {
