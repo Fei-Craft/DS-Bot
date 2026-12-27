@@ -32,12 +32,16 @@
 
 - 把 `app/src/host.mjs` 的 `bootHost` 和 `app/src/profile.mjs` 的启动部分拆成一个和 Electron 无关的模块，由 Electron 外壳、`serve` 和 Docker 共用。引擎仍然只通过 `@deepseek-ai/dsh/profile-boot` 启动，不修改 DSH。
 - 共享引擎启动，保留两种宿主生命周期。桌面应用仍只绑定 `127.0.0.1`，通过 IPC 发送现有的 `ready`（含已认证的回环 URL 和注入项），并通过 IPC 关闭；不读取无界面宿主的监听参数。
-- 仅无界面宿主接受 `--bind`、`--port` 和 `--ui`（`ds-bot serve` 只启动本机宿主，不接受机器选择参数 `--host <path>`）。默认绑定 `127.0.0.1`；`--ui none` 不提供网页界面，仍在回环地址保留引擎服务和连接，`--port` 指定引擎端口；`--bind` 只适用于 `--ui web`，与桌面 profile 硬编码的 `127.0.0.1` 和空 `trustedHosts` 分离，由无界面启动参数按需注入绑定地址、`trustedHosts`（`DSH_TRUSTED_HOST`）并交付一次性 `?token=` 登录 URL（不经桌面打码日志或 IPC）。无 IPC 时用 SIGINT/SIGTERM 正常关闭，用退出码报告结果，写 pidfile，日志输出到 stdout，也可以写到 `<bot-home>/logs/host.log`；一次性 `?token=` 登录 URL 仅输出到交互式终端（TTY）或一次性临时通道，绝不写入 `<bot-home>/logs/host.log` 或任何持久化日志文件。
+- 仅无界面宿主接受 `--bind`、`--port` 和 `--ui`（`ds-bot serve` 只启动本机宿主，不接受机器选择参数 `--host <path>`）。默认绑定 `127.0.0.1`；`--ui none` 不提供网页界面，仍在回环地址保留引擎服务和连接，`--port` 指定引擎端口；`--bind` 只适用于 `--ui web`，与桌面 profile 硬编码的 `127.0.0.1` 和空 `trustedHosts` 分离，由无界面启动参数按需注入绑定地址、`trustedHosts`（`DSH_TRUSTED_HOST`）并交付一次性 `?token=` 登录 URL（不经桌面打码日志或 IPC）。无 IPC 时用 SIGINT/SIGTERM 正常关闭，用退出码报告结果，写 pidfile，日志输出到 stdout，也可以写到 `<bot-home>/logs/host.log`。
+- 一次性 `?token=` 登录 URL 的交付与日志边界：
+  - 持久化日志文件 `<bot-home>/logs/host.log` **始终对 `token=` 打码**（与桌面端 `app/src/host-process.mjs` 一致），绝不把未消耗令牌写入宿主自带的磁盘日志文件。
+  - 前台 CLI 与 Docker 容器运行 `--ui web` 时，启动后将一次性 `?token=` 登录 URL 打印到进程 stdout 一次（保持 `docker compose up -d` 后通过 `docker compose logs ds-bot` 获取链接以及 `docker/test.mjs` 的既有行为；需在文档中明示可见性边界：能读取容器 stdout 日志者在该一次性令牌首次登录失效前可见）。
+  - systemd / launchd 等会把 stdout 落盘到持久化系统日志的守护部署，示例配置启用 `--no-log-token` 禁止向 stdout 打印令牌，本机所有者改用 `ds-bot serve login-url [--home <dir>]` 从受 `0600` 权限保护的 `<bot-home>/run/` 本地运行时通道/临时文件读取当前未消耗的一次性登录 URL（首次登录或宿主退出时立即失效并清理）。
 - 命令：
-  - `ds-bot serve [--home <dir>] [--bind <addr>] [--port <n>] [--ui none|web] [--link-listen <addr>]`
-  - `ds-bot serve status|stop`
+  - `ds-bot serve [--home <dir>] [--bind <addr>] [--port <n>] [--ui none|web] [--no-log-token] [--link-listen <addr>]`
+  - `ds-bot serve status|stop|login-url`
   - `ds-bot init`：首次配置，模型 Key 从交互输入或环境变量读取；可选从 `~/.dsh` 只读导入团队，导入规则和桌面应用相同。
-- 仓库附 systemd 和 launchd 的配置示例。加密 Secrets 的解锁沿用 `DS_BOT_SECRETS_PASSPHRASE(_FILE)`。
+- 仓库附 systemd 和 launchd 的配置示例（默认带 `--no-log-token`，配合 `ds-bot serve login-url` 获取登录链接）。加密 Secrets 的解锁沿用 `DS_BOT_SECRETS_PASSPHRASE(_FILE)`。
 
 ### 3. 能力声明
 
@@ -52,8 +56,8 @@
 
 ### 4. Docker
 
-- 镜像入口改为 `ds-bot serve --ui web`，复用 `ds-bot` 界面，并通过无界面宿主的监听参数（`--bind` / `DSH_HOST`）、`trustedHosts` 注入（`DSH_TRUSTED_HOST`）和一次性 `?token=` 登录 URL 交付维持现有访问与登录方式，不直接沿用桌面 profile 钉死的 `127.0.0.1` 与 IPC 令牌通道。
-- 现有的 `/data/profiles/web` 在首次启动时迁移一次，迁移前留下备份。`PUID/PGID`、`/workspace`、`DSH_TRUSTED_HOST` 和监听地址的约定保持不变。
+- 镜像入口改为 `ds-bot serve --ui web`，复用 `ds-bot` 界面，并通过无界面宿主的监听参数（`--bind` / `DSH_HOST`）、`trustedHosts` 注入（`DSH_TRUSTED_HOST`）和启动时 stdout 打印的一次性 `?token=` 登录 URL 维持 `docker compose up -d` + `docker compose logs ds-bot` 与 `docker/test.mjs` 的现有访问登录方式（不沿用桌面 profile 钉死的 `127.0.0.1` 与 IPC 令牌通道；`<bot-home>/logs/host.log` 仍始终对 `token=` 打码）。
+- 现有的 `/data/profiles/web` 在首次启动时迁移一次，迁移前留下备份。`PUID/PGID`、`--bind`/`DSH_HOST`、`/workspace`、`DSH_TRUSTED_HOST` 的约定保持不变。
 - 插件版（装在 DSH Desktop 或 DSH Web 里）继续支持，但不再是 Docker 的默认形态。
 
 ### 5. 拓扑与传输
@@ -74,13 +78,17 @@
 
 ### 6. 身份与入网
 
-- 每台机器都有设备身份密钥，复用现有链路的 X25519 / Noise IK（`Noise_IK_25519_ChaChaPoly_SHA256`）；机器 ID 由该 32 字节 X25519 公钥派生。X25519 只用于 ECDH 与 Noise IK 静态密钥认证，**不做数字签名**；持有性证明由 Noise IK 握手本身（双方事先固定对端静态公钥）完成。
-- 根额外持有一把**唯一的**根签名密钥（Ed25519），只保存在根机器上并静态加密，不能导出，也不能在多台设备上共用；Ed25519 只用于邀请、成员证书、撤销与管理指令签名，不承担树链路的 ECDH。根本身没有上级签发的成员证书，因此根用根签名密钥给自己签发一张固定的**根身份证明**（含根机器 ID、根 X25519 公钥、Ed25519 公钥与绑定自签），作为根在 `node/hello` 中的对等身份证明。
-- 入网流程：
-  1. 根签发一张邀请：一次性、有过期时间，内容包括上级路径、根公钥（Ed25519 验证公钥）、**授权上级的机器 ID、授权上级 X25519 公钥和授权上级路由 ID 的绑定**（由根签名，或附上根签发的上级成员证书），以及邀请有效期。可以显示成二维码、链接或文本码。下级在 Noise IK 握手前据此固定 `remotePublicKey` 为授权上级的 X25519 公钥。
-  2. 新机器的本机所有者在本地确认（`ds-bot tree join <code>` 或设置页），确认后机器固定根公钥，成为"已被采纳"状态。
-  3. 根签发成员证书，内容包括机器 ID、机器 X25519 公钥、自身路由 ID、**授权上级机器 ID、授权上级 X25519 公钥与授权上级路由 ID**、序号、有效期，由根签名。上级只凭与自身机器 ID/公钥相符且未过期的这张证书接受连接；证书内同时列出该节点被授权的父节点，使双向都能验证对方在该树边上的角色。
-  4. 中间节点可以转交邀请，但新机器固定的始终是根公钥；邀请中携带的上级公钥绑定只能由根重签更新，中间节点转发时不能篡改。
+- 每台机器都有设备身份密钥，复用现有链路的 X25519 / Noise IK（`Noise_IK_25519_ChaChaPoly_SHA256`）密码套件；机器 ID 由该 32 字节 X25519 公钥派生。X25519 只用于 ECDH 与 Noise IK 静态密钥认证，**不做数字签名**；私钥持有性由 Noise IK 握手本身证明。因现有 `link/src/noise.ts` 的 `NoiseIkSession` 按一对一配对在构造时固定单一 `expectedRemoteStatic`，树协议在复用同一 Noise IK 套件与加解密原语的基础上封装多对端树握手会话：拨号方（initiator）在握手前固定监听方 X25519 公钥，监听方（responder）在 Message 1 解密获得拨号方静态公钥 `rs`，并在握手完成后导出已认证的 `rs` 与握手哈希 `h` 供上层认证校验。
+- 根额外持有一把**唯一的**根签名密钥（Ed25519），只保存在根机器上并静态加密，不能导出，也不能在多台设备上共用；Ed25519 只用于邀请、成员证书、撤销清单与管理指令签名，不承担树链路的 ECDH。根本身没有上级签发的成员证书，因此根用根签名密钥给自己签发一张固定的**根身份证明**（含根机器 ID、根 X25519 公钥、Ed25519 公钥与绑定自签），作为根在 `node/hello` 中的对等身份证明。
+- 入网与首张证书签发流程：
+  1. 根签发一张邀请：一次性（带唯一 `inviteId`）、有过期时间，内容包括上级路径、根公钥（Ed25519 验证公钥）、**授权上级的机器 ID、授权上级 X25519 公钥和授权上级路由 ID 的绑定**（以及可选的上级可达地址），整包由根签名。可以显示成二维码、链接或文本码。
+  2. 新机器的本机所有者在本地确认（`ds-bot tree join <code>` 或设置页），确认后机器固定根 Ed25519 公钥与授权上级绑定，进入待领证的"已被采纳"状态。
+  3. **引导领证（Bootstrap）：**
+     - **上行引导（默认）：** 新机器以授权上级的 X25519 公钥作为 `rs` 发起 Noise IK 连接到授权上级的树监听端口，握手后发送 `node/join` 帧（携带根签名邀请、自身机器 ID、自身 X25519 公钥和本次 Noise 握手哈希 `h`）。授权上级核验邀请的根签名、未过期、邀请中的授权上级与自身一致，以及 `x25519Pub === Noise rs`、`handshakeHash === h`，确认后将入网请求加密转发至根。根校验 `inviteId` 未被使用且未过期，签发首张**成员证书**并经上级通过 `node/join_ack` 返回（同时向上级同步该下级的公钥记录，以备日后下行拨号使用）。新机器验签并落盘证书后，即可用正式 `node/hello` 接入。
+     - **纯下行引导（新机器可被上级拨通但无法直连上级）：** 新机器在本地确认邀请后导出带自身机器 ID、X25519 公钥和 `inviteId` 的入网请求（CSR）交由根带外确认；根签发首张成员证书并下发给新机器与授权上级，随后由授权上级按成员证书中的下级 X25519 公钥发起下行接入。
+  4. **成员证书与持续验收：** 成员证书包含机器 ID、机器 X25519 公钥、自身路由 ID、**授权上级机器 ID、授权上级 X25519 公钥与授权上级路由 ID**、单调递增的证书序号 `certSeq` 和有效期 `notAfter`，由根签名。上级仅在证书由根签发、与自身机器 ID/公钥相符、未过期、且**未出现在本机持久化撤销清单中**时接受下级连接。
+  5. **证书续期与子树重挂：** 成员证书到期前，在线节点通过树链路向根发起续期请求（`node/cert_renew` / 端到端加密 RPC），根确认节点未被撤销后签发新 `certSeq` 与新有效期的证书；若节点离线超过有效期，须重新通过根签发的新一次性邀请与 `node/join` 领证。若中间节点被撤销或下线导致子树离线，根可向子树顶节点签发绑定新上级 `(newParentId, newParentX25519Pub, newParentRouteId)` 且 `certSeq` 更高的新成员证书（离线时通过新一次性重挂邀请在本地确认领证）；其下属子节点的证书仍指向该顶节点，顶节点重新连上新上级后整棵子树自动恢复在线。
+  6. 中间节点可以转交邀请，但新机器固定的始终是根公钥；邀请中携带的上级公钥绑定只能由根重签更新，中间节点转发时不能篡改。
 - 一台机器同一时间只能被一个根采纳。被另一个根采纳前，必须先在本机解除绑定。
 - 根本身不能被别的根采纳。节点不能签发邀请，也不能成为本地根。
 
@@ -105,31 +113,45 @@
 
 ### 8. 撤销与根丢失
 
-- 根移除某台机器后，下发带签名的撤销通知；上级断开连接并拒绝它重新接入。它的整棵子树一起离线，直到根把它们重新挂到别的上级下面。
+- 每个节点在本地持久化一份带根签名的**撤销清单**（记录被撤销的 `machineId` 及/或最低有效 `certSeq`，附带单调递增的根签名 `revocationVersion`）。
+- 根移除某台机器后，递增 `revocationVersion` 并下发带根签名的 `node/revoke`；各级节点收到后立即落盘持久化，上级断开被撤销下级的连接并在后续握手中（即使重启后）拒绝其凭未过期旧证书重新接入。
+- 若某台上级或下级在 `node/revoke` 下发时处于离线状态：该上级重新连上其父节点/根时，会在 `node/hello` / `node/register` 同步阶段按 `revocationVersion` 补拉缺失的根签名撤销增量并落盘，随后立即断开并拒绝离线期间已被撤销的下级连接。被撤销节点的整棵子树随之离线，直到根按第 6 节流程为子树顶节点签发绑定新上级的新成员证书或重挂邀请。
 - 根密钥丢失后，每台机器都要在本机解除绑定，再接受新根的邀请。不提供远程找回。
 
 ### 9. 树协议帧
 
-下表是独立树协议的帧，不发送到手机或浏览器使用的 `/v1/link`。树监听使用独立端口，用 Noise IK 静态密钥认证加双向成员证书（根出示自签身份证明）鉴权，不扩展现有控制帧解析器或 `DeviceRegistry`；`root` 是树角色，不是新的手机配对设备类型。复用 Noise IK 实现和内层 RPC，不代表复用外层帧或配对流程。
+下表是独立树协议的帧，不发送到手机或浏览器使用的 `/v1/link`。树监听使用独立端口，用 Noise IK 静态密钥认证加双向成员证书（根出示自签身份证明）鉴权，不扩展现有控制帧解析器或 `DeviceRegistry`；`root` 是树角色，不是新的手机配对设备类型。复用 Noise IK 套件和内层 RPC，不代表复用外层帧或配对流程。
 
-`node/hello` 采用**双向认证**，建立在 Noise IK 静态密钥认证之上：
+树链路的认证分为 **Noise IK 传输握手** 与 **握手后 `node/hello`（或首次入网 `node/join`）** 两层，严格避免把握手后才能得知的信息塞入 `prologue`：
 
-1. **握手前固定对端静态公钥与 transcript 绑定。** 拨号方从邀请/上级绑定拿到授权上级的 X25519 公钥并作为 `remotePublicKey` 初始化 Noise IK；监听方从成员证书/已采纳列表知道被授权下级的 X25519 公钥（Noise IK 双向静态密钥认证在握手内证明持有性，无需也不允许 X25519 签名挑战）。Noise 握手 prologue 混入双方机器 ID、双方 X25519 公钥、双方证书（或根身份证明）的哈希和连接方向（uplink / downlink），使证书与这条握手通道一一绑定，转发 `node/hello` 报文到别的通道即失效。
-2. **双向交换证书并核对邻居授权。** 握手完成后双方各发送一次 `node/hello`（下行/上行都对称）：内容包括协议版本、机器 ID、成员证书（若发送方是根，则出示第 6 节的根自签身份证明而非成员证书）、本次 Noise 会话的握手哈希（channel binding），以及按当前连接方向声明的父子角色。监听方校验拨号方的根签名证书（或根身份证明自签）、证书未过期、证书哈希已进 prologue，且证书里指定的授权上级与自己在树上的角色相符（或对方为本树之根且本节点已被该根采纳）；拨号方对称地校验监听方的身份证书/根身份证明与其父节点角色相符。根作为拨号方时出示根自签身份证明，作为监听方时同样校验对端的成员证书。
+1. **Noise IK 握手与最小静态 `prologue`（按拨号方 / 监听方区分）：**
+   - `prologue` **仅包含握手前全树一致的静态常量**：协议域与版本号（例如 `DS-BOT-TREE\0v=1`）+ 固定的根 Ed25519 公钥。**绝不把对端机器 ID、未知拨号方 X25519 公钥、证书哈希或连接方向（`uplink`/`downlink`）放进 `prologue`**。这样中间节点仅需单个 `--link-listen` 端口，就能同时受理多个下级的上行接入、上级的下行接入以及新节点的 `node/join` 入网请求，且证书续期不会导致 Message 1 解密失败。
+   - **拨号方（initiator）**在发送 Message 1 前必须按连接目标固定监听方的 X25519 公钥作为 `rs`：上行接入（下级拨上级）取自身邀请或成员证书中的 `parentX25519Pub`；下行接入（上级或根拨下级）取根下发的该下级成员证书/对等记录中的 `x25519Pub`。
+   - **监听方（responder）**不在握手前假定单一对端公钥，而是通过 Noise IK Message 1 解密并验证拨号方对静态公钥 `rs` 的持有性，握手完成后将认证得到的 `rs` 与本次 Noise 会话的握手哈希 `h` 交给上层 `node/hello` / `node/join` 校验（无需也不允许 X25519 签名挑战）。
+2. **握手后双向 `node/hello` 与按边角色对称校验（通道绑定 + 撤销校验）：**
+   - Noise 握手完成后，双方在加密通道内各自发送一次 `node/hello`：内容包括协议版本、`machineId`、本边声明的树角色（`parent` 或 `child`）、本地 `revocationVersion`、本次 Noise 会话的握手哈希 `h`（显式 channel binding），以及身份凭证（非根节点出示根签发成员证书；根出示第 6 节的根自签身份证明）。
+   - 双方按**声明的边角色**对称校验（无论谁拨号、谁监听；若双方声明同一角色直接拒绝）：
+     - **通道绑定与私钥持有性（双方必检）：** `node/hello.handshakeHash` 必须等于本端 Noise 会话握手哈希 `h`；对方身份凭证中的 X25519 公钥必须等于本端 Noise 会话认证得到的对端静态公钥 `rs`。因攻击者没有 `rs` 私钥且无法在其他会话伪造相同 `h` 与 AEAD 会话密钥，将 `node/hello` 或证书转发到其他连接必然校验失败。
+     - **扮演 `child` 的一端核验声称 `parent` 的对端：** 若对端是根，用本地固定的根 Ed25519 公钥验签其根自签身份证明，并确认自身成员证书中的 `parentId` / `parentX25519Pub` 指向该根；若对端是中间节点，验签其根签发成员证书（未过期、未在本地持久化撤销清单中），并核对对端证书中的 `machineId` / `x25519Pub` 等于**自身成员证书**中绑定的 `parentId` / `parentX25519Pub`（因此在下行接入由下级监听、中间节点或根拨号时同样成立，不会误用对端证书的父节点字段）。
+     - **扮演 `parent` 的一端（含根）核验声称 `child` 的对端：** 验签对端根签发成员证书，确认未过期、**未在本地持久化撤销清单中**，且对端证书中的 `parentId` / `parentX25519Pub` 等于自身的 `machineId` / `x25519Pub`。
 
 | 帧 | 方向 | 内容 |
 |---|---|---|
-| `node/hello` | 双向（各自发送一次） | 协议版本、机器 ID、成员证书或根自签身份证明、Noise 握手哈希（channel binding）、声明的连接角色；双方互验根签名证书链、邻居公钥/上级绑定与 prologue 一致性 |
-| `node/register` | 下级 → 上级 | 子树的路由 ID、在线状态，以及加密给根的子树摘要 |
+| `node/join` / `node/join_ack` | 新节点 ↔ 授权上级（经树转发至根） | 首次入网引导：新节点提交根签名邀请、`machineId`、X25519 公钥与 Noise 握手哈希 `h`（上级核验邀请与 `rs`/`h` 后转交根）；根校验一次性 `inviteId` 后签发首张成员证书并返回 |
+| `node/hello` | 双向（各自发送一次） | 协议版本、`machineId`、声明的边角色（`parent` / `child`）、本地 `revocationVersion`、Noise 握手哈希 `h`（channel binding）、成员证书或根自签身份证明；双方互验根签名、未过期、未撤销、凭证公钥 `=== Noise rs`、握手哈希 `=== h` 与边角色父子绑定 |
+| `node/register` | 下级 → 上级 | 子树的路由 ID、在线状态、加密给根的子树摘要，以及与上游对齐撤销版本所需的 `revocationVersion` |
+| `node/cert_renew` | 节点 ↔ 根（经树转发） | 证书到期前续期或重挂新上级时，根签发更高 `certSeq` 新成员证书的请求与回执 |
 | `node/heartbeat` / `node/heartbeat_ack` | 双向 | 心跳 |
 | `route/frame` | 沿路径转发 | 外层是 `{ path, seq }`，内层是端到端加密的 RPC，复用现有 `RpcClient` |
 | `tunnel/offer` / `tunnel/answer` | 根 ↔ 目标 | 直连候选地址和一次性票据 |
-| `node/revoke` | 根 → 子树 | 带根签名的撤销通知 |
+| `node/revoke` | 根 → 子树 | 带根签名和单调 `revocationVersion` 的撤销记录（各节点持久化落盘，离线重连后按版本补齐增量） |
 
 ### 10. 统一终端
 
 - 只有根上的终端会把整棵树展示成"机器 → Bot / 群"；节点上的终端只显示本机。
-- 客户端加 `HostRegistry`，每台机器对应一种传输（本地走回环地址，远程走树链路）。选中远程机器后，统一终端必须把**所有浏览器同源请求**按目标机器转发到该机器对应的传输，而不只是改 `api.js` 的导出：除了 SSE 流通道（`api/bot/feed`、`api/bot/session`）和 Bot 视图的 `POST api/bot`，还必须覆盖 `upload.js` 直接用 XHR 发出的 `POST api/bot/upload`、预览/下载使用的相对路径 `GET/HEAD api/bot/workspace-media`，以及画布同源地址 `/api/bot-canvas/`（`side-app.js` / `canvas-app.js` 都按目标宿主 origin 生成）。把这些同源通道统一抽成按当前选中机器路由的传输接口；`mobile/` 已经在用同一批接口走远程链路。
+- 客户端加 `HostRegistry`，每台机器对应一种传输（本地走回环地址，远程走树链路）。选中远程机器后，统一终端必须区分 **JS 发起的同源通道** 与 **浏览器原生加载资源**，分别完成按目标机器的路由：
+  - **JS 同源通道（走 `HostRegistry` 传输接口）：** 覆盖 Bot 视图的 `POST api/bot`、SSE 流通道（`api/bot/feed`、`api/bot/session`）以及 `upload.js` 直接用 XHR 发出的 `POST api/bot/upload`，统一抽成按当前选中机器路由的传输接口（`mobile/` 已经在用同一批接口走远程链路）。
+  - **浏览器原生加载资源（走根宿主本地隔离代理）：** 现有 `ds-bot/src/host/side-app.js` 的 `frameUrl` 用宿主自身 `webServer.getOrigin()` 拼绝对地址（包装层 HTML 的内层 `<iframe src>` 与 `frame-src` CSP 也绑定到请求 origin），而 `ds-bot/src/client/canvas-app.js` 的 `frameSrc()` 会把异 origin 且 hostname 属于回环地址的 `/api/bot-canvas/` 改写成相对当前页面 origin 的路径；同时 `workspace-panel.js` / `file-preview.js` 的 `<img>`/`<video>`/`<audio>` `src` 与下载链接使用相对路径 `api/bot/workspace-media?token=...`。远程 `serve` 宿主默认绑定 `127.0.0.1`，这些浏览器原生加载不能靠 JS 传输接口拦截，若直接按相对路径解析会误打到根宿主本机。因此根宿主需要提供按目标机器隔离的本机代理路由（例如 `/api/tree-proxy/<hostPath>/...`），经树链路转发目标机器的 `/api/bot-canvas/` 与 `api/bot/workspace-media` 响应，并在代理层重写画布包装页的内层 iframe `src` 与 `frame-src` CSP 到根代理对应路径（保持 `sandbox="allow-scripts"` 无同源权限隔离），确保 `canvas-app.js` 与媒体预览/下载在远程机器上安全工作。
 - Bot 和群的 ID 写成 `<hostPath>:<id>`。侧栏顶层按机器分组，显示在线状态，以及当前走直连还是中继。
 - CLI：`ds-bot tree invite|join|list|remove|leave`，操作命令加 `--host <path>` 指定目标机器（`ds-bot serve` 只服务本机宿主，不接受 `--host <path>`）。
 
