@@ -199,4 +199,16 @@ test('migrated screens and modals use shared safe-area primitives without hardco
   const manage = read('../screens/manage.tsx')
   assert.match(manage, /<Screen title=\{t\('Browser'\)\} edges=\{\['top', 'left', 'right'\]\}>/)
   assert.match(manage, /paddingBottom:\s*14 \+ insets\.bottom/)
+
+  // Only a single ThemeContext-driven useAndroidSystemBars call should exist in App.tsx
+  // so toggling dark mode with a custom team theme cannot be overwritten by a parent root effect.
+  const app = read('../../App.tsx')
+  const barCalls = app.match(/useAndroidSystemBars\(/g) ?? []
+  assert.equal(barCalls.length, 1)
+  assert.match(app, /function AndroidSystemBarsSync\(\)/)
+
+  // SafeModalProps should be discriminated by variant so fullscreen-only props
+  // are not accepted on sheet/card/custom variants.
+  const safeArea = read('./safe-area.tsx')
+  assert.match(safeArea, /export type SafeModalProps =/)
 })

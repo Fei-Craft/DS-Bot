@@ -72,73 +72,68 @@ export function SafeScreen({
   )
 }
 
-export interface SafeModalProps extends Omit<ModalProps, 'children'> {
+interface SafeModalBaseProps extends Omit<ModalProps, 'children'> {
   children: React.ReactNode
-  variant?: SafeModalVariant
-  backdropColor?: string
-  backdropStyle?: StyleProp<ViewStyle>
-  contentStyle?: StyleProp<ViewStyle>
-  backgroundColor?: string
-  basePadding?: number
-  bottomOffset?: number
-  includeBottom?: boolean
-  dismissLabel?: string
 }
+
+export type SafeModalProps =
+  | (SafeModalBaseProps & {
+      variant?: 'custom'
+    })
+  | (SafeModalBaseProps & {
+      variant: 'fullscreen'
+      contentStyle?: StyleProp<ViewStyle>
+      backgroundColor?: string
+      includeBottom?: boolean
+    })
+  | (SafeModalBaseProps & {
+      variant: 'sheet'
+      backdropColor?: string
+      backdropStyle?: StyleProp<ViewStyle>
+      bottomOffset?: number
+      dismissLabel?: string
+    })
+  | (SafeModalBaseProps & {
+      variant: 'card'
+      backdropColor?: string
+      backdropStyle?: StyleProp<ViewStyle>
+      basePadding?: number
+      dismissLabel?: string
+    })
 
 // Shared edge-to-edge modal primitive: enables translucent system bars on
 // Android so dimmed backdrops and full-screen modals extend behind the status
 // and navigation bars while keeping interactive content inside safe areas.
-export function SafeModal({
-  children,
-  variant = 'custom',
-  backdropColor,
-  backdropStyle,
-  contentStyle,
-  backgroundColor,
-  basePadding,
-  bottomOffset,
-  includeBottom = false,
-  dismissLabel,
-  transparent,
-  statusBarTranslucent,
-  navigationBarTranslucent,
-  presentationStyle,
-  onRequestClose,
-  ...rest
-}: SafeModalProps) {
+export function SafeModal(props: SafeModalProps) {
   const { p } = useTheme()
   const insets = useSafeAreaInsets()
   const androidBars = modalTranslucentProps(Platform.OS)
-  const resolvedTransparent = transparent ?? (variant === 'sheet' || variant === 'card')
-  const resolvedStatusBarTranslucent = statusBarTranslucent ?? androidBars.statusBarTranslucent
-  const resolvedNavBarTranslucent = navigationBarTranslucent ?? androidBars.navigationBarTranslucent
+  const variant = props.variant ?? 'custom'
+  const resolvedTransparent = props.transparent ?? (variant === 'sheet' || variant === 'card')
+  const resolvedStatusBarTranslucent = props.statusBarTranslucent ?? androidBars.statusBarTranslucent
+  const resolvedNavBarTranslucent = props.navigationBarTranslucent ?? androidBars.navigationBarTranslucent
 
-  if (variant === 'custom') {
-    return (
-      <Modal
-        {...rest}
-        transparent={resolvedTransparent}
-        presentationStyle={presentationStyle}
-        statusBarTranslucent={resolvedStatusBarTranslucent}
-        navigationBarTranslucent={resolvedNavBarTranslucent}
-        onRequestClose={onRequestClose}
-      >
-        {children}
-      </Modal>
-    )
-  }
-
-  const padding = resolveModalInsetPadding({
-    insets,
-    variant,
-    platform: Platform.OS,
-    presentationStyle,
-    basePadding,
-    bottomOffset,
-    includeBottom,
-  })
-
-  if (variant === 'fullscreen') {
+  if (props.variant === 'fullscreen') {
+    const {
+      children,
+      variant: _variant,
+      contentStyle,
+      backgroundColor,
+      includeBottom = false,
+      transparent: _transparent,
+      statusBarTranslucent: _statusBarTranslucent,
+      navigationBarTranslucent: _navigationBarTranslucent,
+      presentationStyle,
+      onRequestClose,
+      ...rest
+    } = props
+    const padding = resolveModalInsetPadding({
+      insets,
+      variant: 'fullscreen',
+      platform: Platform.OS,
+      presentationStyle,
+      includeBottom,
+    })
     return (
       <Modal
         {...rest}
@@ -155,9 +150,102 @@ export function SafeModal({
     )
   }
 
-  const defaultScrim = variant === 'card' ? 'rgba(0,0,0,0.4)' : 'rgba(0,0,0,0.35)'
-  const containerLayout = variant === 'card' ? styles.cardBackdrop : styles.sheetBackdrop
+  if (props.variant === 'sheet') {
+    const {
+      children,
+      variant: _variant,
+      backdropColor,
+      backdropStyle,
+      bottomOffset,
+      dismissLabel,
+      transparent: _transparent,
+      statusBarTranslucent: _statusBarTranslucent,
+      navigationBarTranslucent: _navigationBarTranslucent,
+      presentationStyle,
+      onRequestClose,
+      ...rest
+    } = props
+    const padding = resolveModalInsetPadding({
+      insets,
+      variant: 'sheet',
+      platform: Platform.OS,
+      presentationStyle,
+      bottomOffset,
+    })
+    return (
+      <Modal
+        {...rest}
+        transparent={resolvedTransparent}
+        presentationStyle={presentationStyle}
+        statusBarTranslucent={resolvedStatusBarTranslucent}
+        navigationBarTranslucent={resolvedNavBarTranslucent}
+        onRequestClose={onRequestClose}
+      >
+        <View style={[styles.sheetBackdrop, { backgroundColor: backdropColor ?? 'rgba(0,0,0,0.35)' }, padding, backdropStyle]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={onRequestClose as (() => void) | undefined}
+            accessibilityLabel={dismissLabel ?? t('Close')}
+          />
+          {children}
+        </View>
+      </Modal>
+    )
+  }
 
+  if (props.variant === 'card') {
+    const {
+      children,
+      variant: _variant,
+      backdropColor,
+      backdropStyle,
+      basePadding,
+      dismissLabel,
+      transparent: _transparent,
+      statusBarTranslucent: _statusBarTranslucent,
+      navigationBarTranslucent: _navigationBarTranslucent,
+      presentationStyle,
+      onRequestClose,
+      ...rest
+    } = props
+    const padding = resolveModalInsetPadding({
+      insets,
+      variant: 'card',
+      platform: Platform.OS,
+      presentationStyle,
+      basePadding,
+    })
+    return (
+      <Modal
+        {...rest}
+        transparent={resolvedTransparent}
+        presentationStyle={presentationStyle}
+        statusBarTranslucent={resolvedStatusBarTranslucent}
+        navigationBarTranslucent={resolvedNavBarTranslucent}
+        onRequestClose={onRequestClose}
+      >
+        <View style={[styles.cardBackdrop, { backgroundColor: backdropColor ?? 'rgba(0,0,0,0.4)' }, padding, backdropStyle]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={onRequestClose as (() => void) | undefined}
+            accessibilityLabel={dismissLabel ?? t('Close')}
+          />
+          {children}
+        </View>
+      </Modal>
+    )
+  }
+
+  const {
+    children,
+    variant: _variant,
+    transparent: _transparent,
+    statusBarTranslucent: _statusBarTranslucent,
+    navigationBarTranslucent: _navigationBarTranslucent,
+    presentationStyle,
+    onRequestClose,
+    ...rest
+  } = props
   return (
     <Modal
       {...rest}
@@ -167,14 +255,7 @@ export function SafeModal({
       navigationBarTranslucent={resolvedNavBarTranslucent}
       onRequestClose={onRequestClose}
     >
-      <View style={[containerLayout, { backgroundColor: backdropColor ?? defaultScrim }, padding, backdropStyle]}>
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={onRequestClose as (() => void) | undefined}
-          accessibilityLabel={dismissLabel ?? t('Close')}
-        />
-        {children}
-      </View>
+      {children}
     </Modal>
   )
 }

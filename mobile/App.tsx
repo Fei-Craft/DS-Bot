@@ -60,6 +60,12 @@ function useLang(): string | undefined {
   return lang
 }
 
+function AndroidSystemBarsSync() {
+  const { dark, p } = useTheme()
+  useAndroidSystemBars(dark, p.main)
+  return null
+}
+
 function ThemeProvider({ children }: { children: React.ReactNode }) {
   const dark = useDark()
   const { team } = useTeam()
@@ -72,7 +78,12 @@ function ThemeProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [dark, theme, accent, themesKey],
   )
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+  return (
+    <ThemeContext.Provider value={value}>
+      <AndroidSystemBarsSync />
+      {children}
+    </ThemeContext.Provider>
+  )
 }
 
 // The navigator lives inside the palette provider so its container theme can
@@ -95,7 +106,6 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
   // The marks move at the computer's motion levels (Settings → Appearance there), set
   // before the marks below are made (their effects run after this one).
   useLayoutEffect(() => { avatarClock.setPrefs(team?.prefs) }, [team?.prefs])
-  useAndroidSystemBars(dark, value.p.main)
   const navTheme = useMemo(() => ({
     dark,
     colors: {
@@ -110,6 +120,7 @@ function ThemedShell({ lang, openLink, onOpenLinkHandled }: { lang?: string; ope
   }), [dark, value])
   return (
     <ThemeContext.Provider value={value}>
+      <AndroidSystemBarsSync />
       <NavigationContainer key={lang} theme={navTheme} initialState={navState.current} onStateChange={state => { navState.current = state }}>
         <ErrorBoundary>
           <ShellB openLink={openLink} onOpenLinkHandled={onOpenLinkHandled} />
@@ -297,8 +308,8 @@ function Boot({ lang }: { lang?: string }) {
   if (DEMO && lang !== undefined && seenReady) {
     return <ComputersCtx.Provider value={actions}><DemoProvider><ThemedShell lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} /></DemoProvider></ComputersCtx.Provider>
   }
-  if (bootError !== null) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><Text style={{ color: p.danger }}>{bootError}</Text></View>
-  if (identity === null || computer === undefined || lang === undefined || !seenReady) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><ActivityIndicator color={p.accent} /></View>
+  if (bootError !== null) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><AndroidSystemBarsSync /><Text style={{ color: p.danger }}>{bootError}</Text></View>
+  if (identity === null || computer === undefined || lang === undefined || !seenReady) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: p.main }}><AndroidSystemBarsSync /><ActivityIndicator color={p.accent} /></View>
   if (computer === null || adding) return <ThemeProvider><Pair identity={identity} offer={offer} onPaired={paired} onCancel={computer !== null ? () => { setAdding(false); setOffer(null) } : undefined} /></ThemeProvider>
   return <ComputersCtx.Provider value={actions}><Linked computer={computer} identity={identity} lang={lang} openLink={openLink} onOpenLinkHandled={clearOpenLink} /></ComputersCtx.Provider>
 }
@@ -307,7 +318,6 @@ export default function App() {
   const dark = useDark()
   const lang = useLang()
   const rootTheme = useMemo(() => ({ dark, p: palette(dark) }), [dark])
-  useAndroidSystemBars(dark, rootTheme.p.main)
   return (
     // A touch anywhere keeps the marks awake (avatar/clock.ts rests them after a while).
     <GestureHandlerRootView style={{ flex: 1 }} onTouchStart={noteInput}>
