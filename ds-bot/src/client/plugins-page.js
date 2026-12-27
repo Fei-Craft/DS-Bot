@@ -5,7 +5,7 @@
 // color with a light sweep (matching Connectors) when activated or enabled.
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FolderMenu } from './folder-menu.js'
-import { StatusAlert } from './ui/controls.js'
+import { SelectMenu, StatusAlert } from './ui/controls.js'
 import { DeepViewActions } from './ui/deep-view-blocks.js'
 import { Switch } from './bot-settings.js'
 import { writeClipboard } from './dsh-primitives.js'
@@ -583,12 +583,23 @@ function managedConflictText(conflict) {
   }
 }
 
-function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
-  const { preview, error, managedSource, migrationCandidate } = result
+function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, Section, Row }) {
+  const { preview, error, managedSource, migrationCandidate, migrationCandidates } = result
+  const candidates = useMemo(() => (
+    Array.isArray(migrationCandidates) && migrationCandidates.length > 0
+      ? migrationCandidates
+      : (migrationCandidate ? [migrationCandidate] : [])
+  ), [migrationCandidate, migrationCandidates])
+  const defaultSourceId = migrationCandidate?.sourceId ?? candidates[0]?.sourceId ?? ''
+  const [selectedSourceId, setSelectedSourceId] = useState(defaultSourceId)
+  useEffect(() => { setSelectedSourceId(defaultSourceId) }, [defaultSourceId])
+  const chosenCandidate = candidates.find(item => item.sourceId === selectedSourceId) ?? migrationCandidate ?? candidates[0] ?? null
   const back = () => { if (!busy) onBack() }
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
-  const migrating = Boolean(migrationCandidate && !managedSource)
-  const allowSeparate = migrating && migrationCandidate.canInstallSeparately === true
+  const migrating = Boolean(chosenCandidate && !managedSource)
+  const allowSeparate = migrating && chosenCandidate.canInstallSeparately === true
+  const migrateBusy = busy && busyMode !== 'separate'
+  const separateBusy = busy && busyMode === 'separate'
   return h(Subview, {
     title: t('Preview local plugin'), onBack: back, backDisabled: busy,
     end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: back }, t('Cancel')),
@@ -596,9 +607,17 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
   error ? h(StatusAlert, { error }) : !preview ? h('p', { role: 'status' }, t('Loading…')) : [
     h(Section, { key: 'plugin', title: preview.version ? t('Version {version}', { version: preview.version }) : t('Preview') },
       field(t('Source'), preview.sourceCandidate),
-      migrating && migrationCandidate.sourcePath
-        ? field(t('Existing source'), migrationCandidate.sourcePath)
-        : null,
+      migrating && candidates.length > 1
+        ? h(Row, { label: t('Existing source') }, h(SelectMenu, {
+          'aria-label': t('Existing source'),
+          value: chosenCandidate.sourceId,
+          disabled: busy,
+          options: candidates.map(item => ({ value: item.sourceId, label: item.sourcePath || item.sourceId })),
+          onChange: setSelectedSourceId,
+        }))
+        : (migrating && chosenCandidate.sourcePath
+          ? field(t('Existing source'), chosenCandidate.sourcePath)
+          : null),
       field(t('Plugin name'), preview.name),
       field(t('Schema version'), preview.schemaVersion),
       field(t('Fingerprint'), preview.fingerprint)),
@@ -620,13 +639,17 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
         : t('Installation grants no permissions and runs no code.'),
       actions: [
         ...(allowSeparate ? [{
-          disabled: busy,
-          onClick: () => onInstall(false),
-          label: t('Install as separate copy'),
+          busy: separateBusy,
+          disabled: busy && !separateBusy,
+          onClick: () => onInstall(false, null),
+          label: separateBusy ? t('Installing…') : t('Install as separate copy'),
         }] : []),
         {
-          variant: 'primary', busy, onClick: () => onInstall(migrating),
-          label: busy
+          variant: 'primary',
+          busy: migrateBusy,
+          disabled: busy && !migrateBusy,
+          onClick: () => onInstall(migrating, chosenCandidate),
+          label: migrateBusy
             ? t('Installing…')
             : migrating
               ? t('Confirm source migration')
@@ -668,6 +691,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     folders: actions.folders, folderList: actions.folderList, folderPick: actions.folderPick,
   }), [actions.folders, actions.folderList, actions.folderPick])
   const [result, setResult] = useState(null)
+  const [installMode, setInstallMode] = useState(null)
   const installAttempt = useRef(null)
   useEffect(() => () => { installAttempt.current = null }, [])
   const showError = error => ({ error: pluginErrorText(error?.message || error) || t('Failed to load') })
@@ -682,28 +706,33 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     }
   }
   if (result) return h(LocalPluginPreview, {
-    result, busy, Section, Row,
+    result, busy, busyMode: busy ? installMode : null, Section, Row,
     onBack: () => {
       if (installAttempt.current) return
       setResult(null)
     },
-    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async migrate => {
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async (migrate, chosenCandidate) => {
       if (disabled || installAttempt.current) return
       const { sourceCandidate, fingerprint } = result.preview
-      const source = result.managedSource ?? (migrate ? result.migrationCandidate : null)
+      const targetMigration = chosenCandidate ?? result.migrationCandidate
+      const source = result.managedSource ?? (migrate ? targetMigration : null)
       const attempt = {}
       installAttempt.current = attempt
+      setInstallMode(migrate ? 'migrate' : 'separate')
       const isCurrent = () => installAttempt.current === attempt
       try {
         await onInstallManaged({
           path: sourceCandidate, fingerprint,
           ...(source ? { sourceId: source.sourceId, expectedGeneration: source.generation } : {}),
-          ...(!result.managedSource && migrate && result.migrationCandidate ? { confirmMigration: true } : {}),
+          ...(!result.managedSource && migrate && targetMigration ? { confirmMigration: true } : {}),
         }, isCurrent)
       } catch (error) {
         setResult(current => current === result ? showError(error) : current)
       } finally {
-        if (isCurrent()) installAttempt.current = null
+        if (isCurrent()) {
+          installAttempt.current = null
+          setInstallMode(null)
+        }
       }
     } : null,
   })

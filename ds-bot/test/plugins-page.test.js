@@ -17,7 +17,7 @@ async function loadBundle(contents) {
     plugins: [{
       name: 'mock-folder-picker',
       setup(builder) {
-        builder.onResolve({ filter: /^\.\/folder-menu\.js$/ }, args => ({ path: args.path, external: true }))
+        builder.onResolve({ filter: /^\.\.?\/(folder-menu|select-menu)\.js$/ }, args => ({ path: args.path, external: true }))
       },
     }],
     external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
@@ -80,7 +80,9 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
       if (!states.has(k)) states.set(k, { current: init })
       return states.get(k)
     },
+    useId() { return slot() },
     useLayoutEffect(fn, deps) { return React.useEffect(fn, deps) },
+    createPortal(node) { return node },
   }
 
   function render(node, prefix = 'r') {
@@ -111,6 +113,11 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
       FolderMenu: ({ pickerLabel, disabled, onPick }) => React.createElement('button', {
         disabled, onClick: () => onPick('/selected'),
       }, pickerLabel),
+    }
+    if (id.endsWith('/select-menu.js')) return {
+      SelectMenu: ({ value, options = [], onChange, disabled, 'aria-label': ariaLabel }) => React.createElement('select', {
+        'aria-label': ariaLabel, value, disabled, onChange: e => onChange?.(e.target.value),
+      }, options.map(opt => React.createElement('option', { key: opt.value, value: opt.value }, opt.label))),
     }
     return React
   })
@@ -324,9 +331,10 @@ test('managed preview with migrationCandidate shows existing source and requires
   }])
 })
 
-test('managed preview with non-colliding migrationCandidate offers separate installation alongside explicit migration', async () => {
+test('managed preview with non-colliding or multiple same-name candidates scopes busy state and supports choosing a source to migrate', async () => {
   const requests = []
   for (const label of ['Install as separate copy', 'Confirm source migration']) {
+    let finishInstall
     const { draw } = mountPluginsPage({ actions: {
       pluginsPreview: async () => ({
         preview: {
@@ -337,9 +345,9 @@ test('managed preview with non-colliding migrationCandidate offers separate inst
           sourceId: 'local-tools', generation: 2, packageId: 'toolkit', sourcePath: '/original-kit', canInstallSeparately: true,
         },
       }),
-      pluginsInstallManaged: async body => {
+      pluginsInstallManaged: body => {
         requests.push(body)
-        return { managed: [] }
+        return new Promise(resolve => { finishInstall = () => resolve({ managed: [] }) })
       },
     } })
     const button = name => findAll(draw(), n => n.type === 'button' && textOf(n) === name)[0]
@@ -349,12 +357,55 @@ test('managed preview with non-colliding migrationCandidate offers separate inst
     await button('Choose a folder…').props.onClick()
     assert.ok(button('Confirm source migration'))
     assert.ok(button('Install as separate copy'))
-    await button(label).props.onClick()
+    const pending = button(label).props.onClick()
+    const busyButtons = findAll(draw(), n => n.props?.className?.split(' ').includes('bt-q-foot'))
+      .flatMap(row => findAll(row, n => n.type === 'button').map(textOf))
+    assert.deepEqual(
+      busyButtons,
+      label === 'Install as separate copy'
+        ? ['Installing…', 'Confirm source migration']
+        : ['Install as separate copy', 'Installing…'],
+    )
+    finishInstall()
+    await pending
   }
   assert.deepEqual(requests, [
     { path: '/second-kit', fingerprint: 'def' },
     { path: '/second-kit', fingerprint: 'def', sourceId: 'local-tools', expectedGeneration: 2, confirmMigration: true },
   ])
+
+  // Multiple same-name candidates let the user pick which existing source to migrate.
+  const multiRequests = []
+  const multi = mountPluginsPage({ actions: {
+    pluginsPreview: async () => ({
+      preview: {
+        sourceCandidate: '/relocated-a', fingerprint: 'rel', name: 'toolkit', schemaVersion: '1.0.0',
+        components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+      },
+      migrationCandidate: { sourceId: 'src-a', generation: 4, packageId: 'toolkit', sourcePath: '/old-a', canInstallSeparately: false },
+      migrationCandidates: [
+        { sourceId: 'src-a', generation: 4, packageId: 'toolkit', sourcePath: '/old-a', canInstallSeparately: false },
+        { sourceId: 'src-b', generation: 1, packageId: 'toolkit', sourcePath: '/old-b', canInstallSeparately: false },
+      ],
+    }),
+    pluginsInstallManaged: async body => { multiRequests.push(body); return { managed: [] } },
+  } })
+  const multiBtn = name => findAll(multi.draw(), n => n.type === 'button' && textOf(n) === name)[0]
+  multi.draw()
+  await flush()
+  multiBtn('Custom').props.onClick()
+  await multiBtn('Choose a folder…').props.onClick()
+  const sourceSelect = findAll(multi.draw(), n => n.type === 'select' && n.props?.['aria-label'] === 'Existing source')[0]
+  assert.ok(sourceSelect)
+  assert.equal(sourceSelect.props.value, 'src-a')
+  assert.equal(multiBtn('Install as separate copy'), undefined)
+  // User can switch the target existing source before confirming migration.
+  sourceSelect.props.onChange({ target: { value: 'src-b' } })
+  assert.equal(findAll(multi.draw(), n => n.type === 'select' && n.props?.['aria-label'] === 'Existing source')[0].props.value, 'src-b')
+  await multiBtn('Confirm source migration').props.onClick()
+  assert.deepEqual(multiRequests, [{
+    path: '/relocated-a', fingerprint: 'rel', sourceId: 'src-b', expectedGeneration: 1, confirmMigration: true,
+  }])
 })
 
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {

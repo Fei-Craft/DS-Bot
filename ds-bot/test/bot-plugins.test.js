@@ -132,7 +132,7 @@ test('managed install is local, lease-bound and separate from native consent and
     $schema: schemas + 'mcp.schema.json',
     mcpServers: {
       'dsbp-legacy': { type: 'stdio', command: 'never-start' },
-      'dsbp-custom': { type: 'stdio', command: 'never-start' },
+      'dsbp-broken': { type: 'stdio', command: 'never-start' },
       existing: { type: 'stdio', command: 'never-start' },
       fresh: { type: 'stdio', command: 'never-start' },
     },
@@ -165,16 +165,18 @@ test('managed install is local, lease-bound and separate from native consent and
     t.mock.method(globalThis, 'fetch', forbidden)]
   rt.state.plugins.custom['mcp:corrupt-null'] = null
   rt.state.plugins.snapshots['mcp:corrupt-scalar'] = 'bad'
+  const beforeRev = rt.pluginsSummary().managedRevision
   const result = await call(endpoint, payload)
   delete rt.state.plugins.custom['mcp:corrupt-null']
   delete rt.state.plugins.snapshots['mcp:corrupt-scalar']
   delete rt.state.plugins.custom['mcp:broken']
   assert.equal(result.ok, true, result.error?.message)
+  assert.equal(rt.pluginsSummary().managedRevision, beforeRev + 1)
   for (const guard of guards) assert.equal(guard.mock.callCount(), 0)
   t.mock.restoreAll()
   const [record] = result.value.managed
   assert.deepEqual(record.components.find(c => c.id === 'dsbp-legacy').conflict, { kind: 'plugin', owner: 'mcp:legacy' })
-  assert.deepEqual(record.components.find(c => c.id === 'dsbp-custom').conflict, { kind: 'plugin', owner: 'mcp:broken' })
+  assert.deepEqual(record.components.find(c => c.id === 'dsbp-broken').conflict, { kind: 'plugin', owner: 'mcp:broken' })
   assert.equal(record.packageId, 'sample')
   assert.deepEqual(record.components.find(c => c.id === 'existing').conflict, { kind: 'manual' })
   assert.ok(!record.components.find(c => c.id === 'fresh').conflict)
@@ -214,6 +216,8 @@ test('managed install is local, lease-bound and separate from native consent and
   const degradedPreview = await call('plugins-preview', { path })
   assert.equal(degradedPreview.ok, true, degradedPreview.error?.message)
   assert.equal(degradedPreview.value.managedSource, undefined)
+  assert.equal(degradedPreview.value.registryError, true)
+  assert.ok(degradedPreview.value.preview.diagnostics.includes('Could not read the managed plugin registry'))
   assert.equal((await call(endpoint, payload)).ok, false)
   assert.equal(readFileSync(index, 'utf8'), '{broken')
 })
@@ -296,6 +300,29 @@ test('managed install endpoint binds updates, repairs and migrations to the prev
   assert.ok(separateRec)
   assert.equal(separateRec.components[0].id, 'review')
   assert.equal(separateRec.components[0].conflict, null)
+
+  // Moving the original folder after a second same-name copy is installed still exposes
+  // all migration candidates and selects the colliding source so relocation succeeds cleanly.
+  const relocated = join(root, 'moved-again')
+  mkdirSync(join(relocated, 'skills', 'notes'), { recursive: true })
+  writeManifest(relocated, '2')
+  writeFileSync(join(relocated, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
+  const relocatedPreview = await preview(relocated)
+  assert.equal(relocatedPreview.migrationCandidates.length, 2)
+  assert.deepEqual(relocatedPreview.migrationCandidate, {
+    sourceId: first.sourceId, generation: 4, packageId: 'sample', sourcePath: moved, canInstallSeparately: false,
+  })
+  const relocatedRes = await install({
+    path: relocated,
+    fingerprint: relocatedPreview.preview.fingerprint,
+    sourceId: relocatedPreview.migrationCandidate.sourceId,
+    expectedGeneration: relocatedPreview.migrationCandidate.generation,
+    confirmMigration: true,
+  })
+  assert.equal(relocatedRes.ok, true, relocatedRes.error?.message)
+  assert.equal(relocatedRes.value.managed.length, 2)
+  assert.equal(relocatedRes.value.managed.find(r => r.sourceId === first.sourceId).generation, 5)
+  assert.deepEqual((await preview(relocated)).managedSource, { sourceId: first.sourceId, generation: 5 })
 
   const duplicate = (await install({ path, fingerprint: update.fingerprint })).value.managed.find(record => record.sourceId !== first.sourceId && record.sourceId !== separateRec.sourceId)
   assert.deepEqual(duplicate.components[0].conflict, { kind: 'managed', owner: 'sample', component: 'notes' })

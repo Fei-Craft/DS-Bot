@@ -560,11 +560,11 @@ export function install(rt) {
           for (const [key, entry] of pairs) {
             if (!entry || typeof entry !== 'object') continue
             if (entry.install?.mcp ?? entry.mcp) {
-              const serverName = mcpServerNameOf(entry.id)
               const ownerId = typeof entry.id === 'string' && entry.id.trim()
                 ? entry.id.trim()
-                : (keyed && typeof key === 'string' && key.trim() ? key.trim() : serverName)
-              names.push({ type: 'mcp', id: serverName, owner: 'plugin:' + ownerId })
+                : (keyed && typeof key === 'string' && key.trim() ? key.trim() : '')
+              const serverName = mcpServerNameOf(ownerId || entry.id)
+              names.push({ type: 'mcp', id: serverName, owner: 'plugin:' + (ownerId || serverName) })
             }
           }
         }
@@ -650,6 +650,8 @@ export function install(rt) {
     return changed
   }
 
+  let managedChangeSeq = 0
+  let lastRecoveredManagedLease = null
   const bumpPlugins = () => rt.bumpLive?.('plugins')
   let ruleRevision = 0
   let cachedBaseRules = null
@@ -5333,6 +5335,15 @@ function oversizedConsentMessage(hashError) {
       try {
         const [, snapshot] = await Promise.all([refreshBundles(), hydrateCatalog(), killListStore.load()])
         if (await abortPassIfReadOnly()) return
+        // Clean up any crash-orphaned managed plugin snapshots once per writable lease.
+        const managedLease = rt.teamWriteLease?.()
+        if (managedLease && managedLease !== lastRecoveredManagedLease) {
+          lastRecoveredManagedLease = managedLease
+          await managedStore(managedLease).recover().catch(error => {
+            rt.warn?.('ds-bot: could not recover the managed plugin registry: %s', error?.message ?? error)
+          })
+          if (await abortPassIfReadOnly()) return
+        }
         // Kill state lands before any activation gate evaluates, inside the same pass —
         // record both the kill-list generation and the installed catalog-inputs signature
         // so later view reads know whether newer kills or catalog changes need reconcile.
@@ -6315,6 +6326,7 @@ function oversizedConsentMessage(hashError) {
     return {
       managerAvailable: pluginManager() !== null,
       installedCount,
+      managedRevision: managedChangeSeq,
       pendingRestart: pendingRestartPackages.size > 0 || pendingRestartEntriesMapFor().size > 0,
       slots: {
         browser: {
@@ -8638,9 +8650,11 @@ function oversizedConsentMessage(hashError) {
         }
         const store = managedStore(rt.teamWriteLease())
         const installed = await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration: confirmMigration === true }, signal)
+        managedChangeSeq += 1
+        bumpPlugins()
         const managed = await managedView().catch(() => {
           rt.warn?.('ds-bot: could not read the managed plugin registry after install')
-          return projectManagedRecords([installed])
+          return null
         })
         return {
           managed,
@@ -8653,20 +8667,36 @@ function oversizedConsentMessage(hashError) {
       case 'preview': {
         const previewPath = body && typeof body === 'object' && !Array.isArray(body) ? body.path : undefined
         const { canonicalSourcePath, ...preview } = await previewPluginDirectory(previewPath, signal)
-        const records = await managedStore().list().catch(() => {
+        let records
+        let registryError = false
+        try {
+          records = await managedStore().list()
+        } catch {
           rt.warn?.('ds-bot: could not read the managed plugin registry')
-          return []
-        })
+          records = []
+          registryError = true
+          preview.diagnostics = [...preview.diagnostics, 'Could not read the managed plugin registry']
+        }
         const existing = records.find(record => !relative(record.sourcePath, canonicalSourcePath))
         if (existing) return { preview, managedSource: { sourceId: existing.sourceId, generation: existing.generation } }
         const candidates = records.filter(record => record.packageId === preview.name)
-        if (candidates.length !== 1) return { preview }
-        const candidate = candidates[0]
-        const { sourceId, generation, packageId, sourcePath } = candidate
-        // Allow installing a same-name package as a separate copy when its components
-        // do not collide with the migration candidate's active or tombstoned names.
-        const canInstallSeparately = !hasManagedComponentCollision(preview, [candidate])
-        return { preview, migrationCandidate: { sourceId, generation, packageId, sourcePath, canInstallSeparately } }
+        if (!candidates.length) return registryError ? { preview, registryError: true } : { preview }
+        // Return all same-name candidates so moving a folder after installing a separate
+        // copy still offers explicit migration. Separate installation stays allowed when
+        // preview components do not collide with any same-name candidate's ownership.
+        const canInstallSeparately = !hasManagedComponentCollision(preview, candidates)
+        const migrationCandidates = candidates.map(({ sourceId, generation, packageId, sourcePath }) => ({
+          sourceId, generation, packageId, sourcePath, canInstallSeparately,
+        }))
+        const colliding = candidates.filter(candidate => hasManagedComponentCollision(preview, [candidate]))
+        const migrationCandidate = colliding.length === 1
+          ? migrationCandidates.find(item => item.sourceId === colliding[0].sourceId)
+          : (migrationCandidates.length === 1 ? migrationCandidates[0] : undefined)
+        return {
+          preview,
+          ...(migrationCandidate ? { migrationCandidate } : {}),
+          migrationCandidates,
+        }
       }
       case 'catalog-refresh':
         await rt.load()

@@ -107,9 +107,30 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).components,
       [{ type: 'skill', id: 'demo', dependencies: [] }], description)
   }
-  const inlineMeta = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: {author: Example}\n---\n')
-  assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': inlineMeta }).components,
-    [{ type: 'skill', id: 'demo', dependencies: [] }])
+  for (const meta of [
+    '{author: Example}',
+    '{ author: "Jane Doe", version: \'1.0\', note: "C# } ok" } # trailing comment',
+    '{url: https://example.org, tags: [a, b], nested: {k: v}}',
+    '{}',
+    '# block follows\n  author: Example',
+  ]) {
+    const inlineMeta = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + meta + '\n---\n')
+    assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': inlineMeta }).components,
+      [{ type: 'skill', id: 'demo', dependencies: [] }], meta)
+  }
+  for (const badMeta of [
+    '{author: Example',
+    '{author: Example}}',
+    '{author: Example} trailing',
+    'author: Example',
+    '{author: "unterminated}',
+    '{author: a: b}',
+    '{: Example}',
+  ]) {
+    const malformed = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + badMeta + '\n---\n')
+    assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': malformed }).diagnostics,
+      ['Skipped invalid skill (demo)', 'No usable components'], badMeta)
+  }
 })
 
 test('a mismatched MCP schema skips only MCP', () => {

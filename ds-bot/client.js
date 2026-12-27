@@ -101629,14 +101629,23 @@ function managedConflictText(conflict) {
       return conflict.owner ? t("This name is used by plugin {plugin}.", { plugin: conflict.owner }) : t("This name is used by another plugin.");
   }
 }
-function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2, Row: Row4 }) {
-  const { preview, error, managedSource, migrationCandidate } = result;
+function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, Section: Section2, Row: Row4 }) {
+  const { preview, error, managedSource, migrationCandidate, migrationCandidates } = result;
+  const candidates = (0, import_react99.useMemo)(() => Array.isArray(migrationCandidates) && migrationCandidates.length > 0 ? migrationCandidates : migrationCandidate ? [migrationCandidate] : [], [migrationCandidate, migrationCandidates]);
+  const defaultSourceId = migrationCandidate?.sourceId ?? candidates[0]?.sourceId ?? "";
+  const [selectedSourceId, setSelectedSourceId] = (0, import_react99.useState)(defaultSourceId);
+  (0, import_react99.useEffect)(() => {
+    setSelectedSourceId(defaultSourceId);
+  }, [defaultSourceId]);
+  const chosenCandidate = candidates.find((item) => item.sourceId === selectedSourceId) ?? migrationCandidate ?? candidates[0] ?? null;
   const back = () => {
     if (!busy) onBack();
   };
   const field = (label, value) => (0, import_react99.createElement)(Row4, { label }, (0, import_react99.createElement)("code", { className: "bt-plg-code" }, value));
-  const migrating = Boolean(migrationCandidate && !managedSource);
-  const allowSeparate = migrating && migrationCandidate.canInstallSeparately === true;
+  const migrating = Boolean(chosenCandidate && !managedSource);
+  const allowSeparate = migrating && chosenCandidate.canInstallSeparately === true;
+  const migrateBusy = busy && busyMode !== "separate";
+  const separateBusy = busy && busyMode === "separate";
   return (0, import_react99.createElement)(
     Subview3,
     {
@@ -101650,7 +101659,13 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
         Section2,
         { key: "plugin", title: preview.version ? t("Version {version}", { version: preview.version }) : t("Preview") },
         field(t("Source"), preview.sourceCandidate),
-        migrating && migrationCandidate.sourcePath ? field(t("Existing source"), migrationCandidate.sourcePath) : null,
+        migrating && candidates.length > 1 ? (0, import_react99.createElement)(Row4, { label: t("Existing source") }, (0, import_react99.createElement)(SelectMenu, {
+          "aria-label": t("Existing source"),
+          value: chosenCandidate.sourceId,
+          disabled: busy,
+          options: candidates.map((item) => ({ value: item.sourceId, label: item.sourcePath || item.sourceId })),
+          onChange: setSelectedSourceId
+        })) : migrating && chosenCandidate.sourcePath ? field(t("Existing source"), chosenCandidate.sourcePath) : null,
         field(t("Plugin name"), preview.name),
         field(t("Schema version"), preview.schemaVersion),
         field(t("Fingerprint"), preview.fingerprint)
@@ -101677,15 +101692,17 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
         start: migrating ? t("Migrating updates the saved source path and clears existing grants.") : t("Installation grants no permissions and runs no code."),
         actions: [
           ...allowSeparate ? [{
-            disabled: busy,
-            onClick: () => onInstall(false),
-            label: t("Install as separate copy")
+            busy: separateBusy,
+            disabled: busy && !separateBusy,
+            onClick: () => onInstall(false, null),
+            label: separateBusy ? t("Installing…") : t("Install as separate copy")
           }] : [],
           {
             variant: "primary",
-            busy,
-            onClick: () => onInstall(migrating),
-            label: busy ? t("Installing…") : migrating ? t("Confirm source migration") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
+            busy: migrateBusy,
+            disabled: busy && !migrateBusy,
+            onClick: () => onInstall(migrating, chosenCandidate),
+            label: migrateBusy ? t("Installing…") : migrating ? t("Confirm source migration") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
           }
         ]
       })
@@ -101724,6 +101741,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     folderPick: actions.folderPick
   }), [actions.folders, actions.folderList, actions.folderPick]);
   const [result, setResult] = (0, import_react99.useState)(null);
+  const [installMode, setInstallMode] = (0, import_react99.useState)(null);
   const installAttempt = (0, import_react99.useRef)(null);
   (0, import_react99.useEffect)(() => () => {
     installAttempt.current = null;
@@ -101742,30 +101760,36 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   if (result) return (0, import_react99.createElement)(LocalPluginPreview, {
     result,
     busy,
+    busyMode: busy ? installMode : null,
     Section: Section2,
     Row: Row4,
     onBack: () => {
       if (installAttempt.current) return;
       setResult(null);
     },
-    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async (migrate) => {
+    onInstall: !readOnly && view && actions.pluginsInstallManaged ? async (migrate, chosenCandidate) => {
       if (disabled || installAttempt.current) return;
       const { sourceCandidate, fingerprint } = result.preview;
-      const source = result.managedSource ?? (migrate ? result.migrationCandidate : null);
+      const targetMigration = chosenCandidate ?? result.migrationCandidate;
+      const source = result.managedSource ?? (migrate ? targetMigration : null);
       const attempt = {};
       installAttempt.current = attempt;
+      setInstallMode(migrate ? "migrate" : "separate");
       const isCurrent = () => installAttempt.current === attempt;
       try {
         await onInstallManaged({
           path: sourceCandidate,
           fingerprint,
           ...source ? { sourceId: source.sourceId, expectedGeneration: source.generation } : {},
-          ...!result.managedSource && migrate && result.migrationCandidate ? { confirmMigration: true } : {}
+          ...!result.managedSource && migrate && targetMigration ? { confirmMigration: true } : {}
         }, isCurrent);
       } catch (error) {
         setResult((current2) => current2 === result ? showError(error) : current2);
       } finally {
-        if (isCurrent()) installAttempt.current = null;
+        if (isCurrent()) {
+          installAttempt.current = null;
+          setInstallMode(null);
+        }
       }
     } : null
   });
