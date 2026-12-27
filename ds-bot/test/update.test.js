@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
-import { cleanVersion, defaultUpdateChannel, IN_PLACE_IDLE_TIMEOUT_MS, install, isEligiblePluginUpdate, newer, ROLLBACK_REPAIR_TIMEOUT_MS, sourceOf } from '../src/host/update.js'
+import { promisify } from 'node:util'
+import { cleanVersion, defaultUpdateChannel, fetchJson, IN_PLACE_IDLE_TIMEOUT_MS, install, isEligiblePluginUpdate, newer, ROLLBACK_REPAIR_TIMEOUT_MS, sourceOf } from '../src/host/update.js'
+import { selfSigned } from './fixtures/self-signed.mjs'
+import { clearProxyEnv, connectProxy, withProxyEnv } from './proxy-fixture.js'
+
+clearProxyEnv()
 
 const PKG = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const flush = async () => { for (let index = 0; index < 14; index += 1) await Promise.resolve() }
@@ -16,6 +24,228 @@ const settle = async (rt, tries = 200) => {
 }
 const realFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = realFetch })
+
+async function localServer(t, handler, tls) {
+  const server = tls ? createHttpsServer(tls, handler) : createServer(handler)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  return `${tls ? 'https' : 'http'}://127.0.0.1:${server.address().port}`
+}
+
+test('plugin update checks use the HTTP proxy on each request, bypass loopback, and honor wildcard NO_PROXY (#3548)', async t => {
+  const origin = await localServer(t, (_, res) => res.end('"direct"'))
+  const requests = []
+  const proxy = await localServer(t, (req, res) => {
+    requests.push([req.url, req.headers.accept, req.headers['user-agent']])
+    if (req.url === 'http://redirect.other.test/latest') {
+      res.writeHead(302, { location: `${origin}/latest` })
+      res.end()
+      return
+    }
+    if (req.url === 'http://redirect-apex.other.test/latest') {
+      res.writeHead(302, { location: 'http://example.test/latest' })
+      res.end()
+      return
+    }
+    res.end('"proxied"')
+  })
+  withProxyEnv(t, {})
+  const localUrl = `${origin}/latest`
+  const remoteUrl = 'http://registry.example.test/latest'
+  const apexUrl = 'http://example.test/latest'
+  const otherUrl = 'http://notexample.test/latest'
+  assert.equal(await fetchJson(localUrl), 'direct')
+  process.env.HTTP_PROXY = proxy
+  // Mandatory loopback bypass: even with HTTP_PROXY set and NO_PROXY unset, loopback stays direct.
+  assert.equal(await fetchJson(localUrl), 'direct')
+  assert.equal(await fetchJson(localUrl.replace('127.0.0.1', 'localhost')), 'direct')
+  assert.equal(requests.length, 0)
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await fetchJson(remoteUrl, { 'user-agent': 'update-test' }), 'proxied')
+    assert.deepEqual(requests[i], [remoteUrl, 'application/json', 'update-test'])
+  }
+  // Redirect from a proxied remote origin to loopback must bypass the proxy on the redirect hop.
+  assert.equal(await fetchJson('http://redirect.other.test/latest'), 'direct')
+  assert.equal(requests.length, 3)
+  // An invalid escape in the unrelated HTTPS setting must not break HTTP.
+  process.env.HTTPS_PROXY = 'http://%zz@127.0.0.1:1'
+  // Wildcard NO_PROXY=*.example.test matches both the apex and subdomains (including redirects), never notexample.test.
+  process.env.NO_PROXY = '*.example.test'
+  await assert.rejects(fetchJson(apexUrl))
+  await assert.rejects(fetchJson(remoteUrl))
+  assert.equal(requests.length, 3, 'apex and subdomain matching *.example.test must not reach the proxy')
+  await assert.rejects(fetchJson('http://redirect-apex.other.test/latest'))
+  assert.equal(requests.length, 4, 'redirect to wildcard NO_PROXY apex must bypass the proxy on the second hop')
+  assert.equal(await fetchJson(otherUrl), 'proxied')
+  assert.equal(requests.length, 5)
+  process.env.no_proxy = ''
+  assert.equal(await fetchJson(remoteUrl), 'proxied')
+  assert.equal(await fetchJson(localUrl), 'direct', 'blank lowercase no_proxy still keeps loopback direct')
+  assert.equal(requests.length, 6)
+  // Non-canonical numeric/port proxy values (bare, shorthand IPv4, percent-encoded, or multi-slash)
+  // must be rejected instead of normalized by WHATWG URL into `0.0.30.210` / `127.0.30.217`.
+  const badProxyPred = err => err?.name !== 'TimeoutError'
+    && err?.name !== 'AbortError'
+    && err?.cause?.address !== '0.0.30.210'
+    && err?.cause?.address !== '127.0.30.217'
+  for (const bad of ['7890', 'http://7890', 'http://user:pass@7890', 'http://0x1ed2', '0.7890', 'http://127.0.7897', 'http://%37%38%39%30', 'http:////7890']) {
+    process.env.HTTP_PROXY = bad
+    await assert.rejects(fetchJson(remoteUrl), badProxyPred, `${bad} must not dial a normalized numeric IPv4`)
+  }
+  assert.equal(requests.length, 6)
+  // Blank lowercase http_proxy shadows HTTP_PROXY even for remote (non-loopback) targets.
+  process.env.HTTP_PROXY = proxy
+  process.env.http_proxy = ''
+  await assert.rejects(fetchJson(remoteUrl))
+  assert.equal(requests.length, 6, 'blank lowercase http_proxy must keep remote HTTP targets off HTTP_PROXY')
+  assert.equal(await fetchJson(localUrl), 'direct')
+})
+
+test('HTTPS update checks pick the HTTPS proxy or fall back to HTTP, rejecting bare ports (#3548)', async t => {
+  const http = await connectProxy({ rejectStatus: 502 })
+  const https = await connectProxy({ rejectStatus: 502 })
+  t.after(() => { http.close(); https.close() })
+  withProxyEnv(t, { http_proxy: http.url, HTTPS_PROXY: https.url })
+  const url = 'https://registry.example.test:8443/latest'
+  await assert.rejects(fetchJson(url))
+  assert.equal(https.connects[0]?.authority, 'registry.example.test:8443')
+  assert.equal(http.connects.length, 0)
+  // An explicit non-canonical numeric/port HTTPS_PROXY is rejected before dialing and must not fall back to HTTP_PROXY.
+  const badProxyPred = err => err?.name !== 'TimeoutError'
+    && err?.name !== 'AbortError'
+    && err?.cause?.address !== '0.0.30.210'
+    && err?.cause?.address !== '127.0.30.217'
+  for (const bad of ['7890', 'http://7890', 'http://user:pass@7890', '0.7890', 'http://127.0.7897', 'http://%37%38%39%30', 'http:////7890']) {
+    process.env.HTTPS_PROXY = bad
+    await assert.rejects(fetchJson(url), badProxyPred, `${bad} must not dial a normalized numeric IPv4`)
+    assert.equal(https.connects.length, 1, `${bad} must not hit the previous HTTPS proxy`)
+    assert.equal(http.connects.length, 0, `${bad} must not fall back to HTTP_PROXY`)
+  }
+  delete process.env.HTTPS_PROXY
+  await assert.rejects(fetchJson(url))
+  assert.equal(http.connects[0]?.authority, 'registry.example.test:8443')
+})
+
+// Start a fresh process so the CA is scoped to this test and default transport
+// initialization runs cleanly before the first built-in fetch.
+async function httpsRegistry(t, hostname = 'registry.example.test') {
+  const tls = selfSigned(hostname)
+  const dir = mkdtempSync(join(tmpdir(), 'update-ca-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const ca = join(dir, 'ca.pem')
+  writeFileSync(ca, tls.cert)
+  const origin = await localServer(t, (_, res) => res.end('{"version":"1.2.3"}'), tls)
+  const port = new URL(origin).port
+  const target = hostname === '127.0.0.1' ? origin : `https://${hostname}:${port}`
+  const run = async (urls, env, setup = '') => {
+    const script = `
+      import assert from 'node:assert/strict'
+      ${setup}
+      const { fetchJson } = await import('./src/host/update.js')
+      for (const url of process.argv.slice(1)) assert.equal((await fetchJson(url)).version, '1.2.3')
+    `
+    await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, ...urls], {
+      cwd: new URL('../', import.meta.url), env: { ...process.env, NODE_EXTRA_CA_CERTS: ca, ...env }, timeout: 20_000,
+    })
+  }
+  return { origin, target, run }
+}
+
+test('HTTPS update checks read JSON through CONNECT in a fresh process (#3548)', async t => {
+  const { target, run } = await httpsRegistry(t, 'registry.example.test')
+  const proxy = await connectProxy()
+  t.after(() => proxy.close())
+  await run([target, target], { HTTPS_PROXY: proxy.url })
+  assert.deepEqual(proxy.connects.map(req => req.authority), [new URL(target).host, new URL(target).host])
+})
+
+test('an unsupported HTTPS proxy prevents HTTP fallback even after a redirect (#3548)', async t => {
+  const requests = []
+  const connects = []
+  const redirectTarget = 'https://registry.example.test:8443/latest'
+  const server = createServer((req, res) => {
+    requests.push(req.url)
+    res.writeHead(302, { location: redirectTarget })
+    res.end()
+  })
+  server.on('connect', (req, socket) => {
+    connects.push(req.url)
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const proxy = `http://127.0.0.1:${server.address().port}`
+  const mirror = 'http://mirror.example.test/latest'
+  withProxyEnv(t, { HTTP_PROXY: proxy, HTTPS_PROXY: 'socks5://127.0.0.1:1' })
+  await assert.rejects(fetchJson(mirror))
+  await assert.rejects(fetchJson(redirectTarget))
+  assert.deepEqual(requests, [mirror])
+  assert.deepEqual(connects, [], 'unsupported HTTPS_PROXY must block HTTP_PROXY fallback on non-loopback HTTPS redirects')
+  // Positive control: removing HTTPS_PROXY lets the exact same redirect fall back to HTTP_PROXY.
+  delete process.env.HTTPS_PROXY
+  await assert.rejects(fetchJson(mirror))
+  assert.deepEqual(connects, ['registry.example.test:8443'])
+})
+
+test('a replacement fetch keeps control over its dispatcher (#3548)', async t => {
+  withProxyEnv(t, { HTTP_PROXY: 'http://127.0.0.1:1' })
+  globalThis.fetch = async (_, options) => {
+    assert.equal(options.dispatcher, undefined)
+    return { ok: true, json: async () => 'host' }
+  }
+  assert.equal(await fetchJson('http://registry.example.test/'), 'host')
+})
+
+test('the update deadline still applies to a stalled proxied body (#3548)', async t => {
+  const proxy = await localServer(t, (_, res) => res.write('{"version":'))
+  withProxyEnv(t, { http_proxy: proxy })
+  await assert.rejects(fetchJson('http://stalled.example.test/latest'), { name: /^(?:Abort|Timeout)Error$/ })
+})
+
+test('plugin update checks keep a dispatcher installed by the host, including a plain direct Agent (#3548)', async t => {
+  const proxyHits = []
+  const proxy = await localServer(t, (req, res) => {
+    proxyHits.push(req.url)
+    res.end('"proxy"')
+  })
+  withProxyEnv(t, { HTTP_PROXY: proxy })
+  const { Agent, Pool, getGlobalDispatcher, setGlobalDispatcher } = await import('undici')
+  const previous = getGlobalDispatcher()
+  const legacy = Symbol.for('undici.globalDispatcher.1')
+  const previousLegacy = globalThis[legacy]
+  let routed = false
+  // 1. A custom routing factory can have the same name as Undici's own default.
+  const host = new Agent({ factory: function defaultFactory(origin, options) {
+    routed = true
+    return new Pool(origin, options)
+  } })
+  const origin = await localServer(t, (_, res) => res.end('"host"'))
+  setGlobalDispatcher(host)
+  t.after(async () => {
+    setGlobalDispatcher(previous)
+    globalThis[legacy] = previousLegacy
+    await host.destroy()
+  })
+  assert.equal(await fetchJson(origin), 'host')
+  assert.equal(routed, true)
+  assert.equal(getGlobalDispatcher(), host)
+  assert.equal(proxyHits.length, 0)
+
+  // 2. A plain direct `new Agent()` installed by the host (e.g. dsh-http-proxy's
+  // direct policy) must also stay direct and never be overridden by HTTP_PROXY.
+  const directHost = new Agent()
+  t.after(() => directHost.destroy())
+  setGlobalDispatcher(directHost)
+  await assert.rejects(fetchJson('http://registry.example.test/latest'))
+  assert.equal(proxyHits.length, 0, 'explicit direct host Agent must not be overridden by HTTP_PROXY')
+  assert.equal(getGlobalDispatcher(), directHost)
+})
 
 test('startup update checks wait 90 seconds, but manual checks run immediately', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })

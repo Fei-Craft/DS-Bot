@@ -5,8 +5,10 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { join } from 'node:path'
 import { replaceFile } from './files.js'
+import { proxyBypassed } from './im/platforms/socket.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
 export const OFFICIAL_REGISTRY = 'https://registry.npmjs.org/'
@@ -101,10 +103,112 @@ export function sourceOf(spec) {
 const normalizeRegistry = url => `${String(url).trim().replace(/\/+$/, '')}/`
 export const encodeName = name => (name.startsWith('@') ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name))
 
+// Match the socket transport's lowercase precedence and HTTP(S)-only policy.
+// Never pass malformed proxy URLs (which may contain credentials) to error logs.
+const proxyUrl = raw => {
+  if (!raw) return ''
+  const input = String(raw).trim()
+  if (!input) return ''
+  try {
+    const url = new URL(input.includes('://') ? input : `http://${input}`)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    if (!url.hostname) return ''
+    // Reject non-canonical IPv4 spellings (e.g. bare ports `7890`, shorthand
+    // `0.7890`/`127.0.7897`, octal/hex `0x1ed2`, percent-encoded `%37%38%39%30`,
+    // or extra slashes `http:////7890`) that WHATWG URL normalizes into an IPv4 address.
+    const afterScheme = input.includes('://') ? input.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '') : input
+    const authority = afterScheme.split(/[/?#\\]/, 1)[0]
+    const rawHost = authority.replace(/^.*@/, '').replace(/:\d*$/, '').replace(/\.$/, '')
+    if (isIP(url.hostname) === 4 && rawHost !== url.hostname) return ''
+    // Undici decodes proxy userinfo before constructing Proxy-Authorization.
+    decodeURIComponent(url.username)
+    decodeURIComponent(url.password)
+    return url.href
+  } catch {}
+  return ''
+}
+
+const OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)'
+const LOOPBACK_IPV4 = new RegExp(`^127\\.${OCTET}\\.${OCTET}\\.${OCTET}$`)
+
+// Match @deepseek-ai/dsh-http-proxy's mandatory loopback bypass so local or
+// private registries never loop through a proxy, even when NO_PROXY is unset.
+function isLoopbackHost(hostname) {
+  const host = String(hostname ?? '').replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  if (host === '::1' || host === '::' || host === '0.0.0.0') return true
+  const mappedHigh = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(host)?.[1]
+  if (mappedHigh !== undefined) return Number.parseInt(mappedHigh, 16) >>> 8 === 127
+  return LOOPBACK_IPV4.test(host.startsWith('::ffff:') ? host.slice(7) : host)
+}
+
+function proxyForOrigin(origin, config) {
+  let url
+  try { url = new URL(String(origin)) } catch { return '' }
+  const uri = url.protocol === 'https:' ? config.httpsProxy : url.protocol === 'http:' ? config.httpProxy : ''
+  if (!uri) return ''
+  if (isLoopbackHost(url.hostname)) return ''
+  const port = url.port !== '' ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80)
+  return proxyBypassed(config.noProxy, url.hostname, port) ? '' : uri
+}
+
+const nativeFetch = globalThis.fetch
+const legacyDispatcher = Symbol.for('undici.globalDispatcher.1')
+let undiciLoaded = false
+let autoInstalledDispatcher
+
+function usesDefaultTransport() {
+  if (globalThis.fetch !== nativeFetch) return false
+  const current = globalThis[legacyDispatcher]
+  if (!current || current === autoInstalledDispatcher) return true
+  // Node's built-in fetch installs a raw Agent directly (never wrapped in
+  // Dispatcher1Wrapper), whereas `undici.setGlobalDispatcher(...)` — including
+  // a host's explicit direct `new Agent()` — always wraps it in
+  // Dispatcher1Wrapper. Conservatively defer to any external wrapper or
+  // non-default dispatcher instead of guessing from private Undici internals.
+  return current.constructor?.name === 'Agent' && current.dispatch === current.constructor.prototype.dispatch
+}
+
+function updateProxy() {
+  const http = (process.env.http_proxy ?? process.env.HTTP_PROXY)?.trim()
+  const https = (process.env.https_proxy ?? process.env.HTTPS_PROXY)?.trim()
+  if ((!http && !https) || !usesDefaultTransport()) return
+  const httpProxy = proxyUrl(http)
+  const httpsProxy = https ? proxyUrl(https) : httpProxy
+  const noProxy = (process.env.no_proxy ?? process.env.NO_PROXY ?? '').trim()
+  if (httpProxy || httpsProxy) return { httpProxy, httpsProxy, noProxy }
+}
+
 export const fetchJson = async (url, headers = {}) => {
-  const response = await fetch(url, { headers: { accept: 'application/json', ...headers }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`)
-  return response.json()
+  const options = { headers: new Headers({ accept: 'application/json', ...headers }), signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }
+  const proxy = updateProxy()
+  let dispatcher
+  if (proxy) {
+    const before = globalThis[legacyDispatcher]
+    const initializingUndici = !undiciLoaded
+    const { Agent, Dispatcher1Wrapper, Pool, ProxyAgent } = await import('undici')
+    undiciLoaded = true
+    const after = globalThis[legacyDispatcher]
+    if (initializingUndici && after && after !== before && (!before || before.constructor?.name === 'Agent')) {
+      autoInstalledDispatcher = after
+    }
+    if (usesDefaultTransport()) {
+      dispatcher = new Dispatcher1Wrapper(new Agent({
+        factory(origin, opts) {
+          const uri = proxyForOrigin(origin, proxy)
+          return uri ? new ProxyAgent({ ...opts, uri }) : new Pool(origin, opts)
+        },
+      }))
+      options.dispatcher = dispatcher
+    }
+  }
+  try {
+    const response = await fetch(url, options)
+    if (!response.ok) throw new Error(`${url} answered ${response.status}`)
+    return await response.json()
+  } finally {
+    await dispatcher?.destroy()
+  }
 }
 
 // The registries the plugin manager installs from, in its order: its configured
