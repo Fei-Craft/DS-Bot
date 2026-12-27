@@ -3251,8 +3251,14 @@ test('issue #3496 R2 a failed save restores a workspace model and its folder tog
   let atSave
   rt.save = async options => {
     if (!options?.required) return save(options)
-    const { model, workDir, effort } = rt.botOf('b')
-    atSave = { model, workDir, effort }
+    assert.equal(rt.botOf('b').model, before.model)
+    const revert = options.stage()
+    try {
+      const { model, workDir, effort } = rt.botOf('b')
+      atSave = { model, workDir, effort }
+    } finally {
+      revert()
+    }
     throw new Error('workspace save failed')
   }
   const route = { model: 'deepseek/v4-pro', workDir: await rt.cleanWorkDir(folder), effort: 'high' }
@@ -3616,4 +3622,165 @@ test('group Session modelSelection stays aligned across createRoom, member model
   await rt.updateBot(beta.id, { model: 'workbuddy/hy4flash-free' })
   // Already on workbuddy/hy4flash-free -> zero redundant write.
   assert.deepEqual(roomSelections(), [])
+})
+
+test('issue #3496 R3 an effort refusal survives a failed edit without masking the save error', async t => {
+  const { rt } = await permissionEditHost(t)
+  const ref = 'deepseek/v4-pro'
+  rt.botOf('b').model = ref
+  const refusal = { level: 'off' }
+  rt.state.effortRefusals = { [ref]: refusal }
+  rt.resolveEffort = async (_ref, level) => level
+  const save = rt.save
+  rt.save = async options => {
+    if (options?.stage) throw new Error('effort save failed')
+    return save(options)
+  }
+  await assert.rejects(rt.updateBot('b', { effort: 'high' }), /effort save failed/)
+  assert.equal(rt.state.effortRefusals[ref], refusal)
+  assert.equal(rt.botOf('b').effort, undefined)
+})
+
+test('issue #3496 R3 a queued edit keeps review policies and section order created before staging', async t => {
+  const { rt, ctx } = await permissionEditHost(t)
+  rt.botOf('a').permission = 'review'
+  delete rt.state.approvalPolicies
+  rt.state.sections = [{ id: 'x', name: 'X' }, { id: 'y', name: 'Y' }]
+  const get = ctx.get
+  ctx.get = name => {
+    if (name === 'approval') return { overrideOf: () => 'always', setPolicy() {} }
+    if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'workspace-write' }) }
+    return get(name)
+  }
+  rt.readSessionHeader = async () => ({})
+  const save = rt.save
+  let policies, sections
+  rt.save = async options => {
+    rt.save = save
+    await rt.applyReviewPolicy({ session: { id: 'child', header: { origin: 'subagent', parentSession: 'a' } } })
+    policies = rt.state.approvalPolicies
+    assert.equal(policies.child, 'always')
+    sections = await rt.reorderSections(['y', 'x'])
+    return save(options)
+  }
+  await rt.updateBot('b', { role: 'Editor', permission: 'read-only' })
+  assert.equal(rt.state.approvalPolicies, policies)
+  assert.equal(rt.state.sections, sections)
+  assert.deepEqual(rt.state.sections.map(s => s.id), ['y', 'x'])
+})
+
+test('issue #3496 R3 an earlier queued save never persists a rejected model and folder', async t => {
+  const { rt, savedBot } = await permissionEditHost(t)
+  const folder = mkdtempSync(join(tmpdir(), 'ds-bot-edit-project-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  rt.resolveModel = async ref => ref
+  rt.resolveEffort = async (_ref, level) => level
+  const bot = rt.botOf('b')
+  bot.blocked = 'old route'
+  const before = { ...bot }
+  const save = rt.save
+  const check = rt.assertTeamWriteLease
+  let first
+  rt.assertTeamWriteLease = (lease, reason) => {
+    check(lease, reason)
+    if (reason === 'Bot settings') first = save()
+  }
+  rt.save = options => options?.stage
+    ? save({ ...options, beforeCommit() { throw new Error('second save rejected') } })
+    : save(options)
+  await assert.rejects(rt.updateBot('b', { model: 'deepseek/v4-pro', effort: 'high', workDir: folder }), /second save rejected/)
+  assert.ok(first)
+  await first
+  assert.deepEqual(savedBot(), before)
+  assert.deepEqual(bot, before)
+})
+
+test('issue #3496 R3 a rename uses group members changed during the save', async t => {
+  const { rt } = await permissionEditHost(t)
+  const room = rt.state.rooms.r = { id: 'r', members: ['b'], name: 'You, Writer', sessions: {} }
+  const save = rt.save
+  let added
+  rt.save = options => {
+    rt.save = save
+    return save({ ...options, beforeCommit() {
+      options.beforeCommit()
+      added ??= rt.updateRoom('r', { add: ['a'] })
+    } })
+  }
+  await rt.updateBot('b', { name: 'Editor' })
+  await added
+  assert.deepEqual(room.members, ['b', 'a'])
+  assert.equal(room.name, rt.autoRoomName(room.members))
+})
+
+test('issue #3496 R3 a failed group preset keeps its policy without aborting the direct chat', async t => {
+  const { rt, ctx, modes, savedBot, warnings, home } = await permissionEditHost(t)
+  rt.state.rooms.r = { id: 'r', name: 'Pair', members: ['a', 'b'], sessions: { b: 'g' } }
+  rt.state.approvalPolicies = { b: 'ask', g: 'ask' }
+  await rt.save({ required: true })
+  const get = ctx.get
+  const presets = get('permissionPresets')
+  ctx.get = name => name === 'permissionPresets' ? {
+    ...presets,
+    set(session, mode) {
+      if (session.id === 'g') throw new Error('group preset refused')
+      presets.set(session, mode)
+    },
+  } : get(name)
+  await rt.updateBot('b', { permission: 'read-only' })
+  assert.equal(modes.get('b'), 'read-only')
+  assert.equal(savedBot().permission, 'read-only')
+  assert.ok(warnings.some(text => text.includes('group preset refused')))
+  assert.deepEqual(rt.state.approvalPolicies, { g: 'ask' })
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).approvalPolicies, { g: 'ask' })
+})
+
+test('issue #3496 R3 an adopted room supersedes a pending permission on its former object', async t => {
+  const { rt, ctx, modes, reload } = await permissionEditHost(t)
+  const room = rt.state.rooms.r = { id: 'r', name: 'Pair', members: ['a', 'b'], sessions: { b: 'g' } }
+  await rt.save({ required: true })
+  const resolve = ctx.sessionController.resolveAgent
+  const paused = Promise.withResolvers()
+  ctx.sessionController.resolveAgent = async id => {
+    ctx.sessionController.resolveAgent = resolve
+    await paused.promise
+    return resolve(id)
+  }
+  const first = rt.setRoomPermission(room, 'danger-full-access')
+  await reload()
+  assert.notEqual(rt.roomOf('r'), room)
+  await rt.setRoomPermission(rt.roomOf('r'), 'read-only')
+  paused.resolve()
+  await first
+  assert.equal(modes.get('g'), 'read-only')
+})
+
+test('issue #3496 R3 a retry during a rejected save returns to the committed model', async t => {
+  const { rt, ctx, selected, savedBot, home } = await permissionEditHost(t)
+  const old = 'deepseek/v4-flash'
+  const next = 'deepseek/v4-pro'
+  const bot = rt.botOf('b')
+  bot.model = old
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }]
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }]
+  rt.dropCatalog()
+  await rt.save({ required: true })
+  const save = rt.save
+  rt.save = async options => {
+    if (!options?.stage) return save(options)
+    await rt.retryModel('b', 'b')
+    assert.equal(selected.at(-1)?.model, 'v4-pro')
+    assert.equal(bot.model, old)
+    await save()
+    assert.equal(savedBot().model, old)
+    const disk = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+    assert.notEqual(disk.sessionModelSelections?.b?.requested?.model, 'v4-pro')
+    throw new Error('model save refused')
+  }
+  await assert.rejects(rt.updateBot('b', { model: next }), /model save refused/)
+  assert.equal(bot.model, old)
+  assert.equal(selected.at(-1)?.model, 'v4-flash')
+  await rt.retryModel('b', 'b')
+  assert.equal(selected.at(-1)?.model, 'v4-flash')
+  assert.equal(savedBot().model, old)
 })

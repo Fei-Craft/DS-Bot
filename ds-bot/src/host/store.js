@@ -7,7 +7,7 @@ import { copyFile, mkdir, open as openFile, readdir, readFile, stat, unlink, wri
 import { dirname, join } from 'node:path'
 import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_MAX, TEXT_KEPT } from './constants.js'
 import { warnPersistenceError } from './errors.js'
-import { replaceFile, replaceFileSync, syncDir, syncDirRequired } from './files.js'
+import { replaceFile, replaceFileSync, syncDir, syncDirRequired, writeFileFlushedSync } from './files.js'
 import { homeLock } from './home-lock.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
 import { isActiveTask } from './threads.js'
@@ -1604,7 +1604,7 @@ export function install(rt) {
         // it reopens exactly the race window, so the write itself fails instead
         // (before anything is published — the error keeps its honest "never written"
         // meaning).
-        const published = await openFile(temp, 'r').then(async fh => {
+        let published = await openFile(temp, 'r').then(async fh => {
           try {
             return await fh.stat()
           } finally {
@@ -1626,8 +1626,15 @@ export function install(rt) {
           // Fallible synchronous effects (Session presets) must run exactly once,
           // after the flush but before publication. Never yield before undo/commit.
           ensureLock()
-          const undo = beforeReplace()
+          // A best-effort Session write may have failed. Correct just that
+          // part of the staged snapshot, never resnapshot the live team here.
+          let revised
+          const undo = beforeReplace(edit => edit(revised ??= JSON.parse(snapshot)))
           try {
+            if (revised) {
+              writeFileFlushedSync(temp, JSON.stringify(revised))
+              published = statSync(temp)
+            }
             replaceFileSync(temp, statePath, ensureLock)
           } catch (error) {
             undo()

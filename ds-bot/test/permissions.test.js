@@ -249,3 +249,18 @@ test('a stricter preset reaches active background tasks too', async () => {
   assert.equal(bot.permission, 'workspace-write')
   assert.deepEqual(writes, ['b1-chat=workspace-write', 'b1-task=workspace-write', 'b1-group=workspace-write'])
 })
+
+test('issue #3496 an inherited group preset follows the same room across adoption', async () => {
+  const { rt, bots, writes, settle } = runtime({ hold: true })
+  const bot = bots.b1 = { id: 'b1', name: 'Ada' }
+  let room = { id: 'r', permission: 'workspace-write' }
+  rt.groupOwners.set('b1-group', { roomId: room.id, botId: bot.id })
+  rt.roomOf = id => id === room.id ? room : undefined
+  await rt.setRoomPermission(room, null)
+  const edit = rt.setPermission(bot, 'danger-full-access')
+  room = { ...room }
+  await settle(0)
+  await settle(0)
+  await edit
+  assert.deepEqual(writes, ['b1-chat=danger-full-access', 'b1-group=danger-full-access'])
+})

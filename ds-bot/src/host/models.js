@@ -1526,7 +1526,7 @@ export function install(rt) {
     return typeof rt.withSessionLease === 'function' ? rt.withSessionLease(sessionId, run) : run()
   }
 
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, guard, onWriteGeneration } = {}) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, { force = false, modelScope, guard, onWriteGeneration, transient = false } = {}) {
     if (readOnly()) return Promise.resolve()
     const run = selecting.then(async () => {
       if (llm() === undefined || readOnly()) return
@@ -1588,10 +1588,12 @@ export function install(rt) {
       if (result?.superseded === true) return undefined
       if (llm() === undefined || readOnly()) return result
       if (guard !== undefined && !guard()) return undefined
+      // A retry may need a pending profile immediately. Its selection must
+      // not become a durable witness until the profile itself commits.
       const previousSelection = sessionSelections.get(sessionId)
       const witnessedBefore = state.sessionModelSelections?.[sessionId]
       const saved = result?.selected ?? route
-      recordSelection(sessionId, route, saved, { onWriteGeneration })
+      if (!transient) recordSelection(sessionId, route, saved, { onWriteGeneration })
       if (!direct) {
         const priorKnown = fallbackBefore
           ?? previousSelection
@@ -1606,6 +1608,7 @@ export function install(rt) {
       if (!direct && before?.provider && before?.model && !sameSelection(before, saved)) {
         await defaults.saveSelection(before).catch(error => rt.warn('ds-bot: the default model was not restored: %s', error))
       }
+      if (transient) return result
       await rt.save().catch(error => rt.warn?.('ds-bot: the model selection of %s was not saved: %s', sessionId, error))
       if (llm() === undefined || (guard !== undefined && !guard())) return result
       sessionSelections.set(sessionId, { provider, model, reasoningEffort })
@@ -1628,11 +1631,12 @@ export function install(rt) {
   // rewrites only what failed instead of forcing every part and group Session of the Bot
   // (#2002 review). A `force` that failed stays forced: the Session may still name the
   // provider that is gone while the Bot's record matches (#1937).
-  // sessionId -> { botId, force }
+  // sessionId -> { botId, force, pending }
   const sessionRetry = new Map()
   const noteSessionRetry = (botId, sessionId, force) => {
     const prior = sessionRetry.get(sessionId)
-    sessionRetry.set(sessionId, { botId, force: force === true || prior?.force === true })
+    const pending = applyTargetEpochs.get(botId)?.pending
+    sessionRetry.set(sessionId, { botId, force: force === true || prior?.force === true, pending })
   }
   // A plain look that finds the record already matching did not rewrite the Session, so
   // it settles a forced record only when it was itself forced (#2002 review).
@@ -1692,12 +1696,32 @@ export function install(rt) {
   // sessionRetry barrier, or revert appliedModel, while concurrent passes for the
   // same unchanged (model, effort) (e.g. a newly added background task) coexist cleanly.
   const applyTargetEpochs = new Map()
-  const syncApplyTargetEpoch = (botId, model, effort) => {
+  const syncApplyTargetEpoch = (botId, model, effort, pending) => {
     const prev = applyTargetEpochs.get(botId)
-    if (prev !== undefined && prev.model === model && prev.effort === effort) return prev.epoch
+    if (prev !== undefined && prev.model === model && prev.effort === effort && prev.pending === pending) return prev.epoch
     const epoch = (prev?.epoch ?? 0) + 1
-    applyTargetEpochs.set(botId, { model, effort, epoch })
+    applyTargetEpochs.set(botId, { model, effort, epoch, pending })
     return epoch
+  }
+
+  // A save can be waiting behind another snapshot. Invalidate older passes
+  // now, but give only session-scoped retries access to the proposed route.
+  function noteSessionModelRetry(botId, sessionId, force, pending) {
+    const bot = state.bots?.[botId]
+    const active = applyTargetEpochs.get(botId)?.pending
+    const target = pending ?? (active?.bot === bot ? active : undefined)
+    if (bot) syncApplyTargetEpoch(botId, bot.model, bot.effort, target)
+    noteSessionRetry(botId, sessionId, force)
+    if (!bot || !pending) return
+    return () => {
+      if (applyTargetEpochs.get(botId)?.pending !== pending) return
+      syncApplyTargetEpoch(botId, bot.model, bot.effort)
+      // Invalidate in-flight retries and re-arm any that already switched.
+      for (const [id, record] of sessionRetry) {
+        if (record.pending === pending) noteSessionRetry(botId, id, true)
+      }
+      return pending.attempted
+    }
   }
 
   // `force` re-selects even when the record says it is applied: the composer's own
@@ -1709,6 +1733,7 @@ export function install(rt) {
     const startModel = bot.model
     const startEffort = bot.effort
     const registeredAtStart = state.bots?.[bot.id] === bot
+    if (applyTargetEpochs.get(bot.id)?.pending?.bot === bot) return
     const passEpoch = syncApplyTargetEpoch(bot.id, startModel, startEffort)
     const passCurrent = () => llm() !== undefined
       && !readOnly()
@@ -2343,6 +2368,9 @@ export function install(rt) {
           return
         }
         if (record.botId !== botId) return
+        const pending = record.pending?.bot === bot && record.pending === applyTargetEpochs.get(botId)?.pending
+          ? record.pending : undefined
+        const target = pending ? { ...bot, ...pending.route } : bot
         let expectedWriteGen = writeGenerationOf(sessionId)
         const startModel = bot.model
         const startEffort = bot.effort
@@ -2361,7 +2389,7 @@ export function install(rt) {
           return latest !== undefined
             && (latest !== record || writeGenerationOf(sessionId) !== expectedWriteGen || bot.model !== startModel || bot.effort !== startEffort)
         }
-        const ref = await desiredModel(bot).catch(() => undefined)
+        const ref = await desiredModel(target).catch(() => undefined)
         if (!stillCurrent()) {
           if (await handleSuperseded()) continue
           return
@@ -2376,10 +2404,10 @@ export function install(rt) {
             ? { cwd: task.workDir ?? undefined }
             : taskRoomId !== undefined
               ? { cwd: rt.workDirOf?.({ botId: bot.id, roomId: taskRoomId }) }
-              : { cwd: bot.workDir }
+              : { cwd: target.workDir }
         let sessionForced = record.force === true
         try {
-          const picked = await botSessionRoute(bot, ref, sessionId, fallback)
+          const picked = await botSessionRoute(target, ref, sessionId, fallback, pending?.destination)
           if (!stillCurrent()) {
             if (await handleSuperseded()) continue
             return
@@ -2398,6 +2426,7 @@ export function install(rt) {
           let admitted = false
           await selectSessionModel(sessionId, picked.route, {
             force: sessionForced,
+            transient: !!pending,
             modelScope: picked.modelScope,
             guard: () => {
               if (!stillCurrent()) {
@@ -2408,6 +2437,7 @@ export function install(rt) {
               return true
             },
             onWriteGeneration: (prevGen, nextGen) => {
+              pending?.attempted.add(sessionId)
               if (expectedWriteGen === prevGen) expectedWriteGen = nextGen
             },
           })
@@ -2417,7 +2447,7 @@ export function install(rt) {
             return
           }
           if (stillCurrent()) {
-            settleSessionRetry(sessionId, sessionForced)
+            if (!pending) settleSessionRetry(sessionId, sessionForced)
             return
           }
           if (await handleSuperseded()) continue
@@ -2571,11 +2601,7 @@ export function install(rt) {
     catalog, prepareStateCatalog, cachedCatalog: () => answerable(visibleCatalog()), cachedDefault: () => pickDefault(visibleCatalog()),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, desiredModel, reasoningOf, resolveEffort, desiredEffort,
     sessionModelScope, withSessionModelScope, selectSessionModel, applyModel, selectRoomSession, syncRoomSessions, waitForModel, syncModels, retryModel, reapplyModel,
-    noteSessionModelRetry: (botId, sessionId, force) => {
-      const bot = state.bots?.[botId]
-      if (bot !== undefined) syncApplyTargetEpoch(botId, bot.model, bot.effort)
-      noteSessionRetry(botId, sessionId, force)
-    },
+    noteSessionModelRetry,
     routeRefused, dropCatalog, assembleLlm, forgetSessionModel, noteProviderStreamDispatch,
   })
 }

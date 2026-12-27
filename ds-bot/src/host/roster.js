@@ -1093,46 +1093,20 @@ export function install(rt) {
       const { modelRef, effortRef, avatar, presetId, effortId } = modelEdit
       const { agentPreset: presetBefore, name: nameBefore, workDir: workDirBefore, role: roleBefore, instructions: instructionsBefore } = bot
       const moved = moving && workDir !== bot.workDir
-      let modelChanged = false
-      let modelRouteChanged = false
-      const { model: oldModel, blocked: oldBlock, effort: oldEffort } = bot
-      const refusal = state.effortRefusals?.[effortRef]
-      if (patch.model !== undefined) {
-        // A failure that blocked the Bot was its old model's (turns.js).
-        if ((modelRef ?? undefined) !== oldModel) {
-          delete bot.blocked
-          modelRouteChanged = true
+      const modelChanged = patch.model !== undefined || patch.effort !== undefined
+      const modelRouteChanged = patch.model !== undefined && (modelRef ?? undefined) !== bot.model
+      const editsEffort = patch.effort !== undefined && effortRef !== undefined
+      let finishRetries
+      function armRetries() {
+        const route = {
+          model: patch.model === undefined ? bot.model : modelRef ?? undefined,
+          effort: patch.effort === undefined ? bot.effort : effortId ?? undefined,
+          workDir: moved ? workDir : bot.workDir,
         }
-        if (modelRef === null) delete bot.model
-        else bot.model = modelRef
-        modelChanged = true
-      }
-      if (patch.effort !== undefined) {
-        if (effortId === null) delete bot.effort
-        else bot.effort = effortId
-        modelChanged = true
-        // A thinking level the user just picked by hand owns the route again: the durable
-        // refusal record that suppressed `off` for it retires, and the level — even the
-        // very `off` it once refused — earns one fresh attempt. A later genuine refusal
-        // re-records itself on the next failure (#4057).
-        if (effortRef !== undefined) rt.noteUserEffortEdit?.(effortRef)
-      }
-      // A workspace model is valid only in the folder it was picked in.
-      // A concurrent retry must see both together, including during save.
-      const setFolder = (target, dir) => {
-        if (dir === undefined) delete target.workDir
-        else target.workDir = dir
-      }
-      if (modelChanged && moved) setFolder(bot, workDir)
-      // Synchronously arm session-scoped retryModel() barriers and drop stale failover
-      // bindings before awaiting save/permission/notification hooks so concurrent group
-      // wakes or user retries never slip past applyModel() on the old model/route.
-      if (modelChanged) {
+        const pending = { bot, route, destination: moved ? modelEdit.modelScope : undefined, attempted: new Set() }
         for (const sessionId of [...ownChatSessions(bot), ...(rt.groupSessionsOf?.(bot.id) ?? [])]) {
-          if (modelRouteChanged && typeof rt.clearSessionQuotaFailover === 'function') {
-            rt.clearSessionQuotaFailover(sessionId)
-          }
-          rt.noteSessionModelRetry?.(bot.id, sessionId, true)
+          if (modelRouteChanged) rt.clearSessionQuotaFailover?.(sessionId)
+          finishRetries = rt.noteSessionModelRetry?.(bot.id, sessionId, true, pending)
         }
       }
 
@@ -1181,7 +1155,20 @@ export function install(rt) {
           else bot.sectionId = nextSec
           if (prevSec !== nextSec && bot.pinned === true) placePinnedInSection(bot, nextSec)
         }
-        if (!modelChanged && moved) setFolder(bot, workDir)
+        // Save a workspace model and its folder in the same snapshot.
+        if (patch.model !== undefined) {
+          if (modelRouteChanged) delete bot.blocked
+          if (modelRef === null) delete bot.model
+          else bot.model = modelRef
+        }
+        if (patch.effort !== undefined) {
+          if (effortId === null) delete bot.effort
+          else bot.effort = effortId
+        }
+        if (moved) {
+          if (workDir === undefined) delete bot.workDir
+          else bot.workDir = workDir
+        }
         // A Session keeps its folder, so new extra folders hold from the Bot's next step on.
         if (extraDirs !== undefined) {
           if (extraDirs.length === 0) delete bot.extraDirs
@@ -1195,37 +1182,48 @@ export function install(rt) {
 
       let publish
       const renamedRooms = []
-      const sections = state.sections
-      const policies = state.approvalPolicies
-      const rooms = state.rooms
       let revertDraft
       // The store reverts before I/O. A wrapper may leave the draft installed.
       const stage = () => {
         revertDraft?.()
         validate()
+        // Earlier queued writes may have replaced these collections or created
+        // a policy. Only restore references this particular stage swapped out.
         const draft = { ...bot }
+        const restore = []
+        const replace = (key, value) => {
+          const had = Object.hasOwn(state, key)
+          const previous = state[key]
+          state[key] = value
+          restore.push(() => {
+            if (state[key] !== value) return
+            if (had) state[key] = previous
+            else delete state[key]
+          })
+        }
         revertDraft = () => {
           revertDraft = undefined
           if (state.bots[id] === draft) state.bots[id] = bot
-          state.rooms = rooms
-          state.sections = sections
-          state.approvalPolicies = policies
+          for (const reset of restore) reset()
         }
         try {
           state.bots[id] = draft
-          if (sections) state.sections = [...sections]
+          const sections = state.sections
+          if (patch.section !== undefined || patch.sectionId !== undefined) replace('sections', [...(sections ?? [])])
           editProfile(draft)
           const created = state.sections?.[sections?.length ?? 0]
-          if (plan && policies) state.approvalPolicies = { ...policies }
+          if (editsEffort && state.effortRefusals?.[effortRef] !== undefined) {
+            replace('effortRefusals', { ...state.effortRefusals })
+            delete state.effortRefusals[effortRef]
+          }
+          if (plan && state.approvalPolicies) replace('approvalPolicies', { ...state.approvalPolicies })
           plan?.stage(draft, state.approvalPolicies)
           const changes = Object.keys({ ...bot, ...draft }).filter(key => bot[key] !== draft[key])
-          const renamed = []
           if (nextName !== undefined) {
-            state.rooms = { ...rooms }
-            const members = Object.values(rooms).filter(room => room.members.includes(id))
+            const members = Object.values(state.rooms).filter(room => room.members.includes(id))
+            replace('rooms', { ...state.rooms })
             for (const room of updateMemberNames(members.map(room => ({ ...room })))) {
               state.rooms[room.id] = room
-              renamed.push(room)
             }
           }
           // Publish only edited fields. New turns and other Session metadata
@@ -1248,15 +1246,26 @@ export function install(rt) {
               else delete bot[key]
             }
             if (created) (state.sections ??= []).push(created)
-            for (const { id, name } of renamed) {
-              const room = state.rooms[id]
-              if (room && !room.named) {
+            if (editsEffort) {
+              const refusal = state.effortRefusals?.[effortRef]
+              if (undo && refusal !== undefined) undo.push(() => {
+                const refusals = state.effortRefusals ??= {}
+                refusals[effortRef] ??= refusal
+              })
+              rt.noteUserEffortEdit?.(effortRef)
+            }
+            if (nextName !== undefined) {
+              for (const room of Object.values(state.rooms)) {
+                if (room.named || !room.members.includes(id)) continue
+                const name = autoRoomName(room.members)
                 const previous = room.name
+                if (name === previous) continue
                 undo?.push(() => { if (room.name === name) room.name = previous })
                 room.name = name
                 renamedRooms.push(room)
               }
             }
+            if (!undo) finishRetries?.()
             permissionRestarts = permission?.apply(plan)
           }
           return revertDraft
@@ -1266,22 +1275,23 @@ export function install(rt) {
         }
       }
       let committed = false
-      let savedUncommitted = false
       let restoreDisk = false
       let undo
       try {
-        await rt.save({
-          required: true, lease, stage, beforeCommit: validate, beforeReplace: plan?.write,
-          commit: () => {
-            committed = true
-            renamedSession = undefined
-            publish()
-          },
-        })
+        if (modelChanged) armRetries()
+        // Hosts without the transactional store need the profile at their first save.
+        if (typeof rt.teamWriteLease === 'function' || plan) {
+          await rt.save({
+            required: true, lease, stage, beforeCommit: validate, beforeReplace: plan?.write,
+            commit: () => {
+              committed = true
+              renamedSession = undefined
+              publish()
+            },
+          })
+        }
         if (!committed) {
-          // A wrapper may have flushed the old profile, the previewed model
-          // or even an unreverted draft. Permissions require an atomic commit.
-          savedUncommitted = true
+          // A wrapper might have saved a draft without calling commit.
           restoreDisk = revertDraft !== undefined
           revertDraft?.()
           if (plan) {
@@ -1292,35 +1302,20 @@ export function install(rt) {
           undo = []
           publish(undo)
           await rt.save({ required: true, lease })
+          finishRetries?.()
           committed = true
           renamedSession = undefined
         }
       } catch (error) {
         revertDraft?.()
         for (const rollback of undo ?? []) rollback()
-        // Undo only the route this edit exposed to retryModel.
-        if (!committed && modelChanged && rt.botOf(id) === bot) {
-          if (moved && bot.workDir === workDir) {
-            setFolder(bot, workDirBefore)
-            restoreDisk = true
-          }
-          if (patch.model !== undefined && bot.model === (modelRef ?? undefined)) {
-            restoreDisk ||= bot.model !== oldModel
-            if (oldModel === undefined) delete bot.model
-            else bot.model = oldModel
-            if (bot.blocked === undefined && oldBlock !== undefined) bot.blocked = oldBlock
-          }
-          if (patch.effort !== undefined && bot.effort === (effortId ?? undefined)) {
-            restoreDisk ||= bot.effort !== oldEffort
-            if (oldEffort === undefined) delete bot.effort
-            else bot.effort = oldEffort
-            if (refusal && state.effortRefusals?.[effortRef] === undefined) {
-              restoreDisk = true
-              (state.effortRefusals ??= {})[effortRef] = refusal
-            }
-          }
+        const attempted = finishRetries?.()
+        if (!committed && rt.botOf(id) === bot) {
+          for (const sessionId of attempted ?? []) await rt.retryModel(id, sessionId).catch(retryError => {
+            rt.warn('ds-bot: model for %s not restored: %s', bot.name, retryError)
+          })
         }
-        if (savedUncommitted && restoreDisk) {
+        if (restoreDisk) {
           try {
             await rt.save({ required: true, lease })
           } catch (saveError) {
@@ -2278,6 +2273,7 @@ export function install(rt) {
       }
     }
     if (!committed) removeRoomFromState(committedSids)
+    rt.setRoomPermission?.forget?.(room.id)
 
     // The room removal is now durable on disk and committed in memory. Capture what
     // `archiveGroupMemory` needs before `dropGroupSession` empties `room.sessions` and

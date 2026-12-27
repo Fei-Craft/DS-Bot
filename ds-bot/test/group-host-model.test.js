@@ -823,7 +823,7 @@ test('rapid consecutive model switches (A -> B -> C) prevent an earlier in-fligh
   const saveMaxEntered = Promise.withResolvers()
   const releaseSaveMax = Promise.withResolvers()
   rt.save = async (...args) => {
-    if (pauseSaveMax && rt.botOf('b')?.model === 'deepseek/v4-max') {
+    if (pauseSaveMax && args[0]?.stage) {
       pauseSaveMax = false
       saveMaxEntered.resolve()
       await releaseSaveMax.promise
@@ -832,8 +832,9 @@ test('rapid consecutive model switches (A -> B -> C) prevent an earlier in-fligh
   }
   const updateC = rt.updateBot('b', { model: 'deepseek/v4-max' })
   await saveMaxEntered.promise
+  assert.equal(rt.botOf('b').model, 'deepseek/v4-pro', 'the pending target is not the saved profile')
 
-  // 3) Release Pass 1 (v4-pro): Pass 1 MUST see bot.model !== startModel, skip writing stale v4-pro
+  // 3) Release Pass 1 (v4-pro): Pass 1 MUST see the new target epoch, skip writing stale v4-pro
   //    to groupMemberSid, preserve C's sessionRetry barrier, and NOT overwrite bot.appliedModel to v4-pro!
   releaseDmPro.resolve()
   await updateB
