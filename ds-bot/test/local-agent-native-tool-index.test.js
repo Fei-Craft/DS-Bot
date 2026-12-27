@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { install as installChatIndex } from '../src/host/chat-index.js'
 import { install as installContextRuntime } from '../src/host/context-runtime.js'
 import { install as installGroups } from '../src/host/groups.js'
+import { install as installLocalAgents } from '../src/host/local-agents/index.js'
 import { AcpEngine } from '../src/host/local-agents/acp.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { ClaudeEngine } from '../src/host/local-agents/claude.js'
@@ -1565,7 +1566,7 @@ test('sidecar separates torn trailing line, detects delete/recreate/truncate-and
   assert.match(browsed.lines.join('\n'), /cli-tail-latest/)
 })
 
-test('cross-seq native tool records coalesce into one row anchored to earliest seq in SQLite and fallback (#3821)', async (t) => {
+test('same-seq native denial and result coalesce into one row in SQLite and fallback (#3821)', async (t) => {
   const sid = 'dm-cross-seq'
   const sessionEvents = new Map([[sid, [
     { seq: 0, time: 11_000, type: 'turn/start', data: { turn: 1 } },
@@ -1580,10 +1581,10 @@ test('cross-seq native tool records coalesce into one row anchored to earliest s
       blockSqlite,
     })
     rt.recordLocalAgentTool(sid, { callId: 'same-cx', seq: 1, time: 11_001, name: 'run_command', ok: false, output: 'permission denied' })
-    rt.recordLocalAgentTool(sid, { callId: 'same-cx', seq: 3, time: 11_005, name: 'run_command', ok: false, output: 'exit code 1' })
+    rt.recordLocalAgentTool(sid, { callId: 'same-cx', seq: 1, time: 11_005, name: 'run_command', ok: false, output: 'exit code 1' })
     const tools = await readOwnChat.execute({ view: 'tools', only_errors: true }, { agent: { id: sid } })
     const hits = tools.match(/cli-same-cx/g) ?? []
-    assert.equal(hits.length, 1, `blockSqlite=${blockSqlite} must coalesce cross-seq native call into 1 row, got:\n${tools}`)
+    assert.equal(hits.length, 1, `blockSqlite=${blockSqlite} must coalesce same-seq native call into 1 row, got:\n${tools}`)
     assert.match(tools, /#1\b/, `blockSqlite=${blockSqlite} must keep earliest anchor seq`)
     assert.match(tools, /permission denied/)
     assert.match(tools, /exit code 1/)
@@ -1769,7 +1770,10 @@ test('ACP post-terminal non-terminal tool_call_update does not resurrect complet
     update: { sessionUpdate: 'tool_call_update', toolCallId: 'c-done', content: [{ type: 'text', text: 'late chunk' }] },
   })
   engine.cancel(session)
-  assert.equal(records.length, 1, 'late non-terminal update must not resurrect completed call into toolCalls')
+  assert.equal(records.length, 2, 'only the original result and a late supplement should be recorded')
+  assert.equal(records[1].ok, true)
+  assert.match(records[1].output, /late chunk/)
+  assert.equal(records[1].callId, 'c-done')
   assert.equal(records[0].ok, true)
   assert.equal(records[0].callId, 'c-done')
 })
@@ -1794,4 +1798,295 @@ test('Codex late item/started for completed turn or item does not re-queue nativ
   assert.equal(records.length, 1, 'late item/started for completed turn must not be flushed as failure in next turn')
   assert.equal(records[0].ok, true)
   assert.equal(records[0].callId, 'cx-1')
+})
+
+async function nativeHistory(t, options = {}) {
+  const sid = 'native-history'
+  const bots = { b1: { id: 'b1', name: 'History', sessionId: sid, createdAt: 1, segments: [],
+    tasks: [{ id: 'fork', title: 'fork', status: 'done', sessionId: 'fork-live', startedAt: 10, endedAt: 20, segments: [{ sessionId: sid, throughSeq: 4 }] }] } }
+  const sessionEvents = new Map([[sid, Array.from({ length: 9 }, (_, seq) => ({ seq, time: seq + 1, type: 'turn/start', data: { turn: seq } }))], ['fork-live', []]])
+  const env = await makeArchiveEnv(t, { bots, sessionEvents, ...options })
+  const file = join(env.home, 'local-agent-tools', sid + '.jsonl')
+  const save = record => env.rt.recordLocalAgentTool(sid, { name: 'shell', ...record })
+  const read = args => env.readOwnChat.execute(args, { agent: { id: sid } })
+  return { ...env, sid, save, read, file }
+}
+
+function nativeAcp(onToolRecord, sid = 'native-history') {
+  const engine = new AcpEngine('local-antigravity', { id: 'antigravity', name: 'Antigravity' }, { findExecutable: () => process.execPath, onToolRecord })
+  const session = engine.sessionFor(sid)
+  session.acpSessionId = 'acp'
+  const send = update => engine.onNotice('session/update', { sessionId: 'acp', update: { sessionUpdate: 'tool_call', toolCallId: 'ac', ...update } })
+  return { engine, session, send }
+}
+
+function nativeCodex(onToolRecord) {
+  const engine = new CodexEngine('local-codex-cli', { id: 'codex-cli', name: 'Codex' }, { findExecutable: () => process.execPath, onToolRecord })
+  const thread = engine.threadFor('native-history')
+  thread.threadId = 'thr'
+  thread.turnId = 'one'
+  const send = (what, item, turnId = 'one') => engine.onNotice('item/' + what, { threadId: 'thr', turnId, item: { id: 'i1', type: 'commandExecution', ...item } })
+  return { engine, thread, send }
+}
+
+test('#3821 native title, id, numeric arguments and failure descriptions are masked before clipping', async t => {
+  const marker = 'sample-private-fixture'
+  const mask = text => text.replaceAll(marker, '[hidden]').replaceAll('123456789', '[hidden]')
+  const { rt, save, file, read, home } = await nativeHistory(t)
+  rt.groupVaultMask = () => mask
+  const { send } = nativeAcp((_, rec) => save({ ...rec, seq: 2 }))
+  send({ toolCallId: marker, title: 'x'.repeat(55) + marker, status: 'completed', rawInput: { n: 123456789 } })
+  send({ toolCallId: 'failed', kind: 'execute', status: 'failed', rawInput: { command: 'x'.repeat(130) + marker } })
+  const tools = await read({ view: 'tools' })
+  const raw = readFileSync(file, 'utf8')
+  assert.doesNotMatch(raw + tools, /sample-pr|123456789/)
+  const id = JSON.parse(raw.split('\n')[0]).callId
+  assert.match(await read({ call_id: id }), /Tool output/)
+  const db = new DatabaseSync(join(home, 'chat-index.sqlite'), { readOnly: true })
+  try {
+    assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM tool_outputs').all()), /sample-pr|123456789/)
+    assert.equal(db.prepare("SELECT count(*) n FROM tool_lines WHERE tool_lines MATCH 'sample'").get().n, 0)
+  } finally { db.close() }
+})
+
+test('#3821 native nested structured results are masked before encoding', async t => {
+  const secret = 'sample"nested-value'
+  const { save, file } = await nativeHistory(t, { redactSecrets: redactor([{ name: 'NESTED_TEST', value: secret }]) })
+  const { send } = nativeCodex((_, rec) => save({ ...rec, seq: 2 }))
+  send('completed', { type: 'mcpToolCall', server: 'docs', tool: 'fetch', result: { content: [{ type: 'text', text: JSON.stringify({ note: secret }) }] } })
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /nested-value/)
+})
+
+test('#3821 native long call ids round trip through the public tool', async t => {
+  const { save, read } = await nativeHistory(t)
+  save({ seq: 2, callId: 'x'.repeat(117), output: 'answer' })
+  const id = (await read({ view: 'tools' })).match(/call_id: ([^\]]+)/)[1]
+  assert.match(await read({ call_id: id }), /answer/)
+})
+
+test('#3821 native sequence falls back to sessions when the live agent is gone', async t => {
+  const { ctx, sid, save, file } = await nativeHistory(t)
+  ctx.set('sessions', new Map([[sid, { seq: 7 }]]))
+  save({ callId: 'bound' })
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).seq, 6)
+})
+
+for (const blockSqlite of [false, true]) {
+  test(`#3821 native reused IDs respect fork cutoffs and pinned recall (fallback=${blockSqlite})`, async t => {
+    const { save, read } = await nativeHistory(t, { blockSqlite })
+    save({ callId: 'same', seq: 2, time: 2, output: 'earlier' })
+    save({ callId: 'same', seq: 6, time: 6, ok: false, output: 'later' })
+    for (const args of [{ view: 'tools' }, { call_id: 'cli-same' }, { view: 'browse', include_tools: true }]) {
+      const fork = await read({ ...args, task: 'fork' })
+      assert.match(fork, /earlier|cli-same/)
+      assert.doesNotMatch(fork, /later|-> error/)
+    }
+    assert.equal(((await read({ view: 'tools' })).match(/cli-same/g) ?? []).length, 2)
+    assert.match(await read({ call_id: 'cli-same', around: '#6' }), /later/)
+    assert.doesNotMatch(await read({ call_id: 'cli-same', around: '#2' }), /later/)
+  })
+  test(`#3821 native unreadable log marks partial results (fallback=${blockSqlite})`, async t => {
+    const { read, file } = await nativeHistory(t, { blockSqlite })
+    mkdirSync(file, { recursive: true })
+    for (const args of [{ view: 'tools' }, { call_id: 'cli-gone' }, { view: 'browse', include_tools: true }]) {
+      assert.match(await read(args), /could not be read|incomplete/)
+    }
+  })
+}
+
+test('#3821 native replacement removes obsolete rows from recall and FTS', async t => {
+  const { save, file, read } = await nativeHistory(t)
+  save({ seq: 2, callId: 'old', ok: false, output: 'oldfailure' })
+  assert.match(await read({ view: 'tools', query: 'oldfailure' }), /cli-old/)
+  truncateSync(file)
+  save({ seq: 4, callId: 'new', output: 'fresh' })
+  assert.match(await read({ call_id: 'cli-new' }), /fresh/)
+  assert.doesNotMatch(await read({ call_id: 'cli-old' }), /oldfailure/)
+  assert.doesNotMatch(await read({ view: 'tools', query: 'oldfailure' }), /cli-old/)
+})
+
+test('#3821 native fixed fallback window keeps the first complete row and reports its limit', async t => {
+  const { save, read, file } = await nativeHistory(t, { blockSqlite: true })
+  save({ seq: 0, callId: 'old' })
+  const row = JSON.stringify({ seq: 2, callId: 'cli-aligned', name: 'shell', text: 'edge' }) + '\n'
+  const tail = row + ' '.repeat(4 * 1024 * 1024 - row.length - 1) + '\n'
+  writeFileSync(file, tail, { flag: 'a' })
+  assert.match(await read({ call_id: 'cli-aligned' }), /edge/)
+  for (const args of [{ view: 'tools' }, { call_id: 'cli-old' }, { view: 'browse', include_tools: true, before_seq: 2 }]) {
+    const text = await read(args)
+    assert.match(text, /4 MiB/)
+    assert.doesNotMatch(text, /pass before_seq to continue/)
+  }
+})
+
+test('#3821 migration creates bookmark columns under the schema write lock', async t => {
+  const statements = []
+  const original = DatabaseSync.prototype.exec
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    statements.push(sql)
+    return original.call(this, sql)
+  })
+  const { read } = await nativeHistory(t)
+  await read({ view: 'tools' })
+  let locked = false
+  let created = false
+  for (const sql of statements) {
+    if (sql === 'BEGIN IMMEDIATE') locked = true
+    if (/CREATE TABLE native_tool_marks|ALTER TABLE native_tool_marks/.test(sql)) {
+      created = true
+      assert.ok(locked, sql)
+    }
+    if (sql === 'COMMIT' || sql === 'ROLLBACK') locked = false
+  }
+  assert.ok(created)
+})
+
+test('#3821 ACP exit_code errors, refused approvals and unfinished calls stay searchable', async t => {
+  const { save, read } = await nativeHistory(t)
+  const { engine, session, send } = nativeAcp((_, rec) => save({ ...rec, seq: 2 }))
+  send({ title: 'run_command', status: 'completed', rawOutput: { exit_code: 1, output: 'Command exited with code 1.' } })
+  send({ toolCallId: 'waiting', status: 'in_progress', title: 'unfinished' })
+  send({ toolCallId: 'denied', status: 'pending', title: 'approval' })
+  const pending = engine.onRequest('session/request_permission', { sessionId: 'acp', toolCall: { toolCallId: 'denied' }, options: [{ optionId: 'no', kind: 'reject_once' }] })
+  session.drainQueue().find(ev => ev.type === 'permission').reply('no')
+  await pending
+  engine.flushPendingNativeTools(session)
+  const errors = await read({ view: 'tools', only_errors: true })
+  for (const id of ['ac', 'denied', 'waiting']) assert.ok(errors.includes('cli-' + id), errors)
+  assert.match(await read({ call_id: 'cli-denied' }), /Permission denied/i)
+})
+
+test('#3821 ACP delayed output supplements the completed tool without activating it', async t => {
+  const { save, read } = await nativeHistory(t)
+  const { session, send } = nativeAcp((_, rec) => save({ ...rec, seq: 2 }))
+  send({ title: 'Build', status: 'completed' })
+  send({ sessionUpdate: 'tool_call_update', content: [{ type: 'text', text: 'built' }] })
+  assert.equal(session.toolCalls.size, 0)
+  assert.match(await read({ call_id: 'cli-ac' }), /built/)
+})
+
+test('#3821 ACP invalid locations and recorder errors do not break the turn', () => {
+  const records = []
+  const { engine, session, send } = nativeAcp((_, rec) => {
+    if (rec.callId === 'bad') throw new Error('test recorder offline')
+    records.push(rec)
+  })
+  send({ title: 'run', status: 'in_progress', locations: { path: '/repo' } })
+  send({ toolCallId: 'bad', title: 'run', status: 'in_progress' })
+  engine.flushPendingNativeTools(session, { failed: true })
+  assert.equal(records.length, 1)
+})
+
+test('#3821 ACP incomplete tools survive concurrent starts', () => {
+  const records = []
+  const { engine, session, send } = nativeAcp((_, rec) => records.push(rec))
+  for (let i = 0; i <= 100; i++) send({ title: 'build', toolCallId: 'a' + i, status: 'in_progress' })
+  engine.flushPendingNativeTools(session, { failed: true })
+  assert.equal(records.length, 101)
+})
+
+test('#3821 Codex completion wins while interruption is pending', async () => {
+  const rows = []
+  const { engine, thread, send } = nativeCodex((_, rec) => rows.push(rec))
+  engine.peer = { request: async () => ({}) }
+  send('started', { command: 'build' })
+  send('started', { id: 'i2', command: 'pending' })
+  const pending = engine.cancel(thread)
+  send('completed', { exitCode: 0, aggregatedOutput: 'built' })
+  engine.onNotice('turn/completed', { threadId: 'thr', turn: { id: 'one', status: 'interrupted' } })
+  await pending
+  assert.deepEqual(rows.map(r => [r.callId, r.ok]), [['i1', true], ['i2', false]])
+})
+
+test('#3821 Codex old completion cannot steal a new turn item or duplicate an old result', () => {
+  const rows = []
+  const { thread, send, engine } = nativeCodex((_, rec) => rows.push(rec))
+  send('started', { command: 'first' })
+  send('completed', { aggregatedOutput: 'ok' })
+  engine.onNotice('turn/completed', { threadId: 'thr', turn: { id: 'one', status: 'completed' } })
+  thread.turnId = 'two'
+  send('started', { command: 'second' }, 'two')
+  send('completed', { aggregatedOutput: 'late' })
+  assert.equal(thread.activeTools.has('i1'), true)
+  engine.clearActiveTools(thread)
+  assert.equal(rows.length, 2)
+  assert.equal(rows[1].ok, false)
+  assert.match(JSON.stringify(rows[1].arguments), /second/)
+})
+
+test('#3821 Codex drains final stdout between exit and close', async t => {
+  const rows = []
+  const { engine, send } = nativeCodex((_, rec) => rows.push(rec))
+  engine.engine.args = ['-e', 'process.stdin.once("data", buf => console.log(JSON.stringify({jsonrpc:"2.0",id:JSON.parse(buf).id,result:{}})))']
+  t.after(() => engine.close())
+  await engine.startPeer({ bin: process.execPath })
+  send('started', { command: 'first' })
+  const child = engine.child
+  try {
+    child.emit('exit', 0, null)
+    child.stdout.emit('data', Buffer.from(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { turnId: 'one', threadId: 'thr', item: { id: 'i1', type: 'commandExecution', exitCode: 0, aggregatedOutput: 'success' } } }) + '\n'))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(rows[0]?.ok, true)
+  } finally { child.kill() }
+})
+
+test('#3821 Claude keeps 201 outstanding subagent tools and flushes when result is missing', async t => {
+  const rows = []
+  const home = mkdtempSync(join(tmpdir(), 'native-claude-'))
+  const engine = new ClaudeEngine('local-claude-code', { id: 'claude-code', name: 'Claude Code', kind: 'claude', cmd: process.execPath, args: ['-e', 'process.stdin.resume()'] }, {
+    findExecutable: () => process.execPath, onToolRecord: (_, rec) => rows.push(rec),
+  })
+  t.after(async () => { await engine.close(); rmSync(home, { recursive: true, force: true }) })
+  const session = await engine.open('native-history', { cwd: home, system: 'test' })
+  session.pendingPrompts = 1
+  for (let i = 0; i <= 200; ++i) {
+    session.onLine(JSON.stringify({ type: 'assistant', parent_tool_use_id: 'parent', message: { id: 'm' + i, content: [{ type: 'tool_use', id: 'u' + i, name: 'Read', input: {} }] } }))
+  }
+  session.onLine(JSON.stringify({ type: 'user', parent_tool_use_id: 'parent', message: { content: [{ type: 'tool_result', tool_use_id: 'u0', content: 'denied', is_error: true }] } }))
+  session.finishWithoutResult({ retireChild: false })
+  assert.equal(rows[0]?.output, 'denied')
+  assert.equal(rows.length, 201)
+  assert.ok(rows.every(row => !row.ok))
+})
+
+test('#3821 host disposal archives outstanding native calls and skips temporary sessions', async t => {
+  const { rt, ctx, sid, file, home } = await nativeHistory(t)
+  let adapter
+  ctx.set('llm', {
+    listProviders: () => [],
+    registerAdapter(routes, value) {
+      adapter = value
+      return Object.assign(() => {}, { replace() {} })
+    },
+  })
+  rt.state.bots.b1.model = 'local-antigravity/test'
+  installLocalAgents(rt, { findExecutable: () => undefined, refreshSearchDirs: async () => {} })
+  assert.ok(adapter)
+  const engine = adapter.deps.spawnEngine('acp', 'local-antigravity', { name: 'Antigravity', kind: 'acp' })
+  adapter.engines.set('local-antigravity', engine)
+  const session = engine.sessionFor(sid)
+  session.acpSessionId = 'host'
+  engine.onNotice('session/update', { sessionId: 'host', update: { sessionUpdate: 'tool_call', toolCallId: 'during', status: 'in_progress', title: 'Build' } })
+  engine.onToolRecord('dsbot-side-test', { name: 'scratch', callId: 'temporary' })
+  await ctx.dispose()
+  assert.ok(existsSync(file))
+  const record = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(record.callId, 'cli-during')
+  assert.equal(record.ok, 0)
+  assert.deepEqual(readdirSync(join(home, 'local-agent-tools')), [sid + '.jsonl'])
+})
+
+test('#3821 legacy native metadata cannot reintroduce masked values during reindex', async t => {
+  const marker = 'legacy-sample-private'
+  const { read, file, home, save } = await nativeHistory(t, { redactSecrets: redactor([{ name: 'OLD_TEST', value: marker }]) })
+  save({ seq: 1, callId: 'current' })
+  const entry = { seq: 2, name: 'Build ' + marker, callId: 'cli-' + marker, text: 'finished' }
+  writeFileSync(file, JSON.stringify(entry) + '\n', { flag: 'a' })
+  const result = await read({ view: 'tools' })
+  assert.match(result, /Build/)
+  assert.doesNotMatch(result, /legacy-sample-private/)
+  const db = new DatabaseSync(join(home, 'chat-index.sqlite'), { readOnly: true })
+  try {
+    assert.doesNotMatch(JSON.stringify(db.prepare('SELECT name, call_id FROM tool_outputs').all()), /legacy-sample-private/)
+  } finally { db.close() }
 })

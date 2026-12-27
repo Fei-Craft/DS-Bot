@@ -742,8 +742,10 @@ export function install(rt, {
       }
     }
   }
+  // Drivers synchronously report unfinished calls as they close.
+  let archiveClosed = false
   const onToolRecord = (sessionId, record) => {
-    if (disposed || typeof sessionId !== 'string' || sessionId === '' || record == null) return
+    if (archiveClosed || typeof sessionId !== 'string' || sessionId === '' || sessionId.startsWith('dsbot-side-') || record == null) return
     const name = String(record.name ?? '').trim()
     const rawId = typeof record.callId === 'string' ? record.callId.trim() : ''
     const isTeam = record.team === true
@@ -1055,7 +1057,7 @@ export function install(rt, {
     // shutdown failure, not a detail. The other teardowns still run to
     // completion first — the failure is reported after everything settleable
     // has settled (Hiro round-3 P1).
-    const [scanResult, managerResult, quotaResult, adapterResult] = await Promise.allSettled([initialScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose()])
+    const [scanResult, managerResult, quotaResult, adapterResult] = await Promise.allSettled([initialScan, manager.dispose(), quotaProbes.dispose(), adapter.dispose().finally(() => { archiveClosed = true })])
     for (const result of [scanResult, quotaResult, adapterResult]) {
       if (result.status === 'rejected') rt.warn?.('ds-bot: local agents teardown failed: %s', result.reason)
     }

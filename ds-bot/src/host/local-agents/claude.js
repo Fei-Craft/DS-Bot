@@ -596,7 +596,6 @@ class ClaudeSession {
                 name: String(block.name ?? 'tool'),
                 arguments: block.input ?? {},
               })
-              if (target.size > 200) target.delete(target.keys().next().value)
             }
             // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
             // noise in the user's chat: a transient status, not an activity line.
@@ -708,6 +707,7 @@ class ClaudeSession {
             type: 'permission', id: requestId, cwd: this.cwd,
             ...(toolCallId !== undefined ? { toolCallId } : {}),
             toolName: tool,
+            archiveArguments: request.input ?? {},
             team,
             reply: (optionId) => {
               if (requestId !== undefined) this.pendingPermissions.delete(requestId)
@@ -997,6 +997,7 @@ class ClaudeSession {
   // streamed and retire the wedged child so the next turn resumes cleanly.
   finishWithoutResult({ retireChild }) {
     if (this.pendingPrompts === 0) return
+    this.flushPendingNativeTools('Interrupted before completion')
     if (retireChild) this.clearMcpReconnect()
     this.pendingPrompts = 0
     this.settledTurn = true
@@ -1171,7 +1172,7 @@ function claudeToolResultText(content) {
     if (texts.length > 0) return texts.join('\n')
   }
   if (content === null || content === undefined) return ''
-  try { return JSON.stringify(content) } catch { return String(content) }
+  return content
 }
 
 export function claudeActivity(block) {

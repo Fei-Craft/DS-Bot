@@ -102,6 +102,8 @@ const EFFORT_NAMES = { off: 'Off', none: 'None', minimal: 'Minimal', low: 'Low',
 const configStamps = new WeakMap()
 const replyMcpAttached = new WeakMap()
 const TOOL_CALL_CACHE_MAX = 100
+const NATIVE_TEAM = Symbol('nativeTeam')
+const NATIVE_EXTERNAL = Symbol('nativeExternal')
 const REPORTED_TOOL_CALLS_MAX = 1_000
 
 // Events a driver reports, normalized for the adapter:
@@ -902,16 +904,23 @@ export class AcpEngine {
 
   reportNativeToolRecord(session, call, update) {
     if (typeof this.onToolRecord !== 'function' || typeof session?.dshSessionId !== 'string' || session.dshSessionId === '') return
-    this.onToolRecord(session.dshSessionId, buildNativeToolRecord(call, update))
+    try {
+      const record = buildNativeToolRecord(call, update)
+      if (call[NATIVE_EXTERNAL] || hasExplicitExternalServer(call, this.ownToolOptions(session))) record.team = false
+      this.onToolRecord(session.dshSessionId, record)
+    } catch {
+      // A malformed optional archive record must not suppress the turn's terminal event.
+    }
   }
 
   flushPendingNativeTools(session, { failed = false, reason = '' } = {}) {
-    if (session?.toolCalls === undefined || session.toolCalls.size === 0) return
-    const pending = [...session.toolCalls.values()]
+    if (session?.toolCalls === undefined) return
+    const pending = [...(session.overflowTools?.values() ?? []), ...session.toolCalls.values()]
+    session.overflowTools?.clear()
     session.toolCalls.clear()
     const ownOpts = this.ownToolOptions(session)
     for (const pendingCall of pending) {
-      if (ownToolCall(pendingCall, ownOpts) || isAnonymousMcpPlaceholder(pendingCall, ownOpts)) continue
+      if (pendingCall[NATIVE_TEAM] || ownToolCall(pendingCall, ownOpts) || isAnonymousMcpPlaceholder(pendingCall, ownOpts)) continue
       if (failed) {
         const callWithReason = {
           ...pendingCall,
@@ -920,7 +929,7 @@ export class AcpEngine {
         }
         this.reportNativeToolRecord(session, callWithReason, { status: 'failed' })
       } else {
-        this.reportNativeToolRecord(session, pendingCall, pendingCall)
+        this.reportNativeToolRecord(session, { ...pendingCall, error: pendingCall.error ?? 'Turn ended before tool completion' }, { status: 'failed' })
       }
     }
   }
@@ -961,10 +970,25 @@ export class AcpEngine {
         // A permission request names the call only by id; its title, kind and
         // input came with the call's own updates, so they are kept here.
         const id = update.toolCallId
-        const known = id === undefined ? undefined : session.toolCalls.get(id)
+        if (update.sessionUpdate === 'tool_call') {
+          session.finishedTools?.delete(id)
+          session.completedToolCalls.delete(id)
+          session.failedToolCalls.delete(id)
+        }
+        // Some CLIs stream content after the terminal status. Append it without
+        // making a completed tool active again or reclassifying a team tool.
+        const finished = session.finishedTools?.get(id)
+        if (finished !== undefined) {
+          if (finished !== null && (update.content != null || update.rawOutput != null || update.output != null || update.error != null)) {
+            this.reportNativeToolRecord(session, mergeCall(finished, update), update)
+          }
+          break
+        }
+        const known = id === undefined ? undefined : session.toolCalls.get(id) ?? session.overflowTools?.get(id)
+        session.overflowTools?.delete(id)
         const call = mergeCall(known, update)
         const alreadyFailed = id !== undefined && (known?.status === 'failed' || session.failedToolCalls.has(id))
-        const terminal = update.status === 'completed' || update.status === 'failed'
+        const terminal = update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled'
         if (id !== undefined && session.promptTurn !== undefined) {
           if (terminal) {
             session.promptTurn.openToolCalls.delete(id)
@@ -994,14 +1018,21 @@ export class AcpEngine {
               session.toolCalls.delete(id)
               session.toolCalls.set(id, call)
               if (session.toolCalls.size > TOOL_CALL_CACHE_MAX) {
-                session.toolCalls.delete(session.toolCalls.keys().next().value)
+                const oldest = session.toolCalls.keys().next().value
+                const evicted = session.toolCalls.get(oldest)
+                session.toolCalls.delete(oldest)
+                if (this.onToolRecord) {
+                  session.overflowTools ??= new Map()
+                  // Drop large inputs and output chunks, retain identity for the eventual result.
+                  session.overflowTools.set(oldest, nativeIdentity(evicted, this.ownToolOptions(session)))
+                }
               }
             }
           }
         }
         if (call.status !== 'pending') this.invalidateCwd(session, call)
         const ownOpts = this.ownToolOptions(session)
-        const team = ownToolCall(call, ownOpts)
+        const team = known?.[NATIVE_TEAM] === true || ownToolCall(call, ownOpts)
         const nonTeamMarked = !team && hasExplicitExternalServer(call, ownOpts)
         const teamTag = team ? { team: true } : nonTeamMarked ? { team: false } : {}
         const asyncSubagent = !team && isAsyncSubagentCall(call, ownOpts)
@@ -1054,10 +1085,15 @@ export class AcpEngine {
         // last tracked call ends, the live indicator must stop naming that call.
         // Only an async subagent launch that just completed transitions to a
         // waiting status; unrelated later tools return to idle normally.
+        if (terminal && id !== undefined && this.onToolRecord) {
+          session.finishedTools ??= new Map()
+          session.finishedTools.set(id, team ? null : nativeIdentity(call, ownOpts))
+          if (session.finishedTools.size > REPORTED_TOOL_CALLS_MAX) session.finishedTools.delete(session.finishedTools.keys().next().value)
+        }
         if (terminal && !team) {
           this.reportNativeToolRecord(session, call, update)
         }
-        if (terminal && session.toolCalls.size === 0) {
+        if (terminal && session.toolCalls.size === 0 && !session.overflowTools?.size) {
           const waiting = asyncSubagent && update.status !== 'failed' ? waitingSubagentStatus(session.promptTurn) : undefined
           if (waiting !== undefined) session.push({ type: 'status', text: waiting, waiting: true })
           else if (known !== undefined) session.push({ type: 'idle' })
@@ -1199,9 +1235,15 @@ export class AcpEngine {
       return new Promise((resolve) => {
         const id = `perm-${Math.random().toString(36).slice(2)}`
         const reply = (optionId) => {
+          const allowed = options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))
+          if (!allowed && !team && toolCallId !== undefined) {
+            session.toolCalls.delete(toolCallId)
+            session.overflowTools?.delete(toolCallId)
+            this.reportNativeToolRecord(session, { ...call, error: 'Permission denied' }, { status: 'failed' })
+          }
           if (optionId === null) resolve({ outcome: { outcome: 'cancelled' } })
           else {
-            if (options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))) this.invalidateCwd(session, call)
+            if (allowed) this.invalidateCwd(session, call)
             resolve({ outcome: { outcome: 'selected', optionId } })
           }
         }
@@ -1209,6 +1251,7 @@ export class AcpEngine {
           type: 'permission', id, reply, cwd: session.cwd,
           ...(toolCallId !== undefined ? { toolCallId } : {}),
           toolName,
+          archiveArguments: callInputOf(call),
           team,
           action,
           detail: detailText(call, action),
@@ -1891,6 +1934,7 @@ export class AcpEngine {
     if (peer.closeError !== undefined) throw peer.closeError
     signal?.throwIfAborted()
     beforeDispatch?.(true)
+    session.finishedTools?.clear()
     const turn = session.promptTurn = {
       cancelled: false,
       controller: new AbortController(),
@@ -3916,9 +3960,17 @@ function nativeToolNameOf(call) {
   }
   if (raw !== '') return raw
   const title = firstText(call?.title)
-  if (title !== undefined) return clipText(title, 64)
+  if (title !== undefined) return title
   const kind = firstText(call?.kind)
   return kind ?? 'tool'
+}
+
+function nativeIdentity(call, opts) {
+  return {
+    toolCallId: call.toolCallId, name: nativeToolNameOf(call), status: call.status,
+    [NATIVE_TEAM]: call[NATIVE_TEAM] || ownToolCall(call, opts) || isAnonymousMcpPlaceholder(call, opts),
+    [NATIVE_EXTERNAL]: call[NATIVE_EXTERNAL] || hasExplicitExternalServer(call, opts),
+  }
 }
 
 function nativeToolFilesOf(call) {
@@ -3931,7 +3983,7 @@ function nativeToolFilesOf(call) {
     seen.add(clean)
     files.push(clean)
   }
-  for (const loc of call?.locations ?? []) add(loc?.path)
+  for (const loc of Array.isArray(call?.locations) ? call.locations : []) add(loc?.path)
   if (Array.isArray(call?.content)) {
     for (const item of call.content) {
       if (item?.type === 'diff') add(item.path)
@@ -3976,21 +4028,20 @@ function nativeToolOutputOf(call) {
   if (typeof rawOut === 'string') {
     push(rawOut)
   } else if (rawOut !== null && typeof rawOut === 'object') {
-    if (typeof rawOut.exitCode === 'number' && rawOut.exitCode !== 0) push(`exit code ${rawOut.exitCode}`)
+    const code = rawOut.exitCode ?? rawOut.exit_code
+    if (typeof code === 'number' && code !== 0) push(`exit code ${code}`)
     if (typeof rawOut.stdout === 'string') push(rawOut.stdout)
     if (typeof rawOut.stderr === 'string') push(rawOut.stderr)
     if (typeof rawOut.output === 'string') push(rawOut.output)
     if (typeof rawOut.message === 'string') push(rawOut.message)
     if (typeof rawOut.error === 'string') push(rawOut.error)
     else if (rawOut.error && typeof rawOut.error === 'object' && typeof rawOut.error.message === 'string') push(rawOut.error.message)
-    if (parts.length === 0) {
-      try { push(JSON.stringify(rawOut)) } catch {}
-    }
   }
   push(extractAcpContentText(call?.content))
   if (typeof call?.error === 'string') push(call.error)
   else if (call?.error && typeof call.error === 'object' && typeof call.error.message === 'string') push(call.error.message)
   if (typeof call?.output === 'string') push(call.output)
+  if (!parts.length && rawOut && typeof rawOut === 'object') return rawOut
   return parts.join('\n')
 }
 
@@ -4004,6 +4055,7 @@ function nativeToolFailed(call, update) {
     || (rawOut !== null && typeof rawOut === 'object' && (
       rawOut.isError === true
       || (typeof rawOut.exitCode === 'number' && rawOut.exitCode !== 0)
+      || (typeof rawOut.exit_code === 'number' && rawOut.exit_code !== 0)
     ))
     || call?.error != null
 }
@@ -4022,7 +4074,7 @@ function buildNativeToolRecord(call, update) {
     arguments: args,
     files: nativeToolFilesOf(call),
     ok: !failed,
-    output: output !== '' ? output : (failed ? `${describeCall(call)} failed` : ''),
+    output: output !== '' ? output : (failed ? 'Tool failed' : ''),
   }
 }
 const firstText = (...values) => values.find(value => typeof value === 'string' && value.trim() !== '')?.trim()
@@ -4096,7 +4148,7 @@ export const describeCall = (call, ownOpts) => {
   const input = inputOf(call)
   const command = input.command ?? input.cmd ?? input.CommandLine
   const target = typeof command === 'string' ? `\`${command.length > 160 ? `${command.slice(0, 157)}…` : command}\``
-    : (call.locations ?? []).map(location => location?.path).filter(Boolean).join(', ')
+    : (Array.isArray(call.locations) ? call.locations : []).map(location => location?.path).filter(Boolean).join(', ')
       || input.path || input.file_path || input.Path || input.TargetFile || input.url || input.query || input.pattern || ''
   const verb = VERBS[call.kind]
   const title = typeof call.title === 'string' && call.title.trim() !== '' ? call.title.trim() : undefined
@@ -4113,7 +4165,7 @@ const detailText = (call, action = '') => {
     .map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])
     .filter(([, value]) => !action.includes(value))
     .map(([key, value]) => `${key}: ${value}`)
-  const paths = (call.locations ?? []).map(location => location?.path).filter(path => path && !action.includes(path))
+  const paths = (Array.isArray(call.locations) ? call.locations : []).map(location => location?.path).filter(path => path && !action.includes(path))
   if (paths.length > 0) lines.push(paths.join(', '))
   return lines.join('\n').slice(0, 4_000)
 }

@@ -5017,9 +5017,9 @@ export class LocalAgentAdapter extends LlmAdapter {
                 this.deps.rt?.recordLocalAgentTool?.(live.sessionId, {
                   callId: rawCallId || undefined,
                   name: toolName || 'permission',
-                  arguments: { action },
+                  arguments: event.archiveArguments ?? { action },
                   ok: false,
-                  output: `Blocked in read-only mode: ${action}`,
+                  output: event.archiveArguments ? 'Blocked in read-only mode' : `Blocked in read-only mode: ${action}`,
                 })
               }
               const line = `${thinkBuf === '' || thinkBuf.endsWith('\n') ? '' : '\n'}${note}\n`

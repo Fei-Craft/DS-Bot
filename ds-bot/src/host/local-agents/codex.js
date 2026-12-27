@@ -221,10 +221,12 @@ export class CodexEngine {
     wireProcess(child, peer)
     child.stdout?.on?.('error', () => {})
     child.stderr?.on?.('error', () => {})
+    let exitDrainTimer
     let settledExit = false
     const gone = (error) => {
       if (settledExit) return
       settledExit = true
+      clearTimeout(exitDrainTimer)
       peer.close(error)
       destroyChildStreams(child)
       // A process close() let go of must not take the one that replaced it along.
@@ -248,7 +250,13 @@ export class CodexEngine {
         thread.push({ type: 'error', error })
       }
     }
-    child.on('exit', () => gone(new Error(`${this.engine.name} exited`)))
+    // The final item/completed can still be buffered at exit. Match the ACP
+    // drain grace if a descendant inherits the pipe and prevents close.
+    const onClosed = () => gone(new Error(`${this.engine.name} exited`))
+    child.on('close', onClosed)
+    child.on('exit', () => {
+      if (!settledExit) exitDrainTimer = setTimeout(onClosed, 250).unref()
+    })
     // A CLI that cannot start at all (a broken install, a missing interpreter)
     // raises 'error', never 'exit'; unheard it takes the host down.
     child.on('error', error => gone(Object.assign(new Error(`${this.engine.name} could not start: ${error.message}`), { code: 'LOCAL_AGENT_EXIT' })))
@@ -293,7 +301,8 @@ export class CodexEngine {
         // Every event names its turn, so the adapter can tell a finished turn's
         // leftovers from the turn it reads now (#1513).
         const turnId = params?.turnId
-        if (turnId !== undefined && thread.cancelledTurns?.has(turnId)) break
+        const cancelling = turnId !== undefined && thread.cancelledTurns?.has(turnId)
+        if (cancelling && (method !== 'item/completed' || thread.nativeToolItems?.get(toolItemId(item))?.turnId !== turnId)) break
         // Codex 0.166 condenses as an item of its own, in a turn of its own or mid-turn.
         if (item.type === 'contextCompaction' || item.type === 'context_compaction') {
           if (method === 'item/started') this.activateTurn(thread, turnId)
@@ -318,15 +327,15 @@ export class CodexEngine {
           const thought = (item.content ?? []).join('') || item.text || ''
           if (thought !== '') thread.push({ type: 'thought', text: thought, turnId })
         } else if (method === 'item/started' && item.type !== undefined && !NON_ACTIVITY_ITEMS.has(item.type)) {
-          const accepted = this.noteToolStarted(thread, item, turnId)
           const team = isCodexTeamItem(item)
           const id = toolItemId(item)
           const owner = turnId ?? thread.turnId
           const completedKey = id !== undefined && owner !== undefined ? JSON.stringify([owner, id]) : undefined
-          if (accepted && id !== undefined && (completedKey === undefined || !thread.completedNativeToolItems?.has(completedKey))) {
+          if (completedKey !== undefined && thread.completedNativeToolItems?.has(completedKey)) break
+          if (!this.noteToolStarted(thread, item, owner)) break
+          if (id !== undefined) {
             thread.nativeToolItems ??= new Map()
-            thread.nativeToolItems.set(id, { item: { ...item }, turnId })
-            if (thread.nativeToolItems.size > 200) thread.nativeToolItems.delete(thread.nativeToolItems.keys().next().value)
+            thread.nativeToolItems.set(id, { item: { ...item }, turnId: owner })
           }
           // The CLI's own discovery plumbing (search_tool/use_tool and friends) is
           // noise in the user's chat: a transient status, not an activity line.
@@ -334,17 +343,19 @@ export class CodexEngine {
           thread.push({ type: meta ? 'status' : 'activity', text: meta ? 'Working…' : `▸ ${activityOf(item)}`, turnId, ...(team ? { team: true } : {}) })
         } else if (method === 'item/completed' && !NON_ACTIVITY_ITEMS.has(item.type)) {
           const id = toolItemId(item)
-          const owner = turnId ?? thread.turnId
+          const startedEntry = id === undefined ? undefined : thread.nativeToolItems?.get(id)
+          const owner = turnId ?? startedEntry?.turnId ?? thread.turnId
+          if (startedEntry?.turnId !== undefined && startedEntry.turnId !== owner) break
+          if (owner !== undefined && owner === thread.completedTurnId && !startedEntry) break
           if (id !== undefined && owner !== undefined) {
             thread.completedNativeToolItems ??= new Set()
             const completedKey = JSON.stringify([owner, id])
-            thread.completedNativeToolItems.delete(completedKey)
+            if (thread.completedNativeToolItems.has(completedKey)) break
             thread.completedNativeToolItems.add(completedKey)
             if (thread.completedNativeToolItems.size > 256) {
               thread.completedNativeToolItems.delete(thread.completedNativeToolItems.values().next().value)
             }
           }
-          const startedEntry = id === undefined ? undefined : thread.nativeToolItems?.get(id)
           const started = startedEntry?.item ?? startedEntry
           if (id !== undefined) thread.nativeToolItems?.delete(id)
           const merged = mergeCodexItem(started, item)
@@ -945,7 +956,8 @@ export class CodexEngine {
   cancelTurnId(thread, turnId) {
     if (turnId === undefined) return thread.pendingInterrupt?.promise
     if (thread.cancelledTurns?.has(turnId)) return thread.pendingInterrupt?.promise
-    this.clearActiveTools(thread, turnId, { reason: 'Cancelled before completion' })
+    // Keep pending items until the interrupt settles. An in-flight success
+    // remains authoritative even after the user has requested cancellation.
     thread.cancelledTurns ??= new Set()
     thread.cancelledTurns.add(turnId)
     if (thread.turnId === turnId) thread.turnId = undefined
@@ -964,7 +976,10 @@ export class CodexEngine {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      if (outcome !== 'completed') thread.interruptFailed = true
+      if (outcome !== 'completed') {
+        thread.interruptFailed = true
+        this.clearActiveTools(thread, turnId, { reason: 'Cancelled before completion' })
+      }
       if (thread.pendingInterrupt?.turnId === turnId) thread.pendingInterrupt = undefined
       barrier.resolve(outcome)
     }
@@ -980,7 +995,9 @@ export class CodexEngine {
   }
 
   cancel(thread) {
-    this.clearActiveTools(thread, undefined, { reason: 'Cancelled before completion' })
+    if (thread.turnId === undefined && !thread.pendingInterrupt) {
+      this.clearActiveTools(thread, undefined, { reason: 'Cancelled before completion' })
+    }
     if (thread.pendingCompaction) {
       thread.compactionCancel ??= Promise.withResolvers()
       return thread.compactionCancel.promise
@@ -1274,19 +1291,13 @@ function codexToolRecord(item) {
   push(item.stderr)
   if (typeof item.error === 'string') push(item.error)
   else if (item.error && typeof item.error === 'object' && typeof item.error.message === 'string') push(item.error.message)
-  if (parts.length === 0 && item.result !== undefined && item.result !== null) {
-    if (typeof item.result === 'string') push(item.result)
-    else {
-      try { push(JSON.stringify(item.result)) } catch {}
-    }
-  }
   return {
     callId,
     name,
     arguments: args,
     files,
     ok: !failed,
-    output: parts.join('\n'),
+    output: parts.length ? parts.join('\n') : (item.result ?? ''),
   }
 }
 const detailText = params => JSON.stringify(params ?? {})
