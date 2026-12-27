@@ -363,13 +363,13 @@ test('Inbox or New Chat covering a mounted composer stops screen share without r
   assert.equal(ss.snapshot.phase, 'idle')
 })
 
-test('the same Inbox and New Chat state that makes the conversation inert reaches the composer', () => {
+test('the same Inbox, New Chat, and sidebar plugin panel cover state reaches the composer', () => {
   const source = name => readFileSync(new URL(name, import.meta.url), 'utf8')
   const app = source('../ui/src/app.js')
   assert.match(source('../../ds-bot/src/client/overlays.js'), /coversConversation = ui => Boolean\(ui\.newChat\) \|\| ui\.inbox === true/)
   assert.match(app, /const conversationCovered = hooks\.useUi\(coversConversation\)/)
   assert.match(app, /useInert\(mainRef, conversationCovered\)/)
-  assert.match(app, /h\(Chat, \{[^}]*screenShareState,\s+conversationCovered,/)
+  assert.match(app, /h\(Chat, \{[^}]*screenShareState,\s+conversationCovered:\s*conversationCovered \|\| sidebarPanelOpen,/)
   assert.match(source('../ui/src/chat.js'), /h\(ComposerArea, \{[^}]*screenShareState,\s+conversationCovered,/)
   assert.match(source('../ui/src/composer-area.js'), /h\(Composer, \{[^}]*screenShareState,\s+conversationCovered,/)
 })
@@ -562,4 +562,90 @@ test('composer screen-share toolbar button exposes title, aria-pressed, and pend
   assert.equal(pending.props.disabled, true)
   const live = buttonOf({ ...ss.snapshot, phase: 'live', nativeRequestPending: false })
   assert.equal(live.props['aria-pressed'], true)
+})
+
+test('same-chat part rollover keeps screen share running on mounted Composer and captures on the new part', async () => {
+  const { ss, screenShare } = makeState()
+  const contexts = []
+  let stopped = 0
+  screenShare.setContext = ctx => {
+    contexts.push(ctx)
+    if (!ctx.blocked && ss.snapshot.chatId === ctx.chatId && ctx.sessionId) {
+      ss.snapshot = { ...ss.snapshot, sessionId: ctx.sessionId }
+    }
+  }
+  screenShare.stop = () => { stopped += 1; ss.snapshot = { ...ss.snapshot, phase: 'idle' } }
+  ss.next = () => ({ file: makeShot() })
+  const sent = []
+  const roster = makeRoster()
+  const baseProps = makeProps(ss, screenShare, async (text, items) => { sent.push({ text, items }) })
+  const inst = mount(Composer, { ...baseProps, useRoster: select => select(roster) })
+  let tree = inst.render()
+  assert.equal(stopped, 0)
+
+  // Roll over the same Bot's active part without changing chatId.
+  const rolledRoster = { ...roster, byId: { b1: { ...roster.byId.b1, sessionId: 'part-2', parts: ['b1'] } } }
+  tree = inst.render({ ...baseProps, sessionId: 'part-2', useRoster: select => select(rolledRoster), screenShareState: ss.snapshot })
+  assert.equal(stopped, 0, 'part rollover within the same Bot chat must not stop screen sharing')
+  assert.equal(contexts.at(-1).chatId, 'b1')
+  assert.equal(contexts.at(-1).sessionId, 'part-2')
+  assert.equal(ss.snapshot.phase, 'live')
+
+  typeText(tree, 'after rollover')
+  tree = inst.render({ ...baseProps, sessionId: 'part-2', useRoster: select => select(rolledRoster), screenShareState: ss.snapshot })
+  clickSend(tree)
+  await settle()
+  assert.equal(ss.calls, 1)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].items.length, 1)
+})
+
+test('a same-chat part rollover during async capture surfaces an inline error instead of dropping silently', async () => {
+  const { ss, screenShare } = makeState()
+  let resolveShot
+  ss.next = () => new Promise(resolve => { resolveShot = resolve })
+  const sent = []
+  const roster = makeRoster()
+  const baseProps = makeProps(ss, screenShare, async (...args) => sent.push(args))
+  const inst = mount(Composer, { ...baseProps, useRoster: select => select(roster) })
+  let tree = inst.render()
+  typeText(tree, 'mid-capture rollover')
+  tree = inst.render()
+  clickSend(tree)
+  await tick()
+  assert.equal(ss.calls, 1)
+
+  const rolledRoster = { ...roster, byId: { b1: { ...roster.byId.b1, sessionId: 'part-2', parts: ['b1'] } } }
+  inst.render({ ...baseProps, sessionId: 'part-2', useRoster: select => select(rolledRoster), screenShareState: ss.snapshot })
+  resolveShot({ file: makeShot() })
+  await settle()
+  assert.equal(sent.length, 0)
+  tree = inst.render({ ...baseProps, sessionId: 'part-2', useRoster: select => select(rolledRoster), screenShareState: ss.snapshot })
+  assert.equal(all(tree, n => n.type === 'textarea')[0].props.value, 'mid-capture rollover')
+  assert.match(textOf(tree), /Message not sent because screen sharing changed/)
+})
+
+test('reusing an existing screen-share file still cancels submit when the draft edits while loading screen-share.js', async () => {
+  const { ss, screenShare } = makeState()
+  const file = makeShot()
+  ss.mark(file)
+  const sent = []
+  const props = makeProps(ss, screenShare, async (...args) => sent.push(args))
+  const inst = mount(Composer, props)
+  let tree = inst.render()
+  props.addFilesRef.current([file])
+  tree = inst.render()
+  await settle()
+  typeText(tree, 'original retry text')
+  tree = inst.render()
+  clickSend(tree)
+  // Edit synchronously before the async import('./screen-share.js') microtask settles.
+  typeText(tree, 'edited before import settled')
+  tree = inst.render()
+  await settle()
+  assert.equal(ss.calls, 0)
+  assert.equal(sent.length, 0)
+  tree = inst.render()
+  assert.match(String(all(tree, n => n.type === 'textarea')[0].props.value), /edited before import settled/)
+  assert.match(textOf(tree), /Message not sent because the draft changed/)
 })

@@ -608,3 +608,32 @@ test('receiving sources near the enumeration deadline restarts the selection tim
   assert.equal(controller.getSnapshot().phase, 'live')
   controller.dispose()
 })
+
+test('same-chat part rollover keeps the live stream active and updates bound sessionId', async () => {
+  const { env, state } = electronEnv()
+  const controller = createScreenShareController({ env })
+  controller.setContext({ chatId: 'b1', sessionId: 'part-1', blocked: false })
+  assert.equal(controller.begin(), true)
+  pickEvent(state, 'r1')
+  assert.equal(await controller.choose('r1', 's1'), true)
+  const stream = fakeStream()
+  state.resolve(stream)
+  await flush()
+  const gen = controller.getSnapshot().generation
+  assert.equal(controller.getSnapshot().phase, 'live')
+  assert.equal(controller.getSnapshot().sessionId, 'part-1')
+
+  // Part rollover within the same Bot chat updates sessionId without stopping or changing generation.
+  controller.setContext({ chatId: 'b1', sessionId: 'part-2', blocked: false })
+  assert.equal(controller.getSnapshot().phase, 'live')
+  assert.equal(controller.getSnapshot().chatId, 'b1')
+  assert.equal(controller.getSnapshot().sessionId, 'part-2')
+  assert.equal(controller.getSnapshot().generation, gen)
+  assert.equal(stream.track.stopped, false)
+
+  // Entering a blocked surface (e.g. sidebar panel / subagent / modal) still stops the share.
+  controller.setContext({ chatId: 'b1', sessionId: 'part-2', blocked: true })
+  assert.equal(controller.getSnapshot().phase, 'idle')
+  assert.equal(stream.track.stopped, true)
+  controller.dispose()
+})

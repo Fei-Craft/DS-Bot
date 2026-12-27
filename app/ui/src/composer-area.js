@@ -25,10 +25,15 @@ import { fileSizeText } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing, runningEnterMode, sendsOnEnter, submitModeForKey } from '../../../ds-bot/src/client/enter-key.js'
 import { hostText, t } from '../../../ds-bot/src/client/i18n.js'
 import { ArrowUpIcon, CloseIcon, StopIcon } from '../../../ds-bot/src/client/icons.js'
-import { lineIcon } from '../../../ds-bot/src/client/line-icon.js'
 // composer-area is in the eager bundle; MonitorIcon lives in icons-more (on-demand
-// chunk), so duplicate its path locally instead of pulling icons-more into start.
-const ScreenShareMonitorIcon = lineIcon(['M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z', 'M8 17.5h4', 'M10 14.5v3'])
+// chunk), so inline its 20x20 paths here instead of pulling icons-more into start
+// or adding a new cross-package import from ds-bot/src/client/line-icon.js.
+function ScreenShareMonitorIcon() {
+  return h('svg', { width: 15, height: 15, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    h('path', { d: 'M3.5 4.5h13A1.5 1.5 0 0 1 18 6v7a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 13V6a1.5 1.5 0 0 1 1.5-1.5z' }),
+    h('path', { d: 'M8 17.5h4' }),
+    h('path', { d: 'M10 14.5v3' }))
+}
 import { hasEscapeLayer } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { foldPastedText, pastedName } from '../../../ds-bot/src/client/paste-card.js'
 import { mergeRescuedDraft, readRescuedForChat } from '../../../ds-bot/src/client/question-draft.js'
@@ -641,8 +646,14 @@ export const Composer = memo(function Composer({
   useLayoutEffect(() => {
     if (!screenShare) return undefined
     screenShare.setContext({ chatId: chatId ?? null, sessionId, blocked: screenShareBlocked })
-    return () => { screenShare.stop() }
+    return undefined
   }, [screenShare, chatId, sessionId, screenShareBlocked])
+  // Stop screen sharing on unmount, chat switch, or entering a blocked surface —
+  // never on same-chat part rollover (`sessionId` change with the same `chatId`).
+  useLayoutEffect(() => {
+    if (!screenShare) return undefined
+    return () => { screenShare.stop() }
+  }, [screenShare, chatId, screenShareBlocked])
   const [text, setText] = useState(() => readSavedDraftText(draftScopeId))
   const [caret, setCaret] = useState(0)
   const [quotes, setQuotes] = useState(() => readSavedDraftQuotes(draftScopeId, chatKey))
@@ -2328,24 +2339,32 @@ export const Composer = memo(function Composer({
     if (screenShare && !isAgentChat && !isSubagent) {
       if (screenShareCaptureLockRef.current) return
       const share = screenShare.getSnapshot()
-      if (share.phase === 'live' && share.chatId === chatId && share.sessionId === sessionId) {
+      if (share.phase === 'live' && share.chatId === chatId) {
         screenShareCaptureLockRef.current = true
         const gen = share.generation
         const seq = draftEditSeqRef.current
         try {
           const frame = await import('./screen-share.js')
+          if (!mountedRef.current || chatKeyRef.current !== originChatKey) return
+          if (draftEditSeqRef.current !== seq) {
+            setError(t('Message not sent because the draft changed. Send it again.'))
+            return
+          }
+          let shot = null
           if (!frame.hasScreenShareFile(items)) {
-            const shot = await frame.captureScreenShareFrame({ video: screenShare.getVideo?.() ?? null, limits: attachmentLimitsOf(rosterRef.current), existingItems: items })
-            const now = screenShare.getSnapshot()
-            if (!mountedRef.current || chatKeyRef.current !== originChatKey || sessionIdRef.current !== originSessionId) return
-            if (draftEditSeqRef.current !== seq) {
-              setError(t('Message not sent because the draft changed. Send it again.'))
-              return
-            }
-            if (now.generation !== gen || now.phase !== 'live') {
-              setError(t('Message not sent because screen sharing changed. Send it again.'))
-              return
-            }
+            shot = await frame.captureScreenShareFrame({ video: screenShare.getVideo?.() ?? null, limits: attachmentLimitsOf(rosterRef.current), existingItems: items })
+          }
+          const now = screenShare.getSnapshot()
+          if (!mountedRef.current || chatKeyRef.current !== originChatKey) return
+          if (draftEditSeqRef.current !== seq) {
+            setError(t('Message not sent because the draft changed. Send it again.'))
+            return
+          }
+          if (sessionIdRef.current !== originSessionId || (shot !== null && (now.generation !== gen || now.phase !== 'live' || now.chatId !== originChatId))) {
+            setError(t('Message not sent because screen sharing changed. Send it again.'))
+            return
+          }
+          if (shot !== null) {
             const built = buildAttachmentEntries([shot.file])
             if (built.next.length === 0 || built.overImageCount || built.overImageBytes || built.oversizedBytes || built.overBudgetBytes) {
               setError(built.overImageCount ? t('Too many images (max {count})', { count: built.overImageCount })

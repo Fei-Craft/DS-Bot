@@ -1,9 +1,10 @@
 // Window-level lifecycle for the continuous screen share.
 //
 // One controller lives for the whole window. A share belongs to one chat by its stable
-// Bot/room id and to the Session it was started for; switching chat or Session, leaving
-// the normal chat surface, a track ending, or unloading the page all stop it. The stream,
-// its hidden video element and the request generation never leave memory.
+// Bot/room id and follows its current Session across part rollovers; switching chat,
+// leaving the normal chat surface, clearing identity, a track ending, or unloading the
+// page all stop it. The stream, its hidden video element and the request generation
+// never leave memory.
 
 export const SCREEN_SHARE_PHASES = Object.freeze({
   IDLE: 'idle',
@@ -370,6 +371,17 @@ export function createScreenShareController({ env = globalThis, timeoutMs = 30_0
       chatId: next.chatId ?? null,
       sessionId: next.sessionId ?? null,
       blocked: Boolean(next.blocked),
+    }
+    const sameChatRollover = !context.blocked
+      && previous.chatId !== null
+      && context.chatId === previous.chatId
+      && context.sessionId !== null
+      && previous.sessionId !== context.sessionId
+    if (sameChatRollover) {
+      if (snapshot.chatId === context.chatId && snapshot.sessionId !== context.sessionId) {
+        publish({ sessionId: context.sessionId })
+      }
+      return
     }
     const moved = previous.chatId !== context.chatId || previous.sessionId !== context.sessionId
     if (!(context.blocked || moved)) return
