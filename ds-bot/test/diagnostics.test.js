@@ -2497,6 +2497,26 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     ['{"url": "https://example.com/?token=" , "ok": 1}', [], '{"url": "https://example.com/?token=" , "ok": 1}'],
     ['Unexpected " in log; https://example.com/?token=" SECRET"&ok=1', ['SECRET'], 'Unexpected " in log; https://example.com/?token=[hidden]&ok=1'],
     ['Unexpected " in log; https://example.com/?token=" MY_UNCLOSED_SEC&ok=1', ['MY_UNCLOSED_SEC'], 'Unexpected " in log; https://example.com/?token=[hidden]&ok=1'],
+    // Round-11 P1/P2 hardening: hyphen-glued & non-keyValue params, query/nested multiline & %0A folding, arbitrary-backslash quoted keys/isQuotedJsonKey, empty-quote Cookie, hyphenated meta suffix, and Cookie partial O(N).
+    ['password: token="SEC1"x-api_key="SEC2"', ['SEC1', 'SEC2'], 'password: [hidden]'],
+    ['Authorization: Bearer token="SEC1"a-secret="SEC2"', ['SEC1', 'SEC2'], 'Authorization: Bearer [hidden]'],
+    ['password: token="SEC1"-sig="SEC2"', ['SEC1', 'SEC2'], 'password: [hidden]'],
+    ['password: token="SEC1"-status="ok"', ['SEC1'], 'password: [hidden]-status="ok"'],
+    ['password: mypass-error="foo"', ['mypass', 'foo'], 'password: [hidden]'],
+    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22SEC1%0ASEC2%22%26ok%3D1', ['SEC1', 'SEC2'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22unclosed%0AX-Api-Key:%20SEC', ['unclosed', 'SEC'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%0AX-Api-Key:[hidden]'],
+    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22unclosed%0AX-Api-Key: SEC', ['unclosed', 'SEC'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%0AX-Api-Key: [hidden]'],
+    ['https://example.com/?authorization=Bearer\nMY_SECRET_Q&ok=1', ['MY_SECRET_Q'], 'https://example.com/?authorization=[hidden]&ok=1'],
+    ['next=https%3A%2F%2Fexample.com%3Fauthorization%3DBearer%0AMY_SECRET_Q%26ok%3D1', ['MY_SECRET_Q'], 'next=https%3A%2F%2Fexample.com%3Fauthorization%3D[hidden]%26ok%3D1'],
+    ['https://x.test/?authorization=Bearer+id="k1",\n+sig="SECRET"&ok=1', ['k1', 'SECRET'], 'https://x.test/?authorization=[hidden]&ok=1'],
+    ['https://x.test/?authorization=Bearer%20id="k1",\n%20sig="SECRET"&ok=1', ['k1', 'SECRET'], 'https://x.test/?authorization=[hidden]&ok=1'],
+    ['password: token=\n"MY_SECRET_NL"', ['MY_SECRET_NL'], 'password: [hidden]'],
+    ['password: token=\n"detail": "connection refused"', [], 'password: [hidden]\n"detail": "connection refused"'],
+    ['password: \\\\\\\\"api_key\\\\\\\\": \\\\\\\\"MY_SECRET\\\\\\\\"', ['MY_SECRET'], 'password: \\\\\\\\"api_key\\\\\\\\": \\\\\\\\"[hidden]\\\\\\\\"'],
+    ['Authorization: Bearer \\\\\\\\"id\\\\\\\\"=\\\\\\\\"k1\\\\\\\\", \\\\\\\\"sig\\\\\\\\"=\\\\\\\\"MY_SECRET\\\\\\\\"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['\\\\\\\\"token\\\\\\\\": \\\\\\\\"MY_SECRET_4\\\\\\\\"', ['MY_SECRET_4'], '\\\\\\\\"token\\\\\\\\": \\\\\\\\"[hidden]\\\\\\\\"'],
+    ['\\\\\\\\\\\\"token\\\\\\\\\\\\": \\\\\\\\\\\\"MY_SECRET_6\\\\\\\\\\\\"', ['MY_SECRET_6'], '\\\\\\\\\\\\"token\\\\\\\\\\\\": \\\\\\\\\\\\"[hidden]\\\\\\\\\\\\"'],
+    ['{"Cookie": ""a"=SECRET_A; "b"=SECRET_B"}', ['SECRET_A', 'SECRET_B'], '{"Cookie": "[hidden]"}'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2601,6 +2621,14 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
   cleanText('next=https%3A%2F%2Fx%3Ftoken%3D%22 a%26'.repeat(2_000), { home: '' })
   cleanText('password: " a '.repeat(2_000), { home: '' })
   cleanText('{"msg": "password: \\" a", "b": 1} '.repeat(2_000), { home: '' })
+  const tCookieJsonl1Start = performance.now()
+  cleanText('{"msg": "Cookie: a=\\"x\nRetry-After: 5"}\n'.repeat(500), { home: '' })
+  const tCookieJsonl1 = performance.now() - tCookieJsonl1Start
+  const tCookieJsonl2Start = performance.now()
+  cleanText('{"msg": "Cookie: a=\\"x\nRetry-After: 5"}\n'.repeat(1_000), { home: '' })
+  const tCookieJsonl2 = performance.now() - tCookieJsonl2Start
+  assert.ok(tCookieJsonl2 < Math.max(80, tCookieJsonl1 * 5), `JSONL partial Cookie scaling must stay linear (n=500: ${tCookieJsonl1.toFixed(1)}ms, n=1000: ${tCookieJsonl2.toFixed(1)}ms)`)
+  cleanText("err ' Cookie: a='x\nRetry-After: 5\n".repeat(2_000), { home: '' })
   const elapsed = performance.now() - started
   assert.ok(elapsed < 2500, `nested quoted assignment cleanText must finish in linear time (<2500ms), took ${elapsed.toFixed(1)}ms`)
 })
