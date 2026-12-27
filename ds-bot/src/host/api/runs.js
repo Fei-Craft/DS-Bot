@@ -1539,6 +1539,7 @@ export function createRunCoordinator(rt, auth) {
         if (tracker !== undefined && !isTerminal(tracker.run.status)) {
           if (Number.isInteger(event.seq)) {
             apiVia.set(sid, { ...apiVia.get(sid), [event.seq]: tracker.run.tokenName || 'API' })
+            rt.bumpLive?.('apiVia')
           }
           if (tracker.run.target.kind === 'group') {
             tracker.run.sessionId = sid
