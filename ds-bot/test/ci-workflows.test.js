@@ -2223,9 +2223,10 @@ describe('CI workflow separation and path classification', () => {
     assert.ok(triageScript.length > 0)
 
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+    const scriptRequire = createRequire(import.meta.url)
     const runTriageScript = (github, context, core) => {
       const fn = new AsyncFunction('github', 'context', 'core', 'require', triageScript)
-      return fn(github, context, core, harnessRequire)
+      return fn(github, context, core, scriptRequire)
     }
 
     const nowMs = Date.now()
