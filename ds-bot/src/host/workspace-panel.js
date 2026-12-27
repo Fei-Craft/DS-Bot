@@ -44,6 +44,59 @@ import {
 } from './preview-formats.js'
 import { parseXlsxBuffer } from './xlsx-preview.js'
 
+export function spawnFallbackTerminal(argv, { cwd, env, platform = process.platform, spawnImpl = spawn } = {}) {
+  const useProcessGroup = platform !== 'win32'
+  const child = spawnImpl(argv[0], argv.slice(1), {
+    cwd,
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: useProcessGroup,
+    windowsHide: true,
+  })
+  const signalGroup = (sig) => {
+    if (platform === 'win32') {
+      if (child.exitCode != null || child.signalCode != null) return false
+      const pid = child.pid
+      const fallback = () => {
+        if (child.exitCode == null && child.signalCode == null) {
+          try { child.kill() } catch { /* already gone */ }
+        }
+      }
+      if (!Number.isSafeInteger(pid) || pid <= 0) {
+        fallback()
+        return true
+      }
+      try {
+        // On Windows, child.kill() terminates only the shell process and orphans
+        // descendants. Terminate the whole process tree with taskkill /T /F and
+        // fall back to child.kill() only if taskkill itself fails while alive.
+        const killer = spawnImpl('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+        let fellBack = false
+        const onFail = () => {
+          if (fellBack) return
+          fellBack = true
+          fallback()
+        }
+        killer?.once?.('error', onFail)
+        killer?.once?.('close', (code) => { if (code !== 0) onFail() })
+        killer?.unref?.()
+        return true
+      } catch {
+        fallback()
+        return false
+      }
+    }
+    if (useProcessGroup && Number.isSafeInteger(child.pid) && child.pid > 1) {
+      try { process.kill(-child.pid, sig); return true } catch { /* fall back to direct child */ }
+    }
+    try { child.kill(sig); return true } catch { return false }
+  }
+  return { child, signalGroup }
+}
+
 const MAX_LIST_ENTRIES = 500
 const PARALLEL_LIST_INSPECTS = 8
 const MAX_TEXT_BYTES = 512 * 1024
@@ -56,6 +109,10 @@ const MAX_ARCHIVE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_SQLITE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_OFFICE_INPUT_BYTES = 32 * 1024 * 1024
 const MAX_OFFICE_OUTPUT_BYTES = 24 * 1024 * 1024
+// Concurrent headless LibreOffice conversion cap enforced per runtime instance
+// (via `officeConversionState` in `install(rt)`) for multi-runtime and parallel
+// test isolation. Note: hosting N runtimes in one process allows up to
+// `N * MAX_OFFICE_CONVERSIONS` concurrent LibreOffice conversions.
 const MAX_OFFICE_CONVERSIONS = 2
 const MAX_MEDIA_TOKENS = 64
 const MEDIA_TOKEN_TTL_MS = 30 * 60_000
@@ -330,14 +387,14 @@ function classifyExtractedBuffer(rawBytes, memberName, memberPath, { maxTextByte
   }
 }
 
-function tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, size) {
+async function tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, size) {
   if (!bytes || (!NATIVE_DOC_EXTS.has(ext) && !NATIVE_PRES_EXTS.has(ext))) return null
   try {
     if (ext === '.docx') {
-      return { ...parseDocxBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+      return { ...(await parseDocxBuffer(bytes)), previewMode: 'native', ext, name: fileName, path: relPath, size }
     }
     if (ext === '.odt') {
-      return { ...parseOdtBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+      return { ...(await parseOdtBuffer(bytes)), previewMode: 'native', ext, name: fileName, path: relPath, size }
     }
     if (ext === '.rtf') {
       const parsed = parseRtfBuffer(bytes)
@@ -345,10 +402,10 @@ function tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, size) {
       return { ...parsed, previewMode: 'native', ext, name: fileName, path: relPath, size, ...(sourceText !== undefined ? { text: sourceText } : {}) }
     }
     if (ext === '.pptx') {
-      return { ...parsePptxBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+      return { ...(await parsePptxBuffer(bytes)), previewMode: 'native', ext, name: fileName, path: relPath, size }
     }
     if (ext === '.odp') {
-      return { ...parseOdpBuffer(bytes), previewMode: 'native', ext, name: fileName, path: relPath, size }
+      return { ...(await parseOdpBuffer(bytes)), previewMode: 'native', ext, name: fileName, path: relPath, size }
     }
   } catch {
     return null
@@ -1381,8 +1438,6 @@ function clampDim(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.round(n)))
 }
 
-let activeOfficeConversions = 0
-
 /**
  * Classifies LibreOffice / Office-to-PDF conversion failures into actionable categories.
  * @returns {'busy' | 'timeout' | 'encrypted' | 'missing-font' | 'unavailable'}
@@ -1397,22 +1452,31 @@ export function classifyOfficeError(error) {
   return 'unavailable'
 }
 
-async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes = null) {
+export function createOfficeConversionState() {
+  return { active: 0 }
+}
+
+export async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes = null, officeConversionState, { loadKit } = {}) {
+  if (!officeConversionState || typeof officeConversionState.active !== 'number' || !Number.isFinite(officeConversionState.active)) {
+    throw new TypeError('convertOfficeToPdf requires an officeConversionState created by createOfficeConversionState()')
+  }
   if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
-  if (activeOfficeConversions >= MAX_OFFICE_CONVERSIONS) {
+  if (officeConversionState.active >= MAX_OFFICE_CONVERSIONS) {
     return { status: 'unavailable', reason: 'busy', error: 'Office preview is busy' }
   }
-  let kit
-  try {
-    kit = await import('@deepseek-ai/libreoffice-kit')
-  } catch {
-    return { status: 'unavailable', reason: 'unavailable' }
-  }
-  if (typeof kit?.createConverter !== 'function') return { status: 'unavailable', reason: 'unavailable' }
-  activeOfficeConversions += 1
+  // Reserve the concurrency slot synchronously before the first await so concurrent
+  // previews cannot slip past MAX_OFFICE_CONVERSIONS while libreoffice-kit is loading.
+  officeConversionState.active += 1
   let workDir = null
   let converter = null
   try {
+    let kit
+    try {
+      kit = typeof loadKit === 'function' ? await loadKit() : await import('@deepseek-ai/libreoffice-kit')
+    } catch {
+      return { status: 'unavailable', reason: 'unavailable' }
+    }
+    if (typeof kit?.createConverter !== 'function') return { status: 'unavailable', reason: 'unavailable' }
     if (signal?.aborted) throw Object.assign(new Error('Conversion cancelled'), { code: 'bot/aborted' })
     workDir = await mkdtemp(join(tmpdir(), 'dsb-office-'))
     const stagedInput = join(workDir, `source${ext}`)
@@ -1442,9 +1506,16 @@ async function convertOfficeToPdf(inputRealPath, ext, signal, stagedInputBytes =
     if (truncated) return { status: 'too-large', size: info.size, maxBytes: MAX_OFFICE_OUTPUT_BYTES }
     return { status: 'ok', bytes }
   } finally {
-    activeOfficeConversions = Math.max(0, activeOfficeConversions - 1)
-    await converter?.dispose?.().catch(() => {})
-    if (workDir !== null) await rm(workDir, { recursive: true, force: true }).catch(() => {})
+    try {
+      try {
+        await converter?.dispose?.()
+      } catch {
+        // best-effort converter teardown
+      }
+      if (workDir !== null) await rm(workDir, { recursive: true, force: true }).catch(() => {})
+    } finally {
+      officeConversionState.active = Math.max(0, officeConversionState.active - 1)
+    }
   }
 }
 
@@ -1686,6 +1757,8 @@ export function install(rt, hooks = {}) {
   let reservedSlots = 0
   let disposed = false
   let orphanWatchTimer = null
+  // Per-runtime LibreOffice concurrency counter (see `MAX_OFFICE_CONVERSIONS`).
+  const officeConversionState = createOfficeConversionState()
 
   const rootKeyOf = (root) => {
     const plat = typeof rt.watchPlatform === 'string' ? rt.watchPlatform : process.platform
@@ -3511,7 +3584,7 @@ export function install(rt, hooks = {}) {
                 })
               }
               const memberBytes = isZip
-                ? readZipEntryBuffer(bytes, member)
+                ? await readZipEntryBuffer(bytes, member)
                 : tarBytes.subarray(member.dataStart, member.dataEnd)
               const memberName = posixPath.basename(wantedEntry) || wantedEntry
               return withRoot(classifyExtractedBuffer(memberBytes, memberName, wantedEntry, {
@@ -3577,7 +3650,7 @@ export function install(rt, hooks = {}) {
             const { bytes, truncated } = await readBoundedFromHandle(opened.handle, MAX_OFFICE_INPUT_BYTES, 0, fileSize)
             if (!truncated) {
               return withRoot({
-                ...parseEpubBuffer(bytes),
+                ...(await parseEpubBuffer(bytes)),
                 ext,
                 name: fileName,
                 path: relPath,
@@ -3682,7 +3755,7 @@ export function install(rt, hooks = {}) {
               if (truncated) {
                 return withRoot({ kind: 'too-large', name: fileName, path: relPath, size: fileSize, maxBytes: MAX_OFFICE_INPUT_BYTES, downloadUrl: makeDownloadUrl() })
               }
-              const parsed = XLSX_EXTS.has(ext) ? await parseXlsxBuffer(bytes) : parseOdsBuffer(bytes)
+              const parsed = XLSX_EXTS.has(ext) ? await parseXlsxBuffer(bytes) : await parseOdsBuffer(bytes)
               return withRoot({
                 kind: 'spreadsheet',
                 ext,
@@ -3700,7 +3773,7 @@ export function install(rt, hooks = {}) {
           if (body.format === 'native') {
             const { bytes, truncated } = await ensureOfficeBytes()
             if (!truncated) {
-              const nativeDoc = tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
+              const nativeDoc = await tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
               if (nativeDoc) return withRoot({ ...nativeDoc, mtimeMs, downloadUrl: makeDownloadUrl() })
             }
           }
@@ -3711,7 +3784,7 @@ export function install(rt, hooks = {}) {
             }
             const converted = typeof rt.convertOfficeToPdf === 'function'
               ? await rt.convertOfficeToPdf(target, ext, signal, bytes)
-              : await convertOfficeToPdf(target, ext, signal, bytes)
+              : await convertOfficeToPdf(target, ext, signal, bytes, officeConversionState)
             if (converted.status === 'ok') {
               return withRoot({
                 kind: 'pdf',
@@ -3725,13 +3798,13 @@ export function install(rt, hooks = {}) {
               })
             }
             if (converted.status === 'too-large') {
-              const nativeFallback = tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
+              const nativeFallback = await tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
               if (nativeFallback) return withRoot({ ...nativeFallback, mtimeMs, downloadUrl: makeDownloadUrl() })
               return withRoot({ kind: 'too-large', convertedFrom: ext, name: fileName, path: relPath, size: converted.size, maxBytes: converted.maxBytes, downloadUrl: makeDownloadUrl() })
             }
             const reason = converted.reason ?? classifyOfficeError(converted.error)
             if (reason !== 'encrypted') {
-              const nativeFallback = tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
+              const nativeFallback = await tryNativeOfficePreviewFromBytes(bytes, ext, fileName, relPath, fileSize)
               if (nativeFallback) return withRoot({ ...nativeFallback, mtimeMs, downloadUrl: makeDownloadUrl() })
             }
             return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, downloadUrl: makeDownloadUrl(), ...(converted.error ? { error: converted.error } : {}) })
@@ -3739,7 +3812,7 @@ export function install(rt, hooks = {}) {
             if (error?.code === 'bot/aborted') throw error
             const reason = classifyOfficeError(error)
             if (reason !== 'encrypted' && officeBytes !== null && !officeTruncated) {
-              const nativeFallback = tryNativeOfficePreviewFromBytes(officeBytes, ext, fileName, relPath, fileSize)
+              const nativeFallback = await tryNativeOfficePreviewFromBytes(officeBytes, ext, fileName, relPath, fileSize)
               if (nativeFallback) return withRoot({ ...nativeFallback, mtimeMs, downloadUrl: makeDownloadUrl() })
             }
             return withRoot({ kind: 'office-unavailable', ext, name: fileName, path: relPath, size: fileSize, reason, downloadUrl: makeDownloadUrl(), error: error?.message ?? String(error) })
@@ -4182,23 +4255,14 @@ export function install(rt, hooks = {}) {
         })
         void handle.done.then(outcome => onExit(outcome?.exitCode ?? null), () => onExit(null))
       } else {
-        const useProcessGroup = process.platform !== 'win32'
-        const child = spawn(argv[0], argv.slice(1), {
+        const { child, signalGroup } = spawnFallbackTerminal(argv, {
           cwd,
           env: fallbackTerminalEnv(),
-          stdio: ['pipe', 'pipe', 'pipe'],
-          detached: useProcessGroup,
         })
         const outDecoder = new StringDecoder('utf8')
         const errDecoder = new StringDecoder('utf8')
         let resolveClose
         const closedPromise = new Promise((done) => { resolveClose = done })
-        const signalGroup = (sig) => {
-          if (useProcessGroup && Number.isInteger(child.pid) && child.pid > 0) {
-            try { process.kill(-child.pid, sig); return true } catch { /* fall back to direct child */ }
-          }
-          try { child.kill(sig); return true } catch { return false }
-        }
         record = {
           id,
           sessionId: termSessionId,
