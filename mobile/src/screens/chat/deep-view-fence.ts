@@ -1,6 +1,6 @@
 import { checkShownView, compileDeepUiLang, inputDefault, viewInputs } from '../../../../ds-bot/src/deep-view/core-lite.js'
 
-type Address = { turn?: number; step?: number; block?: number; fenceBlock?: number }
+type Address = { id?: string; messageId?: string; turn?: number; step?: number; block?: number; fenceBlock?: number }
 
 export function postFenceAddress(rowKey: string | undefined, bodyIndex: number): string | undefined {
   return rowKey ? JSON.stringify(['post', rowKey, bodyIndex]) : undefined
@@ -35,7 +35,12 @@ export function fenceAddress(item: Address, rowKey?: string): string | undefined
       const block = item.block ?? Number(rowKey.match(/#(\d+)$/)?.[1] ?? 0)
       return JSON.stringify([item.turn, item.step, block])
     }
+    return undefined
   }
+  // Group `kind:'bot'` rows have no turn/step and fall back to positional `bot-<time>#n`
+  // rowKeys that shift across loadMore pagination; anchor them to messageId/id first.
+  if (typeof item.messageId === 'string' && item.messageId !== '') return JSON.stringify(['bot-msg', item.messageId])
+  if (typeof item.id === 'string' && item.id !== '') return JSON.stringify(['bot-id', item.id])
   return rowKey
 }
 
@@ -55,15 +60,40 @@ export function compileMobileDeepViewFence(raw: string, streaming: boolean, owne
   return compiled.state === 'invalid' ? null : compiled.shown ?? null
 }
 
+export type StreamingDeepViewCache = {
+  code: string
+  shown: NonNullable<ReturnType<typeof compileMobileDeepViewFence>>
+}
+
+// Keep the last valid preview mounted while streaming extends its prefix so a
+// transient syntax gap never unmounts an active slider gesture or tab state.
+export function resolveMobileDeepViewFence(
+  raw: string,
+  streaming: boolean,
+  owner: object,
+  lastGood: { current: StreamingDeepViewCache | undefined },
+) {
+  const current = compileMobileDeepViewFence(raw, streaming, owner)
+  if (current !== null) {
+    lastGood.current = { code: raw, shown: current }
+    return current
+  }
+  if (lastGood.current !== undefined && !raw.startsWith(lastGood.current.code)) {
+    lastGood.current = undefined
+  }
+  return streaming ? (lastGood.current?.shown ?? null) : null
+}
+
 // Keep only edits. New defaults and formula bindings can arrive after the
-// first usable control. Reject edits for a repurposed id or changed domain.
+// first usable control. Reject edits for a repurposed id or changed value domain,
+// while leaving display-only label edits intact.
 export type FenceEdits = Map<string, { signature: string; value: unknown }>
 export function fenceInputs(root: unknown, edits: FenceEdits) {
   const values = new Map<string, unknown>()
   const signatures = new Map<string, string>()
   for (const node of viewInputs(root)) {
-    const { id, type, label, min, max, step, unit, options, multi, allowCustom, maxLength, readOnly } = node
-    const signature = JSON.stringify([type, label, min, max, step, unit, options, multi, allowCustom, maxLength, readOnly])
+    const { id, type, min, max, step, unit, options, multi, allowCustom, maxLength, readOnly } = node
+    const signature = JSON.stringify([type, min, max, step, unit, options, multi, allowCustom, maxLength, readOnly])
     const saved = edits.get(id)
     signatures.set(id, signature)
     values.set(id, saved?.signature === signature ? saved.value : inputDefault(node))

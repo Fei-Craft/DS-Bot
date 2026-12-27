@@ -82,7 +82,7 @@ export interface ChatItem {
 // One displayItems row (parts.js). Bubbles: radius 18, padding 7×12, Bot on the
 // theme's bubble color, the user on user/userInk. `prefs.width` caps the Bot
 // bubble at min(width%, 100% - 40); flat layout draws Bot text full width.
-export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom, sessionId, open, onToggle, onLongPress, onOpenFile, onReadLongMessage, onSaveFile, onRetry, author, admin, pendingView, onViewSettled }: { item: ChatItem; rowKey?: string; p: Palette; flat: boolean; maxWidth: number | string; inRoom: boolean; sessionId?: string; open?: boolean; onToggle?: () => void; author?: Bot; admin?: boolean; pendingView?: { sessionId: string; view: ShownView }; onViewSettled?: () => void; onLongPress?: (text: string) => void; onOpenFile?: (file: FileRef) => void; onReadLongMessage?: (file: FileRef) => void; onSaveFile?: (file: FileRef) => void; onRetry?: (localId: string, discard?: boolean) => void }) {
+export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom, sessionId, open, onToggle, onLongPress, onOpenFile, onReadLongMessage, onSaveFile, onRetry, author, admin, pendingView, onViewSettled, streaming = item.live === true }: { item: ChatItem; rowKey?: string; p: Palette; flat: boolean; maxWidth: number | string; inRoom: boolean; sessionId?: string; open?: boolean; onToggle?: () => void; author?: Bot; admin?: boolean; pendingView?: { sessionId: string; view: ShownView }; onViewSettled?: () => void; onLongPress?: (text: string) => void; onOpenFile?: (file: FileRef) => void; onReadLongMessage?: (file: FileRef) => void; onSaveFile?: (file: FileRef) => void; onRetry?: (localId: string, discard?: boolean) => void; streaming?: boolean }) {
   const { dark } = useTheme()
   const rowSessionId = item.sessionId ?? sessionId
   const authorBotId = item.botId ?? author?.id
@@ -151,6 +151,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
   if (item.kind === 'event') {
     if (item.role === 'paused') return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{t('Paused after {count} Bot relays. Waiting: {names}', { count: item.ms ?? 0, names: item.text ?? '' })}</Text>
     if (item.role === 'schedule') return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{item.text ? t('Scheduled task: {text}', { text: item.text }) : t('Routine started')}</Text>
+    if (item.role === 'own-time' || item.role === 'come-back') return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{item.role === 'own-time' ? (item.text ? t('Working on its own: {text}', { text: item.text }) : t('Working on its own')) : item.text ? t('Back to it: {text}', { text: item.text }) : t('Back to it')}</Text>
     const name = item.name ?? t('a Bot')
     const round = roundEventText(name, item.event, item.text, item.code, item.status)
     if (round !== undefined) return <Text style={[type.caption, { color: p.ink3, alignSelf: 'center', marginVertical: 4, paddingHorizontal: 12, textAlign: 'center' }]}>{round}</Text>
@@ -306,13 +307,13 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
   const bodyReplyKey = (index: number) => item.kind === 'post' ? postFenceAddress(postAnchor, index)
     : replyKey && (bodyTexts.length === 1 ? replyKey : JSON.stringify([replyKey, index]))
   const renderBody = (bg: string) => bodyTexts.length === 0 ? null : item.kind === 'post'
-    ? <View style={{ gap: 8 }}>{bodyTexts.map((text, index) => <Markdown key={index} replyKey={bodyReplyKey(index)} streaming={item.live} text={text} p={p} textColor={p.ink} bg={bg} sessionId={rowSessionId} botId={authorBotId} />)}</View>
-    : <Markdown replyKey={replyKey} streaming={item.live} text={bodyJoined} p={p} textColor={p.ink} bg={bg} sessionId={rowSessionId} botId={authorBotId} />
+    ? <View style={{ gap: 8 }}>{bodyTexts.map((text, index) => <Markdown key={index} replyKey={bodyReplyKey(index)} streaming={streaming} text={text} p={p} textColor={p.ink} bg={bg} sessionId={rowSessionId} botId={authorBotId} />)}</View>
+    : <Markdown replyKey={replyKey} streaming={streaming} text={bodyJoined} p={p} textColor={p.ink} bg={bg} sessionId={rowSessionId} botId={authorBotId} />
   const hasImages = item.imageRefs !== undefined && item.imageRefs.length > 0 && rowSessionId !== undefined
   if (bodyTexts.length === 0 && !hasImages && chips.length === 0 && fullMessageLink === null) return null
   // In a group each reply carries its member: avatar, name in the member's color, and the admin tag.
   if (inRoom && !flat) {
-    const wide = bodyTexts.some(hasBlockContent) || hasImages
+    const wide = bodyTexts.some(part => hasBlockContent(part, streaming)) || hasImages
     return (
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: 6 }}>
         <View style={{ width: 22, paddingTop: 22 }}>{author ? <Avatar bot={author} dark={dark} size={22} ring={p.main} /> : null}</View>
@@ -324,8 +325,8 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
           {bodyTexts.map((partText, bi) => {
             const last = bi === bodyTexts.length - 1
             return (
-              <View key={bi} style={[styles.bubble, { backgroundColor: p.bubble, alignSelf: hasBlockContent(partText) || (last && hasImages) ? 'stretch' : 'flex-start', maxWidth: '100%' }]}>
-                <Markdown replyKey={bodyReplyKey(bi)} streaming={item.live} text={partText} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} />
+              <View key={bi} style={[styles.bubble, { backgroundColor: p.bubble, alignSelf: hasBlockContent(partText, streaming) || (last && hasImages) ? 'stretch' : 'flex-start', maxWidth: '100%' }]}>
+                <Markdown replyKey={bodyReplyKey(bi)} streaming={streaming} text={partText} p={p} textColor={p.ink} bg={p.bubble} sessionId={rowSessionId} botId={authorBotId} />
                 {last && hasImages ? <ImageGrid refs={item.imageRefs!} sessionId={rowSessionId!} p={p} /> : null}
                 {last ? chips : null}
                 {last ? fullMessageLink : null}
@@ -344,7 +345,7 @@ export const Item = memo(function Item({ item, rowKey, p, flat, maxWidth, inRoom
     )
   }
   const name = inRoom && item.name ? <Text style={[type.caption, { color: p.ink3, marginBottom: 2, marginLeft: 2 }]}>{item.name}</Text> : null
-  const wide = bodyTexts.some(hasBlockContent) || hasImages
+  const wide = bodyTexts.some(part => hasBlockContent(part, streaming)) || hasImages
   if (flat) {
     return (
       <Pressable onLongPress={longPress} style={{ alignSelf: 'stretch', marginVertical: 4 }}>

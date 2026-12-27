@@ -11,11 +11,11 @@ import { DeepViewButton, DeepViewCard } from '../../ui/DeepViewCard.tsx'
 import { radius, type as typeScale, type Palette } from '../../ui/tokens.ts'
 import { Markdown, registerDeepViewFenceRenderer } from './markdown.tsx'
 import { fenceDraftKey, fenceInputs, type FenceEdits } from './deep-view-fence.ts'
-import { sliderValue } from './view-slider.ts'
+import { sliderPercent, sliderValue } from './view-slider.ts'
 import { computeTableWidths } from './markdown-model.ts'
 import { useTeam } from '../../team/context.tsx'
 import { clearDrafts, useDrafts, usePersistentState } from './draft-state.ts'
-import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, toggleOptionSelection } from './inline-views.ts'
+import { applyChoiceCustomDraft, applyCustomOptionText, effectiveOptionSelection, initialChoiceCustomDraft, reconcileChoiceCustomDraft, sameChoiceValue, toggleOptionSelection } from './inline-views.ts'
 import { settledFormFieldValue, settledViewValues, type SettledViewAnswer } from './settled.ts'
 
 const type = typeScale
@@ -313,7 +313,7 @@ function Node({ node, val, p, surfaceBg, readOnly, inputs, setInputs, answer, se
             <Text style={[type.caption, { color: p.ink2, flex: 1, minWidth: 0 }]}>{String(val(n.label) ?? '')}</Text>
             <Text style={[type.caption, { color: p.ink, flexShrink: 0 }]}>{value}{n.unit !== undefined ? ` ${String(val(n.unit) ?? '')}` : ''}</Text>
           </View>
-          <SliderTrack p={p} percent={(value - min) / Math.max(1e-9, max - min) * 100} disabled={readOnly} onPercent={set} />
+          <SliderTrack p={p} percent={sliderPercent(value, min, max)} disabled={readOnly} onPercent={set} />
         </View>
       )
     }
@@ -417,21 +417,30 @@ function ChoiceNode({ n, val, p, readOnly, inputs, setInputs }: {
   const declaredValues = useMemo(() => new Set(options.map(choiceValue)), [options])
   const current = inputs.get(id) ?? inputDefault(n)
   const [customDraft, setCustomDraft] = useState(() => initialChoiceCustomDraft(current, declaredValues, multi))
+  const lastCurrentRef = useRef(current)
+  if (!sameChoiceValue(lastCurrentRef.current, current)) {
+    const synced = reconcileChoiceCustomDraft(lastCurrentRef.current, current, customDraft, declaredValues, multi)
+    lastCurrentRef.current = current
+    if (synced !== customDraft) setCustomDraft(synced)
+  }
   const short = !multi && !allowCustom && options.every(o => String(choiceValue(o)).length <= 12)
   const pick = (v: unknown) => {
     if (readOnly) return
     if (multi) {
       const list = Array.isArray(current) ? current : []
       const next = list.includes(v) ? list.filter(item => item !== v) : [...list, v]
+      lastCurrentRef.current = next
       setInputs(prev => new Map(prev).set(id, next))
     } else {
       if (customDraft !== '') setCustomDraft('')
+      lastCurrentRef.current = v
       setInputs(prev => new Map(prev).set(id, v))
     }
   }
   const updateCustom = (raw: string) => {
     if (readOnly) return
     const { draft, nextValue } = applyChoiceCustomDraft(current, raw, declaredValues, inputDefault(n), multi)
+    lastCurrentRef.current = nextValue
     setCustomDraft(draft)
     setInputs(prev => new Map(prev).set(id, nextValue))
   }

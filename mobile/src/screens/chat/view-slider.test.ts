@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { sliderValue } from './view-slider.ts'
+import { sliderPercent, sliderValue } from './view-slider.ts'
 
 test('a slider without a step keeps fractional values across its range', () => {
   assert.equal(sliderValue(0, 0, 0.25), 0)
@@ -55,4 +55,15 @@ test('a drag outside the track stays inside the declared range', () => {
   assert.equal(sliderValue(140, 0, 1), 1)
   assert.equal(sliderValue(-20, 1_700_000_000_000, 1_700_000_000_100, 1), 1_700_000_000_000)
   assert.equal(sliderValue(140, 1_700_000_000_000, 1_700_000_000_100, 1), 1_700_000_000_100)
+})
+
+test('sliderPercent preserves thumb position on tiny scientific-notation ranges and handles degenerate bounds', () => {
+  const min = 1.66e-27
+  const max = 1.66e-26
+  const mid = min + (max - min) / 2
+  assert.ok(Math.abs(sliderPercent(min, min, max) - 0) < 1e-9)
+  assert.ok(Math.abs(sliderPercent(mid, min, max) - 50) < 1e-9)
+  assert.ok(Math.abs(sliderPercent(max, min, max) - 100) < 1e-9)
+  assert.equal(sliderPercent(5, 5, 5), 0)
+  assert.equal(sliderPercent(5, 10, 5), 0)
 })

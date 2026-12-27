@@ -12,6 +12,12 @@ export function sliderValue(percent: number, min: number, max: number, step?: nu
   return Math.min(max, Math.max(min, places <= 100 ? Number(snapped.toFixed(places)) : snapped))
 }
 
+export function sliderPercent(value: number, min: number, max: number): number {
+  const span = max - min
+  if (!(span > 0)) return 0
+  return Math.min(100, Math.max(0, ((value - min) / span) * 100))
+}
+
 function decimalPlaces(value: number): number {
   const [mantissa = '', exponent = '0'] = String(value).split('e')
   const fraction = mantissa.split('.')[1]?.length ?? 0

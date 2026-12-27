@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolve, viewScope } from '../../../../ds-bot/src/deep-view/core-lite.js'
-import { compileMobileDeepViewFence, fenceAddress, fenceDraftKey, fenceInputs, postFenceAddress, postFenceAnchor } from './deep-view-fence.ts'
+import { compileMobileDeepViewFence, fenceAddress, fenceDraftKey, fenceInputs, postFenceAddress, postFenceAnchor, resolveMobileDeepViewFence, type StreamingDeepViewCache } from './deep-view-fence.ts'
 import { createStreamingStore } from './streaming-store.ts'
 
 const partial = 'root = Stack([qty, Metric("Total", qty * 10), extra])\nqty = Slider("Units", 1, 10, 2, 1)\n'
@@ -146,4 +146,56 @@ test('unindexed or unaddressed streams never fabricate an editable block zero', 
   assert.notEqual(fenceAddress(address, 'bot-5'), fenceAddress(address, 'bot-5#1'))
   assert.equal(fenceAddress({}, 'bot-6'), 'bot-6')
   assert.equal(fenceAddress({}), undefined)
+})
+
+test('group bot rows anchor drafts to stable messageId or id instead of shifting pagination rowKey', () => {
+  const byMsgA = fenceAddress({ messageId: 'line:88', id: 'row-88' }, 'bot-100#0')
+  const byMsgB = fenceAddress({ messageId: 'line:88', id: 'row-88' }, 'bot-100#2')
+  assert.ok(byMsgA)
+  assert.equal(byMsgA, byMsgB)
+  assert.notEqual(byMsgA, postFenceAddress('line:88', 0))
+
+  const byIdA = fenceAddress({ id: '99' }, 'bot-100#0')
+  const byIdB = fenceAddress({ id: '99' }, 'bot-100#3')
+  assert.ok(byIdA)
+  assert.equal(byIdA, byIdB)
+  assert.notEqual(byIdA, byMsgA)
+
+  // Unindexed DM streams with turn/step still stay preview-only (never fall through to id).
+  assert.equal(fenceAddress({ turn: 1, step: 2, id: 'live-1' }), undefined)
+})
+
+test('streaming Deep View fence retains lastGood preview on transient syntax gaps while prefix grows', () => {
+  const owner = {}
+  const cache: { current: StreamingDeepViewCache | undefined } = { current: undefined }
+  const good = resolveMobileDeepViewFence(partial, true, owner, cache)
+  assert.ok(good)
+
+  // Transient invalid chunk extending the prefix causes compileMobileDeepViewFence to return null,
+  // while resolveMobileDeepViewFence keeps the last valid preview mounted.
+  const brokenMidStream = `${partial}root = Unknown()\n`
+  assert.equal(compileMobileDeepViewFence(brokenMidStream, true, {}), null)
+  const retained = resolveMobileDeepViewFence(brokenMidStream, true, owner, cache)
+  assert.equal(retained, good)
+
+  // Settling on invalid source clears preview instead of showing stale cache.
+  assert.equal(resolveMobileDeepViewFence(brokenMidStream, false, owner, cache), null)
+
+  // Replacing with an unrelated prefix discards the previous cache.
+  assert.equal(resolveMobileDeepViewFence('root = Unknown(', true, {}, cache), null)
+  assert.equal(cache.current, undefined)
+})
+
+test('fenceInputs preserves edits across display-only label updates while resetting on domain changes', () => {
+  const baseCard = compileMobileDeepViewFence(complete, false, {})
+  assert.ok(baseCard)
+  const edits = fenceInputs(baseCard.view, new Map()).update(prev => new Map(prev).set('qty', 6))
+
+  const relabeled = compileMobileDeepViewFence(complete.replace('"Units"', '"Items"'), false, {})
+  assert.ok(relabeled)
+  assert.equal(fenceInputs(relabeled.view, edits).values.get('qty'), 6)
+
+  const changedDomain = compileMobileDeepViewFence(complete.replace('1, 10, 2', '1, 5, 2'), false, {})
+  assert.ok(changedDomain)
+  assert.equal(fenceInputs(changedDomain.view, edits).values.get('qty'), 2)
 })

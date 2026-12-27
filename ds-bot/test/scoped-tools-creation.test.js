@@ -13,6 +13,7 @@ import { z } from 'zod'
 import { createRuntime } from '../index.js'
 import { CATALOG_PACK_TOOLS, GROUP_ONLY_TOOLS, LAZY_MCP_TOOLS, TASK_HIDDEN_TEAM_TOOLS, TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import { botBrowserToolDefs as botBrowserTools } from '../src/host/browser-plugins.js'
+import { BOT_TOOLS_RETRY_MAX_ATTEMPTS, retryBotToolsDelayMs } from '../src/host/tools.js'
 import { fakeContext } from './fake-ctx.js'
 import { BUILTIN_PACKS } from '../src/host/builtin-packs.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
@@ -438,8 +439,8 @@ test('a tool another scope already holds does not keep the retry timer running',
   await host.agentCreated('a')
   const initial = attempts
   assert.ok(initial > 0, 'the first pass tried to register')
-  for (let i = 0; i < 10; i++) t.mock.timers.tick(1000)
-  assert.equal(attempts, initial * 2, 'one retry, then the timer stays off')
+  for (let i = 0; i < 10; i++) t.mock.timers.tick(30_000)
+  assert.equal(attempts, initial, 'foreign-held tools never arm the retry timer')
 
   // The next assembly is what picks the tool up once the other scope lets go.
   agent.ctx.tools.register = register
@@ -459,11 +460,13 @@ test('team tool retries stop at a bound and are cleaned up with their scope', as
   agent.ctx.effect = execute => { agentDisposers.push(execute()) }
   await host.agentCreated('a')
   const initial = attempts
-  for (let i = 0; i < 10; i++) t.mock.timers.tick(1000)
+  for (let i = 0; i < BOT_TOOLS_RETRY_MAX_ATTEMPTS; i++) {
+    t.mock.timers.tick(retryBotToolsDelayMs(i))
+  }
   assert.ok(attempts > initial)
   const exhausted = attempts
-  assert.equal(exhausted, initial * 6)
-  t.mock.timers.tick(60_000)
+  assert.equal(exhausted, initial * (BOT_TOOLS_RETRY_MAX_ATTEMPTS + 1))
+  t.mock.timers.tick(120_000)
   assert.equal(attempts, exhausted)
   for (const dispose of agentDisposers) dispose?.()
   const other = host.agentOf('b')
@@ -473,14 +476,14 @@ test('team tool retries stop at a bound and are cleaned up with their scope', as
   await host.agentCreated('b')
   for (const dispose of otherDisposers) dispose?.()
   const disposed = attempts
-  t.mock.timers.tick(1000)
+  t.mock.timers.tick(60_000)
   assert.equal(attempts, disposed)
   const room = host.agentOf('r1')
   room.ctx.tools.register = () => { attempts++; throw new Error('unavailable') }
   await host.agentCreated('r1')
   await host.unload()
   const unloaded = attempts
-  t.mock.timers.tick(60_000)
+  t.mock.timers.tick(120_000)
   assert.equal(attempts, unloaded)
 })
 
@@ -752,7 +755,11 @@ test('a connector tool schema reaches the model without unions, and other tools 
   const forA = request('a')
   assert.deepEqual(listener(forA, () => forA).tools, [assembly.tools[1]], 'the request drops a tool captured before its connector was disabled')
   const forB = request('b')
-  assert.deepEqual(listener(forB, () => forB).tools, assembled.tools, 'another Bot still gets the enabled connector')
+  assert.deepEqual(
+    listener(forB, () => forB).tools,
+    [assembled.tools[1], assembled.tools[0]],
+    'another Bot still gets the enabled connector ordered after universal tools',
+  )
 })
 
 // #826: after a DSH restart the creation path can miss a live Agent and nothing
@@ -1279,12 +1286,12 @@ test('real DSH ReactLoopAgent: background tasks prune task-blocked tools (team +
 
   // Forked and foreground-handoff tasks preserve the parent's tool prefix (no tool-removal KV reset)
   // while still blocking execution of foreground-only tools via defense-in-depth guards.
-  // A forked group task keeps prepare_ds_bot_issue hidden to match its parent group session prefix.
+  // A forked group task keeps prepare_ds_bot_issue and come_back hidden to match its parent group session prefix.
   for (const kept of [...TASK_HIDDEN_TEAM_TOOLS, 'schedule_create', 'schedule_edit', 'browser_handoff']) {
     assert.equal(forkedTaskTools.includes(kept), true, `forked task must preserve ${kept} for KV cache prefix`)
     assert.equal(handoffTaskTools.includes(kept), true, `fg-handoff task must preserve ${kept} for KV cache prefix`)
-    if (kept === 'prepare_ds_bot_issue') {
-      assert.equal(forkedGrpTaskTools.includes(kept), false, 'forked group task must keep prepare_ds_bot_issue hidden like parent group session')
+    if (kept === 'prepare_ds_bot_issue' || kept === 'come_back') {
+      assert.equal(forkedGrpTaskTools.includes(kept), false, `forked group task must keep ${kept} hidden like parent group session`)
     } else {
       assert.equal(forkedGrpTaskTools.includes(kept), true, `forked group task must preserve ${kept} for KV cache prefix`)
     }
@@ -1719,6 +1726,9 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
     ...TEAM,
     bots: { ...TEAM.bots, b: { ...TEAM.bots.b, capabilities: ['shared'] } },
     capabilities: { items: { shared: { name: 'shared', kind: 'mcp', transport: 'stdio', command: 'test', approved: true } } },
+    // Seed a legacy pre-existing custom connector sharing the capability's ID;
+    // `connector-add` now avoids minting IDs that collide with saved MCP capabilities.
+    connectors: { shared: { custom: { name: 'Shared', url: 'https://example.invalid/mcp' } } },
   }, { systemPrompt: root.systemPrompt, loader })
   t.after(async () => {
     await root.fiber.dispose()
@@ -1744,8 +1754,7 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
   const agent = await root.agentLoop.create(SessionId('b'), { provider: 'connector-collision-test', model: 'test' })
   await host.ctx.listeners.get('agent/created').find(listener => listener.name === 'prepareCapabilities')({ agent })
   assert.ok(readCollisionDefs(agent).some(tool => tool.name === name))
-  await host.call('connector-add', { name: 'Shared', url: 'https://example.invalid/mcp' })
-  await host.call('connector-set', { id: 'shared', offFor: ['b'] })
+  assert.equal((await host.call('connector-set', { id: 'shared', offFor: ['b'] })).ok, true)
   assert.deepEqual(rt.connectorOffFor('b'), ['mcp__shared__'])
 
   assert.ok(readCollisionDefs(agent).some(tool => tool.name === name), 'the capability stays registered while disabled')
@@ -1758,7 +1767,7 @@ test('an attached MCP capability sharing a disabled custom connector prefix does
   await agent.whenIdle()
   assert.ok(offered?.includes('list_bots'), 'the turn reaches the model with its usual tools')
   assert.equal(offered.includes(name), false, 'the model does not receive the denied schema')
-  await host.call('connector-set', { id: 'shared', offFor: [] })
+  assert.equal((await host.call('connector-set', { id: 'shared', offFor: [] })).ok, true)
   const restored = await assemble()
   assert.ok(restored.tools.some(tool => tool.name === 'mcp_search') && restored.tools.some(tool => tool.name === 'mcp_call'), 'switching on exposes lazy MCP tools')
   assert.ok(

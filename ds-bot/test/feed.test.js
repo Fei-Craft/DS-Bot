@@ -894,3 +894,41 @@ test('stream and saved row addresses agree after reconnect, even when a model bl
     [[42, 1], [42, 4], [43, 1], [43, 4], [44, undefined], [44, undefined]])
   assert.deepEqual(items.map(({ turn, step }) => ({ turn, step })), Array(6).fill(address))
 })
+
+test('assistantTextFenceBlocks sorts durable stream block indices ascending when records arrive out of order', async () => {
+  const firstText = { type: 'text', text: 'First block' }
+  const secondText = { type: 'text', text: 'Second block' }
+  const outOfOrder = {
+    seq: 51,
+    type: 'assistant/message',
+    time: 1_700_000_001_000,
+    data: {
+      turn: 9,
+      step: 1,
+      message: { content: [firstText, secondText] },
+      // Block index 4 appears before index 1 in the durable stream records.
+      stream: [
+        { type: 'chunk', chunk: { type: 'block-start', index: 4, blockType: 'text' } },
+        { type: 'chunk', chunk: { type: 'text-delta', index: 4, text: 'Second block' } },
+        { type: 'chunk', chunk: { type: 'block-end', index: 4, block: secondText } },
+        { type: 'chunk', chunk: { type: 'block-start', index: 1, blockType: 'text' } },
+        { type: 'chunk', chunk: { type: 'text-delta', index: 1, text: 'First block' } },
+        { type: 'chunk', chunk: { type: 'block-end', index: 1, block: firstText } },
+      ],
+    },
+  }
+  const { call, stop } = start({
+    pages: { 'm1c:end': { records: [{ event: outOfOrder }], hasMore: false } },
+  })
+  try {
+    await call('state')
+    const { value } = await call('chat', { botId: 'm1' })
+    const items = value.items.filter(item => item.kind === 'bot')
+    assert.deepEqual(items.map(item => [item.text, item.fenceBlock]), [
+      ['First block', 1],
+      ['Second block', 4],
+    ])
+  } finally {
+    stop()
+  }
+})
