@@ -1,6 +1,7 @@
 # Android 端按序多通道 Fallback 与可插拔通道插件体系
 
 - 日期：2026-12-27
+- 状态：架构方案定案，按 PR 1–6 分阶段落地（详见第 8 节）
 - 相关：[远程传输模式](2026-12-05-remote-transports.md)、[手机 App](2026-10-24-mobile-app.md)、[移动端客户端 API](2026-10-24-mobile-api.md)、[浏览器远程客户端](2026-11-17-web-remote.md)、[云账号登录与官方 Relay 鉴权](2026-11-30-cloud-auth.md)、[Bot 插件体系与面板](2026-11-22-bot-plugins.md)、[远程媒体传输性能](2026-12-04-remote-media-performance.md)
 - 代码：`link/src/`、`ds-bot/src/host/phone.js`、`ds-bot/src/host/phone-channels/`、`ds-bot/src/host/plugins/`、`ds-bot/src/client/phone-page.js`、`mobile/src/channels/`、`mobile/plugins/android-native/`
 
@@ -56,7 +57,7 @@ flowchart TB
   Hub <--> SyncRpc <--> SecRpc
 ```
 
-- **打包与零 Node 约束**：便携协议、`ChannelEndpointDescriptor`、`ClientChannelRegistry`、`FallbackDialer` 与 `isLocalRelayHost` 均由 `link/src/index.ts` 导出，保持零 `node:*` 依赖以兼容 React Native Hermes 与 Web；Node 专属 `HostLinkHub` 与 `HostCarrierSession` 适配器经 `link/src/node.ts` 导出，通过 `ds-bot/` 下 `npm run build` 重新生成 `ds-bot/link.js`（严禁手改生成产物）。
+- **打包与零 Node 约束**：便携协议、`ChannelEndpointDescriptor`、`ClientChannelRegistry`、`FallbackDialer`、`isLocalRelayHost`、`HostLinkHub` 与 `HostCarrierSession` 均保持零 `node:*` 依赖并由 `link/src/index.ts` 导出（同时经 `link/src/node.ts` 复导出），以兼容 React Native Hermes、Web 与既有 `HostLink` 静态导入；仅 Node 专属传输监听与适配器（如 `DirectHostLink`）依赖 `node:*` 并仅经 `link/src/node.ts` 导出，通过 `ds-bot/` 下 `npm run build` 重新生成 `ds-bot/link.js`（严禁手改生成产物）。
 - **DSH 公共 API 边界**：桌面通道插件注册通过 Cordis `ctx.provide('dsBotChannels')` 与 `ctx.inject(['dsBotChannels'])` 完成（不使用 Cordis v4 无效的 `inject = { optional: [...] }`），不修改或依赖 DSH 内部文件。
 - **既有协议零回归**：`v=1` 配对码、旧版客户端、旧版 `phone.json`、`DSBF`/`DSBB` 二进制加速、Cloud Auth 与 UnifiedPush 均保持兼容。
 
@@ -122,15 +123,15 @@ flowchart TB
   - `useTeamLink` 与 `handleKeepalive` 监听 `onNetworkChange`：断线退避态恢复联网立即清零定时器从 index 0 重拨；断网且当前在 `wan`/`lan`/`vpn` 通道时主动 `client.probe(3_000)` 加速感知半开断开。
   - 当低优先级通道在线而更高优先级通道变为可用时，执行防抖与保护机制：网络稳定 3 秒、前台 60 秒 / 后台 180 秒迟滞、失败目标 5 分钟冷却，且检查 `hasActiveTransferHolds()`（有分片上传/下载时推迟到 `onTransferHoldsIdle()` 后复检）。
   - **防中继假阳性规则**：非侵入 `probeReachable()` 仅执行 `hello → hello.ack`（绝不发 `connect.request`）并返回 `ProbeReachableResult`（含 `kind: 'direct-host' | 'relay-server' | 'custom'`、`serverVersion`、`rttMs`、`authRequired`）。仅在满足以下之一时才允许优雅切线（`upgrading = true` → `close()` → 0 ms 从 index 0 重拨）：
-    1. 目标已实证为桌面直连（`scope !== 'wan'` 或 `probe.kind === 'direct-host'`，即 `serverVersion` 以 `ds-bot-direct/` 开头）；或
-    2. 目标为公网隧道/中继，且当前已加密的 `link-channels` 实时快照明确报告该通道在桌面端 `hostOnline === true`，同时 `probe.reachable && !probe.authRequired`。
+    1. 目标已实证为桌面直连（`probe.kind === 'direct-host'`，即 `serverVersion` 以 `ds-bot-direct/` 开头，或明确排除 `probe.kind === 'relay-server'` 的非中继直连驱动）；或
+    2. 目标为中继或隧道服务（`probe.kind === 'relay-server'`，无论其 `scope` 为 `lan`、`vpn` 还是 `wan`），且当前已加密的 `link-channels` 实时快照明确报告该通道在桌面端 `hostOnline === true`，同时 `probe.reachable && !probe.authRequired`。
 - **生命周期解耦与恢复钩子**：`useTeamLink` 的 `useEffect` 移除对 `computer.server` 的依赖（经 `computerRef` 读取通道配置），防止 `link-channels` 自动同步打断活跃会话；同时暴露 `reconnectNow()` / `onChannelsMutated()`，在用户修改/重排/修复通道后立即重置 `configBlocked = false` 与冷却表并按需触发重连。
 
 ### 3. 桌面端多通道并发运行与 `HostLinkHub`
 
 #### 3.1 `HostLinkHub` 与 `HostCarrierSession`（`link/src/host-hub.ts`、`host-tunnels.ts`）
 
-- 将 `HostLink` 与 `DirectHostLink` 中重复的 Noise_IK 响应方握手、隧道状态机与 `CONNECTION_REPLACED` 收口至 `HostLinkHub`（经 `link/src/node.ts` 导出），并通过传输无关的 `HostCarrierSession`（`channelId`、`connectionId`、`clientDeviceId`、`clientIdentityKey`、`sendHandshake`、`sendCiphertext`、`close`）解耦 WebSocket 帧与自定义传输。
+- 将 `HostLink` 与 `DirectHostLink` 中重复的 Noise_IK 响应方握手、隧道状态机与 `CONNECTION_REPLACED` 收口至零 `node:*` 依赖的 `HostLinkHub`（由 `link/src/index.ts` 导出并经 `link/src/node.ts` 复导出），并通过传输无关的 `HostCarrierSession`（`channelId`、`connectionId`、`clientDeviceId`、`clientIdentityKey`、`sendHandshake`、`sendCiphertext`、`close`）解耦 WebSocket 帧与自定义传输。
 - **最小权限接入面**：通道适配器与插件仅获得 `HostLinkHubAcceptor`（`hostDeviceId`、`hostPublicKey`、`acceptCarrierSession(carrier)`），不接触私钥或 `DeviceRegistry`。
 - **核心协调与入站不变量**：
   - `acceptCarrierSession()` 强制校验 `channelId` 与 `connectionId` 非空、长度 ≤ 128 且不含 `\0`/控制字符，并校验 `deviceIdFor(clientIdentityKey) === clientDeviceId`（不匹配拒绝为 `INVALID_IDENTITY`）。
@@ -148,7 +149,7 @@ flowchart TB
 - **`phone.json` v2 与无损迁移**：
   - Schema 升至 `version: 2`，新增 `channelSyncVersion` 与有序 `channels[]`（`id`、`type`、`pluginId?`、`label`、`enabled`、`priority`、`config`）。
   - `read()` 自动将 v1 `mode` 映射为启用通道，其余已填写的历史通道配置保留为 `enabled: false` 不丢数据。
-  - `phone-set` 保持向后兼容，新增本机专用路由 `phone-channel-add`、`phone-channel-update`、`phone-channel-remove`（同步清理对应 Secret Vault 中的 `LINK_CHANNEL_<SAFE_ID>_*` 密钥）、`phone-channel-reorder`、`phone-channel-test`（归属 `phone-*`，远端不可调用）。
+  - `phone-set` 保持向后兼容，新增本机专用路由 `phone-channel-add`、`phone-channel-update`、`phone-channel-remove`（按通道 ID 无损唯一编码键名并反查该通道声明的 `secret: true` 字段精确清理 Secret Vault 对应密钥，严禁按模糊前缀通配符批量删除，避免 `foo-bar`/`foo.bar`/`foo_bar` 归一化碰撞或 `foo` 误删 `foo_bar`）、`phone-channel-reorder`、`phone-channel-test`（归属 `phone-*`，远端不可调用）。
   - `remoteState()` 将剥离清单扩展为 `['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening', 'diagnostic', 'channels', 'availableProviders']`；自定义 Relay 与插件诊断统一经过 `redactCustomRelayHost` 与 `rt.redactSecrets?.()` 清洗；`rt.phoneOnCloudAuthChanged` 仅通知 `usesCloudAuth === true` 的通道重连。
 
 ### 4. 可插拔通道 SPI（双端三层）与插件治理
