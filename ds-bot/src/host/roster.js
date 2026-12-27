@@ -2327,7 +2327,7 @@ export function install(rt) {
     return removed
   }
 
-  // The first Main Bot is the sidebar tile. `replace` gives a Main Bot's place to
+  // The first Main Bot is the sidebar tile (the team's anchor entry). `replace` gives a Main Bot's place to
   // another Bot in one step, so the team never has none; `primary` moves a Bot to the
   // front and keeps the others.
   async function setMain(id, main, { primary = false, replace } = {}) {
