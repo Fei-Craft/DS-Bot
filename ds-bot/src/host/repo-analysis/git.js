@@ -161,7 +161,7 @@ export function selectBlobs(checked, budget = BLOB_BUDGET) {
  * ends the parse: a half-read README never becomes a description.
  * @param {Buffer} buf
  */
-export function parseBlobs(buf) {
+export function parseBlobs(buf, missing) {
   const result = new Map();
   let pos = 0;
   while (pos < buf.length) {
@@ -170,7 +170,11 @@ export function parseBlobs(buf) {
     const header = buf.subarray(pos, nl).toString('utf8');
     pos = nl + 1;
     const [oid, type, sizeStr] = header.split(' ');
-    if (type === 'missing' || !sizeStr) continue;
+    if (type === 'missing') {
+      if (missing instanceof Set && oid) missing.add(oid);
+      continue;
+    }
+    if (!sizeStr) continue;
     const size = Number(sizeStr);
     if (!Number.isFinite(size) || pos + size > buf.length) break;
     if (type === 'blob' && size < BLOB_MAX) result.set(oid, buf.subarray(pos, pos + size).toString('utf8'));
@@ -339,12 +343,18 @@ export function createGitRunner({ spawn: spawnImpl = spawn, findGit = resolveGit
    * Read blobs with `cat-file --batch`, never lazily fetching.
    * @returns {Promise<Map<string, string>>} oid -> text (only blobs < 512KB)
    */
-  async function readBlobs(dir, oids, { signal, gitDir } = {}) {
+  async function readBlobs(dir, oids, { signal, gitDir, missing } = {}) {
     if (!oids.length) return new Map();
     const repoArgs = typeof gitDir === 'string' && gitDir !== '' ? ['--git-dir', gitDir] : ['-C', dir];
     // Sizes first, so a huge blob is never read into memory and the read can be planned.
     const sizes = await git([...repoArgs, 'cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'], { input: oids.join('\n') + '\n', signal, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
-    const small = selectBlobs(sizes.split('\n').map((line) => line.split(' ')));
+    const checked = sizes.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => line.split(' '));
+    if (missing instanceof Set) {
+      for (const [oid, type] of checked) {
+        if (oid && type === 'missing') missing.add(oid);
+      }
+    }
+    const small = selectBlobs(checked);
     if (!small.length) return new Map();
     const chunks = [];
     await git([...repoArgs, 'cat-file', '--batch'], {
@@ -356,7 +366,7 @@ export function createGitRunner({ spawn: spawnImpl = spawn, findGit = resolveGit
         chunks.push(chunk);
       },
     });
-    return parseBlobs(Buffer.concat(chunks));
+    return parseBlobs(Buffer.concat(chunks), missing);
   }
 
   /** Kill every git process this runner still has, with its process group. */

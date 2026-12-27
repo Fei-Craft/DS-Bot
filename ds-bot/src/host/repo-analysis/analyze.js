@@ -323,19 +323,20 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
   const authors = ident.names;
   const who = (c) => ident.idOf[c.a];
   const human = (id) => !ident.bot[id];
-  const total = commits.length;
   const refNow = Number.isFinite(now) ? now : Math.floor(Date.now() / 1000);
 
-  // Phase 1: Probe — compute actual min/max valid author dates across commits rather than
-  // assuming commits[0].ad >= commits[commits.length - 1].ad.
+  // Phase 1: Probe — compute actual min/max valid author dates across non-future commits
+  // rather than assuming commits[0].ad >= commits[commits.length - 1].ad.
+  let total = 0;
   let latest = '';
   let first = '';
   let firstParsed = null;
   let latestParsed = null;
   let maxCt = -Infinity;
   for (const c of commits) {
+    if (c.ct > refNow) continue;
+    total++;
     const ct = clampTs(c.ct, refNow);
-    if (ct > refNow) continue;
     if (ct > maxCt) maxCt = ct;
     const p = parseYmd(c.ad);
     if (!p) continue;
@@ -391,7 +392,7 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
     const pi = model.pathIdx.get(pathStr) ?? -1;
     const counts = new Map();
     for (const c of commits) {
-      if (c.merge || !human(who(c))) continue;
+      if (c.ct > refNow || c.merge || !human(who(c))) continue;
       const f = c.files;
       for (let i = 0; i < f.length; i += 2) if (f[i] === pi) {
         counts.set(who(c), (counts.get(who(c)) || 0) + 1);
@@ -426,7 +427,7 @@ export function buildReport(model, { now = Math.floor(Date.now() / 1000), identi
   const m12Index = new Map(months12.map((m, i) => [m, i]));
   const botCommits = new Map();
   for (const c of commits) {
-    if (c.merge) continue;
+    if (c.ct > refNow || c.merge) continue;
     if (!human(who(c))) {
       botCommits.set(who(c), (botCommits.get(who(c)) || 0) + 1);
       continue;
@@ -647,6 +648,7 @@ export function fileDetail(model, path, { identity = 'merged', now = Math.floor(
   let fixes = 0;
   let total = 0;
   for (const c of model.commits) {
+    if (c.ct > refNow) continue;
     const f = c.files;
     let st = 0;
     for (let i = 0; i < f.length; i += 2) if (f[i] === pi) {
@@ -708,7 +710,7 @@ export function personDetail(model, name, { identity = 'merged', now = Math.floo
   let firstP = null;
   let lastP = null;
   for (const c of model.commits) {
-    if (ident.idOf[c.a] !== id) continue;
+    if (c.ct > refNow || ident.idOf[c.a] !== id) continue;
     if (c.merge) {
       merges++;
       continue;
@@ -760,24 +762,36 @@ export function personDetail(model, name, { identity = 'merged', now = Math.floo
 }
 
 /** ⌘K search over all historical paths and contributors. */
-export function search(model, q, { identity = 'merged', limit = 12 } = {}) {
+export function search(model, q, { identity = 'merged', limit = 12, now = Math.floor(Date.now() / 1000) } = {}) {
   const needle = String(q || '').trim().toLowerCase();
   if (!needle) return { files: [], people: [] };
   const ident = identOf(model, identity);
+  const refNow = Number.isFinite(now) ? now : Math.floor(Date.now() / 1000);
+  const hasFuture = model.commits.some((c) => c.ct > refNow);
+  let pathCount = model.pathCount;
+  if (hasFuture) {
+    pathCount = new Int32Array(model.paths.length);
+    for (const c of model.commits) {
+      if (c.ct > refNow) continue;
+      for (let i = 0; i < c.files.length; i += 2) pathCount[c.files[i]]++;
+    }
+  }
   const files = [];
   for (let i = 0; i < model.paths.length; i++) {
     const p = model.paths[i];
     const lower = p.toLowerCase();
     const at = lower.indexOf(needle);
     if (at < 0) continue;
-    const base = lower.slice(lower.lastIndexOf('/') + 1);
     const exists = model.treeSet.has(p);
-    const score = (base === needle ? 4000 : base.startsWith(needle) ? 3000 : base.includes(needle) ? 2000 : 0) + (exists ? 1000 : 0) + Math.min(999, model.pathCount[i]);
-    files.push({ path: p, count: model.pathCount[i], exists, score });
+    const count = pathCount[i];
+    if (count === 0 && !exists) continue;
+    const base = lower.slice(lower.lastIndexOf('/') + 1);
+    const score = (base === needle ? 4000 : base.startsWith(needle) ? 3000 : base.includes(needle) ? 2000 : 0) + (exists ? 1000 : 0) + Math.min(999, count);
+    files.push({ path: p, count, exists, score });
   }
   files.sort((a, b) => b.score - a.score);
   const counts = new Map();
-  for (const c of model.commits) if (!c.merge) counts.set(ident.idOf[c.a], (counts.get(ident.idOf[c.a]) || 0) + 1);
+  for (const c of model.commits) if (c.ct <= refNow && !c.merge) counts.set(ident.idOf[c.a], (counts.get(ident.idOf[c.a]) || 0) + 1);
   const people = [];
   ident.names.forEach((n, id) => {
     const hay = [n, ...(ident.aliases?.[id] || [])].join(' ').toLowerCase();

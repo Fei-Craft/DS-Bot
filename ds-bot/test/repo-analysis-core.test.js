@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { after, test } from 'node:test'
-import { MAX_FILE_ENTRIES, MAX_STREAM_BYTES, buildModel, buildReport, fileDetail, personDetail } from '../src/host/repo-analysis/analyze.js'
+import { MAX_FILE_ENTRIES, MAX_STREAM_BYTES, buildModel, buildReport, fileDetail, personDetail, search } from '../src/host/repo-analysis/analyze.js'
 import { MAX_MONTH_BUCKETS, buildDescs, isProcessPath, typeOf, mapView, maxTs, minusMonths, ym, ymLabel } from '../src/host/repo-analysis/codemap.js'
 import { createFlights } from '../src/host/repo-analysis/flights.js'
 import { GitError, abortedError, childEnv, createGitRunner, friendlyGitError, gitArgv, hostError, parseBlobs, probeGit, resolveGitExecutable, selectBlobs } from '../src/host/repo-analysis/git.js'
@@ -322,7 +322,8 @@ test('setup.cfg separates inline packages and skips file directives and environm
   const deps = value => buildTechStack(tree, new Map([[tree[0].oid, `[options]\ninstall_requires = ${value}`]]), tree).otherDeps.map(d => d.name).sort()
   assert.deepEqual(deps('file: requirements.txt'), [])
   assert.deepEqual(deps('first-widget; second-widget[extra]>=1;third-widget'), ['first-widget', 'second-widget', 'third-widget'])
-  assert.deepEqual(deps('\n  first-widget; python_version < "3.9"'), ['first-widget'])
+  assert.deepEqual(deps('first-widget; (python_version < "3.11")'), ['first-widget'])
+  assert.deepEqual(deps('\n  first-widget; python_version < "3.9"\n  second-widget; custom_marker == "1"'), ['first-widget', 'second-widget'])
 })
 
 test('source paths keep their type even when named after release documents', () => {
@@ -336,21 +337,43 @@ test('source paths keep their type even when named after release documents', () 
   for (const path of ['HISTORY.rst', 'CHANGES.md', 'release-notes/v1.md']) assert.equal(isProcessPath(path), true)
 })
 
-test('future commits neither wake a dormant repository nor make a contributor active', () => {
+test('future commits neither wake a dormant repository nor leak into totals, contributors, or drill-downs', () => {
   const now = 1_797_724_800
   const old = 1_500_000_000
   const path = 'a.ts'
-  const commit = { a: 0, ad: '2017-07-14', ct: old, at: old, files: [0, 77] }
+  const commit = { sha: '1'.repeat(40), subj: 'real work', a: 0, ad: '2017-07-14', ct: old, at: old, files: [0, 77] }
+  const futureHead = { sha: 'f'.repeat(40), subj: 'future head', a: 0, ad: '2099-01-01', ct: now + 1, at: now + 1, files: [0, 77] }
   const model = {
     paths: [path], tree: [{ path }], treeSet: new Set([path]), pathIdx: new Map([[path, 0]]), pathCount: [501],
     ids: { merged: { names: ['Ada'], idOf: [0], bot: [false], aliases: [[]] } },
-    commits: [...Array(500).fill(commit), { ...commit, ct: now + 1 }],
+    // git log emits newest (HEAD) first, so a future-dated HEAD sits at index 0.
+    commits: [futureHead, ...Array(500).fill(commit)],
   }
   const report = buildReport(model, { now })
+  assert.equal(report.vitals.commits, 500)
   assert.equal(report.vitals.anchorFallback, true)
   assert.equal(report.vitals.since, minusMonths(old, 12))
   assert.equal(report.vitals.windowCommits, 500)
   assert.equal(report.busFactor.active3m, 0)
+  assert.equal(report.contributors[0].commits, 500)
+  assert.equal(report.contributors[0].last, '2017-07-14')
+
+  const file = fileDetail(model, path, { now })
+  assert.equal(file.total, 500)
+  assert.equal(file.owners[0].commits, 500)
+  assert.equal(file.commits[0].date, '2017-07-14')
+  assert.equal(file.commits.some(c => c.sha === futureHead.sha), false)
+
+  const person = personDetail(model, 'Ada', { now })
+  assert.equal(person.commits, 500)
+  assert.equal(person.last, '2017-07-14')
+  assert.equal(person.recent[0].date, '2017-07-14')
+  assert.equal(person.recent.some(c => c.sha === futureHead.sha), false)
+
+  const found = search(model, 'a', { now })
+  assert.equal(found.files[0].count, 500)
+  assert.equal(found.people[0].commits, 500)
+
   const view = mapView(model, { now, range: 12 })
   assert.equal(view.latest, old)
   assert.equal(view.totals.commits, 500)

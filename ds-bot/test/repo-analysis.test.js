@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn as nodeSpawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { appendFileSync, chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
@@ -1257,4 +1258,164 @@ test('repoOfTag short-circuits discovery and does not spawn git for unrelated wo
     false,
     `repo-analysis-search on repo-a must not spawn git for unrelated repo-b: ${JSON.stringify(spawnedArgs)}`,
   )
+})
+
+test('cachedView serves packed-refs repositories without spawning git and invalidates when a loose ref overrides it', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-packed-refs-')))
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 5 }))
+
+  const repo = join(work, 'packed-repo')
+  mkdirSync(repo, { recursive: true })
+  git(repo, ['init', '-q', '-b', 'main'])
+  commit(repo, ADA, 'initial', { 'alpha.js': 'export const a = 1\n' })
+  git(repo, ['pack-refs', '--all'])
+
+  const spawnedArgs = []
+  const fakeRt = {
+    load: async () => {},
+    chatOwners: new Map([['s1', 'b1']]),
+    resolveAgent: async id => ({ id, session: { id, header: { cwd: work } } }),
+    sessionFolder: () => work,
+  }
+  const routes = repoAnalysisRoutes(fakeRt, {
+    spawn: (cmd, args, opts) => {
+      spawnedArgs.push(args)
+      return nodeSpawn(cmd, args, opts)
+    },
+  })
+
+  const listed = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+  const tag = listed.repos.find(entry => entry.name === 'packed-repo')?.tag
+  assert.ok(tag)
+
+  await routes['repo-analysis-report'].handler({ body: { sessionId: 's1', tag } })
+  spawnedArgs.length = 0
+
+  const hit = await routes['repo-analysis-search'].handler({ body: { sessionId: 's1', tag, q: 'alpha' } })
+  assert.deepEqual(hit.files.map(entry => entry.path), ['alpha.js'])
+  assert.deepEqual(spawnedArgs, [], 'packed-refs repository must hit cachedView fast path with zero git spawns')
+
+  // A new commit writes a loose refs/heads/main that overrides packed-refs and invalidates cachedView.
+  commit(repo, ADA, 'add beta', { 'beta.js': 'export const b = 2\n' })
+  const updated = await routes['repo-analysis-search'].handler({ body: { sessionId: 's1', tag, q: 'beta' } })
+  assert.deepEqual(updated.files.map(entry => entry.path), ['beta.js'])
+})
+
+test('repo-analysis-tech coalesces concurrent cold manifest reads and skips memoization when a manifest blob is missing', { skip }, async (t) => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-repo-analysis-tech-flight-')))
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 5 }))
+
+  const repo = join(work, 'tech-repo')
+  mkdirSync(repo, { recursive: true })
+  git(repo, ['init', '-q', '-b', 'main'])
+  commit(repo, ADA, 'init package', {
+    'package.json': JSON.stringify({ name: 'demo', dependencies: { express: '^5.0.0' } }),
+    'index.js': 'export const ok = true\n',
+  })
+
+  let simulateMissing = true
+  let batchChecks = 0
+  let batchReads = 0
+  let totalSpawns = 0
+  let revParseHeads = 0
+  let bothReady = Promise.withResolvers()
+  const fakeRt = {
+    load: async () => {},
+    chatOwners: new Map([['s1', 'b1']]),
+    resolveAgent: async id => ({ id, session: { id, header: { cwd: work } } }),
+    sessionFolder: () => work,
+  }
+  const routes = repoAnalysisRoutes(fakeRt, {
+    spawn: (cmd, args, opts) => {
+      totalSpawns += 1
+      const isRevParseHead = args.includes('rev-parse') && args.includes('HEAD')
+      const isBatchCheck = args.some(arg => arg.startsWith('--batch-check'))
+      const isBatch = args.includes('--batch')
+      if (isBatchCheck) batchChecks += 1
+      if (isBatch) batchReads += 1
+      if (isRevParseHead) {
+        const realChild = nodeSpawn(cmd, args, opts)
+        realChild.on('close', () => {
+          revParseHeads += 1
+          if (revParseHeads >= 2) setTimeout(() => bothReady.resolve(), 25)
+        })
+        return realChild
+      }
+      if (isBatchCheck) {
+        const child = new EventEmitter()
+        child.stdout = new EventEmitter()
+        child.stderr = new EventEmitter()
+        child.kill = () => {}
+        let input = ''
+        child.stdin = {
+          on: () => {},
+          end: (chunk = '') => {
+            input += String(chunk)
+            const lines = input.split('\n').map(s => s.trim()).filter(Boolean)
+            void bothReady.promise.then(() => {
+              if (simulateMissing) {
+                // Simulate a partial clone whose package.json blob is not local yet.
+                child.stdout.emit('data', Buffer.from(`${lines.map(oid => `${oid} missing`).join('\n')}\n`))
+                child.emit('close', 0)
+                return
+              }
+              const realChild = nodeSpawn(cmd, args, opts)
+              realChild.stdout.on('data', d => child.stdout.emit('data', d))
+              realChild.stderr.on('data', d => child.stderr.emit('data', d))
+              realChild.on('close', (code, sig) => child.emit('close', code, sig))
+              realChild.on('error', err => child.emit('error', err))
+              realChild.stdin.end(input)
+            })
+          },
+        }
+        return child
+      }
+      return nodeSpawn(cmd, args, opts)
+    },
+  })
+
+  const listed = await routes['repo-analysis-repos'].handler({ body: { sessionId: 's1' } })
+  const tag = listed.repos.find(entry => entry.name === 'tech-repo')?.tag
+  assert.ok(tag)
+  // Warm model first so tech requests only race on manifest blob reads.
+  await routes['repo-analysis-report'].handler({ body: { sessionId: 's1', tag } })
+
+  const hasExpress = res => res.groups.some(g => g.items.some(i => i.name === 'Express'))
+
+  // 1. Concurrent cold requests coalesce into one batch-check, and missing manifest prevents memoization.
+  batchChecks = 0
+  batchReads = 0
+  revParseHeads = 0
+  bothReady = Promise.withResolvers()
+  const [partialA, partialB] = await Promise.all([
+    routes['repo-analysis-tech'].handler({ body: { sessionId: 's1', tag } }),
+    routes['repo-analysis-tech'].handler({ body: { sessionId: 's1', tag } }),
+  ])
+  assert.equal(batchChecks, 1, 'concurrent cold repo-analysis-tech requests must share a single flight')
+  assert.equal(batchReads, 0)
+  assert.equal(hasExpress(partialA), false)
+  assert.equal(hasExpress(partialB), false)
+  assert.equal(repoAnalysisInternalsOf(fakeRt).flights(), 0)
+
+  // 2. Once the manifest blob becomes local (without moving HEAD), the next request re-reads it and caches model.tech.
+  simulateMissing = false
+  batchChecks = 0
+  batchReads = 0
+  revParseHeads = 0
+  bothReady = Promise.withResolvers()
+  const [fullA, fullB] = await Promise.all([
+    routes['repo-analysis-tech'].handler({ body: { sessionId: 's1', tag } }),
+    routes['repo-analysis-tech'].handler({ body: { sessionId: 's1', tag } }),
+  ])
+  assert.equal(batchChecks, 1, 'concurrent post-fetch tech requests must share a single flight')
+  assert.equal(batchReads, 1)
+  assert.equal(hasExpress(fullA), true, `expected Express in ${JSON.stringify(fullA.groups)}`)
+  assert.equal(hasExpress(fullB), true)
+  assert.equal(repoAnalysisInternalsOf(fakeRt).flights(), 0)
+
+  // 3. Now that all selected manifests were present, model.tech is cached and subsequent reads spawn zero git processes.
+  totalSpawns = 0
+  const cached = await routes['repo-analysis-tech'].handler({ body: { sessionId: 's1', tag } })
+  assert.equal(hasExpress(cached), true)
+  assert.equal(totalSpawns, 0, 'cached model.tech must hit cachedView with zero git spawns')
 })

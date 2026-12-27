@@ -210,10 +210,15 @@ function depsFrom(path, text) {
     if (name === 'setup.cfg') {
       let options = false;
       let indent = -1;
-      const add = (requirement) => {
-        if (/^file\s*:/i.test(requirement)) return;
-        for (const part of requirement.split(';')) {
-          if (/^\s*(python_version|python_full_version|os_name|sys_platform|platform_\w+|implementation_\w+|extra)\s*(?:[<>=!~]|(?:not\s+)?in\b)/i.test(part)) break;
+      const add = (requirement, { multiline = false } = {}) => {
+        const trimmed = requirement.trim();
+        if (trimmed === '' || /^file\s*:/i.test(trimmed)) return;
+        // In multiline setup.cfg lists, each indented line is one PEP 508 requirement
+        // so any semicolon begins an environment marker; in single-line lists, semicolons
+        // separate requirements unless followed by a PEP 508 marker expression.
+        const parts = multiline ? [trimmed.split(';')[0]] : trimmed.split(';');
+        for (const part of parts) {
+          if (!multiline && /^\s*\(*\s*(python_version|python_full_version|os_name|sys_platform|platform_\w+|implementation_\w+|extra)\s*(?:[<>=!~]|(?:not\s+)?in\b)/i.test(part)) break;
           const pkg = part.trim().match(/^([A-Za-z0-9_.-]+)/)?.[1];
           if (pkg) out.push(pkg.toLowerCase());
         }
@@ -228,12 +233,12 @@ function depsFrom(path, text) {
         } else if (options) {
           const lineIndent = raw.search(/\S/);
           if (indent >= 0 && lineIndent > indent) {
-            add(line);
+            add(line, { multiline: true });
             continue;
           }
           const option = line.match(/^install_requires\s*[:=]\s*(.*)$/i);
           indent = option ? lineIndent : -1;
-          if (option) add(option[1]);
+          if (option) add(option[1], { multiline: false });
         }
       }
       return { deps: out, meta: {} };

@@ -39,6 +39,7 @@ const GIT_ALTERNATES_DEPTH_MAX = 8
 const GIT_ALTERNATES_COUNT_MAX = 64
 const GIT_POINTER_BYTES_MAX = 64 * 1024
 const GIT_CONFIG_BYTES_MAX = 256 * 1024
+const GIT_PACKED_REFS_BYTES_MAX = 1024 * 1024
 const GIT_CONFIG_INCLUDE_DEPTH_MAX = 10
 const GIT_CONFIG_INCLUDE_COUNT_MAX = 64
 const SELF_UID = typeof process.getuid === 'function' ? process.getuid() : null
@@ -423,12 +424,13 @@ export function repoAnalysisRoutes(rt, { spawn, findGit, isPrivateUserGroup, lis
   const models = new Map()
   const modelFlights = createFlights()
   const descsFlights = createFlights()
+  const techFlights = createFlights()
   let builds = 0
   let gitProbe
   internals.set(rt, {
     builds: () => builds,
     models: () => models.size,
-    flights: () => modelFlights.size() + descsFlights.size(),
+    flights: () => modelFlights.size() + descsFlights.size() + techFlights.size(),
     running: () => runner.running,
   })
 
@@ -966,21 +968,46 @@ export function repoAnalysisRoutes(rt, { spawn, findGit, isPrivateUserGroup, lis
   }
 
   // Only serve materialized views here. Any Git or blob read still requires full inspection.
-  // Packed, symbolic and reftable refs fall back to Git when a loose tip cannot prove HEAD.
+  // Symbolic and reftable refs fall back to Git when loose and packed-refs cannot prove HEAD.
+  async function readPackedRef(packedPath, ref, scope) {
+    const entry = await capturePathIdentity(packedPath, {
+      scope, noSymlink: true, hashContent: true, includeBytes: true, contentLimit: GIT_PACKED_REFS_BYTES_MAX,
+    })
+    if (!entry || entry.absent || entry.bytes === undefined) return undefined
+    const lines = entry.bytes.toString('utf8').split('\n')
+    for (const raw of lines) {
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+      if (line === '' || line.startsWith('#') || line.startsWith('^')) continue
+      const sp = line.indexOf(' ')
+      if (sp <= 0) continue
+      if (line.slice(sp + 1) !== ref) continue
+      const oid = line.slice(0, sp)
+      return /^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(oid) ? oid : undefined
+    }
+    return undefined
+  }
+
   async function cachedView(real, scope, ready) {
     const cached = models.get(real)
     if (!cached || Date.now() - cached.at >= MODEL_TTL_MS || !ready(cached.model)) return
     const { repo, head } = cached
     if (!(await verifyRepoIdentity(repo.snapshot, scope))) return
-    const readTip = async path => {
-      const entry = await capturePathIdentity(path, { scope, noSymlink: true, hashContent: true, includeBytes: true, contentLimit: 1024 })
-      return entry?.bytes?.toString('utf8').trim()
-    }
-    let tip = await readTip(join(repo.gitDir, 'HEAD'))
+    const headEntry = await capturePathIdentity(join(repo.gitDir, 'HEAD'), {
+      scope, noSymlink: true, hashContent: true, includeBytes: true, contentLimit: 1024,
+    })
+    let tip = headEntry && !headEntry.absent ? headEntry.bytes?.toString('utf8').trim() : undefined
     if (tip?.startsWith('ref: refs/heads/')) {
       const ref = tip.slice(5)
       if (!/^refs\/heads\/[\w./-]+$/.test(ref) || ref.includes('..')) return
-      tip = await readTip(join(repo.commonDir, ref))
+      const looseEntry = await capturePathIdentity(join(repo.commonDir, ref), {
+        scope, noSymlink: true, hashContent: true, includeBytes: true, contentLimit: 1024,
+      })
+      if (looseEntry === undefined) return
+      if (!looseEntry.absent) {
+        tip = looseEntry.bytes?.toString('utf8').trim()
+      } else {
+        tip = await readPackedRef(join(repo.commonDir, 'packed-refs'), ref, scope)
+      }
     }
     if (tip !== head || models.get(real) !== cached) return
     models.delete(real)
@@ -1088,9 +1115,9 @@ export function repoAnalysisRoutes(rt, { spawn, findGit, isPrivateUserGroup, lis
     return model
   }
 
-  async function blobsOf(repo, scope, files, signal) {
+  async function blobsOf(repo, scope, files, signal, { missing } = {}) {
     const oids = [...new Set(files.map(file => file.oid))].slice(0, BLOB_FILES_MAX)
-    const blobs = await runner.readBlobs(repo.root, oids, { signal, gitDir: repo.gitDir })
+    const blobs = await runner.readBlobs(repo.root, oids, { signal, gitDir: repo.gitDir, missing })
     if (!(await verifyRepoIdentity(repo.snapshot, scope))) {
       models.delete(repo.root)
       throw refused('The repository changed while it was being analyzed; try again')
@@ -1113,6 +1140,26 @@ export function repoAnalysisRoutes(rt, { spawn, findGit, isPrivateUserGroup, lis
       })
     }
     return descsFlights.join(flight, signal)
+  }
+
+  async function techOf(repo, scope, model, signal) {
+    if (model.tech !== undefined) return model.tech
+    const key = `${repo.root}\0${repo.gitDir}\0${model.head}\0${repo.shallow}\0tech`
+    let flight = techFlights.get(key)
+    if (flight === undefined) {
+      flight = techFlights.start(key, async (flightSignal) => {
+        const manifests = pickManifests(model.tree)
+        const missing = new Set()
+        const blobs = await blobsOf(repo, scope, manifests, flightSignal, { missing })
+        const tech = buildTechStack(model.tree, blobs, manifests)
+        // In partial clones, a missing manifest blob may become local later without
+        // moving HEAD (e.g. sparse-checkout expansion); return the partial view now
+        // and only memoize once every selected manifest blob is present.
+        if (missing.size === 0) model.tech = tech
+        return tech
+      })
+    }
+    return techFlights.join(flight, signal)
   }
 
   // A plain repository-relative path, or nothing: no absolute path, no `..`, no NUL byte.
@@ -1231,12 +1278,11 @@ export function repoAnalysisRoutes(rt, { spawn, findGit, isPrivateUserGroup, lis
       const limit = Number.isInteger(body.limit) ? Math.max(1, Math.min(SEARCH_LIMIT_MAX, body.limit)) : 12
       return withModel(body, signal, (repo, scope, model) => search(model, q, { limit }))
     }),
-    'repo-analysis-tech': route((body, signal) => withModel(body, signal, async (repo, scope, model) => {
-      if (model.tech === undefined) {
-        const manifests = pickManifests(model.tree)
-        model.tech = buildTechStack(model.tree, await blobsOf(repo, scope, manifests, signal), manifests)
-      }
-      return model.tech
-    }, model => model.tech !== undefined)),
+    'repo-analysis-tech': route((body, signal) => withModel(
+      body,
+      signal,
+      (repo, scope, model) => techOf(repo, scope, model, signal),
+      model => model.tech !== undefined,
+    )),
   }
 }
