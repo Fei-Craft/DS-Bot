@@ -8,6 +8,7 @@ export { convertDict, convertHostErrors, toTraditional }
 
 // Compact OpenCC (s2twp) + override deltas relative to `toTraditional(ZH)`.
 const DELTA_DICT = {
+  "{file}: {bytes} bytes, {lines} non-empty lines, {distinct} distinct.": "{file}：{bytes} 位元組，{lines} 個非空行，去重後 {distinct} 行。",
   "Session is open in another window": "該會話已在其他視窗開啟",
   "Open X Developer Console": "開啟 X 開發者控制台",
   "Follow the profile setting (Layered by default).": "跟隨配置預設設定（預設分層併發）。",

@@ -343,6 +343,12 @@ test('send drops blank lines at the start and end of the text', async (t) => {
   assert.equal(posts.length, 1)
   assert.equal(posts[0].params.msg_type, 'text')
   assert.equal(JSON.parse(posts[0].params.content).text, 'first\n\nsecond')
+  assert.equal(posts[0].params.uuid, undefined)
+  for (let i = 0; i < 2; i++) {
+    await handle.send({ key: 'oc_1', kind: 'group' }, { text: 'Check result', deliveryKey: 'worker-run' })
+  }
+  const retries = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?')).slice(1)
+  assert.deepEqual(retries.map(call => call.params.uuid), ['worker-run-0', 'worker-run-0'])
 })
 
 test('sendFile uploads a file as a stream and posts its file_key', async (t) => {
