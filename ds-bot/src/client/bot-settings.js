@@ -165,12 +165,12 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
         [...(room ? [] : [['bot', 'Bot']]), ['upload', 'Upload'], ['library', 'Library']].map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', className: 'bt-avedit-tab', 'aria-selected': tab === id, onClick: () => setTab(id) }, t(label)))),
       h('button', {
         type: 'button', className: 'bt-avedit-tab bt-avedit-reset', title: room ? t('Remove photo') : t('Reset character to default'),
-        onClick: () => run(reset()),
+        onClick: () => run(reset(), { lock: true }),
       }, t('Reset'))),
     tab === 'bot' ? h(CharacterGrid, {
       look, hasPhoto,
-      onShape: shape => run(actions.updateBot(bot.id, { avatar: { shape } })),
-      onColor: color => run(actions.updateBot(bot.id, { color })),
+      onShape: shape => run(actions.updateBot(bot.id, { avatar: { shape } }), { lock: true }),
+      onColor: color => run(actions.updateBot(bot.id, { color }), { lock: true }),
     }) : null,
     tab === 'upload' ? h('div', {
       className: 'bt-dropzone', 'data-over': over || undefined,
@@ -182,13 +182,13 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
     h('div', null, t('Drag, drop, or paste an image')),
     h('div', { className: 'bt-actions', style: { justifyContent: 'center' } },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => fileRef.current?.click() }, hasPhoto ? t('Replace') : t('Browse files')),
-      hasPhoto ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(room ? reset() : actions.updateBot(bot.id, { avatar: hasShape(bot.avatar?.shape) ? { shape: bot.avatar.shape } : null })) }, t('Remove photo')) : null),
+      hasPhoto ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(room ? reset() : actions.updateBot(bot.id, { avatar: hasShape(bot.avatar?.shape) ? { shape: bot.avatar.shape } : null }), { lock: true }) }, t('Remove photo')) : null),
     h('input', { ref: fileRef, type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', hidden: true, onChange: (event) => { const file = event.target.files?.[0]; event.target.value = ''; upload(file) } })) : null,
     // A photo from the library is the same photo the user uploaded before: the Bot
     // keeps its own copy, and the library keeps its entry.
     tab === 'library' ? h(AvatarLibraryPanel, {
       actions,
-      onPick: entry => run(savePhoto(entry.image)),
+      onPick: entry => run(savePhoto(entry.image), { lock: true }),
     }) : null)
 }
 
@@ -233,7 +233,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const inGroup = (roster.rooms ?? []).some(room => room.members?.includes(bot.id))
   const privateHint = t('Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.')
   const privacyHint = bot.private === true ? privateHint : isMainBot ? t('A Main Bot cannot be private.') : inGroup ? t('Leave its group chats before making it private.') : !bot.workDir ? t('Choose a working folder of its own first.') : bot.extraDirs?.length ? t('Remove its extra folders first.') : privateHint
-  const save = patch => (readOnly ? undefined : run(actions.updateBot(bot.id, patch)))
+  const save = patch => (readOnly ? undefined : run(actions.updateBot(bot.id, patch), { lock: true }))
   // The Agent preset saves on its own, and the picker waits for it: two preset
   // saves in a row could land out of order.
   const savePreset = (id) => {
@@ -241,7 +241,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
     const next = presetUpdate(id, bot.agentPreset)
     if (next === undefined || savingPreset) return
     setSavingPreset(true)
-    void Promise.resolve(run(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false))
+    void Promise.resolve(run(actions.updateBot(bot.id, { agentPreset: next }), { lock: true })).finally(() => setSavingPreset(false))
   }
   const saveCodeMode = (next) => {
     if (readOnly || savingCodeMode) return
@@ -340,13 +340,13 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
           hint: bot.private === true ? t('A private Bot cannot be a Main Bot.') : t('Can create and change Bots, and runs every group chat.'),
           on: isMainBot,
           disabled: readOnly || bot.private === true,
-          onChange: on => run(actions.setMain(bot.id, on)),
+          onChange: on => run(actions.setMain(bot.id, on), { lock: true }),
         })),
     // The Main Bot tile is always first and always shown, like in the context menu.
     h(ChatBackgroundSection, { owner: bot, ownerKind: 'bot', actions, run, Section: Card, disabled: readOnly }),
     isTile ? null : h(Card, { title: t('Sidebar') },
-      h(SwitchRow, { label: t('Pin'), on: bot.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(bot.id, { pinned })) }),
-      isMainBot ? null : h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: bot.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(bot.id, { hidden })) })),
+      h(SwitchRow, { label: t('Pin'), on: bot.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(bot.id, { pinned }), { lock: true }) }),
+      isMainBot ? null : h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: bot.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(bot.id, { hidden }), { lock: true }) })),
     h(Card, { title: t('Manage') },
       bot.private === true ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row', disabled: readOnly, onClick: duplicate },
         h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Duplicate')), h('span', { className: 'bt-set-hint' }, t('A copy with the same job and model, and fresh memory.'))),

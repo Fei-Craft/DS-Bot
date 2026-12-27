@@ -56475,7 +56475,7 @@ function LevelPicker({ bot, actions, run: run2, disabled }) {
     value: level,
     disabled,
     options: LEVELS.map(([id, label]) => ({ value: id, label: t(label) })),
-    onChange: (next) => run2(actions.computerSetLevel(bot.id, next))
+    onChange: (next) => run2(actions.computerSetLevel(bot.id, next), { lock: true })
   });
 }
 var PROVIDER_TEXT = {
@@ -56537,7 +56537,7 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
       (0, import_react32.createElement)(
         Row4,
         { label: t("Let Bots use the computer"), settingId: "computer-enabled" },
-        Switch2 === void 0 ? null : (0, import_react32.createElement)(Switch2, { label: t("Let Bots use the computer"), on: computer.enabled === true, disabled: readOnly, onChange: (on2) => run2(actions.computerSetEnabled(on2)) })
+        Switch2 === void 0 ? null : (0, import_react32.createElement)(Switch2, { label: t("Let Bots use the computer"), on: computer.enabled === true, disabled: readOnly, onChange: (on2) => run2(actions.computerSetEnabled(on2), { lock: true }) })
       )
     ),
     computer.enabled ? (0, import_react32.createElement)(
@@ -73701,11 +73701,11 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run: run2, Section: Se
   const accountChanged = accountText.trim() !== savedAccount;
   const setMode = (next) => {
     if (readOnly || next === shellMode || typeof actions.setPrefs !== "function") return;
-    void run2(actions.setPrefs({ secretShellMode: next }));
+    void run2(actions.setPrefs({ secretShellMode: next }), { lock: true });
   };
   const saveAccount = () => {
     if (readOnly || !accountChanged || typeof actions.setPrefs !== "function") return;
-    void run2(actions.setPrefs({ secretProviders: { onepassword: { account: accountText.trim() } } }));
+    void run2(actions.setPrefs({ secretProviders: { onepassword: { account: accountText.trim() } } }), { lock: true });
   };
   const refreshExternal = () => {
     if (readOnly || typeof actions.secretRefreshExternal !== "function") return;
@@ -78970,7 +78970,7 @@ var readFile = (file, as) => new Promise((resolve2, reject) => {
 function OwnThemeActions({ id, theme, prefs, actions, run: run2, disabled = false }) {
   const [renaming, setRenaming] = (0, import_react62.useState)(false);
   const [name, setName] = (0, import_react62.useState)(theme.label);
-  const save = (themes) => run2(actions.setPrefs({ themes }));
+  const save = (themes) => run2(actions.setPrefs({ themes }), { lock: true });
   const exportTheme = async () => {
     const appearance = readAppearance(prefs.appearance);
     const image = appearance.background?.kind === "image" ? (await call("background-picture", { id: appearance.background.image }))?.image : void 0;
@@ -79010,13 +79010,13 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
   const pick2 = (id) => {
     if (readOnly) return void 0;
     triggerColorMorph();
-    return run2(actions.setPrefs({ theme: id }));
+    return run2(actions.setPrefs({ theme: id }), { lock: true });
   };
   const ownCount = Object.values(themes).filter((theme) => theme.own).length;
   const create = () => {
     if (readOnly) return void 0;
     const base = themes[current2];
-    return run2(actions.setPrefs({ themes: { [newThemeId()]: { label: t("My theme {n}", { n: ownCount + 1 }), light: base.light, dark: base.dark } } }));
+    return run2(actions.setPrefs({ themes: { [newThemeId()]: { label: t("My theme {n}", { n: ownCount + 1 }), light: base.light, dark: base.dark } } }), { lock: true });
   };
   const importFile = async (file) => {
     const text = await readFile(file, "text");
@@ -79049,7 +79049,7 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
     { title: t("Theme") },
     ownWindow ? (0, import_react62.createElement)(Row4, { label: t("Color mode"), settingId: "color-mode" }, (0, import_react62.createElement)(Choice3, { label: t("Color mode"), value: appearance.mode ?? "system", options: MODES3, disabled: readOnly, pick: (id) => {
       triggerColorMorph();
-      return run2(actions.setPrefs({ appearance: { mode: id } }));
+      return run2(actions.setPrefs({ appearance: { mode: id } }), { lock: true });
     } })) : null,
     ownWindow ? null : dshRows.filter((row) => dshRowId(row) === "appearance"),
     (0, import_react62.createElement)(
@@ -79081,7 +79081,7 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
       { label: t("Accent"), tour: "accent", settingId: "accent" },
       (0, import_react62.createElement)(AccentSwatches, { value: prefs.accent ?? null, fallback: themes.deepseek.light.accent, disabled: readOnly, pick: (accent) => {
         triggerColorMorph();
-        return run2(actions.setPrefs({ accent }));
+        return run2(actions.setPrefs({ accent }), { lock: true });
       } })
     )
   );
@@ -79120,7 +79120,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     };
     const use = !theme.own && (live2.current === current2 || live2.current === id) ? { theme: id } : {};
     triggerColorMorph();
-    return Promise.resolve(run2(actions.setPrefs({ themes: { [id]: next }, ...use, ...extra }))).finally(settle);
+    return Promise.resolve(run2(actions.setPrefs({ themes: { [id]: next }, ...use, ...extra }), { lock: true })).finally(settle);
   };
   const basic = (key) => (colors2, color) => moveBasics(colors2, { [key]: color });
   const own = (key) => (colors2, color) => {
@@ -79430,7 +79430,7 @@ function FontField({ label, value, kind = "ui", save, fonts = [], load, disabled
 function TextSection({ prefs, actions, run: run2, Section: Section2, Row: Row4, ownWindow, dshRows, readOnly = false }) {
   const appearance = readAppearance(prefs.appearance);
   const [fonts, load] = useLocalFonts();
-  const set = (change) => run2(actions.setPrefs({ appearance: change }));
+  const set = (change) => run2(actions.setPrefs({ appearance: change }), { lock: true });
   return (0, import_react62.createElement)(
     Section2,
     { title: t("Text") },
@@ -79558,7 +79558,7 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
   const prefs = roster.prefs ?? {};
   const appearance = readAppearance(prefs.appearance);
   const motion = prefs.motion === "quiet" || prefs.motion === "lively" ? prefs.motion : "normal";
-  const set = (change) => run2(actions.setPrefs({ appearance: change }));
+  const set = (change) => run2(actions.setPrefs({ appearance: change }), { lock: true });
   const [safe2, setSafe] = (0, import_react62.useState)(safeAppearance);
   (0, import_react62.useEffect)(() => onSafeAppearance(setSafe), []);
   const prevColors = (0, import_react62.useRef)({ theme: prefs.theme, accent: prefs.accent });
@@ -79603,16 +79603,16 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     (0, import_react62.createElement)(
       Section2,
       { key: "messages", title: t("Messages"), tour: "layout" },
-      (0, import_react62.createElement)(Row4, { label: t("Message layout"), settingId: "message-layout" }, (0, import_react62.createElement)(Choice3, { label: t("Message layout"), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: (id) => run2(actions.setPrefs({ layout: id })) })),
-      layoutOf(prefs) === "flat" ? (0, import_react62.createElement)(Row4, { label: t("Text width"), settingId: "text-width" }, (0, import_react62.createElement)(Slider2, { label: t("Text width"), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (flatWidth) => run2(actions.setPrefs({ flatWidth })) })) : null,
-      (0, import_react62.createElement)(Row4, { label: t("Bubble width"), settingId: "bubble-width" }, (0, import_react62.createElement)(Slider2, { label: t("Bubble width"), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (width) => run2(actions.setPrefs({ width })) })),
-      (0, import_react62.createElement)(Row4, { label: t("Show thinking"), settingId: "show-thinking" }, (0, import_react62.createElement)(Switch2, { label: t("Show thinking"), on: thinkingShown(prefs), disabled: readOnly, onChange: (thinking) => run2(actions.setPrefs({ thinking })) }))
+      (0, import_react62.createElement)(Row4, { label: t("Message layout"), settingId: "message-layout" }, (0, import_react62.createElement)(Choice3, { label: t("Message layout"), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: (id) => run2(actions.setPrefs({ layout: id }), { lock: true }) })),
+      layoutOf(prefs) === "flat" ? (0, import_react62.createElement)(Row4, { label: t("Text width"), settingId: "text-width" }, (0, import_react62.createElement)(Slider2, { label: t("Text width"), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (flatWidth) => run2(actions.setPrefs({ flatWidth }), { lock: true }) })) : null,
+      (0, import_react62.createElement)(Row4, { label: t("Bubble width"), settingId: "bubble-width" }, (0, import_react62.createElement)(Slider2, { label: t("Bubble width"), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (width) => run2(actions.setPrefs({ width }), { lock: true }) })),
+      (0, import_react62.createElement)(Row4, { label: t("Show thinking"), settingId: "show-thinking" }, (0, import_react62.createElement)(Switch2, { label: t("Show thinking"), on: thinkingShown(prefs), disabled: readOnly, onChange: (thinking) => run2(actions.setPrefs({ thinking }), { lock: true }) }))
     ),
     (0, import_react62.createElement)(
       Section2,
       { key: "motion", title: t("Motion"), tour: "motion", settingId: "motion-section" },
-      (0, import_react62.createElement)(Row4, { label: t("Interface motion"), settingId: "interface-motion" }, (0, import_react62.createElement)(Choice3, { label: t("Interface motion"), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: (id) => run2(actions.setPrefs({ effects: id })) })),
-      (0, import_react62.createElement)(Row4, { label: t("Bot animation"), settingId: "bot-animation" }, (0, import_react62.createElement)(Choice3, { label: t("Bot animation"), value: motion, disabled: readOnly, options: MOTIONS, className: "bt-motion-seg", pick: (id) => run2(actions.setPrefs({ motion: id })) }))
+      (0, import_react62.createElement)(Row4, { label: t("Interface motion"), settingId: "interface-motion" }, (0, import_react62.createElement)(Choice3, { label: t("Interface motion"), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: (id) => run2(actions.setPrefs({ effects: id }), { lock: true }) })),
+      (0, import_react62.createElement)(Row4, { label: t("Bot animation"), settingId: "bot-animation" }, (0, import_react62.createElement)(Choice3, { label: t("Bot animation"), value: motion, disabled: readOnly, options: MOTIONS, className: "bt-motion-seg", pick: (id) => run2(actions.setPrefs({ motion: id }), { lock: true }) }))
     ),
     (0, import_react62.createElement)(
       Section2,
@@ -79620,7 +79620,7 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
       (0, import_react62.createElement)(StylesheetField, { value: appearance.css, disabled: readOnly, save: (css) => set({ css }) }),
       (0, import_react62.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay."), settingId: "restore-appearance" }, (0, import_react62.createElement)(RestoreButton, { disabled: readOnly, restore: () => {
         triggerColorMorph();
-        return run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE));
+        return run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE), { lock: true });
       } }))
     )
   ];
@@ -79645,7 +79645,7 @@ function PlainChoice({ label, value, options, pick: pick2, disabled = false }) {
   }, t(text))));
 }
 function ChatBackgroundSection({ owner, ownerKind, actions, run: run2, Section: Section2, Row: Row4 = PlainRow, Choice: Choice3 = PlainChoice, disabled = false }) {
-  const save = (background) => run2(actions.setChatBackground({ [ownerKind === "room" ? "roomId" : "botId"]: owner.id, background }));
+  const save = (background) => run2(actions.setChatBackground({ [ownerKind === "room" ? "roomId" : "botId"]: owner.id, background }), { lock: true });
   return (0, import_react62.createElement)(
     Section2,
     { title: t("Chat background") },
@@ -80034,14 +80034,14 @@ function AvatarEditor({ bot, room: room2, actions, run: run2, onClose, leaving =
         type: "button",
         className: "bt-avedit-tab bt-avedit-reset",
         title: room2 ? t("Remove photo") : t("Reset character to default"),
-        onClick: () => run2(reset())
+        onClick: () => run2(reset(), { lock: true })
       }, t("Reset"))
     ),
     tab === "bot" ? (0, import_react66.createElement)(CharacterGrid, {
       look,
       hasPhoto,
-      onShape: (shape) => run2(actions.updateBot(bot.id, { avatar: { shape } })),
-      onColor: (color) => run2(actions.updateBot(bot.id, { color }))
+      onShape: (shape) => run2(actions.updateBot(bot.id, { avatar: { shape } }), { lock: true }),
+      onColor: (color) => run2(actions.updateBot(bot.id, { color }), { lock: true })
     }) : null,
     tab === "upload" ? (0, import_react66.createElement)(
       "div",
@@ -80065,7 +80065,7 @@ function AvatarEditor({ bot, room: room2, actions, run: run2, onClose, leaving =
         "div",
         { className: "bt-actions", style: { justifyContent: "center" } },
         (0, import_react66.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => fileRef.current?.click() }, hasPhoto ? t("Replace") : t("Browse files")),
-        hasPhoto ? (0, import_react66.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(room2 ? reset() : actions.updateBot(bot.id, { avatar: hasShape(bot.avatar?.shape) ? { shape: bot.avatar.shape } : null })) }, t("Remove photo")) : null
+        hasPhoto ? (0, import_react66.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(room2 ? reset() : actions.updateBot(bot.id, { avatar: hasShape(bot.avatar?.shape) ? { shape: bot.avatar.shape } : null }), { lock: true }) }, t("Remove photo")) : null
       ),
       (0, import_react66.createElement)("input", { ref: fileRef, type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true, onChange: (event) => {
         const file = event.target.files?.[0];
@@ -80077,7 +80077,7 @@ function AvatarEditor({ bot, room: room2, actions, run: run2, onClose, leaving =
     // keeps its own copy, and the library keeps its entry.
     tab === "library" ? (0, import_react66.createElement)(AvatarLibraryPanel, {
       actions,
-      onPick: (entry) => run2(savePhoto(entry.image))
+      onPick: (entry) => run2(savePhoto(entry.image), { lock: true })
     }) : null
   );
 }
@@ -80121,13 +80121,13 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const inGroup = (roster.rooms ?? []).some((room2) => room2.members?.includes(bot.id));
   const privateHint = t("Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.");
   const privacyHint = bot.private === true ? privateHint : isMainBot2 ? t("A Main Bot cannot be private.") : inGroup ? t("Leave its group chats before making it private.") : !bot.workDir ? t("Choose a working folder of its own first.") : bot.extraDirs?.length ? t("Remove its extra folders first.") : privateHint;
-  const save = (patch) => readOnly ? void 0 : run2(actions.updateBot(bot.id, patch));
+  const save = (patch) => readOnly ? void 0 : run2(actions.updateBot(bot.id, patch), { lock: true });
   const savePreset = (id) => {
     if (readOnly) return;
     const next = presetUpdate(id, bot.agentPreset);
     if (next === void 0 || savingPreset) return;
     setSavingPreset(true);
-    void Promise.resolve(run2(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false));
+    void Promise.resolve(run2(actions.updateBot(bot.id, { agentPreset: next }), { lock: true })).finally(() => setSavingPreset(false));
   };
   const saveCodeMode = (next) => {
     if (readOnly || savingCodeMode) return;
@@ -80300,7 +80300,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         hint: bot.private === true ? t("A private Bot cannot be a Main Bot.") : t("Can create and change Bots, and runs every group chat."),
         on: isMainBot2,
         disabled: readOnly || bot.private === true,
-        onChange: (on2) => run2(actions.setMain(bot.id, on2))
+        onChange: (on2) => run2(actions.setMain(bot.id, on2), { lock: true })
       })
     ),
     // The Main Bot tile is always first and always shown, like in the context menu.
@@ -80308,8 +80308,8 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     isTile ? null : (0, import_react66.createElement)(
       SettingCard,
       { title: t("Sidebar") },
-      (0, import_react66.createElement)(SwitchRow, { label: t("Pin"), on: bot.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(bot.id, { pinned })) }),
-      isMainBot2 ? null : (0, import_react66.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: bot.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(bot.id, { hidden })) })
+      (0, import_react66.createElement)(SwitchRow, { label: t("Pin"), on: bot.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(bot.id, { pinned }), { lock: true }) }),
+      isMainBot2 ? null : (0, import_react66.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: bot.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(bot.id, { hidden }), { lock: true }) })
     ),
     (0, import_react66.createElement)(
       SettingCard,
@@ -93773,7 +93773,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react85.createElement)(
         Row4,
         { label: t("Automatic updates"), settingId: "auto-update" },
-        (0, import_react85.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
+        (0, import_react85.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2), { lock: true }) })
       ) : null,
       ownRow !== null && typeof update.ownApp?.channel === "string" && typeof actions.setOwnAppUpdateChannel === "function" ? (0, import_react85.createElement)(
         Row4,
@@ -93788,7 +93788,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
           ],
           onChange: (next) => {
             const currentChannel = update.ownApp.channel === "alpha" ? "alpha" : "stable";
-            if (next && next !== currentChannel) void run2(actions.setOwnAppUpdateChannel(next));
+            if (next && next !== currentChannel) void run2(actions.setOwnAppUpdateChannel(next), { lock: true });
           }
         })
       ) : null,
@@ -95932,7 +95932,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
   const remove = (bot, index) => {
     if (readOnly) return;
     const next = (bot.browserGrants ?? []).filter((grant, position) => position !== index && !expired(grant));
-    void run2(actions.updateBot(bot.id, { browserGrants: next.length ? next : null }));
+    void run2(actions.updateBot(bot.id, { browserGrants: next.length ? next : null }), { lock: true });
   };
   const resetForm = () => {
     setBotId(bots[0]?.id ?? "");
@@ -95956,7 +95956,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
     setBusy(true);
     void Promise.resolve(run2(actions.updateBot(selectedBot.id, {
       browserGrants: [...(selectedBot.browserGrants ?? []).filter((entry) => !expired(entry)), grant]
-    }))).then((ok) => {
+    }), { lock: true })).then((ok) => {
       if (ok !== false) resetForm();
     }, () => {
     }).finally(() => setBusy(false));
@@ -97657,8 +97657,9 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
   const admin = roster.byId[room2.admin];
   const mode = shownMode(room2, roster);
   const modeHint = ROOM_MODES.find(([id]) => id === mode)?.[2] ?? "";
-  const update = (patch) => readOnly ? void 0 : run2(actions.updateRoom(room2.id, patch));
+  const update = (patch) => readOnly ? void 0 : run2(actions.updateRoom(room2.id, patch), { lock: true });
   const openBot = (id) => {
+    if (actions.isSettingsSaving?.()) return;
     actions.closeSettings();
     actions.openSession(id);
   };
@@ -97792,8 +97793,8 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
     (0, import_react95.createElement)(
       SettingCard,
       { title: t("Sidebar") },
-      (0, import_react95.createElement)(SwitchRow, { label: t("Pin"), on: room2.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(room2.id, { pinned })) }),
-      (0, import_react95.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: room2.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(room2.id, { hidden })) })
+      (0, import_react95.createElement)(SwitchRow, { label: t("Pin"), on: room2.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(room2.id, { pinned }), { lock: true }) }),
+      (0, import_react95.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: room2.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(room2.id, { hidden }), { lock: true }) })
     ),
     (0, import_react95.createElement)(
       SettingCard,
@@ -103860,7 +103861,7 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
     return run2((typeof actions.telemetryUpdate === "function" ? actions.telemetryUpdate(patch) : Promise.resolve(state)).then((next) => {
       setState(next);
       flashNote(t("Saved"));
-    }));
+    }), { lock: true });
   };
   const resetId = () => {
     flashNote("");
@@ -109424,7 +109425,7 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
     let next = null;
     void run2(Promise.resolve().then(() => actions.setDeepseekServices(patch)).then((value) => {
       next = value;
-    })).then((ok) => {
+    }), { lock: true }).then((ok) => {
       if (!alive.current) return;
       if (ok && next) {
         setStatus(next);
@@ -109446,7 +109447,7 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
       return speech.catalog();
     }).then(readCatalog);
     const steps = flag === "on" ? Promise.resolve().then(configure).then(() => saveFlag(true)) : flag === "off" ? saveFlag(false).then(configure) : Promise.resolve().then(configure);
-    void run2(steps).finally(() => {
+    void run2(steps, { lock: true }).finally(() => {
       if (alive.current) setAsrBusy(false);
     });
   };
@@ -109480,6 +109481,7 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
           openEnginePlugins();
           return;
         }
+        if (actions.isSettingsSaving?.()) return;
         actions.closeSettings?.();
         actions.openPlugins?.();
       },
@@ -109707,6 +109709,7 @@ function Attention({ roster, actions, run: run2, view, setView, loaded, needsMod
         (0, import_react112.createElement)("span", { className: "bt-ov-alert-meta" }, bot.blocked.status !== void 0 ? t("The model failed ({code} {status})", { code: bot.blocked.code, status: bot.blocked.status }) : t("The model failed ({code})", { code: bot.blocked.code }))
       ),
       canOpen ? (0, import_react112.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => {
+        if (actions.isSettingsSaving?.()) return;
         actions.closeSettings?.();
         actions.openSession(bot.blocked.roomId ?? bot.id);
       } }, t("Open chat")) : null
@@ -112401,7 +112404,7 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
     };
     setSaving(true);
     try {
-      return await run2(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }));
+      return await run2(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }), { lock: true });
     } finally {
       setSaving(false);
     }
@@ -113138,7 +113141,7 @@ function SecondsField({ label, value, save, disabled = false }) {
     if (event.key === "Enter") event.target.blur();
   } });
 }
-function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, deviceSaves = 0 }) {
+function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, deviceSaves = 0, trackSave }) {
   const items = (dsh?.items ?? []).map((row) => row.id).filter((id) => id !== "");
   const newBotDsh = NEW_BOT_ITEMS.filter((id) => items.includes(id));
   const basicDsh = BASIC_ITEMS.filter((id) => items.includes(id));
@@ -113174,9 +113177,9 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           withEfforts: false,
           disabled: readOnly,
           fallbackModel: roster.defaultModel,
-          onPick: (ref) => run2(actions.setPrefs({ defaultBotModel: ref }))
+          onPick: (ref) => run2(actions.setPrefs({ defaultBotModel: ref }), { lock: true })
         }),
-        prefs.defaultBotModel ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotModel: null })) }, t("Reset")) : null
+        prefs.defaultBotModel ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotModel: null }), { lock: true }) }, t("Reset")) : null
       ),
       (0, import_react117.createElement)(
         SettingRow,
@@ -113187,11 +113190,11 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           dsBotDefault,
           error: presetError,
           onRefresh: refreshPresets,
-          onPick: (defaultBotPreset) => run2(actions.setPrefs({ defaultBotPreset })),
+          onPick: (defaultBotPreset) => run2(actions.setPrefs({ defaultBotPreset }), { lock: true }),
           wide: true,
           disabled: readOnly
         }),
-        prefs.defaultBotPreset ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotPreset: null })) }, t("Reset")) : null
+        prefs.defaultBotPreset ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotPreset: null }), { lock: true }) }, t("Reset")) : null
       ),
       ...newBotDsh.map((id) => dshItem(dsh, id))
     ),
@@ -113203,7 +113206,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       (0, import_react117.createElement)(
         SettingRow,
         { label: t("Enter sends message"), settingId: "enter-send" },
-        (0, import_react117.createElement)(Switch, { label: t("Enter sends message"), on: prefs.enterToSend !== false, disabled: readOnly, onChange: (enterToSend) => run2(actions.setPrefs({ enterToSend })) })
+        (0, import_react117.createElement)(Switch, { label: t("Enter sends message"), on: prefs.enterToSend !== false, disabled: readOnly, onChange: (enterToSend) => run2(actions.setPrefs({ enterToSend }), { lock: true }) })
       ),
       !basicDsh.includes("composer-enter") ? (0, import_react117.createElement)(
         SettingRow,
@@ -113213,13 +113216,13 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           value: runningEnterMode(prefs),
           options: [["queue", "Queue"], ["steer", "Steer"]],
           disabled: readOnly,
-          pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
+          pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }), { lock: true })
         })
       ) : dshItem(dsh, "composer-enter"),
       (0, import_react117.createElement)(
         SettingRow,
         { label: t("Always open full settings"), settingId: "settings-expanded" },
-        (0, import_react117.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
+        (0, import_react117.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded }), { lock: true }) })
       )
     ),
     (0, import_react117.createElement)(
@@ -113236,13 +113239,13 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           wide: true,
           withEfforts: false,
           disabled: readOnly,
-          onPick: (ref) => run2(actions.setPrefs({ approvalModel: ref }))
+          onPick: (ref) => run2(actions.setPrefs({ approvalModel: ref }), { lock: true })
         }),
-        prefs.approvalModel ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ approvalModel: null })) }, t("Follow team default")) : null
+        prefs.approvalModel ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ approvalModel: null }), { lock: true }) }, t("Follow team default")) : null
       )
     ),
     (0, import_react117.createElement)(LocationsSection, { key: "places", actions, run: run2, readOnly }),
-    (0, import_react117.createElement)(NetworkSection, { key: `network:${deviceSaves}` }),
+    (0, import_react117.createElement)(NetworkSection, { key: `network:${deviceSaves}`, trackSave }),
     actions.setSurface && !inAgentMode ? (0, import_react117.createElement)(
       SettingSection,
       { key: "classic-mode", title: t("Mode"), settingId: "surface-mode" },
@@ -113276,12 +113279,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
         (0, import_react117.createElement)(
           SettingRow,
           { key: "recall", label: t("Bring up related memory"), settingId: "memory-recall" },
-          (0, import_react117.createElement)(Switch, { label: t("Bring up related memory"), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: (memoryAutoRecall) => run2(actions.setPrefs({ memoryAutoRecall })) })
+          (0, import_react117.createElement)(Switch, { label: t("Bring up related memory"), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: (memoryAutoRecall) => run2(actions.setPrefs({ memoryAutoRecall }), { lock: true }) })
         ),
         roster.memoryReviewAvailable === true ? (0, import_react117.createElement)(
           SettingRow,
           { key: "memory-review", label: t("Automatic memory review"), settingId: "memory-review" },
-          (0, import_react117.createElement)(Switch, { label: t("Automatic memory review"), on: roster.memoryReview === true, disabled: readOnly, onChange: (memoryReview) => run2(actions.setPrefs({ memoryReview })) })
+          (0, import_react117.createElement)(Switch, { label: t("Automatic memory review"), on: roster.memoryReview === true, disabled: readOnly, onChange: (memoryReview) => run2(actions.setPrefs({ memoryReview }), { lock: true }) })
         ) : null,
         roster.memoryReviewAvailable === true ? (0, import_react117.createElement)(
           SettingRow,
@@ -113301,7 +113304,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
             withEfforts: false,
             disabled: readOnly,
             unsetLabel: t("Use Bot model"),
-            onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }))
+            onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }), { lock: true })
           })
         ) : null,
         (0, import_react117.createElement)(
@@ -113321,23 +113324,23 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
             withEfforts: false,
             disabled: readOnly,
             unsetLabel: t("Use Bot model"),
-            onPick: (ref) => run2(actions.setPrefs({ auxiliaryModel: ref }))
+            onPick: (ref) => run2(actions.setPrefs({ auxiliaryModel: ref }), { lock: true })
           })
         ),
         roster.learningAvailable === true ? (0, import_react117.createElement)(
           SettingRow,
           { key: "learning", label: t("Automatic skill & AGENTS.md suggestions"), settingId: "learning" },
-          (0, import_react117.createElement)(Switch, { label: t("Automatic skill & AGENTS.md suggestions"), on: roster.learningEnabled === true, disabled: readOnly, onChange: (learning) => run2(actions.setPrefs({ learning })) })
+          (0, import_react117.createElement)(Switch, { label: t("Automatic skill & AGENTS.md suggestions"), on: roster.learningEnabled === true, disabled: readOnly, onChange: (learning) => run2(actions.setPrefs({ learning }), { lock: true }) })
         ) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => (0, import_react117.createElement)(
           SettingRow,
           { key: scope, label: t(label), settingId: `memory-limit-${scope}` },
-          (0, import_react117.createElement)(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: (value) => run2(actions.setPrefs({ memoryLimits: { [scope]: value } })) })
+          (0, import_react117.createElement)(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: (value) => run2(actions.setPrefs({ memoryLimits: { [scope]: value } }), { lock: true }) })
         )),
         (0, import_react117.createElement)(
           SettingRow,
           { key: "bg", label: t("Background commands after (seconds)"), settingId: "background-after" },
-          (0, import_react117.createElement)(SecondsField, { label: t("Background commands after (seconds)"), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: (backgroundAfterSec) => run2(actions.setPrefs({ backgroundAfterSec })) })
+          (0, import_react117.createElement)(SecondsField, { label: t("Background commands after (seconds)"), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: (backgroundAfterSec) => run2(actions.setPrefs({ backgroundAfterSec }), { lock: true }) })
         ),
         ...more.map((id) => dshItem(dsh, id))
       ] : null)
@@ -113379,7 +113382,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
     }).finally(() => {
       busy.current = false;
       if (mounted2.current) setMoving(false);
-    }));
+    }), { lock: true });
   };
   return (0, import_react117.createElement)(
     SettingSection,
@@ -113403,7 +113406,7 @@ var PROXY_OPTIONS = [
   ["custom", "Custom"],
   ["direct", "No proxy"]
 ];
-function NetworkSection() {
+function NetworkSection({ trackSave }) {
   const proxyApi = globalThis.dsBotApp?.proxy;
   const [saved, setSaved] = (0, import_react117.useState)(null);
   const [mode, setMode] = (0, import_react117.useState)("system");
@@ -113413,6 +113416,13 @@ function NetworkSection() {
   const [error, setError] = (0, import_react117.useState)("");
   const urlInputRef = (0, import_react117.useRef)(null);
   const epochRef = (0, import_react117.useRef)(0);
+  const mounted2 = (0, import_react117.useRef)(true);
+  (0, import_react117.useEffect)(() => {
+    mounted2.current = true;
+    return () => {
+      mounted2.current = false;
+    };
+  }, []);
   (0, import_react117.useEffect)(() => {
     if (!proxyApi) return;
     let active2 = true;
@@ -113438,8 +113448,9 @@ function NetworkSection() {
     const seq = ++epochRef.current;
     setBusy(true);
     setError("");
-    void Promise.resolve(proxyApi.set(next)).then((result) => {
-      if (seq !== epochRef.current) return;
+    const pending = trackSave ? trackSave(proxyApi.set(next)) : Promise.resolve(proxyApi.set(next));
+    void pending.then((result) => {
+      if (!mounted2.current || seq !== epochRef.current) return;
       const clean = {
         mode: result?.mode === "custom" || result?.mode === "direct" ? result.mode : "system",
         url: typeof result?.url === "string" ? result.url : next.url,
@@ -113450,13 +113461,13 @@ function NetworkSection() {
       setUrl(clean.url);
       setBypass(clean.bypass);
     }, (err) => {
-      if (seq !== epochRef.current) return;
+      if (!mounted2.current || seq !== epochRef.current) return;
       if (next.mode !== "custom") setMode(saved?.mode ?? "system");
       const msg = String(err?.message ?? "");
       if (/invalid|required|unsupported|port|host|protocol|character|path/iu.test(msg)) setError(t("Invalid proxy address"));
       else setError(t("Could not save. Try again."));
     }).finally(() => {
-      if (seq === epochRef.current) setBusy(false);
+      if (mounted2.current && seq === epochRef.current) setBusy(false);
     });
   };
   const pickMode = (nextMode) => {
@@ -113549,7 +113560,7 @@ function MainBotsSection({ roster, actions, run: run2 }) {
   const toggleMain = (bot, isMain) => {
     if (readOnly) return;
     const turningOn = !isMain;
-    void Promise.resolve(run2(actions.setMain(bot.id, turningOn))).then((ok) => {
+    void Promise.resolve(run2(actions.setMain(bot.id, turningOn), { lock: true })).then((ok) => {
       if (ok === false || !turningOn) return;
       clearTimeout(confirmTimer.current);
       setConfirmed(bot.id);
@@ -113592,7 +113603,7 @@ function MainBotsSection({ roster, actions, run: run2 }) {
         disabled: readOnly,
         options: mains.map((bot) => ({ value: bot.id, label: bot.name })),
         onChange: (id) => {
-          if (!readOnly && id && id !== first?.id) void run2(actions.setMain(id, true, { primary: true }));
+          if (!readOnly && id && id !== first?.id) void run2(actions.setMain(id, true, { primary: true }), { lock: true });
         }
       })
     ) : null
@@ -113711,7 +113722,7 @@ function settingsRoute({ page, id = null, roster, actions, dsh }) {
   };
 }
 function settingsPage(page, id, env) {
-  const { roster, actions, run: run2, dsh, useUpdate, close, deviceSaves = 0 } = env;
+  const { roster, actions, run: run2, dsh, useUpdate, close, deviceSaves = 0, trackSave } = env;
   const readOnly = Boolean(roster?.readOnly);
   const parts = { Section: SettingSection, Row: SettingRow };
   const enginePlugins = hasSection(dsh, "plugins") ? () => actions.openSettings("plugins", "dsh") : null;
@@ -113722,7 +113733,7 @@ function settingsPage(page, id, env) {
         hasSection(dsh, "account") ? (0, import_react117.createElement)("div", { key: "engine", className: "bt-dsh-section" }, dsh.renderSlot("settings.section", { close, openModels: () => actions.openSettings("models") }, { only: "account" })) : null
       ];
     case "general":
-      return (0, import_react117.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: env.openAdvanced, deviceSaves });
+      return (0, import_react117.createElement)(GeneralPage, { roster, actions, run: run2, dsh, openAdvanced: env.openAdvanced, deviceSaves, trackSave });
     case "shortcuts":
       return (0, import_react117.createElement)(ShortcutsPage, { roster, actions, surfaceMode: dsh?.surfaceMode ?? "bot", ...parts, resetFilterToken: env.resetShortcuts });
     case "appearance":
@@ -113892,8 +113903,8 @@ function useLive2({ env, start }) {
       mounted2.current = false;
     };
   }, []);
-  const run2 = (0, import_react118.useCallback)((promise) => {
-    const pending = env.trackSave ? env.trackSave(promise) : Promise.resolve(promise);
+  const run2 = (0, import_react118.useCallback)((promise, options) => {
+    const pending = options?.lock && env.trackSave ? env.trackSave(promise) : Promise.resolve(promise);
     return pending.then(() => {
       if (mounted2.current) setError("");
       return true;
@@ -113938,10 +113949,19 @@ function LiveSettings({ hits, env }) {
     setLate(false);
     let observer2 = null;
     let giveUpTimer = 0;
+    let gaveUp = false;
     const clearGiveUp = () => {
       if (!giveUpTimer) return;
       clearTimeout(giveUpTimer);
       giveUpTimer = 0;
+    };
+    const armGiveUp = () => {
+      if (gaveUp || giveUpTimer) return;
+      giveUpTimer = setTimeout(() => {
+        giveUpTimer = 0;
+        gaveUp = true;
+        setLate(true);
+      }, GIVE_UP_MS);
     };
     const disconnect = () => {
       if (!observer2) return;
@@ -113951,21 +113971,16 @@ function LiveSettings({ hits, env }) {
     const hasStandIn = ids.some((id) => Object.hasOwn(STAND_INS, String(id ?? "")));
     const look = () => {
       const matches = ids.map((id) => settingSelectorMatch(box.current, id));
-      const nextFound2 = [...new Set(matches.map((match) => match?.selector).filter(Boolean))].join(",");
+      const nextFound = [...new Set(matches.map((match) => match?.selector).filter(Boolean))].join(",");
       const allDirect2 = ids.length > 0 && matches.every((match) => match?.direct === true);
-      setFound(nextFound2);
-      if (nextFound2 !== "") clearGiveUp();
+      setFound(nextFound);
+      if (nextFound !== "") clearGiveUp();
+      else armGiveUp();
       if (allDirect2 && !hasStandIn) disconnect();
-      return { nextFound: nextFound2, allDirect: allDirect2 };
+      return { nextFound, allDirect: allDirect2 };
     };
-    const { nextFound, allDirect } = look();
+    const { allDirect } = look();
     if (allDirect && !hasStandIn) return void 0;
-    if (nextFound === "") {
-      giveUpTimer = setTimeout(() => {
-        giveUpTimer = 0;
-        setLate(true);
-      }, GIVE_UP_MS);
-    }
     if (typeof MutationObserver === "function" && box.current) {
       observer2 = new MutationObserver(look);
       observer2.observe(box.current, { childList: true, subtree: true });
@@ -114223,8 +114238,8 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       mounted2.current = false;
     };
   }, []);
-  const run2 = (0, import_react119.useCallback)((promise) => {
-    const pending = trackSave ? trackSave(promise) : Promise.resolve(promise);
+  const run2 = (0, import_react119.useCallback)((promise, options) => {
+    const pending = options?.lock && trackSave ? trackSave(promise) : Promise.resolve(promise);
     return pending.then(() => {
       if (mounted2.current) setError("");
       return true;
@@ -114768,6 +114783,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     useUpdate,
     close,
     deviceSaves,
+    trackSave,
     jump,
     pluginsView,
     connectorStateRef,
@@ -115398,6 +115414,7 @@ function NotificationWatcher({ useSessions, useSessionStatus, useRoster, useWork
   (0, import_react120.useEffect)(() => {
     const shell = bridge();
     const offSession = shell?.onOpenSession?.((sessionId) => {
+      if (actionsRef.current?.isSettingsSaving?.()) return;
       actionsRef.current?.closeSettings?.();
       actionsRef.current?.closeMemory?.();
       actionsRef.current?.openSession?.(sessionId);
@@ -119728,6 +119745,7 @@ function installSettingsShell(ctx, { face: face2, actions, ui, held }) {
   const locale = () => ctx.get("locale");
   const request2 = snapshotStore(void 0);
   const openOnboarding = (id) => {
+    if (ui.getSnapshot().settingsSaving) return;
     actions.closeSettings();
     request2.set(id);
   };
@@ -138945,6 +138963,7 @@ ${rules.join("\n")}` : rules.join("\n");
       return Boolean(settings || inbox || newChat || ctx.layout.panelInfo?.getSnapshot().activePanelId);
     },
     openSession: (id) => {
+      if (actions.isSettingsSaving?.()) return;
       actions.closeSettings();
       if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null);
       actions.openSession(id);

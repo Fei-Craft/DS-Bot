@@ -464,7 +464,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
       h(Row, { label: 'DS Bot', hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null),
       ownRow !== null && Switch && typeof update.ownApp?.autoUpdate === 'boolean'
         ? h(Row, { label: t('Automatic updates'), settingId: 'auto-update' },
-            h(Switch, { label: t('Automatic updates'), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: on => run(actions.setOwnAppAutoUpdate(on)) }))
+            h(Switch, { label: t('Automatic updates'), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: on => run(actions.setOwnAppAutoUpdate(on), { lock: true }) }))
         : null,
       ownRow !== null && typeof update.ownApp?.channel === 'string' && typeof actions.setOwnAppUpdateChannel === 'function'
         ? h(Row, { label: t('Update channel'), settingId: 'update-channel' },
@@ -478,7 +478,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
               ],
               onChange: next => {
                 const currentChannel = update.ownApp.channel === 'alpha' ? 'alpha' : 'stable'
-                if (next && next !== currentChannel) void run(actions.setOwnAppUpdateChannel(next))
+                if (next && next !== currentChannel) void run(actions.setOwnAppUpdateChannel(next), { lock: true })
               },
             }))
         : null,

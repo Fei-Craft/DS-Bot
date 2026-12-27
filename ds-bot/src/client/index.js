@@ -1155,6 +1155,7 @@ export function apply(ctx) {
       return Boolean(settings || inbox || newChat || ctx.layout.panelInfo?.getSnapshot().activePanelId)
     },
     openSession: (id) => {
+      if (actions.isSettingsSaving?.()) return
       actions.closeSettings()
       if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null)
       actions.openSession(id)

@@ -37,7 +37,7 @@ export function LevelPicker({ bot, actions, run, disabled }) {
     value: level,
     disabled,
     options: LEVELS.map(([id, label]) => ({ value: id, label: t(label) })),
-    onChange: next => run(actions.computerSetLevel(bot.id, next)),
+    onChange: next => run(actions.computerSetLevel(bot.id, next), { lock: true }),
   })
 }
 
@@ -89,7 +89,7 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
   return [
     h(Section, { key: 'switch', tour: 'comp-switch' },
       h(Row, { label: t('Let Bots use the computer'), settingId: 'computer-enabled' },
-        Switch === undefined ? null : h(Switch, { label: t('Let Bots use the computer'), on: computer.enabled === true, disabled: readOnly, onChange: on => run(actions.computerSetEnabled(on)) }))),
+        Switch === undefined ? null : h(Switch, { label: t('Let Bots use the computer'), on: computer.enabled === true, disabled: readOnly, onChange: on => run(actions.computerSetEnabled(on), { lock: true }) }))),
     computer.enabled ? h(Section, { key: 'provider', title: t('Computer provider') },
       h(Row, { label: t(providerTitle(provider)), hint: provider.message },
         ['error', 'missing', 'occupied'].includes(provider.state) && actions.computerProviderRetry

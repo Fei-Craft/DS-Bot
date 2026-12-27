@@ -93,8 +93,8 @@ function useLive({ env, start }) {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const run = useCallback((promise) => {
-    const pending = env.trackSave ? env.trackSave(promise) : Promise.resolve(promise)
+  const run = useCallback((promise, options) => {
+    const pending = options?.lock && env.trackSave ? env.trackSave(promise) : Promise.resolve(promise)
     return pending
       .then(() => { if (mounted.current) setError(''); return true })
       .catch((failure) => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
@@ -138,10 +138,19 @@ export function LiveSettings({ hits, env }) {
     setLate(false)
     let observer = null
     let giveUpTimer = 0
+    let gaveUp = false
     const clearGiveUp = () => {
       if (!giveUpTimer) return
       clearTimeout(giveUpTimer)
       giveUpTimer = 0
+    }
+    const armGiveUp = () => {
+      if (gaveUp || giveUpTimer) return
+      giveUpTimer = setTimeout(() => {
+        giveUpTimer = 0
+        gaveUp = true
+        setLate(true)
+      }, GIVE_UP_MS)
     }
     const disconnect = () => {
       if (!observer) return
@@ -157,17 +166,12 @@ export function LiveSettings({ hits, env }) {
       const allDirect = ids.length > 0 && matches.every(match => match?.direct === true)
       setFound(nextFound)
       if (nextFound !== '') clearGiveUp()
+      else armGiveUp()
       if (allDirect && !hasStandIn) disconnect()
       return { nextFound, allDirect }
     }
-    const { nextFound, allDirect } = look()
+    const { allDirect } = look()
     if (allDirect && !hasStandIn) return undefined
-    if (nextFound === '') {
-      giveUpTimer = setTimeout(() => {
-        giveUpTimer = 0
-        setLate(true)
-      }, GIVE_UP_MS)
-    }
     if (typeof MutationObserver === 'function' && box.current) {
       observer = new MutationObserver(look)
       observer.observe(box.current, { childList: true, subtree: true })

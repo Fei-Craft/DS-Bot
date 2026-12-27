@@ -85,7 +85,7 @@ export function BrowserPage({ roster, actions, run, Section, Row }) {
   const remove = (bot, index) => {
     if (readOnly) return
     const next = (bot.browserGrants ?? []).filter((grant, position) => position !== index && !expired(grant))
-    void run(actions.updateBot(bot.id, { browserGrants: next.length ? next : null }))
+    void run(actions.updateBot(bot.id, { browserGrants: next.length ? next : null }), { lock: true })
   }
   const resetForm = () => {
     setBotId(bots[0]?.id ?? '')
@@ -109,7 +109,7 @@ export function BrowserPage({ roster, actions, run, Section, Row }) {
     setBusy(true)
     void Promise.resolve(run(actions.updateBot(selectedBot.id, {
       browserGrants: [...(selectedBot.browserGrants ?? []).filter(entry => !expired(entry)), grant],
-    }))).then((ok) => {
+    }), { lock: true })).then((ok) => {
       if (ok !== false) resetForm()
     }, () => {}).finally(() => setBusy(false))
   }

@@ -559,7 +559,7 @@ export function installSettingsShell(ctx, { face, actions, ui, held }) {
   const slots = ctx.slots
   const locale = () => ctx.get('locale')
   const request = snapshotStore(undefined)
-  const openOnboarding = (id) => { actions.closeSettings(); request.set(id) }
+  const openOnboarding = (id) => { if (ui.getSnapshot().settingsSaving) return; actions.closeSettings(); request.set(id) }
   const finishOnboarding = () => request.set(undefined)
   const carrier = globalThis.dshDesktop
   const update = desktopUpdateSource(carrier?.protocolVersion === 1 ? carrier.updates : undefined)

@@ -206,8 +206,8 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const run = useCallback((promise) => {
-    const pending = trackSave ? trackSave(promise) : Promise.resolve(promise)
+  const run = useCallback((promise, options) => {
+    const pending = options?.lock && trackSave ? trackSave(promise) : Promise.resolve(promise)
     return pending
       .then(() => { if (mounted.current) setError(''); return true })
       .catch(failure => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
@@ -768,7 +768,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }))
 
   const env = {
-    roster, actions, run, dsh, useUpdate, close, deviceSaves, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'),
+    roster, actions, run, dsh, useUpdate, close, deviceSaves, trackSave, jump, pluginsView, connectorStateRef, startTour: () => startTour('full'),
     openAdvanced: advancedToken, openMoreColors: moreColorsToken, resetShortcuts: shortcutsResetToken,
     diagnostics: diagSubTarget, diagnosticsToken: diagOpenToken,
   }

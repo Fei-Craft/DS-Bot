@@ -35,7 +35,7 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
 
   const save = (patch) => {
     flashNote('')
-    return run((typeof actions.telemetryUpdate === 'function' ? actions.telemetryUpdate(patch) : Promise.resolve(state)).then((next) => { setState(next); flashNote(t('Saved')) }))
+    return run((typeof actions.telemetryUpdate === 'function' ? actions.telemetryUpdate(patch) : Promise.resolve(state)).then((next) => { setState(next); flashNote(t('Saved')) }), { lock: true })
   }
   const resetId = () => {
     flashNote('')

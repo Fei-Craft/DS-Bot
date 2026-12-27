@@ -1321,11 +1321,12 @@ test('settings.open shortcut and mirror close are blocked while settingsSaving i
     assert.ok(command, 'settings.open shortcut must register')
     assert.ok(mirrorStore, 'sidebar.settings mirror store must be created')
 
-    // While saving: global shortcut is blocked and mirror close is a no-op.
+    // While saving: global shortcut is blocked, mirror close and openOnboarding are no-ops.
     const blocked = command.resolve({ modal: 'settings' })
     assert.equal(blocked.status, 'blocked')
     assert.equal(blocked.reason, 'modal')
     mirrorStore.actions.close()
+    installed.openOnboarding('welcome')
     assert.equal(closeCalls, 0)
     assert.notEqual(ui.getSnapshot().settings, null)
 

@@ -535,11 +535,11 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run, Section, readOnly
   const accountChanged = accountText.trim() !== savedAccount
   const setMode = (next) => {
     if (readOnly || next === shellMode || typeof actions.setPrefs !== 'function') return
-    void run(actions.setPrefs({ secretShellMode: next }))
+    void run(actions.setPrefs({ secretShellMode: next }), { lock: true })
   }
   const saveAccount = () => {
     if (readOnly || !accountChanged || typeof actions.setPrefs !== 'function') return
-    void run(actions.setPrefs({ secretProviders: { onepassword: { account: accountText.trim() } } }))
+    void run(actions.setPrefs({ secretProviders: { onepassword: { account: accountText.trim() } } }), { lock: true })
   }
   const refreshExternal = () => {
     if (readOnly || typeof actions.secretRefreshExternal !== 'function') return

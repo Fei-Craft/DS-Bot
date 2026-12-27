@@ -786,6 +786,101 @@ test('inline setValue and SettingsPages.run saves acquire the close lock and pre
   assert.equal(ui.closed(), 1)
 })
 
+test('non-save SettingsPages.run calls stay unlocked while NetworkSection proxy.set acquires the close lock', async (t) => {
+  const savingLog = []
+  let rejectProxy
+  let moveCalls = 0
+  globalThis.dsBotApp = {
+    dataLocation: async () => ({ path: '/data', fixed: false }),
+    moveData: () => { moveCalls += 1; return new Promise(() => {}) },
+    proxy: {
+      get: async () => ({ mode: 'system', url: '', bypass: '' }),
+      set: () => new Promise((_, fail) => { rejectProxy = () => fail(new Error('network error')) }),
+    },
+  }
+  t.after(() => { delete globalThis.dsBotApp })
+
+  // 1. Read-only mount fetch (PrivacyPage run(load())) does not lock Settings close.
+  const privacy = await open({
+    page: 'privacy',
+    plan: () => ({ items: [], note: '' }),
+    more: {
+      telemetryStatus: () => new Promise(() => {}),
+      setSettingsSaving: value => savingLog.push(value),
+      isSettingsSaving: () => savingLog.at(-1) === true,
+    },
+  })
+  assert.equal(savingLog.at(-1), false, 'read-only load() via run() does not set settingsSaving')
+  assert.equal(privacy.$('.bt-settings-close').disabled, false)
+  await privacy.click('.bt-settings-close')
+  assert.equal(privacy.closed(), 1)
+  await privacy.close()
+
+  // 2. Long-running app.moveData via run() stays unlocked, while NetworkSection proxy.set locks close.
+  savingLog.length = 0
+  const general = await open({
+    page: 'general',
+    plan: () => ({ items: [], note: '' }),
+    more: {
+      setSettingsSaving: value => savingLog.push(value),
+      isSettingsSaving: () => savingLog.at(-1) === true,
+    },
+  })
+  await general.wait(20)
+  const changeBtn = [...window.document.querySelectorAll('[data-setting="data-location"] button')]
+    .find(btn => /Change/i.test(btn.textContent ?? ''))
+  assert.ok(changeBtn, 'Data location Change button is rendered')
+  await act(async () => { changeBtn.click() })
+  assert.equal(moveCalls, 1)
+  assert.equal(savingLog.at(-1), false, 'long-running moveData via run() does not lock Settings close')
+  assert.equal(general.$('.bt-settings-close').disabled, false)
+
+  const noProxyBtn = [...window.document.querySelectorAll('[data-setting="network-proxy"] button')]
+    .find(btn => /No proxy/i.test(btn.textContent ?? ''))
+  assert.ok(noProxyBtn, 'NetworkSection No proxy option is rendered')
+  await act(async () => { noProxyBtn.click() })
+  assert.equal(typeof rejectProxy, 'function')
+  assert.equal(savingLog.at(-1), true, 'NetworkSection proxy.set acquires settingsSaving')
+  assert.equal(general.$('.bt-settings-close').disabled, true)
+  await general.click('.bt-settings-close')
+  assert.equal(general.closed(), 0)
+  await act(async () => rejectProxy())
+  assert.equal(savingLog.at(-1), false, 'NetworkSection proxy.set releases settingsSaving on settle')
+  assert.equal(general.$('.bt-settings-close').disabled, false)
+  assert.match(general.$('[data-setting="network-proxy"] [role=alert]')?.textContent ?? '', /Could not save/)
+  await general.click('.bt-settings-close')
+  assert.equal(general.closed(), 1)
+})
+
+test('LiveSettings re-arms giveUpTimer if a matched row unmounts while late is false', async () => {
+  const host = window.document.createElement('div')
+  window.document.body.append(host)
+  const root = createRoot(host)
+  cleanups.push(async () => { await act(async () => root.unmount()); host.remove() })
+
+  const env = {
+    roster: makeRoster(),
+    actions: { openSettings() {}, closeSettings() {}, setPrefs: async () => {}, folders: async () => ({ team: '/work' }) },
+    dsh: { items: [{ id: 'composer-enter' }], sections: [], renderSlot: () => null },
+  }
+  await act(async () => root.render(React.createElement(LiveSettings, {
+    hits: [{ page: 'general', settingId: 'enter-while-running', title: 'Enter while running' }],
+    env,
+  })))
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'initially matched via STAND_INS')
+
+  // Remove the stand-in row so nextFound drops back to '' while late is still false.
+  await act(async () => {
+    host.querySelector('[data-item="composer-enter"]').remove()
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), true, 'enters data-wait when matched row disappears')
+
+  // giveUpTimer re-arms and clears data-wait after GIVE_UP_MS instead of staying stuck hidden.
+  await act(async () => { await new Promise(done => setTimeout(done, 2_600)) })
+  assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false, 'clears data-wait after re-armed GIVE_UP_MS')
+})
+
 test('unmounting Settings while saving releases the shared settingsSaving lock', async () => {
   const savingLog = []
   const ui = await open({

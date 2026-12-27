@@ -184,7 +184,7 @@ export function DeepSeekServicesPage({ actions, run, Section, Row, Switch, Segme
     setBusy(true)
     setSaved(false)
     let next = null
-    void run(Promise.resolve().then(() => actions.setDeepseekServices(patch)).then(value => { next = value }))
+    void run(Promise.resolve().then(() => actions.setDeepseekServices(patch)).then(value => { next = value }), { lock: true })
       .then(ok => {
         if (!alive.current) return
         if (ok && next) { setStatus(next); setSaved(true) }
@@ -211,7 +211,7 @@ export function DeepSeekServicesPage({ actions, run, Section, Row, Switch, Segme
     const steps = flag === 'on' ? Promise.resolve().then(configure).then(() => saveFlag(true))
       : flag === 'off' ? saveFlag(false).then(configure)
         : Promise.resolve().then(configure)
-    void run(steps).finally(() => { if (alive.current) setAsrBusy(false) })
+    void run(steps, { lock: true }).finally(() => { if (alive.current) setAsrBusy(false) })
   }
   const asrAlternative = alternativeRecognizer(providers)
   const selectAsr = () => applyAsr({ providerId: ASR_PROVIDER, language: 'auto' }, status?.speech?.enabled === false ? 'on' : undefined)
@@ -228,6 +228,7 @@ export function DeepSeekServicesPage({ actions, run, Section, Row, Switch, Segme
       // the dialog and calling the legacy `openPlugins` action.
       onOpenPlugins: () => {
         if (openEnginePlugins) { openEnginePlugins(); return }
+        if (actions.isSettingsSaving?.()) return
         actions.closeSettings?.()
         actions.openPlugins?.()
       },
