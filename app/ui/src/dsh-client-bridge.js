@@ -916,7 +916,10 @@ export function createDshClientLoader({
       },
       inject(dependencies, callback) {
         const fn = typeof dependencies === 'function' ? dependencies : callback
-        if (typeof fn !== 'function' || (Array.isArray(dependencies) && dependencies.some(name => !services.has(name)))) return { dispose() {} }
+        const required = typeof dependencies === 'function' ? [] : requiredInjectNames(dependencies)
+        if (typeof fn !== 'function' || required.includes('configForms') || required.some(name => !services.has(name))) {
+          return { dispose() {} }
+        }
         const cleanups = []
         const dispose = () => Promise.allSettled(cleanups.splice(0).reverse().map(cleanup => Promise.resolve().then(cleanup)))
         const scope = Object.create(root, {
@@ -1210,10 +1213,24 @@ export function createDshClientLoader({
   }
 }
 
-// Desktop has no owner-scoped form service. Only Cordis service declarations
-// require it; dsh.client.inject lists package dependencies, even for optional users.
+// Normalize Cordis inject declarations (string[], { required, optional }, or
+// { [service]: config | { required } }) into required service names only.
+function requiredInjectNames(deps) {
+  if (!deps || typeof deps !== 'object') return []
+  if (Array.isArray(deps)) return deps.filter(name => typeof name === 'string' && name !== '')
+  if (Array.isArray(deps.required) || Array.isArray(deps.optional)) {
+    return Array.isArray(deps.required) ? deps.required.filter(name => typeof name === 'string' && name !== '') : []
+  }
+  const resolved = Cordis.Inject.resolve(deps)
+  return Object.entries(resolved)
+    .filter(([, entry]) => entry !== false && !(entry && typeof entry === 'object' && entry.required === false))
+    .map(([name]) => name)
+}
+
+// Desktop has no owner-scoped form service. Only required Cordis service declarations
+// reject a plugin; optional declarations and dsh.client.inject package lists are allowed.
 function requiresConfigForms(deps) {
-  return deps != null && typeof deps === 'object' && Object.hasOwn(Cordis.Inject.resolve(deps), 'configForms')
+  return requiredInjectNames(deps).includes('configForms')
 }
 
 function resolveClientPlugin(mod) {

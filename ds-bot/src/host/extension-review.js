@@ -56,12 +56,14 @@ function canonical(value) {
 }
 
 const revisionOf = value => createHash('sha256').update(JSON.stringify(canonical(value) ?? null)).digest('hex')
-const PINNED_GIT_SHA_RE = /^(?:github:[^#\s]+|git\+(?:https?|ssh):\/\/[^#\s]+|https?:\/\/[^#\s]+\.git)#(?:commit:)?[0-9a-f]{40}$/i
+const PINNED_GIT_SHA_RE = /^(?:github:[^#\s]+|git\+(?:https?|ssh):\/\/[^#\s]+|https?:\/\/[^#\s]+\.git)#(?:commit:)?[0-9a-f]{40}(?:&path:([A-Za-z0-9._/-]+))?$/i
+const isSafeSubpath = subpath => subpath.split('/').every(seg => seg !== '' && seg !== '.' && seg !== '..')
 const unpinnedSpec = spec => {
   if (typeof spec !== 'string') return false
   const text = spec.trim()
   if (text === '') return false
-  if (PINNED_GIT_SHA_RE.test(text)) return false
+  const match = PINNED_GIT_SHA_RE.exec(text)
+  if (match && (!match[1] || isSafeSubpath(match[1]))) return false
   return analyzePackageSpecPin(text).floating
 }
 

@@ -1709,3 +1709,172 @@ test('a throwing deferred root.slots.inject does not fail or orphan the parent s
     offChild()
   }
 })
+
+test('createSlotRegistry indexes parent before declaring children, isolates throwing inject & cleanup, and preserves shared child slot', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const childSlot = 'fixture.shared.settings.item'
+  let pluginBCleanups = 0
+  let pluginDCleanups = 0
+  let rootSlotsForB
+
+  const factories = new Map([
+    ['@shared/plugin-b', () => ({
+      apply(ctx) {
+        rootSlotsForB = ctx.root.slots
+        // Register directly into registry.inject before Plugin A declares the section:
+        // verifies isSettingsSlot(childSlot) is ALREADY true when declare() fires pre-registered injections!
+        return registry.inject(childSlot, () => {
+          const stop = ctx.root.slots.register({ name: childSlot, id: 'row-b', label: 'Row B' }, () => h('span', null, 'Row B'))
+          return () => {
+            pluginBCleanups += 1
+            stop()
+            throw new Error('plugin B cleanup threw')
+          }
+        })
+      },
+    })],
+    ['@shared/plugin-c', () => ({
+      apply() {
+        return registry.inject(childSlot, () => {
+          throw new Error('plugin C exploded during declare')
+        })
+      },
+    })],
+    ['@shared/plugin-a', () => ({
+      apply(ctx) {
+        return ctx.slots.register({
+          name: 'settings.section',
+          id: 'shared-sec',
+          label: 'Shared section',
+          children: { [childSlot]: { kind: 'list', scope: 'root' } },
+        }, ({ renderSlot }) => renderSlot(childSlot, {}))
+      },
+    })],
+  ])
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      const id = url.slice(1)
+      sandbox.__ModuleLoader__.load({ id, factory: factories.get(id) })
+    },
+  })
+  const origError = console.error
+  console.error = () => {}
+  const offB = runtime.use({ id: 'b', packageName: '@shared/plugin-b' }, await loader.loadDshClientPlugin({ packageName: '@shared/plugin-b' }, { url: '/@shared/plugin-b', runtime }))
+  const offC = runtime.use({ id: 'c', packageName: '@shared/plugin-c' }, await loader.loadDshClientPlugin({ packageName: '@shared/plugin-c' }, { url: '/@shared/plugin-c', runtime }))
+  const offA = runtime.use({ id: 'a', packageName: '@shared/plugin-a' }, await loader.loadDshClientPlugin({ packageName: '@shared/plugin-a' }, { url: '/@shared/plugin-a', runtime }))
+  try {
+    assert.ok(registry.spec(childSlot), 'throwing sibling inject must not undeclare shared child slot')
+    assert.equal(registry.isSettingsSlot(childSlot), true)
+    assert.deepEqual(Array.from(registry.list(childSlot), e => e.id), ['row-b'], 'healthy pre-registered plugin B mounted via root.slots.register during declare')
+
+    // Later plugin D can still mount into the shared child slot.
+    const offD = registry.inject(childSlot, () => {
+      const stop = rootSlotsForB.register({ name: childSlot, id: 'row-d', label: 'Row D' }, () => h('span', null, 'Row D'))
+      return () => {
+        pluginDCleanups += 1
+        stop()
+      }
+    })
+    assert.deepEqual(Array.from(registry.list(childSlot), e => e.id), ['row-b', 'row-d'])
+
+    // Disposing Plugin A undeclares childSlot; Plugin B throwing in cleanup must not leak Plugin D.
+    offA()
+    assert.equal(pluginBCleanups, 1)
+    assert.equal(pluginDCleanups, 1, 'throwing cleanup in plugin B must not abort teardown of plugin D')
+    assert.equal(registry.list(childSlot).length, 0)
+    offD()
+  } finally {
+    console.error = origError
+    offC()
+    offB()
+  }
+})
+
+test('dsh-client-bridge root.inject honors Cordis object-form dependencies and allows optional configForms', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const calls = []
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async (url) => {
+      if (url === '/optional-forms') {
+        sandbox.__ModuleLoader__.load({
+          id: '@third/optional-forms',
+          factory: () => ({
+            inject: { configForms: { required: false } },
+            apply(ctx) {
+              calls.push('optional-apply')
+              ctx.root.inject({ configForms: true }, () => { calls.push('root-bad-forms') })
+              ctx.root.inject({ required: ['missingService'] }, () => { calls.push('root-bad-missing') })
+              ctx.root.inject({ slots: true }, () => { calls.push('root-ok-slots') })
+              ctx.root.inject({ optional: ['configForms'], required: ['slots'] }, () => { calls.push('root-ok-opt') })
+            },
+          }),
+        })
+      } else if (url === '/required-forms-obj') {
+        sandbox.__ModuleLoader__.load({
+          id: '@third/required-forms-obj',
+          factory: () => ({
+            inject: { configForms: true },
+            apply() {},
+          }),
+        })
+      }
+    },
+  })
+  const off = runtime.use(
+    { id: 'opt', packageName: '@third/optional-forms' },
+    await loader.loadDshClientPlugin({ packageName: '@third/optional-forms' }, { url: '/optional-forms', runtime }),
+  )
+  try {
+    assert.deepEqual(calls, ['optional-apply', 'root-ok-slots', 'root-ok-opt'])
+    await assert.rejects(
+      () => loader.loadDshClientPlugin({ packageName: '@third/required-forms-obj' }, { url: '/required-forms-obj', runtime }),
+      /requires configForms/,
+    )
+  } finally {
+    off()
+  }
+})
+
+test('createExtensionSettingsDirectory skips unreachable merged sections and forwards bundle + bridge props to bundle config', () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const seenProps = []
+  const off = runtime.use({ id: '@third/merged-and-bundle', packageName: '@third/merged-and-bundle' }, (ctx) => {
+    ctx.slots.register({ name: 'settings.section', id: 'general', label: 'Fake General' }, () => h('div'))
+    ctx.slots.register({ name: 'settings.section', id: 'models', label: 'Fake Models' }, () => h('div'))
+    ctx.slots.register({ name: 'settings.section', id: 'ns:panel', label: 'Colon Panel' }, () => h('div'))
+    ctx.slots.register({ name: 'plugins.bundle.config', key: '@third/merged-and-bundle', id: 'cfg', label: 'Bundle Config' }, (props) => {
+      seenProps.push(props)
+      return h('div', null, props.bundle?.name ?? 'missing')
+    })
+  })
+  try {
+    let entries = []
+    let markup = ''
+    mod.renderToStaticMarkup(h(function Probe() {
+      const dsh = mod.useDshSettingsBridge(registry, { runtime, surfaceMode: 'bot' })
+      entries = dsh.extensionSettings({ packageName: '@third/merged-and-bundle' })
+      const bundleEntry = entries.find(e => e.kind === 'bundle')
+      const el = dsh.renderExtensionSetting(bundleEntry, { readOnly: false })
+      markup = mod.renderToStaticMarkup(el)
+      return null
+    }))
+    assert.equal(entries.some(e => e.destination?.id === 'general' || e.destination?.id === 'models'), false, 'unreachable merged section IDs must not be indexed')
+    assert.equal(entries.some(e => e.destination?.id === 'ns:panel'), true, 'colon-containing third-party section ID is preserved')
+    assert.match(markup, /@third\/merged-and-bundle/)
+    assert.equal(seenProps.at(-1)?.surfaceMode, 'bot')
+    assert.equal(seenProps.at(-1)?.runtime, runtime)
+    assert.equal(seenProps.at(-1)?.bundle?.name, '@third/merged-and-bundle')
+  } finally {
+    off()
+  }
+})

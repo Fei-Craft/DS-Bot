@@ -379,16 +379,22 @@ test('does not double-count block-end reasoning, invalidates fingerprints on in-
   assert.notEqual(dshAfter.fingerprint, dshBefore.fingerprint)
   assert.ok(dshAfter.facts.some(({ id, value }) => id === 'unpinned-spec' && value === false))
 
-  // Full 40-char git commit SHAs are pinned, while branch/tag refs remain floating.
+  // Full 40-char git commit SHAs (including monorepo `&path:...` subpaths) are pinned, while branch/tag refs or unsafe subpaths remain floating.
   f.state.plugins.custom['dsh:custom-edit'].install.spec = 'github:acme/dsh-ext#0123456789abcdef0123456789abcdef01234567'
   const dshPinnedGit = await f.call('preview', { kind: 'plugin', id: 'dsh:custom-edit' })
   assert.ok(dshPinnedGit.facts.some(({ id, value }) => id === 'unpinned-spec' && value === false))
-  f.state.plugins.custom['dsh:custom-edit'].install.spec = 'git+https://example.com/acme/dsh-ext.git#0123456789abcdef0123456789abcdef01234567'
+  f.state.plugins.custom['dsh:custom-edit'].install.spec = 'github:Fei-Craft/ds-bot-plugins#24c91c20ab7c5b2f0c35987f6d6a9011ca73ac0e&path:plugins/pomodoro-timer'
+  const dshPinnedMonorepo = await f.call('preview', { kind: 'plugin', id: 'dsh:custom-edit' })
+  assert.ok(dshPinnedMonorepo.facts.some(({ id, value }) => id === 'unpinned-spec' && value === false))
+  f.state.plugins.custom['dsh:custom-edit'].install.spec = 'git+https://example.com/acme/dsh-ext.git#0123456789abcdef0123456789abcdef01234567&path:packages/ext'
   const dshPinnedHttps = await f.call('preview', { kind: 'plugin', id: 'dsh:custom-edit' })
   assert.ok(dshPinnedHttps.facts.some(({ id, value }) => id === 'unpinned-spec' && value === false))
-  f.state.plugins.custom['dsh:custom-edit'].install.spec = 'github:acme/dsh-ext#main'
+  f.state.plugins.custom['dsh:custom-edit'].install.spec = 'github:acme/dsh-ext#main&path:plugins/pomodoro-timer'
   const dshBranchGit = await f.call('preview', { kind: 'plugin', id: 'dsh:custom-edit' })
   assert.ok(dshBranchGit.facts.some(({ id, value }) => id === 'unpinned-spec' && value === true))
+  f.state.plugins.custom['dsh:custom-edit'].install.spec = 'github:acme/dsh-ext#0123456789abcdef0123456789abcdef01234567&path:plugins/../secret'
+  const dshTraversalGit = await f.call('preview', { kind: 'plugin', id: 'dsh:custom-edit' })
+  assert.ok(dshTraversalGit.facts.some(({ id, value }) => id === 'unpinned-spec' && value === true))
 
   // In-place connector edit without connectedAt bump still invalidates fingerprint.
   const connBefore = await f.call('preview', mcp)

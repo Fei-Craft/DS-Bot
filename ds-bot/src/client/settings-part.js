@@ -491,6 +491,25 @@ export function extensionSettingsRoute({ page, id, anchor }) {
     : { page: 'dsh', id: (id ?? anchor) ? `${page}:${id ?? anchor}` : page, anchor }
 }
 
+function splitDshRouteId(page, id, dsh) {
+  if (typeof id !== 'string' || id === '' || (page !== 'dsh' && page !== 'plugins')) return [id, undefined]
+  // Child-row anchors always use `:dsh-row-`; splitting on the last delimiter preserves
+  // colon-containing third-party section IDs such as `ns:panel`.
+  const rowAt = id.lastIndexOf(':dsh-row-')
+  if (rowAt > 0) return [id.slice(0, rowAt), id.slice(rowAt + 1)]
+  if (page === 'dsh') {
+    const sections = dshPages(dsh)
+    if (sections.some(row => row.id === id)) return [id, undefined]
+    let matchedPrefix = ''
+    for (const row of sections) {
+      if (id.startsWith(`${row.id}:`) && row.id.length > matchedPrefix.length) matchedPrefix = row.id
+    }
+    if (matchedPrefix !== '') return [matchedPrefix, id.slice(matchedPrefix.length + 1)]
+  }
+  const colon = id.indexOf(':')
+  return colon >= 0 ? [id.slice(0, colon), id.slice(colon + 1)] : [id, undefined]
+}
+
 /**
  * Where an `openSettings(page, id)` leads: the page, and what is open one level into it.
  * Old names and the engine's own section ids still find their place.
@@ -499,7 +518,7 @@ export function settingsRoute({ page, id = null, roster, actions, dsh }) {
   const available = settingsPageAvailable({ actions, dsh })
   const has = section => hasSection(dsh, section)
   const text = typeof id === 'string' ? id : ''
-  const [rawSection, rawSub] = text !== '' && (page === 'dsh' || page === 'plugins') ? text.split(':', 2) : [id, undefined]
+  const [rawSection, rawSub] = splitDshRouteId(page, text, dsh)
   const account = has('account') && page === 'dsh' && rawSection === 'account'
   const webSearch = has('web-search') && (
     (page === 'dsh' && (rawSection === 'web-search' || (rawSection === 'plugins' && rawSub === 'web-search')))

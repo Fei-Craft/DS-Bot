@@ -21,7 +21,7 @@ async function loadBundle(contents) {
 
 const bundleCode = await loadBundle("export { PluginsPage } from './src/client/plugins-page.js'")
 
-function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, only = null, initialFilter = null, ownWindow, viewCache, windowPlugins = null, openEnginePlugins = null, openExtensionSettings, fetch = globalThis.fetch } = {}) {
+function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions: extraActions = {}, only = null, initialFilter = null, ownWindow, dsh, viewCache, windowPlugins = null, openEnginePlugins = null, openExtensionSettings, fetch = globalThis.fetch } = {}) {
   const states = new Map()
   const effects = new Map()
   const memos = new Map()
@@ -132,7 +132,7 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   const Section = ({ title, children }) => React.createElement('section', null, React.createElement('h3', null, title), ...(children ?? []))
   const Row = ({ label, hint, children }) => React.createElement('div', null, React.createElement('span', null, label), hint ? React.createElement('span', null, hint) : null, ...(children ?? []))
 
-  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, only, initialFilter, viewCache, windowPlugins, openEnginePlugins, openExtensionSettings, ...(ownWindow === undefined ? {} : { ownWindow }) }))
+  const draw = () => render(React.createElement(PluginsPage, { roster, actions, Section, Row, only, initialFilter, viewCache, windowPlugins, openEnginePlugins, openExtensionSettings, ...(dsh === undefined ? {} : { dsh }), ...(ownWindow === undefined ? {} : { ownWindow }) }))
   const unmount = () => {
     for (const effect of effects.values()) effect.cleanup?.()
   }
@@ -1790,4 +1790,32 @@ test('PluginsPage clears yellow approval banner on failed Approve & install and 
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'warn').length, 0)
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'error').length, 0)
   assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, 'pkg-b')
+})
+
+test('PluginsPage passes bundle descriptor prop to dsh.renderExtensionSetting for DSH plugin details', async () => {
+  const received = []
+  const dsh = {
+    extensionSettings: (plugin) => (plugin?.id === 'dsh:dsh-ego-browser'
+      ? [{ id: 'bundle-cfg', kind: 'bundle', label: 'Ego config' }]
+      : []),
+    renderExtensionSetting: (entry, props) => {
+      received.push({ entry, props })
+      return props?.bundle?.name ?? 'none'
+    },
+  }
+  const { draw } = mountPluginsPage({ dsh })
+  draw()
+  await flush()
+  let tree = draw()
+  findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-plg-main' && textOf(n).includes('Ego Lite Browser'))[0].props.onClick()
+  tree = draw()
+  const settingsTab = findAll(tree, n => n.type === 'button' && textOf(n) === 'Settings')[0]
+  assert.ok(settingsTab)
+  settingsTab.props.onClick()
+  tree = draw()
+  assert.equal(received.length, 1)
+  assert.equal(received[0].props.bundle?.name, 'dsh-ego-browser')
+  assert.equal(received[0].props.bundle?.packageName, 'dsh-ego-browser')
+  assert.equal(received[0].props.bundle?.id, 'dsh:dsh-ego-browser')
+  assert.match(textOf(tree), /dsh-ego-browser/)
 })

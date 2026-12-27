@@ -275,7 +275,17 @@ export function createSlotRegistry() {
     declare(name, spec) {
       if (specs.has(name)) throw new Error(`Slot "${name}" is already declared`)
       specs.set(name, spec)
-      const update = () => { for (const sync of [...(injections.get(name) ?? [])]) sync() }
+      // Isolate every subscriber so one throwing third-party inject or cleanup
+      // never tears down the shared slot or leaks sibling plugins' subscriptions.
+      const update = () => {
+        for (const sync of [...(injections.get(name) ?? [])]) {
+          try {
+            sync()
+          } catch (error) {
+            console.error(`ds-bot: slot "${name}" injection update failed`, error)
+          }
+        }
+      }
       let active = true
       const undeclare = () => {
         if (!active) return
@@ -283,10 +293,7 @@ export function createSlotRegistry() {
         specs.delete(name)
         update()
       }
-      try { update() } catch (error) {
-        undeclare()
-        throw error
-      }
+      update()
       return undeclare
     },
     inject(name, callback) {
@@ -352,11 +359,6 @@ export function createSlotRegistry() {
           if (childName === name || RESERVED_CHILD_SLOTS.has(childName) || !childSpec || typeof childSpec !== 'object') continue
           declaredChildren ??= {}
           declaredChildren[childName] = childSpec
-          if (!specs.has(childName)) {
-            try {
-              childDisposers.push(registry.declare(childName, childSpec))
-            } catch { /* ignore concurrent declaration */ }
-          }
         }
       }
       const entry = {
@@ -376,6 +378,8 @@ export function createSlotRegistry() {
         onRetry,
         component,
       }
+      // Index the parent entry before declaring child slots so `isSettingsSlot(childName)`
+      // is already true when pre-registered injections execute synchronously.
       const entries = listOf(name)
       entries.push(entry)
       entries.sort((a, b) => (a.priority - b.priority)
@@ -385,17 +389,23 @@ export function createSlotRegistry() {
       const dispose = () => {
         if (disposed) return
         disposed = true
+        const current = bySlot.get(name)
+        if (current) {
+          const at = current.indexOf(entry)
+          if (at >= 0) current.splice(at, 1)
+        }
         while (childDisposers.length > 0) {
           try { childDisposers.pop()() } catch { /* ignore child undeclare failure */ }
         }
         try { storeHandle?.dispose?.() } catch { /* ignore store dispose failure */ }
-        const current = bySlot.get(name)
-        if (!current) return
-        const at = current.indexOf(entry)
-        if (at >= 0) current.splice(at, 1)
-        notify(name)
+        if (current) notify(name)
       }
       try {
+        if (declaredChildren) {
+          for (const [childName, childSpec] of Object.entries(declaredChildren)) {
+            if (!specs.has(childName)) childDisposers.push(registry.declare(childName, childSpec))
+          }
+        }
         notify(name)
       } catch (error) {
         try { dispose() } catch { /* preserve original registration failure */ }

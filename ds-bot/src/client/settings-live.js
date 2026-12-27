@@ -104,7 +104,8 @@ function LivePages({ live, only }) {
   return live.trail.map((route, index) => route !== live.at && !route.retained ? null : h(Activity, {
     key: JSON.stringify([route.page, route.id ?? null]),
     mode: route === live.at ? 'visible' : 'hidden',
-  }, h(PageBoundary, null, h(LivePage, { route, env: live.env, only: index === 0 ? only : null }))))
+  }, h('div', { className: 'bt-live-route', 'data-active': route === live.at ? '' : undefined },
+    h(PageBoundary, null, h(LivePage, { route, env: live.env, only: index === 0 ? only : null })))))
 }
 
 function LivePage({ route, env, only = null }) {
@@ -187,11 +188,12 @@ export function PlaceRow({ hit, roster, open }) {
 export const SETTINGS_LIVE_CSS = `
 .bt-live{display:flex;flex-direction:column;min-width:0}
 .bt-live-page{display:flex;flex-direction:column;gap:24px;min-width:0;container-type:inline-size}
+.bt-live-route{display:contents}
 .bt-live>.bt-live-page{padding:4px 16px}
-.bt-live>.bt-live-page:has(h3){padding-block:12px 4px}
+.bt-live>.bt-live-page:has(>.bt-live-route[data-active] h3){padding-block:12px 4px}
 .bt-live[data-moved]>.bt-live-page{padding:6px 16px 14px}
-.bt-live:has(>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))>.bt-live-page{padding:10px 16px 14px}
-.bt-live:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back,.bt-live-body:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back{display:none}
+.bt-live:has(>.bt-live-page>.bt-live-route[data-active] :is(.bt-plg-subview,.bt-app-sub))>.bt-live-page{padding:10px 16px 14px}
+.bt-live:has(>.bt-live-page>.bt-live-route[data-active] :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back,.bt-live-body:has(>.bt-live-page>.bt-live-route[data-active] :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back{display:none}
 .bt-live-page :is(.bt-app-grid,.bt-plg-grid):has(>:only-child){grid-template-columns:minmax(0,1fr)}
 .bt-live[data-wait]>.bt-live-page{position:absolute;visibility:hidden;pointer-events:none}
 .bt-live-wait{padding:14px 16px;font-size:13px;line-height:18px}
@@ -202,6 +204,6 @@ export const SETTINGS_LIVE_CSS = `
 .bt-live-body{padding:8px 16px 20px;animation:bt-veil-in .2s ease-out}
 .bt-live .bt-error{margin:8px 16px}
 .bt-live-body .bt-error{margin:0 0 12px}
-.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub)){margin-block:6px 10px;border-radius:12px;border-top:0;background:color-mix(in srgb,var(--bt-card) 72%,var(--bt-main));box-shadow:inset 0 0 0 .5px var(--bt-line)}
-.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))+.bt-intent-item{border-top:0}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page>.bt-live-route[data-active] :is(.bt-plg-subview,.bt-app-sub)){margin-block:6px 10px;border-radius:12px;border-top:0;background:color-mix(in srgb,var(--bt-card) 72%,var(--bt-main));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page>.bt-live-route[data-active] :is(.bt-plg-subview,.bt-app-sub))+.bt-intent-item{border-top:0}
 `

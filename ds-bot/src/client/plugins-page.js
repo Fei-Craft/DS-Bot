@@ -551,10 +551,21 @@ function PluginDetailView({ plugin, connector, bots, singleBrowser = false, supp
               }, h(TrashIcon), t('Remove'))) : null)
           : null)
       : null)
+  const bundle = plugin.kind === 'dsh'
+    ? {
+        name: plugin.packageName ?? plugin.id,
+        id: plugin.id,
+        packageName: plugin.packageName,
+        version: plugin.version,
+        installed: plugin.installed === true,
+        enabled: plugin.enabled === true,
+        official: plugin.official === true,
+      }
+    : undefined
   const settings = h('div', { className: 'bt-plg-detail-overview' },
     h(ExtensionSettings, {
       entries: dsh?.extensionSettings?.(plugin),
-      render: entry => dsh?.renderExtensionSetting?.(entry, { readOnly }),
+      render: entry => dsh?.renderExtensionSetting?.(entry, { readOnly, ...(bundle ? { bundle } : {}) }),
       open: openExtensionSettings,
       fallback: connector && typeof openExtensionSettings === 'function'
         ? h(Section, { title: t('MCP server configuration') },

@@ -7,7 +7,7 @@ import { chromium } from 'playwright-core'
 
 const { outputFiles } = await build({
   stdin: {
-    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { UI_CSS } from './src/client/ui/index.js'; export { SETTINGS_INTENT_CSS } from './src/client/settings-intent.js'; export { aloneStyle } from './src/client/settings-live.js'; export { SETTINGS_LOOK_CSS } from './src/client/settings-look.js'",
+    contents: "export { SHELL_CSS, botOwnCss } from './src/client/styles.js'; export { UI_CSS } from './src/client/ui/index.js'; export { SETTINGS_INTENT_CSS } from './src/client/settings-intent.js'; export { aloneStyle, SETTINGS_LIVE_CSS } from './src/client/settings-live.js'; export { SETTINGS_LOOK_CSS } from './src/client/settings-look.js'",
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
   },
   bundle: true, format: 'cjs', platform: 'browser', write: false, logLevel: 'silent',
@@ -18,7 +18,7 @@ runInNewContext(outputFiles[0].text, {
   module, exports: module.exports,
   require: () => ({ createContext: () => ({}), createElement: () => ({}) }),
 })
-const { aloneStyle, SETTINGS_INTENT_CSS, SETTINGS_LOOK_CSS, SHELL_CSS, UI_CSS, botOwnCss } = module.exports
+const { aloneStyle, SETTINGS_INTENT_CSS, SETTINGS_LIVE_CSS, SETTINGS_LOOK_CSS, SHELL_CSS, UI_CSS, botOwnCss } = module.exports
 
 // The window of settings-intent.js with a page open: the input on top, then the page, in a
 // sheet as tall as the pane.
@@ -825,6 +825,42 @@ test('a setting shown alone keeps what its page says about it, and nothing else 
     for (const id of ['title', 'server', 'other', 'error', 'reveal', 'tokens', 'foot']) shown[id] = await page.locator(`#${id}`).isVisible()
     assert.deepEqual(shown, { title: false, server: false, other: false, error: true, reveal: true, tokens: true, foot: false })
     assert.equal(await page.locator('#reveal button').isVisible(), true)
+  } finally {
+    await browser.close()
+  }
+})
+
+test('inline Settings keeps trail Back button visible when a hidden retained MCP subview header stays mounted', async () => {
+  const browser = await launchBrowser()
+  try {
+    const page = await browser.newPage()
+    await page.setContent(`
+      <style>${SETTINGS_LIVE_CSS}</style>
+      <div class="bt-live" data-open>
+        <div class="bt-live-body">
+          <button type="button" class="bt-live-back" id="trail-back">Back</button>
+          <div class="bt-live-page" data-page="connectors">
+            <div class="bt-live-route" style="display: none !important">
+              <div class="bt-plg-subview"><div class="bt-plg-sub-head"><button type="button">Plugins</button></div></div>
+            </div>
+            <div class="bt-live-route" data-active>
+              <div class="bt-app-sub"><p>Bare routed connector detail</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `)
+    assert.equal(await page.locator('#trail-back').isVisible(), true, 'hidden retained .bt-plg-sub-head must not hide trail Back button')
+
+    // Active route owning its own subview header still suppresses the duplicate trail Back button.
+    await page.evaluate(() => {
+      const [retained, active] = document.querySelectorAll('.bt-live-route')
+      retained.style.display = ''
+      retained.setAttribute('data-active', '')
+      active.removeAttribute('data-active')
+      active.style.display = 'none'
+    })
+    assert.equal(await page.locator('#trail-back').isVisible(), false, 'active route subview header still hides duplicate trail Back button')
   } finally {
     await browser.close()
   }

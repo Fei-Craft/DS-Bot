@@ -21,6 +21,8 @@ import {
 export const SETTINGS_ACTION_SLOT = 'settings.action'
 
 const ALL_GENERAL_SLOTS = [SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS]
+// DSH sections replaced wholesale by DS Bot's own pages (unreachable via `page: 'dsh'`).
+const UNREACHABLE_DSH_SECTIONS = new Set(['general', 'models', 'engine-diagnostics'])
 
 const settingsChildAnchor = (section, childName, entry) =>
   'dsh-row-' + encodeURIComponent(JSON.stringify([section.id, childName, entry.pluginId ?? null, entry.id]))
@@ -71,7 +73,7 @@ function PluginSettingsSurface({ anchor, jump, children }) {
   return h('div', { ref: surface, className: 'dsb-dsh-plugin-surface' }, children)
 }
 
-export function createExtensionSettingsDirectory({ registry, sectionEntries, itemEntries, bundleEntries, plugins, readOnly }) {
+export function createExtensionSettingsDirectory({ registry, sectionEntries, itemEntries, bundleEntries, plugins, readOnly, baseProps = {} }) {
   const byId = new Map(plugins.map(plugin => [plugin.id, plugin]))
   const records = new Map()
 
@@ -97,6 +99,7 @@ export function createExtensionSettingsDirectory({ registry, sectionEntries, ite
 
   if (!readOnly) {
     for (const section of sectionEntries) {
+      if (UNREACHABLE_DSH_SECTIONS.has(section.id)) continue
       add(section, SETTINGS_SECTION_SLOT, 'section', { page: 'dsh', id: section.id })
       for (const childName of Object.keys(section.children ?? {})) {
         for (const child of registry.list(childName)) {
@@ -148,8 +151,17 @@ export function createExtensionSettingsDirectory({ registry, sectionEntries, ite
         return null
       }
       if (record.descriptor.kind !== 'bundle') return null
+      const bundle = props.bundle ?? (record.descriptor.packageName
+        ? { name: record.descriptor.packageName, id: record.descriptor.pluginId, packageName: record.descriptor.packageName }
+        : undefined)
+      const merged = {
+        ...baseProps,
+        ...props,
+        ...(bundle ? { bundle } : {}),
+        readOnly: Boolean(readOnly || props.readOnly),
+      }
       return h('div', { className: 'dsb-dsh-plugin-surface' }, renderSlotComponent(
-        record.entry, props, `${record.name}:${record.entry.id}`, record.entry.meta?.sync !== true, registry))
+        record.entry, merged, `${record.name}:${record.entry.id}`, record.entry.meta?.sync !== true, registry))
     },
   }
 }
@@ -233,8 +245,9 @@ export function useDshSettingsBridge(registry = defaultSlots, extraProps = {}) {
     const itemEntries = [...itemByAddress.values()]
     const items = itemEntries.map(({ address, slot }) => ({ id: address, slot }))
 
+    const baseProps = { surfaceMode, runtime, onRestoredSession, onOpenClassicSession, onStartPresetCreator }
     const directory = createExtensionSettingsDirectory({
-      registry, sectionEntries: visibleSectionEntries, itemEntries, bundleEntries, plugins, readOnly,
+      registry, sectionEntries: visibleSectionEntries, itemEntries, bundleEntries, plugins, readOnly, baseProps,
     })
 
     const byName = {

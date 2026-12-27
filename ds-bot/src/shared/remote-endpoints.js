@@ -76,6 +76,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'extension-review-preview', 'extension-review-run', 'extension-review-delete',
   // Claims the computer's own post-upgrade release notes notice; phones track their own app version locally.
   'release-notes-claim',
+  // Version rollback installs a different package version on the host computer only.
+  'update-versions',
+  'update-rollback',
   // Side Apps act on this computer alone: `open` moves a window on it, and
   // read/diff/preview/opened/bytes all read files out of the computer's own working
   // folders. No phone authorization surface exists for them yet, so a paired phone

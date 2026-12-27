@@ -2597,6 +2597,17 @@ test('extensionSettingsRoute preserves explicit dsh destinations colliding with 
   assert.equal(routed.section?.id, 'shortcuts')
   assert.equal(routed.sub, 'dsh-row-1')
   assert.deepEqual(extensionSettingsRoute({ page: 'shortcuts' }), { page: 'shortcuts', id: null, anchor: undefined })
+
+  // Colon-containing third-party section IDs and their `:dsh-row-...` anchors route without falling back to Overview.
+  const colonDsh = { sections: [{ id: 'ns:panel', label: 'Namespaced Panel' }] }
+  const colonSection = settingsRoute({ page: 'dsh', id: 'ns:panel', roster: baseRoster, actions: {}, dsh: colonDsh })
+  assert.equal(colonSection.shown, 'dsh')
+  assert.equal(colonSection.section?.id, 'ns:panel')
+  assert.equal(colonSection.sub, undefined)
+  const colonRow = settingsRoute({ page: 'dsh', id: 'ns:panel:dsh-row-%5B%22ns%3Apanel%22%5D', roster: baseRoster, actions: {}, dsh: colonDsh })
+  assert.equal(colonRow.shown, 'dsh')
+  assert.equal(colonRow.section?.id, 'ns:panel')
+  assert.equal(colonRow.sub, 'dsh-row-%5B%22ns%3Apanel%22%5D')
 })
 
 test('ModelDefaultsPage does not pass local-agent defaultBotModel into API-only Approval model menu', async () => {
