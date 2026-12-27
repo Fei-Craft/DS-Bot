@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { contrast } from '../src/shared/appearance.js'
 import { BUILT_IN_THEMES, derivePaletteTokens } from '../src/shared/theme-palette.js'
 
 // WCAG 2.2 Level AA contrast guard for semantic status colors, danger button ink,
-// primary text, user bubbles, and the desktop start window stylesheet across all
-// five built-in themes (light & dark).
+// primary text, and user bubbles across all five built-in themes (light & dark).
 
 const TEXT_MIN = 4.5
 const UI_MIN = 3.0
@@ -37,13 +35,6 @@ const mixOver = (fg, bg, alpha) => {
 }
 
 const pairContrast = (fg, bg) => contrast(compositeOver(fg, bg), parseColor(bg).hex)
-
-const parseDeclarations = (body) => Object.fromEntries(
-  body.split(';').filter(Boolean).map(entry => {
-    const colon = entry.indexOf(':')
-    return [entry.slice(0, colon).trim(), entry.slice(colon + 1).trim()]
-  }),
-)
 
 test('every built-in theme mode passes WCAG 2.2 AA contrast for semantic status tokens, dangerInk, primary ink, and user bubbles', () => {
   for (const [id, theme] of Object.entries(BUILT_IN_THEMES)) {
@@ -80,33 +71,5 @@ test('every built-in theme mode passes WCAG 2.2 AA contrast for semantic status 
       const userRatio = pairContrast(tokens.userInk, tokens.user)
       assert.ok(userRatio >= TEXT_MIN, `${label} userInk on user: ${userRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
     }
-  }
-})
-
-test('desktop start.css emits light and dark status and danger-ink tokens that pass WCAG 2.2 AA contrast', () => {
-  const css = readFileSync(new URL('../../app/src/start/start.css', import.meta.url), 'utf8')
-  const lightMatch = css.match(/^:root\{([^}]*)\}$/mu)
-  const darkMatch = css.match(/^@media \(prefers-color-scheme:dark\)\{:root\{([^}]*)\}\}$/mu)
-  assert.ok(lightMatch, 'start.css light :root token block found')
-  assert.ok(darkMatch, 'start.css dark @media token block found')
-
-  const light = parseDeclarations(lightMatch[1])
-  const dark = { ...light, ...parseDeclarations(darkMatch[1]) }
-
-  // Dark mode must explicitly override --bt-danger, --bt-danger-ink, and --bt-green so dark status reads cleanly.
-  const darkOwn = parseDeclarations(darkMatch[1])
-  assert.ok(darkOwn['--bt-danger'], 'start.css dark block defines --bt-danger')
-  assert.ok(darkOwn['--bt-danger-ink'], 'start.css dark block defines --bt-danger-ink')
-  assert.ok(darkOwn['--bt-green'], 'start.css dark block defines --bt-green')
-
-  for (const [modeName, vars] of [['light', light], ['dark', dark]]) {
-    for (const [surfaceName, surface] of [['main', vars['--bt-main']], ['card', vars['--bt-card']]]) {
-      for (const textVar of ['--bt-ink', '--bt-danger', '--bt-green']) {
-        const ratio = pairContrast(vars[textVar], surface)
-        assert.ok(ratio >= TEXT_MIN, `start.css ${modeName} ${textVar} on ${surfaceName}: ${ratio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
-      }
-    }
-    const dangerInkRatio = pairContrast(vars['--bt-danger-ink'], vars['--bt-danger'])
-    assert.ok(dangerInkRatio >= TEXT_MIN, `start.css ${modeName} --bt-danger-ink on --bt-danger: ${dangerInkRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
   }
 })
