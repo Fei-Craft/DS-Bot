@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { browserAddress, createBotBrowsers, getControllingSnapshot, PREVIEW_SCRIPT, serveBrowserReads, setControlling, sharedControlling } from '../src/client/bot-browsers.js'
+import { ELEMENT_PICKER_CANCEL_SCRIPT } from '../src/client/browser-picker-cancel.js'
 import { createBrowserController } from '../src/client/team-core/actions.js'
 import { READ_PAGE_SCRIPT } from '../src/client/read-page.js'
 import { migrateStorage, STORAGE } from '../src/client/storage.js'
@@ -1203,4 +1204,77 @@ test('serveBrowserReads ignores late responses after stop/abort and disposed ins
   assert.deepEqual(getControllingSnapshot(), { newBot: true }, 'disposed publishControlling is a no-op')
   b2.dispose()
   assert.deepEqual(getControllingSnapshot(), {}, 'active owner dispose clears shared state')
+})
+
+test('Bot lock blocks browserPreview mutations, browserExecute injections, and openBrowser tab creation before first tab arrives', async () => {
+  const created = []
+  const executed = []
+  const previewCalls = []
+  const bridge = {
+    setLocked: () => true,
+    views: {
+      subscribe() { return () => {} },
+      async sync(botId) { return created.filter(v => v.botId === botId).map(v => ({ ...v, title: '', live: true, loading: false })) },
+      async create(botId, tabId) { created.push({ botId, tabId, url: 'about:blank' }) },
+      async place() {},
+      async navigate() { return true },
+      async command() {},
+      async focus() {},
+      async read(_botId, _tabId, script) { executed.push(script); return 'ok' },
+      async preview(_botId, _tabId, opts) { previewCalls.push(opts); return true },
+      async close() {},
+      async hold() {},
+    },
+  }
+  const roster = createSource({ ready: true, browser: true, bots: [{ id: 'a' }], byId: { a: { id: 'a' } } })
+  const ui = createSource({ details: 'a', view: 'details' })
+  const ctl = createBrowserController({
+    bridge,
+    call: () => Promise.resolve({ ok: true }),
+    store: { roster, ui },
+    resolveOwner: id => (id === 'a' ? { ownerId: 'a', detailsId: 'a', isClassic: false } : null),
+    yieldBrowser: () => false,
+  })
+  const inst = ctl.browsers
+
+  // Lock Bot 'a' BEFORE it has created any tab: openBrowser must NOT create a competing user tab,
+  // while still opening the browser view so Take over / Stop are reachable.
+  inst.setControlling({ a: true })
+  ctl.actions.openBrowser('a')
+  await tick(); await tick()
+  assert.deepEqual(inst.tabs.getSnapshot().a?.ids ?? [], [], 'locked openBrowser must not open a new user tab')
+  assert.equal(created.length, 0)
+  assert.equal(ui.getSnapshot().view, 'browser', 'locked openBrowser still opens read-only browser view')
+
+  // Unlock temporarily to create and load a tab, then re-lock and verify preview/execute guards.
+  inst.setControlling({})
+  const t1 = inst.openTab('a')
+  await inst.navigate(t1, 'http://localhost:4321/')
+  await tick(); await tick()
+  inst.setControlling({ a: true })
+
+  assert.equal(await ctl.actions.browserPreview(t1, { zoom: 1.5 }), false, 'zoom preview mutation blocked while locked')
+  assert.equal(await ctl.actions.browserPreview(t1, { appearance: 'dark' }), false, 'appearance mutation blocked while locked')
+  assert.equal(await ctl.actions.browserPreview(t1, { viewport: 'phone' }), false, 'viewport mutation blocked while locked')
+  assert.equal(await ctl.actions.browserPreview(t1, { barOverride: true }), false, 'preview bar toggle blocked while locked')
+  assert.equal(await ctl.actions.browserPreview(t1, { picking: true }), false, 'picker start blocked while locked')
+  assert.equal(await ctl.actions.browserPreview(t1, { picking: false, zoom: 2 }), false, 'mixed picking:false + mutation blocked while locked')
+  assert.equal(previewCalls.length, 0)
+  // Cancelling an in-flight picker on lock entry is allowed.
+  assert.equal(await ctl.actions.browserPreview(t1, { picking: false }), true)
+  assert.deepEqual(previewCalls, [{ picking: false }])
+
+  // Arbitrary script execution is blocked while locked; only picker teardown script is permitted.
+  assert.equal(await ctl.actions.browserExecute(t1, '(() => "injected")()'), null)
+  assert.equal(executed.length, 0)
+  assert.equal(await ctl.actions.browserExecute(t1, ELEMENT_PICKER_CANCEL_SCRIPT, { allowWhileLoading: true }), 'ok')
+  assert.deepEqual(executed, [ELEMENT_PICKER_CANCEL_SCRIPT])
+
+  // Once unlocked (Take over / idle), preview and execute work normally.
+  inst.setControlling({})
+  assert.equal(await ctl.actions.browserPreview(t1, { zoom: 1.5 }), true)
+  assert.equal(await ctl.actions.browserExecute(t1, '1+1'), 'ok')
+  assert.equal(previewCalls.length, 2)
+  assert.equal(executed.length, 2)
+  inst.dispose()
 })

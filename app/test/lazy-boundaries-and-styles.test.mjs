@@ -1499,7 +1499,9 @@ test('bot-browsers-lazy defers bot-browsers load, avoids duplicate openBrowser t
   assert.equal(blockedAddress('https://example.com'), false)
 
   const created = []
+  const lockCalls = []
   const bridge = {
+    setLocked: (botId, locked) => { lockCalls.push([botId, locked]); return true },
     acquire: async key => ({ partition: `persist:${key}` }),
     forget: async () => {},
     views: {
@@ -1533,7 +1535,9 @@ test('bot-browsers-lazy defers bot-browsers load, avoids duplicate openBrowser t
 
   const inst = createBotBrowsers({ bridge, createSource, storage, document: doc })
   inst.setHolds({ 'bot-a': { held: true } })
+  inst.setControlling({ 'bot-b': true })
   assert.deepEqual(inst.holds.getSnapshot(), { 'bot-a': { held: true } })
+  assert.deepEqual(inst.controlling.getSnapshot(), { 'bot-b': true })
 
   // Stop serveBrowserReads synchronously before dynamic import settles -> must never poll.
   let pollCalls = 0
@@ -1557,6 +1561,8 @@ test('bot-browsers-lazy defers bot-browsers load, avoids duplicate openBrowser t
   assert.equal(openedAfterReady, true)
   assert.deepEqual(inst.tabs.getSnapshot()['bot-a']?.ids, ['tab-saved-1'])
   assert.equal(inst.tabs.getSnapshot()['bot-a']?.active, 'tab-saved-1')
+  assert.deepEqual(inst.controlling.getSnapshot(), { 'bot-b': true }, 'pre-hydration setControlling survives chunk load')
+  assert.ok(lockCalls.some(([botId, locked]) => botId === 'bot-b' && locked === true), 'pre-hydration setControlling syncs native lock on chunk load')
   assert.equal(pollCalls, 0, 'cancelled serveBrowserReads must not start polling after lazy load')
 
   inst.dispose()

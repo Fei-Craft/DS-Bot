@@ -2338,6 +2338,9 @@ test('focused shield counts for hasFocusedView (menu Cmd+R), Tab escapes to main
   shieldFocused = true
   mainFocused = false
   assert.equal(manager.hasFocusedView(), true, 'focused shield reports a focused browser view for menu reload/close routing')
+  // Window-level back/forward app-command with pointer outside pane (or null for media key) is swallowed while shield has focus.
+  assert.equal(manager.navigateActiveView('back', { x: 999, y: 999 }), true, 'focused shield swallows back when pointer is outside pane')
+  assert.equal(manager.navigateActiveView('forward', null), true, 'focused shield swallows forward with no pointer coordinates')
 
   // Tab key escapes to the main window webContents instead of being trapped on the shield.
   let tabPrevented = false
@@ -2346,6 +2349,7 @@ test('focused shield counts for hasFocusedView (menu Cmd+R), Tab escapes to main
   assert.equal(mainFocusCalls, 1, 'Tab focuses main window toolbar surface')
   shieldFocused = false
   assert.equal(manager.hasFocusedView(), false)
+  assert.equal(manager.navigateActiveView('back', { x: 999, y: 999 }), false, 'unfocused shield does not swallow off-pane back')
 
   // Shield renderer crash: old webContents closed, a fresh shield is created and attached over the locked tab.
   shieldFocused = true

@@ -1,6 +1,9 @@
 // Auto-detected local preview helpers and in-page element picker for Bot Browser.
 // Pure module (no React): URL classification, viewport/appearance/zoom presets,
 // Shadow-DOM-isolated element picker script, and chat prompt formatters.
+import { ELEMENT_PICKER_CANCEL_SCRIPT } from './browser-picker-cancel.js'
+
+export { ELEMENT_PICKER_CANCEL_SCRIPT }
 
 export const PREVIEW_VIEWPORTS = [
   ['fit', null],
@@ -83,17 +86,6 @@ export function isLocalPreviewUrl(rawUrl) {
   if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0' || isLoopbackIpv4(host)) return true
   return isPrivateLanIpv4(host) && parsed.port !== '' && parsed.port !== '80' && parsed.port !== '443'
 }
-
-// Cancel any active in-page element picker cleanly without throwing.
-export const ELEMENT_PICKER_CANCEL_SCRIPT = `(() => {
-  try {
-    if (typeof window.__dsbPickerCancel === 'function') {
-      window.__dsbPickerCancel();
-      return true;
-    }
-  } catch {}
-  return false;
-})()`
 
 // Builds a self-contained Shadow-DOM element picker script injected into the guest page.
 // Resolves to `{ cancelled: true }` on Escape/cancel, or a structured element payload on click.

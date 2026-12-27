@@ -70,10 +70,10 @@ test('main.mjs registers ds-bot:browser-lock guarded by assertWindow and routes 
 
 test('main.mjs clears stale renderer-owned locks on renderer gone, main-frame navigation, and renderer ready', () => {
   const src = readFileSync(new URL('../src/main.mjs', import.meta.url), 'utf8')
-  const gone = src.match(/contents\.on\('render-process-gone',[\s\S]{0,300}/)?.[0] ?? ''
+  const gone = src.match(/contents\.on\('render-process-gone',[\s\S]*?\n  \}\)/)?.[0] ?? ''
   assert.match(gone, /botViews\?\.resetLocks\?\.\(\)/)
-  const nav = src.match(/contents\.on\('did-start-navigation',[\s\S]{0,700}/)?.[0] ?? ''
+  const nav = src.match(/contents\.on\('did-start-navigation',[\s\S]*?\n  \}\)/)?.[0] ?? ''
   assert.match(nav, /botViews\?\.resetLocks\?\.\(\)/)
-  const ready = src.match(/ipcMain\.on\(IPC\.ready,[\s\S]{0,600}/)?.[0] ?? ''
+  const ready = src.match(/ipcMain\.on\(IPC\.ready,[\s\S]*?\n  \}\)/)?.[0] ?? ''
   assert.match(ready, /botViews\?\.resetLocks\?\.\(\)/)
 })

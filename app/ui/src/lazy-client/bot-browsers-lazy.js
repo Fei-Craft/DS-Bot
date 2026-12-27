@@ -63,6 +63,8 @@ export function createBotBrowsers(options) {
   let detachMirrors = null
   let hasPendingHolds = false
   let pendingHolds = null
+  let hasPendingControlling = false
+  let pendingControlling = null
   let pendingRetainIds = null
   let retainSeq = 0
   // Bots this window saw on the team while the real module was still cold. A deleted
@@ -135,6 +137,7 @@ export function createBotBrowsers(options) {
           real = next
           const live = () => !disposed && real === next
           if (hasPendingHolds) next.setHolds(pendingHolds)
+          if (hasPendingControlling) next.setControlling(pendingControlling)
           tabs.set(next.tabs.getSnapshot())
           pages.set(next.pages.getSnapshot())
           holds.set(next.holds.getSnapshot())
@@ -269,6 +272,8 @@ export function createBotBrowsers(options) {
       else holds.set(next && typeof next === 'object' ? next : {})
     },
     setControlling: (next) => {
+      pendingControlling = next
+      hasPendingControlling = true
       if (real !== null) real.setControlling(next)
       else controlling.set(next && typeof next === 'object' ? next : {})
     },
@@ -312,6 +317,10 @@ export function createBotBrowsers(options) {
         try { op.onError?.(new Error('Disposed')) } catch { /* ignore */ }
       }
       pendingRetainIds = null
+      hasPendingHolds = false
+      pendingHolds = null
+      hasPendingControlling = false
+      pendingControlling = null
       coldSeen.clear()
       detachMirrors?.()
       detachMirrors = null

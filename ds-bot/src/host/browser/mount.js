@@ -121,7 +121,9 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
       syncControlling(botId)
     }
   }
+  const tracksControlling = typeof setControlling === 'function'
   const acquireTurnLease = (botId, exec) => {
+    if (!tracksControlling) return
     const session = exec?.agent?.session
     if (!hasOpenTurn(session)) return
     const sessionId = sessionIdOf(session)
@@ -131,14 +133,15 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
     sessionIds.add(sessionId)
   }
   const syncControlling = (botId, forceIdle = false) => {
+    if (!tracksControlling) return
     const active = !forceIdle && !disposed && (isBusy(botId) || isLeased(botId)) && !getHold?.(botId)
     if (active) {
       if (!controllingBots.has(botId)) {
         controllingBots.add(botId)
-        try { setControlling?.(botId, true) } catch { /* ignore */ }
+        try { setControlling(botId, true) } catch { /* ignore */ }
       }
     } else if (controllingBots.delete(botId)) {
-      try { setControlling?.(botId, false) } catch { /* ignore */ }
+      try { setControlling(botId, false) } catch { /* ignore */ }
     }
   }
   const clearIdle = botId => {
@@ -379,15 +382,17 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
     }, { prepend: true })
   let offSessionEvent = null
   let offAgentDisposed = null
-  try {
-    offSessionEvent = ctx.on?.('session/event', (session, event) => {
-      if (event?.type === 'turn/end') endSessionLease(sessionIdOf(session))
-    }) ?? null
-    offAgentDisposed = ctx.on?.('agent/disposed', (payload) => {
-      const agent = payload?.agent ?? payload
-      endSessionLease(sessionIdOf(agent?.session) ?? agent?.id)
-    }) ?? null
-  } catch { /* listener registration is best-effort in minimal test contexts */ }
+  if (tracksControlling) {
+    try {
+      offSessionEvent = ctx.on?.('session/event', (session, event) => {
+        if (event?.type === 'turn/end') endSessionLease(sessionIdOf(session))
+      }) ?? null
+      offAgentDisposed = ctx.on?.('agent/disposed', (payload) => {
+        const agent = payload?.agent ?? payload
+        endSessionLease(sessionIdOf(agent?.session) ?? agent?.id)
+      }) ?? null
+    } catch { /* listener registration is best-effort in minimal test contexts */ }
+  }
   const unsubscribeHolds = subscribeHolds?.((botId, hold) => {
     // A released hold resumes controlling right away if tools or the turn lease are still active.
     if (hold != null) {

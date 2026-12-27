@@ -725,6 +725,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
   }, [tabId])
 
   const updatePreviewPref = (localPatch, bridgePatch) => {
+    if (botLocked) return
     setLocalPreview(prev => ({ ...prev, ...localPatch }))
     if (tabId && typeof actions.browserPreview === 'function') {
       void Promise.resolve(actions.browserPreview(tabId, bridgePatch)).catch(() => {})
@@ -823,11 +824,13 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
   }
 
   const handleAppearanceCycle = () => {
+    if (botLocked) return
     const next = nextAppearance(appearance)
     updatePreviewPref({ appearance: next }, { appearance: next })
   }
 
   const handleZoomCycle = () => {
+    if (botLocked) return
     const next = nextZoom(zoom)
     updatePreviewPref({ zoom: next }, { zoom: next / 100 })
   }
@@ -896,6 +899,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
         title: picking ? t('Cancel element picker') : t('Pick element'),
         'aria-pressed': picking,
         'data-picking': picking || undefined,
+        disabled: botLocked,
         onClick: startPick,
       }, h(PickElementIcon)) : null,
       canPreviewControl ? h('button', {
@@ -906,7 +910,9 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
         'aria-pressed': showPreviewBar,
         'data-open': showPreviewBar || undefined,
         'data-has-errors': (!showPreviewBar && consoleErrors.length > 0) || undefined,
+        disabled: botLocked,
         onClick: () => {
+          if (botLocked) return
           const next = !previewOpen
           updatePreviewPref({ barOverride: next }, { barOverride: next })
         },
@@ -942,6 +948,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
         className: 'bt-preview-pick',
         'aria-pressed': picking,
         'data-picking': picking || undefined,
+        disabled: botLocked,
         onClick: startPick,
       },
         h(PickElementIcon),
@@ -959,7 +966,9 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
               title: label,
               'aria-pressed': viewport === id,
               'data-active': viewport === id || undefined,
+              disabled: botLocked,
               onClick: () => {
+                if (botLocked) return
                 updatePreviewPref({ viewport: id }, { viewport: id })
               },
             }, h(Icon))
@@ -970,6 +979,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
           'aria-label': `${t('Appearance')}: ${appearanceLabel}`,
           title: `${t('Appearance')}: ${appearanceLabel}`,
           'data-active': appearance !== 'system' || undefined,
+          disabled: botLocked,
           onClick: handleAppearanceCycle,
         }, h(AppearanceIcon)),
         h('button', {
@@ -978,6 +988,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
           'aria-label': `${t('Zoom')}: ${zoom}%`,
           title: `${t('Zoom')}: ${zoom}%`,
           'data-active': zoom !== 100 || undefined,
+          disabled: botLocked,
           onClick: handleZoomCycle,
         }, `${zoom}%`),
         consoleErrors.length > 0 ? h('button', {
@@ -1273,13 +1284,14 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
   // A Bot's (or Classic session's) browser strip restores as soon as the panel opens for it.
   useEffect(() => { if (canBrowse && browserOwner) actions.browserEnsure(browserOwner) }, [browserOwner, canBrowse])
   // With the last tab closed the browser view folds back into workspace (if open), details, or closes.
+  // Keep the browser view open while Bot-locked even before its first tab arrives so Take over / Stop stay reachable.
   useEffect(() => {
-    if (view === 'browser' && (active === null || !tabState.ids.includes(active))) {
+    if (view === 'browser' && !botLocked && (active === null || !tabState.ids.includes(active))) {
       if (workspace !== undefined && hasWs) actions.setPanelView('workspace')
       else if (hasSubjectDetails) actions.setPanelView('details')
       else actions.closePanel?.()
     }
-  }, [view, active, tabState.ids.length, workspace, hasWs, hasSubjectDetails])
+  }, [view, botLocked, active, tabState.ids.length, workspace, hasWs, hasSubjectDetails])
   // A side chat closed here or in another window folds back into details too.
   useEffect(() => {
     if (pane.view === 'side' && sideChat === undefined) actions.setPanelView('details')

@@ -1,6 +1,7 @@
 // Shared team action orchestration, update polling, Bot browser bridge actions,
 // navigation helpers, and computer-use desktop bridge shared by both hosts.
 import { blockedAddress, browserAddress, createBotBrowsers, serveBrowserReads } from '../bot-browsers.js'
+import { ELEMENT_PICKER_CANCEL_SCRIPT } from '../browser-picker-cancel.js'
 import { noteClientError } from '../diagnostics.js'
 import { chatOfSession } from '../draft-keep.js'
 import { sameVersion } from '../dsh-offer.js'
@@ -1076,7 +1077,7 @@ export function createBrowserController({
     // Wait until the browser controller has a readable active tab before committing
     // `view: 'browser'`, and cancel if the user closed the panel, toggled back, or
     // navigated to another target/session while the lazy browser chunk was loading.
-    const openBrowserWhenReady = (id, prepareTabs) => {
+    const openBrowserWhenReady = (id, prepareTabs, { allowEmptyWhenLocked = false } = {}) => {
       const target = ownerOf(id)
       const inst = ensureBrowsers()
       if (!target || !inst) return null
@@ -1104,7 +1105,7 @@ export function createBrowserController({
         const tabState = browsers.tabs.getSnapshot()[target.ownerId]
         const hasActiveTab = Boolean(tabState && tabState.active != null && tabState.ids.includes(tabState.active))
         clearPendingOpen()
-        if (!hasActiveTab) return result
+        if (!hasActiveTab && !(allowEmptyWhenLocked && botIdLocked(target.ownerId))) return result
         const currentTarget = ownerOf(id) ?? target
         ui.set(state => ({
           ...state,
@@ -1181,8 +1182,10 @@ export function createBrowserController({
           const target = ownerOf(id)
           if (!target) return
           browsers.ensureTabs(target.ownerId)
-          if (browsers.tabs.getSnapshot()[target.ownerId]?.active == null) browsers.openTab(target.ownerId)
-        })
+          if (browsers.tabs.getSnapshot()[target.ownerId]?.active == null && !botIdLocked(target.ownerId)) {
+            browsers.openTab(target.ownerId)
+          }
+        }, { allowEmptyWhenLocked: true })
       },
       toggleBrowser: (id) => {
         const snap = roster.getSnapshot()
@@ -1253,8 +1256,24 @@ export function createBrowserController({
         return inst?.command(tabId, name)
       },
       browserFocus: tabId => ensureBrowsers()?.focus(tabId),
-      browserExecute: (tabId, script, options) => ensureBrowsers()?.execute(tabId, script, options),
-      browserPreview: (tabId, options) => ensureBrowsers()?.setPreview(tabId, options),
+      browserExecute: (tabId, script, options) => {
+        const inst = ensureBrowsers()
+        if (botIdLocked(inst?.botIdOfTab?.(tabId)) && script !== ELEMENT_PICKER_CANCEL_SCRIPT) {
+          return Promise.resolve(null)
+        }
+        return inst?.execute(tabId, script, options)
+      },
+      browserPreview: (tabId, options) => {
+        const inst = ensureBrowsers()
+        if (botIdLocked(inst?.botIdOfTab?.(tabId))) {
+          // Only allow cancelling an in-flight picker when entering read-only lock.
+          const keys = options && typeof options === 'object' ? Object.keys(options) : []
+          if (!(keys.length === 1 && keys[0] === 'picking' && options.picking === false)) {
+            return Promise.resolve(false)
+          }
+        }
+        return inst?.setPreview(tabId, options)
+      },
       browserClearErrors: tabId => ensureBrowsers()?.clearConsoleErrors(tabId),
       browserTakeover: bridge.views ? async (botId) => {
         const result = await call('browser-takeover', { botId })

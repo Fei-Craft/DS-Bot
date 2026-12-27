@@ -847,7 +847,14 @@ export class BotViews {
   navigateActiveView(direction, point = null) {
     if (direction !== 'back' && direction !== 'forward') return false
     const entry = this.#findVisibleViewAt(point) ?? this.#findFocusedView()
-    if (!entry) return false
+    if (!entry) {
+      // Consistent with hasFocusedView(): a focused shield owns window-level back/forward
+      // even when the pointer is outside the browser pane or triggered by media keys.
+      if (this.#shieldAttached && this.#shieldVisible && this.#shieldView?.webContents?.isFocused?.() === true) {
+        return true
+      }
+      return false
+    }
     // Swallow mouse back/forward side buttons over a locked tab (and never fall
     // through to conversation history navigation in main.mjs).
     if (this.#isBotLocked(entry.botId)) return true
