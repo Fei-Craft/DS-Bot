@@ -90,7 +90,7 @@ async function start(t, { bot, home: at, times, refuse = false, running = [], lo
       homeCleanups.delete(home)
       let firstErr
       try {
-        for (const fn of [...entry.closers]) {
+        for (const fn of Array.from(entry.closers)) {
           try { await fn() } catch (err) { firstErr ??= err }
         }
       } finally {
