@@ -42,7 +42,6 @@ function closeTopUiModal(uiSnap, actions) {
   if (uiSnap.settings) { actions.closeSettings?.(); return true }
   if (uiSnap.newChat) { (actions.closeNewChat ?? actions.closeOverlay)?.(); return true }
   if (uiSnap.exchange) { (actions.closeExchange ?? actions.closeOverlay)?.(); return true }
-  if (uiSnap.voice) { actions.closeVoice?.(); return true }
   if (uiSnap.signIn) { actions.closeSignIn?.(); return true }
   if (uiSnap.inbox) { actions.closeInbox?.(); return true }
   return false

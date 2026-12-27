@@ -16,6 +16,7 @@ import {
 import { lruGet, lruSet } from './memo.js'
 import { mergeRescuedDraft, readRescuedForChat } from './question-draft.js'
 import { openCapture, speechCatalog, transcribeWave } from './speech.js'
+import { isSameLiveTarget } from './live/target.js'
 
 // -------------------------------------------------------------------------
 // Composer: dictation mic and the voice-chat button. The shell's send
@@ -341,7 +342,12 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
   const cancelDictation = () => {
     cancelDictationRef.current?.()
   }
+  const voiceTarget = useUi(state => state.voice)
+  const rosterById = useRoster(state => state?.byId)
+  const rosterBots = useRoster(state => state?.bots)
+  const liveActive = isSameLiveTarget({ byId: rosterById, bots: rosterBots }, sessionId, voiceTarget)
   const openVoiceChat = () => {
+    if (liveActive) { actions.closeVoice?.(); return }
     if (dictation.listening) dictation.stop()
     if (hostListening || hostBusy || hostCapture.current || hostAbort.current) cancelHostDictation()
     actions.openVoice(sessionId)
@@ -430,7 +436,11 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
         }, h(MicIcon))
     ),
     voiceChat ? h('button', {
-      ref: composerRoot, type: 'button', className: 'bt-voice', 'aria-label': t('Start voice chat'), title: t('Voice chat'),
+      ref: composerRoot, type: 'button', className: 'bt-voice',
+      'data-live': liveActive ? '' : undefined,
+      'aria-pressed': liveActive,
+      'aria-label': liveActive ? t('End live voice') : t('Start voice chat'),
+      title: liveActive ? t('End live voice') : t('Voice chat'),
       disabled: disabled || listening,
       onMouseDown: keepComposerFocus, onClick: openVoiceChat,
     }, h(WaveIcon, { size: 18 })) : null)

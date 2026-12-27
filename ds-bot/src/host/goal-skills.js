@@ -26,7 +26,7 @@ function parseSkill(raw, path) {
   return { description: metadata.description, content: raw.slice(frontmatter[0].length).trim() }
 }
 
-function candidate(name, root) {
+function candidate(name, root = ROOT) {
   const locator = goalSkillPath(name, root)
   const directory = dirname(locator)
   const { description } = parseSkill(readFileSync(locator, 'utf8'), locator)

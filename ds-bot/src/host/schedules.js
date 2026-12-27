@@ -212,8 +212,10 @@ export function install(rt) {
         attachWaiters.delete(done)
         resolve(attached)
       }
+      // Keep the bounded RPC wait timer ref'd so Node 22 does not drain the event
+      // loop while an active `schedule-enable` call is awaiting it; `done()` clears
+      // it on attach, timeout, and `ctx.dispose()` via `settleAttachWaiters(false)`.
       const timer = setTimeout(() => done(service !== null), ms)
-      timer.unref?.()
       attachWaiters.add(done)
     })
   }
@@ -268,12 +270,17 @@ export function install(rt) {
     void rt.retireTasks?.()
     void rt.heldBack?.()?.catch?.(error => rt.warn('ds-bot: handing on input kept in earlier parts failed: %s', error))
   }
+  const offPartRetirement = rt.registerPartRetirementHook?.({
+    isPending: () => rt.schedulesPending?.() === true,
+    prepare: (fromId, toId, opts) => rt.moveSchedules(fromId, toId, opts),
+  })
+  ctx.effect?.(() => () => {
+    disposed = true
+    offPartRetirement?.()
+    clearGraceTimer()
+    settleAttachWaiters(false)
+  }, 'ds-bot: schedule attach grace')
   if (typeof ctx.inject === 'function') {
-    ctx.effect(() => () => {
-      disposed = true
-      clearGraceTimer()
-      settleAttachWaiters(false)
-    }, 'ds-bot: schedule attach grace')
     ctx.inject(['schedule'], attach)
   } else if (ctx.get?.('schedule') !== undefined) attach({ schedule: ctx.get('schedule'), effect: (execute, label) => ctx.effect(execute, label) })
 
@@ -616,7 +623,7 @@ export function install(rt) {
         const entryId = row.entryId ?? row.id
         if (row.enabled === false) {
           reason = 'disabled'
-          canEnable = !remote && row.readOnlyReason === undefined && typeof entryId === 'string' && entryId !== '' && typeof pm.setPluginEnabled === 'function'
+          canEnable = !remote && row.readOnlyReason === undefined && typeof entryId === 'string' && entryId !== '' && typeof pm.setPluginEnabled === 'function' && typeof rt.plugins?.enableDshPluginGated === 'function'
         } else if (row.fiberPhase === 'failed' || row.status === 'error' || diagnosticOf(row) !== undefined) {
           reason = 'error'
           if (!remote) error = diagnosticOf(row)
@@ -632,7 +639,7 @@ export function install(rt) {
         const { bundle } = target
         if (bundle.enabled === false) {
           reason = 'disabled'
-          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function'
+          canEnable = !remote && bundle.readOnlyReason === undefined && typeof pm.setBundleEnabled === 'function' && typeof rt.plugins?.enableDshBundleGated === 'function'
         } else if (diagnosticOf(bundle) !== undefined) {
           reason = 'error'
           if (!remote) error = diagnosticOf(bundle)
@@ -698,17 +705,17 @@ export function install(rt) {
           const { row } = target
           const entryId = row.entryId ?? row.id
           if (row.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')
-          if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function') {
+          if (typeof entryId !== 'string' || entryId === '' || typeof pm.setPluginEnabled !== 'function' || typeof rt.plugins?.enableDshPluginGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await pm.setPluginEnabled(entryId, true)
+          outcome = await rt.plugins.enableDshPluginGated(entryId, { row })
         } else {
           const { bundle } = target
           if (bundle.readOnlyReason !== undefined) throw refused('Scheduled tasks cannot be changed here.')
-          if (typeof pm.setBundleEnabled !== 'function') {
+          if (typeof pm.setBundleEnabled !== 'function' || typeof rt.plugins?.enableDshBundleGated !== 'function') {
             throw refused('Scheduled tasks cannot be turned on from here.')
           }
-          outcome = await pm.setBundleEnabled(bundle.name, true)
+          outcome = await rt.plugins.enableDshBundleGated(bundle.name, { bundle, manage: false })
         }
         if (outcome?.application === 'overridden' || outcome?.outcome === 'overridden') {
           throw refused('Scheduled tasks are locked by your configuration.')
@@ -759,7 +766,7 @@ export function install(rt) {
         return schedulesView()
       }
       if (service === null) throw invalid('Automation tasks are off in DSH')
-      if (ownerOf(body.sessionId) === undefined) throw invalid('No such task')
+      if (typeof body.sessionId !== 'string' || ownerOf(body.sessionId) === undefined) throw invalid('No such task')
       if (hostWide(service)) {
         // Ids are Host-wide here, so the task must still deliver to the team Session named.
         if (await teamTask(body.id, body.sessionId) === undefined) throw invalid('No such task')
@@ -779,6 +786,7 @@ export function install(rt) {
       }
       if (service === null) throw invalid('Automation tasks are off in DSH')
       if (!hostWide(service)) throw invalid('No such task')
+      if (typeof body.sessionId !== 'string') throw invalid('No such task')
       const active = body.active === true
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const entry = await teamTask(body.id, body.sessionId)
