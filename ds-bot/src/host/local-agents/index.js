@@ -2096,6 +2096,17 @@ export function install(rt, {
     pruneLocalAgentSessions,
     retainLocalAgentSession,
     engineNameOf: ref => (isLocalAgentRef(ref) ? adapter.providerInfo(splitRef(ref).provider).name : `the model ${ref}`),
+    // Human-readable CLI label for UI projection: falls back to the built-in CLI's base
+    // name if a named profile was deleted, and omits the label rather than leaking a raw
+    // machine route ID if a custom ACP agent was deleted.
+    localAgentDisplayName: (ref) => {
+      const route = splitRef(ref)?.provider
+      if (route === undefined || !isLocalAgentRoute(route)) return undefined
+      const spec = adapter.specOf(route)
+      if (typeof spec?.name === 'string' && spec.name !== '') return spec.name
+      const baseRoute = splitProfileRoute(route)?.baseRoute
+      return baseRoute !== undefined ? ENGINES[baseRoute]?.name : undefined
+    },
     closeLocalAgentSession: (sessionId, reason) => adapter.closeSession(sessionId, reason),
     hasWarmLocalAgentSession: sessionId => adapter.hasWarmSession(sessionId),
     localAgentLaunchPreset: sessionId => adapter.live.get(String(sessionId))?.preset,

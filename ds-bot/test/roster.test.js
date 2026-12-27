@@ -2373,6 +2373,28 @@ test('the roster publishes the configured name alongside a custom CLI route', as
   assert.equal(Object.hasOwn(chief, 'engineName'), false)
 })
 
+test('deleted custom CLI routes omit engineName and deleted profile routes fall back to the base CLI name', async (t) => {
+  const { call, stop } = start({
+    ...TEAM_MODEL,
+    bots: {
+      ...TEAM_MODEL.bots,
+      staleCustom: { id: 'staleCustom', name: 'Stale Custom', instructions: '', createdAt: 2, model: 'local-acp-agent-gone/default' },
+      staleProfile: { id: 'staleProfile', name: 'Stale Profile', instructions: '', createdAt: 3, model: 'local-claude-code@retired/sonnet' },
+    },
+    localAgents: { custom: [], profiles: [] },
+  }, { models: ['deepseek-v4-pro'] })
+  t.after(stop)
+
+  const { bots } = (await call('state', {})).value
+  const staleCustom = bots.find(bot => bot.id === 'staleCustom')
+  assert.equal(staleCustom.engine, 'local-acp-agent-gone')
+  assert.equal(Object.hasOwn(staleCustom, 'engineName'), false)
+
+  const staleProfile = bots.find(bot => bot.id === 'staleProfile')
+  assert.equal(staleProfile.engine, 'local-claude-code@retired')
+  assert.equal(staleProfile.engineName, 'Claude Code')
+})
+
 const createBotAs = async (name, args = {}, exec = { agent: { id: 'chief' } }) =>
   rt.teamTools.find(d => d.name === 'create_bot').execute({ name, role: 'R', instructions: '', ...args }, exec)
 const botNamed = async name => Object.values(rt.state.bots).find(bot => bot.name === name)

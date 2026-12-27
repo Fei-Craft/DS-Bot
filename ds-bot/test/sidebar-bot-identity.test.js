@@ -69,7 +69,7 @@ const badgesOf = root => walk(root, node => node.type?.name === 'AgentBadge')
 const roleTagsOf = root => walk(root, node => classes(node).includes('bt-row-role'))
 
 test('a CLI Bot row shows its agent mark right after the name, then its role', () => {
-  const root = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-claude-code', role: 'Reviewer' })
+  const root = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-claude-code', engineName: 'Claude Code', role: 'Reviewer' })
   const [name] = walk(root, node => classes(node).includes('bt-row-name'))
   const parts = childrenOf(name)
   assert.ok(classes(parts[0]).includes('bt-row-title'), 'the name comes first')
@@ -79,8 +79,15 @@ test('a CLI Bot row shows its agent mark right after the name, then its role', (
   assert.equal(parts[1].type(parts[1].props).props.style.marginLeft, 0)
   assert.ok(classes(parts[2]).includes('bt-row-role'))
   assert.equal(textOf(parts[2]), 'Reviewer')
-  // The row's accessible name carries the role, which aria-label hides from readers.
-  assert.match(root.props['aria-label'], /^Coder, Reviewer/)
+  // Regular wide CLI rows announce both CLI identity and role to screen readers.
+  assert.equal(root.props['aria-label'], 'Coder, Claude Code, Reviewer')
+})
+
+test('a regular CLI Bot row omits raw route IDs when host provides no engine name and omits engine in rail mode', () => {
+  const noName = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-acp-agent-abc123', role: 'Reviewer' })
+  assert.equal(noName.props['aria-label'], 'Coder, Reviewer')
+  const rail = botRow({ id: 'coder', name: 'Coder', createdAt: 1, engine: 'local-claude-code', engineName: 'Claude Code', role: 'Reviewer' }, { pref: 'rail' })
+  assert.equal(rail.props['aria-label'], 'Coder, Reviewer')
 })
 
 test('a Bot that runs on no CLI gets no agent mark and still shows its role tag', () => {
@@ -171,7 +178,7 @@ test('a short role tag can use its intrinsic width in browsers that support calc
 
 test('the CLI role shrinks to a readable width even without calc-size', () => {
   assert.match(SHELL_CSS, /\n\.bt-row-name \.bt-row-role\{flex:0 1000 auto;min-width:40px\}\s*@supports\s*\(min-width:calc-size\(max-content,min\(size,40px\)\)\)\s*\{\s*\.bt-row-name \.bt-row-role\{min-width:calc-size\(max-content,min\(size,40px\)\)\}\s*\}/)
-  assert.match(SHELL_CSS, /\.bt-tag\{[^}]*flex:none[^}]*max-width:96px/)
+  assert.match(SHELL_CSS, /\.bt-tag\{[^}]*flex:none;box-sizing:border-box;max-width:96px/)
 })
 
 // Checks the rendered root text and the stylesheet rules, not a computed layout.

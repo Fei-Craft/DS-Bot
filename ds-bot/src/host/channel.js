@@ -559,7 +559,8 @@ export function install(rt) {
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
       const ref = bot.model ?? bot.appliedModel
       const engine = rt.localAgentBadge?.(ref)
-      const engineName = engine === undefined ? undefined : rt.engineNameOf?.(ref)
+      const rawEngineName = engine === undefined ? undefined : (rt.localAgentDisplayName ? rt.localAgentDisplayName(ref) : rt.engineNameOf?.(ref))
+      const engineName = rawEngineName && rawEngineName !== engine ? rawEngineName : undefined
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),

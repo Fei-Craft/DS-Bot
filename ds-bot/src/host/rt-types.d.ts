@@ -1123,6 +1123,8 @@ export interface HostRuntime {
   /** @owner src/host/local-agents/index.js */
   localAgentContext: any
   /** @owner src/host/local-agents/index.js */
+  localAgentDisplayName: any
+  /** @owner src/host/local-agents/index.js */
   localAgentLaunchPreset: any
   /** @owner src/host/local-agents/index.js */
   localAgentModels: any
