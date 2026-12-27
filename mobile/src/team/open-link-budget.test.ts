@@ -53,7 +53,12 @@ const relays: SilentRelay[] = []
 before(async () => {
   hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (specifier === 'react-native' || specifier === './team/cloud-auth.ts') {
+      if (
+        specifier === 'react-native'
+        || specifier === './team/cloud-auth.ts'
+        || specifier === '../team/cloud-auth.ts'
+        || specifier === './team/network-state'
+      ) {
         return { url: `mock:${specifier}`, shortCircuit: true }
       }
       return nextResolve(specifier, context)
@@ -62,17 +67,29 @@ before(async () => {
       if (url === 'mock:react-native') {
         return { format: 'module', shortCircuit: true, source: `export const Platform = { OS: 'android', constants: {} }` }
       }
-      if (url === 'mock:./team/cloud-auth.ts') {
+      if (url === 'mock:./team/cloud-auth.ts' || url === 'mock:../team/cloud-auth.ts') {
         return {
           format: 'module',
           shortCircuit: true,
           source: `
             export const canSendCloudTokenToRelay = () => false
+            export const isRelayTrustedForIssuer = () => false
             export const loadCloudSession = async () => null
             export const resolveRelayTokenIssuer = async () => null
             export const getCloudAccessToken = async () => ''
             export const isAccountAuthError = () => false
             export const invalidateRelayAuthInfo = () => {}
+          `,
+        }
+      }
+      if (url === 'mock:./team/network-state') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const UNKNOWN_NETWORK_SNAPSHOT = { known: false, online: true, hasWifi: false, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 0 }
+            export const getNetworkSnapshot = async () => UNKNOWN_NETWORK_SNAPSHOT
+            export const onNetworkChange = () => () => {}
           `,
         }
       }
@@ -105,7 +122,10 @@ test('openLink gives up on a silent Server after the handshake budget, not the 1
   const started = Date.now()
   await assert.rejects(
     openLinkFn(computer, identity, undefined, { handshakeTimeoutMs: 120 }),
-    (error: { code?: string }) => error.code === 'SERVER_UNREACHABLE',
+    (error: { code?: string; lastFailureCode?: string }) => (
+      error.code === 'ALL_CHANNELS_FAILED'
+      && (error.lastFailureCode === 'SERVER_UNREACHABLE' || error.lastFailureCode === 'CONNECT_TIMEOUT')
+    ),
   )
   const elapsed = Date.now() - started
   assert.ok(elapsed < 1_500, `gave up after ${elapsed}ms`)
@@ -116,7 +136,13 @@ test('Android opens cleartext relay sockets for local addresses', async () => {
   for (const host of ['10.0.2.2', '172.16.1.2', '192.168.1.2', '100.64.1.2', '169.254.1.2', 'localhost', '[::1]', '[fd00::2]']) {
     const server = `ws://${host}:8787/v1/link`
     const count = relays.length
-    await assert.rejects(openLinkFn({ ...computer, server }, identity, undefined, { handshakeTimeoutMs: 30 }), { code: 'SERVER_UNREACHABLE' })
+    await assert.rejects(
+      openLinkFn({ ...computer, server }, identity, undefined, { handshakeTimeoutMs: 30 }),
+      (error: { code?: string; lastFailureCode?: string }) => (
+        error.code === 'ALL_CHANNELS_FAILED'
+        && (error.lastFailureCode === 'SERVER_UNREACHABLE' || error.lastFailureCode === 'CONNECT_TIMEOUT')
+      ),
+    )
     assert.equal(relays.length, count + 1)
     assert.equal(relays.at(-1)?.url, server)
   }
@@ -125,9 +151,17 @@ test('Android opens cleartext relay sockets for local addresses', async () => {
 test('Android requires TLS for nonlocal relay addresses without opening a socket', async () => {
   withSilentRelay()
   const count = relays.length
-  for (const address of ['192.168.1.2.example', '172.32.0.2', '100.128.0.2', '169.253.1.2', '[2001:db8::1]', '[fe80::2]', '[febf::2]', 'user@10.0.2.2']) {
-    await assert.rejects(openLinkFn({ ...computer, server: `ws://${address}/v1/link` }, identity), { code: 'ANDROID_RELAY_TLS_REQUIRED' })
+  for (const address of ['192.168.1.2.example', '172.32.0.2', '100.128.0.2', '169.253.1.2', '[2001:db8::1]', '[fe80::2]', '[febf::2]']) {
+    await assert.rejects(
+      openLinkFn({ ...computer, server: `ws://${address}/v1/link` }, identity),
+      (error: { code?: string; allConfigBlocked?: boolean }) => error.code === 'ANDROID_RELAY_TLS_REQUIRED' && error.allConfigBlocked === true,
+    )
   }
+  // Embedded credentials are rejected as invalid channel config before opening any socket.
+  await assert.rejects(
+    openLinkFn({ ...computer, server: 'ws://user@10.0.2.2/v1/link' }, identity),
+    (error: { code?: string; allConfigBlocked?: boolean }) => error.code === 'INVALID_CHANNEL_CONFIG' && error.allConfigBlocked === true,
+  )
   assert.equal(relays.length, count)
 })
 
@@ -150,7 +184,12 @@ test('openLink bounds the encrypted handshake too', async () => {
   const started = Date.now()
   await assert.rejects(
     openLinkFn(computer, identity, undefined, { handshakeTimeoutMs: 120 }),
-    /secure handshake timed out/,
+    (error: { code?: string; attempts?: { code?: string; message?: string }[] }) => (
+      error.code === 'ALL_CHANNELS_FAILED'
+      && Array.isArray(error.attempts)
+      && error.attempts.length === 1
+      && (error.attempts[0]!.code === 'CONNECT_TIMEOUT' || /secure handshake timed out/.test(error.attempts[0]!.message ?? ''))
+    ),
   )
   const elapsed = Date.now() - started
   assert.ok(elapsed < 1_500, `gave up after ${elapsed}ms`)

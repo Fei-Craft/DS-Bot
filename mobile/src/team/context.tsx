@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { Platform } from 'react-native'
+import type { ChannelEndpointDescriptor } from '../../../link/src/index.ts'
 import type { PhoneIdentity, SavedComputer } from '../store.ts'
 import { listComputers, onPrefsChange, readPrefs } from '../store.ts'
 import * as SecureStore from '../storage'
@@ -27,10 +28,14 @@ export interface TeamCtx {
   linked?: boolean
   error: string | null
   authError?: string | null
+  authFailureUrl?: string | null
+  activeChannel?: ChannelEndpointDescriptor | null
   call: (endpoint: string, payload?: unknown) => Promise<unknown>
   callBinary?: BinaryCall
   supportsBinary?: boolean
   refresh?: () => void
+  reconnectNow?: () => void
+  onChannelsMutated?: (updatedComputer?: SavedComputer, options?: { reconnect?: boolean }) => void
   computer: SavedComputer | null
   hello?: { api: number | null; capabilities: string[]; boot: string; seq: number } | null
   onFeed?: (handler: (event: string, data: any) => void) => () => void
@@ -92,14 +97,35 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     linked: link.linked,
     error: link.error,
     authError: link.authError,
+    authFailureUrl: link.authFailureUrl,
+    activeChannel: link.activeChannel,
     call: link.call,
     callBinary: link.supportsBinary ? link.callBinary : undefined,
     supportsBinary: link.supportsBinary,
     refresh: link.refresh,
+    reconnectNow: link.reconnectNow,
+    onChannelsMutated: link.onChannelsMutated,
     computer,
     hello: link.hello,
     onFeed: link.onFeed,
-  }), [link.team, link.online, link.linked, link.error, link.authError, link.call, link.callBinary, link.supportsBinary, link.refresh, link.hello, link.onFeed, computer])
+  }), [
+    link.team,
+    link.online,
+    link.linked,
+    link.error,
+    link.authError,
+    link.authFailureUrl,
+    link.activeChannel,
+    link.call,
+    link.callBinary,
+    link.supportsBinary,
+    link.refresh,
+    link.reconnectNow,
+    link.onChannelsMutated,
+    link.hello,
+    link.onFeed,
+    computer,
+  ])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 

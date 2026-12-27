@@ -161,7 +161,15 @@ test('the team link switches to a lower-revision computer and rolls back a rejec
 
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (specifier === 'react' || specifier === 'react-native' || specifier === '../connection.ts' || specifier === './gate' || specifier === '../ui/i18n.ts') {
+      if (
+        specifier === 'react'
+        || specifier === 'react-native'
+        || specifier === '../connection.ts'
+        || specifier === '../store.ts'
+        || specifier === './gate'
+        || specifier === './network-state'
+        || specifier === '../ui/i18n.ts'
+      ) {
         return { url: `mock:${specifier}`, shortCircuit: true }
       }
       return nextResolve(specifier, context)
@@ -196,6 +204,27 @@ test('the team link switches to a lower-revision computer and rolls back a rejec
       }
       if (url === 'mock:./gate') {
         return { format: 'module', shortCircuit: true, source: `export const ensureUnlock = async () => {}` }
+      }
+      if (url === 'mock:./network-state') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const getNetworkSnapshot = async () => ({ known: false, online: true, hasWifi: false, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 0 })
+            export const onNetworkChange = () => () => {}
+          `,
+        }
+      }
+      if (url === 'mock:../store.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const mergeAndSaveHostChannels = async () => undefined
+            export const recordChannelAttempt = async () => undefined
+            export const recordLastGoodChannel = async () => undefined
+          `,
+        }
       }
       if (url === 'mock:../ui/i18n.ts') {
         return { format: 'module', shortCircuit: true, source: `export const t = (s) => s` }

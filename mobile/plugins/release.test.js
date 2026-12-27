@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict')
-const { existsSync, readFileSync } = require('node:fs')
+const { existsSync, mkdtempSync, readFileSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { test } = require('node:test')
 const { applyArchs, sign } = require('./android-release-signing.js')
-const { patchAppBuildGradle, patchMainApplication, patchManifest, REQUIRED_PERMISSIONS, KOTLIN_FILES, KOTLIN_TEST_FILES } = require('./android-native.js')
+const androidNativePlugin = require('./android-native.js')
+const { patchAppBuildGradle, patchMainApplication, patchManifest, REQUIRED_PERMISSIONS, KOTLIN_FILES, KOTLIN_TEST_FILES } = androidNativePlugin
 const appConfig = require('../app.config.js')
 const { versionCode } = appConfig
 
@@ -164,13 +166,64 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   assert.equal(again.manifest.application[0].service.length, 2)
   assert.equal(again.manifest.application[0].receiver.length, 2)
   assert.equal(again.manifest.queries[0].intent.length, queryIntents.length)
-  assert.ok(KOTLIN_FILES.length >= 16)
+  assert.ok(KOTLIN_FILES.length >= 17)
   assert.ok(KOTLIN_FILES.includes('DsBotRelaySockets.kt'))
+  assert.ok(KOTLIN_FILES.includes('DsBotNetworkModule.kt'))
   assert.ok(KOTLIN_FILES.includes('DsBotLiveActivity.kt'))
   assert.ok(KOTLIN_FILES.includes('DsBotLiveContent.kt'))
   assert.ok(KOTLIN_FILES.includes('DsBotVendorInfo.kt'))
   assert.ok(KOTLIN_FILES.includes('DsBotXiaomiFocus.kt'))
+  assert.ok(REQUIRED_PERMISSIONS.includes('android.permission.ACCESS_NETWORK_STATE'))
   assert.ok(REQUIRED_PERMISSIONS.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'))
+})
+
+test('android-native plugin copies and wires DsBotNetworkModule with invalidate() cleanup and no location/SSID access', async () => {
+  assert.ok(KOTLIN_FILES.includes('DsBotNetworkModule.kt'))
+  const netModPath = join(__dirname, 'android-native', 'DsBotNetworkModule.kt')
+  assert.equal(existsSync(netModPath), true, 'DsBotNetworkModule.kt must exist')
+  const netMod = readFileSync(netModPath, 'utf8')
+  assert.match(netMod, /const val NAME = "DsBotNetwork"/)
+  assert.match(netMod, /const val EVENT_NETWORK_CHANGED = "DsBotNetworkChanged"/)
+  assert.match(netMod, /registerDefaultNetworkCallback\(/)
+  assert.match(netMod, /override fun invalidate\(\)[\s\S]*unregisterCallbackLocked\(\)/)
+  assert.match(netMod, /unregisterNetworkCallback\(/)
+  assert.match(netMod, /putInt\("generation", gen\)/)
+  const netModCode = netMod.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, '')
+  assert.doesNotMatch(netModCode, /ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|WifiManager|connectionInfo|ssid/i)
+
+  const pkg = readFileSync(join(__dirname, 'android-native', 'DsBotAndroidPackage.kt'), 'utf8')
+  assert.match(pkg, /DsBotNetworkModule\.NAME -> DsBotNetworkModule\(reactContext\)/)
+  assert.match(pkg, /DsBotNetworkModule::class\.java\.name/)
+
+  // Verify no location permission is ever added to manifest.
+  assert.equal(REQUIRED_PERMISSIONS.some(p => /LOCATION/.test(p)), false)
+  assert.ok(REQUIRED_PERMISSIONS.includes('android.permission.ACCESS_NETWORK_STATE'))
+
+  // Execute the plugin's real dangerous mod against a temp directory to verify DsBotNetworkModule.kt is copied.
+  const tempRoot = mkdtempSync(join(tmpdir(), 'dsbot-android-native-'))
+  try {
+    const configured = androidNativePlugin({ name: 'test', slug: 'test' })
+    const dangerous = configured?.mods?.android?.dangerous
+    assert.equal(typeof dangerous, 'function', 'expected android dangerous mod on plugin')
+    await dangerous({ modRequest: { platformProjectRoot: tempRoot }, modResults: {} })
+    const copiedPath = join(
+      tempRoot,
+      'app',
+      'src',
+      'main',
+      'java',
+      'io',
+      'github',
+      'fei2411',
+      'dsbot',
+      'system',
+      'DsBotNetworkModule.kt',
+    )
+    assert.equal(existsSync(copiedPath), true, 'DsBotNetworkModule.kt must be copied into Android project')
+    assert.equal(readFileSync(copiedPath, 'utf8'), netMod)
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
 })
 
 test('android-native plugin patches app/build.gradle for JUnit JVM tests idempotently alongside release signing', () => {

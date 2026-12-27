@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
+import { AggregateDialError, type ChannelEndpointDescriptor } from '../../../link/src/index.ts'
 import type { TeamState } from '../connection.ts'
 import { pendingCountOf } from '../nav/pending.ts'
 import { createStreamingStore } from '../screens/chat/streaming-store.ts'
@@ -18,7 +19,15 @@ let resumeConnectMs = 4_000
 before(async () => {
   hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (specifier === 'react' || specifier === 'react-native' || specifier === '../connection.ts' || specifier === './gate' || specifier === '../ui/i18n.ts') {
+      if (
+        specifier === 'react'
+        || specifier === 'react-native'
+        || specifier === '../connection.ts'
+        || specifier === '../store.ts'
+        || specifier === './gate'
+        || specifier === './network-state'
+        || specifier === '../ui/i18n.ts'
+      ) {
         return { url: `mock:${specifier}`, shortCircuit: true }
       }
       return nextResolve(specifier, context)
@@ -58,8 +67,29 @@ before(async () => {
           `,
         }
       }
+      if (url === 'mock:../store.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const mergeAndSaveHostChannels = (...args) => globalThis.__syncTestHooks.mergeAndSaveHostChannels?.(...args) ?? Promise.resolve(undefined)
+            export const recordChannelAttempt = (...args) => globalThis.__syncTestHooks.recordChannelAttempt?.(...args) ?? Promise.resolve(undefined)
+            export const recordLastGoodChannel = (...args) => globalThis.__syncTestHooks.recordLastGoodChannel?.(...args) ?? Promise.resolve(undefined)
+          `,
+        }
+      }
       if (url === 'mock:./gate') {
         return { format: 'module', shortCircuit: true, source: `export const ensureUnlock = async () => {}` }
+      }
+      if (url === 'mock:./network-state') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const getNetworkSnapshot = async () => ({ known: false, online: true, hasWifi: false, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 0 })
+            export const onNetworkChange = (fn) => globalThis.__syncTestHooks.addNetworkListener?.(fn) ?? (() => {})
+          `,
+        }
       }
       if (url === 'mock:../ui/i18n.ts') {
         return { format: 'module', shortCircuit: true, source: `export const t = (s) => s` }
@@ -92,8 +122,10 @@ function mountUseTeamLink(options: {
   onNoticesCall?: (payload: any) => Promise<any>
   onRawCallBot?: (endpoint: string, payload: unknown) => Promise<unknown>
   onOpen?: (attempt: number, signal?: AbortSignal, args?: unknown[]) => void | Promise<void>
+  openChannel?: ChannelEndpointDescriptor | ((attempt: number) => ChannelEndpointDescriptor | undefined)
   onClose?: () => void
   onProbe?: (timeoutMs?: number) => void
+  onMergeChannels?: (hostDeviceId: string, channels: unknown[], version?: number) => Promise<any> | any
   linkHooks?: any
 }) {
   let states: any[] = []
@@ -109,12 +141,32 @@ function mountUseTeamLink(options: {
   let closeListener: (() => void) | undefined
   let activeClientMock: { closeReason?: Error } | undefined
   let appStateListener: ((status: string) => void) | undefined
+  const networkListeners = new Set<(snapshot: any) => void>()
   let opens = 0
   const openArgs: unknown[][] = []
+  const mergedChannelCalls: { hostDeviceId: string; channels: unknown[]; version?: number }[] = []
+  const recordedAttempts: { hostDeviceId: string; channelId: string; attempt: any }[] = []
+  const recordedLastGood: { hostDeviceId: string; channelId: string }[] = []
 
   ;(globalThis as any).__syncTestHooks = {
     platform: options.platform ?? 'ios',
     setAppStateListener(fn: (status: string) => void) { appStateListener = fn },
+    addNetworkListener(fn: (snapshot: any) => void) {
+      networkListeners.add(fn)
+      return () => networkListeners.delete(fn)
+    },
+    mergeAndSaveHostChannels: async (hostDeviceId: string, channels: unknown[], version?: number) => {
+      mergedChannelCalls.push({ hostDeviceId, channels, version })
+      return options.onMergeChannels ? await options.onMergeChannels(hostDeviceId, channels, version) : undefined
+    },
+    recordChannelAttempt: async (hostDeviceId: string, channelId: string, attempt: any) => {
+      recordedAttempts.push({ hostDeviceId, channelId, attempt })
+      return undefined
+    },
+    recordLastGoodChannel: async (hostDeviceId: string, channelId: string) => {
+      recordedLastGood.push({ hostDeviceId, channelId })
+      return undefined
+    },
     useState(init: unknown) {
       const idx = cursor++
       if (!(idx in states)) states[idx] = typeof init === 'function' ? (init as () => unknown)() : init
@@ -149,7 +201,7 @@ function mountUseTeamLink(options: {
     openLink: async (...args: unknown[]) => {
       opens += 1
       openArgs.push(args)
-      const openOpts = args[3] as { signal?: AbortSignal; handshakeTimeoutMs?: number } | undefined
+      const openOpts = args[3] as { signal?: AbortSignal; profile?: string; cooldowns?: Map<string, number> } | undefined
       await options.onOpen?.(opens, openOpts?.signal, args)
       const clientMock = {
         closeReason: undefined as Error | undefined,
@@ -159,6 +211,15 @@ function mountUseTeamLink(options: {
         probe(timeoutMs?: number) { options.onProbe?.(timeoutMs) },
       }
       activeClientMock = clientMock
+      const channel = typeof options.openChannel === 'function' ? options.openChannel(opens) : options.openChannel
+      if (channel !== undefined) {
+        return {
+          client: clientMock,
+          channel,
+          attempts: [{ channelId: channel.id, type: channel.type, driver: channel.driver, outcome: 'connected', durationMs: 12 }],
+          elapsedMs: 12,
+        }
+      }
       return clientMock
     },
     callBot: async (_client: unknown, endpoint: string, payload: unknown) => {
@@ -196,7 +257,11 @@ function mountUseTeamLink(options: {
       closeListener?.()
     },
     appState: (s: string) => appStateListener?.(s),
+    emitNetwork: (snapshot: any) => { for (const fn of [...networkListeners]) fn(snapshot) },
     openArgs,
+    mergedChannelCalls,
+    recordedAttempts,
+    recordedLastGood,
     cleanup: () => { for (const effect of effects) effect?.cleanup?.() },
   }
 }
@@ -1722,17 +1787,17 @@ test('useTeamLink does not redial after NOT_PAIRED even when cloud auth changed 
   assert.equal(opens, 1, 'an unpaired phone must not redial even when cloud auth changed mid-dial')
 })
 
-test('useTeamLink leaves the opening dial unbounded, bounds the dial after waking, and retries a stalled bounded dial at once', async (t) => {
+test('useTeamLink leaves the opening dial on foreground profile, uses resume profile after waking, and retries a stalled resume dial at once', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
 
-  const budgetOf = (args: unknown[] | undefined) => (args?.[3] as { handshakeTimeoutMs?: number } | undefined)?.handshakeTimeoutMs
+  const profileOf = (args: unknown[] | undefined) => (args?.[3] as { profile?: string } | undefined)?.profile
   let opens = 0
   const h = mountUseTeamLink({
     async onOpen(attempt, _signal, args) {
       opens = attempt
-      // The dial right after waking is the one that stalls on a phone whose network is not
-      // back yet: without a bound it would hold the screen for the transports' 10 s timeout.
-      if (attempt === 2 && budgetOf(args) !== undefined) throw Object.assign(new Error('relay handshake timed out'), { code: 'SERVER_UNREACHABLE' })
+      // The dial right after waking is bounded by the 'resume' profile: if it stalls while
+      // the network is still coming back, useTeamLink retries at once with 'foreground'.
+      if (attempt === 2 && profileOf(args) === 'resume') throw Object.assign(new Error('relay handshake timed out'), { code: 'SERVER_UNREACHABLE' })
     },
     async onStateCall() {
       return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} }
@@ -1742,31 +1807,30 @@ test('useTeamLink leaves the opening dial unbounded, bounds the dial after wakin
   h.render()
   await flushAsync()
 
-  // Opening the app keeps the transports' default budget.
+  // Opening the app uses the full foreground profile.
   assert.equal(opens, 1)
-  assert.equal(budgetOf(h.openArgs[0]), undefined)
+  assert.equal(profileOf(h.openArgs[0]), 'foreground')
   assert.ok(resumeConnectMs < 10_000)
 
-  // Background past the grace window, then come back: the dial is bounded again.
+  // Background past the grace window, then come back: the dial uses the bounded 'resume' profile.
   h.appState('background')
   t.mock.timers.tick(bgDisconnectMs)
   h.appState('active')
   await flushAsync()
   t.mock.timers.tick(0)
   await flushAsync()
-  assert.equal(budgetOf(h.openArgs[1]), resumeConnectMs, 'the dial after waking is bounded')
+  assert.equal(profileOf(h.openArgs[1]), 'resume', 'the dial after waking uses the bounded resume profile')
 
-  // That bounded dial gave up early, so the retry starts at once with the normal budget
-  // instead of waiting for a backoff timer.
+  // That resume dial gave up early, so the retry starts at once with the full foreground profile.
   assert.equal(opens, 3)
-  assert.equal(budgetOf(h.openArgs[2]), undefined)
+  assert.equal(profileOf(h.openArgs[2]), 'foreground')
   assert.equal(h.render().online, true)
 })
 
 test('useTeamLink starts no second dial when the app wakes while the instant retry is in flight', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
 
-  const budgetOf = (args: unknown[] | undefined) => (args?.[3] as { handshakeTimeoutMs?: number } | undefined)?.handshakeTimeoutMs
+  const profileOf = (args: unknown[] | undefined) => (args?.[3] as { profile?: string } | undefined)?.profile
   let opens = 0
   let releaseRetry: (() => void) | undefined
   const h = mountUseTeamLink({
@@ -1788,15 +1852,15 @@ test('useTeamLink starts no second dial when the app wakes while the instant ret
   h.appState('background')
   t.mock.timers.tick(bgDisconnectMs)
   h.appState('active')
-  // Let the bounded dial fail and its zero-delay retry reach the pending attempt.
+  // Let the resume dial fail and its zero-delay retry reach the pending attempt.
   await flushAsync()
   t.mock.timers.tick(0)
   await flushAsync()
   assert.ok(releaseRetry, 'expected instant retry to be pending')
-  assert.equal(opens, 3, 'the bounded dial failed and the full-budget retry started')
+  assert.equal(opens, 3, 'the resume dial failed and the full foreground retry started')
 
-  // The retry keeps the full budget even though the wake armed one for the next dial.
-  assert.equal(budgetOf(h.openArgs[2]), undefined, 'the instant retry must not inherit the wake bound')
+  // The retry keeps the full foreground profile even though the wake armed resume for the prior dial.
+  assert.equal(profileOf(h.openArgs[2]), 'foreground', 'the instant retry must not inherit the resume profile')
 
   // The user flips away and back while that retry is still dialing.
   h.appState('active')
@@ -1809,15 +1873,15 @@ test('useTeamLink starts no second dial when the app wakes while the instant ret
   assert.equal(h.render().online, true)
 })
 
-test('useTeamLink does not retry a bounded dial that failed because the account is signed out', async (t) => {
+test('useTeamLink does not retry a resume dial that failed because the account is signed out', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
 
   let opens = 0
-  const budgetOf = (args: unknown[] | undefined) => (args?.[3] as { handshakeTimeoutMs?: number } | undefined)?.handshakeTimeoutMs
+  const profileOf = (args: unknown[] | undefined) => (args?.[3] as { profile?: string } | undefined)?.profile
   const h = mountUseTeamLink({
     async onOpen(attempt, _signal, args) {
       opens = attempt
-      if (budgetOf(args) !== undefined) throw Object.assign(new Error('the account sign-in expired'), { code: 'ACCOUNT_AUTH_EXPIRED' })
+      if (profileOf(args) === 'resume') throw Object.assign(new Error('the account sign-in expired'), { code: 'ACCOUNT_AUTH_EXPIRED' })
     },
     async onStateCall() {
       return { revision: 1, liveKey: 'ok', bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }], questions: {} }
@@ -2215,4 +2279,183 @@ test('rapid Host A -> Host B -> Host A switch does not let stale Host A finally(
   pendingHostAFetches[1]({ ref: 'ref-aba', image: 'fresh-img-from-second-visit' })
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal((h.render(hostA).team as TeamState).bots[0].avatar?.image, 'fresh-img-from-second-visit')
+})
+
+test('useTeamLink only sets configBlocked when AggregateDialError.allConfigBlocked is true, and reconnectNow()/onChannelsMutated() clears configBlocked + cooldowns', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  // 1. Mixed failure (one channel TLS-blocked, another HOST_OFFLINE => allConfigBlocked: false) keeps retrying.
+  let attempt = 0
+  const hMixed = mountUseTeamLink({
+    async onOpen(n) {
+      attempt = n
+      if (n === 1) {
+        throw new AggregateDialError(
+          'ALL_CHANNELS_FAILED',
+          'All configured channels failed (HOST_OFFLINE).',
+          [
+            { channelId: 'bad-ws', type: 'builtin:custom-relay', driver: 'ws-link', outcome: 'failed', code: 'ANDROID_RELAY_TLS_REQUIRED', durationMs: 0 },
+            { channelId: 'official', type: 'builtin:official-relay', driver: 'ws-link', outcome: 'failed', code: 'HOST_OFFLINE', durationMs: 50 },
+          ],
+          { allConfigBlocked: false, lastFailureCode: 'HOST_OFFLINE' },
+        )
+      }
+    },
+    async onStateCall() { return { revision: 1, bots: [] } as TeamState },
+  })
+  t.after(hMixed.cleanup)
+  hMixed.render()
+  await flushAsync()
+  assert.equal(attempt, 1)
+  t.mock.timers.tick(2_000)
+  await flushAsync()
+  assert.equal(attempt, 2, 'partial config-blocked failure must continue retrying')
+  assert.equal(hMixed.render().online, true)
+
+  // 2. allConfigBlocked: true pauses automatic retries, while reconnectNow() clears configBlocked + cooldowns and redials.
+  let blockedAttempts = 0
+  const seenCooldownSizes: number[] = []
+  const hBlocked = mountUseTeamLink({
+    async onOpen(n, _sig, args) {
+      blockedAttempts = n
+      const cooldowns = (args?.[3] as { cooldowns?: Map<string, number> } | undefined)?.cooldowns
+      seenCooldownSizes.push(cooldowns?.size ?? 0)
+      if (n === 1) {
+        throw new AggregateDialError(
+          'ANDROID_RELAY_TLS_REQUIRED',
+          'TLS required',
+          [
+            { channelId: 'rl-ch', type: 'builtin:official-relay', driver: 'ws-link', outcome: 'failed', code: 'RATE_LIMITED', durationMs: 10 },
+            { channelId: 'bad-ws', type: 'builtin:custom-relay', driver: 'ws-link', outcome: 'failed', code: 'ANDROID_RELAY_TLS_REQUIRED', durationMs: 0 },
+          ],
+          { allConfigBlocked: true },
+        )
+      }
+    },
+    async onStateCall() { return { revision: 1, bots: [] } as TeamState },
+  })
+  t.after(hBlocked.cleanup)
+  hBlocked.render()
+  await flushAsync()
+  t.mock.timers.tick(60_000)
+  await flushAsync()
+  assert.equal(blockedAttempts, 1, 'allConfigBlocked must stop automatic retries')
+
+  // Calling reconnectNow() clears configBlocked and per-channel cooldowns and immediately dials again.
+  hBlocked.render().reconnectNow()
+  await flushAsync()
+  assert.equal(blockedAttempts, 2, 'reconnectNow() must reset configBlocked and trigger a fresh dial')
+  assert.equal(seenCooldownSizes[1], 0, 'reconnectNow() must clear per-channel cooldowns')
+  assert.equal(hBlocked.render().online, true)
+
+  // 3. onChannelsMutated() also unblocks configBlocked without requiring a reconnect flag when currently disconnected.
+  let mutatedAttempts = 0
+  const hMutated = mountUseTeamLink({
+    async onOpen(n) {
+      mutatedAttempts = n
+      if (n === 1) {
+        throw new AggregateDialError('ANDROID_RELAY_TLS_REQUIRED', 'TLS required', [], { allConfigBlocked: true })
+      }
+    },
+    async onStateCall() { return { revision: 1, bots: [] } as TeamState },
+  })
+  t.after(hMutated.cleanup)
+  hMutated.render()
+  await flushAsync()
+  assert.equal(mutatedAttempts, 1)
+  hMutated.render().onChannelsMutated({ server: 'wss://fixed.example/v1/link', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC' })
+  await flushAsync()
+  assert.equal(mutatedAttempts, 2, 'onChannelsMutated() must reset configBlocked and redial')
+  assert.equal((hMutated.openArgs[1]?.[0] as { server: string }).server, 'wss://fixed.example/v1/link')
+})
+
+test('useTeamLink reacts to onNetworkChange, syncs link-channels without disrupting session, and ignores computer.server changes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const probes: number[] = []
+  let closes = 0
+  let opens = 0
+  const lanChannel: ChannelEndpointDescriptor = {
+    id: 'direct-lan',
+    type: 'builtin:direct-lan',
+    label: 'LAN',
+    priority: 10,
+    enabled: true,
+    driver: 'ws-link',
+    scope: 'lan',
+    dial: { driver: 'ws-link', url: 'ws://192.168.1.42:8789/v1/link' },
+  }
+  const loopbackChannel: ChannelEndpointDescriptor = {
+    id: 'adb-usb',
+    type: 'local:loopback',
+    label: 'ADB',
+    priority: 5,
+    enabled: true,
+    driver: 'ws-link',
+    scope: 'loopback',
+    dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' },
+  }
+
+  const h = mountUseTeamLink({
+    platform: 'android',
+    openChannel: attempt => (attempt === 2 ? lanChannel : loopbackChannel),
+    async onOpen(n) {
+      opens = n
+      if (n === 1) throw Object.assign(new Error('offline'), { code: 'SERVER_UNREACHABLE' })
+    },
+    onClose() { closes += 1 },
+    onProbe(ms) { probes.push(ms ?? -1) },
+    async onHelloCall() {
+      return { api: 1, capabilities: ['link-channels'], boot: 'boot-1', seq: 0 }
+    },
+    async onRawCallBot(endpoint) {
+      if (endpoint === 'link-channels') {
+        return { version: 4, channels: [lanChannel] }
+      }
+      return {}
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [] } as TeamState
+    },
+  })
+  t.after(h.cleanup)
+
+  // Initial dial fails and waits on 2s reconnect timer.
+  h.render({ server: 'wss://old.example/v1/link', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC' })
+  await flushAsync()
+  assert.equal(opens, 1)
+
+  // Network comes online: immediately wakes reconnect timer without waiting 2s!
+  h.emitNetwork({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 1 })
+  await flushAsync()
+  assert.equal(opens, 2, 'online network event must immediately wake reconnect timer')
+  assert.equal(h.render().online, true)
+  assert.equal(h.render().activeChannel?.id, 'direct-lan')
+  assert.equal(h.mergedChannelCalls.length, 1, 'hello with link-channels capability must sync host channels')
+  assert.equal(h.mergedChannelCalls[0]?.version, 4)
+  assert.deepEqual(h.recordedLastGood, [{ hostDeviceId: 'h1', channelId: 'direct-lan' }])
+
+  // Live link-channels feed event merges new host channels without closing the live socket.
+  h.emit('link-channels', { version: 5, channels: [lanChannel] })
+  await flushAsync()
+  assert.equal(h.mergedChannelCalls.length, 2)
+  assert.equal(h.mergedChannelCalls[1]?.version, 5)
+  assert.equal(closes, 0)
+
+  // Re-rendering with an updated computer.server (e.g. after channel sync) must NOT tear down the live session.
+  h.render({ server: 'ws://192.168.1.42:8789/v1/link', hostDeviceId: 'h1', hostKey: 'k1', name: 'PC' })
+  await flushAsync()
+  assert.equal(closes, 0, 'computer.server change must not disrupt an active session')
+  assert.equal(opens, 2)
+
+  // Going offline on a network-bound channel (scope='lan') triggers client.probe(3_000).
+  h.emitNetwork({ known: true, online: false, hasWifi: false, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 2 })
+  assert.deepEqual(probes, [3_000], 'offline event on network-bound channel must probe(3_000)')
+
+  // Switch to a loopback channel via reconnectNow: offline event must NOT probe loopback.
+  h.render().reconnectNow()
+  await flushAsync()
+  assert.equal(opens, 3)
+  assert.equal(h.render().activeChannel?.scope, 'loopback')
+  h.emitNetwork({ known: true, online: false, hasWifi: false, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 3 })
+  assert.deepEqual(probes, [3_000], 'offline event must not probe loopback channel')
 })

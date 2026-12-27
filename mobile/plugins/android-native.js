@@ -21,6 +21,7 @@ const KOTLIN_FILES = [
   'DsBotLiveActivity.kt',
   'DsBotLiveContent.kt',
   'DsBotMediaModule.kt',
+  'DsBotNetworkModule.kt',
   'DsBotNotificationsModule.kt',
   'DsBotNotifyHelper.kt',
   'DsBotRelaySockets.kt',
@@ -39,6 +40,7 @@ const KOTLIN_TEST_FILES = [
 ]
 
 const REQUIRED_PERMISSIONS = [
+  'android.permission.ACCESS_NETWORK_STATE',
   'android.permission.REQUEST_INSTALL_PACKAGES',
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING',

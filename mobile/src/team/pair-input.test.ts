@@ -72,3 +72,27 @@ test('invalid pairing input has friendly English and Chinese copy', context => {
     assert.throws(() => parsePairingInput('invalid pasted text'), error => error instanceof Error && t(error.message) === expected)
   }
 })
+
+test('phone pairing input accepts v=1+alt and v=2 multi-channel offers while web pairing rejects them', () => {
+  const v1AltOffer = {
+    ...offer,
+    alt: ['ws://192.168.1.42:8789/v1/link', 'wss://mac.tailnet.ts.net:8443/v1/link'],
+  }
+  const v1AltUri = pairingUri(v1AltOffer)
+  assert.deepEqual(parsePhonePairingInput(v1AltUri), v1AltOffer)
+  assert.throws(() => parseWebPairingInput(v1AltUri), /phone app's code/)
+
+  const v2Offer = {
+    server: '',
+    channels: [
+      { id: 'ble-1', driver: 'ble-gatt', scope: 'local-radio' as const, dial: { driver: 'ble-gatt', params: { service: 'dsbot' } } },
+    ],
+    hostKey: keys.publicKey,
+    hostDeviceId: deviceIdFor(keys.publicKey),
+    code: 'one-time',
+    name: 'Studio Mac',
+  }
+  const v2Uri = pairingUri(v2Offer)
+  assert.deepEqual(parsePhonePairingInput(v2Uri), v2Offer)
+  assert.throws(() => parseWebPairingInput(v2Uri), /phone app's code/)
+})

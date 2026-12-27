@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform } from 'react-native'
-import type { RpcClient } from '../../../link/src/index.ts'
+import {
+  AggregateDialError,
+  classifyDialError,
+  type ChannelAttemptRecord,
+  type ChannelEndpointDescriptor,
+  type DialProfile,
+  type DialResult,
+  type RpcClient,
+} from '../../../link/src/index.ts'
 import { isRelayCapacityError, RELAY_ERROR_MESSAGES, relayCapacityCode } from '../../../link/src/errors.ts'
 import { callBot, callBotBinary, callBotState, openLink, type TeamState } from '../connection.ts'
 import { isAccountAuthError } from './cloud-auth-core.ts'
 import { probeDocumentStaging } from './document-staging.ts'
 import { ensureUnlock } from './gate'
+import { onNetworkChange } from './network-state'
 import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
 import { OPTIMISTIC, optimistic, withWrites, type Write } from './optimistic.ts'
 import { createPhotoCache, fillTeamPhotos } from './photos.ts'
@@ -13,7 +22,13 @@ import { mergeTeamState } from './mark-state.ts'
 import { acquireTransferHold, hasActiveTransferHolds, onTransferHoldsIdle } from './transfer-hold.ts'
 import { clearAllImageCaches } from './image-cache.ts'
 import { t } from '../ui/i18n.ts'
-import type { PhoneIdentity, SavedComputer } from '../store.ts'
+import {
+  mergeAndSaveHostChannels,
+  recordChannelAttempt,
+  recordLastGoodChannel,
+  type PhoneIdentity,
+  type SavedComputer,
+} from '../store.ts'
 
 // Feed events keep the app live; the poll only stays as a foreground fallback.
 const POLL_MS = 15_000
@@ -28,10 +43,11 @@ export const BACKGROUND_DISCONNECT_MS = 60_000
 // generous enough to survive 5G cellular radio wakeups and VPN/cross-region relay RTT.
 export const FOREGROUND_PROBE_MS = 8_000
 // The dial right after the app comes back to the foreground can stall while Android brings the
-// process and its network back. The transports would charge such a dial their full 10 s
-// handshake budget, which is exactly the wait people see when they switch back to the app, so
-// that attempt is bounded and a stalled one is retried at once with the normal budget.
-export const RESUME_CONNECT_MS = 4_000
+// process and its network back. Dialing with the bounded 'resume' profile (6 s total) caps the
+// wait users see on return, and a stalled attempt retries immediately with the full 'foreground' profile.
+export const RESUME_CONNECT_MS = 6_000
+const NETWORK_OFFLINE_PROBE_MS = 3_000
+const CHANNEL_COOLDOWN_CODES = new Set(['RATE_LIMITED', 'SERVER_FULL', 'HOST_BUSY', 'SLOW_CONSUMER'])
 // Writes that settle pending items without always bumping state.revision.
 const PENDING_MUTATING = new Set([
   'approval-answer',
@@ -86,11 +102,59 @@ export interface TeamLinkHooks {
 
 export function rejected(error: unknown): boolean {
   const code = (error as { code?: unknown })?.code
-  return code === 'NOT_PAIRED' || code === 'PAIRING_REJECTED'
+  return code === 'NOT_PAIRED' || code === 'PAIRING_REJECTED' || code === 'DEVICE_REVOKED'
 }
 
 export function nonRetryableConfigError(error: unknown): boolean {
+  if (error instanceof AggregateDialError) return error.allConfigBlocked
   return (error as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED'
+}
+
+export function isTerminalDialError(error: unknown): boolean {
+  return classifyDialError(error, false).action === 'TerminalAll'
+}
+
+function recordAttemptsAndCooldowns(
+  hostDeviceId: string,
+  attempts: readonly ChannelAttemptRecord[],
+  cooldowns: Map<string, number>,
+): void {
+  const now = Date.now()
+  for (const attempt of attempts) {
+    if (attempt.outcome === 'connected') {
+      cooldowns.delete(attempt.channelId)
+      void recordChannelAttempt(hostDeviceId, attempt.channelId, {
+        at: now,
+        ok: true,
+        rttMs: attempt.durationMs,
+      }).catch(() => {})
+    } else if (attempt.outcome === 'failed' || attempt.outcome === 'terminal') {
+      if (attempt.code !== undefined && CHANNEL_COOLDOWN_CODES.has(attempt.code)) {
+        cooldowns.set(attempt.channelId, now + RATE_LIMIT_RETRY_MS)
+      }
+      void recordChannelAttempt(hostDeviceId, attempt.channelId, {
+        at: now,
+        ok: false,
+        code: attempt.code,
+        rttMs: attempt.durationMs,
+      }).catch(() => {})
+    }
+  }
+}
+
+function unwrapDialResult(raw: DialResult | RpcClient): {
+  client: RpcClient
+  channel: ChannelEndpointDescriptor | null
+  attempts: readonly ChannelAttemptRecord[]
+} {
+  if (raw && typeof raw === 'object' && 'client' in raw && raw.client !== undefined) {
+    return {
+      client: raw.client,
+      channel: raw.channel ?? null,
+      attempts: Array.isArray(raw.attempts) ? raw.attempts : [],
+    }
+  }
+  return { client: raw as RpcClient, channel: null, attempts: [] }
 }
 
 export function isCapacityError(error: unknown): boolean {
@@ -127,8 +191,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const [supportsBinary, setSupportsBinary] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
+  const [authFailureUrl, setAuthFailureUrl] = useState<string | null>(null)
+  const [activeChannel, setActiveChannel] = useState<ChannelEndpointDescriptor | null>(null)
   const [hello, setHello] = useState<Hello | null>(null)
   const clientRef = useRef<RpcClient | undefined>(undefined)
+  const activeChannelRef = useRef<ChannelEndpointDescriptor | null>(null)
+  const cooldownsRef = useRef<Map<string, number>>(new Map())
+  const reconnectRef = useRef<() => void>(() => {})
+  const channelsMutatedRef = useRef<(updatedComputer?: SavedComputer, options?: { reconnect?: boolean }) => void>(() => {})
   // The newest revision the phone has taken. It only goes up for one computer.
   const revision = useRef<number>(-1)
   // Set when the phone may show a guess the computer never took (a refused write, or
@@ -161,6 +231,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     syncPhotoCacheHost(computer.hostDeviceId)
     void clientRef.current?.close()
     clientRef.current = undefined
+    activeChannelRef.current = null
+    cooldownsRef.current.clear()
     revision.current = -1
     forceFull.current = false
     forceFullGen.current += 1
@@ -178,6 +250,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setSupportsBinary(false)
     setError(null)
     setAuthError(null)
+    setAuthFailureUrl(null)
+    setActiveChannel(null)
     setHello(null)
   }
   const onFeed = useCallback((handler: FeedHandler) => {
@@ -400,7 +474,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     let hadLink = false
     let failStreak = 0
     // Set for the dial after the app comes back to the foreground; cleared once used.
-    let resumeBudget: number | undefined
+    let useResumeProfile = false
     let bgDisconnectPending = false
     let bgDisconnected = false
     let appStatus: string = AppState.currentState ?? 'active'
@@ -418,6 +492,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     readOnly.current = false
     liveKey.current = undefined
     modelsKey.current = undefined
+    activeChannelRef.current = null
+    cooldownsRef.current.clear()
     syncPhotoCacheHost(computer.hostDeviceId)
     clearAllImageCaches()
     const noticeCursor = createNoticeCursor()
@@ -427,6 +503,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setSupportsBinary(false)
     setError(null)
     setAuthError(null)
+    setAuthFailureUrl(null)
+    setActiveChannel(null)
     setHello(null)
     // One pending timer: every feed event polls, and each poll would otherwise start another loop.
     const later = (run: () => void, ms: number) => { clearTimeout(timer); if (!stopped) timer = setTimeout(run, ms) }
@@ -479,6 +557,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
       bgDisconnected = true
       activeClient = undefined
+      activeChannelRef.current = null
+      setActiveChannel(null)
       detach(client)
       setOnline(false)
       setLinked(false)
@@ -517,6 +597,21 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     }
     pollRef.current = () => void poll()
+    const applyHostChannelSync = (snapshot: unknown) => {
+      if (stopped || Platform.OS === 'web' || computerRef.current.device === 'browser') return
+      if (typeof snapshot !== 'object' || snapshot === null) return
+      const typed = snapshot as { version?: unknown; channels?: unknown }
+      if (!Array.isArray(typed.channels)) return
+      const hostId = computerRef.current.hostDeviceId
+      const version = typeof typed.version === 'number' ? typed.version : undefined
+      void mergeAndSaveHostChannels(hostId, typed.channels, version)
+        .then(updated => {
+          if (!stopped && updated !== undefined && computerRef.current.hostDeviceId === hostId) {
+            computerRef.current = updated
+          }
+        })
+        .catch(() => {})
+    }
     const connect = async () => {
       if (stopped || clientRef.current !== undefined) return
       if (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true) return
@@ -530,19 +625,25 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       pendingReconnect = false
       connecting = true
       hooksRef.current?.onDialState?.(true)
-      const budget = resumeBudget
-      resumeBudget = undefined
+      const dialProfile: DialProfile = useResumeProfile ? 'resume' : 'foreground'
+      useResumeProfile = false
       const myAttempt = ++connectAttempt
       const controller = new AbortController()
       dialAbort = controller
       const superseded = () => stopped || myAttempt !== connectAttempt
+      const dialHostId = computerRef.current.hostDeviceId
       let client: RpcClient | undefined
       let notifiedConnected = false
       try {
-        client = await openLink(computerRef.current, identityRef.current, undefined, {
+        const opened = unwrapDialResult(await openLink(computerRef.current, identityRef.current, undefined, {
+          profile: dialProfile,
           signal: controller.signal,
-          ...(budget === undefined ? {} : { handshakeTimeoutMs: budget }),
-        })
+          cooldowns: cooldownsRef.current,
+        }))
+        client = opened.client
+        if (opened.attempts.length > 0) {
+          recordAttemptsAndCooldowns(dialHostId, opened.attempts, cooldownsRef.current)
+        }
         if (dialAbort === controller) dialAbort = undefined
         if (superseded() || (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true)) {
           void client.close()
@@ -550,6 +651,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         activeClient = client
         clientRef.current = client
+        activeChannelRef.current = opened.channel
+        setActiveChannel(opened.channel)
+        if (opened.channel !== null) {
+          void recordLastGoodChannel(dialHostId, opened.channel.id).catch(() => {})
+        }
         setLinked(true)
         setSupportsBinary(typeof client.supportsBinary === 'function' ? client.supportsBinary() : false)
 
@@ -587,6 +693,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           // strictly advance `revision`, so `<=` never triggers extra full reads on them.
           if (event === 'revision' && typeof data?.revision === 'number' && data.revision <= revision.current) rebuild()
           if (event === 'revision' || event === 'live') void poll()
+          if (event === 'link-channels') applyHostChannelSync(data)
           for (const handler of feedHandlers.current) handler(event, data)
         }
 
@@ -596,6 +703,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           const reasonAuth = isAccountAuthError(reason)
           const reasonCapacity = isCapacityError(reason)
           activeClient = undefined
+          activeChannelRef.current = null
+          setActiveChannel(null)
           detach(client!)
           setOnline(false)
           setLinked(false)
@@ -661,6 +770,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           void poll()
         }
         setHello(helloResult)
+        if (Platform.OS !== 'web' && computerRef.current.device !== 'browser' && helloResult.capabilities.includes('link-channels')) {
+          const connectedClient = client
+          void callBot<{ version?: number; channels?: unknown[] }>(connectedClient, 'link-channels', {})
+            .then(snapshot => {
+              if (!stopped && clientRef.current === connectedClient) applyHostChannelSync(snapshot)
+            })
+            .catch(() => {})
+        }
         if (Platform.OS === 'android' && !helloResult.capabilities.includes('stage-file')) {
           const connectedClient = client
           void probeDocumentStaging((endpoint, payload) => callBot(connectedClient, endpoint, payload)).then(supported => {
@@ -672,6 +789,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         setOnline(true)
         setError(null)
         setAuthError(null)
+        setAuthFailureUrl(null)
         notifiedConnected = true
         hooksRef.current?.onConnected?.(helloResult, (endpoint, payload) => callBot(client!, endpoint, payload))
         // Seed memory cursor from persisted cursor so notices already delivered via offline
@@ -735,6 +853,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           catchingUp = false
         })
       } catch (failure) {
+        const failedAttempts = (failure as { attempts?: unknown })?.attempts
+        if (Array.isArray(failedAttempts) && failedAttempts.length > 0) {
+          recordAttemptsAndCooldowns(dialHostId, failedAttempts as ChannelAttemptRecord[], cooldownsRef.current)
+        }
         if (superseded()) {
           if (client !== undefined && clientRef.current !== client) void client.close()
           return
@@ -742,6 +864,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         const closedAlready = client !== undefined && clientRef.current !== client
         if (client !== undefined && clientRef.current === client) {
           if (activeClient === client) activeClient = undefined
+          activeChannelRef.current = null
+          setActiveChannel(null)
           detach(client)
           setOnline(false)
           setLinked(false)
@@ -761,6 +885,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           const code = (effectiveFailure as { code?: unknown })?.code
           setError(code === 'bot/not-found' ? t('Update DS Bot on the computer to use this phone.') : errorText(effectiveFailure))
           setAuthError(authFailed && typeof code === 'string' ? code : null)
+          if (authFailed) {
+            const failedUrl = effectiveFailure instanceof AggregateDialError ? effectiveFailure.authFailure?.url : undefined
+            setAuthFailureUrl(failedUrl ?? null)
+          }
         }
         if (rejected(failure)) {
           // Terminal pairing errors are final: unpairing must stop every form of automatic
@@ -771,9 +899,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           reconnectAfterConnect = false
           clearTimeout(timer)
           setTeam(null)
-        } else if (nonRetryableConfigError(failure)) {
-          // Deterministic config errors (e.g. nonlocal ws:// on Android) cannot succeed until
-          // the user re-pairs; stop retrying without wiping saved team state.
+        } else if (isTerminalDialError(failure) || nonRetryableConfigError(failure)) {
+          // Deterministic config errors (when ALL channels are config-blocked) or terminal
+          // security/protocol errors (e.g. PEER_IDENTITY_MISMATCH) cannot succeed until the
+          // user updates channels or re-pairs; stop retrying without wiping saved team state.
           configBlocked = true
           pendingReconnect = false
           reconnectAfterConnect = false
@@ -781,9 +910,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         } else if (!closedAlready && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
           connecting = false
           pendingReconnect = false
-          // A bounded attempt that gave up early is retried at once, now with the full budget,
-          // so a dial that stalled on waking costs the wait of the bound and not of the whole timeout.
-          if (reconnectAfterConnect || (budget !== undefined && !authFailed && !capacityFailed)) {
+          // A bounded resume dial that gave up early is retried at once with the full foreground
+          // profile, so a dial that stalled on waking costs only the resume bound.
+          if (reconnectAfterConnect || (dialProfile === 'resume' && !authFailed && !capacityFailed)) {
             reconnectAfterConnect = false
             failStreak = 0
             // Never re-enter connect() from inside this dial: the outer finally would reset
@@ -807,6 +936,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           const current = activeClient
           if (current !== undefined) {
             activeClient = undefined
+            activeChannelRef.current = null
+            setActiveChannel(null)
             detach(current)
             setOnline(false)
             setLinked(false)
@@ -826,9 +957,81 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
       }
     }
+    const triggerReconnect = () => {
+      if (stopped) return
+      configBlocked = false
+      cooldownsRef.current.clear()
+      setAuthError(null)
+      setAuthFailureUrl(null)
+      failStreak = 0
+      clearTimeout(timer)
+      if (connecting) {
+        connectAttempt += 1
+        dialAbort?.abort()
+        dialAbort = undefined
+        connecting = false
+        hooksRef.current?.onDialState?.(false)
+        pendingReconnect = false
+        reconnectAfterConnect = false
+      }
+      const current = activeClient
+      if (current !== undefined) {
+        activeClient = undefined
+        activeChannelRef.current = null
+        setActiveChannel(null)
+        detach(current)
+        setOnline(false)
+        setLinked(false)
+        setSupportsBinary(false)
+        hooksRef.current?.onDisconnected?.()
+        void current.close()
+      }
+      if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+        void connect()
+      }
+    }
+    reconnectRef.current = triggerReconnect
+    channelsMutatedRef.current = (updatedComputer?: SavedComputer, options?: { reconnect?: boolean }) => {
+      if (stopped) return
+      if (updatedComputer !== undefined && updatedComputer.hostDeviceId === computerRef.current.hostDeviceId) {
+        computerRef.current = updatedComputer
+      }
+      const wasBlocked = configBlocked
+      configBlocked = false
+      cooldownsRef.current.clear()
+      if (options?.reconnect === true) {
+        triggerReconnect()
+        return
+      }
+      if ((wasBlocked || clientRef.current === undefined) && !connecting) {
+        failStreak = 0
+        clearTimeout(timer)
+        if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
+          void connect()
+        }
+      }
+    }
+    const offNetwork = onNetworkChange(snapshot => {
+      if (stopped || configBlocked) return
+      if (snapshot.online) {
+        if (clientRef.current === undefined && !connecting && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
+          failStreak = 0
+          clearTimeout(timer)
+          void connect()
+        }
+        return
+      }
+      const active = clientRef.current
+      const ch = activeChannelRef.current
+      const networkBound = ch === null || (ch.scope !== 'loopback' && ch.scope !== 'local-radio')
+      if (active !== undefined && networkBound) {
+        active.probe(NETWORK_OFFLINE_PROBE_MS)
+      }
+    })
     const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {
       if (stopped || configBlocked) return
       setAuthError(null)
+      setAuthFailureUrl(null)
       failStreak = 0
       clearTimeout(timer)
       if (connecting) {
@@ -838,6 +1041,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       const current = activeClient
       if (current !== undefined) {
         activeClient = undefined
+        activeChannelRef.current = null
+        setActiveChannel(null)
         detach(current)
         setOnline(false)
         setLinked(false)
@@ -886,15 +1091,15 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           pendingReconnect = false
           reconnectAfterConnect = false
         }
-        // The app is awake again: bound this fresh dial, as waking is when a dial stalls. A dial
-        // still in flight keeps the budget it started with, so only the replacement armed above
-        // or a dial started from this wake is bounded; its retry still gets the full budget.
-        if (!connecting) resumeBudget = RESUME_CONNECT_MS
+        // The app is awake again: bound this fresh dial with the 'resume' profile, as waking
+        // is when a dial stalls. A dial still in flight keeps the profile it started with; a
+        // stalled resume dial retries at once with the full 'foreground' profile.
+        if (!connecting) useResumeProfile = true
         void connect()
         return
       }
       // A live socket carries the session across the wake; no bounded dial is needed.
-      resumeBudget = undefined
+      useResumeProfile = false
       // Waking is the common half-open case: probe so a dead socket declares
       // itself without killing healthy links over slower cellular wakeups.
       client.probe(FOREGROUND_PROBE_MS)
@@ -908,17 +1113,20 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       clearTimeout(timer)
       clearTimeout(bgTimer)
       offTransfersIdle()
+      offNetwork()
       offCloudAuth?.()
       foreground.remove()
+      reconnectRef.current = () => {}
+      channelsMutatedRef.current = () => {}
       hooksRef.current?.onDialState?.(false)
       if (activeClient !== undefined) {
         hooksRef.current?.onDisconnected?.()
+        activeChannelRef.current = null
         void activeClient.close()
         detach(activeClient)
       }
     }
   }, [
-    computer.server,
     computer.hostDeviceId,
     computer.hostKey,
     identity.deviceId,
@@ -929,6 +1137,13 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   ])
 
   const refresh = useCallback(() => pollRef.current(), [])
+  const reconnectNow = useCallback(() => reconnectRef.current(), [])
+  const onChannelsMutated = useCallback(
+    (updatedComputer?: SavedComputer, options?: { reconnect?: boolean }) => {
+      channelsMutatedRef.current(updatedComputer, options)
+    },
+    [],
+  )
 
   return {
     team: switched ? null : team,
@@ -936,10 +1151,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     linked: switched ? false : linked,
     error: switched ? null : error,
     authError: switched ? null : authError,
+    authFailureUrl: switched ? null : authFailureUrl,
+    activeChannel: switched ? null : activeChannel,
     call,
     callBinary,
     supportsBinary: switched ? false : supportsBinary,
     refresh,
+    reconnectNow,
+    onChannelsMutated,
     clientRef,
     hello: switched ? null : hello,
     onFeed,
@@ -949,6 +1168,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
 export function errorText(error: unknown): string {
   const code = (error as { code?: unknown })?.code
   if (rejected(error)) return t('The computer did not accept this phone. Show a new QR code on the computer and scan it again.')
+  if (code === 'PEER_IDENTITY_MISMATCH') return t('The computer identity key did not match. Connection blocked for your security. Verify the computer and pair again if it was reinstalled.')
   if (code === 'ACCOUNT_AUTH_REQUIRED') return t('Sign in with your DS Bot account to use this Relay Server.')
   if (code === 'ACCOUNT_AUTH_EXPIRED') return t('Your DS Bot session expired. Sign in again.')
   if (code === 'ACCOUNT_AUTH_INVALID') return t('Your DS Bot session is no longer valid. Sign in again.')
@@ -956,7 +1176,18 @@ export function errorText(error: unknown): string {
   if (capacityCode !== undefined) return t(RELAY_ERROR_MESSAGES[capacityCode])
   if (code === 'HOST_OFFLINE') return t('The computer is not connected to the Server. Check that DS Bot is open and phone access is on.')
   if (code === 'ANDROID_RELAY_TLS_REQUIRED') return t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.')
-  if (code === 'SERVER_UNREACHABLE') return t('Could not reach the Server. Check the network. If the computer\'s Server address changed, pair again under Computers.')
+  if (code === 'NO_DIALABLE_CHANNELS') return t('No enabled channels are configured for this computer.')
+  if (code === 'WEB_REMOTE_UNSUPPORTED') return t('No web-compatible channel is configured for this computer.')
+  if (code === 'INVALID_CHANNEL_CONFIG' || code === 'DRIVER_UNAVAILABLE') return t('This computer has no compatible channel configured on this device.')
+  if (code === 'SERVER_UNREACHABLE') return t("Could not reach the Server. Check the network. If the computer's Server address changed, pair again under Computers.")
+  if (code === 'ALL_CHANNELS_FAILED') {
+    const detail = error instanceof AggregateDialError ? error.lastFailureCode : undefined
+    if (detail === 'HOST_OFFLINE') return t('The computer is not connected to the Server. Check that DS Bot is open and phone access is on.')
+    if (detail === 'SERVER_UNREACHABLE' || detail === 'CONNECT_TIMEOUT' || detail === 'HANDSHAKE_TIMEOUT' || detail === 'NETWORK_OFFLINE') {
+      return t("Could not reach the Server. Check the network. If the computer's Server address changed, pair again under Computers.")
+    }
+    return t('Could not reach the computer over any configured channel. Check your network or channel settings.')
+  }
   return t(error instanceof Error ? error.message : String(error))
 }
 

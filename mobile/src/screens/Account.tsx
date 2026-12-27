@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { findCloudAuthRelayUrl } from '../channels/helpers.ts'
 import { useTeam } from '../team/context.tsx'
 import {
   beginCloudSignIn,
@@ -30,7 +31,7 @@ const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
 
 export function Account({ navigation }: { navigation?: any }) {
   const { p } = useTheme()
-  const { computer, authError, error: linkError } = useTeam()
+  const { computer, authError, authFailureUrl, error: linkError } = useTeam()
   const [session, setSession] = useState<StoredCloudSession | null>(null)
   const [pending, setPending] = useState<PendingCloudSignIn | null>(null)
   const [issuer, setIssuer] = useState<string>(DEFAULT_CLOUD_AUTH_ISSUER)
@@ -61,12 +62,14 @@ export function Account({ navigation }: { navigation?: any }) {
     return () => { active = false; off() }
   }, [isWeb])
 
+  const cloudRelayUrl = findCloudAuthRelayUrl(computer, authFailureUrl)
+
   useEffect(() => {
     let active = true
     const discover = async () => {
       let targetIssuer = DEFAULT_CLOUD_AUTH_ISSUER
-      if (computer?.server && computer.server !== 'demo') {
-        const info = await fetchRelayAuthInfo(computer.server)
+      if (cloudRelayUrl !== null) {
+        const info = await fetchRelayAuthInfo(cloudRelayUrl)
         if (info.authIssuer) targetIssuer = info.authIssuer
       }
       if (!active) return
@@ -77,7 +80,7 @@ export function Account({ navigation }: { navigation?: any }) {
     }
     void discover()
     return () => { active = false }
-  }, [computer?.server])
+  }, [cloudRelayUrl])
 
   const startSignIn = useCallback(async (provider: CloudAuthProviderId) => {
     if (busy) return

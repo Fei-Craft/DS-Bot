@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
-import { deviceIdFor, generateKeyPair, sealPushEnvelope } from '../../../link/src/index.ts'
+import { AggregateDialError, deviceIdFor, generateKeyPair, sealPushEnvelope } from '../../../link/src/index.ts'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let bgMod: typeof import('./background-task.ts')
+let registryMod: typeof import('../channels/registry.ts')
 
 const phoneKeys = generateKeyPair()
 const hostKeys = generateKeyPair()
@@ -21,7 +22,10 @@ interface BgMocks {
   statusTexts: string[]
   liveUpdates: any[]
   liveClears: number
-  openImpl: () => Promise<any>
+  openCalls: { computer: any; options: any }[]
+  lastGoodRecorded: { hostId: string; channelId: string }[]
+  networkListeners: Set<(snapshot: any) => void>
+  openImpl: (computer?: any, identity?: any, pairingCode?: any, options?: any) => Promise<any>
   callBotImpl: (client: any, endpoint: string, payload: any) => Promise<any>
   deliverImpl?: (notice: any, options: any) => Promise<boolean>
   statusTextImpl?: (text: string) => Promise<void>
@@ -39,6 +43,9 @@ const mocks: BgMocks = {
   statusTexts: [],
   liveUpdates: [],
   liveClears: 0,
+  openCalls: [],
+  lastGoodRecorded: [],
+  networkListeners: new Set(),
   openImpl: async () => ({
     onClose: () => () => {},
     onEvent: () => () => {},
@@ -52,9 +59,11 @@ before(async () => {
     resolve(specifier, context, nextResolve) {
       if (
         specifier === 'react-native'
+        || specifier === '../storage'
         || specifier === '../connection.ts'
         || specifier === '../store.ts'
         || specifier === '../ui/i18n.ts'
+        || specifier === './network-state'
         || specifier === './notice-cursor-store.ts'
         || specifier === './notification-bridge.ts'
         || specifier === './notifications-native'
@@ -75,12 +84,27 @@ before(async () => {
           `,
         }
       }
+      if (url === 'mock:bg:../storage') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const WHEN_UNLOCKED_THIS_DEVICE_ONLY = 1
+            export const getItemAsync = async () => null
+            export const setItemAsync = async () => {}
+            export const deleteItemAsync = async () => {}
+          `,
+        }
+      }
       if (url === 'mock:bg:../connection.ts') {
         return {
           format: 'module',
           shortCircuit: true,
           source: `
-            export const openLink = () => globalThis.__bgMocks.openImpl()
+            export const openLink = (computer, identity, pairingCode, options) => {
+              globalThis.__bgMocks.openCalls.push({ computer, options })
+              return globalThis.__bgMocks.openImpl(computer, identity, pairingCode, options)
+            }
             export const callBot = (...args) => globalThis.__bgMocks.callBotImpl(...args)
           `,
         }
@@ -96,6 +120,25 @@ before(async () => {
             export const loadIdentity = async () => globalThis.__bgIdentity
             export const loadComputer = async () => globalThis.__bgComputer
             export const listComputers = async () => ({ activeId: globalThis.__bgComputer.hostDeviceId, computers: [globalThis.__bgComputer] })
+            export const mergeAndSaveHostChannels = async () => undefined
+            export const recordChannelAttempt = async () => undefined
+            export const recordLastGoodChannel = async (hostId, channelId) => {
+              globalThis.__bgMocks.lastGoodRecorded.push({ hostId, channelId })
+              return undefined
+            }
+          `,
+        }
+      }
+      if (url === 'mock:bg:./network-state') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const getNetworkSnapshot = async () => ({ known: false, online: true, hasWifi: false, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 0 })
+            export const onNetworkChange = (fn) => {
+              globalThis.__bgMocks.networkListeners.add(fn)
+              return () => globalThis.__bgMocks.networkListeners.delete(fn)
+            }
           `,
         }
       }
@@ -175,6 +218,7 @@ before(async () => {
     hostKey: hostKeys.publicKey,
     name: 'Studio Mac',
   }
+  registryMod = await import('../channels/registry.ts')
   bgMod = await import('./background-task.ts')
 })
 
@@ -187,6 +231,12 @@ after(() => {
 
 function resetMocks() {
   bgMod.stopHeadlessKeepalive()
+  ;(globalThis as any).__bgComputer = {
+    server: 'wss://relay.example.com',
+    hostDeviceId,
+    hostKey: hostKeys.publicKey,
+    name: 'Studio Mac',
+  }
   mocks.appState = 'background'
   mocks.foregroundOnline = false
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'periodic' }
@@ -196,6 +246,9 @@ function resetMocks() {
   mocks.statusTexts = []
   mocks.liveUpdates = []
   mocks.liveClears = 0
+  mocks.openCalls = []
+  mocks.lastGoodRecorded = []
+  mocks.networkListeners.clear()
   mocks.deliverImpl = undefined
   mocks.statusTextImpl = undefined
   mocks.readPrefsImpl = undefined
@@ -756,4 +809,166 @@ test('keepalive exits immediately on ANDROID_RELAY_TLS_REQUIRED without looping 
   await bgMod.runBackgroundTask({ kind: 'keepalive' })
   assert.equal(openCount, 1, 'keepalive must not retry ANDROID_RELAY_TLS_REQUIRED')
   assert.ok(!mocks.statusTexts.includes('Reconnecting…'), 'keepalive must not cycle notification to Reconnecting…')
+})
+
+test('keepalive exits cleanly on NOT_PAIRED / TerminalAll and allConfigBlocked without infinite loop', async () => {
+  for (const terminalFailure of [
+    Object.assign(new Error('Device is not paired'), { code: 'NOT_PAIRED' }),
+    Object.assign(new Error('Device revoked'), { code: 'DEVICE_REVOKED' }),
+    Object.assign(new Error('Key mismatch'), { code: 'PEER_IDENTITY_MISMATCH' }),
+    new AggregateDialError('ANDROID_RELAY_TLS_REQUIRED', 'All blocked', [], { allConfigBlocked: true }),
+  ]) {
+    resetMocks()
+    mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
+    mocks.savedCursor = { boot: 'boot-1', seq: 1 }
+    let openCount = 0
+    mocks.openImpl = async () => {
+      openCount += 1
+      throw terminalFailure
+    }
+
+    await bgMod.runBackgroundTask({ kind: 'keepalive' })
+    assert.equal(openCount, 1, `keepalive must exit cleanly on ${(terminalFailure as { code?: string }).code}`)
+    assert.ok(!mocks.statusTexts.includes('Reconnecting…'), 'must not cycle back to Reconnecting…')
+  }
+})
+
+test('keepalive uses exponential backoff with jitter and wakes immediately on network online event', async (t) => {
+  resetMocks()
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
+  mocks.savedCursor = { boot: 'boot-1', seq: 1 }
+  assert.equal(bgMod.keepaliveBackoffMs(0, () => 0), 2_000)
+  assert.equal(bgMod.keepaliveBackoffMs(0, () => 1), 2_400)
+  assert.equal(bgMod.keepaliveBackoffMs(1, () => 0), 4_000)
+  assert.equal(bgMod.keepaliveBackoffMs(2, () => 0), 8_000)
+  assert.equal(bgMod.keepaliveBackoffMs(3, () => 0), 15_000)
+  assert.equal(bgMod.keepaliveBackoffMs(4, () => 0), 30_000)
+  assert.equal(bgMod.keepaliveBackoffMs(9, () => 0), 30_000)
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let openCount = 0
+  mocks.openImpl = async () => {
+    openCount += 1
+    if (openCount === 1) {
+      // Partial config block (one channel TLS-blocked, another offline) must NOT abort keepalive.
+      throw new AggregateDialError('ALL_CHANNELS_FAILED', 'offline', [], { allConfigBlocked: false })
+    }
+    bgMod.stopHeadlessKeepalive()
+    return {
+      client: { onClose: () => () => {}, onEvent: () => () => {}, close: async () => {} },
+      channel: { id: 'official-relay', type: 'builtin:official-relay', label: 'Relay', priority: 50, enabled: true, driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'wss://relay.example.com/v1/link' } },
+      attempts: [],
+      elapsedMs: 10,
+    }
+  }
+
+  const runPromise = bgMod.runBackgroundTask({ kind: 'keepalive' })
+  await flushAsync()
+  assert.equal(openCount, 1)
+  assert.equal(mocks.openCalls[0]?.options?.profile, 'keepalive')
+
+  // Network returns online during backoff sleep: wakes keepalive immediately without waiting for timer.
+  for (const listener of [...mocks.networkListeners]) {
+    listener({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 2 })
+  }
+  await runPromise
+  assert.equal(openCount, 2, 'online network change must wake keepalive backoff immediately')
+})
+
+test('periodic sync gates on hasDialableChannel (including non-WS drivers), passes fresh fastPathHintChannelId, and skips link-channels', async () => {
+  resetMocks()
+  // 1. Non-WS Tier 3A channel with empty legacy `server` passes hasDialableChannel once driver is registered.
+  const unregister = registryMod.registerClientChannelDriver({
+    driverId: 'ble-gatt',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: () => { throw new Error('unused') },
+  })
+  try {
+    ;(globalThis as any).__bgComputer = {
+      server: '',
+      hostDeviceId,
+      hostKey: hostKeys.publicKey,
+      name: 'BLE Mac',
+      channels: [
+        {
+          id: 'ble-direct',
+          type: 'plugin:ble',
+          label: 'BLE',
+          priority: 10,
+          enabled: true,
+          driver: 'ble-gatt',
+          scope: 'local-radio',
+          dial: { driver: 'ble-gatt', params: { svc: 'dsbot' } },
+          source: 'host',
+        },
+      ],
+      lastGoodChannel: { id: 'ble-direct', at: Date.now() - 60_000 },
+    }
+    const calledEndpoints: string[] = []
+    mocks.openImpl = async () => ({
+      client: { onClose: () => () => {}, onEvent: () => () => {}, close: async () => {} },
+      channel: (globalThis as any).__bgComputer.channels[0],
+      attempts: [],
+      elapsedMs: 20,
+    })
+    mocks.callBotImpl = async (_client, endpoint) => {
+      calledEndpoints.push(endpoint)
+      if (endpoint === 'hello') return { api: 1, capabilities: ['link-channels'], boot: 'boot-1', seq: 1 }
+      return {}
+    }
+
+    await bgMod.runBackgroundTask({ kind: 'sync' })
+    assert.equal(mocks.openCalls.length, 1, 'non-WS channel must pass hasDialableChannel even when server is empty')
+    assert.equal(mocks.openCalls[0]?.options?.profile, 'periodic-sync')
+    assert.equal(mocks.openCalls[0]?.options?.fastPathHintChannelId, 'ble-direct')
+    assert.equal(calledEndpoints.includes('link-channels'), false, 'periodic-sync must skip link-channels RPC')
+  } finally {
+    unregister()
+  }
+
+  // 2. Stale lastGoodChannel (> 6h) must not be passed as fastPathHintChannelId.
+  resetMocks()
+  ;(globalThis as any).__bgComputer = {
+    server: 'wss://relay.example.com/v1/link',
+    hostDeviceId,
+    hostKey: hostKeys.publicKey,
+    name: 'Studio Mac',
+    lastGoodChannel: { id: 'legacy-primary', at: Date.now() - bgMod.PERIODIC_SYNC_HINT_TTL_MS - 1_000 },
+  }
+  mocks.openImpl = async () => ({
+    client: { onClose: () => () => {}, onEvent: () => () => {}, close: async () => {} },
+    channel: { id: 'legacy-primary', type: 'builtin:legacy', label: 'Primary', priority: 0, enabled: true, driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'wss://relay.example.com/v1/link' } },
+    attempts: [],
+    elapsedMs: 10,
+  })
+  mocks.callBotImpl = async (_client, endpoint) => (
+    endpoint === 'hello' ? { api: 1, capabilities: ['link-channels'], boot: 'b1', seq: 1 } : {}
+  )
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.equal(mocks.openCalls[0]?.options?.fastPathHintChannelId, undefined)
+
+  // 3. Computer with no dialable channels is skipped without calling openLink.
+  resetMocks()
+  ;(globalThis as any).__bgComputer = {
+    server: '',
+    hostDeviceId,
+    hostKey: hostKeys.publicKey,
+    name: 'Disabled Mac',
+    channels: [
+      {
+        id: 'official',
+        type: 'builtin:official-relay',
+        label: 'Relay',
+        priority: 10,
+        enabled: false,
+        driver: 'ws-link',
+        scope: 'wan',
+        dial: { driver: 'ws-link', url: 'wss://relay.example.com/v1/link' },
+        source: 'host',
+      },
+    ],
+  }
+  await bgMod.runBackgroundTask({ kind: 'sync' })
+  assert.equal(mocks.openCalls.length, 0, 'computer with no dialable channels must be skipped')
 })

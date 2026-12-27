@@ -2,6 +2,11 @@ import { PairCamera } from './PairCamera'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import {
+  AggregateDialError,
+  sanitizeChannelDescriptors,
+  type ChannelEndpointDescriptor,
+} from '../../../link/src/index.ts'
 import { parsePhonePairingInput, parseWebPairingInput } from '../team/pair-input.ts'
 import {
   beginCloudSignIn,
@@ -19,7 +24,7 @@ import {
   type PendingCloudSignIn,
   type StoredCloudSession,
 } from '../team/cloud-auth.ts'
-import { openLink } from '../connection.ts'
+import { callBot, openLink } from '../connection.ts'
 import { addComputer, type PhoneIdentity, type SavedComputer } from '../store.ts'
 import { errorText } from '../team/link.ts'
 import { t } from '../ui/i18n.ts'
@@ -38,6 +43,7 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
   const insets = useSafeAreaInsets()
   const [link, setLink] = useState('')
   const [busy, setBusy] = useState(false)
+  const [dialProgress, setDialProgress] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [needsSignIn, setNeedsSignIn] = useState(false)
   const [authIssuer, setAuthIssuer] = useState<string>(DEFAULT_CLOUD_AUTH_ISSUER)
@@ -53,38 +59,96 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
   const reloadSeqRef = useRef(0)
   const linkRef = useRef(link)
   const lastOfferRef = useRef<string | null>(null)
+  const dialAbortRef = useRef<AbortController | null>(null)
   const isWeb = Platform.OS === 'web'
   needsSignInRef.current = needsSignIn
   linkRef.current = link
 
+  useEffect(() => () => { dialAbortRef.current?.abort() }, [])
+
   const pair = useCallback(async (uri: string) => {
     if (busyRef.current) return
-    busyRef.current = true; setBusy(true); setError(null)
+    busyRef.current = true; setBusy(true); setDialProgress(null); setError(null)
     let parsedServer: string | undefined
+    const controller = new AbortController()
+    dialAbortRef.current = controller
     try {
       const parsedOffer = Platform.OS === 'web' ? parseWebPairingInput(uri) : parsePhonePairingInput(uri)
       parsedServer = parsedOffer.server
       lastOfferRef.current = uri
-      const client = await openLink(parsedOffer, identity, parsedOffer.code)
-      await client.close()
+      const { client } = await openLink(parsedOffer, identity, parsedOffer.code, {
+        profile: 'pair',
+        signal: controller.signal,
+        onAttempt: (event) => {
+          if (event.phase === 'dialing') {
+            setDialProgress(
+              event.total > 1
+                ? t('Trying {label} ({index}/{total})…', { label: event.channel.label, index: event.index + 1, total: event.total })
+                : t('Connecting…'),
+            )
+          }
+        },
+      })
+      let syncedChannels: ChannelEndpointDescriptor[] | undefined
+      let syncVersion: number | undefined
+      try {
+        // Fetch the host's authoritative multi-channel list only for native phone pairings;
+        // web/browser sessions stay single-origin and are refused by `link-channels`.
+        if (Platform.OS !== 'web' && parsedOffer.device !== 'browser') {
+          const syncController = new AbortController()
+          const onParentAbort = () => syncController.abort()
+          controller.signal.addEventListener('abort', onParentAbort, { once: true })
+          const syncTimer = setTimeout(() => syncController.abort(), 3_000)
+          try {
+            const snapshot = await callBot<{ version?: unknown; channels?: unknown }>(
+              client,
+              'link-channels',
+              {},
+              syncController.signal,
+            )
+            if (Array.isArray(snapshot?.channels) && snapshot.channels.length > 0) {
+              const cleaned = sanitizeChannelDescriptors(snapshot.channels)
+              if (cleaned.length > 0) {
+                syncedChannels = cleaned
+                if (typeof snapshot.version === 'number') syncVersion = snapshot.version
+              }
+            }
+          } catch {
+            // Older hosts or timed-out fetches keep the QR-encoded channels without blocking pairing.
+          } finally {
+            clearTimeout(syncTimer)
+            controller.signal.removeEventListener('abort', onParentAbort)
+          }
+        }
+      } finally {
+        await client.close().catch(() => {})
+      }
+      if (controller.signal.aborted) return
       needsSignInRef.current = false
       setNeedsSignIn(false)
-      onPaired(await addComputer(parsedOffer))
+      onPaired(await addComputer(parsedOffer, syncedChannels, syncVersion))
     } catch (failure) {
+      if (controller.signal.aborted) return
       if (isAccountAuthError(failure)) {
         lastOfferRef.current = uri
         if (linkRef.current.trim() === '') setLink(uri)
         needsSignInRef.current = true
         setNeedsSignIn(true)
-        if (parsedServer) {
-          void fetchRelayAuthInfo(parsedServer).then(info => {
+        const authProbeUrl = (failure instanceof AggregateDialError ? failure.authFailure?.url : undefined) ?? parsedServer
+        if (authProbeUrl) {
+          void fetchRelayAuthInfo(authProbeUrl).then(info => {
             if (info.authIssuer) setAuthIssuer(info.authIssuer)
           })
         }
       }
       setError(errorText(failure))
     }
-    finally { busyRef.current = false; setBusy(false) }
+    finally {
+      if (dialAbortRef.current === controller) dialAbortRef.current = null
+      busyRef.current = false
+      setBusy(false)
+      setDialProgress(null)
+    }
   }, [identity, onPaired])
 
   useEffect(() => {
@@ -198,6 +262,7 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
           </Pressable>
         </View>
         {busy ? <ActivityIndicator style={{ marginTop: 20 }} color={p.accent} /> : null}
+        {busy && dialProgress ? <Text style={[typeScale.small, { color: p.ink2, marginTop: 8, textAlign: 'center' }]}>{dialProgress}</Text> : null}
         {error ? <Text style={[typeScale.settingsRow, { color: p.danger, marginTop: 12, textAlign: 'center' }]} accessibilityRole="alert">{error}</Text> : null}
         {needsSignIn || cloudSession !== null || (!isWeb && pendingSignIn !== null) ? (
           <View style={[styles.cloudCard, { backgroundColor: p.hover }]}>
