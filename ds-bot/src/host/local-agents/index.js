@@ -9,6 +9,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
+import { executionRoomId } from '../threads.js'
+import { activeWorker, waitingWorker } from '../worker-journal.js'
 import { output, toolSchemasByName, toolSchemasOf } from '../tools.js'
 import { LocalAgentAdapter } from './adapter.js'
 import { AcpEngine } from './acp.js'
@@ -109,7 +111,7 @@ export function versionSupportsFork(kind, version) {
 // instead of the mode they asked for (#1539).
 export function presetOf(rt, sessionId) {
   const bot = rt.botOf(rt.selfOf(sessionId))
-  const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const room = rt.roomOf(executionRoomId(rt, sessionId))
   // Approval review is DS Bot's own policy, not a sandbox preset: the Session
   // runs on workspace-write while the review policy does the asking.
   const permission = room?.permission ?? bot?.permission
@@ -124,7 +126,7 @@ export function presetOf(rt, sessionId) {
 // holds it only if the CLI takes the mode, so its turns need the mode.
 function requiredPresetOf(rt, sessionId) {
   const bot = rt.botOf(rt.selfOf(sessionId))
-  const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId)
+  const room = rt.roomOf(executionRoomId(rt, sessionId))
   return bot === undefined && room === undefined && presetOf(rt, sessionId) === 'read-only' ? 'read-only' : undefined
 }
 
@@ -937,8 +939,13 @@ export function install(rt, {
       }
       rt.renewMemory?.(sessionId)
     },
-    switchOnResumeLost: sessionId => rt.isBotSession?.(sessionId) === true && rt.readOnly?.() === undefined,
+    switchOnResumeLost: sessionId => rt.isBotSession?.(sessionId) === true && !rt.workerOwners?.has(sessionId) && rt.readOnly?.() === undefined,
     cwdFor: async (sessionId, session) => {
+      const dir = rt.workerOwners?.get(sessionId)?.workDir
+      if (dir) {
+        if (!await rt.isFolder(dir)) throw new Error('Worker folder is unavailable')
+        return dir
+      }
       // A configured folder can be gone (deleted, or a drive that is not mounted); the CLI then
       // cannot start there, so fall back to where this Session really is, then to the team folder.
       try {
@@ -971,7 +978,10 @@ export function install(rt, {
       // Read live scoped schemas from the active Agent when available so
       // `notifications/tools/list_changed` immediately serves fresh tools/list
       // without waiting for the next adapter.stream() turn.
-      const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_HARNESS_TOOLS])
+      const hidden = rt.hiddenSessionTools?.(sessionId)
+      const extras = rt.workerOwners?.has(sessionId) ? [] : BRIDGED_HARNESS_TOOLS
+      const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...extras]
+        .filter(name => !hidden?.has(name) && rt.workerToolAllowed?.(sessionId, name) !== false))
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
       if (live !== undefined) return live.filter(tool => names.has(tool.name))
@@ -999,7 +1009,12 @@ export function install(rt, {
   let registeredRoutes = new Set()
   const llm = () => serviceOf(ctx, 'llm')
   const supported = () => typeof llm()?.registerAdapter === 'function'
-  const usedRefs = () => [...new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel]).filter(Boolean))]
+  const usedRefs = () => [...new Set([
+    ...Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel, bot.workerModel]),
+    state.prefs?.workerConfig?.defaultModel,
+    ...(state.prefs?.workerConfig?.profiles ?? []).map(profile => profile.model),
+    ...Array.from(rt.workerOwners?.values() ?? [], w => activeWorker(w) || waitingWorker(w) ? w.model : undefined),
+  ].filter(Boolean))]
   // A route a Bot runs on stays registered when its CLI goes away: the turn then fails
   // with the repair card, and nothing moves the Bot to another run mode by itself.
   const activeProfileRoutes = () => profileRouteId().filter(route => found.has(splitProfileRoute(route).baseRoute))
@@ -1089,6 +1104,8 @@ export function install(rt, {
     return ref !== undefined && isLocalAgentRef(ref) ? ref : undefined
   }
   const isLocalAgentSession = (sessionId) => {
+    const worker = rt.workerOwners?.get(sessionId)
+    if (worker) return isLocalAgentRef(worker.model)
     const bot = rt.botOf(rt.selfOf(sessionId))
     return bot !== undefined && localAgentOf(bot) !== undefined
   }
@@ -1101,7 +1118,8 @@ export function install(rt, {
     const bot = typeof botOrId === 'string'
       ? (rt.botOf?.(botOrId) ?? rt.botOf?.(rt.selfOf?.(botOrId)))
       : botOrId
-    const ref = localAgentOf(bot)
+    const worker = typeof botOrId === 'string' ? rt.workerOwners?.get(botOrId) : undefined
+    const ref = localAgentOf(worker ?? bot)
     if (ref === undefined) {
       return {
         isLocalAgent: false,
@@ -2097,6 +2115,7 @@ export function install(rt, {
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
     isLocalAgentAvailable: route => registeredRoutes.has(route),
+    syncLocalAgentRoutes: applyRoutes,
     isLocalAgentInstalled(route) {
       const spec = registeredRoutes.has(route) ? adapter.specOf(route) : undefined
       return spec !== undefined && findEngineExecutable(spec, locateExecutable) !== undefined
