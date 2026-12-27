@@ -119,18 +119,30 @@ const startsWithCookiePair = (text, pos) => (
 const indexOfSemiOnLine = (text, pos) => {
   const isExpires = COOKIE_EXPIRES_RE.test(text.slice(pos, pos + 16))
   let j = pos
+  let seenEq = false
+  let seenSpace = false
+  let firstSkippedQuoteWithSemi = -1
+  const failAt = stop => ({ semi: -1, stopPos: firstSkippedQuoteWithSemi !== -1 ? firstSkippedQuoteWithSemi : stop })
   while (j < text.length) {
     const ch = text[j]
-    if (ch === ';') return j
+    if (ch === ';') return { semi: j, stopPos: j }
     if (ch === '=') {
-      const q = readQuoteDelimiter(text, j + 1)
-      if (q !== '') {
-        const qEnd = scanQuotedEnd(text, j + 1 + q.length, q, undefined, true)
-        if (qEnd !== undefined && !qEnd.partial) {
-          j = qEnd.closeEnd
-          continue
+      const canQuoteVal = !seenEq && !seenSpace
+      seenEq = true
+      if (canQuoteVal) {
+        const q = readQuoteDelimiter(text, j + 1)
+        if (q !== '') {
+          const qEnd = scanQuotedEnd(text, j + 1 + q.length, q, undefined, true)
+          if (qEnd !== undefined && !qEnd.partial) {
+            const semiInQuote = text.indexOf(';', j + 1)
+            if (semiInQuote !== -1 && semiInQuote < qEnd.closeEnd && firstSkippedQuoteWithSemi === -1) {
+              firstSkippedQuoteWithSemi = j
+            }
+            j = qEnd.closeEnd
+            continue
+          }
+          return failAt(qEnd !== undefined ? qEnd.closeEnd : j)
         }
-        return -1
       }
       j += 1
       continue
@@ -140,7 +152,7 @@ const indexOfSemiOnLine = (text, pos) => {
       while (afterBreak < text.length && (text[afterBreak] === '\r' || text[afterBreak] === '\n' || isHorizontalSpace(text[afterBreak]))) {
         afterBreak += 1
       }
-      if (text[afterBreak] === ';') return afterBreak
+      if (text[afterBreak] === ';') return { semi: afterBreak, stopPos: afterBreak }
       if (
         isExpires
         && afterBreak < text.length
@@ -148,16 +160,18 @@ const indexOfSemiOnLine = (text, pos) => {
         && !startsWithSensitiveKeyAssignment(text, afterBreak)
         && !/^[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]*=/.test(text.slice(afterBreak, afterBreak + 48))
       ) {
+        seenSpace = true
         j = afterBreak
         continue
       }
-      return -1
+      return failAt(j)
     }
-    if (ch === '"' || ch === "'" || ch === '\\' || ch === '}') return -1
-    if (ch === ' ' && startsWithNextHeader(text.slice(j + 1, j + 49))) return -1
+    if (ch === '"' || ch === "'" || ch === '\\' || ch === '}') return failAt(j)
+    if (ch === ' ' && startsWithNextHeader(text.slice(j + 1, j + 49))) return failAt(j)
+    if (isHorizontalSpace(ch)) seenSpace = true
     j += 1
   }
-  return -1
+  return failAt(j)
 }
 const skipCookieSpaces = (text, pos) => {
   let next = pos
@@ -174,28 +188,65 @@ const skipCookieSpaces = (text, pos) => {
   }
   return next
 }
+const mergeFailRange = (existing, start, end) => (
+  existing !== undefined && end >= existing.start && start <= existing.end
+    ? { start: Math.min(existing.start, start), end: Math.max(existing.end, end) }
+    : { start, end }
+)
 const findCookiePairAfterFlags = (text, pos, tracker) => {
-  const cached = tracker?.cookieFailRange
+  const startsExpires = COOKIE_EXPIRES_RE.test(text.slice(pos, pos + 16))
+  const cached = startsExpires ? tracker?.cookieExpiresFailRange : tracker?.cookieFailRange
   if (cached !== undefined && pos >= cached.start && pos <= cached.end) return -1
   let cur = pos
+  let failedStop = pos
+  let failedExpires = startsExpires
   while (cur < text.length) {
     const slice = text.slice(cur, cur + 128)
     if (COOKIE_FLAG_RE.test(slice)) {
-      const semi = indexOfSemiOnLine(text, cur)
-      if (semi === -1) break
-      cur = skipCookieSpaces(text, semi + 1)
+      const flagCached = tracker?.cookieFailRange
+      if (flagCached !== undefined && cur >= flagCached.start && cur <= flagCached.end) {
+        failedStop = Math.max(cur, flagCached.end)
+        failedExpires = false
+        break
+      }
+      const res = indexOfSemiOnLine(text, cur)
+      if (res.semi === -1) {
+        failedStop = res.stopPos
+        failedExpires = false
+        break
+      }
+      cur = skipCookieSpaces(text, res.semi + 1)
       continue
     }
     if (!startsWithCookiePair(text, cur)) break
     if (!COOKIE_ATTR_KEY_RE.test(slice)) return cur
-    const semi = indexOfSemiOnLine(text, cur)
-    if (semi === -1) break
-    cur = skipCookieSpaces(text, semi + 1)
+    const isCurExpires = COOKIE_EXPIRES_RE.test(slice)
+    const curCached = isCurExpires ? tracker?.cookieExpiresFailRange : tracker?.cookieFailRange
+    if (curCached !== undefined && cur >= curCached.start && cur <= curCached.end) {
+      failedStop = Math.max(cur, curCached.end)
+      failedExpires = isCurExpires
+      break
+    }
+    const res = indexOfSemiOnLine(text, cur)
+    if (res.semi === -1) {
+      failedStop = res.stopPos
+      failedExpires = isCurExpires
+      break
+    }
+    cur = skipCookieSpaces(text, res.semi + 1)
   }
-  if (tracker !== undefined && cur >= pos) {
-    tracker.cookieFailRange = cached !== undefined && cached.end === cur
-      ? { start: Math.min(cached.start, pos), end: cur }
-      : { start: pos, end: cur }
+  if (tracker !== undefined && Math.max(cur, failedStop) >= pos) {
+    if (startsExpires) {
+      tracker.cookieExpiresFailRange = mergeFailRange(tracker.cookieExpiresFailRange, pos, failedExpires ? Math.max(cur, failedStop) : cur)
+      if (!failedExpires && failedStop > cur) {
+        tracker.cookieFailRange = mergeFailRange(tracker.cookieFailRange, cur, failedStop)
+      }
+    } else {
+      tracker.cookieFailRange = mergeFailRange(tracker.cookieFailRange, pos, failedExpires ? cur : Math.max(cur, failedStop))
+      if (failedExpires && failedStop > cur) {
+        tracker.cookieExpiresFailRange = mergeFailRange(tracker.cookieExpiresFailRange, cur, failedStop)
+      }
+    }
   }
   return -1
 }
@@ -386,6 +437,28 @@ const scanQueryValueEnd = (text, valueStart) => {
   while (valueEnd < text.length) {
     const ch = text[valueEnd]
     if (QUERY_VALUE_BREAK.test(ch)) break
+    if (ch === '+' || ch === '%') {
+      let sepEnd = valueEnd
+      while (sepEnd < text.length) {
+        if (text[sepEnd] === '+') {
+          sepEnd += 1
+          continue
+        }
+        if (text[sepEnd] === '%') {
+          const hex = hexPairAt(text, sepEnd + 1)
+          if (hex === '20' || hex === '09' || hex === '0a' || hex === '0d') {
+            sepEnd += 3
+            continue
+          }
+        }
+        break
+      }
+      if (sepEnd > valueEnd) {
+        if (startsWithNextHeader(text.slice(sepEnd, sepEnd + 48))) break
+        valueEnd = sepEnd
+        continue
+      }
+    }
     if (ch === '(') {
       parenDepth += 1
     } else if (ch === ')') {
@@ -406,6 +479,28 @@ const scanEncodedQueryValueEnd = (text, valueStart) => {
   while (valueEnd < text.length) {
     const ch = text[valueEnd]
     if (QUERY_VALUE_BREAK.test(ch)) break
+    if (ch === '+') {
+      let plusEnd = valueEnd
+      while (plusEnd < text.length && text[plusEnd] === '+') plusEnd += 1
+      let sepEnd = plusEnd
+      while (sepEnd < text.length) {
+        if (text[sepEnd] === '+') {
+          sepEnd += 1
+          continue
+        }
+        if (text[sepEnd] === '%') {
+          const hex = hexPairAt(text, sepEnd + 1)
+          if (hex === '20' || hex === '09' || hex === '0a' || hex === '0d') {
+            sepEnd += 3
+            continue
+          }
+        }
+        break
+      }
+      if (startsWithNextHeader(text.slice(sepEnd, sepEnd + 48))) break
+      valueEnd = plusEnd
+      continue
+    }
     if (ch === '%') {
       const hex = hexPairAt(text, valueEnd + 1)
       if (hex === undefined) break
@@ -817,6 +912,14 @@ const scanQueryAuthValueEnd = (text, valueStart, isAuthKey, encoded) => {
     if (schemeLower === 'bearer' || schemeLower === 'basic' || (isAuthKey && KNOWN_AUTH_SCHEMES.has(schemeLower))) {
       const afterSep = skipQueryAuthSpaces(text, schemeEnd)
       if (afterSep > schemeEnd) {
+        const sepSlice = text.slice(schemeEnd, afterSep)
+        const crossedBreak = /[\r\n]|%0[AaDd]/i.test(sepSlice)
+        if (
+          startsWithNextHeader(text.slice(afterSep, afterSep + 48))
+          || (crossedBreak && isNonContinuationLineStart(text, afterSep))
+        ) {
+          return schemeEnd
+        }
         const payloadEnd = scanQueryAuthPayloadEnd(text, afterSep, isAuthKey, encoded)
         if (payloadEnd > afterSep) return Math.max(baseEnd, payloadEnd)
       }
@@ -890,7 +993,17 @@ const redactEncodedQueryCredentials = (text) => {
       i = afterEq
       continue
     }
-    const valueStart = skipEncodedWhitespace(text, afterEq)
+    let valueStart = skipEncodedWhitespace(text, afterEq)
+    if (valueStart > afterEq) {
+      const sepSlice = text.slice(afterEq, valueStart)
+      const crossedBreak = /[\r\n]|%0[AaDd]/i.test(sepSlice)
+      if (
+        startsWithNextHeader(text.slice(valueStart, valueStart + 48))
+        || (crossedBreak && isNonContinuationLineStart(text, valueStart))
+      ) {
+        valueStart = afterEq
+      }
+    }
     const normalizedKey = normalizeSensitiveKey(key)
     const isAuthKey = normalizedKey === 'authorization' || normalizedKey === 'proxyauthorization'
     const valueEnd = scanQueryAuthValueEnd(text, valueStart, isAuthKey, true)
@@ -1334,7 +1447,7 @@ const isLikelyApostrophe = (text, quotePos, bs, insideSingleQuote) => {
   }
   return true
 }
-const createQuoteTracker = () => ({ pos: 0, stack: [], unclosedQuotes: new Map(), cookieFailRange: undefined })
+const createQuoteTracker = () => ({ pos: 0, stack: [], unclosedQuotes: new Map(), cookieFailRange: undefined, cookieExpiresFailRange: undefined })
 const updateQuoteStack = (text, stack, quotePos, quote, bs) => {
   const top = stack[stack.length - 1]
   if (quote === "'" && isLikelyApostrophe(text, quotePos, bs, top !== undefined && top.quote === "'")) return
@@ -2001,6 +2114,62 @@ const redactBearerNestedAssignments = (text) => {
   }
   return copied === 0 ? text : out + text.slice(copied)
 }
+const extendTrailingGluedAssignment = (text, valBodyStart, tokenEnd, tracker, isAuthHeader = false) => {
+  if (tokenEnd <= valBodyStart) return tokenEnd
+  const tailChunk = text.slice(valBodyStart, tokenEnd)
+  let opPos = -1
+  let keyChunk = ''
+  let qPos = -1
+  let spacedAfterOp = false
+  if ((text[tokenEnd - 1] === '=' || text[tokenEnd - 1] === ':') && text[tokenEnd - 2] !== '=') {
+    opPos = tokenEnd - 1
+    keyChunk = tailChunk.slice(0, -1)
+    qPos = tokenEnd
+    while (isHorizontalSpace(text[qPos])) qPos += 1
+    spacedAfterOp = qPos > tokenEnd
+  } else if (!tailChunk.endsWith('[hidden]') && !tailChunk.endsWith('=')) {
+    let p = tokenEnd
+    while (isHorizontalSpace(text[p])) p += 1
+    if (p < text.length && ((text[p] === '=' && text[p + 1] !== '=') || text[p] === ':')) {
+      opPos = p
+      keyChunk = tailChunk
+      qPos = p + 1
+      while (isHorizontalSpace(text[qPos])) qPos += 1
+      spacedAfterOp = qPos > p + 1 || p > tokenEnd
+    }
+  }
+  if (opPos === -1 || qPos >= text.length) return tokenEnd
+  const tailMeta = /([^A-Za-z0-9_])([A-Za-z][A-Za-z0-9_-]{1,40})[ \t\u00A0]*$/.exec(keyChunk)
+  if (tailMeta !== null && OUTER_META_KEYS.has(tailMeta[2].toLowerCase())) {
+    const trimmedEnd = valBodyStart + tailMeta.index
+    if (trimmedEnd > valBodyStart) return trimmedEnd
+    return tokenEnd
+  }
+  if (text[opPos] === '=' && isLikelyBase64Padded(keyChunk)) return tokenEnd
+  let newEnd = tokenEnd
+  if (readQuoteDelimiter(text, qPos) !== '') {
+    if (!spacedAfterOp || isValidSpacedParamVal(text, qPos)) {
+      const gluedValEnd = scanNestedQuotedValueAt(text, qPos, tracker, false, true)
+      if (gluedValEnd > qPos) newEnd = gluedValEnd
+    }
+  } else if (spacedAfterOp) {
+    const gluedKeyMatch = /(?:_|[^A-Za-z0-9_])([A-Za-z][A-Za-z0-9_-]{1,40})$/.exec(keyChunk)
+    if (
+      gluedKeyMatch !== null
+      && isSensitiveCredentialKey(gluedKeyMatch[1], 'keyValue')
+      && !KEY_VALUE_BREAK.test(text[qPos])
+      && isValidSpacedParamVal(text, qPos)
+    ) {
+      const unqEnd = scanUnquotedKeyValueEnd(text, qPos, false, tracker)
+      if (unqEnd > qPos) newEnd = unqEnd
+    }
+  }
+  if (newEnd > tokenEnd && isAuthHeader) {
+    const cont = scanAuthParamContinuationFrom(text, newEnd, tracker)
+    if (cont.end > newEnd) newEnd = cont.end
+  }
+  return newEnd
+}
 const isBenignAfterMaskedGap = (gap) => {
   if (gap === '') return true
   let pos = 0
@@ -2083,9 +2252,16 @@ const redactKeyValueCredentials = (text, keySpans) => {
     let trackerStackBefore = tracker.stack
     if (quoted) {
       const quotedRaw = text.slice(valueStart, valueEnd)
+      const quotedJsonKey = isQuotedJsonKey(text, valueStart, { valueEnd, closeEnd: scanned.closeEnd })
       if (
-        isSensitiveCredentialKey(quotedRaw, 'keyValue')
-        && isQuotedJsonKey(text, valueStart, { valueEnd, closeEnd: scanned.closeEnd })
+        quotedJsonKey
+        && (
+          isSensitiveCredentialKey(quotedRaw, 'keyValue')
+          || (
+            OUTER_META_KEYS.has(quotedRaw.toLowerCase())
+            && text.slice(scanned.closeEnd, scanned.closeEnd + 16).trimStart().startsWith(':')
+          )
+        )
       ) {
         KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart - openQuote.length
         continue
@@ -2259,6 +2435,9 @@ const redactKeyValueCredentials = (text, keySpans) => {
           valueEnd = rest
         }
       }
+    }
+    if (!quoted && !scanned.partial && !isCookie) {
+      valueEnd = extendTrailingGluedAssignment(text, effectiveValueStart + authSchemePrefix.length, valueEnd, tracker, isAuthHeader)
     }
     const maskedStart = effectiveValueStart + authSchemePrefix.length
     const afterMasked = !quoted && !isCookie && text.startsWith('[hidden]', maskedStart) ? text[maskedStart + 8] : undefined
@@ -2786,6 +2965,7 @@ const replacePathRoot = (text, root, label) => {
 
 const redactBearerBasicTokens = (text, pattern) => {
   pattern.lastIndex = 0
+  let tracker
   let out = ''
   let copied = 0
   let match
@@ -2852,6 +3032,18 @@ const redactBearerBasicTokens = (text, pattern) => {
       if (afterColonKey === undefined || !isSensitiveCredentialKey(afterColonKey, 'keyValue')) {
         matchEnd = scanUnquotedKeyValueEnd(text, matchEnd + 1, false)
         pattern.lastIndex = matchEnd
+      }
+    }
+    if (!sep.includes('+') && !/%20/i.test(sep) && matchEnd > tokenStart) {
+      const nextCh = text[matchEnd]
+      const tailCh = text[matchEnd - 1]
+      if (tailCh === '=' || tailCh === ':' || isHorizontalSpace(nextCh) || nextCh === ':') {
+        tracker ??= createQuoteTracker()
+        const gluedEnd = extendTrailingGluedAssignment(text, tokenStart, matchEnd, tracker, false)
+        if (gluedEnd !== matchEnd) {
+          matchEnd = gluedEnd
+          pattern.lastIndex = matchEnd
+        }
       }
     }
     out += text.slice(copied, tokenStart) + '[hidden]'

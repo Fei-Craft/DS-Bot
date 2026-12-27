@@ -2377,6 +2377,40 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     ['https://example.com/?x=Bearer%20id%3D%22k1%22%0Adetail%3D%22ok%22%0Asig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
     ['https://example.com/?x=Bearer%20id%3D%22k1%22%0Astatus%3D500&ok=1', ['k1'], 'https://example.com/?x=Bearer%20[hidden]%0Astatus%3D500&ok=1'],
     ['https://example.com/?x=Bearer+id=%22k1%22%0Asig=%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    // Round-8 P1/P2 hardening: semicolon-free Cookie Expires O(N) + quoted-attr leak guard, encoded query / query auth next-header boundaries, glued `_`/digit/`[hidden]` assignments (tight & spaced) + Bearer/Basic parity, and folded multiline JSON/prose boundaries.
+    ['Cookie: Path=/ a="b; Cookie=Secure; sid=MY_SECRET"', ['MY_SECRET'], 'Cookie: [hidden] a="b; Cookie=[hidden]"'],
+    ['Cookie: Secure; Expires=Wed\nfoo a="b; Cookie=Secure; sid=MY_SECRET"', ['MY_SECRET'], 'Cookie: [hidden]; Expires=Wed\nfoo a="b; Cookie=[hidden]"'],
+    ['Cookie: Expires=Wed a="b; Cookie=Expires=Thu; sid=MY_SECRET"', ['MY_SECRET'], 'Cookie: [hidden] a="b; Cookie=[hidden]"'],
+    ['Cookie: Path="/a;b"; sid=MY_SECRET', ['MY_SECRET'], 'Cookie: [hidden]'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D\nX-Api-Key: [hidden]'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%0AX-Api-Key: MY_SECRET', ['MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D%0AX-Api-Key: [hidden]'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%20X-Api-Key: MY_SECRET', ['MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D%20X-Api-Key: [hidden]'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D+X-Api-Key: MY_SECRET', ['MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D+X-Api-Key: [hidden]'],
+    ['next=https%3A%2F%2Fx%2F%3Ftoken%3Dabc+X-Api-Key: MY_SECRET', ['abc', 'MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]+X-Api-Key: [hidden]'],
+    ['https://x/?authorization=Bearer X-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden] X-Api-Key: [hidden]'],
+    ['https://x/?authorization=Bearer%20X-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]%20X-Api-Key: [hidden]'],
+    ['https://x/?authorization=Bearer+Cookie: sid=MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]+Cookie: [hidden]'],
+    ['https://x/?authorization=Bearer\tX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]\tX-Api-Key: [hidden]'],
+    [`password: ${'ghp'}_${'12345678901234567890'}_api_key="SEC3"`, ['SEC3'], 'password: [hidden]'],
+    [`password: ${'xoxb'}-1234-abcdefgh_api_key="SEC3"`, ['SEC3'], 'password: [hidden]'],
+    ['password: [hidden]_api_key="SEC3"', ['SEC3'], 'password: [hidden]'],
+    ['password: 123456_api_key="SEC3"', ['SEC3'], 'password: [hidden]'],
+    ['Authorization: Bearer 123456_api_key="SEC3"', ['SEC3'], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer ${'ghp'}_${'12345678901234567890'}_api_key="SEC3"`, ['SEC3'], 'Authorization: Bearer [hidden]'],
+    ['password: [hidden]_api_key = "SEC3"', ['SEC3'], 'password: [hidden]'],
+    ['password: 123456_api_key = "SEC3"', ['SEC3'], 'password: [hidden]'],
+    ['password: [hidden]_api_key: "SEC3"', ['SEC3'], 'password: [hidden]'],
+    ['password: [hidden]_api_key = SEC3', ['SEC3'], 'password: [hidden]'],
+    ['password: [hidden]_api_key: SEC3', ['SEC3'], 'password: [hidden]'],
+    ['Authorization: Bearer 123456_api_key = "SEC3"', ['SEC3'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer 123456_api_key: "SEC3"', ['SEC3'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer 123456_api_key = SEC3', ['SEC3'], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer ${'ghp'}_${'12345678901234567890'}_api_key = "SEC3"`, ['SEC3'], 'Authorization: Bearer [hidden]'],
+    ['password: foo|status="ok"', ['foo'], 'password: [hidden]|status="ok"'],
+    ['password: foo|status = "ok"', ['foo'], 'password: [hidden]|status = "ok"'],
+    ['missing token:\n"detail": "connection refused"', [], 'missing token:\n"detail": "connection refused"'],
+    ['missing token:\n"api_key": "SEC3"', ['SEC3'], 'missing token:\n"api_key": "[hidden]"'],
+    ['missing password:\nconnection refused', [], 'missing password:\nconnection refused'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2459,6 +2493,19 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
   cleanText(`Authorization: Bearer\n${'  detail="x"\n'.repeat(2_000)}`, { home: '' })
   cleanText(`Set-Cookie: a=1; Path=/\n`.repeat(2_000), { home: '' })
   cleanText('token=[hidden], token="a" '.repeat(2_000), { home: '' })
+  // Linear O(N) scaling for semicolon-free Cookie Expires / quoted-attr / glued assignments
+  const tCookieExp1Start = performance.now()
+  cleanText('Cookie=Expires=a '.repeat(2_000), { home: '' })
+  const tCookieExp1 = performance.now() - tCookieExp1Start
+  const tCookieExp2Start = performance.now()
+  cleanText('Cookie=Expires=a '.repeat(4_000), { home: '' })
+  const tCookieExp2 = performance.now() - tCookieExp2Start
+  assert.ok(tCookieExp2 < Math.max(80, tCookieExp1 * 5), `Cookie=Expires=a scaling must stay linear (n=2000: ${tCookieExp1.toFixed(1)}ms, n=4000: ${tCookieExp2.toFixed(1)}ms)`)
+  cleanText('x|Cookie: Expires=Wed\nfoo\n'.repeat(4_000), { home: '' })
+  cleanText('Cookie=Path=";" '.repeat(4_000), { home: '' })
+  cleanText('x|Cookie=Secure; Expires=a\nfoo\n'.repeat(4_000), { home: '' })
+  cleanText('Cookie=Expires=a Cookie=Path=/ '.repeat(4_000), { home: '' })
+  cleanText('password: 123456_api_key = "SEC3" '.repeat(2_000), { home: '' })
   const elapsed = performance.now() - started
   assert.ok(elapsed < 2500, `nested quoted assignment cleanText must finish in linear time (<2500ms), took ${elapsed.toFixed(1)}ms`)
 })
