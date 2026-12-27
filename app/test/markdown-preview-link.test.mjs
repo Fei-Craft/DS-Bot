@@ -167,6 +167,24 @@ test('chat markdown and inline-code links route plain left clicks to the sidebar
   }
 })
 
+test('inline-code Bot mention URLs render as plain code rather than external anchors', () => {
+  const view = mounted()
+  view.render(h(MarkdownText, {
+    text: 'Mentions: `https://bots.local/b1` and `https://bot.mention.invalid/b2` vs `https://example.com/ok`',
+    labels,
+  }))
+  try {
+    assert.equal(anchorByHref(view.container, 'https://bots.local/b1'), undefined)
+    assert.equal(anchorByHref(view.container, 'https://bot.mention.invalid/b2'), undefined)
+    assert.ok(anchorByHref(view.container, 'https://example.com/ok'))
+    const codes = [...view.container.querySelectorAll('code')].map(el => el.textContent)
+    assert.ok(codes.includes('https://bots.local/b1'))
+    assert.ok(codes.includes('https://bot.mention.invalid/b2'))
+  } finally {
+    view.unmount()
+  }
+})
+
 test('MarkdownText no longer intercepts local preview links by itself', () => {
   const opened = []
   const view = mounted()
@@ -396,8 +414,8 @@ test('sidebar link context requires a visible Bot chat, browser bridge and open 
   assert.equal(resolveSidebarLinkBotId({ ...base, actions: {} }), null)
   for (const ui of [
     { settings: { page: 'general' } }, { newChat: 'new' }, { inbox: true }, { chatCovered: true },
-    { palette: {} }, { groupSearch: {} }, { exchange: ['b1', 'b2'] }, { groupActivity: {} },
-    { voice: 's1' }, { memory: 'b1' }, { shortcuts: true }, { releaseNotes: {} },
+    { overlayModal: true }, { palette: {} }, { groupSearch: {} }, { exchange: ['b1', 'b2'] },
+    { groupActivity: {} }, { voice: 's1' }, { memory: 'b1' }, { shortcuts: true }, { releaseNotes: {} },
     { signIn: 'b1' }, { pendingOpen: {} }, { leftDrawer: true },
   ]) {
     assert.equal(resolveSidebarLinkBotId({ ...base, ui }), null, `overlay blocks sidebar context: ${JSON.stringify(ui)}`)

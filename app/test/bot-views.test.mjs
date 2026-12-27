@@ -313,6 +313,71 @@ test('download-fallback navigation settles at main-frame commit before loadURL f
   finishLoad()
 })
 
+test('download-fallback navigation ignores unrelated did-navigate, tracks redirects, and settles overlapping loads cleanly', async t => {
+  const { manager, views, handlers } = fixture()
+  t.after(() => manager.dispose())
+  manager.create('a', { tabId: 'A' })
+  const contents = views[0].webContents
+
+  // 1. An unrelated did-navigate (e.g. a previous in-flight page committing) must not settle
+  // the new download-fallback navigation before will-download arrives.
+  const fileUrl = 'https://example.com/archive.zip'
+  let loadOneReject
+  contents.loadURL = () => new Promise((_, reject) => { loadOneReject = reject })
+  const nav1 = manager.operate('a', 'navigate', { tabId: 'A', url: fileUrl, downloadFallback: true })
+  await new Promise(resolve => setImmediate(resolve))
+  contents.emit('did-navigate', {}, 'https://unrelated.example/previous')
+  await new Promise(resolve => setImmediate(resolve))
+  let prevented = false
+  handlers.get('bot:a')({ preventDefault() { prevented = true } }, {
+    getURLChain: () => [fileUrl],
+    setSavePath() { assert.fail('download fallback must cancel instead of saving') },
+  }, contents)
+  loadOneReject(Object.assign(new Error('ERR_ABORTED'), { code: 'ERR_ABORTED' }))
+  assert.equal(await nav1, 'download-canceled')
+  assert.equal(prevented, true)
+
+  // 2. An allowed main-frame will-redirect authorizes did-navigate on the redirected URL,
+  // while a subframe will-redirect (isMainFrame=false) does not.
+  const startUrl = 'https://example.com/go'
+  const redirectedUrl = 'https://cdn.example.com/landing'
+  let finishRedirectLoad
+  contents.loadURL = () => new Promise(resolve => { finishRedirectLoad = resolve })
+  const nav2 = manager.operate('a', 'navigate', { tabId: 'A', url: startUrl, downloadFallback: true })
+  await new Promise(resolve => setImmediate(resolve))
+  contents.emit('will-redirect', { preventDefault() {} }, 'https://subframe.example/ad', false, false)
+  contents.emit('did-navigate', {}, 'https://subframe.example/ad')
+  let nav2Settled = false
+  void nav2.then(() => { nav2Settled = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(nav2Settled, false, 'subframe redirect must not authorize main-frame settlement')
+  contents.emit('will-redirect', { preventDefault() {} }, redirectedUrl, false, true)
+  contents.emit('did-navigate', {}, redirectedUrl)
+  assert.equal(await nav2, true, 'allowed main-frame redirect commits the download-fallback open')
+  finishRedirectLoad()
+
+  // 3. A second navigation immediately supersedes the first as navigation-canceled without clobbering the second.
+  const firstUrl = 'https://example.com/slow-one'
+  const secondUrl = 'https://example.com/fast-two'
+  let rejectFirst
+  let finishSecond
+  let calls = 0
+  contents.loadURL = () => {
+    calls += 1
+    if (calls === 1) return new Promise((_, reject) => { rejectFirst = reject })
+    return new Promise(resolve => { finishSecond = resolve })
+  }
+  const overlapping1 = manager.operate('a', 'navigate', { tabId: 'A', url: firstUrl, downloadFallback: true })
+  await new Promise(resolve => setImmediate(resolve))
+  const overlapping2 = manager.operate('a', 'navigate', { tabId: 'A', url: secondUrl, downloadFallback: true })
+  assert.equal(await overlapping1, 'navigation-canceled')
+  rejectFirst(Object.assign(new Error('ERR_ABORTED'), { code: 'ERR_ABORTED' }))
+  await new Promise(resolve => setImmediate(resolve))
+  contents.emit('did-navigate', {}, secondUrl)
+  assert.equal(await overlapping2, true)
+  finishSecond()
+})
+
 test('CDP download behavior saves to the Bot path and emits download events', async t => {
   const { manager, handlers, views } = fixture()
   t.after(() => manager.dispose())

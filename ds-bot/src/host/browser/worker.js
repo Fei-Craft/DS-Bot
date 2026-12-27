@@ -90,11 +90,31 @@ function collectDiagnosticUrls() {
   return [...seen]
 }
 
-function invokeHostCallback(name, args, callId) {
+function invokeHostCallback(name, args, callId, signal) {
   if (!process.connected) return Promise.reject(new Error('The browser host channel is closed.'))
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser action was aborted.')))
+  }
   const cbId = `cb-${++nextCbId}`
   return new Promise((resolve, reject) => {
-    pendingCallbacks.set(cbId, { resolve, reject })
+    let onAbort
+    const cleanup = () => {
+      if (onAbort && signal) signal.removeEventListener('abort', onAbort)
+    }
+    const finishResolve = value => { cleanup(); resolve(value) }
+    const finishReject = error => { cleanup(); reject(error) }
+    pendingCallbacks.set(cbId, { resolve: finishResolve, reject: finishReject })
+    if (signal) {
+      onAbort = () => {
+        const pending = pendingCallbacks.get(cbId)
+        if (!pending) return
+        pendingCallbacks.delete(cbId)
+        const err = signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser action was aborted.'))
+        send({ type: 'cb-abort', cbId, error: serializeError(err) })
+        pending.reject(err)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
     const ok = send({ type: 'cb', cbId, callId, name, args }, error => {
       if (!error) return
       const pending = pendingCallbacks.get(cbId)
@@ -275,8 +295,8 @@ async function handleOpen(message) {
       syncedHold = result?.hold ?? syncedHold
       return result?.message ?? ''
     },
-    onScriptResume: async () => {
-      const result = await invokeHostCallback('resume', [], callIdScope.getStore() ?? null)
+    onScriptResume: async (origin) => {
+      const result = await invokeHostCallback('resume', [origin], callIdScope.getStore() ?? null)
       syncedHold = null
       return result?.message ?? ''
     },
@@ -371,7 +391,7 @@ async function handleCall(message) {
     return
   }
   const remoteGate = hasGate
-    ? async action => invokeHostCallback('gate', [action], id)
+    ? async (action, gateSignal) => invokeHostCallback('gate', [action], id, gateSignal)
     : undefined
   let abortController = null
   const callArgs = decodeArgs(args)
@@ -403,13 +423,17 @@ async function handleCall(message) {
       })
     }
   } catch (error) {
-    if (!send({
+    const errorReply = {
       type: 'reply',
       id,
       ok: false,
       error: serializeError(error),
       url: safeSessionUrl(),
-    })) {
+      ...(method === 'shot' || method === 'runScript'
+        ? { hasLastImage: true, lastImage: session.lastImage || '' }
+        : {}),
+    }
+    if (!send(errorReply)) {
       send({
         type: 'reply',
         id,

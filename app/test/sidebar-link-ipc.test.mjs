@@ -85,11 +85,16 @@ test('shows the sidebar link entry only for the main frame with a Bot context an
 })
 
 test('ignores sidebar context from another sender or frame', () => {
+  const origin = new URL(win.url).origin
   setContext('b1')
   const handler = state.ipc.get('ds-bot:sidebar-link-context')
   handler({ sender: {}, senderFrame: {} }, 'evil')
-  handler({ sender: win.webContents, senderFrame: { url: win.url } }, 'evil')
-  assert.ok(menuFor().some(i => i.label === 'Open in Sidebar Browser'), 'invalid senders leave the context untouched')
+  handler({ sender: win.webContents, senderFrame: { url: `${origin}/subframe`, parent: win.webContents.mainFrame } }, 'evil')
+  const tpl = menuFor()
+  const item = tpl.find(i => i.label === 'Open in Sidebar Browser')
+  assert.ok(item, 'invalid senders and subframes leave the context untouched')
+  item.click()
+  assert.deepEqual(sidebarOpens().at(-1), ['ds-bot:open-sidebar-link', { botId: 'b1', url: 'https://example.com/docs' }])
   setContext(null)
   assert.equal(menuFor().some(i => i.label === 'Open in Sidebar Browser'), false)
 })

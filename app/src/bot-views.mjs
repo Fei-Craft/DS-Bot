@@ -240,6 +240,7 @@ export class BotViews {
       consoleErrors: [],
       consolePublishTimer: null,
       initialLoading: false, rawInitialLoad: Promise.resolve(), initialLoad: Promise.resolve(),
+      downloadNavGen: 0,
       busy: 0,
       lastUsedAt: Date.now(), lastUsedSeq: ++this.#useSeq,
     }
@@ -259,9 +260,14 @@ export class BotViews {
       if (client.autoAttach) client.attach(entry)
     }
     contents.on('did-navigate', (_event, target) => {
-      if (entry.downloadNavigation && allowedNavigation(target, this.#origin())) {
-        entry.downloadNavigation.committed = true
-        entry.downloadNavigation.settle(true)
+      const nav = entry.downloadNavigation
+      if (nav && !nav.settled && nav.token === entry.downloadNavGen && allowedNavigation(target, this.#origin())) {
+        let normalizedTarget = ''
+        try { normalizedTarget = new URL(target).href.split('#')[0] } catch { normalizedTarget = String(target ?? '').split('#')[0] }
+        if (nav.urls.has(normalizedTarget)) {
+          nav.committed = true
+          nav.settle(true)
+        }
       }
       const navigated = contents.getURL()
       if (navigated) {
@@ -334,7 +340,16 @@ export class BotViews {
       }
     })
     contents.on('will-navigate', (event, target) => { if (!allowedNavigation(target, this.#origin())) event.preventDefault() })
-    contents.on('will-redirect', (event, target) => { if (!allowedNavigation(target, this.#origin())) event.preventDefault() })
+    contents.on('will-redirect', (event, target, _isInPlace, isMainFrame) => {
+      if (!allowedNavigation(target, this.#origin())) {
+        event.preventDefault()
+        return
+      }
+      const nav = entry.downloadNavigation
+      if (nav && !nav.settled && nav.token === entry.downloadNavGen && isMainFrame !== false && typeof target === 'string' && target) {
+        try { nav.urls.add(new URL(target).href.split('#')[0]) } catch { nav.urls.add(target.split('#')[0]) }
+      }
+    })
     contents.on('will-frame-navigate', event => {
       if (!event.isMainFrame) return
       if (!allowedNavigation(event.url, this.#origin())) event.preventDefault()
@@ -408,7 +423,9 @@ export class BotViews {
     const navigation = entry.downloadNavigation
     if (navigation && !navigation.committed) {
       const chain = item.getURLChain?.()
-      if (chain?.[0]?.split('#')[0] === navigation.url && chain.every(url => allowedNavigation(url, this.#origin()))) {
+      let firstUrl = chain?.[0]?.split('#')[0] ?? ''
+      try { if (firstUrl) firstUrl = new URL(firstUrl).href.split('#')[0] } catch {}
+      if ((firstUrl === navigation.url || navigation.urls.has(firstUrl)) && chain.every(url => allowedNavigation(url, this.#origin()))) {
         event.preventDefault()
         navigation.settle('download-canceled')
         return
@@ -447,11 +464,31 @@ export class BotViews {
   }
 
   async #loadUrl(entry, url, downloadFallback) {
-    entry.downloadNavigation = undefined
-    if (!downloadFallback) return entry.view.webContents.loadURL(url)
-    let settle
-    const outcome = new Promise(resolve => { settle = resolve })
-    const navigation = { url: new URL(url).href.split('#')[0], settle }
+    const previous = entry.downloadNavigation
+    if (previous) {
+      entry.downloadNavigation = undefined
+      previous.settle('navigation-canceled')
+    }
+    if (!downloadFallback) {
+      entry.downloadNavGen += 1
+      return entry.view.webContents.loadURL(url)
+    }
+    const token = ++entry.downloadNavGen
+    let resolveOutcome
+    const outcome = new Promise(resolve => { resolveOutcome = resolve })
+    const initialUrl = new URL(url).href.split('#')[0]
+    const navigation = {
+      token,
+      url: initialUrl,
+      urls: new Set([initialUrl]),
+      committed: false,
+      settled: false,
+      settle(value) {
+        if (this.settled) return
+        this.settled = true
+        resolveOutcome(value)
+      },
+    }
     entry.downloadNavigation = navigation
     const loaded = Promise.resolve(entry.view.webContents.loadURL(url)).then(
       value => ({ ok: true, value }),
@@ -471,10 +508,11 @@ export class BotViews {
       // loadURL can reject before will-download or will-frame-navigate fires.
       if (aborted || (!navigation.committed && (error?.code === 'ERR_FAILED' || error?.errno === -2))) {
         const result = await Promise.race([outcome, delay(500, undefined, { ref: false })])
-        if (result === 'download-canceled' || (aborted && result === true)) return result
+        if (result === 'download-canceled' || result === 'navigation-canceled' || (aborted && result === true)) return result
       }
       throw error
     } finally {
+      navigation.settle(undefined)
       if (entry.downloadNavigation === navigation) entry.downloadNavigation = undefined
     }
   }

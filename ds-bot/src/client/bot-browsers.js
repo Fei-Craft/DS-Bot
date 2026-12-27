@@ -611,7 +611,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
         .then(() => entry.element.loadURL(url, downloadFallback))
         .then((result) => {
           if (canceled()) return 'navigation-canceled'
-          if (result === 'download-canceled') return result
+          if (result === 'download-canceled' || result === 'navigation-canceled') return result
           if (result === false) {
             if (isCurrent()) {
               publish(tabId, { loading: false, error: 'Could not open that page.' })

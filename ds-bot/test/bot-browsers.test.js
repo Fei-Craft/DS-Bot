@@ -766,6 +766,21 @@ test('a download canceled after the navigation bound still opens the panel then 
     assert.equal(ui.getSnapshot(), closedSidebar, 'delayed fallback restores the closed sidebar')
     assert.equal(ctl.browsers.tabs.getSnapshot().a, undefined)
 
+    // Unrelated UI state updates (e.g. a toast) during the provisional load do not block
+    // restoring the prior panel state, and the unrelated update itself is preserved.
+    ui.set(closedSidebar)
+    const withToast = ctl.actions.browserOpenUrlResult('a', 'https://example.com/toast.zip', true)
+    await tick()
+    t.mock.timers.tick(8_000)
+    await tick()
+    ui.set(state => ({ ...state, toast: 'Background note' }))
+    release('download-canceled')
+    await tick(); await tick()
+    assert.deepEqual(await withToast, { ok: false, fallback: true })
+    assert.equal(ui.getSnapshot().details, null, 'panel still closes despite unrelated toast update')
+    assert.equal(ui.getSnapshot().view, 'details')
+    assert.equal(ui.getSnapshot().toast, 'Background note', 'unrelated UI update is preserved')
+
     // A panel change made while the provisional browser was loading wins over the snapshot.
     ui.set(closedSidebar)
     const second = ctl.actions.browserOpenUrlResult('a', 'https://example.com/late.zip', true)
