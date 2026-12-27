@@ -82,12 +82,12 @@ function attachExecutableCapabilities(variants) {
     if (typeof v.runLazyDiscoveryCheck !== 'function' && typeof v.searchTools === 'function' && typeof v.describeTools === 'function') {
       v.runLazyDiscoveryCheck = (tools, query) => {
         const before = normalizePromptResult(v.id, v.buildPromptAndSchemas(tools, { sessionId: `disc-${v.id}` }))
-        const matches = v.searchTools(query)
-        const doc = v.describeTools(query)
+        const { matches } = v.searchTools(query)
+        const doc = v.describeTools(matches.map(tool => tool.name))
         const after = normalizePromptResult(v.id, v.buildPromptAndSchemas(tools, { sessionId: `disc-${v.id}` }))
         return {
-          found: Array.isArray(matches?.matches) ? matches.matches.length > 0 : Boolean(matches?.length),
-          hasSignature: typeof doc === 'string' && doc.includes('list_issues'),
+          found: matches.length > 0,
+          hasSignature: doc.includes('list_issues'),
           prefixUnchanged: before.prefixHash === after.prefixHash,
         }
       }

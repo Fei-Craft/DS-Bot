@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createTeamStore } from '../src/client/team-core/store.js'
+import { registerSideApp } from '../src/client/side-apps.js'
 import { createSource } from '../src/client/sources.js'
 import { sectionFoldWrites, teamActions } from '../src/client/team-actions.js'
 
@@ -240,11 +241,16 @@ for (const view of ['details', 'browser']) {
   })
 }
 
-for (const view of ['workspace', 'browser']) {
-  test(`reactivating a document after following another Bot retains its ${view} origin`, async () => {
+for (const view of ['workspace', 'browser', 'side', 'plugin:notes']) {
+  test(`reactivating a document after following another Bot retains its ${view} origin`, async t => {
+    if (view === 'plugin:notes') t.after(registerSideApp({ id: view }))
     const rightPanel = { tabs: ['files'], tab: 'files' }
-    const { actions, ui } = sideAppBench(async () => ({}),
+    const { actions, ui, roster } = sideAppBench(async () => ({}),
       { details: 'bot1', view, rightPanel }, { hasOpenBrowserTabs: id => id === 'bot1' })
+    if (view === 'side') {
+      roster.set(state => ({ ...state, sideChats: { bot1: [{ id: 'side1' }] } }))
+      actions.openSideChat('bot1', 'side1')
+    }
     const reader = await actions.openSideApp('bot1', card)
     actions.followPanel('bot2')
     assert.equal(ui.getSnapshot().view, 'details')
@@ -254,9 +260,24 @@ for (const view of ['workspace', 'browser']) {
     actions.activateSideApp('bot1', reader.key)
     actions.closeSideAppTab('bot1', reader.key)
     assert.equal(ui.getSnapshot().view, view)
+    if (view === 'side') assert.equal(ui.getSnapshot().side, 'side1')
     assert.equal(ui.getSnapshot().rightPanel, rightPanel)
   })
 }
+
+test('a plugin removed while following another Bot is not restored on document close', async t => {
+  const view = 'plugin:removed'
+  const dispose = registerSideApp({ id: view })
+  t.after(dispose)
+  const { actions, ui } = sideAppBench(async () => ({}), { details: 'bot1', view })
+  const reader = await actions.openSideApp('bot1', card)
+  actions.followPanel('bot2')
+  dispose()
+  actions.followPanel('bot1')
+  actions.activateSideApp('bot1', reader.key)
+  actions.closeSideAppTab('bot1', reader.key)
+  assert.equal(ui.getSnapshot().view, 'details')
+})
 
 for (const tab of [null, 'permissions']) {
   test(`an explicit Details visit (${tab ?? 'overview'}) after following another Bot replaces the prior origin`, async () => {

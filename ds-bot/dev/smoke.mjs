@@ -308,6 +308,22 @@ await step('the group keeps what the user asks it to remember, in the group memo
 await step('the group memory panel shows it', () => api('memory-view', { roomId: roomNamed('研发群').id }), view => expect(view.entries.some(entry => entry.scope === 'group' && entry.text === groupFact), 'not in the panel'))
 await step('members recall it in the group', () => send(roomNamed('研发群').id, '回忆 out'), (_value, calls) => expect(saidText(calls, new RegExp(`记忆里有：[\\s\\S]*\\[group · MEMORY\\.md\\] ${groupFact}`)), 'no member found it'))
 await step('Code Mode is on by default: Bots call their memory tools in a script', () => api('state'), () => expect(mockLog().some(call => call.out?.some(block => block.name === 'run_code' && block.input.code.includes('bot_recall'))), 'no script called bot_recall'))
+await step('a background script keeps calling tools after run_code returns and notifies back', async () => {
+  const mark = mockLog().length
+  await send(chief().id, '后台脚本烟测')
+  for (const deadline = Date.now() + STEP_TIMEOUT_MS; Date.now() < deadline; await sleep(200)) {
+    if (mockLog().slice(mark).some(call => String(call.last).includes('[Background script'))) break
+  }
+}, (_value, calls) => {
+  const runCodeCall = calls.find(call => call.out?.some(block => block.name === 'run_code' && String(block.input?.code).includes('startInBackground')))
+  const replyCall = runCodeCall && calls.find(call => call.id > runCodeCall.id && call.out?.some(block => block.type === 'text' && block.text.startsWith('Code-mode ok:')))
+  const bgNotice = calls.find(call => String(call.last).includes('[Background script'))
+  return expect(runCodeCall !== undefined, 'no background run_code call')
+    ?? expect(replyCall !== undefined, 'run_code did not return before the background script completed')
+    ?? expect(bgNotice !== undefined, 'the background script never notified back')
+    ?? expect(bgNotice.id > replyCall.id, 'the background notice arrived before run_code returned')
+    ?? expect(String(bgNotice.last).includes('completed') && String(bgNotice.last).includes('BG_SCRIPT_OK:recall'), `background script did not succeed: ${bgNotice.last}`)
+})
 await step('a member\'s own chat does not read it', () => send(botNamed('Writer').id, '回忆 out'), (_value, calls) => expect(saidText(calls, /记忆里有：\nNothing in your memory and the team memory mentions "out"/), 'Writer\'s own chat found it'))
 await step('a Bot outside the group does not read it', async () => {
   // A message sent before the new Bot's kickoff turn starts runs first, before its

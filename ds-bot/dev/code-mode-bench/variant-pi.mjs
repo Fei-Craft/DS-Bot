@@ -3,7 +3,9 @@ import {
   buildToolCatalog,
   describeToolCatalog,
   renderNamespaceIndex,
+  searchToolCatalog,
 } from '../../src/host/code-mode/discovery.js'
+import { runCodeSchema, waitForScriptSchema } from '../../src/host/code-mode/meta-tools.js'
 import { ScriptCallError, parseScriptCall } from '../../src/host/code-mode/parser.js'
 import { isDirectTool, toolFingerprint } from '../../src/host/code-mode/sdk-gen.js'
 
@@ -96,11 +98,19 @@ function buildSystemPrompt(namespaceIndex, sessionSummary) {
   return sections.join('\n\n')
 }
 
+// Their parameters count for every variant. The system prompt has the rest here, so the descriptions are short.
+const META_TOOLS = [
+  { ...runCodeSchema(), description: 'Execute JavaScript in the Pi-style sandbox with ALL_TOOLS, tools.search(), tools.describe(), and transactional store()/load().' },
+  { ...waitForScriptSchema(), description: 'Wait for a background run_code script and collect its output.' },
+]
+
 export function createPiCodeModeVariant() {
+  let currentCatalog = []
   let currentCatalogByName = new Map()
   let currentCatalogByPath = new Map()
 
   const syncCatalog = catalog => {
+    currentCatalog = catalog
     currentCatalogByName = new Map()
     currentCatalogByPath = new Map()
     for (const entry of catalog) {
@@ -132,7 +142,7 @@ export function createPiCodeModeVariant() {
 
       return {
         systemPrompt,
-        toolSchemas: directTools,
+        toolSchemas: [...directTools.filter(tool => !META_TOOLS.some(meta => meta.name === tool.name)), ...META_TOOLS],
         directTools,
         catalog,
         allTools,
@@ -207,17 +217,21 @@ export function createPiCodeModeVariant() {
 
     describeDirectCall(toolName) {
       const name = String(toolName ?? '')
-      if (name === 'run_code') {
-        return 'Execute JavaScript in the Pi-style sandbox with ALL_TOOLS, tools.search(), tools.describe(), and transactional store()/load().'
+      const topLevel = isDirectTool(name, 'script')
+      const describe = () => {
+        const meta = META_TOOLS.find(tool => tool.name === name)
+        if (meta !== undefined) return meta.description
+        const entry = currentCatalogByName.get(name) ?? currentCatalogByPath.get(name)
+        if (!entry) return `Call tool "${name}".`
+        return entry.summary
+          ? `${entry.dotPath} [${entry.namespace}]: ${entry.summary}`
+          : `${entry.dotPath} [${entry.namespace}]`
       }
-      if (name === 'wait_for_script') {
-        return 'Wait for a background run_code script and collect its output.'
-      }
-      const entry = currentCatalogByName.get(name) ?? currentCatalogByPath.get(name)
-      if (!entry) return `Call tool "${name}".`
-      return entry.summary
-        ? `${entry.dotPath} [${entry.namespace}]: ${entry.summary}`
-        : `${entry.dotPath} [${entry.namespace}]`
+      return { allowed: topLevel, topLevel, softFallback: false, description: describe() }
     },
+
+    // What a script reaches as tools.search() and tools.describe().
+    searchTools: (query, options) => searchToolCatalog(currentCatalog, query, options),
+    describeTools: namesOrPaths => describeToolCatalog(currentCatalog, namesOrPaths),
   }
 }

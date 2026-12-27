@@ -395,7 +395,7 @@ describe('#2947 answer_work reliable resume and stranded running work recovery',
           const lastUser = entry.userTexts.at(-1) ?? ''
           if (mainPhase === 0) {
             mainPhase = 1
-            yield* toolCallStream('tc-del-1', 'delegate_work', { to: 'Builder', goal: 'Ship feature X' })
+            yield* toolCallStream('tc-del-1', 'delegate_work', { to: 'Builder', goal: 'Ship feature X', deliver_to: 'me' })
             return
           }
           if (mainPhase === 1 && entry.hasToolResults) {
