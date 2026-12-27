@@ -166,10 +166,12 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}
 .bt-pill-name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
-.bt-pill-shell{pointer-events:auto;display:inline-flex;align-items:center;min-width:0;max-width:70%;height:40px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);box-sizing:border-box}
-.bt-pill-shell .bt-pill{flex:0 1 auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none}
-.bt-pill-shell .bt-pill:hover{background:var(--bt-hover)}
-.bt-pill-shell .bt-pill:active{transform:none}
+.bt-pill-shell{pointer-events:none;display:inline-flex;align-items:center;min-width:0;max-width:70%;height:40px;box-sizing:border-box}
+.bt-pill-shell .bt-pill{max-width:100%}
+.bt-pill-shell[data-memory]{pointer-events:auto;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
+.bt-pill-shell[data-memory] .bt-pill{flex:0 1 auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none}
+.bt-pill-shell[data-memory] .bt-pill:hover{background:var(--bt-hover)}
+.bt-pill-shell[data-memory] .bt-pill:active{transform:none}
 .bt-pill-mem-sep{flex:none;width:1px;height:14px;margin:0 6px 0 2px;background:var(--bt-line-2)}
 .bt-pill-mem-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:28px;height:28px;margin-right:6px;padding:0 10px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, 'scale')}}
 .bt-pill-mem-btn:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}

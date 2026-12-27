@@ -12,7 +12,7 @@ import { syncHostAncestors } from './chat-room.js'
 import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
 import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
-import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
+import { hasActiveTodos, normalizeTodoItems, TodoIslandPod } from './todo-island.js'
 import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
@@ -26,7 +26,7 @@ import { t } from './i18n.js'
 // The pill's tail: a → that springs in on hover, flipping to ← while details are open.
 const GoArrow = () => h('svg', { width: 14, height: 14, viewBox: '-12 -12 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, h('path', { d: 'M-7 0H7M2 -5L7 0L2 5' }))
 
-// How long the pill says "Memory updated" after the change reaches this window.
+// How long the "Memory updated" action chip stays visible after a change reaches this window.
 const MEMORY_NOTICE_MS = 3_200
 const noNews = select => select({})
 const noConn = () => null
@@ -382,7 +382,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const useNews = useMemoryNews ?? noNews
   const memoryIds = bot ? [bot.id] : room ? [room.id, ...room.members] : []
   const notice = useMemoryNotice(memoryIds, useNews)
-  // While the notice shows, the pill opens the memory that changed: a Bot's, or the group's.
+  // While the notice shows, the MemoryNotice chip opens the memory that changed: a Bot's, or the group's.
   const changed = useNews(map => latestMemoryChange(map, memoryIds))
   // The composer placeholder is not localizable per Session, so DSH plugin CSS reads it from here.
   // Desktop mode sets the native textarea placeholder attribute directly and skips mutating `document.body.style`.
@@ -431,11 +431,31 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const sessionTodos = useSessions(list => list.projectionsBySession?.[sessionId]?.values?.todos ?? list.byId?.[sessionId]?.projectionValues?.todos)
   const resolvedTodos = todos !== undefined ? todos : sessionTodos
   const showTodos = !away && room === undefined && hasActiveTodos(resolvedTodos)
+  const todoAnnouncement = useMemo(() => {
+    if (!showTodos) return ''
+    const items = normalizeTodoItems(resolvedTodos)
+    const activeItems = items.filter(item => item.status !== 'completed')
+    if (activeItems.length === 0) return ''
+    const doneCount = items.length - activeItems.length
+    const currentItem = items.find(item => item.status === 'in_progress') ?? activeItems[0]
+    return `${currentItem?.content || t('Tasks')} (${doneCount}/${items.length})`
+  }, [showTodos, resolvedTodos])
   const memberWorkItems = away ? 0 : memberWorkCount({ room, bot, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork, roster })
   const showMemberWork = memberWorkItems > 0
   const memberWorkExpandable = memberWorkItems > 1
-  const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
-  const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
+  const memberWorkAnnouncement = useMemo(() => {
+    if (!showMemberWork) return ''
+    if (room) {
+      const firstWorker = roomWork.find(entry => entry.speaking !== true)
+      const firstName = firstWorker ? roster.byId?.[firstWorker.botId]?.name : null
+      const summary = t('Members · {count}', { count: memberWorkItems })
+      return firstName ? `${firstName} · ${summary}` : summary
+    }
+    const firstRoom = botAwayWork[0]?.room?.name
+    return firstRoom ? t('in {name}', { name: firstRoom }) : t('Group chats · {count}', { count: memberWorkItems })
+  }, [showMemberWork, room, roomWork, roster, memberWorkItems, botAwayWork])
+  const computerLeaseCount = useComputer?.(live => computerLeasesOf(live).total) ?? 0
+  const showComputer = !away && !globalThis.dsBotApp?.computer && computerLeaseCount > 0
   const voiceTarget = useUi(state => state.voice)
   const liveVoiceSelected = isSameLiveTarget(roster, sessionId, voiceTarget)
   const showLiveVoice = !away && room === undefined && liveVoiceSelected
@@ -484,7 +504,13 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
   const extraPods = [
-    connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
+    connStatus ? {
+      id: 'connection',
+      node: h(ConnectionIslandPod, { status: connStatus, onReconnect }),
+      open: false,
+      announcement: connStatus === 'error' ? t('Live updates paused: message too large') : t('Reconnecting…'),
+      live: connStatus === 'error' ? 'assertive' : 'polite',
+    } : null,
     showLiveVoice ? {
       id: 'live-voice',
       node: h(LiveVoicePod, {
@@ -502,6 +528,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         useSidebarPref,
       }),
       open: liveVoiceOpen,
+      announcement: t('Live voice'),
+      live: 'polite',
     } : null,
     showComputer ? {
       id: 'computer',
@@ -513,6 +541,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         onToggle: () => toggleExtraPod('computer'),
       }),
       open: computerOpen,
+      announcement: `${t('Computer use')} · ${computerLeaseCount}`,
+      live: 'polite',
     } : null,
     showLearning ? {
       id: 'learning',
@@ -526,6 +556,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       }),
       open: learningOpen,
       count: learning.proposals.length,
+      announcement: `${t('Awaiting approval')} · ${learning.proposals.length}`,
+      live: 'polite',
     } : null,
     showTodos ? {
       id: 'todo',
@@ -535,6 +567,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         onToggle: () => toggleExtraPod('todo'),
       }),
       open: todoOpen,
+      announcement: todoAnnouncement,
+      live: 'polite',
     } : null,
     showMemberWork ? {
       id: 'member-work',
@@ -552,6 +586,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       }),
       open: memberWorkOpen,
       count: memberWorkItems,
+      announcement: memberWorkAnnouncement,
+      live: 'polite',
     } : null,
   ].filter(Boolean)
   const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
@@ -671,9 +707,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
   const primaryHeader = showIsland
     ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction })
-    : memoryAction
-      ? h('div', { className: 'bt-pill-shell' }, pill, memoryAction)
-      : pill
+    : h('div', { className: 'bt-pill-shell', 'data-memory': memoryAction ? 'updated' : undefined }, pill, memoryAction)
   return h('div', { ref: headRef, className: 'bt-head' },
     primaryHeader,
     cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,

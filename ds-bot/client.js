@@ -45740,10 +45740,12 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-pill:hover{background:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-glass-bg))}
 .bt-pill:active{transform:scale(.965)}
 .bt-pill-name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
-.bt-pill-shell{pointer-events:auto;display:inline-flex;align-items:center;min-width:0;max-width:70%;height:40px;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow);box-sizing:border-box}
-.bt-pill-shell .bt-pill{flex:0 1 auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none}
-.bt-pill-shell .bt-pill:hover{background:var(--bt-hover)}
-.bt-pill-shell .bt-pill:active{transform:none}
+.bt-pill-shell{pointer-events:none;display:inline-flex;align-items:center;min-width:0;max-width:70%;height:40px;box-sizing:border-box}
+.bt-pill-shell .bt-pill{max-width:100%}
+.bt-pill-shell[data-memory]{pointer-events:auto;border-radius:999px;background:var(--bt-glass-bg);-webkit-backdrop-filter:blur(20px) saturate(180%);backdrop-filter:blur(20px) saturate(180%);border:.5px solid var(--bt-glass-rim);box-shadow:var(--bt-glass-shadow)}
+.bt-pill-shell[data-memory] .bt-pill{flex:0 1 auto;max-width:none;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;border:0;box-shadow:none}
+.bt-pill-shell[data-memory] .bt-pill:hover{background:var(--bt-hover)}
+.bt-pill-shell[data-memory] .bt-pill:active{transform:none}
 .bt-pill-mem-sep{flex:none;width:1px;height:14px;margin:0 6px 0 2px;background:var(--bt-line-2)}
 .bt-pill-mem-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:28px;height:28px;margin-right:6px;padding:0 10px;border:0;border-radius:999px;background:color-mix(in srgb,var(--bt-accent) 13%,transparent);color:var(--bt-accent);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,${spring(SPRING_TAP, "scale")}}
 .bt-pill-mem-btn:hover{background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
@@ -117939,11 +117941,30 @@ function GoalIsland({ room: room2, goal, view, open, composing, approvalPod = nu
   const taskExpanded = taskOpen && hasTasks && !apvExpanded && !extraOpen;
   const goalExpanded = open && !apvExpanded && !taskExpanded && !extraOpen;
   const hasGoalRow = composing || view !== null;
+  const goalAnnouncement = view ? [view.title, view.barLabel && view.barLabel !== view.title ? view.barLabel : "", view.number !== void 0 ? `${view.number}/${view.count}` : ""].filter(Boolean).join(" · ") : "";
   const pods = rankPods([
     ...extraPods,
-    hasApprovals ? { id: "approvals", node: approvalPod, open: apvExpanded } : null,
-    hasTasks ? { id: "tasks", node: taskPod, open: taskExpanded } : null,
-    hasGoalRow ? { id: "goal", node: (0, import_react122.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null
+    hasApprovals ? {
+      id: "approvals",
+      node: approvalPod,
+      open: apvExpanded,
+      announcement: approvalsCount > 0 ? `${t("Waiting for your approval")} · ${approvalsCount}` : t("Waiting for your approval"),
+      live: "polite"
+    } : null,
+    hasTasks ? {
+      id: "tasks",
+      node: taskPod,
+      open: taskExpanded,
+      announcement: taskCount > 0 ? `${t("Tasks")} · ${taskCount}` : t("Tasks"),
+      live: "polite"
+    } : null,
+    hasGoalRow ? {
+      id: "goal",
+      node: (0, import_react122.createElement)(GoalIslandPod, { room: room2, goal, view, open: goalExpanded, composing, roomWork, roster, actions }),
+      open: goalExpanded || composing,
+      announcement: goalAnnouncement,
+      live: "polite"
+    } : null
   ]);
   const extraKey = extraPods.map((p) => `${p.id}:${p.open ? `1:${p.count ?? ""}` : "0"}`).join(",");
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? "goal" : composing ? "compose" : `closed:${extraKey}`;
@@ -122036,11 +122057,31 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const sessionTodos = useSessions((list) => list.projectionsBySession?.[sessionId]?.values?.todos ?? list.byId?.[sessionId]?.projectionValues?.todos);
   const resolvedTodos = todos !== void 0 ? todos : sessionTodos;
   const showTodos = !away && room2 === void 0 && hasActiveTodos(resolvedTodos);
+  const todoAnnouncement = (0, import_react129.useMemo)(() => {
+    if (!showTodos) return "";
+    const items = normalizeTodoItems(resolvedTodos);
+    const activeItems = items.filter((item) => item.status !== "completed");
+    if (activeItems.length === 0) return "";
+    const doneCount = items.length - activeItems.length;
+    const currentItem = items.find((item) => item.status === "in_progress") ?? activeItems[0];
+    return `${currentItem?.content || t("Tasks")} (${doneCount}/${items.length})`;
+  }, [showTodos, resolvedTodos]);
   const memberWorkItems = away ? 0 : memberWorkCount({ room: room2, bot, roomWork, roomApprovalsRaw, roomComputerAsksRaw, botAwayWork, roster });
   const showMemberWork = memberWorkItems > 0;
   const memberWorkExpandable = memberWorkItems > 1;
-  const hasComputerLeases = useComputer?.((live2) => computerLeasesOf(live2).total > 0) === true;
-  const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases;
+  const memberWorkAnnouncement = (0, import_react129.useMemo)(() => {
+    if (!showMemberWork) return "";
+    if (room2) {
+      const firstWorker = roomWork.find((entry) => entry.speaking !== true);
+      const firstName = firstWorker ? roster.byId?.[firstWorker.botId]?.name : null;
+      const summary = t("Members · {count}", { count: memberWorkItems });
+      return firstName ? `${firstName} · ${summary}` : summary;
+    }
+    const firstRoom = botAwayWork[0]?.room?.name;
+    return firstRoom ? t("in {name}", { name: firstRoom }) : t("Group chats · {count}", { count: memberWorkItems });
+  }, [showMemberWork, room2, roomWork, roster, memberWorkItems, botAwayWork]);
+  const computerLeaseCount = useComputer?.((live2) => computerLeasesOf(live2).total) ?? 0;
+  const showComputer = !away && !globalThis.dsBotApp?.computer && computerLeaseCount > 0;
   const voiceTarget = useUi((state) => state.voice);
   const liveVoiceSelected = isSameLiveTarget(roster, sessionId, voiceTarget);
   const showLiveVoice = !away && room2 === void 0 && liveVoiceSelected;
@@ -122086,7 +122127,13 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   const liveVoiceOpen = activeExtraPod === "live-voice" && showLiveVoice;
   const memberWorkOpen = activeExtraPod === "member-work" && memberWorkExpandable;
   const extraPods = [
-    connStatus ? { id: "connection", node: (0, import_react129.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
+    connStatus ? {
+      id: "connection",
+      node: (0, import_react129.createElement)(ConnectionIslandPod, { status: connStatus, onReconnect }),
+      open: false,
+      announcement: connStatus === "error" ? t("Live updates paused: message too large") : t("Reconnecting…"),
+      live: connStatus === "error" ? "assertive" : "polite"
+    } : null,
     showLiveVoice ? {
       id: "live-voice",
       node: (0, import_react129.createElement)(LiveVoicePod, {
@@ -122103,7 +122150,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         useFrame,
         useSidebarPref
       }),
-      open: liveVoiceOpen
+      open: liveVoiceOpen,
+      announcement: t("Live voice"),
+      live: "polite"
     } : null,
     showComputer ? {
       id: "computer",
@@ -122114,7 +122163,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         open: computerOpen,
         onToggle: () => toggleExtraPod("computer")
       }),
-      open: computerOpen
+      open: computerOpen,
+      announcement: `${t("Computer use")} · ${computerLeaseCount}`,
+      live: "polite"
     } : null,
     showLearning ? {
       id: "learning",
@@ -122127,7 +122178,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         onResolved: learning.onResolved
       }),
       open: learningOpen,
-      count: learning.proposals.length
+      count: learning.proposals.length,
+      announcement: `${t("Awaiting approval")} · ${learning.proposals.length}`,
+      live: "polite"
     } : null,
     showTodos ? {
       id: "todo",
@@ -122136,7 +122189,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         open: todoOpen,
         onToggle: () => toggleExtraPod("todo")
       }),
-      open: todoOpen
+      open: todoOpen,
+      announcement: todoAnnouncement,
+      live: "polite"
     } : null,
     showMemberWork ? {
       id: "member-work",
@@ -122153,7 +122208,9 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
         actions
       }),
       open: memberWorkOpen,
-      count: memberWorkItems
+      count: memberWorkItems,
+      announcement: memberWorkAnnouncement,
+      live: "polite"
     } : null
   ].filter(Boolean);
   const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen;
@@ -122265,7 +122322,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
     onOpen: () => actions.openMemory(changed)
   }) : null;
   const approvalPod = showApprovals ? (0, import_react129.createElement)(ApprovalIslandPod, { approvals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;
-  const primaryHeader = showIsland ? (0, import_react129.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction }) : memoryAction ? (0, import_react129.createElement)("div", { className: "bt-pill-shell" }, pill, memoryAction) : pill;
+  const primaryHeader = showIsland ? (0, import_react129.createElement)(GoalIsland, { room: room2, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction }) : (0, import_react129.createElement)("div", { className: "bt-pill-shell", "data-memory": memoryAction ? "updated" : void 0 }, pill, memoryAction);
   return (0, import_react129.createElement)(
     "div",
     { ref: headRef, className: "bt-head" },

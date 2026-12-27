@@ -77,7 +77,7 @@ test('a Bot in another Conversation View can return to chat without changing its
     selectView: view => { state.view = view },
   }
   const actions = { toggleDetails: () => { details += 1 } }
-  const pill = header(actions, navigation).children[0]
+  const pill = header(actions, navigation).children[0].children[0]
   assert.equal(pill.props['aria-label'], 'Back to chat')
   assert.equal(pill.props['aria-expanded'], undefined)
   assert.equal(pill.props.title, 'Chief')
@@ -85,7 +85,7 @@ test('a Bot in another Conversation View can return to chat without changing its
   assert.equal(state.view, 'chat')
   assert.equal(state.draft, 'Keep this draft')
   assert.equal(details, 0)
-  const restored = header(actions, navigation).children[0]
+  const restored = header(actions, navigation).children[0].children[0]
   assert.equal(restored.props['aria-label'], 'View conversation details')
   restored.props.onClick()
   assert.equal(details, 1)
@@ -94,10 +94,10 @@ test('a Bot in another Conversation View can return to chat without changing its
 test('a missing View or navigation face keeps the ordinary Bot header', () => {
   const views = [{ id: 'chat' }, { id: 'trajectory' }]
   for (const view of [null, 'chat', 'uninstalled-plugin']) {
-    const pill = header({}, { useStore: hook({ view }), useConversationViews: hook(views), selectView() {} }).children[0]
+    const pill = header({}, { useStore: hook({ view }), useConversationViews: hook(views), selectView() {} }).children[0].children[0]
     assert.equal(pill.props['aria-label'], 'View conversation details')
   }
-  assert.equal(header({}).children[0].props['aria-label'], 'View conversation details')
+  assert.equal(header({}).children[0].children[0].props['aria-label'], 'View conversation details')
 })
 
 test('stock DSH inlines clean-part history in the chat panel instead of mounting a button beside the header pill', () => {
@@ -996,25 +996,33 @@ test('HeaderPill splits MemoryNotice into its own click target and keeps main pi
     toggleDetails: id => calls.push(['toggleDetails', id]),
     openMemory: id => calls.push(['openMemory', id]),
   }
-  root = createRoot(document.getElementById('mount'))
-  await act(async () => {
-    root.render(h(RealHeaderPill, {
-      sessionId: 'a',
-      useRoster: hook(memRoster),
-      useSessions: hook({ byId: {} }),
-      useSessionStatus: hook(new Map()),
-      useSession: hook({}),
-      useActivity: hook({}),
-      useMemoryNews: hook({ a: { seen: now, changed: now } }),
-      useTurnClock: hook({}),
-      useUi: hook({}),
-      useLive: hook({}),
-      actions,
-    }))
+  const baseProps = (news) => ({
+    sessionId: 'a',
+    useRoster: hook(memRoster),
+    useSessions: hook({ byId: {} }),
+    useSessionStatus: hook(new Map()),
+    useSession: hook({}),
+    useActivity: hook({}),
+    useMemoryNews: hook(news),
+    useTurnClock: hook({}),
+    useUi: hook({}),
+    useLive: hook({}),
+    actions,
   })
+  root = createRoot(document.getElementById('mount'))
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({}))) })
   const mainPill = document.querySelector('button.bt-pill')
-  const memBtn = document.querySelector('button.bt-pill-mem-btn')
   assert.ok(mainPill, 'primary conversation button renders')
+  assert.equal(document.querySelector('.bt-pill-shell')?.hasAttribute('data-memory'), false, 'shell stays unstyled before memory notice')
+  mainPill.focus()
+  assert.equal(document.activeElement, mainPill, 'primary pill holds focus before memory notice')
+
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({ a: { seen: now, changed: now } }))) })
+  const pillDuringNotice = document.querySelector('button.bt-pill')
+  const memBtn = document.querySelector('button.bt-pill-mem-btn')
+  assert.equal(pillDuringNotice, mainPill, 'primary pill button is not remounted when memory notice appears')
+  assert.equal(document.activeElement, mainPill, 'primary pill keeps keyboard focus when memory notice appears')
+  assert.equal(document.querySelector('.bt-pill-shell')?.getAttribute('data-memory'), 'updated', 'shell activates glass capsule while memory chip is shown')
   assert.ok(memBtn, 'independent Memory updated button renders')
   assert.equal(mainPill.contains(memBtn), false, 'Memory updated button is not nested inside primary pill button')
   assert.equal(mainPill.getAttribute('aria-label'), 'View conversation details')
@@ -1026,6 +1034,12 @@ test('HeaderPill splits MemoryNotice into its own click target and keeps main pi
     ['toggleDetails', 'a'],
     ['openMemory', 'a'],
   ])
+
+  await act(async () => { root.render(h(RealHeaderPill, baseProps({}))) })
+  assert.equal(document.querySelector('button.bt-pill'), mainPill, 'primary pill button is not remounted when memory notice disappears')
+  assert.equal(document.activeElement, mainPill, 'primary pill keeps keyboard focus when memory notice disappears')
+  assert.equal(document.querySelector('button.bt-pill-mem-btn'), null, 'memory chip unmounts after notice clears')
+  assert.equal(document.querySelector('.bt-pill-shell')?.hasAttribute('data-memory'), false, 'shell clears data-memory after notice clears')
 })
 
 test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with overflow tray, and publishes --bt-island-height via ResizeObserver ignoring open panels', async (t) => {
@@ -1173,6 +1187,13 @@ test('HeaderPill ranks active pods by urgency, caps collapsed rows to 2 with ove
   const hiddenGoalItem = document.querySelector('.bt-island-pod-item[data-pod-id="goal"]')
   assert.ok(hiddenGoalItem, 'goal pod remains mounted in stable slot')
   assert.equal(hiddenGoalItem.hidden, true, 'goal is hidden in overflow while connection + approvals are top 2')
+  // Production pods populate DynamicIsland's persistent live region even while hidden in overflow.
+  const politeText = island.querySelector('.bt-sr[aria-live="polite"]')?.textContent ?? ''
+  assert.match(politeText, /Reconnecting…/, 'connection pod announces polite status')
+  assert.match(politeText, /Waiting for your approval · 1/, 'approvals pod announces pending count')
+  assert.match(politeText, /Ship v2\.4 Release/, 'hidden overflow goal pod announces its title')
+  assert.match(politeText, /Computer use · 1/, 'hidden overflow computer pod announces active leases')
+  assert.match(politeText, /Nova/, 'hidden overflow member-work pod announces member activity')
 
   // Clicking +3 more closes open approval panel and reveals hidden pods in-place inside .bt-goal-pod.
   await act(async () => { moreBtn.click() })

@@ -221,11 +221,32 @@ export function GoalIsland({ room, goal, view, open, composing, approvalPod = nu
   const taskExpanded = taskOpen && hasTasks && !apvExpanded && !extraOpen
   const goalExpanded = open && !apvExpanded && !taskExpanded && !extraOpen
   const hasGoalRow = composing || view !== null
+  const goalAnnouncement = view
+    ? [view.title, view.barLabel && view.barLabel !== view.title ? view.barLabel : '', view.number !== undefined ? `${view.number}/${view.count}` : ''].filter(Boolean).join(' · ')
+    : ''
   const pods = rankPods([
     ...extraPods,
-    hasApprovals ? { id: 'approvals', node: approvalPod, open: apvExpanded } : null,
-    hasTasks ? { id: 'tasks', node: taskPod, open: taskExpanded } : null,
-    hasGoalRow ? { id: 'goal', node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }), open: goalExpanded || composing } : null,
+    hasApprovals ? {
+      id: 'approvals',
+      node: approvalPod,
+      open: apvExpanded,
+      announcement: approvalsCount > 0 ? `${t('Waiting for your approval')} · ${approvalsCount}` : t('Waiting for your approval'),
+      live: 'polite',
+    } : null,
+    hasTasks ? {
+      id: 'tasks',
+      node: taskPod,
+      open: taskExpanded,
+      announcement: taskCount > 0 ? `${t('Tasks')} · ${taskCount}` : t('Tasks'),
+      live: 'polite',
+    } : null,
+    hasGoalRow ? {
+      id: 'goal',
+      node: h(GoalIslandPod, { room, goal, view, open: goalExpanded, composing, roomWork, roster, actions }),
+      open: goalExpanded || composing,
+      announcement: goalAnnouncement,
+      live: 'polite',
+    } : null,
   ])
   const extraKey = extraPods.map(p => `${p.id}:${p.open ? `1:${p.count ?? ''}` : '0'}`).join(',')
   const morphKey = apvExpanded ? `apv:${approvalsCount}` : taskExpanded ? `task:${taskCount}` : extraOpen ? `extra:${extraKey}` : goalExpanded ? 'goal' : composing ? 'compose' : `closed:${extraKey}`

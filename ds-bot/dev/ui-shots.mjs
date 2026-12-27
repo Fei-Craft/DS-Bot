@@ -186,14 +186,14 @@ await page.getByRole('button', { name: 'Close details' }).first().click()
 await page.waitForTimeout(600)
 
 // A lasting preference said in passing is kept by the memory review in the
-// background, and the header pill stretches to say so; clicking it opens the memory.
+// background, and the header shows a "Memory updated" chip; clicking it opens the memory.
 await send('以后给我的文档都用 Markdown 表格总结要点')
 check(await waits(page.getByText('收到：以后', { exact: false }).last()), 'Writer answers again')
-const pill = page.locator('.bt-pill[data-memory=updated]')
-check(await waits(pill, 20_000), 'the header pill stretches to say memory was updated')
+const memBtn = page.locator('button.bt-pill-mem-btn')
+check(await waits(memBtn, 20_000), 'the header shows a "Memory updated" chip')
 await shot('memory-pill')
-await pill.click()
-check(await waits(memory.locator('.bt-mem-summary')), 'the pill opens the memory dialog')
+await memBtn.click()
+check(await waits(memory.locator('.bt-mem-summary')), 'the memory chip opens the memory dialog')
 await memory.getByRole('button', { name: 'Memory options' }).click()
 await page.locator('.bt-mem-menu').getByRole('menuitem', { name: /All entries/ }).click()
 check(await waits(memory.locator('.bt-mem-entry', { hasText: 'Markdown 表格' }), 10_000), 'the memory review kept the preference')
