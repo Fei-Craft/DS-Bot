@@ -459,6 +459,19 @@ export function install(rt) {
   const userInTurn = inTurn(asksForUser)
   const userSaidIn = inTurn(saidByUser)
 
+  // Between turn/end and inbox admission neither the old turn nor the queue owns the call.
+  const deliverTurnWork = (id, args) => {
+    const entry = live.get(id)
+    if (!entry || args.role !== 'room' || !args.exchangeId) return rt.deliver(args)
+    const pending = entry.roomDeliveries ??= new Set()
+    pending.add(args)
+    return rt.deliver(args).finally(() => {
+      pending.delete(args)
+      const owner = groupMemberOwner(id, args)
+      if (owner) flushHandoffs(owner)
+    })
+  }
+
   // The retry goes where the turn's trigger came from: a group round's waiter or a
   // Bot's request keeps its exchange; anything else is a nudge in the Bot's own chat.
   const retryTurn = (id, info, note, text, { retryDeliveryKey, given, byUser } = {}) => {
@@ -472,7 +485,7 @@ export function install(rt) {
     const nextCoordKey = hasCoordClaim && typeof retryDeliveryKey === 'string' && retryDeliveryKey !== ''
       ? retryDeliveryKey
       : undefined
-    return rt.deliver({
+    return deliverTurnWork(id, {
       ...(keeps && info.senderSessionId ? { fromId: info.senderSessionId } : {}),
       toId: rt.selfOf(id),
       sessionId: id,
@@ -2492,6 +2505,9 @@ export function install(rt) {
     return true
   }
 
+  const backgroundNotice = source => source?.kind === 'subagent-settled' || source?.kind === 'agent-message'
+    || (source?.kind === 'tool-jobs' && source.form === 'notice')
+
   // Rebuilds process-local live turn and subagent maps from currently running DSH Agents
   // after an in-place plugin reload. SQLite coordination adoption runs in `resume.js`
   // (`rt.adoptLiveWork()`), which invokes this helper first.
@@ -2499,7 +2515,7 @@ export function install(rt) {
     const agents = ctx.get?.('agents')
     if (agents?.list === undefined) return
     await rt.load()
-    const known = id => rt.isBotSession(id) || rt.roomOf(id) !== undefined
+    const known = id => rt.isBotSession(id) || rt.roomOf(id) !== undefined || isGroupMemberSession(id)
     const runningSubagents = []
     for (const agent of agents.list()) {
       if (agent?.status !== 'running') continue
@@ -2538,11 +2554,18 @@ export function install(rt) {
             const bare = info => info?.handoff === true && info.resume !== true
             if (bare(source)) {
               if (!opened) bareHandoffSource = source
+              else if (entry.backgroundNotice && !entry.info) entry.info = { ...source, handoffNotice: true }
+            } else if (backgroundNotice(source) && !opened) {
+              opened = true
+              entry.opened = true
+              entry.answers = true
+              entry.backgroundNotice = true
+              if (bareHandoffSource) entry.info = { ...bareHandoffSource, handoffNotice: true }
             } else if (source?.kind === 'user' || source?.kind === REPLY_KIND || source?.kind === 'schedule' || source?.kind === SOURCE_KIND) {
               entry.opened = true
               entry.answers = true
-              bareHandoffSource = undefined
               if (!opened) {
+                if (bareHandoffSource) rt.noteOrphanedHandoffExchange?.(sessionId, bareHandoffSource)
                 opened = true
                 if (source?.kind === SOURCE_KIND) {
                   entry.info = source
@@ -4765,8 +4788,9 @@ export function install(rt) {
         setActivity(id, undefined)
       } else {
         entry.answers = true
-        entry.backgroundNotice = false
-        if (bare(entry.info)) {
+        if (!opened) entry.backgroundNotice = false
+        if (!opened && bare(entry.info)) {
+          rt.noteOrphanedHandoffExchange?.(id, entry.info)
           unmarkExchangeTurn(id, entry.turn)
           entry.info = undefined
         } else if (isHumanUserInput && !groupOwner && !rt.taskOwners?.has(id)) {
@@ -4775,8 +4799,7 @@ export function install(rt) {
         if (activity[id] === undefined) setActivity(id, 'thinking')
       }
     } else if (entry.turn !== undefined && !entry.suppressedSubagent && !entry.suppressedToolJobs
-      && (source?.kind === 'subagent-settled' || source?.kind === 'agent-message'
-        || (source?.kind === 'tool-jobs' && source.form === 'notice'))) {
+      && backgroundNotice(source)) {
       // A notice wakes the turn in either order, without adopting the handoff's work.
       entry.backgroundNotice = !entry.answers || entry.backgroundNotice
       entry.opened = true
@@ -5319,7 +5342,10 @@ export function install(rt) {
         userInput: true,
       }
     }
-    const info = entry.info
+    // A notice with a joined call is not itself a reply to that call.
+    const info = entry.info ?? (entry.backgroundNotice && entry.joined?.some(item => item.info.role === 'room')
+      ? { handoffNotice: true }
+      : undefined)
     const given = rt.givenBy?.(id)
     const byItself = given?.duty === true
     if (byItself) rt.initiativeSpent?.(id, entry.tokens ?? 0)
@@ -6097,7 +6123,7 @@ export function install(rt) {
           continue
         }
       }
-      void trackHandback(id, rt.deliver({
+      void trackHandback(id, deliverTurnWork(id, {
         fromId: request.info.senderSessionId,
         toId: rt.selfOf(id),
         sessionId: id,
@@ -6132,6 +6158,11 @@ export function install(rt) {
     }
   }
 
+  function flushHandoffs(owner) {
+    void rt.flushOrphanedHandoffExchanges?.(owner.roomId, owner.botId)
+      .catch(error => rt.warn('ds-bot: orphan cleanup after turn end failed: %s', error))
+  }
+
   function handleTurnEnd({ session, event, id, entry, groupOwner }) {
     const { snap, steerCut } = snapshotAndResetTurnEntry(id, entry, event)
     if (steerCut) {
@@ -6144,10 +6175,6 @@ export function install(rt) {
     const failure = rawFailure !== undefined && snap.overflowFailure
       ? { ...rawFailure, code: rawFailure.code === REQUEST_TOO_LARGE ? REQUEST_TOO_LARGE : 'CONTEXT_WINDOW_EXCEEDED' }
       : rawFailure
-    if (groupOwner && (snap.switched || reason?.kind === 'aborted')) {
-      void rt.flushOrphanedHandoffExchanges?.(groupOwner.roomId, groupOwner.botId)
-        .catch(error => rt.warn('ds-bot: orphan cleanup after turn end failed: %s', error))
-    }
     const claimedRoomSources = snap.claimed.filter(source => source?.role === 'room' && source.exchangeId !== snap.info?.exchangeId)
     if (!snap.switched) {
       for (const source of snap.claimed) {
@@ -6205,8 +6232,9 @@ export function install(rt) {
       } else if (event.type === 'turn/end' && live.delete(id)) setActivity(id, undefined)
       return
     }
-    const groupOwner = live.get(id)?.turn !== undefined
-      ? groupMemberOwner(id, live.get(id)?.info)
+    const current = live.get(id)
+    const groupOwner = current?.turn !== undefined || current?.carry !== undefined
+      ? groupMemberOwner(id, current.info ?? current.carry?.info)
       : rt.groupOwners.get(id)
     if (!rt.isBotSession(id) && !rt.roomOf(id) && !switchedEnd && !groupOwner) {
       if (live.delete(id)) setActivity(id, undefined)
@@ -6217,6 +6245,8 @@ export function install(rt) {
     if (event.type === 'turn/end') lastRoomStreamTouch.delete(id)
     const handler = sessionEventHandlers[event.type]
     if (handler !== undefined) handler({ session, event, id, entry, ownerComposer, groupOwner })
+    // Waiter settlement and deferred deliveries must register before cleanup.
+    if (groupOwner && event.type === 'turn/end') flushHandoffs(groupOwner)
   })
 
   // Observe non-persisted in-process PTC dispatches from background `run_code` scripts
