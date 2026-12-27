@@ -148,11 +148,14 @@ jobs:
             function parseAgentLine(text) {
               const prose = stripNonProse(text);
               const re = /^[ ]{0,3}(?:[-*][ \t]+)?(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim;
+              let fallback = null;
               for (const m of prose.matchAll(re)) {
                 const slug = mapAgentSlug(m[1]);
-                if (slug) return slug;
+                if (!slug) continue;
+                if (slug !== 'other') return slug;
+                if (!fallback) fallback = slug;
               }
-              return null;
+              return fallback;
             }
 
             const STATUS_BOUNDARY = '(?=$|[\\s*_`·–.,;:!/()（），。：；！、—-])';
@@ -354,14 +357,20 @@ jobs:
                         pull_number: issueNumber,
                         per_page: 100,
                       });
-                      const areaDiff = helper.planPrAreaLabelDiff({
-                        currentLabels: [...current],
-                        changedFiles: prFiles,
-                        action,
-                      });
-                      if (areaDiff.toAdd.length > 0) {
-                        pendingAdd.push(...areaDiff.toAdd);
-                        syncNotes.push(...areaDiff.toAdd);
+                      const truncatedFileList =
+                        Number.isInteger(pr.changed_files) && prFiles.length < pr.changed_files;
+                      if (truncatedFileList) {
+                        core.info(`PR #${issueNumber}: file list truncated (${prFiles.length}/${pr.changed_files}); skipping area/* auto-labeling.`);
+                      } else {
+                        const areaDiff = helper.planPrAreaLabelDiff({
+                          currentLabels: [...current],
+                          changedFiles: prFiles,
+                          action,
+                        });
+                        if (areaDiff.toAdd.length > 0) {
+                          pendingAdd.push(...areaDiff.toAdd);
+                          syncNotes.push(...areaDiff.toAdd);
+                        }
                       }
                     } catch (err) {
                       core.warning(`PR #${issueNumber}: failed to inspect changed files for area/* labels (${err?.message || err}); skipping area sync.`);

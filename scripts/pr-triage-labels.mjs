@@ -141,11 +141,14 @@ export function mapAgentSlug(raw) {
 export function parseAgentLine(text) {
   const prose = stripNonProse(text)
   const re = /^[ ]{0,3}(?:[-*][ \t]+)?(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim
+  let fallback = null
   for (const m of prose.matchAll(re)) {
     const slug = mapAgentSlug(m[1])
-    if (slug) return slug
+    if (!slug) continue
+    if (slug !== 'other') return slug
+    if (!fallback) fallback = slug
   }
-  return null
+  return fallback
 }
 
 export function extractReviewedSha(raw) {
@@ -208,7 +211,13 @@ export function parseReviewComment(text) {
 
 export function inferPrTypeLabel({ title = '', headRef = '' } = {}) {
   const cleanTitle = String(title || '').trim()
-  if (/^(?:release|revert)(?:[\s:(]|$)/i.test(cleanTitle)) {
+  const cleanRef = String(headRef || '').trim()
+  if (
+    /^(?:release|revert)(?:[\s:(]|$)/i.test(cleanTitle) ||
+    /^chore\((?:release|merge-main)\)!?\s*[:：]/i.test(cleanTitle) ||
+    /^(?:chore\/)?(?:release|merge-main)(?:[/-]|$)/i.test(cleanRef) ||
+    /^revert(?:[/-]|$)/i.test(cleanRef)
+  ) {
     return null
   }
   const titleMatch = /^(?:\[[^\]]+\]\s*)?([a-z][a-z0-9-]*)(?:\([^)]*\))?!?\s*[:：]\s+\S/i.exec(cleanTitle)
@@ -217,10 +226,6 @@ export function inferPrTypeLabel({ title = '', headRef = '' } = {}) {
     if (mapped) return mapped
   }
 
-  const cleanRef = String(headRef || '').trim()
-  if (/^(?:chore\/)?release(?:[/-]|$)/i.test(cleanRef) || /^revert(?:[/-]|$)/i.test(cleanRef)) {
-    return null
-  }
   const refMatch = /^([a-z][a-z0-9-]*)\//i.exec(cleanRef)
   if (refMatch) {
     return TYPE_PREFIX_MAP[refMatch[1].toLowerCase()] || null
@@ -263,9 +268,21 @@ export function planPrTypeLabelDiff({
   return { toAdd: [], toRemove: [] }
 }
 
-function normalizePath(entry) {
-  const raw = typeof entry === 'string' ? entry : entry?.filename || ''
-  return String(raw).replace(/\\/gu, '/').trim().replace(/^\.\//u, '')
+function normalizePathString(raw) {
+  return String(raw || '').replace(/\\/gu, '/').trim().replace(/^\.\//u, '')
+}
+
+function expandEntryPaths(entry) {
+  if (typeof entry === 'string') {
+    const p = normalizePathString(entry)
+    return p ? [p] : []
+  }
+  const out = []
+  const current = normalizePathString(entry?.filename)
+  if (current) out.push(current)
+  const previous = normalizePathString(entry?.previous_filename)
+  if (previous) out.push(previous)
+  return out
 }
 
 function classifySourcePath(p) {
@@ -311,7 +328,7 @@ function classifyTestPath(p) {
 }
 
 export function inferPrAreaLabels(changedFiles = []) {
-  const paths = [...new Set((changedFiles || []).map(normalizePath).filter(Boolean))]
+  const paths = [...new Set((changedFiles || []).flatMap(expandEntryPaths))]
     .filter((p) => !GENERATED_OR_LOCK_RE.test(p))
   if (paths.length === 0) return []
 
@@ -323,7 +340,8 @@ export function inferPrAreaLabels(changedFiles = []) {
     const area = classifySourcePath(p)
     if (area) areas.add(area)
   }
-  if (areas.size === 0) {
+  // Fall back to test paths whenever non-test files yield no code area (including test + doc PRs).
+  if (![...areas].some((a) => a !== 'area/docs')) {
     for (const p of testPaths) {
       const area = classifyTestPath(p)
       if (area) areas.add(area)

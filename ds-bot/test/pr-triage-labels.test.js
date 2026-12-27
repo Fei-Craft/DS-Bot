@@ -19,6 +19,11 @@ describe('parseAgentLine', () => {
     assert.equal(parseAgentLine('Agent: Codex (GPT-6.1)'), 'codex')
     assert.equal(parseAgentLine('Agent: Devin (SWE-2.1)'), 'devin')
     assert.equal(parseAgentLine('Agent: CustomBot · Model: Claude Code'), 'other')
+    // A prose summary bullet starting with "- Agent:" must not shadow a later known Agent line.
+    assert.equal(
+      parseAgentLine('## What changed\n- **Agent**: fix reconnect race\n\n## Agent\nAgent: Antigravity (Gemini 4 Neon)'),
+      'antigravity',
+    )
   })
 
   it('ignores template placeholders, human markers, HTML comments, and fenced code', () => {
@@ -70,8 +75,10 @@ describe('inferPrTypeLabel', () => {
     assert.equal(inferPrTypeLabel({ title: 'Speed up event ledger', headRef: 'perf/events-ledger' }), 'perf')
   })
 
-  it('skips release and revert PRs instead of mislabeling them', () => {
+  it('skips release, backmerge, and revert PRs instead of mislabeling them', () => {
     assert.equal(inferPrTypeLabel({ title: 'release: v0.5.0', headRef: 'chore/release-0.5.0' }), null)
+    assert.equal(inferPrTypeLabel({ title: 'chore(release): v0.5.0', headRef: 'chore/release-0.5.0' }), null)
+    assert.equal(inferPrTypeLabel({ title: 'chore: backmerge main into dev', headRef: 'chore/merge-main-2026' }), null)
     assert.equal(inferPrTypeLabel({ title: 'Revert "fix(events): keep watch running"', headRef: 'fix/revert-watch' }), null)
     assert.equal(inferPrTypeLabel({ title: 'Prepare v0.5.0 release', headRef: 'chore/release-v0.5.0' }), null)
   })
@@ -194,6 +201,16 @@ describe('inferPrAreaLabels and planPrAreaLabelDiff', () => {
     assert.deepEqual(
       inferPrAreaLabels(['ds-bot/test/ui-architecture-guard.test.js']),
       ['area/client'],
+    )
+    // Test-focused PR with companion doc edit keeps the test area instead of area/docs.
+    assert.deepEqual(
+      inferPrAreaLabels(['ds-bot/test/ui-architecture-guard.test.js', 'docs/design/ui-standard.md']),
+      ['area/client'],
+    )
+    // Cross-area rename accounts for both previous_filename and filename.
+    assert.deepEqual(
+      inferPrAreaLabels([{ filename: 'ds-bot/src/client/foo.js', previous_filename: 'ds-bot/src/host/foo.js' }]),
+      ['area/client', 'area/host'],
     )
     assert.deepEqual(
       inferPrAreaLabels([
