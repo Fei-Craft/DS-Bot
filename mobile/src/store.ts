@@ -1,6 +1,6 @@
 import * as SecureStore from './storage'
 import { deviceIdFor, generateKeyPair, randomToken, type DeviceIdentity, type PairingOffer } from '../../link/src/index.ts'
-import { clearLanCandidates, setLanDirectOptIn } from './team/lan-cache.ts'
+import { clearLanCandidates, clearLanDirectOptIn, setLanDirectOptIn } from './team/lan-cache.ts'
 
 export interface PhoneIdentity extends DeviceIdentity {
   accessToken: string
@@ -97,6 +97,7 @@ export async function removeComputer(hostDeviceId: string): Promise<StoredComput
   if (list.activeId === hostDeviceId) list.activeId = list.computers[0]?.hostDeviceId ?? null
   await SecureStore.setItemAsync(COMPUTERS, JSON.stringify(list), LOCAL)
   await clearLanCandidates(hostDeviceId).catch(() => {})
+  await clearLanDirectOptIn(hostDeviceId).catch(() => {})
   return list.computers
 }
 

@@ -234,6 +234,17 @@ export async function setLanDirectOptIn(hostDeviceId: string, hostKey: string, e
   })
 }
 
+export async function clearLanDirectOptIn(hostDeviceId: string): Promise<void> {
+  if (!hostDeviceId) return
+  return enqueue(async () => {
+    const all = await readOptIns()
+    if (!Object.hasOwn(all, hostDeviceId)) return
+    const next = { ...all }
+    delete next[hostDeviceId]
+    await writeOptIns(next)
+  })
+}
+
 export async function hasLanDirectOptIn(hostDeviceId: string, hostKey: string, now = Date.now()): Promise<boolean> {
   if (!hostDeviceId || !hostKey) return false
   return enqueue(async () => {

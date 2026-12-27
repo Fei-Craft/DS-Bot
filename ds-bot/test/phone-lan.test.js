@@ -198,6 +198,27 @@ test('LanMdnsResponder announces opaque records without leaking privacy, scopes 
   assert.equal(fakeSocket.memberships.has('224.0.0.251@10.0.5.10'), false)
   const goodbye = fakeSocket.sent.slice(beforeRemove).find(pkt => pkt.multicastInterface === '10.0.5.10')
   assert.ok(goodbye, 'expected goodbye packet on removed interface')
+
+  // Dual-homed host with two NICs on the same private subnet responds for BOTH records,
+  // including targeted SRV/A queries for the secondary instance (`-2`).
+  responder.update([
+    { host: '192.168.1.25', port: 8791, prefixLength: 24, cidr: '192.168.1.0/24' },
+    { host: '192.168.1.26', port: 8792, prefixLength: 24, cidr: '192.168.1.0/24' },
+  ])
+  const beforeDualPtr = fakeSocket.sent.length
+  fakeSocket.emit('message', queryBuf, { address: '192.168.1.99', port: 54322 })
+  const dualReplies = fakeSocket.sent.slice(beforeDualPtr)
+  assert.equal(dualReplies.length, 2, 'service PTR query on dual-homed same subnet must reply for both NICs')
+  assert.ok(dualReplies.some(p => p.buf.includes(Buffer.from([192, 168, 1, 25]))))
+  assert.ok(dualReplies.some(p => p.buf.includes(Buffer.from([192, 168, 1, 26]))))
+
+  const secondaryRecord = buildMdnsServiceRecord(tag, '192.168.1.26', 8792, '2')
+  const secondarySrvQuery = makeMdnsQuery(secondaryRecord.instanceFqdn, { qtype: 33, unicast: true, txId: 0x3333 })
+  const beforeSecondary = fakeSocket.sent.length
+  fakeSocket.emit('message', secondarySrvQuery, { address: '192.168.1.99', port: 54323 })
+  const secondaryReplies = fakeSocket.sent.slice(beforeSecondary)
+  assert.equal(secondaryReplies.length, 1, 'targeted SRV query for secondary same-subnet NIC must receive a reply')
+  assert.ok(secondaryReplies[0].buf.includes(Buffer.from([192, 168, 1, 26])))
   const expectedGoodbye = buildMdnsResponse(buildMdnsServiceRecord(tag, '10.0.5.10', 8792, '2'), { ttl: 0 })
   assert.deepEqual(goodbye.buf, expectedGoodbye)
 

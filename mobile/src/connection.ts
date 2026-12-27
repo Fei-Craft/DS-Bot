@@ -341,6 +341,7 @@ export async function openLink(
         identityKey: identity.publicKey,
         accessToken: ephemeralToken,
         modeLabel: 'Direct',
+        probeCapacity: false,
         watchdogSilenceMs: 30_000,
         probeTimeoutMs: 15_000,
         ...(Platform.OS === 'android' ? { createSocket: openAndroidRelaySocket } : {}),

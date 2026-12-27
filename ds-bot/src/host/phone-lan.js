@@ -393,46 +393,47 @@ export class LanMdnsResponder {
     const query = parseMdnsQuery(msg)
     if (query === null) return
 
-    // Scope response strictly to the interface whose private subnet contains the querier.
-    let matchedEntry = null
+    // Scope responses strictly to interfaces whose private subnet contains the querier,
+    // supporting dual-homed hosts (e.g. Ethernet + Wi-Fi on the same subnet).
+    const matchedEntries = []
     for (const entry of this.#records.values()) {
       if (isSamePrivateSubnet(rinfo.address, [{ ip: entry.record.host, prefixLength: entry.prefixLength }])) {
-        matchedEntry = entry
-        break
+        matchedEntries.push(entry)
       }
     }
-    if (matchedEntry === null) return
+    if (matchedEntries.length === 0) return
 
-    const { record } = matchedEntry
     const serviceLower = LAN_MDNS_SERVICE_DOMAIN.toLowerCase()
-    const instanceLower = record.instanceFqdn.toLowerCase()
-    const targetLower = record.targetHost.toLowerCase()
-    let shouldReply = false
-    let includeMeta = false
-    let preferUnicast = rinfo.port !== this.#port
-    for (const q of query.questions) {
-      if (q.qclass !== DNS_CLASS_IN && q.qclass !== DNS_TYPE_ANY) continue
-      if (q.name === SERVICES_META_QUERY && (q.qtype === DNS_TYPE_PTR || q.qtype === DNS_TYPE_ANY)) {
-        shouldReply = true
-        includeMeta = true
-        if (q.unicastResponse) preferUnicast = true
-      } else if (
-        (q.name === serviceLower && (q.qtype === DNS_TYPE_PTR || q.qtype === DNS_TYPE_ANY))
-        || (q.name === instanceLower && (q.qtype === DNS_TYPE_SRV || q.qtype === DNS_TYPE_TXT || q.qtype === DNS_TYPE_ANY))
-        || (q.name === targetLower && (q.qtype === DNS_TYPE_A || q.qtype === DNS_TYPE_ANY))
-      ) {
-        shouldReply = true
-        if (q.unicastResponse) preferUnicast = true
+    for (const { record } of matchedEntries) {
+      const instanceLower = record.instanceFqdn.toLowerCase()
+      const targetLower = record.targetHost.toLowerCase()
+      let shouldReply = false
+      let includeMeta = false
+      let preferUnicast = rinfo.port !== this.#port
+      for (const q of query.questions) {
+        if (q.qclass !== DNS_CLASS_IN && q.qclass !== DNS_TYPE_ANY) continue
+        if (q.name === SERVICES_META_QUERY && (q.qtype === DNS_TYPE_PTR || q.qtype === DNS_TYPE_ANY)) {
+          shouldReply = true
+          includeMeta = true
+          if (q.unicastResponse) preferUnicast = true
+        } else if (
+          (q.name === serviceLower && (q.qtype === DNS_TYPE_PTR || q.qtype === DNS_TYPE_ANY))
+          || (q.name === instanceLower && (q.qtype === DNS_TYPE_SRV || q.qtype === DNS_TYPE_TXT || q.qtype === DNS_TYPE_ANY))
+          || (q.name === targetLower && (q.qtype === DNS_TYPE_A || q.qtype === DNS_TYPE_ANY))
+        ) {
+          shouldReply = true
+          if (q.unicastResponse) preferUnicast = true
+        }
       }
-    }
-    if (!shouldReply) return
+      if (!shouldReply) continue
 
-    const txId = preferUnicast ? query.txId : 0
-    if (preferUnicast) {
-      const packet = buildMdnsResponse(record, { ttl: MDNS_TTL_SECONDS, txId, includeMeta })
-      try { this.#socket?.send(packet, rinfo.port, rinfo.address) } catch {}
-    } else {
-      this.#sendMulticast(record, { ttl: MDNS_TTL_SECONDS, txId: 0, includeMeta })
+      const txId = preferUnicast ? query.txId : 0
+      if (preferUnicast) {
+        const packet = buildMdnsResponse(record, { ttl: MDNS_TTL_SECONDS, txId, includeMeta })
+        try { this.#socket?.send(packet, rinfo.port, rinfo.address) } catch {}
+      } else {
+        this.#sendMulticast(record, { ttl: MDNS_TTL_SECONDS, txId: 0, includeMeta })
+      }
     }
   }
 }

@@ -15,6 +15,9 @@ export const LAN_DIRECT_BUDGET_MS = 1_200
 export const LAN_DISCOVERY_BUDGET_MS = 550
 export const LAN_STAGGER_MS = 120
 export const LAN_MAX_CANDIDATES = 4
+// Reserve dedicated dial slots for live mDNS discoveries while NSD is still running so
+// fast-failing stale cached entries can never exhaust LAN_MAX_CANDIDATES before NSD resolves.
+const LAN_PRE_DISCOVERY_CACHE_SLOTS = Math.max(1, Math.floor(LAN_MAX_CANDIDATES / 2))
 
 export interface SelectedLanCandidate extends LanCandidate {
   url: string
@@ -217,14 +220,14 @@ export async function tryLanDirectConnect(options: TryLanDirectOptions): Promise
       })
   }
 
-  const enqueueCandidates = (list: readonly SelectedLanCandidate[], prioritizeFront = false) => {
+  const enqueueCandidates = (list: readonly SelectedLanCandidate[], prioritizeFront = false, maxTotal = LAN_MAX_CANDIDATES) => {
     if (settled || raceAbort.signal.aborted) return
-    // Queued-but-undialed entries must not count against LAN_MAX_CANDIDATES, otherwise stale
+    // Queued-but-undialed entries must not count against the dial cap, otherwise stale
     // cache entries would crowd out fresh mDNS discoveries arriving mid-race.
     const fresh = list.filter(item =>
       !attemptedUrls.has(item.url) && !queue.some(queued => queued.url === item.url))
     if (fresh.length === 0) return
-    const remainingSlots = Math.max(0, LAN_MAX_CANDIDATES - attemptedUrls.size)
+    const remainingSlots = Math.max(0, maxTotal - attemptedUrls.size)
     if (prioritizeFront) {
       queue.unshift(...fresh)
       if (queue.length > remainingSlots) queue.length = remainingSlots
@@ -254,9 +257,12 @@ export async function tryLanDirectConnect(options: TryLanDirectOptions): Promise
   const remainingBudget = Math.max(1, deadline - Date.now())
   budgetTimer = setTimeout(() => finish(null), remainingBudget)
 
-  // Start dialing same-subnet cached candidates immediately while mDNS/NSD discovers in parallel.
-  if (initialCandidates.length > 0) {
-    enqueueCandidates(initialCandidates, false)
+  // Start dialing at most LAN_PRE_DISCOVERY_CACHE_SLOTS same-subnet cached candidates while
+  // mDNS/NSD discovers in parallel, keeping dedicated slots free for fresh mDNS hits.
+  const preDiscoveryCached = initialCandidates.slice(0, LAN_PRE_DISCOVERY_CACHE_SLOTS)
+  const deferredCached = initialCandidates.slice(LAN_PRE_DISCOVERY_CACHE_SLOTS)
+  if (preDiscoveryCached.length > 0) {
+    enqueueCandidates(preDiscoveryCached, false, LAN_PRE_DISCOVERY_CACHE_SLOTS)
   }
 
   const remainingForDiscovery = Math.min(discoveryBudgetMs, Math.max(100, deadline - Date.now()))
@@ -264,11 +270,14 @@ export async function tryLanDirectConnect(options: TryLanDirectOptions): Promise
     .then((discovered) => {
       if (settled || raceAbort.signal.aborted) return
       const fresh = selectLanCandidates({ computer, localSubnets, discovered })
-      if (fresh.length > 0) enqueueCandidates(fresh, true)
+      if (fresh.length > 0) enqueueCandidates(fresh, true, LAN_MAX_CANDIDATES)
     })
     .catch(() => {})
     .finally(() => {
       discoveryDone = true
+      if (!settled && !raceAbort.signal.aborted && deferredCached.length > 0) {
+        enqueueCandidates(deferredCached, false, LAN_MAX_CANDIDATES)
+      }
       maybeExhausted()
     })
 

@@ -17,6 +17,7 @@ import type { PhoneIdentity, SavedComputer } from '../store.ts'
 import {
   clearAllLanCandidates,
   clearLanCandidates,
+  clearLanDirectOptIn,
   hasLanDirectOptIn,
   loadLanCandidates,
   saveLanCandidates,
@@ -657,4 +658,133 @@ test('per-host LAN Direct opt-in gates default Android openLink and clears on di
   await setLanDirectOptIn(host.deviceId, host.publicKey, false)
   await assert.rejects(openLinkFn(computer, phone, undefined, { handshakeTimeoutMs: 1_000 }))
   assert.deepEqual(nativeCalls, [])
+
+  // 4. clearLanDirectOptIn (called by removeComputer) clears opt-in by hostDeviceId alone.
+  await setLanDirectOptIn(host.deviceId, host.publicKey, true)
+  assert.equal(await hasLanDirectOptIn(host.deviceId, host.publicKey), true)
+  await clearLanDirectOptIn(host.deviceId)
+  assert.equal(await hasLanDirectOptIn(host.deviceId, host.publicKey), false)
+})
+
+test('fast-failing stale cached entries preserve dedicated dial slots for delayed mDNS and release deferred cache if mDNS is empty', async () => {
+  const host = makeHost()
+  const tag = lanDiscoveryTag(host.publicKey)
+  const computer: SavedComputer = {
+    server: 'wss://relay.example.invalid/v1/link',
+    hostDeviceId: host.deviceId,
+    hostKey: host.publicKey,
+    name: 'FastFail-Cache-PC',
+  }
+  const staleCached: LanCandidate[] = ['10', '11', '12', '13'].map(last => ({ host: `192.168.1.${last}`, port: 8791 }))
+  const fakeClient = { close: async () => {} } as never
+
+  // Case A: All stale cached entries reject immediately (ECONNREFUSED), while NSD resolves 60ms later.
+  const dialsA: string[] = []
+  const resA = await tryLanDirectConnect({
+    computer,
+    budgetMs: 1_200,
+    discoveryBudgetMs: 500,
+    staggerMs: 10,
+    dialCandidate: async (url) => {
+      dialsA.push(url)
+      if (url.startsWith('ws://192.168.1.99:')) return fakeClient
+      throw new Error('ECONNREFUSED')
+    },
+    deps: {
+      getLocalLanSubnets: async () => [{ ip: '192.168.1.42', prefixLength: 24 }],
+      discoverLanServices: async () => {
+        await new Promise(resolve => setTimeout(resolve, 60))
+        return [{ host: '192.168.1.99', port: 8791, v: '1', tag }]
+      },
+      loadLanCandidates: async () => staleCached,
+    },
+  })
+  assert.ok(resA !== null, 'delayed mDNS candidate must still have a reserved dial slot')
+  assert.equal(resA.candidate.host, '192.168.1.99')
+  assert.equal(resA.candidate.source, 'mdns')
+  assert.ok(dialsA.length <= LAN_MAX_CANDIDATES)
+
+  // Case B: mDNS returns empty; deferred cached entry #3 is released and dialed after discovery finishes.
+  const dialsB: string[] = []
+  const resB = await tryLanDirectConnect({
+    computer,
+    budgetMs: 1_200,
+    discoveryBudgetMs: 500,
+    staggerMs: 10,
+    dialCandidate: async (url) => {
+      dialsB.push(url)
+      if (url.startsWith('ws://192.168.1.12:')) return fakeClient
+      throw new Error('ECONNREFUSED')
+    },
+    deps: {
+      getLocalLanSubnets: async () => [{ ip: '192.168.1.42', prefixLength: 24 }],
+      discoverLanServices: async () => {
+        await new Promise(resolve => setTimeout(resolve, 40))
+        return []
+      },
+      loadLanCandidates: async () => staleCached,
+    },
+  })
+  assert.ok(resB !== null, 'deferred cached entry must be tried when mDNS finds nothing')
+  assert.equal(resB.candidate.host, '192.168.1.12')
+  assert.ok(dialsB.length <= LAN_MAX_CANDIDATES)
+})
+
+test('failed LAN direct dials never issue cleartext HTTP /v1/auth-info capacity probes', async (t) => {
+  const host = makeHost()
+  const phone = makeIdentity()
+  const tag = lanDiscoveryTag(host.publicKey)
+  const computer: SavedComputer = {
+    server: 'ws://127.0.0.1:1/v1/link',
+    hostDeviceId: host.deviceId,
+    hostKey: host.publicKey,
+    name: 'NoProbe-PC',
+  }
+  const origFetch = globalThis.fetch
+  const probedUrls: string[] = []
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    probedUrls.push(url)
+    return origFetch(input, init)
+  }) as typeof fetch
+  t.after(() => { globalThis.fetch = origFetch })
+
+  const RealWS = globalThis.WebSocket
+  const failingLanUrl = `ws://192.168.1.88:8791${LINK_PATH}`
+  ;(globalThis as { WebSocket?: unknown }).WebSocket = class {
+    onopen: (() => void) | null = null
+    onmessage: ((event: { data: unknown }) => void) | null = null
+    onerror: ((event: unknown) => void) | null = null
+    onclose: ((event: { code: number; reason: string; wasClean: boolean }) => void) | null = null
+    binaryType = 'arraybuffer'
+    readyState = 0
+    constructor(url: string | URL, protocols?: string | string[]) {
+      if (String(url) !== failingLanUrl) return new RealWS(url, protocols) as never
+      setTimeout(() => {
+        this.readyState = 3
+        this.onerror?.(new Error('connect ECONNREFUSED'))
+        this.onclose?.({ code: 1006, reason: '', wasClean: false })
+      }, 5)
+    }
+    send() {}
+    close() { this.readyState = 3 }
+  } as unknown as typeof WebSocket
+  t.after(() => { globalThis.WebSocket = RealWS })
+
+  await assert.rejects(openLinkFn(computer, phone, undefined, {
+    handshakeTimeoutMs: 500,
+    lanDirect: {
+      budgetMs: 250,
+      deps: {
+        getLocalLanSubnets: async () => [{ ip: '192.168.1.42', prefixLength: 24 }],
+        discoverLanServices: async () => [{ host: '192.168.1.88', port: 8791, v: '1', tag }],
+        loadLanCandidates: async () => [],
+      },
+    },
+  }))
+  assert.equal(
+    probedUrls.some(url => url.includes('192.168.1.88')),
+    false,
+    `LAN dial must not probe cleartext HTTP capacity endpoint, got: ${JSON.stringify(probedUrls)}`,
+  )
 })

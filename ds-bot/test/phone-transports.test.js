@@ -865,7 +865,7 @@ test('host phone module supports SSH manual direct pairing, Tailscale Serve life
   t.after(() => client.close())
   await client.connect()
   const reply = await client.rpc('bot', { endpoint: 'hello', payload: {} })
-  assert.deepEqual(reply, { ok: true, value: { endpoint: 'hello', ok: true } })
+  assert.deepEqual(reply, { ok: true, value: { endpoint: 'hello', ok: true, lanDirect: { enabled: false, candidates: [] } } })
   await client.close()
 
   // Remote state strips local-only ssh/tailscale/probe/listening/pairing fields.
