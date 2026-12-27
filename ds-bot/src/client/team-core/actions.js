@@ -430,6 +430,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     dismissBlocked: (botIdOrItems, at) => after(call('dismiss-blocked', Array.isArray(botIdOrItems)
       ? { items: botIdOrItems }
       : { botId: botIdOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at) => after(call('come-back-cancel', { botId, at })),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at) => after(call('dismiss-event-alert', Array.isArray(refOrItems)
       ? { items: refOrItems }
@@ -677,7 +679,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     groupRelayReplies: (sessionId, preview) => call('group-relay-replies', { sessionId, preview }).catch(() => null),
     earlier: (sessionId, cursor, deliverables = false) => call('earlier', { sessionId, cursor: cursor ?? null, ...(deliverables ? { deliverables: true } : {}) }),
     // Hours come back in this browser's time zone, so days start at local midnight.
-    usage: () => call('usage', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    usage: (options) => call('usage', {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(options && typeof options === 'object' ? {
+        ...(Number.isFinite(options.sinceMs) ? { sinceMs: options.sinceMs } : {}),
+        ...(Number.isFinite(options.untilMs) ? { untilMs: options.untilMs } : {}),
+        ...(typeof options.ownerKey === 'string' && options.ownerKey !== '' ? { ownerKey: options.ownerKey } : {}),
+        ...(typeof options.focusKey === 'string' && options.focusKey !== '' ? { focusKey: options.focusKey } : {}),
+        ...(options.includeMeta === true ? { includeMeta: true } : {}),
+      } : {}),
+    }),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: botId => call('run-stats', { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.

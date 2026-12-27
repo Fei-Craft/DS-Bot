@@ -192,7 +192,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
           : clash ? h('span', { className: 'bt-note bt-danger' }, t('A Bot named {name} already exists', { name: finalName })) : null),
       h('label', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Instructions')),
-        h('textarea', { className: 'bt-input bt-input-area bt-create-instructions', value: instructions, placeholder: t('What this Bot is responsible for…'), 'aria-label': t('Instructions'), onChange: event => setInstructions(event.target.value) })),
+        h('textarea', { className: 'bt-input bt-input-area bt-create-instructions', value: instructions, placeholder: t('What this Bot is for…'), 'aria-label': t('Instructions'), onChange: event => setInstructions(event.target.value) })),
       !local || chosen !== '' ? h('div', { className: 'bt-field' },
         h('span', { className: 'bt-field-label' }, t('Model'), local && reading ? h(ReadingModels) : null),
         showConfigureModel
