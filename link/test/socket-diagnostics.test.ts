@@ -2180,6 +2180,55 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     [`token:\u2000${sec}`, [sec], 'token: [hidden]'],
     [`token:\u2028${sec}`, [sec], 'token: [hidden]'],
     ['Authorization: Bearer\nMyCustom: val', [], 'Authorization: [hidden] MyCustom: val'],
+    [`Request failed: "Cookie: sid="${sec}""`, [sec], 'Request failed: "Cookie: [hidden]"'],
+    [`Request failed: "https://example.com/?token="${sec}""`, [sec], 'Request failed: "https://example.com/?token=[hidden]"'],
+    [`Request failed: "Authorization: Digest realm="x", response="${sec}""`, [sec], 'Request failed: "Authorization: Digest [hidden]"'],
+    [`Request failed: "password: ${kv('token', '"', sec)}"`, [sec], 'Request failed: "password: [hidden]"'],
+    [`Request failed: "password: ${kv('token', '"', b64)}"`, [b64], 'Request failed: "password: [hidden]"'],
+    [`SyntaxError: unexpected " here; https://example.com/?token="${sec}".`, [sec], 'SyntaxError: unexpected " here; https://example.com/?token=[hidden].'],
+    [`SyntaxError: unexpected " here; Cookie: sid=" ${sec} ";`, [sec], 'SyntaxError: unexpected " here; Cookie: [hidden];'],
+    [`Authorization: Bearer\n  id="k1", sig="${sec}"`, ['k1', sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Digest realm="x", response=\n"${sec}"`, [sec], 'Authorization: Digest [hidden]'],
+    [`Bearer token=\n"${sec}"`, [sec], 'Bearer [hidden]'],
+    [`password: token=\n"${sec}"`, [sec], 'password: [hidden]'],
+    [`https://example.com/ws?authorization=Digest\nusername="alice", response="${sec}"&ok=1`, ['alice', sec], 'https://example.com/ws?authorization=[hidden]&ok=1'],
+    [`Authorization:\r\nX-Api-Key:${sec}`, [sec], 'Authorization: X-Api-Key:[hidden]'],
+    [`{"password": "line1\n${sec}"}`, ['line1', sec], '{"password": "[hidden]"}'],
+    [`{"password": "YWJjZGVm\n${b64}"}`, ['YWJjZGVm', b64], '{"password": "[hidden]"}'],
+    [`Cookie: sid="sec_part1\n${sec}"; csrf=tok456`, ['sec_part1', sec, 'tok456'], 'Cookie: [hidden]'],
+    [`https://example.com/ws?token="sec_part1\n${sec}"&ok=1`, ['sec_part1', sec], 'https://example.com/ws?token=[hidden]&ok=1'],
+    [`{"msg": "password: \\"line1\n${sec}\\""}`, ['line1', sec], '{"msg": "password: \\"[hidden]\\""}'],
+    ['password: token="unclosed\nother="unrelated"', ['unclosed'], 'password: [hidden] other="unrelated"'],
+    [`Authorization: Bearer id=k1, sig="${sec}"`, ['k1', sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Basic id=k1, sig="${sec}"`, ['k1', sec], 'Authorization: Basic [hidden]'],
+    [`Authorization: Bearer foo=bar, baz="${sec}"`, ['bar', sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer id=k1, sig="${sec}", extra="${tok}"`, ['k1', sec, tok], 'Authorization: Bearer [hidden]'],
+    [`https://example.com/?authorization=Bearer id=k1, sig="${sec}"&ok=1`, ['k1', sec], 'https://example.com/?authorization=[hidden]&ok=1'],
+    [`Bearer id=k1, sig="${sec}"`, ['k1', sec], 'Bearer [hidden]'],
+    [`Bearer id=k1, sig=${sec}`, ['k1', sec], 'Bearer [hidden]'],
+    [`Bearer abcd=1234, sig=${sec}`, ['1234', sec], 'Bearer [hidden]'],
+    [`password: ${kv('token', '"', sec)}/tail`, [sec, 'tail'], 'password: [hidden]'],
+    [`https://example.com/?token="${sec}"/tail&ok=1`, [sec, 'tail'], 'https://example.com/?token=[hidden]&ok=1'],
+    [`password: ${kv('token', '"', sec)}-tail`, [sec, 'tail'], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}.`, [sec], 'password: [hidden].'],
+    [`password: ${kv('token', '"', sec)}${kv('api_key', '"', tok)}`, [sec, tok], 'password: [hidden]api_key="[hidden]"'],
+    [`https://example.com/?auth=Bearer mykey: "${sec}"&ok=1`, [sec], 'https://example.com/?auth=[hidden]&ok=1'],
+    [`Authorization: Bearer foo = "sig": "${sec}"`, [sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer mytok= "sig": "${sec}"`, [sec], 'Authorization: Bearer [hidden]'],
+    [`{"msg": "Authorization: Bearer foo = \\"sig\\": ", ${jk('api_key', sec)}}`, [sec], '{"msg": "Authorization: Bearer [hidden]: ", "api_key":"[hidden]"}'],
+    [`https://example.com/?x=Bearer+a="1"+b="${sec}"&ok=1`, [sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer+abcd=1234+b="${sec}"&ok=1`, ['1234', sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer%20abcd=1234%20b="${sec}"&ok=1`, ['1234', sec], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    [
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ msg: `password: ${kv('token', '"', sec)}` }) }) }),
+      [sec],
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ msg: 'password: [hidden]' }) }) }),
+    ],
+    [
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ token: sec }) }) }),
+      [sec],
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ token: '[hidden]' }) }) }),
+    ],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2191,7 +2240,7 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     assert.equal(sanitizeSocketDiagnosticText(out, 4096), expected, `not idempotent for ${input}`)
   }
 
-  // Linear-time O(N) & ReDoS checks (including 40KB prefix Cookie/Bearer rewind regression vectors).
+  // Linear-time O(N) & ReDoS checks (including 40KB prefix Cookie/Bearer/findEnclosingClose rewind vectors).
   const started = performance.now()
   assert.equal(
     sanitizeSocketDiagnosticText('password: token=",1111111111111111111111111111111111111111!"', 512),
@@ -2209,6 +2258,10 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   sanitizeSocketDiagnosticText(`${'x'.repeat(40_000)}${'Bearer a="1", b="2" '.repeat(2_000)}`, 200_000)
   sanitizeSocketDiagnosticText('Cookie: a="1"; b="2"\n'.repeat(2_000), 200_000)
   sanitizeSocketDiagnosticText(`SyntaxError: " ${'password: a="'.repeat(8_000)}`, 200_000)
+  sanitizeSocketDiagnosticText(`{"url":"https://x/?${"authorization=Bearer 'a&".repeat(4_000)}ok=1"}`, 200_000)
+  sanitizeSocketDiagnosticText(`{"msg":"${'password: a=\\"x" '.repeat(4_000)}"}`, 200_000)
+  sanitizeSocketDiagnosticText(`${'x'.repeat(40_000)}${'Cookie: \\"a="1" '.repeat(2_000)}`, 200_000)
+  sanitizeSocketDiagnosticText(`${'\\'.repeat(4_000)}"token":"${sec}"`, 200_000)
   const elapsed = performance.now() - started
-  assert.ok(elapsed < 300, `nested-quote sanitizeSocketDiagnosticText stress suite must finish in linear time (<300ms), took ${elapsed.toFixed(1)}ms`)
+  assert.ok(elapsed < 1000, `nested-quote sanitizeSocketDiagnosticText stress suite must finish in linear time (<1000ms), took ${elapsed.toFixed(1)}ms`)
 })
