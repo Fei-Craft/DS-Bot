@@ -101,18 +101,17 @@ export const isPermanentTurnFailure = (failure) => {
   // A 429 may include a billing help link even when the request can retry.
   const text = failureTextOf(failure)
   if (INVALID_KEY_OR_MODEL.test(text)) return true
-  if (code === 'CONTEXT_WINDOW_EXCEEDED' || code === 'RATE_LIMIT') {
-    const normalized = normalizeFailureCode(failure)
-    if (normalized === 'QUOTA') return true
-    if (normalized === 'RATE_LIMIT') return false
-  }
+  const normalized = normalizeFailureCode(failure)
+  if (normalized === 'QUOTA' || normalized === 'REQUEST_TOO_LARGE') return true
+  if (normalized === 'RATE_LIMIT') return false
   return PERMANENT_FAILURE_MESSAGE.test(text)
 }
 
 export const isTransientTurnFailure = (failure) => {
   const rawCode = failure?.code
   if (typeof rawCode !== 'string' || rawCode === '') return false
-  const code = rawCode === 'CONTEXT_WINDOW_EXCEEDED' ? normalizeFailureCode(failure) : rawCode
+  const normalized = normalizeFailureCode(failure)
+  const code = normalized === 'RATE_LIMIT' || normalized === 'QUOTA' ? normalized : rawCode
   if (BLOCKING_FAILURE_CODES.has(code) || code === 'CONTEXT_WINDOW_EXCEEDED') return false
   if (isPermanentTurnFailure(failure)) return false
   if (TRANSIENT_FAILURE_CODES.has(code) || TRANSIENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true

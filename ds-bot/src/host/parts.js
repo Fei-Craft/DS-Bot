@@ -10248,7 +10248,7 @@ export function install(rt) {
     const repeatedFailure = !contentBlocked && !overflow && !toolHistoryBroken
       && canUseRecorded
       && (recorded?.consecutive ?? 0) >= 2
-      && isConsecutiveRecoverableCode(recorded?.code, recorded?.status)
+      && isConsecutiveRecoverableCode(recordedCode, recorded?.status)
     if (!manualAllowed && !contentBlocked && !overflow && !toolHistoryBroken && !repeatedFailure) {
       throw new Error('This conversation does not need a recovery switch')
     }

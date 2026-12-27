@@ -7168,7 +7168,7 @@ function toLlmError(error, live) {
       error: error?.data?.error ?? error?.error,
       cause: error?.cause,
     })
-    || /requests per minute|(?<![a-z0-9])quota(?![a-z0-9])|usage limit|exhausted your capacity|insufficient[\s_-]?balance|credit balance|\bbilling\b/i.test(text)
+    || /exhausted your capacity|credit balance/i.test(text)
     || isQuotaExceededError(text)
   // Reuse DSH's canonical overflow matcher without the ambiguous "too many tokens" clause.
   const overflow = !isOutputConfigLimitMessage(text) && (isContextWindowExceededError(text)

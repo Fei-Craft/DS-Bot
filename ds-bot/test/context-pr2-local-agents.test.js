@@ -1197,3 +1197,11 @@ test('parts distinguishes a status-less rate limit from real overflow with a sep
     assert.equal(rt.contextRuntime.learnedCeilingOf('local-devin-cli', 'default'), overflow ? 200_000 : undefined, message)
   }
 })
+
+test('recoverNewPart rejects repeated hard quota recorded as overflow', async () => {
+  const { rt, bot } = makePartsHarness({ local: false })
+  bot.failures = { s1: { code: 'CONTEXT_WINDOW_EXCEEDED', consecutive: 2, message: '{"error":{"code":"insufficient_quota"}}' } }
+  await assert.rejects(rt.recoverNewPart('b1', 's1'), /does not need a recovery switch/)
+  assert.equal(bot.sessionId, 's1')
+  assert.deepEqual(await rt.recoverNewPart('b1', 's1', { manual: true }), { sessionId: 's2' })
+})
