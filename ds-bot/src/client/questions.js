@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { isWaitingCall } from '../shared/closed-cards.js'
 import { imPlatform } from '../shared/im-platforms.js'
 import { CheckIcon } from './icons.js'
 import { CellEmpty } from './cell-empty.js'
@@ -450,11 +451,11 @@ export function PendingQuestion({ sessionId, question, actions, inline, enterToS
 
 // Inline ask_user call in the transcript: keeps a single wrapper across pending and
 // message/dismissed states so settling folds smoothly on SPRING_SLIDE.
-export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions, heldCards }) {
+export function AskUserCell({ sessionId, callId, modelCallId, callSeq, callTime, closed: closedAs, arg, argValue, roster, actions, heldCards }) {
   const question = roster.questions?.[sessionId]
-  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && question.callId === callId
+  const isPending = Boolean(question) && (question.callSessionId ?? sessionId) === sessionId && isWaitingCall(question, { callId, modelCallId, callSeq, callTime })
   const held = isPending && heldCards?.[heldCardKey('question', question.id)] > 0
-  const closed = !isPending && callId !== undefined ? roster.closedCards?.[sessionId]?.[callId] : undefined
+  const closed = isPending ? undefined : closedAs
   const cellRef = useRef(null)
   const phase = held ? 'held' : isPending ? `pending:${question.id}` : closed !== undefined ? `closed:${closed}` : 'gone'
   useMorph(cellRef, phase)
@@ -470,14 +471,14 @@ export function AskUserCell({ sessionId, callId, arg, argValue, roster, actions,
 }
 
 // Tail renderer for questions whose tool call is not drawn inline in the transcript.
-export function QuestionTail({ ctx }) {
+export function QuestionTail({ ctx, inlineCards = true }) {
   const { sessionId, actions, use } = ctx
   const question = use.roster(value => value.questions?.[sessionId])
   const enterToSend = use.roster(value => sendsOnEnter(value.prefs))
-  const drawn = ctx.useDrawn(question?.callId)
+  const drawn = ctx.useDrawn(question?.id)
   const held = ctx.useHeld('question', question?.id)
   const inPart = (question?.callSessionId ?? sessionId) === sessionId
-  const handedOff = inPart && Boolean(question?.callId) && drawn && !held
+  const handedOff = inlineCards && inPart && Boolean(question?.callId) && drawn && !held
   const visible = question !== undefined && !handedOff
   const [exiting, setExiting] = useState(null)
   const prevRef = useRef({ sessionId, question: undefined, handedOff: false })

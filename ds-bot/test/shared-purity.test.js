@@ -10,7 +10,7 @@ import { themesOf, themeVars } from '../src/client/themes.js'
 // The shared/ modules the phone imports must stay platform-pure: Metro and React
 // Native have no Node builtins, and Node tests have no DOM. A leak either way breaks
 // one side's bundle or test run.
-const SHARED = ['theme-palette.js', 'motion-springs.js', 'browser-endpoints.js', 'learning-card-model.js', 'inks.js', 'appearance.js']
+const SHARED = ['theme-palette.js', 'motion-springs.js', 'browser-endpoints.js', 'learning-card-model.js', 'learning-answer.js', 'inks.js', 'appearance.js', 'presented-files.js']
 for (const name of SHARED) {
   test(`shared/${name} stays free of Node, React and DOM`, () => {
     // Comments may name what a module avoids; the code itself may not use it.
@@ -135,14 +135,14 @@ test('motion-springs numbers are the desktop springs, and motion.js consumes the
   assert.deepEqual(springOf(22, 0.8), { mass: 1, stiffness: 484, damping: 35.2 })
   assert.deepEqual(springOf(28, 1), { mass: 1, stiffness: 784, damping: 56 })
   // The desktop client must derive its easings from the shared numbers, not restate them.
-  const motion = readFileSync(new URL('../src/client/motion.js', import.meta.url), 'utf8')
+  const springs = readFileSync(new URL('../src/client/springs.js', import.meta.url), 'utf8')
   for (const key of ['shape', 'tap', 'list', 'stretch', 'pop', 'lead', 'trail', 'glide', 'slide']) {
     assert.ok(
-      motion.includes(`SPRINGS.${key}.stiffness, SPRINGS.${key}.damping`),
-      `motion.js derives SPRING_${key.toUpperCase()} from shared/motion-springs.js`,
+      springs.includes(`SPRINGS.${key}.stiffness, SPRINGS.${key}.damping`),
+      `springs.js derives SPRING_${key.toUpperCase()} from shared/motion-springs.js`,
     )
   }
-  assert.doesNotMatch(motion, /springEasing\(\d/, 'no hard-coded spring numbers left in motion.js')
+  assert.doesNotMatch(springs, /springEasing\(\d/, 'no hard-coded spring numbers left in springs.js')
 })
 
 test('canCallEndpoint allows everything natively and only allowlisted endpoints on the web', () => {

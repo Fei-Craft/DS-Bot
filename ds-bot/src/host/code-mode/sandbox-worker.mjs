@@ -1,11 +1,13 @@
-import { GetOwnPropertyNamesFlags, newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
+import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import variant from '@jitl/quickjs-ng-wasmfile-release-sync'
 import {
   DEFAULT_HEAP_BYTES,
   DEFAULT_STACK_BYTES,
   IMAGE_DATA_PLACEHOLDER,
+  MAX_HEADER_BYTES,
   MAX_INFLIGHT_CALLS,
   MAX_INFLIGHT_INPUT_BYTES,
+  MAX_SLOTS_BYTES,
   MAX_TIMER_DELAY_MS,
   MAX_TIMERS,
   PROTOCOL_VERSION,
@@ -14,16 +16,23 @@ import {
   liftStringSlots,
   omitImageData,
 } from './protocol.js'
+import { readMemoryAfterGrowth } from './quickjs-memory.js'
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/
 const DATA_IMAGE_URI_PATTERN = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/
-const URL_OR_PATH_PATTERN = /^(?:https?:\/\/|file:\/\/|\/|[a-zA-Z]:[\\/])/
+const URL_PATTERN = /^(?:https?|file):\/\//
 const TAINT_SENTINEL = '\u0000__DS_TAINT__\u0000'
 const DEFAULT_DRY_RUN_TIMEOUT_MS = 500
 const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
 const DEFAULT_DRY_RUN_MAX_CALLS = 128
 const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
 const MEM_CHECK_INTERVAL_MS = 10
+const MAX_VALUE_BYTES = Math.min(MAX_HEADER_BYTES, MAX_SLOTS_BYTES)
+const MAX_TRUNCATED_RETURN_PREVIEW_BYTES = 256 * 1024
+// Reading an error after the script failed: enough for any real error, and an end for one
+// whose getters never return or keep allocating.
+const ERROR_READ_MS = 1000
+const ERROR_READ_HEAP_BYTES = 16 * 1024 * 1024
 
 function readMemoryUsedBytes(rt) {
   try {
@@ -35,14 +44,75 @@ function readMemoryUsedBytes(rt) {
   }
 }
 
-function writeFrame(header, buffers = []) {
-  const parts = encodeFrame(header, buffers)
+function measureSlotBuffersBytes(buffers) {
+  let total = 0
+  for (let i = 0; i < buffers.length; i++) total += buffers[i].length
+  return total
+}
+
+function encodeCheckedFrame(header, buffers = []) {
+  const slotBytes = measureSlotBuffersBytes(buffers)
+  if (slotBytes > MAX_SLOTS_BYTES) {
+    throw new RangeError(`Frame slot payload (${slotBytes} bytes) exceeds IPC limit (${MAX_SLOTS_BYTES} bytes)`)
+  }
+  return encodeFrame(header, buffers)
+}
+
+function writeEncodedParts(parts) {
   if (parts.length <= 2) {
     process.stdout.write(Buffer.concat(parts))
     return
   }
   for (let i = 0; i < parts.length; i++) {
     process.stdout.write(parts[i])
+  }
+}
+
+function frameFitsLimits(header, buffers = []) {
+  const slotsBytes = measureSlotBuffersBytes(buffers)
+  if (slotsBytes > MAX_SLOTS_BYTES) return { fits: false, headerBytes: 0, slotsBytes }
+  const headerBytes = Buffer.byteLength(JSON.stringify(header), 'utf8')
+  return { fits: headerBytes > 0 && headerBytes <= MAX_HEADER_BYTES, headerBytes, slotsBytes }
+}
+
+function truncateUtf8ForFrame(str, maxBytes, suffix) {
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8')
+  if (maxBytes <= suffixBytes) return suffix.slice(0, Math.max(0, maxBytes))
+  const buf = Buffer.from(str, 'utf8')
+  const keep = maxBytes - suffixBytes
+  if (buf.length <= keep) return str
+  let end = keep
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1
+  return buf.subarray(0, end).toString('utf8') + suffix
+}
+
+function writeFrame(header, buffers = []) {
+  writeEncodedParts(encodeCheckedFrame(header, buffers))
+}
+
+function writeErrorFrame(error) {
+  try {
+    writeFrame({ type: 'error', error })
+  } catch {
+    const rawMsg = typeof error?.message === 'string' ? error.message : String(error?.message ?? 'Unknown sandbox error')
+    const compact = {
+      origin: typeof error?.origin === 'string' ? error.origin : 'runtime',
+      message: rawMsg.length > 65536 ? `${rawMsg.slice(0, 65536)}…` : rawMsg,
+    }
+    if (error?.position && Number.isFinite(error.position.line) && Number.isFinite(error.position.column)) {
+      compact.position = { line: error.position.line, column: error.position.column }
+    }
+    if (error?.settled && typeof error.settled === 'object') {
+      const label = typeof error.settled.label === 'string' ? error.settled.label.slice(0, 256) : ''
+      if (label && Number.isInteger(error.settled.ordinal)) {
+        compact.settled = { label, ordinal: error.settled.ordinal }
+      }
+    }
+    if (typeof error?.toolUseId === 'string' && error.toolUseId.length > 0 && error.toolUseId.length <= 256) {
+      compact.toolUseId = error.toolUseId
+    }
+    if (Number.isFinite(error?.heldElsewhere) && error.heldElsewhere > 0) compact.heldElsewhere = error.heldElsewhere
+    writeFrame({ type: 'error', error: compact })
   }
 }
 
@@ -58,9 +128,10 @@ function parsePositionFromStack(stack, scriptOrigin) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const m = pattern.exec(line)
-    if (!m) continue
+    // QuickJS only tracks the lines of calls and throws. Line 1 is the wrapper: no line is known.
+    if (!m || Number(m[1]) === 1) continue
     const pos = {
-      line: Math.max(1, Number(m[1]) - 1),
+      line: Number(m[1]) - 1,
       column: m[2] ? Number(m[2]) : 1,
     }
     if (!line.includes('at <eval>')) return pos
@@ -70,7 +141,7 @@ function parsePositionFromStack(stack, scriptOrigin) {
 }
 
 function validateAndNormalizeImage(value) {
-  const errMsg = 'image() requires an image block { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
+  const errMsg = 'image() requires the image block a tool returned, { type: "image", source: { type: "base64", mediaType, data } } or a data:image/...;base64,... URI'
 
   if (typeof value === 'string') {
     const m = DATA_IMAGE_URI_PATTERN.exec(value)
@@ -93,8 +164,13 @@ function validateAndNormalizeImage(value) {
   }
 
   if (value.type !== 'image') return { error: errMsg }
-  const source = value.source
-  if (source === null || typeof source !== 'object' || Array.isArray(source)) {
+  // read_image and MCP tools return a stored image. The host checks that it exists.
+  if (typeof value.attachment?.attachmentId === 'string') return { image: { type: 'image', attachment: value.attachment } }
+  // The result an MCP tool declares has the bytes in the block itself.
+  const source = value.source ?? (typeof value.data === 'string'
+    ? { type: 'base64', mediaType: value.mimeType ?? value.mediaType, data: value.data }
+    : undefined)
+  if (source === undefined || source === null || typeof source !== 'object' || Array.isArray(source)) {
     return { error: `${errMsg}; missing source object` }
   }
   if (source.type !== 'base64') {
@@ -106,7 +182,8 @@ function validateAndNormalizeImage(value) {
   if (typeof source.data !== 'string' || source.data.length === 0) {
     return { error: `${errMsg}; source.data must be a non-empty base64 string` }
   }
-  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_OR_PATH_PATTERN.test(source.data)) {
+  // Not a test for a leading slash: the base64 of every JPEG starts with one.
+  if (source.data === IMAGE_DATA_PLACEHOLDER || URL_PATTERN.test(source.data)) {
     return { error: `${errMsg}; source.data must contain raw base64 image bytes` }
   }
   const compact = source.data.replace(/\s+/g, '')
@@ -135,6 +212,241 @@ function formatConsoleValue(item) {
     return String(item)
   }
 }
+
+// searchTools() over ALL_TOOLS, for scripts and for their dry run: the dry run checks the
+// arguments of whichever tool a script picks from the matches, so both must rank alike.
+const SEARCH_TOOLS_SOURCE = `  function cmpCodeUnit(a, b) {
+    return a < b ? -1 : a > b ? 1 : 0
+  }
+
+  function tokenizeSearch(text) {
+    const matches = String(text ?? '')
+      .toLowerCase()
+      .match(/[a-z0-9]+|[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+/g)
+    return matches ? matches.filter(Boolean) : []
+  }
+
+  function matchesNamespace(entryNs, filter) {
+    if (!filter) return true
+    const ns = String(filter).trim()
+    if (!ns) return true
+    return entryNs === ns || entryNs.startsWith(ns + '.')
+  }
+
+  function leafOfPath(dotPath) {
+    const idx = dotPath.lastIndexOf('.')
+    return idx >= 0 ? dotPath.slice(idx + 1) : dotPath
+  }
+
+  function scoreEntry(entry, rawQuery, queryTokens) {
+    const nameLower = entry.name.toLowerCase()
+    const pathLower = entry.path.toLowerCase()
+    const leafLower = leafOfPath(pathLower)
+    const nsLower = entry.namespace.toLowerCase()
+    const descLower = entry.description.toLowerCase()
+
+    let score = 0
+    if (nameLower === rawQuery || pathLower === rawQuery) score += 1000
+    else if (leafLower === rawQuery) score += 600
+    else if (nsLower === rawQuery) score += 400
+    else if (nameLower.startsWith(rawQuery) || pathLower.startsWith(rawQuery) || leafLower.startsWith(rawQuery)) score += 300
+    else if (nsLower.startsWith(rawQuery)) score += 200
+    else if (nameLower.includes(rawQuery) || pathLower.includes(rawQuery)) score += 150
+    else if (descLower.includes(rawQuery)) score += 80
+
+    if (queryTokens.length > 0) {
+      const idTokens = new Set(tokenizeSearch(entry.name).concat(tokenizeSearch(entry.path)))
+      const nsTokens = new Set(tokenizeSearch(entry.namespace))
+      const descTokens = new Set(tokenizeSearch(entry.description))
+      const idList = Array.from(idTokens)
+      const descList = Array.from(descTokens)
+
+      let matched = 0
+      for (let i = 0; i < queryTokens.length; i++) {
+        const tok = queryTokens[i]
+        let ts = 0
+        if (idTokens.has(tok)) ts = Math.max(ts, 100)
+        else if (idList.some(t => t.startsWith(tok))) ts = Math.max(ts, 70)
+        else if (nameLower.includes(tok) || pathLower.includes(tok)) ts = Math.max(ts, 40)
+
+        if (nsTokens.has(tok)) ts = Math.max(ts, 60)
+        else if (nsLower.startsWith(tok)) ts = Math.max(ts, 35)
+
+        if (descTokens.has(tok)) ts = Math.max(ts, 25)
+        else if (descList.some(t => t.startsWith(tok))) ts = Math.max(ts, 20)
+        else if (descLower.includes(tok)) ts = Math.max(ts, 10)
+
+        if (ts > 0) {
+          matched++
+          score += ts
+        }
+      }
+      if (matched === queryTokens.length) score += 120
+    }
+
+    return score
+  }
+
+  function searchTools(query, opts) {
+    const options = opts && typeof opts === 'object' ? opts : {}
+    const limit = typeof options.limit === 'number' && Number.isFinite(options.limit)
+      ? Math.max(0, Math.floor(options.limit))
+      : 12
+    const nsFilter = options.namespace
+    const filtered = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      if (matchesNamespace(ALL_TOOLS[i].namespace, nsFilter)) filtered.push(ALL_TOOLS[i])
+    }
+    const rawQuery = String(query ?? '').trim().toLowerCase()
+    if (!rawQuery) {
+      filtered.sort((a, b) => cmpCodeUnit(a.path, b.path))
+      return {
+        matches: filtered.slice(0, limit).map(e => ({
+          name: e.name,
+          path: e.path,
+          namespace: e.namespace,
+          description: e.description,
+        })),
+        total: filtered.length,
+      }
+    }
+    const queryTokens = tokenizeSearch(rawQuery)
+    const scored = []
+    for (let i = 0; i < filtered.length; i++) {
+      const score = scoreEntry(filtered[i], rawQuery, queryTokens)
+      if (score > 0) scored.push({ entry: filtered[i], score })
+    }
+    scored.sort((a, b) => (b.score - a.score) || cmpCodeUnit(a.entry.path, b.entry.path))
+    return {
+      matches: scored.slice(0, limit).map(s => ({
+        name: s.entry.name,
+        path: s.entry.path,
+        namespace: s.entry.namespace,
+        description: s.entry.description,
+      })),
+      total: scored.length,
+    }
+  }
+
+  function collectClosest(missing) {
+    const seen = new Set()
+    const out = []
+    for (let i = 0; i < missing.length; i++) {
+      const res = searchTools(missing[i], { limit: 3 })
+      for (let j = 0; j < res.matches.length; j++) {
+        const label = res.matches[j].path || res.matches[j].name
+        if (label && !seen.has(label)) {
+          seen.add(label)
+          out.push(label)
+        }
+      }
+    }
+    return out.slice(0, 6)
+  }
+
+  function resolveDocsForSelector(sel) {
+    const lower = sel.toLowerCase()
+    if (Object.hasOwn(toolDocsExact, sel)) return [toolDocsExact[sel]]
+    if (Object.hasOwn(toolDocsLower, lower)) return [toolDocsLower[lower]]
+
+    // Exact path match in ALL_TOOLS -> look up canonical doc by tool name.
+    const byExactPath = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      const entry = ALL_TOOLS[i]
+      if (entry.path === sel || entry.path.toLowerCase() === lower || entry.name.toLowerCase() === lower) {
+        const d = toolDocsExact[entry.name]
+        if (typeof d === 'string' && d.length > 0) byExactPath.push(d)
+      }
+    }
+    if (byExactPath.length > 0) return byExactPath
+
+    // Namespace expansion (e.g. "mcp.github", "browser", or "mcp") lazily assembled from canonical per-tool docs.
+    const byNamespace = []
+    for (let i = 0; i < ALL_TOOLS.length; i++) {
+      const entry = ALL_TOOLS[i]
+      const nsLower = entry.namespace.toLowerCase()
+      if (nsLower === lower || (lower === 'mcp' && nsLower.indexOf('mcp.') === 0)) {
+        const d = toolDocsExact[entry.name]
+        if (typeof d === 'string' && d.length > 0) byNamespace.push(d)
+      }
+    }
+    return byNamespace
+  }
+`
+
+const DESCRIBE_TOOL_SOURCE = `  const toolDocsExact = Object.create(null)
+  const toolDocsLower = Object.create(null)
+  if (config.toolDocs && typeof config.toolDocs === 'object') {
+    const docKeys = Object.keys(config.toolDocs)
+    for (let i = 0; i < docKeys.length; i++) {
+      const k = docKeys[i]
+      const v = config.toolDocs[k]
+      if (typeof v !== 'string') continue
+      toolDocsExact[k] = v
+      const lower = k.toLowerCase()
+      if (!Object.hasOwn(toolDocsLower, lower)) toolDocsLower[lower] = v
+    }
+  }
+
+  function describeTool(namesOrPaths) {
+    const rawList = Array.isArray(namesOrPaths) ? namesOrPaths : [namesOrPaths]
+    const selectors = []
+    for (let i = 0; i < rawList.length; i++) {
+      const sel = String(rawList[i] ?? '').trim()
+      if (sel) selectors.push(sel)
+    }
+    if (selectors.length === 0) return ''
+
+    const docs = []
+    const seenDocs = new Set()
+    const missing = []
+    for (let i = 0; i < selectors.length; i++) {
+      const sel = selectors[i]
+      const matched = resolveDocsForSelector(sel)
+      if (matched.length > 0) {
+        for (let j = 0; j < matched.length; j++) {
+          const doc = matched[j]
+          if (!seenDocs.has(doc)) {
+            seenDocs.add(doc)
+            docs.push(doc)
+          }
+        }
+      } else {
+        missing.push(sel)
+      }
+    }
+
+    if (docs.length === 0) {
+      const suggestions = collectClosest(missing)
+      const base = 'No tool documentation found for: ' + missing.join(', ') + '.'
+      return suggestions.length > 0
+        ? base + ' Closest matches: ' + suggestions.join(', ') + '.'
+        : base
+    }
+    if (missing.length === 0) return docs.join('\\n\\n')
+    const suggestions = collectClosest(missing)
+    const hint = suggestions.length > 0 ? ' Closest matches: ' + suggestions.join(', ') + '.' : ''
+    return docs.join('\\n\\n') + '\\nNot found: ' + missing.join(', ') + '.' + hint
+  }
+
+  // The top-level tool_search for a script that calls it as a function: same input, same answer.
+  function tool_search(input) {
+    const args = input !== null && typeof input === 'object' ? input : { query: input }
+    const query = String(args.query ?? '').trim()
+    const limit = Math.max(1, Math.min(25, Number.isInteger(args.limit) ? args.limit : 10))
+    const { matches, total } = searchTools(query, { limit, namespace: args.namespace })
+    if (matches.length === 0) {
+      const namespaces = Array.from(new Set(ALL_TOOLS.map(entry => entry.namespace))).sort(cmpCodeUnit)
+      return 'No tools matched "' + query + '"' + (args.namespace ? ' in namespace "' + args.namespace + '"' : '')
+        + '. Available namespaces: ' + (namespaces.join(', ') || '(none)') + '.'
+    }
+    const list = matches.map(m => '- ' + m.path + ' (' + m.name + '): ' + m.description).join('\\n')
+    const found = 'Found ' + matches.length + ' of ' + total + ' matching tool(s)'
+    return args.unlock === false
+      ? found + ':\\n' + list
+      : found + ' (ready to call in this script):\\n' + list + '\\n\\n' + describeTool(matches.map(m => m.name))
+  }
+`
 
 const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   'use strict'
@@ -168,6 +480,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   }
 
   const rootNode = { children: Object.create(null), toolName: null, path: null }
+  const flatAliases = Object.create(null)
   const bindings = Array.isArray(config.bindings) ? config.bindings : []
   for (let i = 0; i < bindings.length; i++) {
     const entry = bindings[i]
@@ -180,8 +493,12 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
       }
       cur = cur.children[seg]
     }
-    cur.toolName = String(entry.toolName)
+    const toolName = String(entry.toolName)
+    cur.toolName = toolName
     cur.path = entry.path.map(String)
+    if (toolName.startsWith('mcp__') && toolName !== cur.path.join('.') && !Object.hasOwn(flatAliases, toolName)) {
+      flatAliases[toolName] = { toolName, path: [toolName] }
+    }
   }
 
   function makeToolFn(toolName, path) {
@@ -193,7 +510,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     return Object.freeze(fn)
   }
 
-  function buildNamespace(node, prefix) {
+  function buildNamespace(node, prefix, isRoot) {
     const target = Object.create(null)
     const keys = Object.keys(node.children)
     for (let i = 0; i < keys.length; i++) {
@@ -203,7 +520,22 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
       if (child.toolName !== null && childKeys.length === 0) {
         target[k] = makeToolFn(child.toolName, child.path)
       } else {
-        target[k] = buildNamespace(child, prefix + '.' + k)
+        target[k] = buildNamespace(child, prefix + '.' + k, false)
+      }
+    }
+    if (isRoot) {
+      const aliasKeys = Object.keys(flatAliases)
+      for (let i = 0; i < aliasKeys.length; i++) {
+        const ak = aliasKeys[i]
+        if (!Object.hasOwn(target, ak)) {
+          const alias = flatAliases[ak]
+          Object.defineProperty(target, ak, {
+            value: makeToolFn(alias.toolName, alias.path),
+            writable: false,
+            enumerable: false,
+            configurable: false,
+          })
+        }
       }
     }
     Object.freeze(target)
@@ -221,7 +553,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     })
   }
 
-  const toolsProxy = buildNamespace(rootNode, 'tools')
+  const toolsProxy = buildNamespace(rootNode, 'tools', true)
 
   const inputTarget = Object.create(null)
   if (config.inputs && typeof config.inputs === 'object') {
@@ -335,6 +667,151 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     throw new TypeError('require is not available inside a Script; use tools and inputs.')
   }
 
+  function deepFreeze(value) {
+    if (value === null || typeof value !== 'object') return value
+    if (Object.isFrozen(value)) return value
+    const keys = Object.keys(value)
+    for (let i = 0; i < keys.length; i++) deepFreeze(value[keys[i]])
+    return Object.freeze(value)
+  }
+
+  const rawCatalog = Array.isArray(config.catalog) ? config.catalog : []
+  const ALL_TOOLS = deepFreeze(rawCatalog.map(item => ({
+    name: String(item && item.name !== undefined ? item.name : ''),
+    path: String(item && item.path !== undefined ? item.path : ''),
+    namespace: String(item && item.namespace !== undefined ? item.namespace : ''),
+    description: String(item && item.description !== undefined ? item.description : ''),
+  })))
+
+${SEARCH_TOOLS_SOURCE}
+${DESCRIBE_TOOL_SOURCE}
+  const FORBIDDEN_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+  const rawStoreLimits = config.storeLimits && typeof config.storeLimits === 'object' ? config.storeLimits : {}
+  const maxEntryBytes = Number.isFinite(rawStoreLimits.maxEntryBytes) && rawStoreLimits.maxEntryBytes >= 0
+    ? Math.floor(rawStoreLimits.maxEntryBytes)
+    : 8 * 1024 * 1024
+  const maxTotalBytes = Number.isFinite(rawStoreLimits.maxTotalBytes) && rawStoreLimits.maxTotalBytes >= 0
+    ? Math.floor(rawStoreLimits.maxTotalBytes)
+    : 16 * 1024 * 1024
+  const maxKeys = Number.isFinite(rawStoreLimits.maxKeys) && rawStoreLimits.maxKeys >= 0
+    ? Math.floor(rawStoreLimits.maxKeys)
+    : 256
+
+  function utf8ByteLength(str) {
+    let bytes = 0
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i)
+      if (c < 0x80) bytes += 1
+      else if (c < 0x800) bytes += 2
+      else if (c >= 0xd800 && c <= 0xdbff) {
+        const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4
+          i += 1
+        } else {
+          bytes += 3
+        }
+      } else {
+        bytes += 3
+      }
+    }
+    return bytes
+  }
+
+  const storeMap = new Map()
+  const initialStoreKeys = new Set()
+  const storeOpsByKey = new Map()
+  // The writes are read once the script is over and its limits no longer apply. These are the
+  // built-ins from before the script ran: it can replace the ones on Map.prototype.
+  const mapSet = Function.prototype.call.bind(Map.prototype.set)
+  const mapDelete = Function.prototype.call.bind(Map.prototype.delete)
+  const mapForEach = Function.prototype.call.bind(Map.prototype.forEach)
+  const isArray = Array.isArray
+
+  if (config.storeSnapshot && typeof config.storeSnapshot === 'object') {
+    const snapKeys = Object.keys(config.storeSnapshot)
+    for (let i = 0; i < snapKeys.length; i++) {
+      const k = snapKeys[i]
+      if (!k || FORBIDDEN_STORE_KEYS.has(k)) continue
+      const entry = config.storeSnapshot[k]
+      if (!entry || typeof entry !== 'object') continue
+      const bytes = entry.bytes
+      const desc = typeof entry.desc === 'string' ? entry.desc.slice(0, 160) : ''
+      // The value itself stays outside this heap until load() asks for it.
+      storeMap.set(k, { json: null, bytes, desc })
+      initialStoreKeys.add(k)
+    }
+  }
+
+  function validateStoreKey(key) {
+    if (typeof key !== 'string' || key.length === 0) {
+      throw new TypeError('Store key must be a non-empty string')
+    }
+    if (FORBIDDEN_STORE_KEYS.has(key)) {
+      throw new TypeError('Forbidden store key "' + key + '"')
+    }
+  }
+
+  function load(key) {
+    validateStoreKey(key)
+    const entry = storeMap.get(key)
+    return entry ? JSON.parse(entry.json ?? throwBridgeError(bridge.readStored(key))) : undefined
+  }
+
+  function store(key, value, desc) {
+    validateStoreKey(key)
+    if (value === undefined) {
+      storeMap.delete(key)
+      if (initialStoreKeys.has(key)) {
+        mapSet(storeOpsByKey, key, { op: 'delete', key, json: undefined, desc: undefined })
+      } else {
+        // Never emit a delete op for a transient key created and deleted within this script,
+        // so concurrent scripts creating the same key are never clobbered.
+        mapDelete(storeOpsByKey, key)
+      }
+      return
+    }
+    // An object is written out in full wherever the value refers to it, so a small value can
+    // need gigabytes. This counts what the text needs at least, and stops when that is too much.
+    // The value itself comes first, under an empty name that the text does not contain.
+    let room = maxEntryBytes + 3
+    let json
+    try {
+      json = JSON.stringify(value, function (name, item) {
+        const type = typeof item
+        if (type === 'undefined' || type === 'function' || type === 'symbol') return item
+        room -= (type === 'string' ? item.length : 1) + (isArray(this) ? 0 : name.length + 3)
+        if (room < 0) throw new RangeError('too large')
+        return item
+      })
+    } catch (err) {
+      if (room < 0) throw new RangeError('Store entry "' + key + '" exceeds maxEntryBytes (more than ' + maxEntryBytes + ')')
+      throw new TypeError('Store value is not JSON-serializable: ' + err.message)
+    }
+    if (json === undefined) {
+      throw new TypeError('Store value is not JSON-serializable')
+    }
+    const bytes = utf8ByteLength(json)
+    if (bytes > maxEntryBytes) {
+      throw new RangeError('Store entry "' + key + '" exceeds maxEntryBytes (' + bytes + ' > ' + maxEntryBytes + ')')
+    }
+    // The limits on the whole store hold for what the script leaves behind, not for each step.
+    const safeDesc = typeof desc === 'string' ? desc.slice(0, 160) : ''
+    storeMap.set(key, { json, bytes, desc: safeDesc })
+    // Keep only the already-serialized JSON string in storeOpsByKey so guest heap
+    // is never doubled by a duplicate parsed object graph and binary-slot IPC lifts it zero-copy.
+    mapSet(storeOpsByKey, key, { op: 'set', key, json, desc: safeDesc, bytes })
+  }
+
+  function storeKeys() {
+    const out = []
+    storeMap.forEach((entry, key) => {
+      out.push({ key, bytes: entry.bytes, desc: entry.desc })
+    })
+    out.sort((a, b) => cmpCodeUnit(a.key, b.key))
+    return out
+  }
+
   const globals = {
     tools: toolsProxy,
     inputs: inputsProxy,
@@ -348,6 +825,13 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     clearTimeout,
     clearInterval,
     require,
+    ALL_TOOLS,
+    searchTools,
+    describeTool,
+    tool_search,
+    store,
+    load,
+    storeKeys,
   }
 
   for (const name of Object.keys(globals)) {
@@ -368,6 +852,35 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     isError(v) { return v instanceof Error },
     isNull(v) { return v === null },
     isSame(a, b) { return Object.is(a, b) },
+    isOneOf(value, ...others) {
+      for (let i = 0; i < others.length; i++) if (others[i] === value) return true
+      return false
+    },
+    keysOf: Object.keys,
+    // Four fields per write, one after the other, on an object without a prototype: reading them
+    // reaches no getter and no toJSON() of the script.
+    getStoreOps() {
+      const fields = { __proto__: null }
+      let length = 0
+      let keys = 0
+      let bytes = 0
+      mapForEach(storeOpsByKey, (entry) => {
+        if (entry.op === 'set') {
+          keys += 1
+          bytes += entry.bytes
+        }
+        fields[length++] = entry.op
+        fields[length++] = entry.key
+        fields[length++] = entry.json
+        fields[length++] = entry.desc
+      })
+      fields.length = length
+      // The host checks the limits against what is stored by then. Writes that are over a limit
+      // on their own can never fit, so they are not sent there.
+      if (keys > maxKeys) fields.error = 'Store exceeds maxKeys (' + keys + ' > ' + maxKeys + ')'
+      if (bytes > maxTotalBytes) fields.error = 'Store exceeds maxTotalBytes (' + bytes + ' > ' + maxTotalBytes + ')'
+      return fields
+    },
   }
 })`
 
@@ -383,11 +896,68 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     : String(config.taintSentinel || '')
   const TAINT_SENTINEL_LOWER = TAINT_SENTINEL.toLowerCase()
   const taintedProxies = new WeakSet()
+  const origObjectKeys = Object.keys
+  const origObjectValues = Object.values
+  const origObjectEntries = Object.entries
+  const origJsonParse = JSON.parse
+  const origRegExpExec = RegExp.prototype.exec
+  const origStrSplit = String.prototype.split
+  const origStrMatch = String.prototype.match
+  const origStrMatchAll = String.prototype.matchAll
+  const origStrToLowerCase = String.prototype.toLowerCase
+  const origStrIncludes = String.prototype.includes
+  const INDEX_RE = /^(?:0|[1-9]\\d*)$/
+  const TAINTED_STRING_METHODS = new Set([
+    'slice',
+    'trim',
+    'trimStart',
+    'trimEnd',
+    'trimLeft',
+    'trimRight',
+    'toLowerCase',
+    'toUpperCase',
+    'toLocaleLowerCase',
+    'toLocaleUpperCase',
+    'replace',
+    'replaceAll',
+    'join',
+    'substring',
+    'substr',
+    'padStart',
+    'padEnd',
+    'repeat',
+    'concat',
+    'normalize',
+    'charAt',
+    'at',
+  ])
+  const TAINTED_SPLIT_MATCH_METHODS = new Set([
+    'split',
+    'match',
+    'exec',
+    'matchAll',
+  ])
+  const TAINTED_ARRAY_SUB_METHODS = new Set([
+    'slice',
+    'splice',
+    'concat',
+    'flat',
+    'reverse',
+    'toReversed',
+    'sort',
+    'toSorted',
+    'with',
+  ])
+  const MAX_TAINTED_ITER = 8
+  const MAX_TOTAL_TAINTED_ITER_STEPS = 64
+  let hasDynamicSource = false
+  let totalBridgeCalls = 0
+  let totalTaintedIterSteps = 0
 
   function isTaintedString(str) {
     return typeof str === 'string' && TAINT_SENTINEL.length > 0 && (
-      str.includes(TAINT_SENTINEL) ||
-      str.toLowerCase().includes(TAINT_SENTINEL_LOWER)
+      origStrIncludes.call(str, TAINT_SENTINEL) ||
+      origStrIncludes.call(origStrToLowerCase.call(str), TAINT_SENTINEL_LOWER)
     )
   }
 
@@ -404,6 +974,172 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     return false
   }
 
+  function createTaintedIterator(firstItem, hasFirst) {
+    const callsAtStart = totalBridgeCalls
+    let idx = 0
+    return {
+      next() {
+        if (idx >= MAX_TAINTED_ITER) return { value: undefined, done: true }
+        if (idx >= 1 && (totalBridgeCalls > callsAtStart || totalTaintedIterSteps >= MAX_TOTAL_TAINTED_ITER_STEPS)) {
+          return { value: undefined, done: true }
+        }
+        totalTaintedIterSteps += 1
+        const value = idx === 0 && hasFirst ? firstItem : makeTainted()
+        idx += 1
+        return { value, done: false }
+      },
+      [Symbol.iterator]() { return this },
+    }
+  }
+
+  function makeTaintedArray(seed, markWholeTainted = true) {
+    const target = Array.isArray(seed) && seed.length > 0 ? seed.slice() : [makeTainted()]
+    const proxy = new Proxy(target, {
+      get(t, prop, receiver) {
+        if (prop === 'then') return undefined
+        if (prop === 'toJSON') {
+          return markWholeTainted ? function taintedToJSON() { return TAINT_SENTINEL } : undefined
+        }
+        if (prop === Symbol.toPrimitive) {
+          return function toPrimitive(hint) {
+            return hint === 'number' ? NaN : TAINT_SENTINEL
+          }
+        }
+        if (prop === 'toString' || prop === 'valueOf') {
+          return function toTaintedString() { return TAINT_SENTINEL }
+        }
+        if (prop === Symbol.iterator || prop === 'values') {
+          return function taintedArrayIterator() {
+            return createTaintedIterator(t[0], true)
+          }
+        }
+        if (prop === 'entries') {
+          return function taintedArrayEntries() {
+            return createTaintedIterator([0, t[0]], true)
+          }
+        }
+        if (prop === 'length') return t.length
+        if (typeof prop === 'string' && INDEX_RE.test(prop)) {
+          const n = Number(prop)
+          return n < t.length ? t[n] : makeTainted()
+        }
+        if (prop === 'at') {
+          return function taintedAt(index) {
+            return index === 0 || index === -t.length ? t[0] : makeTainted()
+          }
+        }
+        if (prop === 'map' || prop === 'flatMap') {
+          return function taintedMap(cb) {
+            if (typeof cb !== 'function') return makeTaintedArray()
+            try {
+              const out = cb(t[0], 0, proxy)
+              if (prop === 'flatMap' && Array.isArray(out)) {
+                if (out.length === 0) return makeTaintedArray()
+                return makeTaintedArray(out, out.every(isTaintedValue))
+              }
+              return makeTaintedArray([out], isTaintedValue(out))
+            } catch {
+              return makeTaintedArray()
+            }
+          }
+        }
+        if (prop === 'filter') {
+          return function taintedFilter(cb) {
+            if (typeof cb !== 'function') return makeTaintedArray()
+            if (markWholeTainted) {
+              try { cb(t[0], 0, proxy) } catch {}
+              return makeTaintedArray()
+            }
+            const kept = []
+            for (let i = 0; i < t.length; i++) {
+              let match = false
+              try {
+                match = Boolean(cb(t[i], i, proxy))
+              } catch {
+                return makeTaintedArray()
+              }
+              if (match) kept.push(t[i])
+            }
+            if (kept.length === 0) return makeTaintedArray()
+            return makeTaintedArray(kept, kept.every(isTaintedValue))
+          }
+        }
+        if (prop === 'forEach') {
+          return function taintedForEach(cb) {
+            if (typeof cb !== 'function') return
+            try { cb(t[0], 0, proxy) } catch {}
+          }
+        }
+        if (prop === 'find' || prop === 'findLast') {
+          return function taintedFind(cb) {
+            if (typeof cb !== 'function') return makeTainted()
+            if (markWholeTainted) {
+              try { cb(t[0], 0, proxy) } catch {}
+              return makeTainted()
+            }
+            const start = prop === 'findLast' ? t.length - 1 : 0
+            const step = prop === 'findLast' ? -1 : 1
+            for (let i = start; i >= 0 && i < t.length; i += step) {
+              let matched = false
+              try {
+                matched = Boolean(cb(t[i], i, proxy))
+              } catch {
+                return makeTainted()
+              }
+              if (matched) return t[i]
+            }
+            return makeTainted()
+          }
+        }
+        if (prop === 'reduce' || prop === 'reduceRight') {
+          return function taintedReduce(cb, init) {
+            if (typeof cb !== 'function') return makeTainted()
+            try {
+              const acc = arguments.length >= 2 ? init : makeTainted()
+              return cb(acc, t[0], 0, proxy)
+            } catch {
+              return makeTainted()
+            }
+          }
+        }
+        if (prop === 'some' || prop === 'every') {
+          return function taintedSomeEvery(cb) {
+            if (typeof cb !== 'function') return true
+            try { return Boolean(cb(t[0], 0, proxy)) } catch { return true }
+          }
+        }
+        if (prop === 'includes') {
+          return function taintedIncludes() { return true }
+        }
+        if (prop === 'indexOf' || prop === 'lastIndexOf' || prop === 'findIndex' || prop === 'findLastIndex') {
+          return function taintedIndexOf(arg) {
+            if ((prop === 'findIndex' || prop === 'findLastIndex') && typeof arg === 'function') {
+              try { arg(t[0], 0, proxy) } catch {}
+            }
+            return 0
+          }
+        }
+        if (prop === 'pop' || prop === 'shift' || prop === 'join') {
+          return function taintedArrayScalar() { return makeTainted() }
+        }
+        if (TAINTED_ARRAY_SUB_METHODS.has(prop)) {
+          return function taintedArraySub() { return makeTaintedArray() }
+        }
+        if (typeof prop === 'symbol') return Reflect.get(t, prop, receiver)
+        if (prop in t) {
+          const val = Reflect.get(t, prop, receiver)
+          return typeof val === 'function' ? val.bind(t) : val
+        }
+        return makeTainted()
+      },
+      has() {
+        return true
+      },
+    })
+    if (markWholeTainted) taintedProxies.add(proxy)
+    return proxy
+  }
+
   function makeTainted() {
     const fn = function __tainted() {}
     const proxy = new Proxy(fn, {
@@ -418,19 +1154,23 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
           return function toTaintedString() { return TAINT_SENTINEL }
         }
         if (prop === Symbol.iterator) {
-          return function* taintedIterator() {
-            yield makeTainted()
+          return function taintedIterator() {
+            return createTaintedIterator(undefined, false)
           }
         }
         if (prop === 'length') return 1
         if (prop === 'map' || prop === 'flatMap') {
           return function taintedMap(cb) {
-            if (typeof cb !== 'function') return [makeTainted()]
+            if (typeof cb !== 'function') return makeTaintedArray()
             try {
-              const out = cb(makeTainted(), 0, [makeTainted()])
-              return prop === 'flatMap' && Array.isArray(out) ? out : [out]
+              const out = cb(makeTainted(), 0, makeTaintedArray())
+              if (prop === 'flatMap' && Array.isArray(out)) {
+                if (out.length === 0) return makeTaintedArray()
+                return makeTaintedArray(out, out.every(isTaintedValue))
+              }
+              return makeTaintedArray([out], isTaintedValue(out))
             } catch {
-              return [makeTainted()]
+              return makeTaintedArray()
             }
           }
         }
@@ -438,60 +1178,46 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
           return function taintedFilter(cb) {
             if (typeof cb === 'function') {
               try {
-                cb(makeTainted(), 0, [makeTainted()])
+                cb(makeTainted(), 0, makeTaintedArray())
               } catch {}
             }
-            return [makeTainted()]
+            return makeTaintedArray()
           }
         }
         if (prop === 'forEach') {
           return function taintedForEach(cb) {
             if (typeof cb !== 'function') return
             try {
-              cb(makeTainted(), 0, [makeTainted()])
+              cb(makeTainted(), 0, makeTaintedArray())
             } catch {}
           }
         }
-        if (prop === 'find') {
+        if (prop === 'find' || prop === 'findLast') {
           return function taintedFind(cb) {
             if (typeof cb === 'function') {
               try {
-                cb(makeTainted(), 0, [makeTainted()])
+                cb(makeTainted(), 0, makeTaintedArray())
               } catch {}
             }
             return makeTainted()
           }
         }
-        if (prop === 'reduce') {
+        if (prop === 'reduce' || prop === 'reduceRight') {
           return function taintedReduce(cb, init) {
             if (typeof cb !== 'function') return makeTainted()
             try {
               const acc = arguments.length >= 2 ? init : makeTainted()
-              return cb(acc, makeTainted(), 0, [makeTainted()])
+              return cb(acc, makeTainted(), 0, makeTaintedArray())
             } catch {
               return makeTainted()
             }
           }
         }
-        if (prop === 'split') {
-          return function taintedSplit() { return [TAINT_SENTINEL] }
+        if (TAINTED_SPLIT_MATCH_METHODS.has(prop)) {
+          return function taintedSplitMatch() { return makeTaintedArray() }
         }
-        if (
-          prop === 'slice' ||
-          prop === 'trim' ||
-          prop === 'toLowerCase' ||
-          prop === 'toUpperCase' ||
-          prop === 'replace' ||
-          prop === 'replaceAll' ||
-          prop === 'join' ||
-          prop === 'substring' ||
-          prop === 'substr' ||
-          prop === 'padStart' ||
-          prop === 'padEnd' ||
-          prop === 'repeat' ||
-          prop === 'concat'
-        ) {
-          return function taintedStringMethod() { return TAINT_SENTINEL }
+        if (TAINTED_STRING_METHODS.has(prop)) {
+          return function taintedStringMethod() { return makeTainted() }
         }
         if (prop === 'toJSON') {
           return function taintedToJSON() { return TAINT_SENTINEL }
@@ -530,10 +1256,82 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     return proxy
   }
 
-  const origJsonParse = JSON.parse
   JSON.parse = function dryJsonParse(inputText, reviver) {
     if (isTaintedValue(inputText)) return makeTainted()
     return origJsonParse.call(JSON, inputText, reviver)
+  }
+
+  RegExp.prototype.exec = function dryRegExpExec(inputStr) {
+    if (isTaintedValue(inputStr)) {
+      if (this.global || this.sticky) {
+        if (this.lastIndex > 0) {
+          this.lastIndex = 0
+          return null
+        }
+        this.lastIndex = 1
+      }
+      return makeTaintedArray()
+    }
+    return origRegExpExec.call(this, inputStr)
+  }
+
+  String.prototype.split = function dryStrSplit(sep, limit) {
+    if (isTaintedString(this) || isTaintedValue(sep) || isTaintedValue(limit)) return makeTaintedArray()
+    return origStrSplit.call(this, sep, limit)
+  }
+
+  String.prototype.match = function dryStrMatch(re) {
+    if (isTaintedString(this) || isTaintedValue(re)) return makeTaintedArray()
+    return origStrMatch.call(this, re)
+  }
+
+  String.prototype.matchAll = function dryStrMatchAll(re) {
+    if (isTaintedString(this) || isTaintedValue(re)) return makeTaintedArray()
+    return origStrMatchAll.call(this, re)
+  }
+
+  const TAINTED_STRING_ARG_CHECK_METHODS = new Set([
+    'concat',
+    'replace',
+    'replaceAll',
+    'padStart',
+    'padEnd',
+    'slice',
+    'substring',
+    'substr',
+    'charAt',
+    'at',
+    'repeat',
+  ])
+  for (const methodName of TAINTED_STRING_METHODS) {
+    if (methodName === 'join') continue
+    const origFn = String.prototype[methodName]
+    if (typeof origFn !== 'function') continue
+    const checkArgs = TAINTED_STRING_ARG_CHECK_METHODS.has(methodName)
+    String.prototype[methodName] = function dryStrMethod() {
+      if (isTaintedString(this)) return makeTainted()
+      if (checkArgs) {
+        for (let i = 0; i < arguments.length; i++) {
+          if (isTaintedValue(arguments[i])) return makeTainted()
+        }
+      }
+      return origFn.apply(this, arguments)
+    }
+  }
+
+  Object.keys = function dryObjectKeys(obj) {
+    if (isTaintedValue(obj)) return makeTaintedArray()
+    return origObjectKeys(obj)
+  }
+
+  Object.values = function dryObjectValues(obj) {
+    if (isTaintedValue(obj)) return makeTaintedArray()
+    return origObjectValues(obj)
+  }
+
+  Object.entries = function dryObjectEntries(obj) {
+    if (isTaintedValue(obj)) return makeTaintedArray()
+    return origObjectEntries(obj)
   }
 
   function getRawArgType(arg, hasArg) {
@@ -546,10 +1344,11 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
 
   function serializeWithTaint(rootValue) {
     if (isTaintedValue(rootValue)) {
-      return { value: TAINT_SENTINEL, tainted: true, taintedPaths: [] }
+      return { value: TAINT_SENTINEL, tainted: true, taintedPaths: [], undefinedPaths: [] }
     }
 
     const taintedPaths = []
+    const undefinedPaths = []
     const ancestors = new Set()
 
     function walk(node, pathPrefix, depth) {
@@ -565,7 +1364,11 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       const t = typeof node
       if (t === 'boolean' || t === 'string') return node
       if (t === 'number') return Number.isFinite(node) ? node : null
-      if (t === 'undefined' || t === 'function' || t === 'symbol' || t === 'bigint') return undefined
+      if (t === 'undefined') {
+        if (pathPrefix) undefinedPaths.push(pathPrefix)
+        return undefined
+      }
+      if (t === 'function' || t === 'symbol' || t === 'bigint') return undefined
 
       if (ancestors.has(node)) {
         if (pathPrefix) taintedPaths.push(pathPrefix)
@@ -584,7 +1387,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
         }
 
         const out = {}
-        const keys = Object.keys(node)
+        const keys = origObjectKeys(node)
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i]
           const childPath = pathPrefix ? (pathPrefix + '.' + k) : k
@@ -612,6 +1415,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       value,
       tainted: false,
       taintedPaths,
+      undefinedPaths,
     }
   }
 
@@ -622,8 +1426,18 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     const rawArgType = getRawArgType(arg0, hasArg)
     const serialized = hasArg
       ? serializeWithTaint(arg0)
-      : { value: undefined, tainted: false, taintedPaths: [] }
-    bridge.recordCall(toolName, path, JSON.stringify(serialized), rawArgType, argList.length, stack)
+      : { value: undefined, tainted: false, taintedPaths: [], undefinedPaths: [] }
+    const hadDynamicSource = hasDynamicSource
+    totalBridgeCalls += 1
+    hasDynamicSource = true
+    bridge.recordCall(
+      toolName,
+      path,
+      JSON.stringify({ ...serialized, hasDynamicSource: hadDynamicSource }),
+      rawArgType,
+      argList.length,
+      stack,
+    )
     return makeTainted()
   }
 
@@ -643,6 +1457,8 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       },
       apply() {
         const stack = new Error().stack || ''
+        totalBridgeCalls += 1
+        hasDynamicSource = true
         bridge.recordUnbound(path, stack)
         return makeTainted()
       },
@@ -650,6 +1466,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
   }
 
   const rootNode = { children: Object.create(null), toolName: null, path: null }
+  const flatAliases = Object.create(null)
   const bindings = Array.isArray(config.bindings) ? config.bindings : []
   for (let i = 0; i < bindings.length; i++) {
     const entry = bindings[i]
@@ -662,8 +1479,12 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       }
       cur = cur.children[seg]
     }
-    cur.toolName = String(entry.toolName)
+    const toolName = String(entry.toolName)
+    cur.toolName = toolName
     cur.path = entry.path.map(String)
+    if (toolName.startsWith('mcp__') && toolName !== cur.path.join('.') && !Object.hasOwn(flatAliases, toolName)) {
+      flatAliases[toolName] = { toolName, path: [toolName] }
+    }
   }
 
   function makeDryToolFn(toolName, path) {
@@ -683,7 +1504,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     })
   }
 
-  function buildDryNamespace(node, path) {
+  function buildDryNamespace(node, path, isRoot) {
     const target = function __dryNs() {}
     const keys = Object.keys(node.children)
     for (let i = 0; i < keys.length; i++) {
@@ -694,7 +1515,22 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       if (child.toolName !== null && childKeys.length === 0) {
         target[k] = makeDryToolFn(child.toolName, child.path)
       } else {
-        target[k] = buildDryNamespace(child, childPath)
+        target[k] = buildDryNamespace(child, childPath, false)
+      }
+    }
+    if (isRoot) {
+      const aliasKeys = Object.keys(flatAliases)
+      for (let i = 0; i < aliasKeys.length; i++) {
+        const ak = aliasKeys[i]
+        if (!Object.hasOwn(target, ak)) {
+          const alias = flatAliases[ak]
+          Object.defineProperty(target, ak, {
+            value: makeDryToolFn(alias.toolName, alias.path),
+            writable: false,
+            enumerable: false,
+            configurable: false,
+          })
+        }
       }
     }
     return new Proxy(target, {
@@ -710,6 +1546,8 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
         }
         if (path.length > 0) {
           const stack = new Error().stack || ''
+          totalBridgeCalls += 1
+          hasDynamicSource = true
           bridge.recordUnbound(path, stack)
         }
         return makeTainted()
@@ -721,7 +1559,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     })
   }
 
-  const toolsProxy = buildDryNamespace(rootNode, [])
+  const toolsProxy = buildDryNamespace(rootNode, [], true)
 
   const inputTarget = Object.create(null)
   if (config.inputs && typeof config.inputs === 'object') {
@@ -758,6 +1596,44 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     throw new TypeError('require is not available inside a Script; use tools and inputs.')
   }
 
+  function deepFreeze(value) {
+    if (value === null || typeof value !== 'object') return value
+    if (Object.isFrozen(value)) return value
+    const keys = Object.keys(value)
+    for (let i = 0; i < keys.length; i++) deepFreeze(value[keys[i]])
+    return Object.freeze(value)
+  }
+
+  const rawCatalog = Array.isArray(config.catalog) ? config.catalog : []
+  const ALL_TOOLS = deepFreeze(rawCatalog.map(item => ({
+    name: String(item && item.name !== undefined ? item.name : ''),
+    path: String(item && item.path !== undefined ? item.path : ''),
+    namespace: String(item && item.namespace !== undefined ? item.namespace : ''),
+    description: String(item && item.description !== undefined ? item.description : ''),
+  })))
+
+${SEARCH_TOOLS_SOURCE}
+${DESCRIBE_TOOL_SOURCE}
+  function dryLoad() {
+    hasDynamicSource = true
+    return makeTainted()
+  }
+  const dryKnownStoreKeys = Array.isArray(config.storeKeysMeta) ? config.storeKeysMeta : null
+  // The saved keys are known exactly until the script stores or removes one itself.
+  let dryStoreChanged = false
+  function dryStore() { dryStoreChanged = true }
+  function dryStoreKeys() {
+    if (dryKnownStoreKeys && !dryStoreChanged) {
+      return dryKnownStoreKeys.map(item => ({
+        key: String(item && item.key !== undefined ? item.key : ''),
+        bytes: typeof item?.bytes === 'number' ? item.bytes : 0,
+        desc: typeof item?.desc === 'string' ? item.desc : '',
+      }))
+    }
+    hasDynamicSource = true
+    return makeTainted()
+  }
+
   const consoleProxy = Object.freeze({
     log: noop,
     info: noop,
@@ -779,6 +1655,13 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     clearTimeout: noop,
     clearInterval: noop,
     require,
+    ALL_TOOLS,
+    searchTools,
+    describeTool,
+    tool_search,
+    store: dryStore,
+    load: dryLoad,
+    storeKeys: dryStoreKeys,
   }
 
   for (const name of Object.keys(globals)) {
@@ -895,7 +1778,12 @@ function toGuestHandle(ctx, value, budget = null) {
         let child
         try {
           child = toGuestHandle(ctx, value[k], budget)
-          ctx.setProp(obj, keyH, child)
+          ctx.defineProp(obj, keyH, {
+            value: child,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          })
         } finally {
           child?.dispose()
           keyH.dispose()
@@ -914,6 +1802,8 @@ function toGuestHandle(ctx, value, budget = null) {
 
   return ctx.undefined
 }
+
+class ValueTooLargeError extends RangeError {}
 
 function makeBridgeErrorHandle(ctx, kind, message) {
   return toGuestHandle(ctx, { __dsbErr: true, kind, message })
@@ -935,6 +1825,7 @@ function runEvaluation(quickjs, frame, onDone) {
   const stepCpuMs = Number.isFinite(limits.cpuMs) && limits.cpuMs > 0 ? limits.cpuMs : 0
 
   const rt = quickjs.newRuntime()
+  readMemoryAfterGrowth(rt)
   rt.setMemoryLimit(heapBytes)
   rt.setMaxStackSize(stackBytes)
   const ctx = rt.newContext()
@@ -954,6 +1845,8 @@ function runEvaluation(quickjs, frame, onDone) {
   let lastHeldElsewhere = Number.isFinite(frame.heldElsewhere) && frame.heldElsewhere > 0 ? frame.heldElsewhere : 0
 
   const pendingCalls = new Map()
+  let returned = false
+  const lateErrors = []
   const activeTimers = new Map()
   let mainPromiseHandle = null
   let helpers = null
@@ -990,6 +1883,9 @@ function runEvaluation(quickjs, frame, onDone) {
       helpers.isError.dispose()
       helpers.isNull.dispose()
       helpers.isSame.dispose()
+      helpers.isOneOf.dispose()
+      helpers.keysOf.dispose()
+      helpers.getStoreOps?.dispose()
       helpers = null
     }
 
@@ -1019,23 +1915,75 @@ function runEvaluation(quickjs, frame, onDone) {
     return false
   }
 
-  function fromGuestHandle(handle, ancestors = []) {
+  // Not ctx.getOwnPropertyNames(): with quickjs-emscripten-core 0.32 each call makes the engine
+  // count 8 bytes less in use than there are. Once the count falls below zero every allocation
+  // fails, so a script ran "out of memory" after some 1,700 tool calls.
+  function keysOfHandle(handle) {
+    const res = ctx.callFunction(helpers.keysOf, ctx.undefined, handle)
+    if (res.error) {
+      const msg = readErrorMessage(res.error)
+      res.error.dispose()
+      throw new TypeError(`Cannot read the keys of an object: ${msg}`)
+    }
+    const listH = res.value
+    try {
+      const keys = []
+      const length = lengthOfHandle(listH)
+      for (let i = 0; i < length; i++) {
+        const keyH = ctx.getProp(listH, i)
+        keys.push(ctx.getString(keyH))
+        keyH.dispose()
+      }
+      return keys
+    } finally {
+      listH.dispose()
+    }
+  }
+
+  function lengthOfHandle(handle) {
+    const lenH = ctx.getProp(handle, 'length')
+    try {
+      return ctx.typeof(lenH) === 'number' ? ctx.getNumber(lenH) : 0
+    } finally {
+      lenH.dispose()
+    }
+  }
+
+  // A value leaves the sandbox as JSON does it: an object is written out in full wherever the
+  // value refers to it, so a small value can need gigabytes. `room` counts down the bytes the
+  // JSON needs at least, and what cannot pass anyway is refused before it is built.
+  function fromGuestHandle(handle, maxBytes = MAX_VALUE_BYTES) {
+    const room = { maxBytes, left: maxBytes }
+    return readGuestValue(handle, [], room)
+  }
+
+  function takeRoom(room, bytes) {
+    room.left -= bytes
+    if (room.left < 0) throw new ValueTooLargeError(`Value is too large to leave the script (exceeds IPC frame limit of ${room.maxBytes} bytes)`)
+  }
+
+  function readGuestValue(handle, ancestors, room) {
+    if (cpuTimedOut || oomTriggered) throw new Error('Stopped while a value was read')
     const t = ctx.typeof(handle)
     if (t === 'undefined' || t === 'function' || t === 'symbol') return undefined
+    takeRoom(room, 1)
     if (t === 'boolean') return ctx.dump(handle) === true
     if (t === 'number') {
       const n = ctx.getNumber(handle)
       return Number.isFinite(n) ? n : null
     }
-    if (t === 'string') return ctx.getString(handle)
+    if (t === 'string') {
+      const value = ctx.getString(handle)
+      takeRoom(room, Buffer.byteLength(value, 'utf8'))
+      return value
+    }
     if (t === 'bigint') throw new TypeError('Cannot serialize BigInt value')
 
     if (isNullHandle(handle)) return null
 
-    for (let i = 0; i < ancestors.length; i++) {
-      if (isSameHandle(ancestors[i], handle)) {
-        throw new TypeError('Cannot serialize circular structure')
-      }
+    // One call for all of them: a call into the sandbox costs far more than the comparison.
+    if (ancestors.length > 0 && callBoolHelper(helpers.isOneOf, handle, ...ancestors)) {
+      throw new TypeError('Cannot serialize circular structure')
     }
 
     ancestors.push(handle)
@@ -1053,7 +2001,7 @@ function runEvaluation(quickjs, frame, onDone) {
         const converted = convertedRes.value
         try {
           if (!isSameHandle(converted, handle)) {
-            return fromGuestHandle(converted, ancestors)
+            return readGuestValue(converted, ancestors, room)
           }
         } finally {
           converted.dispose()
@@ -1077,18 +2025,12 @@ function runEvaluation(quickjs, frame, onDone) {
       }
 
       if (helpers && callBoolHelper(helpers.isArray, handle)) {
-        const lenH = ctx.getProp(handle, 'length')
-        let len = 0
-        try {
-          len = ctx.typeof(lenH) === 'number' ? ctx.getNumber(lenH) : 0
-        } finally {
-          lenH.dispose()
-        }
+        const len = lengthOfHandle(handle)
         const out = []
         for (let i = 0; i < len; i++) {
           const itemH = ctx.getProp(handle, i)
           try {
-            const val = fromGuestHandle(itemH, ancestors)
+            const val = readGuestValue(itemH, ancestors, room)
             out.push(val === undefined ? null : val)
           } finally {
             itemH.dispose()
@@ -1097,36 +2039,23 @@ function runEvaluation(quickjs, frame, onDone) {
         return out
       }
 
-      const namesRes = ctx.getOwnPropertyNames(
-        handle,
-        GetOwnPropertyNamesFlags.JS_GPN_STRING_MASK | GetOwnPropertyNamesFlags.JS_GPN_ENUM_ONLY,
-      )
-      if (namesRes.error) {
-        namesRes.error.dispose()
-        return {}
-      }
-      const keyHandles = namesRes.value
       const out = {}
-      try {
-        for (let i = 0; i < keyHandles.length; i++) {
-          const k = ctx.getString(keyHandles[i])
-          const valH = ctx.getProp(handle, k)
-          try {
-            const val = fromGuestHandle(valH, ancestors)
-            if (val !== undefined) {
-              Object.defineProperty(out, k, {
-                value: val,
-                writable: true,
-                enumerable: true,
-                configurable: true,
-              })
-            }
-          } finally {
-            valH.dispose()
+      for (const k of keysOfHandle(handle)) {
+        const valH = ctx.getProp(handle, k)
+        try {
+          const val = readGuestValue(valH, ancestors, room)
+          if (val !== undefined) {
+            takeRoom(room, Buffer.byteLength(k, 'utf8') + 3)
+            Object.defineProperty(out, k, {
+              value: val,
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            })
           }
+        } finally {
+          valH.dispose()
         }
-      } finally {
-        for (let i = 0; i < keyHandles.length; i++) keyHandles[i].dispose()
       }
       return out
     } finally {
@@ -1145,8 +2074,18 @@ function runEvaluation(quickjs, frame, onDone) {
   }
 
   function extractErrorInfo(errHandle) {
-    // Lift limits before reading error properties so OOM/interrupt cannot block diagnostics.
-    rt.removeInterruptHandler()
+    // Lift the script's limits before reading error properties so OOM/interrupt cannot block
+    // diagnostics. An error can bring its own getters, so the read has limits of its own.
+    const readUntil = Date.now() + ERROR_READ_MS
+    const readHeapBytes = readMemoryUsedBytes(rt) + ERROR_READ_HEAP_BYTES
+    let nextReadCheckAt = 0
+    rt.setInterruptHandler(() => {
+      const now = Date.now()
+      if (now >= readUntil) return true
+      if (now < nextReadCheckAt) return false
+      nextReadCheckAt = now + MEM_CHECK_INTERVAL_MS
+      return readMemoryUsedBytes(rt) > readHeapBytes
+    })
     rt.setMemoryLimit(-1)
 
     let name = ''
@@ -1216,7 +2155,7 @@ function runEvaluation(quickjs, frame, onDone) {
     } finally {
       if (errHandle?.alive) errHandle.dispose()
     }
-    writeFrame({ type: 'error', error })
+    writeErrorFrame(error)
     disposeEval()
   }
 
@@ -1225,16 +2164,70 @@ function runEvaluation(quickjs, frame, onDone) {
     const error = { origin, message }
     if (lastSettled) error.settled = lastSettled
     if (origin === 'memory' && lastHeldElsewhere > 0) error.heldElsewhere = lastHeldElsewhere
-    writeFrame({ type: 'error', error })
+    writeErrorFrame(error)
     disposeEval()
   }
 
   function withStepCpuBudget(fn) {
+    const outer = cpuDeadline
     if (stepCpuMs > 0) cpuDeadline = Date.now() + stepCpuMs
     try {
       return fn()
     } finally {
-      cpuDeadline = 0
+      cpuDeadline = outer
+    }
+  }
+
+  function readStoreOps() {
+    if (!helpers || !helpers.getStoreOps) return { ops: [], error: null }
+    // The script is over: neither its memory limit nor its interrupt may cut this read short,
+    // or the writes of a script that ended near heapBytes would be lost without a word.
+    // With both lifted, nothing here may run code of the script (see getStoreOps).
+    readingStoreOps = true
+    try { rt.setMemoryLimit(-1) } catch {}
+    try {
+      const opsRes = ctx.callFunction(helpers.getStoreOps, ctx.undefined)
+      if (opsRes.error) {
+        opsRes.error.dispose()
+        return { ops: [], error: 'Failed to collect store() operations from sandbox' }
+      }
+      const fieldsH = opsRes.value
+      try {
+        const field = (index) => {
+          const valueH = ctx.getProp(fieldsH, index)
+          try {
+            return ctx.typeof(valueH) === 'string' ? ctx.getString(valueH) : undefined
+          } finally {
+            valueH.dispose()
+          }
+        }
+        const refused = field('error')
+        if (refused !== undefined) return { ops: [], error: refused }
+        const lengthH = ctx.getProp(fieldsH, 'length')
+        const length = ctx.getNumber(lengthH)
+        lengthH.dispose()
+        const ops = []
+        for (let i = 0; i < length; i += 4) {
+          const op = field(i)
+          const key = field(i + 1)
+          if (op === 'delete') {
+            ops.push({ op, key })
+            continue
+          }
+          const json = field(i + 2)
+          // JSON.stringify and slice are the script's to replace, so either can be anything here.
+          if (json === undefined) return { ops: [], error: 'Failed to read store() operations from sandbox' }
+          ops.push({ op, key, json, desc: field(i + 3) ?? '' })
+        }
+        return { ops, error: null }
+      } finally {
+        fieldsH.dispose()
+      }
+    } catch (err) {
+      return { ops: [], error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      readingStoreOps = false
+      try { rt.setMemoryLimit(heapBytes) } catch {}
     }
   }
 
@@ -1246,7 +2239,13 @@ function runEvaluation(quickjs, frame, onDone) {
     }
 
     const state = ctx.getPromiseState(mainPromiseHandle)
-    if (state.type === 'pending') {
+    // Calls that were not awaited still belong to the script: ending here would cancel them.
+    const waitsForCalls = state.type === 'fulfilled' && pendingCalls.size > 0
+    if (waitsForCalls) {
+      returned = true
+      state.value.dispose()
+    }
+    if (state.type === 'pending' || waitsForCalls) {
       if (oomTriggered) {
         finishWithHostError('memory', 'out of memory')
       } else if (cpuTimedOut) {
@@ -1269,31 +2268,115 @@ function runEvaluation(quickjs, frame, onDone) {
 
     const valH = state.value
     let returnValue
+    let readError
+    const ranOutBefore = cpuTimedOut || oomTriggered
     try {
-      returnValue = fromGuestHandle(valH)
+      // A returned object can bring its own getters and toJSON().
+      returnValue = omitImageData(withStepCpuBudget(() => fromGuestHandle(valH)))
     } catch (err) {
-      valH.dispose()
-      finishWithHostError('program', err.message || String(err))
-      return
+      readError = err
     }
     valH.dispose()
-
-    if (returnValue !== undefined) {
-      const { skeleton, slots, buffers } = liftStringSlots(returnValue)
-      const header = {
-        type: 'done',
-        hasReturn: true,
-        slotTarget: 'returnValue',
-        returnValue: skeleton,
-      }
-      if (slots.length > 0) header.slots = slots
-      if (lastSettled) header.settled = lastSettled
-      writeFrame(header, buffers)
-    } else {
-      const header = { type: 'done', hasReturn: false }
-      if (lastSettled) header.settled = lastSettled
-      writeFrame(header)
+    if (!ranOutBefore && (cpuTimedOut || oomTriggered)) {
+      if (oomTriggered) finishWithHostError('memory', 'out of memory')
+      else finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
+      return
     }
+
+    let { ops: storeOps, error: storeOpsError } = readStoreOps()
+    if (readError) {
+      if (readError instanceof ValueTooLargeError && storeOps.length > 0) {
+        returnValue = `[code-mode: return value omitted because it exceeded the ${MAX_VALUE_BYTES}-byte IPC frame limit]`
+      } else {
+        finishWithHostError('program', readError.message || String(readError))
+        return
+      }
+    }
+
+    function buildDoneFrame(retVal, hasRet, ops, opsErr) {
+      let header
+      let buffers = []
+      if (ops.length > 0) {
+        const { skeleton, slots, buffers: liftedBufs } = liftStringSlots({
+          hasReturn: hasRet,
+          returnValue: retVal,
+          storeOps: ops,
+        })
+        header = {
+          type: 'done',
+          hasReturn: hasRet,
+          slotTarget: 'payload',
+          payload: skeleton,
+        }
+        if (slots.length > 0) header.slots = slots
+        buffers = liftedBufs
+      } else if (hasRet) {
+        const { skeleton, slots, buffers: liftedBufs } = liftStringSlots(retVal)
+        header = {
+          type: 'done',
+          hasReturn: true,
+          slotTarget: 'returnValue',
+          returnValue: skeleton,
+        }
+        if (slots.length > 0) header.slots = slots
+        buffers = liftedBufs
+      } else {
+        header = { type: 'done', hasReturn: false }
+      }
+      if (opsErr) header.storeOpsError = opsErr
+      if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
+      if (lastSettled) header.settled = lastSettled
+      return { header, buffers }
+    }
+
+    const hasReturn = returnValue !== undefined
+    let parts
+    try {
+      const built = buildDoneFrame(returnValue, hasReturn, storeOps, storeOpsError)
+      parts = encodeCheckedFrame(built.header, built.buffers)
+    } catch (err) {
+      if (storeOps.length === 0) {
+        finishWithHostError('program', `Return value exceeds IPC frame limit: ${err instanceof Error ? err.message : String(err)}`)
+        return
+      }
+      // Measure storeOps first so valid store() commits survive when returnValue pushes
+      // the combined done frame past MAX_HEADER_BYTES or MAX_SLOTS_BYTES (32 MiB).
+      try {
+        const storeOnly = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+        if (!frameFitsLimits(storeOnly.header, storeOnly.buffers).fits) {
+          storeOps = []
+          storeOpsError = storeOpsError || `Store operations exceed IPC frame size limit (${MAX_SLOTS_BYTES} bytes)`
+        }
+        if (hasReturn) {
+          const base = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+          const baseFit = frameFitsLimits(base.header, base.buffers)
+          const availHeader = MAX_HEADER_BYTES - baseFit.headerBytes - 4096
+          const availSlots = MAX_SLOTS_BYTES - baseFit.slotsBytes - 4096
+          const previewBudget = Math.max(0, Math.min(MAX_TRUNCATED_RETURN_PREVIEW_BYTES, availHeader, availSlots))
+          const suffix = '\n[code-mode: return value truncated to fit 32 MiB IPC frame limit]'
+          const omitNotice = '[code-mode: return value omitted to fit 32 MiB IPC frame limit]'
+          const truncatedReturn = typeof returnValue === 'string' && previewBudget >= 256
+            ? truncateUtf8ForFrame(returnValue, previewBudget, suffix)
+            : omitNotice
+          let fallbackBuilt = buildDoneFrame(truncatedReturn, true, storeOps, storeOpsError)
+          if (!frameFitsLimits(fallbackBuilt.header, fallbackBuilt.buffers).fits) {
+            fallbackBuilt = buildDoneFrame(omitNotice, true, storeOps, storeOpsError)
+          }
+          if (!frameFitsLimits(fallbackBuilt.header, fallbackBuilt.buffers).fits) {
+            fallbackBuilt = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+          }
+          parts = encodeCheckedFrame(fallbackBuilt.header, fallbackBuilt.buffers)
+        } else {
+          const fallbackBuilt = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+          parts = encodeCheckedFrame(fallbackBuilt.header, fallbackBuilt.buffers)
+        }
+      } catch (fallbackErr) {
+        finishWithHostError('program', `Return value exceeds IPC frame limit: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`)
+        return
+      }
+    }
+    writeEncodedParts(parts)
     disposeEval()
   }
 
@@ -1321,7 +2404,9 @@ function runEvaluation(quickjs, frame, onDone) {
   // QuickJS-ng WASM lacks malloc_usable_size, so rt.setMemoryLimit() only caps single
   // allocations; time-throttled dumpMemoryUsage() enforces cumulative heapBytes with
   // zero QuickJSHandle allocations inside the interrupt handler.
+  let readingStoreOps = false
   rt.setInterruptHandler(() => {
+    if (readingStoreOps) return false
     if (interrupted || exited) return true
     const now = Date.now()
     if (cpuDeadline > 0 && now >= cpuDeadline) {
@@ -1355,8 +2440,15 @@ function runEvaluation(quickjs, frame, onDone) {
 
     let input
     try {
-      input = inputH === undefined || ctx.typeof(inputH) === 'undefined' ? {} : fromGuestHandle(inputH)
+      input = inputH === undefined || ctx.typeof(inputH) === 'undefined' ? {} : fromGuestHandle(inputH, maxInflightInputBytes)
     } catch (err) {
+      if (err instanceof ValueTooLargeError) {
+        return makeBridgeErrorHandle(
+          ctx,
+          'RangeError',
+          `In-flight tool input size (more than ${maxInflightInputBytes} bytes) exceeds limit (${maxInflightInputBytes} bytes)`,
+        )
+      }
       return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
     }
 
@@ -1367,8 +2459,13 @@ function runEvaluation(quickjs, frame, onDone) {
       return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
     }
 
-    let inputBytes = Buffer.byteLength(JSON.stringify(lifted.skeleton ?? null), 'utf8')
-    for (let i = 0; i < lifted.buffers.length; i++) inputBytes += lifted.buffers[i].length
+    let inputBytes
+    try {
+      inputBytes = Buffer.byteLength(JSON.stringify(lifted.skeleton ?? null), 'utf8')
+      for (let i = 0; i < lifted.buffers.length; i++) inputBytes += lifted.buffers[i].length
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
+    }
     if (inFlightInputBytes + inputBytes > maxInflightInputBytes) {
       return makeBridgeErrorHandle(
         ctx,
@@ -1378,11 +2475,6 @@ function runEvaluation(quickjs, frame, onDone) {
     }
 
     const id = `call_${++callSeq}`
-    const deferred = ctx.newPromise()
-    inFlightCount++
-    inFlightInputBytes += inputBytes
-    pendingCalls.set(id, { deferred, label, toolName, inputBytes, callSiteStack })
-
     const header = {
       type: 'tool_call',
       id,
@@ -1392,7 +2484,18 @@ function runEvaluation(quickjs, frame, onDone) {
       input: lifted.skeleton,
     }
     if (lifted.slots.length > 0) header.slots = lifted.slots
-    writeFrame(header, lifted.buffers)
+    let parts
+    try {
+      parts = encodeCheckedFrame(header, lifted.buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
+    }
+
+    const deferred = ctx.newPromise()
+    inFlightCount++
+    inFlightInputBytes += inputBytes
+    pendingCalls.set(id, { deferred, label, toolName, inputBytes, callSiteStack })
+    writeEncodedParts(parts)
 
     return deferred.handle
   })
@@ -1406,18 +2509,24 @@ function runEvaluation(quickjs, frame, onDone) {
     try {
       val = valH === undefined ? undefined : fromGuestHandle(valH)
     } catch (err) {
-      return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
+      return makeBridgeErrorHandle(ctx, err instanceof RangeError ? 'RangeError' : 'TypeError', err.message || String(err))
     }
-    const sanitized = omitImageData(val)
-    const { skeleton, slots, buffers } = liftStringSlots(sanitized)
-    const header = {
-      type: 'text',
-      slotTarget: 'value',
-      value: skeleton,
+    let parts
+    try {
+      const sanitized = omitImageData(val)
+      const { skeleton, slots, buffers } = liftStringSlots(sanitized)
+      const header = {
+        type: 'text',
+        slotTarget: 'value',
+        value: skeleton,
+      }
+      if (isExec) header.render = 'execute'
+      if (slots.length > 0) header.slots = slots
+      parts = encodeCheckedFrame(header, buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
     }
-    if (isExec) header.render = 'execute'
-    if (slots.length > 0) header.slots = slots
-    writeFrame(header, buffers)
+    writeEncodedParts(parts)
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitText', emitTextFn)
@@ -1429,18 +2538,24 @@ function runEvaluation(quickjs, frame, onDone) {
     try {
       items = fromGuestHandle(itemsH)
     } catch (err) {
-      return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
+      return makeBridgeErrorHandle(ctx, err instanceof RangeError ? 'RangeError' : 'TypeError', err.message || String(err))
     }
-    const cleaned = Array.isArray(items) ? items.map(item => formatConsoleValue(omitImageData(item))) : []
-    const joined = cleaned.join(' ')
-    const { skeleton, slots, buffers } = liftStringSlots(joined)
-    const header = {
-      type: 'text',
-      slotTarget: 'value',
-      value: skeleton,
+    let parts
+    try {
+      const cleaned = Array.isArray(items) ? items.map(item => formatConsoleValue(omitImageData(item))) : []
+      const joined = cleaned.join(' ')
+      const { skeleton, slots, buffers } = liftStringSlots(joined)
+      const header = {
+        type: 'text',
+        slotTarget: 'value',
+        value: skeleton,
+      }
+      if (slots.length > 0) header.slots = slots
+      parts = encodeCheckedFrame(header, buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
     }
-    if (slots.length > 0) header.slots = slots
-    writeFrame(header, buffers)
+    writeEncodedParts(parts)
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitConsole', emitConsoleFn)
@@ -1452,20 +2567,26 @@ function runEvaluation(quickjs, frame, onDone) {
     try {
       val = valH === undefined ? undefined : fromGuestHandle(valH)
     } catch (err) {
-      return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
+      return makeBridgeErrorHandle(ctx, err instanceof RangeError ? 'RangeError' : 'TypeError', err.message || String(err))
     }
     const checked = validateAndNormalizeImage(val)
     if (checked.error) {
       return makeBridgeErrorHandle(ctx, 'TypeError', checked.error)
     }
-    const { skeleton, slots, buffers } = liftStringSlots(checked.image)
-    const header = {
-      type: 'image',
-      slotTarget: 'value',
-      value: skeleton,
+    let parts
+    try {
+      const { skeleton, slots, buffers } = liftStringSlots(checked.image)
+      const header = {
+        type: 'image',
+        slotTarget: 'value',
+        value: skeleton,
+      }
+      if (slots.length > 0) header.slots = slots
+      parts = encodeCheckedFrame(header, buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
     }
-    if (slots.length > 0) header.slots = slots
-    writeFrame(header, buffers)
+    writeEncodedParts(parts)
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitImage', emitImageFn)
@@ -1473,15 +2594,21 @@ function runEvaluation(quickjs, frame, onDone) {
 
   const emitNotifyFn = ctx.newFunction('emitNotify', (msgH) => {
     if (ended || exited) return ctx.undefined
-    const message = ctx.getString(msgH)
-    const { skeleton, slots, buffers } = liftStringSlots(message)
-    const header = {
-      type: 'notify',
-      slotTarget: 'message',
-      message: skeleton,
+    let parts
+    try {
+      const message = ctx.getString(msgH)
+      const { skeleton, slots, buffers } = liftStringSlots(message)
+      const header = {
+        type: 'notify',
+        slotTarget: 'message',
+        message: skeleton,
+      }
+      if (slots.length > 0) header.slots = slots
+      parts = encodeCheckedFrame(header, buffers)
+    } catch (err) {
+      return makeBridgeErrorHandle(ctx, 'RangeError', err instanceof Error ? err.message : String(err))
     }
-    if (slots.length > 0) header.slots = slots
-    writeFrame(header, buffers)
+    writeEncodedParts(parts)
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitNotify', emitNotifyFn)
@@ -1489,11 +2616,46 @@ function runEvaluation(quickjs, frame, onDone) {
 
   const emitExitFn = ctx.newFunction('emitExit', () => {
     if (ended || exited) return ctx.undefined
+    const { ops: storeOps, error: storeOpsError } = readStoreOps()
     exited = true
+    const droppedTimers = activeTimers.size
     clearAllTimers()
-    const header = { type: 'exit' }
-    if (lastSettled) header.settled = lastSettled
-    writeFrame(header)
+    if (storeOps.length > 0) {
+      let parts = null
+      let encodeErr = null
+      try {
+        const { skeleton, slots, buffers } = liftStringSlots(storeOps)
+        const header = {
+          type: 'exit',
+          slotTarget: 'storeOps',
+          storeOps: skeleton,
+        }
+        if (storeOpsError) header.storeOpsError = storeOpsError
+        if (droppedTimers > 0) header.droppedTimers = droppedTimers
+        if (slots.length > 0) header.slots = slots
+        if (lastSettled) header.settled = lastSettled
+        parts = encodeCheckedFrame(header, buffers)
+      } catch (err) {
+        encodeErr = err instanceof Error ? err.message : String(err)
+      }
+      if (parts) {
+        writeEncodedParts(parts)
+      } else {
+        const header = {
+          type: 'exit',
+          storeOpsError: storeOpsError || `store() operations exceed IPC frame limit: ${encodeErr}`,
+        }
+        if (droppedTimers > 0) header.droppedTimers = droppedTimers
+        if (lastSettled) header.settled = lastSettled
+        writeFrame(header)
+      }
+    } else {
+      const header = { type: 'exit' }
+      if (storeOpsError) header.storeOpsError = storeOpsError
+      if (droppedTimers > 0) header.droppedTimers = droppedTimers
+      if (lastSettled) header.settled = lastSettled
+      writeFrame(header)
+    }
     return ctx.undefined
   })
   ctx.setProp(bridgeObj, 'emitExit', emitExitFn)
@@ -1552,12 +2714,45 @@ function runEvaluation(quickjs, frame, onDone) {
   ctx.setProp(bridgeObj, 'clearTimer', clearTimerFn)
   clearTimerFn.dispose()
 
+  const frameInputs = frame.payload && typeof frame.payload === 'object'
+    ? frame.payload.inputs
+    : frame.inputs
+  const frameStoreSnapshot = frame.payload && typeof frame.payload === 'object'
+    ? frame.payload.storeSnapshot
+    : frame.storeSnapshot
+
+  const storedJson = new Map()
+  const storedMeta = Object.create(null)
+  if (frameStoreSnapshot && typeof frameStoreSnapshot === 'object') {
+    for (const key of Object.keys(frameStoreSnapshot)) {
+      const { json, desc } = frameStoreSnapshot[key] ?? {}
+      if (typeof json !== 'string') continue
+      storedJson.set(key, json)
+      storedMeta[key] = { bytes: Buffer.byteLength(json, 'utf8'), desc }
+    }
+  }
+  const readStoredFn = ctx.newFunction('readStored', keyH => {
+    const key = ctx.getString(keyH)
+    try {
+      const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
+      return toGuestHandle(ctx, storedJson.get(key), { remaining })
+    } catch {
+      return makeBridgeErrorHandle(ctx, 'RangeError', `Stored value "${key}" does not fit in the memory left to this script`)
+    }
+  })
+  ctx.setProp(bridgeObj, 'readStored', readStoredFn)
+  readStoredFn.dispose()
+
   let configHandle
   try {
     const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
     configHandle = toGuestHandle(ctx, {
       bindings: Array.isArray(frame.bindings) ? frame.bindings : [],
-      inputs: frame.inputs && typeof frame.inputs === 'object' ? frame.inputs : {},
+      inputs: frameInputs && typeof frameInputs === 'object' ? frameInputs : {},
+      catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
+      toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
+      storeSnapshot: storedMeta,
+      storeLimits: frame.storeLimits && typeof frame.storeLimits === 'object' ? frame.storeLimits : null,
       maxTimerDelayMs: MAX_TIMER_DELAY_MS,
     }, Number.isFinite(remaining) ? { remaining } : null)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
@@ -1629,6 +2824,9 @@ function runEvaluation(quickjs, frame, onDone) {
     isError: ctx.getProp(helperObj, 'isError'),
     isNull: ctx.getProp(helperObj, 'isNull'),
     isSame: ctx.getProp(helperObj, 'isSame'),
+    isOneOf: ctx.getProp(helperObj, 'isOneOf'),
+    keysOf: ctx.getProp(helperObj, 'keysOf'),
+    getStoreOps: ctx.getProp(helperObj, 'getStoreOps'),
   }
   helperObj.dispose()
 
@@ -1679,20 +2877,37 @@ function runEvaluation(quickjs, frame, onDone) {
           errText = msg.value !== undefined ? JSON.stringify(msg.value) : 'Tool call failed'
         }
         const fullMsg = `${entry.label}: ${errText}`
+        if (returned) lateErrors.push(fullMsg)
         let kindH
         let msgH
         let stackH
         let idH
         let transferErr = null
         try {
-          kindH = ctx.newString('Error')
-          msgH = ctx.newString(fullMsg)
-          stackH = ctx.newString(entry.callSiteStack || '')
-          idH = ctx.newString(msg.id)
-          const errRes = ctx.callFunction(helpers.makeError, ctx.undefined, kindH, msgH, stackH, idH)
+          const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
+          const budget = Number.isFinite(remaining) ? { remaining } : null
+          kindH = toGuestHandle(ctx, 'Error', budget)
+          msgH = toGuestHandle(ctx, fullMsg, budget)
+          stackH = toGuestHandle(ctx, entry.callSiteStack || '', budget)
+          idH = toGuestHandle(ctx, msg.id, budget)
+          if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
+            throw new RangeError('out of memory')
+          }
+          const errRes = withStepCpuBudget(() => ctx.callFunction(helpers.makeError, ctx.undefined, kindH, msgH, stackH, idH))
           if (errRes.error) {
             errRes.error.dispose()
-            const fallbackErr = ctx.newError(fullMsg)
+            if (oomTriggered || (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes)) {
+              throw new RangeError('out of memory')
+            }
+            if (cpuTimedOut) {
+              throw new Error(`Script CPU step limit exceeded (${stepCpuMs} ms)`)
+            }
+            const safeFallbackMsg = fullMsg.length > 4096 ? `${fullMsg.slice(0, 4096)}…` : fullMsg
+            const fallbackErr = ctx.newError(safeFallbackMsg)
+            if (ctx.typeof(fallbackErr) !== 'object') {
+              fallbackErr.dispose()
+              throw new RangeError('out of memory')
+            }
             try {
               entry.deferred.reject(fallbackErr)
             } finally {
@@ -1715,9 +2930,15 @@ function runEvaluation(quickjs, frame, onDone) {
           entry.deferred.dispose()
         }
         if (transferErr) {
-          const errMsg = transferErr?.message || 'Failed to transfer tool error'
-          const isOom = /out of memory/i.test(errMsg)
-          finishWithHostError(isOom ? 'memory' : 'runtime', isOom ? 'out of memory' : errMsg)
+          if (oomTriggered) {
+            finishWithHostError('memory', 'out of memory')
+          } else if (cpuTimedOut) {
+            finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
+          } else {
+            const errMsg = transferErr?.message || 'Failed to transfer tool error'
+            const isOom = /out of memory/i.test(errMsg)
+            finishWithHostError(isOom ? 'memory' : 'runtime', isOom ? 'out of memory' : errMsg)
+          }
           return
         }
       } else {
@@ -1738,12 +2959,15 @@ function runEvaluation(quickjs, frame, onDone) {
         }
         let resolveErr = null
         try {
-          if (msg.isExecuteResult && msg.value !== null && typeof msg.value === 'object') {
-            const regRes = ctx.callFunction(helpers.registerExecuteResult, ctx.undefined, valH)
-            if (regRes.error) regRes.error.dispose()
-            else regRes.value.dispose()
-          }
-          entry.deferred.resolve(valH)
+          // Resolving looks up `then` on the value, which a script can define on Object.prototype.
+          withStepCpuBudget(() => {
+            if (msg.isExecuteResult && msg.value !== null && typeof msg.value === 'object') {
+              const regRes = ctx.callFunction(helpers.registerExecuteResult, ctx.undefined, valH)
+              if (regRes.error) regRes.error.dispose()
+              else regRes.value.dispose()
+            }
+            entry.deferred.resolve(valH)
+          })
         } catch (err) {
           resolveErr = err
         } finally {
@@ -1792,6 +3016,7 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     : DEFAULT_DRY_RUN_MAX_CALLS
 
   const rt = quickjs.newRuntime()
+  readMemoryAfterGrowth(rt)
   rt.setMemoryLimit(heapBytes)
   rt.setMaxStackSize(stackBytes)
   const ctx = rt.newContext()
@@ -1822,26 +3047,64 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
 
   function sendDryResult(payload) {
     if (ended) return
-    writeFrame({
-      type: 'dry_run_result',
-      ...payload,
-      recordedCalls,
-      unboundCalls,
-    })
+    try {
+      writeFrame({
+        type: 'dry_run_result',
+        ...payload,
+        recordedCalls,
+        unboundCalls,
+      })
+    } catch (err) {
+      writeFrame({
+        type: 'dry_run_result',
+        ok: false,
+        truncated: true,
+        reason: 'error',
+        error: `Dry-run result exceeds IPC frame limit: ${err instanceof Error ? err.message : String(err)}`,
+        recordedCalls: [],
+        unboundCalls: [],
+      })
+    }
     disposeDryRun()
   }
 
   function readDryErrorMessage(errHandle) {
-    rt.removeInterruptHandler()
-    rt.setMemoryLimit(-1)
+    // Lift the script's limits before reading error properties so OOM/timeout cannot block
+    // diagnostics, while still bounding error getters with their own CPU and heap budget.
+    const readMs = Math.min(ERROR_READ_MS, Math.max(100, Math.min(timeoutMs, 250)))
+    const readUntil = Date.now() + readMs
+    const readHeapBytes = readMemoryUsedBytes(rt) + ERROR_READ_HEAP_BYTES
+    let nextReadCheckAt = 0
+    let readAborted = false
+    rt.setInterruptHandler(() => {
+      const now = Date.now()
+      if (now >= readUntil) {
+        readAborted = true
+        return true
+      }
+      if (now < nextReadCheckAt) return false
+      nextReadCheckAt = now + MEM_CHECK_INTERVAL_MS
+      if (readMemoryUsedBytes(rt) > readHeapBytes) {
+        readAborted = true
+        return true
+      }
+      return false
+    })
+    rt.setMemoryLimit(readHeapBytes)
     try {
       if (ctx.typeof(errHandle) === 'object') {
         const msgH = ctx.getProp(errHandle, 'message')
-        const msg = ctx.typeof(msgH) === 'string' ? ctx.getString(msgH) : ''
-        msgH.dispose()
-        if (msg) return msg
+        try {
+          if (readAborted) return 'Dry-run error'
+          const msg = ctx.typeof(msgH) === 'string' ? ctx.getString(msgH) : ''
+          return msg || 'Dry-run error'
+        } finally {
+          msgH.dispose()
+        }
       }
-      return String(ctx.dump(errHandle) ?? 'Dry-run error')
+      const dumped = ctx.dump(errHandle)
+      if (readAborted) return 'Dry-run error'
+      return String(dumped ?? 'Dry-run error')
     } catch {
       return 'Dry-run error'
     }
@@ -1893,19 +3156,22 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     const callSiteStack = stackH && ctx.typeof(stackH) === 'string' ? ctx.getString(stackH) : ''
     const pos = parsePositionFromStack(callSiteStack, scriptOrigin)
 
-    let input = { value: undefined, tainted: false, taintedPaths: [] }
+    let input = { value: undefined, tainted: false, taintedPaths: [], undefinedPaths: [] }
+    let hasDynamicSource = false
     if (inputJsonH && ctx.typeof(inputJsonH) === 'string') {
       try {
         const parsed = JSON.parse(ctx.getString(inputJsonH))
         if (parsed && typeof parsed === 'object') {
+          hasDynamicSource = Boolean(parsed.hasDynamicSource)
           input = {
             value: parsed.value,
             tainted: Boolean(parsed.tainted),
             taintedPaths: Array.isArray(parsed.taintedPaths) ? parsed.taintedPaths : [],
+            undefinedPaths: Array.isArray(parsed.undefinedPaths) ? parsed.undefinedPaths : [],
           }
         }
       } catch {
-        input = { value: TAINT_SENTINEL, tainted: true, taintedPaths: [] }
+        input = { value: TAINT_SENTINEL, tainted: true, taintedPaths: [], undefinedPaths: [] }
       }
     }
 
@@ -1916,6 +3182,7 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
       input,
       rawArgType,
       argCount,
+      hasDynamicSource,
     }
     if (pos) {
       entry.line = pos.line
@@ -1962,6 +3229,9 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     configHandle = toGuestHandle(ctx, {
       bindings: Array.isArray(frame.bindings) ? frame.bindings : [],
       inputs: frame.inputs && typeof frame.inputs === 'object' ? frame.inputs : {},
+      catalog: Array.isArray(frame.catalog) ? frame.catalog : [],
+      toolDocs: frame.toolDocs && typeof frame.toolDocs === 'object' ? frame.toolDocs : {},
+      storeKeysMeta: Array.isArray(frame.storeKeysMeta) ? frame.storeKeysMeta : undefined,
       taintSentinelJson: JSON.stringify(TAINT_SENTINEL),
     }, Number.isFinite(remaining) ? { remaining } : null)
     if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
@@ -2189,10 +3459,9 @@ async function main() {
       }
     },
     onError(err) {
-      writeFrame({
-        type: 'error',
-        error: { origin: 'runtime', message: `IPC protocol error: ${err.message}` },
-      })
+      try {
+        writeErrorFrame({ origin: 'runtime', message: `IPC protocol error: ${err?.message || String(err)}` })
+      } catch {}
       if (activeEval) activeEval.abortOnDisconnect()
       process.exit(1)
     },

@@ -31,6 +31,12 @@ function decodeEntities(text) {
   })
 }
 
+const CJK_RE = /[\u3400-\u9fff]/u
+const CJK_GLOBAL_RE = /[\u3400-\u9fff]/gu
+const LATIN_GLOBAL_RE = /[A-Za-z]/gu
+const EXPLICIT_EN_HEADING_RE = /^(?:[^\p{L}\p{N}]*\s*)?(?:release\s+highlights|highlights|alpha\s+preview\s+notes|what['’]s\s+new|added|fixed|improved|changed|changes\s+since|developer\s+&|contributors)\b/iu
+const BUILD_META_LINE_RE = /^(?:Version|Source commit|Base stable|Android APK|\u7248\u672c|\u6e90\u63d0\u4ea4|\u57fa\u51c6\u7a33\u5b9a\u7248|\u57fa\u51c6\u7a33\u5b9a)\s*[:\uff1a]/iu
+
 function cleanNoteLine(raw) {
   let text = String(raw ?? '').trim()
   if (text === '') return ''
@@ -38,18 +44,66 @@ function cleanNoteLine(raw) {
   text = text.replace(/\*\*([^*]+)\*\*/gu, '$1')
   text = text.replace(/__([^_]+)__/gu, '$1')
   text = text.replace(/`([^`]+)`/gu, '$1')
-  while (/\s*\((?:[^()]*?(?:#\d+|@\w+|reverts?\b)[^()]*)\)\s*$/iu.test(text)) {
-    text = text.replace(/\s*\((?:[^()]*?(?:#\d+|@\w+|reverts?\b)[^()]*)\)\s*$/iu, '')
+  while (/\s*(?:\((?:[^()]*?(?:#\d+|@\w+|reverts?\b)[^()]*)\)|（(?:[^（）]*?(?:#\d+|@\w+|reverts?\b)[^（）]*)）)\s*$/iu.test(text)) {
+    text = text.replace(/\s*(?:\((?:[^()]*?(?:#\d+|@\w+|reverts?\b)[^()]*)\)|（(?:[^（）]*?(?:#\d+|@\w+|reverts?\b)[^（）]*)）)\s*$/iu, '')
   }
   return text.replace(/\s+/gu, ' ').replace(/[;,\s]+$/u, '').trim()
+}
+
+function resolveNotesLocale(locale) {
+  if (typeof locale === 'function') {
+    try {
+      const value = locale()
+      return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return typeof locale === 'string' && locale.trim() !== '' ? locale.trim() : undefined
+}
+
+function detectTextLang(text) {
+  const cjkCount = text.match(CJK_GLOBAL_RE)?.length ?? 0
+  if (cjkCount === 0) return 'en'
+  const latinCount = text.match(LATIN_GLOBAL_RE)?.length ?? 0
+  if (latinCount === 0) return 'zh'
+  // Chinese carries ~3-4x information density per character compared to Latin letters,
+  // so English bullets quoting a short CJK UI label (e.g. `Fixed 「关于」 button`) stay 'en'.
+  return cjkCount * 3 >= latinCount ? 'zh' : 'en'
+}
+
+const VERSION_ONLY_HEADING_RE = /^\[?v?\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?\]?(?:\s*(?:\([^)]*\)|[-–—]\s*\d{4}-\d{2}-\d{2}))?$/iu
+
+function detectHeadingLang(headingText) {
+  const hasZh = CJK_RE.test(headingText)
+  if (hasZh && headingText.includes('/')) return null
+  if (hasZh) return 'zh'
+  if (VERSION_ONLY_HEADING_RE.test(headingText)) return null
+  if (/[A-Za-z]/u.test(headingText)) return 'en'
+  return undefined
+}
+
+function pickItemsForLocale(items, locale) {
+  if (items.length === 0) return []
+  const resolved = resolveNotesLocale(locale)
+  if (!resolved) return items.map(item => item.text)
+  const wantsZh = /^zh(?:-|$)/iu.test(resolved)
+  const matched = wantsZh
+    ? items.filter(item => item.lang === 'zh')
+    : items.filter(item => item.lang !== 'zh')
+  const selected = matched.length > 0 ? matched : items
+  return selected.map(item => item.text)
 }
 
 /**
  * Extract a short plain-text highlight summary from GitHub release body Markdown or
  * electron-updater `releaseNotes` (string or `{ version, note }[]`), stripping the
- * `<!-- downloads -->` block, download tables, HTML tags, and PR/issue citations.
+ * `<!-- downloads -->` block, download tables, collapsible `<details>` sections,
+ * channel callouts, bare Alpha build metadata, HTML tags, and PR/issue citations.
+ * When `locale` is provided, prefers items matching the user's language (Chinese vs
+ * non-Chinese) and falls back cleanly when the release notes are single-language.
  */
-export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280 } = {}) {
+export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280, locale } = {}) {
   let text = ''
   if (typeof raw === 'string') {
     text = raw
@@ -65,15 +119,20 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280 } = {}
   // Convert HTML fragments (electron-updater may supply HTML from GitHub releases) to lines,
   // while preserving inline backtick code spans such as `</DSML …>` or `<ThemedShell />`.
   const codeSpans = []
-  const protectedText = text.replace(/`([^`\n]+)`/gu, (_, code) => {
+  let protectedText = text.replace(/`([^`\n]+)`/gu, (_, code) => {
     const idx = codeSpans.length
     codeSpans.push(code)
     return `\uE000${idx}\uE001`
   })
+  // Strip remaining HTML comments (e.g. `<!-- alpha-source: ... -->`, `<!-- hotfix -->`)
+  // even when the rest of the body is plain Markdown without HTML tags.
+  protectedText = protectedText.replace(/<!--[\s\S]*?-->/gu, '')
   if (/<[a-z][\s\S]*>/iu.test(protectedText)) {
     text = protectedText
       .replace(/<\s*table\b[^>]*>[\s\S]*?<\s*\/\s*table\s*>/giu, '\n')
       .replace(/<\s*details\b[^>]*>[\s\S]*?<\s*\/\s*details\s*>/giu, '\n')
+      .replace(/<\s*blockquote\b[^>]*>[\s\S]*?<\s*\/\s*blockquote\s*>/giu, '\n')
+      .replace(/<\s*hr\b[^>]*\/?>/giu, '\n---\n')
       .replace(/<\s*h([1-6])\b[^>]*>/giu, (_, level) => `\n${'#'.repeat(Number(level))} `)
       .replace(/<\s*br\s*\/?>/giu, '\n')
       .replace(/<\s*\/(?:li|p|div|h[1-6]|tr)\s*>/giu, '\n')
@@ -81,31 +140,61 @@ export function summarizeReleaseNotes(raw, { maxItems = 4, maxChars = 280 } = {}
       .replace(/<[^>]+>/gu, ' ')
     text = decodeEntities(text)
     text = text.replace(/\uE000(\d+)\uE001/gu, (_, idx) => `\`${codeSpans[Number(idx)] ?? ''}\``)
+  } else {
+    text = protectedText.replace(/\uE000(\d+)\uE001/gu, (_, idx) => `\`${codeSpans[Number(idx)] ?? ''}\``)
   }
 
   const bullets = []
   const prose = []
+  const seenBullets = new Set()
+  const seenProse = new Set()
   let inDownloads = false
+  let sectionLang = null
+  let sectionLangLevel = 0
   for (const rawLine of text.split(/\r?\n/u)) {
     const trimmed = rawLine.trim()
     if (trimmed === '') continue
-    const heading = /^#{1,6}\s+(.+)$/u.exec(trimmed)
-    if (heading !== null) {
-      inDownloads = /^download\b|\u4e0b\u8f7d/iu.test(heading[1].trim())
+    if (/^[-*_]{3,}$/u.test(trimmed)) {
+      sectionLang = null
+      sectionLangLevel = 0
       continue
     }
-    if (inDownloads || trimmed.startsWith('|') || /^[-*_]{3,}$/u.test(trimmed)) continue
+    const heading = /^(#{1,6})\s+(.+)$/u.exec(trimmed)
+    if (heading !== null) {
+      const level = heading[1].length
+      const headingText = heading[2].trim()
+      inDownloads = /^download\b|\u4e0b\u8f7d/iu.test(headingText)
+      const detected = detectHeadingLang(headingText)
+      if (detected === 'en' && sectionLang === 'zh' && level > sectionLangLevel && !EXPLICIT_EN_HEADING_RE.test(headingText)) {
+        // Keep Chinese section context across ASCII-only topic subheadings (e.g. `### UI`, `### MCP`).
+      } else if (detected !== undefined) {
+        sectionLang = detected
+        sectionLangLevel = detected === null ? 0 : level
+      }
+      continue
+    }
+    if (inDownloads || trimmed.startsWith('|') || trimmed.startsWith('>')) continue
     const bullet = /^(?:[-*•])\s+(.+)$/u.exec(trimmed)
     if (bullet !== null) {
       const cleaned = cleanNoteLine(bullet[1])
-      if (cleaned !== '' && !bullets.includes(cleaned)) bullets.push(cleaned)
+      if (cleaned !== '' && !BUILD_META_LINE_RE.test(cleaned) && !seenBullets.has(cleaned)) {
+        seenBullets.add(cleaned)
+        const lang = sectionLang ?? detectTextLang(cleaned)
+        bullets.push({ text: cleaned, lang })
+      }
     } else {
       const cleaned = cleanNoteLine(trimmed)
-      if (cleaned !== '' && !prose.includes(cleaned)) prose.push(cleaned)
+      if (cleaned !== '' && !BUILD_META_LINE_RE.test(cleaned) && !seenProse.has(cleaned)) {
+        seenProse.add(cleaned)
+        const lang = sectionLang ?? detectTextLang(cleaned)
+        prose.push({ text: cleaned, lang })
+      }
     }
   }
 
-  const chosen = (bullets.length > 0 ? bullets : prose).slice(0, maxItems)
+  const chosen = (bullets.length > 0
+    ? pickItemsForLocale(bullets, locale)
+    : pickItemsForLocale(prose, locale)).slice(0, maxItems)
   if (chosen.length === 0) return ''
 
   const out = []
@@ -227,7 +316,7 @@ function stateHolder(log, initial = { phase: 'checking' }) {
 
 // `asset` names the release asset of this install (default: the macOS zip); a release without
 // it does not count.
-export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, open, feed = RELEASES_URL, log = console, asset, autoUpdate = true, channel }) {
+export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, open, feed = RELEASES_URL, log = console, asset, autoUpdate = true, channel, locale }) {
   const assetName = asset ?? (version => `DS-Bot-${version}-mac-${arch}.zip`)
   let auto = autoUpdate !== false
   let activeChannel = normalizeUpdateChannel(channel) ?? defaultUpdateChannel(current)
@@ -279,7 +368,7 @@ export function watchReleases({ current, arch, fetch = globalThis.fetch, ask, op
             log.error('DS Bot: update check failed: release page URL is not HTTPS')
             return
           }
-          const notes = summarizeReleaseNotes(release.body)
+          const notes = summarizeReleaseNotes(release.body, { locale })
           if (found === undefined || isNewer(version, found.version)) {
             found = { version, page: release.html_url, ...(notes ? { notes } : {}) }
           }
@@ -445,7 +534,7 @@ export function relaunchOptionsForApp({ platform = process.platform, env = proce
   return undefined
 }
 
-export function watchUpdates({ updater, current, beforeInstall, onInstallAborted, ask, feed, log = console, autoUpdate = true, channel, createCancellationToken = defaultCancellationToken, inFlightWaitMs = DEFAULT_IN_FLIGHT_WAIT_MS }) {
+export function watchUpdates({ updater, current, beforeInstall, onInstallAborted, shouldInstallOnQuit, ask, feed, log = console, autoUpdate = true, channel, locale, createCancellationToken = defaultCancellationToken, inFlightWaitMs = DEFAULT_IN_FLIGHT_WAIT_MS }) {
   const currentVersion = typeof current === 'string' && current !== ''
     ? current
     : typeof updater?.currentVersion === 'string'
@@ -465,10 +554,12 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   let autoInstallReady = false
   let installing = false
   let stopped = false
+  let quitInstallDisarmed = false
   let checkSeq = 0
   const hasStaging = () => typeof updater.getStagedVersion === 'function'
+  const canInstallOnQuit = () => !quitInstallDisarmed && (typeof shouldInstallOnQuit !== 'function' || shouldInstallOnQuit() !== false)
   const applyQuitInstall = (disarmed) => {
-    updater.autoInstallOnAppQuit = auto && !disarmed
+    updater.autoInstallOnAppQuit = auto && !disarmed && canInstallOnQuit()
   }
   const isCandidateEligible = (version, targetChannel = activeChannel) => {
     if (typeof version !== 'string' || version === '') return currentVersion === ''
@@ -600,7 +691,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     set({
       phase: 'downloaded',
       version,
-      autoInstall: auto && autoInstallReady && !readyDownload.disarmed,
+      autoInstall: auto && autoInstallReady && !readyDownload.disarmed && canInstallOnQuit(),
       ...(notes ? { notes } : {}),
     })
   }
@@ -741,7 +832,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
       if (currentState.phase === 'checking') setDownloadedState()
       return
     }
-    const notes = summarizeReleaseNotes(info?.releaseNotes)
+    const notes = summarizeReleaseNotes(info?.releaseNotes, { locale })
     pendingNotes = notes
     if (auto && updater.autoDownload) {
       if (hadReadyUpdate) readyDownload.beginUpgrade()
@@ -761,7 +852,7 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
   const onUpdateDownloaded = (info) => {
     if (stopped || installing) return
     const version = info?.version
-    const notes = summarizeReleaseNotes(info?.releaseNotes) || pendingNotes
+    const notes = summarizeReleaseNotes(info?.releaseNotes, { locale }) || pendingNotes
     const nextVersion = typeof version === 'string' && version !== '' ? version : null
     if (nextVersion !== null && !isCandidateEligible(nextVersion, activeChannel)) {
       // If a valid, eligible downloaded update is already ready on the active channel,
@@ -789,8 +880,8 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     // armed and reads autoInstallOnAppQuit dynamically at quit.
     autoInstallReady = autoInstallReady || updater.autoInstallOnAppQuit === true
     log.info(`DS Bot: update ${version} downloaded`)
-    set({ phase: 'downloaded', version, autoInstall: auto && autoInstallReady, ...(notes ? { notes } : {}) })
-    if (!auto || ask === undefined || asked === version) return
+    set({ phase: 'downloaded', version, autoInstall: auto && autoInstallReady && canInstallOnQuit(), ...(notes ? { notes } : {}) })
+    if (!auto || !canInstallOnQuit() || ask === undefined || asked === version) return
     asked = version
     void (notes ? ask(version, { notes }) : ask(version)).then(now => (now ? install() : undefined))
       .catch((error) => { log.error(`DS Bot: update ${version} not installed: ${error instanceof Error ? error.message : String(error)}`) })
@@ -1114,9 +1205,14 @@ export function watchUpdates({ updater, current, beforeInstall, onInstallAborted
     if (!installing) run({ waitInFlight: true })
     return holder.state()
   }
+  const disarmQuitInstall = () => {
+    quitInstallDisarmed = true
+    updater.autoInstallOnAppQuit = false
+    if (!stopped && holder.state().phase === 'downloaded') setDownloadedState()
+  }
   if (auto) {
     run()
     startTimer()
   }
-  return { stop, latest: () => latest, install, download, state: holder.state, subscribe: holder.subscribe, check, setAutoUpdate, setChannel }
+  return { stop, latest: () => latest, install, download, state: holder.state, subscribe: holder.subscribe, check, setAutoUpdate, setChannel, disarmQuitInstall }
 }
