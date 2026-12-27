@@ -425,6 +425,66 @@ test('releaseEntry catches scope.dispose rejections, logs via rt.warn, and avoid
   assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
 })
 
+test('releaseEntry mounts native fallback immediately after disposeSync without an async fail-closed gap', async t => {
+  const { ctx, register } = await boot(t)
+  register('read')
+  const agent = { session: { id: 'bot-no-gap' } }
+  const agentScope = createScope(ctx, agent)
+  agent.ctx = agentScope.ctx
+  t.after(() => agentScope.dispose())
+  let mode = 'layered'
+  let releaseDispose
+  const disposeGate = new Promise(resolve => { releaseDispose = resolve })
+  const plugin = {
+    ...codeMode,
+    apply(scopeCtx, config, options) {
+      const executor = codeMode.apply(scopeCtx, config, options)
+      const origDispose = scopeCtx.fiber.dispose.bind(scopeCtx.fiber)
+      scopeCtx.fiber.dispose = async () => {
+        await disposeGate
+        return origDispose()
+      }
+      return executor
+    },
+  }
+  let rt
+  const fiber = ctx.plugin({
+    inject: codeMode.inject,
+    apply(child) {
+      rt = {
+        ctx: child,
+        isBotSession: id => id === 'bot-no-gap',
+        selfOf: id => id,
+        botOf: () => ({ id: 'bot-no-gap', codeMode: mode }),
+        onSaved: () => () => {},
+        warn: () => {},
+      }
+      installBotCodeMode(rt, { ctx: child, plugin, config: Config({}) })
+    },
+  })
+  await fiber
+  t.after(() => fiber.dispose())
+  rt.scopeCodeMode(agent)
+  assert.ok(ctx.tools.selectExecutor(agent) instanceof CodeModeExecutor)
+
+  // Switch live Bot from layered -> off while scope.dispose() is still blocked.
+  mode = 'off'
+  const switching = rt.scopeCodeMode(agent)
+  // Allow Cordis's single microtask fiber activation to mount the native fallback while
+  // scope.dispose() is STILL blocked on disposeGate (eliminating the async dispose gap).
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  const midSwitch = await ctx.tools.execute({ calls: [call('read')], agent, signal: new AbortController().signal })
+  assert.equal(content(midSwitch), 'ok')
+
+  // Release scope.dispose() and verify the native executor stays mounted and healthy.
+  releaseDispose()
+  await switching
+  assert.ok(ctx.tools.selectExecutor(agent) instanceof NativeToolExecutor)
+  const afterSwitch = await ctx.tools.execute({ calls: [call('read')], agent, signal: new AbortController().signal })
+  assert.equal(content(afterSwitch), 'ok')
+})
+
 // The first config is what a profile row that sets something else leaves, as the Docker image's
 // row does: it replaces the whole config of the shipped row.
 for (const [what, codeModeConfig, expected] of [

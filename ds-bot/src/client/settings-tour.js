@@ -4,7 +4,7 @@
 // open, can be replayed from About DS Bot, and every section has its own focused guide.
 import { createElement as h, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CloseIcon } from './icons.js'
-import { ESCAPE_PRIORITY, acquireInert, releaseInert, settingsOwnsKeyboard } from './overlay-hooks.js'
+import { ESCAPE_PRIORITY, acquireInert, hasRelevantModalMutation, releaseInert, settingsOwnsKeyboard } from './overlay-hooks.js'
 import { Dialog } from './ui/dialog.js'
 import { isImeComposing } from './enter-key.js'
 import { t } from './i18n.js'
@@ -312,6 +312,7 @@ export function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNav
     const externalModalOpen = () => !settingsOwnsKeyboard(dialog, doc)
     const allowed = element => interactive.some(root => root.contains(element))
     const sync = () => {
+      if (disposed) return
       // Yield inertness and focus-trapping while a higher-layer modal (such as
       // ShortcutsDialog, PresetConfigModal, or a DSH modal) is mounted above Settings.
       if (externalModalOpen()) {
@@ -347,9 +348,18 @@ export function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNav
       }
       if (!allowed(doc.activeElement)) card.focus({ preventScroll: true })
     }
+    let syncQueued = false
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return
+      syncQueued = true
+      queueMicrotask(() => {
+        syncQueued = false
+        if (!disposed) sync()
+      })
+    }
     const onFocus = () => {
       // React autofocus runs before the enclosing portal's ref has been attached.
-      queueMicrotask(() => { if (!disposed) sync() })
+      scheduleSync()
     }
     const onTab = event => {
       if (event.key !== 'Tab') return
@@ -365,13 +375,20 @@ export function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNav
       ;(controls[nextIndex] ?? card).focus({ preventScroll: true })
     }
     sync()
-    const observer = new MutationObserver(sync)
-    observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-leaving'] })
+    const onMutate = (records) => {
+      if (disposed || !hasRelevantModalMutation(records, doc)) return
+      scheduleSync()
+    }
+    let observer = null
+    if (typeof MutationObserver === 'function') {
+      observer = new MutationObserver(onMutate)
+      observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-leaving'] })
+    }
     doc.addEventListener('focusin', onFocus, true)
     doc.addEventListener('keydown', onTab, true)
     return () => {
       disposed = true
-      observer.disconnect()
+      observer?.disconnect()
       doc.removeEventListener('focusin', onFocus, true)
       doc.removeEventListener('keydown', onTab, true)
       restore()
