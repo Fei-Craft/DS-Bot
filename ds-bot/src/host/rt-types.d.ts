@@ -54,6 +54,8 @@ export interface HostRuntime {
   adoptLiveWork: any
   /** @owner src/host/dsh-adapter.js */
   adoptQueuedDelivery: any
+  /** @owner src/host/groups.js */
+  advanceRoomCursor: any
   /** @owner src/host/agents.js */
   agentById: any
   /** @owner src/host/agents.js */
@@ -216,6 +218,8 @@ export interface HostRuntime {
   btwPartCards: any
   /** @owner src/host/btw.js */
   btwView: any
+  /** @owner src/host/live-versions.js */
+  bumpLive: any
   /** @owner src/host/store.js */
   bumpOwnershipRevision: any
   /** @owner src/host/store.js */
@@ -492,6 +496,8 @@ export interface HostRuntime {
   deleteBot: any
   /** @owner src/host/roster.js */
   deleteEmptySection: any
+  /** @owner src/host/resolved-views.js */
+  deleteResolvedViews: any
   /** @owner src/host/roster.js */
   deleteRoom: any
   /** @owner src/host/roster.js */
@@ -1098,12 +1104,16 @@ export interface HostRuntime {
   liveOf: any
   /** @owner src/host/turns.js */
   liveRoomActivityJobTurn: any
+  /** @owner src/host/live-versions.js */
+  liveVersions: any
   /** @owner src/host/store.js */
   load: any
   /** @owner src/host/capabilities.js */
   loadedPacksOf: any
   /** @owner src/host/capabilities.js */
   loadedPackStatusesOf: any
+  /** @owner src/host/resolved-views.js */
+  loadResolvedViews: any
   /** @owner src/host/secrets.js */
   loadSecrets: any
   /** @owner src/host/local-agents/index.js */
@@ -1462,6 +1472,8 @@ export interface HostRuntime {
   purgeRemovedRoomTombstones: any
   /** @owner src/host/dsh-adapter.js */
   queryDeliveryStatus: any
+  /** @owner src/host/resolved-views.js */
+  queryResolvedViews: any
   /** @owner src/host/im/index.js */
   questionImWithheld: any
   /** @owner src/host/store.js */
@@ -1618,6 +1630,12 @@ export interface HostRuntime {
   resolvableExtraDirs: any
   /** @owner src/host/session-pool.js */
   resolveAgent: any
+  /** @owner src/host/resolved-views.js */
+  resolvedViewsOf: any
+  /** @owner src/host/resolved-views.js */
+  resolvedViewsRevOf: any
+  /** @owner src/host/resolved-views.js */
+  resolvedViewsRevView: any
   /** @owner src/host/models.js */
   resolveEffort: any
   /** @owner src/host/secrets.js */
@@ -1684,6 +1702,8 @@ export interface HostRuntime {
   roomBatchPending: any
   /** @owner src/host/roster.js */
   roomBusy: any
+  /** @owner src/host/groups.js */
+  roomCursorSnapshot: any
   /** @owner src/host/groups.js */
   roomDelegationsView: any
   /** @owner src/host/secrets.js */
@@ -1840,6 +1860,8 @@ export interface HostRuntime {
   setPermission: any
   /** @owner src/host/providers.js */
   setProviderKey: any
+  /** @owner src/host/resolved-views.js */
+  setResolvedViews: any
   /** @owner src/host/permissions.js */
   setRoomPermission: any
   /** @owner src/host/roster.js */
@@ -1956,6 +1978,10 @@ export interface HostRuntime {
   subWorkRun: any
   /** @owner src/host/turns.js */
   suppressToolJobs: any
+  /** @owner src/host/phone.js */
+  sweepPhonePairing: any
+  /** @owner src/host/side-app.js */
+  sweepSideAppOpens: any
   /** @owner src/host/parts.js */
   switchJobs: any
   /** @owner src/host/models.js */
@@ -2048,10 +2074,14 @@ export interface HostRuntime {
   updateBot: any
   /** @owner src/host/update.js */
   updateCheck: any
+  /** @owner src/host/update.js */
+  updateRollback: any
   /** @owner src/host/roster.js */
   updateRoom: any
   /** @owner src/host/update.js */
   updateStart: any
+  /** @owner src/host/update.js */
+  updateVersions: any
   /** @owner src/host/update.js */
   updateView: any
   /** @owner src/host/handoffs.js */
