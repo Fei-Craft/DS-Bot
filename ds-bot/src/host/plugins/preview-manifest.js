@@ -78,7 +78,7 @@ function validSkill(id, bytes) {
     } else {
       value = value.replace(/\s+#.*$/u, '').trim()
       if (/^[|>][-+]?$/u.test(value)) block = key
-      else if (/:(?:\s|$)/u.test(value)) return false
+      else if (/:(?:\s|$)/u.test(value) && key !== 'metadata') return false
       else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
     }
     values.set(key, block ? '' : value)
