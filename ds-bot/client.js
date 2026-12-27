@@ -963,7 +963,7 @@ var init_zh = __esm({
       "Edit group avatar": "编辑群聊头像",
       Name: "名字",
       Instructions: "说明",
-      "What this Bot is responsible for…": "这个 Bot 负责什么…",
+      "What this Bot is for…": "这个 Bot 是做什么的…",
       "Pick the model this Bot runs on.": "选择这个 Bot 使用的模型。",
       "This model is not available now. Pick another one.": "这个模型现在不可用，请换一个。",
       "Every message of this Bot runs on it.": "这个 Bot 的每条消息都用它。",
@@ -1471,6 +1471,18 @@ var init_zh = __esm({
       "Cancelling delegated work": "正在取消派出的任务",
       "Leaving a note for {name}": "正在给 {name} 静默留言",
       "Leaving a note": "正在静默留言",
+      "Setting when to come back": "正在约定回来的时间",
+      "Finds its own work": "自己找活干",
+      "What it takes care of": "它负责的事",
+      "What should it take care of? Leave this empty and it asks you.": "让它负责什么？留空的话，它会来问你",
+      "Looks again": "再看一次",
+      "You stopped it": "已被你停下",
+      "{count} done today": "今天做完 {count} 件",
+      "{tokens} tokens": "{tokens} Token",
+      "Working on its own": "自己找活干",
+      "Working on its own: {text}": "自己找活干：{text}",
+      "Back to it: {text}": "回来接着做：{text}",
+      "Back to it": "回来接着做",
       "Couldn't delegate to {name}": "没能派活给 {name}",
       "Paused delegation to": "已暂停派活给",
       "Delegated to": "已派活给",
@@ -1506,6 +1518,7 @@ var init_zh = __esm({
       // Time and usage
       "Today {time}": "今天 {time}",
       "Yesterday {time}": "昨天 {time}",
+      "Tomorrow {time}": "明天 {time}",
       "Ran for {duration}": "本次用时 {duration}",
       "No background work detected": "未检测到后台任务",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot 未记录到这条回复的工具调用或正在运行的后台任务。",
@@ -5438,7 +5451,7 @@ var init_ja = __esm({
       "Edit group avatar": "グループのアバターを編集",
       "Name": "名前",
       "Instructions": "指示",
-      "What this Bot is responsible for…": "この Bot の担当・役割…",
+      "What this Bot is for…": "この Bot の役割…",
       "Pick the model this Bot runs on.": "この Bot が使用するモデルを選択します。",
       "This model is not available now. Pick another one.": "このモデルは現在利用できません。別のモデルを選択してください。",
       "Every message of this Bot runs on it.": "この Bot のすべてのメッセージでこのモデルが使用されます。",
@@ -5727,6 +5740,18 @@ var init_ja = __esm({
       "Cancelling delegated work": "依頼タスクをキャンセル中",
       "Leaving a note for {name}": "{name} にメモを残しています",
       "Leaving a note": "メモを残しています",
+      "Setting when to come back": "戻る時刻を決めています",
+      "Finds its own work": "自分で仕事を見つける",
+      "What it takes care of": "任せていること",
+      "What should it take care of? Leave this empty and it asks you.": "何を任せますか？空欄のままなら Bot から聞きます",
+      "Looks again": "次に確認",
+      "You stopped it": "あなたが停止しました",
+      "{count} done today": "今日 {count} 件完了",
+      "{tokens} tokens": "{tokens} トークン",
+      "Working on its own": "自分で見つけた仕事",
+      "Working on its own: {text}": "自分で見つけた仕事：{text}",
+      "Back to it: {text}": "続きに戻りました：{text}",
+      "Back to it": "続きに戻りました",
       "Couldn't delegate to {name}": "{name} に依頼できませんでした",
       "Paused delegation to": "依頼を一時停止：",
       "Delegated to": "依頼先：",
@@ -5761,6 +5786,7 @@ var init_ja = __esm({
       "Sections in this reply: {section}": "この返信の目次：{section}",
       "Today {time}": "今日 {time}",
       "Yesterday {time}": "昨日 {time}",
+      "Tomorrow {time}": "明日 {time}",
       "Ran for {duration}": "実行時間 {duration}",
       "No background work detected": "バックグラウンドの作業を検出できませんでした",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot には、この返信のツール呼び出しや実行中のバックグラウンドタスクの記録がありません。",
@@ -10204,7 +10230,7 @@ var init_ko = __esm({
       "Edit group avatar": "그룹 아바타 편집",
       Name: "이름",
       Instructions: "지침",
-      "What this Bot is responsible for…": "이 Bot이 담당하는 역할…",
+      "What this Bot is for…": "이 Bot의 역할…",
       "Pick the model this Bot runs on.": "이 Bot이 사용할 모델을 선택하세요.",
       "This model is not available now. Pick another one.": "이 모델은 현재 사용할 수 없습니다. 다른 모델을 선택하세요.",
       "Every message of this Bot runs on it.": "이 Bot의 모든 메시지에 이 모델이 사용됩니다.",
@@ -10509,6 +10535,18 @@ var init_ko = __esm({
       "Cancelling delegated work": "위임된 작업 취소 중",
       "Leaving a note for {name}": "{name}에게 메모 남기는 중",
       "Leaving a note": "메모 남기는 중",
+      "Setting when to come back": "돌아올 시간 정하는 중",
+      "Finds its own work": "스스로 할 일 찾기",
+      "What it takes care of": "맡긴 일",
+      "What should it take care of? Leave this empty and it asks you.": "무엇을 맡길까요? 비워 두면 Bot이 물어봅니다",
+      "Looks again": "다시 확인",
+      "You stopped it": "직접 멈춤",
+      "{count} done today": "오늘 {count}건 완료",
+      "{tokens} tokens": "{tokens} 토큰",
+      "Working on its own": "스스로 찾은 일",
+      "Working on its own: {text}": "스스로 찾은 일: {text}",
+      "Back to it: {text}": "이어서 하러 돌아옴: {text}",
+      "Back to it": "이어서 하러 돌아옴",
       "Couldn't delegate to {name}": "{name}에게 위임하지 못했습니다",
       "Paused delegation to": "위임 일시 중지됨:",
       "Delegated to": "작업 위임함:",
@@ -10544,6 +10582,7 @@ var init_ko = __esm({
       // Time and usage
       "Today {time}": "오늘 {time}",
       "Yesterday {time}": "어제 {time}",
+      "Tomorrow {time}": "내일 {time}",
       "Ran for {duration}": "{duration} 동안 실행됨",
       "No background work detected": "백그라운드 작업이 감지되지 않음",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot에 이 답변의 도구 호출이나 실행 중인 백그라운드 작업이 기록되어 있지 않습니다.",
@@ -15004,7 +15043,7 @@ var init_es = __esm({
       "Edit group avatar": "Editar avatar del grupo",
       Name: "Nombre",
       Instructions: "Instrucciones",
-      "What this Bot is responsible for…": "De qué se encarga este Bot…",
+      "What this Bot is for…": "Para qué es este Bot…",
       "Pick the model this Bot runs on.": "Elige el modelo con el que funciona este Bot.",
       "This model is not available now. Pick another one.": "Este modelo no está disponible ahora. Elige otro.",
       "Every message of this Bot runs on it.": "Cada mensaje de este Bot se ejecuta con él.",
@@ -15309,6 +15348,18 @@ var init_es = __esm({
       "Cancelling delegated work": "Cancelando tarea delegada",
       "Leaving a note for {name}": "Dejando una nota a {name}",
       "Leaving a note": "Dejando una nota",
+      "Setting when to come back": "Fijando cuándo volver",
+      "Finds its own work": "Busca trabajo por su cuenta",
+      "What it takes care of": "De qué se ocupa",
+      "What should it take care of? Leave this empty and it asks you.": "¿De qué debe ocuparse? Si lo dejas vacío, te lo pregunta.",
+      "Looks again": "Vuelve a mirar",
+      "You stopped it": "Lo detuviste",
+      "{count} done today": "{count} hechos hoy",
+      "{tokens} tokens": "{tokens} tokens",
+      "Working on its own": "Trabajo por su cuenta",
+      "Working on its own: {text}": "Trabajo por su cuenta: {text}",
+      "Back to it: {text}": "De vuelta a: {text}",
+      "Back to it": "De vuelta al trabajo",
       "Couldn't delegate to {name}": "No se pudo delegar a {name}",
       "Paused delegation to": "Delegación pausada para",
       "Delegated to": "Delegado a",
@@ -15344,6 +15395,7 @@ var init_es = __esm({
       // Time and usage
       "Today {time}": "Hoy {time}",
       "Yesterday {time}": "Ayer {time}",
+      "Tomorrow {time}": "Mañana {time}",
       "Ran for {duration}": "Duración: {duration}",
       "No background work detected": "No se detectó trabajo en segundo plano",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot no ha registrado llamadas a herramientas ni tareas activas en segundo plano para esta respuesta.",
@@ -19793,7 +19845,7 @@ var init_fr = __esm({
       "Edit group avatar": "Modifier l’avatar du groupe",
       "Name": "Nom",
       "Instructions": "Instructions",
-      "What this Bot is responsible for…": "Ce dont ce Bot est responsable…",
+      "What this Bot is for…": "À quoi sert ce Bot…",
       "Pick the model this Bot runs on.": "Choisissez le modèle utilisé par ce Bot.",
       "This model is not available now. Pick another one.": "Ce modèle n’est pas disponible actuellement. Choisissez-en un autre.",
       "Every message of this Bot runs on it.": "Chaque message de ce Bot utilise ce modèle.",
@@ -20082,6 +20134,18 @@ var init_fr = __esm({
       "Cancelling delegated work": "Annulation de la tâche déléguée",
       "Leaving a note for {name}": "Dépôt d’une note pour {name}",
       "Leaving a note": "Dépôt d’une note",
+      "Setting when to come back": "Choix du moment du retour",
+      "Finds its own work": "Trouve du travail de lui-même",
+      "What it takes care of": "Ce dont il s’occupe",
+      "What should it take care of? Leave this empty and it asks you.": "De quoi doit-il s’occuper ? Laissez vide et il vous le demandera.",
+      "Looks again": "Regarde à nouveau",
+      "You stopped it": "Arrêté par vous",
+      "{count} done today": "{count} terminés aujourd’hui",
+      "{tokens} tokens": "{tokens} jetons",
+      "Working on its own": "Travail de sa propre initiative",
+      "Working on its own: {text}": "Travail de sa propre initiative : {text}",
+      "Back to it: {text}": "De retour pour : {text}",
+      "Back to it": "De retour au travail",
       "Couldn't delegate to {name}": "Impossible de déléguer à {name}",
       "Paused delegation to": "Délégation en pause vers",
       "Delegated to": "Délégué à",
@@ -20116,6 +20180,7 @@ var init_fr = __esm({
       "Sections in this reply: {section}": "Sections de cette réponse : {section}",
       "Today {time}": "Aujourd’hui {time}",
       "Yesterday {time}": "Hier {time}",
+      "Tomorrow {time}": "Demain {time}",
       "Ran for {duration}": "Exécuté pendant {duration}",
       "No background work detected": "Aucune tâche en arrière-plan détectée",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot n’a enregistré aucun appel d’outil ni aucune tâche active en arrière-plan pour cette réponse.",
@@ -24559,7 +24624,7 @@ var init_de = __esm({
       "Edit group avatar": "Gruppenavatar bearbeiten",
       Name: "Name",
       Instructions: "Anweisungen",
-      "What this Bot is responsible for…": "Wofür dieser Bot zuständig ist…",
+      "What this Bot is for…": "Wofür dieser Bot da ist…",
       "Pick the model this Bot runs on.": "Wähle das Modell aus, mit dem dieser Bot läuft.",
       "This model is not available now. Pick another one.": "Dieses Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
       "Every message of this Bot runs on it.": "Jede Nachricht dieses Bots wird damit ausgeführt.",
@@ -24864,6 +24929,18 @@ var init_de = __esm({
       "Cancelling delegated work": "Übergebene Aufgabe wird abgebrochen",
       "Leaving a note for {name}": "Notiz für {name} wird hinterlassen",
       "Leaving a note": "Notiz wird hinterlassen",
+      "Setting when to come back": "Zeitpunkt der Rückkehr wird festgelegt",
+      "Finds its own work": "Sucht sich selbst Arbeit",
+      "What it takes care of": "Worum er sich kümmert",
+      "What should it take care of? Leave this empty and it asks you.": "Worum soll er sich kümmern? Bleibt das leer, fragt er dich.",
+      "Looks again": "Sieht wieder nach",
+      "You stopped it": "Von dir angehalten",
+      "{count} done today": "{count} heute erledigt",
+      "{tokens} tokens": "{tokens} Tokens",
+      "Working on its own": "Arbeit aus eigenem Antrieb",
+      "Working on its own: {text}": "Arbeit aus eigenem Antrieb: {text}",
+      "Back to it: {text}": "Zurück an: {text}",
+      "Back to it": "Zurück an der Arbeit",
       "Couldn't delegate to {name}": "Konnte Aufgabe nicht an {name} übergeben",
       "Paused delegation to": "Aufgabe pausiert für",
       "Delegated to": "Übergeben an",
@@ -24899,6 +24976,7 @@ var init_de = __esm({
       // Time and usage
       "Today {time}": "Heute {time}",
       "Yesterday {time}": "Gestern {time}",
+      "Tomorrow {time}": "Morgen {time}",
       "Ran for {duration}": "Laufzeit {duration}",
       "No background work detected": "Keine Hintergrundarbeit erkannt",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot hat für diese Antwort keinen Werkzeugaufruf und keine aktive Hintergrundaufgabe aufgezeichnet.",
@@ -29391,6 +29469,7 @@ function clockLabel(time, now3 = Date.now()) {
   const stamp = clock(time);
   if (days === 0) return t("Today {time}", { time: stamp });
   if (days === 1) return t("Yesterday {time}", { time: stamp });
+  if (days === -1) return t("Tomorrow {time}", { time: stamp });
   const sameYear = date.getFullYear() === new Date(now3).getFullYear();
   const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   return `${day} ${stamp}`;
@@ -29546,55 +29625,10 @@ function previewOf(list, id, hiddenTurns = []) {
   for (let index = outline2.length - 1; index >= 0; index -= 1) {
     const entry = outline2[index];
     if (hiddenTurns.includes(entry.turn)) continue;
-    const text = entry.response || entry.prompt || "";
+    const text = entry.response || promptOf(entry);
     if (text !== "") return stripHeader(text).replace(/\s+/g, " ").trim();
   }
   return "";
-}
-function usageOf(list, ids) {
-  let input = 0;
-  let cacheRead = 0;
-  let output = 0;
-  for (const id of ids) {
-    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
-    if (!usage) continue;
-    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
-    cacheRead += usage.cacheReadTokens ?? 0;
-    output += usage.outputTokens ?? 0;
-  }
-  if (input + output === 0) return "";
-  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
-  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
-}
-function percentText(part, whole2) {
-  if (part >= whole2) return "100";
-  for (let places = 0; places < 3; places += 1) {
-    const text = (part / whole2 * 100).toFixed(places);
-    if (Number(text) < 100) return text;
-  }
-  return "99.99";
-}
-function runStatsOf(values) {
-  const stats = values?.sessionStats;
-  const usage = values?.tokenUsage;
-  const pressure = values?.contextPressure;
-  const shown = [];
-  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
-  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
-    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
-    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
-  }
-  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
-  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
-  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
-  if (Number.isFinite(used) && pressure.contextWindow > 0) {
-    shown.push({
-      key: "context",
-      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
-      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
-    });
-  }
-  return shown;
 }
 function mainViewSessionOf(list) {
   const byId = list?.byId;
@@ -29606,7 +29640,7 @@ function mainViewSessionOf(list) {
   }
   return void 0;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -29631,7 +29665,8 @@ var init_text = __esm({
     midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
     daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
     contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
     currentPart = (bot) => bot.sessionId ?? bot.id;
     SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
     isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
@@ -29639,6 +29674,12 @@ var init_text = __esm({
     stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
     stripHeader = (text) => text.replace(HEADER, "");
     toolName = (root) => root.name || root.call?.name;
+    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
+    selfStartLabel = (role, text) => {
+      const named = typeof text === "string" && text !== "";
+      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
+      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
+    };
     RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
     isRelayContext = (data) => {
       const source = data?.source;
@@ -29652,7 +29693,6 @@ var init_text = __esm({
     });
     stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
     relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
-    formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
   }
 });
 
@@ -34477,43 +34517,52 @@ function hasNonTailRosterDiff(changed, prevTails) {
   return false;
 }
 var LIVE_ROSTER_FIELDS = [
-  { key: "readOnly", mode: "nullable", fallback: null },
-  { key: "secretStore", mode: "json", fallback: {} },
-  { key: "secrets", mode: "json", fallback: [] },
-  { key: "connectors", mode: "json", fallback: [] },
-  { key: "capabilityStatuses", mode: "json", fallback: {} },
-  { key: "phone", mode: "json", fallback: null },
-  { key: "cloudAuth", mode: "json", fallback: null },
-  { key: "api", mode: "json", fallback: null },
-  { key: "learning", mode: "json", fallback: {} },
-  { key: "learningSettled", mode: "json", fallback: {} },
-  { key: "btwCards", mode: "json", fallback: {} },
-  { key: "sideChats", mode: "json", fallback: {} },
-  { key: "sideAppOpens", mode: "json", fallback: {} },
-  { key: "imStatus", mode: "json", fallback: {} },
-  { key: "imVia", mode: "json", fallback: {} },
-  { key: "apiVia", mode: "json", fallback: {} },
-  { key: "memoryReviews", mode: "json", fallback: {} },
-  { key: "plugins", mode: "json", fallback: null },
-  { key: "inbox", mode: "json", fallback: null },
-  { key: "botTails", mode: "json", fallback: {} },
-  { key: "speech", mode: "boolean", fallback: false },
-  { key: "telemetryPrompt", mode: "boolean", fallback: false },
-  { key: "releaseNotes", mode: "json", fallback: null },
-  { key: "corruptSessions", mode: "json", fallback: {} }
-];
+  ["readOnly", null, "nullable"],
+  "secretStore",
+  ["secrets", []],
+  ["connectors", []],
+  "capabilityStatuses",
+  ["phone", null],
+  ["cloudAuth", null],
+  ["api", null],
+  "learning",
+  "learningSettled",
+  "btwCards",
+  "sideChats",
+  "sideAppOpens",
+  "imStatus",
+  "imVia",
+  "apiVia",
+  "memoryReviews",
+  ["plugins", null],
+  ["inbox", null],
+  "botTails",
+  ["speech", false, "boolean"],
+  ["telemetryPrompt", false, "boolean"],
+  ["releaseNotes", null],
+  "corruptSessions"
+].map((entry) => typeof entry === "string" ? { key: entry, mode: "json", fallback: {} } : { key: entry[0], mode: entry[2] ?? "json", fallback: entry[1] });
+var LIVE_ROSTER_FIELD_MAP = new Map(LIVE_ROSTER_FIELDS.map((field) => [field.key, field]));
+function assignLiveField(next, field, incoming, current2) {
+  if (incoming === void 0) return;
+  if (field.mode === "nullable") {
+    if ((incoming ?? null) !== (current2 ?? null)) next[field.key] = incoming;
+  } else if (field.mode === "boolean") {
+    if (Boolean(incoming) !== Boolean(current2)) next[field.key] = Boolean(incoming);
+  } else if (!deepEqual(incoming, current2 ?? field.fallback)) {
+    next[field.key] = incoming;
+  }
+}
 function diffLiveRosterFields(value, base) {
   const next = {};
-  for (const field of LIVE_ROSTER_FIELDS) {
-    const incoming = value[field.key];
-    if (incoming === void 0) continue;
-    if (field.mode === "nullable") {
-      if ((incoming ?? null) !== (base[field.key] ?? null)) next[field.key] = incoming;
-    } else if (field.mode === "boolean") {
-      if (Boolean(incoming) !== Boolean(base[field.key])) next[field.key] = Boolean(incoming);
-    } else if (!deepEqual(incoming, base[field.key] ?? field.fallback)) {
-      next[field.key] = incoming;
-    }
+  for (const field of LIVE_ROSTER_FIELDS) assignLiveField(next, field, value[field.key], base[field.key]);
+  return next;
+}
+function mergeLiveRosterDelta(value, base) {
+  const next = {};
+  for (const key of Object.keys(value)) {
+    const field = LIVE_ROSTER_FIELD_MAP.get(key);
+    if (field !== void 0) assignLiveField(next, field, value[key], base[key]);
   }
   return next;
 }
@@ -34549,6 +34598,7 @@ function createTeamPull({
   let avatarIncomplete = false;
   let liveKey;
   let appliedRosterLiveKey;
+  let appliedLiveVersions = {};
   let lastSessionQueues;
   const pull = async () => {
     const order = ++pulls;
@@ -34558,13 +34608,16 @@ function createTeamPull({
       since,
       models: known.modelsKey ?? "",
       live: appliedRosterLiveKey,
+      liveVersions: known.ready ? appliedLiveVersions : {},
       locale: language(),
       avatars: "ref"
     });
     if (order < applied) return false;
     applied = order;
+    const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === "object" && !Array.isArray(value.liveVersions);
+    const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0;
     const applyLive = () => {
-      const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+      const liveSame = !isDelta && liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
       if (value.liveKey !== void 0) liveKey = value.liveKey;
       if (liveSame) return false;
       let changed = false;
@@ -34603,7 +34656,7 @@ function createTeamPull({
           changed = true;
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues };
-      } else {
+      } else if (!isDelta) {
         lastSessionQueues = void 0;
       }
       onLiveValue?.(nextLiveValue);
@@ -34611,17 +34664,18 @@ function createTeamPull({
     };
     const applyLiveOnly = (baseRoster) => {
       const prevLiveKey = appliedRosterLiveKey;
-      const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-      const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+      const liveChanged = deltaHasChanges || value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+      const rosterLiveSame = !isDelta && appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
       let nonTailLiveChanged = false;
       let rosterUrgent = false;
       batchSources(() => {
         if (!rosterLiveSame) {
-          const changed = diffLiveRosterFields(value, baseRoster);
+          const changed = isDelta ? mergeLiveRosterDelta(value, baseRoster) : diffLiveRosterFields(value, baseRoster);
           if (Object.keys(changed).length > 0 && baseRoster.ready) {
             rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails);
             roster.set({ ...baseRoster, ...changed });
           }
+          if (deltaHasChanges && baseRoster.ready) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
           if (value.liveKey !== void 0 && baseRoster.ready) appliedRosterLiveKey = value.liveKey;
         }
         nonTailLiveChanged = applyLive();
@@ -34645,11 +34699,23 @@ function createTeamPull({
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
     }
     const sections = foldWrites ? foldWrites.reconcile(hydrated.sections, hydrated.revision) : hydrated.sections;
-    const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
+    const nextState = { ...hydrated, sections };
+    if (nextState.models === void 0 && latest.ready && nextState.modelsKey === latest.modelsKey) {
+      nextState.models = latest.models;
+    }
+    if (isDelta && latest.ready) {
+      for (const field of LIVE_ROSTER_FIELDS) {
+        if (nextState[field.key] === void 0 && latest[field.key] !== void 0) {
+          nextState[field.key] = latest[field.key];
+        }
+      }
+    }
+    const indexed = indexRoster(nextState, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
     batchSources(() => {
       roster.set(indexed);
+      if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
       if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
       applyLive();
     });
@@ -34662,6 +34728,7 @@ function createTeamPull({
     avatarIncomplete = false;
     liveKey = void 0;
     appliedRosterLiveKey = void 0;
+    appliedLiveVersions = {};
     lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
@@ -41651,6 +41718,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at3) => after(call2("come-back-cancel", { botId, at: at3 })),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
@@ -45995,6 +46064,11 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-drawer-model{display:flex;flex-direction:column}
 .bt-drawer-model .bt-note{margin-top:6px}
 .bt-drawer-permission{display:flex;flex-direction:column}
+.bt-own{display:flex;flex-direction:column;gap:6px}
+.bt-own-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bt-own-head .bt-section-title{margin-bottom:0}
+.bt-own-line{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
+.bt-own-line svg{flex:none;color:var(--bt-ink-3)}
 .bt-kv span.bt-perm-danger{color:var(--bt-danger)}
 
 /* Settings: the nav rail and the page, on the window's glass (settings-intent.js). On its
@@ -78543,13 +78617,28 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       (0, import_react62.createElement)(
         Row,
         { label: t("What this Bot does"), stack: true },
-        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is responsible for…"), onSave: (instructions) => save({ instructions }) })
+        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is for…"), onSave: (instructions) => save({ instructions }) })
       )
     ),
     (0, import_react62.createElement)(BotCapabilitiesCard, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly }),
     (0, import_react62.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: SettingCard, Row, disabled: readOnly }),
     roster.memory === false ? null : (0, import_react62.createElement)(MemoryCard, { bot, actions }),
     (0, import_react62.createElement)(BotSchedules, { bot, roster, actions }),
+    (0, import_react62.createElement)(
+      SettingCard,
+      null,
+      (0, import_react62.createElement)(SwitchRow, {
+        label: t("Finds its own work"),
+        on: bot.duty?.on === true,
+        disabled: readOnly,
+        onChange: (on2) => save({ duty: { on: on2 } })
+      }),
+      bot.duty?.on === true ? (0, import_react62.createElement)(
+        Row,
+        { label: t("What it takes care of"), stack: true },
+        (0, import_react62.createElement)(InlineText, { label: t("What it takes care of"), value: bot.duty.text, multiline: true, disabled: readOnly, placeholder: t("What should it take care of? Leave this empty and it asks you."), onSave: (text) => save({ duty: { text } }) })
+      ) : null
+    ),
     (0, import_react62.createElement)(
       SettingCard,
       null,
@@ -80473,6 +80562,127 @@ function metaToolTextName(text) {
   }
   const [first = ""] = value.split(/[\s:()[\]]+/);
   return metaToolName(first);
+}
+
+// src/client/repeated-calls.js
+var CALL_ROW_KIND = "ds-bot:tool-call";
+var SAME_ID_KIND = "ds-bot:same-id-calls";
+var keyStart = "";
+var sameIdKey = (callId) => `${keyStart}${callId}`;
+var inStep = (dshDefinition, event) => {
+  const call2 = dshDefinition()?.match(event);
+  const { turn, step } = event.data ?? {};
+  return call2 && Number.isInteger(turn) && Number.isInteger(step) ? { call: call2, turn, step } : null;
+};
+var withState = (context, state) => ({ ...context, state });
+function withCall({ places, size } = { places: /* @__PURE__ */ new Map(), size: 0 }, callId) {
+  const isNewest = places.size === 0 || places.last === size || places.last === size + 1 && places.lastId === callId;
+  const list = isNewest ? places : new Map([...places].filter(([, place]) => place <= size));
+  if (!list.has(callId)) list.set(callId, size + 1);
+  list.last = size + 1;
+  list.lastId = callId;
+  return { seen: { places: list, size: size + 1 }, isRepeated: list.get(callId) <= size };
+}
+function repeatedCallRows(dshDefinition) {
+  const match = (event) => {
+    const found = inStep(dshDefinition, event);
+    return found && { id: JSON.stringify([found.turn, found.step, found.call.id]), role: found.call.role };
+  };
+  return {
+    kind: CALL_ROW_KIND,
+    target: "chat",
+    match: { "assistant/live-chunk": match, "tool/call": match, "tool/result": match },
+    start(context, start, reader) {
+      return {
+        call: dshDefinition().start(context, start, reader),
+        ...withCall(reader.previous(CALL_ROW_KIND)?.state.seen, JSON.parse(context.id)[2])
+      };
+    },
+    update: (context, next) => ({ ...context.state, call: dshDefinition().update(withState(context, context.state.call), next) }),
+    publication: (next) => dshDefinition()?.publication?.(next) ?? "immediate",
+    buildViewNode(context) {
+      if (context.state?.isRepeated) return dshDefinition().buildViewNode(withState(context, context.state.call));
+      const current2 = context.current.get("chat");
+      return !current2 || current2.visibility === "hidden" ? current2 ?? null : { ...current2, visibility: "hidden" };
+    }
+  };
+}
+var stepKey = (turn, step) => `${turn}.${step}`;
+var NO_STEP = stepKey();
+var stepOf = ({ event, location: location2 }) => stepKey(event.data.turn ?? location2.turn?.turn, event.data.step ?? location2.step?.step);
+var asEarlier = (call2, mark2) => ({
+  ...call2,
+  callId: `${call2.callId}@${mark2}`,
+  modelCallId: call2.callId,
+  subCalls: call2.subCalls.map((each) => asEarlier(each, mark2))
+});
+function sameIdCalls(dshDefinition) {
+  const match = (event) => {
+    const call2 = dshDefinition()?.match(event);
+    return call2 ? { id: call2.id, role: "start" } : null;
+  };
+  const callFor = ({ steps, newest }, next) => {
+    const { event } = next;
+    if (event.type === "tool/call") return void 0;
+    if (event.type !== "tool/result") return newest;
+    const step = stepOf(next);
+    if (!steps.has(step) && newest?.step === NO_STEP) {
+      steps.delete(NO_STEP);
+      steps.set(step, Object.assign(newest, { step }));
+    }
+    return steps.get(step);
+  };
+  const follow = (context, state, next) => {
+    const definition = dshDefinition();
+    let call2 = callFor(state, next);
+    if (call2 === void 0) {
+      call2 = { step: stepOf(next), first: next, state: definition.start(withState(context, void 0), next) };
+      if (next.event.type !== "tool/call") call2.state = definition.update(withState(context, call2.state), next);
+      state.steps.set(call2.step, call2);
+      state.newest = call2;
+    } else call2.state = definition.update(withState(context, call2.state), next);
+    return state;
+  };
+  const nodeOf = (context, call2) => dshDefinition()?.buildViewNode({ ...withState(context, call2.state), start: call2.first, current: /* @__PURE__ */ new Map() }) ?? null;
+  return {
+    kind: SAME_ID_KIND,
+    target: "chat",
+    match: { "tool/call": match, "tool/result": match, "tool/ptc-dispatch-start": match, "tool/ptc-dispatch": match },
+    start(context, next) {
+      keyStart = context.key.slice(0, context.key.length - context.id.length);
+      return follow(context, { steps: /* @__PURE__ */ new Map(), newest: void 0 }, next);
+    },
+    update: (context, next) => follow(context, context.state, next),
+    buildViewNode(context) {
+      const { steps, newest } = context.state ?? {};
+      const node = steps?.size > 1 ? nodeOf(context, newest) : null;
+      if (node === null) return context.current.get("chat") ?? null;
+      const callAt = (turn, step) => {
+        const call2 = steps.get(stepKey(turn, step));
+        const root = call2 && nodeOf(context, call2)?.data.root;
+        if (root === void 0 || call2 === newest) return root;
+        if (call2.root !== root) Object.assign(call2, { root, earlier: asEarlier(root, call2.step) });
+        return call2.earlier;
+      };
+      return { ...node, kind: SAME_ID_KIND, visibility: "hidden", data: { callAt } };
+    }
+  };
+}
+function installRepeatedCallRows(uiConversation) {
+  const events = uiConversation?.events;
+  if (typeof events?.register !== "function" || typeof events.entries !== "function") return () => {
+  };
+  const dshDefinition = () => events.entries().find((entry) => entry.kind === "tool-call" && entry.target === "chat");
+  const removers = [sameIdCalls(dshDefinition), repeatedCallRows(dshDefinition)].map((definition) => events.register(definition));
+  return () => {
+    for (const remove of removers.reverse()) remove();
+  };
+}
+function callOf(node, sameId) {
+  const root = node?.data?.root;
+  if (!root || typeof root !== "object") return null;
+  if (sameId?.kind !== SAME_ID_KIND) return root;
+  return sameId.data.callAt(node.location?.turn?.turn, node.location?.step?.step) ?? root;
 }
 
 // src/shared/text-count.js
@@ -86311,9 +86521,11 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react72.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
+      if (SELF_START_ROLES.has(source.role) && hiddenTurns?.includes(turn)) return null;
       if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return eventText(t("Went on after the failed turn"));
+      if (SELF_START_ROLES.has(source.role)) return eventText(selfStartLabel(source.role, source.note));
       const run2 = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null;
       if (run2 === "folded") return null;
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
@@ -86664,6 +86876,8 @@ function toolActivity(name, arg, findBot2, self) {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
     }
+    case "come_back":
+      return { label: t("Setting when to come back"), state: "working" };
     case "list_bots":
       return { label: t("Checking the team"), state: "searching" };
     case "read_group_chat":
@@ -86888,11 +87102,10 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
       return (0, import_react72.createElement)(CellEmpty);
   }
 }
-function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions }) {
+function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, useChatNodeOf, actions }) {
   const roster = useRosterPick(useRoster, TOOL_ROSTER_FIELDS);
   const heldCards = useHeldCards?.((state) => state[sessionId]);
-  const root = node?.data?.root;
-  const safeRoot = root && typeof root === "object" ? root : null;
+  const safeRoot = useChatNodeOf?.(sameIdKey(node?.data?.root?.callId), (sameId) => callOf(node, sameId)) ?? callOf(node);
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn;
   const hidden = isHiddenTurn(roster, sessionId, turn);
   const findBot2 = (nameOrId) => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots) ? roster.bots.find((bot2) => typeof bot2?.name === "string" && bot2.name.toLowerCase() === String(nameOrId ?? "").toLowerCase()) : void 0);
@@ -88265,11 +88478,12 @@ function BootFailed({ actions }) {
     typeof actions.setSurface === "function" ? (0, import_react76.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to classic Agent mode")) : null
   );
 }
+var SIDEBAR_ROSTER_FIELDS = "ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth".split(" ");
 function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props;
   const listRef = (0, import_react76.useRef)(null);
   const onListScroll = useAutoHideScrollbar();
-  const roster = useRoster((value) => value);
+  const roster = useRosterPick(useRoster, SIDEBAR_ROSTER_FIELDS);
   const markedUnread = useUi((value) => value.unread);
   const leftDrawer = useUi((value) => value.leftDrawer === true);
   const details = useUi((value) => value.details ?? null);
@@ -90456,7 +90670,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       return void 0;
     }
     let raf = 0;
-    const stepKey2 = `${tourKey}:${index}`;
+    const stepKey3 = `${tourKey}:${index}`;
     const sync2 = () => {
       const box = cardRef.current;
       if (box && box.offsetWidth > 0 && box.offsetHeight > 0) {
@@ -90464,8 +90678,8 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       }
       const resolved = resolveStep(dialogEl, step);
       const shown = resolved.step ?? step;
-      setResolvedStep((prev2) => prev2?.key === stepKey2 && prev2.step === shown ? prev2 : { key: stepKey2, step: shown });
-      const targetKey = `${stepKey2}:${shown.target}`;
+      setResolvedStep((prev2) => prev2?.key === stepKey3 && prev2.step === shown ? prev2 : { key: stepKey3, step: shown });
+      const targetKey = `${stepKey3}:${shown.target}`;
       if (resolved.targetEl && scrolledRef.current !== targetKey) {
         scrolledRef.current = targetKey;
         resolved.targetEl.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -90503,8 +90717,8 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     };
   }, [active, step, currentPage, dialogRef, tourKey, index]);
   if (!active || !step) return null;
-  const stepKey = `${tourKey}:${index}`;
-  const shownStep = resolvedStep?.key === stepKey ? resolvedStep.step : step;
+  const stepKey2 = `${tourKey}:${index}`;
+  const shownStep = resolvedStep?.key === stepKey2 ? resolvedStep.step : step;
   const activeSpot = step.page && step.page !== currentPage ? null : spot;
   const narrowViewport = typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth <= 640;
   const fallbackStyle = narrowViewport ? { left: 12, right: 12, bottom: 12 } : { right: 20, bottom: 20 };
@@ -94988,7 +95202,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         "label",
         { className: "bt-field" },
         (0, import_react89.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
-        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
+        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
       ),
       (0, import_react89.createElement)(
         "div",
@@ -125162,7 +125376,7 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
         const entry = outline2[index2];
         if (hidden.includes(entry.turn)) continue;
         for (const role of ["response", "prompt"]) {
-          const text = stripHeader(entry[role] ?? "").replace(/\s+/g, " ").trim();
+          const text = stripHeader(role === "prompt" ? promptOf(entry) : entry.response ?? "").replace(/\s+/g, " ").trim();
           const at3 = text.toLowerCase().indexOf(wanted);
           if (at3 < 0) continue;
           const from = Math.max(0, at3 - 24);
@@ -128015,6 +128229,55 @@ function createFlight(env) {
   };
 }
 
+// src/client/bot-figures.js
+init_i18n();
+var formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
+function usageOf(list, ids) {
+  let input = 0;
+  let cacheRead = 0;
+  let output = 0;
+  for (const id of ids) {
+    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
+    if (!usage) continue;
+    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+    cacheRead += usage.cacheReadTokens ?? 0;
+    output += usage.outputTokens ?? 0;
+  }
+  if (input + output === 0) return "";
+  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
+  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
+}
+function percentText(part, whole2) {
+  if (part >= whole2) return "100";
+  for (let places = 0; places < 3; places += 1) {
+    const text = (part / whole2 * 100).toFixed(places);
+    if (Number(text) < 100) return text;
+  }
+  return "99.99";
+}
+function runStatsOf(values) {
+  const stats = values?.sessionStats;
+  const usage = values?.tokenUsage;
+  const pressure = values?.contextPressure;
+  const shown = [];
+  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
+  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
+    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
+    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
+  }
+  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
+  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
+  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
+  if (Number.isFinite(used) && pressure.contextWindow > 0) {
+    shown.push({
+      key: "context",
+      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
+      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
+    });
+  }
+  return shown;
+}
+
 // src/client/browser-menu.js
 var import_react144 = require("react");
 init_i18n();
@@ -128308,6 +128571,41 @@ function PermissionRow({ bot, roster, actions, run: run2 }) {
     (0, import_react146.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
   );
 }
+function DutyRow({ bot, roster, actions, run: run2 }) {
+  const { duty, nextLook: look, comeBack: back, ownToday: today } = bot;
+  const on2 = duty?.on === true;
+  const readOnly = roster.readOnly === true;
+  const save = (patch) => run2(actions.updateBot(bot.id, { duty: patch }));
+  const line = (Icon, text, side2, end) => (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own-line" },
+    (0, import_react146.createElement)(Icon),
+    (0, import_react146.createElement)("span", { className: "bt-task-line-title", title: text }, text),
+    side2 ? (0, import_react146.createElement)("span", { className: "bt-task-line-when" }, side2) : null,
+    end
+  );
+  return (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own" },
+    (0, import_react146.createElement)(
+      "div",
+      { className: "bt-own-head" },
+      (0, import_react146.createElement)("span", { className: "bt-section-title" }, t("Finds its own work")),
+      (0, import_react146.createElement)(Switch, { label: t("Finds its own work"), on: on2, disabled: readOnly, onChange: (next) => save({ on: next }) })
+    ),
+    on2 ? (0, import_react146.createElement)(About, {
+      title: null,
+      label: t("What it takes care of"),
+      text: duty.text,
+      placeholder: t("What should it take care of? Leave this empty and it asks you."),
+      onSave: readOnly ? void 0 : (text) => save({ text })
+    }) : null,
+    today ? line(CheckIcon, t("{count} done today", { count: today.done }), t("{tokens} tokens", { tokens: formatTokens(today.tokens) })) : null,
+    look?.at > Date.now() ? line(ClockIcon, look.for ?? t("Looks again"), messageClock(look.at)) : null,
+    look?.held ? line(ClockIcon, t("You stopped it"), null, readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => save({ on: true }) }, t("Continue"))) : null,
+    back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react146.createElement)(CloseIcon))) : null
+  );
+}
 function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ""}`;
   const [read, setRead] = (0, import_react146.useState)(null);
@@ -128434,7 +128732,7 @@ function About({ text, title = "About", label, placeholder, onSave }) {
   return (0, import_react146.createElement)(
     "div",
     null,
-    (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)),
+    title ? (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)) : null,
     field ? (0, import_react146.createElement)(InlineText, { label, value: shown, multiline: true, placeholder, autoFocus: editing, className: "bt-input bt-input-area", onSave: save, onDone: () => setEditing(false) }) : (0, import_react146.createElement)("div", {
       ref: body,
       className: "bt-about",
@@ -128738,6 +129036,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           modelOf(bot, roster) ? null : (0, import_react146.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react146.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),
+        (0, import_react146.createElement)(DutyRow, { key: "duty", bot, roster, actions, run: run2 }),
         (0, import_react146.createElement)(BotConnectors, { key: "connectors", bot, roster, actions, run: run2, disabled: Boolean(roster?.readOnly) }),
         (0, import_react146.createElement)(
           "div",
@@ -128759,7 +129058,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           key: `about:${bot.id}`,
           text: bot.instructions ?? "",
           label: t("Instructions"),
-          placeholder: t("What this Bot is responsible for…"),
+          placeholder: t("What this Bot is for…"),
           onSave: (instructions) => run2(actions.updateBot(bot.id, { instructions }))
         }),
         roster.memory === false ? null : (0, import_react146.createElement)(MemoryRow, { key: "memory", owner: { id: bot.id, name: bot.name }, actions }),
@@ -135156,7 +135455,9 @@ function apply(ctx) {
     call,
     store,
     foldWrites,
-    onLiveValue: (value) => sessionQueues.set(value.sessionQueues),
+    onLiveValue: (value) => {
+      if (value.sessionQueues !== void 0) sessionQueues.set(value.sessionQueues);
+    },
     onChatsRemoved: (gone) => {
       pruneRemovedChatDrafts(gone, questionDrafts);
     },
@@ -136305,6 +136606,18 @@ ${rules.join("\n")}` : rules.join("\n");
     renderSlot: () => null
   });
   const overlayFace = () => ({ ...face2(), dsh: PLUGIN_DSH });
+  const toolFace = (sessionId) => {
+    const binding = ctx.sessions.binding(sessionId);
+    if (binding === void 0) throw new Error(`ds-bot: unknown session "${sessionId}"`);
+    const chat = ctx.uiConversation.binding(binding).target("chat");
+    return { ...face2(), keyedHooks: {
+      chatNodeOf: (key) => {
+        const snapshot = chat.getSnapshot();
+        if (snapshot === void 0) throw new Error("ds-bot: Chat target is unavailable");
+        return snapshot.nodes.source(key);
+      }
+    } };
+  };
   const installShell = () => [
     () => {
       shellSheets += 1;
@@ -136346,7 +136659,8 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.chat.text-interaction", { key: "quote", priority: BOT_PRIORITY, locale: "messageQuotes", inject: face2 }, TextSelectionAction),
     () => shadow("conversation.chat.node", { key: "assistant-step", priority: BOT_PRIORITY, locale: "chat", inject: assistantFace }, AssistantCell),
     () => shadow("conversation.chat.node", { key: "turn-trigger", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, TriggerCell),
-    () => shadow("conversation.chat.node", { key: "tool-call", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, ToolCell),
+    () => shadow("conversation.chat.node", { key: "tool-call", priority: BOT_PRIORITY, locale: "chat", inject: toolFace }, ToolCell),
+    () => installRepeatedCallRows(ctx.uiConversation),
     () => shadow("conversation.chat.node", { key: "turn-process", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, TurnProcessCell),
     // A failed turn shows what the user can do about it instead of the provider's raw text.
     () => shadow("conversation.chat.node", { key: "turn-error", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, FailureCell),
