@@ -3549,6 +3549,8 @@ export function install(rt) {
     })
   }
 
+  let faultOrder = 0
+  const blockedOrder = new Map()
   const blockBot = (id, session, failure) => {
     const bot = rt.botOf(rt.selfOf(id))
     if (bot === undefined || failure?.code === undefined) return false
@@ -3574,6 +3576,7 @@ export function install(rt) {
       ...(roomId === undefined ? {} : { roomId }),
       at: Date.now(),
     }
+    blockedOrder.set(bot.id, { at: bot.blocked.at, order: ++faultOrder })
     void rt.save().catch(() => {})
     void rt.eventsOnSessionSignal?.({
       type: 'blocked',
@@ -3587,13 +3590,21 @@ export function install(rt) {
     return true
   }
   rt.blockBot = blockBot
-  const unblockBot = (bot, sessionId, roomId, { recovered = false } = {}) => {
+  const unblockBot = (bot, sessionId, roomId, { recovered = false, turnStartedAt, turnStartedOrder } = {}) => {
     const blocked = bot?.blocked
     if (blocked == null) return
-    if (!(recovered && BLOCKING_CODES.has(blocked.code))
-      && (blocked.roomId !== roomId || blocked.sessionId !== sessionId)) return
-    if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId, { stalledOnly: true }) === true) return
+    const sameTarget = blocked.roomId === roomId && blocked.sessionId === sessionId
+    // Cross-session recovery for model/ACP faults requires causal ordering: a turn that
+    // started before `blocked` was recorded cannot prove the newer fault was repaired.
+    const localBlock = blockedOrder.get(bot.id)
+    const sameBlock = localBlock !== undefined && localBlock.at === blocked.at
+    const causallyAfter = sameBlock
+      ? (typeof turnStartedOrder === 'number' && turnStartedOrder > localBlock.order)
+      : (typeof blocked.at !== 'number' || (typeof turnStartedAt === 'number' && turnStartedAt >= blocked.at))
+    if (!sameTarget && !(recovered && BLOCKING_CODES.has(blocked.code) && causallyAfter)) return
+    if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId, { repairOnly: true }) === true) return
     delete bot.blocked
+    blockedOrder.delete(bot.id)
     void rt.save().catch(() => {})
   }
 
@@ -4539,6 +4550,7 @@ export function install(rt) {
     bumpTurnGen(id)
     recordTurn(id, event.data?.turn)
     entry.since = event.time ?? Date.now()
+    entry.startedOrder = ++faultOrder
     entry.quietHandoffPending = quietStart
     entry.texts = []
     entry.shown = 0
@@ -5327,8 +5339,10 @@ export function install(rt) {
       watched: entry.turn !== undefined,
       turn: Number.isInteger(event.data?.turn) ? event.data.turn : entry.turn,
       since: entry.since,
+      startedOrder: entry.startedOrder,
     }
     entry.turn = undefined
+    entry.startedOrder = undefined
     entry.info = undefined
     entry.dispatchedWorkId = undefined
     entry.dispatchedAdopted = undefined
@@ -5478,7 +5492,11 @@ export function install(rt) {
       rt.clearAutoSwitchChain?.(id, { turn: snap.turn, respectHandoffTurn: true })
       rt.clearToolHistoryRecovery?.(id, { turn: snap.turn, respectHandoffTurn: true })
       forgetFailure(id)
-      unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId, { recovered: true })
+      unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId, {
+        recovered: true,
+        turnStartedAt: snap.since,
+        turnStartedOrder: snap.startedOrder,
+      })
       // Reasoning markup a gateway inlined comes off before the pass test:
       // `<think>…</think>[PASS]` is still a pass, never an unblock signal.
       const rawReply = stripReasoning(snap.texts.join('\n\n').trim())

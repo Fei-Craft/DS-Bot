@@ -368,7 +368,7 @@ export function install(rt) {
     const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
     const duty = bot.duty?.on === true && bot.duty.text !== '' ? `\n  takes care of by itself: ${bot.duty.text.split('\n')[0].slice(0, 200)}` : ''
-    const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
+    const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id, { viewerBotId: self })}`
     const caps = capabilitySummary(bot, byName)
     return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${duty}${now}${caps}`
   }
@@ -711,7 +711,7 @@ export function install(rt) {
 
   // Dispatches a delegated work request in a single atomic SQLite transaction + `rt.kickScheduler()`.
   async function dispatchDelegation({ sender, target, text, fromSessionId, fromPart, parentWorkId, imOrigin, follows, toUser = false, when = 'now', request }) {
-    const status = rt.statusOf(target.id)
+    const status = rt.statusOf(target.id, { viewerBotId: sender.id })
     const long = await prepareBotMessage(target, text, `Work from ${sender.name}.txt`)
     if (long === undefined) {
       if (request !== undefined) request.unsent = true
@@ -2090,7 +2090,7 @@ export function install(rt) {
       }
       if (overflow) {
         try {
-          checkGroupPostRoute(rt, room, { ...postRouting, botId: self })
+          checkGroupPostRoute(rt, room, { ...postRouting, botId: self, text })
         } catch (failure) {
           return `Could not post in "${room.name}": ${failure.message}`
         }

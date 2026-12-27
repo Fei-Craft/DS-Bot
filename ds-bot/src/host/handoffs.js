@@ -32,22 +32,29 @@ const TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped'])
 
 // Share the repair card's lifetime across model and local-agent Bots. A transient
 // turn failure alone (e.g. an overloaded provider) does not close the inbox.
-function botFaulted(rt, bot, roomId, logicalAddress) {
+export function botFaulted(rt, bot, roomId, logicalAddress) {
   if (bot === undefined) return false
   const chat = currentSession(bot)
   const sessionId = roomId === undefined ? (rt.resolveLogicalSession?.(logicalAddress) ?? chat) : undefined
   if (roomId === undefined && bot.sessionMissing != null && bot.sessionMissing === chat && sessionId === chat) return true
+  // Per-scope unresolved rollover repairs in `state.switching` remain authoritative even if
+  // another conversation overwrites the single `bot.blocked` repair-card slot, or while a
+  // manual retry clears `stalled` before recovery finishes.
+  if (rt.hasPendingPartSwitch?.(bot.id, roomId, {
+    ...(roomId === undefined ? { targetSessionId: sessionId } : {}),
+    repairOnly: true,
+  })) {
+    return true
+  }
   const blocked = bot.blocked
   if (blocked == null || PAUSED_CODES.has(blocked.code)) return false
   if (!HOST_BLOCKING_CODES.has(blocked.code)) return true
   if (blocked.roomId !== roomId) return false
-  if (roomId !== undefined) return true
   // Background rollover repairs are displayed in the private chat, not necessarily owned by it.
-  // Only stalled switches belong to PART_SWITCH_FAILED; a healthy in-progress rollover on
-  // another thread of the same Bot must not make that thread look faulted.
-  if (rt.hasPendingPartSwitch?.(bot.id, roomId, { stalledOnly: true })) {
-    return rt.hasPendingPartSwitch(bot.id, roomId, { targetSessionId: sessionId, stalledOnly: true })
-  }
+  // If any unresolved rollover repair exists in this scope, it either matched above or belongs
+  // to another thread/task and must not fall back to `blocked.sessionId`.
+  if (rt.hasPendingPartSwitch?.(bot.id, roomId, { repairOnly: true })) return false
+  if (roomId !== undefined) return true
   return blocked.sessionId === sessionId
 }
 
@@ -63,8 +70,43 @@ export function checkGroupPostRoute(rt, room, opener) {
       : roomVisible()
   }
   if (isCallRoute(route)) {
+    const db = typeof rt.existingCoordDb === 'function'
+      ? rt.existingCoordDb()
+      : (rt.coordDb != null && !rt.coordDb.isClosed?.() ? rt.coordDb : null)
+    const keySource = typeof opener.fullText === 'string' && opener.fullText.trim() !== ''
+      ? opener.fullText
+      : String(opener.text ?? '')
+    const roster = Object.values(rt.state?.bots ?? {})
+    const goalKey = keySource.trim() !== '' ? normalizeGoalKey(stripLeadingMentions(keySource, roster)) : undefined
+    const claimKeys = keySource.trim() !== '' ? extractClaimKeys(keySource) : []
+    const canCheckDuplicate = db !== null
+      && typeof opener.botId === 'string' && opener.botId !== ''
+      && typeof rt.scanDuplicateAdmission === 'function'
+      && (goalKey !== undefined || claimKeys.length > 0)
     for (const target of resolveOpeningCall(rt, room, { ...opener, route }).speakers) {
       assertBotCanReceive(rt, target, room.id)
+      // When a group request duplicates active work outside this group (such as a private chat
+      // or background task), duplicate admission merges it into that work instead of running in
+      // the group; validate that destination before posting or writing any revisions.
+      if (canCheckDuplicate) {
+        const scan = rt.scanDuplicateAdmission(db, {
+          calleeBotId: target.id,
+          goalKey,
+          claimKeys,
+          callerBotId: opener.botId,
+          excludeExchangeId: opener.exchangeId,
+          ensureForeground: false,
+        })
+        const existing = scan?.collision?.work
+        if (existing !== undefined
+          && existing.roomId !== room.id
+          && !isRoomLogWork(existing)
+          && !REVISE_HELD_STATUSES.has(existing.status)
+          && reviseAuthorized(db, existing, { callerBotId: opener.botId, roomId: room.id })) {
+          const destRoomId = existing.roomId ?? undefined
+          assertBotCanReceive(rt, target, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined)
+        }
+      }
     }
   }
   return route ?? roomVisible()
@@ -212,6 +254,7 @@ export const reviseAuthorized = (db, existing, { callerBotId, roomId } = {}) => 
 // happened. Never throws for expected refusals, never writes into a group `room_work`, never
 // pretends a paused work consumed input, and never merges across caller/room boundaries.
 export function mergeDuplicateRevision(db, {
+  rt,
   existing,
   callerBotId,
   roomId,
@@ -227,6 +270,13 @@ export function mergeDuplicateRevision(db, {
   if (isRoomLogWork(existing)) return { merged: false, skipped: 'room_log' }
   if (REVISE_HELD_STATUSES.has(existing.status)) return { merged: false, skipped: 'held' }
   if (!reviseAuthorized(db, existing, { callerBotId, roomId })) return { merged: false, skipped: 'unauthorized' }
+  if (rt !== undefined) {
+    const targetBot = rt.botOf?.(existing.botId)
+    const destRoomId = existing.roomId ?? undefined
+    if (targetBot !== undefined && botFaulted(rt, targetBot, destRoomId, destRoomId === undefined ? existing.logicalAddress : undefined)) {
+      return { merged: false, skipped: 'faulted' }
+    }
+  }
   const body = String(text ?? '').trim()
   if (body === '') return { merged: false, skipped: 'empty' }
   const tag = existing.workRef !== undefined && existing.workRef !== null ? ` #${existing.workRef}` : ''
@@ -1255,7 +1305,7 @@ export function install(rt) {
   // unread / in-flight `request`/`revise` inbox message — a background delegation for the
   // same task would parallelize exactly that execution, so it collides and merges into the
   // foreground inbox instead.
-  function scanDuplicateAdmission(db, { calleeBotId, goalKey, claimKeys = [], excludeWorkId, callerBotId, excludeExchangeId } = {}) {
+  function scanDuplicateAdmission(db, { calleeBotId, goalKey, claimKeys = [], excludeWorkId, callerBotId, excludeExchangeId, ensureForeground = true } = {}) {
     const keys = [...new Set(claimKeys.filter(key => typeof key === 'string' && key !== ''))]
     if (goalKey === undefined && keys.length === 0) return { collision: undefined }
     const works = db.listWorks({ botId: calleeBotId, activeOnly: true, limit: 1000 })
@@ -1285,7 +1335,9 @@ export function install(rt) {
       for (const text of foregroundInputTexts(calleeBotId)) {
         const hit = scanText(text)
         if (hit !== undefined) {
-          const ensured = activeFg ?? ensureForegroundWorkForBot(calleeBotId)
+          const ensured = activeFg ?? (ensureForeground
+            ? ensureForegroundWorkForBot(calleeBotId)
+            : { workId: `fg:${calleeBotId}`, botId: calleeBotId, kind: 'foreground', logicalAddress: foregroundAddress(calleeBotId), roomId: null, status: 'running' })
           if (ensured !== undefined) {
             const room = ensured.roomId !== undefined && ensured.roomId !== null ? rt.roomOf?.(ensured.roomId) : undefined
             return { collision: { work: ensured, via: hit.via, overlap: hit.overlap, foregroundInput: true, callerSees: callerSeesWork(ensured, room, callerBotId) } }
@@ -1483,6 +1535,13 @@ export function install(rt) {
       const scan = scanDuplicateAdmission(rt.coordDb, { calleeBotId, goalKey, claimKeys, excludeWorkId: id, callerBotId })
       if (scan.collision !== undefined) {
         const collisionWork = scan.collision.work
+        if (collisionWork !== undefined
+          && !isRoomLogWork(collisionWork)
+          && !REVISE_HELD_STATUSES.has(collisionWork.status)
+          && reviseAuthorized(rt.coordDb, collisionWork, { callerBotId, roomId })) {
+          const destRoomId = collisionWork.roomId ?? undefined
+          assertBotCanReceive(rt, calleeBot, destRoomId, destRoomId === undefined ? collisionWork.logicalAddress : undefined)
+        }
         const initPayload = initialMessage?.payload ?? {}
         const initText = typeof initPayload.text === 'string' ? initPayload.text : (initialMessage?.bodyPreview ?? '')
         const cleanReviseText = stripLeadingMentions(initText, roster).trim()
@@ -1490,6 +1549,7 @@ export function install(rt) {
         const merge = initialMessage === undefined
           ? { merged: false, skipped: 'no_message' }
           : mergeDuplicateRevision(rt.coordDb, {
+              rt,
               existing: collisionWork,
               callerBotId,
               roomId,
@@ -2512,14 +2572,19 @@ export function install(rt) {
   }
 
   // What a Bot is doing, in one line for the Bots that work with it.
-  function statusOf(botId) {
+  function statusOf(botId, { viewerBotId } = {}) {
     const chat = rt.chatOf(botId)
     const bot = rt.botOf(botId)
     const own = bot === undefined ? [chat] : ownChatSessions(bot)
     const sessions = [...new Set([...own, ...(rt.groupSessionsOf?.(botId) ?? [])])]
+    const canSeeRoom = (room) => {
+      if (room == null) return false
+      if (typeof viewerBotId !== 'string' || viewerBotId === '') return true
+      return rt.isMain?.(viewerBotId) === true || room.members?.includes(viewerBotId) === true
+    }
     const place = (sessionId) => {
       const room = rt.roomOf(rt.groupOwners.get(sessionId)?.roomId)
-      if (room) return `in group "${room.name}"`
+      if (room) return canSeeRoom(room) ? `in group "${room.name}"` : 'in a group'
       const task = rt.taskBySession?.(sessionId)?.task
       if (task !== undefined) return `in background task "${task.title}"`
       return 'in its own chat'
@@ -2553,7 +2618,7 @@ export function install(rt) {
         lines.push('faulted in its own chat, cannot receive private messages from other Bots until repaired')
       }
       for (const room of Object.values(state.rooms ?? {})) {
-        if (room?.members?.includes(botId) && botFaulted(rt, bot, room.id)) {
+        if (room?.members?.includes(botId) && canSeeRoom(room) && botFaulted(rt, bot, room.id)) {
           lines.push(`faulted in group "${room.name}", cannot receive messages from other Bots in this group until repaired`)
         }
       }
@@ -2567,7 +2632,13 @@ export function install(rt) {
     const switching = [...(rt.switchJobs?.() ?? [])].find(job => job.botId === botId)
     const running = sessions.filter(sessionId => rt.live.get(sessionId)?.turn !== undefined)
     if (approval !== undefined) lines.push(`waiting for the user's approval to run ${approval.tool || 'a tool'} ${place(approval.sessionId)} (${minutes(approval.at)})`)
-    else if (switching !== undefined) lines.push(`moving on to a fresh part of its ${switching.roomId ? `conversation in group "${rt.roomOf(switching.roomId)?.name ?? '?'}"` : 'own chat'}`)
+    else if (switching !== undefined) {
+      const switchRoom = switching.roomId ? rt.roomOf(switching.roomId) : undefined
+      const switchWhere = switching.roomId
+        ? (canSeeRoom(switchRoom) ? `conversation in group "${switchRoom?.name ?? '?'}"` : 'conversation in a group')
+        : 'own chat'
+      lines.push(`moving on to a fresh part of its ${switchWhere}`)
+    }
     for (const sessionId of approval === undefined && switching === undefined ? running : []) {
       const entry = rt.live.get(sessionId)
       lines.push(`working ${place(sessionId)} ${minutes(entry.since ?? Date.now())}${forWhom(sessionId, entry.info)}${doing(entry)}`)
@@ -3047,6 +3118,7 @@ export function install(rt) {
           const cleanReviseText = stripLeadingMentions(String(text ?? ''), roster).trim()
           const reviseExchangeId = payload?.pairExchange?.id ?? (dedupKey !== undefined ? `revise:${dedupKey}` : `revise:${randomUUID()}`)
           const merge = mergeDuplicateRevision(rt.coordDb, {
+            rt,
             existing,
             callerBotId,
             text: cleanReviseText,

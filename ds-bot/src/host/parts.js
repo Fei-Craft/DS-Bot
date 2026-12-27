@@ -3834,6 +3834,11 @@ export function install(rt) {
 
   const isSwitchingStalled = owner => owner?.stalled === true
   const isCleanupOnlySwitching = owner => owner?.archiveOnly === true || owner?.orphanOnly === true
+  // Unresolved repair ownership is tracked separately from `stalled` (auto-retry pause)
+  // so a manual retry that clears `stalled` and fails again never loses its scope or
+  // falls back to blocking a healthy private chat.
+  const isSwitchingRepairPending = owner => owner != null && !isCleanupOnlySwitching(owner)
+    && (owner.repairPending === true || owner.stalled === true)
   const isStalledSwitchingEntry = (sessionId) => {
     const owner = state.switching?.[sessionId]
     return owner != null && !isCleanupOnlySwitching(owner) && owner.stalled === true
@@ -3886,6 +3891,7 @@ export function install(rt) {
   }
 
   function surfacePartSwitchFailure(sessionId, owner, error) {
+    if (owner != null && !isCleanupOnlySwitching(owner)) owner.repairPending = true
     const botId = owner?.botId
     const roomId = owner?.roomId
     const bot = botId === undefined ? undefined : rt.botOf(botId)
@@ -3926,13 +3932,14 @@ export function install(rt) {
     rt.reconcileScheduler?.({ reason: 'part_switch_stalled' })
   }
 
-  function hasPendingPartSwitch(botId, roomId, { excludeSessionId, targetSessionId, stalledOnly = false } = {}) {
+  function hasPendingPartSwitch(botId, roomId, { excludeSessionId, targetSessionId, stalledOnly = false, repairOnly = false } = {}) {
     if (typeof botId !== 'string' || botId === '') return false
     return Object.entries(state.switching ?? {}).some(([sid, entry]) => (
       sid !== excludeSessionId
       && entry != null
       && !isCleanupOnlySwitching(entry)
       && (!stalledOnly || isSwitchingStalled(entry))
+      && (!repairOnly || isSwitchingRepairPending(entry))
       && entry.botId === botId
       && (roomId !== undefined ? entry.roomId === roomId : entry.roomId === undefined)
       && (targetSessionId === undefined || partSwitchDestination(sid, entry) === targetSessionId)
@@ -3950,7 +3957,7 @@ export function install(rt) {
     const bot = rt.botOf(owner.botId)
     if (bot?.blocked?.code !== PART_SWITCH_FAILED_CODE) return
     if (owner.roomId !== undefined ? bot.blocked.roomId !== owner.roomId : bot.blocked.roomId !== undefined) return
-    if (!hasPendingPartSwitch(owner.botId, owner.roomId, { stalledOnly: true })) delete bot.blocked
+    if (!hasPendingPartSwitch(owner.botId, owner.roomId, { repairOnly: true })) delete bot.blocked
   }
 
   function recordSwitchingFailure(sessionId, owner, error, { surfaceOnStall = true, currentSessionId } = {}) {
@@ -4839,6 +4846,7 @@ export function install(rt) {
           const { stalled } = recordSwitchingFailure(sessionId, owner, orphanError ?? new Error('orphan fresh part archive failed'), { surfaceOnStall: false })
           if (stalled && (owner.woken === true || owner.contentBlocked === true || owner.missing === true)) {
             owner.orphanOnly = true
+            delete owner.repairPending
             clearPartSwitchBlock(owner)
           }
           if (!stalled) retryNeeded = true
@@ -5277,6 +5285,7 @@ export function install(rt) {
               })
           } catch (archiveError) {
             owner.archiveOnly = true
+            delete owner.repairPending
             clearPartSwitchBlock(owner)
             throw archiveError
           }
@@ -5350,6 +5359,7 @@ export function install(rt) {
     const backgroundOnly = roomId === undefined && matched.every(([sid, owner]) => isTaskSwitchingEntry(sid, owner))
     const now = Date.now()
     for (const [sid, owner] of matched) {
+      if (isSwitchingStalled(owner)) owner.repairPending = true
       delete owner.stalled
       delete owner.stalledAt
       owner.attempts = 0
@@ -6228,7 +6238,7 @@ export function install(rt) {
         }
         if (bot.blocked?.roomId === room.id && bot.blocked.sessionId === agent.id) {
           if (bot.blocked.code === PART_SWITCH_FAILED_CODE
-            && hasPendingPartSwitch(bot.id, room.id, { excludeSessionId: agent.id })) {
+            && hasPendingPartSwitch(bot.id, room.id, { excludeSessionId: agent.id, repairOnly: true })) {
             bot.blocked = { ...bot.blocked, sessionId: freshId }
           } else {
             delete bot.blocked
@@ -10645,7 +10655,7 @@ export function install(rt) {
               }
               if (bot.blocked?.roomId === room.id && bot.blocked.sessionId === targetSid) {
                 if (bot.blocked.code === PART_SWITCH_FAILED_CODE
-                  && hasPendingPartSwitch(bot.id, room.id, { excludeSessionId: targetSid })) {
+                  && hasPendingPartSwitch(bot.id, room.id, { excludeSessionId: targetSid, repairOnly: true })) {
                   const { sessionId: _retired, ...rest } = bot.blocked
                   bot.blocked = rest
                 } else {
@@ -10824,7 +10834,7 @@ export function install(rt) {
       }
       if (bot.blocked?.roomId === undefined && bot.blocked?.sessionId === lostId) {
         if (bot.blocked.code === PART_SWITCH_FAILED_CODE
-          && hasPendingPartSwitch(bot.id, undefined, { excludeSessionId: lostId })) {
+          && hasPendingPartSwitch(bot.id, undefined, { excludeSessionId: lostId, repairOnly: true })) {
           const { sessionId: _retired, ...rest } = bot.blocked
           bot.blocked = rest
         } else {

@@ -127,7 +127,7 @@ const textOf = content => content.map(block => block.text ?? '').join('\n')
 test('a model or ACP fault refuses new messages until recovery and keeps request receipts replayable', async (t) => {
   const { rt, emit, agentOf, tool, exchanges, stop } = await start(team())
   t.after(stop)
-  const request = { to: 'Writer', goal: 'write the report', request_id: 'report' }
+  const request = { to: 'Writer', goal: 'write the report', request_id: 'report', deliver_to: 'me' }
   const fail = (turn, code) => {
     emit('b', 'turn/start', { turn })
     emit('b', 'turn/end', { turn, reason: { kind: 'error', error: { code, message: 'private diagnostic' } } })
@@ -168,7 +168,7 @@ test('a model or ACP fault refuses new messages until recovery and keeps request
 test('a fault while preparing a message leaves the request id available after repair', async (t) => {
   const { rt, tool, stop } = await start(team())
   t.after(stop)
-  const request = { to: 'Writer', goal: 'check this', request_id: 'check' }
+  const request = { to: 'Writer', goal: 'check this', request_id: 'check', deliver_to: 'me' }
   const attach = rt.attachLong
   rt.attachLong = async (...args) => {
     rt.blockBot('b', undefined, { code: 'LOCAL_AGENT_ERROR' })
@@ -249,7 +249,7 @@ test('a healthy in-progress rollover is not faulted by another thread PART_SWITC
   // Healthy private chat rollover is running concurrently with the stalled task switch.
   rt.state.switching['b-earlier'] = { botId: 'b', next: 'b' }
   assert.match(await tool('note_bot', { to: 'Writer', note: 'Healthy private rollover' }, 'a'), /^Left a silent note/)
-  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Healthy private work' }, 'a'), /^Delegated work/)
+  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Healthy private work', deliver_to: 'me' }, 'a'), /^Delegated work/)
 
   // Unrelated task with a stalled switch keeps bot.blocked until no stalled switch remains,
   // even while the healthy private rollover is still in state.switching.
@@ -317,6 +317,143 @@ test('a group model or ACP fault blocks every conversation until a successful tu
     assert.match(await note(), /^Left a silent note/)
   }
   assert.match(await post(), /^Posted in "Planning"/)
+})
+
+test('a stale pre-fault turn completing in another session never clears a newer model or ACP fault', async (t) => {
+  const { rt, emit, tool, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+  // Turn 1 in DM starts BEFORE the group fault happens.
+  emit('b', 'turn/start', { turn: 1 })
+  assert.equal(rt.blockBot('gb', undefined, { code: 'AUTH' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'AUTH')
+
+  // Completing the older pre-fault DM turn must NOT clear the newer AUTH fault.
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'AUTH')
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'Still faulted' }, 'a'), /Writer is faulted/)
+
+  // A new turn started AFTER the fault completing DOES prove recovery and clears it.
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'Now healthy' }, 'a'), /^Left a silent note/)
+})
+
+test('list_bots hides group fault names from non-Main callers outside that group', async (t) => {
+  const seed = teamWithTwoGroups()
+  seed.bots.c = { id: 'c', name: 'Editor', role: 'Edit', sessionId: 'c', createdAt: 3 }
+  seed.rooms.r2.members = [...seed.rooms.r2.members, 'c']
+  seed.rooms.r2.sessions.c = 'pc'
+  const { rt, tool, stop } = await start(seed)
+  t.after(stop)
+
+  rt.state.switching['gb-earlier'] = { botId: 'b', roomId: 'r1', stalled: true }
+  assert.equal(rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+
+  // Non-Main Editor is only in Planning, not Ops: Ops name and fault must not leak.
+  const outsideView = await tool('list_bots', { bot: 'Writer' }, 'c')
+  assert.doesNotMatch(outsideView, /Ops/)
+  assert.match(outsideView, /now: idle/)
+
+  // Main Bot Chief (and Ops members) still see the scoped group fault.
+  const mainView = await tool('list_bots', { bot: 'Writer' }, 'a')
+  assert.match(mainView, /now: faulted in group "Ops"/)
+})
+
+test('healthy private chat stays unblocked when a stalled background rollover fails its manual retry', async (t) => {
+  const { rt, ctx, tool, stop } = await start(team())
+  t.after(stop)
+  rt.botOf('b').tasks = [{
+    id: 'review', sessionId: 'task-current', title: 'Review', status: 'running', segments: [{ sessionId: 'task-earlier' }],
+  }]
+  rt.state.switching['task-earlier'] = { botId: 'b', next: 'task-current', stalled: true }
+  assert.equal(rt.blockBot('b', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    if (sessionId === 'task-earlier') throw new Error('temporary storage glitch')
+    return origResolve(sessionId)
+  }
+
+  // Manual retry clears `stalled`, fails moving held input on attempt 1, and preserves `repairPending`.
+  const retry = await rt.retryStalledPartSwitches({ botId: 'b', sessionId: 'b' })
+  assert.equal(retry.attempted, true)
+  assert.equal(retry.recovered, false)
+  assert.equal(rt.state.switching['task-earlier'].stalled, undefined)
+  assert.equal(rt.state.switching['task-earlier'].repairPending, true)
+
+  // Healthy private DM must still accept notes and delegations while the broken task stays faulted.
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'Private note after failed retry' }, 'a'), /^Left a silent note/)
+  const { workId } = rt.openCall({ callerBotId: 'a', calleeBotId: 'b', title: 'Review the plan', sessionId: 'task-current' })
+  assert.equal(rt.askBackWork(workId, 'Which plan?').status, 'asked')
+  await assert.rejects(tool('answer_work', { work_id: workId, answer: 'The roadmap' }, 'a'), /Writer is faulted/)
+  assert.equal(rt.botOf('b').blocked?.code, 'PART_SWITCH_FAILED')
+})
+
+test('recoverMissingSession clears PART_SWITCH_FAILED instead of leaving a zombie block for healthy concurrent switches', async (t) => {
+  const { rt, ctx, stop } = await start(team())
+  t.after(stop)
+  rt.state.switching['b-earlier'] = { botId: 'b', next: 'b' }
+  rt.botOf('b').blocked = { code: 'PART_SWITCH_FAILED', sessionId: 'b', at: 1 }
+
+  const missingErr = () => Object.assign(new Error('session "b" not found'), {
+    name: 'SessionPersistenceNotFoundError',
+    code: 'SESSION_QUERY_SESSION_NOT_FOUND',
+  })
+  const origResolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.resolveAgent = async (sessionId) => {
+    if (sessionId === 'b') throw missingErr()
+    return origResolve(sessionId)
+  }
+  ctx.sessionController.events = async ({ address }) => {
+    if (address?.sessionId === 'b') throw missingErr()
+    return []
+  }
+  const recovered = await rt.recoverMissingSession('b')
+  assert.equal(recovered.recovered, true)
+  assert.equal(rt.botOf('b').blocked, undefined, 'healthy in-progress switch must not retain a zombie PART_SWITCH_FAILED block')
+})
+
+test('single-slot bot.blocked overwritten by another room never masks a stalled PART_SWITCH_FAILED', async (t) => {
+  const { rt, tool, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+  rt.state.switching['gb-earlier'] = { botId: 'b', roomId: 'r1', stalled: true }
+  assert.equal(rt.blockBot('gb', undefined, { code: 'PART_SWITCH_FAILED' }), true)
+  // Planning hits a loop pause, overwriting the single `bot.blocked` slot.
+  assert.equal(rt.blockBot('pb', undefined, { code: 'TURN_PAUSED_LOOP' }), true)
+  assert.equal(rt.botOf('b').blocked?.roomId, 'r2')
+
+  // Ops still has a stalled rollover and must reject calls while Planning and DM stay open.
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'draft in Ops' }, 'ga'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Ops', message: '@Writer draft', intent: 'request', report_back: false }, 'a'), /Writer is faulted/)
+  assert.match(await tool('post_to_group', { group: 'Planning', message: '@Writer plan', intent: 'request', report_back: false }, 'a'), /^Posted in "Planning"/)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'DM stays healthy' }, 'a'), /^Left a silent note/)
+})
+
+test('group request repeating active private work rejects when the private session is missing while distinct group work succeeds', async (t) => {
+  const { rt, tool, agentOf, stop } = await start(teamWithTwoGroups())
+  t.after(stop)
+
+  // Chief starts active private work on Writer's foreground chat.
+  const delegated = await tool('delegate_work', { to: 'Writer', goal: 'Review the Q4 budget', deliver_to: 'me' }, 'a')
+  assert.match(delegated, /^Delegated work/)
+  const privateWork = rt.coordDb.listWorks({ botId: 'b', activeOnly: true, limit: 20 })
+    .find(work => work.roomId == null)
+  assert.ok(privateWork, 'expected active private work for Writer')
+  const inboxBefore = rt.coordDb.listInbox(privateWork.workId, { limit: 50 }).length
+
+  // Writer's private chat becomes missing while Ops group session remains healthy.
+  rt.botOf('b').sessionMissing = 'b'
+
+  // Repeating the private request in Ops would redirect as a revision into the missing private chat -> must reject before posting.
+  const repeatedPost = await tool('post_to_group', { group: 'Ops', message: '@Writer Review the Q4 budget', intent: 'request', report_back: false }, 'a')
+  assert.match(repeatedPost, /Writer is faulted/)
+  await assert.rejects(tool('delegate_work', { to: 'Writer', goal: 'Review the Q4 budget' }, 'ga'), /Writer is faulted/)
+  assert.equal(agentOf('r1').calls.length, 0)
+  assert.equal(rt.coordDb.listInbox(privateWork.workId, { limit: 50 }).length, inboxBefore, 'no revision may be written into a missing private session')
+
+  // Distinct group request in Ops does NOT collide with private work -> must succeed.
+  assert.match(await tool('delegate_work', { to: 'Writer', goal: 'Check deployment metrics' }, 'ga'), /Called Writer in "Ops"/)
 })
 
 test('long group requests check implicit and explicit recipients before saving an attachment and recheck after saving', async (t) => {

@@ -631,7 +631,7 @@ test('Empirical #1 (real ReactLoopAgent): preStep hard error (info === undefined
   }, 4000, 'Chief must receive and finish the failure notice for preStep-errored work')
 
   const dmB = rig.agents.get('dm-b')
-  await assert.rejects(rig.tool('delegate_work', { to: 'Writer', goal: 'retry cli task' }, 'dm-c'), /Writer is faulted/)
+  await assert.rejects(rig.tool('delegate_work', { to: 'Writer', goal: 'retry cli task', deliver_to: 'me' }, 'dm-c'), /Writer is faulted/)
   mode = 'repaired'
   dmB.followup(createUserMessage({ content: textBlock('Try again'), source: { kind: 'user' } }))
   await settle(() => rig.rt.botOf('b').blocked == null && dmB.status === 'idle', 4000, 'a successful user turn must reopen delivery')

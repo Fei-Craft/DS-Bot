@@ -5618,6 +5618,7 @@ export function install(rt) {
           if (existing === undefined || existing.roomId === room.id) continue
           if (typeof goalText !== 'string' || goalText.trim() === '') continue
           const merge = mergeDuplicateRevision(handle, {
+            rt,
             existing,
             callerBotId,
             roomId: room.id,
@@ -5714,6 +5715,7 @@ export function install(rt) {
         if (existing === undefined || existing.roomId === room.id) continue
         if (typeof goalText !== 'string' || goalText.trim() === '') continue
         const merge = mergeDuplicateRevision(handle, {
+          rt,
           existing,
           callerBotId,
           roomId: room.id,
@@ -5782,6 +5784,7 @@ export function install(rt) {
         if (existing === undefined || existing.roomId === room.id) continue
         if (typeof goalText !== 'string' || goalText.trim() === '') continue
         const merge = mergeDuplicateRevision(handle, {
+          rt,
           existing,
           callerBotId,
           roomId: room.id,
