@@ -2238,6 +2238,22 @@ export function install(rt) {
     }
   }
 
+  const showViewLocks = new Map()
+  const withShowViewLock = async (sessionId, run) => {
+    const prev = showViewLocks.get(sessionId) ?? Promise.resolve()
+    let release
+    const current = new Promise((resolve) => { release = resolve })
+    const chained = prev.then(() => current)
+    showViewLocks.set(sessionId, chained)
+    await prev
+    try {
+      return await run()
+    } finally {
+      release()
+      if (showViewLocks.get(sessionId) === chained) showViewLocks.delete(sessionId)
+    }
+  }
+
   rt.teamTools.push(defineTool({
     name: 'show_view',
     description: `${showViewDescription({ where: 'your own chat or an IM-origin group' })} IM forms and multi-select views show instructions for replying with !card <code> and typed values. Group replies must mention the Bot. Bare codes never answer cards.`,
@@ -2259,54 +2275,94 @@ export function install(rt) {
       if (baseRevision !== undefined && viewId === undefined) {
         return 'base_revision requires view_id.'
       }
-      const existing = viewId === undefined ? undefined : latestViews.get(`${id}\0${viewId}`)
-      if (baseRevision !== undefined) {
-        if (existing === undefined) return unknownViewNote(viewId, baseRevision)
-        if (baseRevision !== existing.revision) return staleViewNote(viewId, existing.revision, baseRevision)
-      }
-      const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
-      if (resolved.error !== undefined) return deepViewErrorHint(resolved.error, args.view, baseRevision !== undefined ? existing?.view : undefined)
-      const checked = resolved.shown
-      const title = checked.title
-      const view = checked.view
-      if (owner !== undefined && args.report_issue !== undefined) return 'Issue reports only work in your own chat.'
-      if (!checked.interactive && args.await_reply === true) return 'This view has nothing to submit; call show_view with await_reply: false.'
-      if (checked.interactive && args.await_reply === false) return 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.'
-      const issueDraft = args.report_issue === undefined ? undefined : rt.claimIssueDraft?.(id, args.report_issue, checked)
-      if (args.report_issue !== undefined && issueDraft === undefined) return 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.'
-      const revision = viewId === undefined ? undefined : (existing?.revision ?? 0) + 1
-      if (viewId !== undefined) {
-        rememberViewSnapshot(id, viewId, {
-          id: viewId,
-          title,
-          view,
-          interactive: checked.interactive,
-          revision,
-          ...(resolved.source !== undefined ? { source: resolved.source } : {}),
-        })
-      }
-      // A turn taken over after a reload can be without its number; the call has it from the log.
-      const liveTurn = rt.callTurn?.(id, exec.callId) ?? rt.live?.get(id)?.turn
-      const turn = Number.isInteger(liveTurn) && liveTurn >= 0 ? liveTurn : undefined
-      const call = { turn, step: rt.callStep?.(id, exec.callId), callTime: rt.callTime?.(id, exec.callId), revision, viewId, baseRevision, callId: exec.callId }
-      const placeable = viewId !== undefined && Boolean(exec.callId) && Number.isInteger(turn)
-      const inPlace = placeable && !checked.interactive
-      const redrawn = inPlace && isDrawn(rt.own(rt.own(state.resolvedViews, id), placedViewKey(turn, viewId)))
-      let recordedView = false
-      if (placeable || (baseRevision !== undefined && exec.callId)) {
-        const saved = rt.own(state.resolvedViews, id)
-        let next = saved
-        if (inPlace) next = placeView(saved, { ...call, title, view, hidden: rt.isHiddenNow?.(id) === true })
-        else {
-          if (placeable) next = keepViewApart(saved, call)
-          if (baseRevision !== undefined) next = { ...next, [savedCallKey(call)]: savedCallView(call, { title, view, interactive: checked.interactive }) }
+      // Serialize per-session read-modify-write of `latestViews` and `resolvedViews` so a failing
+      // write (`rollbackOnError`) never leaks its uncommitted snapshot into a concurrent call.
+      const prepared = await withShowViewLock(id, async () => {
+        const existing = viewId === undefined ? undefined : latestViews.get(`${id}\0${viewId}`)
+        if (baseRevision !== undefined) {
+          if (existing === undefined) return { early: unknownViewNote(viewId, baseRevision) }
+          if (baseRevision !== existing.revision) return { early: staleViewNote(viewId, existing.revision, baseRevision) }
         }
-        if (next !== saved) {
-          state.resolvedViews ??= {}
-          state.resolvedViews[id] = trimSavedCalls(next, 64)
-          recordedView = true
+        const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
+        if (resolved.error !== undefined) return { early: deepViewErrorHint(resolved.error, args.view, baseRevision !== undefined ? existing?.view : undefined) }
+        const checked = resolved.shown
+        const title = checked.title
+        const view = checked.view
+        if (owner !== undefined && args.report_issue !== undefined) return { early: 'Issue reports only work in your own chat.' }
+        if (!checked.interactive && args.await_reply === true) return { early: 'This view has nothing to submit; call show_view with await_reply: false.' }
+        if (checked.interactive && args.await_reply === false) return { early: 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.' }
+        // Validate any one-shot report_issue draft before persisting, but defer consuming it until
+        // resolvedViews persistence succeeds so a retried call does not lose its draft.
+        const validIssueDraft = args.report_issue === undefined
+          ? undefined
+          : rt.claimIssueDraft?.(id, args.report_issue, checked, { consume: false })
+        if (args.report_issue !== undefined && validIssueDraft === undefined) return { early: 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.' }
+        const revision = viewId === undefined ? undefined : (existing?.revision ?? 0) + 1
+        // A turn taken over after a reload can be without its number; the call has it from the log.
+        const liveTurn = rt.callTurn?.(id, exec.callId) ?? rt.live?.get(id)?.turn
+        const turn = Number.isInteger(liveTurn) && liveTurn >= 0 ? liveTurn : undefined
+        const call = { turn, step: rt.callStep?.(id, exec.callId), callTime: rt.callTime?.(id, exec.callId), revision, viewId, baseRevision, callId: exec.callId }
+        const placeable = viewId !== undefined && Boolean(exec.callId) && Number.isInteger(turn)
+        const inPlace = placeable && !checked.interactive
+        const needsStore = placeable || (baseRevision !== undefined && exec.callId)
+        if (needsStore) {
+          try {
+            await rt.loadResolvedViews?.(id, { throwOnError: true })
+          } catch {
+            return { early: 'The view could not be saved; please retry.' }
+          }
         }
-      }
+        const existingSaved = needsStore ? (typeof rt.resolvedViewsOf === 'function' ? rt.resolvedViewsOf(id) : rt.own(state.resolvedViews, id)) : undefined
+        const redrawn = inPlace && isDrawn(rt.own(existingSaved, placedViewKey(turn, viewId)))
+        let recordedInline = false
+        let persistedStore = false
+        if (needsStore) {
+          const saved = existingSaved
+          let next = saved
+          if (inPlace) next = placeView(saved, { ...call, title, view, hidden: rt.isHiddenNow?.(id) === true })
+          else {
+            if (placeable) next = keepViewApart(saved, call)
+            if (baseRevision !== undefined) next = { ...next, [savedCallKey(call)]: savedCallView(call, { title, view, interactive: checked.interactive }) }
+          }
+          if (next !== saved) {
+            const trimmed = trimSavedCalls(next, 64)
+            if (typeof rt.setResolvedViews === 'function') {
+              const persisted = await rt.setResolvedViews(id, trimmed, { rollbackOnError: true })
+              if (!persisted) return { early: 'The view could not be saved; please retry.' }
+              persistedStore = true
+            } else {
+              state.resolvedViews ??= {}
+              state.resolvedViews[id] = trimmed
+              recordedInline = true
+            }
+          }
+        }
+        const issueDraft = args.report_issue === undefined
+          ? undefined
+          : rt.claimIssueDraft?.(id, args.report_issue, checked, { checkExpiry: false })
+        if (args.report_issue !== undefined && issueDraft === undefined) {
+          if (persistedStore && typeof rt.setResolvedViews === 'function') {
+            await rt.setResolvedViews(id, existingSaved ?? null)
+          } else if (recordedInline) {
+            if (existingSaved === undefined) delete state.resolvedViews?.[id]
+            else state.resolvedViews[id] = existingSaved
+          }
+          return { early: 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.' }
+        }
+        if (viewId !== undefined) {
+          rememberViewSnapshot(id, viewId, {
+            id: viewId,
+            title,
+            view,
+            interactive: checked.interactive,
+            revision,
+            ...(resolved.source !== undefined ? { source: resolved.source } : {}),
+          })
+        }
+        return { checked, title, view, issueDraft, revision, inPlace, redrawn, recordedInline }
+      })
+      if (prepared.early !== undefined) return prepared.early
+      const { checked, title, view, issueDraft, revision, inPlace, redrawn, recordedInline } = prepared
       const revisionNote = viewId !== undefined ? viewRevisionNote(viewId, revision) : ''
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) {
@@ -2316,7 +2372,7 @@ export function install(rt) {
           if (typeof rt.withRoomImText === 'function') rt.withRoomImText(owner.roomId, owner.botId, imText, log)
           else log()
           await rt.save()
-        } else if (recordedView) {
+        } else if (recordedInline) {
           await rt.save()
         }
         // A phone drew the call when it started; the card it updated is further up.

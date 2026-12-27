@@ -2101,6 +2101,17 @@ export function install(rt) {
     const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
     if (room.segments !== undefined) delete room.segments[botId]
     if (room.cleanFloor !== undefined) delete room.cleanFloor[botId]
+    if (room.cleanFloorGaps !== undefined) {
+      delete room.cleanFloorGaps[botId]
+      if (Object.keys(room.cleanFloorGaps).length === 0) delete room.cleanFloorGaps
+    }
+    if (room.seenGaps !== undefined) {
+      delete room.seenGaps[botId]
+      if (Object.keys(room.seenGaps).length === 0) delete room.seenGaps
+    }
+    if (state.resolvedViews !== undefined) {
+      for (const sid of sessionIds) delete state.resolvedViews[sid]
+    }
     if (sessionId !== undefined || segIds.length > 0) bumpOwnershipRevision()
     if (sessionId === undefined) {
       roomMemberAfterDropRegistry.emit(event)
@@ -2109,7 +2120,6 @@ export function install(rt) {
     delete state.switching[sessionId]
     if (state.questions !== undefined) delete state.questions[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
-    if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]
     if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
     groupOwners.delete(sessionId)
@@ -2130,6 +2140,10 @@ export function install(rt) {
     roomMemberBeforeDropRegistry.emit(event)
     delete room.sessions[botId]
     if (room.seen) delete room.seen[botId]
+    if (room.seenGaps !== undefined) {
+      delete room.seenGaps[botId]
+      if (Object.keys(room.seenGaps).length === 0) delete room.seenGaps
+    }
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
     groupOwners.delete(sessionId)
