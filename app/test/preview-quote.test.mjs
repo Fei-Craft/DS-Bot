@@ -32,6 +32,15 @@ test('source and location stay on one metadata line without changing selected li
   assert.equal(previewQuoteFile({ text: 'excerpt', source: '\u0000\u200b\u202e' }), null)
 })
 
+test('metadata sanitizer preserves legitimate join controls (ZWNJ/ZWJ) while stripping other format controls', () => {
+  const withZwnj = previewQuoteFile({ source: 'گزارش\u200cگیری.pdf', location: 'بخش\u200b\u200cاول', text: 'excerpt' })
+  const withoutZwnj = previewQuoteFile({ source: 'گزارشگیری.pdf', location: 'بخشاول', text: 'excerpt' })
+  assert.notEqual(withZwnj.text, withoutZwnj.text, 'filenames differing only by ZWNJ must not collide')
+  assert.equal(withZwnj.text, 'Source: گزارش\u200cگیری.pdf (بخش\u200cاول)\n\nexcerpt')
+  const withZwj = previewQuoteFile({ source: 'team-\u200dnotes.pdf', text: 'excerpt' })
+  assert.equal(withZwj.text, 'Source: team-\u200dnotes.pdf\n\nexcerpt')
+})
+
 test('vite config routes PDF.js WASM fallback scripts on both POSIX and Windows separators', () => {
   const viteConfig = readFileSync(new URL('../vite.config.js', import.meta.url), 'utf8')
   const match = viteConfig.match(/asset\.originalFileNames\.some\(name =>\s*(\/[^\r\n]+\/)\.test\(name\)\)/)

@@ -126540,12 +126540,25 @@ function putBackText({ block, inputActions, draft = "" }) {
   inputActions.setDraft?.(`${draft}${text}`);
   return true;
 }
-function PasteCard2({ text, onPutBack, onRemove }) {
+function PasteCard2({ text, status = "ready", error = "", onRetry, retryLabel, retryAriaLabel, onPutBack, onRemove }) {
+  const isError = status === "error";
   return (0, import_react139.createElement)(
     "div",
-    { className: "bt-paste-card" },
+    {
+      className: "bt-paste-card",
+      "data-status": status !== "ready" ? status : void 0,
+      title: isError && error ? error : void 0
+    },
     (0, import_react139.createElement)("span", { className: "bt-paste-icon", "aria-hidden": true }, (0, import_react139.createElement)(TextIcon)),
     (0, import_react139.createElement)("span", { className: "bt-paste-label" }, t("Pasted text · {count} characters", { count: visibleCharCount(text).toLocaleString() })),
+    isError && error ? (0, import_react139.createElement)("span", { className: "bt-paste-err", role: "status" }, error) : null,
+    isError && typeof onRetry === "function" ? (0, import_react139.createElement)("button", {
+      type: "button",
+      className: "bt-paste-put",
+      "aria-label": retryAriaLabel || retryLabel || t("Try again"),
+      title: error || retryAriaLabel || retryLabel || t("Try again"),
+      onClick: onRetry
+    }, retryLabel || t("Try again")) : null,
     onPutBack === void 0 ? null : (0, import_react139.createElement)("button", {
       type: "button",
       className: "bt-paste-put",
@@ -126567,6 +126580,8 @@ var PASTE_CSS = `
 .bt-paste-list{display:flex;flex-direction:column;gap:6px;width:100%;box-sizing:border-box;padding:8px 10px 0}
 .bt-nc-card .bt-paste-list{flex:0 0 100%;padding:4px 4px 2px}
 .bt-paste-card{box-sizing:border-box;display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 5px 4px 10px;border:.5px solid var(--bt-line-2);border-radius:12px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px}
+.bt-paste-card[data-status=error]{border-color:var(--bt-danger)}
+.bt-paste-err{flex:none;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--bt-danger)}
 .bt-paste-icon{flex:none;display:inline-flex;width:16px;height:16px;color:var(--bt-ink-3)}
 .bt-paste-label{min-width:0;flex:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-paste-put{flex:none;border:0;border-radius:8px;background:none;color:var(--bt-accent);font:inherit;font-size:13px;line-height:18px;padding:4px 6px;cursor:pointer}
@@ -130934,21 +130949,32 @@ var WEB_SELECTION_SCRIPT = `(${function() {
     const text = selection?.toString().trim();
     if (!text || !selection.rangeCount) return null;
     const range = selection.getRangeAt(0);
-    const list = Array.from(doc.querySelectorAll(blocks2)).filter((block) => !block.querySelector(blocks2));
     let first = 0;
     let last = 0;
-    for (const [index, block] of list.entries()) {
-      if (!range.intersectsNode(block)) continue;
-      const slice = range.cloneRange();
-      const end = block.childNodes.length;
-      if (range.comparePoint(block, 0) >= 0) slice.setStart(block, 0);
-      if (range.comparePoint(block, end) <= 0) slice.setEnd(block, end);
-      if (!slice.toString().trim()) continue;
-      first ||= index + 1;
-      last = index + 1;
+    try {
+      const list = Array.from(doc.querySelectorAll(blocks2)).filter((block) => !block.querySelector(blocks2));
+      for (const [index, block] of list.entries()) {
+        if (!range.intersectsNode(block)) continue;
+        const slice = range.cloneRange();
+        const end = block.childNodes.length;
+        if (range.comparePoint(block, 0) >= 0) slice.setStart(block, 0);
+        if (range.comparePoint(block, end) <= 0) slice.setEnd(block, end);
+        if (!slice.toString().trim()) continue;
+        first ||= index + 1;
+        last = index + 1;
+      }
+    } catch {
+      first = 0;
+      last = 0;
     }
-    const heading = Array.from(doc.querySelectorAll(headings)).findLast((node) => node === range.startContainer || node.contains(range.startContainer) || range.comparePoint(node, 0) < 0);
-    return { text, url: urlOf(win), first, last, heading: heading?.textContent };
+    let headingText;
+    try {
+      const heading = Array.from(doc.querySelectorAll(headings)).findLast((node) => node === range.startContainer || node.contains(range.startContainer) || range.comparePoint(node, 0) < 0);
+      headingText = heading?.textContent;
+    } catch {
+      headingText = void 0;
+    }
+    return { text, url: urlOf(win), first, last, heading: headingText };
   };
   const seen = /* @__PURE__ */ new Set();
   const inspect = (win) => {
@@ -132182,7 +132208,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, readOnly
       const selection = await actions.browserExecute(tabId, WEB_SELECTION_SCRIPT);
       if (quoteRequest.current !== request2) return;
       const excerpt = webPreviewQuote(selection);
-      if (excerpt) actions.attachPreviewQuote(targetSessionId, excerpt);
+      if (excerpt) await actions.attachPreviewQuote(targetSessionId, excerpt);
       else actions.notice?.(t("Select text"));
     } catch (error) {
       if (quoteRequest.current === request2) actions.reportError?.(error, "browser-preview-quote");

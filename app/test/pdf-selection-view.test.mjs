@@ -303,3 +303,43 @@ test('a PDF without COPY permission reports a permission-blocked failure and ren
     unmount()
   }
 })
+
+test('installed pdfjs-dist runtime contract matches PdfSelectionView exports, getPermissions Set|null, and viewer options', async () => {
+  const realPdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  assert.equal(typeof realPdfjs.getDocument, 'function')
+  assert.ok(realPdfjs.GlobalWorkerOptions && 'workerSrc' in realPdfjs.GlobalWorkerOptions)
+  assert.equal(typeof realPdfjs.AnnotationMode?.ENABLE, 'number')
+  assert.equal(typeof realPdfjs.PermissionFlag?.COPY, 'number')
+
+  // Verify real installed pdfjs-dist worker & typings match the Set<number> | null permissions contract
+  // and PDFViewer accepts enablePermissions + abortSignal.
+  const apiTypes = readFileSync(new URL('../node_modules/pdfjs-dist/types/src/display/api.d.ts', import.meta.url), 'utf8')
+  assert.match(apiTypes, /getPermissions\(\):\s*Promise<Set<number> \| null>/)
+  assert.match(apiTypes, /BinaryDataFactory\?:/)
+  const workerSrc = readFileSync(new URL('../node_modules/pdfjs-dist/build/pdf.worker.mjs', import.meta.url), 'utf8')
+  assert.match(workerSrc, /#readPermissions\(\)\s*\{[\s\S]*?const permissions = new Set\(\)/)
+  const viewerSrc = readFileSync(new URL('../node_modules/pdfjs-dist/web/pdf_viewer.mjs', import.meta.url), 'utf8')
+  assert.match(viewerSrc, /enablePermissions\s*=/)
+  assert.match(viewerSrc, /abortSignal\s*=/)
+
+  // Also verify PdfSelectionView handles both Set and Array permission lists defensively.
+  resetRuntime()
+  globalThis.__psvGetDocument = () => ({
+    promise: Promise.resolve({ getPermissions: async () => [4] }),
+    destroy: async () => {},
+  })
+  const failures = []
+  const unmount = mountSelectionView({
+    url: 'blob:locked-array',
+    zoom: null,
+    setSelection() {},
+    onFailure: (url, blocked) => failures.push([url, blocked]),
+  }, makeStage(800))
+  try {
+    await settle()
+    assert.deepEqual(failures, [['blob:locked-array', true]])
+    assert.equal(globalThis.__psvViewers[0].pdfDocument, null)
+  } finally {
+    unmount()
+  }
+})

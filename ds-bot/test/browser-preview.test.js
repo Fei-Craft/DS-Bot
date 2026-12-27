@@ -515,18 +515,43 @@ test('WEB_SELECTION_SCRIPT captures selection inside same-origin iframes and ski
     source: 'https://parent.example.test/doc',
     location: 'Embedded section · Text block 1',
   })
+
+  // If range.comparePoint throws (e.g. WrongDocumentError), degrade gracefully to omitting heading/blocks rather than aborting.
+  const brokenRange = {
+    startContainer: {},
+    endContainer: {},
+    intersectsNode: () => true,
+    comparePoint: () => { throw new Error('WrongDocumentError') },
+    cloneRange: () => ({ setStart() {}, setEnd() {}, toString: () => 'fallback excerpt' }),
+  }
+  const degraded = runInNewContext(WEB_SELECTION_SCRIPT, {
+    window: { getSelection: () => ({ rangeCount: 1, toString: () => 'fallback excerpt', getRangeAt: () => brokenRange }) },
+    document: {
+      activeElement: null,
+      querySelectorAll: selector => selector.startsWith('h1') ? [heading] : [block],
+    },
+    location: { href: 'https://example.test/page?secret=1' },
+  })
+  assert.deepEqual(webPreviewQuote(degraded), {
+    text: 'fallback excerpt',
+    source: 'https://example.test/page',
+    location: '',
+  })
 })
 
 test('BrowserView only offers selection quotes for HTTP and HTTPS pages and hides Quote in readOnly windows', async () => {
   const h = createHarness()
   const targets = []
+  const reported = []
   const props = (url, extra = {}) => ({
     sessionId: 'b1', tabId: 'tab-1', landed: true,
     useBrowserPages: select => select({ 'tab-1': { url } }),
     actions: {
       browserShow() {},
       browserExecute: async () => ({ url, text: 'Snippet' }),
-      attachPreviewQuote: (id, excerpt) => targets.push([id, excerpt.source]),
+      attachPreviewQuote: async (id, excerpt) => { targets.push([id, excerpt.source]) },
+      reportError: (error, context) => reported.push([error.message, context]),
+      ...(extra.actions ?? {}),
     },
     ...extra,
   })
@@ -537,6 +562,17 @@ test('BrowserView only offers selection quotes for HTTP and HTTPS pages and hide
     assert.equal(quote(view.render(props('https://example.com/document', { readOnly: true }))), undefined)
     await quote(view.render(props('https://example.com/document?q=private'))).props.onClick()
     assert.deepEqual(targets, [['b1', 'https://example.com/document']])
+
+    // Async rejection from attachPreviewQuote is caught and forwarded to reportError.
+    await quote(view.render(props('https://example.com/document', {
+      actions: {
+        browserShow() {},
+        browserExecute: async () => ({ url: 'https://example.com/document', text: 'Snippet' }),
+        attachPreviewQuote: async () => { throw new Error('quote attach failed') },
+        reportError: (error, context) => reported.push([error.message, context]),
+      },
+    }))).props.onClick()
+    assert.deepEqual(reported, [['quote attach failed', 'browser-preview-quote']])
   } finally {
     view.unmount()
   }

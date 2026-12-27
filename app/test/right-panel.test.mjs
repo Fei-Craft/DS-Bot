@@ -4672,6 +4672,27 @@ test('a failed PDF selection view keeps the iframe visible and can retry in plac
   }
 })
 
+test('PdfPreview resets selection mode when switching to another PDF file with identical base64 content', async () => {
+  const fileA = { kind: 'pdf', path: 'a.pdf', name: 'a.pdf', base64: 'Zg==' }
+  const fileB = { kind: 'pdf', path: 'b.pdf', name: 'b.pdf', base64: 'Zg==' }
+  const view = mount(FilePreview, { file: fileA, onQuote() {} })
+  const button = (tree, name) => all(tree, n => n.type === 'button' && textOf(n) === name)[0]
+  try {
+    view.render()
+    button(view.render(), 'Select text').props.onClick()
+    await tick()
+    assert.equal(all(view.render(), n => n.type === 'selectable-pdf').length, 1)
+
+    view.render({ file: fileB, onQuote() {} })
+    await tick()
+    const switched = view.render({ file: fileB, onQuote() {} })
+    assert.equal(all(switched, n => n.type === 'selectable-pdf').length, 0, 'switching PDF path must leave selection mode even when base64/blobUrl is reused')
+    assert.equal(all(switched, n => n.type === 'iframe').length, 1)
+  } finally {
+    view.unmount()
+  }
+})
+
 test('a PDF that forbids copying shows a specific notice that can be dismissed to retry', async () => {
   const view = mount(FilePreview, {
     file: { kind: 'pdf', name: 'protected.pdf', base64: 'Zg==' },

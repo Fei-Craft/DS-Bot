@@ -577,7 +577,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, r
       const selection = await actions.browserExecute(tabId, WEB_SELECTION_SCRIPT)
       if (quoteRequest.current !== request) return
       const excerpt = webPreviewQuote(selection)
-      if (excerpt) actions.attachPreviewQuote(targetSessionId, excerpt)
+      if (excerpt) await actions.attachPreviewQuote(targetSessionId, excerpt)
       else actions.notice?.(t('Select text'))
     } catch (error) {
       if (quoteRequest.current === request) actions.reportError?.(error, 'browser-preview-quote')

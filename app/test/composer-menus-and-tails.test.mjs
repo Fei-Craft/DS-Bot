@@ -1058,6 +1058,54 @@ test('a preview excerpt sends its source and text as an attachment alongside the
   }
 })
 
+test('a preview quote PasteCard surfaces upload failure and allows in-place retry', async () => {
+  storageMap.clear()
+  forgetKeptFiles()
+  const { team } = delayedSendTeam()
+  const listeners = new Set()
+  team.chat = { on: fn => { listeners.add(fn); return () => listeners.delete(fn) } }
+  let attempts = 0
+  const sent = []
+  team.actions.uploadAttachment = async () => {
+    attempts += 1
+    if (attempts === 1) throw new Error('Transient staging error')
+    return { id: 'quote-file-retried' }
+  }
+  team.actions.send = async (sessionId, text, options) => {
+    sent.push({ sessionId, text, file: options.files?.[0] })
+    return true
+  }
+  const view = mount(Chat, { sessionId: 'b1', team })
+  try {
+    composerInput(view.render()).props.onChange({ target: { value: 'Check quote', selectionStart: 11 } })
+    view.render()
+    const quote = previewQuoteFile({ source: 'report.pdf', location: 'Page 1', text: 'Important clause.' })
+    let accepted = 0
+    for (const listener of listeners) listener('attach-preview-quote', { sessionId: 'b1', quote, accept: () => { accepted += 1 } })
+    assert.equal(accepted, 1)
+    await tick()
+    await tick()
+    const failedTree = view.render()
+    const failedCard = all(failedTree, n => n.props?.className === 'bt-paste-card')[0]
+    assert.equal(failedCard?.props?.['data-status'], 'error')
+    const retryBtn = all(failedCard, n => n.type === 'button' && n.props?.['aria-label'] === 'Retry upload')[0]
+    assert.ok(retryBtn, 'failed preview quote PasteCard must render a Retry upload button')
+    retryBtn.props.onClick()
+    await tick()
+    await tick()
+    const recoveredTree = view.render()
+    const recoveredCard = all(recoveredTree, n => n.props?.className === 'bt-paste-card')[0]
+    assert.equal(recoveredCard?.props?.['data-status'], undefined)
+    composerSend(recoveredTree).props.onClick()
+    await tick()
+    assert.deepEqual(sent, [{ sessionId: 'b1', text: 'Check quote', file: 'quote-file-retried' }])
+  } finally {
+    view.unmount()
+    storageMap.clear()
+    forgetKeptFiles()
+  }
+})
+
 test('a net-zero attachment edit during an in-flight send keeps the retry request ID', async () => {
   storageMap.clear()
   forgetKeptFiles()

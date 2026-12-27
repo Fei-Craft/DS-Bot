@@ -1299,7 +1299,7 @@ function PdfPreview({ file, onReload = null, onQuote = null }) {
   const [failure, setFailure] = useState(null)
   const [selection, setSelection] = useState(null)
   const [selectionUrl, setSelectionUrl] = useState(null)
-  useEffect(() => { setZoom(null); setSelection(null); setFailure(null) }, [file?.path, file?.base64, file?.mediaUrl, blobUrl])
+  useEffect(() => { setZoom(null); setSelection(null); setSelectionUrl(null); setFailure(null) }, [file?.path, file?.base64, file?.mediaUrl, blobUrl])
   const failed = Boolean(blobUrl && failure?.url === blobUrl)
   const canSelect = onQuote && blobUrl && !(failed && failure.blocked)
   const selecting = canSelect && selectionUrl === blobUrl

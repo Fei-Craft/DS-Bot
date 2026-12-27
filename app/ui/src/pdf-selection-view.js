@@ -81,7 +81,7 @@ export default function PdfSelectionView({ url, zoom, setSelection, onFailure })
       const document = await loading.promise
       const permissions = await document.getPermissions()
       if (signal.aborted) return
-      if (permissions && !permissions.has(PermissionFlag.COPY)) {
+      if (permissions && !(permissions instanceof Set ? permissions.has(PermissionFlag.COPY) : Array.isArray(permissions) ? permissions.includes(PermissionFlag.COPY) : true)) {
         onFailure(url, true)
         return
       }

@@ -22,7 +22,7 @@ export function previewQuoteSource(file) {
 export function previewQuoteFile(excerpt) {
   const { text, source: rawSource, location: rawLocation } = excerpt ?? {}
   const metadata = value => typeof value === 'string'
-    ? value.replace(/[\r\n\t]+/g, ' ').replace(/[\p{Cc}\p{Cf}]+/gu, '').trim()
+    ? value.replace(/[\r\n\t]+/g, ' ').replace(/(?![\u200c\u200d])[\p{Cc}\p{Cf}]/gu, '').trim()
     : ''
   const source = metadata(rawSource)
   if (typeof text !== 'string' || !text.trim() || !source) return null

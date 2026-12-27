@@ -68,22 +68,33 @@ export const WEB_SELECTION_SCRIPT = `(${function () {
     const text = selection?.toString().trim()
     if (!text || !selection.rangeCount) return null
     const range = selection.getRangeAt(0)
-    const list = Array.from(doc.querySelectorAll(blocks)).filter(block => !block.querySelector(blocks))
     let first = 0
     let last = 0
-    for (const [index, block] of list.entries()) {
-      if (!range.intersectsNode(block)) continue
-      const slice = range.cloneRange()
-      const end = block.childNodes.length
-      if (range.comparePoint(block, 0) >= 0) slice.setStart(block, 0)
-      if (range.comparePoint(block, end) <= 0) slice.setEnd(block, end)
-      if (!slice.toString().trim()) continue
-      first ||= index + 1
-      last = index + 1
+    try {
+      const list = Array.from(doc.querySelectorAll(blocks)).filter(block => !block.querySelector(blocks))
+      for (const [index, block] of list.entries()) {
+        if (!range.intersectsNode(block)) continue
+        const slice = range.cloneRange()
+        const end = block.childNodes.length
+        if (range.comparePoint(block, 0) >= 0) slice.setStart(block, 0)
+        if (range.comparePoint(block, end) <= 0) slice.setEnd(block, end)
+        if (!slice.toString().trim()) continue
+        first ||= index + 1
+        last = index + 1
+      }
+    } catch {
+      first = 0
+      last = 0
     }
-    const heading = Array.from(doc.querySelectorAll(headings)).findLast(node =>
-      node === range.startContainer || node.contains(range.startContainer) || range.comparePoint(node, 0) < 0)
-    return { text, url: urlOf(win), first, last, heading: heading?.textContent }
+    let headingText
+    try {
+      const heading = Array.from(doc.querySelectorAll(headings)).findLast(node =>
+        node === range.startContainer || node.contains(range.startContainer) || range.comparePoint(node, 0) < 0)
+      headingText = heading?.textContent
+    } catch {
+      headingText = undefined
+    }
+    return { text, url: urlOf(win), first, last, heading: headingText }
   }
   const seen = new Set()
   const inspect = (win) => {
