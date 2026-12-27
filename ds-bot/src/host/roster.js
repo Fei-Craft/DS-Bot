@@ -68,7 +68,7 @@ export function install(rt) {
   // Atomically stops all active coordination-db works/calls/waits for a deleted Bot,
   // deleted group, or removed group member, notifies/wakes upstream callers, and aborts
   // any live DSH execution BEFORE sessions are archived.
-  async function stopCoordWorks({ botId, botIds, roomId, reason, by, deletingBotId } = {}) {
+  async function stopCoordWorks({ botId, botIds, roomId, reason, by, deletingBotId, deletingBotName } = {}) {
     const db = typeof rt.existingCoordDb === 'function' ? rt.existingCoordDb() : rt.coordDb
     if (!db || db.readonly || db.isClosed?.()) return { stoppedWorkIds: [], wokenWorkIds: [] }
     const targetBots = botIds !== undefined ? new Set(botIds) : (botId !== undefined ? new Set([botId]) : undefined)
@@ -117,7 +117,11 @@ export function install(rt) {
         for (const workId of candidateIds) {
           const current = db.getWork(workId)
           if (!current || TERMINAL_COORD_STATUSES.has(current.status)) continue
-          const senderName = rt.botOf?.(current.botId)?.name ?? 'The other Bot'
+          const deletedName = (state.deletedBots ?? []).find(entry => entry?.id === current.botId)?.name
+          const senderName = rt.botOf?.(current.botId)?.name
+            ?? (deletingBotId !== undefined && current.botId === deletingBotId ? deletingBotName : undefined)
+            ?? (typeof deletedName === 'string' && deletedName !== '' ? deletedName : undefined)
+            ?? 'The other Bot'
           const tag = current.workRef ? ` #${current.workRef}` : ''
           const summaryText = reason || `${senderName} was stopped.`
           const { executionSnapshots, ...res } = db.stopWork(workId, {
@@ -2452,7 +2456,7 @@ export function install(rt) {
           // re-anchor in `settleWork` skips exactly THIS Bot's works (its foreground would
           // belong to a dead roster entry) while cascade-stopped children of other, living
           // bots still re-anchor their reports normally.
-          await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id })
+          await stopCoordWorks({ botId: id, reason: `${bot.name} was deleted from the team before it could finish.`, by: 'roster:deleteBot', deletingBotId: id, deletingBotName: bot.name })
             .catch(error => rt.warn('ds-bot: stopping coordination works for deleted Bot %s failed: %s', bot.name, error))
           rt.forgetBotTasks?.(bot)
           rt.forgetBotPermissions?.(id)
