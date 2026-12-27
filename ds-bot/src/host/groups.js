@@ -649,6 +649,7 @@ export function install(rt) {
     laterPosts.delete(roomId)
     stoppedFinishing.delete(roomId)
     roomStopGen.delete(roomId)
+    fullRoomStopGen.delete(roomId)
     roomRoundSeq.delete(roomId)
     forgetRoomSessionOwners(roomId)
     inFlightRoomDrains.delete(roomId)
@@ -5390,6 +5391,8 @@ export function install(rt) {
   const stoppedDequeuedPosts = new WeakSet()
   /** @type {Map<string, number>} */
   const roomStopGen = new Map()
+  // Cancelling just the other Bots also advances roomStopGen, but does not park user input.
+  const fullRoomStopGen = new Map()
   const roomRoundSeq = new Map()
   const sessionTurnSeq = new Map()
   const roomSessionOwners = new Map()
@@ -5422,7 +5425,7 @@ export function install(rt) {
     return isBotPendingPost(post) && Number.isInteger(post.stopGen) && post.stopGen < currentGen
   }
   const isPreStopPost = (room, post) => {
-    const currentGen = roomStopGen.get(room.id) ?? 0
+    const currentGen = fullRoomStopGen.get(room.id) ?? 0
     return currentGen > 0 && Number.isInteger(post?.stopGen) && post.stopGen < currentGen
   }
   const noteDequeuedPosts = (roundKey, roomId, posts) => {
@@ -7292,7 +7295,11 @@ export function install(rt) {
       }
     }
     // Keep stopped images in the group history without making a later text-only turn wait for their reading again.
-    const images = shown.flatMap(line => line.imageReadingStopped === true ? [] : (line.images ?? []))
+    const stoppedImages = shown.flatMap(line => line.imageReadingStopped === true ? (line.images ?? []) : [])
+    const ready = stoppedImages.length ? await rt.readyGroupImages(stoppedImages, member) : undefined
+    const images = shown.flatMap(line => line.imageReadingStopped === true
+      ? (line.images ?? []).filter(attachment => ready.has(attachment))
+      : (line.images ?? []))
       // Inline images have no attachment handle. DSH rejects the entire turn for an empty block.
       .filter(attachment => attachment != null)
     return { text, images, files, meta: nextMeta }
@@ -9000,6 +9007,10 @@ export function install(rt) {
     const post = { ...extra, botId: sender.id, name: sender.name, text }
     const opened = openingCall(room, post)
     const { kind, ordered } = opened
+    // External calls arrive as invites but still carry the caller's queued obligation.
+    const relayParentId = extra.exchangeId !== undefined && (kind === 'call' || (extra.externalPost === true && isCallRoute(extra.route)))
+      ? (extra.parentWorkId ?? extra.parentBatchKey)
+      : undefined
     // A post deduped at admission carries its final speaker outcome: its deduped members
     // are never woken, even if the post queued into a running round, and nothing scans or
     // merges a second time.
@@ -9011,7 +9022,7 @@ export function install(rt) {
       // Even with zero surviving speakers the relay resolved — clear its marker so a parent
       // parked on it re-evaluates instead of stranding (every target deduplicated: no child
       // work, no wait, no result will ever come from this relay).
-      if (kind === 'call') clearPendingChildRelay(extra.parentWorkId ?? extra.parentBatchKey, extra.exchangeId)
+      if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, extra.exchangeId)
       return admissionDuplicateIds !== undefined && admissionDuplicateIds.size > 0 ? 'duplicate' : false
     }
     if (kind === 'result') {
@@ -9064,7 +9075,7 @@ export function install(rt) {
       })
       // The relay resolved — after `callIn`'s transaction committed any real children, so
       // the orphan re-check can never beat child creation. Idempotent with the cold path.
-      clearPendingChildRelay(extra.parentWorkId ?? extra.parentBatchKey, extra.exchangeId)
+      if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, extra.exchangeId)
       if (result.cycle) return 'cycle'
       if (result.duplicate === true) return 'duplicate'
       // Only actually-admitted peers get report tracking, goal accounting and scoped-report
@@ -9088,12 +9099,14 @@ export function install(rt) {
       : dedupeInviteSpeakers(room, sender.id, speakers, text, { excludeExchangeId: extra.exchangeId, fullText: extra.fullText, files: extra.files })
     const admittedSpeakers = deduped.speakers
     if (admittedSpeakers.length === 0) {
+      if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, extra.exchangeId)
       return deduped.duplicates.length > 0 ? 'duplicate' : true
     }
     // `by` is undefined for an invite even though a Bot posted it: no `openRoomCall` work
     // opens, so the invite registers its input for reverse-direction dedup instead — with
     // the poster's identity, so a private Bot's invite matches only for the poster.
     callIn(round, admittedSpeakers, `${sender.name} invited you to reply`, undefined, { ordered, inviteText: extra.fullText ?? text, invitePosterId: sender.id, activitySeq: extra.logged, externalInvite: namedExternalPost(extra) })
+    if (relayParentId !== undefined) clearPendingChildRelay(relayParentId, extra.exchangeId)
     if (rt.isAdminOf(room, sender.id)) for (const peer of admittedSpeakers) rt.goalTaskWorking?.(room.id, peer.id)
     expandScopedReports(room.id, sender.id, admittedSpeakers)
     if (extra.reportBack) trackScopedReport(room, sender, extra, admittedSpeakers.map(peer => peer.id))
@@ -9236,6 +9249,10 @@ export function install(rt) {
         const postWithSeq = typeof loggedSeq === 'number' ? { ...post, logged: loggedSeq } : post
         if (namedExternalPost(postWithSeq) && Number.isInteger(loggedSeq)) {
           await lineWrites.get(lineWriteKey(room, loggedSeq))?.catch(() => {})
+          if (isPostStoppedByRoomGen(room, post)) {
+            clearDequeuedPost(round, room.id, post)
+            continue
+          }
         }
         const callOutcome = callPost(room, round, sender, post.text ?? '', postWithSeq)
         if (callOutcome === 'closed') {
@@ -9340,6 +9357,7 @@ export function install(rt) {
     adoptedRoomMonitors.clear()
     laterPosts.clear()
     roomStopGen.clear()
+    fullRoomStopGen.clear()
     inFlightRoomDrains.clear()
     pendingSessionHandovers.clear()
     sessionClaimedSeqs.clear()
@@ -9833,12 +9851,9 @@ export function install(rt) {
     }
     const multiPost = actionable.length > 1
     for (const post of actionable) {
-      // The pipeline below decides this post synchronously end to end (no `await` inside
-      // the loop): clearing it from the in-flight lane first can never open a visibility
-      // gap, and every `continue` inside the loop still drops it exactly once.
-      clearDequeuedPost(holder, room.id, post)
       const resumedIds = post.resumedWorkIds ?? takePendingResumedWorks(post.exchangeId)
       if (post.resumedPause === true || resumedIds !== undefined) {
+        clearDequeuedPost(holder, room.id, post)
         for (const wId of resumedIds ?? []) {
           const work = getRoomWork(wId)
           const peer = work ? rt.botOf(work.botId) : undefined
@@ -9859,10 +9874,14 @@ export function install(rt) {
       if (externalInvite) {
         await lineWrites.get(lineWriteKey(room, afterSeq - 1))?.catch(() => {})
         if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
+          clearOpeningPendingChildRelays()
           for (const slot of round.slots) finishExternalInvites(room.id, slot, 'stopped')
           return
         }
       }
+      // Stop must still be able to find the post while its external invite is being written.
+      clearDequeuedPost(holder, room.id, post)
+      if (externalInvite && isPostStoppedByRoomGen(room, post)) continue
       // A post deduped at admission carries its final speaker outcome: its deduped members
       // are never woken, however long the post queued, and nothing is scanned or merged
       // a second time (the admission-time merge is the single one).
@@ -12358,28 +12377,22 @@ export function install(rt) {
     clearPendingRoomLedgerRetry(room.id)
     bumpRoomStopGen(room.id)
     const stopEntryGen = roomStopGen.get(room.id) ?? 0
-    // Clear queued Bot relays across laterPosts, roomInbox, and inflight dequeued lanes
-    // synchronously after bumping stopGen so no concurrent report settlement or opening exit
-    // sees a stale pending child relay before cancelRoomQueues runs.
-    for (const list of [laterPosts.get(room.id), rt.roomInbox.get(room.id)]) {
+    fullRoomStopGen.set(room.id, stopEntryGen)
+    // Fence replays immediately, including older messages with no stopGen. Releasing
+    // the last relay can settle its caller, so wait until the round and reports stop.
+    const stoppedPosts = []
+    const markStopped = list => {
       for (const post of list ?? []) {
-        if (isBotPendingPost(post) && post.exchangeId !== undefined) {
-          clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
-        }
+        if (!isBotPendingPost(post)) continue
+        rememberStoppedRelay(post.exchangeId)
+        rememberStoppedRelay(post.reportId)
+        stoppedDequeuedPosts.add(post)
+        if (post.exchangeId !== undefined) stoppedPosts.push(post)
       }
     }
-    for (const byRoom of inflightDequeuedPosts.values()) {
-      const list = byRoom.get(room.id)
-      if (!Array.isArray(list) || list.length === 0) continue
-      for (const post of list) {
-        if (isBotPendingPost(post)) {
-          rememberStoppedRelay(post.exchangeId)
-          rememberStoppedRelay(post.reportId)
-          stoppedDequeuedPosts.add(post)
-          if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
-        }
-      }
-    }
+    markStopped(laterPosts.get(room.id))
+    markStopped(rt.roomInbox.get(room.id))
+    for (const byRoom of inflightDequeuedPosts.values()) markStopped(byRoom.get(room.id))
     const hadPendingColdReconstruction = pendingColdRoomReconstructions.has(room.id)
     const cancelWrites = []
     let cancelledDispatches = cancelAllPendingRoomLedgerDispatches(room, {
@@ -12398,6 +12411,7 @@ export function install(rt) {
       }
     }
     stopRoomReports(room.id)
+    for (const post of stoppedPosts) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
     for (const slot of entryInviteSlots) finishExternalInvites(room.id, slot, 'stopped')
     try {
       existingWritableDb()?.stopRunningExternalGroupInvites?.(room.id)
@@ -13158,21 +13172,14 @@ export function install(rt) {
       const liveLater = idleLater.filter(post => !isPostStoppedByRoomGen(room, post))
       laterPosts.delete(room.id)
       if (liveLater.length === 0) return 0
-      const currentGen = roomStopGen.get(room.id) ?? 0
-      const runnable = currentGen > 0
-        ? liveLater.filter(post => !Number.isInteger(post?.stopGen) || post.stopGen >= currentGen)
-        : liveLater
-      if (runnable.length === 0) {
+      // As in group_relay, one fresh post releases the entire queue in arrival order.
+      if (liveLater.every(post => isPreStopPost(room, post))) {
         laterPosts.set(room.id, liveLater)
         return 0
       }
-      if (runnable.length < liveLater.length) {
-        const runnableSet = new Set(runnable)
-        laterPosts.set(room.id, liveLater.filter(post => !runnableSet.has(post)))
-      }
       clearPendingRoomLedgerRetry(room.id)
-      startRound(room, runnable, agent ?? ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)))
-      return runnable.length
+      startRound(room, liveLater, agent ?? ctx.get?.('agents')?.get?.(rt.sessionOfRoom(room)))
+      return liveLater.length
     }
     const bookForInitial = bookOf(room.id)
     let initialRecords

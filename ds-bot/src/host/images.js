@@ -283,13 +283,13 @@ export function install(rt) {
     }
   }
 
-  async function readsImages(provider, model) {
+  async function readsImages(provider, model, unknown = true) {
     if (textOnlyModels.has(`${provider}/${model}`)) return false
     try {
       const info = await ctx.llm.resolveModelInfo(provider, model)
-      return info.inputModalities === undefined || info.inputModalities.includes('image')
+      return info.inputModalities?.includes('image') ?? unknown
     } catch {
-      return true
+      return unknown
     }
   }
 
@@ -463,7 +463,7 @@ export function install(rt) {
   async function readGroupImages(attachments, sessionId, signal) {
     await loadOcr()
     if (signal?.aborted) return undefined
-    return Promise.all(attachments.map(async (attachment) => {
+    return Promise.all(attachments.filter(item => item != null).map(async (attachment) => {
       const reading = await imageReading(attachment, sessionId)
       const label = imageLabel(attachment)
       const path = imagePath(attachment)
@@ -496,6 +496,15 @@ export function install(rt) {
     } finally {
       signal.removeEventListener('abort', onAbort)
     }
+  }
+
+  // Only restore a stopped image if the member can already use it without starting
+  // or waiting for OCR. Unknown model capabilities are not enough here.
+  async function readyGroupImages(attachments, member) {
+    const route = splitRef(member.model ?? member.appliedModel ?? rt.defaultRef())
+    if (route && await readsImages(route.provider, route.model, false)) return new Set(attachments)
+    await loadOcr()
+    return new Set(attachments.filter(item => item != null && ocrCache.has(String(item.attachmentId))))
   }
 
   async function withImagesAsText(messages, sessionId) {
@@ -832,5 +841,5 @@ export function install(rt) {
     ocrFailed.clear()
   }, 'ds-bot: images cleanup')
 
-  Object.assign(rt, { imagesForGroup, offloadColdImages })
+  Object.assign(rt, { imagesForGroup, readyGroupImages, offloadColdImages })
 }

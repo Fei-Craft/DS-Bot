@@ -6387,7 +6387,7 @@ for (const logged of [false, true]) test(`#3612 R4: completed image reading surv
   assert.deepEqual(line.images, [openingImage])
 })
 
-test('#3612 R4: a fresh turn gets only usable attachments after a completed reading races Stop', async t => {
+test('#3612 R5: a fresh turn gets only usable attachments after a completed reading races Stop', async t => {
   const host = await start(t)
   host.emit('r1', 'user/message', {
     content: [
@@ -6397,9 +6397,13 @@ test('#3612 R4: a fresh turn gets only usable attachments after a completed read
     ],
     source: { kind: 'user' },
   })
-  rt.imagesForGroup = async () => {
+  const read = rt.imagesForGroup
+  rt.catalog = async () => [{ ref: 'vision/mock', input: ['text', 'image'] }]
+  rt.assembleLlm = async () => ({ finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: 'Completed reading' }] })
+  rt.imagesForGroup = async (...args) => {
+    const result = await read(...args)
     queueMicrotask(() => rt.stopRoomRound('r1'))
-    return ['Completed reading']
+    return result
   }
   await relayOpening(host, 'mixed-images')
   await Promise.all(rt.roomRounds('r1'))
@@ -6524,6 +6528,225 @@ async function queueCrossGroupChild(t) {
   const relay = host.takePost()
   return { host, caller, relay, origin }
 }
+
+for (const mode of ['admitted', 'duplicate', 'collision']) test(`#3612 R5: a warm external call releases its queued obligation (${mode})`, async t => {
+  const { host, caller, relay, origin } = await queueCrossGroupChild(t)
+  const running = host.round('warm', host.say('@Chief Stay here'))
+  try {
+    await settle(() => host.agentOf('ga').calls.length === 1)
+    host.agentOf('r1').inbox.nextTurn.length = 0
+    host.finish('gb2', '[PASS]')
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'waiting')
+    if (mode === 'duplicate') relay.source = { ...relay.source, dedupAdmitted: true, dedupDuplicateIds: ['c'] }
+    if (mode === 'collision') {
+      relay.source = { ...relay.source, dedupAdmitted: false }
+      rt.scanDuplicateAdmission = () => ({ collision: { work: { roomId: 'r1' } } })
+    }
+    host.emit('r1', 'user/message', relay)
+    await relayOpening(host, 'join')
+    assert.ok(rt.roomOf('r1').log.some(line => line.exchangeId === relay.source.exchangeId))
+    // The report is a separate obligation. Close it before inspecting the relay.
+    rt.coordDb.settleWork({ workId: `room-report:${relay.source.reportId}`, outcome: 'stopped', summary: 'Stopped' })
+    assert.equal(rt.hasPendingRoomChildWork(caller.workId), false, 'the admitted or deduplicated post left the queue')
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'stopped')
+  } finally {
+    running.cancel()
+    origin.cancel()
+    await Promise.allSettled([...rt.roomRounds('r1'), ...rt.roomRounds('r2')])
+  }
+})
+
+for (const stop of ['room', 'round', 'others', 'warm']) test(`#3612 R5: stop during the external invite write releases the caller (${stop})`, async t => {
+  const { host, caller, relay, origin } = await queueCrossGroupChild(t)
+  host.agentOf('r1').inbox.nextTurn.length = 0
+  host.finish('gb2', '[PASS]')
+  await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'waiting')
+  if (stop === 'warm') {
+    host.round('already-running', host.say('@Chief Stay active'))
+    await settle(() => host.agentOf('ga').calls.length === 1)
+    host.begin('ga')
+  }
+  const written = rt.ledger.written
+  const hold = Promise.withResolvers()
+  let waiting = false
+  // appendLine observes the write with then(). The invitation waits on catch().
+  hold.promise.catch = handler => {
+    waiting = true
+    return Promise.prototype.catch.call(hold.promise, handler)
+  }
+  rt.ledger.written = book => {
+    if (book !== 'group-r1') return written(book)
+    rt.ledger.written = written
+    return hold.promise
+  }
+  try {
+    host.emit('r1', 'user/message', relay)
+    if (stop === 'others') host.emit('r1', 'user/message', host.say('@Chief Still deliver this note'))
+    const joining = relayOpening(host, 'pending-write')
+    await settle(() => waiting)
+    rt.ledger.written = written
+    rt.coordDb.settleWork({ workId: `room-report:${relay.source.reportId}`, outcome: 'stopped', summary: 'Stopped' })
+    assert.equal(rt.hasPendingRoomChildWork(caller.workId), true)
+    if (stop === 'room') {
+      const stopping = host.call('stop-room-work', { roomId: 'r1' })
+      await settle(() => rt.roomStopGenOf('r1') > 0)
+      const pending = rt.hasPendingRoomChildWork(caller.workId)
+      hold.resolve()
+      await stopping
+      assert.equal(pending, false, 'Stop must find the relay while the write is still pending')
+    } else if (stop === 'warm') {
+      await rt.stopOtherRoomWork('r1', 'a')
+      hold.resolve()
+      await joining
+      host.finish('ga', '[PASS]')
+      await settle(() => !rt.roomActive('r1') || host.agentOf('gc').calls.length > 0)
+      assert.equal(host.agentOf('gc').calls.length, 0, 'a withdrawn warm invite must not wake Tester')
+    } else if (stop === 'others') {
+      await rt.stopOtherRoomWork('r1', 'a')
+      hold.resolve()
+      await settle(() => host.agentOf('ga').calls.length > 0 || host.agentOf('gc').calls.length > 0)
+      assert.equal(host.agentOf('gc').calls.length, 0, 'a withdrawn invite must not wake Tester')
+      assert.match(text(host.begin('ga')), /Still deliver this note/)
+      host.finish('ga', '[PASS]')
+    } else {
+      rt.stopRoomRound('r1')
+      hold.resolve()
+    }
+    await joining
+    await Promise.all(rt.roomRounds('r1'))
+    assert.equal(rt.hasPendingRoomChildWork(caller.workId), false, 'aborted opening released its relay')
+    assert.equal(host.agentOf('gc').calls.length, 0)
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'stopped')
+  } finally {
+    rt.ledger.written = written
+    hold.resolve()
+    rt.stopRoomRound('r1')
+    origin.cancel()
+    await Promise.allSettled([...rt.roomRounds('r1'), ...rt.roomRounds('r2')])
+  }
+})
+
+test('#3612 R5: stopping other members does not park user input queued since the last full Stop', async t => {
+  const host = await start(t)
+  await host.call('stop-room-work', { roomId: 'r1' })
+  host.emit('r1', 'user/message', host.say('@Tester Keep this message'))
+  await rt.stopOtherRoomWork('r1', 'c')
+  await relayOpening(host, 'partial-stop')
+  assert.equal(rt.roomActive('r1'), true, 'no extra message should be needed')
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  assert.match(text(host.begin('gc')), /Keep this message/)
+  host.finish('gc', '[PASS]')
+  await Promise.all(rt.roomRounds('r1'))
+})
+
+test('#3612 R5: draining a cleared ledger releases older context before the new message', async t => {
+  const host = await start(t)
+  host.emit('r1', 'user/message', host.say('@Tester Parameter is 42'))
+  await host.call('stop-room-work', { roomId: 'r1' })
+  await relayOpening(host, 'park-context')
+  rt.ledger.append('group-r1', { seq: 1, who: 'User', text: 'barrier', dispatch: 'pending', rpcId: 'head', time: Date.now() })
+  await rt.ledger.written('group-r1')
+  host.emit('r1', 'user/message', host.say('@Tester Use the parameter'))
+  await relayOpening(host, 'blocked-context')
+  assert.equal(rt.roomActive('r1'), false)
+  rt.ledger.append('group-r1', { event: 'dispatched', targetSeq: 1, all: true, time: Date.now() })
+  await rt.ledger.written('group-r1')
+  await rt.recoverPendingRoomLedgerDispatches('r1')
+  await settle(() => host.agentOf('gc').calls.length === 1)
+  const message = text(host.begin('gc'))
+  host.finish('gc', '[PASS]')
+  assert.match(message, /Parameter is 42[\s\S]*Use the parameter/)
+  await Promise.all(rt.roomRounds('r1'))
+})
+
+test('#3612 R5: a queued legacy relay stays cancelled if dequeued as the round aborts', async t => {
+  const host = await start(t)
+  const running = host.round('legacy', host.say('@Chief Start'))
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  const queued = { botId: 'b', text: 'legacy relay', exchangeId: 'legacy-id' }
+  rt.roomInbox.set('r1', [queued])
+  const stop = rt.stopRoomRound
+  rt.stopRoomRound = (...args) => {
+    // Dequeue before the async queue sweep. A replay may be a new object without stopGen.
+    rt.roomInbox.delete('r1')
+    return stop(...args)
+  }
+  try {
+    await host.call('stop-room-work', { roomId: 'r1' })
+    await waitRound(running)
+    rt.roomInbox.set('r1', [{ ...queued }])
+    const next = host.round('after-legacy', host.say('@Tester Continue'))
+    await settle(() => host.agentOf('gc').calls.length === 1)
+    host.begin('gc')
+    host.finish('gc', '[PASS]')
+    await waitRound(next)
+    assert.equal(rt.roomOf('r1').log.some(line => line.exchangeId === queued.exchangeId), false)
+  } finally {
+    rt.stopRoomRound = stop
+  }
+})
+
+test('#3612 R5: queued relay release follows the target round abort', async t => {
+  const { host, caller, relay, origin } = await queueCrossGroupChild(t)
+  const running = host.round('unrelated', host.say('@Chief Stay active'))
+  const stop = rt.stopRoomRound
+  try {
+    await settle(() => host.agentOf('ga').calls.length === 1)
+    host.agentOf('r1').inbox.nextTurn.length = 0
+    host.emit('r1', 'user/message', relay)
+    host.finish('gb2', '[PASS]')
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'waiting')
+    rt.coordDb.settleWork({ workId: `room-report:${relay.source.reportId}`, outcome: 'stopped', summary: 'Stopped' })
+    assert.equal(rt.hasPendingRoomChildWork(caller.workId), true)
+    let pendingAtAbort
+    rt.stopRoomRound = (id, ...args) => {
+      if (id === 'r1') pendingAtAbort = rt.hasPendingRoomChildWork(caller.workId)
+      return stop(id, ...args)
+    }
+    await host.call('stop-room-work', { roomId: 'r1' })
+    assert.equal(pendingAtAbort, true, 'the caller cannot be released before the target is stopped')
+    assert.equal(rt.hasPendingRoomChildWork(caller.workId), false)
+  } finally {
+    rt.stopRoomRound = stop
+    running.cancel()
+    origin.cancel()
+    await Promise.allSettled([...rt.roomRounds('r1'), ...rt.roomRounds('r2')])
+  }
+})
+
+for (const mode of ['vision', 'cached']) test(`#3612 R5: after Stop a member can use the image without waiting for OCR (${mode})`, async t => {
+  const host = await start(t, {}, undefined, {}, { c: { model: mode === 'vision' ? 'vision/mock' : 'text/mock' } })
+  const reading = Promise.withResolvers()
+  let calls = 0
+  host.ctx.llm.resolveModelInfo = async provider => ({ inputModalities: provider === 'vision' ? ['text', 'image'] : ['text'] })
+  rt.catalog = async () => [{ ref: 'vision/mock', input: ['text', 'image'] }]
+  rt.assembleLlm = () => { calls++; return reading.promise }
+  const opening = host.round('pause-reading', {
+    content: [...host.say('@Writer Inspect').content, { type: 'image', attachment: openingImage }],
+    source: { kind: 'user' },
+  })
+  const result = { finish: { kind: 'stop' }, blocks: () => [{ type: 'text', text: 'Image text' }] }
+  try {
+    await settle(() => calls === 1)
+    await host.call('stop-room-work', { roomId: 'r1' })
+    await waitRound(opening)
+    if (mode === 'cached') {
+      reading.resolve(result)
+      await rt.imagesForGroup([openingImage], 'r1')
+    }
+    const next = host.round('ask-again', host.say('@Tester What is in that image?'))
+    await settle(() => host.agentOf('gc').calls.length === 1)
+    const wake = host.begin('gc')
+    host.finish('gc', '[PASS]')
+    await waitRound(next)
+    assert.deepEqual(wake.content.filter(block => block.type === 'image').map(block => block.attachment), [openingImage])
+    assert.equal(calls, 1)
+  } finally {
+    reading.resolve(result)
+    await rt.imagesForGroup([openingImage], 'r1')
+    await settle(() => existsSync(join(host.home, 'ocr.json')))
+  }
+})
 
 test('#3612 R4: a relay without an exchange ID cannot clear a sibling under the same caller', async t => {
   const { host, caller, relay, origin } = await queueCrossGroupChild(t)

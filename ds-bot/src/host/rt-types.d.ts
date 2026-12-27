@@ -1452,6 +1452,8 @@ export interface HostRuntime {
   readSessionInbox: any
   /** @owner src/host/session-pool.js */
   readSessionSeq: any
+  /** @owner src/host/images.js */
+  readyGroupImages: any
   /** @owner src/host/folders.js */
   real: any
   /** @owner src/host/folders.js */
