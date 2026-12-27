@@ -381,6 +381,10 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteAvatar: id => call('avatar-delete', { id }),
     createRoom: (members, options = {}) => after(call('create-room', { members, ...options })),
     updateBot: (id, patch) => after(call('update-bot', { id, ...patch })),
+    sendWorker: (botId, workerId, message, revision, roomId) => after(call('worker-send', { botId, workerId, roomId, message, revision, requestId: newSendRequestId() })),
+    stopWorker: (botId, workerId, revision, roomId) => after(call('worker-stop', { botId, workerId, revision, roomId })),
+    inspectWorker: (botId, workerId, roomId) => call('worker-inspect', { botId, workerId, roomId }),
+    workerPage: (botId, roomId, before) => call('worker-page', { botId, roomId, before }),
     // Give up one wait the Bot has on a hand-off that will not come back.
     abandonWork: id => after(call('abandon-work', { id })),
     resumeWork: id => after(call('resume-work', { id })),
@@ -537,7 +541,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     computerHandback: botId => after(call('computer-handback', { botId })),
     computerAllowForeground: botId => call('computer-allow-foreground', { botId }),
     computerAppAnswer: (id, answer) => after(call('computer-app-answer', { id, answer })),
-    computerHoldAnswer: (botId, { callId, outcome } = {}) => after(call('computer-hold-answer', { botId, ...(callId !== undefined ? { callId } : {}), outcome })),
+    computerHoldAnswer: (botId, { callId, holdId, outcome } = {}) => after(call('computer-hold-answer', { botId, ...(callId !== undefined ? { callId } : {}), ...(holdId !== undefined ? { holdId } : {}), outcome })),
     computerShot: attachmentId => call('computer-shot', { attachmentId }),
     computerTargetIcon: (kind, target) => call('computer-target-icon', { kind, target }),
     computerUserActive: idleSeconds => call('computer-user-active', { idleSeconds }),
@@ -668,6 +672,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     roomProgress: roomId => call('room-progress', { roomId }).catch(() => []),
     groupRows: (roomId, from, to, anchor) => call('group-rows', { roomId, from, ...(to === undefined ? {} : { to }), ...(anchor === undefined ? {} : { anchor }) }).catch(() => null),
     groupRelayReplies: (sessionId, preview) => call('group-relay-replies', { sessionId, preview }).catch(() => null),
+    resolvedViews: (sessionId, { keys = [], prefixes = [] } = {}) => call('resolved-views', { sessionId, keys, prefixes }),
     earlier: (sessionId, cursor, deliverables = false) => call('earlier', { sessionId, cursor: cursor ?? null, ...(deliverables ? { deliverables: true } : {}) }),
     // Hours come back in this browser's time zone, so days start at local midnight.
     usage: (options) => call('usage', {
@@ -904,7 +909,10 @@ export function createUpdateController({
 }) {
   const mergeUpdate = (value) => {
     if (!value || typeof value !== 'object') return
-    update.set(previous => ({ ...previous, ...value, app: previous.app, ownApp: previous.ownApp }))
+    update.set((previous) => {
+      const { action: _action, targetVersion: _targetVersion, ...rest } = previous
+      return { ...rest, ...value, app: previous.app, ownApp: previous.ownApp }
+    })
   }
   let wakeUpdate = () => {}
   let scheduleUpdate = () => {}
@@ -944,7 +952,11 @@ export function createUpdateController({
     let unsubscribeOwn = null
     const ownAppUpdates = getOwnAppUpdates()
     if (ownAppUpdates?.state && ownAppUpdates.subscribe) {
-      const takeOwn = (ownApp) => { if (!stopped && ownApp) update.set(previous => ({ ...previous, ownApp })) }
+      const hasRollback = typeof ownAppUpdates.listVersions === 'function' && typeof ownAppUpdates.rollback === 'function'
+      const takeOwn = (ownApp) => {
+        if (stopped || !ownApp) return
+        update.set(previous => ({ ...previous, ownApp, ownAppCanRollback: hasRollback }))
+      }
       void Promise.resolve(ownAppUpdates.state()).then(takeOwn, () => {})
       unsubscribeOwn = ownAppUpdates.subscribe(takeOwn)
     }
@@ -976,6 +988,13 @@ export function createUpdateController({
       mergeUpdate(value)
       wakeUpdate()
     },
+    listUpdateVersions: async (options) => await call('update-versions', { fresh: options?.fresh === true }),
+    rollbackUpdate: async (version) => {
+      const value = await call('update-rollback', { version })
+      mergeUpdate(value)
+      wakeUpdate()
+      return value
+    },
     installDshUpdate: async () => {
       const dsh = await call('dsh-update-install')
       update.set(previous => ({ ...previous, dsh }))
@@ -989,11 +1008,16 @@ export function createUpdateController({
       if (sameVersion(app?.version, verified)) await appUpdates.open?.()
     },
     checkOwnApp: async () => { await getOwnAppUpdates()?.check?.() },
-    installOwnApp: async () => { await getOwnAppUpdates()?.install?.() },
+    installOwnApp: async () => await getOwnAppUpdates()?.install?.(),
     openOwnApp: async () => { await getOwnAppUpdates()?.open?.() },
     downloadOwnApp: async () => { await getOwnAppUpdates()?.download?.() },
     setOwnAppAutoUpdate: async (enabled) => { await getOwnAppUpdates()?.setAutoUpdate?.(enabled === true) },
     setOwnAppUpdateChannel: async (channel) => { await getOwnAppUpdates()?.setChannel?.(channel) },
+    listOwnAppVersions: async (options) => (
+      await getOwnAppUpdates()?.listVersions?.({ fresh: options?.fresh === true })
+    ) ?? { supported: false, canInstall: false, versions: [] },
+    rollbackOwnApp: async (version) => await getOwnAppUpdates()?.rollback?.(version),
+    cancelOwnAppRollback: async () => await getOwnAppUpdates()?.cancelRollback?.(),
   }
 
   return { actions, start }
@@ -1239,7 +1263,7 @@ export function createBrowserController({
         await bridge.views.hold(botId, true)
         return result
       } : undefined,
-      // `answer` is a handoff card's { callId, outcome }; the panel's Give back sends none.
+      // `answer` is a handoff card's { callId, holdId, outcome }; the panel's Give back sends none.
       browserGiveBack: bridge.views ? async (botId, answer = {}) => {
         const result = await call('browser-give-back', { botId, ...answer })
         await bridge.views.hold(botId, false)

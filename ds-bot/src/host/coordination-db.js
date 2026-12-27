@@ -13,6 +13,7 @@ import { isSqliteBusyError } from './errors.js'
 import { homeLock, processStartDefault } from './home-lock.js'
 import { normalizeFailureCode } from './overload.js'
 import { terminalWorkResultText } from './work-result.js'
+import { WORKER_SCHEMA, workerJournal } from './worker-journal.js'
 
 export { isSqliteBusyError }
 
@@ -23,6 +24,7 @@ const DEFAULT_BUSY_RETRY_BASE_MS = 15
 const MAX_BUSY_RETRY_WAIT_MS = 100
 const SYNC_RETRY_EXTRA_BUDGET_MS = 250
 const BUSY_WARN_MIN_INTERVAL_MS = 5000
+const WAL_JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024
 
 function sleepSyncMs(ms) {
   const delay = Math.max(0, Math.trunc(ms))
@@ -468,6 +470,9 @@ CREATE INDEX IF NOT EXISTS idx_works_root ON works (root_work_id);
 CREATE INDEX IF NOT EXISTS idx_works_active_status
   ON works (status, updated_at DESC, work_id ASC)
   WHERE status NOT IN ('done', 'failed', 'stopped');
+CREATE INDEX IF NOT EXISTS idx_works_api_run
+  ON works (updated_at DESC, work_id ASC)
+  WHERE api_run_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS calls (
   call_id TEXT PRIMARY KEY,
@@ -540,6 +545,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_work_dedup
 CREATE INDEX IF NOT EXISTS idx_inbox_unread
   ON inbox (work_id, seq)
   WHERE read_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_inbox_idempotency
+  ON inbox (work_id, dsh_idempotency_key)
+  WHERE dsh_idempotency_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS waits (
   wait_id TEXT PRIMARY KEY,
@@ -600,8 +608,14 @@ CREATE INDEX IF NOT EXISTS idx_works_active_status
 CREATE INDEX IF NOT EXISTS idx_calls_open_status
   ON calls (status, created_at ASC)
   WHERE status = 'open';
+CREATE INDEX IF NOT EXISTS idx_inbox_idempotency
+  ON inbox (work_id, dsh_idempotency_key)
+  WHERE dsh_idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_works_api_run
+  ON works (updated_at DESC, work_id ASC)
+  WHERE api_run_id IS NOT NULL;
 `
-const HAS_ACTIVE_STATUS_INDEXES_SQL = "SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'index' AND name IN ('idx_works_active_status', 'idx_calls_open_status')"
+const HAS_ACTIVE_STATUS_INDEXES_SQL = "SELECT COUNT(*) AS n FROM sqlite_schema WHERE type = 'index' AND name IN ('idx_works_active_status', 'idx_calls_open_status', 'idx_inbox_idempotency', 'idx_works_api_run')"
 
 export function openCoordinationDb({
   path: explicitPath,
@@ -1069,6 +1083,7 @@ export function openCoordinationDb({
         if (!inMemory) {
           if (targetJournalMode === 'WAL') {
             execWithBusyRetry(conn, () => conn.exec('PRAGMA journal_mode = WAL'), { label: 'PRAGMA journal_mode = WAL' })
+            conn.exec(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT}`)
           }
           conn.exec('PRAGMA synchronous = FULL')
         }
@@ -1113,9 +1128,13 @@ export function openCoordinationDb({
         if (!conn.prepare(HAS_EXTERNAL_GROUP_INVITES_SQL).get()) {
           schemaTransaction(() => conn.exec(EXTERNAL_GROUP_INVITES_SQL))
         }
+        if (!conn.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='workers_history'").get()) {
+          schemaTransaction(() => conn.exec(WORKER_SCHEMA))
+        }
         // Additive partial indexes for already-initialized v4 databases so periodic
-        // reconciliation stays proportional to active rows without bumping SCHEMA_VERSION.
-        if ((conn.prepare(HAS_ACTIVE_STATUS_INDEXES_SQL).get()?.n ?? 0) < 2) {
+        // reconciliation, inbox idempotency lookups, and API run queries stay indexed
+        // without bumping SCHEMA_VERSION.
+        if ((conn.prepare(HAS_ACTIVE_STATUS_INDEXES_SQL).get()?.n ?? 0) < 4) {
           schemaTransaction(() => conn.exec(ACTIVE_STATUS_INDEXES_SQL))
         }
         if (!inMemory && targetJournalMode === 'DELETE') {
@@ -1206,18 +1225,22 @@ export function openCoordinationDb({
   const hasInboxArchived = db.prepare('PRAGMA table_info(inbox)').all().some(col => col.name === 'archived')
   let closed = false
   let txDepth = 0
-  const MAX_PREPARED_CACHE = 128
+  const MAX_PREPARED_CACHE = 256
   const preparedCache = new Map()
   const prepareCached = (sql) => {
     let cached = preparedCache.get(sql)
-    if (cached === undefined) {
-      cached = db.prepare(sql)
-      if (preparedCache.size >= MAX_PREPARED_CACHE) {
-        const oldest = preparedCache.keys().next().value
-        if (oldest !== undefined) preparedCache.delete(oldest)
-      }
+    if (cached !== undefined) {
+      // Refresh LRU recency so frequently executed statements are never evicted by FIFO.
+      preparedCache.delete(sql)
       preparedCache.set(sql, cached)
+      return cached
     }
+    cached = db.prepare(sql)
+    if (preparedCache.size >= MAX_PREPARED_CACHE) {
+      const oldest = preparedCache.keys().next().value
+      if (oldest !== undefined) preparedCache.delete(oldest)
+    }
+    preparedCache.set(sql, cached)
     return cached
   }
 
@@ -1324,13 +1347,13 @@ export function openCoordinationDb({
       "SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND dsh_idempotency_key = ? AND kind <> 'note'",
     ),
     ackInboxByIdempotencyKey: db.prepare(
-      "UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ? AND kind <> 'note'",
+      "UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ? AND read_at IS NULL AND kind <> 'note'",
     ),
     countInboxByIdempotencyKeyForSession: db.prepare(
       `SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND dsh_idempotency_key = ? AND ${IS_SCOPED_NOTE_SQL} AND json_extract(payload_json, '$.targetSessionId') = ?`,
     ),
     ackInboxByIdempotencyKeyForSession: db.prepare(
-      `UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ? AND ${IS_SCOPED_NOTE_SQL} AND json_extract(payload_json, '$.targetSessionId') = ?`,
+      `UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND dsh_idempotency_key = ? AND read_at IS NULL AND ${IS_SCOPED_NOTE_SQL} AND json_extract(payload_json, '$.targetSessionId') = ?`,
     ),
     minUnreadScopedNoteSeq: db.prepare(
       `SELECT MIN(seq) AS min_seq FROM inbox WHERE work_id = ? AND read_at IS NULL AND ${IS_SCOPED_NOTE_SQL}`,
@@ -1388,9 +1411,9 @@ export function openCoordinationDb({
     // Session-scoped notes carry `payload.targetSessionId` in a shared container
     // (such as `fg:<botId>`) and are acknowledged individually via `ackInboxSeq`
     // when their target session commits `user/message`.
-    ackInbox: db.prepare(`UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ? AND ${IS_UNSCOPED_ROW_SQL}`),
-    ackInboxWaking: db.prepare("UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ? AND kind <> 'note'"),
-    ackInboxExact: db.prepare('UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq = ?'),
+    ackInbox: db.prepare(`UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ? AND read_at IS NULL AND ${IS_UNSCOPED_ROW_SQL}`),
+    ackInboxWaking: db.prepare("UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq <= ? AND read_at IS NULL AND kind <> 'note'"),
+    ackInboxExact: db.prepare('UPDATE inbox SET read_at = COALESCE(read_at, ?) WHERE work_id = ? AND seq = ? AND read_at IS NULL'),
     bumpRevision: db.prepare('UPDATE works SET revision = revision + 1, updated_at = ? WHERE work_id = ?'),
     upsertReady: db.prepare(`
       INSERT INTO ready (work_id, bot_id, priority, priority_rank, reason, enqueued_at, updated_at)
@@ -1685,7 +1708,7 @@ export function openCoordinationDb({
     if (!workRow || TERMINAL_WORK_STATUSES.has(workRow.status)) return undefined
     if (workRow.status === 'waiting' || workRow.status === 'idle' || workRow.status === 'queued') {
       if (workRow.status !== 'queued') {
-        db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, workRow.work_id)
+        prepareCached("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, workRow.work_id)
       }
       const refreshed = stmt.getWork.get(workRow.work_id)
       enqueueReadyInternal(refreshed, priority ?? (refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority), reason, ts)
@@ -1841,7 +1864,7 @@ export function openCoordinationDb({
       const address = logicalAddress ?? `foreground:${botId}`
       const terminalExisting = stmt.getWork.get(id)
       if (terminalExisting) {
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET status = 'idle',
               session_id = COALESCE(?, session_id),
@@ -2002,7 +2025,7 @@ export function openCoordinationDb({
     if (!meta || meta.pendingSessionBind !== true) return
     const next = { ...meta }
     delete next.pendingSessionBind
-    db.prepare('UPDATE works SET meta_json = ?, updated_at = ? WHERE work_id = ?')
+    prepareCached('UPDATE works SET meta_json = ?, updated_at = ? WHERE work_id = ?')
       .run(Object.keys(next).length > 0 ? toJson(next) : null, ts, existing.work_id)
   }
 
@@ -2024,7 +2047,7 @@ export function openCoordinationDb({
         clearPendingSessionBindMeta(existing, ts)
       }
       if (enqueue && (existing.status === 'idle' || existing.status === 'waiting')) {
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET status = 'queued',
               claim_token = NULL,
@@ -2049,7 +2072,7 @@ export function openCoordinationDb({
       if (!existing) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
       const current = fromJson(existing.api_meta_json) ?? {}
       const next = typeof patch === 'function' ? patch(current) : { ...current, ...patch }
-      db.prepare('UPDATE works SET api_meta_json = ?, updated_at = ? WHERE work_id = ?').run(toJson(next), now(), workId)
+      prepareCached('UPDATE works SET api_meta_json = ?, updated_at = ? WHERE work_id = ?').run(toJson(next), now(), workId)
       return mapWork(stmt.getWork.get(workId))
     })
   }
@@ -2057,7 +2080,7 @@ export function openCoordinationDb({
   function clearApiIdempotencyKey(workId) {
     nonEmptyString(workId, 'workId')
     return transaction(() => {
-      db.prepare('UPDATE works SET api_idempotency_key = NULL, updated_at = ? WHERE work_id = ?').run(now(), workId)
+      prepareCached('UPDATE works SET api_idempotency_key = NULL, updated_at = ? WHERE work_id = ?').run(now(), workId)
     })
   }
 
@@ -2068,7 +2091,7 @@ export function openCoordinationDb({
       if (!existing) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
       const current = fromJson(existing.meta_json) ?? {}
       const next = typeof patch === 'function' ? patch(current) : { ...current, ...patch }
-      db.prepare('UPDATE works SET meta_json = ?, updated_at = ? WHERE work_id = ?').run(toJson(next), now(), workId)
+      prepareCached('UPDATE works SET meta_json = ?, updated_at = ? WHERE work_id = ?').run(toJson(next), now(), workId)
       return mapWork(stmt.getWork.get(workId))
     })
   }
@@ -2216,7 +2239,7 @@ export function openCoordinationDb({
           else readyPriority = refreshed.priority
         }
         if (refreshed.status !== 'queued') {
-          db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, workId)
+          prepareCached("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, workId)
         }
         enqueueReadyInternal(refreshed, readyPriority, kind, ts)
         readyEnqueued = true
@@ -2378,7 +2401,7 @@ export function openCoordinationDb({
 
       if (child.parent_work_id === null) {
         const nextRoot = parent.kind === 'foreground' ? childWorkId : parent.root_work_id
-        db.prepare('UPDATE works SET parent_work_id = ?, root_work_id = ?, updated_at = ? WHERE work_id = ?')
+        prepareCached('UPDATE works SET parent_work_id = ?, root_work_id = ?, updated_at = ? WHERE work_id = ?')
           .run(parentWorkId, nextRoot, ts, childWorkId)
       }
 
@@ -2550,12 +2573,12 @@ export function openCoordinationDb({
       if (workRow && (workRow.status === 'waiting' || workRow.status === 'idle' || workRow.status === 'queued' || canWakeNullClaimRunning)) {
         if (wake === false) {
           if (allRequiredCleared && workRow.status === 'waiting') {
-            db.prepare("UPDATE works SET status = 'idle', updated_at = ? WHERE work_id = ?").run(ts, workRow.work_id)
+            prepareCached("UPDATE works SET status = 'idle', updated_at = ? WHERE work_id = ?").run(ts, workRow.work_id)
           }
         } else if ((workRow.kind === 'foreground' && inboxMessage !== undefined) || allRequiredCleared || allBlockingCleared) {
           if (canWakeNullClaimRunning) {
             const nextMetaJson = withoutRequeuedClaimMeta(workRow.meta_json)
-            db.prepare(`
+            prepareCached(`
               UPDATE works
               SET status = 'queued',
                   claim_owner = NULL,
@@ -2701,7 +2724,7 @@ export function openCoordinationDb({
         // so `inflightRequestsOf` never misclassifies finished rows as in-flight. NULL on
         // rows claimed before this column existed.
         const nextMetaJson = withClaimBatchMeta(work.meta_json, preReadRequestSeqs)
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET status = 'running',
               claim_token = ?,
@@ -2792,7 +2815,7 @@ export function openCoordinationDb({
       if (work.status !== 'idle' && work.status !== 'waiting' && work.status !== 'queued') {
         return { claimed: false, reason: 'work_unavailable', status: work.status, work: mapWork(work) }
       }
-      const blockingWaits = db.prepare(`
+      const blockingWaits = prepareCached(`
         SELECT target_id FROM waits
         WHERE work_id = ? AND status = 'open' AND required = 1
       `).all(workId).filter(row => !ignoredWaits.has(row.target_id))
@@ -2824,7 +2847,7 @@ export function openCoordinationDb({
       }
       delete nextMeta.requeuedClaim
       delete nextMeta.claimedPriorReadSeqs
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET status = 'running',
             claim_token = ?,
@@ -2882,7 +2905,7 @@ export function openCoordinationDb({
         : `coord:${workId}:rev${work.revision}:seq${bound}:a${attempt}`)
       const ts = now()
       if (hasExactSeq) {
-        db.prepare(`
+        prepareCached(`
           UPDATE inbox
           SET dsh_idempotency_key = ?
           WHERE work_id = ? AND seq = ? AND read_at IS NULL
@@ -2898,7 +2921,7 @@ export function openCoordinationDb({
           consumesInbox: hasExactSeq || deliveryThroughSeq > 0,
         },
       }
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET delivery_attempt = ?,
             active_delivery_key = ?,
@@ -2957,13 +2980,13 @@ export function openCoordinationDb({
         ? prevActiveDelivery.exactSeq
         : null
       if (activeExactSeq !== null) {
-        db.prepare(`
+        prepareCached(`
           UPDATE inbox
           SET dsh_idempotency_key = ?
           WHERE work_id = ? AND seq = ? AND read_at IS NULL
         `).run(nextDeliveryKey, workId, activeExactSeq)
       } else if (typeof prevDeliveryKey === 'string' && prevDeliveryKey !== '') {
-        db.prepare(`
+        prepareCached(`
           UPDATE inbox
           SET dsh_idempotency_key = ?
           WHERE work_id = ? AND dsh_idempotency_key = ? AND read_at IS NULL
@@ -2982,7 +3005,7 @@ export function openCoordinationDb({
               consumesInbox: (work.claimed_inbox_seq ?? 0) > 0,
             },
       }
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET delivery_attempt = ?,
             active_delivery_key = ?,
@@ -3005,7 +3028,7 @@ export function openCoordinationDb({
     return transaction(() => {
       const work = stmt.getWork.get(workId)
       if (!work) throw new CoordinationError('coordination/not_found', `Work ${workId} not found`)
-      db.prepare('UPDATE works SET last_delivered_seq = MAX(last_delivered_seq, ?), updated_at = ? WHERE work_id = ?')
+      prepareCached('UPDATE works SET last_delivered_seq = MAX(last_delivered_seq, ?), updated_at = ? WHERE work_id = ?')
         .run(Math.max(0, Math.trunc(throughSeq)), now(), workId)
       return mapWork(stmt.getWork.get(workId))
     })
@@ -3031,7 +3054,7 @@ export function openCoordinationDb({
       if (includeNotes === false) stmt.ackInboxWaking.run(ts, workId, bound)
       else stmt.ackInbox.run(ts, workId, bound)
       const consumedBound = capConsumedWatermark(workId, bound)
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET last_consumed_seq = MAX(last_consumed_seq, ?),
             last_delivered_seq = MAX(last_delivered_seq, ?),
@@ -3057,7 +3080,7 @@ export function openCoordinationDb({
       const targetSeq = Math.max(0, Math.trunc(seq))
       stmt.ackInboxExact.run(ts, workId, targetSeq)
       const contiguous = stmt.contiguousConsumedSeq.get(workId, workId).contiguous_seq
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET last_consumed_seq = MAX(last_consumed_seq, ?),
             active_turn = COALESCE(?, active_turn),
@@ -3077,22 +3100,22 @@ export function openCoordinationDb({
       if (!work || work.status === 'running' || work.active_delivery_key !== null) return false
       const ts = now()
       const targetSeq = Math.max(0, Math.trunc(seq))
-      const updated = db.prepare(`
+      const updated = prepareCached(`
         UPDATE inbox
         SET read_at = ?, dedup_key = NULL, dsh_idempotency_key = NULL
         WHERE work_id = ? AND seq = ? AND read_at IS NULL
       `).run(ts, workId, targetSeq)
       if (updated.changes !== 1) return false
       const contiguous = stmt.contiguousConsumedSeq.get(workId, workId).contiguous_seq
-      const remainingWaking = db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND read_at IS NULL AND kind != 'note'")
+      const remainingWaking = prepareCached("SELECT COUNT(*) AS n FROM inbox WHERE work_id = ? AND read_at IS NULL AND kind != 'note'")
         .get(workId).n
       if (remainingWaking === 0 && work.status === 'queued') {
         const nextStatus = (stmt.countOpenRequiredWaits.get(workId).n > 0 || hasActiveDispatchedSessions(work)) ? 'waiting' : 'idle'
-        db.prepare('UPDATE works SET status = ?, last_consumed_seq = MAX(last_consumed_seq, ?), updated_at = ? WHERE work_id = ?')
+        prepareCached('UPDATE works SET status = ?, last_consumed_seq = MAX(last_consumed_seq, ?), updated_at = ? WHERE work_id = ?')
           .run(nextStatus, contiguous, ts, workId)
         stmt.deleteReady.run(workId)
       } else {
-        db.prepare('UPDATE works SET last_consumed_seq = MAX(last_consumed_seq, ?), updated_at = ? WHERE work_id = ?')
+        prepareCached('UPDATE works SET last_consumed_seq = MAX(last_consumed_seq, ?), updated_at = ? WHERE work_id = ?')
           .run(contiguous, ts, workId)
       }
       return true
@@ -3109,7 +3132,7 @@ export function openCoordinationDb({
         throw new CoordinationError('coordination/claim_mismatch', `Claim token mismatch on work ${workId}`)
       }
       const ts = now()
-      db.prepare('UPDATE works SET active_turn = ?, updated_at = ? WHERE work_id = ?')
+      prepareCached('UPDATE works SET active_turn = ?, updated_at = ? WHERE work_id = ?')
         .run(toSql(turn), ts, workId)
       return mapWork(stmt.getWork.get(workId))
     })
@@ -3150,7 +3173,7 @@ export function openCoordinationDb({
       // row's own `dsh_idempotency_key`, never sweeping earlier unread `result`/`answer`/`note` rows.
       const batchThroughSeq = Number.isInteger(throughSeq) ? Math.max(0, Math.trunc(throughSeq)) : 0
       if (batchThroughSeq > 0) {
-        db.prepare(`
+        prepareCached(`
           UPDATE inbox
           SET dsh_idempotency_key = COALESCE(dsh_idempotency_key, ?)
           WHERE work_id = ? AND seq <= ? AND read_at IS NULL AND kind <> 'note'
@@ -3165,7 +3188,7 @@ export function openCoordinationDb({
           consumesInbox: batchThroughSeq > 0,
         },
       }
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET status = ?,
             session_id = ?,
@@ -3191,7 +3214,7 @@ export function openCoordinationDb({
       if (work.status !== 'running' && work.status !== 'queued' && work.status !== 'idle') return mapWork(work)
       const ts = now()
       stmt.deleteReady.run(workId)
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET status = 'waiting',
             claim_token = NULL,
@@ -3238,7 +3261,7 @@ export function openCoordinationDb({
       }
       const ts = now()
       if (work.status === 'paused' || work.status === 'needs_verification') {
-        db.prepare('UPDATE works SET claim_token = NULL, claim_owner = NULL, claimed_at = NULL, active_delivery_key = NULL, active_turn = NULL, updated_at = ? WHERE work_id = ?')
+        prepareCached('UPDATE works SET claim_token = NULL, claim_owner = NULL, claimed_at = NULL, active_delivery_key = NULL, active_turn = NULL, updated_at = ? WHERE work_id = ?')
           .run(ts, workId)
         return { action: 'keep_paused', work: mapWork(stmt.getWork.get(workId)) }
       }
@@ -3318,7 +3341,7 @@ export function openCoordinationDb({
 
       if (status === 'running' || status === 'queued') {
         const nextConsumed = consumed ? consumeDelivered() : work.last_consumed_seq
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET active_turn = COALESCE(?, active_turn),
               last_consumed_seq = MAX(last_consumed_seq, ?),
@@ -3329,7 +3352,7 @@ export function openCoordinationDb({
       }
 
       if (status === 'not_found' && deliveryStatus.truncated === true) {
-        db.prepare('UPDATE works SET active_delivery_key = NULL, active_turn = NULL WHERE work_id = ?').run(workId)
+        prepareCached('UPDATE works SET active_delivery_key = NULL, active_turn = NULL WHERE work_id = ?').run(workId)
         const paused = pauseWork(workId, {
           status: 'needs_verification',
           reason: 'delivery_history_truncated',
@@ -3342,7 +3365,7 @@ export function openCoordinationDb({
 
       if (status === 'not_found' || (status === 'aborted' && !consumed)) {
         const nextMetaJson = withRequeuedClaimMeta(work)
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET status = 'queued',
               claim_token = NULL,
@@ -3361,9 +3384,9 @@ export function openCoordinationDb({
 
       if (status === 'aborted' && consumed) {
         const ackBound = consumeDelivered()
-        db.prepare('UPDATE works SET last_consumed_seq = MAX(last_consumed_seq, ?) WHERE work_id = ?').run(ackBound, workId)
+        prepareCached('UPDATE works SET last_consumed_seq = MAX(last_consumed_seq, ?) WHERE work_id = ?').run(ackBound, workId)
         if (interruptedTools.length > 0) {
-          db.prepare('UPDATE works SET active_delivery_key = NULL, active_turn = NULL WHERE work_id = ?').run(workId)
+          prepareCached('UPDATE works SET active_delivery_key = NULL, active_turn = NULL WHERE work_id = ?').run(workId)
           const paused = pauseWork(workId, {
             status: 'needs_verification',
             reason: 'interrupted_tools',
@@ -3377,7 +3400,7 @@ export function openCoordinationDb({
           return { action: 'needs_verification', work: paused.work }
         }
         const nextMetaJson = withRequeuedClaimMeta(work)
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET status = 'queued',
               claim_token = NULL,
@@ -3396,7 +3419,7 @@ export function openCoordinationDb({
 
       if (status === 'completed') {
         const ackBound = consumeDelivered()
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET last_consumed_seq = MAX(last_consumed_seq, ?),
               active_delivery_key = NULL,
@@ -3417,7 +3440,7 @@ export function openCoordinationDb({
 
         if (deliveryStatus.yielded === true || work.kind === 'foreground' || openReqWaits > 0 || hasDispatched) {
           if (revisionChanged || unreadAfter) {
-            db.prepare(`
+            prepareCached(`
               UPDATE works
               SET status = 'queued',
                   claim_token = NULL,
@@ -3431,7 +3454,7 @@ export function openCoordinationDb({
             return { action: 'requeue', work: mapWork(stmt.getWork.get(workId)) }
           }
           const nextStatus = (openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle'
-          db.prepare(`
+          prepareCached(`
             UPDATE works
             SET status = ?,
                 claim_token = NULL,
@@ -3466,7 +3489,7 @@ export function openCoordinationDb({
       if (status === 'failed') {
         const failure = deliveryStatus.error ?? { code: 'turn/failed', message: 'Turn failed before host acknowledgement' }
         const ackBound = consumed ? consumeDelivered() : work.last_consumed_seq
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET last_consumed_seq = MAX(last_consumed_seq, ?),
               active_delivery_key = NULL,
@@ -3516,7 +3539,7 @@ export function openCoordinationDb({
               : stmt.hasUnreadInterruptingAfter.get(workId, ackBound))
           : stmt.hasUnreadWakingAfter.get(workId, ackBound)
         const nextStatus = unreadAfter ? 'queued' : ((openReqWaits > 0 || hasDispatched) ? 'waiting' : 'idle')
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET status = ?,
               claim_token = NULL,
@@ -3604,7 +3627,7 @@ export function openCoordinationDb({
       if ((hasRequeuedClaim || respectConflictOnHold) && (revisionChanged || unreadWaking) && nextStatus !== 'needs_verification') {
         const latestWakingSeq = stmt.maxWakingInboxSeq.get(workId).max_seq
         if (!hasRequeuedClaim && releaseOnConflict && work.status === 'running') {
-          db.prepare(`
+          prepareCached(`
             UPDATE works
             SET status = 'queued',
                 claim_token = NULL,
@@ -3635,7 +3658,7 @@ export function openCoordinationDb({
         // after their own durable persistence checkpoint.
         stmt.ackInboxWaking.run(ts, workId, bound)
         const consumedBound = capConsumedWatermark(workId, bound)
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET last_consumed_seq = MAX(last_consumed_seq, ?),
               last_delivered_seq = MAX(last_delivered_seq, ?)
@@ -3646,7 +3669,7 @@ export function openCoordinationDb({
       if (!hasRequeuedClaim && (revisionChanged || unreadWaking) && nextStatus !== 'paused' && nextStatus !== 'needs_verification') {
         const latestWakingSeq = stmt.maxWakingInboxSeq.get(workId).max_seq
         if (releaseOnConflict) {
-          db.prepare(`
+          prepareCached(`
             UPDATE works
             SET status = 'queued',
                 claim_token = NULL,
@@ -3686,7 +3709,7 @@ export function openCoordinationDb({
           })()
         : work.meta_json
 
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET status = ?,
             claim_token = NULL,
@@ -3888,7 +3911,7 @@ export function openCoordinationDb({
         if (revisionChanged || unreadWaking) {
           const latestWakingSeq = stmt.maxWakingInboxSeq.get(workId).max_seq
           if (releaseOnConflict && work.status === 'running') {
-            db.prepare(`
+            prepareCached(`
               UPDATE works
               SET status = 'queued',
                   claim_token = NULL,
@@ -3925,7 +3948,7 @@ export function openCoordinationDb({
         // session-level replay until their own durable persistence checkpoint succeeds.
         stmt.ackInboxWaking.run(ts, workId, bound)
         const consumedBound = capConsumedWatermark(workId, bound)
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET last_consumed_seq = MAX(last_consumed_seq, ?),
               last_delivered_seq = MAX(last_delivered_seq, ?)
@@ -3933,7 +3956,7 @@ export function openCoordinationDb({
         `).run(consumedBound, bound, workId)
       }
 
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET status = ?,
             claim_token = NULL,
@@ -3956,7 +3979,7 @@ export function openCoordinationDb({
         delete cleanedMeta.activeDelivery
         delete cleanedMeta.requeuedClaim
         delete cleanedMeta.dispatchedSessions
-        db.prepare('UPDATE works SET meta_json = ? WHERE work_id = ?').run(toJson(cleanedMeta), workId)
+        prepareCached('UPDATE works SET meta_json = ? WHERE work_id = ?').run(toJson(cleanedMeta), workId)
       }
       stmt.deleteReady.run(workId)
       stmt.cancelWorkOpenWaits.run(ts, ts, workId)
@@ -4427,7 +4450,7 @@ export function openCoordinationDb({
         : [work]
       const ts = now()
       const pausedWorkIds = []
-      const updateStmt = db.prepare(`
+      const updateStmt = prepareCached(`
         UPDATE works
         SET status = ?,
             claim_token = NULL,
@@ -4486,7 +4509,7 @@ export function openCoordinationDb({
       const ts = now()
       const resumedWorkIds = []
       const queuedWorkIds = []
-      const clearPause = db.prepare(`
+      const clearPause = prepareCached(`
         UPDATE works
         SET status = 'waiting',
             claim_token = NULL,
@@ -4503,7 +4526,7 @@ export function openCoordinationDb({
             updated_at = ?
         WHERE work_id = ?
       `)
-      const markQueued = db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?")
+      const markQueued = prepareCached("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?")
       // Pass 1: move all resumed targets out of paused/needs_verification first so
       // `blockingRequiredWaitsFor` sees concurrently resumed children as live again.
       for (const target of targets) {
@@ -4528,7 +4551,7 @@ export function openCoordinationDb({
         }
       }
       if (resetProgress && resumeChain) {
-        db.prepare('UPDATE works SET stagnation_count = 0, stagnation_key = NULL, progress_signature = NULL, updated_at = ? WHERE root_work_id = ? OR work_id = ?')
+        prepareCached('UPDATE works SET stagnation_count = 0, stagnation_key = NULL, progress_signature = NULL, updated_at = ? WHERE root_work_id = ? OR work_id = ?')
           .run(ts, work.root_work_id, work.root_work_id)
       }
       return {
@@ -4576,24 +4599,18 @@ export function openCoordinationDb({
       const count = progressed ? 1 : (root.stagnation_count + 1)
       const ts = now()
 
-      db.prepare(`
+      const updateStagnationStmt = prepareCached(`
         UPDATE works
         SET stagnation_key = ?,
             progress_signature = ?,
             stagnation_count = ?,
             updated_at = ?
         WHERE work_id = ?
-      `).run(unresolvedKey, signature, count, ts, root.work_id)
+      `)
+      updateStagnationStmt.run(unresolvedKey, signature, count, ts, root.work_id)
 
       if (work.work_id !== root.work_id) {
-        db.prepare(`
-          UPDATE works
-          SET stagnation_key = ?,
-              progress_signature = ?,
-              stagnation_count = ?,
-              updated_at = ?
-          WHERE work_id = ?
-        `).run(unresolvedKey, signature, count, ts, work.work_id)
+        updateStagnationStmt.run(unresolvedKey, signature, count, ts, work.work_id)
       }
 
       const stagnant = !progressed && count >= limit
@@ -4657,7 +4674,7 @@ export function openCoordinationDb({
       clearPendingSessionBindMeta(work, ts)
       const currentForRequeue = stmt.getWork.get(workId)
       const nextMetaJson = withRequeuedClaimMeta(currentForRequeue)
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET status = 'queued',
             claim_token = NULL,
@@ -4702,7 +4719,7 @@ export function openCoordinationDb({
       clearPendingSessionBindMeta(work, ts)
       const current = stmt.getWork.get(workId)
       const nextMetaJson = withoutRequeuedClaimMeta(current.meta_json)
-      db.prepare(`
+      prepareCached(`
         UPDATE works
         SET status = 'queued',
             claim_token = NULL,
@@ -4759,12 +4776,12 @@ export function openCoordinationDb({
     }
     const unreadWaking = stmt.hasUnreadWakingAfter.get(work.work_id, 0)
     if (unreadWaking !== undefined || work.kind !== 'foreground') {
-      db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
+      prepareCached("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
       const refreshed = stmt.getWork.get(work.work_id)
       enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority, reason, ts)
       return { action: 'requeued', reason: unreadWaking !== undefined ? 'unread_inbox' : 'finish_unstarved', work: mapWork(refreshed) }
     }
-    db.prepare("UPDATE works SET status = 'idle', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
+    prepareCached("UPDATE works SET status = 'idle', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
     return { action: 'idled', reason: 'nothing_pending', work: mapWork(stmt.getWork.get(work.work_id)) }
   }
 
@@ -4783,21 +4800,17 @@ export function openCoordinationDb({
   // the repair for every starved waiter it finds instead of trusting that earlier repairs
   // always committed. One transaction covers the whole sweep, so the database is either
   // fully healed or untouched.
-  let hasIdleSweepCandidateStmt
   function hasRuntimeReconcileCandidates() {
-    if (hasIdleSweepCandidateStmt === undefined) {
-      // Uses indexed status/read_at lookups outside any write transaction; if none of
-      // these 4 predicates match, sweepStarvedWaitingWorks({ includeStrandedIdleChildren: false })
-      // is provably a no-op and avoids acquiring SQLite's BEGIN IMMEDIATE write lock while idle.
-      hasIdleSweepCandidateStmt = db.prepare(`
-        SELECT 1 WHERE
-          EXISTS (SELECT 1 FROM waits WHERE status = 'open')
-          OR EXISTS (SELECT 1 FROM calls WHERE status = 'open')
-          OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting') AND status NOT IN ('done', 'failed', 'stopped'))
-          OR EXISTS (SELECT 1 FROM inbox WHERE read_at IS NULL AND kind <> 'note')
-      `)
-    }
-    return hasIdleSweepCandidateStmt.get() !== undefined
+    // Uses indexed status/read_at lookups outside any write transaction; if none of
+    // these 4 predicates match, sweepStarvedWaitingWorks({ includeStrandedIdleChildren: false })
+    // is provably a no-op and avoids acquiring SQLite's BEGIN IMMEDIATE write lock while idle.
+    return prepareCached(`
+      SELECT 1 WHERE
+        EXISTS (SELECT 1 FROM waits WHERE status = 'open')
+        OR EXISTS (SELECT 1 FROM calls WHERE status = 'open')
+        OR EXISTS (SELECT 1 FROM works WHERE status IN ('queued', 'waiting') AND status NOT IN ('done', 'failed', 'stopped'))
+        OR EXISTS (SELECT 1 FROM inbox WHERE read_at IS NULL AND kind <> 'note')
+    `).get() !== undefined
   }
 
   function sweepStarvedWaitingWorks({ reason = 'startup_invariant_sweep', includeStrandedIdleChildren = true, busySessionIds, pendingSecretTargetIds } = {}) {
@@ -4846,7 +4859,7 @@ export function openCoordinationDb({
       // Runtime reconciliation has no card snapshot. A settled legacy name on one
       // Bot must not cancel a live card with the same name on another Bot.
       if (includeStrandedIdleChildren || pendingSecrets !== null) {
-        cancelledWaits += db.prepare(`
+        cancelledWaits += prepareCached(`
           UPDATE waits
           SET status = 'cancelled', resolution_json = json_object('reason', 'orphaned_secret_request'),
               updated_at = ?, resolved_at = ?
@@ -4863,7 +4876,7 @@ export function openCoordinationDb({
       const results = []
       if (includeStrandedIdleChildren) {
         // Clear any leftover `pendingSessionBind` reservations from a crashed process on boot.
-        const stalePendingBinds = db.prepare(`
+        const stalePendingBinds = prepareCached(`
           SELECT w.* FROM works w
           WHERE w.status NOT IN ('done', 'failed', 'stopped')
             AND json_extract(w.meta_json, '$.pendingSessionBind') = 1
@@ -4881,7 +4894,7 @@ export function openCoordinationDb({
       const legacyMigratedIdleClause = includeStrandedIdleChildren
         ? "OR json_extract(w.meta_json, '$.migratedFrom') IN ('state.works', 'bot.tasks')"
         : ''
-      const strandedChildren = db.prepare(`
+      const strandedChildren = prepareCached(`
         SELECT w.* FROM works w
         WHERE w.status = 'idle'
           AND w.status NOT IN ('done', 'failed', 'stopped')
@@ -4923,7 +4936,7 @@ export function openCoordinationDb({
         if (busySessions !== undefined && child.session_id && busySessions.has(child.session_id)) continue
         const current = stmt.getWork.get(child.work_id)
         if (!current || current.status !== 'idle') continue
-        const openChildCall = db.prepare("SELECT 1 FROM calls WHERE parent_work_id = ? AND status = 'open' LIMIT 1").get(child.work_id)
+        const openChildCall = prepareCached("SELECT 1 FROM calls WHERE parent_work_id = ? AND status = 'open' LIMIT 1").get(child.work_id)
         if (openChildCall !== undefined) continue
         const summary = 'Work was stranded idle with no pending input.'
         const settled = settleWork({
@@ -4956,7 +4969,7 @@ export function openCoordinationDb({
       // Restore missing `ready` rows for non-group scheduler works marked `queued`.
       // Exclude `/v1` API tracking rows (`api_run_id IS NOT NULL`), `request_dedup` rows,
       // and live works awaiting async session binding (`pendingSessionBind`).
-      const missingReady = db.prepare(`
+      const missingReady = prepareCached(`
         SELECT w.* FROM works w
         WHERE w.status = 'queued'
           AND w.status NOT IN ('done', 'failed', 'stopped')
@@ -4974,7 +4987,7 @@ export function openCoordinationDb({
       // Unstarve non-group scheduler works left in `waiting` with zero open required waits,
       // skipping works whose session currently has active DSH background jobs, subagents, or
       // approvals (`busySessionIds`) so live runtime reconciliation never spins them.
-      const starved = db.prepare(`
+      const starved = prepareCached(`
         SELECT w.* FROM works w
         WHERE w.status = 'waiting'
           AND w.status NOT IN ('done', 'failed', 'stopped')
@@ -5004,7 +5017,7 @@ export function openCoordinationDb({
       // Exclude `/v1` API tracking rows (`api_run_id IS NOT NULL`, whose initial request is
       // persisted with `wake: false`), `request_dedup` rows, rows with an active delivery key,
       // and live works reserved for async session binding (`pendingSessionBind`).
-      const unblockedUnread = db.prepare(`
+      const unblockedUnread = prepareCached(`
         SELECT w.* FROM works w
         WHERE w.status IN ('idle', 'waiting')
           AND w.status NOT IN ('done', 'failed', 'stopped')
@@ -5030,7 +5043,7 @@ export function openCoordinationDb({
       `).all()
       for (const work of unblockedUnread) {
         if (blockingRequiredWaitsFor(work) > 0) continue
-        db.prepare("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
+        prepareCached("UPDATE works SET status = 'queued', updated_at = ? WHERE work_id = ?").run(ts, work.work_id)
         const refreshed = stmt.getWork.get(work.work_id)
         enqueueReadyInternal(refreshed, refreshed.kind === 'foreground' ? 'foreground' : refreshed.priority, reason, ts)
         results.push({ workId: work.work_id, action: 'requeued', reason: 'held_wait_unblocked', work: mapWork(refreshed) })
@@ -5239,9 +5252,9 @@ export function openCoordinationDb({
         const existingCallMeta = existingCall ? fromJson(existingCall.meta_json) : null
         if (existingCall && existingCall.status === 'open' && existingCallMeta?.migratedFrom === 'state.works') {
           const healTs = now()
-          db.prepare("UPDATE calls SET status = 'stopped', delivery_status = 'archived', updated_at = ?, settled_at = COALESCE(settled_at, ?) WHERE call_id = ? AND status = 'open'")
+          prepareCached("UPDATE calls SET status = 'stopped', delivery_status = 'archived', updated_at = ?, settled_at = COALESCE(settled_at, ?) WHERE call_id = ? AND status = 'open'")
             .run(healTs, healTs, legacyCallId)
-          db.prepare("UPDATE waits SET status = 'cancelled', resolution_json = json_object('reason', 'legacy_parent_terminal', 'targetId', target_id, 'targetWorkId', target_work_id), updated_at = ?, resolved_at = ? WHERE status = 'open' AND (wait_id = ? OR (kind = 'call' AND target_id = ?))")
+          prepareCached("UPDATE waits SET status = 'cancelled', resolution_json = json_object('reason', 'legacy_parent_terminal', 'targetId', target_id, 'targetWorkId', target_work_id), updated_at = ?, resolved_at = ? WHERE status = 'open' AND (wait_id = ? OR (kind = 'call' AND target_id = ?))")
             .run(healTs, healTs, `wt_legacy_call_${legacyId}`, legacyCallId)
           const callerRow = stmt.getWork.get(existingCall.parent_work_id)
           if (callerRow && callerRow.status === 'waiting') {
@@ -5252,7 +5265,7 @@ export function openCoordinationDb({
         const askMeta = askWait ? fromJson(askWait.meta_json) : null
         if (askWait && askWait.status === 'open' && askMeta?.migratedFrom === 'state.works') {
           const healTs = now()
-          db.prepare("UPDATE waits SET status = 'cancelled', resolution_json = json_object('reason', 'legacy_parent_terminal', 'targetWorkId', target_work_id), updated_at = ?, resolved_at = ? WHERE wait_id = ? AND status = 'open'")
+          prepareCached("UPDATE waits SET status = 'cancelled', resolution_json = json_object('reason', 'legacy_parent_terminal', 'targetWorkId', target_work_id), updated_at = ?, resolved_at = ? WHERE wait_id = ? AND status = 'open'")
             .run(healTs, healTs, askWait.wait_id)
         }
         const childRow = stmt.getWork.get(childWorkId)
@@ -5344,12 +5357,12 @@ export function openCoordinationDb({
         if (!orphan || TERMINAL_WORK_STATUSES.has(orphan.status)) continue
         const orphanMeta = fromJson(orphan.meta_json)
         if (!newlyCreatedLegacyHandoffs.has(orphanWorkId) && orphanMeta?.migratedFrom !== 'state.works') continue
-        const hasOpenIncoming = db.prepare("SELECT 1 FROM calls WHERE child_work_id = ? AND status = 'open' LIMIT 1").get(orphanWorkId)
+        const hasOpenIncoming = prepareCached("SELECT 1 FROM calls WHERE child_work_id = ? AND status = 'open' LIMIT 1").get(orphanWorkId)
         if (hasOpenIncoming !== undefined) continue
         const outgoingChildren = stmt.openCallsForParent.all(orphanWorkId).map(c => c.child_work_id)
         stopWork(orphanWorkId, { reason: 'legacy_parent_terminal', cascadeChildren: false, notifyParents: false })
         for (const nextChildId of outgoingChildren) {
-          db.prepare("UPDATE calls SET status = 'stopped', delivery_status = 'archived', updated_at = ?, settled_at = COALESCE(settled_at, ?) WHERE parent_work_id = ? AND child_work_id = ? AND status = 'open'")
+          prepareCached("UPDATE calls SET status = 'stopped', delivery_status = 'archived', updated_at = ?, settled_at = COALESCE(settled_at, ?) WHERE parent_work_id = ? AND child_work_id = ? AND status = 'open'")
             .run(orphanTs, orphanTs, orphanWorkId, nextChildId)
           const nextChild = stmt.getWork.get(nextChildId)
           const nextChildMeta = nextChild ? fromJson(nextChild.meta_json) : null
@@ -5500,8 +5513,8 @@ export function openCoordinationDb({
       }
 
       const secretReqs = legacyState?.secretRequests && typeof legacyState.secretRequests === 'object' ? legacyState.secretRequests : {}
-      const existingSecretWaitByTargetStmt = db.prepare("SELECT 1 FROM waits WHERE kind = 'secret' AND target_id = ? LIMIT 1")
-      const existingSecretWaitByWorkTargetStmt = db.prepare("SELECT 1 FROM waits WHERE work_id = ? AND kind = 'secret' AND target_id = ? LIMIT 1")
+      const existingSecretWaitByTargetStmt = prepareCached("SELECT 1 FROM waits WHERE kind = 'secret' AND target_id = ? LIMIT 1")
+      const existingSecretWaitByWorkTargetStmt = prepareCached("SELECT 1 FROM waits WHERE work_id = ? AND kind = 'secret' AND target_id = ? LIMIT 1")
       for (const [botId, list] of Object.entries(secretReqs)) {
         for (const req of Array.isArray(list) ? list : []) {
           if (!req || req.status !== 'pending' || req.roomId !== undefined) continue
@@ -5572,7 +5585,7 @@ export function openCoordinationDb({
         }
         const ts = now()
         stmt.deleteReady.run(wId)
-        db.prepare(`
+        prepareCached(`
           UPDATE works
           SET status = 'running',
               active_delivery_key = ?,
@@ -5762,7 +5775,7 @@ export function openCoordinationDb({
         if (current?.sessionId === sessionId && current.turn >= turn) return
         meta.directTurn = { sessionId, turn }
       }
-      db.prepare('UPDATE works SET meta_json = ? WHERE work_id = ?').run(toJson(meta), row.work_id)
+      prepareCached('UPDATE works SET meta_json = ? WHERE work_id = ?').run(toJson(meta), row.work_id)
     })
   }
   function getWorkBySessionId(sessionId) {
@@ -5870,6 +5883,36 @@ export function openCoordinationDb({
     const sql = `SELECT * FROM works${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, work_id ASC${bounded ? ' LIMIT ?' : ''}`
     if (bounded) args.push(limit)
     return prepareCached(sql).all(...args).map(mapWork)
+  }
+  function listApiRunWorks({ activeOnly = false, limit = 1_000 } = {}) {
+    ensureOpen()
+    const where = ['api_run_id IS NOT NULL']
+    const args = []
+    if (activeOnly) where.push("status NOT IN ('done', 'failed', 'stopped')")
+    const bounded = typeof limit === 'number' && Number.isFinite(limit)
+    const sql = `SELECT * FROM works WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, work_id ASC${bounded ? ' LIMIT ?' : ''}`
+    if (bounded) args.push(limit)
+    return prepareCached(sql).all(...args).map(mapWork)
+  }
+  function findWorkByTaskId(taskId, { linkedApiRunId } = {}) {
+    ensureOpen()
+    const hasTaskId = typeof taskId === 'string' && taskId !== ''
+    const hasLinkedApiRunId = typeof linkedApiRunId === 'string' && linkedApiRunId !== ''
+    if (!hasTaskId && !hasLinkedApiRunId) return undefined
+    const clauses = []
+    const args = []
+    if (hasLinkedApiRunId) {
+      clauses.push("json_extract(meta_json, '$.apiRunId') = ?")
+      args.push(linkedApiRunId)
+    }
+    if (hasTaskId) {
+      clauses.push('work_id = ?')
+      args.push(`task:${taskId}`)
+      clauses.push("json_extract(meta_json, '$.taskId') = ?")
+      args.push(taskId)
+    }
+    const sql = `SELECT * FROM works WHERE +api_run_id IS NULL AND (${clauses.join(' OR ')}) ORDER BY updated_at DESC, work_id ASC LIMIT 1`
+    return mapWork(prepareCached(sql).get(...args))
   }
   function getCall(callId) {
     ensureOpen()
@@ -6038,7 +6081,7 @@ export function openCoordinationDb({
       .map(String)
     const orderSql = 'ORDER BY created_at DESC, rowid DESC'
     if (typeof cardId === 'string' && cardId !== '') {
-      const exactRows = db.prepare(`
+      const exactRows = prepareCached(`
         SELECT * FROM waits
         WHERE kind = 'user_question'
           AND (
@@ -6068,7 +6111,7 @@ export function openCoordinationDb({
       if (exact.length > 0) return exact
     }
     if (exactCardOnly || typeof callId !== 'string' || callId === '') return []
-    const legacyRows = db.prepare(`
+    const legacyRows = prepareCached(`
       SELECT * FROM waits
       WHERE kind = 'user_question'
         AND (target_id IN (?, ?) OR json_extract(meta_json, '$.callId') = ?)
@@ -6080,7 +6123,7 @@ export function openCoordinationDb({
       .filter(wait => cardIdsOf(wait.meta).length === 0)
   }
   function replaceInboxDeliveryKey(workId, seq, previousKey, idempotencyKey) {
-    return transaction(() => db.prepare(`
+    return transaction(() => prepareCached(`
       UPDATE inbox SET dsh_idempotency_key = ?
       WHERE work_id = ? AND seq = ? AND dsh_idempotency_key IS ?
     `).run(idempotencyKey, workId, seq, previousKey ?? null).changes === 1)
@@ -6102,7 +6145,7 @@ export function openCoordinationDb({
   }
   function schemaVersion() {
     ensureOpen()
-    return db.prepare('PRAGMA user_version').get()?.user_version ?? 0
+    return prepareCached('PRAGMA user_version').get()?.user_version ?? 0
   }
   const totalChangesStmt = db.prepare('SELECT total_changes() AS n')
   const dataVersionStmt = db.prepare('PRAGMA data_version')
@@ -6117,6 +6160,26 @@ export function openCoordinationDb({
     if (closed) return
     closed = true
     preparedCache.clear()
+    if (!readonly && !inMemory && targetJournalMode === 'WAL' && db.isTransaction !== true) {
+      let fenced = false
+      try { assertWriteFence() } catch { fenced = true }
+      if (!fenced) {
+        let truncateAllowed = false
+        try {
+          db.exec('PRAGMA busy_timeout = 0')
+          truncateAllowed = true
+        } catch {}
+        let truncated = false
+        if (truncateAllowed) {
+          try {
+            truncated = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy === 0
+          } catch {}
+        }
+        if (!truncated) {
+          try { db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get() } catch {}
+        }
+      }
+    }
     db.close()
     workSettledListeners.clear()
   }
@@ -6129,6 +6192,7 @@ export function openCoordinationDb({
     assertWritable: ensureWritable,
     schemaVersion,
     transaction,
+    workers: workerJournal(db, transaction),
     close,
     onWorkSettled(listener) {
       if (typeof listener !== 'function') return () => {}
@@ -6177,6 +6241,8 @@ export function openCoordinationDb({
     getWorkByRef,
     getWorkByApiRunId,
     getWorkByApiIdempotencyKey,
+    listApiRunWorks,
+    findWorkByTaskId,
     getForegroundWork,
     noteForegroundTurn,
     getWorkBySessionId,
@@ -6268,8 +6334,13 @@ export function install(rt) {
         readonly: access.readonly,
         onWarn: rt.warn,
         onWorkSettled: payload => rt.emitWorkSettled?.(payload),
-        writeFence: !access.readonly && lease !== undefined && typeof assertLease === 'function'
-          ? () => assertLease(lease)
+        writeFence: !access.readonly
+          ? () => {
+              if (rt.readOnly?.() !== undefined) {
+                throw new CoordinationError('coordination/readonly', 'Coordination database host is read-only')
+              }
+              if (lease !== undefined && typeof assertLease === 'function') assertLease(lease)
+            }
           : undefined,
       })
       if (!access.readonly && (!recoveredInvites || !sameLease(recoveredInviteLease, lease))) {
