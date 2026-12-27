@@ -361,7 +361,7 @@ async function runAcpAskBackFoldScenario(t, { ptc = false, expectedToken = 'stag
   })
 
   // Delegate #W1 from Chief ('a') to Writer ('b').
-  await realDelegateWork.execute({ to: 'Writer', goal: `call-ask-back expect:${expectedToken}` }, { agent: fakeAgents.get('a') })
+  await realDelegateWork.execute({ to: 'Writer', goal: `call-ask-back expect:${expectedToken}`, deliver_to: 'me' }, { agent: fakeAgents.get('a') })
 
   await waitFor(() => askExecutions.length === 1, 5_000, 'worker ask_back execution')
   await waitForIdle(agentCtx, workerAgent)
@@ -453,7 +453,7 @@ test('ask_back callId/rootCallId persists across reload, clears per wait on re-a
   ctx1 = makeHostCtx(agents1.get)
   const rt1 = createRuntime(ctx1, { home })
   const tool1 = (name, args, sid, exec = {}) => rt1.teamTools.find(d => d.name === name).execute(args, { agent: { id: sid }, ...exec })
-  await tool1('delegate_work', { to: 'Writer', goal: 'Audit logs' }, 'a')
+  await tool1('delegate_work', { to: 'Writer', goal: 'Audit logs', deliver_to: 'me' }, 'a')
   const req = agents1.get('b').calls[0][1]
   emitHost(ctx1, agents1.get, 'b', 'turn/start', { turn: 1 })
   emitHost(ctx1, agents1.get, 'b', 'user/message', { content: req.content, source: req.source })
