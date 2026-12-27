@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { call } from './api.js'
 import { parseDescriptor } from './side-apps.js'
+import { mainViewSessionOf } from './text.js'
 
 // The opens worth claiming now: the window is in front, and each belongs to the
 // conversation in the main view (or the open panel's subject).
@@ -29,7 +30,7 @@ const WINDOW_CLAIMANT = `w-${Math.random().toString(36).slice(2)}-${Date.now().t
 
 export function SideAppOpens({ useRoster, useSessions, actions }) {
   const opens = useRoster(state => state.sideAppOpens ?? null)
-  const current = useSessions(list => Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)?.id ?? null)
+  const current = useSessions(list => mainViewSessionOf(list)?.id ?? null)
   const [visibleTick, setVisibleTick] = useState(0)
   const claimed = useRef(new Set())
   const retryTimers = useRef(new Map())

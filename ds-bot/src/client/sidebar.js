@@ -1,12 +1,12 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { memo } from './memo.js'
+import { memo, useRosterPick } from './memo.js'
 import { FishLogo } from './dsh-primitives.js'
 import { inkFill } from '../shared/inks.js'
 import { isMainOf, sectionCollapsed } from './sources.js'
-import { currentPart, previewOf, relativeShort } from './text.js'
+import { currentPart, mainViewSessionOf, previewOf, relativeShort } from './text.js'
 import { activityTime, reorderIdList } from '../shared/conversation-order.js'
-import { orderedTeamEntries } from './sidebar-order.js'
+import { orderedTeamEntries, teamActivityStampsJson } from './sidebar-order.js'
 import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, ClockIcon, GearIcon, PinMarkIcon, ConnectorIcon, PlugIcon, SwitchIcon, CloudDownloadIcon, SignInIcon, SignOutIcon, SlidersIcon, ChevronRightIcon, ChevronDownIcon, DotsIcon, FolderIcon } from './icons.js'
 import { lookOf, MAIN_LOOK } from '../shared/characters.js'
 import { botState, dmPreparingOf, lastTurnFailed, latestTurnOf, BotMark, BotAvatar, RoomAvatar } from './mark.js'
@@ -808,11 +808,16 @@ function BootFailed({ actions }) {
       : null)
 }
 
+const SIDEBAR_ROSTER_FIELDS = 'ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth'.split(' ')
+
 export function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props
   const listRef = useRef(null)
   const onListScroll = useAutoHideScrollbar()
-  const roster = useRoster(value => value)
+  // Subscribe only to sidebar-relevant roster slices so unrelated live updates
+  // (secrets, connectors, plugins, imStatus, learning, speech, releaseNotes, etc.)
+  // never re-render TeamSidebar.
+  const roster = useRosterPick(useRoster, SIDEBAR_ROSTER_FIELDS)
   const markedUnread = useUi(value => value.unread)
   const leftDrawer = useUi(value => value.leftDrawer === true)
   const details = useUi(value => value.details ?? null)
@@ -841,14 +846,7 @@ export function TeamSidebar(props) {
   const shown = mode !== 'hidden' ? mode : (heldMode ?? 'hidden')
   const leaving = mode === 'hidden' && heldMode !== null
   const wideContent = shown !== 'rail'
-  const updated = useSessions(list => {
-    const stamps = {}
-    for (const id of list.ids) {
-      const at = activityTime(list.byId[id]?.updatedAt)
-      if (at > 0) stamps[id] = at
-    }
-    return JSON.stringify(stamps)
-  })
+  const updated = useSessions(list => teamActivityStampsJson(roster, list))
   const order = useMemo(() => {
     const stamps = JSON.parse(updated)
     return orderedTeamEntries(roster, id => stamps[id])
@@ -1617,12 +1615,12 @@ export function TeamSidebar(props) {
   }, [])
   const top = wideContent
     ? h('div', { className: 'bt-side-top' },
+        h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)),
         h('span', { className: 'bt-brand' }, h(BrandName)),
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Search'), title: t('Search'), onClick: () => actions.openPalette() }, h(SearchIcon)),
         h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
-        h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
-        h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)))
+        h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)))
     : h('div', { className: 'bt-rail-top' },
         h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)),
@@ -2115,7 +2113,7 @@ export function landingPlan({ mainView, roster, isAgentSession, last }) {
 // it archived; the chat then goes on in the Bot's current part instead.
 function useLandOnMainBot(roster, useSessions, actions) {
   const mainView = useSessions((list) => {
-    const row = Object.values(list.byId).find(session => (session?.retainedBy?.mainView ?? 0) > 0)
+    const row = mainViewSessionOf(list)
     return row ? `${row.id}|${row.blank ? 1 : 0}` : ''
   })
   const lastChat = useRef(null)

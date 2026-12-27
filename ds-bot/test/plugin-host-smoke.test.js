@@ -940,6 +940,74 @@ test('regression guard: removing uiSession from built client.js inject must fail
   }
 })
 
+test('Classic Agent mode keeps Bot questions answerable without taking over the native composer (#4241)', async (t) => {
+  const statePayload = sampleRosterPayload()
+  statePayload.questions['bot-main'] = {
+    id: 'bot-question', callId: 'ask-call', question: 'Which draft should I use?',
+    options: [{ label: 'First draft' }, { label: 'Second draft' }],
+  }
+  statePayload.questions['room-1'] = {
+    id: 'room-question', question: 'Which room topic is next?',
+    options: [{ label: 'Planning' }, { label: 'Review' }],
+  }
+  statePayload.questions['ordinary-session'] = statePayload.questions['room-1']
+  const { window, document, apiCalls, dispose } = installDomGlobals(t, { statePayload })
+  const host = await createStrictClientHost(t, { splitDotted: true })
+  const built = loadBuiltClientBundle(window)
+  const fiber = await host.root.plugin({ name: 'ds-bot', inject: built.inject, apply: built.apply })
+  const center = document.createElement('main')
+  center.setAttribute('data-conversation-content', '')
+  center.innerHTML = '<div data-chat-flow></div><div data-composer-seat><div id="input-dock"></div><textarea aria-label="Native composer"></textarea></div>'
+  document.body.append(center)
+  const flow = center.querySelector('[data-chat-flow]')
+  const root = createRoot(center.querySelector('#input-dock'))
+  try {
+    await delay(40)
+    const sidebar = host.slots.entries('sidebar.workspaces')[0]
+    const { actions } = sidebar.options.inject()
+    assert.ok(host.slots.entries('conversation.composer').length > 0, 'the Bot composer override was active before switching')
+    actions.setSurface('agent')
+
+    assert.equal(host.slots.entries('conversation.composer').length, 0, 'DSH owns its composer in Classic mode')
+    const entries = host.slots.entries('conversation.input.dock').filter(entry => entry.options.id === 'bot-tail')
+    assert.equal(entries.length, 1, 'the Bot card contribution stays available in Classic mode')
+    const [tail] = entries
+    const pendingInteraction = {
+      kind: 'question', key: 'native-question', questions: [{ id: 'native-question', question: 'Native question' }],
+    }
+    const { props } = buildSlotProps(host, tail, { sessionId: 'bot-main' })
+    act(() => root.render(h(tail.component, { ...props, key: 'without-surface', useSurface: undefined })))
+    assert.match(flow.textContent, /Which draft should I use\?/, 'a partial caller retains default mode behavior')
+    const render = sessionId => root.render(h(tail.component, buildSlotProps(host, tail, {
+      sessionId, extra: { pendingInteraction },
+    }).props))
+    act(() => render('ordinary-session'))
+    assert.equal(flow.querySelector('.bt-q'), null, 'ordinary DSH sessions have no Bot cards')
+    act(() => render('bot-helper'))
+    assert.equal(flow.querySelector('.bt-q'), null, 'another Bot cannot receive the active Bot question')
+    act(() => render('bot-main'))
+    assert.equal(flow.querySelectorAll('.bt-q').length, 1)
+    assert.match(flow.textContent, /Which draft should I use\?/)
+    assert.doesNotMatch(flow.textContent, /Native question/, 'DS Bot does not duplicate the native question')
+    const choice = [...flow.querySelectorAll('button')].find(button => button.textContent.includes('Second draft'))
+    assert.ok(choice, 'the option is interactive in Classic mode')
+    await act(async () => { choice.click() })
+    assert.deepEqual(apiCalls.find(call => call.endpoint === 'answer-question')?.payload, {
+      sessionId: 'bot-main', questionId: 'bot-question', answer: { selected: ['Second draft'], custom: '' },
+    })
+    assert.equal(flow.querySelector('.bt-q'), null, 'a successfully answered card is removed')
+    act(() => render('room-1'))
+    assert.equal(flow.querySelectorAll('.bt-q').length, 1, 'the room question remains visible in Classic mode')
+    assert.match(flow.textContent, /Which room topic is next\?/)
+    assert.ok(center.querySelector('[aria-label="Native composer"]'))
+    assert.deepEqual(host.calls.fiberErrors, [])
+  } finally {
+    act(() => root.unmount())
+    await fiber.dispose()
+    dispose()
+  }
+})
+
 test('built client.js mounts cleanly on strict split-service DSH host (#2383/#2384), exercises all slots and renders key UI', async (t) => {
   const domEnv = installDomGlobals(t)
   const { window, document } = domEnv
