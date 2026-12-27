@@ -80,7 +80,25 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
   }
 
   function refresh() {
-    if (!loading) loading = readRecords().finally(() => { loading = undefined })
+    if (!loading) {
+      let postEffects
+      let finished
+      const run = readRecords()
+        .then(result => {
+          postEffects = result.postEffects
+          return result.records
+        })
+        .finally(() => { if (loading === finished) loading = undefined })
+      finished = run.then(async loaded => {
+        // Run subscriber notifications and denial reconciliation strictly AFTER
+        // `loading` has cleared so listeners calling `managed.ready()` / `refresh()`
+        // (e.g. read-only capability reconciliation) never deadlock awaiting themselves.
+        if (postEffects) await postEffects()
+        return loaded
+      })
+      loading = finished
+      return finished
+    }
     return loading
   }
 
@@ -108,7 +126,7 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
             records = fallback
             hasRead = true
           }
-          return records
+          return { records }
         } catch {
           throw error
         }
@@ -155,12 +173,16 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
         hasRead = true
         resumedLease = allSynced ? leaseKeyAtStart : null
         resumeFailed = false
-        for (const sourceId of changedSources) {
-          await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-resume notify failed: %s', error?.message ?? error))
+        return {
+          records,
+          postEffects: async () => {
+            for (const sourceId of changedSources) {
+              await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-resume notify failed: %s', error?.message ?? error))
+            }
+            await Promise.all([...pending.keys()].map(sourceId =>
+              reconcileDenial(sourceId, records.find(record => record.sourceId === sourceId)).catch(() => {})))
+          },
         }
-        await Promise.all([...pending.keys()].map(sourceId =>
-          reconcileDenial(sourceId, records.find(record => record.sourceId === sourceId)).catch(() => {})))
-        return records
       }
     }
     if (before === epoch) {
@@ -185,13 +207,18 @@ export function createManagedGrants(rt, managedStore, kills, occupied = () => []
       }
       records = updated
       hasRead = true
-      for (const sourceId of changedSources) {
-        await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-refresh notify failed: %s', error?.message ?? error))
+      return {
+        records,
+        postEffects: async () => {
+          for (const sourceId of changedSources) {
+            await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-refresh notify failed: %s', error?.message ?? error))
+          }
+          await Promise.all([...pending.keys()].map(sourceId =>
+            reconcileDenial(sourceId, next.find(record => record.sourceId === sourceId)).catch(() => {})))
+        },
       }
-      await Promise.all([...pending.keys()].map(sourceId =>
-        reconcileDenial(sourceId, next.find(record => record.sourceId === sourceId)).catch(() => {})))
     }
-    return records
+    return { records }
   }
 
   function terminated({ sourceId, packageId, version, fingerprint }) {

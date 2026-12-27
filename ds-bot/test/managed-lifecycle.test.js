@@ -411,7 +411,16 @@ test('managed-grants runs resume on read-only takeover, notifies on uncontended 
   g.managed.subscribe(id => { notified.push(id) })
 
   // 1. Read-only startup reads list() without resume(), and view() checks shortName (not raw id) matching resolveComponent().
+  // Also verify calling managed.ready() / refresh() from inside a change listener never deadlocks on `loading`.
+  let reentrantDone = false
+  const offReentrant = g.managed.subscribe(async () => {
+    await g.managed.ready()
+    await g.managed.refresh()
+    reentrantDone = true
+  })
   await g.managed.refresh()
+  offReentrant()
+  assert.equal(reentrantDone, true, 'subscriber calling managed.ready()/refresh() during read-only refresh must not deadlock')
   assert.equal(resumed, 0)
   assert.equal(g.view()[0].components[0].conflict, null, 'view() must align with resolveComponent() on hashed shortName')
 

@@ -13,6 +13,9 @@ const text = value => typeof value === 'string' && value.trim() !== ''
 const WHOLE_SECRET_LENGTH = 8
 const SCHEMA_TYPES = new Set(['object', 'string', 'number', 'integer', 'boolean', 'array', 'null'])
 const CORE_SCHEMA_KEYS = new Set(['type', 'properties', 'required', 'items', 'description'])
+const SCHEMA_MAP_KEYS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'])
+const SCHEMA_CHILD_KEYS = new Set(['items', 'additionalProperties', 'not', 'contains', 'if', 'then', 'else'])
+const SCHEMA_LIST_KEYS = new Set(['anyOf', 'oneOf', 'allOf', 'prefixItems'])
 const CONTENT_TYPES = new Set(['text', 'image', 'audio', 'resource', 'resource_link'])
 const CONTENT_KEYS = new Set(['text', 'data', 'mimeType', 'uri'])
 const RESOURCE_ITEM_KEYS = new Set(['uri', 'name', 'description', 'mimeType'])
@@ -57,20 +60,19 @@ function reflectsCredential(result, secret, operation) {
     if (seen.has(node)) return false
     seen.add(node)
     for (const [key, val] of Object.entries(node)) {
-      if (!CORE_SCHEMA_KEYS.has(key)) {
-        if (matches(key) || scanValue(val)) return true
-        continue
-      }
+      if (!CORE_SCHEMA_KEYS.has(key) && matches(key)) return true
       if (key === 'type') {
         const validType = (typeof val === 'string' && SCHEMA_TYPES.has(val))
           || (Array.isArray(val) && val.every(item => typeof item === 'string' && SCHEMA_TYPES.has(item)))
         if (!validType && scanValue(val)) return true
-      } else if (key === 'properties' && isPlainObject(val)) {
+      } else if (SCHEMA_MAP_KEYS.has(key) && isPlainObject(val)) {
         for (const [propName, propSchema] of Object.entries(val)) {
           if (matches(propName) || scanSchema(propSchema)) return true
         }
-      } else if (key === 'items') {
+      } else if (SCHEMA_CHILD_KEYS.has(key)) {
         if (scanSchema(val)) return true
+      } else if (SCHEMA_LIST_KEYS.has(key) && Array.isArray(val)) {
+        if (val.some(scanSchema)) return true
       } else if (scanValue(val)) {
         return true
       }

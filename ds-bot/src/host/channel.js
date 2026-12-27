@@ -31,6 +31,7 @@ import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
 import { botTemplateRoutes } from './bot-templates.js'
+import { resolvedViewsRoutes } from './resolved-views.js'
 import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
 import { initiativeRoutes } from './initiative.js'
 import { liveVoiceRoutes } from './live-realtime.js'
@@ -593,7 +594,6 @@ export function install(rt) {
       return imWithheld === undefined ? undefined : { imWithheld }
     }),
     views: publicCards(state.views),
-    resolvedViews: state.resolvedViews ?? {},
     closedCards: state.closedCards ?? {},
     closedCardSeqs: state.closedCardSeqs ?? {},
     // Aside answers of each Bot's current part, newest first. Not part of the
@@ -667,7 +667,7 @@ export function install(rt) {
     // The computer-use switch, the provider it mounts, and each Bot's level and app grants.
     computer: rt.computerView?.() ?? { enabled: false },
   })
-  // Per-domain live state caching: each of the 29 live domains tracks an integer
+  // Per-domain live state caching: each of the 30 live domains tracks an integer
   // version counter prefixed by `liveRun`. Subviews rebuild lazily only when their
   // cached version lags behind the current version, eliminating full rebuilds and
   // `JSON.stringify` hashing on unchanged `state` polls.
@@ -680,7 +680,7 @@ export function install(rt) {
     'inbox', 'botTails', 'releaseNotes', 'work', 'activity', 'memoryNews',
     'secrets', 'secretStore', 'connectors', 'capabilityStatuses',
     'phone', 'imStatus', 'imVia', 'plugins', 'learning', 'learningSettled',
-    'api', 'apiVia', 'computerLive',
+    'api', 'apiVia', 'computerLive', 'resolvedViewsRev',
   ]
   const offLiveSaved = rt.onSaved?.(() => bumpLive(...STATE_DERIVED_LIVE_DOMAINS))
   const offLiveAdopted = rt.onAdopted?.(() => bumpLive(...STATE_DERIVED_LIVE_DOMAINS))
@@ -889,6 +889,7 @@ export function install(rt) {
     releaseNotes: () => rt.releaseNotesView?.() ?? null,
     sideAppOpens: () => rt.sideAppOpensView?.() ?? {},
     corruptSessions: () => rt.corruptSessionsView?.() ?? {},
+    resolvedViewsRev: () => rt.resolvedViewsRevView?.() ?? {},
   }
   const buildDomain = (domain, shared) => (Object.hasOwn(DOMAIN_BUILDERS, domain) ? DOMAIN_BUILDERS[domain](shared) : undefined)
 
@@ -1037,6 +1038,7 @@ export function install(rt) {
   registerChannelRoutes('parts', partsRoutes(rt))
   registerChannelRoutes('script-schedules', scheduleScriptRoutes(rt))
   registerChannelRoutes('inbox', inboxRoutes(rt))
+  registerChannelRoutes('resolved-views', resolvedViewsRoutes(rt))
   registerChannelRoutes('initiative', initiativeRoutes(rt))
   registerChannelRoutes('session-recovery', sessionRecoveryRoutes(rt))
   registerChannelRoutes('settings-intent', settingsIntentRoutes(rt))

@@ -49,6 +49,41 @@ export const unknownViewNote = (viewId, baseRevision) => `Unknown view_id "${vie
 export const isViewRefusal = text => typeof text === 'string'
   && (/^View "[^]*" is at revision \d+, not \S+\.$/.test(text) || /^Unknown view_id "[^]*" for base_revision \S+\.$/.test(text))
 
+// Every accepted show_view call returns a message starting with "The view is on screen".
+// Any non-empty tool result that does not (or an error result) was refused by the host
+// and must neither advance replay snapshots nor draw a card.
+export const isViewShownResult = text => typeof text === 'string' && /^The view is on screen(?:\.|;|$)/.test(text.trim())
+export function isRefusedViewResult(text, isError = false) {
+  if (isError === true) return true
+  if (typeof text !== 'string') return false
+  const trimmed = text.trim()
+  if (trimmed === '') return false
+  return !isViewShownResult(trimmed)
+}
+
+// Which keys/prefixes in resolvedViews a show_view call may depend on, for on-demand loading.
+export function savedViewQuery(call) {
+  if (call === null || call === undefined || call.refused) return null
+  const id = typeof call.viewId === 'string' ? call.viewId.trim() : ''
+  const hasPlaced = id !== '' && Number.isInteger(call.turn)
+  const hasBase = call.baseRevision !== undefined
+  if (!hasPlaced && !hasBase) return null
+  const keys = []
+  const prefixes = []
+  if (hasPlaced) keys.push(placedViewKey(call.turn, id))
+  // Single-call snapshots are only persisted after a call completes, so an in-flight
+  // call only needs the placed key to know whether an earlier card already owns this view_id.
+  if (hasBase && call.done !== false && typeof call.callId === 'string' && call.callId !== '') {
+    if (Number.isInteger(call.turn) && !Number.isInteger(call.step)) {
+      prefixes.push(`${call.callId}@${call.turn}.`)
+    } else {
+      keys.push(savedCallKey(call))
+    }
+    if (!keys.includes(call.callId)) keys.push(call.callId)
+  }
+  return keys.length > 0 || prefixes.length > 0 ? { keys, prefixes } : null
+}
+
 // The content saved for one call, with the call and the view it belongs to.
 export const savedCallView = (call, content) => ({ ...content, viewId: call.viewId, ...markOf(call) })
 

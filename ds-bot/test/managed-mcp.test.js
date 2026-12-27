@@ -459,7 +459,24 @@ test('4-7 char bound credentials reject embedded leaks without blocking MCP prot
   schemaProp = 'query'
   await leakPropHandle.release()
 
-  // Short credentials matching optional schema keys or optional response keys still reject.
+  // Short credentials matching optional schema keys or optional response keys still reject,
+  // while combinator/child schema branches like anyOf:[{type:'string'},{type:'null'}] keep
+  // clean primitive types allowed without letting nested leaks through.
+  extraSchema = { anyOf: [{ type: 'string' }, { type: 'null' }] }
+  const combinatorClean = await f.open({ credential: () => 'ring', onFatal: () => { fatals++ } })
+  assert.deepEqual((await combinatorClean.listTools()).map(tool => tool.name), ['echo'])
+  await combinatorClean.release()
+
+  extraSchema = { anyOf: [{ type: 'string', description: 'leaked ring' }, { type: 'null' }] }
+  const combinatorLeak = await f.open({ credential: () => 'ring', onFatal: () => { fatals++ } })
+  await assert.rejects(combinatorLeak.listTools(), /Managed MCP unavailable/)
+  await combinatorLeak.release()
+
+  extraSchema = { anyOf: [{ type: 'string' }] }
+  const combinatorKeyLeak = await f.open({ credential: () => 'anyOf', onFatal: () => { fatals++ } })
+  await assert.rejects(combinatorKeyLeak.listTools(), /Managed MCP unavailable/)
+  await combinatorKeyLeak.release()
+
   extraSchema = { title: 'ok' }
   const optSchemaShort = await f.open({ credential: () => 'title', onFatal: () => { fatals++ } })
   await assert.rejects(optSchemaShort.listTools(), /Managed MCP unavailable/)
