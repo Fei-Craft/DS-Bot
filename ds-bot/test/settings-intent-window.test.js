@@ -726,7 +726,10 @@ test('typing in search during SettingsTour dismisses the tour so results are nev
   window.localStorage.removeItem(TOUR_SEEN_KEY)
   t.after(() => window.localStorage.setItem(TOUR_SEEN_KEY, '1'))
   const ui = await open({ page: 'general', plan: DARK_16 })
-  assert.ok(ui.$('.bt-tour-layer'), 'tour auto-starts on first open of General')
+  assert.equal(ui.$('.bt-tour-layer'), null, 'tour does not auto-start on first open of General')
+
+  await ui.click('.bt-tour-trigger')
+  assert.ok(ui.$('.bt-tour-layer'), 'Guide button starts SettingsTour on demand')
 
   await ui.type('show thinking')
   await ui.wait(220)
@@ -734,14 +737,13 @@ test('typing in search during SettingsTour dismisses the tour so results are nev
   assert.equal(ui.$('.bt-tour-layer'), null, 'tour dismisses as soon as search results cover the page')
   assert.equal(ui.$('.bt-intent-cover').hasAttribute('inert'), false)
   assert.equal(ui.$('.bt-intent-cover').closest('[inert]'), null)
-  assert.equal(window.localStorage.getItem(TOUR_SEEN_KEY), '1')
 
   // Results and controls inside `.bt-intent-cover` work immediately.
   await ui.click('.bt-intent-cover .bt-intent-item [role=switch]')
   assert.deepEqual(ui.saved, [{ thinking: true }])
   await ui.close()
 
-  // Mounting SettingsPages when `covered` is already true skips auto-starting the tour.
+  // Mounting SettingsPages when `covered` is already true keeps the tour closed without marking it seen.
   window.localStorage.removeItem(TOUR_SEEN_KEY)
   const host = window.document.createElement('div')
   window.document.body.append(host)
