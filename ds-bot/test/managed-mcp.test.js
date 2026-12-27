@@ -558,7 +558,7 @@ test('cancellation during fiber startup never installs a late observer', async t
 test('calling close() during an in-flight listen() allows an immediate follow-up listen() to bind cleanly', async t => {
   const gateway = createGateway({})
   t.after(() => gateway.close())
-  const first = gateway.listen()
+  const first = gateway.listen().then(() => null, error => error)
   const closing = gateway.close()
   await gateway.listen()
   assert.ok(gateway.port > 0)
@@ -566,5 +566,6 @@ test('calling close() during an in-flight listen() allows an immediate follow-up
   assert.equal(response.status, 404)
   await response.text()
   await closing
-  await first.catch(() => {})
+  const firstError = await first
+  assert.ok(firstError instanceof Error)
 })

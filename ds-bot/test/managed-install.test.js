@@ -243,13 +243,8 @@ test('grants bind a live component and revision and concurrent decisions cannot 
   }
   const request = { ...current(first), grants: [scope] }
   const results = await Promise.allSettled([store.setGrants(request), open().setGrants(request)])
-<<<<<<< HEAD
-  const won = results.filter(r => r.status === 'fulfilled')
-  const lost = results.filter(r => r.status === 'rejected')
-=======
   const won = results.filter(result => result.status === 'fulfilled')
   const lost = results.filter(result => result.status === 'rejected')
->>>>>>> origin/feat/4370-managed-install
   assert.equal(won.length, 1)
   assert.equal(lost.length, 1)
   assert.match(lost[0].reason.message, /Stale/)
