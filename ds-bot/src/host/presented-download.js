@@ -29,13 +29,14 @@ const refuseError = (message, code = 'bot/refused') => Object.assign(new Error(m
 const versionOf = info => `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}`
 const sha256Hex = value => createHash('sha256').update(value).digest('hex')
 
-// Normalize Host authority (case, IPv6 brackets, default HTTP port) through URL parsing.
-export function normalizeAuthority(hostHeader) {
+// Normalize Host authority (case, IPv6 brackets, default port for scheme) through URL parsing.
+export function normalizeAuthority(hostHeader, protocol = 'http:') {
   if (typeof hostHeader !== 'string') return undefined
   const raw = hostHeader.trim().toLowerCase()
   if (raw === '' || raw.includes('\0') || /[\s/\\@?#]/.test(raw)) return undefined
+  const scheme = protocol === 'https:' ? 'https:' : 'http:'
   try {
-    const host = new URL(`http://${raw}`).host.toLowerCase()
+    const host = new URL(`${scheme}//${raw}`).host.toLowerCase()
     return host === '' ? undefined : host
   } catch {
     return undefined
@@ -62,7 +63,9 @@ export function buildPresentedContentDisposition(name) {
   }).join('')
   const cleaned = (withoutControls.replace(/[\\/]+/g, '_').trim() || 'file').slice(0, 180)
   const ascii = cleaned.replace(/[^\x20-\x7e]/g, '_').replace(/["\\;]/g, '_').trim() || 'file'
-  const safeUtf8 = cleaned.replace(/[\uD800-\uDFFF]/g, '_')
+  // Preserve valid non-BMP UTF-16 surrogate pairs (emoji, CJK Ext B) while replacing only
+  // unpaired lone surrogates (including any pair split by the 180-code-unit truncation).
+  const safeUtf8 = cleaned.replace(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, '_')
   const encoded = encodeURIComponent(safeUtf8).replace(/['()*]/g, ch => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`
 }
@@ -223,7 +226,11 @@ export function createPresentedDownloads(rt, { ttlMs = PRESENTED_TICKET_TTL_MS, 
       if (originHeader !== undefined && originHeader !== null && originHeader !== '') {
         try {
           const originUrl = new URL(originHeader)
-          if ((originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') || originUrl.host.toLowerCase() !== authority) {
+          if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
+            return responseText('Forbidden', 403)
+          }
+          const expectedOriginHost = normalizeAuthority(hostHeader, originUrl.protocol)
+          if (expectedOriginHost === undefined || originUrl.host.toLowerCase() !== expectedOriginHost) {
             return responseText('Forbidden', 403)
           }
         } catch {

@@ -696,10 +696,62 @@ test('pure helpers: Content-Disposition RFC 5987 safety and authority normalizat
   assert.ok(!disposition.includes("filename*=UTF-8''../"))
   const loneSurrogate = buildPresentedContentDisposition(`bad\ud800name.gif`)
   assert.ok(!loneSurrogate.includes('\ud800'))
+  assert.ok(loneSurrogate.endsWith("filename*=UTF-8''bad_name.gif"))
+
+  // Valid non-BMP UTF-16 surrogate pairs (emoji, CJK Ext B) must stay intact in UTF-8 filename*.
+  const emojiDisposition = buildPresentedContentDisposition('📄report-𠀀.pdf')
+  const utf8Part = emojiDisposition.split("filename*=UTF-8''")[1]
+  assert.equal(decodeURIComponent(utf8Part), '📄report-𠀀.pdf')
+  // A surrogate pair split at the 180-code-unit cap still encodes cleanly without throwing.
+  const splitPair = buildPresentedContentDisposition(`${'a'.repeat(179)}📄.pdf`)
+  assert.equal(decodeURIComponent(splitPair.split("filename*=UTF-8''")[1]), `${'a'.repeat(179)}_`)
 
   assert.equal(normalizeAuthority('LocalHost:80'), 'localhost')
+  assert.equal(normalizeAuthority('Example.COM:443', 'https:'), 'example.com')
+  assert.equal(normalizeAuthority('Example.COM:443', 'http:'), 'example.com:443')
+  assert.equal(normalizeAuthority('[::1]:443', 'https:'), '[::1]')
   assert.equal(normalizeAuthority('127.0.0.1:3080'), '127.0.0.1:3080')
   assert.equal(normalizeAuthority('evil.test/path'), undefined)
   assert.equal(normalizeAuthority('user@evil.test'), undefined)
   assert.equal(normalizeAuthority(''), undefined)
+})
+
+test('HTTPS reverse proxy forwarding Host: example.com:443 accepts matching https:// Origin and rejects mismatched http:// Origin', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-pdl-https443-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const filePath = join(dir, '📄report.txt')
+  writeFileSync(filePath, 'https proxy bytes')
+  const store = createPresentedDownloads({
+    resolvePresentedFile: async () => {
+      const info = statSync(filePath)
+      return { path: realpathSync(filePath), name: '📄report.txt', size: info.size, version: `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}` }
+    },
+  })
+  const coords = { sessionId: 's1', seq: 1, index: 0 }
+
+  // 1. Valid https://example.com Origin matches Host: example.com:443 and preserves emoji filename.
+  const okTicket = await store.issueTicket(coords, { requestHost: 'example.com:443', requestCookie: 'dsh-auth-1=abc' })
+  const okRes = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${okTicket.ticket}`, {
+    headers: { host: 'example.com:443', origin: 'https://example.com', cookie: 'dsh-auth-1=abc' },
+  }))
+  assert.equal(okRes.status, 200)
+  assert.equal(await okRes.text(), 'https proxy bytes')
+  assert.equal(
+    decodeURIComponent(okRes.headers.get('content-disposition').split("filename*=UTF-8''")[1]),
+    '📄report.txt',
+  )
+
+  // 2. Explicit https://example.com:443 Origin also matches Host: example.com:443.
+  const okExplicitPort = await store.issueTicket(coords, { requestHost: 'example.com:443', requestCookie: 'dsh-auth-1=abc' })
+  const okRes2 = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${okExplicitPort.ticket}`, {
+    headers: { host: 'example.com:443', origin: 'https://example.com:443', cookie: 'dsh-auth-1=abc' },
+  }))
+  assert.equal(okRes2.status, 200)
+
+  // 3. Mismatched http://example.com (port 80) against Host: example.com:443 is still rejected with 403.
+  const badScheme = await store.issueTicket(coords, { requestHost: 'example.com:443', requestCookie: 'dsh-auth-1=abc' })
+  const badRes = await store.handleDownload(new Request(`http://dsh.internal${PRESENTED_DOWNLOAD_PATH}?ticket=${badScheme.ticket}`, {
+    headers: { host: 'example.com:443', origin: 'http://example.com', cookie: 'dsh-auth-1=abc' },
+  }))
+  assert.equal(badRes.status, 403)
 })
