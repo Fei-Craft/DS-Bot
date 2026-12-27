@@ -50,6 +50,7 @@ const ROLE_OR_CONDITIONAL_TOOLS = new Set([
   'group_schedule_create',
   'schedule_script',
   'prepare_ds_bot_issue',
+  'come_back',
   'open_browser',
   'read_browser',
   'open_canvas',
