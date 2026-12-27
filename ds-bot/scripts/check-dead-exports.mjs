@@ -10,7 +10,40 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transformSync } from 'esbuild'
-import { parseModule, walkAst } from './lib/acorn.mjs'
+import { parseModule } from './lib/acorn.mjs'
+
+// Local fast AST walker avoiding per-node Object.entries() / options allocations
+// without modifying the shared UI guard enforcement file ./lib/acorn.mjs.
+function walkNode(node, visitor, enterFunction) {
+  if (!node || typeof node !== 'object') return
+  const stop = visitor(node)
+  if (stop === false) return
+  for (const key in node) {
+    if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
+    if (!enterFunction && key === 'body' && (
+      node.type === 'FunctionDeclaration'
+      || node.type === 'FunctionExpression'
+      || node.type === 'ArrowFunctionExpression'
+    )) {
+      continue
+    }
+    const value = node[key]
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i]
+        if (item && typeof item === 'object' && typeof item.type === 'string') {
+          walkNode(item, visitor, enterFunction)
+        }
+      }
+    } else if (value && typeof value === 'object' && typeof value.type === 'string') {
+      walkNode(value, visitor, enterFunction)
+    }
+  }
+}
+
+function walkAst(node, visitor, { enterFunction = true } = {}) {
+  walkNode(node, visitor, enterFunction)
+}
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO = resolve(PLUGIN, '..')
