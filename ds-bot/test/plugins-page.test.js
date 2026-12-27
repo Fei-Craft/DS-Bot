@@ -284,6 +284,8 @@ test('managed update uses the previewed generation and disables navigation while
   assert.equal(button('Confirm installation'), undefined)
   const request = button('Confirm update or repair').props.onClick()
   assert.deepEqual(requests, [{ path: '/selected', fingerprint: 'next', sourceId: 'local-tools', expectedGeneration: 2 }])
+  assert.ok(button('Installing…'), 'non-migration update must show Installing… while saving')
+  assert.equal(button('Confirm update or repair'), undefined)
   const cancel = button('Cancel')
   const back = findAll(draw(), n => n.type === 'button' && n.props['aria-label'] === 'Back')[0]
   assert.equal(cancel.props.disabled, true)

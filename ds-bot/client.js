@@ -101644,8 +101644,8 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, 
   const field = (label, value) => (0, import_react99.createElement)(Row4, { label }, (0, import_react99.createElement)("code", { className: "bt-plg-code" }, value));
   const migrating = Boolean(chosenCandidate && !managedSource);
   const allowSeparate = migrating && chosenCandidate.canInstallSeparately === true;
-  const migrateBusy = busy && busyMode !== "separate";
-  const separateBusy = busy && busyMode === "separate";
+  const primaryBusy = busy && (!allowSeparate || busyMode !== "separate");
+  const separateBusy = busy && allowSeparate && busyMode === "separate";
   return (0, import_react99.createElement)(
     Subview3,
     {
@@ -101699,10 +101699,10 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, 
           }] : [],
           {
             variant: "primary",
-            busy: migrateBusy,
-            disabled: busy && !migrateBusy,
+            busy: primaryBusy,
+            disabled: busy && !primaryBusy,
             onClick: () => onInstall(migrating, chosenCandidate),
-            label: migrateBusy ? t("Installing…") : migrating ? t("Confirm source migration") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
+            label: primaryBusy ? t("Installing…") : migrating ? t("Confirm source migration") : managedSource ? t("Confirm update or repair") : t("Confirm installation")
           }
         ]
       })

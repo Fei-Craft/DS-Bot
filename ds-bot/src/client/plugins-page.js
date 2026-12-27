@@ -598,8 +598,8 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, 
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
   const migrating = Boolean(chosenCandidate && !managedSource)
   const allowSeparate = migrating && chosenCandidate.canInstallSeparately === true
-  const migrateBusy = busy && busyMode !== 'separate'
-  const separateBusy = busy && busyMode === 'separate'
+  const primaryBusy = busy && (!allowSeparate || busyMode !== 'separate')
+  const separateBusy = busy && allowSeparate && busyMode === 'separate'
   return h(Subview, {
     title: t('Preview local plugin'), onBack: back, backDisabled: busy,
     end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: back }, t('Cancel')),
@@ -646,10 +646,10 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, 
         }] : []),
         {
           variant: 'primary',
-          busy: migrateBusy,
-          disabled: busy && !migrateBusy,
+          busy: primaryBusy,
+          disabled: busy && !primaryBusy,
           onClick: () => onInstall(migrating, chosenCandidate),
-          label: migrateBusy
+          label: primaryBusy
             ? t('Installing…')
             : migrating
               ? t('Confirm source migration')
