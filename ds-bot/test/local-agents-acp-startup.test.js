@@ -769,3 +769,142 @@ test('non-ACP local agents emit Starting / Resuming handshake status cleanly wit
     { sessionId: 'c1', type: 'idle' },
   ])
 })
+
+test('resumed ACP session reconciles thought_level learned during mode RPC or live notice when model RPC is skipped', async (t) => {
+  // Case 1: bare session/load + setOption('mode') reply returns full config with model-a & thought_level='high'.
+  // Model RPC is skipped, session.effort must track 'high' against defaultEffort='medium',
+  // so a subsequent default-effort prompt resets CLI thought_level to 'medium'.
+  const { engine, calls } = makeSyntheticEngine((method, params) => {
+    if (method === 'session/load') return { sessionId: params.sessionId }
+    if (method === 'session/set_config_option' && params.configId === 'mode') {
+      return {
+        configOptions: [
+          modelOption('model-a'),
+          thoughtOption('high'),
+          modeOption('accept-edits'),
+        ],
+      }
+    }
+    if (method === 'session/set_config_option' && params.configId === 'thought_level') {
+      return {
+        configOptions: [
+          modelOption('model-a'),
+          thoughtOption(params.value),
+          modeOption('accept-edits'),
+        ],
+      }
+    }
+    if (method === 'session/prompt') return { stopReason: 'end_turn' }
+    throw new Error(`Unexpected RPC: ${method} (${JSON.stringify(params)})`)
+  })
+  t.after(() => engine.close())
+  // Seed modes so acpMode() resolves 'workspace-write' -> 'accept-edits' on bare session/load.
+  engine.remember({ modes: { availableModes: [{ id: 'default' }, { id: 'accept-edits' }] } })
+
+  const resumed = await engine.open('s-mode-learned', {
+    cwd: tmpdir(),
+    resumeId: 'acp-resumed-1',
+    preset: 'workspace-write',
+    model: 'model-a',
+    defaultEffort: 'medium',
+  })
+  assert.deepEqual(
+    calls.filter(c => c.method === 'session/set_config_option').map(c => [c.params.configId, c.params.value]),
+    [['mode', 'accept-edits']],
+    'model RPC skipped when mode reply confirms model-a',
+  )
+  assert.equal(resumed.defaultEffort, 'medium')
+  assert.equal(resumed.effort, 'high', 'loaded effort learned during mode RPC must be reflected in session.effort')
+
+  calls.length = 0
+  await engine.prompt(resumed, 'default effort turn', { effort: undefined })
+  assert.deepEqual(
+    calls.filter(c => c.method === 'session/set_config_option').map(c => [c.params.configId, c.params.value]),
+    [['thought_level', 'medium']],
+    'default-effort prompt must reset CLI thought_level from high back to medium',
+  )
+  assert.equal(resumed.effort, undefined)
+
+  // Case 2: cold restart (no openArgs.defaultEffort, empty defaultEfforts) where a live
+  // config_option_update during mode RPC reports model-a & thought_level='medium'.
+  // session.defaultEffort must record 'medium' so toggling high -> Default resets CLI.
+  const { engine: coldEngine, calls: coldCalls } = makeSyntheticEngine((method, params, _opts, eng) => {
+    if (method === 'session/load') return { sessionId: params.sessionId }
+    if (method === 'session/set_config_option' && params.configId === 'mode') {
+      eng.onNotice('session/update', {
+        sessionId: 'acp-cold-1',
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [
+            modelOption('model-a'),
+            thoughtOption('medium'),
+            modeOption('accept-edits'),
+          ],
+        },
+      })
+      return {}
+    }
+    if (method === 'session/set_config_option' && params.configId === 'thought_level') {
+      return {
+        configOptions: [
+          modelOption('model-a'),
+          thoughtOption(params.value),
+          modeOption('accept-edits'),
+        ],
+      }
+    }
+    if (method === 'session/prompt') return { stopReason: 'end_turn' }
+    throw new Error(`Unexpected RPC: ${method} (${JSON.stringify(params)})`)
+  })
+  t.after(() => coldEngine.close())
+  coldEngine.remember({ modes: { availableModes: [{ id: 'default' }, { id: 'accept-edits' }] } })
+
+  const coldSession = await coldEngine.open('s-cold-notice', {
+    cwd: tmpdir(),
+    resumeId: 'acp-cold-1',
+    preset: 'workspace-write',
+    model: 'model-a',
+  })
+  assert.equal(coldSession.defaultEffort, 'medium', 'cold restart picks up defaultEffort from live config_option_update')
+  assert.equal(coldSession.effort, undefined)
+  coldCalls.length = 0
+  await coldEngine.prompt(coldSession, 'high turn', { effort: 'high' })
+  await coldEngine.prompt(coldSession, 'back to default', { effort: undefined })
+  assert.deepEqual(
+    coldCalls.filter(c => c.method === 'session/set_config_option').map(c => [c.params.configId, c.params.value]),
+    [['thought_level', 'high'], ['thought_level', 'medium']],
+    'toggling high then Default must call setOption(thought_level, medium) instead of stranding CLI on high',
+  )
+
+  // Case 3: partial model-only notice on bare session/load must NOT leak shared catalog thought_level.
+  const { engine: isoEngine } = makeSyntheticEngine((method, params, _opts, eng) => {
+    if (method === 'session/new') {
+      return {
+        sessionId: 'acp-prev',
+        configOptions: [modelOption('model-a'), thoughtOption('high'), modeOption('accept-edits')],
+      }
+    }
+    if (method === 'session/load') return { sessionId: params.sessionId }
+    if (method === 'session/set_config_option' && params.configId === 'mode') {
+      eng.onNotice('session/update', {
+        sessionId: 'acp-iso-2',
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [modelOption('model-a')],
+        },
+      })
+      return { configOptions: [modeOption('accept-edits')] }
+    }
+    return {}
+  })
+  t.after(() => isoEngine.close())
+  await isoEngine.open('s-prev', { cwd: tmpdir(), preset: 'workspace-write', model: 'model-a' })
+  const isoResumed = await isoEngine.open('s-iso', {
+    cwd: tmpdir(),
+    resumeId: 'acp-iso-2',
+    preset: 'workspace-write',
+    model: 'model-a',
+    defaultEffort: 'medium',
+  })
+  assert.equal(isoResumed.effort, undefined, 'model-only notice must not leak previous session catalog thought_level')
+})

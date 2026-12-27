@@ -1056,6 +1056,9 @@ export class AcpEngine {
             const merged = mergeConfigOptions(prevConfig, update.configOptions, { complete })
             session.configOptions = merged
             if (incomingModel !== undefined) session.hasOwnModelConfig = true
+            if (complete || configOptionsOf(update.configOptions, 'thought_level') !== undefined) {
+              session.hasOwnThoughtConfig = true
+            }
             session.modes = update.modes?.availableModes ?? configOptionsOf(update.configOptions, 'mode')?.options ?? session.modes
             // A complete notification carries the CLI's full state as of now
             // and supersedes every in-flight config request on this session; a
@@ -1527,6 +1530,10 @@ export class AcpEngine {
         ? appliedConfig.sessionConfig
         : (session.configOptions ?? listed.configOptions)
       if (hasReplyConfig && currentModelOf(reply.configOptions) !== undefined) session.hasOwnModelConfig = true
+      if (hasReplyConfig && !configStale
+        && (isCompleteConfigSnapshot(reply.configOptions) || configOptionsOf(reply.configOptions, 'thought_level') !== undefined)) {
+        session.hasOwnThoughtConfig = true
+      }
       if (hasReplyConfig && !configStale && configStamps.get(appliedConfig.sessionConfig) === undefined) {
         const stamp = configStamps.get(rememberConfig) ?? configStamps.get(prevSessionConfig)
         if (stamp !== undefined) configStamps.set(appliedConfig.sessionConfig, stamp)
@@ -1583,6 +1590,13 @@ export class AcpEngine {
       const confirmedModel = session.hasOwnModelConfig
         ? confirmedModelOf(session.configOptions)
         : replyLegacyModel
+      // Capture the pre-model-switch loaded effort AFTER mode setup (so it reflects any
+      // thought_level learned from setOption('mode') or live notices when the model RPC
+      // is skipped), but BEFORE setOption('model') overwrites session.configOptions with
+      // the new model's reset thought_level.
+      const effectiveLoadedEffort = session.hasOwnThoughtConfig
+        ? configOptionsOf(session.configOptions ?? [], 'thought_level')?.currentValue
+        : loadedEffort
       // Skip the model RPC only when this session's own live/reply config (never
       // the shared catalog fallback) affirmatively confirms the target model.
       const modelAlreadyActive = modelKey !== '' && confirmedModel === modelKey
@@ -1616,10 +1630,10 @@ export class AcpEngine {
         session.effort = undefined
         this.setSessionEffort(session.acpSessionId, undefined)
       } else {
-        const priorEffort = loadedEffort ?? openArgs.effort ?? this.sessionEfforts.get(session.acpSessionId)
+        const priorEffort = effectiveLoadedEffort ?? openArgs.effort ?? this.sessionEfforts.get(session.acpSessionId)
         const resetDefault = switchedEffort !== undefined && (priorEffort === undefined || switchedEffort !== priorEffort) ? switchedEffort : undefined
         if (resetDefault !== undefined && modelKey !== '') this.defaultEfforts.set(modelKey, resetDefault)
-        session.defaultEffort = resetDefault ?? openArgs.defaultEffort ?? this.defaultEfforts.get(modelKey) ?? this.defaultEfforts.get('') ?? loadedEffort
+        session.defaultEffort = resetDefault ?? openArgs.defaultEffort ?? this.defaultEfforts.get(modelKey) ?? this.defaultEfforts.get('') ?? effectiveLoadedEffort
         const currentEffort = switchedEffort ?? priorEffort
         session.effort = currentEffort !== undefined && currentEffort !== session.defaultEffort ? currentEffort : undefined
         this.setSessionEffort(session.acpSessionId, session.effort)
@@ -1696,6 +1710,10 @@ export class AcpEngine {
         const prevSessionConfig = session.configOptions
         if (!configStale && reply.configOptions.length > 0) session.configOptions = appliedConfig.sessionConfig
         if (!configStale && currentModelOf(reply.configOptions) !== undefined) session.hasOwnModelConfig = true
+        if (!configStale
+          && (isCompleteConfigSnapshot(reply.configOptions) || configOptionsOf(reply.configOptions, 'thought_level') !== undefined)) {
+          session.hasOwnThoughtConfig = true
+        }
         const rememberConfig = appliedConfig.rememberConfig
         const rememberReply = rememberConfig !== reply.configOptions
           ? { ...reply, configOptions: rememberConfig }
