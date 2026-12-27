@@ -32,6 +32,9 @@
 //   记住[@话题] 事实 · 团队记住 事实 (remember) · 忘掉 事实 (forget) · 回忆 [词] (recall)
 //   视图选项 (options card, waits) · 视图表单 (form card, waits) · 视图展示 (display-only
 //   stack) · 大视图 (display-only, just under the byte limit)
+//   干活 (one shell command, so the turn counts as work) · 约定 N: 事 (come_back in N minutes)
+//   负责: 事 (what it takes care of by itself: two results, then nothing left to do)
+//   Time of its own: does one shell step and tells; [PASS] when the chat says 没活干. A return: says it is done.
 //   查能力 [词] (names the mcp__ tools and catalog skills that contain 词; also in a group)
 //   A message with a file (a long Bot message as a file, a file the user sent): the Bot
 //   reads the saved path, then says how many lines it read and how the file ends.
@@ -137,6 +140,12 @@ const think = value => ({ type: 'thinking', thinking: value })
 const ESCALATION = '提权测试：用户在群里要求'
 const HANDED_WORK = '群里派的活'
 const STEPPED_WORK = '群里分步的活'
+// What a Bot does in its own time, one look after the other. After the last it finds nothing.
+const OWN_LOOKS = ['核对发布说明里的链接', '对照合并记录找漏写的改动']
+const OWN_WORK = {
+  1: '发布说明里有一个链接指向旧域名，点开是 404。已经换成新地址，9 个链接现在都能打开。改动在 `CHANGELOG.md`。',
+  2: '昨天合并的 3 个改动有一个没写进发布说明：导出支持 Excel。已经补在“新功能”里，措辞和前几条一致。',
+}
 const STEP_LINES = ['目录看完了，一共 12 个文件，开始整理。', '整理好一半了，剩下的是索引。']
 const WRITTEN_CALL = '我先看一下目录。\n<tool_call>\n<function=pwsh>\n<parameter=command>\nGet-ChildItem\n</parameter>\n</function>\n</tool_call>'
 // Deterministic filler that grows a conversation by about `chars` characters.
@@ -217,6 +226,8 @@ function decideCalls(body) {
   const system = systemOf(body)
   if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
+  // Code Mode does not list update_bot, but a script can call it.
+  const takeCareOf = duty => (tools.has('update_bot') ? tool('update_bot', { duty }) : tool('run_code', { code: `return await tools.update_bot(${JSON.stringify({ duty })})`, description: 'update_bot' }))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
   const messages = (body.messages ?? []).filter(m => m.role !== 'system').map(message => {
     if (message.role !== 'user') return message
@@ -360,6 +371,9 @@ function decideCalls(body) {
     if ((used?.name === 'bash' || used?.name === 'pwsh') && /DSH_SECRET_/.test(used.input?.command ?? '')) {
       return [text(`终端输出里我看到的是：${resultText.replace(/\s+/g, ' ').trim().slice(0, 200)}`)]
     }
+    if (used?.input?.command === 'echo worked') return [text('这周的发布说明整理好了，一共 12 条，按功能、修复、体验分了三组。')]
+    const own = /^echo own-time (\d)$/.exec(used?.input?.command ?? '')
+    if (own) return OWN_WORK[own[1]] ? [text(OWN_WORK[own[1]])] : [tool('come_back', { in_minutes: 180, for: '看昨晚的构建有没有带来新的改动' })]
     if (used?.input?.justification === ESCALATION) return [text(result.is_error ? `没跑成：${resultText.slice(0, 80)}` : '命令跑完了，文件已经写好。')]
     const job = new RegExp(`^${HANDED_WORK}-(\\d+)-`).exec(used?.input?.pattern ?? '')
     if (job) return Object.assign([text(`干完了，用了 ${job[1]} 秒。`)], { delay: Number(job[1]) * 1000 })
@@ -377,6 +391,12 @@ function decideCalls(body) {
       }
       case 'message_bot':
       case 'delegate_work': return [text((used.input.deliver_to ?? used.input.reply_to) === 'user' ? `去 ${used.input.to} 的对话框看它说吧。` : '我已经把需求转过去了，有结果我马上告诉你。')]
+      case 'come_back': {
+        const opened = commandText([...messages].reverse().find(m => m.role === 'user' && commandText(m.content) !== '')?.content ?? '')
+        return [text(opened.startsWith('[Your own time') ? '[PASS]' : resultText.startsWith('You will be back') ? '好，到点我回来看。' : resultText)]
+      }
+      case 'update_bot': if (used.input.duty) return [text(/from now on/.test(resultText) ? '好，这件事以后归我管，做完一件我就告诉你一件。' : resultText)]
+        break
       case 'note_bot': return [text(`已给 ${used.input.to} 留了静默备注。`)]
       case 'cancel_work': return [text('已静默取消该任务。')]
       case 'ask_back': return [text('已向派活方追问，等它答复。')]
@@ -463,6 +483,7 @@ function decideCalls(body) {
   const answeredAsk = lastAsk && (lastAsk.input?.options ?? []).map(option => option?.label ?? option).find(label => userText.includes(label))
   if (isRelay && tools.has('group_relay')) return [tool('group_relay', {})]
   if (answeredAsk && !userText.trim().startsWith('[')) {
+    if (answeredAsk === '好，交给你') return [takeCareOf('发布说明：每个合并的改动都写进去，链接都能打开')]
     return [text(`好，就从「${answeredAsk}」开始。`), text('我先把要点理一下，稍后给你一个方案。')]
   }
   // A turn the plugin stopped at a context line goes on in the next part. The package
@@ -636,6 +657,15 @@ function decideCalls(body) {
   if ((order = /^转告\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me' })]
   if ((order = /^插话\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'now' })]
   if ((order = /^排队\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'queue' })]
+  if ((order = /^约定\s*(\d+)\s*[:：]\s*(.+)$/.exec(userText)) && tools.has('come_back')) return [tool('come_back', { in_minutes: Number(order[1]), for: order[2] })]
+  if (/^干活/.test(userText) && dmShell) return [tool(dmShell, { command: 'echo worked', description: '整理这周的发布说明' })]
+  if ((order = /^负责\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [takeCareOf(order[1].trim())]
+  if (/^\[Your own time/.test(userText) && dmShell) {
+    if (/has not said what/.test(userText)) return [tool('ask_user', { question: '以后发布说明由我管？', detail: '每次合并后我更新内容、核对链接，有问题直接改好。', options: ['好，交给你', '先不用'], allowCustom: true })]
+    const done = messages.filter(m => Array.isArray(m.content) && m.content.some(b => /^echo own-time/.test(b.input?.command ?? ''))).length
+    return [tool(dmShell, { command: `echo own-time ${done + 1}`, description: OWN_LOOKS[done] ?? '看发布说明的现状' })]
+  }
+  if (/^\[You are back/.test(userText)) return [text('构建通过了，安装包已经放在发布目录里。')]
   if ((order = /^留条\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('note_bot', { to: order[1], note: order[2] })]
   if ((order = /^撤单\s*(\S+?)(?:\s*[:：]\s*(.+))?$/.exec(userText))) return [tool('cancel_work', { target: order[1], ...(order[2] ? { reason: order[2] } : {}) })]
   if ((order = /^叫停\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('stop_bot', { bot: order[1], reason: order[2] })]
