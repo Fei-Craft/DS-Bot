@@ -118,37 +118,73 @@ export function unwrapInline(raw) {
   return s
 }
 
+const KNOWN_AGENT_ANCHORED_RE = Object.freeze([
+  [/^(?:antigravity|agy)(?=$|[\s(（@·|.,;:!/—–-])/i, 'antigravity'],
+  [/^claude[\s_-]*code(?=$|[\s(（@·|.,;:!/—–-])/i, 'claude-code'],
+  [/^codex(?=$|[\s(（@·|.,;:!/—–-])/i, 'codex'],
+  [/^devin(?=$|[\s(（@·|.,;:!/—–-])/i, 'devin'],
+  [/^ds[\s_-]*bot(?=$|[\s(（@·|.,;:!/—–-])/i, 'dsbot'],
+])
+
 export function matchKnownAgent(text) {
-  if (/\bantigravity\b|\bagy\b/i.test(text)) return 'antigravity'
-  if (/\bclaude[\s_-]*code\b/i.test(text)) return 'claude-code'
-  if (/\bcodex\b/i.test(text)) return 'codex'
-  if (/\bdevin\b/i.test(text)) return 'devin'
-  if (/\bds[\s_-]*bot\b/i.test(text)) return 'dsbot'
+  const s = String(text || '').trim()
+  for (const [pattern, slug] of KNOWN_AGENT_ANCHORED_RE) {
+    if (pattern.test(s)) return slug
+  }
   return null
 }
 
-export function mapAgentSlug(raw) {
+function classifyAgentValue(raw, { bulleted = false } = {}) {
   const cleaned = unwrapInline(raw)
-  if (!cleaned) return null
+  if (!cleaned) return { kind: 'empty' }
   const primary = unwrapInline(cleaned.split(/[（(@·|]/)[0])
-  if (!primary) return null
-  if (/^<[^>]+>/.test(primary) || /^<[^>]+>/.test(cleaned)) return null
-  if (/^(?:none|n\/a|human|manual|无)$/i.test(primary)) return null
-  if (/^(?:none|n\/a|human|manual|无)$/i.test(cleaned)) return null
-  return matchKnownAgent(primary) || 'other'
+  if (!primary) return { kind: 'empty' }
+  if (/^<[^>]+>/.test(primary) || /^<[^>]+>/.test(cleaned)) return { kind: 'empty' }
+  if (/^(?:none|n\/a|human|manual|无)$/i.test(primary) || /^(?:none|n\/a|human|manual|无)$/i.test(cleaned)) {
+    return { kind: 'human' }
+  }
+  const known = matchKnownAgent(primary)
+  if (known) return { kind: 'known', slug: known }
+  if (bulleted) return { kind: 'empty' }
+  return { kind: 'other', slug: 'other' }
+}
+
+export function mapAgentSlug(raw) {
+  const classified = classifyAgentValue(raw, { bulleted: false })
+  return classified.kind === 'known' || classified.kind === 'other' ? classified.slug : null
 }
 
 export function parseAgentLine(text) {
   const prose = stripNonProse(text)
-  const re = /^[ ]{0,3}(?:[-*][ \t]+)?(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim
-  let fallback = null
+  const re = /^[ ]{0,3}([-*][ \t]+)?(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim
+  let plainHuman = false
+  let plainOther = null
+  let bulletHuman = false
+  let bulletKnown = null
+
   for (const m of prose.matchAll(re)) {
-    const slug = mapAgentSlug(m[1])
-    if (!slug) continue
-    if (slug !== 'other') return slug
-    if (!fallback) fallback = slug
+    const bulleted = Boolean(m[1])
+    const classified = classifyAgentValue(m[2], { bulleted })
+    if (classified.kind === 'empty') continue
+    if (!bulleted) {
+      if (classified.kind === 'human') {
+        plainHuman = true
+      } else if (classified.kind === 'known') {
+        return classified.slug
+      } else if (!plainOther) {
+        plainOther = classified.slug
+      }
+    } else if (classified.kind === 'human') {
+      bulletHuman = true
+    } else if (classified.kind === 'known' && !bulletKnown) {
+      bulletKnown = classified.slug
+    }
   }
-  return fallback
+
+  if (plainHuman) return null
+  if (plainOther) return plainOther
+  if (bulletHuman) return null
+  return bulletKnown
 }
 
 export function extractReviewedSha(raw) {
@@ -186,7 +222,7 @@ export function parseReviewComment(text) {
   for (const m of prose.matchAll(reviewerRe)) {
     const cleaned = unwrapInline(m[1])
     if (!cleaned || /^<[^>]+>/.test(cleaned)) continue
-    const primary = unwrapInline(cleaned.split(/[（(@]/)[0])
+    const primary = unwrapInline(cleaned.split(/[（(@·|]/)[0])
     if (!primary || /^<[^>]+>/.test(primary)) continue
     hasReviewerLine = true
     reviewerSlug = mapAgentSlug(cleaned)
@@ -213,19 +249,25 @@ export function inferPrTypeLabel({ title = '', headRef = '' } = {}) {
   const cleanTitle = String(title || '').trim()
   const cleanRef = String(headRef || '').trim()
   if (
-    /^(?:release|revert)(?:[\s:(]|$)/i.test(cleanTitle) ||
-    /^chore\((?:release|merge-main)\)!?\s*[:：]/i.test(cleanTitle) ||
-    /^(?:chore\/)?(?:release|merge-main)(?:[/-]|$)/i.test(cleanRef) ||
-    /^revert(?:[/-]|$)/i.test(cleanRef)
+    /^(?:release|revert)(?:[\s:(：]|$)/i.test(cleanTitle) ||
+    /^chore\((?:release|merge-main)\)!?\s*(?::|：)/i.test(cleanTitle)
   ) {
     return null
   }
-  const titleMatch = /^(?:\[[^\]]+\]\s*)?([a-z][a-z0-9-]*)(?:\([^)]*\))?!?\s*[:：]\s+\S/i.exec(cleanTitle)
+  const isReleaseOrBackmergeRef =
+    /^(?:chore\/)?(?:release|merge-main)(?:[/-]|$)/i.test(cleanRef) ||
+    /^revert(?:[/-]|$)/i.test(cleanRef)
+  const titleMatch = /^(?:\[[^\]]+\]\s*)?([a-z][a-z0-9-]*)(?:\([^)]*\))?!?\s*(?::\s+|：\s*)\S/i.exec(cleanTitle)
   if (titleMatch) {
-    const mapped = TYPE_PREFIX_MAP[titleMatch[1].toLowerCase()]
-    if (mapped) return mapped
+    const rawPrefix = titleMatch[1].toLowerCase()
+    const mapped = TYPE_PREFIX_MAP[rawPrefix]
+    if (mapped) {
+      if (rawPrefix === 'chore' && isReleaseOrBackmergeRef) return null
+      return mapped
+    }
   }
 
+  if (isReleaseOrBackmergeRef) return null
   const refMatch = /^([a-z][a-z0-9-]*)\//i.exec(cleanRef)
   if (refMatch) {
     return TYPE_PREFIX_MAP[refMatch[1].toLowerCase()] || null

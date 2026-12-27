@@ -19,10 +19,31 @@ describe('parseAgentLine', () => {
     assert.equal(parseAgentLine('Agent: Codex (GPT-6.1)'), 'codex')
     assert.equal(parseAgentLine('Agent: Devin (SWE-2.1)'), 'devin')
     assert.equal(parseAgentLine('Agent: CustomBot · Model: Claude Code'), 'other')
-    // A prose summary bullet starting with "- Agent:" must not shadow a later known Agent line.
+    // A prose summary bullet starting with "- Agent:" (even mentioning a known product) must never
+    // shadow a later non-bulleted Agent line or mislabel a human PR as agent/other.
     assert.equal(
       parseAgentLine('## What changed\n- **Agent**: fix reconnect race\n\n## Agent\nAgent: Antigravity (Gemini 4 Neon)'),
       'antigravity',
+    )
+    assert.equal(
+      parseAgentLine('## What changed\n- **Agent**: fix Claude Code CLI spawn timeout\n\n## Agent\nAgent: Codex (GPT-6.1)'),
+      'codex',
+    )
+    assert.equal(
+      parseAgentLine('## What changed\n- **Agent**: fix DS Bot idle timer\n\n## Agent\nAgent: human'),
+      null,
+    )
+    assert.equal(
+      parseAgentLine('## What changed\n- **Agent**: fix reconnect race'),
+      null,
+    )
+    assert.equal(
+      parseAgentLine('## What changed\n- **Agent**: keep DS Bot timer alive'),
+      null,
+    )
+    assert.equal(
+      parseAgentLine('- Agent: Antigravity\n\nAgent: human'),
+      null,
     )
   })
 
@@ -48,6 +69,10 @@ describe('parseReviewComment', () => {
       parseReviewComment('Review：待复审'),
       { status: 'review/re-review', reviewedBy: null, reviewedSha: null },
     )
+    assert.equal(
+      parseReviewComment('Review: approved\nReviewer: | Antigravity @ 1234567'),
+      null,
+    )
   })
 })
 
@@ -64,6 +89,9 @@ describe('inferPrTypeLabel', () => {
     assert.equal(inferPrTypeLabel({ title: 'ci(app): install Chromium for browser tests', headRef: '' }), 'ci')
     assert.equal(inferPrTypeLabel({ title: 'build(docker): pin node base image', headRef: '' }), 'ci')
     assert.equal(inferPrTypeLabel({ title: 'chore(deps): bump esbuild', headRef: '' }), 'chore')
+    assert.equal(inferPrTypeLabel({ title: 'fix：修复崩溃', headRef: 'patch-1' }), 'bug')
+    assert.equal(inferPrTypeLabel({ title: 'docs(readme)：补充说明', headRef: 'patch-1' }), 'documentation')
+    assert.equal(inferPrTypeLabel({ title: 'docs: document release flow', headRef: 'chore/release-docs' }), 'documentation')
   })
 
   it('falls back to branch prefix when the PR title is plain prose', () => {
