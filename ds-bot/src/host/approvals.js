@@ -967,7 +967,10 @@ export function install(rt) {
         // manual card — the chain never closes the human path by itself.
         const startSecondReview = (grant, signal) => {
           const chainState = entry.secondReview
-          if (!chainState || chainState.phase !== 'awaiting-grant' || !pending.has(id)) return
+          if (!chainState || chainState.phase !== 'awaiting-grant' || !pending.has(id)) return false
+          // Do not consume the single awaiting-grant slot if the caller already aborted
+          // (for example while awaiting rt.load() before entering authorizePendingEscalation).
+          if (signal?.aborted) return false
           // Bind before any asynchronous read can absorb a post-grant ledger write.
           const room = owner.roomId === undefined ? undefined : rt.roomOf(owner.roomId)
           const relay = rt.sessionOfRoom?.(room)
@@ -1018,10 +1021,9 @@ export function install(rt) {
             chainReviewer.abort()
             finalizeChain(code)
           }
-          if (signal?.aborted) return abortGrant()
           signal?.addEventListener('abort', abortGrant, { once: true })
           changed(entry)
-          if (chainState.phase !== 'reviewing') return
+          if (chainState.phase !== 'reviewing') return true
           const chainTimeout = new Promise((_, fail) => {
             chainTimer = setTimeout(() => {
               chainState.abort('timeout')
@@ -1104,7 +1106,8 @@ export function install(rt) {
             if (!grantEscalationEnabled()) throw reviewError('grant-expired', 'Bot-to-Bot workspace-write grants are no longer enabled')
             if (grant.grantor === owner.botId) throw reviewError('grant-expired', 'An executor cannot authorize its own request')
             const main = rt.isMain?.(grant.grantor) === true
-            const admin = entry.roomId !== undefined && rt.isAdminOf?.(rt.roomOf(entry.roomId), grant.grantor) === true
+            const entryRoom = entry.roomId === undefined ? undefined : rt.roomOf?.(entry.roomId)
+            const admin = entryRoom !== undefined && rt.isAdminOf?.(entryRoom, grant.grantor) === true
             const currentRole = main ? 'main' : admin ? 'group-admin' : undefined
             if (currentRole !== grant.role) throw reviewError('grant-expired', 'The grantor no longer holds the role verified by the grant')
             const currentOwner = settlementOwner(request.agent, owner)
@@ -1605,7 +1608,11 @@ export function install(rt) {
     }
     const { callerId, roomId: callerRoomId } = context
     const main = rt.isMain?.(callerId) === true
-    const adminOf = entry => entry.roomId !== undefined && rt.isAdminOf?.(rt.roomOf?.(entry.roomId), callerId) === true
+    const adminOf = entry => {
+      if (entry.roomId === undefined) return false
+      const entryRoom = rt.roomOf?.(entry.roomId)
+      return entryRoom !== undefined && rt.isAdminOf?.(entryRoom, callerId) === true
+    }
     const visibleToCaller = entry => entry !== undefined && entry.botId !== callerId
       && rt.botOf(entry.botId)?.private !== true
       && (callerRoomId !== undefined
@@ -1640,13 +1647,18 @@ export function install(rt) {
     if (typeof scope !== 'string' || scope.trim() === '' || scope.trim().length > 500) {
       return { ok: false, error: 'State the exact scope of the grant in one short sentence (at most 500 characters).' }
     }
+    if (signal?.aborted) {
+      return { ok: false, error: 'The authorization request was cancelled before review started.' }
+    }
     const grant = {
       grantor: callerId,
       role: main ? 'main' : 'group-admin',
       scope: scope.trim(),
       at: Date.now(),
     }
-    entry.secondReview.start(grant, signal)
+    if (entry.secondReview.start(grant, signal) === false) {
+      return { ok: false, error: 'This approval is unavailable for your grant.' }
+    }
     return { ok: true, approvalId: entry.id, status: 'second-review', message: 'Grant accepted. The independent second review is checking whether it covers the exact action.', completion: entry.secondReview.completion }
   }
   Object.assign(rt, { approvalsView, approvalById, approvalReviewsView, waitsForApproval, hasPendingApproval, answerApproval, cancelApprovals, cancelApprovalReviews, onApproval, registerApprovalSource, requestActionApproval, isPrivacyApproval, isLocalOnlyApproval, authorizePendingEscalation })

@@ -106,7 +106,7 @@ export const NON_WORK_TOOLS = new Set([
   'bot_remember', 'bot_forget', 'bot_recall', 'remember', 'forget', 'recall',
   'read_own_chat', 'read_group_chat', 'come_back',
   'list_secrets', 'list_capabilities', 'list_connectors', 'mcp_search',
-  'list_watches', 'read_event', 'tool_search',
+  'list_watches', 'read_event', 'tool_search', 'authorize_pending_escalation',
 ])
 export const isWorkTool = name => typeof name === 'string' && name !== '' && !NON_WORK_TOOLS.has(name)
 

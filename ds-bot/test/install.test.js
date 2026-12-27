@@ -383,11 +383,12 @@ test('the grant tool cancels its in-flight review without settling the original 
 
   const alreadyAborted = approval.ask({ callId: 'already-aborted', command: 'npm run build', args: { command: 'npm run build', sandbox_permissions: 'workspace-write' } })
   const next = await approval.waitManual()
-  assert.match(await tool.execute({ approval_id: next.id, scope: 'the exact build' }, {
+  await assert.rejects(tool.execute({ approval_id: next.id, scope: 'the exact build' }, {
     agent: { id: 'm' }, signal: AbortSignal.abort(),
-  }), /superseded/)
-  assert.equal(approval.rt.approvalsView()[0].secondReview.phase, 'manual')
+  }), /cancelled before review started/i)
+  assert.equal(approval.rt.approvalsView()[0].secondReview.phase, 'awaiting-grant', 'an already-aborted caller does not burn the awaiting-grant candidate')
   assert.equal(approval.calls.length, 3, 'an already aborted grant does not call the second reviewer')
+  assert.equal(approval.rt.approvalReviewsView().some(item => item.id === next.id), false, 'an already-aborted caller writes no terminal audit')
   approval.rt.answerApproval(next.id, 'reject')
   assert.equal(await alreadyAborted, 'rejected')
 })

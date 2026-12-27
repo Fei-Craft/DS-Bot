@@ -3,8 +3,11 @@ import { test } from 'node:test'
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { copyFor, parseSecondReview, reviewSecondApproval, sandboxEscalationOf } from '../src/host/approval-review.js'
-import { TEAM_TOOLS } from '../src/host/constants.js'
+import { TEAM_TOOLS, isWorkTool } from '../src/host/constants.js'
+import { classifyToolTier } from '../src/host/code-mode/catalog-lock.js'
+import { classifyToolNamespace, TOP_LEVEL_ONLY_TOOLS } from '../src/host/code-mode/sdk-gen.js'
 import { install as installPermissions } from '../src/host/permissions.js'
+import { install as installStore } from '../src/host/store.js'
 import { inspect, review, setupV2 as setupReview, ticks, user } from './approval-v2-helpers.js'
 
 function setupV2(t, options = {}) {
@@ -1188,23 +1191,37 @@ test('binding: a fresh direct allow cannot win after invalidation during final o
     firstCalls += 1
     return firstCalls === 1 ? highAllow() : review({ risk: 'low', auth: 'medium', outcome: 'allow' })
   }
-  const { rt, ask, agents, events, waitManual, outcome } = setupV2(t, { script })
-  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
+  const { rt, ask, agents, directories, project, events, waitManual, outcome } = setupV2(t, { script })
+  // Use a 2-hop subagent (groupGrandChild -> groupMid -> g) so final settlement
+  // ownerOf() must asynchronously resolve groupMid before final reviewContext().
+  agents.groupMid = { id: 'groupMid', session: { id: 'groupMid', header: { parentSession: 'g', origin: 'subagent' } } }
+  agents.groupGrandChild = { id: 'groupGrandChild', session: { id: 'groupGrandChild', header: { parentSession: 'groupMid', origin: 'subagent' } } }
+  directories.groupMid = project
+  directories.groupGrandChild = project
+  const result = ask({ sessionId: 'groupGrandChild', command: 'npm run build', args: ESCALATED('npm run build') })
   const entry = await waitManual()
+  let heldOnce = false
   rt.resolveAgent = async id => {
-    if (id === 'g') { ownerStarted(); await ownerHold }
+    // Only block during final settlement ownerOf() after the refreshed first
+    // review has completed its model call and returned a direct allow.
+    if (id === 'groupMid' && firstCalls >= 2 && !heldOnce) {
+      heldOnce = true
+      ownerStarted()
+      await ownerHold
+    }
     return agents[id]
   }
   events.push(user('Allow the exact build now.', 2))
   rt.cancelApprovalReviews({ roomId: 'r' })
   rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
   await ownerResolving
+  assert.equal(firstCalls, 2, 'the fresh first review completed before final ownership resolution blocked')
+  assert.notEqual(rt.approvalById(entry.id).secondReview.checkingContext, true, 'paused in final ownerOf before post-owner reviewContext')
   rt.cancelApprovalReviews({ roomId: 'r' })
   releaseOwner()
   const audit = await waitAudit(rt, entry.id)
   assert.equal(audit[0].outcome, 'superseded')
   assert.equal(await settledOrOpen(result), 'unsettled')
-  assert.equal(firstCalls, 2, 'the fresh first review ran, but no second pass was needed')
   rt.answerApproval(entry.id, 'reject')
   assert.equal(await outcome(result), 'rejected')
 })
@@ -1554,4 +1571,73 @@ test('completion: an own-chat downstream failure during the chain reports failed
   const terminal = await grant.completion
   assert.equal(terminal.outcome, 'failed')
   assert.equal(terminal.reasonCode, 'request-failed')
+})
+
+test('tool classification: authorize_pending_escalation is team control-plane and non-work', () => {
+  assert.equal(TEAM_TOOLS.includes('authorize_pending_escalation'), true)
+  assert.equal(isWorkTool('authorize_pending_escalation'), false)
+  assert.equal(classifyToolNamespace('authorize_pending_escalation'), 'team')
+  assert.equal(classifyToolTier('authorize_pending_escalation'), 'control')
+  assert.equal(TOP_LEVEL_ONLY_TOOLS.has('authorize_pending_escalation'), true)
+})
+
+test('deleted room fails closed without TypeError during discovery, grant, settlement, and store.isAdminOf', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  const { rt, ask, rooms, waitManual, waitForCalls, outcome } = setupV2(t, {
+    script: secondScript(highAllow(), { text: covered, hold }),
+  })
+  // Mirror strict room dereference so passing undefined room throws if unguarded.
+  rt.isAdminOf = (room, id) => {
+    if (room == null) throw new TypeError('Cannot read properties of undefined (reading "admin")')
+    return id !== undefined && room.admin === id
+  }
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+
+  // Simulate mid-deletion: state.rooms[roomId] removed before groupOwners / approvals drain.
+  const savedRoom = rooms.r
+  delete rooms.r
+  assert.equal(rt.authorizePendingEscalation('a').ok, false, 'discovery fails closed when room is gone')
+  assert.equal(rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' }).ok, false, 'grant fails closed when room is gone')
+
+  // Restore room, start second review, then delete room before settlement.
+  rooms.r = savedRoom
+  const grant = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(grant.ok, true)
+  await waitForCalls(2)
+  delete rooms.r
+  release()
+  const terminal = await grant.completion
+  assert.equal(terminal.outcome, 'manual')
+  assert.notEqual(terminal.reasonCode, 'model-failed')
+  rt.answerApproval(entry.id, 'reject')
+  assert.equal(await outcome(result), 'rejected')
+
+  // Direct store.isAdminOf null/undefined safety.
+  const storeRt = { ctx: { workspaceRegistry: {}, provide() {}, effect() {} }, home: '', warn() {} }
+  installStore(storeRt)
+  assert.equal(storeRt.isAdminOf(undefined, 'a'), false)
+  assert.equal(storeRt.isAdminOf(null, 'a'), false)
+  assert.equal(storeRt.isAdminOf({ admin: 'a' }, 'a'), true)
+  assert.equal(storeRt.isAdminOf({ admin: 'a' }, 'b'), false)
+})
+
+test('already-aborted caller signal does not burn awaiting-grant candidate or write superseded audit', async t => {
+  const { rt, ask, waitManual, outcome } = setupV2(t, { script: secondScript(highAllow(), covered) })
+  const result = ask({ sessionId: 'groupChild', command: 'npm run build', args: ESCALATED('npm run build') })
+  const entry = await waitManual()
+  const aborted = new AbortController()
+  aborted.abort()
+
+  const cancelled = rt.authorizePendingEscalation('a', { approvalId: entry.id, scope: 'the exact build' }, aborted.signal)
+  assert.equal(cancelled.ok, false)
+  assert.equal(rt.approvalsView()[0]?.secondReview?.phase, 'awaiting-grant')
+  assert.equal(auditOf(rt, entry.id).length, 0)
+
+  // A subsequent live grant still succeeds on the untouched candidate.
+  const grant = rt.authorizePendingEscalation('m', { approvalId: entry.id, scope: 'the exact build' })
+  assert.equal(grant.ok, true)
+  assert.equal(await outcome(result), 'allowed-once')
 })

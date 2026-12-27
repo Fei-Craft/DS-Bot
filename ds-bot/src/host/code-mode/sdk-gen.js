@@ -27,6 +27,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'group_relay',
   'mail_send',
   'approve_agent_action',
+  'authorize_pending_escalation',
   'prepare_ds_bot_issue',
   // Team / async / schedules / todos / packs / skills
   'delegate_work',
@@ -231,6 +232,7 @@ const NAMESPACE_TEAM_TOOLS = new Set([
   'open_canvas',
   'open_reader',
   'approve_agent_action',
+  'authorize_pending_escalation',
   'prepare_ds_bot_issue',
   'team_task_create',
   'team_task_get',

@@ -2107,7 +2107,7 @@ export function install(rt) {
     const wanted = normalize(unquote(ref))
     return Object.values(state.rooms).filter(room => normalize(room.name) === wanted)
   }
-  const isAdminOf = (room, id) => id !== undefined && room.admin === id
+  const isAdminOf = (room, id) => room != null && id !== undefined && room.admin === id
 
   // A question or view card closed without an answer on the card (dismissed, or
   // answered by a message) stays in the chat, read-only: by the Session where it
