@@ -447,6 +447,31 @@ test('a card that waits without telling its call gets it from the log when the c
   assert.deepEqual(placeOf(rt.state.views.s1), { callSeq: undefined, callTime: 1021 })
 })
 
+test('forms saved without telling their call get it from the log when the chat opens', async (t) => {
+  const { rt } = await bot(t)
+  rt.observeSession = async (id, read) => read({ events: [
+    { type: 'tool/call', seq: 5, time: 1005, data: { callId: 'call_0', name: 'request_secret' } },
+    { type: 'tool/call', seq: 15, time: 1015, data: { callId: 'call_0', name: 'request_secret' } },
+    { type: 'tool/call', seq: 17, time: 1017, data: { callId: 'call_0', name: 'request_connector' } },
+    { type: 'tool/ptc-dispatch-start', seq: 21, time: 1021, data: { subCallId: 'call_1:ptc:1', name: 'mail_send' } },
+    { type: 'tool/call', seq: 25, time: 1025, data: { callId: 'call_0', name: 'show_view' } },
+  ] })
+  const form = { sessionId: 's1', callId: 'call_0' }
+  rt.state.secretRequests = { b1: [
+    { ...form, id: 'first', status: 'filled', askedAt: 1006 },
+    { ...form, id: 'second', status: 'pending', askedAt: 1016 },
+    { ...form, id: 'elsewhere', sessionId: 's0', status: 'filled', askedAt: 1006 },
+  ] }
+  rt.state.connectorRequests = { b1: [{ ...form, id: 'connector', status: 'pending', askedAt: 1018 }] }
+  rt.state.mailRequests = { b1: [{ ...form, callId: 'call_1:ptc:1', id: 'mail', status: 'pending', askedAt: 1022 }] }
+  await Promise.all(rt.ctx.listeners.get('agent/created').filter(listener => listener.length < 2).map(listener => listener({ agent: rt.ctx.scopeAgent('s1') })))
+  await new Promise(resolve => setImmediate(resolve))
+  const placesOf = byBot => byBot.b1.map(({ callSeq, callTime }) => [callSeq, callTime])
+  assert.deepEqual(placesOf(rt.state.secretRequests), [[5, 1005], [15, 1015], [undefined, undefined]])
+  assert.deepEqual(placesOf(rt.state.connectorRequests), [[17, 1017]])
+  assert.deepEqual(placesOf(rt.state.mailRequests), [[undefined, 1021]])
+})
+
 test('a closed card is found by its number or its time, never by another record of its id', () => {
   const outcome = (seqs, call) => closedOutcome({ closedCards: { s1: { call_0: 'bare' } }, closedCardSeqs: { s1: seqs } }, 's1', { callId: 'call_0', ...call })
   assert.equal(outcome({ 'call_0@t1005': 'dismissed' }, { callSeq: 5, callTime: 1005 }), 'dismissed')
