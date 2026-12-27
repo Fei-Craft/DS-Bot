@@ -30,6 +30,7 @@ import { REMOTE_CORRUPT_SESSION_MESSAGE } from '../shared/session-corruption.js'
 import { sessionRecoveryRoutes } from './session-recovery.js'
 import { settingsIntentRoutes } from './settings-intent.js'
 import { inboxRoutes } from './inbox.js'
+import { normalizeWorkerConfig } from './worker-routing.js'
 import { resolvedViewsRoutes } from './resolved-views.js'
 import { LIVE_DOMAINS, REMOTE_EXCLUDED_LIVE_DOMAINS, install as installLiveVersions } from './live-versions.js'
 import { initiativeRoutes } from './initiative.js'
@@ -558,10 +559,12 @@ export function install(rt) {
     bots: Object.values(state.bots).map(({ segments, kickoff, agentPresetDefault, agentPresetDefaultPending, tasks: _rawTasks, pace: _pace, ...bot }) => {
       const partId = rt.chatOf(bot.id)
       const botTasks = readOnlyTasksForBot(state.bots[bot.id])
+      const workers = rt.publicWorkersOf?.(bot.id)
       return {
         ...bot, sessionId: partId, parts: (segments ?? []).map(segment => segment.sessionId),
         ...cleanPartsView(segments ?? []),
         ...(botTasks.length > 0 ? { tasks: botTasks } : {}),
+        ...(workers?.length ? { workers } : {}),
         ...(kickoff ? { waiting: true } : {}),
         // The return the Bot set, and where it is with what it takes care of (initiative.js).
         ...rt.initiativeView?.(state.bots[bot.id]),
@@ -575,12 +578,13 @@ export function install(rt) {
     // for usage.
     rooms: Object.values(state.rooms).map(({ log, seen, seenGaps, cleanFloor, cleanFloorGaps, paused, forDuty, sessions, segments, parts: ownParts, ...room }) => {
       const archived = [...Object.values(segments ?? {}).flat(), ...(ownParts ?? [])]
+      const workers = rt.publicWorkersOf?.(undefined, room.id) ?? []
       const parts = [...Object.values(sessions ?? {}), ...archived.map(segment => segment.sessionId)]
       const memberSessions = Object.fromEntries(room.members.filter(id => typeof sessions?.[id] === 'string').map(id => [id, sessions[id]]))
       const raw = (log ?? []).filter(line => line.kind === undefined).at(-1)
       const last = raw === undefined ? undefined : rt.projectRoomLine(room, raw)
       const lastBody = last ? (last.text || (Array.isArray(last.presented) ? last.presented.map(file => presentedFileName(file.path)).join(', ') : '')) : ''
-      return { ...room, sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, memberSessions, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
+      return { ...room, ...(workers.length ? { workers } : {}), sessionId: rt.sessionOfRoom(room), ownParts: (ownParts ?? []).map(segment => segment.sessionId), parts, memberSessions, ...cleanPartsView(archived), ...(last ? { lastAt: last.time, preview: last.who === 'User' ? lastBody : `${last.who}：${lastBody}` } : {}) }
     }),
     // Deleted private Bots whose folder, memory and chats stay closed to the others.
     privateArchives: rt.archivesView(),
@@ -1009,6 +1013,36 @@ export function install(rt) {
   }
   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
   registerChannelRoutes('telemetry', telemetryRoutes(rt))
+  registerChannelRoutes('worker-sessions', {
+    'worker-page': {
+      readOnly: true,
+      handler: async ({ body }) => {
+        await rt.load()
+        if (body.roomId ? !rt.roomOf(body.roomId) || body.botId : !rt.botOf(body.botId)) throw invalid('Unknown conversation')
+        return rt.publicWorkersOf(body.botId, body.roomId, body.before)
+      },
+    },
+    'worker-inspect': {
+      readOnly: true,
+      handler: async ({ body }) => {
+        await rt.load()
+        return rt.inspectWorker(body.botId, body.workerId, body.roomId)
+      },
+    },
+    'worker-send': {
+      handler: async ({ body }) => {
+        await rt.load()
+        const key = body.requestId && JSON.stringify(['user', body.botId, body.roomId, body.workerId, body.requestId])
+        return rt.sendWorker(body.botId, body.workerId, body.message, key, body.revision, undefined, body.roomId)
+      },
+    },
+    'worker-stop': {
+      handler: async ({ body }) => {
+        await rt.load()
+        return rt.stopWorker(body.botId, body.workerId, body.roomId, body.revision)
+      },
+    },
+  })
   registerChannelRoutes('mcp-calls', mcpCallsRoutes(rt))
   registerChannelRoutes('sidebar', {
     'pin-order': {
@@ -1119,6 +1153,7 @@ export function install(rt) {
     if (before.learning !== state.prefs.learning) rt.learningChanged?.()
     // The appearance and the user themes (appearance.js); a picture a change stops using is removed later.
     await rt.save()
+    if (body.workerConfig !== undefined) rt.syncLocalAgentRoutes?.()
     if (secretChanges.secretShellModeChanged || secretChanges.secretProvidersChanged) {
       rt.onSecretPrefsChanged?.({
         shellModeChanged: secretChanges.secretShellModeChanged,
@@ -1326,6 +1361,15 @@ export function install(rt) {
       rt.cancelApprovalReviews?.({})
       if (approvalModel) state.prefs.approvalModel = approvalModel
       else delete state.prefs.approvalModel
+    }
+    if (body.workerConfig !== undefined) {
+      try {
+        const config = normalizeWorkerConfig(body.workerConfig)
+        if (config) state.prefs.workerConfig = config
+        else delete state.prefs.workerConfig
+      } catch (error) {
+        throw invalid(error.message)
+      }
     }
     rt.appearancePrefs(body)
     return { secretShellModeChanged, secretProvidersChanged }
@@ -2309,6 +2353,8 @@ export function install(rt) {
     const requestId = providedRequestId ?? randomUUID()
     const beforeGroupPrompt = rt.prepareApiGroupPrompt?.(requestId)
     const resolveTarget = () => resolveSendTarget(ref)
+    const transition = rt.workModeTransition?.(rt.chatOwners.get(resolveTarget()))
+    if (transition) await transition
     const sessionId = resolveTarget()
     const reconcileCommittedRoomRetry = async (sid, { skipColdRecovery = false } = {}) => {
       if (typeof sid !== 'string' || sid === '') return
