@@ -445,24 +445,38 @@ test('dsh-session-services and dsh-client-bridge expose pendingInteractions, dot
               mobile: dshCtx.get('uiResponsive')?.isMobile(),
               hasRuntimeOnlyUiSession: dshCtx.has('uiSession'),
               hasRemoteSpeech: dshCtx.has('remote.speech'),
+              hasColonRemoteSpeech: dshCtx.has('remote:speech'),
               hasRemoteProto: dshCtx.has('remote.toString'),
+              hasColonRemoteProto: dshCtx.has('remote:toString'),
               remoteProto: dshCtx.get('remote.toString'),
               hasRemoteEmpty: dshCtx.has('remote.'),
+              hasColonRemoteEmpty: dshCtx.has('remote:'),
               hasDottedAdapter: dshCtx.has('uiSession.adapter'),
+              hasColonAdapter: dshCtx.has('uiSession:adapter'),
               hasDottedStatus: dshCtx.has('uiSession.sessionStatus'),
+              hasColonStatus: dshCtx.has('uiSession:sessionStatus'),
               hasDottedPending: dshCtx.has('uiSession.pendingInteractions'),
+              hasColonPending: dshCtx.has('uiSession:pendingInteractions'),
               hasDottedProto: dshCtx.has('uiSession.toString'),
+              hasColonProto: dshCtx.has('uiSession:toString'),
               dottedProto: dshCtx.get('uiSession.toString'),
               hasDottedConstructor: dshCtx.has('uiSession.constructor'),
               dottedConstructor: dshCtx.get('uiSession.constructor'),
               hasDottedEmpty: dshCtx.has('uiSession.'),
+              hasColonEmpty: dshCtx.has('uiSession:'),
               hasMissing: dshCtx.has('nonexistentService'),
               dottedAdapter: dshCtx.get('uiSession.adapter')?.current?.getSnapshot()?.key,
+              colonAdapter: dshCtx.get('uiSession:adapter')?.current?.getSnapshot()?.key,
               propAdapter: dshCtx['uiSession.adapter']?.current?.getSnapshot()?.key,
+              propColonAdapter: dshCtx['uiSession:adapter']?.current?.getSnapshot()?.key,
               dottedPending: dshCtx.get('uiSession.pendingInteractions')?.getSnapshot()?.get('s1'),
+              colonPending: dshCtx.get('uiSession:pendingInteractions')?.getSnapshot()?.get('s1'),
               dottedStatus: dshCtx.get('uiSession.sessionStatus')?.getSnapshot()?.get('s1'),
+              colonStatus: dshCtx.get('uiSession:sessionStatus')?.getSnapshot()?.get('s1'),
               propPending: dshCtx['uiSession.pendingInteractions']?.getSnapshot()?.get('s1'),
+              propColonPending: dshCtx['uiSession:pendingInteractions']?.getSnapshot()?.get('s1'),
               propStatus: dshCtx['uiSession.sessionStatus']?.getSnapshot()?.get('s1'),
+              propColonStatus: dshCtx['uiSession:sessionStatus']?.getSnapshot()?.get('s1'),
             }
           },
         }),
@@ -491,24 +505,38 @@ test('dsh-session-services and dsh-client-bridge expose pendingInteractions, dot
   assert.equal(seen?.mobile, false)
   assert.equal(seen?.hasRuntimeOnlyUiSession, true)
   assert.equal(seen?.hasRemoteSpeech, true)
+  assert.equal(seen?.hasColonRemoteSpeech, true)
   assert.equal(seen?.hasRemoteProto, false)
+  assert.equal(seen?.hasColonRemoteProto, false)
   assert.equal(seen?.remoteProto, undefined)
   assert.equal(seen?.hasRemoteEmpty, false)
+  assert.equal(seen?.hasColonRemoteEmpty, false)
   assert.equal(seen?.hasDottedAdapter, true)
+  assert.equal(seen?.hasColonAdapter, true)
   assert.equal(seen?.hasDottedStatus, true)
+  assert.equal(seen?.hasColonStatus, true)
   assert.equal(seen?.hasDottedPending, true)
+  assert.equal(seen?.hasColonPending, true)
   assert.equal(seen?.hasDottedProto, false)
+  assert.equal(seen?.hasColonProto, false)
   assert.equal(seen?.dottedProto, undefined)
   assert.equal(seen?.hasDottedConstructor, false)
   assert.equal(seen?.dottedConstructor, undefined)
   assert.equal(seen?.hasDottedEmpty, false)
+  assert.equal(seen?.hasColonEmpty, false)
   assert.equal(seen?.hasMissing, false)
   assert.equal(seen?.dottedAdapter, 's1')
+  assert.equal(seen?.colonAdapter, 's1')
   assert.equal(seen?.propAdapter, 's1')
+  assert.equal(seen?.propColonAdapter, 's1')
   assert.equal(seen?.dottedPending, approval)
+  assert.equal(seen?.colonPending, approval)
   assert.equal(seen?.dottedStatus?.running, true)
+  assert.equal(seen?.colonStatus?.running, true)
   assert.equal(seen?.propPending, approval)
+  assert.equal(seen?.propColonPending, approval)
   assert.equal(seen?.propStatus?.running, true)
+  assert.equal(seen?.propColonStatus?.running, true)
   for (const fn of cleanups) fn()
 })
 
