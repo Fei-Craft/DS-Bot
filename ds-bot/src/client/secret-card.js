@@ -9,6 +9,7 @@ import { contentText, currentPart } from './text.js'
 import { dateLocale, t } from './i18n.js'
 import { SPRING_POP, SPRING_SHAPE, Segmented, reducedMotion, spring } from './motion.js'
 import { useDockHold } from './card-hold.js'
+import { requestOfCall } from '../shared/closed-cards.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
 import { MiddleEllipsis, useStableBusyWidth } from './ui/controls.js'
@@ -260,11 +261,10 @@ function RequestView({ sessionId, bot, request, roster, actions }) {
 }
 
 // The card at its request_secret call; a key that was already there gets one line.
-export function SecretToolCell({ sessionId, callId, name, done, content, roster, actions, heldCards = NONE }) {
+export function SecretToolCell({ sessionId, callId, modelCallId, callSeq, callTime, name, done, content, roster, actions, heldCards = NONE }) {
   const bot = roster.byId[sessionId]
   if (!bot) return h(CellEmpty)
-  // Call ids repeat across a Bot's chat parts.
-  const request = (roster.secretRequests?.[bot.id] ?? []).find(entry => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId)
+  const request = requestOfCall(roster.secretRequests?.[bot.id], sessionId, { callId, modelCallId, callSeq, callTime })
   if (request?.roomId !== undefined) return h(CellEmpty)
   if (request?.status === 'pending' && heldCards[heldCardKey('secret', request.id)] > 0) return h(CellEmpty)
   if (request) return h('div', { className: 'bt-q-inline' }, h(RequestView, { sessionId, bot, request, roster, actions }))
@@ -289,7 +289,7 @@ export function SecretTail({ ctx }) {
   const held = use.heldCards(state => state[sessionId]) ?? NONE
   const bot = roster.byId?.[sessionId]
   if (!bot || currentPart(bot) !== sessionId) return null
-  const drawn = entry => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey('secret', entry.id)] > 0)
+  const drawn = entry => shown[entry.id] > 0 && !(held[heldCardKey('secret', entry.id)] > 0)
   const waiting = (roster.secretRequests?.[bot.id] ?? []).filter(entry => entry.roomId === undefined && entry.status === 'pending' && !drawn(entry))
   if (waiting.length === 0) return null
   return waiting.map(request => h('div', { key: JSON.stringify([sessionId, request.id, request.kind]), className: 'bt-q-inline' },
