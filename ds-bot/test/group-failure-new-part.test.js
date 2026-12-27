@@ -135,20 +135,31 @@ test('group failure force path requires a confirmation dialog and surfaces coded
   assert.equal(alert.props['data-error-code'], 'bot/stop-unconfirmed')
 })
 
-test('group failure force confirmation closes when the failure is no longer recoverable', () => {
-  const flow = setup()
+test('group failure force confirmation and stale error alert clear when the failure is no longer recoverable', async () => {
+  let response = { roomId: 'r1', explicit: true, switched: [], alreadyClean: [], skipped: [{ botId: 'b2', name: 'Beta', reason: 'busy' }] }
+  const flow = setup({ groupNewPart: () => response })
   const dialogs = tree => findAll(tree, n => n.props?.role === 'alertdialog')
+  const alerts = tree => findAll(tree, n => n.props?.role === 'alert')
+
+  // Trigger a coded error and open the force confirmation dialog.
+  button(flow.render(), 'Start a new part').props.onClick()
+  await tick()
+  assert.equal(alerts(flow.render()).length, 1)
   button(flow.render(), 'Force a new part').props.onClick()
   assert.equal(dialogs(flow.render()).length, 1)
 
+  // Once the failure resolves/becomes non-recoverable, both dialog and red error banner clear.
   const settled = flow.render(rosterWith({}))
   assert.equal(dialogs(settled).length, 0)
+  assert.equal(alerts(settled).length, 0, 'stale recovery error banner must clear when !canRecover')
   assert.equal(button(settled, 'Force a new part'), undefined)
 
+  // Becoming recoverable again keeps both dialog and stale alert cleared.
   const recoverable = flow.render()
   assert.ok(button(recoverable, 'Force a new part'))
   assert.equal(dialogs(recoverable).length, 0)
-  assert.deepEqual(flow.calls, [])
+  assert.equal(alerts(recoverable).length, 0, 'cleared error must not reappear when row becomes recoverable again')
+  assert.equal(flow.calls.length, 1)
 })
 
 test('ChatRows keeps recovery on a current-part failure after later replies from other members', async () => {
@@ -368,9 +379,9 @@ test('synchronous registration prevents stale winners and prepended metadata-fre
   assert.equal(findAll(older, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 0, 'prepended older round must not steal Start button on initial render')
   assert.equal(findAll(newer, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1, 'already-mounted newer round keeps Start button')
 
-  // 3. With explicit callSeq, synchronous render-time registration lets round 2 suppress round 1 immediately when round 2 renders before round 1.
+  // 3. With explicit callSeq, commit-phase layout registration lets round 2 suppress round 1 once layout effects settle.
   harness.unmount()
-  const orderedTree = harness.render(harness.React.createElement(harness.React.Fragment, null,
+  const renderOrdered = () => harness.render(harness.React.createElement(harness.React.Fragment, null,
     harness.React.createElement('div', { key: 'r2', 'data-round': 'r2' }, harness.React.createElement(GroupReplies, {
       sessionId: 'r1', callId: 'c-2', callSeq: 20, turn: 2, done: true, content: failedContent, roster, actions, parts,
     })),
@@ -378,10 +389,46 @@ test('synchronous registration prevents stale winners and prepended metadata-fre
       sessionId: 'r1', callId: 'c-1', callSeq: 10, turn: 1, done: true, content: failedContent, roster, actions, parts,
     })),
   ))
+  renderOrdered()
+  const orderedTree = renderOrdered()
   const r1Node = findAll(orderedTree, n => n.props?.['data-round'] === 'r1')[0]
   const r2Node = findAll(orderedTree, n => n.props?.['data-round'] === 'r2')[0]
-  assert.equal(findAll(r1Node, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 0, 'older round rendered after newer round must see newer winner synchronously on first render')
+  assert.equal(findAll(r1Node, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 0, 'older round must hide recovery buttons once layout effects register newer round')
   assert.equal(findAll(r2Node, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1)
+
+  // 4. An aborted/suspended initial mount before commit must NOT leak a ghost winner into groupFailureRounds.
+  harness.unmount()
+  function Boom() { throw new Error('simulated suspense/error abort') }
+  assert.throws(() => harness.render(harness.React.createElement(harness.React.Fragment, null,
+    harness.React.createElement(GroupReplies, {
+      key: 'aborted-mount', sessionId: 'r1', callId: 'c-abort', done: true, content: failedContent, roster, actions, parts,
+    }),
+    harness.React.createElement(Boom),
+  )), /simulated suspense\/error abort/)
+  // Retry with a fresh committed mount carrying identical metadata: must still win (no ghost entry).
+  const recoveredTree = harness.render(harness.React.createElement(GroupReplies, {
+    key: 'committed-mount', sessionId: 'r1', callId: 'c-abort', done: true, content: failedContent, roster, actions, parts,
+  }))
+  assert.equal(findAll(recoveredTree, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1, 'aborted mount must not leak a lower-order ghost winner')
+  assert.equal(findAll(recoveredTree, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 1)
+
+  // 5. An older inline GroupReplies (range === undefined -> open: true) cannot outrank a newer timestamped ChatRows failure row.
+  harness.unmount()
+  const olderInline = [{ type: 'text', text: JSON.stringify({ replies: [{ kind: 'failed', botId: 'b2', name: 'Beta', color: 'green', code: 'LOCAL_AGENT_ERROR', text: 'older inline', time: 100 }] }) }]
+  const renderMixed = () => harness.render(harness.React.createElement(harness.React.Fragment, null,
+    harness.React.createElement('div', { 'data-source': 'inline' }, harness.React.createElement(GroupReplies, {
+      sessionId: 'r1', callId: 'c-inline', done: true, content: olderInline, roster, actions, parts,
+    })),
+    harness.React.createElement('div', { 'data-source': 'chatrows' }, harness.React.createElement(ChatRows, {
+      items: [failedItem('f-newer', 500, { roomSeq: 50 })], sessionId: 'r1', roster, actions, clock: false,
+    })),
+  ))
+  renderMixed()
+  const mixedTree = renderMixed()
+  const inlineNode = findAll(mixedTree, n => n.props?.['data-source'] === 'inline')[0]
+  const chatRowsNode = findAll(mixedTree, n => n.props?.['data-source'] === 'chatrows')[0]
+  assert.equal(findAll(inlineNode, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 0, 'older inline open:true round must not outrank newer ChatRows failure')
+  assert.equal(findAll(chatRowsNode, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1, 'newer timestamped ChatRows failure wins')
 })
 
 test('newer archived group part beats an older archived part with a higher part-local turn number and different failure code', () => {
@@ -397,13 +444,15 @@ test('newer archived group part beats an older archived part with a higher part-
   }
   const actions = { groupNewPart: async () => ({ switched: [] }), notice: () => {} }
 
-  // 1. With room.parts history populated (standard runtime state) and room on r1-part-3.
+  // 1. With room.ownParts history populated (canonical roster contract) and room on r1-part-3.
+  //    Include reversed/member-session room.parts to prove cells.js reads room.ownParts, not room.parts.
   harness.unmount()
   const roomWithHistory = {
     id: 'r1', name: 'Launch', members: ['b1', 'b2'],
     memberSessions: { b1: 'g-b1', b2: 'g-b2' },
     sessionId: 'r1-part-3',
-    parts: ['r1-part-1', 'r1-part-2'],
+    ownParts: ['r1-part-1', 'r1-part-2'],
+    parts: ['g-b1', 'g-b2', 'r1-part-2', 'r1-part-1'],
   }
   const rosterWithHistory = {
     byId: { b2: { id: 'b2', name: 'Beta', color: 'green', failures: { 'g-b2': { code: 'LOCAL_AGENT_ERROR', turn: 2, consecutive: 1 } } } },

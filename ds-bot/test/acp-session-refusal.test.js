@@ -362,3 +362,91 @@ test('a compact prompt refusal does not erase a replacement CLI binding', async 
   assert.equal(engine.isRefusedSession('acp-1'), true)
   assert.equal(records.get('s-refused')?.cliSessionId, 'acp-replacement', 'an isolated refusal must not overwrite a replacement binding')
 })
+
+test('cancelled prompt refusal still tombstones the ACP session without pushing a duplicate error event', async () => {
+  const engine = makeEngine()
+  const deferred = Promise.withResolvers()
+  const peer = {
+    request: () => deferred.promise,
+    notify: async () => {},
+  }
+  engine.ensure = async () => peer
+  const events = []
+  const session = {
+    acpSessionId: 'cli-cancelled',
+    dshSessionId: 'dsh-cancelled',
+    dead: false,
+    running: false,
+    push: event => events.push(event),
+    drainQueue: () => [],
+  }
+  engine.sessions.set('dsh-cancelled', session)
+  const ac = new AbortController()
+  const running = engine.prompt(session, [{ type: 'text', text: 'hello' }], { signal: ac.signal })
+  await new Promise(resolve => setImmediate(resolve))
+  ac.abort()
+  deferred.reject(Object.assign(new Error('unknown session: cli-cancelled'), { code: -32603 }))
+  await running
+  assert.equal(engine.isRefusedSession('cli-cancelled'), true, 'cancelled refusal must still tombstone the session')
+  assert.equal(session.dead, true)
+  assert.equal(engine.sessions.has('dsh-cancelled'), false)
+  assert.deepEqual(events, [], 'cancelled turn must still suppress error event emission')
+})
+
+test('retireRefusedSession guards session map identity and sweeps retained MCPs across peers of the same engine', () => {
+  const engine = makeEngine()
+  const peerA = { id: 'peer-a' }
+  const peerB = { id: 'peer-b' }
+  let closedA = 0
+  let closedB = 0
+  engine.retainedMcps.set('k-a', { cliSessionId: 'cli-old', peer: peerA, mcp: { close() { closedA += 1 } } })
+  engine.retainedMcps.set('k-b', { cliSessionId: 'cli-old', peer: peerB, mcp: { close() { closedB += 1 } } })
+
+  const oldSession = { acpSessionId: 'cli-old', dshSessionId: 'dsh-shared', _peer: peerA, dead: false }
+  const replacementSession = { acpSessionId: 'cli-new', dshSessionId: 'dsh-shared', _peer: peerB, dead: false }
+  engine.sessions.set('dsh-shared', replacementSession)
+
+  engine.retireRefusedSession(oldSession)
+  assert.equal(engine.isRefusedSession('cli-old'), true)
+  assert.equal(oldSession.dead, true)
+  assert.equal(engine.sessions.get('dsh-shared'), replacementSession, 'late refusal on old session must not evict live replacement')
+  assert.equal(closedA, 1)
+  assert.equal(closedB, 1, 'retained MCP on a different peer of the same engine must also be retired')
+  assert.equal(engine.retainedMcps.size, 0)
+})
+
+test('retireRefusedCliBinding clears stored handedId/promptHash and closes live when only engineSession.acpSessionId matches', async (t) => {
+  const { adapter, records, saved } = makeAdapterHarness(t)
+  records.set('s-div', {
+    cliSessionId: 'acp-div',
+    handedId: 'stored-hand',
+    promptHash: 'stored-hash',
+    cwd: process.cwd(),
+    model: 'default',
+  })
+  const closed = []
+  const origCloseLive = adapter.closeLive.bind(adapter)
+  adapter.closeLive = async (live, opts) => {
+    closed.push({ live, opts })
+    return origCloseLive(live, opts)
+  }
+  const live = {
+    sessionId: 's-div',
+    cliSessionId: undefined,
+    handed: 'stale-live-hand',
+    promptHash: 'stale-live-hash',
+    cwd: process.cwd(),
+    model: 'default',
+    engineSession: { acpSessionId: 'acp-div' },
+  }
+  await adapter.retireRefusedCliBinding(live, 'acp-div')
+  const updated = saved.filter(entry => entry.id === 's-div').at(-1)?.record
+  assert.ok(updated !== undefined, 'persisted record must be updated')
+  assert.equal(updated.cliSessionId, undefined)
+  assert.equal(updated.handedId, undefined, 'must not preserve stale handedId')
+  assert.equal(updated.promptHash, undefined, 'must not preserve stale promptHash')
+  assert.equal(live.handed, undefined)
+  assert.equal(live.promptHash, undefined)
+  assert.equal(closed.length, 1, 'must close dead live session matching engineSession.acpSessionId')
+  assert.deepEqual(closed[0].opts, { releaseMcp: true })
+})

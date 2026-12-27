@@ -351,14 +351,17 @@ export class AcpEngine {
     this.refusedSessions.add(acpSessionId)
     session.dead = true
     if (session.dshSessionId !== undefined) {
-      this.sessions.delete(session.dshSessionId)
+      if (this.sessions.get(session.dshSessionId) === session) {
+        this.sessions.delete(session.dshSessionId)
+      }
       const worker = this.workerOf(session, session.dshSessionId)
-      if (worker !== undefined && worker !== this) worker.sessions.delete(session.dshSessionId)
+      if (worker !== undefined && worker !== this && worker.sessions.get(session.dshSessionId) === session) {
+        worker.sessions.delete(session.dshSessionId)
+      }
     }
     this.commands.delete(acpSessionId)
     this.sessionEfforts.delete(acpSessionId)
-    if (session._peer !== undefined) this.retireRetainedForSession(session._peer, acpSessionId)
-    else this.retireRetainedForSession(undefined, acpSessionId)
+    this.retireRetainedForSession(undefined, acpSessionId)
     for (const ref of this.refusalCleaners) {
       const peerEngine = ref.deref()
       if (peerEngine === undefined) {
@@ -1946,6 +1949,15 @@ export class AcpEngine {
         session.push({ type: 'done', reason: result?.stopReason ?? 'end_turn', ...(usage ? { usage } : {}) })
       },
       error => {
+        // A JSON-RPC rejection of `session/prompt` answers the request before the
+        // agent ran anything, so the prompt must not be replayed blindly; but a
+        // refusal that proves the CLI considers this session dead or wedged (an
+        // active turn it never releases, or an unknown session id) makes the ACP
+        // session unusable for every later prompt. Tombstone it even if the turn
+        // was cancelled before the rejection arrived, while suppressing duplicate
+        // error events on cancelled turns.
+        const retires = sessionRefusalRetiresSession(error)
+        if (retires) this.retireRefusedSession(session)
         if (!turn.cancelled) {
           const rawMsg = String(error?.message ?? error ?? '')
           const detail = (this.peer !== peer || /^(?:internal error|request failed)$/i.test(rawMsg.trim()))
@@ -1958,17 +1970,7 @@ export class AcpEngine {
                 ...(error?.status === undefined ? {} : { status: error.status }),
               })
             : error
-          // A JSON-RPC rejection of `session/prompt` answers the request before the
-          // agent ran anything, so the prompt must not be replayed blindly; but a
-          // refusal that proves the CLI considers this session dead or wedged (an
-          // active turn it never releases, or an unknown session id) makes the ACP
-          // session unusable for every later prompt. Retire the binding on top of
-          // the plain error so the adapter drops the saved acpSessionId instead of
-          // retrying onto the same refused session forever.
-          if (sessionRefusalRetiresSession(error)) {
-            enriched.sessionRefused = true
-            this.retireRefusedSession(session)
-          }
+          if (retires) enriched.sessionRefused = true
           session.push({ type: 'error', error: enriched })
         }
       },

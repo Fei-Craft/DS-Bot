@@ -1637,7 +1637,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     const byBot = new Map()
     const ranks = new Map()
     if (viewingArchivedPart) return { lastFailureByBot: byBot, failureRanks: ranks }
-    const partHistory = Array.isArray(room?.parts) ? room.parts : []
+    const partHistory = Array.isArray(room?.ownParts) ? room.ownParts : []
     const partOrderBySession = new Map()
     let usePartHistory = partHistory.length > 0
     for (const row of rows) {
@@ -1672,7 +1672,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
       }
     })
     return { lastFailureByBot: byBot, failureRanks: ranks }
-  }, [rows, viewingArchivedPart, currentPart, room?.parts])
+  }, [rows, viewingArchivedPart, currentPart, room?.ownParts])
   const isWinningFailure = useGroupFailureRanks(sessionId, failureRanks, { enabled: !viewingArchivedPart })
   useEffect(() => {
     if (!clock || typeof actions?.noteTurnTime !== 'function') return

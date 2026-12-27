@@ -1527,6 +1527,43 @@ test('force group-new-part post-stop recheck reports bot/room-busy and stop-unco
   assert.equal(unconfirmedRes.ok, true)
   assert.deepEqual(unconfirmedRes.value.switched, [])
   assert.deepEqual(unconfirmedRes.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-unconfirmed' }])
+
+  // When needsForceStop is false (idle member), room coordination or round.starting beginning
+  // during resolveAgent must still reject with bot/room-busy rather than rotating or misreporting stop-unconfirmed.
+  const host3 = openGroupHost(t)
+  const restore3 = mockResolveInMemory(host3)
+  t.after(restore3)
+  let roomBusy3 = false
+  let stopCalls3 = 0
+  host3.rt.isRoomBusy = () => roomBusy3
+  host3.rt.isRoomMemberSelfActive = () => false
+  host3.rt.stopMemberWork = async () => { stopCalls3 += 1; return true }
+  const origResolve3 = host3.rt.resolveAgent
+  host3.rt.resolveAgent = async (sid) => {
+    const ag = await origResolve3(sid)
+    if (sid === 'g-b2-1') roomBusy3 = true
+    return ag
+  }
+  const idleRoomBusyRes = await host3.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(idleRoomBusyRes.ok, false)
+  assert.equal(idleRoomBusyRes.error.code, 'bot/room-busy')
+  assert.equal(stopCalls3, 0, 'idle member must not invoke stopMemberWork')
+  assert.equal(host3.rt.roomOf('r1').sessions.b2, 'g-b2-1', 'session must not rotate while group coordinates')
+
+  const host4 = openGroupHost(t)
+  const restore4 = mockResolveInMemory(host4)
+  t.after(restore4)
+  host4.rt.isRoomBusy = () => false
+  host4.rt.isRoomMemberSelfActive = () => false
+  const origResolve4 = host4.rt.resolveAgent
+  host4.rt.resolveAgent = async (sid) => {
+    const ag = await origResolve4(sid)
+    if (sid === 'g-b2-1') host4.rt.roomProgress.set('round-starting', { roomId: 'r1', starting: true })
+    return ag
+  }
+  const startingRes = await host4.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(startingRes.ok, false)
+  assert.equal(startingRes.error.code, 'bot/room-busy', 'isRoomStarting on force path must report bot/room-busy, not stop-unconfirmed')
 })
 
 test('group-new-part refuses to retire a healthy group session on loose corrupt/missing text or cross-session corrupt code', async (t) => {

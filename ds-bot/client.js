@@ -83115,7 +83115,12 @@ function GroupFailureEvent({ reply, bot, room: room2, actions, latestFailure = f
   };
   const canRecover = !done && groupFailureApplies({ room: room2, bot, reply, latestFailure }) && typeof actions?.groupNewPart === "function";
   const showConfirmation = canRecover && confirming;
-  if (!canRecover && confirming) setConfirming(false);
+  const showError = canRecover && error !== "";
+  if (!canRecover) {
+    if (confirming) setConfirming(false);
+    if (error !== "") setError("");
+    if (errorCode !== "") setErrorCode("");
+  }
   const start = (force) => {
     if (!canRecover || busy !== null) return;
     setBusy(force ? "force" : "part");
@@ -83169,7 +83174,7 @@ function GroupFailureEvent({ reply, bot, room: room2, actions, latestFailure = f
       (0, import_react68.createElement)("button", { type: "button", className: "bt-fail-copy", onClick: copy2 }, copied ? (0, import_react68.createElement)(CheckIcon) : (0, import_react68.createElement)(CopyIcon), copied ? t("Copied") : t("Copy"))
     )
   );
-  if (!showConfirmation && error === "") return row;
+  if (!showConfirmation && !showError) return row;
   return (0, import_react68.createElement)(
     import_react68.Fragment,
     null,
@@ -83191,7 +83196,7 @@ function GroupFailureEvent({ reply, bot, room: room2, actions, latestFailure = f
         (0, import_react68.createElement)("button", { type: "button", className: "bt-confirm-go", disabled: busy !== null, onClick: () => start(true) }, t("Stop and start a new part"))
       )
     ) : null,
-    error !== "" ? (0, import_react68.createElement)("div", { className: "bt-fail-error", role: "alert", "data-error-code": errorCode || void 0 }, error) : null
+    showError ? (0, import_react68.createElement)("div", { className: "bt-fail-error", role: "alert", "data-error-code": errorCode || void 0 }, error) : null
   );
 }
 var TURN_ERROR_CSS = `
@@ -83244,9 +83249,11 @@ body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 
 // src/client/group-failure-rank.js
 var import_react69 = require("react");
-var nextGroupFailureInstance = 0;
+var nextGroupFailureOrder = 0;
 var groupFailureRounds = /* @__PURE__ */ new Map();
+var groupFailureVersions = /* @__PURE__ */ new Map();
 var groupFailureListeners = /* @__PURE__ */ new Map();
+var groupFailureLayoutListeners = /* @__PURE__ */ new Map();
 function compareFailureRank(a, b2) {
   const aPart = a.partTier ?? 1;
   const bPart = b2.partTier ?? 1;
@@ -83259,10 +83266,10 @@ function compareFailureRank(a, b2) {
   if (a.rangeFrom !== void 0 && b2.rangeFrom !== void 0 && a.rangeFrom !== b2.rangeFrom) return a.rangeFrom - b2.rangeFrom;
   if (a.callSeq !== void 0 && b2.callSeq !== void 0 && a.callSeq !== b2.callSeq) return a.callSeq - b2.callSeq;
   if (a.turn !== void 0 && b2.turn !== void 0 && a.turn !== b2.turn) return a.turn - b2.turn;
+  if (a.time !== void 0 && b2.time !== void 0 && a.time !== b2.time) return a.time - b2.time;
   const aOpen = a.open === true ? 1 : 0;
   const bOpen = b2.open === true ? 1 : 0;
   if (aOpen !== bOpen) return aOpen - bOpen;
-  if (a.time !== void 0 && b2.time !== void 0 && a.time !== b2.time) return a.time - b2.time;
   if (a.at !== b2.at) return a.at - b2.at;
   return b2.order - a.order;
 }
@@ -83286,17 +83293,23 @@ function snapshotWinners(sessionId, botIds) {
   for (const botId of botIds) winners.set(botId, winningFailureInstance(sessionId, botId));
   return winners;
 }
-function notifyFailureListeners(sessionId, excludeInstanceId) {
-  const listeners6 = groupFailureListeners.get(sessionId);
-  if (!listeners6) return;
-  for (const [id, fn2] of [...listeners6]) {
-    if (id !== excludeInstanceId) fn2();
+function notifyFailureListeners(sessionId, excludeToken) {
+  groupFailureVersions.set(sessionId, (groupFailureVersions.get(sessionId) ?? 0) + 1);
+  const layoutListeners = groupFailureLayoutListeners.get(sessionId);
+  if (layoutListeners) {
+    for (const [id, fn2] of [...layoutListeners]) {
+      if (id !== excludeToken) fn2();
+    }
+  }
+  const storeListeners = groupFailureListeners.get(sessionId);
+  if (storeListeners) {
+    for (const fn2 of [...storeListeners]) fn2();
   }
 }
-function syncFailureEntry(sessionId, instanceId, failureRanks) {
+function syncFailureEntry(sessionId, token, order, failureRanks) {
   if (!sessionId) return false;
   let byInstance = groupFailureRounds.get(sessionId);
-  const previous = byInstance?.get(instanceId);
+  const previous = byInstance?.get(token);
   const nextSize = failureRanks?.size ?? 0;
   if (previous === void 0 && nextSize === 0) return false;
   const affected = /* @__PURE__ */ new Set([...previous?.keys() ?? [], ...failureRanks?.keys() ?? []]);
@@ -83307,10 +83320,10 @@ function syncFailureEntry(sessionId, instanceId, failureRanks) {
       groupFailureRounds.set(sessionId, byInstance);
     }
     const stamped = /* @__PURE__ */ new Map();
-    for (const [botId, rank] of failureRanks) stamped.set(botId, { ...rank, order: instanceId });
-    byInstance.set(instanceId, stamped);
+    for (const [botId, rank] of failureRanks) stamped.set(botId, { ...rank, order });
+    byInstance.set(token, stamped);
   } else if (byInstance) {
-    byInstance.delete(instanceId);
+    byInstance.delete(token);
     if (byInstance.size === 0) groupFailureRounds.delete(sessionId);
   }
   for (const botId of affected) {
@@ -83319,55 +83332,85 @@ function syncFailureEntry(sessionId, instanceId, failureRanks) {
   return false;
 }
 function useGroupFailureRanks(sessionId, failureRanks, { enabled = true } = {}) {
-  const [instanceId] = (0, import_react69.useState)(() => ++nextGroupFailureInstance);
+  const tokenRef = (0, import_react69.useRef)(null);
+  if (tokenRef.current === null) tokenRef.current = /* @__PURE__ */ Symbol("group-failure");
+  const token = tokenRef.current;
+  const orderRef = (0, import_react69.useRef)(null);
   const [, setFailureRev] = (0, import_react69.useState)(0);
-  const prevSessionRef = (0, import_react69.useRef)(void 0);
-  const dirtySessionsRef = (0, import_react69.useRef)(/* @__PURE__ */ new Set());
   const activeRanks = enabled ? failureRanks : null;
   const latestRanksRef = (0, import_react69.useRef)(activeRanks);
   latestRanksRef.current = activeRanks;
-  if (prevSessionRef.current !== void 0 && prevSessionRef.current !== sessionId) {
-    if (syncFailureEntry(prevSessionRef.current, instanceId, null)) {
-      dirtySessionsRef.current.add(prevSessionRef.current);
-    }
-  }
-  prevSessionRef.current = sessionId;
-  if (syncFailureEntry(sessionId, instanceId, activeRanks)) {
-    dirtySessionsRef.current.add(sessionId);
-  }
-  (0, import_react69.useLayoutEffect)(() => {
-    if (!sessionId) return void 0;
+  const subscribe2 = (0, import_react69.useCallback)((listener) => {
+    if (!enabled || !sessionId) return () => {
+    };
     let listeners6 = groupFailureListeners.get(sessionId);
     if (!listeners6) {
-      listeners6 = /* @__PURE__ */ new Map();
+      listeners6 = /* @__PURE__ */ new Set();
       groupFailureListeners.set(sessionId, listeners6);
     }
-    const bump = () => setFailureRev((v) => v + 1);
-    listeners6.set(instanceId, bump);
+    listeners6.add(listener);
     return () => {
-      listeners6.delete(instanceId);
+      listeners6.delete(listener);
       if (listeners6.size === 0) groupFailureListeners.delete(sessionId);
     };
-  }, [sessionId, instanceId]);
+  }, [enabled, sessionId]);
+  const getSnapshot = (0, import_react69.useCallback)(() => {
+    if (!enabled || !sessionId) return 0;
+    return groupFailureVersions.get(sessionId) ?? 0;
+  }, [enabled, sessionId]);
+  const renderedVersion = (0, import_react69.useSyncExternalStore)(subscribe2, getSnapshot, getSnapshot);
+  const renderedVersionRef = (0, import_react69.useRef)(renderedVersion);
+  renderedVersionRef.current = renderedVersion;
   (0, import_react69.useLayoutEffect)(() => {
-    if (dirtySessionsRef.current.size === 0) return;
-    const dirty = [...dirtySessionsRef.current];
-    dirtySessionsRef.current.clear();
-    for (const key of dirty) notifyFailureListeners(key, instanceId);
-  });
-  (0, import_react69.useLayoutEffect)(() => {
-    if (syncFailureEntry(sessionId, instanceId, latestRanksRef.current)) {
-      notifyFailureListeners(sessionId, instanceId);
+    if (!sessionId) return void 0;
+    let listeners6 = groupFailureLayoutListeners.get(sessionId);
+    if (!listeners6) {
+      listeners6 = /* @__PURE__ */ new Map();
+      groupFailureLayoutListeners.set(sessionId, listeners6);
     }
+    const bump = () => setFailureRev((v) => v + 1);
+    listeners6.set(token, bump);
     return () => {
-      if (syncFailureEntry(sessionId, instanceId, null)) {
-        notifyFailureListeners(sessionId, instanceId);
+      listeners6.delete(token);
+      if (listeners6.size === 0) groupFailureLayoutListeners.delete(sessionId);
+    };
+  }, [sessionId, token]);
+  (0, import_react69.useLayoutEffect)(() => {
+    if (!sessionId) return void 0;
+    if (orderRef.current === null) orderRef.current = ++nextGroupFailureOrder;
+    const order = orderRef.current;
+    return () => {
+      orderRef.current = null;
+      if (syncFailureEntry(sessionId, token, order, null)) {
+        notifyFailureListeners(sessionId, token);
       }
     };
-  }, [sessionId, instanceId]);
+  }, [sessionId, token]);
+  (0, import_react69.useLayoutEffect)(() => {
+    if (!sessionId || orderRef.current === null) return;
+    const versionBefore = groupFailureVersions.get(sessionId) ?? 0;
+    if (syncFailureEntry(sessionId, token, orderRef.current, activeRanks)) {
+      notifyFailureListeners(sessionId, token);
+    }
+    if (enabled && versionBefore !== renderedVersionRef.current) {
+      setFailureRev((v) => v + 1);
+    }
+  }, [sessionId, token, enabled, activeRanks]);
   return (botId) => {
     if (!enabled || !sessionId || !botId) return false;
-    return winningFailureInstance(sessionId, botId) === instanceId;
+    const ownRank = activeRanks?.get(botId);
+    if (ownRank === void 0) return false;
+    const byInstance = groupFailureRounds.get(sessionId);
+    const selfCandidate = { ...ownRank, order: orderRef.current ?? Number.MAX_SAFE_INTEGER };
+    if (byInstance) {
+      for (const [id, bots] of byInstance) {
+        if (id === token) continue;
+        const otherRank = bots.get(botId);
+        if (otherRank === void 0) continue;
+        if (compareFailureRank(otherRank, selfCandidate) > 0) return false;
+      }
+    }
+    return true;
   };
 }
 
@@ -86947,7 +86990,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
     const byBot = /* @__PURE__ */ new Map();
     const ranks = /* @__PURE__ */ new Map();
     if (viewingArchivedPart) return { lastFailureByBot: byBot, failureRanks: ranks };
-    const partHistory = Array.isArray(room2?.parts) ? room2.parts : [];
+    const partHistory = Array.isArray(room2?.ownParts) ? room2.ownParts : [];
     const partOrderBySession = /* @__PURE__ */ new Map();
     let usePartHistory = partHistory.length > 0;
     for (const row of rows2) {
@@ -86977,7 +87020,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
       }
     });
     return { lastFailureByBot: byBot, failureRanks: ranks };
-  }, [rows2, viewingArchivedPart, currentPart2, room2?.parts]);
+  }, [rows2, viewingArchivedPart, currentPart2, room2?.ownParts]);
   const isWinningFailure = useGroupFailureRanks(sessionId, failureRanks, { enabled: !viewingArchivedPart });
   (0, import_react73.useEffect)(() => {
     if (!clock5 || typeof actions?.noteTurnTime !== "function") return;

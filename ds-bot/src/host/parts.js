@@ -10753,13 +10753,18 @@ export function install(rt) {
           }
           // Re-check after stopping: room-level coordination rejects with bot/room-busy,
           // and lingering member self-activity reports stop-unconfirmed.
-          if (rt.isRoomBusy?.(room.id) === true) {
+          if (rt.isRoomBusy?.(room.id) === true || isRoomStarting(room.id)) {
             throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
           }
           if (rt.isRoomMemberSelfActive?.(room.id, botId) === true) {
             skipped.push({ botId, name: bot.name, reason: 'stop-unconfirmed' })
             continue
           }
+        }
+        // Re-check room coordination even when needsForceStop was false (e.g. coordination
+        // began while awaiting resolveAgent on an idle member).
+        if (force && (rt.isRoomBusy?.(room.id) === true || isRoomStarting(room.id))) {
+          throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
         }
         if (targetSid === undefined) {
           rt.ensureRoomLog?.(room)
@@ -10788,11 +10793,14 @@ export function install(rt) {
           const needsFloorCatchup = (hadSeen && room.seen[botId] < anchorSeq) || (hadFloor && room.cleanFloor[botId] < anchorSeq)
           if (needsAdvance || !hadSeen || !hadFloor || needsFloorCatchup || prunesStaleGap) {
             const outcome = await persistGroupNewPartMutation({
-              isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== undefined || memberBusy(botId) || isRoomStarting(room.id),
+              isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== undefined || memberBusy(botId) || isRoomStarting(room.id) || (force && rt.isRoomBusy?.(room.id) === true),
               snapshot: () => snapshotRoomCursorState(room, botId),
               apply: () => applyRoomCursorAnchor(room, botId, cursor, { cleanFloor: true }),
             })
             if (!outcome.committed) {
+              if (force && (rt.isRoomBusy?.(room.id) === true || isRoomStarting(room.id))) {
+                throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
+              }
               if (!memberGone(botId) && (memberBusy(botId) || isRoomStarting(room.id) || room.sessions?.[botId] !== undefined)) {
                 skipped.push({ botId, name: bot.name, reason: 'busy' })
               } else {
@@ -10825,6 +10833,9 @@ export function install(rt) {
             skipped.push({ botId, name: bot.name, reason: 'switching' })
             continue
           }
+          if (force && (rt.isRoomBusy?.(room.id) === true || isRoomStarting(room.id))) {
+            throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
+          }
           if (memberBusy(botId) || isRoomStarting(room.id)) {
             skipped.push({ botId, name: bot.name, reason: 'busy' })
             continue
@@ -10839,7 +10850,7 @@ export function install(rt) {
             ...(verified.corrupt ? { corrupt: true } : { missing: true }),
           }
           const outcome = await persistGroupNewPartMutation({
-            isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || memberBusy(botId) || isRoomStarting(room.id),
+            isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || memberBusy(botId) || isRoomStarting(room.id) || (force && rt.isRoomBusy?.(room.id) === true),
             snapshot: () => {
               const hadSessionsObj = Object.hasOwn(room, 'sessions')
               const prevSessionsObj = room.sessions
@@ -10927,6 +10938,9 @@ export function install(rt) {
             },
           })
           if (!outcome.committed) {
+            if (force && (rt.isRoomBusy?.(room.id) === true || isRoomStarting(room.id))) {
+              throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
+            }
             const reason = memberGone(botId)
               ? 'failed'
               : switches.has(targetSid)
@@ -10978,6 +10992,9 @@ export function install(rt) {
           skipped.push({ botId, name: bot.name, reason: 'switching' })
           continue
         }
+        if (force && (rt.isRoomBusy?.(room.id) === true || isRoomStarting(room.id))) {
+          throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
+        }
         const samePartStalled = isSamePartStalledSwitch(targetSid)
         const hasQueuedInput = !samePartStalled
           && ((agent.inbox?.nextStep?.length ?? 0) > 0 || (agent.inbox?.nextTurn?.length ?? 0) > 0)
@@ -10990,6 +11007,9 @@ export function install(rt) {
         }
         const moved = await startSwitch(agent, { hard: true, idle: true, manualClean: true, allowStalled: true, bare: true, resume: false, targeted: singleTarget })
         if (moved !== true) {
+          if (force && (rt.isRoomBusy?.(room.id) === true || isRoomStarting(room.id))) {
+            throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
+          }
           const reason = switches.has(targetSid)
             ? 'switching'
             : force

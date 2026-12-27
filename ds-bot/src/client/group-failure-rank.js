@@ -1,11 +1,13 @@
 // Shared transcript-level failure-round registry for group chats.
 // Kept outside transcript-grouping.js so Desktop App's lazy GroupReplies wrapper
 // does not pull transcript-grouping into the eager ChatRows chunk.
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
-let nextGroupFailureInstance = 0
-const groupFailureRounds = new Map() // sessionId -> Map<instanceId, Map<botId, rank>>
-const groupFailureListeners = new Map() // sessionId -> Map<instanceId, () => void>
+let nextGroupFailureOrder = 0
+const groupFailureRounds = new Map() // sessionId -> Map<token, Map<botId, rank>>
+const groupFailureVersions = new Map() // sessionId -> number
+const groupFailureListeners = new Map() // sessionId -> Set<() => void>
+const groupFailureLayoutListeners = new Map() // sessionId -> Map<token, () => void>
 
 export function compareFailureRank(a, b) {
   const aPart = a.partTier ?? 1
@@ -21,13 +23,15 @@ export function compareFailureRank(a, b) {
   if (a.rangeFrom !== undefined && b.rangeFrom !== undefined && a.rangeFrom !== b.rangeFrom) return a.rangeFrom - b.rangeFrom
   if (a.callSeq !== undefined && b.callSeq !== undefined && a.callSeq !== b.callSeq) return a.callSeq - b.callSeq
   if (a.turn !== undefined && b.turn !== undefined && a.turn !== b.turn) return a.turn - b.turn
+  // Compare wall-clock timestamps before `open` so an older inline GroupReplies
+  // (range === undefined -> open: true) cannot outrank a newer ChatRows failure row.
+  if (a.time !== undefined && b.time !== undefined && a.time !== b.time) return a.time - b.time
   const aOpen = a.open === true ? 1 : 0
   const bOpen = b.open === true ? 1 : 0
   if (aOpen !== bOpen) return aOpen - bOpen
-  if (a.time !== undefined && b.time !== undefined && a.time !== b.time) return a.time - b.time
   if (a.at !== b.at) return a.at - b.at
   // On a metadata-free cross-instance tie (e.g. an older page prepended later
-  // without seq/range/time), keep the earlier-mounted instance as winner.
+  // without seq/range/time), keep the earlier-committed instance as winner.
   return b.order - a.order
 }
 
@@ -53,18 +57,24 @@ function snapshotWinners(sessionId, botIds) {
   return winners
 }
 
-function notifyFailureListeners(sessionId, excludeInstanceId) {
-  const listeners = groupFailureListeners.get(sessionId)
-  if (!listeners) return
-  for (const [id, fn] of [...listeners]) {
-    if (id !== excludeInstanceId) fn()
+function notifyFailureListeners(sessionId, excludeToken) {
+  groupFailureVersions.set(sessionId, (groupFailureVersions.get(sessionId) ?? 0) + 1)
+  const layoutListeners = groupFailureLayoutListeners.get(sessionId)
+  if (layoutListeners) {
+    for (const [id, fn] of [...layoutListeners]) {
+      if (id !== excludeToken) fn()
+    }
+  }
+  const storeListeners = groupFailureListeners.get(sessionId)
+  if (storeListeners) {
+    for (const fn of [...storeListeners]) fn()
   }
 }
 
-function syncFailureEntry(sessionId, instanceId, failureRanks) {
+function syncFailureEntry(sessionId, token, order, failureRanks) {
   if (!sessionId) return false
   let byInstance = groupFailureRounds.get(sessionId)
-  const previous = byInstance?.get(instanceId)
+  const previous = byInstance?.get(token)
   const nextSize = failureRanks?.size ?? 0
   if (previous === undefined && nextSize === 0) return false
   const affected = new Set([...(previous?.keys() ?? []), ...(failureRanks?.keys() ?? [])])
@@ -75,10 +85,10 @@ function syncFailureEntry(sessionId, instanceId, failureRanks) {
       groupFailureRounds.set(sessionId, byInstance)
     }
     const stamped = new Map()
-    for (const [botId, rank] of failureRanks) stamped.set(botId, { ...rank, order: instanceId })
-    byInstance.set(instanceId, stamped)
+    for (const [botId, rank] of failureRanks) stamped.set(botId, { ...rank, order })
+    byInstance.set(token, stamped)
   } else if (byInstance) {
-    byInstance.delete(instanceId)
+    byInstance.delete(token)
     if (byInstance.size === 0) groupFailureRounds.delete(sessionId)
   }
   for (const botId of affected) {
@@ -88,61 +98,92 @@ function syncFailureEntry(sessionId, instanceId, failureRanks) {
 }
 
 export function useGroupFailureRanks(sessionId, failureRanks, { enabled = true } = {}) {
-  const [instanceId] = useState(() => ++nextGroupFailureInstance)
+  const tokenRef = useRef(null)
+  if (tokenRef.current === null) tokenRef.current = Symbol('group-failure')
+  const token = tokenRef.current
+  // Order is allocated only when the instance commits in useLayoutEffect so
+  // aborted/suspended renders never mutate module state or leak ghost winners.
+  const orderRef = useRef(null)
   const [, setFailureRev] = useState(0)
-  const prevSessionRef = useRef(undefined)
-  const dirtySessionsRef = useRef(new Set())
   const activeRanks = enabled ? failureRanks : null
   const latestRanksRef = useRef(activeRanks)
   latestRanksRef.current = activeRanks
 
-  if (prevSessionRef.current !== undefined && prevSessionRef.current !== sessionId) {
-    if (syncFailureEntry(prevSessionRef.current, instanceId, null)) {
-      dirtySessionsRef.current.add(prevSessionRef.current)
+  const subscribe = useCallback((listener) => {
+    if (!enabled || !sessionId) return () => {}
+    let listeners = groupFailureListeners.get(sessionId)
+    if (!listeners) {
+      listeners = new Set()
+      groupFailureListeners.set(sessionId, listeners)
     }
-  }
-  prevSessionRef.current = sessionId
-  // Register synchronously during render so sibling instances and initial renders
-  // observe the authoritative winner before effects commit.
-  if (syncFailureEntry(sessionId, instanceId, activeRanks)) {
-    dirtySessionsRef.current.add(sessionId)
-  }
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size === 0) groupFailureListeners.delete(sessionId)
+    }
+  }, [enabled, sessionId])
+
+  const getSnapshot = useCallback(() => {
+    if (!enabled || !sessionId) return 0
+    return groupFailureVersions.get(sessionId) ?? 0
+  }, [enabled, sessionId])
+
+  const renderedVersion = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const renderedVersionRef = useRef(renderedVersion)
+  renderedVersionRef.current = renderedVersion
 
   useLayoutEffect(() => {
     if (!sessionId) return undefined
-    let listeners = groupFailureListeners.get(sessionId)
+    let listeners = groupFailureLayoutListeners.get(sessionId)
     if (!listeners) {
       listeners = new Map()
-      groupFailureListeners.set(sessionId, listeners)
+      groupFailureLayoutListeners.set(sessionId, listeners)
     }
     const bump = () => setFailureRev(v => v + 1)
-    listeners.set(instanceId, bump)
+    listeners.set(token, bump)
     return () => {
-      listeners.delete(instanceId)
-      if (listeners.size === 0) groupFailureListeners.delete(sessionId)
+      listeners.delete(token)
+      if (listeners.size === 0) groupFailureLayoutListeners.delete(sessionId)
     }
-  }, [sessionId, instanceId])
+  }, [sessionId, token])
 
   useLayoutEffect(() => {
-    if (dirtySessionsRef.current.size === 0) return
-    const dirty = [...dirtySessionsRef.current]
-    dirtySessionsRef.current.clear()
-    for (const key of dirty) notifyFailureListeners(key, instanceId)
-  })
-
-  useLayoutEffect(() => {
-    if (syncFailureEntry(sessionId, instanceId, latestRanksRef.current)) {
-      notifyFailureListeners(sessionId, instanceId)
-    }
+    if (!sessionId) return undefined
+    if (orderRef.current === null) orderRef.current = ++nextGroupFailureOrder
+    const order = orderRef.current
     return () => {
-      if (syncFailureEntry(sessionId, instanceId, null)) {
-        notifyFailureListeners(sessionId, instanceId)
+      orderRef.current = null
+      if (syncFailureEntry(sessionId, token, order, null)) {
+        notifyFailureListeners(sessionId, token)
       }
     }
-  }, [sessionId, instanceId])
+  }, [sessionId, token])
+
+  useLayoutEffect(() => {
+    if (!sessionId || orderRef.current === null) return
+    const versionBefore = groupFailureVersions.get(sessionId) ?? 0
+    if (syncFailureEntry(sessionId, token, orderRef.current, activeRanks)) {
+      notifyFailureListeners(sessionId, token)
+    }
+    if (enabled && versionBefore !== renderedVersionRef.current) {
+      setFailureRev(v => v + 1)
+    }
+  }, [sessionId, token, enabled, activeRanks])
 
   return (botId) => {
     if (!enabled || !sessionId || !botId) return false
-    return winningFailureInstance(sessionId, botId) === instanceId
+    const ownRank = activeRanks?.get(botId)
+    if (ownRank === undefined) return false
+    const byInstance = groupFailureRounds.get(sessionId)
+    const selfCandidate = { ...ownRank, order: orderRef.current ?? Number.MAX_SAFE_INTEGER }
+    if (byInstance) {
+      for (const [id, bots] of byInstance) {
+        if (id === token) continue
+        const otherRank = bots.get(botId)
+        if (otherRank === undefined) continue
+        if (compareFailureRank(otherRank, selfCandidate) > 0) return false
+      }
+    }
+    return true
   }
 }

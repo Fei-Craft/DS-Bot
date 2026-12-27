@@ -1604,15 +1604,20 @@ export class LocalAgentAdapter extends LlmAdapter {
       : undefined
     if (refusedId === undefined) return
     const liveMatches = live.cliSessionId === refusedId
-    if (liveMatches) {
+    const engineMatches = live.engineSession?.acpSessionId === refusedId
+    if (liveMatches || (live.cliSessionId === undefined && engineMatches)) {
       live.cliSessionId = undefined
       live.handed = undefined
       live.promptHash = undefined
     }
-    if (this.deps.record?.(live.sessionId)?.cliSessionId === refusedId) {
-      this.deps.saveRecord?.(live.sessionId, this.recordOf(live))
+    const stored = this.deps.record?.(live.sessionId)
+    if (stored?.cliSessionId === refusedId) {
+      const next = liveMatches
+        ? this.recordOf(live)
+        : { ...stored, cliSessionId: undefined, handedId: undefined, promptHash: undefined }
+      this.deps.saveRecord?.(live.sessionId, next)
     }
-    if (liveMatches) await this.closeLive(live, { releaseMcp: true }).catch(() => {})
+    if (liveMatches || engineMatches) await this.closeLive(live, { releaseMcp: true }).catch(() => {})
   }
 
   // The CLI's own word on its context. A size it reports replaces the default
