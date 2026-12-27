@@ -16,13 +16,13 @@ export const TEAM_ENDPOINTS = new Set([
   'browser-takeover', 'btw-delete', 'cancel-work', 'capability-approve',
   'capability-delete', 'capability-save', 'changes-check', 'chat',
   'chatgpt', 'chatgpt-cancel', 'chatgpt-models', 'chatgpt-sign-out',
-  'computer-app-answer', 'computer-stop', 'connector-add', 'connector-cancel', 'connector-client',
+  'come-back-cancel', 'computer-app-answer', 'computer-stop', 'connector-add', 'connector-cancel', 'connector-client',
   'connector-connect', 'connector-disconnect',
   'connector-remove', 'connector-request-cancel', 'connector-retry', 'connector-set',
   'connector-sign-in-code', 'create-bot', 'create-room', 'deepseek-services',
   'deepseek-services-config', 'deepseek-synthesize', 'delete-bot', 'delete-room',
   'diagnostics', 'diagnostics-clear', 'diagnostics-log', 'dismiss-blocked',
-  'dismiss-question', 'dismiss-view', 'dsh-update-install', 'duplicate-bot', 'earlier',
+  'dismiss-event-alert', 'dismiss-question', 'dismiss-view', 'dsh-update-install', 'duplicate-bot', 'earlier',
   'efforts', 'exchange', 'exchange-text', 'file-download',
   'file-text', 'folder-list', 'folder-mkdir', 'folders', 'goal-control',
   'goal-draft', 'group-new-part', 'group-relay-replies', 'group-rows', 'group-search',
@@ -74,6 +74,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'connector-import',
   // Claims the computer's own post-upgrade release notes notice; phones track their own app version locally.
   'release-notes-claim',
+  // Version rollback installs a different package version on the host computer only.
+  'update-versions',
+  'update-rollback',
   // Side Apps act on this computer alone: `open` moves a window on it, and
   // read/diff/preview/opened/bytes all read files out of the computer's own working
   // folders. No phone authorization surface exists for them yet, so a paired phone
