@@ -2371,6 +2371,43 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['Authorization: Bearer [hidden]\nsig="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
     ['token:\n  Bearer "SECRET"', ['SECRET'], 'token: Bearer [hidden]'],
     ['error: Bearer\nRetry-After: 5', [], 'error: Bearer Retry-After: 5'],
+    ['Authorization: Bearer token = MY_SECRET_TOKEN', ['MY_SECRET_TOKEN'], 'Authorization: Bearer [hidden]'],
+    ['Bearer password = MY_SECRET', ['MY_SECRET'], 'Bearer password = [hidden]'],
+    ['Authorization: Bearer username = alice, response = "deadbeef"', ['alice', 'deadbeef'], 'Authorization: Bearer [hidden]'],
+    ['detail="Bearer username = alice, response = \\"deadbeef\\""', ['alice', 'deadbeef'], 'detail="Bearer [hidden]"'],
+    ['Authorization: Bearer username = alice', ['alice'], 'Authorization: Bearer [hidden]'],
+    ['Bearer username = MY_SECRET', ['MY_SECRET'], 'Bearer [hidden]'],
+    ['Bearer status = 500', [], 'Bearer status = 500'],
+    ['Authorization: Bearer status = 500', [], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer mytok1234, token="SECRET1", sig="SECRET2"', ['mytok1234', 'SECRET1', 'SECRET2'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer [hidden], token="SEC1", sig="SEC2"', ['SEC1', 'SEC2'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer [hidden], api_key="x"', ['"x"'], 'Authorization: Bearer [hidden], api_key="[hidden]"'],
+    ['Authorization: Bearer tok12345;MY_SECRET_PART2;api_key="SECRET3"', ['tok12345', 'MY_SECRET_PART2', 'SECRET3'], 'Authorization: Bearer [hidden];api_key="[hidden]"'],
+    [`password: ${'ghp'}_1234567890abcdef|MY_SECRET_PART2|api_key="SECRET3"`, ['1234567890abcdef', 'MY_SECRET_PART2', 'SECRET3'], 'password: [hidden]|api_key="[hidden]"'],
+    ['Authorization: Bearer tok12345;password=SECRET2;api_key="SECRET3"', ['tok12345', 'SECRET2', 'SECRET3'], 'Authorization: Bearer [hidden];api_key="[hidden]"'],
+    ['Authorization:\n  "MY_SECRET_TOKEN"', ['MY_SECRET_TOKEN'], 'Authorization: "[hidden]"'],
+    ['Proxy-Authorization:\r\n  "Token MY_SECRET_TOKEN"', ['MY_SECRET_TOKEN'], 'Proxy-Authorization: "Token [hidden]"'],
+    ["Authorization:\n  'MY_SECRET'", ['MY_SECRET'], "Authorization: '[hidden]'"],
+    ['Authorization:\n  token="SEC1", sig="SEC2"', ['SEC1', 'SEC2'], 'Authorization: [hidden]'],
+    ['Authorization: Bearer\n  token="SEC1", sig="SEC2"', ['SEC1', 'SEC2'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer\n  detail="ok", sig="SEC2"', ['SEC2'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Digest\n  detail="ok", response="deadbeef"', ['deadbeef'], 'Authorization: Digest [hidden]'],
+    [JSON.stringify(JSON.stringify({ msg: 'token=\\"MY_SECRET\\"' })), ['MY_SECRET'], JSON.stringify(JSON.stringify({ msg: 'token=\\"[hidden]\\"' }))],
+    [JSON.stringify(JSON.stringify({ msg: '\\"token\\":\\"MY_SECRET\\"' })), ['MY_SECRET'], JSON.stringify(JSON.stringify({ msg: '\\"token\\":\\"[hidden]\\"' }))],
+    [JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: 'MY_SECRET' })))), ['MY_SECRET'], JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: '[hidden]' }))))],
+    ['Authorization: Bearer id="k1",\n  token="SEC1", sig="SEC2"', ['k1', 'SEC1', 'SEC2'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer [hidden]\n  token="SEC1", sig="SEC2"', ['SEC1', 'SEC2'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer [hidden]\n  detail="ok", sig="SEC2"', ['SEC2'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer [hidden]\n  detail="ok"', [], 'Authorization: Bearer [hidden] detail="ok"'],
+    ['Authorization: Bearer [hidden]\ntoken="SEC1"', ['SEC1'], 'Authorization: Bearer [hidden] token="[hidden]"'],
+    ['Authorization: Digest username="alice",\nstatus=500, detail="Bad Gateway"', ['alice'], 'Authorization: Digest [hidden], status=500, detail="Bad Gateway"'],
+    ['Authorization: Bearer id="k1",\nstatus=500, host="api.example.com"', ['k1'], 'Authorization: Bearer [hidden], status=500, host="api.example.com"'],
+    ['Set-Cookie: sid=SECRET1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; sid2=SECRET2', ['SECRET1', 'SECRET2'], 'Set-Cookie: [hidden]'],
+    ['Set-Cookie: sid=SECRET1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; HttpOnly; Path=/', ['SECRET1'], 'Set-Cookie: [hidden]; Expires=Wed, 21 Oct 2015 07:28:00 GMT; HttpOnly; Path=/'],
+    ['Set-Cookie: sid=" SECRET1"; Expires=Wed, 21 Oct 2015 07:28:00 GMT; sid2=" SECRET2"', ['SECRET1', 'SECRET2'], 'Set-Cookie: [hidden]'],
+    ['Set-Cookie: sid=SECRET1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/; HttpOnly; Secure; SameSite=Strict; Priority=High; Domain=example.com; Max-Age=3600; sid2=SECRET2', ['SECRET1', 'SECRET2'], 'Set-Cookie: [hidden]'],
+    ['SyntaxError: bad token="abc\n    at parseConfig (/app/config.js:10:5)\n    at main (/app/index.js:20:3)', ['abc'], 'SyntaxError: bad token=[hidden] at parseConfig (/app/config.js:10:5) at main (/app/index.js:20:3)'],
+    ['GET /ws?token="unclosed failed\nretrying later', ['unclosed'], 'GET /ws?token=[hidden] failed retrying later'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
   ]
 
@@ -2381,6 +2418,17 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     }
     assert.equal(out, expected)
     assert.equal(sanitizeSocketDiagnosticText(out, 1024), expected)
+  }
+
+  for (const tripleJson of [
+    JSON.stringify(JSON.stringify({ msg: 'token=\\"MY_SECRET\\"' })),
+    JSON.stringify(JSON.stringify({ msg: '\\"token\\":\\"MY_SECRET\\"' })),
+  ]) {
+    const cleaned = sanitizeSocketDiagnosticText(tripleJson, 1024)
+    const parsed = JSON.parse(JSON.parse(cleaned)) as { msg: string }
+    assert.equal(typeof parsed.msg, 'string')
+    assert.equal(parsed.msg.includes('MY_SECRET'), false)
+    assert.equal(parsed.msg.includes('[hidden]'), true)
   }
 
   // Linear-time O(N) performance and ReDoS verification for quote tracker, JSON literal/prose/structural gaps, and Bearer metadata scanning.
@@ -2403,6 +2451,8 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   sanitizeSocketDiagnosticText(`failed with ${'Bearer '.repeat(5_000)}SECRET`, 1024)
   sanitizeSocketDiagnosticText(`Bearer id=k1, ${'detail="x", '.repeat(2_000)}`, 1024)
   sanitizeSocketDiagnosticText(`Bearer id="k1", ${'code=401, '.repeat(5_000)}`, 1024)
+  sanitizeSocketDiagnosticText(`Set-Cookie: sid=SECRET1${'; Expires=Wed, 21 Oct 2015 07:28:00 GMT'.repeat(500)}; sid2=SECRET2`, 1024)
+  sanitizeSocketDiagnosticText(`Bearer ${'a '.repeat(2_000)}= x`, 1024)
   sanitizeSocketDiagnosticText(`"Basic Ym9iOnNlY3JldDE=", `.repeat(5_000), 1024)
   sanitizeSocketDiagnosticText(`password: a="b" `.repeat(5_000), 1024)
   const elapsed = performance.now() - started
