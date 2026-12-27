@@ -72,7 +72,6 @@ const PROXY_HEADERS = [
   'cf-connecting-ip',
   'true-client-ip',
 ]
-const LOOPBACK_REMOTE = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const AVATAR_SHAPE = /^[a-z][\w-]{0,31}$/
 // control characters (labels, not logs) and other characters that only make sense
 // in a terminal.
@@ -136,6 +135,12 @@ function botEntry(rt, bot, activityView, mainBotIds) {
   const partId = rt.chatOf(bot.id)
   const activity = activityView?.[bot.id]
   const shape = cleanOrDrop(bot.avatar?.shape)
+  // Clean first, then include a key only when it still has a value: an empty/whitespace
+  // model falls back to appliedModel (and vice versa), and blank role/activity never
+  // expand into explicit `undefined` fields that JSON would silently drop anyway.
+  const role = cleanOrDrop(bot.role)
+  const model = cleanOrDrop(bot.model) ?? cleanOrDrop(bot.appliedModel)
+  const act = cleanOrDrop(activity)
   // The stable identity is `bot.id`; `sessionId` is the bot's CURRENT conversation
   // part and changes on part switches — consumers must key on `id` and follow
   // `revision`. Main-bot membership lives in `state.mainBotIds` (see store.js),
@@ -143,14 +148,12 @@ function botEntry(rt, bot, activityView, mainBotIds) {
   return {
     id: bot.id,
     name: clean(bot.name),
-    ...(bot.role !== undefined ? { role: cleanOrDrop(bot.role) } : {}),
-    ...(bot.model !== undefined || bot.appliedModel !== undefined
-      ? { model: cleanOrDrop(bot.model ?? bot.appliedModel) }
-      : {}),
+    ...(role !== undefined ? { role } : {}),
+    ...(model !== undefined ? { model } : {}),
     ...(shape !== undefined && AVATAR_SHAPE.test(shape) ? { avatar: { shape } } : {}),
     sessionId: partId,
     ...(mainBotIds.includes(bot.id) || rt.isMain?.(bot.id) === true ? { main: true } : {}),
-    ...(activity !== undefined ? { activity: cleanOrDrop(activity) } : {}),
+    ...(act !== undefined ? { activity: act } : {}),
   }
 }
 
@@ -569,16 +572,29 @@ function writeJson(res, status, body, extraHeaders = {}) {
   res.end(payload)
 }
 
-// Constant-time comparison once both sides are equal-length buffers (mirrors
-// `src/host/api/auth.js`); a length mismatch returns false without leaking where
-// the difference is.
+// Constant-time comparison over fixed-width SHA-256 digests: hashing both sides first
+// hides the raw token length from the comparison (no length side channel), then
+// timingSafeEqual compares equal-length 32-byte buffers. Presented must be non-empty.
 function tokenMatches(presented, expected) {
-  const a = Buffer.from(String(presented ?? ''), 'utf8')
-  const b = Buffer.from(String(expected ?? ''), 'utf8')
-  return a.length > 0 && a.length === b.length && timingSafeEqual(a, b)
+  const presentedBytes = Buffer.from(String(presented ?? ''), 'utf8')
+  const expectedBytes = Buffer.from(String(expected ?? ''), 'utf8')
+  if (presentedBytes.length === 0 || expectedBytes.length === 0) return false
+  const a = createHash('sha256').update(presentedBytes).digest()
+  const b = createHash('sha256').update(expectedBytes).digest()
+  return timingSafeEqual(a, b)
 }
 
 const loopbackHostHeader = (host) => typeof host === 'string' && isLoopbackHost(host)
+
+// Peer-address loopback test, aligned with the Host check: strip the IPv4-mapped IPv6
+// prefix / brackets, then treat 127.0.0.0/8 (not just .1) and ::1 as loopback. The same
+// isLoopbackHost helper powers both decisions.
+function isLoopbackPeer(address) {
+  let value = String(address ?? '').trim().toLowerCase()
+  if (value.startsWith('::ffff:')) value = value.slice('::ffff:'.length)
+  if (value.startsWith('[') && value.endsWith(']')) value = value.slice(1, -1)
+  return isLoopbackHost(value)
+}
 
 export function createBridgeHandler(rt, options = {}) {
   const clock = typeof options.now === 'function' ? options.now : Date.now
@@ -632,7 +648,7 @@ export function createBridgeHandler(rt, options = {}) {
       return { status: 403, body: { error: 'cross-origin', message: 'The bridge refuses browser cross-origin requests; call it from the same machine or a paired client.' } }
     }
     const remoteAddress = String(req.socket?.remoteAddress ?? '')
-    const loopbackPeer = LOOPBACK_REMOTE.has(remoteAddress)
+    const loopbackPeer = isLoopbackPeer(remoteAddress)
     // A loopback socket is not identity: a browser relayed through DNS rebinding or a
     // local reverse proxy shows up as loopback with one of these markers. Even with a
     // token, such a relayed loopback request is refused — call the bridge directly.
@@ -655,6 +671,9 @@ export function createBridgeHandler(rt, options = {}) {
     // Any Authorization header that is not a Bearer credential is a caller mistake, not a
     // wrong token. (Without a valid configured token the bridge already failed closed.)
     if (authorization !== '' && !/^Bearer\s+/i.test(authorization)) {
+      // A malformed scheme is still a failed credential: count it toward the per-address
+      // limit and answer 400 (429 once the window is exhausted, enforced above).
+      recordAuthFailure(remoteAddress, now)
       return { status: 400, body: { error: 'bad-authorization', message: 'Use `Authorization: Bearer <token>`.' } }
     }
     const presented = authorization.replace(/^Bearer\s+/i, '').trim()
@@ -702,7 +721,9 @@ export function createBridgeHandler(rt, options = {}) {
         return
       }
       const route = url.pathname.slice(BRIDGE_PATH.length).replace(/\/+$/, '')
-      if (route !== '/roster' && route !== '/state' && route !== '') {
+      // Only the two declared discovery routes are served; the bare prefix
+      // (/dsbot-bridge or /dsbot-bridge/) and every other path are 404.
+      if (route !== '/roster' && route !== '/state') {
         writeJson(res, 404, { error: 'not-found', message: `unknown bridge route ${route}` })
         return
       }
@@ -771,11 +792,20 @@ function declareZenRemoteBridge(ctx, rt) {
       // Registering `dispose` as the setup (or wrapping it in `() => dispose`) would
       // either revoke the declaration the instant it is mounted or never clean it up.
       sub.effect(() => {
-        const dispose = zenRemote.bridge(declaration)
-        return typeof dispose === 'function' ? dispose : undefined
+        // The refusal guard sits inside setup too: a Cordis effect may run its setup
+        // later than this inject callback, so an outer catch alone would miss a throw
+        // from zenRemote.bridge at that later point.
+        try {
+          const dispose = zenRemote.bridge(declaration)
+          return typeof dispose === 'function' ? dispose : undefined
+        } catch (error) {
+          // A zen-remote version that rejects the declaration must not break the host.
+          rt.warn?.('ds-bot: zen-remote bridge declaration refused: %s', error?.message ?? error)
+          return undefined
+        }
       }, 'ds-bot: zen-remote bridge declaration')
     } catch (error) {
-      // A zen-remote version that rejects the declaration must not break the host.
+      // Registration itself failing must not break the host either.
       rt.warn?.('ds-bot: zen-remote bridge declaration refused: %s', error?.message ?? error)
     }
   })

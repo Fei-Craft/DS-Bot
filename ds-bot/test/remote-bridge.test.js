@@ -153,6 +153,25 @@ test('roster excludes empty ids and rooms without a sessionId, and carries a con
   assert.match(roster.fingerprint, /^[0-9a-f]{64}$/)
 })
 
+test('roster omits blank optional fields and falls back to appliedModel when model is blank', () => {
+  const state = SAMPLE_STATE()
+  state.bots.blank = { id: 'blank', name: 'Blank', model: '', appliedModel: 'glm53-flash', role: '   ' }
+  state.activity.blank = '   '
+  state.bots.nomodel = { id: 'nomodel', name: 'No model', model: '  ', appliedModel: '' }
+  const { rt } = fakeRt(state)
+  const roster = rosterView(rt)
+  const blank = roster.bots.find(b => b.id === 'blank')
+  assert.equal(blank.model, 'glm53-flash', 'blank model must fall back to appliedModel')
+  assert.equal(Object.hasOwn(blank, 'role'), false, 'blank role must not expand to an undefined key')
+  assert.equal(Object.hasOwn(blank, 'activity'), false, 'blank activity must not expand to an undefined key')
+  const nomodel = roster.bots.find(b => b.id === 'nomodel')
+  assert.equal(Object.hasOwn(nomodel, 'model'), false)
+  // Explicit non-empty fields still come through.
+  const dev = roster.bots.find(b => b.id === 'dev')
+  assert.equal(dev.model, 'glm53-flash')
+  assert.equal(dev.activity, 'working')
+})
+
 test('liveRevision advances only when roster content changes (same revision included)', () => {
   const state = SAMPLE_STATE()
   const { rt } = fakeRt(state)
@@ -452,6 +471,10 @@ test('with opt-in + token every caller (loopback included) needs Bearer; writes,
   // Writes and unknown routes.
   assert.equal((await call({ method: 'POST', headers: AUTH_HEADERS })).status, 405)
   assert.equal((await call({ url: '/dsbot-bridge/secret', headers: AUTH_HEADERS })).status, 404)
+  // Only the two declared discovery routes exist: the bare prefix is 404 too.
+  assert.equal((await call({ url: '/dsbot-bridge', headers: AUTH_HEADERS })).status, 404)
+  assert.equal((await call({ url: '/dsbot-bridge/', headers: AUTH_HEADERS })).status, 404)
+  assert.equal((await call({ url: '/dsbot-bridge/roster/', headers: AUTH_HEADERS })).status, 200)
   // A non-Bearer Authorization header is a caller mistake (400), not a wrong token.
   assert.equal((await call({ headers: { authorization: 'Basic Ym9ndXM=' } })).status, 400)
   assert.equal((await call({ headers: { authorization: 'Token bridge-secret' } })).status, 400)
@@ -513,6 +536,13 @@ test('loopback relays, proxy headers and cross-origin are refused even with a va
   assert.equal((await call({ headers: { ...AUTH_HEADERS, host: '[::1]:1933' } })).status, 200)
   // A real LAN client (non-loopback peer) with the token is allowed even behind its own Host/proxy headers.
   assert.equal((await call({ remoteAddress: '192.168.1.5', headers: { ...AUTH_HEADERS, host: 'dsbot.lan:1933', 'x-forwarded-for': '192.168.1.9' } })).status, 200)
+  // Loopback peers cover the whole 127.0.0.0/8 range (and IPv4-mapped IPv6 / ::1), so
+  // 127.0.0.2 with a forwarding header or foreign Host is refused just like 127.0.0.1.
+  for (const remoteAddress of ['127.0.0.2', '127.4.5.6', '::ffff:127.0.0.2', '::1']) {
+    assert.equal((await call({ remoteAddress, headers: { ...AUTH_HEADERS, 'x-forwarded-for': '1.2.3.4' } })).status, 403, `${remoteAddress} forwarded`)
+    assert.equal((await call({ remoteAddress, headers: { ...AUTH_HEADERS, host: 'evil.test' } })).status, 403, `${remoteAddress} foreign host`)
+    assert.equal((await call({ remoteAddress, headers: AUTH_HEADERS })).status, 200, `${remoteAddress} clean`)
+  }
 })
 
 test('failed token attempts are rate-limited per source address (429 + Retry-After), and recover after the window', async () => {
@@ -535,6 +565,35 @@ test('failed token attempts are rate-limited per source address (429 + Retry-Aft
   assert.equal((await call({ remoteAddress: other, headers: AUTH_HEADERS })).status, 429)
   // Sliding window expiry clears the limit.
   now += 60_001
+  assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
+})
+
+test('malformed Authorization schemes also count toward the failure limit (400, then 429 + Retry-After)', async () => {
+  const { rt } = fakeRt(SAMPLE_STATE())
+  let now = 2_000_000
+  const call = makeCaller(rt, { now: () => now })
+  for (let i = 0; i < 10; i += 1) {
+    const res = await call({ headers: { authorization: 'Basic Ym9ndXM=' } })
+    assert.equal(res.status, 400, `attempt ${i + 1}`)
+    assert.equal(res.body.error, 'bad-authorization')
+  }
+  const limited = await call({ headers: { authorization: 'Token bridge-secret' } })
+  assert.equal(limited.status, 429)
+  assert.equal(limited.body.error, 'auth-rate-limited')
+  assert.match(String(limited.hdr['retry-after']), /^\d+$/)
+  // The valid token is rate-limited from that address too until the window expires.
+  assert.equal((await call({ headers: AUTH_HEADERS })).status, 429)
+  now += 60_001
+  assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
+})
+
+test('Bearer comparison hashes fixed-width digests and rejects different-length wrong tokens', async () => {
+  const { rt } = fakeRt(SAMPLE_STATE())
+  const call = makeCaller(rt)
+  for (const wrong of ['x', 'bridge-secre', 'x'.repeat(200)]) {
+    const res = await call({ headers: { authorization: `Bearer ${wrong}` } })
+    assert.equal(res.status, 401, wrong)
+  }
   assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
 })
 
@@ -743,4 +802,21 @@ test('zen-remote refusing the declaration must not break the host (fail-closed, 
   registered.zenRemote[0]({ zenRemote, effect: setup => setup() })
   assert.equal(warned.length, 1)
   assert.match(String(warned[0][1]), /version mismatch/)
+})
+
+test('zen-remote refusal during a deferred Cordis setup is caught by the setup callback itself', () => {
+  const { rt, registered, warned } = fakeRt(SAMPLE_STATE())
+  installRemoteBridge(rt)
+  let setup
+  const sub = {
+    zenRemote: { bridge: () => { throw new Error('late refusal') } },
+    // Cordis may defer running the setup until the fiber is mounted later.
+    effect: (fn, label) => { setup = { fn, label } },
+  }
+  registered.zenRemote[0](sub)
+  assert.equal(warned.length, 0, 'registration itself succeeds before setup runs')
+  assert.equal(typeof setup.fn, 'function')
+  assert.doesNotThrow(() => setup.fn())
+  assert.equal(warned.length, 1)
+  assert.match(String(warned[0][1]), /late refusal/)
 })
