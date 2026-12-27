@@ -209,12 +209,12 @@ jobs:
             cloud_auth=false
             telemetry=false
             docker=false
-            if has '^(ds-bot/|link/|cloud-auth/|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
+            if has '^(ds-bot/|link/|cloud-auth/|app/package\.json$|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|scan|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping|run-node-tests)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
-            if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/check-desktop-selectors\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
-            if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
+            if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/(check-desktop-selectors|run-node-tests)\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
+            if has '^(mobile/|link/|cloud-auth/|CHANGELOG\.md$|ds-bot/(package\.json|link\.js|scripts/lint\.mjs|dev/harness/package(-lock)?\.json)$|ds-bot/src/shared/|ds-bot/src/deep-view/(core|lang)/|ds-bot/src/deep-view/(core-lite|answer-text|contracts|fence-languages|reply|tool-schema)\.js$|ds-bot/src/host/(files|phone(-transports)?)\.js$|ds-bot/src/client/(i18n|themes|sources|inks|characters|usage-data|lru|learning-card-model|mark-states|motion-rest|inbox-text|effects|provider-logo-data|agent-logos)\.js$|ds-bot/src/client/(avatar|locales)/)'; then mobile=true; fi
             if has '^link/'; then link=true; fi
-            if has '^cloud-auth/'; then cloud_auth=true; fi
+            if has '^(cloud-auth/|ds-bot/src/shared/oauth-stage\.js$)'; then cloud_auth=true; fi
             if has '^(telemetry/|ds-bot/src/host/(telemetry|provider-presets)\.js$)'; then telemetry=true; fi
             if has '^(docker/|docker-compose.*\.yml$|\.dockerignore$)'; then docker=true; fi
             # Hotfix PRs targeting main still run the fast 6-shard Windows unit suites
@@ -617,6 +617,15 @@ jobs:
         run: node ../scripts/check-desktop-selectors.mjs
       - name: Build desktop UI bundle
         run: npm run build
+      # Reuses the cache the Browser tests job saves. The install always runs: it is a no-op when
+      # that cache holds app's Playwright build, and fetches the right one if the lockfiles differ.
+      - name: Restore Playwright Chromium
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json') }}
+      - name: Install Chromium for the browser tests
+        run: npx playwright-core install --only-shell chromium
       - run: npm test
       - name: Install ds-bot deps for cross-package guards
         if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
@@ -638,10 +647,26 @@ jobs:
         working-directory: ds-bot
         run: |
           node scripts/lint.mjs --app-only
-          node --import ./test/harness-resolve.mjs --test --test-timeout=60000 --test-force-exit \
+          node --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit \
             test/i18n.test.js \
             test/ui-standard-guards.test.js \
-            test/repo-invariants.test.js
+            test/ui-architecture-guard.test.js \
+            test/composer-slot-guard.test.js \
+            test/repo-invariants.test.js \
+            test/style-debt.test.js \
+            test/appearance-page.test.js \
+            test/appearance.test.js \
+            test/chatgpt.test.js \
+            test/deep-view-map.test.js \
+            test/frontend-audit-regressions.test.js \
+            test/host-primitives.test.js \
+            test/overlay-attachment-overflow.test.js \
+            test/run-node-tests.test.js \
+            test/settings-modal-focus.test.js \
+            test/settings-redesign.test.js \
+            test/settings-search.test.js \
+            test/text-selection.test.js \
+            test/transcript-polish.test.js
 
   app-windows:
     name: Desktop app unit tests (Windows)
@@ -667,14 +692,20 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - name: Build desktop UI bundle
         run: npm run build
+      - name: Install Chromium for the browser tests
+        run: npx playwright-core install --only-shell chromium
       - run: npm test
 
   mobile:
-    name: Mobile app typecheck
+    name: Mobile app typecheck · Node ${{ matrix.node-version }}
     needs: changes
     if: needs.changes.outputs.draft_light != 'true' && needs.changes.outputs.mobile == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
     defaults:
       run:
         shell: bash
@@ -685,7 +716,7 @@ jobs:
           ref: ${{ needs.changes.outputs.checkout_ref }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node-version }}
           cache: ${{ (github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.ref != '')) && 'npm' || '' }}
           cache-dependency-path: |
             mobile/package-lock.json
@@ -695,6 +726,20 @@ jobs:
         run: npm ci --no-fund --no-audit --prefix ../link
       - run: npm ci --no-fund --no-audit
       - run: npm run typecheck
+      - name: Restore DSH test harness for mobile hook lint
+        id: harness-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ds-bot/dev/harness/node_modules
+          key: dsh-harness-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('ds-bot/dev/harness/package.json', 'ds-bot/dev/harness/package-lock.json') }}
+      - name: Install DSH test harness for mobile hook lint
+        if: steps.harness-cache.outputs.cache-hit != 'true'
+        working-directory: ds-bot
+        run: npm run harness
+      - name: Lint mobile React hooks
+        run: npm run lint
+      - name: Export Expo web bundle
+        run: npm run export:web
       - run: npm test
 
   link:
