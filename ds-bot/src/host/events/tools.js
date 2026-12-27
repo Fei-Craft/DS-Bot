@@ -5,6 +5,7 @@
 //   - `read_event`   : read the full EventEnvelope and routing decisions of an event by ID
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { canBotReadEvent } from './envelope.js'
+import { ONLY_PARAM } from './only.js'
 import { WATCH_KINDS } from './router.js'
 
 const invalid = message => Object.assign(new Error(message), { code: 'bot/invalid' })
@@ -52,6 +53,7 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
         once: { type: 'boolean', description: 'Trigger once then auto-complete (status: completed).' },
         intervalSec: { type: 'number', description: 'Optional polling interval in seconds for polling/watchdog kinds.' },
         config: { type: 'object', additionalProperties: true, description: 'Kind-specific config: session{botId,events}, work{workRef,events}, room{roomId,events}, watchdog{botId?,workRef?,staleAfterSec}, github{repo,watch,prNumbers}, http{url,mode}, folder{path,extensions}, mail{folder,from}, push{match}.' },
+        only: ONLY_PARAM,
         target: {
           type: 'object',
           description: 'Optional delivery target (defaults to your own chat, or current group when in a group).',
@@ -67,10 +69,23 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
       async execute(args, exec) {
         await rt.load?.()
         if (args.kind === 'github' || args.kind === 'http') await rt.loadSecrets?.()
-        const { botId, roomId } = callerOf(exec)
+        const { botId, roomId, sessionId } = callerOf(exec)
+        const over = rt.dutyOver?.(sessionId)
+        if (over !== undefined) throw invalid(over)
+        // What a Bot starts in its own time wakes nobody but itself: whoever ends the duty would
+        // not know of the rest.
+        if (rt.askedByOwn?.(sessionId) === true) {
+          throw invalid('The Bot that asked for this did so in its own time, not for the user, so set nothing that wakes Bots later. Do what can be done now and answer with what is still to wait for. If a watch would serve the user, answer that this is for the user to decide.')
+        }
         const config = parseMaybeJsonObject(args.config)
         const defaultTarget = roomId ? { kind: 'room', roomId } : { kind: 'bot', botId }
         const target = args.target !== undefined ? args.target : defaultTarget
+        // Another Bot is no target for anyone but the user: saveWatch refuses it.
+        const elsewhere = target?.kind !== 'bot'
+        if (elsewhere && rt.startedItself?.(sessionId) === true) {
+          throw invalid('In your own time a watch can only wake you, in your own chat. Leave target out, and pass on what it finds when it wakes you.')
+        }
+        const duty = !elsewhere && rt.watchesForDuty?.(sessionId) === true
         const watch = await saveWatch({
           kind: args.kind,
           name: args.name,
@@ -79,8 +94,18 @@ export function registerWatchTools(rt, { saveWatch, deleteWatch, router, eventLe
           once: args.once,
           intervalSec: args.intervalSec,
           config,
+          only: args.only,
           target,
-        }, { isUser: false, callerBotId: botId })
+          duty,
+        }, {
+          isUser: false,
+          callerBotId: botId,
+          // Checking the config can take a while, and the user can end the duty meanwhile.
+          beforeSave: () => {
+            const ended = duty ? rt.dutyEnded?.(botId) : undefined
+            if (ended !== undefined) throw invalid(ended)
+          },
+        })
         return { watch }
       },
     }),
