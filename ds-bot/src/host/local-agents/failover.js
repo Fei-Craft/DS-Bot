@@ -15,6 +15,16 @@ export const MIN_COOLDOWN_MS = 15_000
 export const MAX_COOLDOWN_MS = 7 * 24 * 60 * 60_000
 
 const clampCooldown = ms => Math.min(MAX_COOLDOWN_MS, Math.max(MIN_COOLDOWN_MS, Math.round(ms)))
+const MODEL_KEY_SEP = '\u0000'
+const normalizeModel = model => (typeof model === 'string' && model.trim() !== '' ? model.trim() : null)
+const cooldownKey = (route, model) => {
+  const norm = normalizeModel(model)
+  return norm === null ? route : `${route}${MODEL_KEY_SEP}${norm}`
+}
+const routeOfKey = (key) => {
+  const sep = key.indexOf(MODEL_KEY_SEP)
+  return sep === -1 ? key : key.slice(0, sep)
+}
 
 export function baseRouteOf(route) {
   if (typeof route !== 'string' || route === '') return null
@@ -221,22 +231,24 @@ const normalizeFingerprint = value => (typeof value === 'string' && value.trim()
 export class QuotaFailoverPool {
   constructor({ now = Date.now } = {}) {
     this.now = now
-    // A warm worker can outlive an account change even on a healthy route.
     this.currentAccounts = new Map()
-    this.cooldowns = new Map()         // route -> { route, baseRoute, accountFingerprint, exhaustedAt, cooldownUntil, resetsAtKnown, consecutiveExhaustions, reason }
-    this.accountCooldowns = new Map()  // `${route}::${fingerprint}` -> same entry shape (survives external account swap)
-    this.generations = new Map()       // route -> monotonically increasing cooldown generation
-    this.history = new Map()           // route -> { lastExhaustedAt, consecutiveExhaustions }
-    this.sessionRoutes = new Map()     // sessionId -> { requestedRoute, activeRoute, fromRoute, switchedAt, cooldownUntil }
+    this.accountCooldowns = new Map()
+    this.cooldowns = new Map()            // route or route\0model -> { route, model?, baseRoute, exhaustedAt, cooldownUntil, resetsAtKnown, consecutiveExhaustions, reason }
+    this.generations = new Map()          // route or route\0model -> monotonically increasing cooldown generation
+    this.routeAnyGenerations = new Map()  // route -> monotonically increasing counter bumped on any route or model exhaustion
+    this.history = new Map()              // route or route\0model -> { lastExhaustedAt, consecutiveExhaustions }
+    this.sessionRoutes = new Map()        // sessionId -> { requestedRoute, activeRoute, fromRoute, model, switchedAt, cooldownUntil }
   }
 
-  markExhausted(route, { error, quotaView = null, reason, accountFingerprint = null } = {}) {
+  markExhausted(route, { model, accountFingerprint = null, error, quotaView = null, reason } = {}) {
     if (typeof route !== 'string' || route === '') return null
     const nowMs = this.now()
+    const normModel = normalizeModel(model)
+    const key = cooldownKey(route, normModel)
     const fp = normalizeFingerprint(accountFingerprint)
     const current = this.currentAccounts.get(route)
     const stale = current !== undefined && fp !== null && fingerprintsComparable(current, fp) && current !== fp
-    const prev = stale ? this.accountCooldowns.get(accountCooldownKey(route, fp)) : this.history.get(route)
+    const prev = stale ? this.accountCooldowns.get(accountCooldownKey(key, fp)) : this.history.get(key)
     const consecutiveExhaustions = (prev?.consecutiveExhaustions ?? 0) + 1
     const { cooldownMs, cooldownUntil, resetsAtKnown } = parseQuotaCooldownMs(error, {
       now: nowMs,
@@ -245,6 +257,7 @@ export class QuotaFailoverPool {
     })
     const entry = {
       route,
+      ...(normModel === null ? {} : { model: normModel }),
       baseRoute: baseRouteOf(route),
       accountFingerprint: fp,
       exhaustedAt: nowMs,
@@ -257,17 +270,18 @@ export class QuotaFailoverPool {
         : (typeof error?.message === 'string' && error.message.trim() !== '' ? error.message.trim().slice(0, 240) : 'quota-exhausted'),
       source: 'runtime',
     }
-    if (fp !== null) this.accountCooldowns.set(accountCooldownKey(route, fp), entry)
+    if (fp !== null) this.accountCooldowns.set(accountCooldownKey(key, fp), entry)
     if (stale) return { ...entry, archived: true }
-    const existing = this.cooldowns.get(route)
+    const existing = this.cooldowns.get(key)
     if (fp === null && existing?.accountFingerprint != null) {
-      this.accountCooldowns.delete(accountCooldownKey(route, existing.accountFingerprint))
+      this.accountCooldowns.delete(accountCooldownKey(key, existing.accountFingerprint))
     }
-    this.cooldowns.set(route, entry)
-    this.history.set(route, { lastExhaustedAt: nowMs, consecutiveExhaustions })
-    // Every fresh exhaustion bumps the generation so a success report from a request
-    // that STARTED before this evidence landed can no longer erase it.
-    this.generations.set(route, (this.generations.get(route) ?? 0) + 1)
+    this.cooldowns.set(key, entry)
+    this.history.set(key, { lastExhaustedAt: nowMs, consecutiveExhaustions })
+    // Every fresh exhaustion bumps both the specific key's generation and the per-route
+    // aggregate counter so an in-flight request that STARTED before this evidence landed
+    // (modeled or un-modeled) can never erase it.
+    this.bumpGeneration(key)
     return { ...entry }
   }
 
@@ -291,129 +305,69 @@ export class QuotaFailoverPool {
         if (nowMs >= saved.cooldownUntil) this.accountCooldowns.delete(key)
       }
     }
-    let active = this.cooldowns.get(route)
-    if (prune && active !== undefined && nowMs >= active.cooldownUntil) {
-      this.cooldowns.delete(route)
-      if (active.accountFingerprint !== null) this.accountCooldowns.delete(accountCooldownKey(route, active.accountFingerprint))
-      active = undefined
-      expired = true
-    }
-
-    if (fp === null) {
-      return {
-        changed: expired,
-        switched: false,
-        restored: false,
-        expired,
-        previousFingerprint: active?.accountFingerprint ?? null,
-        accountFingerprint: null,
-        activeCooldown: active ? { ...active, remainingMs: Math.max(0, active.cooldownUntil - nowMs) } : null,
-      }
-    }
-
     const previousAccount = this.currentAccounts.get(route)
-    // Different key IDs (e.g. missing/replaced quota-fingerprint.key) cannot prove
-    // an account switch: fail closed and keep existing cooldowns and owner intact.
-    if (active !== undefined && active.accountFingerprint !== null && !fingerprintsComparable(active.accountFingerprint, fp)) {
-      // Fail closed on the cooldown, but advance currentAccounts so a real swap
-      // under the new keyId is comparable once the cooldown expires.
-      this.currentAccounts.set(route, fp)
-      return {
-        changed: expired,
-        switched: false,
-        restored: false,
-        expired,
-        keyMismatch: true,
-        previousFingerprint: active.accountFingerprint,
-        accountFingerprint: null,
-        activeCooldown: { ...active, remainingMs: Math.max(0, active.cooldownUntil - nowMs) },
+    const active = []
+    for (const [key, entry] of this.cooldowns) {
+      if (entry.route !== route) continue
+      if (prune && nowMs >= entry.cooldownUntil) {
+        this.cooldowns.delete(key)
+        expired = true
+      } else {
+        active.push(entry)
       }
     }
-    if (previousAccount !== undefined && !fingerprintsComparable(previousAccount, fp)) {
-      this.currentAccounts.set(route, fp)
-      return {
-        changed: expired,
-        switched: false,
-        restored: false,
-        expired,
-        keyMismatch: true,
-        previousFingerprint: previousAccount,
-        accountFingerprint: null,
-        activeCooldown: active ? { ...active, remainingMs: Math.max(0, active.cooldownUntil - nowMs) } : null,
-      }
-    }
-    this.currentAccounts.set(route, fp)
-    const accountChanged = previousAccount !== undefined && previousAccount !== fp
-    const invalidateWarmRoute = () => {
-      this.history.delete(route)
-      this.generations.set(route, this.generationOf(route) + 1)
-      for (const [id, info] of this.sessionRoutes) {
-        if (info.activeRoute === route || info.requestedRoute === route) this.sessionRoutes.delete(id)
-      }
-    }
-
-    // Active cooldown has unknown owner -> fail closed until it expires or live quota proves healthy.
-    if (active !== undefined && active.accountFingerprint === null) {
-      if (accountChanged) invalidateWarmRoute()
-      return {
-        changed: expired || accountChanged,
-        switched: accountChanged,
-        restored: accountChanged,
-        expired,
-        previousFingerprint: accountChanged ? previousAccount : null,
-        accountFingerprint: fp,
-        activeCooldown: { ...active, remainingMs: Math.max(0, active.cooldownUntil - nowMs) },
-      }
-    }
-
-    // Same exhausted account -> keep existing cooldown intact, while still recycling
-    // a warm route when this host previously ran a different account.
-    if (active !== undefined && active.accountFingerprint === fp) {
-      this.accountCooldowns.set(accountCooldownKey(route, fp), active)
-      if (accountChanged) {
-        invalidateWarmRoute()
-        this.history.set(route, { lastExhaustedAt: active.exhaustedAt, consecutiveExhaustions: active.consecutiveExhaustions })
-      }
-      return {
-        changed: expired || accountChanged,
-        switched: accountChanged,
-        restored: accountChanged,
-        expired,
-        previousFingerprint: accountChanged ? previousAccount : fp,
-        accountFingerprint: fp,
-        activeCooldown: { ...active, remainingMs: Math.max(0, active.cooldownUntil - nowMs) },
-      }
-    }
-
-    // A switch invalidates the warm route even if its last turn was healthy.
-    // Never move the old account's deadline onto the selected account.
-    const previousFingerprint = active?.accountFingerprint ?? previousAccount ?? null
-    if (active !== undefined) {
-      this.accountCooldowns.set(accountCooldownKey(route, previousFingerprint), active)
-      this.cooldowns.delete(route)
-    }
-    const saved = this.accountCooldowns.get(accountCooldownKey(route, fp))
-    const switched = (previousFingerprint !== null && previousFingerprint !== fp) || (saved !== undefined && previousAccount !== fp)
+    const owner = active.find(entry => entry.accountFingerprint !== null)?.accountFingerprint
+    const previousFingerprint = owner ?? previousAccount ?? null
+    const keyMismatch = fp !== null && [owner, previousAccount].some(value =>
+      value !== undefined && !fingerprintsComparable(value, fp))
+    const saved = [...this.accountCooldowns.values()].filter(entry =>
+      entry.route === route && fp !== null && entry.accountFingerprint === fp)
+    const switched = fp !== null && !keyMismatch && (
+      (previousAccount !== undefined && previousAccount !== fp)
+      || (owner !== undefined && owner !== fp)
+      || (saved.length > 0 && previousAccount !== fp && owner !== fp)
+    )
+    if (fp !== null) this.currentAccounts.set(route, fp)
     if (switched) {
-      this.history.delete(route)
-      this.generations.set(route, this.generationOf(route) + 1)
+      for (const key of this.history.keys()) {
+        if (routeOfKey(key) === route) this.history.delete(key)
+      }
+      this.bumpGeneration(route)
       for (const [id, info] of this.sessionRoutes) {
         if (info.activeRoute === route || info.requestedRoute === route) this.sessionRoutes.delete(id)
       }
     }
-    if (saved !== undefined) {
-      this.cooldowns.set(route, saved)
-      this.history.set(route, { lastExhaustedAt: saved.exhaustedAt, consecutiveExhaustions: saved.consecutiveExhaustions })
+    if (fp !== null && !keyMismatch) {
+      for (const entry of active) {
+        if (entry.accountFingerprint === null) continue
+        const key = cooldownKey(route, entry.model)
+        this.accountCooldowns.set(accountCooldownKey(key, entry.accountFingerprint), entry)
+        if (entry.accountFingerprint !== fp) this.cooldowns.delete(key)
+      }
+      for (const entry of saved) {
+        const key = cooldownKey(route, entry.model)
+        if (this.cooldowns.get(key)?.accountFingerprint === null) continue
+        this.cooldowns.set(key, entry)
+        this.history.set(key, { lastExhaustedAt: entry.exhaustedAt, consecutiveExhaustions: entry.consecutiveExhaustions })
+      }
     }
+    const current = [...this.cooldowns.values()].find(entry => entry.route === route)
     return {
       changed: expired || switched,
       switched,
-      restored: saved !== undefined,
+      restored: switched && current !== undefined,
       expired,
-      previousFingerprint,
-      accountFingerprint: fp,
-      activeCooldown: saved ? { ...saved, remainingMs: saved.cooldownUntil - nowMs } : null,
+      ...(keyMismatch ? { keyMismatch } : {}),
+      previousFingerprint: switched ? previousAccount ?? previousFingerprint : previousFingerprint,
+      accountFingerprint: keyMismatch ? null : fp,
+      activeCooldown: current ? { ...current, remainingMs: Math.max(0, current.cooldownUntil - nowMs) } : null,
     }
+  }
+
+  bumpGeneration(key) {
+    const route = routeOfKey(key)
+    this.generations.set(key, (this.generations.get(key) ?? 0) + 1)
+    this.routeAnyGenerations.set(route, (this.routeAnyGenerations.get(route) ?? 0) + 1)
   }
 
   // Serializes only sanitized metadata (route, hashed fingerprint, timestamps, counts) —
@@ -422,6 +376,7 @@ export class QuotaFailoverPool {
     const nowMs = this.now()
     const serialize = (entry) => ({
       route: entry.route,
+      ...(entry.model ? { model: entry.model } : {}),
       accountFingerprint: entry.accountFingerprint ?? null,
       exhaustedAt: entry.exhaustedAt,
       cooldownUntil: entry.cooldownUntil,
@@ -458,7 +413,7 @@ export class QuotaFailoverPool {
     const parseEntry = (raw, forcedRoute) => {
       if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
       const route = typeof forcedRoute === 'string' && forcedRoute !== ''
-        ? forcedRoute
+        ? routeOfKey(forcedRoute)
         : (typeof raw.route === 'string' && raw.route !== '' ? raw.route : '')
       if (route === '') return null
       const cooldownUntil = raw.cooldownUntil
@@ -470,6 +425,7 @@ export class QuotaFailoverPool {
         : 1
       return {
         route,
+        ...(normalizeModel(raw.model) ? { model: normalizeModel(raw.model) } : {}),
         baseRoute: baseRouteOf(route),
         accountFingerprint: fp,
         exhaustedAt,
@@ -490,7 +446,7 @@ export class QuotaFailoverPool {
       for (const raw of Object.values(saved.byAccount)) {
         const entry = parseEntry(raw)
         if (entry !== null && entry.accountFingerprint !== null) {
-          this.accountCooldowns.set(accountCooldownKey(entry.route, entry.accountFingerprint), entry)
+          this.accountCooldowns.set(accountCooldownKey(cooldownKey(entry.route, entry.model), entry.accountFingerprint), entry)
         }
       }
     }
@@ -537,58 +493,63 @@ export class QuotaFailoverPool {
         ))
       const accountChanged = prevCurrentAccounts.get(route) !== this.currentAccounts.get(route)
       if (cooldownChanged || accountChanged) {
-        this.generations.set(route, this.generationOf(route) + 1)
+        this.bumpGeneration(route)
       }
     }
   }
 
-  // The current cooldown generation of a route. A request that notes this value when
-  // it starts can later tell whether fresher exhaustion evidence arrived meanwhile:
-  // a newer generation means its own success says nothing about the current cooldown.
-  generationOf(route) {
+  // The current cooldown generation of a route (or route+model pair). A request that
+  // notes this value when it starts can later tell whether fresher exhaustion evidence
+  // arrived meanwhile: a newer generation means its own success says nothing about the
+  // current cooldown.
+  generationOf(route, { model } = {}) {
     if (typeof route !== 'string' || route === '') return 0
-    return this.generations.get(route) ?? 0
+    const normModel = normalizeModel(model)
+    if (normModel === null) return this.routeAnyGenerations.get(route) ?? 0
+    const routeGen = this.generations.get(route) ?? 0
+    const modelGen = this.generations.get(cooldownKey(route, normModel)) ?? 0
+    return `${routeGen}:${modelGen}`
   }
 
-  markHealthy(route, { generation, accountFingerprint = null } = {}) {
+  markHealthy(route, { model, generation, accountFingerprint } = {}) {
     if (typeof route !== 'string' || route === '') return false
-    // Generation-guarded clear: a concurrent request pair on one route can finish out
-    // of order — A starts healthy, B hits quota and writes a cooldown, A's long-running
-    // turn ends successfully afterwards. A's success only proves the account served
-    // requests started BEFORE B's evidence landed; it must not wipe B's cooldown.
-    // Reports that pass no generation (live telemetry via observeQuota, admin resets)
-    // always clear — they speak about the present, not about an earlier point in time.
-    if (generation !== undefined && this.generationOf(route) !== generation) return false
-    const existing = this.cooldowns.get(route)
-    const fp = normalizeFingerprint(accountFingerprint) ?? existing?.accountFingerprint ?? null
-    const currentOrExisting = this.currentAccounts.get(route) ?? existing?.accountFingerprint ?? fp
-    if (existing?.accountFingerprint != null && fp !== null && (!fingerprintsComparable(existing.accountFingerprint, fp) || existing.accountFingerprint !== fp)) {
-      return false
+    if (generation !== undefined && this.generationOf(route, { model }) !== generation) return false
+    const key = cooldownKey(route, model)
+    const allModels = key === route && generation === undefined
+    let cleared = false
+    for (const [candidate, entry] of this.cooldowns) {
+      if (entry.route !== route || (!allModels && candidate !== key && candidate !== route)) continue
+      cleared = this.clearHealthyEntry(candidate, entry, accountFingerprint) || cleared
     }
-    if (fp !== null && (!fingerprintsComparable(currentOrExisting, fp) || currentOrExisting !== fp)) return false
-    const hadRoute = this.cooldowns.delete(route)
-    const accountFpToDrop = fp ?? existing?.accountFingerprint ?? null
-    const hadAccount = accountFpToDrop !== null ? this.accountCooldowns.delete(accountCooldownKey(route, accountFpToDrop)) : false
-    this.history.delete(route)
-    return hadRoute || hadAccount
+    if (!this.cooldowns.has(key)) this.history.delete(key)
+    return cleared
   }
 
-  // Called when fresh quota telemetry arrives from a live stream or probe.
+  clearHealthyEntry(key, entry, accountFingerprint) {
+    const fp = normalizeFingerprint(accountFingerprint) ?? entry.accountFingerprint
+    if (entry.accountFingerprint !== null && entry.accountFingerprint !== fp) return false
+    const current = this.currentAccounts.get(entry.route)
+    if (current !== undefined && fp !== null && current !== fp) return false
+    this.cooldowns.delete(key)
+    this.history.delete(key)
+    if (fp !== null) this.accountCooldowns.delete(accountCooldownKey(key, fp))
+    return true
+  }
+
   observeQuota(route, quotaView) {
-    if (typeof route !== 'string' || route === '') return false
-    const existing = this.cooldowns.get(route)
-    if (existing !== undefined && quotaViewProvesHealthy(quotaView, existing.exhaustedAt)) {
-      return this.markHealthy(route, { accountFingerprint: existing.accountFingerprint })
+    let cleared = false
+    for (const [key, entry] of this.cooldowns) {
+      if (entry.route !== route || !quotaViewProvesHealthy(quotaView, entry.exhaustedAt)) continue
+      cleared = this.clearHealthyEntry(key, entry, entry.accountFingerprint) || cleared
     }
-    return false
+    return cleared
   }
 
   snapshotRoute(route) {
     if (typeof route !== 'string' || route === '') return null
-    const prefix = `${route}::`
     const accountCooldowns = []
     for (const [key, entry] of this.accountCooldowns) {
-      if (key.startsWith(prefix)) accountCooldowns.push([key, { ...entry }])
+      if (entry.route === route) accountCooldowns.push([key, { ...entry }])
     }
     const sessionRoutes = []
     for (const [sessionId, info] of this.sessionRoutes) {
@@ -597,10 +558,9 @@ export class QuotaFailoverPool {
       }
     }
     return {
-      hasCooldown: this.cooldowns.has(route),
-      cooldown: this.cooldowns.has(route) ? { ...this.cooldowns.get(route) } : undefined,
-      hasHistory: this.history.has(route),
-      history: this.history.has(route) ? { ...this.history.get(route) } : undefined,
+      cooldowns: [...this.cooldowns].filter(([key]) => routeOfKey(key) === route),
+      history: [...this.history].filter(([key]) => routeOfKey(key) === route),
+      anyGeneration: this.routeAnyGenerations.get(route),
       hasCurrentAccount: this.currentAccounts.has(route),
       currentAccount: this.currentAccounts.get(route),
       hasGeneration: this.generations.has(route),
@@ -612,17 +572,17 @@ export class QuotaFailoverPool {
 
   restoreRoute(route, snapshot) {
     if (typeof route !== 'string' || route === '' || !snapshot) return
-    if (snapshot.hasCooldown) this.cooldowns.set(route, { ...snapshot.cooldown })
-    else this.cooldowns.delete(route)
-    if (snapshot.hasHistory) this.history.set(route, { ...snapshot.history })
-    else this.history.delete(route)
+    this.clear(route)
+    for (const [key, entry] of snapshot.cooldowns) this.cooldowns.set(key, entry)
+    for (const [key, entry] of snapshot.history) this.history.set(key, entry)
+    if (snapshot.anyGeneration !== undefined) this.routeAnyGenerations.set(route, snapshot.anyGeneration)
+    else this.routeAnyGenerations.delete(route)
     if (snapshot.hasCurrentAccount) this.currentAccounts.set(route, snapshot.currentAccount)
     else this.currentAccounts.delete(route)
     if (snapshot.hasGeneration) this.generations.set(route, snapshot.generation)
     else this.generations.delete(route)
-    const prefix = `${route}::`
-    for (const key of this.accountCooldowns.keys()) {
-      if (key.startsWith(prefix)) this.accountCooldowns.delete(key)
+    for (const [key, entry] of this.accountCooldowns) {
+      if (entry.route === route) this.accountCooldowns.delete(key)
     }
     for (const [key, entry] of snapshot.accountCooldowns) {
       this.accountCooldowns.set(key, { ...entry })
@@ -637,13 +597,16 @@ export class QuotaFailoverPool {
 
   clear(route, { dropAccountHistory = true } = {}) {
     if (typeof route !== 'string' || route === '') return
-    this.cooldowns.delete(route)
-    this.history.delete(route)
+    for (const key of this.cooldowns.keys()) {
+      if (routeOfKey(key) === route) this.cooldowns.delete(key)
+    }
+    for (const key of this.history.keys()) {
+      if (routeOfKey(key) === route) this.history.delete(key)
+    }
     if (dropAccountHistory) {
       this.currentAccounts.delete(route)
-      const prefix = `${route}::`
-      for (const key of this.accountCooldowns.keys()) {
-        if (key.startsWith(prefix)) this.accountCooldowns.delete(key)
+      for (const [key, entry] of this.accountCooldowns) {
+        if (entry.route === route) this.accountCooldowns.delete(key)
       }
     }
     for (const [sessionId, info] of this.sessionRoutes) {
@@ -661,19 +624,41 @@ export class QuotaFailoverPool {
     this.sessionRoutes.clear()
   }
 
-  cooldownOf(route, { quotaView = null, prune = true } = {}) {
+  readActiveCooldown(key, nowMs, prune = true) {
+    const entry = this.cooldowns.get(key)
+    if (entry === undefined) return null
+    if (nowMs >= entry.cooldownUntil) {
+      if (prune) this.cooldowns.delete(key)
+      return null
+    }
+    return {
+      ...entry,
+      remainingMs: Math.max(0, entry.cooldownUntil - nowMs),
+    }
+  }
+
+  cooldownOf(route, { model, quotaView = null, prune = true } = {}) {
     if (typeof route !== 'string' || route === '') return null
     const nowMs = this.now()
-    const entry = this.cooldowns.get(route)
-    if (entry !== undefined) {
-      if (nowMs >= entry.cooldownUntil) {
-        if (prune) this.cooldowns.delete(route)
-      } else {
-        return {
-          ...entry,
-          remainingMs: Math.max(0, entry.cooldownUntil - nowMs),
-        }
+    const routeEntry = this.readActiveCooldown(route, nowMs, prune)
+    const normModel = normalizeModel(model)
+    if (normModel !== null) {
+      const modelEntry = this.readActiveCooldown(cooldownKey(route, normModel), nowMs, prune)
+      if (routeEntry !== null && modelEntry !== null) {
+        return modelEntry.cooldownUntil >= routeEntry.cooldownUntil ? modelEntry : routeEntry
       }
+      if (routeEntry !== null) return routeEntry
+      if (modelEntry !== null) return modelEntry
+    } else {
+      if (routeEntry !== null) return routeEntry
+      let earliest = null
+      for (const key of this.cooldowns.keys()) {
+        if (routeOfKey(key) !== route) continue
+        const active = this.readActiveCooldown(key, nowMs, prune)
+        if (active === null) continue
+        if (earliest === null || active.cooldownUntil < earliest.cooldownUntil) earliest = active
+      }
+      if (earliest !== null) return earliest
     }
     const passive = passiveQuotaCooldown(quotaView, nowMs)
     return passive === null ? null : { route, baseRoute: baseRouteOf(route), ...passive }
@@ -683,8 +668,8 @@ export class QuotaFailoverPool {
     return this.cooldownOf(route, options) !== null
   }
 
-  statusOf(route, { quotaView = null, prune = true } = {}) {
-    const active = this.cooldownOf(route, { quotaView, prune })
+  statusOf(route, { model, quotaView = null, prune = true } = {}) {
+    const active = this.cooldownOf(route, { model, quotaView, prune })
     if (active === null) return null
     return {
       coolingDown: true,
@@ -707,6 +692,7 @@ export class QuotaFailoverPool {
       requestedRoute: info.requestedRoute,
       activeRoute: info.activeRoute,
       fromRoute: info.fromRoute,
+      model: normalizeModel(info.model),
       switchedAt: this.now(),
       cooldownUntil: info.cooldownUntil ?? null,
     })
@@ -724,17 +710,21 @@ export class QuotaFailoverPool {
 
   // Resolves the execution route for `requestedRoute` within its same-engine account pool.
   // Never crosses engine boundaries, never picks gated or explicitly signed-out routes,
-  // and keeps warm sticky affinity while `requestedRoute` cools down.
+  // and keeps warm sticky affinity while `requestedRoute` cools down for the same model.
   selectRoute(requestedRoute, {
+    model,
     sessionId,
     candidates = [],
     exclude,
     warmRoute,
+    warmBusy = false,
+    preserveSessionBinding = false,
     hasRouteGate = () => false,
     signInState = () => null,
     peekQuota = () => null,
   } = {}) {
     const requestedBase = baseRouteOf(requestedRoute)
+    const normModel = normalizeModel(model)
     const excluded = exclude instanceof Set ? exclude : new Set(exclude ?? [])
     // Custom ACP routes or unknown routes do not participate in multi-account pooling.
     if (requestedBase === null) {
@@ -765,7 +755,9 @@ export class QuotaFailoverPool {
       const quotaView = peekQuota(route)
       const signedIn = signInState(route)
       const gated = hasRouteGate(route) === true
-      const cooldown = this.cooldownOf(route, { quotaView })
+      const cooldown = this.cooldownOf(route, { model: normModel, quotaView })
+      const historyEntry = (normModel !== null ? this.history.get(cooldownKey(route, normModel)) : undefined)
+        ?? this.history.get(route)
       return {
         route,
         order,
@@ -774,7 +766,7 @@ export class QuotaFailoverPool {
         excluded: excluded.has(route),
         cooldown,
         minRemaining: minRemainingFractionOf(quotaView),
-        lastExhaustedAt: this.history.get(route)?.lastExhaustedAt ?? 0,
+        lastExhaustedAt: historyEntry?.lastExhaustedAt ?? 0,
       }
     })
 
@@ -806,12 +798,13 @@ export class QuotaFailoverPool {
       }
     }
 
-    // Preferred route is healthy: use it directly unless the session already holds a
-    // live warm failover session on another healthy sibling (avoids churning context
-    // mid-conversation; cold/new turns immediately recover to the preferred account).
+    // Preferred route is healthy: return to it immediately between turns so a
+    // recovered primary account is never starved by a warm failover sibling.
+    // Only stay on another healthy sibling while it is actively mid-turn (`warmBusy`).
+    const recordedFailover = typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId) : undefined
     const requestedHealthy = healthy.find(entry => entry.route === requestedRoute)
     if (requestedHealthy !== undefined) {
-      if (typeof warmRoute === 'string' && warmRoute !== requestedRoute) {
+      if (warmBusy === true && typeof warmRoute === 'string' && warmRoute !== requestedRoute) {
         const warmHealthy = healthy.find(entry => entry.route === warmRoute)
         if (warmHealthy !== undefined) {
           return {
@@ -825,7 +818,7 @@ export class QuotaFailoverPool {
           }
         }
       }
-      if (typeof sessionId === 'string' && sessionId !== '') this.sessionRoutes.delete(sessionId)
+      if (!preserveSessionBinding && typeof sessionId === 'string' && sessionId !== '') this.sessionRoutes.delete(sessionId)
       return {
         route: requestedRoute,
         switched: false,
@@ -837,10 +830,14 @@ export class QuotaFailoverPool {
     }
 
     // Requested route is cooling down or excluded. Keep sticky affinity on an active
-    // healthy failover sibling if one exists.
+    // healthy failover sibling if one exists for the same model.
+    const recordedSticky = recordedFailover !== undefined
+      && (normModel === null || recordedFailover.model === null || recordedFailover.model === normModel)
+      ? recordedFailover.activeRoute
+      : undefined
     const stickyRoute = typeof warmRoute === 'string' && warmRoute !== requestedRoute
       ? warmRoute
-      : (typeof sessionId === 'string' ? this.sessionRoutes.get(sessionId)?.activeRoute : undefined)
+      : recordedSticky
     if (stickyRoute !== undefined && stickyRoute !== requestedRoute) {
       const stickyEntry = healthy.find(entry => entry.route === stickyRoute)
       if (stickyEntry !== undefined) {
