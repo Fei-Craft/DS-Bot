@@ -2096,6 +2096,92 @@ test('concurrent non-model field edits require Save anyway confirmation before o
   assert.equal(saved[1].patch.baseURL, 'https://window-a.example')
 })
 
+test('saving an explicit model list asks for overwrite confirmation when another editor concurrently added modelOverrides', async () => {
+  let revision = 995
+  let current = catalogDetail()
+  const saved = []
+  const calls = await open('provider:openrouter', {
+    roster: keyedRoster('k1'),
+    detail: () => ({ ...structuredClone(current), revision }),
+    acts: {
+      saveProvider: async (body) => {
+        saved.push(structuredClone(body))
+        return { ...structuredClone(current), revision: revision + 1 }
+      },
+    },
+  })
+  // Stage an explicit model list by removing model y (base.models and latestStart.models are both unset).
+  click(byClass('bt-pv-model-main')[1])
+  click('Remove model')
+  // Another tab concurrently adds a modelOverrides customization without setting an explicit list.
+  current = {
+    ...catalogDetail(),
+    models: { ...catalogDetail().models, overrides: { x: { name: 'Renamed X' } } },
+  }
+  revision = 996
+  root = react.createElement(ProviderPage, { route: 'provider:openrouter', actions: calls.actions, roster: keyedRoster('k2') })
+  render()
+  await settle()
+  assert.match(saveBar(), /This provider changed while you were editing/)
+  // First click on Save must require explicit overwrite confirmation instead of silently wiping modelOverrides.
+  click('Save')
+  assert.equal(saved.length, 0, 'explicit models save must confirm before erasing concurrent modelOverrides')
+  assert.ok(button('Save anyway'))
+  click('Save anyway')
+  await settle()
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].revision, 996)
+  assert.deepEqual(saved[0].patch.models.map(m => m.id), ['x'])
+})
+
+test('a non-stale save error after superseding an in-flight background reload re-fetches providerDetail', async () => {
+  let revision = 998
+  let current = relayDetail()
+  let detailCalls = 0
+  let releaseSecond
+  let shouldFail = true
+  const saved = []
+  const calls = await open('provider:relay', {
+    roster: keyedRoster('k1'),
+    detail: () => ({ ...structuredClone(current), revision }),
+    acts: {
+      providerDetail: () => {
+        detailCalls += 1
+        if (detailCalls === 1) return Promise.resolve({ ...structuredClone(current), revision })
+        if (detailCalls === 2) {
+          return new Promise((resolve) => {
+            releaseSecond = () => resolve({ ...structuredClone(current), revision })
+          })
+        }
+        return Promise.resolve({ ...structuredClone(current), revision })
+      },
+      saveProvider: async (body) => {
+        saved.push(structuredClone(body))
+        if (shouldFail) throw new Error('network error')
+        return { ...structuredClone(current), revision: revision + 1 }
+      },
+    },
+  })
+  type(input('Endpoint'), 'https://typed.example')
+  // Background refresh advances modelsKey and starts read #2.
+  current = relayDetail({ models: withModels([{ id: 'a', name: 'A' }, { id: 'manual' }, { id: 'd', name: 'D' }]) })
+  revision = 999
+  showProvider(calls, 'k2')
+  assert.equal(detailCalls, 2)
+  // User clicks Save while read #2 is still in flight; save fails with a non-stale error.
+  click('Save')
+  await settle()
+  releaseSecond()
+  await settle()
+  assert.equal(detailCalls, 3, 'failed non-stale save must re-fetch the invalidated background reload')
+  assert.match(saveBar(), /network error/)
+  shouldFail = false
+  click('Save')
+  await settle()
+  assert.equal(saved.length, 2)
+  assert.equal(saved[1].revision, 999, 'subsequent save carries the refreshed revision without hitting bot/stale')
+})
+
 test('#3876: custom-namespace provider keeps API key input editable, savable, and testable while non-writable keys stay visually disabled', async () => {
   const customAdapterDetail = (extra = {}) => ({
     id: 'modelgo',

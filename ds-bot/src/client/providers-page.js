@@ -583,6 +583,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const baseRef = useRef(null)
   const baseKeyRef = useRef(null)
   const draftRef = useRef(null)
+  const pendingBgTickets = useRef(new Set())
   if (detail !== null) detailRef.current = detail
   if (base !== null) baseRef.current = base
   const isDraftDirty = (det, b, d) => {
@@ -630,10 +631,12 @@ function ProviderEditor({ kind, id, actions, roster }) {
   // answers after the user began editing keeps their draft.
   const load = (keepDraft = true, background = false) => {
     const ticket = ++loads.current
+    if (background) pendingBgTickets.current.add(ticket)
     const editMark = edits.current
     const current = () => live.current && ticket === loads.current
     return translated(actions.providerDetail(id, kind === 'custom' ? { custom: true } : undefined))
       .then((next) => {
+        pendingBgTickets.current.delete(ticket)
         if (!current()) return
         if (kind === 'new' && next && !next.isNew) {
           actions.openSettings('models', `provider:${id}`)
@@ -643,6 +646,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
         if (dirtyRef.current && (background || editMark !== edits.current)) merge(next)
         else adopt(next, keepDraft)
       }, (failure) => {
+        pendingBgTickets.current.delete(ticket)
         // A background read that fails leaves the page as it was; the next change retries.
         if (current() && !(background && detail !== null)) setLoadError(failure.message)
       })
@@ -729,6 +733,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
     if (!stale || !detail || !base) return false
     const latestStart = initialDraft(detail, kind)
     if (patch.models !== undefined && !same(base.models, latestStart.models)) return true
+    // Saving an explicit model list clears saved `modelOverrides` on catalog routes; ask for
+    // confirmation if another editor changed overrides while both explicit lists were unset.
+    if (patch.models !== undefined && patch.models !== null && !same(base.overrides, latestStart.overrides)) return true
     if (Object.hasOwn(patch, 'displayName') && !same(base.displayName, latestStart.displayName)) return true
     if (Object.hasOwn(patch, 'baseURL') && !same(base.baseURL, latestStart.baseURL)) return true
     if (Object.hasOwn(patch, 'api') && !same(base.api, latestStart.api)) return true
@@ -753,8 +760,10 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return
     }
     busy.current = true
+    const cancelledBgLoad = pendingBgTickets.current.size > 0
     // A read that answers after this save would show the provider as it was before it.
     loads.current += 1
+    pendingBgTickets.current.clear()
     setSaving(true)
     try {
       const typedKey = typeof draft.key === 'string' && draft.key.trim() !== '' ? draft.key.trim() : undefined
@@ -802,9 +811,12 @@ function ProviderEditor({ kind, id, actions, roster }) {
       void actions.refreshModels?.()
     } catch (failure) {
       if (live.current) setSaveError(failure?.message ?? String(failure))
-      // The host refused a stale revision: read the provider again so the next save
-      // carries the current one, instead of failing the same way until the page is reopened.
-      if (live.current && kind === 'provider' && failure?.code === 'bot/stale') void load(true, true)
+      // The host refused a stale revision, or this failed save invalidated an in-flight
+      // background reload triggered by a newer catalogKey: re-read the provider so
+      // detail.revision and the stale banner stay current.
+      if (live.current && kind === 'provider' && (failure?.code === 'bot/stale' || cancelledBgLoad)) {
+        void load(true, true)
+      }
     } finally {
       busy.current = false
       if (live.current) setSaving(false)

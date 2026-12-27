@@ -11,7 +11,7 @@
 // (or the original add flow) set differently is a customization and stays.
 
 import { createHash } from 'node:crypto'
-import { catalogProtocol, isPlanRoute, MODALITIES, normalizeReasoningEfforts, resolveStoredKey } from './providers.js'
+import { catalogProtocol, isPlanRoute, MODALITIES, modelWindowMap, normalizeReasoningEfforts, resolveStoredKey } from './providers.js'
 import { maxTokensFitsWindow, sanitizeMaxTokens } from './provider-schema.js'
 
 export const REFRESH_INTERVAL_MS = 30 * 60 * 1000
@@ -134,31 +134,70 @@ function discoveredBaseline(model, id) {
 // and on provider settings keys; matching providers.js's cleanModel rules is not enough.
 const UNSAFE_MODEL_IDS = new Set(['__proto__', 'constructor', 'prototype'])
 
-export function mergeDiscovered(stored, discovered, record, { firstSync = false, defaultContextWindow } = {}) {
+function pruneBaseline(baseline, merged, candidateRows) {
+  const keys = Object.keys(baseline)
+  if (keys.length <= MAX_SYNC_MODELS) return baseline
+  const pruned = {}
+  let count = 0
+  const keep = (id) => {
+    if (count >= MAX_SYNC_MODELS || Object.hasOwn(pruned, id) || !Object.hasOwn(baseline, id)) return
+    pruned[id] = baseline[id]
+    count += 1
+  }
+  for (const model of merged) keep(model.id)
+  for (const row of candidateRows) keep(row.id)
+  for (let i = keys.length - 1; i >= 0 && count < MAX_SYNC_MODELS; i -= 1) keep(keys[i])
+  return pruned
+}
+
+export function mergeDiscovered(stored, discovered, record, { firstSync = false, defaultContextWindow, contextWindowFor } = {}) {
   const rows = []
-  const seen = new Set()
+  const rowsById = new Map()
   for (const model of discovered) {
     const id = typeof model?.id === 'string' ? model.id.trim() : ''
-    if (id === '' || seen.has(id) || UNSAFE_MODEL_IDS.has(id)) continue
-    seen.add(id)
-    rows.push({ id, fields: discoveredBaseline(model, id) })
+    if (id === '' || rowsById.has(id) || UNSAFE_MODEL_IDS.has(id)) continue
+    const row = { id, fields: discoveredBaseline(model, id) }
+    rows.push(row)
+    rowsById.set(id, row)
   }
+  // Match manual `mapDiscovered` capping (`MAX_MODELS = 500`) so large gateways neither
+  // grow `state.json` unboundedly nor mark uncapped tail models as permanently baselined.
+  const candidateRows = rows.slice(0, MAX_SYNC_MODELS)
   const baseline = { ...record?.baseline }
   const excluded = new Set(record?.excluded ?? [])
   const addedIds = new Set(record?.added ?? [])
+  const effectiveWindowOf = (modelId, explicitWindow) => (
+    Number.isInteger(explicitWindow) && explicitWindow > 0
+      ? explicitWindow
+      : (contextWindowFor?.(modelId) ?? defaultContextWindow)
+  )
 
   if (firstSync) {
-    // No reliable record of what the user once chose: the baseline takes every id the
-    // gateway serves now, and the stored list stays exactly as it is.
+    // No reliable record of what the user once chose: the baseline covers stored models
+    // plus discovered models up to MAX_SYNC_MODELS, and the stored list stays as is.
     const firstBaseline = {}
-    for (const row of rows) firstBaseline[row.id] = row.fields
+    let count = 0
+    for (const model of stored) {
+      const row = rowsById.get(model.id)
+      if (row !== undefined && !Object.hasOwn(firstBaseline, row.id)) {
+        firstBaseline[row.id] = row.fields
+        count += 1
+      }
+    }
+    for (const row of candidateRows) {
+      if (count >= MAX_SYNC_MODELS) break
+      if (!Object.hasOwn(firstBaseline, row.id)) {
+        firstBaseline[row.id] = row.fields
+        count += 1
+      }
+    }
     return { models: undefined, baseline: firstBaseline, added: [] }
   }
 
   const next = stored.map((model) => {
     const copy = { ...model }
     const id = copy.id
-    const row = rows.find(item => item.id === id)
+    const row = rowsById.get(id)
     if (row === undefined) return copy // the gateway no longer serves it: kept, never inferred
     const base = ownProp(baseline, id) ?? {}
     const accepted = { ...base }
@@ -193,7 +232,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
       else accepted[field] = copy[field]
     }
     for (const field of ['maxTokens', 'contextWindow']) {
-      if (copy.maxTokens === undefined || maxTokensFitsWindow(copy.contextWindow ?? defaultContextWindow, copy.maxTokens)) break
+      if (copy.maxTokens === undefined || maxTokensFitsWindow(effectiveWindowOf(id, copy.contextWindow), copy.maxTokens)) break
       if (Object.hasOwn(model, field)) copy[field] = model[field]
       else delete copy[field]
       if (Object.hasOwn(base, field)) accepted[field] = base[field]
@@ -207,13 +246,13 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
   // already covered before. Capacity stays at MAX_SYNC_MODELS, user models first.
   const storedIds = new Set(stored.map(model => model.id))
   const appended = []
-  for (const row of rows) {
+  for (const row of candidateRows) {
     if (storedIds.has(row.id) || excluded.has(row.id) || ownProp(baseline, row.id) !== undefined) continue
     if (stored.length + appended.length >= MAX_SYNC_MODELS) continue
     const model = { id: row.id }
     if (row.fields.name !== undefined) model.name = row.fields.name
     if (row.fields.contextWindow !== undefined) model.contextWindow = row.fields.contextWindow
-    const maxTokens = sanitizeMaxTokens(model.contextWindow ?? defaultContextWindow, row.fields.maxTokens)
+    const maxTokens = sanitizeMaxTokens(effectiveWindowOf(row.id, model.contextWindow), row.fields.maxTokens)
     if (maxTokens !== undefined) model.maxTokens = maxTokens
     if (row.fields.input !== undefined) model.input = [...row.fields.input]
     if (row.fields.reasoningEfforts !== undefined) {
@@ -229,7 +268,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
   const changed = appended.length > 0 || merged.some((model, index) => !sameValue(model, stored[index]))
   return {
     models: changed ? merged : undefined,
-    baseline,
+    baseline: pruneBaseline(baseline, merged, candidateRows),
     added: [...addedIds],
   }
 }
@@ -275,6 +314,8 @@ export function install(rt) {
   // re-establishes the field instead of trusting the install-time initialization.
   state.providerSync ??= {}
   const syncTable = () => (state.providerSync ??= {})
+  const dirtyProviders = new Set()
+  const providerVersions = new Map()
   let timer
   let running = false
   let stopped = false
@@ -339,18 +380,37 @@ export function install(rt) {
       if (!materializedList(user)) continue
       targets.push(entry)
     }
+    const attemptedInRound = new Set()
     for (const entry of targets) {
       if (stopped || !writable() || !enabled()) return
-      await refreshOne(entry).catch((error) => {
+      await refreshOne(entry, attemptedInRound).catch((error) => {
         // A failure of any kind — offline, auth refused, malformed answer — keeps the
         // stored list exactly as it is. Only the provider id and the error class are
         // logged; never the endpoint, key material or the response.
         rt.warn?.('ds-bot: automatic model refresh of %s skipped: %s', entry.provider, error?.code ?? error?.name ?? 'error')
       })
     }
+    // Retry any pending sync-record saves that previously failed (for example after a
+    // transient lock loss or manual exclusion/invalidation) and were not already attempted
+    // in this round now that this host can write.
+    const remainingDirty = [...dirtyProviders].filter(p => !attemptedInRound.has(p))
+    if (remainingDirty.length > 0 && !stopped && writable()) {
+      const pending = remainingDirty.map(p => [p, providerVersions.get(p), ownProp(syncTable(), p)])
+      const lease = rt.teamWriteLease?.()
+      try {
+        await rt.save?.({ lease, required: true })
+        for (const [p, ver, expected] of pending) {
+          if (providerVersions.get(p) === ver && ownProp(syncTable(), p) === expected) {
+            dirtyProviders.delete(p)
+          }
+        }
+      } catch (error) {
+        rt.warn?.('ds-bot: pending model sync records could not be saved: %s', error?.code ?? error?.message ?? error)
+      }
+    }
   }
 
-  async function refreshOne(entry) {
+  async function refreshOne(entry, attemptedInRound) {
     const provider = entry.provider
     if (inFlight.has(provider)) return
     inFlight.add(provider)
@@ -362,11 +422,13 @@ export function install(rt) {
       const before = sections(settings)
       const beforeProfile = profileOf(entry, before)
       const beforeUser = profileOf(entry, before, 'user')
+      const beforeBase = profileOf(entry, before, 'base')
       if (!refreshableRoute(entry, beforeProfile, beforeUser) || !materializedList(beforeUser)) return
       const beforeEffective = effectiveRouteLayer(beforeProfile, beforeUser)
       const headerVersion = discoveryHeaderVersion(entry, beforeProfile)
       const headerFingerprint = headerVersion === undefined ? undefined : createHash('sha256').update(headerVersion).digest('hex')
-      const defaultContextWindow = beforeProfile.defaultContextWindow
+      const defaultContextWindow = beforeProfile.defaultContextWindow ?? beforeUser.defaultContextWindow ?? beforeBase?.defaultContextWindow
+      const baseWindows = modelWindowMap(beforeBase?.models)
       const stored = beforeUser.models.map(model => typeof model === 'string' ? { id: model.trim() } : model)
       if (stored.length === 0 || stored.some(model => typeof model?.id !== 'string' || model.id === '')) return
       const readKey = profile => resolveStoredKey(entry, profile, ctx.get?.('credentials'))
@@ -426,7 +488,8 @@ export function install(rt) {
         const user = profileOf(entry, map, 'user')
         if (!refreshableRoute(entry, profile, user) || !materializedList(user)) return
         if (discoveryHeaderVersion(entry, profile) !== headerVersion) return
-        if (routeIdentity(entry, effectiveRouteLayer(profile, user), headerFingerprint, keyFingerprint) !== identity || profile.defaultContextWindow !== defaultContextWindow) return
+        const currentDefaultWindow = profile.defaultContextWindow ?? user.defaultContextWindow ?? profileOf(entry, map, 'base')?.defaultContextWindow
+        if (routeIdentity(entry, effectiveRouteLayer(profile, user), headerFingerprint, keyFingerprint) !== identity || currentDefaultWindow !== defaultContextWindow) return
         if (!sameValue(user.models, beforeUser.models)) return
         rt.assertTeamWriteLease?.(lease, 'automatic model refresh')
         return map.get('llm-pi-ai')
@@ -434,10 +497,23 @@ export function install(rt) {
       let section = await currentSection()
       if (section === undefined) return
 
+      let installedWindows
+      if (entry.declared === false && typeof ctx.llm?.discoverModels === 'function') {
+        const needsInstalled = stored.some(model => Number.isInteger(model?.maxTokens) && model.maxTokens > 0 && !(Number.isInteger(model?.contextWindow) && model.contextWindow > 0))
+          || discovered.some(model => Number.isInteger(model?.maxTokens) && model.maxTokens > 0 && !(Number.isInteger(model?.contextWindow) && model.contextWindow > 0))
+        if (needsInstalled) {
+          const installed = await ctx.llm.discoverModels('llm-pi-ai', { provider }).catch(() => [])
+          installedWindows = modelWindowMap(installed)
+        }
+      }
+      // Match `repairStoredRoutes()` in providers.js so auto-refresh never writes a
+      // `maxTokens` value that startup repair would strip and lock as customized.
+      const contextWindowFor = modelId => installedWindows?.get(modelId) ?? baseWindows.get(modelId) ?? defaultContextWindow
+
       const record = ownProp(syncTable(), provider)
       const sameRoute = record?.identity === identity
       const firstSync = !sameRoute || record?.baseline === undefined
-      const merged = mergeDiscovered(stored, discovered, { ...(record ?? emptyRecord()), baseline: { ...record?.baseline } }, { firstSync, defaultContextWindow })
+      const merged = mergeDiscovered(stored, discovered, { ...(record ?? emptyRecord()), baseline: { ...record?.baseline } }, { firstSync, defaultContextWindow, contextWindowFor })
       const nextRecord = {
         identity,
         baseline: merged.baseline,
@@ -450,6 +526,7 @@ export function install(rt) {
       }
 
       if (merged.models === undefined) {
+        attemptedInRound?.add(provider)
         await persistSyncRecord(provider, nextRecord, lease)
         return
       }
@@ -471,6 +548,7 @@ export function install(rt) {
         }
       }
       if (!wrote) return
+      attemptedInRound?.add(provider)
       await persistSyncRecord(provider, nextRecord, lease)
       rt.dropCatalog?.()
       rt.contextRuntime?.clearWindowCache?.()
@@ -486,17 +564,25 @@ export function install(rt) {
 
   // The sync record rides the team state file: it is private to DS Bot, carries no
   // secrets or raw responses, and its write joins the same lock and revision discipline
-  // as every other team mutation.
+  // as every other team mutation. Failed or skipped saves keep `provider` in
+  // `dirtyProviders` so later rounds or manual saves retry persistence instead of
+  // short-circuiting on `sameValue`.
   async function persistSyncRecord(provider, record, lease) {
     const table = syncTable()
     const before = ownProp(table, provider)
-    if (sameValue(before, record)) return
+    if (sameValue(before, record) && !dirtyProviders.has(provider)) return
     table[provider] = record
+    const version = (providerVersions.get(provider) ?? 0) + 1
+    providerVersions.set(provider, version)
+    dirtyProviders.add(provider)
     try {
-      await rt.save?.({ lease })
+      await rt.save?.({ lease, required: true })
+      if (providerVersions.get(provider) === version && ownProp(syncTable(), provider) === record) {
+        dirtyProviders.delete(provider)
+      }
     } catch (error) {
-      // A baseline that could not be saved is rebuilt conservatively next round; the
-      // model list write itself must never be retried or rolled back because of it.
+      // Keep `provider` marked dirty so subsequent rounds retry saving the record;
+      // the model list write itself must never be rolled back because of it.
       rt.warn?.('ds-bot: the model sync record of %s could not be saved: %s', provider, error?.code ?? error?.message ?? error)
     }
   }
@@ -506,13 +592,25 @@ export function install(rt) {
   // `removeProvider` invalidate the whole record. The manual edit itself queues a
   // settings save, but that write does not carry the team state file — without a save
   // of its own the exclusion would vanish on a restart and the next round would readmit
-  // a model the user removed. So a real change on a writable host is persisted here.
-  const persistManual = () => {
+  // a model the user removed. So a real change on a writable host is persisted here,
+  // and failed writes stay marked dirty for retry on the next round or manual edit.
+  const persistManual = (provider) => {
+    const version = (providerVersions.get(provider) ?? 0) + 1
+    providerVersions.set(provider, version)
+    dirtyProviders.add(provider)
     if (!writable()) return
     const lease = rt.teamWriteLease?.()
-    void rt.save?.({ lease })?.catch?.((error) => {
-      rt.warn?.('ds-bot: the model sync record could not be saved: %s', error?.code ?? error?.message ?? error)
-    })
+    const expected = ownProp(syncTable(), provider)
+    void Promise.resolve(rt.save?.({ lease, required: true })).then(
+      () => {
+        if (providerVersions.get(provider) === version && ownProp(syncTable(), provider) === expected) {
+          dirtyProviders.delete(provider)
+        }
+      },
+      (error) => {
+        rt.warn?.('ds-bot: the model sync record could not be saved: %s', error?.code ?? error?.message ?? error)
+      },
+    )
   }
   rt.modelSyncRecordManual = (provider, keptIds, previousIds = [], options = {}) => {
     const table = syncTable()
@@ -521,20 +619,34 @@ export function install(rt) {
     // A route no round has touched yet gets a record only when this save dropped
     // something: an empty one would say nothing and cost a team file write.
     if (options.resetIdentity && next.excluded.length === 0) {
-      if (current === undefined) return
-      delete table[provider]
-      persistManual()
+      if (current === undefined && !dirtyProviders.has(provider)) return
+      if (current !== undefined) delete table[provider]
+      persistManual(provider)
       return
     }
     if (current === undefined && next.excluded.length === 0) return
-    if (sameValue(next, current)) return
+    if (sameValue(next, current) && !dirtyProviders.has(provider)) return
     table[provider] = next
-    persistManual()
+    persistManual(provider)
   }
   rt.modelSyncInvalidate = (provider) => {
-    if (!state.providerSync || !Object.hasOwn(state.providerSync, provider)) return
-    delete state.providerSync[provider]
-    persistManual()
+    const existed = Boolean(state.providerSync && Object.hasOwn(state.providerSync, provider))
+    if (!existed && !dirtyProviders.has(provider)) return
+    if (existed) delete state.providerSync[provider]
+    persistManual(provider)
+  }
+  rt.modelSyncDropBaselineField = (provider, modelIds, field) => {
+    const record = ownProp(state.providerSync, provider)
+    if (!record?.baseline || typeof record.baseline !== 'object') return
+    let changed = false
+    for (const modelId of modelIds ?? []) {
+      const base = ownProp(record.baseline, modelId)
+      if (base && typeof base === 'object' && Object.hasOwn(base, field)) {
+        delete base[field]
+        changed = true
+      }
+    }
+    if (changed) persistManual(provider)
   }
 
   // A running round is cancelled with the host; a late answer is dropped by the

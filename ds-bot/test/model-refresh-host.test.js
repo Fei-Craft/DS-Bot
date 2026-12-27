@@ -71,7 +71,7 @@ const fakeCredentials = {
   async resolve() { return undefined },
 }
 
-async function startHost(t, { user, base = {}, discover, state = teamState(), settingsExtra = undefined, configurable = undefined } = {}) {
+async function startHost(t, { user, base = {}, discover, state = teamState(), settingsExtra = undefined, configurable = undefined, credentials = undefined, installedCatalog = undefined } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-model-refresh-host-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(state))
   const root = new Context()
@@ -81,7 +81,7 @@ async function startHost(t, { user, base = {}, discover, state = teamState(), se
   })
   const settings = fakeSettings({ user, base, onMutate: settingsExtra })
   root.provide('settings', settings)
-  root.provide('credentials', fakeCredentials)
+  root.provide('credentials', credentials ?? fakeCredentials)
   const fake = fakeContext()
   root.provide('events', fake.events)
   root.provide('tools', fake.tools)
@@ -100,6 +100,9 @@ async function startHost(t, { user, base = {}, discover, state = teamState(), se
       { provider: 'magpie', displayName: 'Magpie', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'magpie'], declared: true },
     ],
     discoverModels: async (ns, request) => {
+      if (installedCatalog && request?.provider && !request?.baseURL && installedCatalog[request.provider]) {
+        return installedCatalog[request.provider]
+      }
       discovered.push({ ns, request })
       return discover(request)
     },
@@ -116,11 +119,12 @@ async function startHost(t, { user, base = {}, discover, state = teamState(), se
   root.provide('sessionTitle', { rename: async () => {} })
   root.provide('sessions', { flush: async () => {} })
   let rt
-  await root.plugin((sub) => { rt = createRuntime(sub, { home, modelRefresh: { firstDelayMs: 60 * 60 * 1000, intervalMs: 60 * 60 * 1000 } }) })
-  // Settle the host first: the providers module backfills route compat on load, which
-  // is not a refresh write. The tests below watch only what a round does.
+  await root.plugin((sub) => { rt = createRuntime(sub, { home, coldCatalogRefreshDebounceMs: 0, modelRefresh: { firstDelayMs: 60 * 60 * 1000, intervalMs: 60 * 60 * 1000 } }) })
+  // Settle the host first: the providers module backfills route compat and models.js
+  // finishes initial appliedModel resolution on load, which is not a refresh write.
   const boot = await rt.channelCall('state', {})
   assert.equal(boot.ok, true, JSON.stringify(boot))
+  await rt.syncModels?.()
   await new Promise(resolve => setImmediate(resolve))
   discovered.length = 0
   settings.mutations.length = 0
@@ -395,4 +399,85 @@ test('resetting a catalog route to its built-in list drops the previous sync bas
   await rt.saveProvider({ provider: 'anthropic', patch: { models: null } })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(rt.state.providerSync.anthropic, undefined, 'the built-in catalog starts a fresh baseline')
+})
+
+test('resubmitting the same key or failing credentials.set preserves sync baseline, while key-only rotation clears pre-baseline exclusions', async t => {
+  const store = new Map([['MAGPIE_API_KEY', 'sk-account-one-1234']])
+  let failSet = false
+  const credentials = {
+    async describe(ref) { return { configured: store.has(ref), writable: true, source: 'file', ref } },
+    async set(ref, value) {
+      if (failSet) throw new Error('keychain unavailable')
+      store.set(ref, value)
+    },
+    async unset(ref) { store.delete(ref) },
+    async resolve(ref) { return store.has(ref) ? { value: store.get(ref) } : undefined },
+  }
+  let listing = rows('a', 'b')
+  const { rt, settings } = await startHost(t, {
+    credentials,
+    user: { providers: { magpie: { baseURL: 'https://gw.example.com/v1', api: 'openai-completions', apiKeyEnv: 'MAGPIE_API_KEY', models: [{ id: 'a' }, { id: 'b' }] } } },
+    discover: async () => listing,
+  })
+  await rt.modelRefreshRound()
+  const identityBefore = rt.state.providerSync.magpie.identity
+  assert.ok(identityBefore)
+
+  // 1. Resubmitting the exact same API key alongside a model edit keeps identity/baseline intact so new models append.
+  await rt.saveProvider({ provider: 'magpie', patch: { models: [{ id: 'a' }, { id: 'b' }] }, key: 'sk-account-one-1234' })
+  assert.equal(rt.state.providerSync.magpie.identity, identityBefore)
+  listing = rows('a', 'b', 'c')
+  await rt.modelRefreshRound()
+  assert.deepEqual(settings.value().user.providers.magpie.models.map(m => m.id), ['a', 'b', 'c'])
+
+  // 2. A failed credentials.set after settings.mutate succeeds must NOT reset sync identity/baseline.
+  failSet = true
+  await assert.rejects(
+    rt.saveProvider({ provider: 'magpie', patch: { models: [{ id: 'a' }, { id: 'b' }] }, key: 'sk-account-two-5678' }),
+    /keychain unavailable/,
+  )
+  failSet = false
+  assert.equal(rt.state.providerSync.magpie.identity, identityBefore, 'failed credential write must keep existing identity')
+  assert.deepEqual(rt.state.providerSync.magpie.excluded, ['c'])
+
+  // 3. Key-only rotation (no patch.models, no settings ops) clears pre-baseline exclusions (`identity: ''`).
+  rt.state.providerSync.magpie = { identity: '', baseline: {}, excluded: ['x'], added: [] }
+  await rt.saveProvider({ provider: 'magpie', patch: {}, key: 'sk-account-two-5678' })
+  assert.equal(rt.state.providerSync.magpie, undefined, 'key-only rotation must clear pre-baseline exclusions')
+
+  // 4. setProviderKey with a new key clears pre-baseline exclusions; repeating same key keeps them.
+  rt.state.providerSync.magpie = { identity: '', baseline: {}, excluded: ['x'], added: [] }
+  await rt.setProviderKey('magpie', 'sk-account-two-5678')
+  assert.deepEqual(rt.state.providerSync.magpie.excluded, ['x'])
+  await rt.setProviderKey('magpie', 'sk-account-three-9999')
+  assert.equal(rt.state.providerSync.magpie, undefined)
+})
+
+test('catalog route auto-refresh matches repairStoredRoutes window check and does not write unsafe maxTokens', async t => {
+  const configurable = [
+    { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek', settingsPath: [] },
+    { provider: 'anthropic', displayName: 'Anthropic', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'anthropic'], declared: false },
+  ]
+  const installedCatalog = {
+    anthropic: [{ id: 'claude-x', contextWindow: 200_000 }],
+  }
+  let listing = [{ id: 'claude-x' }]
+  const { rt, settings } = await startHost(t, {
+    configurable,
+    installedCatalog,
+    base: { providers: { anthropic: { defaultContextWindow: 1_000_000 } } },
+    user: { providers: { anthropic: { baseURL: 'https://gw.example.com/v1', models: [{ id: 'claude-x' }] } } },
+    discover: async () => listing,
+  })
+  await rt.modelRefreshRound()
+  // Gateway advertises maxTokens=180_000 (fits synthetic 1M default, unsafe for installed 200k window).
+  listing = [{ id: 'claude-x', maxTokens: 180_000 }]
+  await rt.modelRefreshRound()
+  assert.equal(settings.value().user.providers.anthropic.models[0].maxTokens, undefined, 'unsafe maxTokens for catalog 200k window must not be written')
+  assert.equal(rt.state.providerSync.anthropic.baseline['claude-x'].maxTokens, undefined)
+
+  // Later gateway advertises a safe maxTokens=64_000 -> syncs cleanly (not locked as user-customized).
+  listing = [{ id: 'claude-x', maxTokens: 64_000 }]
+  await rt.modelRefreshRound()
+  assert.equal(settings.value().user.providers.anthropic.models[0].maxTokens, 64_000)
 })

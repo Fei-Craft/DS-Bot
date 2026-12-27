@@ -1199,6 +1199,8 @@ export interface HostRuntime {
   /** @owner src/host/model-refresh.js */
   modelRefreshRound: any
   /** @owner src/host/model-refresh.js */
+  modelSyncDropBaselineField: any
+  /** @owner src/host/model-refresh.js */
   modelSyncInvalidate: any
   /** @owner src/host/model-refresh.js */
   modelSyncRecordManual: any

@@ -106446,6 +106446,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const baseRef = (0, import_react106.useRef)(null);
   const baseKeyRef = (0, import_react106.useRef)(null);
   const draftRef = (0, import_react106.useRef)(null);
+  const pendingBgTickets = (0, import_react106.useRef)(/* @__PURE__ */ new Set());
   if (detail !== null) detailRef.current = detail;
   if (base !== null) baseRef.current = base;
   const isDraftDirty = (det, b2, d) => {
@@ -106487,9 +106488,11 @@ function ProviderEditor({ kind, id, actions, roster }) {
   });
   const load = (keepDraft2 = true, background = false) => {
     const ticket = ++loads.current;
+    if (background) pendingBgTickets.current.add(ticket);
     const editMark = edits.current;
     const current2 = () => live2.current && ticket === loads.current;
     return translated(actions.providerDetail(id, kind === "custom" ? { custom: true } : void 0)).then((next) => {
+      pendingBgTickets.current.delete(ticket);
       if (!current2()) return;
       if (kind === "new" && next && !next.isNew) {
         actions.openSettings("models", `provider:${id}`);
@@ -106499,6 +106502,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       if (dirtyRef.current && (background || editMark !== edits.current)) merge(next);
       else adopt2(next, keepDraft2);
     }, (failure) => {
+      pendingBgTickets.current.delete(ticket);
       if (current2() && !(background && detail !== null)) setLoadError(failure.message);
     });
   };
@@ -106577,6 +106581,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     if (!stale || !detail || !base) return false;
     const latestStart = initialDraft(detail, kind);
     if (patch.models !== void 0 && !same(base.models, latestStart.models)) return true;
+    if (patch.models !== void 0 && patch.models !== null && !same(base.overrides, latestStart.overrides)) return true;
     if (Object.hasOwn(patch, "displayName") && !same(base.displayName, latestStart.displayName)) return true;
     if (Object.hasOwn(patch, "baseURL") && !same(base.baseURL, latestStart.baseURL)) return true;
     if (Object.hasOwn(patch, "api") && !same(base.api, latestStart.api)) return true;
@@ -106602,7 +106607,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return;
     }
     busy.current = true;
+    const cancelledBgLoad = pendingBgTickets.current.size > 0;
     loads.current += 1;
+    pendingBgTickets.current.clear();
     setSaving(true);
     try {
       const typedKey = typeof draft.key === "string" && draft.key.trim() !== "" ? draft.key.trim() : void 0;
@@ -106656,7 +106663,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
       void actions.refreshModels?.();
     } catch (failure) {
       if (live2.current) setSaveError(failure?.message ?? String(failure));
-      if (live2.current && kind === "provider" && failure?.code === "bot/stale") void load(true, true);
+      if (live2.current && kind === "provider" && (failure?.code === "bot/stale" || cancelledBgLoad)) {
+        void load(true, true);
+      }
     } finally {
       busy.current = false;
       if (live2.current) setSaving(false);

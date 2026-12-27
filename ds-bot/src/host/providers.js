@@ -384,7 +384,7 @@ function imageBudgetWriteOps(path, budget) {
 
 const stale = () => Object.assign(new Error('The provider settings changed in another window; open the provider again and retry'), { code: 'bot/stale' })
 export const MODALITIES = ['text', 'image']
-const modelWindowMap = (models) => {
+export const modelWindowMap = (models) => {
   const map = new Map()
   if (!Array.isArray(models)) return map
   for (const model of models) {
@@ -813,6 +813,7 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           if (!inheritedRead.ok) lookupUncertain = true
         }
         const ops = []
+        const droppedMaxTokens = new Map()
         for (const [id, profile] of userEntries) {
           if (!isRecord(profile)) continue
           const nextCompat = compatForRoute(id, profile)
@@ -850,15 +851,21 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           )
           if (hasModels) {
             let modelsChanged = false
+            const droppedIds = []
             const nextModels = profile.models.map((model) => {
               if (!isRecord(model) || model.maxTokens === undefined) return model
-              const effectiveW = effectiveWindowOf(typeof model.id === 'string' ? model.id : '', model.contextWindow)
+              const modelId = typeof model.id === 'string' ? model.id : ''
+              const effectiveW = effectiveWindowOf(modelId, model.contextWindow)
               if (maxTokensFitsWindow(effectiveW, model.maxTokens)) return model
               modelsChanged = true
+              if (modelId !== '') droppedIds.push(modelId)
               const { maxTokens: _drop, ...rest } = model
               return rest
             })
-            if (modelsChanged) ops.push({ op: 'set', path: ['providers', id, 'models'], value: nextModels })
+            if (modelsChanged) {
+              ops.push({ op: 'set', path: ['providers', id, 'models'], value: nextModels })
+              if (droppedIds.length > 0) droppedMaxTokens.set(id, droppedIds)
+            }
           }
           if (hasOverrides) {
             let overridesChanged = false
@@ -886,6 +893,9 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
         if (ops.length > 0) {
           await found.settings.mutate(PI_AI, ops, section.revision)
           changed = true
+          for (const [id, droppedIds] of droppedMaxTokens) {
+            rt.modelSyncDropBaselineField?.(id, droppedIds, 'maxTokens')
+          }
         }
       }
       if (Array.isArray(dsSection?.user?.models)) {
@@ -1104,12 +1114,29 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     if (provider === CHATGPT_PROVIDER) throw invalid('Use ChatGPT sign-in and sign-out to manage this connection, not an API key.')
     if (provider === XAI_PLAN_PROVIDER) throw invalid('Use SpaceXSI plan sign-in and sign-out to manage this connection, not an API key.')
     const key = checkKey(value)
-    await usable().credentials.set(await writableRef(provider), key)
+    const { settings, credentials } = usable()
+    const entry = entryOf(provider)
+    const profile = entry ? profileOf(entry, sections(settings)) : undefined
+    const canResolve = typeof credentials?.resolve === 'function'
+    const previousKey = entry && !isPlanRoute(entry) && canResolve ? await resolveStoredKey(entry, profile, credentials) : undefined
+    await credentials.set(await writableRef(provider), key)
+    if (entry && !isPlanRoute(entry) && (!canResolve || previousKey !== key)) {
+      rt.modelSyncInvalidate?.(provider)
+    }
     rt.dropCatalog()
   }
 
   async function clearProviderKey(provider) {
-    await usable().credentials.unset(await writableRef(provider))
+    const { settings, credentials } = usable()
+    const entry = entryOf(provider)
+    const profile = entry ? profileOf(entry, sections(settings)) : undefined
+    const canResolve = typeof credentials?.resolve === 'function'
+    const previousKey = entry && !isPlanRoute(entry) && canResolve ? await resolveStoredKey(entry, profile, credentials) : undefined
+    await credentials.unset(await writableRef(provider))
+    if (entry && !isPlanRoute(entry)) {
+      const nextKey = canResolve ? await resolveStoredKey(entry, profile, credentials) : undefined
+      if (!canResolve || previousKey !== nextKey) rt.modelSyncInvalidate?.(provider)
+    }
     rt.dropCatalog()
   }
 
@@ -2256,7 +2283,12 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
     // a schema check), and a refused save then leaves the stored key as it was. A key
     // step that fails after it still drops the catalog, and the page reads the provider
     // again.
+    const canResolveKey = typeof credentials?.resolve === 'function'
+    const previousKey = !isPlanRoute(entry) && canResolveKey && (dropRef !== undefined || newKey !== undefined)
+      ? await resolveStoredKey(entry, profile, credentials)
+      : undefined
     let wrote = false
+    let keyChanged = false
     try {
       if (ops.length > 0) {
         try {
@@ -2268,32 +2300,46 @@ export function install(rt, { fetchImpl = globalThis.fetch } = {}) {
           throw error
         }
       }
-      if (dropRef !== undefined) await credentials.unset(dropRef)
-      if (newKey !== undefined) await credentials.set(newKey.ref, newKey.value)
+      if (dropRef !== undefined) {
+        await credentials.unset(dropRef)
+        if (!isPlanRoute(entry)) {
+          const afterProfile = ops.length > 0 ? profileOf(entry, sections(settings)) : profile
+          const nextKey = canResolveKey ? await resolveStoredKey(entry, afterProfile, credentials) : undefined
+          keyChanged = !canResolveKey || nextKey !== previousKey
+        }
+      }
+      if (newKey !== undefined) {
+        await credentials.set(newKey.ref, newKey.value)
+        if (!isPlanRoute(entry)) {
+          const afterProfile = ops.length > 0 ? profileOf(entry, sections(settings)) : profile
+          const nextKey = canResolveKey ? await resolveStoredKey(entry, afterProfile, credentials) : newKey.value
+          keyChanged = !canResolveKey || nextKey !== previousKey
+        }
+      }
     } finally {
       if (ops.length > 0 || dropRef !== undefined || newKey !== undefined) rt.dropCatalog()
-      // Only a settings write that landed may move the sync record: a refused save left
-      // the route as it was, so recording its endpoint or model list as the user's
-      // choice would drop a baseline or exclude models nobody removed.
+      // Only mutations that actually landed may move the sync record: a refused save or
+      // failed credential write must not drop a baseline or exclude models nobody removed,
+      // and resubmitting the same effective key keeps the existing account baseline.
       if (wrote) {
         rt.contextRuntime?.clearWindowCache?.()
         rt.contextRuntime?.clearLearnedCeiling?.(provider)
-        if (!isPlanRoute(entry)) {
-          // An endpoint, protocol or catalog reset makes the sync baseline of the old
-          // route worthless: what a different endpoint or catalog serves must never
-          // merge into this list.
-          const resetModels = Object.hasOwn(cleaned, 'models') && cleaned.models === undefined
-          if (apiChanged || Object.hasOwn(cleaned, 'baseURL') || resetModels) rt.modelSyncInvalidate?.(provider)
-          // A model list saved by hand decides what automatic refresh may never bring
-          // back, same as the refresh page's own save.
-          else if (patch.models !== undefined) {
-            rt.modelSyncRecordManual?.(
-              provider,
-              cleaned.models?.map(model => model.id) ?? [],
-              storedIds(user),
-              { resetIdentity: newKey !== undefined || dropRef !== undefined },
-            )
-          }
+      }
+      if (!isPlanRoute(entry)) {
+        const resetModels = Object.hasOwn(cleaned, 'models') && cleaned.models === undefined
+        if (wrote && (apiChanged || Object.hasOwn(cleaned, 'baseURL') || resetModels)) {
+          rt.modelSyncInvalidate?.(provider)
+        } else if (wrote && patch.models !== undefined) {
+          rt.modelSyncRecordManual?.(
+            provider,
+            cleaned.models?.map(model => model.id) ?? [],
+            storedIds(user),
+            { resetIdentity: keyChanged },
+          )
+        } else if (keyChanged) {
+          // A key-only rotation/removal (with no settings ops or no patch.models) still
+          // switches account, so clear any stale sync record or pre-baseline exclusions.
+          rt.modelSyncInvalidate?.(provider)
         }
       }
     }

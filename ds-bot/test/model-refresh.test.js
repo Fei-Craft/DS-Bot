@@ -584,3 +584,75 @@ test('discovered baseline and appended models match cleanModel name normalizatio
     { id: 'long-name', name: 'N'.repeat(120) },
   ])
 })
+
+test('firstSync and rotating discovery rounds cap baseline to MAX_SYNC_MODELS and leave uncapped tail models eligible', () => {
+  const many = Array.from({ length: 800 }, (_, i) => [`m${i}`, { contextWindow: 100 }])
+  const first = mergeDiscovered(
+    stored(['m0', { contextWindow: 100 }]),
+    remote(...many),
+    undefined,
+    { firstSync: true },
+  )
+  assert.equal(first.models, undefined)
+  assert.equal(Object.keys(first.baseline).length, 500, 'firstSync baseline must be capped to MAX_SYNC_MODELS')
+  assert.equal(first.baseline.m0 !== undefined, true)
+  assert.equal(first.baseline.m600, undefined, 'tail models past MAX_SYNC_MODELS must not be baselined')
+
+  // Later round where m600 moves into the gateway listing: because it was never baselined, it appends cleanly.
+  const next = mergeDiscovered(
+    stored(['m0', { contextWindow: 100 }]),
+    remote(['m0', { contextWindow: 100 }], ['m600', { contextWindow: 200 }]),
+    { identity: 'x', baseline: first.baseline, excluded: [], added: [] },
+  )
+  assert.deepEqual(next.models.map(m => m.id), ['m0', 'm600'])
+  assert.ok(Object.keys(next.baseline).length <= 500, 'subsequent rounds must keep baseline bounded to MAX_SYNC_MODELS')
+})
+
+test('mergeDiscovered honors contextWindowFor for maxTokens safety checks', () => {
+  const record = { identity: 'x', baseline: { 'claude-x': {} }, excluded: [], added: [] }
+  // Catalog model has 200k window even though synthetic defaultContextWindow is 1M:
+  // maxTokens=180_000 is unsafe for 200k (fits 1M) and must be rejected.
+  const merged = mergeDiscovered(
+    stored(['claude-x']),
+    remote(['claude-x', { maxTokens: 180_000 }]),
+    record,
+    { defaultContextWindow: 1_000_000, contextWindowFor: id => (id === 'claude-x' ? 200_000 : 1_000_000) },
+  )
+  assert.equal(merged.models, undefined, 'unsafe maxTokens for catalog window must not be written')
+  assert.equal(merged.baseline['claude-x'].maxTokens, undefined)
+})
+
+test('failed sync record persistence stays dirty and retries on the next round instead of short-circuiting on sameValue', async () => {
+  let failSave = true
+  let saveAttempts = 0
+  const { rt, state } = host({
+    user: customRoute,
+    discover: async () => [{ id: 'a', contextWindow: 200 }],
+  })
+  rt.save = async () => {
+    saveAttempts += 1
+    if (failSave) throw Object.assign(new Error('lock lost'), { code: 'ELOCKLOST' })
+  }
+  await rt.modelRefreshRound()
+  assert.equal(saveAttempts, 1)
+  assert.equal(state.providerSync.magpie.baseline.a.contextWindow, 200)
+
+  // Next round computes the exact same record, but because the previous save failed it must retry saving.
+  failSave = false
+  await rt.modelRefreshRound()
+  assert.equal(saveAttempts, 2, 'dirty sync record must retry rt.save instead of skipping via sameValue')
+
+  // Once saved cleanly, an identical third round does not re-save.
+  await rt.modelRefreshRound()
+  assert.equal(saveAttempts, 2)
+
+  // Manual exclusion whose save fails also retries on the next round.
+  failSave = true
+  rt.modelSyncRecordManual('magpie', [], ['a'])
+  await new Promise(resolve => setImmediate(resolve))
+  const afterFailedManual = saveAttempts
+  assert.ok(afterFailedManual >= 3)
+  failSave = false
+  await rt.modelRefreshRound()
+  assert.ok(saveAttempts > afterFailedManual, 'failed manual save must retry once host can save')
+})
