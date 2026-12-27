@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { redactSecretsForLog } from '../shared/secret-mask.js'
-import { isLocalAgentRoute } from './local-agents/engines.js'
+import { CUSTOM_PREFIX, ENGINES, splitProfileRoute } from './local-agents/engines.js'
 
 export const KEEP = 200
 const LOG_MAX_BYTES = 1 << 20
@@ -1563,19 +1563,19 @@ const KNOWN_MODEL_PROVIDERS = new Set([
   'azure', 'bedrock', 'vertex', 'claude-code', 'codex', 'gemini', 'antigravity',
   'opencode', 'cursor', 'devin', 'qoder',
 ])
-// Local agent routes (`local-<cli>`, a profile `local-<cli>@<id>`, or a custom
-// `local-acp-<id>`) are product route names, not private model providers: a failure line
-// naming one must stay readable in main.log. Everything else stays a custom provider.
-const localAgentProvider = (provider) => {
-  const base = String(provider ?? '').trim().toLowerCase().split('@')[0]
-  return base !== '' && isLocalAgentRoute(base)
-}
-const diagnosticModel = (ref) => {
-  const provider = String(ref ?? '').split('/')[0].trim().toLowerCase()
-  return KNOWN_MODEL_PROVIDERS.has(provider) || localAgentProvider(provider) ? ref : 'custom/[hidden]'
-}
-
 export function install(rt) {
+  // A custom HTTP provider may share the ACP prefix. Expose only registered
+  // ACP routes, built-ins and profiles with a valid suffix on a built-in.
+  const localAgentProvider = (provider) => {
+    const key = String(provider ?? '').trim().toLowerCase()
+    if (key.startsWith(CUSTOM_PREFIX)) return rt.isLocalAgentAvailable?.(key) === true
+    return Object.hasOwn(ENGINES, splitProfileRoute(key)?.baseRoute ?? key)
+  }
+  const diagnosticModel = (ref) => {
+    const provider = String(ref ?? '').split('/')[0].trim().toLowerCase()
+    return KNOWN_MODEL_PROVIDERS.has(provider) || localAgentProvider(provider) ? ref : 'custom/[hidden]'
+  }
+
   const { ctx, home, config } = rt
   const logPath = join(home, 'logs', 'diagnostics.jsonl')
   const toFile = config.diagnosticsFile !== false

@@ -3943,6 +3943,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     } catch (error) {
       const llmError = live !== undefined ? toLlmError(error, live) : error
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
+        // A nested retry already finished quota handling. The outer drain
+        // cannot see its partial output and must not replay it on a backup.
+        if (error?.[FAILURE_LOGGED] === true || llmError[FAILURE_LOGGED] === true) throw error
         const failedRoute = live?.route ?? effectiveRoute
         const failedModel = live?.model ?? attemptModel
         const effectiveCwd = live?.cwd ?? quotaCwd

@@ -1938,6 +1938,7 @@ test('a local agent route stays readable in main.log while a custom provider sta
   const lines = []
   const rt = host(home, {
     ctx: { logger: { warn: (...args) => lines.push(args[0] === '%s' ? args[1] : args.join(' ')) }, effect: () => {} },
+    isLocalAgentAvailable: route => route === 'local-acp-fake',
     state: {
       bots: {
         a: { id: 'a', name: 'Chief', model: 'local-antigravity@agy2/default' },
@@ -1963,4 +1964,21 @@ test('a local agent route stays readable in main.log while a custom provider sta
   assert.match(entries[3].text, /custom\/\[hidden\]/)
   assert.ok(lines.every(line => line !== undefined))
   await rt.stop()
+})
+
+test('#3871 R3: malformed profiles and unregistered ACP lookalikes stay private', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-diag-lookalike-'))
+  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  t.mock.method(console, 'error', () => {})
+  const routes = ['local-codex-cli@alice@corp.internal', 'local-acp-private', 'constructor']
+  const bots = routes.map((route, i) => ({ id: String(i), model: route + '/private-model-' + i }))
+  const rt = host(home, { state: { bots, mainBotIds: [], rooms: {} }, isLocalAgentAvailable: () => false })
+  for (const bot of bots) rt.warn('model failure on %s', bot.model)
+  const entries = await rt.diagnostics.entries()
+  await rt.stop()
+  assert.equal(entries.length, routes.length)
+  for (const entry of entries) {
+    assert.doesNotMatch(entry.text, /alice|corp\.internal|local-acp-private|constructor|private-model/)
+    assert.match(entry.text, /custom\/\[hidden\]/)
+  }
 })

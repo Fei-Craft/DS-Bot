@@ -812,7 +812,6 @@ export function install(rt) {
     && a.at === b.at
     && a.dueAt === b.dueAt
     && a.failureId === b.failureId
-    && (a.woke === true) === (b.woke === true)
   )
 
   const stopFailureTimer = (entry) => {
@@ -889,6 +888,7 @@ export function install(rt) {
   // session turn number for a turn outside a round): the same turn reported by `turn/end`
   // and by the round it closes counts once however far apart they land.
   const noteGoalTurnFailure = (roomId, { by, sessionId, failureId } = {}) => {
+    if (goalsDisposed || rt.readOnly?.() !== undefined) return
     const room = rt.roomOf(roomId)
     const goal = room?.goal
     if (room === undefined || goal === undefined || goal.status !== 'active' || goal.idle === true) return
@@ -904,13 +904,14 @@ export function install(rt) {
       && prev.adminId === adminId && prev.sessionId === adminSession
     // Two signals report one failed turn (the turn's own end and the round it closes).
     // With an identity they match however far apart they land; the 5s window is only the
-    // fallback for callers that carry no identity. Separate turns still count.
+    // fallback when either signal lacks an identity. Distinct known turns still count.
     const sameTurn = same && failureId !== undefined && prev.failureId === failureId
-    const sameWindow = same && prev.woke !== true && failureId === undefined && prev.failureId === undefined
+    const sameWindow = same && prev.woke !== true && (failureId === undefined || prev.failureId === undefined)
       && now - prev.at < GOAL_FAILURE_MERGE_MS
     const count = same
       ? (sameTurn || sameWindow ? prev.count : Math.min(prev.count + 1, GOAL_FAILURE_MAX_COUNT))
       : 1
+    if (sameWindow) failureId ??= prev.failureId
     if (prev !== undefined) stopFailureTimer(prev)
     const entry = {
       goalId: goal.id,
@@ -990,7 +991,14 @@ export function install(rt) {
         dirty = true
       }
       if (sameHold(existing, parsed)) {
-        if (existing.woke !== true) {
+        // A refresh can carry an older snapshot of the same wake reservation.
+        if (existing.woke === true && parsed.woke !== true) {
+          goal.failureHold = serializeFailureHold(existing)
+          dirty = true
+        } else if (parsed.woke === true) {
+          existing.woke = true
+          stopFailureTimer(existing)
+        } else {
           if (Date.now() >= existing.dueAt) scheduleExpiredWake(room, existing)
           else if (existing.timer === undefined) armGoalFailureTimer(room, existing)
         }
@@ -1045,32 +1053,26 @@ export function install(rt) {
     const goal = room.goal
     const admin = room.admin === undefined || room.admin === null ? undefined : rt.botOf(room.admin)
     if (goal === undefined || goal.status !== 'active' || goal.idle === true || admin === undefined || !room.members.includes(admin.id)) return
-    // A round nobody spoke in — e.g. a stop notice or a stale check — never nudges.
-    if (round.stoppedOnly === true || round.slots.length === 0) return
-    // A failed admin turn with no progress gets no check now, and the settlement that
-    // follows the same turn must not add one either: the goal waits out the pause instead.
-    // A user message or another member's real work in the same round is progress the room
-    // made while the admin failed: that progress ends the pause and resets the idle budget,
-    // and the failure earns no new pause (only a failed round without progress counts).
-    // That round then takes the normal path below and still queues its check, so an active
-    // goal is never left with neither a pause timer nor a check to wake it.
+    // An empty round cannot earn a check, but it may have blocked the expiry timer.
+    if (round.stoppedOnly === true) return
+    if (round.slots.length === 0) {
+      const entry = goalFailures.get(room.id)
+      if (entry !== undefined && Date.now() >= entry.dueAt) scheduleExpiredWake(room, entry)
+      return
+    }
+    // The initiating message cleared the previous pause on arrival. It cannot
+    // also clear a failure that happened in response to that same message.
     const failedSlot = adminFailedSlot(admin, round)
-    if (failedSlot !== undefined) {
-      const progressed = round.userMessage === true
-        || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
-      if (progressed) {
-        clearGoalTurnFailures(room.id)
-        goal.nudges = 0
-      } else {
-        noteGoalTurnFailure(room.id, { by: admin.id, failureId: failedSlot.exchangeId })
-        return
-      }
+    const memberWorked = round.slots.some(slot => slot.worked === true && slot.id !== admin.id)
+    if (round.userMessage === true || memberWorked) goal.nudges = 0
+    if (failedSlot !== undefined && (round.userMessage === true || !memberWorked)) {
+      noteGoalTurnFailure(room.id, { by: admin.id, failureId: failedSlot.exchangeId })
+      return
     }
     if (round.settle !== true && roundClearsFailure(admin, round)) clearGoalTurnFailures(room.id)
     if (goalFailureHeld(room)) return
     const activeEntry = goalFailures.get(room.id)
     if (activeEntry?.wakePending === true) return
-    if (round.userMessage === true || round.slots.some(slot => slot.worked === true && slot.id !== admin.id)) goal.nudges = 0
     if (round.goalNudge === true && round.slots.some(slot => slot.id === admin.id && slot.status === 'passed')) {
       goal.idle = true
       goal.revision += 1
@@ -1092,6 +1094,7 @@ export function install(rt) {
       // point — but going quiet is not the same as being done, and nobody else in the
       // room was ever told. Hand it to the Main Bot so the user-facing side knows.
       notifyMainGoalOutcome(room, goal, { by: 'system', parked: true })
+      if (round.settle === true) await rt.settleRoomReports?.(room.id)
       return
     }
     // A normal round can reach expiry before the timer. Reserve that same wake
@@ -1111,21 +1114,26 @@ export function install(rt) {
     goal.nudges += 1
     goal.revision += 1
     goal.updatedAt = Date.now()
-    await rt.save()
+    let saved = false
     try {
-      await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, { stopGen: entryStopGen, goalId })
-      if (activeEntry !== undefined && goalFailures.get(room.id) === activeEntry
-        && isCurrentFailureHold(room, goal, activeEntry)) {
+      if (activeEntry !== undefined) {
+        // Commit the reservation with its nudge before dispatch. A restart
+        // after dispatch must not see an unclaimed expiry.
         activeEntry.woke = true
-        if (goal.failureHold !== undefined
-          && goal.failureHold.at === activeEntry.at
-          && goal.failureHold.count === activeEntry.count) {
-          goal.failureHold = serializeFailureHold(activeEntry)
-          persistFailureState(room.name)
-        }
+        goal.failureHold = serializeFailureHold(activeEntry)
+        await rt.save({ required: true })
+        if (goalFailures.get(room.id) !== activeEntry) return
+      } else {
+        await rt.save()
       }
+      saved = true
+      await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, { stopGen: entryStopGen, goalId })
     } catch (error) {
-      rt.warn('ds-bot: goal check relay in %s failed: %s', room.name, error)
+      if (!saved && activeEntry === undefined) throw error
+      rt.warn('ds-bot: goal check in %s failed: %s', room.name, error)
+      if (rt.roomOf(room.id)?.goal !== goal || goalsDisposed || rt.readOnly?.() !== undefined) return
+      if (activeEntry !== undefined && goalFailures.get(room.id) !== activeEntry) return
+      if (!saved) goal.nudges = Math.max(0, goal.nudges - 1)
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()

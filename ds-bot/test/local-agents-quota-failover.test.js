@@ -10490,7 +10490,11 @@ test('parkBeforeOpen never falls into drain() when an unopened pinned live dies 
   }
 })
 
-test('a nested exit-reconnect that exhausts quota after failover logs and reports the failure once', async () => {
+test('a nested exit-reconnect that exhausts quota after failover logs and reports the failure once', () => checkNestedReconnect(false))
+
+test('#3871 a nested exit-reconnect with partial output cannot replay on a backup', () => checkNestedReconnect(true))
+
+async function checkNestedReconnect(partial) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-failover-exit-'))
   const records = new Map()
   const pool = new QuotaFailoverPool({ now: () => Date.now() })
@@ -10521,6 +10525,10 @@ test('a nested exit-reconnect that exhausts quota after failover logs and report
         if (prompts[route] === 2) {
           session.push({ type: 'error', error: new LlmError('the session closed before its prompt was confirmed', 'LOCAL_AGENT_EXIT') })
           return
+        }
+        if (partial) {
+          session.push({ type: 'text', text: 'partial answer' })
+          await sleep(5)
         }
         quota()
       })
@@ -10554,20 +10562,21 @@ test('a nested exit-reconnect that exhausts quota after failover logs and report
     assert.equal(prompts['local-antigravity@agy2'], 1)
 
     // Request the warm profile explicitly. An idle sibling no longer wins over a
-    // healthy requested route. The reconnect exhausts the profile, then the primary.
+    // healthy requested route. Only an empty reconnect may try the primary.
     await assert.rejects(() => collectStream(adapter.stream({
       sessionId: 'sess-exit',
       provider: 'local-antigravity@agy2',
       model: 'gemini-4-neon',
       messages: [{ id: 'm2', role: 'user', content: [{ type: 'text', text: 'second turn' }] }],
-    })), /all accounts exhausted/)
+    })), partial ? error => error.code === 'LOCAL_AGENT_QUOTA' : /all accounts exhausted/)
+    assert.equal(prompts['local-antigravity'], partial ? 0 : 1)
     const failed = warnings.filter(line => line.includes('turn failed'))
     assert.equal(failed.length, 1, `one failure line for the whole nested chain: ${JSON.stringify(warnings)}`)
     assert.match(failed[0], /sess-exit/)
-    assert.deepEqual(exhausted, ['local-antigravity@agy2', 'local-antigravity'], 'each exhausted route is reported once')
+    assert.deepEqual(exhausted, partial ? ['local-antigravity@agy2'] : ['local-antigravity@agy2', 'local-antigravity'], 'each exhausted route is reported once')
     void engines
   } finally {
     await adapter.dispose()
     rmSync(home, { recursive: true, force: true })
   }
-})
+}
