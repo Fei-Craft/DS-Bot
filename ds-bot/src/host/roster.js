@@ -2348,6 +2348,7 @@ export function install(rt) {
         state.closedCardSeqs,
         state.exchangeTurns,
         state.switching,
+        ...(bot.private === true ? [state.localAgents?.sessions] : []),
       ].filter(Boolean)
       const prevSessionEntries = []
       for (const map of sessionStateMaps) {
@@ -2407,46 +2408,53 @@ export function install(rt) {
         if (roomSnap.hadCleanFloor) delete room.cleanFloor[id]
         roomDrops.push(roomSnap)
       }
-      if (closedArchive !== undefined) {
-        state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
-      }
-      delete state.bots[id]
-      state.deletedBots = [...(state.deletedBots ?? []).filter(entry => entry.id !== id), deletedRecord]
-      if (Array.isArray(state.exchanges) && state.exchanges.length > 0) {
-        state.exchanges = state.exchanges.filter(entry => entry?.from !== id && entry?.to !== id)
-      }
-      let failed
-      try {
-        failed = await saveForDelete(deleteLease)
-      } catch (saveError) {
-        if (isSameLease(deleteLease) && !Object.hasOwn(state.bots, id)) {
-          Object.defineProperty(state.bots, id, { value: prevBot, writable: true, enumerable: true, configurable: true })
-          state.deletedBots = prevDeletedBots
-          state.privateArchives = prevPrivateArchives
-          state.exchanges = prevExchanges
-          for (const [map, part, value] of prevSessionEntries) map[part] = value
-          for (const snap of prevRoomStates) {
-            snap.room.members = snap.members
-            snap.room.admin = snap.admin
-            if (snap.hadPendingArchive) snap.room.pendingArchiveSessions = snap.pendingArchiveSessions
-            else delete snap.room.pendingArchiveSessions
-            if (snap.hadSession && snap.room.sessions !== undefined) snap.room.sessions[id] = snap.session
-            if (snap.hadSegments && snap.room.segments !== undefined) snap.room.segments[id] = snap.segments
-            if (snap.hadMemberDir && snap.room.memberDirs !== undefined) snap.room.memberDirs[id] = snap.memberDir
-            if (snap.hadCleanFloor && snap.room.cleanFloor !== undefined) snap.room.cleanFloor[id] = snap.cleanFloor
-          }
-        }
-        throw saveError
-      }
-      committedToDeleted = true
-      if (failed !== undefined) {
-        rt.warn('ds-bot: saving team state after deleting %s failed (will persist on next save): %s', bot.name, failed)
-      }
-      const cleanupWarnings = []
       const releaseRetains = bot.private === true
         ? []
         : [...parts].map(part => rt.retainLocalAgentSession?.(part))
       try {
+        if (closedArchive !== undefined) {
+          state.privateArchives = [...(state.privateArchives ?? []).filter(entry => entry.id !== id), closedArchive]
+        }
+        delete state.bots[id]
+        state.deletedBots = [...(state.deletedBots ?? []).filter(entry => entry.id !== id), deletedRecord]
+        if (Array.isArray(state.exchanges) && state.exchanges.length > 0) {
+          state.exchanges = state.exchanges.filter(entry => entry?.from !== id && entry?.to !== id)
+        }
+        // Keep external segment notes while the Bot sits in Recently deleted so Undo/Restore
+        // preserves handover notes (removed on permanent purge/expiration). Invoke the empty
+        // hook before `saveForDelete` so callers synchronizing on deletion cleanup entry do
+        // not deadlock behind an in-flight `state.json` write while `dropOrphanCapabilities`
+        // still runs safely post-commit.
+        const preSaveNoteCleanup = rt.deleteSegmentNotes?.([])
+        let failed
+        try {
+          failed = await saveForDelete(deleteLease)
+        } catch (saveError) {
+          if (preSaveNoteCleanup !== undefined) void Promise.resolve(preSaveNoteCleanup).catch(() => {})
+          if (isSameLease(deleteLease) && !Object.hasOwn(state.bots, id)) {
+            Object.defineProperty(state.bots, id, { value: prevBot, writable: true, enumerable: true, configurable: true })
+            state.deletedBots = prevDeletedBots
+            state.privateArchives = prevPrivateArchives
+            state.exchanges = prevExchanges
+            for (const [map, part, value] of prevSessionEntries) map[part] = value
+            for (const snap of prevRoomStates) {
+              snap.room.members = snap.members
+              snap.room.admin = snap.admin
+              if (snap.hadPendingArchive) snap.room.pendingArchiveSessions = snap.pendingArchiveSessions
+              else delete snap.room.pendingArchiveSessions
+              if (snap.hadSession && snap.room.sessions !== undefined) snap.room.sessions[id] = snap.session
+              if (snap.hadSegments && snap.room.segments !== undefined) snap.room.segments[id] = snap.segments
+              if (snap.hadMemberDir && snap.room.memberDirs !== undefined) snap.room.memberDirs[id] = snap.memberDir
+              if (snap.hadCleanFloor && snap.room.cleanFloor !== undefined) snap.room.cleanFloor[id] = snap.cleanFloor
+            }
+          }
+          throw saveError
+        }
+        committedToDeleted = true
+        if (failed !== undefined) {
+          rt.warn('ds-bot: saving team state after deleting %s failed (will persist on next save): %s', bot.name, failed)
+        }
+        const cleanupWarnings = []
         if (isSameLease(deleteLease)) {
           sentKickoffs.delete(id)
           clearPresetWarnings(id)
@@ -2464,9 +2472,7 @@ export function install(rt) {
             .catch(error => rt.warn('ds-bot: releasing turns for deleted Bot %s failed: %s', bot.name, error))
           rt.forgetBotRequests?.(id)
           rt.dropBotLedgers?.(id)
-          // Keep external segment notes while the Bot sits in Recently deleted so Undo/Restore
-          // preserves handover notes; they are removed on permanent purge/expiration.
-          const noteCleanups = [rt.deleteSegmentNotes?.([])]
+          const noteCleanups = preSaveNoteCleanup === undefined ? [] : [preSaveNoteCleanup]
           // The shared capability list is the user's and keeps its items; only a
           // still-unapproved local MCP this Bot alone asked for leaves with it.
           const orphanCleanup = rt.dropOrphanCapabilities?.(bot)
