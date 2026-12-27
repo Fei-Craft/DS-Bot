@@ -24,7 +24,7 @@ const transientWriteErrors = new Set(['EAGAIN', 'EBUSY', 'EINTR', 'ENOSPC', 'EMF
 const canRecover = (action, change, denial) => !!denial?.retry && (action === 'uninstall-managed' ||
   action === 'retry-cleanup-managed' || (action === 'preview-change-managed' && change === 'uninstall-managed'))
 
-export function createManagedGrants(rt, managedStore, kills) {
+export function createManagedGrants(rt, managedStore, kills, occupied = () => []) {
   const store = managedStore()
   const listeners = new Set()
   const pending = new Map()
@@ -58,12 +58,22 @@ export function createManagedGrants(rt, managedStore, kills) {
   let records = []
   // Teams without managed installs need no extra disk wait during Agent startup.
   let hasRead = !!rt.home && !existsSync(resolve(rt.home, 'managed-plugins'))
-  // rt.readOnly() is not finalized until rt.load(); writable recovery is proven only by resume().
-  let resumed = false
+  // rt.readOnly() is not finalized until rt.load(); writable recovery is proven only by resume()
+  // under the current team write lease so losing and re-acquiring state.lock re-runs recovery.
+  let resumedLease = null
   let resumeFailed = false
   let loading
   let epoch = 0
   let stopped = false
+
+  function currentLeaseKey() {
+    if (rt.readOnly() !== undefined) return null
+    const lease = typeof rt.teamWriteLease === 'function' ? rt.teamWriteLease() : undefined
+    if (lease && typeof lease === 'object' && (lease.epoch !== undefined || lease.serial !== undefined || lease.access !== undefined)) {
+      return `${lease.epoch ?? ''}:${lease.serial ?? ''}:${lease.access ?? ''}`
+    }
+    return 'writable'
+  }
 
   function refresh() {
     if (!loading) loading = readRecords().finally(() => { loading = undefined })
@@ -74,15 +84,17 @@ export function createManagedGrants(rt, managedStore, kills) {
     const before = epoch
     let next
     let recover
+    let leaseKeyAtStart = null
     try {
       await kills.load()
-      recover = !resumed && store.resume && rt.readOnly() === undefined
+      leaseKeyAtStart = currentLeaseKey()
+      recover = leaseKeyAtStart !== null && resumedLease !== leaseKeyAtStart && !!store.resume
       next = recover
         ? await managedStore(rt.teamWriteLease()).resume(terminated, message => rt.warn?.(message)) : await store.list()
     } catch (error) {
       if (recover) {
         rt.warn?.('ds-bot: managed plugin recovery failed; access remains disabled')
-        resumed = false
+        resumedLease = null
         resumeFailed = true
         // Keep source identities visible in the library with access disabled, and retry
         // resume() on the next refresh/ready() instead of hiding installed packages.
@@ -100,16 +112,55 @@ export function createManagedGrants(rt, managedStore, kills) {
       if (before === epoch) {
         records = []
         hasRead = false
-        resumed = false
+        resumedLease = null
       }
       throw error
     }
     if (recover) {
-      resumed = true
-      resumeFailed = false
+      if (before === epoch) {
+        resumedLease = currentLeaseKey() === leaseKeyAtStart ? leaseKeyAtStart : null
+        resumeFailed = false
+      } else {
+        // A concurrent write bumped epoch while resume() ran on disk. Do not discard
+        // disk revocations or mark resumed blindly: merge any non-active sources
+        // whose disk state changed and notify their mounts.
+        const currentDisk = await store.list().catch(() => next)
+        const changedSources = []
+        let allSynced = currentLeaseKey() === leaseKeyAtStart
+        const merged = records.map(existing => {
+          const disk = currentDisk.find(item => item.sourceId === existing.sourceId)
+          if (!disk) return existing
+          if (changing.has(disk.sourceId) || granting.has(disk.sourceId)) {
+            allSynced = false
+            return existing
+          }
+          if (disk.generation > existing.generation || disk.removed !== existing.removed ||
+            !!disk.pendingCleanup !== !!existing.pendingCleanup || !!disk.transition !== !!existing.transition) {
+            changedSources.push(disk.sourceId)
+            return disk
+          }
+          return existing
+        })
+        for (const disk of currentDisk) {
+          if (!merged.some(r => r.sourceId === disk.sourceId)) {
+            merged.push(disk)
+            changedSources.push(disk.sourceId)
+          }
+        }
+        records = merged
+        hasRead = true
+        resumedLease = allSynced ? leaseKeyAtStart : null
+        resumeFailed = false
+        for (const sourceId of changedSources) {
+          await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-resume notify failed: %s', error?.message ?? error))
+        }
+        await Promise.all([...pending.keys()].map(sourceId =>
+          reconcileDenial(sourceId, records.find(record => record.sourceId === sourceId)).catch(() => {})))
+        return records
+      }
     }
     if (before === epoch) {
-      if (rt.readOnly() !== undefined) resumed = false
+      if (currentLeaseKey() === null) resumedLease = null
       records = next.map(item => changing.has(item.sourceId)
         ? records.find(r => r.sourceId === item.sourceId) ?? item : item)
       hasRead = true
@@ -164,6 +215,12 @@ export function createManagedGrants(rt, managedStore, kills) {
   }
 
   function view() {
+    const runtimeOwners = new Map()
+    try {
+      for (const entry of occupied() ?? []) {
+        if (entry?.id) runtimeOwners.set(String(entry.id).toLowerCase(), entry.owner ?? 'occupied')
+      }
+    } catch { /* fallback to persisted conflict state */ }
     return records.map(record => {
       const { sourceId, sourcePath, packageId, version, fingerprint, generation } = record
       const components = record.components.map(({ key, type, id, shortName, conflict }) => {
@@ -174,8 +231,13 @@ export function createManagedGrants(rt, managedStore, kills) {
           if (!byBot.has(botId)) byBot.set(botId, { botId, operations: [] })
           byBot.get(botId).operations.push(grant.operation)
         }
-        const reason = changing.has(sourceId) || record.pendingCleanup ? 'pending' : terminated(record) ? 'terminated' : conflict ? 'conflict' : pending.has(sourceId) ? 'pending' : null
-        return { key, type, id, shortName, conflict, grants: [...byBot.values()], ...(reason && { reason }) }
+        const liveConflict = conflict
+          ?? (typeof shortName === 'string' ? runtimeOwners.get(shortName.toLowerCase()) : undefined)
+          ?? (typeof id === 'string' ? runtimeOwners.get(id.toLowerCase()) : undefined)
+          ?? null
+        const effectiveConflict = liveConflict && liveConflict !== key ? liveConflict : null
+        const reason = changing.has(sourceId) || record.pendingCleanup ? 'pending' : terminated(record) ? 'terminated' : effectiveConflict ? 'conflict' : pending.has(sourceId) ? 'pending' : null
+        return { key, type, id, shortName, conflict: effectiveConflict, grants: [...byBot.values()], ...(reason && { reason }) }
       })
       return { sourceId, sourcePath, packageId, version, fingerprint, generation, components,
         removed: !!record.removed, pendingCleanup: !!(record.pendingCleanup || record.transition),
@@ -353,7 +415,7 @@ export function createManagedGrants(rt, managedStore, kills) {
       granting.delete(sourceId)
       writing.resolve(current)
       if (next && pending.get(sourceId)?.retry) await reconcileDenial(sourceId, next).catch(() => {})
-      else if (!pending.has(sourceId)) await notify(sourceId)
+      else if (!pending.has(sourceId)) await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-change notify failed: %s', error?.message ?? error))
     }
     return { managed: view() }
   }
@@ -369,9 +431,14 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (!records.some(r => r.sourceId === sourceId)) {
       await rt.load()
       await refresh()
-    } else if (unverified.has(records.find(r => r.sourceId === sourceId))) {
-      // The last lifecycle read failed; prefer current disk state before judging retries.
+    } else if ((!disable && !revoke && resumeFailed) || unverified.has(records.find(r => r.sourceId === sourceId))) {
+      // Re-attempt startup recovery or refresh stale unverified state before judging grants,
+      // without delaying urgent revoke/disable denials behind an in-flight refresh.
       await refresh().catch(() => {})
+    }
+    if (resumeFailed && !disable && !revoke && action !== 'uninstall-managed' && action !== 'retry-cleanup-managed' &&
+      !(action === 'preview-change-managed' && body.change === 'uninstall-managed')) {
+      refuse('Managed plugin recovery failed')
     }
     const record = records.find(r => r.sourceId === sourceId)
     const failed = pending.get(sourceId)
@@ -420,7 +487,7 @@ export function createManagedGrants(rt, managedStore, kills) {
       return commit(denialInput(current, denial), lease, denial)
     }
     const allowed = operationsFor(item, operations)
-    const { target: describedTarget, purpose, created, holdingDataDir } = await describe(record, item, botId, binding, lease, action === 'describe-managed')
+    const { target: describedTarget, purpose, holdingDataDir } = await describe(record, item, botId, binding, lease, action === 'describe-managed')
     const summary = { target: describedTarget, purpose }
     if (action === 'describe-managed') return summary
     let committed = false
@@ -461,18 +528,32 @@ export function createManagedGrants(rt, managedStore, kills) {
         refuse('Managed plugin source is already registered. Open Installed plugins to update or restore the package instead of installing it again.')
       }
     }
+    const targetedSourceId = typeof input?.sourceId === 'string' && input.sourceId.trim() ? input.sourceId : undefined
     let heldSourceId
     let writing
     let draining
     let next
     let failure
+    if (targetedSourceId) {
+      if (granting.has(targetedSourceId) || pending.has(targetedSourceId) || changing.has(targetedSourceId)) {
+        refuse('Stale or pending managed plugin change')
+      }
+      heldSourceId = targetedSourceId
+      writing = Promise.withResolvers()
+      granting.set(targetedSourceId, writing)
+      changing.add(targetedSourceId)
+    }
     try {
       next = await managedStore(lease).install({ ...input, async stop(sourceId) {
-        if (granting.has(sourceId)) refuse('Stale or pending managed plugin change')
-        heldSourceId = sourceId
-        writing = Promise.withResolvers()
-        granting.set(sourceId, writing)
-        changing.add(sourceId)
+        if (heldSourceId !== sourceId) {
+          if (granting.has(sourceId) || pending.has(sourceId) || changing.has(sourceId)) {
+            refuse('Stale or pending managed plugin change')
+          }
+          heldSourceId = sourceId
+          writing = Promise.withResolvers()
+          granting.set(sourceId, writing)
+          changing.add(sourceId)
+        }
         draining = notify(sourceId).then(() => null, error => error)
         const error = await draining
         if (error) throw error
@@ -480,7 +561,7 @@ export function createManagedGrants(rt, managedStore, kills) {
     } catch (error) {
       failure = error
     } finally {
-      const sourceId = heldSourceId
+      const sourceId = heldSourceId ?? targetedSourceId
       if (!next && sourceId) {
         next = await store.list().then(rows => rows.find(r => r.sourceId === sourceId), () => undefined)
       }
@@ -494,7 +575,7 @@ export function createManagedGrants(rt, managedStore, kills) {
       if (sourceId) {
         changing.delete(sourceId)
         if (granting.get(sourceId) === writing) granting.delete(sourceId)
-        writing.resolve(next ?? records.find(r => r.sourceId === sourceId))
+        writing?.resolve(next ?? records.find(r => r.sourceId === sourceId))
         const current = records.find(r => r.sourceId === sourceId)
         if (current && pending.get(sourceId)?.retry) await reconcileDenial(sourceId, current).catch(() => {})
         else if (!pending.has(sourceId)) await notify(sourceId).catch(() => {})
@@ -512,7 +593,14 @@ export function createManagedGrants(rt, managedStore, kills) {
 
   const managed = { store, records: () => records, refresh, terminated, enabled, dataDirectory,
     resolveDataDirectory: async (record, botId) => (await checkedDataDirectory(record, botId)).dir,
-    ready: () => hasRead && (resumed || !store.resume || rt.readOnly() !== undefined) ? undefined : refresh().catch(() => {}),
+    ready() {
+      const leaseKey = currentLeaseKey()
+      if (leaseKey === null) {
+        resumedLease = null
+        return hasRead ? undefined : refresh().catch(() => {})
+      }
+      return hasRead && (resumedLease === leaseKey || !store.resume) ? undefined : refresh().catch(() => {})
+    },
     pending: sourceId => pending.has(sourceId) || changing.has(sourceId),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
   return { managed, endpoint, install, view, notify, dispose }

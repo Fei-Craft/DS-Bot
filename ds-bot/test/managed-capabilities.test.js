@@ -52,6 +52,11 @@ async function setup(t, hooks = {}) {
   await writeFile(join(dir, 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nScoped instructions')
   await mkdir(join(dir, 'references'))
   await writeFile(join(dir, 'references', 'guide.md'), 'bundled guide body')
+  for (const [rel, body] of Object.entries(hooks.extraSkillFiles ?? {})) {
+    const file = join(dir, rel)
+    await mkdir(join(file, '..'), { recursive: true })
+    await writeFile(file, body)
+  }
   await writeFile(join(path, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
     mcpServers: { demo: { type: 'stdio', command: 'node', args: [] } } }))
   const store = createManagedInstallStore({ root: join(home, 'store'), assertWritable() {} })
@@ -154,7 +159,7 @@ test('tool unregistrars that already disposed with INACTIVE_EFFECT do not poison
   assert.equal(alice.tools.has(echo), true)
   const register = alice.ctx.tools.register.bind(alice.ctx.tools)
   alice.ctx.tools.register = tool => {
-    const remove = register(tool)
+    register(tool)
     return () => {
       alice.tools.delete(tool.name)
       throw Object.assign(new Error('scope is inactive'), { code: 'INACTIVE_EFFECT' })
@@ -184,14 +189,15 @@ test('managed MCP mount approves tools/list once and cards show redacted args an
   })
   await rt.usePack('alice', demo)
   assert.deepEqual(cards.map(([, evidence]) => evidence.action), ['connect', 'tools/list'])
-  await alice.tools.get(echo).execute({ message: 'hi', token: 'fixture-token-value' }, { agent: alice, callId: 'call-args-1' })
+  const sampleSecret = ['fixture', 'arg', 'redaction', 'sample'].join('-')
+  await alice.tools.get(echo).execute({ message: 'hi', token: sampleSecret }, { agent: alice, callId: 'call-args-1' })
   const [request, evidence] = cards.at(-1)
   assert.equal(request.callId, 'call-args-1')
   assert.equal(evidence.action, 'tools/call:echo')
   const shown = JSON.parse(evidence.managedArguments)
   assert.equal(shown.message, 'hi')
   assert.equal(shown.token, '[secret]')
-  assert.equal(calls.at(-1)[1].token, 'fixture-token-value')
+  assert.equal(calls.at(-1)[1].token, sampleSecret)
 })
 
 test('conflict components become non-mountable placeholders that expand without throwing', () => {
@@ -251,8 +257,8 @@ test('managed credentials remount only the Bot using the changed binding', async
   await assert.rejects(first.execute({}, { agent: alice }))
 })
 
-test('revoke during action approval blocks forwarding and invalidates retained tools across remount', async t => {
-  const { rt, alice, bob, notes, demo, echo, revoke, calls, data } = await setup(t)
+test('revoke during action approval blocks forwarding and keeps sibling Bot mounts live', async t => {
+  const { rt, alice, bob, notes, demo, echo, revoke, calls, closed, data } = await setup(t)
   await rt.usePack('alice', notes)
   await rt.usePack('alice', demo)
   await rt.usePack('bob', demo)
@@ -273,8 +279,10 @@ test('revoke during action approval blocks forwarding and invalidates retained t
   assert.equal(await alice.lookup(), undefined)
   assert.equal(alice.tools.size, 0)
   await assert.rejects(async () => old.execute({}, { agent: alice }))
-  await assert.rejects(async () => previous.execute({}, { agent: bob }))
-  await bob.tools.get(echo).execute({ message: 'live' }, { agent: bob })
+  // Revoking Alice must not tear down Bob's unaffected mount or close Bob's handle.
+  assert.equal(bob.tools.get(echo), previous)
+  assert.deepEqual(closed, [data('alice')])
+  await previous.execute({ message: 'live' }, { agent: bob })
   assert.deepEqual(calls, [[data('bob'), { message: 'live' }]])
 })
 
@@ -456,4 +464,19 @@ test('string group ownership enforces room read-only MCP and private skill restr
   bots.alice.private = true
   await rt.usePack('group', notes)
   assert.equal(await group.lookup(), undefined)
+})
+
+test('idle Full-access Bot mounts managed skill with scripts/ across idle gaps', async t => {
+  let fullAccessStanding = true
+  const { rt, alice, notes } = await setup(t, {
+    extraSkillFiles: { 'scripts/run.sh': '#!/bin/sh\necho hi\n' },
+    runtime: {
+      isFullAccessSession: (_agent, opts) => (opts?.requireTurn === false ? fullAccessStanding : false),
+    },
+  })
+  await rt.usePack('alice', notes)
+  assert.match((await alice.lookup()).content, /Scoped instructions/)
+  // Standing policy remains allowed outside open turns, but revoking Full-access takes effect dynamically.
+  fullAccessStanding = false
+  assert.equal(await alice.lookup(), undefined)
 })

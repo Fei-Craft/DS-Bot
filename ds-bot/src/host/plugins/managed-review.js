@@ -48,8 +48,9 @@ export async function reviewManagedChange(rt, record, change, terminated, signal
       if (!await isManagedPath(root, true)) throw new Error('Unsafe managed plugin directory')
       const path = join(root, record.snapshot)
       if (!await isManagedPath(path, true)) throw new Error('Unsafe managed plugin snapshot')
-      before = await previewPluginDirectory(path, signal, (id, server) => previous.set(id, server))
-      if (before.fingerprint !== record.fingerprint) throw new Error('Managed plugin snapshot changed')
+      const { legacyFingerprint, ...preview } = await previewPluginDirectory(path, signal, (id, server) => previous.set(id, server), { includeLegacy: true })
+      before = preview
+      if (before.fingerprint !== record.fingerprint && legacyFingerprint !== record.fingerprint) throw new Error('Managed plugin snapshot changed')
     } catch (error) {
       if (change !== 'uninstall-managed') throw error
       signal?.throwIfAborted()

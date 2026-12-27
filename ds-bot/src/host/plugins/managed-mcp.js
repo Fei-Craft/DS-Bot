@@ -10,6 +10,56 @@ import { isManagedToolAlias, managedToolPrefix } from '../../shared/managed-mcp-
 
 const denied = () => new Error('Managed MCP unavailable or authorization expired')
 const text = value => typeof value === 'string' && value.trim() !== ''
+const WHOLE_SECRET_LENGTH = 8
+const WORD_CHAR = /^[\p{L}\p{N}]$/u
+const isWordChar = char => char !== '' && WORD_CHAR.test(char)
+
+function prevCodePoint(str, index) {
+  if (index <= 0) return ''
+  const code = str.codePointAt(index - 1)
+  if (code >= 0xDC00 && code <= 0xDFFF && index >= 2) {
+    const pair = str.codePointAt(index - 2)
+    if (pair >= 0x10000) return String.fromCodePoint(pair)
+  }
+  return String.fromCodePoint(code)
+}
+
+const nextCodePoint = (str, index) => (index >= str.length ? '' : String.fromCodePoint(str.codePointAt(index)))
+
+function containsWholeToken(haystack, needle) {
+  let at = 0
+  while (at <= haystack.length - needle.length) {
+    const pos = haystack.indexOf(needle, at)
+    if (pos === -1) return false
+    if (!isWordChar(prevCodePoint(haystack, pos)) && !isWordChar(nextCodePoint(haystack, pos + needle.length))) return true
+    at = pos + 1
+  }
+  return false
+}
+
+// Match short credentials (< 8 chars, aligned with secrets.js WHOLE_VALUE) on token
+// boundaries so 4-7 char stored secrets are caught without prose false positives.
+function reflectsCredential(result, secret) {
+  if (!secret) return null
+  const short = secret.length < WHOLE_SECRET_LENGTH
+  const needles = [secret]
+  if (!short) {
+    const encoded = encodeURIComponent(secret)
+    if (encoded !== secret) needles.push(encoded)
+    needles.push(Buffer.from(secret, 'utf8').toString('base64'))
+  }
+  const matches = candidate => typeof candidate === 'string' && candidate.length >= secret.length && (
+    short
+      ? containsWholeToken(candidate, secret)
+      : needles.some(needle => candidate.includes(needle))
+  )
+  let matched = false
+  JSON.stringify(result, (key, part) => {
+    if (!matched && (matches(key) || matches(part))) matched = true
+    return part
+  })
+  return matched ? (short ? 'short' : 'full') : null
+}
 
 // The SDK inherits stderr. Keep server diagnostics out of host logs and forward EOF on disposal.
 const launch = `
@@ -30,7 +80,8 @@ const launch = `
 async function targetOf(config) {
   if (config.transport === 'streamable-http') return config.url
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(config.command)) hash.update(chunk)
+  // Use a 1 MiB read buffer so hashing large runtimes (e.g. Windows node.exe) stays fast.
+  for await (const chunk of createReadStream(config.command, { highWaterMark: 1024 * 1024 })) hash.update(chunk)
   return JSON.stringify([config.command, hash.digest('hex'), config.cwd, config.env.PLUGIN_DATA])
 }
 
@@ -115,12 +166,14 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       const target = await targetOf(config)
       const record = (await store.list()).find(item => item.sourceId === resolved.component.owner)
       if (!record || record.generation !== resolved.generation || record.fingerprint !== resolved.revision) throw invalidated
-      const { session, enabled, terminated, subject, isolated } = facts()
+      const liveFacts = facts()
+      const { session, enabled, terminated, subject, isolated, requestGeneration } = liveFacts
       if (isolated !== true || session.intent !== 'execute') throw invalidated
+      const expectedGeneration = requestGeneration ?? request.generation
       // DSH synchronizes tools during startup and can refresh them on list changes.
       // Both grants must remain live for the lifetime of either transport.
       const allowed = required => {
-        const original = { ...request, operation: required }
+        const original = { ...request, operation: required, generation: expectedGeneration }
         const current = { component: resolved.component.key, revision: resolved.revision, generation: resolved.generation,
           operation: required, target, purpose: request.purpose, subject, enabled, terminated }
         return record.grants.some(grant =>
@@ -154,20 +207,17 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         else await authorize(operation, snapshot, callSignal, callId)
         callSignal.throwIfAborted()
         const result = await execute(snapshot, { signal: callSignal })
-        await check(operation, callSignal)
-        if (value && value.length >= 8) {
-          let containsSecret = false
-          JSON.stringify(result, (key, part) => {
-            containsSecret ||= key.includes(value) || (typeof part === 'string' && part.includes(value))
-            return part
-          })
-          if (containsSecret) throw invalidated
-        }
+        if (operation !== 'tools/list') await check(operation, callSignal)
+        const leak = reflectsCredential(result, value)
+        // Full-length credential reflection tears down the shared mount; short
+        // token-boundary hits reject the call without aborting sibling calls.
+        if (leak === 'full') throw invalidated
+        if (leak === 'short') throw denied()
         return result
       } catch (error) {
         if (error === invalidated && !closing) {
           const closed = release().catch(() => {})
-          if (operation !== 'tools/list') await onFatal?.().catch(() => {})
+          if (operation !== 'tools/list' && onFatal) await Promise.resolve().then(() => onFatal()).catch(() => {})
           await closed
         }
         throw denied()
@@ -178,7 +228,9 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
       const summary = await describeManagedMcp(store, request.component, dataDirectory, binding)
       if (summary.purpose !== request.purpose) throw denied()
       await authorize('connect')
-      const initial = await authorize('tools/list', {})
+      // authorize('connect') just verified both connect and tools/list via mountAccess().
+      if (await approve(structuredClone({ ...request, operation: 'tools/list' }), {}, controller.signal) !== true) throw denied()
+      const initial = await check('tools/list')
       const client = await load()
       controller.signal.throwIfAborted()
       if (initial.transport === 'streamable-http') {
@@ -195,12 +247,12 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
           throw denied()
         }
       }
-      await check('connect')
+      let config = await check('connect')
       if (binding) {
         value = await credential(structuredClone(binding), structuredClone(request), controller.signal)
         if (!text(value) || value.includes('\0')) throw denied()
+        config = await check('connect')
       }
-      const config = await check('connect')
       if (binding) assertBindingField(config, binding.field)
       if (gateway) {
         if (binding) {
@@ -221,7 +273,8 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
             }
           }
         }
-        const names = Object.keys(config.env).filter(key => (!boundKeys.has(key) || key === binding.field) &&
+        const names = Object.keys(config.env).filter(key => key.toUpperCase() !== 'ELECTRON_RUN_AS_NODE' &&
+          (!boundKeys.has(key) || key === binding.field) &&
           (config.env[key] !== '' || config.declared.includes(key)))
         delete config.declared
         config.args = ['-e', launch, '--', JSON.stringify(names), config.command, ...config.args]

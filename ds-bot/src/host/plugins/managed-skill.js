@@ -58,22 +58,31 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   }
   function authorize() {
     active.throwIfAborted()
-    const { current, grant, session } = facts(request)
-    if (session?.intent !== 'execute' || decidePluginAuthorization({ request, current, grant, session }).decision !== 'continue' ||
-      (hasScripts && (restricted || session.readOnly) && scriptExecutionAllowed !== true)) unavailable()
+    const liveFacts = facts(request)
+    const { current, grant, session, requestGeneration } = liveFacts
+    const expectedGeneration = requestGeneration ?? request.generation
+    const activeRequest = expectedGeneration === request.generation ? request : { ...request, generation: expectedGeneration }
+    const scriptsAllowed = typeof scriptExecutionAllowed === 'function' ? scriptExecutionAllowed() === true : scriptExecutionAllowed === true
+    if (session?.intent !== 'execute' || decidePluginAuthorization({ request: activeRequest, current, grant, session }).decision !== 'continue' ||
+      (hasScripts && (restricted || session.readOnly) && !scriptsAllowed)) unavailable()
+    return expectedGeneration
   }
   async function resolve() {
     authorize()
     const entry = await store.resolveComponent(request.component, active)
-    authorize()
+    const expectedGeneration = authorize()
     if (entry?.component.type !== 'skill' || entry.component.key !== request.component ||
-      entry.revision !== request.revision || entry.generation !== request.generation) unavailable()
+      entry.revision !== request.revision || entry.generation !== expectedGeneration) unavailable()
     return entry
   }
   const { directory, component } = await resolve()
   const owner = (await store.list()).find(record => record.sourceId === component.owner)
-  const { current, session } = facts(request)
-  if (!owner?.grants.some(grant => decidePluginAuthorization({ request, current, grant, session }).decision === 'continue')) unavailable()
+  const initialFacts = facts(request)
+  const { current, session } = initialFacts
+  const initialRequest = initialFacts.requestGeneration === undefined || initialFacts.requestGeneration === request.generation
+    ? request
+    : { ...request, generation: initialFacts.requestGeneration }
+  if (!owner?.grants.some(grant => decidePluginAuthorization({ request: initialRequest, current, grant, session }).decision === 'continue')) unavailable()
   const name = component.shortName
   const root = join(directory, 'skills', component.id)
   if (!await isManagedPath(root, true)) unavailable()

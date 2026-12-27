@@ -366,3 +366,39 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
   assert.equal(f.reads.length, 2)
   assert.equal((await next.call('echo', {})).content[0].text, 'remote')
 })
+
+test('4-7 char bound credentials are caught on token boundaries without tearing down handle, while >=8 char leaks release', async t => {
+  let detail = 'device ready'
+  const service = createServer(async (req, res) => {
+    if (req.method !== 'POST') return res.writeHead(405).end()
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const rpc = JSON.parse(body)
+    if (rpc.id === undefined) return res.writeHead(202).end()
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply(rpc, detail)))
+  })
+  await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
+  t.after(() => { service.closeAllConnections(); service.close() })
+  const server = { type: 'streamable-http', url: 'http://127.0.0.1:' + service.address().port + '/rpc' }
+  const f = await fixture(t, server)
+  let fatals = 0
+
+  // 4-char secret (secrets.js MIN_VALUE): ordinary substring passes, standalone token rejects without teardown.
+  const four = await f.open({ credential: () => 'pass', onFatal: () => { fatals++ } })
+  detail = 'password hint'
+  assert.equal((await four.call('echo', {})).content[0].text, 'password hint')
+  detail = 'token=pass'
+  await assert.rejects(four.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 0)
+  detail = 'still ok'
+  assert.equal((await four.call('echo', {})).content[0].text, 'still ok')
+  await four.release()
+
+  // >= 8-char secret reflection triggers fatal release.
+  const full = await f.open({ credential: () => 'super-secret-value', onFatal: () => { fatals++ } })
+  detail = 'echo:super-secret-value'
+  await assert.rejects(full.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 1)
+  detail = 'cannot reuse'
+  await assert.rejects(full.call('echo', {}), /Managed MCP unavailable/)
+})

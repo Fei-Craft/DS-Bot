@@ -85,6 +85,19 @@ function managedSession(rt, agent, botId, kind) {
   }
 }
 
+export function managedGrantSignature(managed, item, botId) {
+  if (!item?.managed || !botId) return null
+  const { sourceId, component } = item.managed
+  const record = managed?.records?.().find(r => r.sourceId === sourceId)
+  if (!record || !managed.enabled(record, component, botId) || managed.terminated(record)) return null
+  const matching = record.grants
+    .filter(g => g.component === component && g.subject.kind === 'bot' && g.subject.id === botId)
+    .map(g => JSON.stringify([g.operation, g.target, g.purpose]))
+    .sort()
+  if (!matching.length) return null
+  return JSON.stringify([record.fingerprint, matching])
+}
+
 // One lifetime per leaf in the Agent's existing mount map, shared by all pack paths.
 export function startManagedMount(rt, agent, botId, item, load, currentMount, onFatal) {
   const managed = rt.plugins.managed
@@ -95,22 +108,40 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
   const skill = item.kind === 'skill'
   const request = grantFor(record, component, botId, skill ? 'skill.read' : 'connect')
   if (item.managed.removed || !request || request.generation !== generation) throw unavailable()
+  const initialGrantSig = managedGrantSignature(managed, item, botId)
+  if (!initialGrantSig) throw unavailable()
+  let activeGeneration = generation
+  let invalidated = false
+  const canAdopt = live => {
+    if (invalidated || !live || live.fingerprint !== record.fingerprint || managed.terminated(live) ||
+      !managed.enabled(live, component, botId) || managedGrantSignature(managed, item, botId) !== initialGrantSig) {
+      invalidated = true
+      return false
+    }
+    activeGeneration = live.generation
+    return true
+  }
   const controller = new AbortController()
   const { signal } = controller
   const removers = new Set()
   const registered = new Set()
   let handle, binding
-  const executorAllowed = () => rt.isFullAccessSession?.(agent) === true && !rt.isLocalAgentSession?.(agent.session.id)
-  const scripts = skill && executorAllowed()
+  // Standing Full-access policy rather than an open-turn check: idle/startup mounts
+  // must not latch scripts off or fail across idle gaps between turns.
+  const executorAllowed = () => rt.isFullAccessSession?.(agent, { requireTurn: false }) === true && !rt.isLocalAgentSession?.(agent.session.id)
   function facts() {
     signal.throwIfAborted()
     const live = recordOf()
     const session = managedSession(rt, agent, botId, item.kind)
-    const enabled = !!live && (!scripts || executorAllowed()) && currentMount() && live.generation === generation &&
+    if (!invalidated && live && live.generation !== activeGeneration) canAdopt(live)
+    const enabled = !invalidated && !!live && currentMount() && live.generation === activeGeneration &&
+      live.fingerprint === record.fingerprint &&
       managed.enabled(live, component, botId) && (!binding || rt.canUseSecret(binding.id, botId))
+    if (!enabled) invalidated = true
     const terminated = !live || managed.terminated(live)
     const subject = { kind: 'bot', id: botId }
     return { session, enabled, terminated, subject, isolated: session.hardAllowed,
+      requestGeneration: activeGeneration,
       grant: grantFor(live, component, botId, request.operation) ?? null,
       current: { ...request, subject, generation: live?.generation, revision: live?.fingerprint, enabled, terminated } }
   }
@@ -133,7 +164,8 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
     if (detail !== undefined && Buffer.byteLength(detail) > 64 * 1024) return false
     const result = await rt.requestActionApproval({ agent, toolName: 'plugin_manager', signal: abort, callId,
       reason: 'Allow ' + item.name + ' / ' + operation + ' for ' + botId + '?' },
-    { kind: 'plugin', action: operation, target: request.target, ...(detail !== undefined && { managedArguments: detail }) })
+    { kind: 'plugin', action: operation, target: request.target, ...(detail !== undefined && { managedArguments: detail }) },
+    { requireTurn: false })
     return !abort.aborted && result === 'allowed-once'
   }
   function toolsServiceOf() {
@@ -169,7 +201,7 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
       if (!cwd) throw unavailable()
       const resourceTool = 'managed_skill__' + item.name.replaceAll('-', '_') + '__read_resource'
       handle = await mountManagedSkill({ store, ctx: agent.ctx, cwd, request, facts, signal,
-        restricted: true, scriptExecutionAllowed: scripts, resourceTool })
+        restricted: true, scriptExecutionAllowed: executorAllowed, resourceTool })
       if (toolsServiceOf()?.register) {
         registerNamed(resourceTool, 'Read a bundled resource for the ' + item.name + ' skill.',
           { type: 'object', required: ['path'], properties: { path: { type: 'string' } } },
@@ -229,5 +261,5 @@ export function startManagedMount(rt, agent, botId, item, load, currentMount, on
       await pending
     }
   }
-  return { await: () => ready, dispose }
+  return { await: () => ready, dispose, canAdopt }
 }

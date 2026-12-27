@@ -609,7 +609,7 @@ test('overlapping failed grant requests remove a directory one of them created',
   const releaseA = Promise.withResolvers()
   let firstResolve = true
   const store = rt.plugins.managed.store
-  const wrapped = { ...store, async resolveComponent(...args) {
+  const wrapped = { ...store, resume: undefined, async resolveComponent(...args) {
     if (firstResolve) {
       firstResolve = false
       enteredA.resolve()
@@ -776,4 +776,134 @@ test('preview-change-managed rejects symlink-redirected sourcePath', async t => 
     }),
     /source path changed|links|directory/i,
   )
+})
+
+test('install(sourceId) acquires granting/changing barrier before Phase 1 and reloads/notifies on failure', async t => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-install-barrier-'))
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5 }))
+  let disk = {
+    sourceId: 's1', sourcePath: join(home, 'src'), packageId: 'kit', version: '1', fingerprint: 'fp1',
+    generation: 1, snapshot: 'snapshot-aaaaaa', components: [{ key: 'k1', type: 'skill', id: 'notes', shortName: 'notes', conflict: null }],
+    tombstones: [], grants: [{ component: 'k1', revision: 'fp1', generation: 1, subject: { kind: 'bot', id: 'reader' }, operation: 'skill.read', target: 'k1', purpose: 'skill.read' }],
+  }
+  const entered = Promise.withResolvers()
+  const releaseInstall = Promise.withResolvers()
+  const store = {
+    list: async () => [disk],
+    async install() {
+      entered.resolve()
+      await releaseInstall.promise
+      disk = { ...disk, generation: 2, grants: [], pendingCleanup: { discard: 'snapshot-aaaaaa', discardBackup: true } }
+      throw new Error('simulated post-commit failure before stop')
+    },
+    async setGrants() {
+      throw new Error('concurrent grant must be blocked by granting barrier')
+    },
+  }
+  const rt = { home, readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  const { install, endpoint, managed, dispose } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  t.after(dispose)
+  await managed.refresh()
+  const notifications = []
+  managed.subscribe(sourceId => { notifications.push([sourceId, managed.records()[0].generation]) })
+
+  const installing = install({ sourceId: 's1', path: disk.sourcePath, fingerprint: 'fp2', expectedGeneration: 1 }, {})
+  await entered.promise
+  assert.equal(managed.pending('s1'), true, 'barrier must be active before Phase 1 yields')
+  await assert.rejects(
+    endpoint('grant-managed', { sourceId: 's1', expectedGeneration: 1, component: 'k1', botId: 'reader', target: 'k1' }),
+    { code: 'bot/refused' },
+  )
+  releaseInstall.resolve()
+  await assert.rejects(installing, /simulated post-commit failure/)
+  assert.equal(managed.records()[0].generation, 2, 'finally must reload G+1 disk state even when stop never ran')
+  assert.deepEqual(managed.records()[0].grants, [])
+  assert.ok(notifications.some(([id, gen]) => id === 's1' && gen === 2), 'finally must notify listeners')
+})
+
+test('readRecords keeps resume() revocations across concurrent epoch bump and endpoint fails closed on resumeFailed', async t => {
+  const s1 = {
+    sourceId: 's1', sourcePath: '/s1', packageId: 'k1', version: '1', fingerprint: 'fp1',
+    generation: 1, snapshot: 'snapshot-111111', components: [{ key: 'c1', type: 'skill', id: 'a', shortName: 'a', conflict: null }],
+    tombstones: [], grants: [],
+  }
+  const s2Initial = {
+    sourceId: 's2', sourcePath: '/s2', packageId: 'k2', version: '1', fingerprint: 'fp2',
+    generation: 1, snapshot: 'snapshot-222222', components: [{ key: 'c2', type: 'skill', id: 'b', shortName: 'b', conflict: null }],
+    tombstones: [], grants: [{ component: 'c2', revision: 'fp2', generation: 1, subject: { kind: 'bot', id: 'reader' }, operation: 'skill.read', target: 'c2', purpose: 'skill.read' }],
+  }
+  let disk = [structuredClone(s1), structuredClone(s2Initial)]
+  let resumeMode = 'fail'
+  const resumeStarted = Promise.withResolvers()
+  const finishResume = Promise.withResolvers()
+  const store = {
+    list: async () => structuredClone(disk),
+    resolveComponent: async key => ({ component: { key, type: 'skill' }, generation: disk[0].generation, revision: disk[0].fingerprint }),
+    async resume() {
+      if (resumeMode === 'fail') throw new Error('disk unavailable')
+      resumeStarted.resolve()
+      await finishResume.promise
+      // Resume strips s2's tampered grants and bumps s2.generation on disk.
+      disk[1] = { ...disk[1], generation: 2, grants: [] }
+      return structuredClone(disk)
+    },
+    async setGrants({ sourceId, grants }) {
+      const idx = disk.findIndex(r => r.sourceId === sourceId)
+      disk[idx] = { ...disk[idx], generation: disk[idx].generation + 1, grants }
+      return structuredClone(disk[idx])
+    },
+  }
+  const rt = { home: '/tmp', readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {}, warn() {} }
+  const { endpoint, managed, dispose } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  t.after(dispose)
+
+  // Path B: startup resume failure leaves resumeFailed=true; grant-managed must fail closed.
+  await managed.refresh()
+  await assert.rejects(
+    endpoint('grant-managed', { sourceId: 's1', expectedGeneration: 1, component: 'c1', botId: 'reader', target: 'c1' }),
+    /recovery failed/i,
+  )
+
+  // Path A: resume() runs concurrently with an epoch bump on s1; s2's disk revocation must NOT be dropped.
+  resumeMode = 'hold'
+  const notifications = []
+  managed.subscribe(sourceId => notifications.push(sourceId))
+  const refreshing = managed.refresh()
+  await resumeStarted.promise
+  // Simulate concurrent write on s1 bumping epoch while resume() is in flight.
+  await endpoint('revoke-managed', { sourceId: 's1', expectedGeneration: 1, component: 'c1', botId: 'reader' })
+  finishResume.resolve()
+  await refreshing
+  const liveS2 = managed.records().find(r => r.sourceId === 's2')
+  assert.equal(liveS2.generation, 2, 's2 revocation from resume() must land in memory despite concurrent epoch bump')
+  assert.deepEqual(liveS2.grants, [])
+  assert.equal(managed.enabled(liveS2, 'c2', 'reader'), false)
+  assert.ok(notifications.includes('s2'))
+})
+
+test('change() catches post-change notify rejection without masking committed result', async t => {
+  let disk = {
+    sourceId: 's1', sourcePath: '/s1', packageId: 'kit', version: '1', fingerprint: 'fp1',
+    generation: 1, snapshot: 'snapshot-aaaaaa', components: [], tombstones: [], grants: [], pendingCleanup: {},
+  }
+  const store = {
+    list: async () => [structuredClone(disk)],
+    async change() {
+      disk = { ...disk, generation: 2 }
+      delete disk.pendingCleanup
+      return structuredClone(disk)
+    },
+  }
+  const warnings = []
+  const rt = { home: '/tmp', readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {}, warn: (...args) => warnings.push(args) }
+  const { endpoint, managed, dispose } = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  t.after(dispose)
+  await managed.refresh()
+  let calls = 0
+  managed.subscribe(async () => {
+    if (++calls === 2) throw new Error('post-change subscriber boom')
+  })
+  const result = await endpoint('retry-cleanup-managed', { sourceId: 's1', expectedGeneration: 1 })
+  assert.equal(result.managed[0].generation, 2)
+  assert.ok(warnings.length >= 1)
 })

@@ -138,7 +138,7 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     try {
       await commit(records, signal)
     } catch (error) {
-      if (dir) await rm(dir, { recursive: true, force: true })
+      if (dir && !error?.published) await rm(dir, { recursive: true, force: true })
       throw error
     }
     return { records, index, prior, next, dir }
@@ -207,9 +207,14 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
           record.pendingCleanup = { discard: prior.removed ? null : prior.snapshot, discardBackup: true, backup: true }
         }
         records[index] = record
-        await commit(records, signal, () => {
-          if (!record.removed && input.terminated(record)) throw new Error('Managed plugin terminated')
-        })
+        try {
+          await commit(records, signal, () => {
+            if (!record.removed && input.terminated(record)) throw new Error('Managed plugin terminated')
+          })
+        } catch (error) {
+          if (error?.published) published = true
+          throw error
+        }
         published = true
         return cleanup(records, record)
       })
@@ -235,7 +240,25 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
           await verify(record)
         } catch {
           valid = false
-          warn('ds-bot: managed plugin snapshot missing or changed; review the installation')
+          let legacy = false
+          try {
+            const snapshotDir = join(root, record.snapshot)
+            if (await isManagedPath(snapshotDir, true)) {
+              const preview = await previewPluginDirectory(snapshotDir, undefined, undefined, { includeLegacy: true })
+              legacy = !relative(snapshotDir, preview.sourceCandidate) &&
+                preview.legacyFingerprint === record.fingerprint &&
+                preview.name === record.packageId && preview.version === record.version &&
+                preview.components.length === record.components.length &&
+                preview.components.every(({ type, id, dependencies }, i) => {
+                  const component = record.components[i]
+                  return component.type === type && component.id === id &&
+                    JSON.stringify(component.dependencies) === JSON.stringify(dependencies)
+                })
+            }
+          } catch { /* treat as modified snapshot */ }
+          warn(legacy
+            ? 'ds-bot: managed plugin snapshot uses legacy fingerprint; review and update to re-authorize'
+            : 'ds-bot: managed plugin snapshot missing or changed; review the installation')
         }
         if (record.grants.length && (!valid || terminated(record))) {
           record.grants = []

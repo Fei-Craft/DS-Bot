@@ -137,6 +137,7 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
     const temp = index + '.' + randomUUID()
     assertWritable()
     if (!await isManagedPath(root, true)) throw new Error('Unsafe managed plugin directory')
+    let renamed = false
     try {
       assertWritable()
       await writeFile(temp, JSON.stringify({ format: 1, records }), { flag: 'wx', mode: 0o600, flush: true, signal })
@@ -144,11 +145,13 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
       assertWritable()
       check?.()
       await rename(temp, index)
+      renamed = true
       // Persist the directory entry for index.json before callers release the lock or
       // remove the old snapshot, so a power loss cannot resurrect prior grants.
       await syncDir(root)
     } catch (error) {
-      await rm(temp, { force: true })
+      if (!renamed) await rm(temp, { force: true })
+      else if (error && typeof error === 'object') error.published = true
       throw error
     }
   }
@@ -202,7 +205,7 @@ function storeAt({ root, assertWritable, occupied, botIds }) {
         else records.push(record)
         await commit(records, signal)
       } catch (error) {
-        await rm(dir, { recursive: true, force: true })
+        if (!error?.published) await rm(dir, { recursive: true, force: true })
         throw error
       }
       return { records, record, prior, cleanup: () => runSerial(() => storage.cleanup(records, record)) }

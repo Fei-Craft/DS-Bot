@@ -23,6 +23,6 @@ function retryMarkdown() {
 export function FastMarkdown(props) {
   const attempt = useSyncExternalStore(subscribe, getAttempt, getAttempt)
   const fallback = h('p', { style: { whiteSpace: 'pre-wrap' } }, props.children)
-  return h(SlotErrorBoundary, { slotName: 'markdown', resetKey: attempt, onRetry: retryMarkdown },
+  return h(SlotErrorBoundary, { slotName: 'markdown', resetKey: attempt, retryCount: attempt, onRetry: retryMarkdown },
     h(Suspense, { fallback }, h(LazyMarkdown, props)))
 }

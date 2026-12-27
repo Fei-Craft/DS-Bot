@@ -1,4 +1,4 @@
-import { addManagedCapabilities, canSelectManaged, managedMcpBinding, startManagedMount } from './plugins/managed-mount.js'
+import { addManagedCapabilities, canSelectManaged, managedGrantSignature, managedMcpBinding, startManagedMount } from './plugins/managed-mount.js'
 import { createHash } from 'node:crypto'
 import { BUILTIN_CAPABILITIES, mergeCapabilityLibrary } from './catalog-skills.js'
 export { mergeCapabilityLibrary }
@@ -49,9 +49,9 @@ function referencedSecretNames(item) {
 // Connector ids are reserved: a capability named like one would collide with
 // its mcp__<id>__* tool prefix. The connectors module registers its ids here.
 export const CONNECTOR_IDS = new Set(['github', 'mail', 'x'])
-export function validateCapabilityName(value, reserved = CONNECTOR_IDS) {
+export function validateCapabilityName(value, reserved = CONNECTOR_IDS, { allowExisting = false } = {}) {
   const name = String(value ?? '').trim()
-  if (name.length > 32 || !NAME.test(name) || name === 'github' || reserved.has(name)) {
+  if (name.length > 32 || !NAME.test(name) || (!allowExisting && (name === 'github' || reserved.has(name)))) {
     throw new Error('Use a capability name with lowercase letters, digits, and single hyphens; connector names are reserved.')
   }
   return name
@@ -584,13 +584,16 @@ export function install(rt) {
     if (blocker === 'shared') throw new Error(`Another Bot uses ${item.name}, so only a Main Bot can ${verb} it.`)
   }
   const buildItemInput = (body, { botId, ui }) => {
-    const name = validateCapabilityName(body.name)
+    const rawName = String(body.name ?? '').trim()
+    const items = ensureLibrary()
+    const previous = own(items, rawName)
+    // Allow updating a pre-existing saved capability even if a later catalog
+    // expansion reserved its name; brand-new capabilities still reject reserved IDs.
+    const name = validateCapabilityName(rawName, CONNECTOR_IDS, { allowExisting: previous !== undefined })
     if (own(library(), name)?.managed) throw new Error('Managed capability names are reserved.')
     const kind = body.kind
     if (!['mcp', 'skill', 'pack'].includes(kind)) throw new Error('Choose an MCP server, skill, or pack.')
     if (builtinOnly(name)) throw new Error(`${name} is a built-in DS Bot capability and cannot be changed. Save a copy under another name.`)
-    const items = ensureLibrary()
-    const previous = own(items, name)
     if (previous && !ui) editCheck(previous, botId, 'change')
     if (previous && previous.kind !== kind) throw new Error('A capability cannot change its kind. Delete it and save a new one.')
     const now = Date.now()
@@ -848,6 +851,96 @@ export function install(rt) {
     for (const hook of [...capabilityDeleteHooks]) await hook(deletedName)
     return true
   }
+  // Atomically verifies the proposed skill's instance identity and content hash,
+  // confirms it is still directly attached (never escalating a no-op into delete),
+  // checks pack inheritance, detaches from `botId`, and deletes when unused and permitted.
+  const capabilityRetire = async (name, { botId, expectedHash, expectedCreatedAt, expectedUpdatedAt } = {}) => serializeMutation(async () => {
+    await rt.load()
+    writeCheck()
+    const bot = rt.botOf(String(botId ?? ''))
+    if (!bot) throw new Error('The Bot that learned this skill is gone')
+    const key = String(name ?? '')
+    const items = ensureLibrary()
+    const lib = mergeCapabilityLibrary(items)
+    const item = own(lib, key)
+    if (!item || item.kind !== 'skill') throw new Error(`${key} changed since this was proposed`)
+    const currentHash = createHash('sha256').update(`${item.description ?? ''}\n${item.content ?? ''}`).digest('hex').slice(0, 16)
+    if (expectedHash !== undefined && currentHash !== expectedHash) {
+      throw new Error(`${item.name} changed since this was proposed`)
+    }
+    if (expectedCreatedAt !== undefined && (item.createdAt ?? null) !== expectedCreatedAt) {
+      throw new Error(`${item.name} changed since this was proposed`)
+    }
+    if (expectedUpdatedAt !== undefined && (item.updatedAt ?? null) !== expectedUpdatedAt) {
+      throw new Error(`${item.name} changed since this was proposed`)
+    }
+    const isInherited = entry => {
+      if (entry === item.name) return false
+      const pack = own(lib, entry)
+      return pack?.kind === 'pack' && (pack.items ?? []).includes(item.name)
+    }
+    const inheritedVia = [...new Set(bot.capabilities ?? [])].filter(isInherited)
+    const inheritedViaCatalog = [...new Set(bot.packs ?? [])].filter(isInherited)
+    if (inheritedVia.length > 0 || inheritedViaCatalog.length > 0) {
+      const via = [...new Set([...inheritedVia, ...inheritedViaCatalog])]
+      throw new Error(`${item.name} is still inherited by ${bot.name} through ${via.join(', ')}; detach ${via.length === 1 ? `${via[0]} itself` : 'those packs'} to retire it.`)
+    }
+    const hadCapabilities = Object.hasOwn(bot, 'capabilities')
+    const hadPacks = Object.hasOwn(bot, 'packs')
+    const prevCapabilities = bot.capabilities
+    const prevPacks = bot.packs
+    const nextCapabilities = (prevCapabilities ?? []).filter(entry => entry !== item.name)
+    const nextPacks = (prevPacks ?? []).filter(entry => entry !== item.name)
+    const detachChanged = JSON.stringify(prevCapabilities ?? []) !== JSON.stringify(nextCapabilities)
+      || JSON.stringify(prevPacks ?? []) !== JSON.stringify(nextPacks)
+    if (!detachChanged) {
+      throw new Error(`${item.name} is no longer attached to ${bot.name}`)
+    }
+    const customItem = own(items, item.name)
+    const isBuiltin = customItem === undefined || builtinOnly(item.name)
+    const blocker = isBuiltin ? 'builtin' : capabilityEditBlocker({ isMain: id => rt.isMain(id), bots: state.bots, library: lib }, customItem, bot.id)
+    const usedByOtherBot = Object.values(state.bots).some(other =>
+      other.id !== bot.id && ((other.capabilities ?? []).includes(item.name) || (other.packs ?? []).includes(item.name)),
+    )
+    const usedByPack = Object.values(items).some(entry =>
+      entry?.kind === 'pack' && (entry.items ?? []).includes(item.name),
+    )
+    const shouldDelete = !isBuiltin && blocker === undefined && !usedByOtherBot && !usedByPack
+
+    let deletedItem
+    await commitMutation({
+      apply: () => {
+        bot.capabilities = nextCapabilities
+        bot.packs = nextPacks
+        if (shouldDelete) {
+          const curLib = ensureLibrary()
+          deletedItem = own(curLib, item.name)
+          delete curLib[item.name]
+        }
+      },
+      rollback: () => {
+        if (shouldDelete && deletedItem !== undefined) {
+          const curLib = ensureLibrary()
+          if (own(curLib, item.name) === undefined) curLib[item.name] = deletedItem
+        }
+        if (bot.capabilities === nextCapabilities) {
+          if (hadCapabilities) bot.capabilities = prevCapabilities
+          else delete bot.capabilities
+        }
+        if (bot.packs === nextPacks) {
+          if (hadPacks) bot.packs = prevPacks
+          else delete bot.packs
+        }
+      },
+    })
+    if (shouldDelete) {
+      for (const owned of customItem?.ownedSecrets ?? []) {
+        await rt.secretEndpoint('secret-delete', { name: owned }).catch(() => {})
+      }
+      return { status: 'deleted', name: item.name }
+    }
+    return { status: 'detached', name: item.name }
+  })
   // Called with the Bot being deleted, after it left the team. The shared list belongs to
   // the user, so only a local MCP this Bot added, nobody approved and no other Bot or pack
   // uses goes: no one is left to ask for it, and approving it would start a server for no one.
@@ -964,6 +1057,7 @@ export function install(rt) {
 
   const statusSet = (botId, itemName, sessionId, status) => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     let byItem = sessionStatuses.get(botId)
     if (!byItem) sessionStatuses.set(botId, byItem = new Map())
     let bySession = byItem.get(itemName)
@@ -972,6 +1066,7 @@ export function install(rt) {
   }
   const clearStatus = (botId, itemName, sessionId) => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     const byItem = sessionStatuses.get(botId)
     const bySession = byItem?.get(itemName)
     bySession?.delete(sessionId)
@@ -980,6 +1075,7 @@ export function install(rt) {
   }
   const clearSession = sessionId => {
     statusesCache = undefined
+    rt.bumpLive?.('capabilityStatuses')
     for (const [botId, byItem] of sessionStatuses) {
       for (const [name, bySession] of byItem) {
         bySession.delete(sessionId)
@@ -1095,7 +1191,7 @@ export function install(rt) {
   const resolveUrl = (url, botId, item) => replaceSecretReferences(url, name => encodeUrlComponent(secretFor(name, botId, item)))
   const resolveList = (list, botId, item) => (list ?? []).map(raw => replaceSecretReferences(raw, name => secretFor(name, botId, item)))
   const configFor = (item, botId) => {
-    if (item.managed) return { ...item.managed, botId, secret: secretSnapshotFor(item, botId) }
+    if (item.managed) return { ...managedSpecFor(item, botId), botId, secret: secretSnapshotFor(item, botId) }
     if (item.kind === 'skill') return { name: item.name, description: item.description, content: item.content }
     if (item.transport === 'stdio') return { transport: 'stdio', serverName: item.name, command: item.command, args: resolveList(item.args, botId, item), env: resolveValues(item.env, botId, item), failOnStartupError: true }
     return { transport: 'streamable-http', serverName: item.name, url: resolveUrl(item.url, botId, item), headers: resolveValues(item.headers, botId, item), failOnStartupError: true }
@@ -1174,7 +1270,7 @@ export function install(rt) {
       return existing.promise
     }
     const startSecretRevision = secretRevision
-    const startSpecKey = mountSpecKeyFor(item)
+    const startSpecKey = mountSpecKeyFor(item, bot?.id)
     const attempt = beginMountAttempt(agent, name)
     const entry = {
       connectionKey: connectionKeyFor(item, bot?.id),
@@ -1195,7 +1291,7 @@ export function install(rt) {
         const isAttemptCurrent = () => isMountAttemptCurrent(agent, name, attempt)
         const isStale = () => !isAgentTracked(agent, sessionId) || mounts.get(agent) !== agentMounts || agentGenerations.get(agent) !== generation
         const isSuperseded = () => isStale() || !isAttemptCurrent()
-        const isSameMountItem = candidate => Boolean(candidate) && mountSpecKeyFor(candidate) === startSpecKey
+        const isSameMountItem = candidate => Boolean(candidate) && mountSpecKeyFor(candidate, bot?.id) === startSpecKey
         const desiredStillIncludes = () => {
           try {
             return desiredFor(agent, botOfSession(sessionId)).has(name)
@@ -1595,8 +1691,11 @@ export function install(rt) {
       for (const [agent, entries] of mounts) {
         for (const [name, mount] of entries) {
           if (mount.managed?.sourceId !== sourceId) continue
-          if (record && record.generation === mount.managed.generation && !managed.terminated(record) &&
-            managed.enabled(record, mount.managed.component, mount.botId)) continue
+          if (record && !managed.terminated(record) && managed.enabled(record, mount.managed.component, mount.botId) &&
+            (record.generation === mount.managed.generation || mount.fiber?.canAdopt?.(record))) {
+            mount.managed.generation = record.generation
+            continue
+          }
           invalidateMountAttempt(agent, name)
           deleteInflightMount(agent, name)
           entries.delete(name)
@@ -1796,10 +1895,11 @@ export function install(rt) {
         const digest = value === undefined ? null : createHash('sha256').update(String(value)).digest('hex')
         if (binding) {
           const fingerprint = JSON.stringify([digest, externalMeta])
-          let entry = managedSecretVersions.get(name)
+          const versionKey = JSON.stringify([botId ?? null, name])
+          let entry = managedSecretVersions.get(versionKey)
           if (entry?.fingerprint !== fingerprint) {
             entry = { fingerprint, version: (entry?.version ?? 0) + 1 }
-            managedSecretVersions.set(name, entry)
+            managedSecretVersions.set(versionKey, entry)
           }
           return [name, value !== undefined, entry.version]
         }
@@ -1809,14 +1909,23 @@ export function install(rt) {
       }
     })
   }
-  const itemSnapshotKeyFor = item => (item === undefined ? null : canonicalJson(canonicalItemForKey(item)))
-  const mountSpecKeyFor = item => (item === undefined ? null : canonicalJson(mountSpecFor(item)))
+  const managedSpecFor = (item, botId) => {
+    if (!item?.managed) return mountSpecFor(item)
+    return {
+      sourceId: item.managed.sourceId,
+      component: item.managed.component,
+      removed: !!item.managed.removed,
+      grantSig: botId ? managedGrantSignature(rt.plugins?.managed, item, botId) : item.managed.generation,
+    }
+  }
+  const itemSnapshotKeyFor = (item, botId) => (item === undefined ? null : canonicalJson(item?.managed ? managedSpecFor(item, botId) : canonicalItemForKey(item)))
+  const mountSpecKeyFor = (item, botId) => (item === undefined ? null : canonicalJson(managedSpecFor(item, botId)))
   const secretKeyFor = (item, botId) => {
     const secrets = secretSnapshotFor(item, botId)
     return !secrets || item?.managed ? secrets : [secretRevision, secrets]
   }
-  const connectionKeyFor = (item, botId) => JSON.stringify([botId ?? null, mountSpecKeyFor(item), secretKeyFor(item, botId)])
-  const mountSnapshotKeyFor = (item, botId) => JSON.stringify([botId ?? null, itemSnapshotKeyFor(item), secretKeyFor(item, botId)])
+  const connectionKeyFor = (item, botId) => JSON.stringify([botId ?? null, mountSpecKeyFor(item, botId), secretKeyFor(item, botId)])
+  const mountSnapshotKeyFor = (item, botId) => JSON.stringify([botId ?? null, itemSnapshotKeyFor(item, botId), secretKeyFor(item, botId)])
   const allNonTimedOutCapabilitiesSettled = (agent, sessionId) => {
     if (!hasTimedOutInflightMounts(agent)) return false
     const bot = botOfSession(sessionId)
@@ -1873,7 +1982,7 @@ export function install(rt) {
       bot?.id ?? null,
       desired.map(name => {
         const item = own(lib, name)
-        return [name, canonicalItemForKey(item), secretSnapshotFor(item, bot?.id, secretViewCache)]
+        return [name, item?.managed ? managedSpecFor(item, bot?.id) : canonicalItemForKey(item), secretSnapshotFor(item, bot?.id, secretViewCache)]
       }),
     ])
   }
@@ -2268,9 +2377,10 @@ export function install(rt) {
       agent.ctx.effect(() => () => releaseTrackedSession(sessionId, agent), `ds-bot: capabilities ${sessionId}`)
     }
   }
-  const offReleased = rt.onSessionReleased?.((sessionId, { agent } = {}) => releaseTrackedSession(sessionId, agent))
+  const offReleased = rt.onSessionReleased?.((sessionId, { agent } = {}) => releaseTrackedSession(sessionId, agent), { includeActiveOwnerOnArchive: true })
   const offArchived = ctx.on?.('workspace/session-archived', ({ sessionId } = {}) => {
     if (typeof sessionId !== 'string') return
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     const tracked = agents.get(sessionId)?.deref()
     agents.delete(sessionId)
     clearSession(sessionId)
@@ -2513,11 +2623,13 @@ export function install(rt) {
     Object.values(state.bots ?? {}).map(bot => [
       bot.id,
       bot.sessionId,
+      bot.private === true,
+      bot.permission ?? null,
       bot.capabilities,
       bot.packs,
       activeTasksOf(bot).map(task => task.sessionId),
     ]),
-    Object.values(state.rooms ?? {}).map(room => [room.id, room.sessions]),
+    Object.values(state.rooms ?? {}).map(room => [room.id, room.permission ?? null, room.sessions]),
   ])
   const offSecretsChanged = rt.onSecretsChanged?.(() => {
     secretsRev += 1
@@ -2526,11 +2638,11 @@ export function install(rt) {
       void scheduleReconcile()
     }
   })
-  rt.capabilitiesStateSaved = () => {
+  const offSaved = rt.onSaved?.(() => {
     const fingerprint = capabilityFingerprint()
     if (fingerprint === lastReconcileFingerprint) return
     void scheduleReconcile()
-  }
+  })
   const catalogBudgetTokens = () => {
     const raw = rt.config?.featurePacksCatalogBudgetTokens
     return Number.isInteger(raw) && raw >= 120 ? raw : DEFAULT_CATALOG_BUDGET_TOKENS
@@ -2955,7 +3067,7 @@ export function install(rt) {
     const fresh = library()
     for (const child of leaves) {
       if (lib[child]?.managed && (botOfSession(sessionId)?.id !== bot.id ||
-        mountSpecKeyFor(lib[child]) !== mountSpecKeyFor(fresh[child]) || !canSelectManaged(rt.plugins.managed, fresh[child], bot.id))) {
+        mountSpecKeyFor(lib[child], bot.id) !== mountSpecKeyFor(fresh[child], bot.id) || !canSelectManaged(rt.plugins.managed, fresh[child], bot.id))) {
         throw new Error('Managed capability request expired.')
       }
     }
@@ -3139,6 +3251,7 @@ export function install(rt) {
         queued.delete(agent)
         notifyAgentReleased(agent)
       }
+      offSaved?.()
       offSecretsChanged?.()
       capabilityDeleteHooks.clear()
       mounts.clear()
@@ -3200,6 +3313,7 @@ export function install(rt) {
   Object.assign(rt, {
     capabilitySave,
     capabilityDelete,
+    capabilityRetire,
     onCapabilityDelete,
     dropOrphanCapabilities,
     capabilityEndpoint,

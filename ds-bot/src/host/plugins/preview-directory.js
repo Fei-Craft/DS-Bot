@@ -31,7 +31,7 @@ async function readEntry(path, expected) {
   }
 }
 
-export async function previewPluginDirectory(path, signal, onMcp) {
+export async function previewPluginDirectory(path, signal, onMcp, { includeLegacy = false } = {}) {
   if (typeof path !== 'string' || !isAbsolute(path) || /^[/\\]{2}/.test(path)
     || (process.platform === 'win32' && !/^[a-z]:[/\\]/i.test(path))) throw new Error('Choose a local plugin directory')
   const selected = resolve(path)
@@ -40,6 +40,7 @@ export async function previewPluginDirectory(path, signal, onMcp) {
   const files = new Map()
   const directories = new Set()
   const hash = createHash('sha256')
+  const legacyHash = includeLegacy ? createHash('sha256') : null
   let count = 0
   let total = 0
 
@@ -59,7 +60,9 @@ export async function previewPluginDirectory(path, signal, onMcp) {
       const stat = await lstat(full)
       if (stat.isDirectory()) {
         directories.add(key)
-        hash.update(JSON.stringify(['dir', key]))
+        const dirEntry = JSON.stringify(['dir', key])
+        hash.update(dirEntry)
+        legacyHash?.update(dirEntry)
         await walk(full, key + '/', depth + 1)
       } else {
         if (!stat.isFile() || stat.nlink !== 1) throw new Error('Plugin links and special files are not supported')
@@ -71,11 +74,17 @@ export async function previewPluginDirectory(path, signal, onMcp) {
         // stagePlugin preserves (0o700 vs 0o600) into the fingerprint.
         const header = (stat.mode & 0o100) !== 0 ? ['file', key, bytes.length, 'exec'] : ['file', key, bytes.length]
         hash.update(JSON.stringify(header)).update(bytes)
+        legacyHash?.update(JSON.stringify(['file', key, bytes.length])).update(bytes)
         files.set(key, manifest ? bytes : null)
       }
     }
   }
 
   await walk(root, '', 0)
-  return { sourceCandidate: root, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories, onMcp) }
+  return {
+    sourceCandidate: root,
+    fingerprint: hash.digest('hex'),
+    ...(legacyHash ? { legacyFingerprint: legacyHash.digest('hex') } : {}),
+    ...parsePluginPreview(files, directories, onMcp),
+  }
 }

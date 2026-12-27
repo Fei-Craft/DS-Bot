@@ -1,24 +1,10 @@
 import { constants } from 'node:fs'
 import { access, mkdir, realpath, stat } from 'node:fs/promises'
-import { validateHeaderName } from 'node:http'
 import { delimiter, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { SENSITIVE_ENV_PATTERN } from './env.js'
+import { checkField, inherited } from './managed-mcp-fields.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { isManagedPath } from './managed-path.js'
-
-const inherited = /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE|ELECTRON_RUN_AS_NODE)$/i
-const reserved = /^(?:PLUGIN_ROOT$|PLUGIN_DATA$|DSH(?:_|$)|DS_BOT(?:_|$)|NODE_|LD_|DYLD_|ELECTRON_|PYTHON|NPM_|BASH_ENV$|ENV$|COMSPEC$|SHELL$|HOME$|USERPROFILE$|SSH_|KUBECONFIG$|DOCKER_|GPG_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i
-const controlled = /^(?:host|connection|keep-alive|content-length|transfer-encoding|upgrade|te|trailer|expect|origin|referer|accept|content-type|mcp-session-id|mcp-protocol-version|last-event-id|forwarded|via|proxy-.*|sec-.*|x-forwarded-.*)$/i
-
-function checkField(transport, field) {
-  if (typeof field !== 'string' || Object.hasOwn(Object.prototype, field) || field === 'prototype') throw new Error('Invalid MCP field')
-  if (transport === 'stdio') {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(field) || reserved.test(field) || inherited.test(field)) throw new Error('Unsafe MCP environment name')
-  } else if (transport === 'streamable-http') {
-    validateHeaderName(field)
-    if (controlled.test(field)) throw new Error('Unsafe MCP header')
-  } else throw new Error('Unsupported MCP transport')
-}
 
 export function assertBindingField(config, field) {
   checkField(config.transport, field)
