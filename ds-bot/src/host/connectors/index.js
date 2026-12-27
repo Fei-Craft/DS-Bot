@@ -3,7 +3,7 @@
 // gateway (gateway.js), so every Bot gets mcp__<id>__* tools while credentials
 // stay DS Bot secrets that never reach the mcp-client config. OAuth sign-in is
 // in oauth.js, the service list in catalog.js, mail in mail/.
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { homedir, platform } from 'node:os'
@@ -65,6 +65,7 @@ export function install(rt) {
   const pendings = createTrackedMap(bumpConnectors)
   const refreshes = new Map()
   const connectionEpochs = new Map()
+  const retryGenerations = new Map()
   const connectorMutations = new Map()
   const gateways = { gw: null }
   let xApi = null
@@ -251,11 +252,22 @@ export function install(rt) {
     return { url, headers }
   }
 
+  const gatewayTargetOf = (id) => {
+    const target = upstreamOf(id)
+    return target === undefined ? undefined : { ...target, epoch: epochOf(id), retry: retryOf(id) }
+  }
+
   const gateway = async () => {
     gateways.gw ??= createGateway({
-      credential: upstreamOf,
+      credential: gatewayTargetOf,
       readOnly: id => state.connectors?.[id]?.readOnly === true,
-      onUnauthorized: id => refreshConnector(id),
+      // A legacy server can reject server/discover but accept initialize.
+      // Suppress the fallback request only for a known expired credential.
+      needsSignIn: id => {
+        const expires = state.connectors?.[id]?.tokenExpiresAt
+        return Number.isFinite(expires) && expires <= Date.now() && refreshBlocked(id) && rt.readOnly() === undefined
+      },
+      onUnauthorized: refreshConnector,
       sessionRecovery: id => {
         const mount = mounts.get(id)
         if (mount?.fiber === undefined || mount.connecting === true || statuses.has(id)) return undefined
@@ -298,6 +310,12 @@ export function install(rt) {
   const bumpEpoch = (id) => {
     const next = epochOf(id) + 1
     connectionEpochs.set(id, next)
+    return next
+  }
+  const retryOf = id => retryGenerations.get(id) ?? 0
+  const bumpRetry = (id) => {
+    const next = retryOf(id) + 1
+    retryGenerations.set(id, next)
     return next
   }
 
@@ -394,9 +412,15 @@ export function install(rt) {
       return
     }
     const fp = await fingerprint(id)
-    if (mounts.get(id)?.fp === fp) return
+    if (mounts.get(id)?.fp === fp) {
+      const st = statuses.get(id)
+      if (st?.owner === 'refresh' && st.state === 'needs-sign-in' && st.digest !== undefined && st.digest !== credentialDigest(id)) {
+        statuses.delete(id)
+      }
+      return
+    }
     await unmount(id)
-    statuses.set(id, { state: 'connecting', owner: 'mount' })
+    if (!refreshBlocked(id)) statuses.set(id, { state: 'connecting', owner: 'mount' })
     try {
       const plugin = await loadMcpPlugin()
       if (stopped || isCatalogCapabilityCollision(id)) return
@@ -623,10 +647,11 @@ export function install(rt) {
     await resolveConnectorSecrets()
     for (const id of mounts.keys()) {
       const missing = !hasCredential(id) || isCatalogCapabilityCollision(id)
-      if (force || missing) await unmount(id, { invalidate: missing })
+      if (missing || (force && !refreshBlocked(id))) await unmount(id, { invalidate: missing })
     }
     for (const entry of entries()) {
       if (entry.id === 'mail' || entry.id === 'x' || !hasCredential(entry.id)) continue
+      if (refreshBlocked(entry.id)) continue
       await mountOne(entry.id)
     }
   }
@@ -1157,11 +1182,32 @@ export function install(rt) {
     }
   }
 
+  // A direct edit in Secrets can replace tokens without advancing the
+  // connection epoch. Keep only a digest on the transient refresh status.
+  const credentialDigest = id => createHash('sha256')
+    .update(JSON.stringify([
+      rt.secretValue(tokenSecretOf(id)) ?? null,
+      rt.secretValue(refreshSecretOf(id)) ?? null,
+      rt.secretValue(clientSecretOf(id)) ?? null,
+      state.connectors?.[id]?.oauth !== undefined,
+      state.connectors?.[id]?.client?.via ?? null,
+      state.connectors?.[id]?.client?.clientId ?? null,
+    ]))
+    .digest('hex')
+  function refreshBlocked(id, { direct = false } = {}) {
+    const status = statuses.get(id)
+    if (status?.state !== 'needs-sign-in') return false
+    // Gateway 401 paths pass `sent` (direct: false) and stay suppressed after oauth-lock until
+    // retry/re-sign-in; direct internal refresh calls still re-check once AS metadata recovers.
+    if (direct && status.oauthLock === true) return false
+    if (status.refreshBlockedEpoch !== epochOf(id) || status.refreshBlockedRetry !== retryOf(id)) return false
+    return status.digest === credentialDigest(id)
+  }
+
   // One refresh per connector at a time; read-only windows never write.
-  function refreshConnector(id) {
-    if (isCatalogCapabilityCollision(id)) return Promise.resolve(false)
-    if (refreshes.has(id)) return refreshes.get(id)
-    const job = (async () => {
+  async function refreshConnector(id, sent) {
+    if (isCatalogCapabilityCollision(id)) return false
+    for (;;) {
       const readOnly = rt.readOnly()
       if (readOnly !== undefined) {
         await rt.loadSecrets()
@@ -1173,20 +1219,55 @@ export function install(rt) {
       while (credentialCommits.has(id)) {
         await credentialCommits.get(id)
       }
-      const saved = state.connectors?.[id]
-      if (taintedCredentials.has(id) || saved?.credentialsTainted === true) {
-        statuses.set(id, { state: 'needs-sign-in', error: reason(oauth.lockError()), owner: 'refresh' })
+      const epoch = epochOf(id)
+      const retry = retryOf(id)
+      const isOauth = entryFor(id)?.auth.kind === 'oauth'
+      // Evaluate caller-specific staleness before joining or starting the single-flight job
+      // so a stale 401 from an earlier sign-in or pre-retry mount never poisons a concurrent request.
+      if (sent && (sent.epoch !== epoch || (sent.retry !== undefined && sent.retry !== retry))) return false
+      if (sent && isOauth) {
+        const currentAuth = credentialOf(id)?.Authorization
+        if (sent.headers?.Authorization !== currentAuth) {
+          // Another concurrent request already refreshed the token (or the user
+          // replaced it in Secrets): let the gateway retry once with the newer
+          // credential instead of failing with -32001.
+          return currentAuth !== undefined && !refreshBlocked(id)
+        }
+      }
+      const digest = isOauth ? credentialDigest(id) : undefined
+      const active = refreshes.get(id)
+      if (active !== undefined) {
+        const ok = await active.job
+        if (ok && epochOf(id) === epoch) return true
+        // If the in-flight job ran against a different (epoch, retry, digest), re-evaluate
+        // and run a fresh refresh for this caller's current credentials/generation.
+        if (active.epoch !== epoch || active.retry !== retry || active.digest !== digest) continue
+        if (sent && isOauth && epochOf(id) === epoch && retryOf(id) === retry) {
+          const currentAuth = credentialOf(id)?.Authorization
+          if (currentAuth !== undefined && sent.headers?.Authorization !== currentAuth && !refreshBlocked(id)) return true
+        }
         return false
       }
+      const activeEntry = { epoch, retry, digest, job: null }
+      const job = (async () => {
+        const saved = state.connectors?.[id]
+        const terminalFields = () => (isOauth
+          ? { refreshBlockedEpoch: epoch, refreshBlockedRetry: retry, digest }
+          : {})
+        if (taintedCredentials.has(id) || saved?.credentialsTainted === true) {
+          statuses.set(id, { state: 'needs-sign-in', error: reason(oauth.lockError()), owner: 'refresh', ...terminalFields() })
+          return false
+        }
+        if (isOauth && refreshBlocked(id, { direct: sent === undefined })) return false
       const refresh = rt.secretValue(refreshSecretOf(id))
       const storedClientSecret = rt.secretValue(clientSecretOf(id))
-      const epoch = epochOf(id)
       let path = saved?.client?.via ?? 'inferred'
       if (refresh === undefined || saved?.oauth === undefined) {
-        statuses.set(id, { state: 'needs-sign-in', owner: 'refresh' })
+        statuses.set(id, { state: 'needs-sign-in', owner: 'refresh', ...terminalFields() })
         rt.warn('ds-bot: connector %s token refresh failed (client: %s; missing refresh token or OAuth metadata)', id, path)
         return false
       }
+      let rotated = false
       try {
         const discovery = await oauth.rediscover(saved.oauth)
         if (epochOf(id) !== epoch) {
@@ -1208,7 +1289,8 @@ export function install(rt) {
         const clientVia = via ?? (saved.client?.clientId ? 'manual' : 'cimd')
         if (via === undefined && clientId !== undefined) path = `inferred/${clientVia}`
         if (clientId === undefined) {
-          statuses.set(id, { state: 'needs-sign-in', owner: 'refresh' })
+          if (epochOf(id) !== epoch || retryOf(id) !== retry || (isOauth && credentialDigest(id) !== digest)) return false
+          statuses.set(id, { state: 'needs-sign-in', owner: 'refresh', ...terminalFields() })
           rt.warn('ds-bot: connector %s token refresh failed (client: %s; no OAuth client)', id, path)
           return false
         }
@@ -1253,6 +1335,7 @@ export function install(rt) {
           try {
             if (await stale()) return false
             await writeRotated(tokenSecretOf(id), tokens.access_token)
+            rotated = true
             written.push([tokenSecretOf(id), tokens.access_token])
             if (await stale()) return false
             if (typeof tokens.refresh_token === 'string' && tokens.refresh_token !== '' && tokens.refresh_token !== refresh) {
@@ -1283,19 +1366,24 @@ export function install(rt) {
           rt.warn('ds-bot: connector %s token refresh discarded: the connection changed while it was in flight', id)
           return false
         }
+        if (retryOf(id) !== retry || (!rotated && isOauth && credentialDigest(id) !== digest)) return false
         if (error?.code === 'oauth-lock') {
-          statuses.set(id, { state: 'needs-sign-in', error: reason(error), owner: 'refresh' })
+          statuses.set(id, { state: 'needs-sign-in', error: reason(error), owner: 'refresh', ...terminalFields(), oauthLock: true })
         } else if (oauth.invalidGrant(error)) {
-          statuses.set(id, { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh' })
+          statuses.set(id, { state: 'needs-sign-in', error: 'Sign in again', owner: 'refresh', ...terminalFields() })
         } else {
           statuses.set(id, { state: 'error', error: reason(error), owner: 'refresh' })
         }
         rt.warn('ds-bot: connector %s token refresh failed (client: %s; %s)', id, path, error?.code === 'oauth-lock' ? 'oauth-lock' : oauth.invalidGrant(error) ? 'invalid_grant' : 'refresh error')
         return false
       }
-    })().finally(() => refreshes.delete(id))
-    refreshes.set(id, job)
+    })().finally(() => {
+      if (refreshes.get(id) === activeEntry) refreshes.delete(id)
+    })
+    activeEntry.job = job
+    refreshes.set(id, activeEntry)
     return job
+    }
   }
 
   // --- request cards (request_connector) ---------------------------------
@@ -1798,6 +1886,7 @@ export function install(rt) {
         await xApi.retry()
         return connectorsView()
       }
+      bumpRetry(entry.id)
       statuses.delete(entry.id)
       await rt.loadSecrets()
       await sync(true)
@@ -2093,6 +2182,6 @@ export function install(rt) {
       return prefixes
     },
     connectorSettleRequests: settleRequests,
-    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf, configFor, sync },
+    connectorsInternals: { mounts, statuses, pendings, gateways, refreshConnector, upstreamOf, gatewayTargetOf, configFor, sync },
   })
 }
