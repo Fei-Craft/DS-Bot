@@ -454,7 +454,7 @@ test('PhonePage expands declarative fields (secret MaskedInput, select SelectMen
           enabled: true,
           priority: 10,
           config: { hostname: 'dsbot.example.com', port: 8789 },
-          secretStatus: { token: 'ok' },
+          secretStatus: { token: 'set' },
           status: 'online',
           endpoints: [{ id: 'cf-1', scope: 'wan', driver: 'ws-link', dial: { driver: 'ws-link', url: 'wss://dsbot.example.com/v1/link' } }],
           supportsWebRemote: false,
@@ -744,6 +744,83 @@ test('PhonePage pairing shows primary endpoint + backup count, gates Web Remote 
       assert.doesNotMatch(textOf(tree), /\+\d+ backup/)
       assert.equal(findAll(tree, n => n.type === 'a' && textOf(n) === 'Open in a browser').length, 0)
       assert.equal(findAll(tree, n => n.type === 'button' && textOf(n) === 'Copy browser link').length, 0)
+    } finally {
+      unmount()
+    }
+  })
+})
+
+test('PhonePage restores localPort 8789 when disabling Tailscale Serve or managed SSH from ephemeral port 0', async () => {
+  await withFakeDom(async () => {
+    const phone = {
+      on: true,
+      status: 'online',
+      server: 'wss://mac.ts.net:8443/v1/link',
+      availableProviders: BUILTIN_PROVIDERS,
+      channels: [
+        {
+          id: 'tailscale',
+          type: 'builtin:tailscale',
+          label: 'Tailscale',
+          enabled: true,
+          priority: 20,
+          config: { useServe: true, servePort: 8443, localPort: 0, publicUrl: '' },
+          status: 'online',
+          endpoints: [],
+          supportsWebRemote: false,
+        },
+        {
+          id: 'ssh',
+          type: 'builtin:ssh',
+          label: 'SSH tunnel',
+          enabled: true,
+          priority: 30,
+          config: { managed: true, target: 'alice@vps.example', sshPort: 22, identityFile: '', remoteBind: '127.0.0.1', remotePort: 8787, localPort: 0, publicUrl: '' },
+          status: 'online',
+          endpoints: [],
+          supportsWebRemote: false,
+        },
+      ],
+      phones: [],
+      pairing: null,
+    }
+
+    const { draw, unmount, calls } = mountPhonePage({ phone })
+    try {
+      let tree = draw()
+
+      // 1. Expand Tailscale, switch off Tailscale HTTPS (Serve), and Save -> localPort restores from 0 to 8789.
+      const tsRow = findAll(tree, n => n.props?.['data-channel-id'] === 'tailscale')[0]
+      findAll(tsRow, n => n.type === 'button' && n.props?.className === 'bt-phone-ch-main')[0].props.onClick()
+      tree = draw()
+      const expandedTs = findAll(tree, n => n.props?.['data-channel-id'] === 'tailscale')[0]
+      const serveSwitch = findAll(expandedTs, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Tailscale HTTPS (Serve)')[0]
+      serveSwitch.props.onClick()
+      tree = draw()
+      findAll(tree, n => n.type === 'button' && textOf(n) === 'Save')[0].props.onClick()
+      await flush()
+      assert.deepEqual(calls.find(c => c[0] === 'channel-update' && c[1] === 'tailscale'), [
+        'channel-update',
+        'tailscale',
+        { config: { useServe: false, localPort: 8789, publicUrl: '' } },
+      ])
+
+      // 2. Expand SSH, switch off Managed reverse tunnel, and Save -> localPort restores from 0 to 8789.
+      const sshRow = findAll(tree, n => n.props?.['data-channel-id'] === 'ssh')[0]
+      findAll(sshRow, n => n.type === 'button' && n.props?.className === 'bt-phone-ch-main')[0].props.onClick()
+      tree = draw()
+      const expandedSsh = findAll(tree, n => n.props?.['data-channel-id'] === 'ssh')[0]
+      const managedSwitch = findAll(expandedSsh, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === 'Managed reverse tunnel')[0]
+      managedSwitch.props.onClick()
+      tree = draw()
+      const sshAfterToggle = findAll(tree, n => n.props?.['data-channel-id'] === 'ssh')[0]
+      findAll(sshAfterToggle, n => n.type === 'button' && textOf(n) === 'Save')[0].props.onClick()
+      await flush()
+      assert.deepEqual(calls.find(c => c[0] === 'channel-update' && c[1] === 'ssh'), [
+        'channel-update',
+        'ssh',
+        { config: { managed: false, localPort: 8789, publicUrl: '' } },
+      ])
     } finally {
       unmount()
     }

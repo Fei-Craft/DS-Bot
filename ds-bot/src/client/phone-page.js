@@ -369,12 +369,13 @@ function ChannelFieldList({
     if (isSecretField(field)) {
       const secretState = channel?.secretStatus?.[field.key]
       const locked = secretState === 'vault-locked'
+      const saved = secretState === 'set'
       const placeholder = locked
         ? t('Secrets vault is locked')
-        : secretState === 'ok'
+        : saved
           ? t('Saved — enter a new value to replace')
           : (field.placeholder || t('Enter value'))
-      const hint = secretState === 'ok'
+      const hint = saved
         ? t('Saved in Secrets vault')
         : locked
           ? t('Unlock Secrets vault to edit')
@@ -513,7 +514,17 @@ function ChannelItem({
     testGen.current += 1
     setTesting(false)
     setTestResult(null)
-    setDraft(prev => ({ ...prev, [key]: value }))
+    setDraft((prev) => {
+      const next = { ...prev, [key]: value }
+      if (
+        ((channel.type === 'builtin:tailscale' && key === 'useServe' && value === false)
+          || (channel.type === 'builtin:ssh' && key === 'managed' && value === false))
+        && String(prev.localPort ?? '').trim() === '0'
+      ) {
+        next.localPort = '8789'
+      }
+      return next
+    })
   }
 
   const handleSecretChange = (key, value) => {
@@ -1035,7 +1046,7 @@ export function PhonePage({ roster, actions, Section = SettingSection, Row = Set
   const channelById = useMemo(() => new Map(channels.map(ch => [ch.id, ch])), [channels])
   const shownRemoveName = shownRemove ? channelDisplayName(shownRemove, providerMap.get(shownRemove.type)) : ''
   const shownRemoveHasSecrets = Boolean(
-    shownRemove && Object.values(shownRemove.secretStatus ?? {}).includes('ok'),
+    shownRemove && Object.values(shownRemove.secretStatus ?? {}).some(state => state === 'set' || state === 'vault-locked'),
   )
 
   return h('div', { className: 'bt-phone' },

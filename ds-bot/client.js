@@ -99770,8 +99770,9 @@ function ChannelFieldList({
     if (isSecretField(field)) {
       const secretState = channel3?.secretStatus?.[field.key];
       const locked = secretState === "vault-locked";
-      const placeholder2 = locked ? t("Secrets vault is locked") : secretState === "ok" ? t("Saved — enter a new value to replace") : field.placeholder || t("Enter value");
-      const hint = secretState === "ok" ? t("Saved in Secrets vault") : locked ? t("Unlock Secrets vault to edit") : baseHint;
+      const saved = secretState === "set";
+      const placeholder2 = locked ? t("Secrets vault is locked") : saved ? t("Saved — enter a new value to replace") : field.placeholder || t("Enter value");
+      const hint = saved ? t("Saved in Secrets vault") : locked ? t("Unlock Secrets vault to edit") : baseHint;
       return (0, import_react96.createElement)(
         Row4,
         {
@@ -99905,7 +99906,13 @@ function ChannelItem({
     testGen.current += 1;
     setTesting(false);
     setTestResult(null);
-    setDraft((prev) => ({ ...prev, [key]: value }));
+    setDraft((prev) => {
+      const next = { ...prev, [key]: value };
+      if ((channel3.type === "builtin:tailscale" && key === "useServe" && value === false || channel3.type === "builtin:ssh" && key === "managed" && value === false) && String(prev.localPort ?? "").trim() === "0") {
+        next.localPort = "8789";
+      }
+      return next;
+    });
   };
   const handleSecretChange = (key, value) => {
     setSecretDrafts((prev) => ({ ...prev, [key]: value }));
@@ -100431,7 +100438,7 @@ function PhonePage({ roster, actions, Section: Section2 = SettingSection, Row: R
   const channelById = (0, import_react96.useMemo)(() => new Map(channels2.map((ch) => [ch.id, ch])), [channels2]);
   const shownRemoveName = shownRemove ? channelDisplayName(shownRemove, providerMap.get(shownRemove.type)) : "";
   const shownRemoveHasSecrets = Boolean(
-    shownRemove && Object.values(shownRemove.secretStatus ?? {}).includes("ok")
+    shownRemove && Object.values(shownRemove.secretStatus ?? {}).some((state) => state === "set" || state === "vault-locked")
   );
   return (0, import_react96.createElement)(
     "div",
