@@ -213,7 +213,7 @@ jobs:
             cloud_auth=false
             telemetry=false
             docker=false
-            if has '^(ds-bot/|link/|cloud-auth/|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping|run-node-tests)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
+            if has '^(ds-bot/|link/|cloud-auth/|app/package\.json$|start\.(ps1|cmd|sh|command)$|CHANGELOG\.md$|\.agents/skills/.*\.mjs$|scripts/(start|scan|alpha-version|check-docs|check-pr-hygiene|check-pure-base-sync|check-release-milestone|release-auto-fixes|issue-housekeeping|run-node-tests)\.mjs$|\.github/workflows/(package|full-package|pr-triage-labels|pr-merge-guard|release|alpha-release|cut-release|run-draft|publish-docker|release-auto-fixes|issue-housekeeping)\.yml$)'; then ds_bot=true; fi
             if has '^(ds-bot/(src/client/|src/host/browser/|src/host/fonts\.js$|src/shared/|assets/|test/(browser/|harness-resolve\.mjs$)|scripts/|dev/harness/|package\.json$|package-lock\.json$)|app/ui/src/html-preview\.js$)'; then ds_bot_browser=true; fi
             if has '^ds-bot/((index|plugin|code-mode|web-search|web-fetch)\.js$|cordis\.patch\.yml$|src/(host|shared)/|dev/)'; then ds_bot_smoke=true; fi
             if has '^(app/|ds-bot/|link/|README\.md$|README\.zh\.md$|scripts/(check-desktop-selectors|run-node-tests)\.mjs$|\.github/workflows/release\.yml$)'; then app_unit=true; fi
@@ -746,6 +746,15 @@ jobs:
         run: node ../scripts/check-desktop-selectors.mjs
       - name: Build desktop UI bundle
         run: npm run build
+      # Reuses the cache the Browser tests job saves. The install always runs: it is a no-op when
+      # that cache holds app's Playwright build, and fetches the right one if the lockfiles differ.
+      - name: Restore Playwright Chromium
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ds-bot/package-lock.json') }}
+      - name: Install Chromium for the browser tests
+        run: npx playwright-core install --only-shell chromium
       - run: npm test
       - name: Install ds-bot deps for cross-package guards
         if: needs.changes.outputs.ds_bot != 'true' && (github.event_name != 'workflow_dispatch' || inputs.ref == '' || hashFiles('ds-bot/test/ui-standard-guards.test.js') != '')
@@ -767,10 +776,26 @@ jobs:
         working-directory: ds-bot
         run: |
           node scripts/lint.mjs --app-only
-          node --import ./test/harness-resolve.mjs --test --test-timeout=60000 --test-force-exit \
+          node --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit \
             test/i18n.test.js \
             test/ui-standard-guards.test.js \
-            test/repo-invariants.test.js
+            test/ui-architecture-guard.test.js \
+            test/composer-slot-guard.test.js \
+            test/repo-invariants.test.js \
+            test/style-debt.test.js \
+            test/appearance-page.test.js \
+            test/appearance.test.js \
+            test/chatgpt.test.js \
+            test/deep-view-map.test.js \
+            test/frontend-audit-regressions.test.js \
+            test/host-primitives.test.js \
+            test/overlay-attachment-overflow.test.js \
+            test/run-node-tests.test.js \
+            test/settings-modal-focus.test.js \
+            test/settings-redesign.test.js \
+            test/settings-search.test.js \
+            test/text-selection.test.js \
+            test/transcript-polish.test.js
 
   app-windows:
     name: Desktop app unit tests (Windows)
@@ -807,6 +832,8 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - name: Build desktop UI bundle
         run: npm run build
+      - name: Install Chromium for the browser tests
+        run: npx playwright-core install --only-shell chromium
       - run: npm test
 
   mobile:
