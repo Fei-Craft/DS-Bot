@@ -1,9 +1,11 @@
 // Tests for the cross-machine read-only bridge (issue #104, A-track step 1).
-// Covers the review fixes: allowlist pruning, server-side virtualization, the
-// stable identity map (unchanged idempotence, revision monotonicity), the
-// screened HTTP surface (Bearer / loopback / relay markers), and install gating.
+// Covers: allowlist pruning, server-side virtualization, the stable identity map
+// (unchanged idempotence, revision/liveRevision ordering, fingerprint checks, resync),
+// the closed-by-default screened HTTP surface (opt-in + Bearer, query secrets, relay
+// markers, failure rate limit), representation-level fingerprints and install gating.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createServer } from 'node:http'
 
 import {
   createBridgeHandler,
@@ -30,7 +32,10 @@ const SAMPLE_STATE = () => ({
   activity: { dev: 'working' },
 })
 
-function fakeRt(state, { config = {}, failRoster = false } = {}) {
+const BRIDGE_CONFIG = { remoteBridge: true, remoteBridgeToken: 'bridge-secret' }
+const AUTH_HEADERS = { authorization: 'Bearer bridge-secret' }
+
+function fakeRt(state, { config = BRIDGE_CONFIG, failRoster = false } = {}) {
   const registered = { webServer: [], zenRemote: [] }
   const warned = []
   const effects = []
@@ -55,12 +60,24 @@ function fakeRt(state, { config = {}, failRoster = false } = {}) {
   return { rt, registered, warned, effects }
 }
 
-// 1. roster 裁剪：白名单字段、隐私 Bot 不可见、main 由 mainBotIds/isMain 驱动
+// True when `error` is a RemoteIdentityError carrying `code` (and optionally matching message).
+const isCode = (code, pattern) => error => {
+  assert.ok(error instanceof RemoteIdentityError)
+  assert.equal(error.code, code)
+  if (pattern !== undefined) assert.match(error.message, pattern)
+  return true
+}
+
+// ---------------------------------------------------------------------------
+// 1. roster view
+// ---------------------------------------------------------------------------
+
 test('roster view is an allowlist mirror driven by mainBotIds (bug④)', () => {
   const { rt } = fakeRt(SAMPLE_STATE())
   const roster = rosterView(rt)
   const json = JSON.stringify(roster)
   assert.equal(roster.revision, 7)
+  assert.ok(Number.isInteger(roster.liveRevision))
   assert.equal(roster.bots.length, 2) // private Bot 被排除
   const dev = roster.bots.find(b => b.id === 'dev')
   assert.equal(dev.sessionId, 'part-dev-1')
@@ -69,6 +86,7 @@ test('roster view is an allowlist mirror driven by mainBotIds (bug④)', () => {
   assert.equal(roster.bots.find(b => b.id === 'chief').main, true) // mainBotIds/isMain 驱动，非 bot.main
   assert.equal(roster.bots.find(b => b.id === 'chief').model, 'glm53-flash') // appliedModel 回退
   assert.equal(roster.rooms[0].sessionId, 'room-part-warroom')
+  assert.equal(roster.host.app, 'ds-bot')
   for (const forbidden of ['secrets', 'secretRequests', 'connectorRequests', 'approvals',
     'questions', 'pairing', 'memory', 'capabilities', 'im', 'computer', 'phone', 'inbox', 'hidden']) {
     assert.equal(json.includes(`"${forbidden}"`), false, `roster must not carry "${forbidden}"`)
@@ -77,8 +95,8 @@ test('roster view is an allowlist mirror driven by mainBotIds (bug④)', () => {
 
 test('roster visibility: private bots and stale ids leak neither bots nor mainBotIds/members', () => {
   const state = SAMPLE_STATE()
-  state.mainBotIds = ['chief', 'hidden', 'ghost'] // stale/private ids must not surface
-  state.rooms.warroom.members = ['chief', 'dev', 'hidden', 'ghost']
+  state.mainBotIds = ['chief', 'hidden', 'ghost', '   '] // stale/private/invalid ids must not surface
+  state.rooms.warroom.members = ['chief', 'dev', 'hidden', 'ghost', '   ', 'bad\u0007id']
   const { rt } = fakeRt(state)
   const roster = rosterView(rt)
   assert.deepEqual(roster.mainBotIds, ['chief'])
@@ -88,10 +106,38 @@ test('roster visibility: private bots and stale ids leak neither bots nor mainBo
 test('roster strings are sanitized (control chars stripped, length capped) — S-07', () => {
   const state = SAMPLE_STATE()
   state.bots.dev.name = '开\u0007发\u001f\u001b[31m攻击'
+  state.bots.dev.role = 'x'.repeat(400)
+  state.workspaceId = '  ws\u0007-1  '
   const { rt } = fakeRt(state)
   const roster = rosterView(rt)
   assert.equal(roster.bots.find(b => b.id === 'dev').name.includes('\u001b'), false)
   assert.equal(roster.bots.find(b => b.id === 'dev').name.includes('\u0007'), false)
+  assert.equal(roster.bots.find(b => b.id === 'dev').role.length, 300)
+  assert.equal(roster.workspaceId, 'ws-1')
+})
+
+test('roster filters invalid ids/sessionIds and avatar shapes so its own consumer accepts the snapshot', () => {
+  const state = SAMPLE_STATE()
+  state.bots['   '] = { id: '   ', name: 'blank id' }
+  state.bots.ctl = { id: 'b\u0007ad', name: 'ctl id' }
+  state.bots.long = { id: 'x'.repeat(200), name: 'long id' }
+  state.bots.badsess = { id: 'badsess', name: 'bad session' }
+  state.bots.cat = { id: 'cat', name: 'Cat', avatar: { shape: 'cat-face_1' } }
+  state.bots.ugly = { id: 'ugly', name: 'Ugly', avatar: { shape: 'NOT A SHAPE' } }
+  state.chatOf.badsess = 'p1\n'
+  state.rooms['\u00a0'] = { id: '\u00a0', name: 'nbsp room', members: [] }
+  state.rooms.nosess = { id: 'nosess', name: 'no session', members: ['dev'] }
+  const { rt } = fakeRt(state)
+  rt.sessionOfRoom = room => (room.id === 'nosess' ? 'bad~session' : `room-part-${room.id}`)
+  const roster = rosterView(rt)
+  assert.deepEqual(roster.bots.map(b => b.id).sort(), ['cat', 'chief', 'dev', 'ugly'])
+  assert.deepEqual(roster.bots.find(b => b.id === 'cat').avatar, { shape: 'cat-face_1' })
+  assert.equal('avatar' in roster.bots.find(b => b.id === 'ugly'), false)
+  assert.deepEqual(roster.rooms.map(r => r.id), ['warroom'])
+  // The producer's own output must never make follow() reject the whole snapshot.
+  const identity = createTeamIdentity()
+  identity.follow('38', roster)
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-1')
 })
 
 test('roster excludes empty ids and rooms without a sessionId, and carries a content fingerprint', () => {
@@ -107,23 +153,54 @@ test('roster excludes empty ids and rooms without a sessionId, and carries a con
   assert.match(roster.fingerprint, /^[0-9a-f]{64}$/)
 })
 
-// 2. 服务端虚拟化
-test('virtualize wraps session ids as zr~<server>~<id> (server-side, closes rewriteIds blind spot)', () => {
+test('liveRevision advances only when roster content changes (same revision included)', () => {
+  const state = SAMPLE_STATE()
+  const { rt } = fakeRt(state)
+  const first = rosterView(rt)
+  const again = rosterView(rt)
+  assert.equal(again.liveRevision, first.liveRevision)
+  assert.equal(again.fingerprint, first.fingerprint)
+  state.activity.dev = 'searching'
+  const changed = rosterView(rt)
+  assert.ok(changed.liveRevision > first.liveRevision)
+  assert.notEqual(changed.fingerprint, first.fingerprint)
+  assert.equal(changed.revision, 7)
+})
+
+// ---------------------------------------------------------------------------
+// 2. server-side virtualization
+// ---------------------------------------------------------------------------
+
+test('virtualize wraps session ids as zr~<server>~<id> and recomputes the fingerprint', () => {
   const { rt } = fakeRt(SAMPLE_STATE())
-  const roster = virtualizeRoster(rosterView(rt), '38')
+  const bare = rosterView(rt)
+  const roster = virtualizeRoster(bare, '38')
   assert.equal(roster.bots.find(b => b.id === 'dev').sessionId, 'zr~38~part-dev-1')
   assert.equal(roster.rooms[0].sessionId, 'zr~38~room-part-warroom')
   assert.equal(roster.bots.find(b => b.id === 'dev').id, 'dev') // bot id 不包壳：稳定身份
+  assert.notEqual(roster.fingerprint, bare.fingerprint, 'fingerprint must cover the virtualized representation')
   const again = virtualizeRoster(roster, '38')
   assert.equal(again.bots.find(b => b.id === 'dev').sessionId, 'zr~38~part-dev-1')
+  assert.equal(again.fingerprint, roster.fingerprint)
+  // Another target server means another representation/fingerprint.
+  const other = virtualizeRoster(bare, '99')
+  assert.notEqual(other.fingerprint, roster.fingerprint)
 })
 
-test('virtualize rejects empty or tilde-carrying server ids (fail-closed)', () => {
-  assert.throws(() => virtualizeRoster({ bots: [], rooms: [] }, ''))
-  assert.throws(() => virtualizeRoster({ bots: [], rooms: [] }, 'a~b'))
+test('virtualize rejects invalid server ids and malformed/nested/cross-server session ids (fail-closed)', () => {
+  for (const bad of ['', 'a~b', ' 38 ', '38 ', '38\n', '3\u00008', 'a'.repeat(129), 'a b']) {
+    assert.throws(() => virtualizeRoster({ bots: [], rooms: [] }, bad), isCode('BAD_SERVER'), `serverId ${JSON.stringify(bad)}`)
+  }
+  for (const sessionId of ['zr~38~zr~99~pX', 'p1\n', ' p1', 'p1 ', 'p~1', 'p1'.padEnd(129, 'x'), 'zr~38~bad id', 'zr~99~p1']) {
+    assert.throws(() => virtualizeRoster({ bots: [{ sessionId }], rooms: [] }, '38'), isCode('BAD_ROSTER'), `sessionId ${JSON.stringify(sessionId)}`)
+  }
+  assert.throws(() => virtualizeRoster({ bots: [{ id: 'dev' }], rooms: [] }, '38'), isCode('BAD_ROSTER'))
 })
 
-// 3. 身份映射层
+// ---------------------------------------------------------------------------
+// 3. identity map
+// ---------------------------------------------------------------------------
+
 test('identity map resolves stable bot ids across part switches (F-07)', () => {
   const identity = createTeamIdentity()
   identity.follow('38', { revision: 7, bots: [{ id: 'dev', sessionId: 'part-dev-1', name: '开发' }], rooms: [] })
@@ -131,51 +208,77 @@ test('identity map resolves stable bot ids across part switches (F-07)', () => {
   const diff = identity.follow('38', { revision: 8, bots: [{ id: 'dev', sessionId: 'part-dev-3', name: '开发' }], rooms: [] })
   assert.deepEqual(diff.changed, ['dev'])
   assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'part-dev-3', revision: 8, name: '开发' })
-  assert.throws(() => identity.resolveBot('38', 'dev', { expectRevision: 7 }), (error) => {
-    assert.ok(error instanceof RemoteIdentityError)
-    assert.equal(error.code, 'STALE')
-    return true
-  })
+  assert.throws(() => identity.resolveBot('38', 'dev', { expectRevision: 7 }), isCode('STALE'))
 })
 
-test('follow() treats { unchanged: true } as idempotent — the map is never wiped (bug⑤)', () => {
+test('follow() treats { unchanged: true } as idempotent only when revision AND followed fingerprint match', () => {
   const identity = createTeamIdentity()
-  identity.follow('38', { revision: 7, bots: [{ id: 'dev', sessionId: 'p1', name: 'x' }], rooms: [] })
+  const followed = { revision: 7, liveRevision: 100, fingerprint: 'fp-1', bots: [{ id: 'dev', sessionId: 'p1', name: 'x' }], rooms: [] }
+  identity.follow('38', followed)
   // 服务端 sinceRevision 命中时的应答形状：无 bots/rooms 字段
-  const result = identity.follow('38', { unchanged: true, revision: 7 })
+  const result = identity.follow('38', { unchanged: true, revision: 7, liveRevision: 100, fingerprint: 'fp-1' })
   assert.deepEqual(result, { changed: [], revision: 7 })
   assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'p1', revision: 7, name: 'x' })
   // revision 不一致的 unchanged 应答是异常，拒绝而非清空
-  assert.throws(() => identity.follow('38', { unchanged: true, revision: 9 }), (error) => error.code === 'BAD_ROSTER')
+  assert.throws(() => identity.follow('38', { unchanged: true, revision: 9, fingerprint: 'fp-1' }), isCode('BAD_ROSTER'))
+  // 已跟随指纹不匹配 / 缺失指纹 / liveRevision 不匹配：不得当作已同步
+  assert.throws(() => identity.follow('38', { unchanged: true, revision: 7, liveRevision: 100, fingerprint: 'fp-2' }), isCode('BAD_ROSTER'))
+  assert.throws(() => identity.follow('38', { unchanged: true, revision: 7, liveRevision: 100 }), isCode('BAD_ROSTER'))
+  assert.throws(() => identity.follow('38', { unchanged: true, revision: 7, liveRevision: 101, fingerprint: 'fp-1' }), isCode('BAD_ROSTER'))
   assert.deepEqual(identity.resolveBot('38', 'dev').sessionId, 'p1')
 })
 
-test('follow() rejects non-array snapshots and revision rewinds (bug⑤)', () => {
+test('follow() rejects non-array snapshots and handles revision rewinds by blocking resolve with a recovery path (bug⑤)', () => {
   const identity = createTeamIdentity()
   identity.follow('38', { revision: 9, bots: [{ id: 'dev', sessionId: 'p9', name: 'x' }], rooms: [] })
-  assert.throws(() => identity.follow('38', { revision: 10 }), (error) => error.code === 'BAD_ROSTER')
-  assert.throws(() => identity.follow('38', { revision: 10, bots: 'dev', rooms: [] }), (error) => error.code === 'BAD_ROSTER')
-  // 乱序旧快照：拒绝倒退，已跟随的新 part 不被回滚
-  assert.throws(() => identity.follow('38', { revision: 8, bots: [{ id: 'dev', sessionId: 'p8', name: 'x' }], rooms: [] }), (error) => error.code === 'STALE')
-  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p9')
+  assert.throws(() => identity.follow('38', { revision: 10 }), isCode('BAD_ROSTER'))
+  assert.throws(() => identity.follow('38', { revision: 10, bots: 'dev', rooms: [] }), isCode('BAD_ROSTER'))
+  // 乱序旧快照 / 远端重置：拒绝倒退，并标记待重同步，旧 part 不可再解析
+  assert.throws(
+    () => identity.follow('38', { revision: 8, bots: [{ id: 'dev', sessionId: 'p8', name: 'x' }], rooms: [] }),
+    isCode('STALE', /forget\("38"\).*re-discover/),
+  )
+  assert.equal(identity.revision('38'), 9)
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE'))
+  // 同一份旧快照重放也不能把待重同步状态清掉
+  assert.throws(() => identity.follow('38', { revision: 9, bots: [{ id: 'dev', sessionId: 'p9', name: 'x' }], rooms: [] }), isCode('STALE'))
+  // forget 后重新全量跟随是最小恢复路径
+  identity.forget('38')
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('UNKNOWN_BOT'))
+  identity.follow('38', { revision: 8, bots: [{ id: 'dev', sessionId: 'p8', name: 'x' }], rooms: [] })
+  assert.deepEqual(identity.resolveBot('38', 'dev').sessionId, 'p8')
+})
+
+test('follow() supports an explicit { allowRewind: true } reset baseline', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', { revision: 9, liveRevision: 500, bots: [{ id: 'dev', sessionId: 'p9', name: 'x' }], rooms: [{ id: 'r1', sessionId: 'rp9', name: 'R' }] })
+  assert.throws(() => identity.follow('38', { revision: 2, liveRevision: 50, bots: [{ id: 'dev', sessionId: 'p2', name: 'x' }], rooms: [] }), isCode('STALE'))
+  assert.throws(() => identity.resolveRoom('38', 'r1'), isCode('STALE'))
+  const reset = identity.follow('38', { revision: 2, liveRevision: 50, bots: [{ id: 'dev', sessionId: 'p2', name: 'x' }], rooms: [] }, { allowRewind: true })
+  assert.deepEqual(reset, { changed: ['dev'], revision: 2 })
+  assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'p2', revision: 2, name: 'x' })
+  assert.throws(() => identity.resolveRoom('38', 'r1'), isCode('UNKNOWN_ROOM'))
 })
 
 test('follow() validates input before touching teams and rejects bad revisions (review round 2)', () => {
   const identity = createTeamIdentity()
   // 负数/非整数 revision 一律 BAD_ROSTER
-  assert.throws(() => identity.follow('38', { revision: -1, unchanged: true }), (error) => error.code === 'BAD_ROSTER')
-  assert.throws(() => identity.follow('38', { revision: 1.5, bots: [], rooms: [] }), (error) => error.code === 'BAD_ROSTER')
+  assert.throws(() => identity.follow('38', { revision: -1, unchanged: true }), isCode('BAD_ROSTER'))
+  assert.throws(() => identity.follow('38', { revision: 1.5, bots: [], rooms: [] }), isCode('BAD_ROSTER'))
   // 无效应答不得在 teams 里残留半初始化记录：随后正常 follow 应成功
-  assert.throws(() => identity.follow('38', { revision: 5 }), (error) => error.code === 'BAD_ROSTER')
+  assert.throws(() => identity.follow('38', { revision: 5 }), isCode('BAD_ROSTER'))
   identity.follow('38', { revision: 5, bots: [{ id: 'dev', sessionId: 'p5', name: 'x' }], rooms: [] })
   assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p5')
   // unchanged 但未做过全量发现 → BAD_ROSTER（不得凭空返回幂等）
-  assert.throws(() => identity.follow('174', { unchanged: true, revision: 3 }), (error) => error.code === 'BAD_ROSTER')
-  // revision 倒退拒绝
-  assert.throws(() => identity.follow('38', { revision: 4, bots: [{ id: 'dev', sessionId: 'p4', name: 'x' }], rooms: [] }), (error) => error.code === 'STALE')
+  assert.throws(() => identity.follow('174', { unchanged: true, revision: 3, fingerprint: 'f' }), isCode('BAD_ROSTER'))
+  // invalid server ids never create a team entry
+  for (const bad of ['', ' 38 ', '38\n', 'a~b', 'a b', 'x'.repeat(129)]) {
+    assert.throws(() => identity.follow(bad, { revision: 1, bots: [], rooms: [] }), isCode('BAD_SERVER'), JSON.stringify(bad))
+  }
+  assert.equal(identity.revision(' 38 '), -1)
 })
 
-test('follow rejects malformed ids/sessionIds and duplicates without mutating the cache', () => {
+test('follow rejects malformed ids/sessionIds/names and duplicates without mutating the cache', () => {
   const identity = createTeamIdentity()
   identity.follow('38', {
     revision: 1,
@@ -184,28 +287,37 @@ test('follow rejects malformed ids/sessionIds and duplicates without mutating th
   })
   const badRosters = [
     { revision: 2, bots: [{ id: '', sessionId: 'p2', name: 'bad' }], rooms: [] },
-    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2' }, { id: 'dev', sessionId: 'p3' }], rooms: [] },
-    { revision: 2, bots: [{ id: 'dev', sessionId: undefined }], rooms: [] },
-    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2' }], rooms: [{ id: 'r1', sessionId: 'rp2' }, { id: 'r1', sessionId: 'rp3' }] },
+    { revision: 2, bots: [{ id: '   ', sessionId: 'p2', name: 'blank' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'b\u0007ad', sessionId: 'p2', name: 'ctl' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'x'.repeat(129), sessionId: 'p2', name: 'long' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }, { id: 'dev', sessionId: 'p3', name: 'D' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: undefined, name: 'D' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p1\n', name: 'D' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p~1', name: 'D' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'zr~38~zr~99~pX', name: 'D' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p'.padEnd(129, 'x'), name: 'D' }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2' }], rooms: [] }, // name missing
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2', name: { label: 'D' } }], rooms: [] }, // name non-string
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2', name: [] }], rooms: [] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [{ id: 'r1', sessionId: 'rp2' }, { id: 'r1', sessionId: 'rp3', name: 'R' }] },
+    { revision: 2, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [{ id: 'r2', sessionId: 'rp2', name: { x: 1 } }] },
     { revision: 2, bots: [null], rooms: [] },
   ]
   for (const bad of badRosters) {
-    assert.throws(() => identity.follow('38', bad), error => error.code === 'BAD_ROSTER')
+    assert.throws(() => identity.follow('38', bad), error => error.code === 'BAD_ROSTER', JSON.stringify(bad))
   }
   assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'p1', revision: 1, name: 'D' })
   assert.deepEqual(identity.resolveRoom('38', 'r1'), { sessionId: 'rp1', revision: 1, name: 'R' })
 })
 
-test('follow same revision is idempotent or rejects conflicting content', () => {
+test('identical JSON snapshots replay idempotently even with non-string names rejected up front', () => {
   const identity = createTeamIdentity()
-  const roster = { revision: 7, bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] }
-  identity.follow('38', roster)
-  assert.deepEqual(identity.follow('38', roster), { changed: [], revision: 7 })
-  assert.throws(
-    () => identity.follow('38', { revision: 7, bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }),
-    error => error.code === 'BAD_ROSTER',
-  )
-  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p1')
+  const text = JSON.stringify({ revision: 7, bots: [{ id: 'dev', sessionId: 'p1', name: { label: 'D' } }], rooms: [] })
+  assert.throws(() => identity.follow('38', JSON.parse(text)), isCode('BAD_ROSTER'))
+  // Proper snapshots are content-idempotent across JSON.parse boundaries.
+  const good = JSON.stringify({ revision: 7, liveRevision: 10, fingerprint: 'f7', bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] })
+  identity.follow('38', JSON.parse(good))
+  assert.deepEqual(identity.follow('38', JSON.parse(good)), { changed: [], revision: 7 })
 })
 
 test('virtualized and bare session ids normalize into one identity namespace', () => {
@@ -215,132 +327,228 @@ test('virtualized and bare session ids normalize into one identity namespace', (
     bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }],
     rooms: [{ id: 'r1', sessionId: 'rp1', name: 'R' }],
   }
-  identity.follow('38', virtualizeRoster(bare, '38'))
+  const virtual = virtualizeRoster(bare, '38')
+  identity.follow('38', virtual)
   assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'p1', revision: 7, name: 'D' })
   assert.deepEqual(identity.resolveBot('38', 'dev', { virtualize: true }), { sessionId: 'zr~38~p1', revision: 7, name: 'D' })
   assert.deepEqual(identity.resolveRoom('38', 'r1', { virtualize: true }), { sessionId: 'zr~38~rp1', revision: 7, name: 'R' })
+  // Switching representation at the same revision/content is an idempotent confirmation.
   assert.deepEqual(identity.follow('38', bare), { changed: [], revision: 7 })
   assert.throws(
     () => identity.follow('38', { revision: 8, bots: [{ id: 'dev', sessionId: 'zr~99~p1', name: 'D' }], rooms: [] }),
     error => error.code === 'BAD_ROSTER',
   )
   assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p1')
-  assert.throws(() => virtualizeRoster({ bots: [{ sessionId: 'zr~99~x' }], rooms: [] }, '38'))
+  assert.throws(() => virtualizeRoster({ bots: [{ sessionId: 'zr~99~x' }], rooms: [] }, '38'), isCode('BAD_ROSTER'))
+})
+
+test('follow same-revision live changes advance by monotonic liveRevision; out-of-order snapshots are rejected', () => {
+  const identity = createTeamIdentity()
+  const first = { revision: 7, liveRevision: 100, fingerprint: 'fp-1', bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] }
+  identity.follow('38', first)
+  assert.equal(identity.liveRevision('38'), 100)
+  // Host changed the part before its async save bumped state.revision.
+  const moved = { revision: 7, liveRevision: 101, fingerprint: 'fp-2', bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }
+  assert.deepEqual(identity.follow('38', moved), { changed: ['dev'], revision: 7 })
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p2')
+  assert.equal(identity.liveRevision('38'), 101)
+  // An older in-flight snapshot must not roll the part back.
+  assert.throws(() => identity.follow('38', first), isCode('STALE'))
+  assert.equal(identity.resolveBot('38', 'dev').sessionId, 'p2')
+  assert.equal(identity.liveRevision('38'), 101)
+  // unchanged with the new fingerprint works; the old one is rejected.
+  assert.deepEqual(identity.follow('38', { unchanged: true, revision: 7, liveRevision: 101, fingerprint: 'fp-2' }), { changed: [], revision: 7 })
+  assert.throws(() => identity.follow('38', { unchanged: true, revision: 7, liveRevision: 101, fingerprint: 'fp-1' }), isCode('BAD_ROSTER'))
+})
+
+test('follow same-revision conflict marks the team stale and blocks resolve/unchanged until a newer snapshot or forget', () => {
+  const identity = createTeamIdentity()
+  identity.follow('38', {
+    revision: 7,
+    liveRevision: 100,
+    fingerprint: 'fp-1',
+    bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }],
+    rooms: [{ id: 'r1', sessionId: 'rp1', name: 'R' }],
+  })
+  // Same live epoch but different content (or no ordering info) is a conflict.
+  assert.throws(
+    () => identity.follow('38', { revision: 7, liveRevision: 100, fingerprint: 'fp-x', bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }),
+    isCode('BAD_ROSTER'),
+  )
+  assert.throws(() => identity.resolveBot('38', 'dev'), isCode('STALE', /forget\("38"\)/))
+  assert.throws(() => identity.resolveRoom('38', 'r1'), isCode('STALE'))
+  assert.throws(() => identity.follow('38', { unchanged: true, revision: 7, liveRevision: 100, fingerprint: 'fp-x' }), isCode('STALE'))
+  // Replaying the old identical snapshot does not clear the stale marker.
+  assert.throws(
+    () => identity.follow('38', { revision: 7, liveRevision: 100, fingerprint: 'fp-1', bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [{ id: 'r1', sessionId: 'rp1', name: 'R' }] }),
+    isCode('STALE'),
+  )
+  // A strictly newer live snapshot clears stale and is resolvable again.
+  assert.deepEqual(
+    identity.follow('38', { revision: 7, liveRevision: 101, fingerprint: 'fp-3', bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }),
+    { changed: ['dev'], revision: 7 },
+  )
+  assert.deepEqual(identity.resolveBot('38', 'dev'), { sessionId: 'p2', revision: 7, name: 'D' })
+  // Without liveRevision ordering info, a same-revision conflict is also stale, and a
+  // higher persisted revision recovers it.
+  const legacy = createTeamIdentity()
+  legacy.follow('38', { revision: 8, fingerprint: 'a', bots: [{ id: 'dev', sessionId: 'p1', name: 'D' }], rooms: [] })
+  assert.throws(() => legacy.follow('38', { revision: 8, fingerprint: 'b', bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] }), isCode('BAD_ROSTER'))
+  assert.throws(() => legacy.resolveBot('38', 'dev'), isCode('STALE'))
+  legacy.follow('38', { revision: 9, fingerprint: 'c', bots: [{ id: 'dev', sessionId: 'p2', name: 'D' }], rooms: [] })
+  assert.equal(legacy.resolveBot('38', 'dev').sessionId, 'p2')
 })
 
 test('identity map refuses unknown bots/rooms instead of guessing (F-06)', () => {
   const identity = createTeamIdentity()
-  assert.throws(() => identity.resolveBot('38', 'ghost'), (error) => error.code === 'UNKNOWN_BOT')
+  assert.throws(() => identity.resolveBot('38', 'ghost'), error => error.code === 'UNKNOWN_BOT')
   identity.follow('38', { revision: 1, bots: [{ id: 'dev', sessionId: 'p1', name: 'x' }], rooms: [{ id: 'r1', sessionId: 'rp1', name: 'y' }] })
-  assert.throws(() => identity.resolveBot('38', 'dev', { expectRevision: 2 }), (error) => error.code === 'STALE')
+  assert.throws(() => identity.resolveBot('38', 'dev', { expectRevision: 2 }), error => error.code === 'STALE')
   // resolveRoom 与 resolveBot 对称的版本校验（评审 nits）
   assert.deepEqual(identity.resolveRoom('38', 'r1', { expectRevision: 1 }).sessionId, 'rp1')
-  assert.throws(() => identity.resolveRoom('38', 'r1', { expectRevision: 2 }), (error) => error.code === 'STALE')
+  assert.throws(() => identity.resolveRoom('38', 'r1', { expectRevision: 2 }), error => error.code === 'STALE')
   identity.forget('38')
-  assert.throws(() => identity.resolveRoom('38', 'r1'), (error) => error.code === 'UNKNOWN_ROOM')
+  assert.throws(() => identity.resolveRoom('38', 'r1'), error => error.code === 'UNKNOWN_ROOM')
 })
 
-// 4. HTTP 面
-function callHandler(rt, { method = 'GET', url = '/dsbot-bridge/roster', remoteAddress = '127.0.0.1', headers: passedHeaders = {} }) {
-  const handler = createBridgeHandler(rt)
-  const req = { method, url, socket: { remoteAddress }, headers: { host: '127.0.0.1', ...passedHeaders } }
-  const res = { status: undefined, body: undefined, hdr: undefined }
-  res.writeHead = (status, h) => { res.status = status; res.hdr = h }
-  res.end = (body) => { res.body = JSON.parse(body) }
-  return Promise.resolve(handler(req, res)).then(() => res)
+// ---------------------------------------------------------------------------
+// 4. HTTP surface
+// ---------------------------------------------------------------------------
+
+function makeCaller(rt, options) {
+  const handler = createBridgeHandler(rt, options)
+  return async function call({ method = 'GET', url = '/dsbot-bridge/roster', remoteAddress = '127.0.0.1', headers: passedHeaders = {} } = {}) {
+    const req = { method, url, socket: { remoteAddress }, headers: { host: '127.0.0.1', ...passedHeaders } }
+    const res = { status: undefined, body: undefined, hdr: undefined }
+    res.writeHead = (status, h) => { res.status = status; res.hdr = h }
+    res.end = (body) => { res.body = JSON.parse(body) }
+    await handler(req, res)
+    return res
+  }
 }
 
-test('bridge serves GET roster on clean loopback; refuses writes (405) and unknown routes (404)', async () => {
+test('bridge is closed by default; enabling it requires remoteBridge: true plus a valid remoteBridgeToken', async () => {
+  for (const config of [{}, { remoteBridge: false, remoteBridgeToken: 'bridge-secret' }, { remoteBridge: true }, { remoteBridge: true, remoteBridgeToken: '' }, { remoteBridge: true, remoteBridgeToken: '   ' }, { remoteBridge: true, remoteBridgeToken: 42 }, { remoteBridge: 'yes', remoteBridgeToken: 'bridge-secret' }]) {
+    const { rt } = fakeRt(SAMPLE_STATE(), { config })
+    const res = await makeCaller(rt)({ headers: AUTH_HEADERS })
+    assert.equal(res.status, 403, `${JSON.stringify(config)} must fail closed`)
+    assert.equal(res.body.bots, undefined)
+  }
+})
+
+test('with opt-in + token every caller (loopback included) needs Bearer; writes, unknown routes, refresh and errors behave', async () => {
   const { rt } = fakeRt(SAMPLE_STATE())
-  const ok = await callHandler(rt, { url: '/dsbot-bridge/roster' })
+  const call = makeCaller(rt)
+  // Loopback is no longer credential-free.
+  assert.equal((await call()).status, 401)
+  assert.equal((await call({ headers: { authorization: 'Bearer wrong' } })).status, 401)
+  const ok = await call({ headers: AUTH_HEADERS })
   assert.equal(ok.status, 200)
   assert.equal(ok.body.bots.length, 2)
   assert.equal(ok.hdr['x-dsbot-bridge'], 'read-only')
-  const write = await callHandler(rt, { method: 'POST', url: '/dsbot-bridge/roster' })
-  assert.equal(write.status, 405)
-  const missing = await callHandler(rt, { url: '/dsbot-bridge/secret' })
-  assert.equal(missing.status, 404)
+  assert.equal((await call({ headers: { authorization: 'bearer bridge-secret' } })).status, 200) // RFC 9110 scheme is case-insensitive
+  // Non-loopback with the token is the one external channel.
+  assert.equal((await call({ remoteAddress: '192.168.1.5', headers: AUTH_HEADERS })).status, 200)
+  // Writes and unknown routes.
+  assert.equal((await call({ method: 'POST', headers: AUTH_HEADERS })).status, 405)
+  assert.equal((await call({ url: '/dsbot-bridge/secret', headers: AUTH_HEADERS })).status, 404)
+  // A non-Bearer Authorization header is a caller mistake (400), not a wrong token.
+  assert.equal((await call({ headers: { authorization: 'Basic Ym9ndXM=' } })).status, 400)
+  assert.equal((await call({ headers: { authorization: 'Token bridge-secret' } })).status, 400)
+  // Refresh runs before reading; failures answer 500 JSON without echoing internals.
+  let refreshed = 0
+  rt.refresh = async () => { refreshed += 1 }
+  assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
+  assert.equal(refreshed, 1)
+  rt.refresh = async () => { throw new Error('disk busy') }
+  const failed = await call({ headers: AUTH_HEADERS })
+  assert.equal(failed.status, 500)
+  assert.equal(failed.body.error, 'internal')
+  const { rt: failRt } = fakeRt(SAMPLE_STATE(), { failRoster: true })
+  const broken = await makeCaller(failRt)({ headers: AUTH_HEADERS })
+  assert.equal(broken.status, 500)
+  assert.equal(JSON.stringify(broken.body).includes('hiccup'), false)
 })
 
-test('relay markers and foreign Host break the credential-free loopback pass (review safety ③, round 2: anchored isLoopbackHost)', async () => {
+test('credential-looking query parameters are rejected case-insensitively (400, nothing leaked)', async () => {
   const { rt } = fakeRt(SAMPLE_STATE())
+  const call = makeCaller(rt)
+  for (const name of ['token', 'TOKEN', 'Token', 'access_token', 'api_key', 'apiKey', 'apikey', 'auth', 'bearer', 'key']) {
+    const res = await call({ url: `/dsbot-bridge/roster?${name}=bridge-secret`, headers: AUTH_HEADERS })
+    assert.equal(res.status, 400, `query param ${name}`)
+    assert.equal(res.body.error, 'token-in-query')
+    assert.equal(res.body.bots, undefined)
+  }
+  // A non-secret query parameter is fine.
+  assert.equal((await call({ url: '/dsbot-bridge/roster?sinceRevision=', headers: AUTH_HEADERS })).status, 200)
+})
+
+test('loopback relays, proxy headers and cross-origin are refused even with a valid token; non-loopback Bearer passes', async () => {
+  const { rt } = fakeRt(SAMPLE_STATE())
+  const call = makeCaller(rt)
+  assert.equal((await call({ headers: { ...AUTH_HEADERS, origin: 'https://evil.test' } })).status, 403)
   for (const markers of [
-    { origin: 'https://evil.test' },                 // DNS rebinding / cross-origin probe
-    { 'x-forwarded-for': '1.2.3.4' },                // local reverse proxy relay
+    { 'x-forwarded-for': '1.2.3.4' },
     { forwarded: 'for=1.2.3.4' },
     { 'x-real-ip': '1.2.3.4' },
-    { host: 'attacker.example' },                    // foreign Host header
-    { host: undefined },                             // missing Host header entirely
-    { host: 'localhost@other-host' },                // suffix smuggling (round 2)
+    { 'x-forwarded-host': 'evil.test' },
+    { 'x-forwarded-proto': 'https' },
+    { via: '1.1 nginx' },
+    { 'cf-connecting-ip': '1.2.3.4' },
+    { 'true-client-ip': '1.2.3.4' },
+    { host: 'attacker.example' },
+    { host: undefined },
+    { host: 'localhost@other-host' },
     { host: '127.0.0.1@other-host' },
     { host: '[::1]evil' },
     { host: '[::1]:bad' },
-    { host: 'localhost:65536' },                     // invalid port
+    { host: 'localhost:65536' },
   ]) {
-    const headers = { host: '127.0.0.1', ...markers }
-    const res = await callHandler(rt, { headers })
+    const res = await call({ headers: { ...AUTH_HEADERS, ...markers } })
     assert.equal(res.status, 403, `expected 403 for ${JSON.stringify(markers)}`)
   }
-  // 干净回环（含端口/本机名/IPv6 带端口）放行
-  assert.equal((await callHandler(rt, { headers: { host: '127.0.0.1:1933' } })).status, 200)
-  assert.equal((await callHandler(rt, { headers: { host: 'localhost' } })).status, 200)
-  assert.equal((await callHandler(rt, { headers: { host: '[::1]:1933' } })).status, 200)
+  // 干净回环（含端口/本机名/IPv6 带端口）带 Bearer 放行
+  assert.equal((await call({ headers: { ...AUTH_HEADERS, host: '127.0.0.1:1933' } })).status, 200)
+  assert.equal((await call({ headers: { ...AUTH_HEADERS, host: 'localhost' } })).status, 200)
+  assert.equal((await call({ headers: { ...AUTH_HEADERS, host: '[::1]:1933' } })).status, 200)
+  // A real LAN client (non-loopback peer) with the token is allowed even behind its own Host/proxy headers.
+  assert.equal((await call({ remoteAddress: '192.168.1.5', headers: { ...AUTH_HEADERS, host: 'dsbot.lan:1933', 'x-forwarded-for': '192.168.1.9' } })).status, 200)
 })
 
-test('a configured remoteBridgeToken screens even loopback and only accepts Bearer (review safety ①②)', async () => {
-  const { rt } = fakeRt(SAMPLE_STATE(), { config: { remoteBridgeToken: 'bridge-secret' } })
-  // 配置了 token：回环也必须带凭据
-  const bare = await callHandler(rt, {})
-  assert.equal(bare.status, 401)
-  // Query token 明确拒绝（不入代理日志）
-  const inQuery = await callHandler(rt, { url: '/dsbot-bridge/roster?token=bridge-secret' })
-  assert.equal(inQuery.status, 400)
-  // Bearer 正确/错误（大小写不敏感前缀，RFC 9110）
-  const good = await callHandler(rt, { headers: { authorization: 'Bearer bridge-secret' } })
-  assert.equal(good.status, 200)
-  const lower = await callHandler(rt, { headers: { authorization: 'bearer bridge-secret' } })
-  assert.equal(lower.status, 200)
-  const bad = await callHandler(rt, { headers: { authorization: 'Bearer wrong' } })
-  assert.equal(bad.status, 401)
-  // 浏览器 Origin 即使带正确 token 也拒绝（跨站页面不得触达本机 API）
-  const crossOrigin = await callHandler(rt, { headers: { authorization: 'Bearer bridge-secret', origin: 'https://evil.test' } })
-  assert.equal(crossOrigin.status, 403)
-  // 非回环 + Bearer 正确 → 放行（token 是唯一的外部通道）
-  const lan = await callHandler(rt, { remoteAddress: '192.168.1.5', headers: { authorization: 'Bearer bridge-secret' } })
-  assert.equal(lan.status, 200)
-  // 未配置 token 时带 Bearer → 明确报错
-  const { rt: rtNoToken } = fakeRt(SAMPLE_STATE())
-  const stray = await callHandler(rtNoToken, { headers: { authorization: 'Bearer whatever' } })
-  assert.equal(stray.status, 400)
-})
-
-test('remoteBridgeToken fails closed on empty-string and non-string values (review round 2)', async () => {
-  for (const badConfig of [{ remoteBridgeToken: '' }, { remoteBridgeToken: true }, { remoteBridgeToken: 42 }]) {
-    const { rt } = fakeRt(SAMPLE_STATE(), { config: badConfig })
-    const res = await callHandler(rt, {})
-    assert.equal(res.status, 401, `${JSON.stringify(badConfig)} must fail closed`)
+test('failed token attempts are rate-limited per source address (429 + Retry-After), and recover after the window', async () => {
+  const { rt } = fakeRt(SAMPLE_STATE())
+  let now = 1_000_000
+  const call = makeCaller(rt, { now: () => now })
+  for (let i = 0; i < 10; i += 1) {
+    const res = await call({ headers: { authorization: `Bearer wrong-${i}` } })
+    assert.equal(res.status, 401, `attempt ${i + 1}`)
   }
+  const limited = await call({ headers: AUTH_HEADERS })
+  assert.equal(limited.status, 429)
+  assert.equal(limited.body.error, 'auth-rate-limited')
+  assert.match(String(limited.hdr['retry-after']), /^\d+$/)
+  // Another source address is unaffected.
+  assert.equal((await call({ remoteAddress: '192.168.1.5', headers: AUTH_HEADERS })).status, 200)
+  // A missing token counts as a failed attempt too.
+  const other = '192.168.1.6'
+  for (let i = 0; i < 10; i += 1) assert.equal((await call({ remoteAddress: other })).status, 401)
+  assert.equal((await call({ remoteAddress: other, headers: AUTH_HEADERS })).status, 429)
+  // Sliding window expiry clears the limit.
+  now += 60_001
+  assert.equal((await call({ headers: AUTH_HEADERS })).status, 200)
 })
 
-test('the handler refreshes host state before reading the roster (review round 2,必修3)', async () => {
+test('malformed request URLs answer 400, including URL-parse failures and backslash-smuggled hosts', async () => {
   const { rt } = fakeRt(SAMPLE_STATE())
-  let refreshed = 0
-  rt.refresh = async () => { refreshed += 1 }
-  const res = await callHandler(rt, { url: '/dsbot-bridge/roster' })
-  assert.equal(res.status, 200)
-  assert.equal(refreshed, 1, 'roster reads must follow a state refresh')
-  // refresh 失败 → 500 JSON（不悬挂、不假成功）
-  rt.refresh = async () => { throw new Error('disk busy') }
-  const failed = await callHandler(rt, { url: '/dsbot-bridge/roster' })
-  assert.equal(failed.status, 500)
-  assert.equal(failed.body.error, 'internal')
-})
-
-test('malformed request URLs answer 400 (review round 2, 改进③)', async () => {
-  const { rt } = fakeRt(SAMPLE_STATE())
-  const absolute = await callHandler(rt, { url: 'http://evil.test/dsbot-bridge/roster' })
-  assert.equal(absolute.status, 400)
-  const weird = await callHandler(rt, { url: '/dsbot-bridge/roster%' })
+  const call = makeCaller(rt)
+  assert.equal((await call({ url: 'http://evil.test/dsbot-bridge/roster', headers: AUTH_HEADERS })).status, 400)
+  assert.equal((await call({ url: '//evil.test/dsbot-bridge/roster', headers: AUTH_HEADERS })).status, 400)
+  // `new URL('/\\', base)` throws → the catch branch answers 400.
+  assert.equal((await call({ url: '/\\', headers: AUTH_HEADERS })).status, 400)
+  // `new URL('/\\evil.test/dsbot-bridge/roster', base)` would parse a foreign host; the
+  // origin check answers 400 instead of serving the route.
+  assert.equal((await call({ url: '/\\evil.test/dsbot-bridge/roster', headers: AUTH_HEADERS })).status, 400)
+  const weird = await call({ url: '/dsbot-bridge/roster%', headers: AUTH_HEADERS })
   assert.notEqual(weird.status, 500, 'a decodable odd path is routed normally, never a 500')
 })
 
@@ -348,15 +556,18 @@ test('sinceRevision: absent/empty means full answer even at revision 0 (bug③)'
   const state = SAMPLE_STATE()
   state.revision = 0
   const { rt } = fakeRt(state)
-  const full = await callHandler(rt, { url: '/dsbot-bridge/roster' })
+  const call = makeCaller(rt)
+  const full = await call({ headers: AUTH_HEADERS })
   assert.equal(full.body.unchanged, undefined)
   assert.ok(Array.isArray(full.body.bots))
-  const emptyParam = await callHandler(rt, { url: '/dsbot-bridge/roster?sinceRevision=' })
+  const emptyParam = await call({ url: '/dsbot-bridge/roster?sinceRevision=', headers: AUTH_HEADERS })
   assert.equal(emptyParam.body.unchanged, undefined)
-  const hit = await callHandler(rt, { url: `/dsbot-bridge/roster?sinceRevision=0&sinceFingerprint=${full.body.fingerprint}` })
+  const hit = await call({ url: `/dsbot-bridge/roster?sinceRevision=0&sinceFingerprint=${full.body.fingerprint}`, headers: AUTH_HEADERS })
   assert.equal(hit.body.unchanged, true)
+  assert.equal(hit.body.fingerprint, full.body.fingerprint)
+  assert.equal(hit.body.liveRevision, full.body.liveRevision)
   // A revision alone cannot prove unchanged: live fields can move before save.
-  const revisionOnly = await callHandler(rt, { url: '/dsbot-bridge/roster?sinceRevision=0' })
+  const revisionOnly = await call({ url: '/dsbot-bridge/roster?sinceRevision=0', headers: AUTH_HEADERS })
   assert.equal(revisionOnly.body.unchanged, undefined)
   assert.ok(Array.isArray(revisionOnly.body.bots))
 })
@@ -364,37 +575,130 @@ test('sinceRevision: absent/empty means full answer even at revision 0 (bug③)'
 test('sinceRevision + fingerprint detects live activity changes at the same revision', async () => {
   const state = SAMPLE_STATE()
   const { rt } = fakeRt(state)
-  const full = await callHandler(rt, { url: '/dsbot-bridge/roster' })
+  const call = makeCaller(rt)
+  const full = await call({ headers: AUTH_HEADERS })
   const fingerprint = full.body.fingerprint
-  const hit = await callHandler(rt, { url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${fingerprint}` })
+  const hit = await call({ url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${fingerprint}`, headers: AUTH_HEADERS })
   assert.equal(hit.body.unchanged, true)
   assert.equal(hit.body.fingerprint, fingerprint)
   state.activity.dev = 'searching'
-  const changed = await callHandler(rt, { url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${fingerprint}` })
+  const changed = await call({ url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${fingerprint}`, headers: AUTH_HEADERS })
   assert.equal(changed.body.unchanged, undefined)
   assert.notEqual(changed.body.fingerprint, fingerprint)
+  assert.ok(changed.body.liveRevision > full.body.liveRevision)
   assert.equal(changed.body.bots.find(bot => bot.id === 'dev').activity, 'searching')
+  // The new fingerprint/liveRevision are accepted on the next poll.
+  const hit2 = await call({ url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${changed.body.fingerprint}`, headers: AUTH_HEADERS })
+  assert.equal(hit2.body.unchanged, true)
 })
 
-test('roster build failure answers 500 JSON instead of hanging (review improvement ②)', async () => {
-  const { rt } = fakeRt(SAMPLE_STATE(), { failRoster: true })
-  const res = await callHandler(rt, {})
-  assert.equal(res.status, 500)
-  assert.equal(res.body.error, 'internal')
-  assert.equal(JSON.stringify(res.body).includes('hiccup'), false, 'internal error text is not echoed')
+test('fingerprint covers the virtualize representation and host build; unchanged never crosses representations', async () => {
+  const state = SAMPLE_STATE()
+  const { rt } = fakeRt(state)
+  const call = makeCaller(rt)
+  const bare = await call({ headers: AUTH_HEADERS })
+  assert.equal(bare.status, 200)
+  const f0 = bare.body.fingerprint
+  // Bare fingerprint reused on a virtualized request must not be reported unchanged.
+  const v38 = await call({ url: `/dsbot-bridge/roster?virtualize=38&sinceRevision=7&sinceFingerprint=${f0}`, headers: AUTH_HEADERS })
+  assert.equal(v38.body.unchanged, undefined)
+  assert.equal(v38.body.bots.find(b => b.id === 'dev').sessionId, 'zr~38~part-dev-1')
+  assert.notEqual(v38.body.fingerprint, f0)
+  // Same representation hits.
+  const v38hit = await call({ url: `/dsbot-bridge/roster?virtualize=38&sinceRevision=7&sinceFingerprint=${v38.body.fingerprint}`, headers: AUTH_HEADERS })
+  assert.equal(v38hit.body.unchanged, true)
+  // Different virtualize target is a different representation.
+  const v99 = await call({ url: `/dsbot-bridge/roster?virtualize=99&sinceRevision=7&sinceFingerprint=${v38.body.fingerprint}`, headers: AUTH_HEADERS })
+  assert.equal(v99.body.unchanged, undefined)
+  assert.notEqual(v99.body.fingerprint, v38.body.fingerprint)
+  assert.equal(v99.body.bots.find(b => b.id === 'dev').sessionId, 'zr~99~part-dev-1')
+  // Bare again with the virtualized fingerprint is a full answer, not unchanged.
+  const bareAgain = await call({ url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${v38.body.fingerprint}`, headers: AUTH_HEADERS })
+  assert.equal(bareAgain.body.unchanged, undefined)
+  // Host build changes invalidate the fingerprint even with the same revision.
+  const previousBuild = process.env.DS_BOT_APP_VERSION
+  try {
+    process.env.DS_BOT_APP_VERSION = 'build-1'
+    const built = await call({ url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${f0}`, headers: AUTH_HEADERS })
+    assert.equal(built.body.unchanged, undefined)
+    assert.equal(built.body.host.build, 'build-1')
+    assert.notEqual(built.body.fingerprint, f0)
+    process.env.DS_BOT_APP_VERSION = 'build-2'
+    const rebuilt = await call({ url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${built.body.fingerprint}`, headers: AUTH_HEADERS })
+    assert.equal(rebuilt.body.unchanged, undefined)
+    assert.equal(rebuilt.body.host.build, 'build-2')
+    assert.notEqual(rebuilt.body.fingerprint, built.body.fingerprint)
+    const builtHit = await call({ url: `/dsbot-bridge/roster?sinceRevision=7&sinceFingerprint=${rebuilt.body.fingerprint}`, headers: AUTH_HEADERS })
+    assert.equal(builtHit.body.unchanged, true)
+  } finally {
+    if (previousBuild === undefined) delete process.env.DS_BOT_APP_VERSION
+    else process.env.DS_BOT_APP_VERSION = previousBuild
+  }
 })
 
 test('bridge virtualize param wraps ids; bad param → 400', async () => {
   const { rt } = fakeRt(SAMPLE_STATE())
-  const wrapped = await callHandler(rt, { url: '/dsbot-bridge/state?virtualize=38' })
+  const call = makeCaller(rt)
+  const wrapped = await call({ url: '/dsbot-bridge/state?virtualize=38', headers: AUTH_HEADERS })
   assert.equal(wrapped.status, 200)
   assert.equal(wrapped.body.bots.find(b => b.id === 'dev').sessionId, 'zr~38~part-dev-1')
-  const bad = await callHandler(rt, { url: '/dsbot-bridge/state?virtualize=a~b' })
-  assert.equal(bad.status, 400)
+  for (const bad of ['a~b', '', ' 38 ', '38\u0000', 'a b']) {
+    const res = await call({ url: `/dsbot-bridge/state?virtualize=${encodeURIComponent(bad)}`, headers: AUTH_HEADERS })
+    assert.equal(res.status, 400, `virtualize=${JSON.stringify(bad)}`)
+  }
+  // A raw percent-encoded NUL decodes into the parameter and is rejected the same way.
+  assert.equal((await call({ url: '/dsbot-bridge/state?virtualize=38%00', headers: AUTH_HEADERS })).status, 400)
 })
 
-// 5. 安装门控与 zen-remote 声明
-test('install registers route + declaration; the remoteBridge=false switch gates both (review safety ④)', () => {
+test('createBridgeHandler + createTeamIdentity integrate end-to-end over a real HTTP server', async () => {
+  const state = SAMPLE_STATE()
+  const { rt } = fakeRt(state)
+  const server = createServer(createBridgeHandler(rt))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const base = `http://127.0.0.1:${port}`
+  try {
+    // Unauthenticated real request is refused.
+    assert.equal((await fetch(`${base}/dsbot-bridge/roster`)).status, 401)
+    const bareRes = await fetch(`${base}/dsbot-bridge/roster`, { headers: AUTH_HEADERS })
+    assert.equal(bareRes.status, 200)
+    const bare = await bareRes.json()
+    assert.ok(bare.bots.some(b => b.id === 'dev'))
+    const identity = createTeamIdentity()
+    identity.follow('38', bare)
+    assert.equal(identity.resolveBot('38', 'dev').sessionId, 'part-dev-1')
+    // A virtualized response can also be followed; identity stays bare and resolves both ways.
+    const virtRes = await fetch(`${base}/dsbot-bridge/roster?virtualize=38`, { headers: AUTH_HEADERS })
+    assert.equal(virtRes.status, 200)
+    const virt = await virtRes.json()
+    assert.equal(virt.bots.find(b => b.id === 'dev').sessionId, 'zr~38~part-dev-1')
+    const identity2 = createTeamIdentity()
+    identity2.follow('38', virt)
+    assert.equal(identity2.resolveBot('38', 'dev').sessionId, 'part-dev-1')
+    assert.equal(identity2.resolveBot('38', 'dev', { virtualize: true }).sessionId, 'zr~38~part-dev-1')
+    // Poll with the virtualized fingerprint: unchanged, then a live change at the same revision.
+    const hitRes = await fetch(`${base}/dsbot-bridge/roster?virtualize=38&sinceRevision=7&sinceFingerprint=${virt.fingerprint}`, { headers: AUTH_HEADERS })
+    const hit = await hitRes.json()
+    assert.equal(hit.unchanged, true)
+    assert.deepEqual(identity2.follow('38', hit), { changed: [], revision: 7 })
+    state.activity.dev = 'searching'
+    const movedRes = await fetch(`${base}/dsbot-bridge/roster?virtualize=38&sinceRevision=7&sinceFingerprint=${virt.fingerprint}`, { headers: AUTH_HEADERS })
+    const moved = await movedRes.json()
+    assert.equal(moved.unchanged, undefined)
+    assert.ok(moved.liveRevision > virt.liveRevision)
+    const diff = identity2.follow('38', moved)
+    assert.deepEqual(diff, { changed: [], revision: 7 })
+    assert.equal(identity2.resolveBot('38', 'dev', { virtualize: true }).sessionId, 'zr~38~part-dev-1')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 5. install gating and zen-remote declaration
+// ---------------------------------------------------------------------------
+
+test('install registers route + declaration only when explicitly enabled with a valid token; dispose semantics hold (review safety ④, CX67X)', () => {
   const on = fakeRt(SAMPLE_STATE())
   installRemoteBridge(on.rt)
   assert.equal(on.registered.webServer.length, 1)
@@ -402,25 +706,34 @@ test('install registers route + declaration; the remoteBridge=false switch gates
   assert.equal(on.registered.webServer[0].path, '/dsbot-bridge')
   assert.equal(on.registered.zenRemote.length, 1)
 
-  // Nit 回归（round 2）：正常注入路径——bridge(declaration) 恰好调用一次，
+  // Nit 回归（round 2 / CX67X）：正常注入路径——bridge(declaration) 恰好调用一次，
   // dispose 不在挂载瞬间被误触发，只在执行 sub.effect 返回的清理回调后触发。
   const disposals = []
   const bridgeCalls = []
+  const subEffects = []
   const sub = {
     zenRemote: { bridge: (d) => { bridgeCalls.push(d); return () => disposals.push('bridge') } },
     effect: (setup, label) => { const cleanup = setup(); subEffects.push({ cleanup, label }) },
   }
-  const subEffects = []
   on.registered.zenRemote[0](sub)
   assert.equal(bridgeCalls.length, 1, 'the declaration is registered exactly once at injection')
+  assert.deepEqual(bridgeCalls[0].routes.map(r => r.path), ['/dsbot-bridge/roster', '/dsbot-bridge/state'])
   assert.deepEqual(disposals, [], 'dispose must not fire while the bridge is mounted')
   subEffects[0].cleanup()
   assert.deepEqual(disposals, ['bridge'])
 
-  const off = fakeRt(SAMPLE_STATE(), { config: { remoteBridge: false } })
-  installRemoteBridge(off.rt)
-  assert.equal(off.registered.webServer.length, 0)
-  assert.equal(off.registered.zenRemote.length, 0)
+  // Default-off and fail-closed configs register neither a route nor a declaration.
+  for (const config of [{}, { remoteBridge: false }, { remoteBridge: true }, { remoteBridge: true, remoteBridgeToken: '' }, { remoteBridge: true, remoteBridgeToken: '   ' }, { remoteBridge: true, remoteBridgeToken: 42 }]) {
+    const off = fakeRt(SAMPLE_STATE(), { config })
+    installRemoteBridge(off.rt)
+    assert.equal(off.registered.webServer.length, 0, JSON.stringify(config))
+    assert.equal(off.registered.zenRemote.length, 0, JSON.stringify(config))
+  }
+  // Opt-in without a valid token is warned about (and stays unmounted).
+  const misconfigured = fakeRt(SAMPLE_STATE(), { config: { remoteBridge: true } })
+  installRemoteBridge(misconfigured.rt)
+  assert.equal(misconfigured.warned.length, 1)
+  assert.match(String(misconfigured.warned[0][0]), /remoteBridgeToken/)
 })
 
 test('zen-remote refusing the declaration must not break the host (fail-closed, warned)', () => {

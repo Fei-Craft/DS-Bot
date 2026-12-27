@@ -3,7 +3,8 @@
 //
 // What this module adds, and deliberately what it does not:
 //   GET /dsbot-bridge/roster   → a pruned, safety-filtered mirror of the team:
-//                                bots (stable id + current part session), rooms, revision.
+//                                bots (stable id + current part session), rooms, revision,
+//                                liveRevision (process-monotonic content epoch), fingerprint.
 //   GET /dsbot-bridge/state    → same shape (alias kept so the API surface is stable).
 //   ?virtualize=<serverId>     → server-side session-id virtualization: every session id in
 //                                the answer is wrapped as `zr~<serverId>~<id>` before it
@@ -11,46 +12,78 @@
 //                                `rewriteIds: true` deep scan cannot (ids present in the
 //                                answer but absent from the request and the client's known
 //                                list are left untouched by the bridge).
-//   ?sinceRevision=<n>&sinceFingerprint=<hash> → unchanged:true only when both
-//                                match the current roster; revision alone returns
-//                                the full snapshot (live fields may change first).
+//   ?sinceRevision=<n>&sinceFingerprint=<hash> → unchanged:true only when the revision, the
+//                                representation-level fingerprint (which covers the final
+//                                virtualized output, host version/build and virtualize target)
+//                                all match; revision alone returns the full snapshot.
 //   Anything else              → 405 (read-only; the bridge never accepts writes).
 //
-// Safety model:
+// Safety model (closed by default):
+//   * The bridge is opt-in: nothing is registered (no HTTP route, no zen-remote declaration)
+//     unless `config.remoteBridge === true` AND `config.remoteBridgeToken` is a non-empty,
+//     non-whitespace string. An enabled bridge without a valid token fails closed. There is
+//     no credential-free path: loopback callers must present the same Bearer token as remote
+//     callers (a same-machine reverse proxy, `ssh -L` tunnel, or any local process is not
+//     treated as proof of identity).
+//   * Every request is screened:
+//       - browser `Origin` is always refused; loopback requests that carry proxy forwarding
+//         headers or a foreign/missing Host are refused even with a token (call the bridge
+//         directly; a local relay is not trusted to present a loopback socket);
+//       - credentials in the URL query (token, api_key, apikey, access_token, auth, bearer,
+//         key — case-insensitive) are refused with 400 so credentials never land in proxy logs;
+//       - only `Authorization: Bearer <remoteBridgeToken>` is accepted (constant-time
+//         compare); a stray non-Bearer Authorization header is a 400;
+//       - failed/missing credentials are rate-limited per source address (10 failures per
+//         60s sliding window → 429 with Retry-After).
 //   * The roster is built from `state` + `rt.chatOf` + `rt.activityView()` directly — never
 //     from `view()`/`live()`, whose surfaces carry secrets, capability libraries, approvals,
 //     pairing state and request queues. The field list below is an allowlist.
-//   * Discovery answers carry the team's composition and current part sessions, which is
-//     exactly what a remote-bridge attacker wants — so the HTTP surface is closed by
-//     default and every request is screened:
-//       - loopback requests without an `Origin`/proxy/foreign-`Host` header (the shapes a
-//         browser-side DNS-rebinding or local reverse-proxy relay takes, per the host's
-//         DNS-rebinding guards in `src/host/api/auth.js`) may pass without a token;
-//       - anything else needs `Authorization: Bearer <remoteBridgeToken>` (constant-time
-//         compare); a token in the URL query is refused so credentials never land in
-//         proxy logs;
-//       - when the owner configures `remoteBridgeToken`, the credential is required even
-//         from loopback — configuring it means "screen everything".
 //   * The zen-remote Plugin Bridge declaration is cooperative and fail-closed: when
 //     dsh-zen-remote is not installed the `inject` never fires and nothing changes; when it
 //     is installed, `scope: 'server'` routes additionally require the host owner's explicit
 //     consent in the zen-remote settings (its own default-off switch).
 //   * String fields are length-capped and control-character-stripped before they leave
-//     (remote roster fields are data, never markup or instructions).
+//     (remote roster fields are data, never markup or instructions). Identifiers (bot id,
+//     room id, server id, session id) are validated strictly instead of being silently
+//     rewritten, so the producer never emits an entry its own consumer would reject.
 import { readFileSync } from 'node:fs'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { isLoopbackHost } from './api/auth.js'
 
 const BRIDGE_PATH = '/dsbot-bridge'
+const BRIDGE_ORIGIN = 'http://bridge.invalid'
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
 const PROTOCOL_VERSION = 1
 const MAX_STRING = 300
+const MAX_ID = 128
+const MAX_SERVER_ID = 128
+const AUTH_WINDOW_MS = 60_000
+const AUTH_FAILURE_LIMIT = 10
+const AUTH_CACHE_LIMIT = 1024
+// Mirrors api/auth.js QUERY_SECRET_RE: credential-looking query parameter names are refused.
+const QUERY_SECRET_RE = /^(?:token|api_key|apikey|access_token|auth|bearer|key)$/i
+const PROXY_HEADERS = [
+  'x-forwarded-for',
+  'forwarded',
+  'x-real-ip',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'via',
+  'cf-connecting-ip',
+  'true-client-ip',
+]
 const LOOPBACK_REMOTE = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
-const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip']
-
+const AVATAR_SHAPE = /^[a-z][\w-]{0,31}$/
 // control characters (labels, not logs) and other characters that only make sense
 // in a terminal.
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g
+const CONTROL_CHAR = new RegExp(CONTROL_CHARS.source)
+// Bare DSH session ids follow the same shape as session-follow.js addressOf().
+const SESSION_ID = /^[\w-]{1,128}$/
+// dsh-zen-remote 2.4+ virtual id shape, tightened: the server segment cannot carry
+// whitespace/tilde and the bare id must match the real DSH session id shape.
+const VIRTUAL_ID = /^zr~([^~\s]{1,128})~([\w-]{1,128})$/
+const VIRTUAL_PREFIX = /^zr~/
 
 function clean(value) {
   const text = String(value ?? '').replace(CONTROL_CHARS, '').trim()
@@ -62,6 +95,39 @@ const cleanOrDrop = (value) => {
   return text === '' ? undefined : text
 }
 
+// Non-cleaning validators shared by the producer (`rosterView`/`virtualizeRoster`) and the
+// consumer (`createTeamIdentity`). Invalid identifiers are rejected/filtered, never
+// silently trimmed or rewritten into a different namespace.
+function validServerId(value) {
+  return typeof value === 'string'
+    && value.length > 0
+    && value.length <= MAX_SERVER_ID
+    && value.trim() === value
+    && !/\s/.test(value)
+    && !value.includes('~')
+    && !CONTROL_CHAR.test(value)
+}
+
+function validId(value) {
+  return typeof value === 'string'
+    && value.length > 0
+    && value.length <= MAX_ID
+    && value === value.trim()
+    && !CONTROL_CHAR.test(value)
+}
+
+function isValidSessionId(value) {
+  return typeof value === 'string' && SESSION_ID.test(value)
+}
+
+export class RemoteIdentityError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.name = 'RemoteIdentityError'
+    this.code = code
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Roster: the read-only mirror. Allowlist fields only.
 // ---------------------------------------------------------------------------
@@ -69,6 +135,7 @@ const cleanOrDrop = (value) => {
 function botEntry(rt, bot, activityView, mainBotIds) {
   const partId = rt.chatOf(bot.id)
   const activity = activityView?.[bot.id]
+  const shape = cleanOrDrop(bot.avatar?.shape)
   // The stable identity is `bot.id`; `sessionId` is the bot's CURRENT conversation
   // part and changes on part switches — consumers must key on `id` and follow
   // `revision`. Main-bot membership lives in `state.mainBotIds` (see store.js),
@@ -80,7 +147,7 @@ function botEntry(rt, bot, activityView, mainBotIds) {
     ...(bot.model !== undefined || bot.appliedModel !== undefined
       ? { model: cleanOrDrop(bot.model ?? bot.appliedModel) }
       : {}),
-    ...(bot.avatar !== undefined ? { avatar: { shape: bot.avatar?.shape } } : {}),
+    ...(shape !== undefined && AVATAR_SHAPE.test(shape) ? { avatar: { shape } } : {}),
     sessionId: partId,
     ...(mainBotIds.includes(bot.id) || rt.isMain?.(bot.id) === true ? { main: true } : {}),
     ...(activity !== undefined ? { activity: cleanOrDrop(activity) } : {}),
@@ -91,23 +158,26 @@ function roomEntry(rt, room) {
   return {
     id: room.id,
     name: clean(room.name),
-    members: (room.members ?? []).filter(id => typeof id === 'string'),
+    members: (Array.isArray(room.members) ? room.members : []).filter(id => validId(id)),
     sessionId: rt.sessionOfRoom ? rt.sessionOfRoom(room) : undefined,
   }
 }
 
-// A stable content digest over every field a bridge consumer may cache or use as
-// identity. `state.revision` increments asynchronously at save time, while
-// sessionId/name/privacy/activity can change before that write; comparing this
-// digest together with the revision ensures `sinceRevision` never claims
-// `unchanged` for a different roster.
-function rosterFingerprint(roster) {
+// Content digest over the output representation the caller actually receives:
+// virtualized or bare sessionIds, host version/build, liveRevision, activity/name/model/
+// members and the virtualize target. Both `sinceRevision` and this digest must match before
+// the bridge answers `unchanged`, so a bare/virtualized switch or a host version/build
+// change cannot be mistaken for "nothing changed".
+function rosterFingerprint(roster, virtualize = null) {
   const canonical = {
-    protocolVersion: roster.protocolVersion,
-    revision: roster.revision,
+    protocolVersion: roster.protocolVersion ?? null,
+    revision: roster.revision ?? null,
+    liveRevision: roster.liveRevision ?? null,
+    virtualize: virtualize ?? null,
     workspaceId: roster.workspaceId ?? null,
-    mainBotIds: roster.mainBotIds,
-    bots: roster.bots.map(bot => ({
+    host: roster.host ?? null,
+    mainBotIds: roster.mainBotIds ?? [],
+    bots: (roster.bots ?? []).map(bot => ({
       id: bot.id,
       name: bot.name,
       role: bot.role ?? null,
@@ -117,14 +187,35 @@ function rosterFingerprint(roster) {
       main: bot.main === true,
       activity: bot.activity ?? null,
     })),
-    rooms: roster.rooms.map(room => ({
+    rooms: (roster.rooms ?? []).map(room => ({
       id: room.id,
       name: room.name,
-      members: room.members,
+      members: room.members ?? [],
       sessionId: room.sessionId ?? null,
     })),
   }
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex')
+}
+
+// Process-monotonic live epoch: `state.revision` only advances when the host saves, while
+// sessionId/activity/name/privacy can change before that write. The epoch advances whenever
+// the roster content digest changes and is seeded from the wall clock so a host restart does
+// not move it backwards. Consumers use it to order two snapshots that share a persisted
+// revision; the fingerprint alone cannot express "newer vs older".
+const liveStates = new WeakMap()
+let liveCounter = 0
+
+function nextLiveRevision() {
+  liveCounter = Math.max(liveCounter + 1, Date.now())
+  return liveCounter
+}
+
+function liveRevisionFor(rt, digest) {
+  const previous = liveStates.get(rt)
+  if (previous !== undefined && previous.digest === digest) return previous.liveRevision
+  const liveRevision = nextLiveRevision()
+  liveStates.set(rt, { digest, liveRevision })
+  return liveRevision
 }
 
 // The answer. `prune` keeps this honest: adding a field here is a reviewed decision, not a
@@ -132,90 +223,113 @@ function rosterFingerprint(roster) {
 export function rosterView(rt) {
   const state = rt.state ?? {}
   const activityView = typeof rt.activityView === 'function' ? rt.activityView() : {}
-  const mainBotIds = (state.mainBotIds ?? []).filter(id => typeof id === 'string')
+  const mainBotIds = (Array.isArray(state.mainBotIds) ? state.mainBotIds : []).filter(id => validId(id))
   const bots = Object.values(state.bots ?? {})
-    .filter(bot => bot && typeof bot.id === 'string' && bot.id !== '')
+    .filter(bot => bot && typeof bot === 'object' && validId(bot.id))
     .filter(bot => bot.private !== true) // private bots are not discoverable cross-machine
     .map(bot => botEntry(rt, bot, activityView, mainBotIds))
-    .filter(bot => typeof bot.sessionId === 'string' && bot.sessionId !== '')
+    // Producer/consumer consistency: entries whose sessionId the identity map would reject
+    // are never emitted (they would make the whole snapshot fail BAD_ROSTER).
+    .filter(bot => isValidSessionId(bot.sessionId))
   // Visibility consistency: ids left over from manual edits (deleted or private
   // bots) must not leak through mainBotIds or room membership either.
   const visibleIds = new Set(bots.map(bot => bot.id))
   const rooms = Object.values(state.rooms ?? {})
-    .filter(room => room && typeof room.id === 'string' && room.id !== '')
+    .filter(room => room && typeof room === 'object' && validId(room.id))
     .map(room => roomEntry(rt, room))
-    .filter(room => typeof room.sessionId === 'string' && room.sessionId !== '')
+    .filter(room => isValidSessionId(room.sessionId))
     .map(room => ({ ...room, members: room.members.filter(id => visibleIds.has(id)) }))
-  const roster = {
+  const workspaceId = cleanOrDrop(state.workspaceId)
+  const build = cleanOrDrop(process.env.DS_BOT_APP_VERSION)
+  const base = {
     protocolVersion: PROTOCOL_VERSION,
     revision: state.revision,
-    ...(state.workspaceId ? { workspaceId: state.workspaceId } : {}),
+    ...(workspaceId !== undefined ? { workspaceId } : {}),
     host: {
       app: 'ds-bot',
-      version: PKG.version,
-      ...(process.env.DS_BOT_APP_VERSION ? { build: cleanOrDrop(process.env.DS_BOT_APP_VERSION) } : {}),
+      version: clean(PKG.version),
+      ...(build !== undefined ? { build } : {}),
     },
     mainBotIds: mainBotIds.filter(id => visibleIds.has(id)),
     bots,
     rooms,
   }
-  return { ...roster, fingerprint: rosterFingerprint(roster) }
+  const digest = createHash('sha256').update(JSON.stringify(base)).digest('hex')
+  const liveRevision = liveRevisionFor(rt, digest)
+  const roster = {
+    protocolVersion: base.protocolVersion,
+    revision: base.revision,
+    liveRevision,
+    ...(base.workspaceId !== undefined ? { workspaceId: base.workspaceId } : {}),
+    host: base.host,
+    mainBotIds: base.mainBotIds,
+    bots: base.bots,
+    rooms: base.rooms,
+  }
+  return { ...roster, fingerprint: rosterFingerprint(roster, null) }
 }
 
 // ---------------------------------------------------------------------------
 // Server-side session-id virtualization (`?virtualize=<serverId>`)
 // ---------------------------------------------------------------------------
 
-const VIRTUAL_ID = /^zr~([^~]+)~(.*)$/ // dsh-zen-remote 2.4+ virtual id shape
-const VIRTUAL_PREFIX = /^zr~/
-
 export function virtualizeRoster(roster, serverId) {
-  const id = clean(serverId)
-  if (id === '' || id.includes('~')) {
-    throw new Error('virtualize server id must be a non-empty string without "~"')
+  if (!validServerId(serverId)) {
+    throw new RemoteIdentityError('BAD_SERVER', 'virtualize server id must be non-empty, without whitespace, control characters or "~", and at most 128 characters')
   }
   const wrap = value => {
-    if (typeof value !== 'string' || value === '') return value
+    if (typeof value !== 'string' || value === '') {
+      throw new RemoteIdentityError('BAD_ROSTER', 'roster entries need a non-empty string sessionId to virtualize')
+    }
     if (VIRTUAL_PREFIX.test(value)) {
       const match = VIRTUAL_ID.exec(value)
-      if (!match || match[1] !== id || match[2] === '') {
-        throw new Error(`session id "${value}" is virtualized for another server; use its own server id`)
+      if (!match || match[1] !== serverId) {
+        throw new RemoteIdentityError('BAD_ROSTER', `session id "${value}" is malformed or virtualized for another server; use its own server id`)
       }
       return value
     }
-    return `zr~${id}~${value}`
+    if (!isValidSessionId(value)) {
+      throw new RemoteIdentityError('BAD_ROSTER', `session id "${value}" is not a valid bare session id`)
+    }
+    return `zr~${serverId}~${value}`
   }
-  return {
-    ...roster,
-    bots: (roster.bots ?? []).map(bot => ({
-      ...bot,
-      sessionId: wrap(bot.sessionId),
-    })),
-    rooms: (roster.rooms ?? []).map(room => ({
-      ...room,
-      sessionId: wrap(room.sessionId),
-    })),
-  }
+  const bots = (roster.bots ?? []).map(bot => ({ ...bot, sessionId: wrap(bot.sessionId) }))
+  const rooms = (roster.rooms ?? []).map(room => ({ ...room, sessionId: wrap(room.sessionId) }))
+  const wrapped = { ...roster, bots, rooms }
+  // Recompute over the final (virtualized) representation; the fingerprint therefore covers
+  // the virtualize target and the host fields too.
+  return { ...wrapped, fingerprint: rosterFingerprint(wrapped, serverId) }
 }
 
 // The identity map stores bare session ids so a virtualized and a bare roster
 // of the same team produce the same state and diff. A `zr~` id must name the
 // server it was followed for; anything else is a malformed or cross-server id.
+// Bare ids must match the real DSH session id shape (no nested zr~, newline,
+// whitespace, tilde or control characters).
 function normalizeSessionId(serverId, value) {
   if (typeof value !== 'string' || value === '') {
     throw new RemoteIdentityError('BAD_ROSTER', 'roster entries must carry a non-empty sessionId')
   }
   if (VIRTUAL_PREFIX.test(value)) {
     const match = VIRTUAL_ID.exec(value)
-    if (!match || match[1] !== serverId || match[2] === '') {
+    if (!match || match[1] !== serverId) {
       throw new RemoteIdentityError('BAD_ROSTER', `sessionId "${value}" is not virtualized for server "${serverId}"`)
     }
     return match[2]
+  }
+  if (!isValidSessionId(value)) {
+    throw new RemoteIdentityError('BAD_ROSTER', `sessionId "${value}" is not a valid bare session id`)
   }
   return value
 }
 
 function virtualSessionId(serverId, sessionId, virtualize) {
+  if (!validServerId(serverId)) {
+    throw new RemoteIdentityError('BAD_SERVER', 'serverId must be non-empty, without whitespace, control characters or "~", and at most 128 characters')
+  }
+  if (!isValidSessionId(sessionId)) {
+    throw new RemoteIdentityError('BAD_ROSTER', `sessionId "${sessionId}" is not a valid bare session id`)
+  }
   return virtualize === true ? `zr~${serverId}~${sessionId}` : sessionId
 }
 
@@ -226,22 +340,14 @@ function virtualSessionId(serverId, sessionId, virtualize) {
 // message into an archived conversation part.
 // ---------------------------------------------------------------------------
 
-export class RemoteIdentityError extends Error {
-  constructor(code, message) {
-    super(message)
-    this.name = 'RemoteIdentityError'
-    this.code = code
-  }
-}
-
 export function createTeamIdentity() {
-  /** serverId → { revision, bots: Map<botId, {sessionId, name}>, rooms: Map<roomId, {sessionId, name}> } */
+  /** serverId → { revision, liveRevision, fingerprint, bots: Map, rooms: Map, stale, staleReason } */
   const teams = new Map()
 
   const snapshotOf = serverId => {
     let team = teams.get(serverId)
     if (team === undefined) {
-      team = { revision: -1, bots: new Map(), rooms: new Map() }
+      team = { revision: -1, liveRevision: undefined, fingerprint: undefined, bots: new Map(), rooms: new Map(), stale: false, staleReason: undefined }
       teams.set(serverId, team)
     }
     return team
@@ -253,8 +359,11 @@ export function createTeamIdentity() {
       if (!bot || typeof bot !== 'object' || Array.isArray(bot)) {
         throw new RemoteIdentityError('BAD_ROSTER', 'every bot entry must be an object')
       }
-      if (typeof bot.id !== 'string' || bot.id.trim() === '') {
-        throw new RemoteIdentityError('BAD_ROSTER', 'every bot entry needs a non-empty string id')
+      if (!validId(bot.id)) {
+        throw new RemoteIdentityError('BAD_ROSTER', 'every bot entry needs a valid non-empty string id')
+      }
+      if (typeof bot.name !== 'string') {
+        throw new RemoteIdentityError('BAD_ROSTER', `bot "${bot.id}" must carry a string name`)
       }
       if (bots.has(bot.id)) throw new RemoteIdentityError('BAD_ROSTER', `duplicate bot id "${bot.id}"`)
       bots.set(bot.id, { sessionId: normalizeSessionId(serverId, bot.sessionId), name: bot.name })
@@ -264,8 +373,11 @@ export function createTeamIdentity() {
       if (!room || typeof room !== 'object' || Array.isArray(room)) {
         throw new RemoteIdentityError('BAD_ROSTER', 'every room entry must be an object')
       }
-      if (typeof room.id !== 'string' || room.id.trim() === '') {
-        throw new RemoteIdentityError('BAD_ROSTER', 'every room entry needs a non-empty string id')
+      if (!validId(room.id)) {
+        throw new RemoteIdentityError('BAD_ROSTER', 'every room entry needs a valid non-empty string id')
+      }
+      if (typeof room.name !== 'string') {
+        throw new RemoteIdentityError('BAD_ROSTER', `room "${room.id}" must carry a string name`)
       }
       if (rooms.has(room.id)) throw new RemoteIdentityError('BAD_ROSTER', `duplicate room id "${room.id}"`)
       rooms.set(room.id, { sessionId: normalizeSessionId(serverId, room.sessionId), name: room.name })
@@ -282,61 +394,129 @@ export function createTeamIdentity() {
     return true
   }
 
+  const markStale = (team, reason) => {
+    team.stale = true
+    team.staleReason = reason
+  }
+
+  const resyncMessage = (serverId, team) => `team "${serverId}" is awaiting resynchronization (${team.staleReason ?? 'snapshot conflict'}); re-follow a newer full snapshot or call forget(${JSON.stringify(serverId)}) then re-discover`
+
+  const accept = (team, roster, next) => {
+    const changed = []
+    for (const [botId, entry] of next.bots) {
+      const known = team.bots.get(botId)
+      if (known === undefined || known.sessionId !== entry.sessionId || known.name !== entry.name) changed.push(botId)
+    }
+    for (const botId of team.bots.keys()) {
+      if (!next.bots.has(botId)) changed.push(botId)
+    }
+    team.bots = next.bots
+    team.rooms = next.rooms
+    team.revision = roster.revision
+    team.liveRevision = Number.isInteger(roster.liveRevision) ? roster.liveRevision : undefined
+    team.fingerprint = typeof roster.fingerprint === 'string' && roster.fingerprint !== '' ? roster.fingerprint : undefined
+    team.stale = false
+    team.staleReason = undefined
+    return { changed, revision: roster.revision }
+  }
+
   return {
     /** Follow one roster answer. Returns the changed bot ids (part moves, renames, joins). */
-    follow(serverId, roster) {
-      if (typeof serverId !== 'string' || serverId === '') throw new RemoteIdentityError('BAD_SERVER', 'serverId is required')
+    follow(serverId, roster, options = {}) {
+      if (!validServerId(serverId)) {
+        throw new RemoteIdentityError('BAD_SERVER', 'serverId must be non-empty, without whitespace, control characters or "~", and at most 128 characters')
+      }
       if (!roster || typeof roster !== 'object' || !Number.isInteger(roster.revision) || roster.revision < 0) {
         throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry a non-negative integer revision')
       }
+      const allowRewind = options?.allowRewind === true
+      const rosterLive = Number.isInteger(roster.liveRevision) ? roster.liveRevision : undefined
+      const rosterFp = typeof roster.fingerprint === 'string' && roster.fingerprint !== '' ? roster.fingerprint : undefined
       // An `{ unchanged: true }` answer carries no members by shape — replaying it
-      // must match the followed revision and never fall through to the diff, whose
-      // removal sweep would wipe the map.
+      // must match both the followed revision AND the followed representation
+      // fingerprint (and live epoch when both sides carry one); never fall through to
+      // the diff, whose removal sweep would wipe the map.
       if (roster.unchanged === true) {
         const existing = teams.get(serverId)
         if (existing === undefined || existing.revision !== roster.revision) {
           throw new RemoteIdentityError('BAD_ROSTER', `unchanged answer claims revision ${roster.revision} but the followed team is at ${existing?.revision ?? 'nothing'}`)
+        }
+        if (existing.stale) throw new RemoteIdentityError('STALE', resyncMessage(serverId, existing))
+        if (rosterFp === undefined || existing.fingerprint === undefined || existing.fingerprint !== rosterFp) {
+          throw new RemoteIdentityError('BAD_ROSTER', `unchanged answer does not match the fingerprint of the followed snapshot for "${serverId}"; fetch a full roster and follow it`)
+        }
+        if (rosterLive !== undefined && existing.liveRevision !== undefined && rosterLive !== existing.liveRevision) {
+          throw new RemoteIdentityError('BAD_ROSTER', `unchanged answer claims liveRevision ${rosterLive} but the followed snapshot is at ${existing.liveRevision}; fetch a full roster and follow it`)
         }
         return { changed: [], revision: roster.revision }
       }
       if (!Array.isArray(roster.bots) || !Array.isArray(roster.rooms)) {
         throw new RemoteIdentityError('BAD_ROSTER', 'roster must carry bots and rooms arrays')
       }
-      // Validate every entry, id uniqueness and sessionId shape before touching
+      // Validate every entry, id uniqueness, name type and sessionId shape before touching
       // `teams`: an invalid answer must not leave a snapshot or wipe a member.
       const next = normalizeEntries(serverId, roster)
       const team = snapshotOf(serverId)
-      // An out-of-order answer (reconnect race, concurrent discovery) must never
-      // roll a bot's session id back to an archived part.
-      if (team.revision >= 0 && roster.revision < team.revision) {
-        throw new RemoteIdentityError('STALE', `roster revision ${roster.revision} is older than the followed ${team.revision}; forget(${JSON.stringify(serverId)}) and re-discover instead of rewinding`)
-      }
-      // A same-revision full snapshot is either the exact followed content
-      // (idempotent) or a conflict; never let an out-of-order snapshot overwrite
-      // a newer session id under the old revision.
-      if (team.revision === roster.revision) {
-        if (!sameMembers(team.bots, next.bots) || !sameMembers(team.rooms, next.rooms)) {
-          throw new RemoteIdentityError('BAD_ROSTER', `roster revision ${roster.revision} conflicts with the followed snapshot; re-discover after the host saves the next revision`)
+      if (team.revision >= 0) {
+        // A persisted revision rewind (remote reinstalled/reset/restored from an old
+        // backup) is never silently rewound: mark the cache as awaiting resync so
+        // resolveBot/resolveRoom stop handing out archived part ids, and name the
+        // recovery path explicitly.
+        if (roster.revision < team.revision) {
+          if (!allowRewind) {
+            markStale(team, `roster revision rewound from ${team.revision} to ${roster.revision}`)
+            throw new RemoteIdentityError('STALE', `roster revision ${roster.revision} is older than the followed ${team.revision}; the remote team was reset or restored from an older backup — call forget(${JSON.stringify(serverId)}) then re-discover, or pass { allowRewind: true } to accept the reset snapshot`)
+          }
+          return accept(team, roster, next)
         }
-        return { changed: [], revision: roster.revision }
+        if (roster.revision === team.revision) {
+          const identical = sameMembers(team.bots, next.bots) && sameMembers(team.rooms, next.rooms)
+          const advancesLive = rosterLive !== undefined && team.liveRevision !== undefined && rosterLive > team.liveRevision
+          if (identical) {
+            if (team.stale) {
+              // Still awaiting resync: an identical replay is not an update unless the
+              // host confirms it at a strictly newer live epoch.
+              if (!advancesLive) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+              return accept(team, roster, next)
+            }
+            if (rosterLive !== undefined && team.liveRevision !== undefined && rosterLive < team.liveRevision) {
+              // Out-of-order replay of an older snapshot with identical content: keep the
+              // followed live epoch/fingerprint, never move them backwards.
+              return { changed: [], revision: roster.revision }
+            }
+            // Idempotent confirmation of the same content; adopt the new representation
+            // fingerprint / live epoch (bare ↔ virtualized, or a fresh live epoch).
+            if (rosterLive !== undefined) team.liveRevision = rosterLive
+            if (rosterFp !== undefined) team.fingerprint = rosterFp
+            return { changed: [], revision: roster.revision }
+          }
+          // Same persisted revision, different content. The host can change live fields
+          // before its async save bumps state.revision; liveRevision orders those.
+          if (team.stale) {
+            if (advancesLive) return accept(team, roster, next)
+            throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
+          }
+          if (rosterLive !== undefined && team.liveRevision !== undefined) {
+            if (rosterLive > team.liveRevision) return accept(team, roster, next)
+            if (rosterLive < team.liveRevision) {
+              throw new RemoteIdentityError('STALE', `roster liveRevision ${rosterLive} is older than the followed ${team.liveRevision} at revision ${roster.revision}; the snapshot is out of order — re-read the roster and follow the newest snapshot`)
+            }
+          }
+          // Equal live epoch with different content, or no ordering info at all: a
+          // conflict. Mark for resync so resolve* cannot keep returning the old part.
+          markStale(team, `same-revision snapshot conflict at revision ${roster.revision}`)
+          throw new RemoteIdentityError('BAD_ROSTER', `roster revision ${roster.revision} conflicts with the followed snapshot; re-follow a newer snapshot or call forget(${JSON.stringify(serverId)}) then re-discover`)
+        }
+        // roster.revision > team.revision: a newer persisted snapshot — accept (and clear
+        // any stale marker from a previous conflict/rewind).
       }
-      const changed = []
-      for (const [botId, entry] of next.bots) {
-        const known = team.bots.get(botId)
-        if (known === undefined || known.sessionId !== entry.sessionId || known.name !== entry.name) changed.push(botId)
-      }
-      for (const botId of team.bots.keys()) {
-        if (!next.bots.has(botId)) changed.push(botId)
-      }
-      team.bots = next.bots
-      team.rooms = next.rooms
-      team.revision = roster.revision
-      return { changed, revision: roster.revision }
+      return accept(team, roster, next)
     },
 
     /** Resolve a bot's current part session. Throws instead of guessing. */
     resolveBot(serverId, botId, { expectRevision, virtualize } = {}) {
       const team = teams.get(serverId)
+      if (team !== undefined && team.stale) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
       const known = team?.bots.get(botId)
       if (team === undefined || known === undefined) {
         throw new RemoteIdentityError('UNKNOWN_BOT', `bot "${botId}" is not in the followed roster of "${serverId}" — re-run discovery instead of guessing`)
@@ -349,6 +529,7 @@ export function createTeamIdentity() {
 
     resolveRoom(serverId, roomId, { expectRevision, virtualize } = {}) {
       const team = teams.get(serverId)
+      if (team !== undefined && team.stale) throw new RemoteIdentityError('STALE', resyncMessage(serverId, team))
       const known = team?.rooms.get(roomId)
       if (team === undefined || known === undefined) {
         throw new RemoteIdentityError('UNKNOWN_ROOM', `room "${roomId}" is not in the followed roster of "${serverId}"`)
@@ -363,6 +544,10 @@ export function createTeamIdentity() {
       return teams.get(serverId)?.revision ?? -1
     },
 
+    liveRevision(serverId) {
+      return teams.get(serverId)?.liveRevision ?? -1
+    },
+
     forget(serverId) {
       teams.delete(serverId)
     },
@@ -370,7 +555,7 @@ export function createTeamIdentity() {
 }
 
 // ---------------------------------------------------------------------------
-// HTTP surface (GET-only, screened loopback or Bearer token)
+// HTTP surface (GET-only, opt-in, Bearer token required for every caller)
 // ---------------------------------------------------------------------------
 
 function writeJson(res, status, body, extraHeaders = {}) {
@@ -395,57 +580,96 @@ function tokenMatches(presented, expected) {
 
 const loopbackHostHeader = (host) => typeof host === 'string' && isLoopbackHost(host)
 
-function screenRequest(req, url, cfg) {
-  /** undefined = pass; otherwise { status, body } */
-  const headers = req.headers ?? {}
-  // `!= null` (not truthiness) decides whether token auth is ON: an empty-string or
-  // non-string value must fail closed, never degrade back to credential-free loopback.
-  const tokenConfigured = cfg?.remoteBridgeToken !== undefined && cfg?.remoteBridgeToken !== null
-  const token = tokenConfigured && typeof cfg.remoteBridgeToken === 'string' && cfg.remoteBridgeToken.trim() !== ''
-    ? cfg.remoteBridgeToken.trim()
-    : null
-  const remoteAddress = String(req.socket?.remoteAddress ?? '')
-  const loopbackPeer = LOOPBACK_REMOTE.has(remoteAddress)
-  // A browser relayed through DNS rebinding or a local reverse proxy shows up as
-  // loopback with one of these markers; none of them may ride a credential-free
-  // discovery request. A browser `Origin` header is refused in every mode — it is
-  // how a cross-site page reaches a same-machine API, with or without a token.
-  const relayMarkers = headers.origin !== undefined
-    || PROXY_HEADERS.some(name => headers[name] !== undefined)
-    || !loopbackHostHeader(headers.host)
-  if (url.searchParams.has('token')) {
-    return { status: 400, body: { error: 'token-in-query', message: 'Send the bridge token as `Authorization: Bearer <token>`; query tokens leak into proxy logs.' } }
+export function createBridgeHandler(rt, options = {}) {
+  const clock = typeof options.now === 'function' ? options.now : Date.now
+  // Per-source-address sliding-window failure tracker (mirrors api/auth.js
+  // AUTH_WINDOW_MS/AUTH_FAILURE_LIMIT). Kept per handler (the handler is mounted once).
+  const authAttempts = new Map()
+  const pruneAttempts = (now) => {
+    for (const [address, times] of authAttempts) {
+      const live = times.filter(at => now - at < AUTH_WINDOW_MS)
+      if (live.length === 0) authAttempts.delete(address)
+      else authAttempts.set(address, live)
+    }
   }
-  if (headers.origin !== undefined) {
-    return { status: 403, body: { error: 'cross-origin', message: 'The bridge refuses browser cross-origin requests; call it from the same machine or a paired client.' } }
+  const authRateLimited = (address, now) => {
+    const times = authAttempts.get(address)
+    if (!times || times.length < AUTH_FAILURE_LIMIT) return null
+    return Math.max(1, AUTH_WINDOW_MS - (now - (times[0] ?? now)))
   }
-  const authorization = typeof headers.authorization === 'string' ? headers.authorization.trim() : ''
-  const presented = /^Bearer\s+/i.test(authorization) ? authorization.replace(/^Bearer\s+/i, '').trim() : ''
-  if (tokenConfigured) {
-    // An owner-configured token screens every request, loopback included; an
-    // invalid configuration value fails closed instead of degrading to none.
-    if (token === null || !tokenMatches(presented, token)) {
+  const recordAuthFailure = (address, now) => {
+    pruneAttempts(now)
+    const times = authAttempts.get(address) ?? []
+    if (!authAttempts.has(address) && authAttempts.size >= AUTH_CACHE_LIMIT) {
+      authAttempts.delete(authAttempts.keys().next().value)
+    }
+    times.push(now)
+    authAttempts.set(address, times)
+  }
+
+  function screenRequest(req, url) {
+    /** undefined = pass; otherwise { status, body, headers? } */
+    const cfg = rt.config ?? {}
+    // Closed by default: the handler itself fails closed too (the route is only mounted
+    // when install() sees the same two conditions), so a direct call can never reach the
+    // roster without an explicit opt-in and a valid token.
+    if (cfg.remoteBridge !== true) {
+      return { status: 403, body: { error: 'disabled', message: 'The remote bridge is closed by default; set remoteBridge: true and remoteBridgeToken to enable it.' } }
+    }
+    const token = typeof cfg.remoteBridgeToken === 'string' && cfg.remoteBridgeToken.trim() !== '' ? cfg.remoteBridgeToken.trim() : null
+    if (token === null) {
+      return { status: 403, body: { error: 'misconfigured', message: 'remoteBridge is enabled but remoteBridgeToken is missing or invalid; the bridge fails closed.' } }
+    }
+    for (const name of url.searchParams.keys()) {
+      if (QUERY_SECRET_RE.test(name)) {
+        return { status: 400, body: { error: 'token-in-query', message: 'Send the bridge token as `Authorization: Bearer <token>`; query credentials leak into proxy logs.' } }
+      }
+    }
+    const headers = req.headers ?? {}
+    // A browser `Origin` header is refused in every mode — it is how a cross-site page
+    // reaches a same-machine API, with or without a token.
+    if (headers.origin !== undefined) {
+      return { status: 403, body: { error: 'cross-origin', message: 'The bridge refuses browser cross-origin requests; call it from the same machine or a paired client.' } }
+    }
+    const remoteAddress = String(req.socket?.remoteAddress ?? '')
+    const loopbackPeer = LOOPBACK_REMOTE.has(remoteAddress)
+    // A loopback socket is not identity: a browser relayed through DNS rebinding or a
+    // local reverse proxy shows up as loopback with one of these markers. Even with a
+    // token, such a relayed loopback request is refused — call the bridge directly.
+    const relayMarkers = PROXY_HEADERS.some(name => headers[name] !== undefined)
+      || !loopbackHostHeader(headers.host)
+    if (loopbackPeer && relayMarkers) {
+      return { status: 403, body: { error: 'proxied-loopback', message: 'A loopback request carrying a proxy forwarding header or foreign Host is refused; call the bridge directly with Authorization: Bearer <token>.' } }
+    }
+    const now = clock()
+    pruneAttempts(now)
+    const retryAfterMs = authRateLimited(remoteAddress, now)
+    if (retryAfterMs !== null) {
+      return {
+        status: 429,
+        headers: { 'retry-after': String(Math.ceil(retryAfterMs / 1000)) },
+        body: { error: 'auth-rate-limited', message: 'Too many failed authentication attempts; retry later.', retryAfterMs },
+      }
+    }
+    const authorization = typeof headers.authorization === 'string' ? headers.authorization.trim() : ''
+    // Any Authorization header that is not a Bearer credential is a caller mistake, not a
+    // wrong token. (Without a valid configured token the bridge already failed closed.)
+    if (authorization !== '' && !/^Bearer\s+/i.test(authorization)) {
+      return { status: 400, body: { error: 'bad-authorization', message: 'Use `Authorization: Bearer <token>`.' } }
+    }
+    const presented = authorization.replace(/^Bearer\s+/i, '').trim()
+    if (presented === '' || !tokenMatches(presented, token)) {
+      recordAuthFailure(remoteAddress, now)
       return { status: 401, body: { error: 'unauthorized', message: 'Missing or wrong Bearer token.' } }
     }
     return undefined
   }
-  if (!loopbackPeer || relayMarkers) {
-    return { status: 403, body: { error: 'forbidden', message: 'The bridge answers credential-free only for same-machine loopback clients; configure remoteBridgeToken for anything else.' } }
-  }
-  // Any Authorization header without a configured token is a configuration
-  // mistake on the caller's side — not just Bearer ones.
-  if (authorization !== '') {
-    return { status: 400, body: { error: 'token-without-config', message: 'No remoteBridgeToken is configured; drop the Authorization header.' } }
-  }
-  return undefined
-}
 
-export function createBridgeHandler(rt) {
   return async function bridgeHandler(req, res) {
     try {
-      // A malformed request URL (not starting with "/", control chars) is a client
-      // mistake, not a host failure: answer 400 instead of the generic 500. A
-      // leading "//" is a protocol-relative URL and rejected with the same brush.
+      // A malformed request URL (not starting with "/", control chars, protocol-relative or
+      // backslash-smuggled host) is a client mistake, not a host failure: answer 400 instead
+      // of the generic 500. A leading "//" is a protocol-relative URL and rejected up front.
       const rawUrl = String(req.url ?? '/')
       if (!rawUrl.startsWith('/') || rawUrl.startsWith('//')) {
         writeJson(res, 400, { error: 'bad-request', message: 'The bridge only answers same-origin paths.' })
@@ -453,9 +677,15 @@ export function createBridgeHandler(rt) {
       }
       let url
       try {
-        url = new URL(rawUrl, 'http://bridge.invalid')
+        url = new URL(rawUrl, BRIDGE_ORIGIN)
       } catch {
         writeJson(res, 400, { error: 'bad-request', message: 'Malformed request URL.' })
+        return
+      }
+      // `new URL` treats "/\evil.test/..." as protocol-relative; require that the parsed URL
+      // stayed on the fixed bridge origin (this also covers backslash-smuggled hosts).
+      if (url.origin !== BRIDGE_ORIGIN) {
+        writeJson(res, 400, { error: 'bad-request', message: 'The bridge only answers same-origin paths.' })
         return
       }
       if (!url.pathname.startsWith(`${BRIDGE_PATH}/`) && url.pathname !== BRIDGE_PATH) {
@@ -466,9 +696,9 @@ export function createBridgeHandler(rt) {
         writeJson(res, 405, { error: 'read-only', message: 'the bridge serves GET discovery only; writes are refused by design' }, { allow: 'GET' })
         return
       }
-      const screened = screenRequest(req, url, rt.config)
+      const screened = screenRequest(req, url)
       if (screened !== undefined) {
-        writeJson(res, screened.status, screened.body)
+        writeJson(res, screened.status, screened.body, screened.headers)
         return
       }
       const route = url.pathname.slice(BRIDGE_PATH.length).replace(/\/+$/, '')
@@ -492,16 +722,18 @@ export function createBridgeHandler(rt) {
       }
       // Only a present, non-empty parameter counts: `Number(null)`/`Number('')`
       // would both become 0 and collide with a fresh host's revision 0. The
-      // content fingerprint must match too: live fields (sessionId, privacy,
-      // activity) can change before `state.revision` is saved, so revision
-      // equality alone cannot prove `unchanged`.
+      // representation-level fingerprint must match too: live fields (sessionId,
+      // privacy, activity), host version/build and the virtualize target are covered,
+      // so revision equality alone cannot prove `unchanged`.
       const rawSince = url.searchParams.get('sinceRevision')
       const sinceRevision = rawSince !== null && rawSince.trim() !== '' ? Number(rawSince) : NaN
       const rawSinceFingerprint = url.searchParams.get('sinceFingerprint')
       const sinceFingerprint = rawSinceFingerprint !== null && rawSinceFingerprint.trim() !== '' ? rawSinceFingerprint.trim() : ''
       const unchanged = Number.isFinite(sinceRevision) && sinceRevision === roster.revision
         && sinceFingerprint !== '' && sinceFingerprint === roster.fingerprint
-      writeJson(res, 200, unchanged ? { unchanged: true, revision: roster.revision, fingerprint: roster.fingerprint } : roster)
+      writeJson(res, 200, unchanged
+        ? { unchanged: true, revision: roster.revision, liveRevision: roster.liveRevision, fingerprint: roster.fingerprint }
+        : roster)
     } catch (error) {
       // A host-state hiccup must answer as JSON, never as a hung or cut socket —
       // and never with a second write head once the answer already started.
@@ -551,9 +783,17 @@ function declareZenRemoteBridge(ctx, rt) {
 
 export function install(rt) {
   const { ctx } = rt
-  // One switch, checked once: with remoteBridge disabled the host neither
-  // registers the HTTP route nor declares the zen-remote bridge.
-  if (rt.config?.remoteBridge === false) return
+  const cfg = rt.config ?? {}
+  // One switch, checked once: the bridge is closed by default. With remoteBridge not
+  // explicitly true the host neither registers the HTTP route nor declares the
+  // zen-remote bridge. Enabling it requires a valid token; a missing/blank/non-string
+  // token fails closed (nothing is registered) instead of exposing a token-free route.
+  if (cfg.remoteBridge !== true) return
+  const token = typeof cfg.remoteBridgeToken === 'string' ? cfg.remoteBridgeToken.trim() : ''
+  if (token === '') {
+    rt.warn?.('ds-bot: remote bridge is enabled but remoteBridgeToken is missing or invalid; the bridge stays unmounted')
+    return
+  }
 
   const handler = createBridgeHandler(rt)
 
