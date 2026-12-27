@@ -294,13 +294,17 @@ test('managed update uses the previewed generation and disables navigation while
 test('a migration candidate permits a fresh installation or an explicitly confirmed move', async () => {
   const requests = []
   for (const move of [false, true]) {
+    let finishInstall
     const { draw } = mountPluginsPage({ actions: {
       pluginsPreview: async () => ({
         preview: { sourceCandidate: '/new', fingerprint: 'next', name: 'toolkit', schemaVersion: 1,
           components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [] },
         migrationCandidate: { sourceId: 'local-tools', generation: 2, packageId: 'toolkit' },
       }),
-      pluginsInstallManaged: async body => { requests.push(body); return { managed: [] } },
+      pluginsInstallManaged: body => {
+        requests.push(body)
+        return new Promise(resolve => { finishInstall = () => resolve({ managed: [] }) })
+      },
     } })
     const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
     draw()
@@ -313,7 +317,13 @@ test('a migration candidate permits a fresh installation or an explicitly confir
     ])
     assert.match(button('Move existing installation').props.className, /\bbt-q-submit\b/)
     assert.doesNotMatch(button('Install as separate copy').props.className, /\bbt-q-submit\b/)
-    await button(move ? 'Move existing installation' : 'Install as separate copy').props.onClick()
+    const pending = button(move ? 'Move existing installation' : 'Install as separate copy').props.onClick()
+    // While saving, only the clicked action displays Installing…; the other stays labeled and disabled.
+    const busyRows = findAll(draw(), n => n.props?.className?.split(' ').includes('bt-q-foot'))
+    assert.deepEqual(busyRows.map(row => findAll(row, n => n.type === 'button').map(textOf)),
+      move ? [['Installing…'], ['Install as separate copy']] : [['Move existing installation'], ['Installing…']])
+    finishInstall()
+    await pending
   }
   assert.deepEqual(requests, [
     { path: '/new', fingerprint: 'next' },

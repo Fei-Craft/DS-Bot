@@ -193,15 +193,14 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   }
 
   async function syncPublished(root, record) {
-    // The index is visible after rename. Keep both snapshots until both the index
-    // directory and its parent (for first-install directory creation) are durable.
+    // The index is visible after rename. Flush both the managed-plugins root and
+    // its parent (for first-install directory creation). Real I/O failures set
+    // durabilityPending so snapshots stay intact for repair; permanent platform
+    // no-ops (`syncDir() === false`) follow syncDir's best-effort file-flush contract.
     try {
-      const syncedRoot = await syncIndexDirectory(root)
+      await syncIndexDirectory(root)
       const parent = dirname(root)
-      const syncedParent = parent !== root ? await syncIndexDirectory(parent) : true
-      if (process.platform !== 'win32' && (syncedRoot === false || syncedParent === false)) {
-        return { ...record, durabilityPending: true }
-      }
+      if (parent !== root) await syncIndexDirectory(parent)
     } catch {
       return { ...record, durabilityPending: true }
     }
@@ -352,10 +351,9 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       await verify(root, record, signal)
     }
     if (records.length) {
-      const syncedRoot = await syncIndexDirectory(root)
+      await syncIndexDirectory(root)
       const parent = dirname(root)
-      const syncedParent = parent !== root ? await syncIndexDirectory(parent) : true
-      if (process.platform !== 'win32' && (syncedRoot === false || syncedParent === false)) return records
+      if (parent !== root) await syncIndexDirectory(parent)
     }
     await cleanSnapshots(root, records)
     return records

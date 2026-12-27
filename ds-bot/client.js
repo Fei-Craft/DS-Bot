@@ -101599,12 +101599,14 @@ function managedConflictText(conflict) {
       return conflict.owner ? t("This name is used by plugin {plugin}.", { plugin: conflict.owner }) : t("This name is used by another plugin.");
   }
 }
-function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2, Row: Row4 }) {
+function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, Section: Section2, Row: Row4 }) {
   const { preview, error, managedSource, migrationCandidate } = result;
   const back = () => {
     if (!busy) onBack();
   };
   const field = (label, value) => (0, import_react99.createElement)(Row4, { label }, (0, import_react99.createElement)("code", { className: "bt-plg-code" }, value));
+  const migrateBusy = busy && busyMode !== "separate";
+  const separateBusy = busy && (!migrationCandidate || busyMode === "separate");
   return (0, import_react99.createElement)(
     Subview3,
     {
@@ -101643,18 +101645,19 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section: Section2
         key: "migrate",
         actions: [{
           variant: "primary",
-          busy,
+          busy: migrateBusy,
+          disabled: busy && !migrateBusy,
           onClick: () => onInstall(true),
-          label: busy ? t("Installing…") : t("Move existing installation")
+          label: migrateBusy ? t("Installing…") : t("Move existing installation")
         }]
       }),
       onInstall && preview.components.length > 0 && (0, import_react99.createElement)(DeepViewActions, {
         key: "install",
         start: t("Installation grants no permissions and runs no code."),
         actions: [{
-          ...migrationCandidate ? { disabled: busy } : { variant: "primary", busy },
+          ...migrationCandidate ? { busy: separateBusy, disabled: busy && !separateBusy } : { variant: "primary", busy },
           onClick: () => onInstall(false),
-          label: busy && !migrationCandidate ? t("Installing…") : managedSource ? t("Confirm update or repair") : migrationCandidate ? t("Install as separate copy") : t("Confirm installation")
+          label: separateBusy ? t("Installing…") : managedSource ? t("Confirm update or repair") : migrationCandidate ? t("Install as separate copy") : t("Confirm installation")
         }]
       })
     ]
@@ -101692,6 +101695,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     folderPick: actions.folderPick
   }), [actions.folders, actions.folderList, actions.folderPick]);
   const [result, setResult] = (0, import_react99.useState)(null);
+  const [installMode, setInstallMode] = (0, import_react99.useState)(null);
   const installAttempt = (0, import_react99.useRef)(null);
   (0, import_react99.useEffect)(() => () => {
     installAttempt.current = null;
@@ -101710,6 +101714,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
   if (result) return (0, import_react99.createElement)(LocalPluginPreview, {
     result,
     busy,
+    busyMode: busy ? installMode : null,
     Section: Section2,
     Row: Row4,
     onBack: () => {
@@ -101722,6 +101727,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
       const source = migrate ? result.migrationCandidate : result.managedSource;
       const attempt = {};
       installAttempt.current = attempt;
+      setInstallMode(migrate ? "migrate" : "separate");
       const isCurrent = () => installAttempt.current === attempt;
       try {
         await onInstallManaged({
@@ -101733,7 +101739,10 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
       } catch (error) {
         setResult((current2) => current2 === result ? showError(error) : current2);
       } finally {
-        if (isCurrent()) installAttempt.current = null;
+        if (isCurrent()) {
+          installAttempt.current = null;
+          setInstallMode(null);
+        }
       }
     } : null
   });
