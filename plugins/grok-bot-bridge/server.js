@@ -3,7 +3,7 @@
 // stdout is JSON-RPC only; every log line goes to stderr, secret-redacted.
 import { loadConfig, redact } from './lib/config.js'
 import { createLedger } from './lib/ledger.js'
-import { createBridge, migrateOwnerScope } from './lib/server-core.js'
+import { createBridge, migrateOwnerScope, ownerScopeOf } from './lib/server-core.js'
 import { serveStdio } from './lib/mcp-stdio.js'
 
 const SERVER_INFO = { name: 'grok-bot-bridge-mcp', version: '0.1.0' }
@@ -60,6 +60,15 @@ async function main() {
   }
   for (const warning of config.warnings ?? []) log(`config warning: ${warning}`)
   for (const problem of config.problems) log(`config problem: ${problem}`)
+
+  let unregisterServer = null
+  if (!stateDirError && config.stateDirConfigured) {
+    try {
+      unregisterServer = await ledger.registerServer({ ownerScope: ownerScopeOf(config) })
+    } catch (error) {
+      log(`failed to register active server marker: ${error?.message ?? String(error)}`)
+    }
+  }
 
   const bridge = createBridge({
     config,
@@ -143,7 +152,11 @@ async function main() {
 
   const stdio = serveStdio({ handleRequest })
   log(`server ready (stateDir: ${config.stateDir})`)
-  await stdio.done
+  try {
+    await stdio.done
+  } finally {
+    await unregisterServer?.()
+  }
   process.stdout.write('', () => process.exit(0))
 }
 

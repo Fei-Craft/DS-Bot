@@ -313,6 +313,180 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   const answersDir = join(stateDir, 'answers')
   const archiveDir = join(stateDir, 'archive')
   const requestsDir = join(stateDir, 'requests')
+  const serversDir = join(stateDir, '.servers')
+  const migrationLockDir = join(stateDir, '.migration.lock')
+
+  async function assertInitialized() {
+    const required = [
+      { name: 'state directory', dir: stateDir },
+      { name: 'jobs directory', dir: jobsDir },
+      { name: 'requests directory', dir: requestsDir },
+    ]
+    for (const item of required) {
+      let info
+      try {
+        info = await stat(item.dir)
+      } catch (error) {
+        if (error?.code === 'ENOENT') {
+          const err = new Error(
+            `existing initialized ledger not found at ${stateDir} (missing ${item.name}: ${item.dir}); pass the server's absolute state directory`,
+          )
+          err.code = 'ledger_not_initialized'
+          throw err
+        }
+        throw error
+      }
+      if (!info.isDirectory()) {
+        const err = new Error(
+          `existing initialized ledger not found at ${stateDir} (${item.dir} is not a directory); pass the server's absolute state directory`,
+        )
+        err.code = 'ledger_not_initialized'
+        throw err
+      }
+    }
+  }
+
+  async function isLockDirLive(lockDir) {
+    let entries
+    try {
+      entries = await readdir(lockDir)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false
+      throw error
+    }
+    const staleMs = lockOptions.staleMs ?? LOCK_STALE_MS
+    const now = Date.now()
+    for (const name of entries) {
+      const filePath = join(lockDir, name)
+      let info
+      try {
+        info = await stat(filePath)
+      } catch {
+        continue
+      }
+      let owner = null
+      try {
+        owner = JSON.parse(await readFile(filePath, 'utf8'))
+      } catch {
+        owner = null
+      }
+      if (owner && owner.host === LOCAL_HOST && Number.isInteger(owner.pid)) {
+        if (isPidAlive(owner.pid)) return true
+        continue
+      }
+      if (now - info.mtimeMs < staleMs) return true
+    }
+    return false
+  }
+
+  async function isMigrationLockLive() {
+    return isLockDirLive(migrationLockDir)
+  }
+
+  async function assertNoMigrationInProgress() {
+    if (await isMigrationLockLive()) {
+      const err = new Error('ownerScope migration is in progress on this state directory; retry after cutover completes')
+      err.code = 'migration_in_progress'
+      throw err
+    }
+  }
+
+  async function registerServer({ ownerScope = null } = {}) {
+    await mkdir(serversDir, { recursive: true, mode: 0o700 })
+    const markerPath = join(serversDir, `${process.pid}-${randomBytes(8).toString('hex')}.json`)
+    const payload = {
+      pid: process.pid,
+      host: LOCAL_HOST,
+      ownerScope: typeof ownerScope === 'string' && ownerScope !== '' ? ownerScope : null,
+      startedAt: Date.now(),
+    }
+    await writeTextAtomic(markerPath, `${JSON.stringify(payload, null, 2)}\n`)
+    let released = false
+    const cleanupSync = () => {
+      if (released) return
+      released = true
+      try { unlinkSync(markerPath) } catch { /* already removed */ }
+    }
+    process.once('exit', cleanupSync)
+    return async () => {
+      process.off('exit', cleanupSync)
+      if (released) return
+      released = true
+      await unlink(markerPath).catch(() => {})
+    }
+  }
+
+  async function findActiveServers({ matchingScope } = {}) {
+    let entries
+    try {
+      entries = await readdir(serversDir)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return []
+      throw error
+    }
+    const staleMs = lockOptions.staleMs ?? LOCK_STALE_MS
+    const active = []
+    for (const name of entries) {
+      if (!name.endsWith('.json')) continue
+      const markerPath = join(serversDir, name)
+      let record = null
+      try {
+        record = JSON.parse(await readFile(markerPath, 'utf8'))
+      } catch {
+        continue
+      }
+      if (!record || typeof record !== 'object') continue
+      if (record.host === LOCAL_HOST && Number.isInteger(record.pid)) {
+        if (!isPidAlive(record.pid)) {
+          await unlink(markerPath).catch(() => {})
+          continue
+        }
+      } else {
+        const info = await stat(markerPath).catch(() => null)
+        if (!info || Date.now() - info.mtimeMs >= staleMs) continue
+      }
+      if (typeof matchingScope === 'string' && matchingScope !== '') {
+        const scope = record.ownerScope
+        const matches = scope === null || (
+          typeof scope === 'string'
+          && scope.length === matchingScope.length
+          && timingSafeEqual(Buffer.from(scope, 'utf8'), Buffer.from(matchingScope, 'utf8'))
+        )
+        if (!matches) continue
+      }
+      active.push(record)
+    }
+    return active
+  }
+
+  async function waitForRequestLocksToDrain(timeoutMs) {
+    const deadline = Date.now() + timeoutMs
+    while (true) {
+      let entries = []
+      try {
+        entries = await readdir(requestsDir)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+      }
+      let anyLive = false
+      for (const name of entries) {
+        if (!name.endsWith('.lock')) continue
+        if (await isLockDirLive(join(requestsDir, name))) {
+          anyLive = true
+          break
+        }
+      }
+      if (!anyLive) return
+      if (Date.now() >= deadline) {
+        const err = new Error(
+          'in-flight delegation reservations did not drain before ownerScope migration; stop the old bridge server and retry',
+        )
+        err.code = 'migration_blocked_active_delegation'
+        throw err
+      }
+      await sleep(lockOptions.retryMs ?? LOCK_RETRY_MS)
+    }
+  }
 
   async function ensureDirs({ verifyPublication = false } = {}) {
     await mkdir(stateDir, { recursive: true, mode: 0o700 })
@@ -416,10 +590,13 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   // dedupe/conflict without posting.
   async function withRequestLock(requestId, fn) {
     assertRequestId(requestId)
+    await assertNoMigrationInProgress()
     return withDirLock(requestLockPath(requestId), async (lock) => {
+      await assertNoMigrationInProgress()
       const existing = await readRequestRaw(requestId)
       const saveRecord = async (record) => {
         lock.assertHeld()
+        await assertNoMigrationInProgress()
         const text = `${JSON.stringify(record, null, 2)}\n`
         const created = await writeTextExclusive(requestPath(requestId), text)
         if (created) return { created: true, record }
@@ -975,10 +1152,12 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
   }
 
   // Migrate persisted job and request records whose ownerScope matches
-  // `fromScope` to `toScope`, under each record's per-job / per-request lock.
-  // Records owned by other scopes, legacy unscoped records, and corrupt records
-  // are left untouched. Safe and idempotent to re-run.
-  async function migrateOwnerScope({ fromScope, toScope }) {
+  // `fromScope` to `toScope`, serialized under an exclusive state-dir migration
+  // lock plus each record's per-job / per-request lock. Refuses to run while an
+  // old-scope bridge server or in-flight delegation reservation is active,
+  // migrates requests before jobs, and verifies no `fromScope` records remain
+  // afterward so an active old writer can never strand a delegation.
+  async function migrateOwnerScope({ fromScope, toScope, drainWaitMs } = {}) {
     if (typeof fromScope !== 'string' || fromScope === '' || typeof toScope !== 'string' || toScope === '') {
       const error = new Error('migrateOwnerScope requires non-empty fromScope and toScope')
       error.code = 'invalid_args'
@@ -992,80 +1171,149 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       && timingSafeEqual(Buffer.from(value, 'utf8'), Buffer.from(fromScope, 'utf8'))
     )
 
-    let jobFiles = []
-    try {
-      jobFiles = await readdir(jobsDir)
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error
-    }
-    for (const file of jobFiles.sort()) {
-      if (!file.endsWith('.json')) continue
-      const jobId = file.slice(0, -5)
-      if (!isValidJobId(jobId)) continue
-      await withLock(jobId, async (lock) => {
-        const current = await readJobRaw(jobId)
-        if (current === null || current.corrupt === true || !matchesFrom(current.ownerScope)) {
-          summary.jobsSkipped += 1
-          return
-        }
-        const next = { ...current, ownerScope: toScope }
-        await writeJob(next, { lock, expectedRevision: current.revision ?? 0 })
-        summary.jobsMigrated += 1
-      })
-    }
+    return withDirLock(migrationLockDir, async (migrationLock) => {
+      const activeBefore = await findActiveServers({ matchingScope: fromScope })
+      if (activeBefore.length > 0) {
+        const pids = activeBefore.map((s) => s.pid).join(', ')
+        const err = new Error(
+          `cannot migrate ownerScope while an old-scope bridge server is still running on ${stateDir} (pid: ${pids}); stop the old server and drain in-flight delegations first`,
+        )
+        err.code = 'migration_blocked_active_server'
+        throw err
+      }
+      const drainBudget = typeof drainWaitMs === 'number' && drainWaitMs >= 0
+        ? drainWaitMs
+        : Math.min(lockOptions.waitMs ?? LOCK_WAIT_MS, 5_000)
+      await waitForRequestLocksToDrain(drainBudget)
+      migrationLock.assertHeld()
 
-    let requestFiles = []
-    try {
-      requestFiles = await readdir(requestsDir)
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error
-    }
-    for (const file of requestFiles.sort()) {
-      if (!file.endsWith('.json')) continue
-      const key = file.slice(0, -5)
-      if (!/^[0-9a-f]{64}$/.test(key)) continue
-      const reqFile = join(requestsDir, file)
-      const reqLock = join(requestsDir, `${key}.lock`)
-      await withDirLock(reqLock, async (lock) => {
-        let raw
-        try {
-          raw = await retryTransientFs(() => readFile(reqFile, 'utf8'))
-        } catch (error) {
-          if (error?.code === 'ENOENT') {
+      // Migrate request records first so any job already written before its
+      // request index is guaranteed to be seen in the job pass that follows.
+      let requestFiles = []
+      try {
+        requestFiles = await readdir(requestsDir)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+      }
+      for (const file of requestFiles.sort()) {
+        if (!file.endsWith('.json')) continue
+        const key = file.slice(0, -5)
+        if (!/^[0-9a-f]{64}$/.test(key)) continue
+        const reqFile = join(requestsDir, file)
+        const reqLock = join(requestsDir, `${key}.lock`)
+        await withDirLock(reqLock, async (lock) => {
+          migrationLock.assertHeld()
+          let raw
+          try {
+            raw = await retryTransientFs(() => readFile(reqFile, 'utf8'))
+          } catch (error) {
+            if (error?.code === 'ENOENT') {
+              summary.requestsSkipped += 1
+              return
+            }
+            throw error
+          }
+          let record
+          try {
+            record = JSON.parse(raw)
+          } catch {
             summary.requestsSkipped += 1
             return
           }
-          throw error
-        }
-        let record
-        try {
-          record = JSON.parse(raw)
-        } catch {
-          summary.requestsSkipped += 1
-          return
-        }
-        if (
-          !record
-          || typeof record !== 'object'
-          || !isValidRequestId(record.requestId)
-          || sha256hex(record.requestId) !== key
-          || !matchesFrom(record.ownerScope)
-        ) {
-          summary.requestsSkipped += 1
-          return
-        }
-        const next = { ...record, ownerScope: toScope }
-        lock.assertHeld()
-        await writeTextAtomic(reqFile, `${JSON.stringify(next, null, 2)}\n`)
-        summary.requestsMigrated += 1
-      }, { ...lockOptions, label: `request-migrate:${key}` })
-    }
+          if (
+            !record
+            || typeof record !== 'object'
+            || !isValidRequestId(record.requestId)
+            || sha256hex(record.requestId) !== key
+            || !matchesFrom(record.ownerScope)
+          ) {
+            summary.requestsSkipped += 1
+            return
+          }
+          const next = { ...record, ownerScope: toScope }
+          lock.assertHeld()
+          await writeTextAtomic(reqFile, `${JSON.stringify(next, null, 2)}\n`)
+          summary.requestsMigrated += 1
+        }, { ...lockOptions, label: `request-migrate:${key}` })
+      }
 
-    return summary
+      let jobFiles = []
+      try {
+        jobFiles = await readdir(jobsDir)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+      }
+      for (const file of jobFiles.sort()) {
+        if (!file.endsWith('.json')) continue
+        const jobId = file.slice(0, -5)
+        if (!isValidJobId(jobId)) continue
+        await withLock(jobId, async (lock) => {
+          migrationLock.assertHeld()
+          const current = await readJobRaw(jobId)
+          if (current === null || current.corrupt === true || !matchesFrom(current.ownerScope)) {
+            summary.jobsSkipped += 1
+            return
+          }
+          const next = { ...current, ownerScope: toScope }
+          await writeJob(next, { lock, expectedRevision: current.revision ?? 0 })
+          summary.jobsMigrated += 1
+        })
+      }
+
+      // Post-pass verification: fail closed if an old-scope server started or
+      // wrote new old-scope records concurrently during the migration window.
+      migrationLock.assertHeld()
+      const activeAfter = await findActiveServers({ matchingScope: fromScope })
+      if (activeAfter.length > 0) {
+        const pids = activeAfter.map((s) => s.pid).join(', ')
+        const err = new Error(
+          `old-scope bridge server became active during migration on ${stateDir} (pid: ${pids}); stop the old server and re-run migration`,
+        )
+        err.code = 'migration_blocked_active_server'
+        throw err
+      }
+      let remainingJobs = []
+      try { remainingJobs = await readdir(jobsDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+      for (const file of remainingJobs) {
+        if (!file.endsWith('.json')) continue
+        const jobId = file.slice(0, -5)
+        if (!isValidJobId(jobId)) continue
+        const current = await readJobRaw(jobId)
+        if (current !== null && current.corrupt !== true && matchesFrom(current.ownerScope)) {
+          const err = new Error(
+            `concurrent old-scope writer created job ${jobId} during migration on ${stateDir}; stop the old server and re-run migration`,
+          )
+          err.code = 'migration_concurrent_writer'
+          throw err
+        }
+      }
+      let remainingRequests = []
+      try { remainingRequests = await readdir(requestsDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+      for (const file of remainingRequests) {
+        if (!file.endsWith('.json')) continue
+        const key = file.slice(0, -5)
+        if (!/^[0-9a-f]{64}$/.test(key)) continue
+        let raw
+        try { raw = await retryTransientFs(() => readFile(join(requestsDir, file), 'utf8')) } catch { continue }
+        let record
+        try { record = JSON.parse(raw) } catch { continue }
+        if (record && typeof record === 'object' && isValidRequestId(record.requestId) && sha256hex(record.requestId) === key && matchesFrom(record.ownerScope)) {
+          const err = new Error(
+            `concurrent old-scope writer created request record ${record.requestId} during migration on ${stateDir}; stop the old server and re-run migration`,
+          )
+          err.code = 'migration_concurrent_writer'
+          throw err
+        }
+      }
+
+      return summary
+    }, { ...lockOptions, label: 'owner-migration' })
   }
 
   return {
     ensureDirs,
+    assertInitialized,
+    registerServer,
     createJob,
     discardUnpublishedJob,
     settleSubmission,

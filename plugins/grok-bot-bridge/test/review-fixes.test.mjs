@@ -2031,6 +2031,231 @@ test("explicit ownerScope migration adopts URL-scoped jobs/requests before URL r
   }
 });
 
+test("migrate-owner CLI fails closed on nonexistent or uninitialized state-dir without creating directories", async () => {
+  const scratch = mkStateDir();
+  try {
+    const url = "https://hooks.example.com/bot-missing/v1";
+    const env = buildServerEnv({ stateDir: scratch, extra: { DSH_SECRET_GROKBOT_WEBHOOK_URL: url } });
+
+    // 1. Relative path resolving to a nonexistent directory must fail, print resolved path, and create nothing.
+    const relMissing = "does-not-exist-ledger";
+    const resolvedMissing = path.resolve(scratch, relMissing);
+    const res1 = await runCli(
+      process.execPath,
+      [MIGRATE_OWNER_CLI, "--state-dir", relMissing, "--owner-id", "bot-rel"],
+      { env, cwd: scratch },
+    );
+    assert.equal(res1.code, 1, `expected failure for missing state-dir, got stdout=${res1.stdout}`);
+    assert.ok(res1.stderr.includes(resolvedMissing), `stderr must include resolved path ${resolvedMissing}; got: ${res1.stderr}`);
+    assert.equal(fs.existsSync(resolvedMissing), false, "CLI must not create a missing state directory");
+
+    // 2. Existing empty directory (no jobs/ or requests/) must fail without creating subdirectories.
+    const emptyDir = path.join(scratch, "empty-dir");
+    fs.mkdirSync(emptyDir);
+    const res2 = await runCli(
+      process.execPath,
+      [MIGRATE_OWNER_CLI, "--state-dir", emptyDir, "--owner-id", "bot-empty"],
+      { env },
+    );
+    assert.equal(res2.code, 1);
+    assert.ok(res2.stderr.includes(emptyDir), `stderr must include resolved path ${emptyDir}; got: ${res2.stderr}`);
+    assert.deepEqual(fs.readdirSync(emptyDir), [], "CLI must not initialize subdirectories in an uninitialized directory");
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("ownerScope migration blocks active old-scope server, in-flight delegations, and concurrent writers", async () => {
+  // 1. Running old-scope MCP server process blocks cli/migrate-owner.js; stopping it allows migration to succeed.
+  {
+    const fake = await startFakeWebhook();
+    const stateDir = mkStateDir();
+    const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
+    const child = spawn(process.execPath, [SERVER_ENTRY], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    const waitForReady = () => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`server not ready; stderr=${stderr}`)), 5000);
+      const check = () => {
+        if (stderr.includes("server ready")) {
+          clearTimeout(timer);
+          child.stderr.off("data", check);
+          resolve();
+        }
+      };
+      child.stderr.on("data", check);
+      check();
+    });
+    const waitForId = (id) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`missing reply ${id}; stdout=${stdout}`)), 5000);
+      const check = () => {
+        for (const line of stdout.split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (msg.id === id) {
+              clearTimeout(timer);
+              child.stdout.off("data", check);
+              resolve(msg);
+              return;
+            }
+          } catch { /* partial */ }
+        }
+      };
+      child.stdout.on("data", check);
+      check();
+    });
+    try {
+      await waitForReady();
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "mig-test", version: "1" } } })}\n`);
+      await waitForId(1);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "delegate", arguments: { requestId: "req-active-srv-01", target: "research", prompt: "before cutover" } } })}\n`);
+      await waitForId(2);
+
+      // While old server is still running, CLI must refuse to migrate.
+      const blocked = await runCli(
+        process.execPath,
+        [MIGRATE_OWNER_CLI, "--state-dir", stateDir, "--owner-id", "bot-cutover"],
+        { env },
+      );
+      assert.equal(blocked.code, 1, `migration must fail while old server runs; stdout=${blocked.stdout}`);
+      assert.match(blocked.stderr, /still running/i);
+
+      // Stop old server cleanly; migration now succeeds and adopts both job and request.
+      child.stdin.end();
+      const exitCode = await new Promise((resolve) => child.on("close", resolve));
+      assert.equal(exitCode, 0);
+
+      const migrated = await runCli(
+        process.execPath,
+        [MIGRATE_OWNER_CLI, "--state-dir", stateDir, "--owner-id", "bot-cutover"],
+        { env },
+      );
+      assert.equal(migrated.code, 0, migrated.stderr);
+      assert.deepEqual(JSON.parse(migrated.stdout.trim()), {
+        ok: true,
+        jobsMigrated: 1,
+        jobsSkipped: 0,
+        requestsMigrated: 1,
+        requestsSkipped: 0,
+      });
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await fake.close();
+      fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }
+
+  // 2. Active request reservation blocks migration; active migration lock blocks new delegate();
+  //    concurrent old-scope write detected by post-pass verification fails closed.
+  {
+    const stateDir = mkStateDir();
+    const ledger = createLedger({ stateDir, lockOptions: { retryMs: 15, waitMs: 250 } });
+    await ledger.ensureDirs();
+    try {
+      const fromScope = sha256hex("prod\0url\0https://hooks.example.com/old");
+      const toScope = sha256hex("prod\0owner\0bot-new");
+
+      // 2a. Held request lock blocks migrateOwnerScope when drain budget expires.
+      let releaseReqLock;
+      const reqLockEntered = new Promise((resolve) => {
+        void ledger.withRequestLock("req-inflight-drain-1", async () => {
+          resolve();
+          await new Promise((done) => { releaseReqLock = done; });
+        });
+      });
+      await reqLockEntered;
+      await assert.rejects(
+        () => ledger.migrateOwnerScope({ fromScope, toScope, drainWaitMs: 80 }),
+        { code: "migration_blocked_active_delegation" },
+      );
+      releaseReqLock();
+      await new Promise((r) => setTimeout(r, 40));
+
+      // 2b. While .migration.lock is live, delegate() fails with migration_in_progress and leaves no records.
+      const cfg = loadConfig({
+        DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/old",
+        DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-mig-barrier-01",
+        GROKBOT_BRIDGE_STATE_DIR: stateDir,
+      });
+      const bridge = createBridge({
+        config: cfg,
+        ledger,
+        fetchImpl: async () => new Response('{"success":true}', { status: 200 }),
+      });
+      await withDirLock(path.join(stateDir, ".migration.lock"), async () => {
+        await assert.rejects(
+          () => bridge.callTool("delegate", {
+            requestId: "req-blocked-by-mig-1",
+            target: "research",
+            prompt: "must not write during migration",
+          }),
+          { code: "migration_in_progress" },
+        );
+      });
+      assert.equal(await ledger.readRequestRaw("req-blocked-by-mig-1"), null);
+      assert.deepEqual(fs.readdirSync(path.join(stateDir, "jobs")).filter((n) => n.endsWith(".json")), []);
+
+      // 2c. If a concurrent old-scope writer somehow creates a new fromScope job after
+      //     jobsDir listing (simulated via a custom job appearing before post-pass), fail closed.
+      const existingJobId = "job_aaaa1111bbbb2222cccc3333dddd4444";
+      await ledger.createJob({
+        jobId: existingJobId,
+        target: "research",
+        prompt: "first job",
+        tokenHash: sha256hex("tok-first"),
+        deadlineAt: Date.now() + 60_000,
+        requestId: "req-existing-mig-01",
+        ownerScope: fromScope,
+      });
+      const sneakyJobId = "job_eeee5555ffff6666aaaa7777bbbb8888";
+      // Trigger directly via a concurrent writer writing a raw fromScope job file while
+      // existingJobId is briefly locked by another reader before migrateOwnerScope processes it.
+      let releaseHold;
+      const held = new Promise((resolve) => {
+        void withDirLock(path.join(stateDir, "jobs", `${existingJobId}.lock`), async () => {
+          resolve();
+          await new Promise((done) => { releaseHold = done; });
+        });
+      });
+      await held;
+      const migPromise = ledger.migrateOwnerScope({ fromScope, toScope, drainWaitMs: 50 });
+      // Wait for migrateOwnerScope to list jobsDir and block on existingJobId.lock, then drop sneakyJobId.json.
+      await new Promise((r) => setTimeout(r, 40));
+      fs.writeFileSync(
+        path.join(stateDir, "jobs", `${sneakyJobId}.json`),
+        `${JSON.stringify({
+          jobId: sneakyJobId,
+          target: "research",
+          promptPreview: "sneaky",
+          tokenHash: sha256hex("tok-sneaky"),
+          status: "waiting",
+          revision: 1,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          deadlineAt: Date.now() + 60_000,
+          ownerScope: fromScope,
+          lateAnswers: 0,
+          invalidAttempts: 0,
+          history: [],
+        }, null, 2)}\n`,
+        "utf8",
+      );
+      releaseHold();
+      await assert.rejects(migPromise, { code: "migration_concurrent_writer" });
+
+      // Re-running migration once the rogue writer is gone adopts the remaining job cleanly.
+      const clean = await ledger.migrateOwnerScope({ fromScope, toScope, drainWaitMs: 50 });
+      assert.equal(clean.jobsMigrated, 1);
+      assert.equal((await ledger.getJob(sneakyJobId)).ownerScope, toScope);
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }
+});
+
 test("mcp-stdio: handles >256 bytes leading whitespace without wedging and caps whitespace preamble at 64 KiB", async () => {
   const runCase = async (chunks) => {
     const input = new PassThrough();

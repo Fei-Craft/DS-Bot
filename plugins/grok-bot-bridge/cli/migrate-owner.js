@@ -52,10 +52,14 @@ async function main() {
   }
   if (parsed.help) {
     process.stdout.write(
-      'Usage: node cli/migrate-owner.js --state-dir <dir> --owner-id <id>\n'
+      'Usage: node cli/migrate-owner.js --state-dir <absolute-dir> --owner-id <id>\n'
       + 'Migrates job and request records matching the current webhook URL env\n'
       + '(DSH_SECRET_GROKBOT_WEBHOOK_URL or GROKBOT_BRIDGE_TEST_HARNESS_URL in test mode)\n'
-      + 'to the stable GROKBOT_BRIDGE_OWNER_ID scope before rotating the webhook URL.\n',
+      + 'to the stable GROKBOT_BRIDGE_OWNER_ID scope before rotating the webhook URL.\n'
+      + '\n'
+      + 'Prerequisites:\n'
+      + '  1. Stop the old bridge MCP server and wait for in-flight delegations to drain.\n'
+      + '  2. Pass the server\'s absolute state directory (must already be initialized).\n',
     )
     process.exit(0)
   }
@@ -70,7 +74,7 @@ async function main() {
       throw new Error(`${STATE_DIR_ENV} (or --state-dir) is required`)
     }
     const ledger = createLedger({ stateDir: config.stateDir, redact: (text) => redact(text, config) })
-    await ledger.ensureDirs()
+    await ledger.assertInitialized()
     const summary = await migrateOwnerScope({ config, ledger })
     process.stdout.write(`${JSON.stringify({ ok: true, ...summary })}\n`)
   } catch (error) {

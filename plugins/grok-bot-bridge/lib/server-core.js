@@ -323,17 +323,22 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl, own
       //   3. the filesystem mutex is never held across a 20s network call, so a
       //      crash mid-POST leaves no stale lock behind.
       await ledger.createJob({ jobId, target, prompt, tokenHash, deadlineAt, requestId, ownerScope: callerOwnerScope })
-      if (signal?.aborted) {
+      let saved
+      try {
+        if (signal?.aborted) {
+          throw toolError('cancelled', 'delegation cancelled before submission')
+        }
+        saved = await saveRecord({
+          requestId,
+          contentDigest: digest,
+          jobId,
+          ownerScope: callerOwnerScope,
+          createdAt: Date.now(),
+        })
+      } catch (error) {
         await ledger.discardUnpublishedJob?.(jobId).catch(() => {})
-        throw toolError('cancelled', 'delegation cancelled before submission')
+        throw error
       }
-      const saved = await saveRecord({
-        requestId,
-        contentDigest: digest,
-        jobId,
-        ownerScope: callerOwnerScope,
-        createdAt: Date.now(),
-      })
       if (saved && saved.created === false) {
         await ledger.discardUnpublishedJob?.(jobId).catch(() => {})
         if (saved.existing !== null) return resolveExisting(saved.existing)
