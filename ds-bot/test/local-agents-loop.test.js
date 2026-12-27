@@ -2,7 +2,7 @@
 // dispatch and its steering deliver to the fake ACP CLI, not stubs.
 import assert from 'node:assert/strict'
 import { request as httpRequest } from 'node:http'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -38,8 +38,25 @@ const TEAM_SCHEMAS = () => TEAM.map(name => ({
   parameters: { type: 'object', properties: {} },
 }))
 
+const trackedCwdDirs = new Set()
+const rmTempDir = (dir) => {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    trackedCwdDirs.delete(dir)
+  } catch {}
+}
+const mkTrackedCwdDir = (prefix = 'dsb-cwd-') => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  trackedCwdDirs.add(dir)
+  return dir
+}
+after(() => {
+  for (const dir of trackedCwdDirs) rmTempDir(dir)
+})
+
 function makeAdapter(ctx, records = {}, { args = [], ...deps } = {}) {
-  return new LocalAgentAdapter({
+  const ownedCwds = []
+  const adapter = new LocalAgentAdapter({
     rt: { warn: () => {}, ctx },
     customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [] }],
     findExecutable: path => path,
@@ -47,11 +64,28 @@ function makeAdapter(ctx, records = {}, { args = [], ...deps } = {}) {
     record: sessionId => records[sessionId],
     saveRecord: (sessionId, record) => { records[sessionId] = record },
     presetFor: () => 'workspace-write',
-    cwdFor: async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-')),
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    cwdFor: async () => {
+      const dir = mkTrackedCwdDir('dsb-cwd-')
+      ownedCwds.push(dir)
+      return dir
+    },
+    probeCwd: () => {
+      const dir = mkTrackedCwdDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: options => (options.tools ?? []).filter(tool => TEAM.includes(tool.name)),
     ...deps,
   })
+  const origDispose = adapter.dispose.bind(adapter)
+  adapter.dispose = async (...disposeArgs) => {
+    try {
+      return await origDispose(...disposeArgs)
+    } finally {
+      for (const dir of ownedCwds.splice(0)) rmTempDir(dir)
+    }
+  }
+  return adapter
 }
 
 async function boot({ approval, attachmentsHome } = {}) {

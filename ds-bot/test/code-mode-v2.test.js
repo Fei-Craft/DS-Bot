@@ -666,9 +666,29 @@ test('hot-switching between non-off code modes preserves active background scrip
 })
 
 test('run_code and wait_for_script yield foreground wait immediately on user steer and keep running in background', async (t) => {
+  const withTimeout = (promise, timeoutMs, message) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+    timer.unref?.()
+    promise.then(
+      value => { clearTimeout(timer); resolve(value) },
+      error => { clearTimeout(timer); reject(error) },
+    )
+  })
+  const waitForCondition = async (predicate, { timeoutMs = 10_000, intervalMs = 5, message = 'timed out waiting for condition' } = {}) => {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() >= deadline) throw new Error(message)
+      await new Promise(r => setTimeout(r, intervalMs))
+    }
+  }
+
   const bgNotices = []
+  const bgNoticeArrived = Promise.withResolvers()
   const { ctx, agent, executor, register, run } = await bootV2(t, { mode: 'hybrid', foregroundWaitMs: 60_000 }, {
-    onBackgroundComplete: payload => { bgNotices.push(payload) },
+    onBackgroundComplete: payload => {
+      bgNotices.push(payload)
+      bgNoticeArrived.resolve(payload)
+    },
   })
   let releaseSlow
   const slowStarted = Promise.withResolvers()
@@ -685,14 +705,14 @@ test('run_code and wait_for_script yield foreground wait immediately on user ste
 
   agent.inbox = { nextStep: [], nextTurn: [] }
 
-  const startedAt = Date.now()
   const runPromise = run([call('run_code', {
     code: 'const out = await tools.mcp.test.long_step({}); text(out)',
   }, 'steer-yield-1')])
 
-  await slowStarted.promise
+  await withTimeout(slowStarted.promise, 15_000, 'timed out waiting for slow tool to start')
 
   // Inject a user steer into next-step and emit the DSH inbox event.
+  const startedAt = Date.now()
   const steerMsg = { id: 'u-steer-1', role: 'user', content: [{ type: 'text', text: '先回答我个问题' }], source: { kind: 'user' } }
   agent.inbox.nextStep.push(steerMsg)
   ctx.emit('agent/inbox/inserted', { agent, message: steerMsg })
@@ -705,22 +725,34 @@ test('run_code and wait_for_script yield foreground wait immediately on user ste
   assert.ok(elapsedMs < 5_000, `expected immediate steer yield, took ${elapsedMs}ms`)
   assert.equal(executor.manager.hasRunning(agent.id), true, 'script must keep running in background')
 
-  // Clear the first steer and enter wait_for_script(action:'wait'), then steer again.
+  const trackedRun = executor.manager.runs.get(executor.manager.runKey(agent.id, 'steer-yield-1'))
+  assert.ok(trackedRun, 'expected tracked script run in manager')
+
+  // Clear the first steer and enter wait_for_script(action:'wait'), then steer again once waiting.
   agent.inbox.nextStep.length = 0
   const waitPromise = run([call('wait_for_script', { toolCallId: 'steer-yield-1', action: 'wait' }, 'steer-wait-1')], { log: { turn: 1, step: 2 } })
-  await new Promise(r => setTimeout(r, 20))
+  await waitForCondition(() => trackedRun.activeWaiters > 0, {
+    timeoutMs: 10_000,
+    message: 'timed out waiting for wait_for_script to enter foreground wait',
+  })
+  const waitSteerStartedAt = Date.now()
   const steerMsg2 = { id: 'u-steer-2', role: 'user', content: [{ type: 'text', text: '再等一下先看这里' }], source: { kind: 'user' } }
   agent.inbox.nextStep.push(steerMsg2)
   ctx.emit('agent/inbox/inserted', { agent, message: steerMsg2 })
 
   const waitYielded = await waitPromise
+  const waitElapsedMs = Date.now() - waitSteerStartedAt
   assert.equal(waitYielded.results[0].result.isError, false, textOf(waitYielded))
   assert.match(textOf(waitYielded), /"status":"running"/)
   assert.match(textOf(waitYielded), /"yieldedBy":"user_steer"/)
+  assert.ok(waitElapsedMs < 5_000, `expected immediate steer yield from wait_for_script, took ${waitElapsedMs}ms`)
+  assert.equal(trackedRun.activeWaiters, 0, 'wait_for_script must release active waiter after steer yield')
 
-  // Now finish the slow tool and confirm the background completion callback fires with output.
+  // Now finish the slow tool and wait until the background script completes and notifies.
   releaseSlow()
-  await new Promise(r => setTimeout(r, 100))
+  await withTimeout(trackedRun.donePromise, 15_000, 'timed out waiting for background script to finish')
+  await withTimeout(bgNoticeArrived.promise, 5_000, 'background completion notice should fire once')
+  await new Promise(r => setImmediate(r))
   assert.equal(bgNotices.length, 1, 'background completion notice should fire once')
   assert.equal(bgNotices[0].status, 'completed')
   assert.ok(bgNotices[0].blocks.some(b => /script-finished-in-bg/.test(b.text ?? '')))
