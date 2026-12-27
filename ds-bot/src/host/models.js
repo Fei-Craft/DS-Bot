@@ -15,6 +15,11 @@ const CATALOG_TTL_MS = 10_000
 // Populated catalogs are already invalidated via dropCatalog() on settings, credential,
 // and adapter mutations; keep a 60s TTL while keeping all-failed catalogs & reasoningCache at 10s.
 const CATALOG_OK_TTL_MS = 60_000
+// Bound how long a cold `state` request waits for remote provider model listings before
+// returning the roster and letting the catalog finish warming in the background.
+const STATE_CATALOG_WAIT_MS = 2_500
+// Debounce replacement cold-catalog warmups across multi-tick startup registration bursts (#1937).
+const COLD_REFRESH_DEBOUNCE_MS = 50
 const ROUTE_WAIT_MS = 30_000
 // Providers register one by one at every start; a provider that was added or removed
 // re-applies the team's models once after the registrations settle (#1937).
@@ -951,9 +956,12 @@ export function install(rt) {
   let catalogPending
   let previewPending
   let catalogPreview
+  let baseCatalogPending
   let catalogReads = 0
   let keptRead = 0
   let droppedAt = 0
+  let coldCatalogRefreshPending = false
+  let coldRefreshTimer
   // Routes DSH serves that cannot answer a request at all — a hosted loop engine
   // publishes one so its Sessions can be prompted. Once one refuses with
   // HOSTED_ENGINE_ROUTE it is remembered with the models its provider served then,
@@ -979,13 +987,43 @@ export function install(rt) {
   // only with the provider, which also drops the catalog cache.
   const reasoningCache = new Map()
   let syncedKey
+  const clearColdCatalogRefreshTimer = () => {
+    if (coldRefreshTimer !== undefined) {
+      clearTimeout(coldRefreshTimer)
+      coldRefreshTimer = undefined
+    }
+  }
+  const coldRefreshDebounceMs = () => {
+    const raw = rt.config?.coldCatalogRefreshDebounceMs
+    return Number.isFinite(raw) && raw >= 0 ? raw : COLD_REFRESH_DEBOUNCE_MS
+  }
+  const startColdCatalogWarmup = () => {
+    if (closing || catalogReady() || catalogPending !== undefined || llm() === undefined) return
+    const gen = droppedAt
+    void listedCatalog().catch((error) => {
+      if (gen === droppedAt) coldCatalogRefreshPending = false
+      rt.warn?.('ds-bot: model catalog warmup failed: %s', error)
+    })
+  }
+  const scheduleColdCatalogRefresh = () => {
+    if (!coldCatalogRefreshPending || closing || llm() === undefined) return
+    clearColdCatalogRefreshTimer()
+    coldRefreshTimer = setTimeout(() => {
+      coldRefreshTimer = undefined
+      if (!coldCatalogRefreshPending) return
+      startColdCatalogWarmup()
+    }, coldRefreshDebounceMs())
+    coldRefreshTimer.unref?.()
+  }
   const dropCatalog = () => {
     droppedAt = ++catalogReads
     catalogCache = { at: 0, value: [] }
     catalogPending = undefined
     previewPending = undefined
     catalogPreview = undefined
+    baseCatalogPending = undefined
     reasoningCache.clear()
+    if (coldCatalogRefreshPending) scheduleColdCatalogRefresh()
   }
   // A key set or a sign-in may be the user's fix for a Bot's failed turn (turns.js); a
   // key removed or a sign-out is not. A provider added or removed changes whether a
@@ -1097,10 +1135,10 @@ export function install(rt) {
   // Fresh picker reads keep their own listing. Normal reads, including startup
   // model sync and the state warmup, can share one complete read.
   async function listedCatalog({ fresh = false, localReasoning = true } = {}) {
-    if (fresh || !localReasoning) return readCatalog(localReasoning)
+    if (fresh || !localReasoning) return readCatalog(localReasoning, { fresh })
     if (catalogReady()) return keptCatalog()
     if (catalogPending === undefined) {
-      const pending = readCatalog(true).finally(() => {
+      const pending = readCatalog(true, { fresh: false }).finally(() => {
         if (catalogPending === pending) catalogPending = undefined
       })
       catalogPending = pending
@@ -1108,45 +1146,111 @@ export function install(rt) {
     return catalogPending
   }
 
+  const stateCatalogWaitMs = () => {
+    const raw = rt.config?.stateCatalogWaitMs
+    return Number.isFinite(raw) && raw >= 0 ? raw : STATE_CATALOG_WAIT_MS
+  }
+  const catalogEntriesDiffer = (prev, next) => (
+    prev.length !== next.length
+    || prev.some((entry, idx) => {
+      const candidate = next[idx]
+      return !candidate
+        || entry.ref !== candidate.ref
+        || entry.name !== candidate.name
+        || entry.providerName !== candidate.providerName
+        || Boolean(entry.needsKey) !== Boolean(candidate.needsKey)
+        || JSON.stringify(entry.input ?? null) !== JSON.stringify(candidate.input ?? null)
+        || JSON.stringify(entry.reasoning ?? null) !== JSON.stringify(candidate.reasoning ?? null)
+    })
+  )
+
   const visibleCatalog = () => catalogPreview ?? catalogCache.value
   async function prepareStateCatalog() {
     if (catalogReady()) return
+    const deadline = Date.now() + stateCatalogWaitMs()
     // Only a cold state needs a preview. A complete catalog stays visible
     // during refresh and the preview never counts as a full cache hit.
     while (catalogCache.at === 0 && llm() !== undefined) {
       const generation = droppedAt
       if (previewPending === undefined) {
-        const pending = readCatalog(false).then(({ entries }) => {
-          if (generation === droppedAt && catalogCache.at === 0 && llm() !== undefined) catalogPreview = entries
+        const previewFlight = { promise: null, timedOut: false, settled: false }
+        const pending = readCatalog(false, { fresh: false }).then(({ entries }) => {
+          if (generation === droppedAt && catalogCache.at === 0 && llm() !== undefined) {
+            const changed = catalogEntriesDiffer(answerable(visibleCatalog()), answerable(entries))
+            catalogPreview = entries
+            if (!closing && previewFlight.timedOut && changed) rt.publishFeed?.('live', {})
+          }
         }).catch(error => {
-          if (previewPending === pending) previewPending = undefined
+          if (previewPending === previewFlight) previewPending = undefined
           throw error
+        }).finally(() => {
+          previewFlight.settled = true
         })
-        previewPending = pending
+        previewFlight.promise = pending
+        previewPending = previewFlight
       }
-      await previewPending
+      const active = previewPending
+      if (active.settled) {
+        if (generation === droppedAt) break
+        continue
+      }
+      if (active.timedOut) {
+        coldCatalogRefreshPending = true
+        break
+      }
+      const remaining = deadline - Date.now()
+      const notePreviewTimeout = () => {
+        coldCatalogRefreshPending = true
+        if (!active.timedOut) {
+          active.timedOut = true
+          void active.promise.catch(error => rt.warn?.('ds-bot: cold model catalog preview failed: %s', error))
+        }
+      }
+      if (remaining <= 0) {
+        notePreviewTimeout()
+        break
+      }
+      let timer
+      const outcome = await Promise.race([
+        active.promise.then(() => 'done', error => ({ error })),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), remaining)
+          timer.unref?.()
+        }),
+      ]).finally(() => { clearTimeout(timer) })
+      if (outcome === 'timeout') {
+        notePreviewTimeout()
+        break
+      }
+      if (outcome && typeof outcome === 'object' && 'error' in outcome) throw outcome.error
       if (generation === droppedAt) break
     }
-    if (!catalogReady() && catalogPending === undefined && llm() !== undefined) {
-      void listedCatalog().catch(error => rt.warn?.('ds-bot: model catalog warmup failed: %s', error))
-    }
+    startColdCatalogWarmup()
   }
 
-  // A failed provider listing is unknown, which is different from serving no models.
-  async function readCatalog(localReasoning) {
-    // The host is gone: the last answer stands, and no service is read again.
+  // List every active provider in parallel and resolve key status once; concurrent
+  // cold `prepareStateCatalog()` and `syncModels()` callers share one in-flight base
+  // read per catalog generation instead of doubling every remote `/models` request.
+  async function fetchBaseCatalog() {
     const service = llm()
-    if (service === undefined) return keptCatalog()
-    const read = ++catalogReads
+    if (service === undefined) return undefined
+    const listedProviders = service.listProviders().filter(
+      provider => !(rt.isLocalAgentRoute?.(provider.id) && rt.isLocalAgentAvailable?.(provider.id) === false),
+    )
+    const perProvider = await Promise.all(listedProviders.map(async (provider) => {
+      try {
+        const models = await service.listModels(provider.id)
+        return { provider, models, failed: false }
+      } catch (error) {
+        rt.warn?.('ds-bot: models of %s not listed: %s', provider.id, error)
+        return { provider, models: [], failed: true }
+      }
+    }))
     const entries = []
     const failed = new Set()
-    for (const provider of service.listProviders()) {
-      // A local-agent route owned by another adapter is not offered by DS Bot.
-      if (rt.isLocalAgentRoute?.(provider.id) && rt.isLocalAgentAvailable?.(provider.id) === false) continue
-      let models = []
-      try { models = await service.listModels(provider.id) } catch (error) {
+    for (const { provider, models, failed: didFail } of perProvider) {
+      if (didFail) {
         failed.add(provider.id)
-        rt.warn?.('ds-bot: models of %s not listed: %s', provider.id, error)
         continue
       }
       const rawProviderName = typeof provider.name === 'string' ? provider.name.trim() : ''
@@ -1164,7 +1268,7 @@ export function install(rt) {
     }
     // The host was disposed while the models were listed: keep the answer, skip the
     // work that would read other services.
-    if (llm() === undefined) return { entries: answerable(entries), failed }
+    if (llm() === undefined) return { disposed: true, entries, failed }
     // DSH serves a provider's models whether or not its key is set; without one, every
     // turn on them fails.
     const missing = await rt.missingKeys?.([...new Set(entries.map(entry => entry.provider))]) ?? new Set()
@@ -1172,6 +1276,32 @@ export function install(rt) {
     // A key can arrive without an event (an environment variable at the next start), so
     // a provider listed with its key again lifts what its missing key blocked.
     rt.unblockBots?.({ keyed: new Set(entries.filter(entry => !entry.needsKey).map(entry => entry.provider)) })
+    return { disposed: false, entries, failed }
+  }
+
+  // A failed provider listing is unknown, which is different from serving no models.
+  async function readCatalog(localReasoning, { fresh = false } = {}) {
+    // The host is gone: the last answer stands, and no service is read again.
+    if (llm() === undefined) return keptCatalog()
+    const read = ++catalogReads
+    const generation = droppedAt
+    let base
+    if (fresh) {
+      base = await fetchBaseCatalog()
+    } else {
+      if (baseCatalogPending === undefined || baseCatalogPending.generation !== generation) {
+        const flight = { generation, promise: null }
+        flight.promise = fetchBaseCatalog().finally(() => {
+          if (baseCatalogPending === flight) baseCatalogPending = undefined
+        })
+        baseCatalogPending = flight
+      }
+      base = await baseCatalogPending.promise
+    }
+    if (base === undefined) return keptCatalog()
+    const entries = base.entries.map(entry => ({ ...entry }))
+    const failed = new Set(base.failed)
+    if (base.disposed || llm() === undefined) return { entries: answerable(entries), failed }
     const used = new Set(Object.values(state.bots ?? {}).flatMap(bot => [bot.model, bot.appliedModel].filter(Boolean)))
     if (!localReasoning) {
       for (const ref of used) if (isLocal(ref)) used.delete(ref)
@@ -1190,10 +1320,16 @@ export function install(rt) {
       }
     }
     if (localReasoning) {
+      const prevVisible = visibleCatalog()
+      const hadColdOrPreview = catalogCache.at === 0 || catalogPreview !== undefined || coldCatalogRefreshPending
+      const changed = hadColdOrPreview && catalogEntriesDiffer(answerable(prevVisible), answerable(entries))
       keptRead = read
       catalogCache = { at: Date.now(), value: entries, failed }
       catalogPreview = undefined
       previewPending = undefined
+      coldCatalogRefreshPending = false
+      clearColdCatalogRefreshTimer()
+      if (!closing && changed) rt.publishFeed?.('live', {})
     }
     return { entries: answerable(entries), failed }
   }
@@ -1240,11 +1376,11 @@ export function install(rt) {
   const defaultModel = async () => pickDefault(await catalog())
 
   // The model a create that names none starts on: the team's pick while the catalog
-  // still serves it, else the DSH default. A create fixes the ref then, so a later
-  // change of either default leaves the Bot alone.
+  // still serves a keyed, answerable route for it, else the DSH default. A create fixes
+  // the ref then, so a later change of either default leaves the Bot alone.
   const pickBotDefault = (entries) => {
     const preferred = state.prefs.defaultBotModel
-    return !isLocal(preferred) && entries.some(entry => entry.ref === preferred) ? preferred : pickDefault(entries)
+    return answerable(usableOf(entries)).some(entry => entry.ref === preferred) ? preferred : pickDefault(entries)
   }
   const defaultBotModel = async () => pickBotDefault(await catalog())
 
@@ -2535,6 +2671,8 @@ export function install(rt) {
 
   ctx.effect?.(() => () => {
     closing = true
+    coldCatalogRefreshPending = false
+    clearColdCatalogRefreshTimer()
     offSessionForgotten?.()
     lifetime.abort()
     for (const replay of effortReplays.values()) finishEffortReplay(replay)
