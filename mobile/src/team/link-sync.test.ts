@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
-import { after, before, test } from 'node:test'
+import { after, before, test, type TestContext } from 'node:test'
+import { createMessage, decodeMessage, encodeMessage, type RpcRequestPayload } from '../../../link/src/frames.ts'
+import { RpcClient } from '../../../link/src/rpc-client.ts'
+import { BaseTransport } from '../../../link/src/transport.ts'
 import type { TeamState } from '../connection.ts'
 import type { Hello } from './link.ts'
 import { pendingCountOf } from '../nav/pending.ts'
@@ -94,7 +97,7 @@ function mountUseTeamLink(options: {
   onHelloCall?: () => Promise<Hello>
   onNoticesCall?: (payload: any) => Promise<any>
   onRawCallBot?: (endpoint: string, payload: unknown) => Promise<unknown>
-  onOpen?: (attempt: number, signal?: AbortSignal, args?: unknown[]) => void | Promise<void>
+  onOpen?: (attempt: number, signal?: AbortSignal, args?: unknown[]) => void | Promise<void | RpcClient>
   onClose?: () => void
   onProbe?: (timeoutMs?: number) => void
   bytesReceived?: () => number
@@ -154,7 +157,8 @@ function mountUseTeamLink(options: {
       opens += 1
       openArgs.push(args)
       const openOpts = args[3] as { signal?: AbortSignal; handshakeTimeoutMs?: number } | undefined
-      await options.onOpen?.(opens, openOpts?.signal, args)
+      const client = await options.onOpen?.(opens, openOpts?.signal, args)
+      if (client) return client
       const clientMock = {
         closeReason: undefined as Error | undefined,
         onEvent(fn: (ev: { event: string; data: any }) => void) { eventListener = fn },
@@ -606,6 +610,105 @@ test('a responsive relay cannot keep a silent computer link online indefinitely 
   assert.equal(h.render().online, true)
 })
 
+// Keep hello and notices on the usual fixtures, but let RpcClient own the pending
+// requests, their 30 s deadlines and the order of rejection and close notification.
+async function mountRpcLink(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)) }
+  const requests: string[] = []
+  let client: RpcClient
+  let reply!: (state: TeamState) => void
+  class Transport extends BaseTransport {
+    async connect() {}
+    async close() {}
+    supportsBinary() { return true }
+    getStats() { return { mode: 'Relay' as const, connected: true, bytesSent: 0, bytesReceived: 100 } }
+    async send(data: Uint8Array) {
+      const { id, payload } = decodeMessage(data)
+      const { params } = payload as RpcRequestPayload<{ endpoint: string }>
+      requests.push(params.endpoint)
+      if (params.endpoint === 'state') {
+        reply = state => this.emit(encodeMessage(createMessage('rpc.response', { requestId: id, result: state })))
+      }
+    }
+  }
+  const h = mountUseTeamLink({
+    async onOpen() {
+      client = new RpcClient(new Transport())
+      await client.connect()
+      return client
+    },
+    onStateCall: payload => client.rpc('bot', { endpoint: 'state', payload }),
+    onCallBotState: (endpoint, payload, state) => client.rpc('bot', { endpoint, payload, state }),
+    onCallBotBinary: async (endpoint, payload) => ({ value: (await client.rpcBinary('bot', { endpoint, payload })).result }),
+  })
+  t.after(h.cleanup)
+  h.render()
+  await tick(0)
+  reply({ revision: 1, bots: [{ id: 'b1', name: 'Saved' }] })
+  await tick(0)
+  return { h, tick, requests, replyState: (state: TeamState) => reply(state) }
+}
+
+for (const launched of ['active', 'background', 'inactive']) test(`a state poll launched with AppState=${launched} cannot count toward timeouts after resume`, async (t) => {
+  const { h, tick, requests } = await mountRpcLink(t)
+  if (launched === 'active') await tick(15_000)
+  else {
+    h.appState(launched)
+    h.render().refresh()
+  }
+  await tick(28_000)
+  if (launched === 'active') h.appState('background')
+  await tick(1_000)
+  h.appState('active')
+  assert.deepEqual(requests, ['state', 'state'], 'resume queues a read behind the pending poll')
+  await tick(1_000)
+  assert.equal(requests.length, 3, 'the first foreground read starts when the old poll expires')
+  await tick(30_000)
+  assert.equal(h.render().online, true, 'only one full foreground request has timed out')
+  await tick(15_000)
+  assert.equal(requests.length, 4)
+  await tick(29_999)
+  assert.equal(h.render().online, true)
+  await tick(1)
+  assert.equal(h.render().online, false, 'the second full foreground timeout closes the link')
+})
+
+test('a state poll that succeeds across resume still updates the team and runs the queued read', async (t) => {
+  const { h, tick, requests, replyState } = await mountRpcLink(t)
+  await tick(15_000)
+  h.appState('background')
+  h.appState('active')
+  replyState({ revision: 2, bots: [{ id: 'b1', name: 'Renamed' }] })
+  await tick(0)
+  assert.equal(h.render().team.bots[0].name, 'Renamed')
+  assert.deepEqual(requests, ['state', 'state', 'state'])
+})
+
+for (const recover of [true, false]) test(`pending call and callBinary report ${recover ? 'offline during silent link recovery' : 'CLIENT_CLOSED on explicit close'}`, async (t) => {
+  const { h, tick, requests } = await mountRpcLink(t)
+  await tick(15_000)
+  await tick(30_000)
+  await tick(15_000)
+  await tick(29_000)
+  const pending = Promise.allSettled([
+    h.render().call('update-bot', { id: 'b1', name: 'Unsaved' }),
+    h.render().callBinary('chat', { id: 'b1' }),
+  ])
+  await tick(0)
+  assert.equal(h.render().team.bots[0].name, 'Unsaved')
+  assert.deepEqual(requests.slice(-2), ['update-bot', 'chat'])
+  if (recover) await tick(1_000)
+  else await h.render().clientRef.current.close()
+  const code = recover ? 'link/offline' : 'CLIENT_CLOSED'
+  assert.deepEqual((await pending).map(result => result.status === 'rejected' && result.reason.code), [code, code])
+  assert.equal(h.render().online, false)
+  assert.equal(h.render().team.bots[0].name, 'Saved', 'roll back before reconnecting')
+  await tick(0)
+  assert.equal(h.openArgs.length, 2)
+  assert.deepEqual(requests, ['state', 'state', 'state', 'update-bot', 'chat', 'state'], 'reconnect reads without replaying calls')
+})
+
 test('recovering a silent link replaces an interrupted optimistic edit without resending it', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const tick = async (ms: number) => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)) }
@@ -638,7 +741,7 @@ test('recovering a silent link replaces an interrupted optimistic edit without r
   await tick(30_000)
   await tick(15_000)
   await tick(29_000) // The edit starts one second before the second state timeout.
-  const edit = assert.rejects(h.render().call('update-bot', { id: 'b1', name: 'Unsaved' }), { code: 'CLIENT_CLOSED' })
+  const edit = assert.rejects(h.render().call('update-bot', { id: 'b1', name: 'Unsaved' }), { code: 'link/offline' })
   await tick(0)
   assert.equal(h.render().team.bots[0].name, 'Unsaved')
   await tick(1_000)
@@ -679,7 +782,7 @@ for (const silent of [false, true]) test(`equal hello.revision rebuilds after ${
   h.render()
   await tick(0)
   if (silent) await tick(15_000)
-  const edit = assert.rejects(h.render().call('update-bot', { id: 'b1', name: 'Unsaved' }), { code: silent ? 'CLIENT_CLOSED' : 'link/offline' })
+  const edit = assert.rejects(h.render().call('update-bot', { id: 'b1', name: 'Unsaved' }), { code: 'link/offline' })
   await tick(0)
   assert.equal(h.render().team.bots[0].name, 'Unsaved')
   if (silent) await tick(15_000)

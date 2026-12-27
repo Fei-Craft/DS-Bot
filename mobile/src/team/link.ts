@@ -112,6 +112,9 @@ const TRANSFER_ENDPOINTS = new Set([
   'stage-upload-finish',
 ])
 
+// close() detaches the client synchronously, before pending calls catch CLIENT_CLOSED.
+const silentLinkClosures = new WeakSet<RpcClient>()
+
 // Keeps the link up and the team state fresh. `call` runs one /api/bot endpoint.
 export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, hooks?: TeamLinkHooks) {
   const hooksRef = useRef(hooks)
@@ -370,7 +373,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         requireFull()
         pollRef.current()
       }
-      throw localized(failure)
+      throw localized(failure, client)
     } finally {
       releaseTransfer?.()
     }
@@ -393,7 +396,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (clientRef.current !== client) throw offline()
       return await callBotBinary<T>(client, endpoint, payload, binary, options?.signal)
     } catch (failure) {
-      throw localized(failure)
+      throw localized(failure, client)
     } finally {
       releaseTransfer?.()
     }
@@ -504,12 +507,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     // read now and at most one more after it, not a pile of reads over a slow link.
     let reading = false
     let again = false
+    let foregroundGen = 0
     let timedOutAtBytes: number | undefined
     const poll = async () => {
       const client = clientRef.current
       if (stopped || client === undefined) return
       if (reading) { again = true; return }
       reading = true
+      const pollForegroundGen = appStatus === 'active' ? foregroundGen : undefined
       try {
         const asked = ask()
         const next = await callBot<TeamState>(client, 'state', { since: asked.since, avatars: 'ref', live: liveKey.current, models: modelsKey.current })
@@ -520,12 +525,13 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       } catch (failure) {
         if (stopped || clientRef.current !== client) return
         setError(errorText(failure))
-        // Relay heartbeats do not prove the computer is replying. Only reconnect after
-        // two foreground timeouts with no incoming payload between them.
-        const timeout = (failure as { code?: unknown })?.code === 'RPC_TIMEOUT'
-        const bytes = timeout && appStatus === 'active' && !connecting && !hasActiveTransferHolds() && pendingAttachmentReads.current === 0
+        // Relay heartbeats do not prove the computer is replying. Both polls must time
+        // out in one uninterrupted foreground session with no payload between timeouts.
+        const foregroundTimeout = pollForegroundGen === foregroundGen && (failure as { code?: unknown })?.code === 'RPC_TIMEOUT'
+        const bytes = foregroundTimeout && !connecting && !hasActiveTransferHolds() && pendingAttachmentReads.current === 0
           ? client.getStats().bytesReceived : undefined
         if (bytes !== undefined && bytes === timedOutAtBytes) {
+          silentLinkClosures.add(client)
           void client.close().catch(() => {})
         }
         timedOutAtBytes = bytes
@@ -878,6 +884,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     const foreground = AppState.addEventListener('change', status => {
       appStatus = status
       if (status !== 'active') {
+        foregroundGen += 1
         timedOutAtBytes = undefined
         if (status === 'background') leftForeground = true
         if (hooksRef.current?.keepAliveInBackground?.() !== true) {
@@ -989,9 +996,10 @@ export function errorText(error: unknown): string {
 export const offline = () => Object.assign(new Error(t('Not connected to the computer yet.')), { code: 'link/offline' })
 
 // Host errors arrive in the plugin's English; screens show error.message as is.
-function localized(failure: unknown): unknown {
+function localized(failure: unknown, client: RpcClient): unknown {
   // The link dropping mid-call is the same state as being offline.
-  if ((failure as { code?: unknown })?.code === 'TRANSPORT_CLOSED') return offline()
+  const code = (failure as { code?: unknown })?.code
+  if (code === 'TRANSPORT_CLOSED' || (code === 'CLIENT_CLOSED' && silentLinkClosures.has(client))) return offline()
   if (failure instanceof Error) failure.message = t(failure.message)
   return failure
 }
