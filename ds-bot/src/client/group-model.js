@@ -49,6 +49,7 @@ function roomBatch(actions, roomId) {
 export function GroupModelPicker({ room, members, roster, actions, onBusyChange }) {
   const batch = roomBatch(actions, room.id)
   const [busy, setBusy] = useState(() => batch.running > 0)
+  const [pendingModel, setPendingModel] = useState(() => batch.target.model)
   const [results, setResults] = useState(null)
   const busyCb = useRef(onBusyChange)
   busyCb.current = onBusyChange
@@ -56,10 +57,23 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
     busyCb.current?.(busy)
   }, [busy])
   const viewer = useRef(null)
-  if (viewer.current === null) viewer.current = { setBusy }
+  if (viewer.current === null) viewer.current = { setBusy, setPendingModel }
+  else { viewer.current.setBusy = setBusy; viewer.current.setPendingModel = setPendingModel }
+  const syncViewers = () => {
+    const nextBusy = batch.running > 0
+    const nextModel = batch.target.model
+    for (const entry of batch.viewers) {
+      entry.setBusy(nextBusy)
+      entry.setPendingModel(nextModel)
+    }
+  }
   useLayoutEffect(() => { batch.viewers.add(viewer.current) })
   useEffect(() => {
     batch.viewers.add(viewer.current)
+    // Reconcile right after registering in case the in-flight batch finished between
+    // initial render and commit.
+    setBusy(batch.running > 0)
+    setPendingModel(batch.target.model)
     return () => {
       batch.viewers.delete(viewer.current)
       // With no picker left on screen for this room, remaining unstarted member
@@ -108,8 +122,8 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       written.current.room = { patch: applied, revision: reply?.revision }
       return reply
     }
-    const updateBot = async (id, patch) => {
-      const reply = await latest.current.actions.updateBot(id, patch, { withRevision: true })
+    const updateBot = async (id, patch, expected) => {
+      const reply = await latest.current.actions.updateBot(id, patch, { withRevision: true, ...(expected ?? {}) })
       written.current.bots.set(id, { patch: { ...written.current.bots.get(id)?.patch, ...patch }, revision: reply?.revision })
       return reply
     }
@@ -129,7 +143,7 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
     })
     last.current = run.then(() => {}, () => {})
     running.current += 1
-    setBusy(true)
+    syncViewers()
     return run.then((entries) => {
       if (entries === null || runState.cancelled) return false
       setResults(entries)
@@ -143,14 +157,13 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
     }).finally(() => {
       batch.runs.delete(runState)
       running.current -= 1
-      if (running.current === 0) {
-        target.current.model = null
-        setBusy(false)
-      }
+      if (running.current === 0) target.current.model = null
+      syncViewers()
     })
   }
   const hasFailure = (results ?? []).some(entry => entry.status === 'failed')
   const { own, bots } = withWrites(room, members, roster?.revision)
+  const modelChangePending = pendingModel !== null && pendingModel !== own.model
   const reapplyEffort = own.model !== undefined && planGroupModelChange(
     bots, own.model, roster?.models, own.effort ?? null,
   ).some(entry => entry.action === 'change')
@@ -165,12 +178,14 @@ export function GroupModelPicker({ room, members, roster, actions, onBusyChange 
       roster, actions,
       // Keep the group menu enabled while a batch is running so model picks inside an
       // already-open menu queue onto `last.current` instead of closing and dropping.
-      compact: true, disabled: readOnly,
+      // Hide the old model's effort slider while a model switch is still pending.
+      compact: true, disabled: readOnly, withEfforts: !modelChangePending,
       label: t("Change every member's model"),
       leading,
       onPick: (ref) => {
         if (readOnly || !ref) return
         target.current = { epoch: target.current.epoch + 1, model: ref }
+        syncViewers()
         apply(ref, undefined, target.current.epoch)?.catch(() => {})
       },
       onPickEffort: (effort) => {

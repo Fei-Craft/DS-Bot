@@ -491,7 +491,7 @@ test('unmounting mid-batch stops remaining stale member writes and remount reatt
         return tree
       }
       const tree = render()
-      return { tree, unmount() { for (const c of inst.cleanups.splice(0)) c() } }
+      return { tree, rerender: render, unmount() { for (const c of inst.cleanups.splice(0)) c() } }
     }
     const events = []
     const first = mountInstance(b => events.push(b))
@@ -502,12 +502,43 @@ test('unmounting mid-batch stops remaining stale member writes and remount reatt
     first.unmount()
     const second = mountInstance(b => events.push(b))
     assert.ok(JSON.stringify(menuOf(second.tree).props.leading).includes('bt-gm-spin'), 'remounted picker renders busy spinner from shared batch state')
-    second.unmount()
+    // While mounted, releasing the in-flight RPC must broadcast busy=false to the remounted picker
+    // instead of stranding busy=true on the unmounted first instance.
     release()
     await new Promise(resolve => setTimeout(resolve, 30))
+    const afterSettle = second.rerender()
+    assert.equal(JSON.stringify(menuOf(afterSettle).props.leading).includes('bt-gm-spin'), false, 'remounted picker clears busy spinner once in-flight batch settles')
+    assert.equal(events.at(-1), false, 'remounted picker notifies onBusyChange(false) to re-enable member menus')
+    second.unmount()
     assert.deepEqual(writes.map(w => w[0]), ['m1'], 'unmounted loop issues no remaining member writes')
   } finally {
     react.useEffect = prevUseEffect
     react.useLayoutEffect = prevUseLayoutEffect
   }
+})
+
+test('effort slider is hidden while a model change is in flight and restored once the switch finishes', async () => {
+  const allModels = [...MODELS, { ref: 'official/pro', provider: 'official', providerName: 'DeepSeek', name: 'Pro' }]
+  let releaseRoom
+  const actions = {
+    updateBot: async () => ({}),
+    sideCall: async () => { await new Promise(resolve => { releaseRoom = resolve }); return { ref: 'official/pro', effort: null } },
+    reportError: () => {},
+  }
+  const props = {
+    room: { ...room, id: 'room-effort-pending', model: 'official/flash' },
+    members,
+    roster: { models: allModels, byId: Object.fromEntries(members.map(b => [b.id, b])) },
+    actions,
+  }
+  const render = mount(GroupModelPicker)
+  const menu = () => walk(render(props)).find(node => typeof node.props?.onPick === 'function').props
+  assert.equal(menu().withEfforts, true)
+  menu().onPick('official/pro')
+  assert.equal(menu().withEfforts, false, 'stale model effort slider is hidden while model switch is pending')
+  await settle()
+  releaseRoom()
+  await settle()
+  await settle()
+  assert.equal(menu().withEfforts, true, 'effort slider returns once model switch settles')
 })

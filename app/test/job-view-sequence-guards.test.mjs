@@ -179,14 +179,33 @@ function createHarness(callHandler) {
     innerWidth: 1280,
     innerHeight: 800,
   }
+  let hidden = false
+  const docListeners = new Map()
   const doc = {
     body: { dataset: {}, style: { setProperty: () => {}, removeProperty: () => {} } },
     documentElement: { dataset: {} },
-    hidden: false,
+    get hidden() { return hidden },
     activeElement: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn)
+    },
     querySelector: () => null,
+  }
+  const intervals = new Map()
+  let intervalId = 0
+  const trackedSetInterval = (fn, ms) => {
+    const id = ++intervalId
+    intervals.set(id, { fn, ms })
+    return id
+  }
+  const trackedClearInterval = (id) => { intervals.delete(id) }
+  const setHidden = (nextHidden) => {
+    hidden = nextHidden
+    for (const fn of Array.from(docListeners.get('visibilitychange') ?? [])) fn()
   }
 
   const sandbox = {
@@ -200,8 +219,8 @@ function createHarness(callHandler) {
     Error,
     setTimeout,
     clearTimeout,
-    setInterval,
-    clearInterval,
+    setInterval: trackedSetInterval,
+    clearInterval: trackedClearInterval,
     window: win,
     document: doc,
     navigator: { platform: 'MacIntel', userAgent: 'Mac OS X' },
@@ -296,7 +315,7 @@ function createHarness(callHandler) {
     return out
   }
 
-  return { exports: sandbox.module.exports, mount, textOf, all }
+  return { exports: sandbox.module.exports, mount, textOf, all, intervals, setHidden, docListeners }
 }
 
 test('BackgroundJobPanel ignores out-of-order job-read responses and errors after (sessionId, jobId) switch', async () => {
@@ -613,4 +632,83 @@ test('ClassicJobsMenu clears prior jobs immediately on session switch and ignore
   } finally {
     inst.unmount()
   }
+})
+
+test('BackgroundJobPanel stops 1 Hz clock on endedAt or terminal status and pauses/resyncs timers when hidden', async () => {
+  const calls = []
+  const queue = []
+  const h = createHarness((endpoint, params) => {
+    calls.push({ endpoint, params: { ...params } })
+    const d = deferred()
+    queue.push(d)
+    return d.promise
+  })
+  const { BackgroundJobPanel } = h.exports
+  const feed = createFeed()
+  const startedAt = Date.now() - 5_000
+
+  const inst = h.mount(BackgroundJobPanel, { sessionId: 's1', jobId: 'job-1', feed, initialStatus: 'running' })
+  try {
+    inst.render()
+    assert.equal(calls.length, 1)
+    assert.deepEqual([...h.intervals.values()].map(v => v.ms), [1500], 'poll interval armed before job startedAt loads')
+
+    // Load running job with startedAt -> both 1500ms poll and 1000ms clock intervals are active.
+    queue[0].resolve({
+      job: { id: 'job-1', status: 'running', startedAt },
+      chunks: [],
+      next: 0,
+    })
+    await flushMicrotasks()
+    inst.render()
+    assert.deepEqual(
+      [...h.intervals.values()].map(v => v.ms).sort((a, b) => a - b),
+      [1000, 1500],
+      'running job with startedAt arms both 1 Hz clock and 1.5s poll',
+    )
+
+    // Hiding the window pauses BOTH intervals (0 active timers).
+    h.setHidden(true)
+    assert.equal(h.intervals.size, 0, 'hidden document clears both poll and clock intervals')
+
+    // Unhiding resyncs immediately (issues job-read) and resumes both intervals.
+    h.setHidden(false)
+    assert.equal(calls.length, 2, 'unhiding immediately triggers job-read refresh')
+    assert.deepEqual(
+      [...h.intervals.values()].map(v => v.ms).sort((a, b) => a - b),
+      [1000, 1500],
+      'unhiding resumes both 1 Hz clock and 1.5s poll',
+    )
+
+    // Receiving a finite endedAt stops the 1 Hz clock even before status transitions.
+    queue[1].resolve({
+      job: { id: 'job-1', status: 'running', startedAt, endedAt: startedAt + 8_000 },
+      chunks: [],
+      next: 0,
+    })
+    await flushMicrotasks()
+    inst.render()
+    assert.deepEqual([...h.intervals.values()].map(v => v.ms), [1500], 'finite endedAt stops 1 Hz clock interval')
+
+    // Transitioning to terminal status ('completed') clears ALL intervals and stays quiet across visibility changes.
+    feed.emit('jobs', { sessionId: 's1', jobId: 'job-1' })
+    assert.equal(calls.length, 3)
+    queue[2].resolve({
+      job: { id: 'job-1', status: 'completed', startedAt, finishedAt: startedAt + 9_000 },
+      chunks: [{ text: 'done\n' }],
+      next: 5,
+    })
+    await flushMicrotasks()
+    inst.render()
+    assert.equal(h.intervals.size, 0, 'terminal job status leaves zero running intervals')
+
+    h.setHidden(true)
+    h.setHidden(false)
+    assert.equal(h.intervals.size, 0, 'visibilitychange after terminal status must not restart intervals')
+    assert.equal(calls.length, 3, 'visibilitychange after terminal status must not refetch')
+  } finally {
+    inst.unmount()
+  }
+  assert.equal(h.intervals.size, 0)
+  assert.equal(h.docListeners.get('visibilitychange')?.size ?? 0, 0)
 })

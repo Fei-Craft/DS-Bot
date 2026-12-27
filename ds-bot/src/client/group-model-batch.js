@@ -76,10 +76,18 @@ export async function runGroupModelChange({ members, room, ref, effort, models, 
       }
     }
     try {
-      await updateBot(bot.id, effort === undefined ? { model: ref } : { model: ref, effort })
+      await updateBot(
+        bot.id,
+        effort === undefined ? { model: ref } : { model: ref, effort },
+        { expectedModel: bot.model ?? null, expectedEffort: bot.effort ?? null },
+      )
       results.push({ id: bot.id, name: bot.name, status: 'updated' })
     } catch (failure) {
-      results.push({ id: bot.id, name: bot.name, status: 'failed', message: failure?.message ?? String(failure) })
+      if (failure?.code === 'bot/conflict' || failure?.code === 'bot/stale') {
+        results.push({ id: bot.id, name: bot.name, status: 'skipped', reason: SKIP_CONFLICT })
+      } else {
+        results.push({ id: bot.id, name: bot.name, status: 'failed', message: failure?.message ?? String(failure) })
+      }
     }
   }
   return results

@@ -380,7 +380,13 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     importAvatars: items => call('avatar-import', { items }),
     deleteAvatar: id => call('avatar-delete', { id }),
     createRoom: (members, options = {}) => after(call('create-room', { members, ...options })),
-    updateBot: (id, patch, { withRevision = false } = {}) => after(call('update-bot', { id, ...patch, ...(withRevision ? { withRevision } : {}) })),
+    updateBot: (id, patch, { withRevision = false, expectedModel, expectedEffort } = {}) => after(call('update-bot', {
+      id,
+      ...patch,
+      ...(withRevision ? { withRevision } : {}),
+      ...(expectedModel !== undefined ? { expectedModel } : {}),
+      ...(expectedEffort !== undefined ? { expectedEffort } : {}),
+    })),
     // Give up one wait the Bot has on a hand-off that will not come back.
     abandonWork: id => after(call('abandon-work', { id })),
     resumeWork: id => after(call('resume-work', { id })),
@@ -421,6 +427,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     dismissBlocked: (botIdOrItems, at) => after(call('dismiss-blocked', Array.isArray(botIdOrItems)
       ? { items: botIdOrItems }
       : { botId: botIdOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at) => after(call('come-back-cancel', { botId, at })),
+    // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
+    dismissEventAlert: (refOrItems, at) => after(call('dismiss-event-alert', Array.isArray(refOrItems)
+      ? { items: refOrItems }
+      : { ref: refOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call('new-part', {
       botId,
@@ -664,7 +676,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     groupRelayReplies: (sessionId, preview) => call('group-relay-replies', { sessionId, preview }).catch(() => null),
     earlier: (sessionId, cursor, deliverables = false) => call('earlier', { sessionId, cursor: cursor ?? null, ...(deliverables ? { deliverables: true } : {}) }),
     // Hours come back in this browser's time zone, so days start at local midnight.
-    usage: () => call('usage', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    usage: (options) => call('usage', {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(options && typeof options === 'object' ? {
+        ...(Number.isFinite(options.sinceMs) ? { sinceMs: options.sinceMs } : {}),
+        ...(Number.isFinite(options.untilMs) ? { untilMs: options.untilMs } : {}),
+        ...(typeof options.ownerKey === 'string' && options.ownerKey !== '' ? { ownerKey: options.ownerKey } : {}),
+        ...(typeof options.focusKey === 'string' && options.focusKey !== '' ? { focusKey: options.focusKey } : {}),
+        ...(options.includeMeta === true ? { includeMeta: true } : {}),
+      } : {}),
+    }),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: botId => call('run-stats', { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
@@ -889,7 +910,10 @@ export function createUpdateController({
 }) {
   const mergeUpdate = (value) => {
     if (!value || typeof value !== 'object') return
-    update.set(previous => ({ ...previous, ...value, app: previous.app, ownApp: previous.ownApp }))
+    update.set((previous) => {
+      const { action: _action, targetVersion: _targetVersion, ...rest } = previous
+      return { ...rest, ...value, app: previous.app, ownApp: previous.ownApp }
+    })
   }
   let wakeUpdate = () => {}
   let scheduleUpdate = () => {}
@@ -929,7 +953,11 @@ export function createUpdateController({
     let unsubscribeOwn = null
     const ownAppUpdates = getOwnAppUpdates()
     if (ownAppUpdates?.state && ownAppUpdates.subscribe) {
-      const takeOwn = (ownApp) => { if (!stopped && ownApp) update.set(previous => ({ ...previous, ownApp })) }
+      const hasRollback = typeof ownAppUpdates.listVersions === 'function' && typeof ownAppUpdates.rollback === 'function'
+      const takeOwn = (ownApp) => {
+        if (stopped || !ownApp) return
+        update.set(previous => ({ ...previous, ownApp, ownAppCanRollback: hasRollback }))
+      }
       void Promise.resolve(ownAppUpdates.state()).then(takeOwn, () => {})
       unsubscribeOwn = ownAppUpdates.subscribe(takeOwn)
     }
@@ -961,6 +989,13 @@ export function createUpdateController({
       mergeUpdate(value)
       wakeUpdate()
     },
+    listUpdateVersions: async (options) => await call('update-versions', { fresh: options?.fresh === true }),
+    rollbackUpdate: async (version) => {
+      const value = await call('update-rollback', { version })
+      mergeUpdate(value)
+      wakeUpdate()
+      return value
+    },
     installDshUpdate: async () => {
       const dsh = await call('dsh-update-install')
       update.set(previous => ({ ...previous, dsh }))
@@ -974,11 +1009,16 @@ export function createUpdateController({
       if (sameVersion(app?.version, verified)) await appUpdates.open?.()
     },
     checkOwnApp: async () => { await getOwnAppUpdates()?.check?.() },
-    installOwnApp: async () => { await getOwnAppUpdates()?.install?.() },
+    installOwnApp: async () => await getOwnAppUpdates()?.install?.(),
     openOwnApp: async () => { await getOwnAppUpdates()?.open?.() },
     downloadOwnApp: async () => { await getOwnAppUpdates()?.download?.() },
     setOwnAppAutoUpdate: async (enabled) => { await getOwnAppUpdates()?.setAutoUpdate?.(enabled === true) },
     setOwnAppUpdateChannel: async (channel) => { await getOwnAppUpdates()?.setChannel?.(channel) },
+    listOwnAppVersions: async (options) => (
+      await getOwnAppUpdates()?.listVersions?.({ fresh: options?.fresh === true })
+    ) ?? { supported: false, canInstall: false, versions: [] },
+    rollbackOwnApp: async (version) => await getOwnAppUpdates()?.rollback?.(version),
+    cancelOwnAppRollback: async () => await getOwnAppUpdates()?.cancelRollback?.(),
   }
 
   return { actions, start }
@@ -1493,23 +1533,45 @@ export function startComputerBridge({
 
   if (typeof appComputer.idleSeconds === 'function') {
     let idleTimer = 0
-    const pushIdle = () => {
-      if (stopped) return
+    let idleSeq = 0
+    const shouldSampleIdle = () => {
+      if (stopped) return false
       const current = roster.getSnapshot()
-      if (current.computer?.enabled !== true) return
-      if (!needsIdleSample(computer.getSnapshot(), current.computer)) return
+      return current.computer?.enabled === true
+        && needsIdleSample(computer.getSnapshot(), current.computer)
+    }
+    const pushIdle = () => {
+      if (!shouldSampleIdle()) return
+      const seq = ++idleSeq
       void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
-        if (!stopped && Number.isFinite(idle)) call('computer-user-active', { idleSeconds: idle }).catch(() => {})
+        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return
+        call('computer-user-active', { idleSeconds: idle }).catch(() => {})
       }).catch(() => {})
     }
     const syncIdle = () => {
-      const enabled = roster.getSnapshot().computer?.enabled === true
-      if (enabled && !idleTimer) idleTimer = setInterval(pushIdle, 2000)
-      else if (!enabled && idleTimer) { clearInterval(idleTimer); idleTimer = 0 }
+      if (stopped) return
+      const shouldSample = shouldSampleIdle()
+      if (shouldSample && !idleTimer) {
+        idleTimer = setInterval(pushIdle, 2000)
+        pushIdle()
+      } else if (!shouldSample && idleTimer) {
+        idleSeq += 1
+        clearInterval(idleTimer)
+        idleTimer = 0
+      }
     }
     syncIdle()
     const offIdleRoster = roster.subscribe(syncIdle)
-    cleanups.push(() => { offIdleRoster(); if (idleTimer) clearInterval(idleTimer) })
+    const offIdleComputer = computer.subscribe(syncIdle)
+    cleanups.push(() => {
+      offIdleRoster()
+      offIdleComputer()
+      idleSeq += 1
+      if (idleTimer) {
+        clearInterval(idleTimer)
+        idleTimer = 0
+      }
+    })
   }
 
   if (typeof appComputer.onComputerAction === 'function') {
@@ -1688,6 +1750,7 @@ export function assembleTeamActions({
     voiceSetup: providerId => host.voiceSetup?.(providerId) ?? null,
     closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
     turnFacts: sessionId => host.turnFacts?.(sessionId),
+    refreshCards: () => after(Promise.resolve()),
     watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {}),
     watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {}),
 

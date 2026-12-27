@@ -148,3 +148,24 @@ test('a member explicitly changed mid-batch is skipped instead of overwritten by
     ['c', 'skipped', SKIP_LOCAL_AGENT],
   ])
 })
+
+test('host compare-and-set bot/conflict rejection is reported as skipped conflict', async () => {
+  const seenExpected = []
+  const { result } = run({
+    members: [bot('a', 'official/pro', { effort: 'low' }), bot('b', undefined)],
+    updateBot: async (id, _patch, expected) => {
+      seenExpected.push([id, expected])
+      if (id === 'a') throw Object.assign(new Error('changed'), { code: 'bot/conflict' })
+    },
+  })
+  const results = await result
+  assert.deepEqual(seenExpected, [
+    ['a', { expectedModel: 'official/pro', expectedEffort: 'low' }],
+    ['b', { expectedModel: null, expectedEffort: null }],
+  ])
+  assert.deepEqual(results.map(entry => [entry.id, entry.status, entry.reason]), [
+    ['r1', 'updated', undefined],
+    ['a', 'skipped', SKIP_CONFLICT],
+    ['b', 'updated', undefined],
+  ])
+})
