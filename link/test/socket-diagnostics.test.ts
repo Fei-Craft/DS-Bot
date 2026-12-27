@@ -2519,6 +2519,42 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     [`password: ${'token'}=b"${'SUPER_SECRET_XYZ'}"`, ['SUPER_SECRET_XYZ'], 'password: [hidden]'],
     [`password: ${'token'}=f"${'SUPER_SECRET_XYZ'}"`, ['SUPER_SECRET_XYZ'], 'password: [hidden]'],
     [`${'token'}=r'${'MY SECRET PASS'}'`, ['MY SECRET PASS'], 'token=[hidden]'],
+    // Compound Bearer/Basic tokens after pre-redacted `sk-`/`eyJ` + enclosing vs non-enclosing quotes
+    [`{"error": "upstream rejected Bearer ${'sk-'}${'12345678901234567890'}+SECRET_TAIL="}`, ['1234567890', 'SECRET_TAIL'], '{"error": "upstream rejected Bearer [hidden]"}'],
+    [`{"error": "Bearer ${'eyJ'}${'hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.abcdefghij'}/SECRET_TAIL="}`, ['abcdefghij', 'SECRET_TAIL'], '{"error": "Bearer [hidden]"}'],
+    [`{"error": "Basic ${'sk-'}${'12345678901234567890'}/EXTRA_SECRET="}`, ['1234567890', 'EXTRA_SECRET'], '{"error": "Basic [hidden]"}'],
+    [`Bearer ${'sk-'}${'1234567890'}/foo="REAL_SECRET_VAL"`, ['1234567890', 'REAL_SECRET_VAL'], 'Bearer [hidden]'],
+    [`Bearer ${'sk-'}${'1234567890'}="REAL_SECRET_VAL"`, ['1234567890', 'REAL_SECRET_VAL'], 'Bearer [hidden]'],
+    [`{"error": "Bearer ${'sk-'}${'1234567890'}/foo=\\"REAL_SECRET_VAL\\""}`, ['1234567890', 'REAL_SECRET_VAL'], '{"error": "Bearer [hidden]"}'],
+    [`...Bearer ${'sk-'}${'1234567890'}+SECRET_TAIL="}`, ['1234567890', 'SECRET_TAIL'], '...Bearer [hidden]"}'],
+    [`...Bearer ${'sk-'}${'1234567890'}+SECRET_TAIL=", "api_key": "SUPER_SECRET"}`, ['1234567890', 'SECRET_TAIL', 'SUPER_SECRET'], '...Bearer [hidden]", "api_key": "[hidden]"}'],
+    [`Bearer [hidden]${'secret'}="${'SUPER_SECRET_XYZ'}"`, ['SUPER_SECRET_XYZ'], 'Bearer [hidden]'],
+    // Backtracking-safe `committedEnd === -1` rewind for nested Bearer/Basic inside benign quoted metadata
+    [`Basic error: "Authorization: Bearer ${'token'}='${'SUPER_SECRET'}'"`, ['SUPER_SECRET'], 'Basic error: "Authorization: Bearer [hidden]"'],
+    [`Bearer header: "invalid Bearer ${'key'}='${'SUPER_SECRET'}'"`, ['SUPER_SECRET'], 'Bearer header: "invalid Bearer [hidden]"'],
+    ['Authorization: Digest [hidden] token="sk-[hidden]" foo="unclosed', ['unclosed'], 'Authorization: Digest [hidden]'],
+    ['Authorization: Digest [hidden] token="[hidden]" "safe"', [], 'Authorization: Digest [hidden] token="[hidden]" "safe"'],
+    // Unified `isBenignBearerMetaProse` predicate (`=` vs `: ` vs unspaced `:`) + sensitive/auth colon payloads
+    ['Bearer status="my_secret_token"', ['my_secret_token'], 'Bearer [hidden]'],
+    ['Bearer url="https://internal.corp/secret"', ['internal.corp/secret'], 'Bearer [hidden]'],
+    ['Bearer header="S1"', ['S1'], 'Bearer [hidden]'],
+    ['Bearer status="S1"', ['S1'], 'Bearer [hidden]'],
+    ['Bearer code="S1"', ['S1'], 'Bearer [hidden]'],
+    ['Bearer code: S1', [], 'Bearer code: S1'],
+    ['Bearer code: 401', [], 'Bearer code: 401'],
+    ['Bearer status: 401', [], 'Bearer status: 401'],
+    ['Bearer error:SECRET', ['SECRET'], 'Bearer [hidden]'],
+    ['Bearer code:S1', ['S1'], 'Bearer [hidden]'],
+    ['Basic alice:SUPER_PASS', ['alice', 'SUPER_PASS'], 'Basic [hidden]'],
+    ['Bearer token: SUPER_SECRET', ['SUPER_SECRET'], 'Bearer token: [hidden]'],
+    ['Bearer secret: SUPER_SECRET', ['SUPER_SECRET'], 'Bearer secret: [hidden]'],
+    ['Bearer token : SUPER_SECRET', ['SUPER_SECRET'], 'Bearer [hidden]'],
+    ['Authorization: Bearer status: SUPER_SECRET', ['SUPER_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer\n  status: 401', [], 'Authorization: [hidden] status: 401'],
+    ['Authorization: Bearer\n  code: 401', [], 'Authorization: [hidden] code: 401'],
+    // Tightened `%26`/`%23` query boundary (only breaks on `keyValue`-sensitive keys or HTTP headers)
+    ['https://x.test?token=abc%23auth=PW999', ['abc', 'PW999'], 'https://x.test?token=[hidden]'],
+    ['{"error": "https://x.test?token=a%26x=SUPERSECRET"}', ['SUPERSECRET'], '{"error": "https://x.test?token=[hidden]"}'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2549,6 +2585,10 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     n => `Authorization: Bearer ${'a="1";'.repeat(n)}b="SECRET"`,
     n => `${'\\\\'.repeat(n)}x`,
     n => `password=" ${'token=\\" '.repeat(n)}`,
+    n => 'Basic error: "x" '.repeat(n),
+    n => `Basic error: "${'Basic error: \\"x\\" '.repeat(n)}"`,
+    n => `Basic error: "${'Basic error: \\"'.repeat(n)}`,
+    n => 'Authorization: Digest [hidden] password="[hidden]" x="'.repeat(n),
   ]
   for (const gen of generators) {
     const t500Start = performance.now()
