@@ -80963,7 +80963,8 @@ function collectTurnToolCalls(entries3) {
     const root = entry !== null && typeof entry === "object" && entry.root !== void 0 ? entry.root : entry;
     for (const call2 of walkCalls(root)) {
       const callId = typeof call2.callId === "string" ? call2.callId : "";
-      const name = typeof call2.name === "string" && call2.name !== "" ? call2.name : typeof call2.call?.name === "string" ? call2.call.name : "";
+      const rawName = typeof call2.name === "string" && call2.name !== "" ? call2.name : typeof call2.call?.name === "string" ? call2.call.name : "";
+      const name = rawName !== "" ? rawName : call2.kind === "tool-result" && call2.call === null ? "tool" : "";
       const settled = call2.kind === "tool-result" || call2.phase === "result";
       const failed = call2.isError === true || call2.failed === true;
       const existing = callId === "" ? void 0 : byCallId.get(callId);
@@ -81224,9 +81225,7 @@ function buildToolSummary(input = {}, maybeActivities, maybeRunning) {
         for (let i = items.length - 1; i >= 0; i -= 1) {
           if (items[i].source !== "cli" || items[i].failed || items[i].labelKey !== c.labelKey) continue;
           const prev = rawDescs[i];
-          const barePrev = !prev.includes(" ") && c.rawDesc.startsWith(`${prev} `);
-          const bareCur = !c.rawDesc.includes(" ") && prev.startsWith(`${c.rawDesc} `);
-          if (barePrev || bareCur) {
+          if (!prev.includes(" ") && c.rawDesc.startsWith(`${prev} `)) {
             hit = i;
             break;
           }
@@ -81398,6 +81397,101 @@ function callOf(node, sameId) {
   if (!root || typeof root !== "object") return null;
   if (sameId?.kind !== SAME_ID_KIND) return root;
   return sameId.data.callAt(node.location?.turn?.turn, node.location?.step?.step) ?? root;
+}
+var turnToolsCache = /* @__PURE__ */ new WeakMap();
+function sameCall(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (left.callId !== right.callId || left.name !== right.name || left.call === null !== (right.call === null) || left.call?.name !== right.call?.name || left.kind !== right.kind || left.phase !== right.phase || left.isError !== right.isError || left.failed !== right.failed || left.seq !== right.seq) return false;
+  const leftSubs = Array.isArray(left.subCalls) ? left.subCalls : [];
+  const rightSubs = Array.isArray(right.subCalls) ? right.subCalls : [];
+  return leftSubs.length === rightSubs.length && leftSubs.every((sub2, index) => sameCall(sub2, rightSubs[index]));
+}
+var sameRoots = (left, right) => left.length === right.length && left.every((entry, index) => sameCall(entry.root, right[index].root));
+var nodeTurn = (node) => node?.location?.turn?.turn;
+function resolvedTurnToolsSource(nodes, turn) {
+  const base = nodes.turnDataSource(turn, "tool-call");
+  if (typeof nodes.values !== "function" || typeof nodes.source !== "function") return base;
+  let byTurn = turnToolsCache.get(nodes);
+  if (byTurn === void 0) {
+    byTurn = /* @__PURE__ */ new Map();
+    turnToolsCache.set(nodes, byTurn);
+  }
+  const existing = byTurn.get(turn);
+  if (existing !== void 0) return existing;
+  let cached;
+  let active = false;
+  let offBase;
+  const listeners6 = /* @__PURE__ */ new Set();
+  const sameIdSubs = /* @__PURE__ */ new Map();
+  const syncSameIdSubs = (wantedKeys) => {
+    for (const [key, off] of [...sameIdSubs]) {
+      if (!wantedKeys.has(key)) {
+        sameIdSubs.delete(key);
+        off();
+      }
+    }
+    for (const key of wantedKeys) {
+      if (sameIdSubs.has(key)) continue;
+      const source2 = nodes.source(key);
+      if (typeof source2?.subscribe === "function") {
+        sameIdSubs.set(key, source2.subscribe(notify2));
+      }
+    }
+  };
+  const read = () => {
+    const toolNodes = [];
+    for (const node of nodes.values()) {
+      if (node.kind !== "tool-call" || node.visibility === "hidden") continue;
+      if (nodeTurn(node) !== turn) continue;
+      toolNodes.push(node);
+    }
+    toolNodes.sort((a, b2) => (a.anchorSeq ?? 0) - (b2.anchorSeq ?? 0));
+    const next = [];
+    const wantedKeys = /* @__PURE__ */ new Set();
+    for (const node of toolNodes) {
+      const rawId = node?.data?.root?.callId;
+      const key = typeof rawId === "string" && rawId !== "" ? sameIdKey(rawId) : void 0;
+      if (key !== void 0) wantedKeys.add(key);
+      const sameId = key !== void 0 ? nodes.source(key)?.getSnapshot() : void 0;
+      const root = callOf(node, sameId);
+      if (root !== null) next.push({ root });
+    }
+    if (active) syncSameIdSubs(wantedKeys);
+    if (cached !== void 0 && sameRoots(cached, next)) return cached;
+    cached = next;
+    return cached;
+  };
+  const notify2 = () => {
+    const before = cached;
+    const after = read();
+    if (after !== before) {
+      for (const listener of [...listeners6]) listener();
+    }
+  };
+  const source = {
+    getSnapshot: () => read(),
+    subscribe: (listener) => {
+      listeners6.add(listener);
+      if (!active) {
+        active = true;
+        offBase = base.subscribe(notify2);
+        read();
+      }
+      return () => {
+        listeners6.delete(listener);
+        if (listeners6.size === 0 && active) {
+          active = false;
+          offBase?.();
+          offBase = void 0;
+          for (const off of sameIdSubs.values()) off();
+          sameIdSubs.clear();
+        }
+      };
+    }
+  };
+  byTurn.set(turn, source);
+  return source;
 }
 
 // src/shared/text-count.js
@@ -85928,7 +86022,8 @@ function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, use
   const members = steps.length ? steps : [data];
   const shown = thinkingShown(roster.prefs);
   const reasoning = groupPart === "response" || !shown ? "" : turnReasoning(steps, data);
-  const turnRunning = running || members.some((step) => step.status === "running");
+  const turnOpen = (node.location?.kind === "turn" || node.location?.kind === "step") && node.location.turn?.status === "open";
+  const turnRunning = running || turnOpen || members.some((step) => step.status === "running");
   const summary = buildToolSummary({
     tools: collectTurnToolCalls(turnTools),
     activities: turnActivities(steps, data),
@@ -137222,7 +137317,7 @@ ${rules.join("\n")}` : rules.join("\n");
       turnTools: (turn) => {
         const snapshot = chat.getSnapshot();
         if (snapshot === void 0) throw new Error("ds-bot: Chat target is unavailable");
-        return snapshot.nodes.turnDataSource(Number(turn), "tool-call");
+        return resolvedTurnToolsSource(snapshot.nodes, Number(turn));
       }
     } };
   };

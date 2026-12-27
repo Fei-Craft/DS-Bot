@@ -613,7 +613,9 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
   const members = steps.length ? steps : [data]
   const shown = thinkingShown(roster.prefs)
   const reasoning = groupPart === 'response' || !shown ? '' : turnReasoning(steps, data)
-  const turnRunning = running || members.some(step => step.status === 'running')
+  const turnOpen = (node.location?.kind === 'turn' || node.location?.kind === 'step')
+    && node.location.turn?.status === 'open'
+  const turnRunning = running || turnOpen || members.some(step => step.status === 'running')
   const summary = buildToolSummary({
     tools: collectTurnToolCalls(turnTools),
     activities: turnActivities(steps, data),

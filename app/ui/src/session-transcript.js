@@ -776,7 +776,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     if (handle.row !== null) handle.row.callId = callId
   }
 
-  const addTopTool = (block, { seq, time, turn, step }) => {
+  const addTopTool = (block, { seq, time, turn, step, eventIndex }) => {
     const row = {
       kind: 'tool',
       key: releasedIds.has(block.callId) ? repeatedCallKey({ callId: block.callId, turn, step: step ?? `r${seq}` }) : `call:${block.callId}`,
@@ -784,6 +784,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       time,
       turn,
       step,
+      eventIndex,
       callId: block.callId,
       toolName: block.name,
       phase: block.phase,
@@ -796,6 +797,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       phase: block.phase,
       turn,
       step,
+      eventIndex,
       update(nextBlock) {
         this.block = nextBlock
         this.phase = nextBlock.phase
@@ -811,7 +813,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     return handle
   }
 
-  const addChildTool = (parentHandle, block, { turn, step }) => {
+  const addChildTool = (parentHandle, block, { turn, step, eventIndex }) => {
     const list = parentHandle.block.subCalls
     const index = list.length
     list.push(block)
@@ -822,6 +824,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       phase: block.phase,
       turn,
       step,
+      eventIndex,
       update(nextBlock) {
         this.block = nextBlock
         this.phase = nextBlock.phase
@@ -1238,7 +1241,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
           argsRaw,
           args: makeToolArgs(block.arguments, { sealed: true }),
           subCalls: [],
-        }, { seq: item.seq, time: item.time, turn, step })
+        }, { seq: item.seq, time: item.time, turn, step, eventIndex: itemIndex })
       }
       continue
     }
@@ -1271,9 +1274,13 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       if (existing !== undefined) {
         existing.turn = turn
         existing.step = step
+        if (itemIndex !== undefined) {
+          existing.eventIndex = itemIndex
+          if (existing.row !== null) existing.row.eventIndex = itemIndex
+        }
         existing.update(block)
       } else {
-        addTopTool(block, { seq: item.seq, time: item.time, turn, step })
+        addTopTool(block, { seq: item.seq, time: item.time, turn, step, eventIndex: itemIndex })
       }
       continue
     }
@@ -1313,7 +1320,7 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
           ...(meta !== undefined ? { meta } : {}),
           ...(error !== undefined ? { error } : {}),
           subCalls: [],
-        }, { seq: item.seq, time: item.time, turn, step })
+        }, { seq: item.seq, time: item.time, turn, step, eventIndex: itemIndex })
       }
       continue
     }
@@ -1347,8 +1354,8 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       }
       const existing = callsById.get(subCallId)
       if (existing !== undefined) existing.update(block)
-      else if (parentHandle !== undefined) addChildTool(parentHandle, block, { turn: effectiveTurn, step: effectiveStep })
-      else addTopTool(block, { seq: item.seq, time: item.time, turn: effectiveTurn, step: effectiveStep })
+      else if (parentHandle !== undefined) addChildTool(parentHandle, block, { turn: effectiveTurn, step: effectiveStep, eventIndex: itemIndex })
+      else addTopTool(block, { seq: item.seq, time: item.time, turn: effectiveTurn, step: effectiveStep, eventIndex: itemIndex })
       continue
     }
 
@@ -1403,8 +1410,8 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
           ...(error !== undefined ? { error } : {}),
           subCalls: [],
         }
-        if (parentHandle !== undefined) addChildTool(parentHandle, block, { turn: effectiveTurn, step: effectiveStep })
-        else addTopTool(block, { seq: item.seq, time: item.time, turn: effectiveTurn, step: effectiveStep })
+        if (parentHandle !== undefined) addChildTool(parentHandle, block, { turn: effectiveTurn, step: effectiveStep, eventIndex: itemIndex })
+        else addTopTool(block, { seq: item.seq, time: item.time, turn: effectiveTurn, step: effectiveStep, eventIndex: itemIndex })
       }
     }
   }
@@ -1455,12 +1462,20 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
     // card-only) has no assistant row above; mount its summary at the first tool
     // position and mark it synthetic so empty-page auto-fill still scans past long
     // pure-tool tails.
-    const bareToolTurns = new Set()
+    const bareToolTurns = new Map()
     for (const handle of toolHandles) {
-      if (Number.isInteger(handle?.turn) && !turnAssistantSteps.has(handle.turn)) bareToolTurns.add(handle.turn)
+      if (!Number.isInteger(handle?.turn) || turnAssistantSteps.has(handle.turn)) continue
+      const idx = handle.eventIndex
+      if (!bareToolTurns.has(handle.turn)) {
+        bareToolTurns.set(handle.turn, idx)
+      } else if (idx !== undefined && (bareToolTurns.get(handle.turn) === undefined || idx > bareToolTurns.get(handle.turn))) {
+        bareToolTurns.set(handle.turn, idx)
+      }
     }
-    for (const turn of bareToolTurns) {
-      if (!rowVisibleAt(bareHandoffState, roster, sessionId, turn, firstTurnEventIndex.get(turn) ?? Number.MAX_SAFE_INTEGER)) continue
+    for (const [turn, toolEventIndex] of bareToolTurns) {
+      // On mixed Bot+human collision turns, turn/start precedes the human steer boundary;
+      // check visibility at the visible tool's event index instead of firstTurnEventIndex.
+      if (!rowVisibleAt(bareHandoffState, roster, sessionId, turn, toolEventIndex ?? firstTurnEventIndex.get(turn) ?? Number.MAX_SAFE_INTEGER)) continue
       const records = turnToolRecords(turn, toolHandles)
       const summary = buildToolSummary({
         tools: records,
@@ -1468,7 +1483,8 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
         running: (Number.isInteger(bareHandoffState.openTurn) && turn === bareHandoffState.openTurn) || records.some(r => !r.settled),
       })
       if (summary.total === 0) continue
-      let insertAt = rows.findIndex(r => r.turn === turn && r.kind === 'tool')
+      let insertAt = rows.findIndex(r => r.turn === turn && r.kind === 'tool' && rowVisibleAt(bareHandoffState, roster, sessionId, turn, r.eventIndex ?? Number.MAX_SAFE_INTEGER))
+      if (insertAt === -1) insertAt = rows.findIndex(r => r.turn === turn && r.kind === 'tool')
       if (insertAt === -1) insertAt = rows.findIndex(r => r.turn === turn && r.kind !== 'user')
       const anchorRow = insertAt >= 0 ? rows[insertAt] : undefined
       const row = {

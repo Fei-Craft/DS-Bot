@@ -151,3 +151,120 @@ export function callOf(node, sameId) {
   if (sameId?.kind !== SAME_ID_KIND) return root
   return sameId.data.callAt(node.location?.turn?.turn, node.location?.step?.step) ?? root
 }
+
+const turnToolsCache = new WeakMap()
+
+function sameCall(left, right) {
+  if (left === right) return true
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false
+  if (left.callId !== right.callId
+    || left.name !== right.name
+    || (left.call === null) !== (right.call === null)
+    || left.call?.name !== right.call?.name
+    || left.kind !== right.kind
+    || left.phase !== right.phase
+    || left.isError !== right.isError
+    || left.failed !== right.failed
+    || left.seq !== right.seq) return false
+  const leftSubs = Array.isArray(left.subCalls) ? left.subCalls : []
+  const rightSubs = Array.isArray(right.subCalls) ? right.subCalls : []
+  return leftSubs.length === rightSubs.length && leftSubs.every((sub, index) => sameCall(sub, rightSubs[index]))
+}
+
+const sameRoots = (left, right) => left.length === right.length
+  && left.every((entry, index) => sameCall(entry.root, right[index].root))
+
+const nodeTurn = (node) => node?.location?.turn?.turn
+
+// Per-turn tool-call observable that resolves reused short callIds through `sameIdCalls`
+// (`callOf`), preserving each step's own root and `${callId}@${turn}.${step}` identity
+// so a later turn or step reusing the same callId never mutates an earlier turn's summary.
+export function resolvedTurnToolsSource(nodes, turn) {
+  const base = nodes.turnDataSource(turn, 'tool-call')
+  if (typeof nodes.values !== 'function' || typeof nodes.source !== 'function') return base
+  let byTurn = turnToolsCache.get(nodes)
+  if (byTurn === undefined) {
+    byTurn = new Map()
+    turnToolsCache.set(nodes, byTurn)
+  }
+  const existing = byTurn.get(turn)
+  if (existing !== undefined) return existing
+
+  let cached
+  let active = false
+  let offBase
+  const listeners = new Set()
+  const sameIdSubs = new Map()
+
+  const syncSameIdSubs = (wantedKeys) => {
+    for (const [key, off] of [...sameIdSubs]) {
+      if (!wantedKeys.has(key)) {
+        sameIdSubs.delete(key)
+        off()
+      }
+    }
+    for (const key of wantedKeys) {
+      if (sameIdSubs.has(key)) continue
+      const source = nodes.source(key)
+      if (typeof source?.subscribe === 'function') {
+        sameIdSubs.set(key, source.subscribe(notify))
+      }
+    }
+  }
+
+  const read = () => {
+    const toolNodes = []
+    for (const node of nodes.values()) {
+      if (node.kind !== 'tool-call' || node.visibility === 'hidden') continue
+      if (nodeTurn(node) !== turn) continue
+      toolNodes.push(node)
+    }
+    toolNodes.sort((a, b) => (a.anchorSeq ?? 0) - (b.anchorSeq ?? 0))
+    const next = []
+    const wantedKeys = new Set()
+    for (const node of toolNodes) {
+      const rawId = node?.data?.root?.callId
+      const key = typeof rawId === 'string' && rawId !== '' ? sameIdKey(rawId) : undefined
+      if (key !== undefined) wantedKeys.add(key)
+      const sameId = key !== undefined ? nodes.source(key)?.getSnapshot() : undefined
+      const root = callOf(node, sameId)
+      if (root !== null) next.push({ root })
+    }
+    if (active) syncSameIdSubs(wantedKeys)
+    if (cached !== undefined && sameRoots(cached, next)) return cached
+    cached = next
+    return cached
+  }
+
+  const notify = () => {
+    const before = cached
+    const after = read()
+    if (after !== before) {
+      for (const listener of [...listeners]) listener()
+    }
+  }
+
+  const source = {
+    getSnapshot: () => read(),
+    subscribe: (listener) => {
+      listeners.add(listener)
+      if (!active) {
+        active = true
+        offBase = base.subscribe(notify)
+        read()
+      }
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size === 0 && active) {
+          active = false
+          offBase?.()
+          offBase = undefined
+          for (const off of sameIdSubs.values()) off()
+          sameIdSubs.clear()
+        }
+      }
+    },
+  }
+  byTurn.set(turn, source)
+  return source
+}

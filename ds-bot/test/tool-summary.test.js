@@ -349,11 +349,28 @@ test('subagent role never echoes URLs, JSON, env assignments, or bare Bearer tok
   for (const bad of ['hooks.slack.com', 'acme', 'AWS_SECRET_ACCESS_KEY', 'EXAMPLEKEY', 'Bearer']) assert.ok(!serialized.includes(bad), `leaked ${bad}: ${serialized}`)
 })
 
-test('ACP failure after partial input update folds onto the bare first description', () => {
+test('ACP failure after partial input update folds onto the bare first description, but bare failure never corrupts an earlier distinct fuller call', () => {
   const summary = buildToolSummary({ activities: ['Read', 'Read src/a.js — failed'], running: false })
   assert.equal(summary.total, 1)
   assert.equal(summary.failed, 1)
   assert.equal(summary.items[0].failed, true)
+
+  // Reverse direction: a later distinct bare-verb failure must NOT mutate an earlier succeeded call.
+  const distinct = buildToolSummary({ activities: ['▸ Read src/a.js', '▸ Read — failed'], running: false })
+  assert.equal(distinct.total, 2)
+  assert.equal(distinct.failed, 1)
+  assert.deepEqual(distinct.items.map(i => i.failed), [false, true])
+
+  // Nameless orphaned tool-result (truncated paired tool/call after pagination) counts as generic tool.
+  const orphanRecords = collectTurnToolCalls([
+    { root: { kind: 'tool-result', callId: 'orphan-1', name: '', call: null, isError: true } },
+    { root: { kind: 'tool-result', callId: 'orphan-2', name: '', call: null, isError: false } },
+  ])
+  assert.deepEqual(orphanRecords.map(r => r.name), ['tool', 'tool'])
+  const orphanSummary = buildToolSummary({ tools: orphanRecords, running: false })
+  assert.equal(orphanSummary.total, 2)
+  assert.equal(orphanSummary.failed, 1)
+  assert.deepEqual(orphanSummary.items.map(i => i.labelKey), ['Using a tool', 'Using a tool'])
 })
 
 test('slash-namespaced and mixed-case ACP card/event/cua tools are excluded from summary', () => {

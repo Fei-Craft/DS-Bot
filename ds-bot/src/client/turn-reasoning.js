@@ -73,9 +73,14 @@ export function collectTurnToolCalls(entries) {
     const root = entry !== null && typeof entry === 'object' && entry.root !== undefined ? entry.root : entry
     for (const call of walkCalls(root)) {
       const callId = typeof call.callId === 'string' ? call.callId : ''
-      const name = typeof call.name === 'string' && call.name !== ''
+      const rawName = typeof call.name === 'string' && call.name !== ''
         ? call.name
         : (typeof call.call?.name === 'string' ? call.call.name : '')
+      // Match Desktop's turnToolRecords fallback so nameless orphaned tool-result blocks
+      // (truncated paired tool/call after pagination) still count as generic tools.
+      const name = rawName !== ''
+        ? rawName
+        : (call.kind === 'tool-result' && call.call === null ? 'tool' : '')
       const settled = call.kind === 'tool-result' || call.phase === 'result'
       const failed = call.isError === true || call.failed === true
       const existing = callId === '' ? undefined : byCallId.get(callId)

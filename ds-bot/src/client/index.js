@@ -41,7 +41,7 @@ import { SIDE_CSS, sideSource } from './side-chat.js'
 import { SIDE_APP_CSS } from './side-app-styles.js'
 import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
 import { AnsweredReply, WIDGET_CSS } from './widget-cell.js'
-import { installRepeatedCallRows } from './repeated-calls.js'
+import { installRepeatedCallRows, resolvedTurnToolsSource } from './repeated-calls.js'
 import { MarkdownText } from './dsh-primitives.js'
 import { DeepViewFence, DeepViewHtmlFence, DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES, setWorkspaceImageReader, getWorkspaceImageReader } from '../deep-view/react.js'
 import { engineT } from './deep-view-copy.js'
@@ -1176,7 +1176,7 @@ export function apply(ctx) {
       turnTools: (turn) => {
         const snapshot = chat.getSnapshot()
         if (snapshot === undefined) throw new Error('ds-bot: Chat target is unavailable')
-        return snapshot.nodes.turnDataSource(Number(turn), 'tool-call')
+        return resolvedTurnToolsSource(snapshot.nodes, Number(turn))
       },
     } }
   }

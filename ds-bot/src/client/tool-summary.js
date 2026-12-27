@@ -198,12 +198,13 @@ export function buildToolSummary(input = {}, maybeActivities, maybeRunning) {
       if (hit < 0) {
         // ACP can report a bare verb before its input arrives, then describe the
         // failure with the fuller merged text (`Read` -> `Read src/a.js — failed`).
+        // Match only in that bare-start -> fuller-failure direction so a later
+        // bare failure (`Read — failed`) cannot misattribute onto an earlier
+        // distinct succeeded call (`Read src/a.js`).
         for (let i = items.length - 1; i >= 0; i -= 1) {
           if (items[i].source !== 'cli' || items[i].failed || items[i].labelKey !== c.labelKey) continue
           const prev = rawDescs[i]
-          const barePrev = !prev.includes(' ') && c.rawDesc.startsWith(`${prev} `)
-          const bareCur = !c.rawDesc.includes(' ') && prev.startsWith(`${c.rawDesc} `)
-          if (barePrev || bareCur) { hit = i; break }
+          if (!prev.includes(' ') && c.rawDesc.startsWith(`${prev} `)) { hit = i; break }
         }
       }
       if (hit >= 0) { items[hit].failed = true; items[hit].running = false; continue }

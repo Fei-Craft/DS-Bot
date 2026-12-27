@@ -769,3 +769,52 @@ test('Web and Desktop choose the same carrier step on signature-only reasoning a
   assert.equal(summaryRows[0].texts.join(''), 'Done.')
   assert.equal(summaryRows[0].toolSummary.total, 2, 'reused short callId across settled steps must not drop earlier call')
 })
+
+test('Desktop mixed Bot+human turn emits pure-tool summary and DSH Web stays live while turn.status is open', () => {
+  // 1. Mixed Bot+human turn: turn/start + hidden Bot relay request precede human steer and visible tool.
+  const mixedEvents = [
+    { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 1001, data: { turn: 1, source: { kind: 'bot', role: 'request', senderSessionId: 'other-bot' }, content: [{ type: 'text', text: 'internal request' }] } },
+    { type: 'user/message', seq: 3, time: 1002, data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'steer now' }] } },
+    { type: 'tool/call', seq: 4, time: 1003, data: { turn: 1, step: 2, callId: 'c-steer', name: 'read_file', arguments: {} } },
+    { type: 'tool/result', seq: 5, time: 1004, data: { turn: 1, step: 2, callId: 'c-steer', message: { source: { callId: 'c-steer' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } },
+  ]
+  const mixedLog = { kind: 'ds-bot/session-log', version: 1, sessionId: SESSION, segment: 0, closed: false, events: mixedEvents, writing: null }
+  const mixedParts = buildSessionRowParts(mixedLog, { roster, sessionId: SESSION, classic: false })
+  const mixedSummaryIdx = mixedParts.committed.findIndex(r => r.kind === 'assistant' && r.toolSummary)
+  const mixedToolIdx = mixedParts.committed.findIndex(r => r.kind === 'tool' && r.callId === 'c-steer')
+  assert.ok(mixedSummaryIdx >= 0 && mixedSummaryIdx < mixedToolIdx, 'mixed Bot+human pure-tool turn must emit synthetic summary before visible tool')
+  assert.equal(mixedParts.committed[mixedSummaryIdx].toolSummary.total, 1)
+  assert.equal(mixedParts.committed[mixedSummaryIdx].toolSummary.live, true)
+
+  // 2. DSH Web AssistantCell keeps summary live when step 1 & its tool settled but node.location.turn.status is still 'open'.
+  const step1 = { turn: 1, step: 1, seq: 10, status: 'settled', time: 1000, blocks: [{ kind: 'text', text: 'Checking…' }] }
+  const settledTool = [{ root: { kind: 'tool-result', callId: 'c1', name: 'bash', phase: 'result', isError: false } }]
+  const openCell = AssistantCell({
+    node: { key: 'n10', location: { kind: 'step', turn: { turn: 1, status: 'open' }, step: { step: 1 } }, data: step1 },
+    groupPart: 'response',
+    sessionId: SESSION,
+    useRoster: select => select({ ...roster, prefs: { thinking: true } }),
+    useUi: () => null,
+    useTurnSteps: () => [step1],
+    useTurnTools: () => settledTool,
+    useTurnContext: () => [],
+    actions: { noteLive() {} },
+  })
+  assert.equal(rowOf(openCell).length, 1)
+  assert.equal(rowOf(openCell)[0].props.summary.live, true, 'open turn between steps must keep DSH Web summary live')
+
+  const closedCell = AssistantCell({
+    node: { key: 'n10', location: { kind: 'step', turn: { turn: 1, status: 'closed' }, step: { step: 1 } }, data: step1 },
+    groupPart: 'response',
+    sessionId: SESSION,
+    useRoster: select => select({ ...roster, prefs: { thinking: true } }),
+    useUi: () => null,
+    useTurnSteps: () => [step1],
+    useTurnTools: () => settledTool,
+    useTurnContext: () => [],
+    actions: { noteLive() {} },
+  })
+  assert.equal(rowOf(closedCell).length, 1)
+  assert.equal(rowOf(closedCell)[0].props.summary.live, false, 'closed turn settles DSH Web summary')
+})
