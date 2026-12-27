@@ -344,7 +344,13 @@ test('Layer 1 + Layer 2 + Layer 5: origin, frame chain, DOM semantics, payment, 
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', inputmode: 'numeric', maxlength: '6' }), { field: 'totp' }).ok, true)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'password', id: 'mfaCode' }), { field: 'totp' }).ok, true)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { closestLabel: '动态验证码' }), { field: 'totp' }).ok, true)
-  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { formHeading: 'Two-factor authentication' }), { field: 'totp' }).ok, true)
+  // Broad or heading-only form text must NEVER authorize unlabeled or non-auth inputs.
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { formHeading: 'Two-factor authentication' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'comment' }, { formHeading: 'Verify your profile' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'email' }, { formHeading: 'Verify your account' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'search' }, { formHeading: 'Verification code' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'promo_code' }, { formHeading: 'Promo code' }), { field: 'totp' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'code' }, { formHeading: 'Promo code' }), { field: 'totp' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'search', name: 'totp' }), { field: 'totp' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'email', name: 'otp' }), { field: 'totp' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'url', name: 'code' }), { field: 'totp' }).ok, false)
@@ -359,7 +365,11 @@ test('Layer 1 + Layer 2 + Layer 5: origin, frame chain, DOM semantics, payment, 
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', placeholder: 'Enter 2FA verification code' }), { field: 'recovery_code' }).ok, true)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'password', id: 'backupCode' }), { field: 'recovery_code' }).ok, true)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { closestLabel: '恢复码' }), { field: 'recovery_code' }).ok, true)
-  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { formHeading: 'Use a recovery code' }), { field: 'recovery_code' }).ok, true)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text' }, { formHeading: 'Use a recovery code' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'comment' }, { formHeading: 'Verify your profile' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'note' }, { formHeading: 'Use a recovery code' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'promo_code' }, { formHeading: 'Promo code' }), { field: 'recovery_code' }).ok, false)
+  assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'text', name: 'code' }, { formHeading: 'Coupon code' }), { field: 'recovery_code' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'search', name: 'recovery_code' }), { field: 'recovery_code' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'email', name: 'recovery_code' }), { field: 'recovery_code' }).ok, false)
   assert.equal(inspectCredentialTarget(fakeEl('input', { type: 'url', name: 'recovery_code' }), { field: 'recovery_code' }).ok, false)
@@ -1524,4 +1534,169 @@ test('Real Chromium E2E: blind password fill, show-password eye attack blocked i
   assert.ok(shadowShot.image && shadowShot.image.length > 100)
   const shadowState = await session.click(checkShadowRef)
   assert.match(shadowState, /shadow:sawMask=true:remaining=0:len=17/, 'screenshot must inject & cleanly remove blur/text-security <style> inside open shadowRoot while preserving input.value')
+})
+
+test('parseOtpauthTotpUri tolerates malformed percent-encoding in URI path without throwing URIError', () => {
+  const parsed1 = parseOtpauthTotpUri(`otpauth://totp/100%App:user?secret=${TEST_B32_SEED}`)
+  assert.ok(parsed1)
+  assert.equal(parsed1.secret, TEST_B32_SEED)
+  assert.equal(parsed1.issuer, '100%App')
+
+  const parsed2 = parseOtpauthTotpUri(`otpauth://totp/Acme%ZZ:alice?secret=${TEST_B32_SEED}&issuer=Acme`)
+  assert.ok(parsed2)
+  assert.equal(parsed2.secret, TEST_B32_SEED)
+  assert.equal(parsed2.issuer, 'Acme')
+})
+
+test('Layer 3/4: browser_exec redacts snapshot/text/items/findRef/tabs before QuickJS sees page secrets', async () => {
+  const secretSeed = TEST_B32_SEED
+  const { page, context } = mockCredentialPage({
+    url: `https://app.example.test/2fa?seed=${secretSeed}`,
+    yaml: `- heading "2FA setup" [level=1]\n- text "Setup key ${secretSeed}" [ref=e1]\n- button "Done" [ref=e2]`,
+  })
+  const redactedCalls = []
+  const session = createSession({
+    context,
+    page,
+    botId: 'b1',
+    downloadGraceMs: 10,
+    redactScriptText: async (text) => {
+      redactedCalls.push(text)
+      return text.replaceAll(secretSeed, '[secret:VAULT_TOTP]')
+    },
+  })
+  const out = await session.runScript(`
+    const s = await snapshot()
+    const t = await text()
+    const it = await items()
+    const found = await findRef("${secretSeed}")
+    const tabList = await tabs("list")
+    const codes = Array.from(s).map(c => c.charCodeAt(0)).join(',')
+    return JSON.stringify({ hasSecretInSnap: s.includes("${secretSeed}"), hasSecretInText: t.includes("${secretSeed}"), itemsText: JSON.stringify(it), found, tabUrl: tabList[0].url, encodedHasSecret: codes.includes(Array.from("${secretSeed}").map(c => c.charCodeAt(0)).join(',')) })
+  `)
+  const parsed = JSON.parse(out)
+  assert.equal(parsed.hasSecretInSnap, false)
+  assert.equal(parsed.hasSecretInText, false)
+  assert.equal(parsed.itemsText.includes(secretSeed), false)
+  assert.equal(parsed.found, null, 'findRef must not act as an unredacted secret oracle')
+  assert.equal(parsed.tabUrl.includes(secretSeed), false)
+  assert.equal(parsed.encodedHasSecret, false, 'QuickJS cannot encode a secret before Host redaction')
+  assert.ok(redactedCalls.length >= 4)
+  await session.close()
+})
+
+test('Layer 3: withMaskedAriaInputs and withMaskedScreenshotCss fail closed when live frame masking fails', async () => {
+  const { page, context } = mockCredentialPage({
+    url: 'https://app.example.test/login',
+    yaml: '- textbox "Password" [ref=e1]',
+  })
+  let failAriaMask = false
+  let failShotMask = false
+  const origEval = page.evaluate.bind(page)
+  page.evaluate = async (fn, arg) => {
+    const src = String(fn)
+    if (failAriaMask && src.includes('data-dsbot-aria-tok') && src.includes("el.type = 'password'")) {
+      throw new Error('simulated aria mask failure')
+    }
+    if (failShotMask && src.includes('data-dsbot-shot-mask')) {
+      throw new Error('simulated screenshot mask failure')
+    }
+    return origEval(fn, arg)
+  }
+  const session = createSession({
+    context,
+    page,
+    botId: 'b1',
+    downloadGraceMs: 10,
+    resolveCredential: async req => ({ ok: true, value: 'SecretPw!99', accountId: req.accountId, field: req.field }),
+  })
+  // Blind fill marks the page in secretMaskedPages.
+  await session.fillCredential('e1', { accountId: 'acct_1', field: 'password' })
+
+  failAriaMask = true
+  await assert.rejects(
+    session.snapshotText(),
+    /Could not mask sensitive credential inputs before capturing page snapshot/i,
+  )
+  failAriaMask = false
+
+  failShotMask = true
+  await assert.rejects(
+    session.shot(),
+    /Could not mask sensitive credential inputs before taking screenshot/i,
+  )
+  failShotMask = false
+
+  // Recovers once frame masking succeeds again.
+  const okShot = await session.shot()
+  assert.ok(okShot.text.includes('Screenshot'))
+  await session.close()
+})
+
+test('recovery_code fillCredential commits reservation before submit write-approval and warns if finalize fails', async () => {
+  const events = []
+  let releaseApproval
+  const approvalWait = new Promise(resolve => { releaseApproval = resolve })
+  const { page, context } = mockCredentialPage({
+    url: 'https://app.example.test/recover',
+    domInfo: { ok: true, tag: 'input', effectiveType: 'text', docOrigin: 'https://app.example.test', docUrl: 'https://app.example.test/recover' },
+  })
+  const origLocator = page.locator.bind(page)
+  page.locator = (selector) => {
+    const loc = origLocator(selector)
+    const origEval = loc.evaluate.bind(loc)
+    loc.evaluate = async (fn, arg) => {
+      if (fn.name === 'inspectWriteTarget') return { kind: 'post', label: 'Submit', url: 'https://app.example.test/recover' }
+      return origEval(fn, arg)
+    }
+    loc.press = async () => { events.push('press-enter') }
+    return loc
+  }
+  const session = createSession({
+    context,
+    page,
+    botId: 'b1',
+    downloadGraceMs: 10,
+    resolveCredential: async () => ({ ok: true, value: 'rec-code-1111', accountId: 'acct_1', field: 'recovery_code', reservationId: 'res-early' }),
+    finalizeCredential: async req => {
+      events.push(`finalize:${req.reservationId}:${req.committed}`)
+      return { ok: true }
+    },
+  })
+
+  // Run fillCredential(submit: true) inside a gate scope that pauses awaiting approval.
+  const { gateScope } = await import('../src/host/browser/gate.js')
+  const pending = gateScope.run(async () => {
+    events.push('approval-started')
+    await approvalWait
+    events.push('approval-granted')
+  }, () => session.fillCredential('e1', { accountId: 'acct_1', field: 'recovery_code' }, true))
+
+  // Wait for approval-started and verify finalize already ran BEFORE approval finished!
+  const deadline = Date.now() + 5000
+  while (!events.includes('approval-started') && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.deepEqual(events, ['finalize:res-early:true', 'approval-started'])
+  releaseApproval()
+  await pending
+  assert.equal(events.filter(e => e.startsWith('finalize:')).length, 1, 'finalize runs once without duplicate rollback')
+  await session.close()
+
+  // When finalizeCredential fails after fill succeeds, surface a clear warning in output.
+  const warnMock = mockCredentialPage({
+    url: 'https://app.example.test/recover',
+    domInfo: { ok: true, tag: 'input', effectiveType: 'text', docOrigin: 'https://app.example.test', docUrl: 'https://app.example.test/recover' },
+  })
+  const warnSession = createSession({
+    context: warnMock.context,
+    page: warnMock.page,
+    botId: 'b1',
+    downloadGraceMs: 10,
+    resolveCredential: async () => ({ ok: true, value: 'rec-code-2222', accountId: 'acct_1', field: 'recovery_code', reservationId: 'res-warn' }),
+    finalizeCredential: async () => ({ ok: false, code: 'vault_locked', message: 'Vault locked during commit' }),
+  })
+  const out = await warnSession.fillCredential('e1', { accountId: 'acct_1', field: 'recovery_code' }, false)
+  assert.match(out, /Warning: recovery code was filled into the page, but marking it used in Account Vault failed.*Vault locked during commit/i)
+  await warnSession.close()
 })

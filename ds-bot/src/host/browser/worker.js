@@ -313,6 +313,9 @@ async function handleOpen(message) {
     vaultHintForOrigin: options.hasVaultHintForOrigin
       ? (origin) => invokeHostCallback('vaultHintForOrigin', [origin], callIdScope.getStore() ?? null)
       : undefined,
+    redactScriptText: options.hasRedactScriptText
+      ? (text) => invokeHostCallback('redactScriptText', [text], callIdScope.getStore() ?? null)
+      : undefined,
     signal: controller.signal,
   })
   openingPromise = openTask

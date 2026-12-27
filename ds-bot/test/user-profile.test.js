@@ -917,3 +917,32 @@ test('userProfileTidy enforces ALWAYS_MAX_CHARS (300) on both alias-move and ali
   const mergeList = await mergeCase.callRoute('user-profile-list', {})
   assert.ok(mergeList.alwaysStats.chars <= ALWAYS_MAX_CHARS)
 })
+
+test('Private Bot user_profile(set) preserves a user until edit made while approval was pending', async (t) => {
+  let approve
+  const approvalWait = new Promise(resolve => { approve = resolve })
+  const bench = start({
+    approvalDecision: async () => approvalWait,
+  })
+  t.after(() => bench.stop())
+
+  await bench.callRoute('user-profile-set', { key: 'context.project', value: 'old', until: null })
+
+  const pendingSet = bench.tool({ action: 'set', key: 'context.project', value: 'alpha' }, 'p1')
+  // Wait until the approval card is pending.
+  const deadline = Date.now() + 5000
+  while (bench.actionApprovals.length === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(bench.actionApprovals.length, 1)
+
+  // While approval is pending, user sets an explicit until date in Settings.
+  await bench.callRoute('user-profile-set', { key: 'context.project', value: 'old', until: '2027-06-30' })
+
+  approve('allowed-once')
+  await pendingSet
+
+  const saved = bench.readJson('profile.json').entries['context.project']
+  assert.equal(saved.value, 'alpha')
+  assert.equal(saved.until, '2027-06-30', 'user until date edited during approval wait must not be overwritten with stale null')
+})

@@ -131,6 +131,7 @@ export async function openIsolatedBotBrowser({
   resolveCredential,
   finalizeCredential,
   vaultHintForOrigin,
+  redactScriptText,
   logger,
   workerEntry = WORKER_ENTRY,
   forkImpl = fork,
@@ -461,6 +462,16 @@ export async function openIsolatedBotBrowser({
               cbAbort = new AbortController()
               pendingCbAborts.set(cbId, { callId, controller: cbAbort })
               value = await resolveCredential(args[0], cbAbort.signal)
+              const stillLive = pending.get(callId)
+              if (cbAbort.signal.aborted || !stillLive || stillLive.abortError) {
+                const abortedResId = value?.ok === true && typeof value.reservationId === 'string' && value.reservationId !== ''
+                  ? value.reservationId
+                  : null
+                if (abortedResId && typeof finalizeCredential === 'function') {
+                  void Promise.resolve(finalizeCredential({ reservationId: abortedResId, committed: false })).catch(() => {})
+                }
+                return
+              }
               if (value?.ok === true && typeof value.reservationId === 'string' && value.reservationId !== '') {
                 trackedReservationId = value.reservationId
                 inFlightReservations.add(trackedReservationId)
@@ -476,6 +487,10 @@ export async function openIsolatedBotBrowser({
             value = typeof vaultHintForOrigin === 'function'
               ? await vaultHintForOrigin(args[0], activeCallContexts.get(callId))
               : null
+          } else if (name === 'redactScriptText') {
+            value = typeof redactScriptText === 'function'
+              ? await redactScriptText(args[0], activeCallContexts.get(callId))
+              : args[0]
           } else {
             throw new Error(`Unknown browser worker callback: ${String(name)}`)
           }
@@ -535,6 +550,7 @@ export async function openIsolatedBotBrowser({
           hasResolveCredential: typeof resolveCredential === 'function',
           hasFinalizeCredential: typeof finalizeCredential === 'function',
           hasVaultHintForOrigin: typeof vaultHintForOrigin === 'function',
+          hasRedactScriptText: typeof redactScriptText === 'function',
           hasGetHold: typeof getHold === 'function',
           initialHold: getHold?.() ?? null,
           hasOnActivity: typeof onActivity === 'function',

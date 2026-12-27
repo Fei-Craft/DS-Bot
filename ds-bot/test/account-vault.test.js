@@ -1147,3 +1147,103 @@ test('accounts and signup rules persist cleanly inside encrypted v2 secrets.json
     }
   })
 })
+
+test('vaultResolveCredential aborts cleanly before reserving and vaultFinalizeCredential commits past TTL', async (t) => {
+  const bench = start()
+  t.after(() => bench.stop())
+  const created = await bench.callVault('vault-account-create', {
+    label: 'Recovery App',
+    origins: ['recover.example.com'],
+    identifier: 'user@example.com',
+    scope: ['b2'],
+    recoveryCodes: ['aaaa-1111', 'bbbb-2222'],
+  })
+  assert.equal(created.ok, true)
+  const accountId = created.value.account.id
+
+  // Already-aborted signal returns aborted without reserving any recovery code.
+  const preAborted = new AbortController()
+  preAborted.abort()
+  const abortedRes = await bench.rt.vaultResolveCredential({
+    botId: 'b2',
+    accountId,
+    field: 'recovery_code',
+    pageOrigin: 'https://recover.example.com',
+    frameOrigin: 'https://recover.example.com',
+    signal: preAborted.signal,
+  })
+  assert.equal(abortedRes.ok, false)
+  assert.equal(abortedRes.code, 'aborted')
+
+  // Reserve a recovery code, advance Date.now past the 2-minute TTL, and confirm committed: true still succeeds!
+  const reserved = await bench.rt.vaultResolveCredential({
+    botId: 'b2',
+    accountId,
+    field: 'recovery_code',
+    pageOrigin: 'https://recover.example.com',
+    frameOrigin: 'https://recover.example.com',
+  })
+  assert.equal(reserved.ok, true)
+  assert.equal(reserved.value, 'aaaa-1111')
+
+  const realNow = Date.now
+  Date.now = () => realNow() + 180_000
+  try {
+    const committed = await bench.rt.vaultFinalizeCredential('b2', reserved.reservationId, { committed: true })
+    assert.equal(committed.ok, true)
+    assert.equal(committed.committed, true)
+    const afterCommit = await bench.callVault('vault-accounts-list')
+    assert.equal(afterCommit.value.accounts[0].recoveryCodesCount, 1)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('capture_totp and capture_recovery abort cleanly when exec.signal cancels during capture', async (t) => {
+  const bench = start()
+  t.after(() => bench.stop())
+  const created = await bench.callVault('vault-account-create', {
+    label: 'Cancel 2FA App',
+    origins: ['cancel2fa.example.com'],
+    identifier: 'u@example.com',
+    scope: ['b2'],
+  })
+  assert.equal(created.ok, true)
+  const accountId = created.value.account.id
+
+  const ctrl1 = new AbortController()
+  bench.rt.browserCaptureTotp = async (_botId, opts) => {
+    assert.equal(opts.signal, ctrl1.signal)
+    ctrl1.abort()
+    return {
+      ok: true,
+      secret: ['JBSW', 'Y3DP', 'EHPK', '3PXP'].join(''),
+      algorithm: 'SHA1',
+      digits: 6,
+      period: 30,
+      pageOrigin: 'https://cancel2fa.example.com',
+      frameOrigin: 'https://cancel2fa.example.com',
+      source: 'text',
+    }
+  }
+  const totpOut = await bench.tool({ action: 'capture_totp', accountId }, 'b2', { signal: ctrl1.signal })
+  assert.match(totpOut, /cancelled/i)
+
+  const ctrl2 = new AbortController()
+  bench.rt.browserCaptureRecovery = async (_botId, opts) => {
+    assert.equal(opts.signal, ctrl2.signal)
+    ctrl2.abort()
+    return {
+      ok: true,
+      codes: ['code-1111', 'code-2222'],
+      pageOrigin: 'https://cancel2fa.example.com',
+      frameOrigin: 'https://cancel2fa.example.com',
+    }
+  }
+  const recOut = await bench.tool({ action: 'capture_recovery', accountId }, 'b2', { signal: ctrl2.signal })
+  assert.match(recOut, /cancelled/i)
+
+  const listed = await bench.callVault('vault-accounts-list')
+  assert.equal(listed.value.accounts[0].hasTotp, false, 'aborted capture_totp must not mutate vault')
+  assert.equal(listed.value.accounts[0].hasRecoveryCodes, false, 'aborted capture_recovery must not mutate vault')
+})

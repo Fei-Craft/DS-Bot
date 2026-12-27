@@ -670,7 +670,7 @@ async function installNavigationGuard(context, dnsLookup) {
 /**
  * @param {{ botId: string, profileRoot: string, headless?: boolean, playwrightUrl?: string, executablePath?: string, actionTimeout?: number, downloadGraceMs?: number, downloadDir?: string | (() => Promise<string | undefined>), uploadRoots?: () => Promise<string[]>, resolveCredential?: (req: { accountId: string, field: string, pageOrigin: string, frameOrigin: string }, signal?: AbortSignal) => Promise<any>, finalizeCredential?: (req: { reservationId: string, committed: boolean }) => Promise<any>, vaultHintForOrigin?: (origin: string) => Promise<any>, connect?: (botId: string) => Promise<string>, getHold?: () => any, onHold?: (hold: any) => void, onActivity?: () => void, dnsLookup?: Function, detectSystemProxy?: () => Promise<any>, upstreamResolver?: (url: string) => Promise<string | null> }} options
  */
-export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, resolveCredential, finalizeCredential, vaultHintForOrigin, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver, signal }) {
+export async function openBotBrowser({ botId, profileRoot, downloadDir, headless = true, playwrightUrl, executablePath, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, connect, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, resolveCredential, finalizeCredential, vaultHintForOrigin, redactScriptText, dnsLookup, detectSystemProxy = detectOsSystemProxy, upstreamResolver, signal }) {
   const getDownloadDir = typeof downloadDir === 'function' ? downloadDir : async () => downloadDir
   const userDataDir = join(profileRoot, botId)
   if (signal?.aborted) throw new Error('The browser startup was aborted.')
@@ -775,7 +775,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
       }
     }
     assertAlive()
-    const session = createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, headless: launchHeadless, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, resolveCredential, finalizeCredential, vaultHintForOrigin, disposeGuard, dnsLookup })
+    const session = createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir: getDownloadDir, actionTimeout, downloadGraceMs, headless: launchHeadless, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, resolveCredential, finalizeCredential, vaultHintForOrigin, redactScriptText, disposeGuard, dnsLookup })
     detachEarlyClose()
     return session
   } catch (error) {
@@ -788,7 +788,7 @@ export async function openBotBrowser({ botId, profileRoot, downloadDir, headless
   }
 }
 
-export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, headless = true, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, resolveCredential, finalizeCredential, vaultHintForOrigin, disposeGuard, dnsLookup }) {
+export function createSession({ context, browser, page, botId, userDataDir, cookieFile, downloadDir, actionTimeout = ACTION_TIMEOUT, downloadGraceMs = DOWNLOAD_GRACE_MS, headless = true, getHold, onHold, onActivity, onScriptHandoff, onScriptResume, uploadRoots, resolveCredential, finalizeCredential, vaultHintForOrigin, redactScriptText, disposeGuard, dnsLookup }) {
   const pages = new Set()
   const unknownByOrigin = new Map()
   const unknownPageOrigins = new WeakMap()
@@ -1051,6 +1051,21 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     })))
   }
 
+  // Layer 3/4 defense: redact all script-visible text via the Host redactor BEFORE
+  // returning it into QuickJS (`inScriptDepth > 0`) so page secrets (TOTP seeds,
+  // recovery codes, echoed blind-filled passwords, or vault secrets) cannot be encoded
+  // or exfiltrated inside `browser_exec` past post-tool-execution redaction.
+  async function redactForScript(text) {
+    if (inScriptDepth <= 0 || typeof redactScriptText !== 'function' || typeof text !== 'string' || text === '') {
+      return text
+    }
+    const redacted = await redactScriptText(text)
+    if (typeof redacted !== 'string') {
+      throw new Error('Could not redact sensitive text before returning page data to browser_exec.')
+    }
+    return redacted
+  }
+
   async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false, signal } = {}) {
     ready()
     await pendingPageReady
@@ -1220,7 +1235,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         }
       }
     }
-    return lines.join('\n')
+    return redactForScript(lines.join('\n'))
   }
 
   // A page whose navigation never finishes stops answering renderer protocol calls
@@ -1873,94 +1888,118 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     const handles = []
     const fallbackFrames = []
     const token = randomUUID()
-    await Promise.all(frames.map(async frame => {
-      if (typeof frame?.evaluateHandle === 'function') {
-        const handle = await bounded(frame.evaluateHandle(() => {
-          const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
-          if (!desc?.get || !desc?.set) return null
-          const selector = [
-            '[data-dsbot-blind-secret="1"]',
-            'input[type="password"]',
-            'input[autocomplete~="current-password"]',
-            'input[autocomplete~="new-password"]',
-            'input[type="text"][name*="pass" i]',
-            'input[type="text"][id*="pass" i]',
-            'input[type="text"][aria-label*="pass" i]',
-            'input[type="text"][placeholder*="pass" i]',
-            'input[type="text"][aria-label*="密码"]',
-            'input[type="text"][placeholder*="密码"]',
-          ].join(',')
-          const seenRoots = new Set()
-          const stack = [document]
-          const saved = []
-          const seenEls = new Set()
-          while (stack.length > 0) {
-            const root = stack.pop()
-            if (!root || seenRoots.has(root)) continue
-            seenRoots.add(root)
-            for (const el of root.querySelectorAll(selector)) {
-              if (seenEls.has(el) || String(el.tagName || '').toLowerCase() !== 'input') continue
-              seenEls.add(el)
-              const val = desc.get.call(el)
-              const origVt = el.hasAttribute('aria-valuetext') ? el.getAttribute('aria-valuetext') : null
-              if (!val && origVt === null) continue
-              let ss = null
-              let se = null
-              try { ss = el.selectionStart; se = el.selectionEnd } catch {}
-              saved.push([el, val, ss, se, origVt])
-              if (val) desc.set.call(el, '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022')
-              if (origVt !== null) el.removeAttribute('aria-valuetext')
-            }
-            for (const node of root.querySelectorAll('*')) {
-              if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
-            }
-          }
-          return () => {
-            for (const [el, val, ss, se, origVt] of saved) {
-              try {
-                if (val) desc.set.call(el, val)
-                if (origVt !== null) el.setAttribute('aria-valuetext', origVt)
-                const activeEl = el.getRootNode?.()?.activeElement ?? document.activeElement
-                if (activeEl === el && ss !== null && se !== null) {
-                  el.setSelectionRange(ss, se)
-                }
-              } catch {}
-            }
-          }
-        })).catch(() => null)
-        if (handle) handles.push(handle)
-        return
-      }
-      if (typeof frame?.evaluate === 'function') {
-        fallbackFrames.push(frame)
-        await bounded(frame.evaluate(tok => {
-          const selector = [
-            '[data-dsbot-blind-secret="1"]',
-            'input[autocomplete~="current-password"]',
-            'input[autocomplete~="new-password"]',
-          ].join(',')
-          const seenRoots = new Set()
-          const stack = [document]
-          while (stack.length > 0) {
-            const root = stack.pop()
-            if (!root || seenRoots.has(root)) continue
-            seenRoots.add(root)
-            for (const el of root.querySelectorAll(selector)) {
-              if (String(el.tagName || '').toLowerCase() !== 'input') continue
-              if (el.type !== 'password') {
-                el.setAttribute('data-dsbot-aria-tok', tok)
-                el.setAttribute('data-dsbot-aria-orig-type', el.getAttribute('type') ?? '')
-                el.type = 'password'
-              }
-            }
-            for (const node of root.querySelectorAll('*')) {
-              if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
-            }
-          }
-        }, token)).catch(() => {})
-      }
-    }))
+    let maskError = null
     try {
+      await Promise.all(frames.map(async frame => {
+        if (frame?.isDetached?.() === true) return
+        if (typeof frame?.evaluateHandle === 'function') {
+          try {
+            const handle = await bounded(frame.evaluateHandle(() => {
+              const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+              if (!desc?.get || !desc?.set) return null
+              const selector = [
+                '[data-dsbot-blind-secret="1"]',
+                'input[type="password"]',
+                'input[autocomplete~="current-password"]',
+                'input[autocomplete~="new-password"]',
+                'input[type="text"][name*="pass" i]',
+                'input[type="text"][id*="pass" i]',
+                'input[type="text"][aria-label*="pass" i]',
+                'input[type="text"][placeholder*="pass" i]',
+                'input[type="text"][aria-label*="密码"]',
+                'input[type="text"][placeholder*="密码"]',
+              ].join(',')
+              const seenRoots = new Set()
+              const stack = [document]
+              const saved = []
+              const seenEls = new Set()
+              while (stack.length > 0) {
+                const root = stack.pop()
+                if (!root || seenRoots.has(root)) continue
+                seenRoots.add(root)
+                for (const el of root.querySelectorAll(selector)) {
+                  if (seenEls.has(el) || String(el.tagName || '').toLowerCase() !== 'input') continue
+                  seenEls.add(el)
+                  const val = desc.get.call(el)
+                  const origVt = el.hasAttribute('aria-valuetext') ? el.getAttribute('aria-valuetext') : null
+                  if (!val && origVt === null) continue
+                  let ss = null
+                  let se = null
+                  try { ss = el.selectionStart; se = el.selectionEnd } catch {}
+                  saved.push([el, val, ss, se, origVt])
+                  if (val) desc.set.call(el, '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022')
+                  if (origVt !== null) el.removeAttribute('aria-valuetext')
+                }
+                for (const node of root.querySelectorAll('*')) {
+                  if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
+                }
+              }
+              return () => {
+                for (const [el, val, ss, se, origVt] of saved) {
+                  try {
+                    if (val) desc.set.call(el, val)
+                    if (origVt !== null) el.setAttribute('aria-valuetext', origVt)
+                    const activeEl = el.getRootNode?.()?.activeElement ?? document.activeElement
+                    if (activeEl === el && ss !== null && se !== null) {
+                      el.setSelectionRange(ss, se)
+                    }
+                  } catch {}
+                }
+              }
+            }))
+            if (handle) handles.push(handle)
+            else if (frame?.isDetached?.() !== true && target?.isClosed?.() !== true) {
+              maskError ??= new Error('Frame ARIA input mask returned no restore handle.')
+            }
+          } catch (error) {
+            if (frame?.isDetached?.() !== true && target?.isClosed?.() !== true) {
+              maskError ??= error
+            }
+          }
+          return
+        }
+        if (typeof frame?.evaluate === 'function') {
+          fallbackFrames.push(frame)
+          try {
+            await bounded(frame.evaluate(tok => {
+              const selector = [
+                '[data-dsbot-blind-secret="1"]',
+                'input[autocomplete~="current-password"]',
+                'input[autocomplete~="new-password"]',
+              ].join(',')
+              const seenRoots = new Set()
+              const stack = [document]
+              while (stack.length > 0) {
+                const root = stack.pop()
+                if (!root || seenRoots.has(root)) continue
+                seenRoots.add(root)
+                for (const el of root.querySelectorAll(selector)) {
+                  if (String(el.tagName || '').toLowerCase() !== 'input') continue
+                  if (el.type !== 'password') {
+                    el.setAttribute('data-dsbot-aria-tok', tok)
+                    el.setAttribute('data-dsbot-aria-orig-type', el.getAttribute('type') ?? '')
+                    el.type = 'password'
+                  }
+                }
+                for (const node of root.querySelectorAll('*')) {
+                  if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
+                }
+              }
+            }, token))
+          } catch (error) {
+            if (frame?.isDetached?.() !== true && target?.isClosed?.() !== true) {
+              maskError ??= error
+            }
+          }
+          return
+        }
+        if (target?.isClosed?.() !== true) {
+          maskError ??= new Error('Frame cannot run ARIA input masking.')
+        }
+      }))
+      if (maskError) {
+        throw new Error('Could not mask sensitive credential inputs before capturing page snapshot. Retry after the page settles.')
+      }
       return await fn()
     } finally {
       await Promise.all([
@@ -1997,37 +2036,58 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   // inputs across all frames and every open shadowRoot before browser_screenshot captures pixels.
   async function withMaskedScreenshotCss(target, fn) {
     if (!target || !secretMaskedPages.has(target)) return fn()
-    const frames = framesOf(target).filter(f => typeof f?.evaluate === 'function')
+    const frames = framesOf(target)
+    const injectedFrames = []
     const styleId = `dsbot-shot-mask-${randomUUID()}`
-    await Promise.all(frames.map(frame => bounded(frame.evaluate(({ id, css }) => {
-      try { window.getSelection?.()?.removeAllRanges?.() } catch {}
-      const seenRoots = new Set()
-      const stack = [document]
-      while (stack.length > 0) {
-        const root = stack.pop()
-        if (!root || seenRoots.has(root)) continue
-        seenRoots.add(root)
-        try { root.getSelection?.()?.removeAllRanges?.() } catch {}
-        const container = root === document
-          ? (document.head || document.documentElement || document.body)
-          : root
-        if (container) {
-          const style = document.createElement('style')
-          if (root === document) style.id = id
-          style.setAttribute('data-dsbot-shot-mask', '1')
-          style.setAttribute('data-dsbot-shot-mask-id', id)
-          style.textContent = css
-          container.appendChild(style)
-        }
-        for (const node of root.querySelectorAll('*')) {
-          if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
-        }
-      }
-    }, { id: styleId, css: SECRET_MASK_CSS })).catch(() => {})))
+    let maskError = null
     try {
+      await Promise.all(frames.map(async frame => {
+        if (frame?.isDetached?.() === true) return
+        if (typeof frame?.evaluate !== 'function') {
+          if (target?.isClosed?.() !== true) {
+            maskError ??= new Error('Frame cannot apply screenshot CSS mask.')
+          }
+          return
+        }
+        injectedFrames.push(frame)
+        try {
+          await bounded(frame.evaluate(({ id, css }) => {
+            try { window.getSelection?.()?.removeAllRanges?.() } catch {}
+            const seenRoots = new Set()
+            const stack = [document]
+            while (stack.length > 0) {
+              const root = stack.pop()
+              if (!root || seenRoots.has(root)) continue
+              seenRoots.add(root)
+              try { root.getSelection?.()?.removeAllRanges?.() } catch {}
+              const container = root === document
+                ? (document.head || document.documentElement || document.body)
+                : root
+              if (container) {
+                const style = document.createElement('style')
+                if (root === document) style.id = id
+                style.setAttribute('data-dsbot-shot-mask', '1')
+                style.setAttribute('data-dsbot-shot-mask-id', id)
+                style.textContent = css
+                container.appendChild(style)
+              }
+              for (const node of root.querySelectorAll('*')) {
+                if (node.shadowRoot && !seenRoots.has(node.shadowRoot)) stack.push(node.shadowRoot)
+              }
+            }
+          }, { id: styleId, css: SECRET_MASK_CSS }))
+        } catch (error) {
+          if (frame?.isDetached?.() !== true && target?.isClosed?.() !== true) {
+            maskError ??= error
+          }
+        }
+      }))
+      if (maskError) {
+        throw new Error('Could not mask sensitive credential inputs before taking screenshot. Retry after the page settles.')
+      }
       return await fn()
     } finally {
-      await Promise.all(frames.map(frame => bounded(frame.evaluate(id => {
+      await Promise.all(injectedFrames.map(frame => bounded(frame.evaluate(id => {
         document.getElementById(id)?.remove()
         const seenRoots = new Set()
         const stack = [document]
@@ -2463,16 +2523,23 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         throw new Error(resolved?.message || 'Could not resolve credential from the account vault.')
       }
 
-      const reservationId = typeof resolved.reservationId === 'string' && resolved.reservationId !== ''
+      let reservationId = typeof resolved.reservationId === 'string' && resolved.reservationId !== ''
         ? resolved.reservationId
         : null
       let secretValue = resolved.value
       let fillSucceeded = false
+      let finalizeWarning = ''
       const isSensitiveSecret = field === 'password' || field === 'recovery_code'
       const scrub = value => {
         if (!isSensitiveSecret) return value
         if (typeof value === 'string') return scrubSecretText(value, secretValue)
         if (value && typeof value.text === 'string') return { ...value, text: scrubSecretText(value.text, secretValue) }
+        return value
+      }
+      const appendWarning = value => {
+        if (!finalizeWarning) return value
+        if (typeof value === 'string') return `${value}\n\n${finalizeWarning}`
+        if (value && typeof value.text === 'string') return { ...value, text: `${value.text}\n\n${finalizeWarning}` }
         return value
       }
       try {
@@ -2494,6 +2561,20 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             fillSucceeded = true
           } catch (error) {
             throw scrubSecretError(compactPlaywrightError(error), secretValue)
+          }
+          // Commit the recovery code reservation immediately after locator.fill() succeeds,
+          // BEFORE any `submit: true` write-approval wait that could exceed the reservation TTL.
+          if (reservationId && typeof finalizeCredential === 'function') {
+            const committedId = reservationId
+            reservationId = null
+            try {
+              const res = await finalizeCredential({ reservationId: committedId, committed: true })
+              if (res && res.ok !== true) {
+                finalizeWarning = `Warning: recovery code was filled into the page, but marking it used in Account Vault failed (${res.message || res.code || 'unknown error'}). Rotate or remove the used recovery code in Settings -> Secrets.`
+              }
+            } catch (error) {
+              finalizeWarning = `Warning: recovery code was filled into the page, but marking it used in Account Vault failed (${error?.message || 'unknown error'}). Rotate or remove the used recovery code in Settings -> Secrets.`
+            }
           }
           if (submit) {
             const inspectSubmit = async () => {
@@ -2531,9 +2612,13 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         })
         const scrubbed = scrub(result)
         if (isSensitiveSecret && scrubbed !== result) lastSnapshots.delete(target)
-        return scrubbed
+        return appendWarning(scrubbed)
       } catch (error) {
-        throw isSensitiveSecret ? scrubSecretError(error, secretValue) : error
+        const scrubbedErr = isSensitiveSecret ? scrubSecretError(error, secretValue) : error
+        if (finalizeWarning && scrubbedErr instanceof Error && !scrubbedErr.message.includes(finalizeWarning)) {
+          scrubbedErr.message = `${scrubbedErr.message}\n\n${finalizeWarning}`
+        }
+        throw scrubbedErr
       } finally {
         secretValue = ''
         if (reservationId && typeof finalizeCredential === 'function') {
@@ -2921,7 +3006,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             if (scriptAbort.signal.aborted) throw (scriptAbort.signal.reason instanceof Error ? scriptAbort.signal.reason : new Error('The browser script was aborted.'))
           }
           const rawYaml = await withMaskedAriaInputs(target, () => bounded(target.ariaSnapshot({ mode: 'ai' })))
-          return parseSnapshotItems(compactAriaSnapshot(rawYaml, { truncateUrls: false }))
+          const yaml = await redactForScript(compactAriaSnapshot(rawYaml, { truncateUrls: false }))
+          return parseSnapshotItems(yaml)
         },
         findRef: async (query, role) => {
           ready()
@@ -2931,7 +3017,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           const needle = String(query ?? '').trim().toLowerCase()
           const wantRole = role ? String(role).trim().toLowerCase() : ''
           const rawYaml = await withMaskedAriaInputs(target, () => bounded(target.ariaSnapshot({ mode: 'ai' })))
-          const yaml = compactAriaSnapshot(rawYaml, { truncateUrls: false })
+          const yaml = await redactForScript(compactAriaSnapshot(rawYaml, { truncateUrls: false }))
           const list = parseSnapshotItems(yaml)
           const matchRole = item => !wantRole || item.type.toLowerCase() === wantRole || item.role.toLowerCase() === wantRole
           if (needle) {
@@ -2965,9 +3051,16 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         wait: (msOrText, timeoutMs) => (typeof msOrText === 'string'
           ? this.snapshotText({ waitFor: msOrText, waitMs: timeoutMs, allowDiff: false, signal: scriptAbort.signal })
           : this.snapshotText({ waitMs: msOrText, allowDiff: false, signal: scriptAbort.signal })),
-        tabs: (action, index) => {
+        tabs: async (action, index) => {
           const act = String(action ?? '').trim().toLowerCase()
-          if (act === 'list') return this.tabs()
+          if (act === 'list') {
+            const list = await this.tabs()
+            return Promise.all(list.map(async tab => ({
+              ...tab,
+              title: await redactForScript(tab.title),
+              url: await redactForScript(tab.url),
+            })))
+          }
           if (act === 'select' || act === 'switch' || act === 'activate') return this.selectTab(index)
           if (act === 'close') return this.closeTab(index)
           throw new Error(`Unknown tabs action "${action}". Use "list", "select", or "close".`)
@@ -2975,7 +3068,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         screenshot: async () => {
           const picture = await this.shot()
           capturedScreenshot = Boolean(picture.image)
-          return picture.text
+          return redactForScript(picture.text)
         },
         text: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false, signal: scriptAbort.signal }),
         upload: (ref, paths) => this.upload(ref, paths),

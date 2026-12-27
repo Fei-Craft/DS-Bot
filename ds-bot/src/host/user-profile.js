@@ -1462,14 +1462,14 @@ export function install(rt) {
         if (existing?.pinned === true) {
           throw invalid(`User Profile key "${key}" is pinned by the user and cannot be modified by an Agent.`, 'user-profile/pinned')
         }
-        const until = normalizeUntil(args.until, existing?.until ?? null)
+        const previewUntil = normalizeUntil(args.until, existing?.until ?? null)
         if (rt.isPrivate?.(bot.id) === true) {
           const tagsCleared = args.tags !== undefined
             && Array.isArray(tags)
             && tags.length === 0
             && Array.isArray(existing?.tags)
             && existing.tags.length > 0
-          await approvePrivateBotWrite(exec, bot, { action: 'set', key, value, tags, tagsCleared, until, reason })
+          await approvePrivateBotWrite(exec, bot, { action: 'set', key, value, tags, tagsCleared, until: previewUntil, reason })
         }
         const source = await sourceLabelFor(sessionId, roomId)
         const { entry } = await setEntry({
@@ -1477,7 +1477,7 @@ export function install(rt) {
           value,
           kind,
           tags,
-          until,
+          until: args.until,
           confidence: 0.9,
           reason,
           actor: { kind: 'bot', botId: bot.id, botName: bot.name, source },

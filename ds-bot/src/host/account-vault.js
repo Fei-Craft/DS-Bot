@@ -442,9 +442,9 @@ export function install(rt) {
   let lastUsedTimer = null
   let disposed = false
 
-  const pruneExpiredRecoveryReservations = (now = Date.now()) => {
+  const pruneExpiredRecoveryReservations = (now = Date.now(), preserveId = null) => {
     for (const [id, reservation] of pendingRecoveryReservations) {
-      if (reservation.finalizing === true) continue
+      if (reservation.finalizing === true || id === preserveId) continue
       if (now - reservation.createdAt > RECOVERY_RESERVATION_TTL_MS) {
         pendingRecoveryReservations.delete(id)
       }
@@ -806,6 +806,9 @@ export function install(rt) {
     const st = storage()
     if (!st) return { ok: false, code: 'vault_unavailable', message: 'Account vault storage is unavailable.' }
     await st.load()
+    if (signal?.aborted) {
+      return { ok: false, code: 'aborted', message: 'Credential resolution was cancelled.' }
+    }
     if (st.isLocked()) return { ok: false, code: 'vault_locked', message: VAULT_LOCKED_MESSAGE }
     if (st.isBlocked()) return { ok: false, code: 'vault_unavailable', message: 'The secrets vault is unavailable.' }
     if (typeof botId !== 'string' || rt.botOf?.(botId) === undefined) {
@@ -857,7 +860,37 @@ export function install(rt) {
         }
         return { ok: false, code: 'totp_error', message: 'Could not compute a TOTP code for this account.' }
       }
+      // Re-verify abort, vault lock/block state, account access/status, and origin binding
+      // after the rollover sleep so credentials are never returned after revocation or lock.
+      if (signal?.aborted) {
+        return { ok: false, code: 'aborted', message: 'TOTP computation was cancelled.' }
+      }
+      if (st.isLocked()) return { ok: false, code: 'vault_locked', message: VAULT_LOCKED_MESSAGE }
+      if (st.isBlocked()) return { ok: false, code: 'vault_unavailable', message: 'The secrets vault is unavailable.' }
+      const latestAccount = st.getAccounts().find(acc => acc.id === accountId)
+      if (latestAccount === undefined) {
+        return { ok: false, code: 'not_found', message: 'Account not found.' }
+      }
+      if (!canAccessAccount(latestAccount, botId)) {
+        return { ok: false, code: 'forbidden', message: 'This Bot is not authorized to use this account.' }
+      }
+      if (latestAccount.status === 'disabled') {
+        return { ok: false, code: 'account_disabled', message: 'This account is disabled.' }
+      }
+      if (!originMatchesAccount(pageOrigin, latestAccount.origins) || !originMatchesAccount(frameOrigin, latestAccount.origins)) {
+        return {
+          ok: false,
+          code: 'origin_mismatch',
+          message: 'Current page origin or frame origin does not match the domains bound to this account.',
+        }
+      }
+      if (typeof latestAccount.credentials?.totp?.secret !== 'string' || latestAccount.credentials.totp.secret.length === 0) {
+        return { ok: false, code: 'missing_credential', message: 'No TOTP authenticator is configured on this account.' }
+      }
     } else if (field === 'recovery_code') {
+      if (signal?.aborted) {
+        return { ok: false, code: 'aborted', message: 'Credential resolution was cancelled.' }
+      }
       // Phase 1 of two-phase recovery code fill: reserve the first non-reserved code in
       // memory without mutating disk yet. The caller commits or rolls back via
       // `rt.vaultFinalizeCredential(botId, reservationId, { committed })` after `locator.fill()`.
@@ -912,11 +945,14 @@ export function install(rt) {
    *   to `credentials.usedRecoveryCodes` via `mutateVault()` so spent codes stay redacted forever.
    */
   async function vaultFinalizeCredential(botId, reservationId, { committed = false } = {}) {
-    pruneExpiredRecoveryReservations()
     if (typeof reservationId !== 'string' || reservationId === '') {
+      pruneExpiredRecoveryReservations()
       return { ok: false, code: 'not_found', message: 'Recovery code reservation not found.' }
     }
+    // Look up the reservation before pruning when committing so a legitimate fill
+    // finalization after a long approval/submit wait is never dropped by the TTL sweeper.
     const reservation = pendingRecoveryReservations.get(reservationId)
+    pruneExpiredRecoveryReservations(Date.now(), committed === true ? reservationId : null)
     if (reservation === undefined || reservation.finalizing === true) {
       return { ok: false, code: 'not_found', message: 'Recovery code reservation not found or expired.' }
     }
@@ -1280,12 +1316,19 @@ export function install(rt) {
         if (typeof rt.browserCaptureTotp !== 'function') {
           return 'Browser 2FA capture is unavailable in this runtime.'
         }
+        if (exec.signal?.aborted) {
+          return 'TOTP capture was cancelled.'
+        }
         let captured
         try {
           const ref = typeof args.ref === 'string' && args.ref.trim() !== '' ? args.ref.trim() : undefined
-          captured = await rt.browserCaptureTotp(botId, ref !== undefined ? { ref } : {})
+          const captureOpts = { ...(ref !== undefined ? { ref } : {}), ...(exec.signal ? { signal: exec.signal } : {}) }
+          captured = await rt.browserCaptureTotp(botId, captureOpts)
         } catch (error) {
           return `Could not capture TOTP from browser: ${error?.message ?? 'capture failed'}`
+        }
+        if (exec.signal?.aborted) {
+          return 'TOTP capture was cancelled.'
         }
         if (!captured || captured.ok !== true) {
           return captured?.message || 'Could not find a TOTP QR code or setup key on the current page.'
@@ -1357,12 +1400,19 @@ export function install(rt) {
         if (typeof rt.browserCaptureRecovery !== 'function') {
           return 'Browser recovery code capture is unavailable in this runtime.'
         }
+        if (exec.signal?.aborted) {
+          return 'Recovery code capture was cancelled.'
+        }
         let captured
         try {
           const ref = typeof args.ref === 'string' && args.ref.trim() !== '' ? args.ref.trim() : undefined
-          captured = await rt.browserCaptureRecovery(botId, ref !== undefined ? { ref } : {})
+          const captureOpts = { ...(ref !== undefined ? { ref } : {}), ...(exec.signal ? { signal: exec.signal } : {}) }
+          captured = await rt.browserCaptureRecovery(botId, captureOpts)
         } catch (error) {
           return `Could not capture recovery codes from browser: ${error?.message ?? 'capture failed'}`
+        }
+        if (exec.signal?.aborted) {
+          return 'Recovery code capture was cancelled.'
         }
         if (!captured || captured.ok !== true || !Array.isArray(captured.codes)) {
           return captured?.message || 'Could not find recovery codes on the current page.'

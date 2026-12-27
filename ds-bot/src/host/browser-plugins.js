@@ -336,6 +336,18 @@ export function install(rt) {
         }
         return accounts
       },
+      redactScriptText: (botId, text, callCtx) => {
+        if (typeof text !== 'string' || text === '') return text
+        let out = typeof rt.redactSecrets === 'function' ? rt.redactSecrets(text) : text
+        if (callCtx?.isGroup === true) {
+          if (typeof rt.redactGroupVault === 'function' && typeof callCtx.sessionId === 'string' && callCtx.sessionId !== '') {
+            out = rt.redactGroupVault(callCtx.sessionId, out, { storage: true })
+          } else if (typeof rt.redactGroupVaultScope === 'function') {
+            out = rt.redactGroupVaultScope({ botId }, out, { storage: true })
+          }
+        }
+        return out
+      },
       keyOf,
       ...(resolvedOpenSession ? { openSession: resolvedOpenSession } : {}),
     })

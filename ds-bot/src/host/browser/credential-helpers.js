@@ -223,6 +223,11 @@ export function inspectCredentialTarget(el, { field }) {
           .join(' ')
           .slice(0, 300)
       }
+      // Reject non-auth fields (search, email, comment, promo/coupon, zip, phone, address, etc.)
+      // even when they sit inside a form or dialog whose heading mentions "verify" or "code".
+      const nonAuthAttrRe = /(?:^|[^a-z])(?:search|query|email|e-mail|mail|url|website|homepage|comment|comments|message|msg|note|notes|promo|coupon|voucher|discount|referral|invite|gift|zip|postal|postcode|phone|tel|mobile|address|street|city|bio|feedback|support|subject|title|username|user.?name|card|cvv|cvc|ssn|dob|birth)(?:[^a-z]|$)|搜索|邮箱|邮件|网址|评论|留言|备注|简介|优惠码|折扣码|兑换码|邀请码|邮编|电话|手机|地址|卡号/i
+      const nonAuthLabelRe = /(?:^|[^a-z])(?:search|query|email\s+address|website|url|comment|comments|message|note|notes|promo|coupon|voucher|discount|referral|invite\s+code|gift\s+code|zip|postal|postcode|street\s+address|billing\s+address|shipping\s+address|card\s+number|cvv|cvc|ssn|date\s+of\s+birth)(?:[^a-z]|$)|搜索|邮箱地址|网址|评论|留言|备注|优惠码|折扣码|兑换码|邀请码|邮编|收货地址|卡号/i
+      const nonAuthFormRe = /(?:^|[^a-z])(?:promo|coupon|voucher|discount|referral|gift\s+code|comment|feedback|newsletter|shipping|billing)(?:[^a-z]|$)|优惠码|折扣码|兑换码|邀请码|评论|留言/i
 
       if (field === 'recovery_code') {
         const nonAuthTypes = new Set(['search', 'url', 'email', 'tel'])
@@ -235,11 +240,16 @@ export function inspectCredentialTarget(el, { field }) {
             docUrl,
           }
         }
-        const recoveryRe = /(?:recovery|backup|scratch|emergency|2fa|mfa|totp|otp|one.?time|passcode|verif(?:y|ication)|auth(?:enticat|code)|security.?code|\bcode\b|恢复码|备用码|备用|验证码|动态码|安全码|两步|双因素)/i
-        const hasRecoverySemantics = acTokens.includes('one-time-code')
-          || recoveryRe.test(attrsText)
-          || recoveryRe.test(labelText)
-          || recoveryRe.test(formText)
+        const explicitRecoveryRe = /(?:recovery|backup|scratch|emergency|2fa|mfa|totp|otp|one.?time|passcode|security.?code|auth(?:enticat\w*)?.?code|verif(?:y|ication).?code|恢复码|备用码|备用|验证码|动态码|安全码|两步|双因素)/i
+        const genericCodeRe = /\bcode\b/i
+        const hasExplicitRecovery = acTokens.includes('one-time-code')
+          || explicitRecoveryRe.test(attrsText)
+          || explicitRecoveryRe.test(labelText)
+        const hasGenericCode = (genericCodeRe.test(attrsText) || genericCodeRe.test(labelText))
+          && !nonAuthFormRe.test(formText)
+        const isNonAuthInput = nonAuthAttrRe.test(attrsText)
+          || (!hasExplicitRecovery && nonAuthLabelRe.test(labelText))
+        const hasRecoverySemantics = !isNonAuthInput && (hasExplicitRecovery || hasGenericCode)
         if (!hasRecoverySemantics) {
           return {
             ok: false,
@@ -260,7 +270,8 @@ export function inspectCredentialTarget(el, { field }) {
             docUrl,
           }
         }
-        const otpRe = /(?:one.?time|totp|2fa|mfa|otp|authenticator|passcode|verif(?:y|ication)|security.?code|auth(?:enticat|code)|two.?factor|multi.?factor|\bcode\b|\btoken\b|动态码|验证码|验证器|安全码|两步|双因素|一次性)/i
+        const explicitOtpRe = /(?:one.?time|totp|2fa|mfa|otp|authenticator|passcode|security.?code|auth(?:enticat\w*)?.?code|verif(?:y|ication).?code|two.?factor|multi.?factor|动态码|验证码|验证器|安全码|两步|双因素|一次性)/i
+        const genericOtpRe = /\b(?:code|token)\b/i
         const rawMaxLen = el.getAttribute('maxlength') ?? el.maxLength
         const maxLen = rawMaxLen !== null && rawMaxLen !== undefined && rawMaxLen !== '' ? Number(rawMaxLen) : -1
         const inputMode = String(el.getAttribute('inputmode') ?? '').trim().toLowerCase()
@@ -273,11 +284,18 @@ export function inspectCredentialTarget(el, { field }) {
         const nonOtpShortRe = /zip|postal|postcode|phone|mobile|card|cvv|cvc|cc-|expir|year|birth|dob|ssn|邮编|电话|手机|卡号|有效期/i
         const hasShortNumericOtp = maxLen >= 6 && maxLen <= 8 && isNumericHint
           && !nonOtpShortRe.test(`${attrsText} ${labelText}`)
-        const hasOtpSemantics = acTokens.includes('one-time-code')
-          || otpRe.test(attrsText)
-          || otpRe.test(labelText)
-          || otpRe.test(formText)
+        const hasExplicitOtp = acTokens.includes('one-time-code')
+          || explicitOtpRe.test(attrsText)
+          || explicitOtpRe.test(labelText)
+        const hasGenericOtp = (genericOtpRe.test(attrsText) || genericOtpRe.test(labelText))
+          && !nonAuthFormRe.test(formText)
+        const isNonAuthInput = nonAuthAttrRe.test(attrsText)
+          || (!hasExplicitOtp && nonAuthLabelRe.test(labelText))
+        const hasOtpSemantics = !isNonAuthInput && (
+          hasExplicitOtp
+          || hasGenericOtp
           || hasShortNumericOtp
+        )
         if (!hasOtpSemantics) {
           return {
             ok: false,
@@ -314,7 +332,9 @@ export function parseOtpauthTotpUri(rawUri) {
   const secret = (parsed.searchParams.get('secret') ?? '').replace(/[\s-]+/g, '').toUpperCase()
   if (!/^[A-Z2-7]{8,128}=*$/.test(secret)) return null
 
-  const label = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''))
+  const rawLabel = parsed.pathname.replace(/^\/+/, '')
+  let label = rawLabel
+  try { label = decodeURIComponent(rawLabel) } catch { /* keep raw label on malformed percent-encoding */ }
   let issuer = (parsed.searchParams.get('issuer') ?? '').trim()
   if (!issuer && label.includes(':')) {
     issuer = label.split(':')[0].trim()
