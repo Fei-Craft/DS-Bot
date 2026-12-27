@@ -44,6 +44,8 @@ function activeFiresAndIntervals() {
   }
 }
 
+const harnessCleanups = new WeakMap()
+
 async function openStream(t, transport, { rt, auth, runs, clients, sseLeases, principal, stallEnd = false }) {
   const routes = createApiRoutes(rt, { auth, runs, sseClients: clients, sseLeases })
   const req = transport === 'openai'
@@ -73,7 +75,13 @@ async function openStream(t, transport, { rt, auth, runs, clients, sseLeases, pr
     },
     destroy() { this.destroyed = true },
   })
-  t.after(() => { req.emit('close'); routes.dispose() })
+  const cleanup = async () => {
+    req.emit('close')
+    await routes.dispose()
+  }
+  const cleanups = harnessCleanups.get(rt)
+  if (cleanups) cleanups.push(cleanup)
+  else t.after(cleanup)
   if (transport === 'openai') {
     const handler = createOpenAiHandler({
       auth,
@@ -96,9 +104,33 @@ async function openStream(t, transport, { rt, auth, runs, clients, sseLeases, pr
 
 function streamHarness(t) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-stream-auth-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const cleanups = []
+  let auth
+  // Node's t.after hooks run FIFO: tear down streams/routes in LIFO order and
+  // await auth.dispose() (auditQueue/usageQueue/fs.watch) before removing `home`.
+  t.after(async () => {
+    let firstError
+    try {
+      for (let i = cleanups.length - 1; i >= 0; i -= 1) {
+        try {
+          await cleanups[i]()
+        } catch (error) {
+          firstError ??= error
+        }
+      }
+      try {
+        await auth?.dispose()
+      } catch (error) {
+        firstError ??= error
+      }
+      if (firstError !== undefined) throw firstError
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
   const rt = { home, ctx: {}, state: {}, botOf: id => ({ id }) }
-  const auth = createApiAuth(rt)
+  harnessCleanups.set(rt, cleanups)
+  auth = createApiAuth(rt)
   auth.updateConfig({ openaiCompat: true })
   const counter = wrapTokenChangeCounter(auth)
   counter.install()
@@ -109,7 +141,17 @@ function streamHarness(t) {
     getRunForPrincipal: () => ({ ok: true, run }),
     subscribeRun: (_id, cb) => { listener = cb; return () => { listener = undefined } },
   }
-  return { home, rt, auth, counter, runs, clients: new Set(), sseLeases: createSseLeaseManager(), emitRun: entry => listener?.(entry) }
+  return {
+    home,
+    rt,
+    auth,
+    counter,
+    runs,
+    clients: new Set(),
+    sseLeases: createSseLeaseManager(),
+    emitRun: entry => listener?.(entry),
+    onCleanup: fn => cleanups.push(fn),
+  }
 }
 
 for (const transport of ['events', 'run', 'openai']) {
@@ -660,7 +702,7 @@ test('healthy HTTP SSE client receives >2 MiB Last-Event-ID replay without backp
 })
 
 test('stalled SSE client that never drains during replay is destroyed after drain timeout', async t => {
-  const { rt, auth, counter, runs, clients, sseLeases } = streamHarness(t)
+  const { rt, auth, counter, runs, clients, sseLeases, onCleanup } = streamHarness(t)
   t.mock.timers.enable({ apis: ['setTimeout'], now: Date.now() })
   const created = auth.createToken({ name: 'StalledReplay', scopes: ['read', 'message'], targetScope: 'all_public' })
   const checked = await auth.authenticate({
@@ -670,7 +712,7 @@ test('stalled SSE client that never drains during replay is destroyed after drai
   assert.equal(checked.ok, true)
 
   const routes = createApiRoutes(rt, { auth, runs, sseClients: clients, sseLeases })
-  t.after(async () => { await routes.dispose(); await auth.dispose() })
+  onCleanup(() => routes.dispose())
   for (let i = 1; i <= 5; i += 1) {
     rt.apiEmitGlobal('notice.info', { botId: 'b1', text: 'B'.repeat(16 * 1024) })
   }
@@ -947,7 +989,6 @@ test('cross-process api-tokens.json edit between auth and waitForRun/openSse reg
 
 test('principal.isCurrent() and currentError() perform zero statSync and zero JSON.stringify calls while tokenWatcher is active', async t => {
   const { rt, auth, runs, clients, sseLeases } = streamHarness(t)
-  t.after(() => auth.dispose())
   const created = auth.createToken({ name: 'FastPath', scopes: ['read', 'message'], targetScope: 'all_public' })
   const checked = await auth.authenticate({
     headers: { host: 'localhost', authorization: `Bearer ${created.token}` },
@@ -971,7 +1012,6 @@ test('currentError() falls back to syncTokensIfChangedSync when fs.watch fails o
   // 1. fs.watch throws on startup (tokenWatcher stays null).
   {
     const { home, auth } = streamHarness(t)
-    t.after(() => auth.dispose())
     const watchMock = t.mock.method(fs, 'watch', () => {
       throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
     })
@@ -997,7 +1037,6 @@ test('currentError() falls back to syncTokensIfChangedSync when fs.watch fails o
   // 2. Active watcher emits 'close' later (tokenWatcher becomes null).
   {
     const { home, auth } = streamHarness(t)
-    t.after(() => auth.dispose())
     const fakeWatcher = Object.assign(new EventEmitter(), {
       close() { this.emit('close') },
       unref() {},
@@ -1025,7 +1064,6 @@ test('currentError() falls back to syncTokensIfChangedSync when fs.watch fails o
 
 test('TTL fallback performs a single statSync after 5s and rejects post-TTL chunk synchronously when fs.watch misses an edit', async t => {
   const { home, rt, auth, counter, runs, clients, sseLeases } = streamHarness(t)
-  t.after(() => auth.dispose())
   // Install a silent watcher that never delivers fs.watch events.
   const fakeWatcher = Object.assign(new EventEmitter(), {
     close() { this.emit('close') },
@@ -1139,7 +1177,6 @@ test('assertPrincipalCurrent and assertRunAuthorized invoke currentError once wi
 
 test('one-shot auth boundaries force sync check even when another SSE stream holds an active tokenWatcher', async t => {
   const { home, rt, auth, runs, clients, sseLeases } = streamHarness(t)
-  t.after(() => auth.dispose())
   // Silent watcher so fs.watch never delivers cross-process edits.
   const fakeWatcher = Object.assign(new EventEmitter(), {
     close() { this.emit('close') },
@@ -1193,7 +1230,6 @@ test('one-shot auth boundaries force sync check even when another SSE stream hol
 
 test('failed or closed tokenWatcher retries creation after WATCHER_RETRY_MS while streams remain open', async t => {
   const { auth } = streamHarness(t)
-  t.after(() => auth.dispose())
 
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
@@ -1238,7 +1274,6 @@ test('failed or closed tokenWatcher retries creation after WATCHER_RETRY_MS whil
 
 test('rejected updateToken does not partially mutate in-memory entry or desync cached fingerprint', async t => {
   const { auth } = streamHarness(t)
-  t.after(() => auth.dispose())
   const created = auth.createToken({ name: 'Atomic', scopes: ['read', 'message'], targetScope: 'all_public' })
   const principal = (await auth.authenticate({
     headers: { host: 'localhost', authorization: `Bearer ${created.token}` },
@@ -1268,7 +1303,6 @@ test('rejected updateToken does not partially mutate in-memory entry or desync c
 
 test('principalByKeyId forces sync check under an active silent tokenWatcher', async t => {
   const { home, rt, auth, runs, clients, sseLeases } = streamHarness(t)
-  t.after(() => auth.dispose())
   const fakeWatcher = Object.assign(new EventEmitter(), {
     close() { this.emit('close') },
     unref() {},
@@ -1314,7 +1348,6 @@ test('principalByKeyId forces sync check under an active silent tokenWatcher', a
 
 test('createToken, updateToken, and revokeToken roll back in-memory state and index when saveTokens and reloadTokens fail', async t => {
   const { home, auth } = streamHarness(t)
-  t.after(() => auth.dispose())
   const tokensPath = join(home, 'api-tokens.json')
 
   const created = auth.createToken({ name: 'Original', scopes: ['read', 'message'], targetScope: 'all_public' })
@@ -1379,7 +1412,6 @@ test('createToken, updateToken, and revokeToken roll back in-memory state and in
 
 test('indexTokenEntry preserves first-match duplicate keyId precedence matching rebuildTokenIndex', async t => {
   const { home, auth } = streamHarness(t)
-  t.after(() => auth.dispose())
 
   const created = auth.createToken({ name: 'First', scopes: ['read', 'message'], targetScope: 'all_public' })
   const tokensPath = join(home, 'api-tokens.json')
@@ -1401,7 +1433,6 @@ test('indexTokenEntry preserves first-match duplicate keyId precedence matching 
 
 test('watcher transient read failure schedules bounded retry and closes stream once lock clears', async t => {
   const { home, rt, auth, counter, runs, clients, sseLeases } = streamHarness(t)
-  t.after(() => auth.dispose())
 
   let watchCallback = null
   const fakeWatcher = Object.assign(new EventEmitter(), {
@@ -1461,7 +1492,6 @@ test('silent-watcher waitForRun and createSseEnder socket attach immediately rej
   //    after reloadTokensAsync() resolves and before assertRunAuthorized() runs.
   {
     const { home, bots, auth, runs } = longWaitHarness(t)
-    t.after(() => auth.dispose())
     const fakeWatcher = Object.assign(new EventEmitter(), {
       close() { this.emit('close') },
       unref() {},
@@ -1503,7 +1533,6 @@ test('silent-watcher waitForRun and createSseEnder socket attach immediately rej
   //    pipelined response and socket before queued bytes flush.
   {
     const { home, auth } = streamHarness(t)
-    t.after(() => auth.dispose())
     const fakeWatcher = Object.assign(new EventEmitter(), {
       close() { this.emit('close') },
       unref() {},
