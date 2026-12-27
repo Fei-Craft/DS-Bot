@@ -4192,3 +4192,27 @@ test('a replace keeps the source, the actor and the day the entry was saved', as
   assert.match(line, /added: 2026-01-02/)
   assert.match(line, /updated: \d{4}-\d{2}-\d{2}/)
 })
+
+test('reactivating an edited memory with unchanged text and empty until preserves its prior updated date', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-'))
+  const dir = join(home, 'memory', 'bots', 'b2')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(
+    join(dir, 'MEMORY.md'),
+    '# Memory\n\n- User prefers detailed replies [id: 1a2b; source: part 2 #1234; by: Coder; added: 2026-01-02; updated: 2026-02-15; until: 2026-03-01]\n\n## Index\n',
+  )
+  const { tool, read, stop } = start({ home })
+  t.after(() => stop())
+  assert.match(
+    await tool('bot_remember', { text: 'User prefers detailed replies', replace: '1a2b', until: '' }, 'b2'),
+    /is now "User prefers detailed replies"/,
+  )
+  const line = read('bots', 'b2', 'MEMORY.md').split('\n').find(item => item.startsWith('- '))
+  assert.match(line, /^- User prefers detailed replies \[/)
+  assert.match(line, /id: 1a2b/)
+  assert.match(line, /source: part 2 #1234/)
+  assert.match(line, /by: Coder/)
+  assert.match(line, /added: 2026-01-02/)
+  assert.match(line, /updated: 2026-02-15/)
+  assert.doesNotMatch(line, /until:/)
+})

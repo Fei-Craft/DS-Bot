@@ -3,15 +3,41 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import * as dshOfficeToolPlugin from '@deepseek-ai/dsh-tool-office'
+import * as dshScheduleToolPlugin from '@deepseek-ai/dsh-tool-schedule'
 import { TEAM_TOOLS } from '../src/host/constants.js'
 import { goalProvider, goalSkillPath, install } from '../src/host/goal-skills.js'
+import { TEAM_RULES } from '../src/host/prompt.js'
 
 const SKILL = 'import-from-other-bots'
 const SKILLS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'host', 'skills')
 const SKILL_DIR = join(SKILLS_DIR, SKILL)
-const DSH_SCHEDULE_TOOLS = ['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view', 'schedule_delete']
-const OFFICE_TOOLS = ['document_render', 'office_render']
-const ALLOWED_SNAKE = new Set([...TEAM_TOOLS, ...DSH_SCHEDULE_TOOLS, ...OFFICE_TOOLS, 'this_session'])
+
+function collectRegisteredTools(register) {
+  const names = []
+  const ctx = {
+    inject(_deps, callback) { callback(ctx) },
+    on() { return () => {} },
+    systemPrompt: { section() {}, getSectionOrder: () => 0 },
+    schedule: { deliveryLimits: () => ({ newSessionIntervalSeconds: 300 }) },
+    tools: {
+      register(tool) {
+        if (typeof tool?.name === 'string') names.push(tool.name)
+        return () => {}
+      },
+      get: () => undefined,
+    },
+  }
+  register(ctx)
+  return names
+}
+
+const DSH_SCHEDULE_TOOLS = collectRegisteredTools(ctx => dshScheduleToolPlugin.apply(ctx))
+const DSH_OFFICE_TOOLS = collectRegisteredTools(ctx => dshOfficeToolPlugin.apply(ctx, dshOfficeToolPlugin.Config({})))
+const LEGACY_OFFICE_TOOLS = TEAM_RULES.includes('document_render') && TEAM_RULES.includes('office_render')
+  ? ['document_render']
+  : []
+const ALLOWED_SNAKE = new Set([...TEAM_TOOLS, ...DSH_SCHEDULE_TOOLS, ...DSH_OFFICE_TOOLS, ...LEGACY_OFFICE_TOOLS, 'this_session'])
 
 function skillFiles() {
   const files = [join(SKILL_DIR, 'SKILL.md')]
@@ -106,7 +132,7 @@ test('import-from-other-bots follows progressive disclosure, cites references, a
 
 test('export prompts are copyable, bilingual, verbatim, dated, and forbid secret values', () => {
   const exportPrompt = readFileSync(join(SKILL_DIR, 'references', 'export-prompt.md'), 'utf8')
-  const fences = [...exportPrompt.matchAll(/```\n([\s\S]*?)```/g)].map(match => match[1])
+  const fences = [...exportPrompt.matchAll(/```\r?\n([\s\S]*?)```/g)].map(match => match[1])
   assert.equal(fences.length, 2, 'expected one English and one Chinese copy-paste prompt')
   for (const prompt of fences) {
     assert.match(prompt, /User profile|用户档案/)
@@ -140,7 +166,7 @@ test('export prompts are copyable, bilingual, verbatim, dated, and forbid secret
 
 test('both copyable export prompts keep completion and continuation markers inside the pack', () => {
   const exportPrompt = readFileSync(join(SKILL_DIR, 'references', 'export-prompt.md'), 'utf8')
-  const [en, zh] = [...exportPrompt.matchAll(/```\n([\s\S]*?)```/g)].map(match => match[1])
+  const [en, zh] = [...exportPrompt.matchAll(/```\r?\n([\s\S]*?)```/g)].map(match => match[1])
   assert.match(en, /On the last line inside the code block, write "Export complete" only if the pack is finished; otherwise write "Remaining sections:"/)
   assert.match(en, /put the remaining-sections marker inside the code block, then close the fence/)
   assert.match(zh, /代码块内的最后一行：全部导出时写「导出完成」；尚未导完时写「剩余板块：」/)
@@ -322,6 +348,11 @@ test('group reminders with no available list require an explicit decision after 
 })
 
 test('import skill docs name only real tools and never the old memory names', () => {
+  assert.ok(DSH_SCHEDULE_TOOLS.includes('schedule_create'), 'pinned @deepseek-ai/dsh-tool-schedule must register schedule_create')
+  assert.ok(DSH_SCHEDULE_TOOLS.includes('schedule_edit'), 'pinned @deepseek-ai/dsh-tool-schedule must register schedule_edit')
+  assert.ok(DSH_SCHEDULE_TOOLS.includes('schedule_list'), 'pinned @deepseek-ai/dsh-tool-schedule must register schedule_list')
+  assert.ok(DSH_SCHEDULE_TOOLS.includes('schedule_view'), 'pinned @deepseek-ai/dsh-tool-schedule must register schedule_view')
+  assert.ok(DSH_OFFICE_TOOLS.includes('office_render'), 'pinned @deepseek-ai/dsh-tool-office must register office_render')
   for (const filePath of skillFiles()) {
     const raw = readFileSync(filePath, 'utf8')
     assert.doesNotMatch(raw, /@[a-z0-9_-]+\/dsh-dev-index/i)
@@ -334,4 +365,32 @@ test('import skill docs name only real tools and never the old memory names', ()
       }
     }
   }
+})
+
+test('security and contract hardening: non-extracting unzip -p, group privacy, required scope/mode, upsert warning, and stdio vs http MCP secrets', () => {
+  const skill = readFileSync(join(SKILL_DIR, 'SKILL.md'), 'utf8')
+  const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
+  const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
+
+  // Non-extracting ZIP stream read (unzip -p) and never extracting to disk.
+  assert.match(review, /never run extracting `unzip`/i)
+  assert.match(review, /unzip -p -- <archive> <exact-member>/)
+  assert.match(skill, /never extract a ZIP to disk/i)
+
+  // Group privacy: never print personal memory lines or unstored secret names in group chat.
+  assert.match(skill, /In a group, say only that N secrets were omitted—never print credential names/i)
+  assert.match(review, /in a group, report only the count of omitted secrets without naming any credential/i)
+  assert.match(review, /In a group, never print personal `scope: "own"` memory lines/)
+
+  // Group member schedule_list limitation.
+  assert.match(review, /`schedule_list` called from a group member session also cannot see `group_schedule_create` schedules/)
+
+  // Explicit required scope on bot_remember, upsert warning on save_capability, required mode on attach_capability.
+  assert.match(write, /Treat `scope` as required on every `bot_remember` call—never omit it: in a group chat, omitting `scope` defaults to writing into shared group memory/)
+  assert.match(write, /`save_capability` is an upsert: calling it with an existing name immediately overwrites that shared capability/)
+  assert.match(write, /Always pass `mode` on every `attach_capability` call—never omit it: omitting `mode` defaults to `'always'`/)
+
+  // stdio MCP uses env (not headers); streamable-http uses headers.
+  assert.match(write, /`transport: 'stdio'`, and `\$DSH_SECRET_<NAME>` in `env` \(or `args`, not `headers`\)/)
+  assert.match(write, /`transport: 'streamable-http'` and places `\$DSH_SECRET_<NAME>` in `headers`/)
 })
