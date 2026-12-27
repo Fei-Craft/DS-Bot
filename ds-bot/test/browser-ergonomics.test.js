@@ -729,3 +729,287 @@ test('browser_exec marks executed writes as unknown when script throws afterward
   await slowSession.close()
   await session.close()
 })
+
+test('browser_exec keeps unknownByOrigin locked mid-script across wait/scroll/snapshot/text and only unlocks pre-existing locks after clean observation return', async () => {
+  const { gateScope } = await import('../src/host/browser/gate.js')
+  let clickShouldTimeout = true
+  let clickAttempts = 0
+  const writeMeta = {
+    kind: 'post',
+    label: 'Publish',
+    origin: 'https://example.test',
+    host: 'example.test',
+    url: 'https://example.test/app',
+    destination: 'https://example.test/app',
+    method: 'post',
+    enctype: 'application/x-www-form-urlencoded',
+    target: '',
+    fields: [],
+    evidenceComplete: false,
+  }
+  const { page, context } = mockPage({
+    yaml: '- button "Publish" [ref=e1]',
+    onEvaluate: (fn) => (fn.name === 'inspectWriteTarget' ? writeMeta : null),
+  })
+  const origLocator = page.locator.bind(page)
+  page.locator = (...args) => {
+    const loc = origLocator(...args)
+    loc.click = async () => {
+      clickAttempts += 1
+      if (clickShouldTimeout) throw new Error('the browser page did not respond')
+    }
+    return loc
+  }
+  const session = createSession({ context, page, botId: 'b-p109', downloadGraceMs: 10 })
+
+  // 1. Inside a single browser_exec, an unknown write followed by wait(), scroll(), snapshot(), or text()
+  //    MUST NOT unlock unknownByOrigin mid-script: a repeat click must throw pendingWriteError and the
+  //    script return must surface the unknown-write warning instead of swallowing it.
+  for (const helperCall of ['await wait(20)', 'await scroll("down")', 'await snapshot()', 'await text()']) {
+    clickShouldTimeout = true
+    clickAttempts = 0
+    const repeatBlocked = await gateScope.run(
+      async () => {},
+      () => session.runScript(`
+        await click("e1")
+        ${helperCall}
+        let repeatErr = ""
+        try {
+          await click("e1")
+        } catch (err) {
+          repeatErr = err.message
+        }
+        return repeatErr || "REPEATED"
+      `, { sessionId: 'main-1' }),
+    )
+    assert.equal(clickAttempts, 1, `${helperCall} must not unlock unknownByOrigin for a repeat click mid-script`)
+    assert.match(repeatBlocked, /unknown result|browser_snapshot/i, `${helperCall} must not swallow unknown-write warning`)
+
+    // Still locked after the script returns!
+    await assert.rejects(
+      gateScope.run(async () => {}, () => session.click('e1')),
+      /unknown result|browser_snapshot/i,
+      `origin must stay locked after script with ${helperCall}`,
+    )
+
+    // Unlock via top-level snapshot before the next sub-case.
+    await session.snapshotText()
+  }
+
+  // 2. Pre-existing unknown write before browser_exec:
+  clickShouldTimeout = true
+  clickAttempts = 0
+  const firstUnknown = await gateScope.run(async () => {}, () => session.click('e1'))
+  assert.match(firstUnknown, /unknown/)
+  assert.equal(clickAttempts, 1)
+
+  // 2a. wait() / scroll() returning normally MUST NOT unlock a pre-existing unknown write.
+  await session.runScript('await wait(20); return "waited"', { sessionId: 'main-1' })
+  await session.runScript('await scroll("down"); return "scrolled"', { sessionId: 'main-1' })
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'wait() and scroll() in browser_exec must not unlock a pre-existing unknown write',
+  )
+
+  // 2b. snapshot() without returning observed state (no done/return) MUST NOT unlock a pre-existing unknown write.
+  const noReturnSnap = await session.runScript('await snapshot()', { sessionId: 'main-1' })
+  assert.match(noReturnSnap, /unknown result|browser_snapshot/i)
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'snapshot() without explicit return must not unlock a pre-existing unknown write',
+  )
+
+  // 2c. snapshot() followed by click() in the SAME browser_exec MUST NOT unlock mid-script!
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.runScript('await snapshot(); await click("e1"); return "ok"', { sessionId: 'main-1' })),
+    /unknown result|browser_snapshot/i,
+    'snapshot(); click() in one browser_exec must block the write mid-script',
+  )
+  assert.equal(clickAttempts, 1)
+  // Because the script threw, the pre-existing lock MUST remain locked!
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+  )
+
+  // 2d. snapshot() on a DIFFERENT origin MUST NOT unlock the original origin's lock.
+  page.setUrl('https://other.test/page')
+  const otherSnap = await session.runScript('return await snapshot()', { sessionId: 'main-1' })
+  assert.match(otherSnap, /other\.test/)
+  page.setUrl('https://example.test/app')
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'observing a different origin must not unlock example.test',
+  )
+
+  // 2e. Clean browser_exec that calls snapshot() on the locked origin and returns observed state
+  //     with no new unknown writes DOES unlock the pre-existing lock for subsequent turns.
+  const observedSnap = await session.runScript('return await snapshot()', { sessionId: 'main-1' })
+  assert.match(observedSnap, /Publish/)
+  clickShouldTimeout = false
+  await gateScope.run(async () => {}, () => session.click('e1'))
+  assert.equal(clickAttempts, 2)
+
+  // 2f. Same clean unlock works for text() returning observed state.
+  clickShouldTimeout = true
+  await gateScope.run(async () => {}, () => session.click('e1'))
+  assert.equal(clickAttempts, 3)
+  const observedText = await session.runScript('return await text()', { sessionId: 'main-1' })
+  assert.match(observedText, /Publish/)
+  clickShouldTimeout = false
+  await gateScope.run(async () => {}, () => session.click('e1'))
+  assert.equal(clickAttempts, 4)
+
+  await session.close()
+})
+
+test('runScript retroactive markWriteUnknown does not bind an unrelated post-navigation origin as write evidence', async () => {
+  const { gateScope } = await import('../src/host/browser/gate.js')
+  const writeMeta = {
+    kind: 'post',
+    label: 'Submit order',
+    origin: 'https://shop.test',
+    host: 'shop.test',
+    url: 'https://shop.test/checkout',
+    destination: 'https://shop.test/checkout',
+    method: 'post',
+    enctype: 'application/x-www-form-urlencoded',
+    target: '',
+    fields: [],
+    evidenceComplete: false,
+  }
+  const { page, context } = mockPage({
+    url: 'https://shop.test/checkout',
+    yaml: '- button "Submit order" [ref=e1]\n- link "External" [ref=e2]',
+    onEvaluate: (fn, _arg, selector) => {
+      if (fn.name === 'inspectWriteTarget' && String(selector).includes('e1')) return writeMeta
+      return null
+    },
+  })
+  let nextGotoUrl = null
+  let nextLinkUrl = 'https://other.test/external'
+  page.goto = async (url) => {
+    page.setUrl(nextGotoUrl ?? url)
+    return { serverAddr: async () => ({ ipAddress: '93.184.216.34', port: 443 }) }
+  }
+  let writeClicks = 0
+  const origLocator = page.locator.bind(page)
+  page.locator = (selector, ...rest) => {
+    const loc = origLocator(selector, ...rest)
+    const origEvaluate = loc.evaluate.bind(loc)
+    loc.evaluate = (fn, arg) => (fn.name === 'inspectWriteTarget'
+      ? (String(selector).includes('e1') ? writeMeta : null)
+      : origEvaluate(fn, arg))
+    loc.click = async () => {
+      if (String(selector).includes('e1')) {
+        writeClicks += 1
+      } else if (String(selector).includes('e2')) {
+        page.setUrl(nextLinkUrl)
+      }
+    }
+    return loc
+  }
+  const session = createSession({
+    context,
+    page,
+    botId: 'b-retro-origin',
+    downloadGraceMs: 10,
+    dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  })
+
+  // Case 1: Write on origin A, then goto(origin B), then script throws -> snapshot on origin B MUST NOT unlock origin A.
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.runScript(`
+      await snapshot()
+      await click("e1")
+      await goto("https://other.test/page")
+      throw new Error("boom after goto")
+    `, { sessionId: 'main-1' })),
+    /boom after goto/,
+  )
+  assert.equal(writeClicks, 1)
+  assert.equal(page.url(), 'https://other.test/page')
+  await session.snapshotText()
+  page.setUrl('https://shop.test/checkout')
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'snapshotting unrelated origin B after goto() must NOT unlock origin A',
+  )
+  // Snapshotting origin A itself unlocks it.
+  await session.snapshotText()
+  await gateScope.run(async () => {}, () => session.click('e1'))
+  assert.equal(writeClicks, 2)
+
+  // Case 2: Write on origin A, then non-write click navigates to origin B (without goto), then script throws ->
+  // snapshotting origin B MUST NOT unlock origin A.
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.runScript(`
+      await snapshot()
+      await click("e1")
+      await click("e2")
+      throw new Error("boom after external link")
+    `, { sessionId: 'main-1' })),
+    /boom after external link/,
+  )
+  assert.equal(writeClicks, 3)
+  assert.equal(page.url(), 'https://other.test/external')
+  await session.snapshotText()
+  page.setUrl('https://shop.test/checkout')
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'snapshotting unrelated origin B after link navigation must NOT unlock origin A',
+  )
+  await session.snapshotText()
+
+  // Case 3: Write on origin A, then goto(broken unrelated site) lands on chrome-error:// ('null' origin) and throws ->
+  // snapshotting the unrelated chrome-error page MUST NOT unlock origin A because open() cleared write.target.
+  nextGotoUrl = 'chrome-error://chromewebdata/'
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.runScript(`
+      await snapshot()
+      await click("e1")
+      await goto("https://broken-unrelated.test/")
+      throw new Error("boom on chrome-error")
+    `, { sessionId: 'main-1' })),
+    /boom on chrome-error/,
+  )
+  nextGotoUrl = null
+  assert.equal(page.url(), 'chrome-error://chromewebdata/')
+  await session.snapshotText()
+  page.setUrl('https://shop.test/checkout')
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'snapshotting an unrelated chrome-error page after goto() must NOT unlock origin A',
+  )
+  await session.snapshotText()
+
+  // Case 4: Write on origin A, then non-goto navigation lands on a `data:` null-origin document and throws ->
+  // snapshotting the `data:` page MUST NOT unlock origin A (`finally` must not bind non-blank/non-error null origins).
+  nextLinkUrl = 'data:text/html,ok'
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.runScript(`
+      await snapshot()
+      await click("e1")
+      await click("e2")
+      throw new Error("boom on data url")
+    `, { sessionId: 'main-1' })),
+    /boom on data url/,
+  )
+  nextLinkUrl = 'https://other.test/external'
+  assert.equal(page.url(), 'data:text/html,ok')
+  await session.snapshotText()
+  page.setUrl('https://shop.test/checkout')
+  await assert.rejects(
+    gateScope.run(async () => {}, () => session.click('e1')),
+    /unknown result|browser_snapshot/i,
+    'snapshotting an unrelated data: null-origin document must NOT unlock origin A',
+  )
+
+  await session.close()
+})
