@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import { openSessions } from './threads.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { serviceOf } from './services.js'
-import { clearPendingSentRequests, clearPendingSentRequestsByOwner, noteSentRequest, releaseSentRequests, settleSentRequests } from './cache-prefix.js'
+import { defaultPrefixTracker } from './cache-prefix.js'
 
 const LEDGER_VERSION = 5
 const PAGE_MESSAGES = 2_000
@@ -37,6 +37,9 @@ const RESCAN_AFTER_MS = 5_000
 const SEAL_AFTER_MS = 60_000
 // Calls are summed per quarter hour, which every time zone offset divides.
 const SLOT_MS = 15 * 60_000
+// Covers UTC-12 to UTC+14 plus DST transitions so local calendar boundaries stay exact.
+const TZ_MARGIN_MS = 26 * 3_600_000
+const SQL_SESSION_IN_LIMIT = 400
 const WAL_BUSY_TIMEOUT_MS = 5000
 const WAL_AUTOCHECKPOINT_PAGES = 250
 const WAL_TRUNCATE_PAGES = 250
@@ -95,6 +98,9 @@ export function usageChunk(stream) {
   return undefined
 }
 
+// Every token a request was billed for, the prompt read from the cache included.
+export const usageTotal = usage => count(usage?.inputTokens) + count(usage?.cacheReadTokens) + count(usage?.cacheWriteTokens) + count(usage?.outputTokens)
+
 // Local-agent logs recorded before `usage.calls` existed still carry one strictly
 // advancing cumulative usage chunk per internal model call (e.g. Codex) in `stream`.
 // Non-local providers (such as Anthropic message_start + message_delta) split one API
@@ -106,7 +112,7 @@ function streamCallCount(stream, provider) {
   for (const record of stream) {
     if (record?.type !== 'chunk' || record.chunk?.type !== 'usage' || record.chunk.usage === null || typeof record.chunk.usage !== 'object') continue
     const u = record.chunk.usage
-    const total = count(u.inputTokens) + count(u.cacheReadTokens) + count(u.cacheWriteTokens) + count(u.outputTokens)
+    const total = usageTotal(u)
     if (total > prevTotal) {
       steps += 1
       prevTotal = total
@@ -252,6 +258,7 @@ function memoryLedger() {
       }
     },
     add: row => calls.set(row.key, { ...row, live: true }),
+    owner: session => owners.get(session),
     owners: () => new Map(owners),
     setOwner: (session, owner) => owners.set(session, owner),
     kinds: () => new Map(kinds),
@@ -260,6 +267,81 @@ function memoryLedger() {
       const groups = new Map()
       for (const row of calls.values()) addTo(groups, row)
       return [...groups.values()]
+    },
+    groupsInRange(startSlot, endSlot, sessions) {
+      const groups = new Map()
+      for (const row of calls.values()) {
+        if (sessions !== undefined && !sessions.has(row.session)) continue
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (startSlot !== undefined && slot < startSlot) continue
+        if (endSlot !== undefined && slot >= endSlot) continue
+        addTo(groups, row)
+      }
+      return [...groups.values()]
+    },
+    minSlot(filter) {
+      let min = null
+      for (const row of calls.values()) {
+        if (filter?.sessions !== undefined && !filter.sessions.has(row.session)) continue
+        if (filter?.excludeSessions !== undefined && filter.excludeSessions.has(row.session)) continue
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (min === null || slot < min) min = slot
+      }
+      return min
+    },
+    modelTotals(filter) {
+      const totals = new Map()
+      for (const row of calls.values()) {
+        if (filter?.sessions !== undefined && !filter.sessions.has(row.session)) continue
+        if (filter?.excludeSessions !== undefined && filter.excludeSessions.has(row.session)) continue
+        const key = `${row.provider}\n${row.model}`
+        const total = row.input + row.cacheRead + row.cacheWrite + row.output
+        const prev = totals.get(key)
+        if (prev === undefined) totals.set(key, { provider: row.provider, model: row.model, total })
+        else prev.total += total
+      }
+      return [...totals.values()]
+    },
+    slotTotals(startSlot, filter) {
+      const bySlot = new Map()
+      for (const row of calls.values()) {
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (startSlot !== undefined && slot < startSlot) continue
+        if (filter?.sessions !== undefined && !filter.sessions.has(row.session)) continue
+        if (filter?.excludeSessions !== undefined && filter.excludeSessions.has(row.session)) continue
+        if (filter?.provider !== undefined && (row.provider !== filter.provider || row.model !== filter.model)) continue
+        const total = row.input + row.cacheRead + row.cacheWrite + row.output
+        bySlot.set(slot, (bySlot.get(slot) ?? 0) + total)
+      }
+      return [...bySlot.entries()].map(([slot, total]) => ({ slot, total }))
+    },
+    activeSlotsBefore(endSlot, filter) {
+      const slots = new Set()
+      for (const row of calls.values()) {
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (endSlot !== undefined && slot >= endSlot) continue
+        if (filter?.sessions !== undefined && !filter.sessions.has(row.session)) continue
+        if (filter?.excludeSessions !== undefined && filter.excludeSessions.has(row.session)) continue
+        if (filter?.provider !== undefined && (row.provider !== filter.provider || row.model !== filter.model)) continue
+        if (row.input + row.cacheRead + row.cacheWrite + row.output > 0) slots.add(slot)
+      }
+      return [...slots]
+    },
+    groupsInSlots(startSlot, endSlot) {
+      const byKey = new Map()
+      for (const row of calls.values()) {
+        const slot = Math.floor(row.time / SLOT_MS)
+        if (slot < startSlot || slot >= endSlot) continue
+        const key = `${row.session}\n${row.provider}`
+        const acc = byKey.get(key) ?? { session: row.session, provider: row.provider, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, calls: 0 }
+        acc.input += row.input
+        acc.cacheRead += row.cacheRead
+        acc.cacheWrite += row.cacheWrite
+        acc.output += row.output
+        acc.calls += row.calls ?? 1
+        byKey.set(key, acc)
+      }
+      return [...byKey.values()]
     },
     checkpoint() { return undefined },
     close() {},
@@ -280,13 +362,15 @@ export function sqliteLedger(DatabaseSync, path) {
     db.exec(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT}`)
     const version = db.prepare('PRAGMA user_version').get().user_version
     const hasRevisionColumn = () => db.prepare('PRAGMA table_info(marks)').all().some(col => col.name === 'revision')
-    if (version !== LEDGER_VERSION || !hasRevisionColumn()) {
+    const hasSlotIndex = () => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND tbl_name = 'call_slots' AND name = 'call_slots_slot'").get() !== undefined
+    if (version !== LEDGER_VERSION || !hasRevisionColumn() || !hasSlotIndex()) {
       db.exec('BEGIN IMMEDIATE')
       try {
         const version = db.prepare('PRAGMA user_version').get().user_version
         if (version === LEDGER_VERSION) {
-          // Additive upgrade that stays compatible with v5 readers (explicit column lists) so downgrades never drop metered calls.
+          // Additive upgrades stay compatible with v5 readers (explicit column lists + optional index) so downgrades never drop metered calls.
           if (!hasRevisionColumn()) db.exec('ALTER TABLE marks ADD COLUMN revision TEXT')
+          if (!hasSlotIndex()) db.exec('CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot)')
         } else {
           if (version === 2 || version === 3 || version === 4) {
             const markCols = db.prepare('PRAGMA table_info(marks)').all().map(col => col.name)
@@ -323,6 +407,7 @@ export function sqliteLedger(DatabaseSync, path) {
             DROP TRIGGER IF EXISTS calls_replace;
             DROP TABLE IF EXISTS call_slots;
             CREATE TABLE call_slots (session TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL, slot INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (session, provider, model, kind, slot)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS call_slots_slot ON call_slots (slot);
             INSERT INTO call_slots SELECT session, provider, model, kind, time / ${SLOT_MS}, SUM(input), SUM(cache_read), SUM(cache_write), SUM(output), SUM(calls) FROM calls GROUP BY session, provider, model, kind, time / ${SLOT_MS};
             CREATE TRIGGER calls_insert AFTER INSERT ON calls BEGIN ${add} END;
             CREATE TRIGGER calls_delete AFTER DELETE ON calls BEGIN ${remove('old')} END;
@@ -343,11 +428,28 @@ export function sqliteLedger(DatabaseSync, path) {
     const allMarks = db.prepare('SELECT session, through, fold, sealed, listed, revision FROM marks')
     const setMark = db.prepare('INSERT OR REPLACE INTO marks (session, through, fold, sealed, listed, revision) VALUES (?, ?, ?, ?, ?, ?)')
     const delMark = db.prepare('DELETE FROM marks WHERE session = ?')
+    const getOwner = db.prepare('SELECT owner, name FROM owners WHERE session = ?')
     const allOwners = db.prepare('SELECT session, owner, name FROM owners')
     const putOwner = db.prepare('INSERT OR REPLACE INTO owners (session, owner, name) VALUES (?, ?, ?)')
     const allKinds = db.prepare('SELECT session, kind FROM kinds')
     const putKind = db.prepare('INSERT OR REPLACE INTO kinds (session, kind) VALUES (?, ?)')
     const grouped = db.prepare('SELECT session, provider, model, kind, slot, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, calls FROM call_slots ORDER BY session, provider, model, kind, slot')
+    const groupedFrom = db.prepare('SELECT session, provider, model, kind, slot, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, calls FROM call_slots WHERE slot >= ? ORDER BY session, provider, model, kind, slot')
+    const groupedUntil = db.prepare('SELECT session, provider, model, kind, slot, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, calls FROM call_slots WHERE slot < ? ORDER BY session, provider, model, kind, slot')
+    const groupedRange = db.prepare('SELECT session, provider, model, kind, slot, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, calls FROM call_slots WHERE slot >= ? AND slot < ? ORDER BY session, provider, model, kind, slot')
+    const minSlotStmt = db.prepare('SELECT MIN(slot) AS minSlot FROM call_slots')
+    const minSlotBySession = db.prepare('SELECT session, MIN(slot) AS minSlot FROM call_slots GROUP BY session')
+    const modelTotalsStmt = db.prepare('SELECT provider, model, SUM(input + cache_read + cache_write + output) AS total FROM call_slots GROUP BY provider, model')
+    const modelTotalsBySession = db.prepare('SELECT session, provider, model, SUM(input + cache_read + cache_write + output) AS total FROM call_slots GROUP BY session, provider, model')
+    const slotTotalsAll = db.prepare('SELECT slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE slot >= ? GROUP BY slot')
+    const slotTotalsByModel = db.prepare('SELECT slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY slot')
+    const slotTotalsBySession = db.prepare('SELECT session, slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE slot >= ? GROUP BY session, slot')
+    const slotTotalsBySessionModel = db.prepare('SELECT session, slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE provider = ? AND model = ? AND slot >= ? GROUP BY session, slot')
+    const activeSlotsBeforeAll = db.prepare('SELECT DISTINCT slot FROM call_slots WHERE slot < ? AND (input + cache_read + cache_write + output) > 0')
+    const activeSlotsBeforeModel = db.prepare('SELECT DISTINCT slot FROM call_slots WHERE provider = ? AND model = ? AND slot < ? AND (input + cache_read + cache_write + output) > 0')
+    const activeSlotsBeforeSession = db.prepare('SELECT session, slot FROM call_slots WHERE slot < ? AND (input + cache_read + cache_write + output) > 0')
+    const activeSlotsBeforeSessionModel = db.prepare('SELECT session, slot FROM call_slots WHERE provider = ? AND model = ? AND slot < ? AND (input + cache_read + cache_write + output) > 0')
+    const groupedInSlots = db.prepare('SELECT session, provider, SUM(input) AS input, SUM(cache_read) AS cacheRead, SUM(cache_write) AS cacheWrite, SUM(output) AS output, SUM(calls) AS calls FROM call_slots WHERE slot >= ? AND slot < ? GROUP BY session, provider')
     const insert = (row, live) => put.run(row.key, row.session, row.time, row.provider, row.model, row.kind, live ? 1 : 0, row.input, row.cacheRead, row.cacheWrite, row.output, callCount(row.calls))
     const decodeMark = row => ({ through: row.through, fold: JSON.parse(row.fold), sealed: row.sealed === 1, listed: row.listed ?? null, revision: row.revision ?? null })
     const walPath = `${path}-wal`
@@ -411,11 +513,182 @@ export function sqliteLedger(DatabaseSync, path) {
         }
       },
       add: row => insert(row, true),
+      owner(session) {
+        const row = getOwner.get(session)
+        return row === undefined ? undefined : { owner: row.owner, name: row.name }
+      },
       owners: () => new Map(allOwners.all().map(row => [row.session, { owner: row.owner, name: row.name }])),
       setOwner: (session, owner) => putOwner.run(session, owner.owner, owner.name),
       kinds: () => new Map(allKinds.all().map(row => [row.session, row.kind])),
       setKind: (session, kind) => putKind.run(session, kind),
       groups: () => grouped.all().map(row => ({ ...row, slot: Number(row.slot) })),
+      groupsInRange(startSlot, endSlot, sessions) {
+        if (sessions !== undefined && sessions.size === 0) return []
+        const hasStart = startSlot !== undefined
+        const hasEnd = endSlot !== undefined
+        if (sessions !== undefined && sessions.size <= SQL_SESSION_IN_LIMIT) {
+          const list = [...sessions]
+          const placeholders = list.map(() => '?').join(',')
+          const clauses = [`session IN (${placeholders})`]
+          const params = [...list]
+          if (hasStart) { clauses.push('slot >= ?'); params.push(startSlot) }
+          if (hasEnd) { clauses.push('slot < ?'); params.push(endSlot) }
+          const stmt = db.prepare(`SELECT session, provider, model, kind, slot, input, cache_read AS cacheRead, cache_write AS cacheWrite, output, calls FROM call_slots WHERE ${clauses.join(' AND ')} ORDER BY session, provider, model, kind, slot`)
+          return stmt.all(...params).map(row => ({ ...row, slot: Number(row.slot) }))
+        }
+        const rows = hasStart && hasEnd ? groupedRange.all(startSlot, endSlot)
+          : hasStart ? groupedFrom.all(startSlot)
+          : hasEnd ? groupedUntil.all(endSlot)
+          : grouped.all()
+        const out = []
+        for (const row of rows) {
+          if (sessions !== undefined && !sessions.has(row.session)) continue
+          out.push({ ...row, slot: Number(row.slot) })
+        }
+        return out
+      },
+      minSlot(filter) {
+        if (filter?.sessions !== undefined) {
+          if (filter.sessions.size === 0) return null
+          if (filter.sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...filter.sessions]
+            const placeholders = list.map(() => '?').join(',')
+            const row = db.prepare(`SELECT MIN(slot) AS minSlot FROM call_slots WHERE session IN (${placeholders})`).get(...list)
+            return row?.minSlot === null || row?.minSlot === undefined ? null : Number(row.minSlot)
+          }
+          let min = null
+          for (const row of minSlotBySession.all()) {
+            if (!filter.sessions.has(row.session) || row.minSlot === null || row.minSlot === undefined) continue
+            const slot = Number(row.minSlot)
+            if (min === null || slot < min) min = slot
+          }
+          return min
+        }
+        if (filter?.excludeSessions !== undefined) {
+          let min = null
+          for (const row of minSlotBySession.all()) {
+            if (filter.excludeSessions.has(row.session) || row.minSlot === null || row.minSlot === undefined) continue
+            const slot = Number(row.minSlot)
+            if (min === null || slot < min) min = slot
+          }
+          return min
+        }
+        const row = minSlotStmt.get()
+        return row?.minSlot === null || row?.minSlot === undefined ? null : Number(row.minSlot)
+      },
+      modelTotals(filter) {
+        if (filter?.sessions !== undefined) {
+          if (filter.sessions.size === 0) return []
+          if (filter.sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...filter.sessions]
+            const placeholders = list.map(() => '?').join(',')
+            const stmt = db.prepare(`SELECT provider, model, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE session IN (${placeholders}) GROUP BY provider, model`)
+            return stmt.all(...list).map(row => ({ provider: row.provider, model: row.model, total: Number(row.total) || 0 }))
+          }
+          const totals = new Map()
+          for (const row of modelTotalsBySession.all()) {
+            if (!filter.sessions.has(row.session)) continue
+            const key = `${row.provider}\n${row.model}`
+            const prev = totals.get(key)
+            const total = Number(row.total) || 0
+            if (prev === undefined) totals.set(key, { provider: row.provider, model: row.model, total })
+            else prev.total += total
+          }
+          return [...totals.values()]
+        }
+        if (filter?.excludeSessions !== undefined) {
+          const totals = new Map()
+          for (const row of modelTotalsBySession.all()) {
+            if (filter.excludeSessions.has(row.session)) continue
+            const key = `${row.provider}\n${row.model}`
+            const prev = totals.get(key)
+            const total = Number(row.total) || 0
+            if (prev === undefined) totals.set(key, { provider: row.provider, model: row.model, total })
+            else prev.total += total
+          }
+          return [...totals.values()]
+        }
+        return modelTotalsStmt.all().map(row => ({ provider: row.provider, model: row.model, total: Number(row.total) || 0 }))
+      },
+      slotTotals(startSlot, filter) {
+        const hasModel = filter?.provider !== undefined
+        if (filter?.sessions !== undefined) {
+          if (filter.sessions.size === 0) return []
+          if (filter.sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...filter.sessions]
+            const placeholders = list.map(() => '?').join(',')
+            const clauses = [`session IN (${placeholders})`, 'slot >= ?']
+            const params = [...list, startSlot]
+            if (hasModel) { clauses.push('provider = ?', 'model = ?'); params.push(filter.provider, filter.model) }
+            const stmt = db.prepare(`SELECT slot, SUM(input + cache_read + cache_write + output) AS total FROM call_slots WHERE ${clauses.join(' AND ')} GROUP BY slot`)
+            return stmt.all(...params).map(row => ({ slot: Number(row.slot), total: Number(row.total) || 0 }))
+          }
+          const bySlot = new Map()
+          const rows = hasModel ? slotTotalsBySessionModel.all(filter.provider, filter.model, startSlot) : slotTotalsBySession.all(startSlot)
+          for (const row of rows) {
+            if (!filter.sessions.has(row.session)) continue
+            const slot = Number(row.slot)
+            bySlot.set(slot, (bySlot.get(slot) ?? 0) + (Number(row.total) || 0))
+          }
+          return [...bySlot.entries()].map(([slot, total]) => ({ slot, total }))
+        }
+        if (filter?.excludeSessions !== undefined) {
+          const bySlot = new Map()
+          const rows = hasModel ? slotTotalsBySessionModel.all(filter.provider, filter.model, startSlot) : slotTotalsBySession.all(startSlot)
+          for (const row of rows) {
+            if (filter.excludeSessions.has(row.session)) continue
+            const slot = Number(row.slot)
+            bySlot.set(slot, (bySlot.get(slot) ?? 0) + (Number(row.total) || 0))
+          }
+          return [...bySlot.entries()].map(([slot, total]) => ({ slot, total }))
+        }
+        if (hasModel) {
+          return slotTotalsByModel.all(filter.provider, filter.model, startSlot).map(row => ({ slot: Number(row.slot), total: Number(row.total) || 0 }))
+        }
+        return slotTotalsAll.all(startSlot).map(row => ({ slot: Number(row.slot), total: Number(row.total) || 0 }))
+      },
+      activeSlotsBefore(endSlot, filter) {
+        const hasModel = filter?.provider !== undefined
+        if (filter?.sessions !== undefined) {
+          if (filter.sessions.size === 0) return []
+          if (filter.sessions.size <= SQL_SESSION_IN_LIMIT) {
+            const list = [...filter.sessions]
+            const placeholders = list.map(() => '?').join(',')
+            const clauses = [`session IN (${placeholders})`, 'slot < ?', '(input + cache_read + cache_write + output) > 0']
+            const params = [...list, endSlot]
+            if (hasModel) { clauses.push('provider = ?', 'model = ?'); params.push(filter.provider, filter.model) }
+            const stmt = db.prepare(`SELECT DISTINCT slot FROM call_slots WHERE ${clauses.join(' AND ')}`)
+            return stmt.all(...params).map(row => Number(row.slot))
+          }
+          const slots = new Set()
+          const rows = hasModel ? activeSlotsBeforeSessionModel.all(filter.provider, filter.model, endSlot) : activeSlotsBeforeSession.all(endSlot)
+          for (const row of rows) {
+            if (filter.sessions.has(row.session)) slots.add(Number(row.slot))
+          }
+          return [...slots]
+        }
+        if (filter?.excludeSessions !== undefined) {
+          const slots = new Set()
+          const rows = hasModel ? activeSlotsBeforeSessionModel.all(filter.provider, filter.model, endSlot) : activeSlotsBeforeSession.all(endSlot)
+          for (const row of rows) {
+            if (!filter.excludeSessions.has(row.session)) slots.add(Number(row.slot))
+          }
+          return [...slots]
+        }
+        if (hasModel) {
+          return activeSlotsBeforeModel.all(filter.provider, filter.model, endSlot).map(row => Number(row.slot))
+        }
+        return activeSlotsBeforeAll.all(endSlot).map(row => Number(row.slot))
+      },
+      groupsInSlots: (startSlot, endSlot) => groupedInSlots.all(startSlot, endSlot).map(row => ({
+        session: row.session,
+        provider: row.provider,
+        input: Number(row.input) || 0,
+        cacheRead: Number(row.cacheRead) || 0,
+        cacheWrite: Number(row.cacheWrite) || 0,
+        output: Number(row.output) || 0,
+        calls: Number(row.calls) || 0,
+      })),
       checkpoint: opts => checkpointWal(db, { walPath, ...opts }),
       close: () => {
         checkpointWal(db, { closing: true })
@@ -546,6 +819,7 @@ export function install(rt) {
   }
   const TRACKED_SESSION_IDS_MAX = 512
   const sendOwner = Symbol('ds-bot:usage-sends')
+  const prefixTracker = rt.prefixTracker ?? defaultPrefixTracker
   const idleUnloadedSessions = new Set()
   const trackBounded = (set, id) => {
     if (set.has(id)) return
@@ -582,10 +856,11 @@ export function install(rt) {
       ledger = undefined
       early.length = 0
       listed = []
+      ownershipCache = undefined
       journaled.clear()
       unreadable.clear()
       corruptRevisions.clear()
-      clearPendingSentRequestsByOwner(sendOwner)
+      prefixTracker.clearPendingSentRequestsByOwner(sendOwner)
       idleUnloadedSessions.clear()
       return pending?.then(() => {
         ledger?.close()
@@ -594,11 +869,27 @@ export function install(rt) {
     }
   }, 'ds-bot: usage ledger')
 
-  // Who each Session's calls belong to, from the team as it is now. Sessions forked or
-  // spawned under one belong to the same owner, and a parent the team has lost
-  // (a deleted Bot) still passes its journaled owner down the chain.
-  function liveOwners(listed, stored) {
+  const JOURNALED_MAX = 5_000
+  const UNREADABLE_MAX = 2_000
+  let listed = []
+  let listedVersion = 0
+  let scanning
+  let scannedAt = 0
+  let ownershipCache
+
+  const currentOwnershipRev = () => rt.ownershipRevision?.() ?? (state.revision ?? 0)
+
+  // Who each Session's calls belong to, from the team as it is now, along with the
+  // parent map for listed child Sessions and the set of Sessions speaking in group
+  // chats. Cached against the ownership revision and `listedVersion` so routine
+  // non-ownership workspace saves do not rebuild these maps.
+  function ownershipSnapshot() {
+    const rev = currentOwnershipRev()
+    if (ownershipCache !== undefined && ownershipCache.rev === rev && ownershipCache.listedVersion === listedVersion) {
+      return ownershipCache
+    }
     const owners = new Map()
+    const groupSessions = new Set()
     const botOwner = bot => ({ owner: bot.id, name: bot.name })
     for (const bot of Object.values(state.bots)) {
       // Every part of the Bot's own chat: the foreground chain, and the parts opened
@@ -609,9 +900,15 @@ export function install(rt) {
     for (const room of Object.values(state.rooms)) {
       for (const sessionId of [rt.sessionOfRoom(room), ...(room.parts ?? []).map(segment => segment.sessionId)].filter(Boolean)) owners.set(sessionId, { owner: `room:${room.id}`, name: room.name })
       const memberOwner = botId => ({ owner: botId, name: rt.botOf(botId)?.name ?? '' })
-      for (const [botId, sessionId] of Object.entries(room.sessions ?? {})) owners.set(sessionId, memberOwner(botId))
+      for (const [botId, sessionId] of Object.entries(room.sessions ?? {})) {
+        owners.set(sessionId, memberOwner(botId))
+        groupSessions.add(sessionId)
+      }
       for (const [botId, segments] of Object.entries(room.segments ?? {})) {
-        for (const segment of segments) owners.set(segment.sessionId, memberOwner(botId))
+        for (const segment of segments) {
+          owners.set(segment.sessionId, memberOwner(botId))
+          groupSessions.add(segment.sessionId)
+        }
       }
     }
     // The DSH Agent is part of the team: its Sessions count beside the Bots, not
@@ -619,29 +916,37 @@ export function install(rt) {
     for (const agent of Object.values(state.agents ?? {})) {
       for (const sessionId of agent.sessions ?? []) owners.set(sessionId, { owner: `agent:${agent.id}`, name: agent.name })
     }
-    const parents = new Map((listed ?? []).filter(item => item.parentSessionId).map(item => [item.sessionId, item.parentSessionId]))
+    const parents = new Map()
+    for (const item of listed ?? []) {
+      if (item?.parentSessionId) parents.set(item.sessionId, item.parentSessionId)
+    }
     for (const sessionId of parents.keys()) {
       let root = sessionId
       for (let depth = 0; parents.has(root) && depth < 32; depth += 1) root = parents.get(root)
       if (owners.has(sessionId)) continue
-      const found = owners.get(root) ?? stored?.get(root)
+      const found = owners.get(root)
       if (found !== undefined) owners.set(sessionId, found)
     }
-    return owners
+    ownershipCache = { rev, listedVersion, owners, parents, groupSessions }
+    return ownershipCache
   }
 
-  const JOURNALED_MAX = 5_000
-  const UNREADABLE_MAX = 2_000
-  let listed = []
-  let listedVersion = 0
-  let scanning
-  let scannedAt = 0
-
-  // Sessions that speak inside a group chat, from the rooms as they are now.
-  const inGroup = () => new Set(Object.values(state.rooms).flatMap(room => [
-    ...Object.values(room.sessions ?? {}),
-    ...Object.values(room.segments ?? {}).flat().map(segment => segment.sessionId),
-  ]))
+  // Resolves deleted-parent inheritance from stored SQLite owners on top of the
+  // cached live owner snapshot without mutating the cached base map.
+  function liveOwnersWithStored(snapshot, stored) {
+    if (snapshot.parents.size === 0 || stored === undefined || stored.size === 0) return snapshot.owners
+    let merged
+    for (const sessionId of snapshot.parents.keys()) {
+      if (snapshot.owners.has(sessionId)) continue
+      let root = sessionId
+      for (let depth = 0; snapshot.parents.has(root) && depth < 32; depth += 1) root = snapshot.parents.get(root)
+      const found = stored.get(root)
+      if (found === undefined) continue
+      merged ??= new Map(snapshot.owners)
+      merged.set(sessionId, found)
+    }
+    return merged ?? snapshot.owners
+  }
 
   // DSH reads a subagent Session only through its parent's address; the parent
   // need not exist any more. One with no parent on record cannot be read.
@@ -870,7 +1175,9 @@ export function install(rt) {
             const id = header?.id
             if (typeof id !== 'string' || id === '') continue
             let cached
-            if (typeof projectionCache?.cachedSnapshot === 'function') {
+            if (typeof projectionRegistry?.getProjectionsFromCache === 'function') {
+              try { cached = projectionRegistry.getProjectionsFromCache(header, summaryKeys) } catch { /* ignore unready cache */ }
+            } else if (typeof projectionCache?.cachedSnapshot === 'function') {
               try { cached = projectionCache.cachedSnapshot(header, summaryKeys) } catch { /* ignore unready cache */ }
             }
             const metadata = cached?.values?.sessionListMetadata
@@ -946,6 +1253,7 @@ export function install(rt) {
           .filter(item => item?.parentSessionId)
           .map(item => ({ sessionId: item.sessionId, parentSessionId: item.parentSessionId }))
         listedVersion += 1
+        ownershipCache = undefined
       }
       const persistedRevisions = new Map()
       const persistedIds = new Set()
@@ -956,7 +1264,8 @@ export function install(rt) {
         if (typeof snap.revision === 'string' && snap.revision !== '') persistedRevisions.set(id, snap.revision)
       }
       const stored = book.owners()
-      const owners = liveOwners(listed, stored)
+      const snapshot = ownershipSnapshot()
+      const owners = liveOwnersWithStored(snapshot, stored)
       for (const [sessionId, owner] of owners) {
         const before = stored.get(sessionId)
         if (owner.name !== '' && (before?.owner !== owner.owner || before?.name !== owner.name)) book.setOwner(sessionId, owner)
@@ -964,7 +1273,7 @@ export function install(rt) {
       // Group membership vanishes with the room, but a call that happened in a
       // group chat must stay one, so the kind is remembered like the owner is.
       const storedKinds = book.kinds()
-      for (const sessionId of inGroup()) if (storedKinds.get(sessionId) !== 'group') book.setKind(sessionId, 'group')
+      for (const sessionId of snapshot.groupSessions) if (storedKinds.get(sessionId) !== 'group') book.setKind(sessionId, 'group')
       const ended = new Set()
       const longAgo = Date.now() - SEAL_AFTER_MS
       for (const bot of Object.values(state.bots)) for (const segment of bot.segments ?? []) if (segment.endedAt < longAgo && rt.isRetiring?.(segment.sessionId) !== true) ended.add(segment.sessionId)
@@ -1132,7 +1441,7 @@ export function install(rt) {
   }
 
   // Tokens per hour, owner, model, and use, for the browser to sum by day, week, or month.
-  async function usageView({ timeZone } = {}) {
+  async function usageView({ timeZone, sinceMs, untilMs, ownerKey, focusKey, includeMeta } = {}) {
     if (!disposed) {
       const job = scan().catch(error => rt.warn('ds-bot: usage scan failed: %s', error))
       let timer
@@ -1142,7 +1451,8 @@ export function install(rt) {
     const opened = disposed ? memoryLedger() : await openLedger()
     const book = (disposed || opened !== ledger) ? memoryLedger() : opened
     const stored = book.owners()
-    const live = liveOwners(listed, stored)
+    const snapshot = ownershipSnapshot()
+    const live = liveOwnersWithStored(snapshot, stored)
     const hourOf = hourKeys(typeof timeZone === 'string' ? timeZone : undefined)
     // A deleted Bot or group keeps the name it had when its calls were last read.
     const describe = (key, name) => {
@@ -1162,14 +1472,40 @@ export function install(rt) {
     }
     const owners = []
     const ownerIndex = new Map()
+    const ensureOwner = (key, name = '') => {
+      if (!ownerIndex.has(key)) {
+        ownerIndex.set(key, owners.length)
+        owners.push(describe(key, name))
+      }
+      return ownerIndex.get(key)
+    }
     const ownerOf = (sessionId) => {
       const found = live.get(sessionId) ?? stored.get(sessionId)
       const key = found?.owner ?? 'other'
-      if (!ownerIndex.has(key)) {
-        ownerIndex.set(key, owners.length)
-        owners.push(describe(key, found?.name ?? ''))
+      return ensureOwner(key, found?.name ?? '')
+    }
+    const resolveOwnerFilter = (targetKey) => {
+      if (targetKey === 'other') {
+        const excludeSessions = new Set()
+        for (const [sessionId, entry] of live) if (entry.owner !== 'other') excludeSessions.add(sessionId)
+        for (const [sessionId, entry] of stored) if (!live.has(sessionId) && entry.owner !== 'other') excludeSessions.add(sessionId)
+        return { excludeSessions, name: '' }
       }
-      return ownerIndex.get(key)
+      const sessions = new Set()
+      let name = ''
+      for (const [sessionId, entry] of live) {
+        if (entry.owner === targetKey) {
+          sessions.add(sessionId)
+          if (!name && entry.name) name = entry.name
+        }
+      }
+      for (const [sessionId, entry] of stored) {
+        if (!live.has(sessionId) && entry.owner === targetKey) {
+          sessions.add(sessionId)
+          if (!name && entry.name) name = entry.name
+        }
+      }
+      return { sessions, name }
     }
     const catalog = rt.cachedCatalog()
     const models = []
@@ -1192,10 +1528,20 @@ export function install(rt) {
       }
       return kindIndex.get(kind)
     }
-    const groupSessions = inGroup()
+    const hasSince = typeof sinceMs === 'number' && Number.isFinite(sinceMs)
+    const hasUntil = typeof untilMs === 'number' && Number.isFinite(untilMs)
+    const hasOwner = typeof ownerKey === 'string' && ownerKey !== ''
+    const startSlot = hasSince ? Math.floor((sinceMs - TZ_MARGIN_MS) / SLOT_MS) : undefined
+    const endSlot = hasUntil ? Math.floor((untilMs + TZ_MARGIN_MS) / SLOT_MS) + 1 : undefined
+    const ownerFilter = hasOwner ? resolveOwnerFilter(ownerKey) : undefined
+    const groups = hasSince || hasUntil || hasOwner
+      ? book.groupsInRange(startSlot, endSlot, ownerFilter?.sessions)
+      : book.groups()
+    const groupSessions = snapshot.groupSessions
     const buckets = new Map()
     const storedKinds = book.kinds()
-    for (const group of book.groups()) {
+    for (const group of groups) {
+      if (ownerFilter?.excludeSessions !== undefined && ownerFilter.excludeSessions.has(group.session)) continue
       const kind = group.kind === 'turn' ? (groupSessions.has(group.session) || storedKinds.get(group.session) === 'group' ? 'group' : 'chat') : group.kind
       const row = [hourOf(group.slot * SLOT_MS), ownerOf(group.session), modelOf(group.provider, group.model), kindOf(kind)]
       const id = row.join('\n')
@@ -1207,15 +1553,87 @@ export function install(rt) {
       bucket[8] += group.calls
       buckets.set(id, bucket)
     }
-    return {
+    const now = hourOf(Date.now())
+    const view = {
       owners,
       models,
       kinds,
       // [hour, owner, model, kind, input, cacheRead, cacheWrite, output, calls]
       rows: [...buckets.values()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
-      now: hourOf(Date.now()),
+      now,
       scanning: scanning !== undefined,
     }
+    if (includeMeta === true) {
+      const baseMetaFilter = ownerFilter !== undefined
+        ? (ownerFilter.sessions !== undefined ? { sessions: ownerFilter.sessions } : { excludeSessions: ownerFilter.excludeSessions })
+        : undefined
+      const min = book.minSlot(baseMetaFilter)
+      view.firstHour = min === null ? null : hourOf(min * SLOT_MS)
+      const modelTotals = Object.create(null)
+      for (const entry of book.modelTotals(baseMetaFilter)) {
+        modelTotals[`${entry.provider}/${entry.model}`] = entry.total
+      }
+      view.modelTotals = modelTotals
+      const metaFocus = typeof focusKey === 'string' && focusKey !== '' ? focusKey : null
+      let focusOwner
+      let focusModel
+      let metaFilter = baseMetaFilter
+      if (metaFocus !== null && metaFocus.startsWith('owner:')) {
+        const key = metaFocus.slice('owner:'.length)
+        if (!hasOwner || key === ownerKey) {
+          focusOwner = { key, ...(hasOwner ? ownerFilter : resolveOwnerFilter(key)) }
+          metaFilter = focusOwner.sessions !== undefined ? { sessions: focusOwner.sessions } : { excludeSessions: focusOwner.excludeSessions }
+        }
+      } else if (metaFocus !== null && metaFocus.startsWith('model:')) {
+        const key = metaFocus.slice('model:'.length)
+        const slash = key.indexOf('/')
+        focusModel = { key, provider: slash >= 0 ? key.slice(0, slash) : '', model: slash >= 0 ? key.slice(slash + 1) : key }
+        metaFilter = { ...baseMetaFilter, provider: focusModel.provider, model: focusModel.model }
+      }
+      const todayMs = Date.UTC(Number(now.slice(0, 4)), Number(now.slice(5, 7)) - 1, Number(now.slice(8, 10)))
+      const mondayMs = todayMs - ((new Date(todayMs).getUTCDay() + 6) % 7) * 86_400_000
+      const heatStartMs = mondayMs - 52 * 7 * 86_400_000
+      const heatFromDay = new Date(heatStartMs).toISOString().slice(0, 10)
+      const heatStartSlot = Math.floor((heatStartMs - TZ_MARGIN_MS) / SLOT_MS)
+      const collectMeta = (filter) => {
+        const dailyTotals = Object.create(null)
+        const activeDays = new Set()
+        for (const { slot, total } of book.slotTotals(heatStartSlot, filter)) {
+          if (!(total > 0)) continue
+          const day = hourOf(slot * SLOT_MS).slice(0, 10)
+          activeDays.add(day)
+          if (day >= heatFromDay) dailyTotals[day] = (dailyTotals[day] ?? 0) + total
+        }
+        for (const slot of book.activeSlotsBefore(heatStartSlot, filter)) {
+          activeDays.add(hourOf(slot * SLOT_MS).slice(0, 10))
+        }
+        return { dailyTotals, activeDays }
+      }
+      let effectiveMetaFocus = null
+      let meta
+      if (focusOwner !== undefined) {
+        meta = collectMeta(metaFilter)
+        // Keep a focused owner addressable in the view even when it has zero rows in the selected range.
+        if (meta.activeDays.size > 0) ensureOwner(focusOwner.key, focusOwner.name)
+        if (ownerIndex.has(focusOwner.key)) effectiveMetaFocus = metaFocus
+        else meta = collectMeta(baseMetaFilter)
+      } else if (focusModel !== undefined) {
+        // Keep a focused model addressable in the view even when it has zero rows in the selected range.
+        if ((modelTotals[focusModel.key] ?? 0) > 0) modelOf(focusModel.provider, focusModel.model)
+        if (modelIndex.has(focusModel.key)) {
+          meta = collectMeta(metaFilter)
+          effectiveMetaFocus = metaFocus
+        } else {
+          meta = collectMeta(baseMetaFilter)
+        }
+      } else {
+        meta = collectMeta(baseMetaFilter)
+      }
+      view.dailyTotals = meta.dailyTotals
+      view.activeDays = [...meta.activeDays].sort()
+      view.metaFocus = effectiveMetaFocus
+    }
+    return view
   }
 
   // DS Bot tags the requests it makes outside a Session with the Session they serve.
@@ -1241,12 +1659,15 @@ export function install(rt) {
   }
   const journal = (book, sessionId) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
-    const rev = state.revision ?? 0
+    const rev = currentOwnershipRev()
     const cached = journaled.get(sessionId)
     if (cached !== undefined && cached.rev === rev && cached.listedVersion === listedVersion) return
-    let owner = liveOwners(listed).get(sessionId)
-    if (owner === undefined && listed.some(item => item.sessionId === sessionId)) {
-      owner = liveOwners(listed, book.owners()).get(sessionId)
+    const snapshot = ownershipSnapshot()
+    let owner = snapshot.owners.get(sessionId)
+    if (owner === undefined && snapshot.parents.has(sessionId)) {
+      let root = sessionId
+      for (let depth = 0; snapshot.parents.has(root) && depth < 32; depth += 1) root = snapshot.parents.get(root)
+      owner = snapshot.owners.get(root) ?? (typeof book.owner === 'function' ? book.owner(root) : book.owners().get(root))
     }
     let stamp = cached?.stamp
     if (owner !== undefined && owner.name !== '') {
@@ -1257,7 +1678,7 @@ export function install(rt) {
       }
     }
     let group = cached?.group === true
-    if (!group && inGroup().has(sessionId)) {
+    if (!group && snapshot.groupSessions.has(sessionId)) {
       group = true
       book.setKind(sessionId, 'group')
     }
@@ -1269,7 +1690,7 @@ export function install(rt) {
   const noteSession = (sessionId) => {
     if (disposed || typeof sessionId !== 'string' || sessionId === '') return
     const cached = journaled.get(sessionId)
-    if (ledger !== undefined && rt.hasLoaded?.() !== false && cached !== undefined && cached.rev === (state.revision ?? 0) && cached.listedVersion === listedVersion) return
+    if (ledger !== undefined && rt.hasLoaded?.() !== false && cached !== undefined && cached.rev === currentOwnershipRev() && cached.listedVersion === listedVersion) return
     void (async () => {
       await rt.load()
       if (disposed) return
@@ -1320,7 +1741,7 @@ export function install(rt) {
       noteSession(logicalSessionId)
       idleUnloadedSessions.delete(logicalSessionId)
       const liveSeq = serviceOf(ctx, 'sessions')?.get?.(logicalSessionId)?.seq
-      noteSentRequest(
+      prefixTracker.noteSentRequest(
         logicalSessionId,
         options,
         liveSeq !== undefined ? { atSeq: liveSeq, owner: sendOwner } : { owner: sendOwner },
@@ -1415,7 +1836,7 @@ export function install(rt) {
     // follows the causal step lifecycle, not the wall clock, so a stepped-back
     // clock cannot strand a send stamped in the future.
     if (event?.type === 'step/end' || event?.type === 'turn/end') {
-      settleSentRequests(session.id, event.time)
+      prefixTracker.settleSentRequests(session.id, event.time)
     }
     if (event?.type !== 'turn/end') return
     if (session.origin === 'subagent' || session.header?.origin === 'subagent') return
@@ -1431,23 +1852,23 @@ export function install(rt) {
   rt.onSessionReleased?.((sessionId, { reason } = {}) => {
     if (reason === 'idle-unload') {
       trackBounded(idleUnloadedSessions, sessionId)
-      clearPendingSentRequests(sessionId)
+      prefixTracker.clearPendingSentRequests(sessionId)
     } else {
       idleUnloadedSessions.delete(sessionId)
-      releaseSentRequests(sessionId)
+      prefixTracker.releaseSentRequests(sessionId)
     }
   })
   ctx.on?.('session-manager/session-deleted', ({ sessionId } = {}) => {
     idleUnloadedSessions.delete(sessionId)
-    releaseSentRequests(sessionId)
+    prefixTracker.releaseSentRequests(sessionId)
   })
   ctx.on?.('session/disposed', (session) => {
     const id = session?.id
     if (typeof id !== 'string' || id === '') return
     if (idleUnloadedSessions.delete(id)) {
-      clearPendingSentRequests(id)
+      prefixTracker.clearPendingSentRequests(id)
     } else {
-      releaseSentRequests(id)
+      prefixTracker.releaseSentRequests(id)
     }
   })
   ctx.on?.('agent/disposed', ({ agent } = {}) => {
@@ -1455,14 +1876,49 @@ export function install(rt) {
     if (typeof id !== 'string' || id === '') return
     const liveSession = serviceOf(ctx, 'sessions')?.get?.(id) !== undefined
     if (idleUnloadedSessions.has(id) || liveSession) {
-      clearPendingSentRequests(id)
+      prefixTracker.clearPendingSentRequests(id)
     } else {
-      releaseSentRequests(id)
+      prefixTracker.releaseSentRequests(id)
     }
   })
+
+  // Read-only per-session/provider totals for one UTC calendar day, omitting model
+  // names so anonymous telemetry can aggregate coarse provider traffic safely.
+  async function usageDayRows(dayUtc) {
+    if (disposed || typeof dayUtc !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dayUtc)) return []
+    const startMs = Date.parse(`${dayUtc}T00:00:00Z`)
+    if (!Number.isFinite(startMs)) return []
+    const startSlot = Math.floor(startMs / SLOT_MS)
+    const endSlot = startSlot + Math.round(86_400_000 / SLOT_MS)
+    let book
+    try {
+      const opened = await openLedger()
+      if (disposed || opened !== ledger) return []
+      book = opened
+    } catch {
+      return []
+    }
+    const stored = book.owners()
+    const snapshot = ownershipSnapshot()
+    const live = liveOwnersWithStored(snapshot, stored)
+    const rows = book.groupsInSlots(startSlot, endSlot)
+    return rows.map((row) => {
+      const found = live.get(row.session) ?? stored.get(row.session)
+      return {
+        session: row.session,
+        owner: found?.owner ?? '',
+        provider: row.provider,
+        input: row.input,
+        cacheRead: row.cacheRead,
+        cacheWrite: row.cacheWrite,
+        output: row.output,
+        calls: row.calls,
+      }
+    })
+  }
 
   // A request DS Bot makes of a local agent CLI outside the model stream.
   const recordUsage = entry => record(entry)
   const checkpointUsageLedger = opts => (disposed ? undefined : ledger?.checkpoint?.(opts))
-  Object.assign(rt, { usageView, tagUsage, carryUsageTag, ownRequest, recordUsage, checkpointUsageLedger })
+  Object.assign(rt, { usageView, usageDayRows, tagUsage, carryUsageTag, ownRequest, recordUsage, checkpointUsageLedger })
 }

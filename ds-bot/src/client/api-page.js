@@ -204,6 +204,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
       h(Row, {
         label: t('Enable local API server'),
         tour: 'api-switch',
+        settingId: 'api-enable',
         hint: statusHint(api),
         className: api.status === 'error' ? 'bt-phone-warn' : '',
       },
@@ -213,7 +214,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
         disabled: busy || readOnly,
         onChange: enabled => void run(actions.apiSet({ enabled })),
       })),
-      h(Row, { label: t('OpenAI compatibility'), hint: t('Expose /compat/openai/v1/* endpoints for existing OpenAI clients.') },
+      h(Row, { label: t('OpenAI compatibility'), settingId: 'api-openai-compat', hint: t('Expose /compat/openai/v1/* endpoints for existing OpenAI clients.') },
         h(Switch, {
           on: api.openaiCompat !== false,
           label: t('OpenAI compatibility'),
@@ -280,6 +281,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
     h(Section, {
       title: t('Access tokens'),
       tour: 'api-add',
+      settingId: 'api-tokens',
       action: !creating && !readOnly
         ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => setCreating(true) }, t('New token'))
         : null,
@@ -395,6 +397,7 @@ export function ApiPage({ roster, actions, Section, Row }) {
 
     h(Section, {
       title: t('Recent API activity'),
+      settingId: 'api-audit',
       action: h('div', { className: 'bt-api-audit-actions' },
         auditOpen ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: loadAudit }, t('Refresh')) : null,
         auditOpen && !readOnly && audit.entries.length > 0

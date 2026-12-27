@@ -64,6 +64,32 @@ const MAX_BODY_LIMIT_BYTES = Math.min(bufferConstants.MAX_STRING_LENGTH, 256 * 1
 export const META_LIST_TOOLS = 'dsbot_list_tools'
 export const META_CALL_TOOL = 'dsbot_call_tool'
 export const toolSignature = tools => (Array.isArray(tools) ? tools : []).map(tool => tool?.name).filter(Boolean).sort().join('\0')
+const readOnlyToolNameSetError = () => {
+  throw new TypeError('exposedToolNames() returns a read-only Set')
+}
+const freezeToolNameSet = (names) => {
+  Object.defineProperties(names, {
+    add: { value: readOnlyToolNameSetError, enumerable: false, configurable: false, writable: false },
+    delete: { value: readOnlyToolNameSetError, enumerable: false, configurable: false, writable: false },
+    clear: { value: readOnlyToolNameSetError, enumerable: false, configurable: false, writable: false },
+  })
+  return Object.freeze(names)
+}
+const EMPTY_TOOL_NAMES = freezeToolNameSet(new Set())
+// Key on tool names and description lengths (not `parameters` identity, which
+// `toolSchemasOf()` clones per call) so repeated streaming lookups avoid
+// per-delta schema flattening/JSON serialization while still catching catalog
+// changes; `tools/list`, `notifyToolsChanged`, `detach`, `rebind`, and `close`
+// explicitly refresh or clear the cache.
+const exposedToolsKey = (listed) => {
+  const parts = []
+  for (const tool of listed) {
+    if (typeof tool?.name !== 'string' || tool.name === '') continue
+    const descLen = typeof tool.description === 'string' ? tool.description.length : 0
+    parts.push(`${tool.name.length}:${tool.name}:${descLen}`)
+  }
+  return parts.sort().join('\0')
+}
 const INLINE_DEFERRED_NAMES_MAX_BYTES = 600
 const LIST_SUMMARY_MAX_CHARS = 180
 const LIST_QUERY_FULL_SCHEMA_LIMIT = 5
@@ -79,11 +105,13 @@ const DEFAULT_CORE_TOOLS = [
   'note_bot',
   'list_bots',
   'post_to_group',
+  'present',
   'read_group_chat',
   'group_task',
   'bot_recall',
   'bot_remember',
   'ask_user',
+  'come_back',
   'read_own_chat',
   'group_goal',
   'group_schedule_create',
@@ -234,7 +262,12 @@ export class LoopbackMcp {
     this.closed = false
     this.detached = false
     this.bindingEpoch = 0
+    this.admissionEpoch = 0
+    this.admissionClosedReason = undefined
+    this.lastAdmissionCloseReason = undefined
     this.lastServedToolSig = undefined
+    this.servedMetaTools = false
+    this.exposedToolsCache = undefined
     this.server = createServer((request, response) => void this.serve(request, response).catch(() => {
       try {
         if (!response.headersSent && !response.destroyed) response.writeHead(500)
@@ -269,6 +302,7 @@ export class LoopbackMcp {
   // Bot's scoped team tool list changed so they refresh tools/list without restart.
   // Returns the number of open SSE streams that received the notification.
   notifyToolsChanged() {
+    this.exposedToolsCache = undefined
     const payload = `data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`
     let notified = 0
     for (const stream of [...this.streams]) {
@@ -282,6 +316,31 @@ export class LoopbackMcp {
     return notified
   }
 
+  // Invalidates every in-flight HTTP request whose headers arrived before
+  // cancellation and blocks new tools/call admission until openAdmission().
+  closeAdmission(reason = 'the turn was stopped') {
+    this.admissionEpoch += 1
+    this.admissionClosedReason = String(reason ?? 'the turn was stopped')
+    this.lastAdmissionCloseReason = this.admissionClosedReason
+    return this.admissionEpoch
+  }
+
+  // Opens a fresh admission epoch for the replacement prompt. Requests
+  // captured in an earlier (pre-cancel or closed) epoch stay rejected.
+  openAdmission() {
+    this.admissionEpoch += 1
+    this.admissionClosedReason = undefined
+    return this.admissionEpoch
+  }
+
+  admissionError(epoch) {
+    if (this.admissionClosedReason !== undefined || epoch !== this.admissionEpoch) {
+      const reason = this.admissionClosedReason ?? this.lastAdmissionCloseReason ?? 'the turn was stopped'
+      return { isError: true, text: `${reason}. This tool call belongs to the cancelled turn and was not run; the replacement prompt starts over.` }
+    }
+    return undefined
+  }
+
   // Detaches the loopback server from an idle live session while keeping its
   // listener, bearer token, and open SSE streams alive for a shared CLI process.
   detach() {
@@ -293,7 +352,11 @@ export class LoopbackMcp {
       snapshot = []
     }
     this.bindingEpoch += 1
+    this.admissionEpoch += 1
+    this.admissionClosedReason = undefined
+    this.lastAdmissionCloseReason = undefined
     this.detached = true
+    this.exposedToolsCache = undefined
     this.onToolsListed = undefined
     this.onStreamsEmpty = undefined
     this.onCallClosed = undefined
@@ -306,7 +369,12 @@ export class LoopbackMcp {
   rebind(tools, onCall, { onToolsListed, onStreamsEmpty, onCallClosed, schemaBudget, coreTools } = {}) {
     if (this.closed) return
     this.bindingEpoch += 1
+    this.admissionEpoch += 1
+    this.admissionClosedReason = undefined
+    this.lastAdmissionCloseReason = undefined
     this.detached = false
+    this.servedMetaTools = false
+    this.exposedToolsCache = undefined
     this.tools = tools
     this.onCall = onCall
     this.onToolsListed = onToolsListed
@@ -320,7 +388,12 @@ export class LoopbackMcp {
     if (this.closed) return
     this.closed = true
     this.detached = false
+    this.servedMetaTools = false
+    this.exposedToolsCache = undefined
     this.bindingEpoch += 1
+    this.admissionEpoch += 1
+    this.admissionClosedReason = undefined
+    this.lastAdmissionCloseReason = undefined
     this.onToolsListed = undefined
     this.onStreamsEmpty = undefined
     this.onCallClosed = undefined
@@ -392,10 +465,12 @@ export class LoopbackMcp {
       return
     }
     if (request.method !== 'POST') { response.writeHead(405); response.end(); return }
-    // Capture the binding epoch before reading the body so a request that
-    // started while detached (or bound to a previous live) cannot dispatch
-    // into a newly rebound live after detach()/rebind().
+    // Capture both bindingEpoch and admissionEpoch before reading the body so a
+    // request that started while detached, bound to a previous live, or before
+    // a turn cancellation cannot dispatch into a rebound live or a replacement
+    // turn even if its body finishes streaming after admission reopens.
     const epoch = this.bindingEpoch
+    const admissionEpoch = this.admissionEpoch
     let body
     try {
       body = await readBody(request, this.maxBodyBytes, this.bodyTimeoutMs)
@@ -451,7 +526,7 @@ export class LoopbackMcp {
     }
     const toolsCall = calls.find(item => item.method === 'tools/call')
     if (toolsCall !== undefined) {
-      this.serveCall(toolsCall, response, epoch)
+      this.serveCall(toolsCall, response, epoch, admissionEpoch)
       return
     }
     const replies = calls.map(item => this.answer(item)).filter(Boolean)
@@ -462,6 +537,52 @@ export class LoopbackMcp {
   liveTools() {
     const listed = this.tools?.()
     return Array.isArray(listed) ? listed : []
+  }
+
+  cacheExposedToolNames(listed, key, includeMetaTools) {
+    const names = new Set()
+    for (const tool of listed) {
+      if (typeof tool?.name === 'string' && tool.name !== '') names.add(tool.name)
+    }
+    if (includeMetaTools) {
+      names.add(META_LIST_TOOLS)
+      names.add(META_CALL_TOOL)
+    }
+    const frozen = names.size === 0 ? EMPTY_TOOL_NAMES : freezeToolNameSet(names)
+    this.exposedToolsCache = {
+      key,
+      servedMetaTools: this.servedMetaTools,
+      schemaBudget: this.schemaBudget,
+      coreTools: this.coreTools,
+      names: frozen,
+    }
+    return frozen
+  }
+
+  // Tool names currently exposed by this loopback server (live team tools plus
+  // progressive-disclosure meta tools when the schema budget defers entries or
+  // tools/list previously advertised them).
+  exposedToolNames() {
+    if (this.closed) return EMPTY_TOOL_NAMES
+    const listed = this.liveTools()
+    const key = exposedToolsKey(listed)
+    const cached = this.exposedToolsCache
+    if (cached !== undefined
+      && cached.key === key
+      && cached.servedMetaTools === this.servedMetaTools
+      && cached.schemaBudget === this.schemaBudget
+      && cached.coreTools === this.coreTools) {
+      return cached.names
+    }
+    let includeMetaTools = false
+    if (this.schemaBudget !== undefined) {
+      if (this.servedMetaTools) {
+        includeMetaTools = true
+      } else if (key !== '') {
+        includeMetaTools = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools }).deferred.length > 0
+      }
+    }
+    return this.cacheExposedToolNames(listed, key, includeMetaTools)
   }
 
   handleListTools(rawArgs) {
@@ -572,10 +693,17 @@ export class LoopbackMcp {
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} }
       case 'tools/list': {
+        const epoch = this.bindingEpoch
         const listed = this.liveTools()
         this.lastServedToolSig = toolSignature(listed)
         this.onToolsListed?.(listed)
-        const { tools } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+        const { tools, deferred } = packMcpTools(listed, { schemaBudget: this.schemaBudget, coreTools: this.coreTools })
+        if (this.closed || this.bindingEpoch !== epoch) {
+          this.exposedToolsCache = undefined
+        } else {
+          this.servedMetaTools = deferred.length > 0
+          this.cacheExposedToolNames(listed, exposedToolsKey(listed), this.schemaBudget !== undefined && this.servedMetaTools)
+        }
         return { jsonrpc: '2.0', id, result: { tools } }
       }
       default:
@@ -585,7 +713,7 @@ export class LoopbackMcp {
 
   // tools/call answers on an SSE stream: progress notifications keep the agent
   // patient while DSH runs the call, then the result arrives on the same stream.
-  serveCall({ id, params }, response, epoch = this.bindingEpoch) {
+  serveCall({ id, params }, response, epoch = this.bindingEpoch, admissionEpoch = this.admissionEpoch) {
     const callId = `mcp-${randomUUID()}`
     const progressToken = params?._meta?.progressToken ?? callId
     const onCall = this.onCall
@@ -597,6 +725,11 @@ export class LoopbackMcp {
     }
     if (this.closed || epoch !== this.bindingEpoch) {
       respondImmediately({ isError: true, text: this.closed ? 'the session closed' : 'The session state changed while handling the request.' })
+      return
+    }
+    const gated = this.admissionError(admissionEpoch)
+    if (gated !== undefined) {
+      respondImmediately(gated)
       return
     }
 
@@ -657,7 +790,9 @@ export class LoopbackMcp {
         if (this.closed || epoch !== this.bindingEpoch) {
           return { isError: true, text: this.closed ? 'the session closed' : 'The session state changed while handling the request.' }
         }
-        return onCall({ name: targetName, arguments: targetArgs, callId })
+        const gatedNow = this.admissionError(admissionEpoch)
+        if (gatedNow !== undefined) return gatedNow
+        return onCall({ name: targetName, arguments: targetArgs, callId, admissionEpoch })
       })
       .then(entry.settle, error => entry.settle({ isError: true, text: error?.message ?? String(error) }))
   }

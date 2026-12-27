@@ -1,35 +1,42 @@
 import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
-import { inkText } from './inks.js'
-import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunOf, toolName, toolArgs, reminderPrompts, elapsedLabel, clockLabel, messageClock } from './text.js'
+import { inkText } from '../shared/inks.js'
+import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunFromIndex, commRunIndex, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, SELF_START_ROLES, selfStartLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
-import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, GoalIcon, MemoryIcon } from './icons.js'
+import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
+import { speechController } from './speech.js'
 import { detectSecrets, projectSecretsToSlice } from '../shared/secret-mask.js'
 import { ChangesCard } from './changes-card.js'
 import { SideAppCard } from './side-app-card.js'
-import { goalEventText } from './goal.js'
 import { colorOf, toolState, BotMark, RoomAvatar } from './mark.js'
 import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
-import { AnsweredReply, ClosedView, WidgetCell } from './widget-cell.js'
+import { closedOutcome, isWaitingCall } from '../shared/closed-cards.js'
+import { isRefusedViewResult, viewRevisionOf } from '../shared/view-in-place.js'
+import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
 import { ConnectorToolCell, MailToolCell } from './connectors.js'
 import { HandoffCall } from './handoff-card.js'
 import { AppAccessCall, ComputerCallRow, ComputerHandoffCall } from './computer.js'
+import { InlineToolApprovals } from './approval-card.js'
+import { matchCallApprovals } from './approval-match.js'
 import { localeKey, mdLabels, t } from './i18n.js'
 import { call } from './api.js'
-import { extractProviderReason, failureLabelWithStatus, isAuthLikeFailure, shouldShowProviderReason } from './diagnostics.js'
-import { failureFacts } from './turn-error.js'
 import { turnReasoning, turnActivity, thinkingStep, opensReply, stepLiveActivity } from './turn-reasoning.js'
-import { compressedRelayPreview, parseReplies, presentedFiles, relayRange, stackReplies } from '../shared/group-replies.js'
+import { presentedFiles } from '../shared/presented-files.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
+import { callOf, sameIdKey } from './repeated-calls.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
 import { useSessionMentions } from './session-mentions.js'
 import { ReplyGuide } from './reading.js'
 import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages } from './earlier-cache.js'
 import { noHover, useViewport, viewBottom } from './motion.js'
+import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
+import { EventGroup, GroupReplies, MemoryEvent, RelayEvent } from './transcript-grouping.js'
+import { HoverTip, createHoverGroup } from './ui/hover.js'
+import { measureScrollFade } from './ui/scroll-fade.js'
 import { BtwCardView } from './btw.js'
 import { partIndexOf, withBtwRows } from './btw-model.js'
 import { EarlierUserAttachments, PresentedFiles, ViaTag } from './user-message.js'
@@ -49,8 +56,8 @@ export { clockLabel }
 const useNullUi = () => null
 const EMPTY_PICKED = []
 const ASSISTANT_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs']
-const TRIGGER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs', 'closedCards']
-export const TOOL_ROSTER_FIELDS = ['bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'closedCards', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
+const TRIGGER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs', 'closedCards', 'closedCardSeqs']
+export const TOOL_ROSTER_FIELDS = ['ready', 'bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'closedCardSeqs', 'resolvedViews', 'resolvedViewsRev', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
 
 const sameStringList = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => item === b[i]))
 const sameLegacyEntry = (a, b) => {
@@ -67,6 +74,20 @@ const sameLegacyEntry = (a, b) => {
 }
 const sameLegacyList = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameLegacyEntry(item, b[i])))
 const countBubbleTexts = texts => texts.map(stripToolCallTags).filter(text => text.trim() !== '').length
+
+// Compare only the bot identity fields `linkMentions` reads so an unrelated bot's status,
+// tail, task, or unread update never invalidates every Bubble in an open transcript.
+const sameMentionBots = (a, b) => {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]
+    const y = b[i]
+    if (x === y) continue
+    if (!x || !y || x.id !== y.id || x.name !== y.name || x.sessionId !== y.sessionId || x.createdAt !== y.createdAt || x.mentionNames !== y.mentionNames) return false
+  }
+  return true
+}
 
 const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && a.selfId === b.selfId
@@ -86,19 +107,22 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && a.fold === b.fold
   && a.whole === b.whole
   && a.time === b.time
+  && a.tooltipTime === b.tooltipTime
   && a.mentionTime === b.mentionTime
   && sameStringList(a.mentionTimesByText, b.mentionTimesByText)
   && a.mentionRefsByText === b.mentionRefsByText
   && a.textInteractionSource === b.textInteractionSource
-  && a.roster?.bots === b.roster?.bots
+  && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
+  && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
 
 // `lead` (a sender avatar in group chats) sits beside the last bubble, in the same
 // row, so it lines up with the bubble whether or not reactions hang below it.
 // `fold`: past what a bubble folds (fold.js); `whole`: the last text is only the start
-// of its message (see useFold). `time` marks the bubbles' message below them; a caller
-// whose own head already shows one (the flat speaker line, the group name row) leaves it unset.
-export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
+// of its message (see useFold). `time` is the reply's exact time: its tooltip rides the
+// visible bubble and the empty strip under the stack keeps the hover corridor; a caller
+// whose own head already carries the time (the flat speaker line, the group name row) leaves it unset.
+export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, streaming, sessionId, anchorSessionId, anchor = true, turn, messageId, msgKey, legacyMsgKeys, useUi, lead, mentions, lang, fold = FOLD_AT, whole, time, tooltipTime = time, mentionTime = time, mentionTimesByText, mentionRefsByText, textInteractionSource }) {
   const onClick = (event) => {
     const target = mentionTarget(event)
     if (target === null) return
@@ -123,9 +147,13 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
     cleaned.map(({ text, sourceIndex }, index) => {
       const first = index === 0
       const last = index === cleaned.length - 1
+      const textTime = mentionTimesByText === undefined ? mentionTime : mentionTimesByText[sourceIndex]
+      const perTextTime = mentionTimesByText?.[sourceIndex]
+      const bubbleTime = perTextTime !== undefined && Number.isFinite(perTextTime) ? perTextTime : tooltipTime
       return h(Bubble, {
         key: index, text, index, first, last, roster, selfId, actions, sessionId, imageSessionId: anchorSessionId ?? sessionId, msgKey, legacyMsgKeys, mentions, fold, textInteractionSource, lang,
-        mentionTime: mentionTimesByText === undefined ? mentionTime : mentionTimesByText[sourceIndex],
+        time: Number.isFinite(bubbleTime) ? bubbleTime : undefined,
+        mentionTime: textTime,
         mentionRefs: mentionRefsByText?.[sourceIndex] ?? undefined,
         picked: msgKey ? reactions?.[index] ?? EMPTY_PICKED : EMPTY_PICKED,
         live: streaming && last,
@@ -133,7 +161,7 @@ export const Bubbles = memo(function Bubbles({ texts, roster, selfId, actions, s
         whole: last ? whole : undefined,
       })
     }),
-    Number.isFinite(time) ? h('div', { className: 'bt-utime', title: clockLabel(time) }, messageClock(time)) : null)
+    Number.isFinite(time) ? h('div', { className: 'bt-utime', title: clockLabel(time) }) : null)
 }, sameBubbles, 'Bubbles')
 
 // A folded message's last code block shows only its start; DS Bot draws its own
@@ -162,11 +190,18 @@ function FoldCodeCopy({ code, actions }) {
 // given to the host's Markdown — its block would carry a copy bound to the
 // part shown — so DS Bot draws the part itself, with a copy bound to the
 // whole block. `body` renders the markdown before the block.
-const foldArea = (body, code, codeHead, actions) => (code === undefined ? body
-  : h('div', { className: 'bt-fold-code' },
-    body,
-    h('pre', { className: 'bt-fold-pre' }, h('code', null, codeHead)),
-    h(FoldCodeCopy, { code, actions })))
+const foldArea = (body, code, codeHead, actions, uiPlaceholder) => {
+  if (code !== undefined) {
+    return h('div', { className: 'bt-fold-code' },
+      body,
+      h('pre', { className: 'bt-fold-pre' }, h('code', null, codeHead)),
+      h(FoldCodeCopy, { code, actions }))
+  }
+  if (uiPlaceholder !== undefined && body === null) {
+    return h('div', { className: 'bt-fold-note' }, uiPlaceholder.title || t('Interactive view'))
+  }
+  return body
+}
 
 const sameBubble = (a, b) => a.text === b.text
   && a.index === b.index
@@ -180,6 +215,7 @@ const sameBubble = (a, b) => a.text === b.text
   && a.msgKey === b.msgKey
   && sameLegacyList(a.legacyMsgKeys, b.legacyMsgKeys)
   && a.mentions === b.mentions
+  && a.time === b.time
   && a.mentionTime === b.mentionTime
   && a.mentionRefs === b.mentionRefs
   && a.fold === b.fold
@@ -188,13 +224,14 @@ const sameBubble = (a, b) => a.text === b.text
   && a.lead === b.lead
   && a.whole === b.whole
   && a.textInteractionSource === b.textInteractionSource
-  && a.roster?.bots === b.roster?.bots
+  && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
+  && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
 
 // `lang` is compared in `sameBubble` to invalidate memoization on language switches;
 // `mdLabels()` is already content-addressed per language so Bubble reads it directly.
-const Bubble = memo(function Bubble({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live, lead, whole, mentionTime, mentionRefs, textInteractionSource }) {
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole, live, mentionRefs })
+const Bubble = memo(function Bubble({ text, index, first = true, last = true, roster, selfId, actions, sessionId, imageSessionId, msgKey, legacyMsgKeys, mentions, fold, picked, live, lead, whole, time, mentionTime, mentionRefs, textInteractionSource }) {
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(text, { limit: fold, whole, live, mentionRefs })
   const key = msgKey ? `${msgKey}:${index}` : undefined
   // `mdLabels()` is already content-addressed per language; reading it directly avoids
   // freezing labels at mount time for callers that do not pass `lang`, while `sameBubble`
@@ -206,6 +243,9 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
       ? { path: target, sessionId, ...(selfId ? { botId: selfId } : {}) }
       : { ...target, sessionId: target?.sessionId ?? sessionId, ...(selfId && !target?.botId ? { botId: selfId } : {}) })
     : undefined), [actions, sessionId, selfId])
+  const openPreviewUrl = useMemo(() => (typeof actions?.browserOpenUrl === 'function' && selfId
+    ? url => actions.browserOpenUrl(selfId, url)
+    : undefined), [actions, selfId])
   const revealFolder = useMemo(() => (typeof actions?.revealFolder === 'function'
     ? target => actions.revealFolder(typeof target === 'string'
       ? { path: target, sessionId }
@@ -223,8 +263,9 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
       ...(selfId ? { botId: selfId } : {}),
       ...(openFile ? { onOpenFile: openFile } : {}),
       ...(revealFolder ? { onRevealFolder: revealFolder } : {}),
+      ...(openPreviewUrl ? { onOpenPreview: openPreviewUrl } : {}),
     })),
-    [linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder],
+    [linked, live, labels, mentions, mediaSessionId, selfId, openFile, revealFolder, openPreviewUrl],
   )
   const row = useRef(null)
   // Touch has no hover: a tap on the bubble opens its tools, a tap elsewhere
@@ -236,7 +277,7 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
     setToolsOpen(value => !value)
   }
   const bubble = useRef(null)
-  const area = foldArea(body, code, codeHead, actions)
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder)
   return h('div', {
     ref: row,
     className: 'bt-msg',
@@ -248,17 +289,20 @@ const Bubble = memo(function Bubble({ text, index, first = true, last = true, ro
   },
     h('div', { className: 'bt-msg-line' },
       lead,
-      h('div', { ref: bubble, className: 'bt-bubble', 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined },
-        control ? h('div', { className: 'bt-fold-body' }, area) : area,
+      h('div', { ref: bubble, className: 'bt-bubble', title: Number.isFinite(time) ? clockLabel(time) : undefined, 'data-folded': folded || undefined, 'data-text-interaction-source': textInteractionSource ? '' : undefined },
+        control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
         control),
       h(ReplyGuide, { box: bubble, active: !live && !folded }),
-      live ? null : h(MessageTools, { text: folded ? text : shown, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen })),
+      live ? null : h(MessageTools, { text: folded ? text : shown, fullText: text, msgKey: key ?? `${sessionId ?? ''}:${index}`, name: roster.byId[selfId]?.name ?? t('Bot'), sessionId, roster, react: key ? emoji => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys) : undefined, actions, open: toolsOpen })),
     picked.length ? h('div', { className: 'bt-reacts' }, picked.map(emoji => h('button', {
       key: emoji, type: 'button', className: 'bt-react', 'aria-label': t('Remove reaction {emoji}', { emoji }), onClick: () => actions.toggleReaction(msgKey, index, emoji, legacyMsgKeys),
     }, emoji))) : null)
 }, sameBubble, 'Bubble')
 
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
+// Shared warm-up group across message hover toolbars so moving between adjacent action
+// icons shows tooltips with 0ms delay once warmed up.
+const MSG_TOOLS_HOVER_GROUP = createHoverGroup()
 // Half the reaction strip: six 32px buttons at 2px gaps plus its own padding and
 // the 8px margin it keeps from the screen edge.
 const STRIP_HALF = (REACTIONS.length * 34 + 10) / 2 + 8
@@ -278,9 +322,44 @@ function useDismiss(open, close, refs) {
   useEscape(() => close(true), open, { priority: ESCAPE_PRIORITY.MENU })
 }
 
-// The hover toolbar beside a reply bubble: Add reaction, Reply, More. `open` is
+// Single-message read-aloud toggle shared by Bot bubbles (MessageTools) and
+// Classic assistant rows. Uses the app-wide speechController so only one message
+// (or Live session) speaks at a time.
+const hasSpeakableText = text => typeof text === 'string' && text.replace(/```[\s\S]*?```/g, ' ').replace(/[*_`#>|~[\]()]/g, ' ').trim() !== ''
+
+export function ReadAloudButton({ readKey, text, roster, actions, className = 'bt-tool', hoverGroup = MSG_TOOLS_HOVER_GROUP, disabled = false }) {
+  const [playback, setPlayback] = useState(() => speechController.getSnapshot())
+  useEffect(() => {
+    setPlayback(speechController.getSnapshot())
+    return speechController.subscribe(() => setPlayback(speechController.getSnapshot()))
+  }, [])
+  const speakable = useMemo(() => hasSpeakableText(text), [text])
+  if (!speakable) return null
+  const active = playback.activeKey === readKey && playback.status !== 'idle'
+  const label = active ? t('Stop reading') : t('Read aloud')
+  const toggle = () => {
+    speechController.toggleMessage({
+      key: readKey,
+      text,
+      prefs: roster?.prefs,
+      synthesizeSpeech: actions?.synthesizeSpeech,
+      onError: message => actions?.notice?.(t(message), { tone: 'warn' }),
+    })
+  }
+  const btn = h('button', {
+    type: 'button',
+    className,
+    'data-reading': active ? '' : undefined,
+    'aria-label': label,
+    'aria-pressed': active,
+    onClick: toggle,
+  }, active ? h(StopIcon) : h(VolumeIcon))
+  return hoverGroup ? h(HoverTip, { label, group: hoverGroup, disabled }, btn) : btn
+}
+
+// The hover toolbar beside a reply bubble: Read aloud, Add reaction, Reply, More. `open` is
 // the touch fallback: a tap on the bubble toggles it (see Bubble).
-function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
+function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, react, actions, open: tapped }) {
   // The anchor element is kept, not its rect: the visible viewport can move
   // (on-screen keyboard) while the popover is open.
   const [panel, setPanel] = useState(null)
@@ -338,9 +417,13 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
   }
   const item = (label, Icon, run) => h('button', { key: label, type: 'button', role: 'menuitem', onClick: () => { close(true); run() } }, h(Icon), label)
   return h('div', { ref: tools, className: 'bt-tools', 'data-open': panel !== null || tapped || undefined },
-    react ? h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Add reaction'), title: t('Add reaction'), 'aria-expanded': panel?.kind === 'react', onClick: event => open('react', event) }, h(SmileIcon)) : null,
-    sessionId ? h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Reply'), title: t('Reply'), onClick: () => actions.quote(sessionId, text) }, h(ReplyIcon)) : null,
-    h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('More message actions'), title: t('More'), 'aria-haspopup': 'menu', 'aria-expanded': panel?.kind === 'more', onClick: event => open('more', event) }, copied ? h(CheckIcon) : h(DotsIcon)),
+    h(ReadAloudButton, { readKey: msgKey ?? `msg:${sessionId ?? ''}:${name}:${text.slice(0, 24)}`, text: fullText, roster, actions, disabled: panel !== null }),
+    react ? h(HoverTip, { label: t('Add reaction'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
+      h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Add reaction'), 'aria-expanded': panel?.kind === 'react', onClick: event => open('react', event) }, h(SmileIcon))) : null,
+    sessionId ? h(HoverTip, { label: t('Reply'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
+      h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Reply'), onClick: () => actions.quote(sessionId, text) }, h(ReplyIcon))) : null,
+    h(HoverTip, { label: copied ? t('Copied') : t('More'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
+      h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('More message actions'), 'aria-haspopup': 'menu', 'aria-expanded': panel?.kind === 'more', onClick: event => open('more', event) }, copied ? h(CheckIcon) : h(DotsIcon))),
     panel?.kind === 'react' ? createPortal(h('div', { ref: pop, className: 'bt-react-strip', role: 'menu', 'aria-label': t('Reactions'), style: place, onKeyDown: onMenuKeyDown },
       REACTIONS.map(emoji => h('button', { key: emoji, type: 'button', role: 'menuitem', 'aria-label': emoji, onClick: () => { close(true); react(emoji) } }, emoji))), popupRoot) : null,
     panel?.kind === 'more' ? createPortal(h('div', { ref: pop, className: 'bt-menu', role: 'menu', 'aria-label': t('Message actions'), style: place, onKeyDown: onMenuKeyDown },
@@ -377,13 +460,27 @@ function useThinkingMs({ sessionId, turn, settledSteps, skip }) {
 // the settled steps too); settled, it shows the turn's exact thinking time if known.
 // A live turn's row moves to the step that reasons now, so whether the reader opened it
 // and where they scrolled is kept per turn (`viewKey`), not per row.
-// Extracts the first visible line of the latest reasoning paragraph for the collapsed summary preview.
+// Extracts the first visible line of the latest reasoning paragraph in O(|last paragraph|)
+// by scanning lines backwards instead of splitting the entire chain-of-thought on every token.
 export function thinkingPreviewLine(text) {
-  if (typeof text !== 'string' || text.trim() === '') return ''
-  const paragraphs = text.split(/\r?\n[ \t]*\r?\n/).map(part => part.trim()).filter(Boolean)
-  const latest = paragraphs.at(-1) ?? ''
-  const firstLine = latest.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? ''
-  return firstLine
+  if (typeof text !== 'string' || text.length === 0) return ''
+  let end = text.length
+  let candidate = ''
+  while (end > 0) {
+    const nl = text.lastIndexOf('\n', end - 1)
+    const rawLine = text.slice(nl + 1, end)
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    const isBlankSep = /^[ \t]*$/.test(line)
+    if (isBlankSep) {
+      if (candidate !== '') break
+    } else {
+      const trimmed = line.trim()
+      if (trimmed !== '') candidate = trimmed
+    }
+    end = nl
+  }
+  if (candidate === '') return ''
+  return candidate
     .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, '')
     .replace(/\*\*|__|~~|`/g, '')
     .replace(/\s+/g, ' ')
@@ -392,7 +489,7 @@ export function thinkingPreviewLine(text) {
 
 const MAX_ROW_VIEWS = 200
 export const rowViews = new Map()
-export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource }) {
+function useDisclosureBox(viewKey, contentDep) {
   const box = useRef(null)
   const view = useRef(lruGet(rowViews, viewKey))
   const atEnd = useRef(view.current?.atEnd ?? true)
@@ -404,8 +501,7 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
     if (!el) return
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2
     remember({ atEnd: atEnd.current, top: el.scrollTop })
-    const above = el.scrollTop > 0
-    setFade(above && !atEnd.current ? 'both' : above ? 'top' : !atEnd.current ? 'bottom' : undefined)
+    setFade(measureScrollFade(el, 'y', 2) || undefined)
   }
   const toggle = event => {
     const next = event.currentTarget.open
@@ -422,15 +518,17 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
     if (atEnd.current) el.scrollTop = el.scrollHeight
     else if (restore?.top !== undefined) el.scrollTop = restore.top
     measure()
-  }, [text, open])
+  }, [contentDep, open])
+  return { box, open, fade, measure, toggle }
+}
+export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource }) {
+  const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, text)
   const title = live ? t('Thinking') : t('Thought it through')
-  const preview = useMemo(() => (open ? '' : thinkingPreviewLine(text)), [open, text])
   const safeText = typeof text === 'string' ? text : ''
   return h('details', { className: 'bt-think', open, onToggle: toggle },
     h('summary', null, title,
       live && at !== undefined ? h(Elapsed, { at, className: 'bt-think-time' }) : null,
-      !live && ms !== undefined ? h('span', { className: 'bt-think-time' }, `· ${elapsedLabel(Math.max(1000, ms))}`) : null,
-      !open && preview !== '' ? h('span', { className: 'bt-think-preview', title: preview }, preview) : null),
+      !live && ms !== undefined ? h('span', { className: 'bt-think-time' }, `· ${elapsedLabel(Math.max(1000, ms))}`) : null),
     h('div', { ref: box, className: 'bt-think-text', role: 'region', 'aria-label': title, tabIndex: 0, 'data-fade': fade, 'data-text-interaction-source': textInteractionSource && !live ? '' : undefined, onScroll: measure },
       open && safeText !== '' ? h(MarkdownText, { text: safeText, streaming: live, labels: mdLabels(), variant: 'compact' }) : null))
 }
@@ -438,37 +536,8 @@ export function ThinkingRow({ text, live, at, ms, viewKey, textInteractionSource
 // Local-agent CLI actions for a Turn, collapsed by default under the same quiet
 // disclosure styling as ThinkingRow so raw CLI steps never flood the chat.
 export function AgentActivityRow({ lines, viewKey }) {
-  const box = useRef(null)
-  const view = useRef(lruGet(rowViews, viewKey))
-  const atEnd = useRef(view.current?.atEnd ?? true)
-  const [open, setOpen] = useState(view.current?.open ?? false)
-  const [fade, setFade] = useState(undefined)
-  const remember = patch => { if (viewKey !== undefined) lruSet(rowViews, viewKey, { ...rowViews.get(viewKey), ...patch }, MAX_ROW_VIEWS) }
-  const measure = () => {
-    const el = box.current
-    if (!el) return
-    atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2
-    remember({ atEnd: atEnd.current, top: el.scrollTop })
-    const above = el.scrollTop > 0
-    setFade(above && !atEnd.current ? 'both' : above ? 'top' : !atEnd.current ? 'bottom' : undefined)
-  }
-  const toggle = event => {
-    const next = event.currentTarget.open
-    if (next) atEnd.current = true
-    remember({ open: next })
-    setOpen(next)
-  }
   const signature = lines.join('\n')
-  useLayoutEffect(() => {
-    if (!open) return
-    const el = box.current
-    if (!el) return
-    const restore = view.current
-    view.current = undefined
-    if (atEnd.current) el.scrollTop = el.scrollHeight
-    else if (restore?.top !== undefined) el.scrollTop = restore.top
-    measure()
-  }, [signature, open])
+  const { box, open, fade, measure, toggle } = useDisclosureBox(viewKey, signature)
   const title = lines.length === 1 ? t('1 action') : t('{count} actions', { count: lines.length })
   return h('details', { className: 'bt-think bt-agent-acts', open, onToggle: toggle },
     h('summary', null, title),
@@ -491,7 +560,15 @@ function useFileMentions({ node, openFile, fileMentions, useTurnData }) {
   }, [fileMentions, openFile, seq, tail, turn])
 }
 
-export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useTurnSteps, useTurnContext, actions }) {
+export function liveThinkingAt({ thinking, ms, turnAt }) {
+  if (thinking === undefined) return undefined
+  if (typeof thinking.time === 'number' && Number.isFinite(thinking.time) && thinking.time > 0) {
+    return thinking.time - (ms ?? 0)
+  }
+  return typeof turnAt === 'number' && Number.isFinite(turnAt) && turnAt > 0 ? turnAt : undefined
+}
+
+export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentions, useTurnData, useRoster, useUi, useWork, useTurnSteps, useTurnContext, actions }) {
   const roster = useRosterPick(useRoster, ASSISTANT_ROSTER_FIELDS)
   const data = node.data
   const steps = useTurnSteps(String(data.turn))
@@ -514,6 +591,7 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
   // earlier step's cell.
   const thinking = groupPart === 'response' || !shown ? undefined : thinkingStep(members)
   const ms = useThinkingMs({ sessionId, turn: data.turn, settledSteps: members.filter(step => step.status !== 'running').length, skip: hidden || reasoning === '' })
+  const serverTurnAt = useWork?.(work => (thinking !== undefined ? work?.turns?.[sessionId] : undefined))
   // A streaming reply stands in for the activity row; an in-flight local-agent
   // action feeds it a quiet status phrase while the transcript stays clean.
   // Steps that launched a local subagent carry text length so ActivityIndicator
@@ -558,7 +636,7 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
       text: reasoning, live: thinking !== undefined, viewKey: `${sessionId}:${data.turn}`, textInteractionSource,
       // The live clock counts the settled steps too: backing `at` by the settled
       // time makes one Elapsed show settled + running.
-      ...(thinking !== undefined ? { at: typeof thinking.time === 'number' ? thinking.time - (ms ?? 0) : undefined } : { ms }),
+      ...(thinking !== undefined ? { at: liveThinkingAt({ thinking, ms, turnAt: serverTurnAt }) } : { ms }),
     }) : null,
     texts.length ? (() => {
       const eventSeq = data.finalNode?.seq ?? data.seq
@@ -589,6 +667,7 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
         mentions,
         fold: FOLD_HUGE,
         time: speaker === undefined ? data.time : undefined,
+        tooltipTime: data.time,
         mentionTime: data.time,
         mentionRefsByText: mentionRefs,
         textInteractionSource,
@@ -598,6 +677,8 @@ export function AssistantCell({ node, groupPart, sessionId, openFile, fileMentio
 
 // `code` in an activity line is the command or path the agent works on.
 const activityParts = line => line.split('`').map((part, index) => (index % 2 === 1 ? h('code', { key: index }, part) : part))
+
+const eventText = text => h('div', { className: 'bt-event' }, text)
 
 function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
   if (whole && bots.length === 1) {
@@ -612,14 +693,13 @@ function EventLine({ prefix, bots, joiner = t('and'), onOpen, whole = false }) {
     parts.push(h('button', { key: bot.id ?? index, type: 'button', onClick: () => onOpen?.(bot) },
       h(BotMark, { bot, size: 16 }), bot.name))
   })
-  return h('div', { className: 'bt-event' }, parts)
+  return eventText(parts)
 }
 
 // The flat layout's head over a Bot's reply in its own chat: avatar, name, time.
 function SpeakerHead({ bot, time }) {
-  return h('div', { className: 'bt-group-name' },
-    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name,
-    Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null)
+  return h('div', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined },
+    h('span', { className: 'bt-lead' }, h(BotMark, { bot, size: 22 })), bot.name)
 }
 
 const CHAIN_BREAK_SEL = '.bt-group-msg, .bt-umsg, .bt-urow, [data-bt-flow-kind=user], [data-bt-flow-kind=command-input], .bt-q-inline, .bt-event, .bt-time-sep, .bt-new-sep, .bt-part-line, .bt-btw-card, .bt-learn-card'
@@ -678,7 +758,7 @@ export function claimLines(claims) {
   return lines
 }
 
-export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
+export function GroupMessage({ bot, text, texts = [text], files = [], openFile, room, sessionId, roster, actions, msgKey, legacyMsgKeys, useUi, whole, time, duration, claims, changes, locale, anchorSessionId, turn, messageId, messageIds, mentionRefs, mentionRefsByText, mentionTimesByText }) {
   const safeBot = bot && typeof bot === 'object' ? bot : { id: '', name: t('a Bot'), color: 'gray' }
   const ref = useRef(null)
   useLayoutEffect(() => {
@@ -690,8 +770,11 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
     scheduleGroupChains(flow)
     return () => scheduleGroupChains(flow)
   }, [safeBot.id])
-  const lead = h('button', { type: 'button', className: 'bt-lead', 'aria-label': t("Open {name}'s chat", { name: safeBot.name }), onClick: () => safeBot.id && actions.openSession(safeBot.id) },
-    h(BotMark, { bot: safeBot, size: 22 }))
+  const lead = useMemo(
+    () => h('button', { type: 'button', className: 'bt-lead', 'aria-label': t("Open {name}'s chat", { name: safeBot.name }), onClick: () => safeBot.id && actions.openSession(safeBot.id) },
+      h(BotMark, { bot: safeBot, size: 22 })),
+    [safeBot.id, safeBot.name, safeBot.color, safeBot.avatar?.shape, safeBot.avatar?.color, safeBot.avatar?.image, actions, locale],
+  )
   const flat = layoutOf(roster?.prefs) === 'flat'
   const took = Number.isFinite(duration) && duration >= 1000 ? elapsedLabel(duration) : undefined
   // The Reply tool quotes into the composer of the chat on screen: a group that has split
@@ -703,14 +786,13 @@ export function GroupMessage({ bot, text, texts = [text], files = [], openFile, 
   const filesOnly = visibleTexts.length === 0 && fileList.length > 0
   const fileCards = fileList.length > 0 ? h(PresentedFiles, { files: fileList, openFile, actions }) : null
   return h('div', { ref, className: 'bt-group-msg', 'data-bot-id': safeBot.id, ...messageAnchor(anchorSessionId, turn, 'response', messageId, messageIds) },
-    h('span', { className: 'bt-group-name', style: flat ? undefined : { color: inkText(colorOf(safeBot)) } }, flat ? lead : null, safeBot.name,
+    h('span', { className: 'bt-group-name', title: Number.isFinite(time) ? clockLabel(time) : undefined, style: flat ? undefined : { color: inkText(colorOf(safeBot)) } }, flat ? lead : null, safeBot.name,
       room?.admin === safeBot.id ? h('span', { className: 'bt-group-role' }, t('Admin')) : null,
-      Number.isFinite(time) ? h('span', { className: 'bt-group-time', title: clockLabel(time) }, messageClock(time)) : null,
       took ? h('span', { className: 'bt-group-took', title: t('Ran for {duration}', { duration: took }) }, took) : null),
     filesOnly
       ? (flat ? fileCards : h('div', { className: 'bt-pfiles-row' }, lead, fileCards))
       : h(Fragment, null,
-        h(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === undefined, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === undefined ? undefined : [mentionRefs]), textInteractionSource: true }),
+        h(Bubbles, { texts: visibleTexts, roster, selfId: safeBot.id, actions, sessionId: quoteSession, anchorSessionId, anchor: anchorSessionId === undefined, msgKey, legacyMsgKeys, useUi, lead: flat ? null : lead, whole, tooltipTime: Number.isFinite(time) ? time : undefined, mentionTime: time, mentionTimesByText, mentionRefsByText: mentionRefsByText ?? (mentionRefs === undefined ? undefined : [mentionRefs]), textInteractionSource: true }),
         fileCards),
     changes === undefined ? null : h(ChangesCard, { changes, actions }),
     claimLines(claims).map(line => h('div', { key: line.kind + line.text, className: `bt-claim bt-claim-${line.kind}`, role: 'status', title: line.detail ?? undefined }, line.text)))
@@ -722,71 +804,6 @@ function GroupEvent({ prefix, room, name, roster, actions }) {
     h('span', null, prefix),
     room ? h('button', { type: 'button', onClick: () => actions.openSession(room.id) }, h(RoomAvatar, { room, roster, size: 16 }), room.name)
       : name ? h('span', null, name) : null)
-}
-
-// The results a memory write answers with when it changed the memory, and the
-// one that says the entry was there already.
-const MEMORY_SAVED = /^(Saved to|Updated in|Removed from) /
-const MEMORY_ALREADY = /^Already in /
-
-// The words the memory tools take for a scope.
-const MEMORY_TEAM = /^(team|团队|共享)$/i
-const MEMORY_OWN = /^(own|me|mine|self|yours?|自己|我)$/i
-const MEMORY_GROUP = /^(group|this group|群|本群|群聊)$/i
-
-// Why a memory write changed nothing, in the interface language. The host's own
-// words stay in the tool record: they can name the entries that were asked
-// about, and the notice does not repeat them.
-function memoryFailure(code) {
-  if (!code) return undefined
-  switch (code) {
-    case 'memory/empty': return t('Write something to save')
-    case 'memory/no-match': return t('No saved entry matched')
-    case 'memory/refused':
-    case 'memory/denied': return t('The memory refused this change')
-    // A write that broke, and any failure this interface does not know.
-    default: return t('The memory could not be changed')
-  }
-}
-
-// A change remember or forget made, which opens the memory it changed. A
-// refusal and a write that failed changed nothing, and say so, with the way
-// into the memory panel.
-function MemoryEvent({ sessionId, scope, tool, result, failed, code, roster, actions, findBot }) {
-  const self = roster.byId[sessionId]
-  const room = roster.roomsById[sessionId]
-  const named = String(scope ?? '').trim()
-  const team = MEMORY_TEAM.test(named)
-  const other = team || named === '' ? undefined : findBot(named)
-  const target = other && other.id !== self?.id ? other : self
-  // The panel that shows the memory: the Bot's own, the group's in a group chat,
-  // or none when the scope names a Bot that is not there.
-  const panel = team ? self?.id
-    : MEMORY_OWN.test(named) ? self?.id
-      : MEMORY_GROUP.test(named) ? room?.id
-        : named === '' ? (room?.id ?? self?.id)
-          : other?.id
-  if (!failed && MEMORY_ALREADY.test(result)) {
-    // The entry was there already: a quiet line, and the panel shows it.
-    return h('div', { className: 'bt-event' },
-      panel === undefined ? h('span', null, h(MemoryIcon), t('Already saved')) : h('button', { type: 'button', onClick: () => actions.openMemory(panel) }, h(MemoryIcon), t('Already saved')))
-  }
-  if (!failed && MEMORY_SAVED.test(result)) {
-    if (!target) return h(CellEmpty)
-    const label = team ? t('Team memory updated') : target === self ? t('Memory updated') : t("Updated {name}'s memory", { name: target.name })
-    return h('div', { className: 'bt-event' },
-      h('button', { type: 'button', title: result, onClick: () => actions.openMemory(target.id) }, h(MemoryIcon), label))
-  }
-  // Nothing was saved. The reason is a short line of our own; what the host
-  // said stays in the tool record.
-  const reason = memoryFailure(code)
-  const label = failed
-    ? ((tool === 'forget' || tool === 'bot_forget') ? t("Couldn't remove from memory") : t("Couldn't save to memory"))
-    : t('Memory not changed')
-  return h('div', { className: 'bt-event bt-event-error', role: 'status', title: code },
-    h('span', null, h(MemoryIcon), label),
-    reason ? h('span', null, ` · ${reason}`) : null,
-    panel === undefined ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openMemory(panel) }, t('Manage')))
 }
 
 export function PartLine({ time }) {
@@ -842,7 +859,7 @@ function MaskedUserInline({ text, spans, revealed: controlledRevealed = null, on
   return h('div', { className: 'bt-umasked', style: { whiteSpace: 'pre-wrap' } }, nodes)
 }
 
-function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText, showTime = false }) {
+function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, renderUserText }) {
   const fullText = row.text ?? ''
   const customRender = typeof renderUserText === 'function'
     ? renderUserText
@@ -850,9 +867,11 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
   const fullSecrets = useMemo(() => detectSecrets(fullText), [fullText])
   // Disable markdown code-fence folding whenever credentials are present or the own-window
   // user renderer handles the bubble, so folded fenced code can never bypass masking.
-  const { shown, folded, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
+  const { shown, folded, fade = true, uiPlaceholder, control, code, codeHead, shownMentionRefs } = useFold(fullText, {
     markdown: customRender === null && fullSecrets.length === 0,
     mentionRefs: row.mentionRefs,
+    // Desktop's UserMessageText only recognizes column-0 blockquotes (`^>`).
+    compactQuotes: customRender !== null ? 'column0' : false,
   })
   const [revealedSecrets, setRevealedSecrets] = useState(() => new Set())
   useEffect(() => {
@@ -893,33 +912,30 @@ function EarlierUser({ row, sessionId, roster, actions, renderUserAttachments, r
           actions.openSession(target)
         } }, h(MarkdownText, { text: linkMentions(shown, roster.bots, undefined, row.time, shownMentionRefs), labels: mdLabels(), variant: 'compact' })))
     : null
-  const area = foldArea(body, code, codeHead, actions)
+  const area = foldArea(body, code, codeHead, actions, uiPlaceholder)
   const hasRich = typeof renderUserAttachments === 'function' && ((row.imageRefs?.length ?? 0) > 0 || (row.fileRefs?.length ?? 0) > 0)
   const attachments = hasRich ? renderUserAttachments(row) : null
   const fileNames = !hasRich && Array.isArray(row.fileRefs) && row.fileRefs.length > 0
     ? row.fileRefs.map(file => file.name).filter(Boolean).join(', ')
     : ''
-  const showBubble = Boolean(body || code !== undefined || (!hasRich && (row.images || fileNames)))
-  const hasMeta = row.via !== undefined || (showTime && Number.isFinite(row.time))
-  return h('div', { className: 'bt-urow', ...messageAnchor(row.sessionId, row.turn, 'prompt') },
+  const showBubble = Boolean(body || code !== undefined || uiPlaceholder !== undefined || (!hasRich && (row.images || fileNames)))
+  return h('div', { className: 'bt-urow', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined, ...messageAnchor(row.sessionId ?? sessionId, row.turn, 'prompt', sessionEventMessageId(row.seq)) },
     attachments,
     showBubble ? h('div', { className: 'bt-ububble', 'data-folded': folded || undefined, 'data-text-interaction-source': body || code !== undefined ? '' : undefined },
-      control ? h('div', { className: 'bt-fold-body' }, area) : area,
+      control && fade ? h('div', { className: 'bt-fold-body' }, area) : area,
       control,
       !hasRich && row.images ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, row.images === 1 ? t('1 image') : t('{count} images', { count: row.images })) : null,
       fileNames ? h('span', { className: 'bt-uimages', 'data-text-interaction-exclude': '' }, fileNames) : null) : null,
-    hasMeta ? h('div', { className: 'bt-utime', title: Number.isFinite(row.time) ? clockLabel(row.time) : undefined },
-      row.via !== undefined ? h(ViaTag, { via: row.via }) : null,
-      Number.isFinite(row.time) ? messageClock(row.time) : null) : null)
+    row.via !== undefined ? h('div', { className: 'bt-utime' }, h(ViaTag, { via: row.via })) : null)
 }
 
 // Pure helpers for EarlierParts: merging skipped/multi-page earlier responses,
 // keeping the closed-card reload key stable across later part switches, and trimming
 // orphan part dividers.
-export function earlierClosedKey(botParts, sessionId, closedCards) {
+export function earlierClosedKey(botParts, sessionId, closedCards, closedCardSeqs) {
   const parts = Array.isArray(botParts) ? botParts : []
   const earlierParts = parts.includes(sessionId) ? parts.slice(0, parts.indexOf(sessionId)) : parts
-  return JSON.stringify(earlierParts.map(part => [part, closedCards?.[part] ?? null]).filter(([, value]) => value !== null))
+  return JSON.stringify(earlierParts.map(part => [part, closedCards?.[part] ?? null, closedCardSeqs?.[part] ?? null]).filter(([, byId, exact]) => byId !== null || exact !== null))
 }
 
 export function mergeEarlierPage(pages, page, fallbackPartIndex) {
@@ -945,6 +961,25 @@ export function earlierItems(pages, { cursor, loading } = {}) {
     while (items[0]?.kind === 'divider') items.shift()
   }
   return { items, hasContent: items.some(item => item.kind !== 'divider') }
+}
+
+// Pure helpers for a jump steering earlier-part paging: does one page hold the target,
+// and what should the steering effect do with the state it sees.
+export function earlierJumpHit(items, messageId) {
+  if (typeof messageId !== 'string' || messageId === '') return false
+  return (items ?? []).some(item => item?.kind === 'post'
+    && (item.messageId === messageId || (Array.isArray(item.messageIds) && item.messageIds.includes(messageId))))
+}
+
+const EARLIER_JUMP_MAX_PAGES = 20
+
+export function earlierJumpStep(view, { messageId, pages, retried }) {
+  if (view.loading === true) return 'wait'
+  if (view.pages.some(page => earlierJumpHit(page.items, messageId))) return 'hit'
+  if (view.failed === true) return retried ? 'error' : 'retry'
+  if (view.cursor == null) return 'done'
+  if (pages >= EARLIER_JUMP_MAX_PAGES) return 'capped'
+  return 'page'
 }
 
 export { peekEarlierPage, peekEarlierPages, primeEarlierPage, primeEarlierPages }
@@ -977,8 +1012,8 @@ function earlierCursorKey(cursor) {
 // The earlier parts of a Bot's own chat, above its current part as one conversation.
 // Pages load from the host as the user scrolls up; a thin line marks where each
 // part begins, the last one where the current part begins.
-export function EarlierParts({ sessionId, roster, actions, openFile, useUi, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply }) {
-  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards)
+export function EarlierParts({ sessionId, roster, actions, openFile, useUi, scrollRoot = null, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, restoreRef = null, onRestoreState = null, onProgrammaticScroll = null }) {
+  const closedEarlier = earlierClosedKey(roster.byId[sessionId]?.parts, sessionId, roster.closedCards, roster.closedCardSeqs)
   const ownerId = roster.byId[sessionId]?.id ?? roster.roomsById[sessionId]?.id ?? null
   const partIndexFor = (cursor) => {
     const room = roster.roomsById[sessionId]
@@ -997,9 +1032,11 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, rend
   const generation = useRef(0)
   const restore = useRef(null)
   const autoScan = useRef({ empty: 0, tried: new Set() })
-  const prevOwnerRef = useRef(ownerId)
+  const prevOwnerRef = useRef(null)
   const prevSessionRef = useRef(sessionId)
   const prevClosedRef = useRef(closedEarlier)
+  const hasPagesRef = useRef(false)
+  hasPagesRef.current = view.pages.length > 0
   const consumedPrimeKeyRef = useRef(initialPrimed.current ? `${sessionId}:${closedEarlier}` : '')
   // Synchronously adopt preloaded earlier pages when the same-Bot session rolls over
   // while EarlierParts stays mounted, preventing even a single frame of stale/missing history.
@@ -1046,6 +1083,21 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, rend
       setView(current => ({ ...current, sessionId, loading: false, failed: true }))
     })
   }
+  // #3091: a jump into the collapsed earlier parts steers this surface's own paging —
+  // the cursor state lives here, so the walk can only happen here. The ui store's
+  // `jumpEarlier` names the target line; every terminal verdict goes back through
+  // `finishEarlierJump` for the driver's continuation.
+  const jumpState = useUi?.(state => state?.jumpEarlier?.sessionId === sessionId && state?.jumpEarlier?.status === 'loading' ? state.jumpEarlier : null) ?? null
+  const jumpFor = useRef(null)
+  const jumpPages = useRef(0)
+  const jumpRetried = useRef(false)
+  const jumpDoneFor = useRef(null)
+  const noteMountedRef = useRef(actions?.noteEarlierMounted)
+  noteMountedRef.current = actions?.noteEarlierMounted
+  useEffect(() => {
+    noteMountedRef.current?.(sessionId, true)
+    return () => noteMountedRef.current?.(sessionId, false)
+  }, [sessionId])
   useEffect(() => {
     const key = `${sessionId}:${closedEarlier}`
     const sameOwner = ownerId !== null && prevOwnerRef.current === ownerId
@@ -1068,7 +1120,7 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, rend
       setView(viewFromPrimed(sessionId, primed, partIndexFor))
       return () => { generation.current += 1 }
     }
-    if (sameOwner) {
+    if (sameOwner && hasPagesRef.current) {
       // Keep the previous segment's rendered history on screen until the new segment's
       // earlier page arrives, so same-Bot part rollovers never flash blank or show a loader.
       load(undefined, { replace: true, silent: true })
@@ -1078,10 +1130,50 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, rend
     load(undefined)
     return () => { generation.current += 1 }
   }, [sessionId, closedEarlier])
+  // Runs AFTER the [sessionId, closedEarlier] reset effect and gates on both
+  // `view.sessionId === sessionId` and `!busy.current` so switching chats or silently
+  // rolling over to a new part never lets stale previous-session `view` trigger a false
+  // 'done' verdict before the new session's first page loads.
+  useEffect(() => {
+    if (jumpState === null || jumpDoneFor.current === jumpState) return undefined
+    if (view.sessionId !== sessionId || busy.current) return undefined
+    if (jumpFor.current !== jumpState) {
+      jumpFor.current = jumpState
+      jumpPages.current = 0
+      jumpRetried.current = false
+    }
+    const step = earlierJumpStep(view, { messageId: jumpState.messageId, pages: jumpPages.current, retried: jumpRetried.current })
+    if (step === 'page') {
+      jumpPages.current += 1
+      load(view.cursor)
+    } else if (step === 'retry') {
+      jumpRetried.current = true
+      jumpPages.current += 1
+      const retryCursor = view.cursor
+      const timer = setTimeout(() => load(retryCursor), 1000)
+      return () => clearTimeout(timer)
+    } else if (step === 'hit') {
+      jumpDoneFor.current = jumpState
+    } else if (step === 'done' || step === 'error' || step === 'capped') {
+      jumpDoneFor.current = jumpState
+      actions.finishEarlierJump?.(step === 'error' ? 'error' : step === 'capped' ? 'limited' : 'done', jumpState.id)
+    }
+    // 'hit' stops steering silently: the row mounts with the loaded page and the DOM
+    // driver highlights it. 'capped' explicitly signals 'limited' so the driver reports
+    // the "further back" hint immediately instead of waiting for maxDurationMs.
+    return undefined
+  }, [jumpState, view, sessionId])
+  const onProgrammaticScrollRef = useRef(onProgrammaticScroll)
+  onProgrammaticScrollRef.current = onProgrammaticScroll
   useLayoutEffect(() => {
     const pending = restore.current
     restore.current = null
-    if (pending) pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd
+    if (pending) {
+      const beforeTop = pending.scroller.scrollTop
+      pending.scroller.scrollTop = pending.scroller.scrollHeight - pending.fromEnd
+      const applied = pending.scroller.scrollTop - beforeTop
+      if (applied !== 0) onProgrammaticScrollRef.current?.(applied)
+    }
   }, [view.pages])
   useEffect(() => {
     const node = top.current
@@ -1094,14 +1186,46 @@ export function EarlierParts({ sessionId, roster, actions, openFile, useUi, rend
         autoScan.current.tried.add(key)
         load(view.cursor, { auto: true })
       }
-    }, { root: scrollParent(node), rootMargin: '600px 0px 0px 0px' })
+    }, { root: scrollParent(node) ?? scrollRoot, rootMargin: '600px 0px 0px 0px' })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [view.cursor, view.loading, view.failed])
+  }, [view.cursor, view.loading, view.failed, scrollRoot])
   const removeBtw = useCallback(cardId => setView(current => ({
     ...current,
     pages: current.pages.map(page => ({ ...page, btw: page.btw.filter(card => card?.id !== cardId) })),
   })), [])
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const loadRef = useRef(load)
+  loadRef.current = load
+  if (restoreRef) {
+    restoreRef.current = {
+      sessionId,
+      loading: view.loading || view.sessionId !== sessionId,
+      failed: view.failed && view.sessionId === sessionId,
+      hasMore: view.sessionId === sessionId && Boolean(view.cursor),
+      isBusy: () => busy.current,
+      loadMore: () => {
+        const cur = viewRef.current
+        if (busy.current || cur.sessionId !== sessionId || cur.loading || cur.failed || !cur.cursor) return false
+        loadRef.current(cur.cursor)
+        return true
+      },
+    }
+  }
+  useEffect(() => {
+    if (typeof onRestoreState === 'function') {
+      onRestoreState({
+        sessionId,
+        loading: view.loading || view.sessionId !== sessionId,
+        failed: view.failed && view.sessionId === sessionId,
+        hasMore: view.sessionId === sessionId && Boolean(view.cursor),
+      })
+    }
+  }, [sessionId, view.sessionId, view.loading, view.failed, view.cursor, view.pages, onRestoreState])
+  useEffect(() => () => {
+    if (restoreRef?.current?.sessionId === sessionId) restoreRef.current = null
+  }, [sessionId, restoreRef])
   const { items, hasContent } = earlierItems(view.pages, view)
   return h('div', { className: 'bt-earlier', role: 'feed', 'aria-label': t('Earlier messages'), 'aria-busy': view.loading },
     h('div', { ref: top, className: 'bt-earlier-top' },
@@ -1138,13 +1262,46 @@ function stableChatRowBaseKey(row) {
     case 'bot': return `${seg}bot:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
     case 'relay': return `${seg}relay:${safeKeyPart(row.reply?.botId)}:${safeKeyPart(row.reply?.kind)}:${safeKeyPart(row.time) || safeKeyPart(row.reply?.time)}`
     case 'event': return `${seg}event:${safeKeyPart(row.role)}:${safeKeyPart(row.botId) || safeKeyPart(row.roomId)}:${safeKeyPart(row.time)}`
+    case 'event-group': return `${seg}event-group:${stableChatRowBaseKey(row.items?.[0])}`
     case 'user': return `${seg}user:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
     default: return `${seg}${kind}:${safeKeyPart(row.seq) || safeKeyPart(row.time)}`
   }
 }
 
+const sameLegacyKeyList = (a, b) => {
+  if (a === b) return true
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false
+  return true
+}
+const sameGroupMessageProps = (a, b) => a.bot === b.bot
+  && a.text === b.text
+  && a.texts === b.texts
+  && a.files === b.files
+  && a.openFile === b.openFile
+  && a.room === b.room
+  && a.sessionId === b.sessionId
+  && a.actions === b.actions
+  && a.msgKey === b.msgKey
+  && sameLegacyKeyList(a.legacyMsgKeys, b.legacyMsgKeys)
+  && a.time === b.time
+  && a.duration === b.duration
+  && a.claims === b.claims
+  && a.changes === b.changes
+  && a.useUi === b.useUi
+  && a.whole === b.whole
+  && a.locale === b.locale
+  && a.anchorSessionId === b.anchorSessionId
+  && a.turn === b.turn
+  && a.messageId === b.messageId
+  && a.messageIds === b.messageIds
+  && a.mentionRefs === b.mentionRefs
+  && a.mentionRefsByText === b.mentionRefsByText
+  && a.mentionTimesByText === b.mentionTimesByText
+  && layoutOf(a.roster?.prefs) === layoutOf(b.roster?.prefs)
+  && sameMentionBots(a.roster?.bots, b.roster?.bots)
 const MemoEarlierUser = memo(EarlierUser, undefined, 'EarlierUser')
-const MemoGroupMessage = memo(GroupMessage, undefined, 'GroupMessage')
+const MemoGroupMessage = memo(GroupMessage, sameGroupMessageProps, 'GroupMessage')
 const MemoGroupPostRow = memo(function GroupPostRow({ row, sessionId, roster, actions, useUi, hasUi, claimedPostKeys, openFile, locale }) {
   const partSessionId = row.sessionId ?? sessionId
   const poster = roster?.byId?.[row.botId] ?? stableFallbackBot(row, row.botId, row.name ?? t('a Bot'), row.color ?? 'gray')
@@ -1199,7 +1356,6 @@ const MemoRelayEvent = memo(RelayEvent, undefined, 'RelayEvent')
 // references across appends/prepends and allow `React.memo` to bail out on unchanged rows.
 const fallbackBotCache = new WeakMap()
 const wholeLoaderCache = new WeakMap()
-const viewArgsCache = new WeakMap()
 
 function stableFallbackBot(row, id, name, color) {
   let cached = fallbackBotCache.get(row)
@@ -1213,27 +1369,20 @@ function stableFallbackBot(row, id, name, color) {
 function stableWhole(row, actions) {
   if (!row.file) return undefined
   let cached = wholeLoaderCache.get(row)
-  if (!cached || cached.file !== row.file || cached.length !== row.length || cached.actions !== actions) {
+  if (!cached || cached.file !== row.file || cached.length !== row.length || cached.displayLength !== row.displayLength || cached.actions !== actions) {
     cached = {
       file: row.file,
       length: row.length,
+      displayLength: row.displayLength,
       actions,
-      value: { length: row.length, load: () => actions.fileText(row.file), mentionRefs: row.wholePostMentionRefs },
+      value: {
+        length: row.length,
+        ...(Number.isFinite(row.displayLength) ? { displayLength: row.displayLength } : {}),
+        load: () => actions.fileText(row.file),
+        mentionRefs: row.wholePostMentionRefs,
+      },
     }
     wholeLoaderCache.set(row, cached)
-  }
-  return cached.value
-}
-
-function stableViewArgs(row) {
-  let cached = viewArgsCache.get(row)
-  if (!cached || cached.title !== row.title || cached.view !== row.view) {
-    cached = {
-      title: row.title,
-      view: row.view,
-      value: { text: name => (name === 'title' ? row.title : undefined), value: name => (name === 'view' ? row.view : undefined) },
-    }
-    viewArgsCache.set(row, cached)
   }
   return cached.value
 }
@@ -1277,9 +1426,9 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
     // A question or view card closed without an answer on it.
     case 'closed': return cardBoundary('closed', row.view === undefined
       ? h('div', { key, className: 'bt-q-inline' }, h(SettledQuestion, { question: row.question, closed: row.closed }))
-      : h(ClosedView, { key, title: row.title, view: row.view, closed: row.closed }))
+      : h(ClosedView, { key, title: row.title, view: row.view, closed: row.closed, sessionId: row.sessionId ?? sessionId }))
     // A display-only view replays from the blueprint the host kept on the call.
-    case 'view': return cardBoundary('view', h(WidgetCell, { key, sessionId, callId: row.callId, args: stableViewArgs(row), done: true, isError: false, roster, actions }))
+    case 'view': return cardBoundary('view', h(TranscriptView, { key, title: row.title, view: row.view, sessionId: row.sessionId ?? sessionId }))
     case 'bot': {
       const partSessionId = row.sessionId ?? sessionId
       const reactionId = hasUi
@@ -1296,6 +1445,7 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         : null
       // Keep `sessionId` pointed at the active chat so Reply quotes into the live composer,
       // while `msgKey` & `anchorSessionId` stay scoped to `partSessionId` across rollovers.
+      const flatLayout = layoutOf(roster?.prefs) === 'flat'
       const bubbles = h(MemoBubbles, {
         key,
         texts: Array.isArray(row.texts) ? row.texts : [],
@@ -1310,12 +1460,14 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
         legacyMsgKeys: reactionId?.legacy,
         useUi: hasUi ? useUi : undefined,
         fold: FOLD_HUGE,
+        time: flatLayout ? undefined : row.time,
+        tooltipTime: row.time,
         mentionTime: row.time,
         mentionRefsByText: row.mentionRefsByText,
         textInteractionSource: true,
         locale,
       })
-      const speaker = showSpeaker && layoutOf(roster?.prefs) === 'flat' ? roster?.byId?.[selfId] : undefined
+      const speaker = showSpeaker && flatLayout ? roster?.byId?.[selfId] : undefined
       const reply = speaker ? h(Fragment, { key }, h(SpeakerHead, { bot: speaker, time: row.time }), bubbles) : bubbles
       return wrapBotReply ? wrapBotReply(reply, partSessionId, key) : reply
     }
@@ -1343,6 +1495,12 @@ function chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, c
       if (!reply || typeof reply !== 'object') return null
       const speaker = roster?.byId?.[reply.botId] ?? stableFallbackBot(row, reply.botId, reply.name ?? t('a Bot'), reply.color ?? 'gray')
       return h(MemoRelayEvent, { key, reply, bot: speaker, sessionId, actions, locale })
+    }
+    case 'event-group': {
+      const items = Array.isArray(row.items) ? row.items : []
+      const innerProps = { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale }
+      return h(EventGroup, { key, groupKey: `${sessionId}:${key}`, items, roster, sessionId, actions, align: roster?.roomsById?.[sessionId] ? 'center' : 'start' },
+        items.map((item, idx) => chatRow(item, `${key}:${idx}:${stableChatRowBaseKey(item)}`, innerProps)))
     }
     case 'event': {
       if (row.role === 'report') return h(MemoGroupEvent, { key, prefix: t('Replies from'), room: roster?.roomsById?.[row.roomId], name: t('a group chat'), roster, actions, locale })
@@ -1458,8 +1616,8 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
       }
     }
     botRunCacheRef.current = nextCache
-    return out
-  }, [items])
+    return compactChatRows(out, { clock, visit, separatorGapMs: SEPARATOR_GAP_MS })
+  }, [items, clock, visit?.seen, visit?.entered])
   const claimedPostKeys = useMemo(() => {
     const claimed = new Set()
     for (const row of rows) {
@@ -1503,7 +1661,10 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
       || (row.sessionId ?? null) !== prevBotRun.sessionId
       || (row.turn !== undefined && prevBotRun.turn !== undefined && row.turn !== prevBotRun.turn)
     prevBotRun = row.kind === 'bot' ? { sessionId: row.sessionId ?? null, turn: row.turn } : null
-    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })
+    // `claimedPostKeys` is only consulted for earlier-part rows (see reaction-key.js);
+    // omitting it on current-part rows preserves `MemoGroupPostRow` memoization on appends.
+    const rowClaimedKeys = row.sessionId !== undefined && row.sessionId !== sessionId ? claimedPostKeys : undefined
+    const shown = chatRow(row, key, { sessionId, selfId, roster, actions, useUi, hasUi, claimedPostKeys: rowClaimedKeys, showSpeaker, openFile, onBtwDelete, renderUserAttachments, renderUserText, renderDeliverables, wrapBotReply, locale })
     const showNew = clock && !newShown && unseenSince(visit, row.time)
     if (showNew) newShown = true
     const out = []
@@ -1517,7 +1678,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
 export function ProfileUpdateCell({ node }) {
   const source = node?.data?.source
   return source?.kind === 'bot' && source.role === 'update'
-    ? h('div', { className: 'bt-event' }, t('Profile updated'))
+    ? eventText(t('Profile updated'))
     : h(CellEmpty)
 }
 
@@ -1539,15 +1700,13 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
   useLayoutEffect(() => {
     if (relayed) actions.noteTurnPeer(sessionId, turn, source.senderSessionId)
   }, [relayed, sessionId, turn, source.senderSessionId])
-  const order = useSessions((list) => {
-    const outline = list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId[sessionId]?.projectionValues?.turnOutline
-    return Array.isArray(outline) ? outline.map(entry => entry.turn).join(',') : ''
-  })
-  const peers = useTurnClock((state) => {
-    if (!relayed) return ''
-    const turns = state[sessionId] ?? {}
-    return Object.keys(turns).filter(key => turns[key].peer !== undefined).map(key => `${key}:${turns[key].peer}`).join(',')
-  })
+  // Every trigger cell in one transcript asks for the same outline and turn peers:
+  // the string values stay primitive for the store's equality check, while the scans
+  // are cached by the outline array / turnClock snapshot so N cells scan once.
+  const order = useSessions((list) => outlineSummary(
+    list.projectionsBySession?.[sessionId]?.values?.turnOutline ?? list.byId?.[sessionId]?.projectionValues?.turnOutline,
+  ).order)
+  const peers = useTurnClock((state) => (relayed ? peersKeyOfTurns(state[sessionId]) : ''))
   // A conversation opened for the first time since it began starts under the
   // unread divider, with its opening time below it.
   const visit = useUi(state => state.visits?.[sessionId])
@@ -1604,23 +1763,25 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
           claims: source.claims, anchorSessionId: sessionId, turn, messageId: postMessageId,
           changes: source.changes,
           mentionRefs: source.postMentionRefs ?? legacyPostMentions?.post,
-          whole: file ? { length: source.length, load: () => actions.fileText(file), mentionRefs: source.wholePostMentionRefs ?? legacyPostMentions?.wholePost } : undefined,
+          whole: file ? {
+            length: source.length,
+            ...(Number.isFinite(source.displayLength) ? { displayLength: source.displayLength } : {}),
+            load: () => actions.fileText(file),
+            mentionRefs: source.wholePostMentionRefs ?? legacyPostMentions?.wholePost,
+          } : undefined,
         })
       }
       if (source.role === 'report') {
         return h(GroupEvent, { prefix: t('Replies from'), room: roster.roomsById[source.roomId], name: t('a group chat'), roster, actions })
       }
+      if (SELF_START_ROLES.has(source.role) && hiddenTurns?.includes(turn)) return null
       // A request carried on keeps its role, but its message line was shown already.
-      if (source.role === 'resume' || source.resumed === true) return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
-      if (source.role === 'retry' || source.retried === true) return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
+      if (source.role === 'resume' || source.resumed === true) return eventText(t('Picked up its work after a restart'))
+      if (source.role === 'retry' || source.retried === true) return eventText(t('Asked to make the tool call it wrote as text'))
       // The repair card's Retry: the user's message is not sent again, nor is the note to the Bot.
-      if (source.role === 'continue') return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
-      const run = relayed ? commRunOf(
-        order.split(',').filter(Boolean).map(Number),
-        Object.fromEntries(peers.split(',').filter(Boolean).map(pair => [Number(pair.slice(0, pair.indexOf(':'))), pair.slice(pair.indexOf(':') + 1)])),
-        turn,
-        hiddenTurns,
-      ) : null
+      if (source.role === 'continue') return eventText(t('Went on after the failed turn'))
+      if (SELF_START_ROLES.has(source.role)) return eventText(selfStartLabel(source.role, source.note))
+      const run = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null
       if (run === 'folded') return null
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t('a Bot'), color: 'gray' }
       const count = run?.count ?? (isHiddenTurn(roster, sessionId, turn) ? 2 : 1)
@@ -1640,11 +1801,16 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       })
     }
     if (source.kind === 'schedule') {
+      // An administrative [SCHEDULE CHANGE] sync is not a delivery of the task: the
+      // chat never renders it — not as "Routine started", not as raw framing. Genuine
+      // [SCHEDULE REMINDER] deliveries frame their prompts as JSON fields, so this
+      // first-line test can never swallow one (see text.js isScheduleChangeText).
+      if (isScheduleChangeText(contentText(data.content))) return null
       const prompts = reminderPrompts(contentText(data.content))
-      return h('div', { className: 'bt-event' }, prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
+      return eventText(prompts.length > 0 ? t('Scheduled task: {text}', { text: prompts.join(' · ').slice(0, 80) }) : t('Routine started'))
     }
     if (source.kind === 'user-question-reply' || source.kind === 'goal') return null
-    return h('div', { className: 'bt-event' }, contentText(data.content).slice(0, 80) || t('Update'))
+    return eventText(contentText(data.content).slice(0, 80) || t('Update'))
   }
 }
 
@@ -1673,10 +1839,18 @@ export function NewDivider() {
 
 export function TurnProcessCell({ node, sessionId, turnProcess, useRoster, useUi, useTurnClock, actions }) {
   const open = turnProcess === undefined || !turnProcess.foldable || turnProcess.open
-  useEffect(() => {
-    if (!open) turnProcess.setOpen(true)
-  }, [open, turnProcess])
   const turn = node?.location?.turn?.turn ?? node?.data?.turn
+  const turnKey = `${sessionId ?? ''}:${turn ?? node?.key ?? ''}`
+  const openedKeyRef = useRef(null)
+  useEffect(() => {
+    if (open) {
+      if (openedKeyRef.current === turnKey) openedKeyRef.current = null
+      return
+    }
+    if (openedKeyRef.current === turnKey) return
+    openedKeyRef.current = turnKey
+    turnProcess.setOpen(true)
+  }, [open, turnProcess, turnKey])
   const start = node?.location?.turn?.start?.time
   const hidden = useRoster(roster => isHiddenTurn(roster, sessionId, turn))
   // Exchange turns hide their replies but still show their trigger chip, so their start
@@ -1736,16 +1910,149 @@ function nextTurnStart(turns, turn) {
   }
   return lo < ordered.length ? ordered[lo][1] : undefined
 }
-// The first turn the transcript shows: the earliest rendered start, with only hidden
-// exchange turns before it. `firstTurns` lists the outline's first turns.
-export function openingTurn(turns, firstTurns, hiddenTurns) {
-  if (!turns || !firstTurns) return null
+// A transcript's turn outline is consumed by every TriggerCell and by the header. All
+// producers replace the outline array immutably (appendTurnOutline copies entries;
+// syncOutlineFromFacts builds a new array), but an in-place append still has to
+// invalidate the derived summary, so the length and last turn are checked; a replaced
+// outline is a new WeakMap key anyway.
+const outlineSummaryCache = new WeakMap()
+const EMPTY_OUTLINE_SUMMARY = Object.freeze({ order: '', length: 0, lastTurn: undefined })
+function outlineSummary(outline) {
+  if (!Array.isArray(outline)) return EMPTY_OUTLINE_SUMMARY
+  const length = outline.length
+  const cached = outlineSummaryCache.get(outline)
+  if (cached !== undefined && cached.length === length) {
+    if (length === 0) return cached
+    if (cached.lastTurn === outline[length - 1]?.turn) return cached
+  }
+  const raw = outline.map(entry => entry?.turn)
+  const summary = { order: raw.join(','), length, lastTurn: length === 0 ? undefined : raw[length - 1] }
+  outlineSummaryCache.set(outline, summary)
+  return summary
+}
+
+// A parsed order string, matching the old `order.split(',').filter(Boolean).map(Number)`.
+const relayOrderCache = new Map()
+function parsedRelayOrder(order) {
+  let turns = relayOrderCache.get(order)
+  if (turns !== undefined) return turns
+  turns = order === '' ? [] : order.split(',').filter(Boolean).map(Number)
+  if (relayOrderCache.size >= 64) relayOrderCache.clear()
+  relayOrderCache.set(order, turns)
+  return turns
+}
+
+// Hidden exchange turns (roster.exchangeTurns[sessionId]) are replaced when the roster
+// changes; key them by value so a recreated array with the same entries hits the
+// caches, and validate length/last in case an array is ever mutated in place.
+const hiddenTurnsKeyCache = new WeakMap()
+function hiddenTurnsKey(hiddenTurns) {
+  if (!Array.isArray(hiddenTurns) || hiddenTurns.length === 0) return ''
+  const length = hiddenTurns.length
+  const last = hiddenTurns[length - 1]
+  const cached = hiddenTurnsKeyCache.get(hiddenTurns)
+  if (cached !== undefined && cached.length === length && cached.last === last) return cached.key
+  const key = hiddenTurns.join(',')
+  hiddenTurnsKeyCache.set(hiddenTurns, { length, last, key })
+  return key
+}
+
+// turnClock snapshots replace state[sessionId] and its turn entries
+// (actions.noteTurnTime/noteTurnPeer spread), so a per-turns-object cache stays valid
+// until the next clock update. The lookup replaces the old per-cell Object.keys scan;
+// the selector still returns a primitive string.
+const turnPeersCache = new WeakMap()
+function peersKeyOfTurns(turns) {
+  if (!turns) return ''
+  const cached = turnPeersCache.get(turns)
+  if (cached !== undefined) return cached
+  const key = Object.keys(turns)
+    .filter(turn => turns[turn].peer !== undefined)
+    .map(turn => `${turn}:${turns[turn].peer}`)
+    .join(',')
+  turnPeersCache.set(turns, key)
+  return key
+}
+
+// The parsed peer map for that string, shared by every cell in the same snapshot.
+const parsedPeersCache = new Map()
+const EMPTY_PEERS = Object.freeze({})
+function parsedPeers(peers) {
+  if (peers === '') return EMPTY_PEERS
+  const cached = parsedPeersCache.get(peers)
+  if (cached !== undefined) return cached
+  const map = {}
+  for (const pair of peers.split(',').filter(Boolean)) {
+    const at = pair.indexOf(':')
+    map[Number(pair.slice(0, at))] = pair.slice(at + 1)
+  }
+  const frozen = Object.freeze(map)
+  if (parsedPeersCache.size >= 64) parsedPeersCache.clear()
+  parsedPeersCache.set(peers, frozen)
+  return frozen
+}
+
+// The relayed-cell run table depends on the order, the peers and the hidden turns;
+// every cell in the same transcript shares one table and reads its turn from it.
+const commRunIndexCache = new WeakMap()
+function commRunIndexOf(order, peers, hiddenTurns) {
+  let byOrder = commRunIndexCache.get(peers)
+  if (byOrder === undefined) { byOrder = new Map(); commRunIndexCache.set(peers, byOrder) }
+  let byHidden = byOrder.get(order)
+  if (byHidden === undefined) {
+    if (byOrder.size >= 8) byOrder.clear()
+    byHidden = new Map()
+    byOrder.set(order, byHidden)
+  }
+  const key = hiddenTurnsKey(hiddenTurns)
+  let index = byHidden.get(key)
+  if (index === undefined) {
+    if (byHidden.size >= 8) byHidden.clear()
+    index = commRunIndex(parsedRelayOrder(order), peers, hiddenTurns ?? [])
+    byHidden.set(key, index)
+  }
+  return index
+}
+
+const parsedFirstTurns = new Map()
+function parsedFirstTurnsOf(firstTurns) {
+  const cached = parsedFirstTurns.get(firstTurns)
+  if (cached !== undefined) return cached
+  const listed = firstTurns.split(',').map(Number)
+  const parsed = { listed, listedSet: new Set(listed) }
+  if (parsedFirstTurns.size >= 64) parsedFirstTurns.clear()
+  parsedFirstTurns.set(firstTurns, parsed)
+  return parsed
+}
+const openingTurnCache = new WeakMap()
+function computeOpeningTurn(turns, firstTurns, hiddenTurns) {
   const start = nextTurnStart(turns, -Infinity)
   if (start === undefined) return null
   const turn = Number(Object.keys(turns).filter(key => turns[key].first === start)[0])
-  const listed = firstTurns.split(',').map(Number)
+  const { listed, listedSet } = parsedFirstTurnsOf(firstTurns)
   const earlier = listed.filter(entry => entry < turn)
-  return listed.includes(turn) && earlier.every(entry => hiddenTurns?.includes(entry)) ? { turn, start } : null
+  return listedSet.has(turn) && earlier.every(entry => hiddenTurns?.includes(entry)) ? { turn, start } : null
+}
+// The first turn the transcript shows: the earliest rendered start, with only hidden
+// exchange turns before it. `firstTurns` lists the outline's first turns.
+// Cached per (turns snapshot, outline list, hidden turns): every TriggerCell in one
+// transcript asks with the same three inputs and only compares `first.turn` to its own.
+export function openingTurn(turns, firstTurns, hiddenTurns) {
+  if (!turns || !firstTurns) return null
+  let byOrder = openingTurnCache.get(turns)
+  if (byOrder === undefined) { byOrder = new Map(); openingTurnCache.set(turns, byOrder) }
+  let byHidden = byOrder.get(firstTurns)
+  if (byHidden === undefined) {
+    if (byOrder.size >= 8) byOrder.clear()
+    byHidden = new Map()
+    byOrder.set(firstTurns, byHidden)
+  }
+  const hiddenKey = hiddenTurnsKey(hiddenTurns)
+  if (byHidden.has(hiddenKey)) return byHidden.get(hiddenKey)
+  const result = computeOpeningTurn(turns, firstTurns, hiddenTurns)
+  if (byHidden.size >= 8) byHidden.clear()
+  byHidden.set(hiddenKey, result)
+  return result
 }
 // Began after the user last left the conversation and before this visit opened it.
 export const unseenSince = (visit, time) => typeof visit?.seen === 'number' && time > visit.seen && time <= visit.entered
@@ -1786,13 +2093,34 @@ export function Elapsed({ at, className, dot = true }) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     let timer = 0
+    const doc = typeof document === 'undefined' ? null : document
+    const stop = () => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = 0
+      }
+    }
     const tick = () => {
+      timer = 0
       const time = Date.now()
       setNow(time)
+      if (doc?.hidden === true) return
       timer = setTimeout(tick, 1000 - (((time - at) % 1000) + 1000) % 1000)
     }
-    tick()
-    return () => clearTimeout(timer)
+    const onVisibility = () => {
+      if (doc?.hidden === true) {
+        stop()
+      } else {
+        stop()
+        tick()
+      }
+    }
+    if (doc?.hidden !== true) tick()
+    doc?.addEventListener?.('visibilitychange', onVisibility)
+    return () => {
+      doc?.removeEventListener?.('visibilitychange', onVisibility)
+      stop()
+    }
   }, [at])
   const label = elapsedLabel(Math.max(1000, now - at))
   return h('span', { className }, dot ? `· ${label}` : label)
@@ -1805,7 +2133,7 @@ export const PHRASES = {
   working: ['On it', 'Busy with it', 'Moving ahead', 'Taking care of it', 'Making headway'],
 }
 const TOOL_PHRASES = [
-  [/^cua(_driver_native__|$)|^computer_/, 'Using the computer'],
+  [/^cua(_driver_native__|_run_code|$)|^computer_/, 'Using the computer'],
   [/web_?search|search_?web/i, 'Searching online'],
   [/fetch|browse|browser|web/i, 'Reading a page'],
   [/shell|bash|pwsh|powershell|exec|command|terminal/i, 'Running shell commands'],
@@ -1819,6 +2147,8 @@ function toolActivity(name, arg, findBot, self) {
   switch (name) {
     case 'ask_user': return null
     case 'request_secret': return null
+    case 'tool_search':
+    case 'capabilities': return { label: t('Preparing tools'), state: 'working' }
     case 'list_secrets': return { label: t('Checking the keys'), state: 'searching' }
     case 'ask_user_question': return { label: t('Waiting for your answer'), state: 'alert' }
     case 'group_relay': return { relay: true, state: 'orbit' }
@@ -1845,9 +2175,10 @@ function toolActivity(name, arg, findBot, self) {
     }
     case 'create_bot': return { label: t('Creating {name}', { name: arg('name') ?? t('a Bot') }), state: 'sending' }
     case 'update_bot': {
-      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)
+      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
     }
+    case 'come_back': return { label: t('Setting when to come back'), state: 'working' }
     case 'list_bots': return { label: t('Checking the team'), state: 'searching' }
     case 'read_group_chat': return { label: t('Reading {name}', { name: arg('group') ?? t('a group chat') }), state: 'searching' }
     case 'read_own_chat': return { label: t('Looking back through the chat'), state: 'searching' }
@@ -1923,374 +2254,26 @@ function useLiveNote(actions, sessionId, id, entry) {
   }, [sessionId, id])
 }
 
-function helperFailureReason(reply) {
-  let why
-  switch (reply.stopReason) {
-    case 'max-tokens': why = t('Reached the output limit'); break
-    case 'aborted': why = t('Stopped before finishing'); break
-    case 'refusal': why = t('Declined the task'); break
-    case 'error': why = t('Run failed'); break
-    default: why = reply.stopReason ? `${t('Run failed')} (${reply.stopReason})` : (reply.text || t('Run failed')); break
-  }
-  return reply.helper ? `${reply.helper} (${why})` : why
-}
-
-function RoomPauseEvent({ reply, bot, room, canResume, actions }) {
-  const [busy, setBusy] = useState(false)
-  const onContinue = () => {
-    if (busy || !room?.id) return
-    setBusy(true)
-    Promise.resolve(actions.resumeRoomPause(room.id))
-      .catch(error => actions.reportError?.(error, 'room-pause'))
-      .finally(() => setBusy(false))
-  }
-  return h('div', { className: 'bt-event' },
-    h('span', null, reply.idle
-      ? t('{names} went back and forth {count} times without progress and paused. Write here to go on', { count: reply.count, names: [bot.name, ...(reply.names ?? [])].join(t(' and ')) })
-      : t('Paused after {count} Bot relays. Waiting: {names}', { count: reply.count, names: (reply.names ?? []).join(t(' and ')) })),
-    canResume
-      ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: onContinue }, t('Continue'))
-      : null)
-}
-
-function groupFailureHint(code) {
-  switch (code) {
-    case 'MISSING_CREDENTIAL':
-    case 'INVALID_CREDENTIAL':
-    case 'AUTH': return t('Check its model API key in Settings.')
-    case 'ACCOUNT_SIGN_IN_REQUIRED':
-    case 'ACCOUNT_SIGNED_OUT':
-    case 'ACCOUNT_TOKEN_INVALID': return t('Sign in to the DeepSeek account again.')
-    case 'QUOTA':
-    case 'ACCOUNT_QUOTA':
-    case 'LOCAL_AGENT_QUOTA': return t('Top up the account or switch its model.')
-    case 'CONTEXT_WINDOW_EXCEEDED': return t('Switch to a larger-context model or start a new part.')
-    case 'REQUEST_TOO_LARGE': return t('Send less content or switch its model.')
-    case 'TOOL_HISTORY_INVALID':
-    case 'INVALID_REPLAY_STATE': return t('Start a new part for this Bot to continue.')
-    case 'INPUT_CONTENT_BLOCKED':
-    case 'CONTENT_POLICY':
-    case 'CONTENT_REFUSED': return t('Edit the input or start a clean part.')
-    case 'UNKNOWN_MODEL':
-    case 'MODEL_UNSUPPORTED':
-    case 'NO_ADAPTER':
-    case 'UNSUPPORTED_CONTENT':
-    case 'UNSUPPORTED_OPTION':
-    case 'UNSUPPORTED_REASONING_EFFORT':
-    case 'INVALID_CONFIG':
-    case 'LOCAL_AGENT_MODEL': return t('Switch its model in Bot settings.')
-    case 'RATE_LIMIT':
-    case 'LOCAL_AGENT_BUSY': return t('Wait a moment, then ask it to go on.')
-    case 'TIMEOUT':
-    case 'TRANSPORT':
-    case 'SERVER':
-    case 'STREAM_CLOSED':
-    case 'EMPTY_RESPONSE':
-    case 'MALFORMED_RESPONSE':
-    case 'INTERRUPTED':
-    case 'LOCAL_AGENT_EXIT':
-    case 'LOCAL_AGENT_ERROR': return t('Ask it to go on, or switch its model.')
-    case 'LOCAL_AGENT_MISSING':
-    case 'LOCAL_AGENT_SIGNIN':
-    case 'LOCAL_AGENT_MODE': return t('Check its local agent settings or switch its model.')
-    case 'CLIENT_UPGRADE_REQUIRED': return t('Update DS Bot to use this model service.')
-    default: return t('Switch its model or ask it to go on.')
-  }
-}
-
-function GroupFailureEvent({ reply, bot }) {
-  const [open, setOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const reason = failureLabelWithStatus(reply.code, reply.status, reply.text)
-  const hint = groupFailureHint(reply.code)
-  const extracted = shouldShowProviderReason(reply.code, reply.status) ? extractProviderReason(reply.text, reply.code, reply.status) : ''
-  const detail = extracted !== '' && extracted !== reason ? extracted : ''
-  const facts = failureFacts({
-    code: reply.code,
-    status: reply.status,
-    requestId: reply.requestId,
-    message: reply.text,
-  })
-  const title = [reply.code, reply.status, isAuthLikeFailure(reply.code, reply.status) ? '' : reply.text].filter(Boolean).join(' · ') || undefined
-  const copy = () => {
-    const text = facts.map(([name, , value]) => `${name}: ${value}`).join('\n')
-    const write = navigator.clipboard?.writeText
-      ? () => navigator.clipboard.writeText(text)
-      : () => Promise.resolve(writeClipboard(text))
-    void Promise.resolve(write()).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
-  }
-  return h('div', { className: 'bt-event bt-event-error bt-fail-row', role: 'status', title },
-    h('div', { className: 'bt-fail-row-head' },
-      h('span', { className: 'bt-fail-row-dot', 'aria-hidden': true }),
-      h('span', { className: 'bt-fail-row-text' }, t('{name} stopped: {reason}. {hint}', { name: bot.name, reason, hint })),
-      facts.length > 0
-        ? h('button', {
-            type: 'button',
-            className: 'bt-fail-row-toggle',
-            'aria-expanded': open,
-            onClick: () => setOpen(value => !value),
-          }, open ? t('Hide details') : t('Details'))
-        : null),
-    detail && !open ? h('div', { className: 'bt-fail-row-reason', 'data-provider-reason': '' }, detail) : null,
-    open && facts.length > 0
-      ? h('div', { className: 'bt-fail-row-details' },
-          h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
-          h('button', { type: 'button', className: 'bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')))
-      : null)
-}
-
-// One non-message row of a group round: the same event line the live view draws
-// for a reply that is not a member's message or the user's own line. `bot` is the
-// resolved member the reply names.
-function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused = false }) {
-  if (reply.kind === 'failed') {
-    return h(GroupFailureEvent, { reply, bot })
-  }
-  if (reply.kind === 'helper-failed') {
-    return h('div', { className: 'bt-event bt-event-error', role: 'status', title: reply.text || undefined },
-      t("{name}'s background helper did not finish: {reason}. Ask it to go on if it still matters.", { name: bot.name, reason: helperFailureReason(reply) }))
-  }
-  if (reply.kind === 'lookup') {
-    return h('div', { className: 'bt-event' },
-      reply.text ? t('{name} looked up its own chat for “{text}”', { name: bot.name, text: reply.text }) : t('{name} looked up its own chat', { name: bot.name }))
-  }
-  if (reply.kind === 'missed') {
-    return h('div', { className: 'bt-event' }, t("{name} didn't answer in time", { name: bot.name }))
-  }
-  if (reply.kind === 'admin-passed') {
-    return h('div', { className: 'bt-event' },
-      t('{name} did not answer or delegate to anyone. The user can address a member with @Name.', { name: bot.name }))
-  }
-  // Bots that went back and forth without progress. LEGACY: rounds from when groups
-  // paused at a relay limit.
-  if (reply.kind === 'paused') {
-    const canResume = latestPaused && room?.idlePaused !== undefined && typeof actions?.resumeRoomPause === 'function'
-    return h(RoomPauseEvent, { reply, bot, room, canResume, actions })
-  }
-  if (reply.kind === 'resumed') {
-    return h('div', { className: 'bt-event' }, t('{name} was cut off by a restart and picked its work back up', { name: bot.name }))
-  }
-  if (reply.kind === 'cut') {
-    return h('div', { className: 'bt-event' }, t('{name} was cut off by a restart again and stopped', { name: bot.name }))
-  }
-  if (reply.kind === 'approval' || reply.kind === 'working') {
-    return h('div', { className: 'bt-event' },
-      h('button', { type: 'button', className: 'bt-event-whole', onClick: () => actions.showDetails(sessionId) },
-        h(BotMark, { bot, size: 16 }), h('span', { className: 'bt-event-name' }, t(reply.kind === 'working' ? '{name} started on it' : '{name} paused for your approval', { name: bot.name }))))
-  }
-  if (reply.kind === 'folder') {
-    return h('div', { className: 'bt-event' }, reply.text)
-  }
-  if (reply.kind === 'schedule') {
-    return h('div', { className: 'bt-event' }, reply.text ? t('Scheduled task: {text}', { text: reply.text.slice(0, 80) }) : t('Routine started'))
-  }
-  if (reply.kind === 'stopped') {
-    return h('div', { className: 'bt-event' }, t("You stopped {name}'s work", { name: bot.name }))
-  }
-  if (reply.kind === 'done') {
-    const line = h('div', { className: 'bt-event' }, t('{name} finished its work', { name: bot.name }))
-    return reply.changes === undefined ? line : h(Fragment, null, line, h(ChangesCard, { changes: reply.changes, actions }))
-  }
-  return null
-}
-
-// Rows a later call closed do not change: each is read from the group's book once per page.
-const MAX_SETTLED_ROWS = 120
-export const settledRows = new Map()
-
-function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile }) {
-  const [live, setLive] = useState({ replies: [], speaking: [] })
-  useEffect(() => {
-    if (done) return undefined
-    let stop = false
-    let timer
-    let seen = ''
-    let delay = 1000
-    const tick = async () => {
-      try {
-        const result = await actions.roomProgress(sessionId)
-        if (stop) return
-        if (Array.isArray(result)) {
-          delay = 1000
-          const entry = result.find(item => item.callId === callId) ?? result[0]
-          const key = entry ? JSON.stringify([entry.replies, entry.speaking]) : ''
-          if (entry && key !== seen) { seen = key; setLive({ replies: entry.replies ?? [], speaking: [entry.speaking ?? []].flat() }) }
-        } else {
-          delay = Math.min(delay * 2, 30_000)
-        }
-      } catch {
-        if (stop) return
-        delay = Math.min(delay * 2, 30_000)
-      }
-      timer = setTimeout(tick, document.hidden ? Math.max(5000, delay) : delay)
-    }
-    void tick()
-    return () => { stop = true; clearTimeout(timer) }
-  }, [done, sessionId, callId])
-  // A settled round names where its rows are in the group's book; one from before
-  // the ledger carries them in its result.
-  const resultText = done ? contentText(content) : ''
-  const range = done ? relayRange(resultText) : undefined
-  const preview = compressedRelayPreview(resultText)
-  const [recovered, setRecovered] = useState(null)
-  useEffect(() => {
-    if (preview === undefined) return undefined
-    let stop = false
-    void actions.groupRelayReplies(sessionId, preview).then(replies => {
-      if (!stop) setRecovered({ sessionId, preview, replies })
-    })
-    return () => { stop = true }
-  }, [sessionId, preview])
-  const rowsKey = range === undefined ? undefined : `${sessionId}:${range.from}:${range.to ?? ''}:${range.anchor ?? ''}`
-  const [view, setView] = useState(() => (rowsKey === undefined ? null : lruGet(settledRows, rowsKey) ?? null))
-  // An open cell that is quiet is read again when the team changes, not on a clock.
-  const quiet = view?.open === true && view.active !== true
-  const quietRevision = useRoster?.(value => (quiet ? value.revision : undefined))
-  const quietKey = quiet ? (quietRevision ?? roster.revision) : undefined
-  useEffect(() => {
-    if (rowsKey === undefined) return undefined
-    const known = lruGet(settledRows, rowsKey)
-    if (known !== undefined) { setView(known); return undefined }
-    // The newest call's rows grow while the group works: they are read every second then,
-    // and once when the group is quiet, until the next call closes them.
-    let stop = false
-    let timer
-    let seen = ''
-    let delay = 1000
-    const tick = async () => {
-      try {
-        const next = await actions.groupRows(sessionId, range.from, range.to, range.anchor)
-        if (stop) return
-        if (next !== null && Array.isArray(next?.rows)) {
-          delay = 1000
-          if (!next.open) lruSet(settledRows, rowsKey, next, MAX_SETTLED_ROWS)
-          const key = JSON.stringify(next)
-          if (key !== seen) { seen = key; setView(next) }
-          if (!next.open || next.active !== true) return
-        } else {
-          delay = Math.min(delay * 2, 30_000)
-        }
-      } catch {
-        if (stop) return
-        delay = Math.min(delay * 2, 30_000)
-      }
-      timer = setTimeout(tick, document.hidden ? Math.max(5000, delay) : delay)
-    }
-    void tick()
-    return () => { stop = true; clearTimeout(timer) }
-  }, [rowsKey, quietKey])
-  let replies = live.replies
-  let broken = false
-  if (range !== undefined) {
-    replies = view?.rows ?? live.replies
-  } else if (done) {
-    const restored = recovered?.sessionId === sessionId && recovered.preview === preview ? recovered.replies : null
-    if (Array.isArray(restored)) replies = restored
-    else {
-      const parsed = parseReplies(resultText)
-      replies = parsed.replies.length ? parsed.replies : live.replies
-      broken = parsed.broken
-    }
-  }
-  // Every member answering in the round is typing; what each is doing comes as text,
-  // so the cell redraws only when that changes.
-  const pending = range !== undefined ? (view?.open ? view.speaking ?? [] : []) : done ? [] : live.speaking
-  const doing = JSON.parse(useWork?.(work => JSON.stringify(pending.map((id) => {
-    const entry = work.rooms?.[roster.roomsById[sessionId]?.id]?.find(item => item.botId === id)
-    return entry ? [entry.tool, entry.tool ? workPhrase(entry) : '', entry.since, entry.switching === true] : []
-  }))) ?? '[]')
-  if (replies.length === 0 && pending.length === 0) {
-    // A pruned tool result left nothing to draw; keep a marker row instead of an
-    // empty turn, which reads as a blank gap on a narrow first paint.
-    return broken ? h('div', { className: 'bt-group-replies' }, h('div', { className: 'bt-event' }, t('The group replies could not be shown'))) : h(CellEmpty)
-  }
-  const room = roster.roomsById[sessionId]
-  const stacked = stackReplies(replies)
-  const latestRound = range === undefined || view?.open === true
-  let lastPausedIndex = -1
-  if (latestRound) {
-    for (let at = stacked.length - 1; at >= 0; at -= 1) {
-      if (stacked[at].reply.kind === 'paused') { lastPausedIndex = at; break }
-    }
-  }
-  return h('div', { className: 'bt-group-replies' },
-    stacked.map(({ reply, index, texts, roomSeqs, files, time, duration, claims, changes, mentionRefsByText, mentionTimesByText }, at) => {
-      const bot = roster.byId[reply.botId] ?? { id: reply.botId, name: reply.name, color: reply.color ?? 'gray' }
-      if (reply.kind === 'user') {
-        return h(EarlierUser, {
-          key: `user-${index}`,
-          row: { ...reply, time },
-          sessionId,
-          roster,
-          actions,
-          showTime: true,
-        })
-      }
-      if (reply.kind === 'goal') {
-        return h('div', { key: `goal-${index}`, className: 'bt-event', title: reply.text || undefined },
-          h('span', { className: 'bt-event-ico', 'aria-hidden': true }, h(GoalIcon)), goalEventText(reply))
-      }
-      if (reply.kind !== undefined) {
-        return h(RelayEvent, { key: `${reply.botId ?? reply.kind}-${index}`, reply, bot, room, sessionId, actions, latestPaused: at === lastPausedIndex })
-      }
-      const postMessageId = Number.isInteger(reply.roomSeq) ? `line:${reply.roomSeq}` : undefined
-      const postMessageIds = roomSeqs.length > 1 ? roomSeqs.map(seq => `line:${seq}`) : undefined
-      const reactionId = postReactionIdentity({
-        partSessionId: sessionId,
-        sessionId,
-        roster,
-        callId,
-        index,
-        messageId: postMessageId,
-        time,
-      })
-      return h(GroupMessage, { key: `${reply.botId}-${index}`, bot, texts, files, openFile, room, sessionId, roster, actions, msgKey: reactionId?.key, legacyMsgKeys: reactionId?.legacy, anchorSessionId: sessionId, messageId: postMessageId, messageIds: postMessageIds, useUi, time, duration, claims, changes, mentionRefsByText, mentionTimesByText })
-    }),
-    pending.map((id, at) => {
-      const bot = roster.byId[id]
-      if (!bot) return null
-      const [tool, phrase, since, switching] = doing[at] ?? []
-      const text = phrase ? `${bot.name} · ${phrase}…` : t('{name} is typing…', { name: bot.name })
-      const canOpen = room && actions.openGroupActivity
-      const label = t('View {name}’s group activity', { name: bot.name })
-      return h(canOpen ? 'button' : 'div', {
-        key: `pending-${id}`, className: canOpen ? 'bt-activity bt-activity-open' : 'bt-activity',
-        ...(canOpen ? { type: 'button', title: label, 'aria-label': `${text} · ${label}`, onClick: () => actions.openGroupActivity(room.id, id, since, switching) } : {}),
-      },
-        h(BotMark, { bot: bot, size: 22, state: tool ? toolState(tool) : 'thinking' }),
-        h(Shimmer, null, text))
-    }))
-}
+const GROUP_REPLY_PARTS = { GroupMessage, EarlierUser, Shimmer, workPhrase }
 
 // The calls ToolCell draws. A PTC program (`run_code`) dispatches the real tools as
 // its sub-calls, so a call draws by its own name wherever it sits in the tree.
-const isComputerCall = name => name === 'cua' || name?.startsWith('cua_driver_native__') === true
-const DRAWN = new Set(['message_bot', 'delegate_work', 'ask_back', 'answer_work', 'cancel_work', 'note_bot', 'stop_bot', 'create_bot', 'update_bot', 'group_relay', 'create_group', 'update_group', 'delete_group', 'post_to_group', 'ask_user', 'request_secret', 'request_connector', 'mail_send', 'ask_user_question', 'show_view', 'browser_handoff', 'computer_handoff', 'read_group_chat', 'bot_remember', 'bot_forget', 'remember', 'forget', 'open_canvas', 'open_reader'])
+const DRAWN = new Set([...EVENT_TOOLS, ...CARD_TOOLS])
 // Calls whose card a dock above the composer carries when the call is not drawn.
 const CARDS = new Set(['ask_user', 'request_secret', 'request_connector', 'mail_send', 'show_view', 'browser_handoff', 'computer_handoff'])
 export const isBotTool = name => DRAWN.has(name) || isComputerCall(name)
 
 // The root and its sub-calls in dispatch order, each call once.
-export function callTree(root) {
-  if (!root || typeof root !== 'object') return []
-  const calls = []
-  const seen = new Set()
-  const visit = (call) => {
-    if (!call || typeof call !== 'object') return
-    const id = call.callId ?? call
-    if (seen.has(id)) return
-    seen.add(id)
-    calls.push(call)
-    for (const child of Array.isArray(call.subCalls) ? call.subCalls : []) visit(child)
-  }
-  visit(root)
-  return calls
-}
+export const callTree = walkCalls
 
-// Tells the docks which card calls the transcript draws, so a card shows in one place.
+// When the log has the call. A call still being written has no entry yet.
+const callTimeOf = call => (call.kind === 'tool-result' || call.phase === 'result' ? call.callTime : call.phase === 'start' ? call.time : undefined) ?? undefined
+
+// Tells the docks which card calls, and which waiting cards, the transcript draws, so a card
+// shows in one place.
 // A layout effect: an untouched dock drops its copy before the first paint.
-function useShownCards(actions, sessionId, callIds) {
-  const key = JSON.stringify(callIds)
+function useShownCards(actions, sessionId, shownIds) {
+  const key = JSON.stringify(shownIds)
   useLayoutEffect(() => {
     const ids = JSON.parse(key)
     if (ids.length === 0 || !actions.noteCards) return undefined
@@ -2299,47 +2282,58 @@ function useShownCards(actions, sessionId, callIds) {
   }, [sessionId, key])
 }
 
-function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWork, findBot, heldCards, hooks, openFile }) {
+function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot, heldCards, hooks, openFile }) {
   const tool = toolName(call)
   const done = call.kind === 'tool-result'
   const { text: arg, value: argValue } = toolArgs(call)
   const self = roster.byId[sessionId]
   switch (tool) {
+    case 'tool_search':
+    case 'wait_for_script': {
+      const action = arg('action')
+      const query = arg('query')
+      const [running, finished, failed] = tool === 'tool_search'
+        ? [t('Preparing tools'), query ? t('Searched tools: {query}', { query }) : t('Searched tools'), t("Couldn't search tools")]
+        : action === 'kill' ? [t('Stopping script…'), t('Stopped script'), t("Couldn't stop script")]
+          : action === 'status' ? [t('Checking script status…'), t('Checked script status'), t("Couldn't check script")]
+            : [t('Waiting for script…'), t('Script finished'), t('Script failed')]
+      return eventText(!done ? running : call.isError ? failed : finished)
+    }
     case 'message_bot': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't message {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't message {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Messaged'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'delegate_work': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't delegate to {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't delegate to {name}", { name: target.name }))
       const result = done ? contentText(call.content) : ''
       const paused = /^Paused work\b/.test(result)
       return h(EventLine, { prefix: paused ? t('Paused delegation to') : t('Delegated to'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'note_bot': {
       const target = findBot(arg('to')) ?? { name: arg('to') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't leave a note for {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't leave a note for {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Left a note for'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'cancel_work': {
       const rawTarget = arg('target')
       const target = findBot(rawTarget)
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't cancel work"))
+      if (done && call.isError) return eventText(t("Couldn't cancel work"))
       if (target) return h(EventLine, { prefix: t('Cancelled work for'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
-      return h('div', { className: 'bt-event' }, rawTarget ? t('Cancelled work {ref}', { ref: rawTarget }) : t('Cancelled work'))
+      return eventText(rawTarget ? t('Cancelled work {ref}', { ref: rawTarget }) : t('Cancelled work'))
     }
     case 'ask_back': {
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't ask back"))
-      return h('div', { className: 'bt-event' }, t('Asked caller for input'))
+      if (done && call.isError) return eventText(t("Couldn't ask back"))
+      return eventText(t('Asked caller for input'))
     }
     case 'answer_work': {
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't answer work"))
-      return h('div', { className: 'bt-event' }, t('Answered teammate'))
+      if (done && call.isError) return eventText(t("Couldn't answer work"))
+      return eventText(t('Answered teammate'))
     }
     case 'stop_bot': {
       const target = findBot(arg('bot')) ?? { name: arg('bot') ?? '…', color: 'gray' }
-      if (done && call.isError) return h('div', { className: 'bt-event' }, t("Couldn't stop {name}", { name: target.name }))
+      if (done && call.isError) return eventText(t("Couldn't stop {name}", { name: target.name }))
       return h(EventLine, { prefix: t('Stopped'), bots: [target], onOpen: bot => bot.id && actions.openExchange(self?.id ?? sessionId, bot.id), whole: true })
     }
     case 'create_bot': {
@@ -2353,11 +2347,11 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       if (call.isError || !result.startsWith('Updated ')) {
         return h('div', { className: 'bt-event', title: result }, t("Couldn't update the Bot"))
       }
-      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (arg('bot') ? undefined : self)
+      const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return target ? h(EventLine, { prefix: t('Updated'), bots: [target], onOpen: bot => actions.openSession(bot.id) }) : h(CellEmpty)
     }
     case 'group_relay':
-      return h(GroupReplies, { sessionId, callId: call.callId, done, content: call.content, roster, actions, useRoster, useUi, useWork, openFile })
+      return h(GroupReplies, { sessionId, callId: call.callId, done, content: call.content, roster, actions, useRoster, useUi, useWork, openFile, parts: GROUP_REPLY_PARTS })
     case 'create_group':
     case 'update_group':
     case 'delete_group':
@@ -2378,9 +2372,9 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       return h(GroupEvent, { prefix: t(verbs[0]), room: tool === 'delete_group' ? undefined : room, name, roster, actions })
     }
     case 'ask_user':
-      return h(AskUserCell, { sessionId, callId: call.callId, arg, argValue, roster, actions, heldCards })
+      return h(AskUserCell, { sessionId, callId: call.callId, modelCallId: call.modelCallId, callSeq: call.callSeq, callTime: callTimeOf(call), closed: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), arg, argValue, roster, actions, heldCards })
     case 'show_view':
-      return h(WidgetCell, { sessionId, callId: call.callId, args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
+      return h(WidgetCell, { sessionId, turn, step: call.step, callSeq: call.callSeq, callTime: callTimeOf(call), revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, refused: done && isRefusedViewResult(contentText(call.content), call.isError === true), callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
     case 'request_secret':
       return h(SecretToolCell, { sessionId, callId: call.callId, name: arg('name'), done, content: call.content, roster, actions, heldCards })
     case 'request_connector':
@@ -2416,46 +2410,125 @@ function renderCall(call, { sessionId, roster, actions, useRoster, useUi, useWor
       return done ? h(MemoryEvent, { sessionId, scope: arg('scope'), tool, result: contentText(call.content), failed: call.isError === true, code: call.error?.code, roster, actions, findBot }) : h(CellEmpty)
     default:
       if (isComputerCall(tool)) {
-        return h(Fragment, null,
-          h(ComputerCallRow, { sessionId, call, roster, actions, hooks }),
-          h(AppAccessCall, { sessionId, callId: call.callId, roster, actions, heldCards, hooks }))
+        return h(AppAccessCall, { sessionId, callId: call.callId, roster, actions, heldCards, hooks })
       }
       return h(CellEmpty)
   }
 }
 
-export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions }) {
+export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, useChatNodeOf, actions }) {
   const roster = useRosterPick(useRoster, TOOL_ROSTER_FIELDS)
   const heldCards = useHeldCards?.(state => state[sessionId])
-  const root = node?.data?.root
-  const safeRoot = root && typeof root === 'object' ? root : null
+  const safeRoot = useChatNodeOf?.(sameIdKey(node?.data?.root?.callId), sameId => callOf(node, sameId)) ?? callOf(node)
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn
   const hidden = isHiddenTurn(roster, sessionId, turn)
   const findBot = nameOrId => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots)
     ? roster.bots.find(bot => typeof bot?.name === 'string' && bot.name.toLowerCase() === String(nameOrId ?? '').toLowerCase())
     : undefined)
-  const closed = roster?.closedCards?.[sessionId]
   // Hidden Bot-to-Bot turns keep their own calls out of the chat, except a question
   // or view card the user dismissed or answered by message, which settles here.
   const calls = !safeRoot
     ? []
     : hidden
-      ? callTree(safeRoot).filter(call => (toolName(call) === 'ask_user' || toolName(call) === 'show_view') && call.callId && closed?.[call.callId] !== undefined)
+      ? callTree(safeRoot).filter(call => (toolName(call) === 'ask_user' || toolName(call) === 'show_view') && closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }) !== undefined)
       : callTree(safeRoot)
   const drawn = calls.filter(call => DRAWN.has(toolName(call)) || isComputerCall(toolName(call)))
+  const bot = roster?.byId?.[sessionId]
+  const readOnly = Boolean(roster?.readOnly)
+  const isSettledCall = call => call?.kind === 'tool-result' || call?.phase === 'result'
+  const liveCallIds = !hidden ? calls.filter(call => !isSettledCall(call) && call.callId).map(call => call.callId) : []
+  const callIdsKey = liveCallIds.join('\0')
+  const inlineApprovalsKey = useWork?.((work) => {
+    if (hidden || !bot || !callIdsKey || !Array.isArray(work?.approvals) || work.approvals.length === 0) return ''
+    const matched = []
+    for (const cid of callIdsKey.split('\0')) {
+      for (const entry of matchCallApprovals(work.approvals, { sessionId, botId: bot.id, callId: cid, turn })) {
+        matched.push(entry)
+      }
+    }
+    return matched.length > 0 ? JSON.stringify(matched) : ''
+  }) ?? ''
+  const inlineApprovals = useMemo(() => (inlineApprovalsKey ? JSON.parse(inlineApprovalsKey) : []), [inlineApprovalsKey])
   // The newest call still running names the work, so a program reads as the tool it is in.
-  const running = !safeRoot || safeRoot.kind === 'tool-result' ? undefined : calls.findLast(call => call.kind !== 'tool-result')
-  const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot, roster?.byId?.[sessionId]) : null
+  const running = !safeRoot || (safeRoot.kind === 'tool-result' && !Array.isArray(safeRoot.computerGroup))
+    ? undefined
+    : calls.findLast(call => !isSettledCall(call))
+  const note = running ? toolActivity(toolName(running), toolArgs(running).text, findBot, bot) : null
   // A running tool shows only as the activity row's phrase.
   useLiveNote(actions, sessionId, `tool:${safeRoot?.callId ?? node?.key ?? ''}`, note)
-  useShownCards(actions, sessionId, drawn.filter(call => (CARDS.has(toolName(call)) || isComputerCall(toolName(call))) && call.callId).map(call => call.callId))
-  if (drawn.length === 0) return h(CellEmpty)
-  const env = { sessionId, roster, actions, useRoster, useUi, useWork, findBot, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } }
-  return h(Fragment, null, drawn.map((call, index) => {
-    const key = call.callId ?? index
+  // A waiting question or view has an id of its own; the id of its call may be on other calls too.
+  const waitingHere = (call) => {
+    const record = toolName(call) === 'ask_user' ? roster?.questions?.[sessionId] : toolName(call) === 'show_view' ? roster?.views?.[sessionId] : undefined
+    return record && isWaitingCall(record, { ...call, callTime: callTimeOf(call) }) ? [record.id] : []
+  }
+  useShownCards(actions, sessionId, drawn.filter(call => CARDS.has(toolName(call)) || isComputerCall(toolName(call))).flatMap(call => [call.callId, ...waitingHere(call)]).filter(Boolean))
+  const visibleCalls = inlineApprovals.length === 0
+    ? drawn
+    : calls.filter(call => DRAWN.has(toolName(call)) || isComputerCall(toolName(call))
+      || (!isSettledCall(call) && matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call.callId, turn }).length > 0))
+  if (visibleCalls.length === 0) return h(CellEmpty)
+  const env = { sessionId, turn, roster, actions, useRoster, useUi, useWork, findBot, heldCards, openFile, hooks: { useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer } }
+  // Group only contiguous computer calls so interleaved visible Bot events keep exact
+  // chronological order, and keep a failed `cua_run_code` parent so script errors stay visible.
+  const isDroppedWrapper = call => toolName(call) === 'cua_run_code'
+    && call?.isError !== true
+    && Array.isArray(call.subCalls)
+    && call.subCalls.some(child => isComputerCall(toolName(child)))
+  // Bind unsettled parent `cua_run_code` running state directly to its computer descendants so
+  // leading non-computer Bot events before the first computer step never drop the running state.
+  const runningParentChildren = new Set()
+  for (const call of visibleCalls) {
+    if (isDroppedWrapper(call) && !isSettledCall(call)) {
+      for (const child of callTree(call)) {
+        if (child !== call && isComputerCall(toolName(child))) runningParentChildren.add(child)
+      }
+    }
+  }
+  const runAtStart = new Map()
+  let runStart = -1
+  let runCalls = []
+  let runForceRunning = false
+  const flushRun = () => {
+    if (runStart >= 0 && runCalls.length > 0) runAtStart.set(runStart, { calls: runCalls, forceRunning: runForceRunning })
+    runStart = -1
+    runCalls = []
+    runForceRunning = false
+  }
+  visibleCalls.forEach((call, index) => {
+    if (isComputerCall(toolName(call))) {
+      if (runStart < 0) runStart = index
+      if (!isDroppedWrapper(call)) {
+        runCalls.push(call)
+        if (runningParentChildren.has(call)) runForceRunning = true
+      }
+    } else {
+      flushRun()
+    }
+  })
+  flushRun()
+  return h(Fragment, null, visibleCalls.map((call, index) => {
+    // `callId` moves to a newer call with the same id; the card must not remount for that.
+    const key = call.modelCallId ?? call.callId ?? index
     const name = toolName(call) || 'tool'
+    const isComp = isComputerCall(name)
+    const isDrawn = DRAWN.has(name) || isComp
+    const groupRun = runAtStart.get(index)
+    const callApprovals = inlineApprovals.length > 0 && !isSettledCall(call)
+      ? matchCallApprovals(inlineApprovals, { sessionId, botId: bot?.id, callId: call.callId, turn })
+      : []
     return safeRenderCard(
-      () => h(Fragment, { key }, renderCall(call, env)),
+      () => h(Fragment, { key },
+        groupRun ? h(ComputerCallRow, { sessionId, calls: groupRun.calls, forceRunning: groupRun.forceRunning, roster, actions, hooks: env.hooks }) : null,
+        isDrawn ? renderCall(call, env) : null,
+        callApprovals.length > 0
+          ? h(InlineToolApprovals, {
+              approvals: callApprovals,
+              sessionId,
+              botName: bot?.name ?? '',
+              actions,
+              readOnly,
+            })
+          : null),
       { key, name, resetKey: `${sessionId ?? ''}:${key}:${call.kind ?? call.phase ?? ''}`, actions },
     )
   }))

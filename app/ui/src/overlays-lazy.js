@@ -3,7 +3,6 @@
 // linger animations, error boundaries, and lazy stylesheet installation.
 import { createElement as h, Fragment, Suspense, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { NotificationWatcher } from '../../../ds-bot/src/client/notification-watcher.js'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from '../../../ds-bot/src/client/frame-layout.js'
 import { reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { openingModel } from '../../../ds-bot/src/client/opening-model.js'
@@ -28,6 +27,12 @@ export const coversConversation = ui => Boolean(ui.newChat) || ui.inbox === true
 function lazyOverlay(load, exportName, chunkPattern) {
   return createRetryableLazy(createChunkLoader(load, chunkPattern), mod => mod[exportName])
 }
+
+const LazyNotificationWatcher = lazyOverlay(
+  () => import('../../../ds-bot/src/client/notification-watcher.js'),
+  'NotificationWatcher',
+  /\/notification-watcher(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
 
 const LazyBotPanel = lazyOverlay(
   () => import('../../../ds-bot/src/client/browser-pane.js'),
@@ -72,11 +77,6 @@ const LazyGroupActivityDialog = lazyOverlay(
   'GroupActivityDialog',
   /\/group-activity(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
-const LazyVoiceMode = lazyOverlay(
-  () => import('../../../ds-bot/src/client/voice.js'),
-  'VoiceMode',
-  /\/voice(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-)
 const LazyContextMenu = lazyOverlay(
   () => import('../../../ds-bot/src/client/context-menu.js'),
   'ContextMenu',
@@ -103,7 +103,7 @@ const LazyOpeningCover = lazyOverlay(
   /\/opening(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
-export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, actions, workspace }) {
+export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useActivity, useWork, useComputer, useRegistry, useBrowserPages, useBrowserTabs, useBrowserHolds, useBotCompletions, useUpdate, useFrame, useSidebarPref, useSettingsShellHeld, dsh, dshBridgeProps, actions, workspace }) {
   const roster = useRoster(value => value)
   const ui = useUi(value => value)
   const groupActivity = ui.groupActivity
@@ -277,7 +277,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && settledClaimVersion !== rnCurrent
     && typeof actions.claimReleaseNotes === 'function'
   const showNotice = roster.ready === true && roster.telemetryPrompt === true && !noticeDismissed
-    && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.voice && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
+    && !settings && !ui.settings && !ui.signIn && !owner && !ui.newChat && !ui.palette && !ui.inbox && !ui.exchange && !ui.groupSearch && !ui.shortcuts && !opening
     && !ui.groupActivity && !ui.releaseNotes && !releaseNotesOpen && !releaseNotesTarget && !releaseNotesPendingHere
   const [noticeOpen, noticeLeaving] = useLinger(showNotice ? 'notice' : null, DIALOG_EXIT_MS)
 
@@ -296,7 +296,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     && !ui.groupSearch
     && !ui.exchange
     && !ui.groupActivity
-    && !ui.voice
     && !ui.shortcuts
     && !opening
     && !noticeOpen
@@ -367,7 +366,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
   if (hasSideAppOpens) sideAppOpensMounted.current = true
   return h(Fragment, null,
     h(OverlayBoundary, { key: 'ds-bot:notifications', name: 'notifications', notify: false },
-      h(NotificationWatcher, { useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions })),
+      wrap(h(LazyNotificationWatcher, { useSessions, useSessionStatus, useRoster, useWork, useBotCompletions, useRegistry, actions }))),
     sideAppOpensMounted.current ? h(OverlayBoundary, { key: 'ds-bot:side-app-opens', name: 'side-app-opens', notify: false },
       wrap(h(LazySideAppOpens, { useRoster, useSessions, actions }))) : null,
     opening ? h(OverlayBoundary, { name: 'opening', reset: opening.id, notify: false },
@@ -402,10 +401,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     activityBot && activityRoom?.members.includes(activityBot.id) ? h(OverlayBoundary, {
       name: 'group-activity', reset: groupActivity, onDismiss: actions.closeGroupActivity, actions,
     }, createPortal(wrap(h(LazyGroupActivityDialog, { selection: groupActivity, room: activityRoom, bot: activityBot, actions, useWork, useComputer, readOnly: Boolean(roster.readOnly) })), document.body)) : null,
-    ui.voice ? h(OverlayBoundary, {
-      name: 'voice', reset: ui.voice,
-      onDismiss: () => actions.closeVoice?.(), actions,
-    }, createPortal(wrap(h(LazyVoiceMode, { key: ui.voice, sessionId: ui.voice, paneLeft: layout.column, roster, actions, useSessions, useSessionStatus })), document.body)) : null,
     menu ? h(OverlayBoundary, {
       name: 'menu', active: !menuLeaving, notify: !menuLeaving,
       reset: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`,
@@ -415,7 +410,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'settings', active: !settingsLeaving, notify: !settingsLeaving,
       reset: `${settings.page}:${settings.id ?? ''}`,
       onDismiss: () => actions.closeSettings?.(), actions,
-    }, createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, leaving: settingsLeaving }), document.body)) : null,
+    }, createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, dshBridgeProps, leaving: settingsLeaving }), document.body)) : null,
     owner ? h(OverlayBoundary, {
       name: 'memory', active: !memoryLeaving, notify: !memoryLeaving,
       reset: owner.id,
@@ -434,6 +429,8 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       current: releaseNotesOpen.current ?? rnCurrent,
       notesUrl: releaseNotesOpen.notesUrl ?? updateNotesUrl,
       leaving: releaseNotesLeaving,
+      readOnly: Boolean(roster.readOnly),
+      actions,
       onClose: closeReleaseNotes,
     })), document.body)) : null)
 }

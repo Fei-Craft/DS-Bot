@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { checkShownView } from 'deep-view/core'
+import { checkShownView } from '../deep-view/core.js'
 import { cleanText, DS_BOT_REPO, ISSUES_URL } from './diagnostics.js'
 import { output } from './tools.js'
 
@@ -95,11 +95,11 @@ export function install(rt) {
     },
   }))
 
-  rt.claimIssueDraft = (sessionId, id, { title, view }) => {
+  rt.claimIssueDraft = (sessionId, id, { title, view }, { consume = true, checkExpiry = true } = {}) => {
     const draft = drafts.get(sessionId)
-    if (draft === undefined || draft.id !== id || draft.expiresAt <= Date.now()
+    if (draft === undefined || draft.id !== id || (checkExpiry && draft.expiresAt <= Date.now())
       || draft.payload.title !== title || !isDeepStrictEqual(draft.view, view)) return undefined
-    drafts.delete(sessionId)
+    if (consume) drafts.delete(sessionId)
     return draft.payload
   }
 

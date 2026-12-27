@@ -1,4 +1,5 @@
 export {
+  batchSources,
   createSource,
   EMPTY_ROSTER,
   isMainOf,
@@ -12,24 +13,48 @@ export {
   seenKeyOf,
 } from './roster.js'
 export { createTeamStore, readSavedPrefs, persistPrefs } from './store.js'
-export { createTeamPull, diffLiveRosterFields, collectRemovedChatIds, LIVE_ROSTER_FIELDS } from './pull.js'
+export { createTeamPull, diffLiveRosterFields, mergeLiveRosterDelta, collectRemovedChatIds, LIVE_ROSTER_FIELDS } from './pull.js'
 export { createSessionStore, createBus, appendTurnOutline, EMPTY_PENDING } from './sessions.js'
 export { createFeedController } from './feed.js'
 export {
   pendingFailedByChat,
   heldFailedUrls,
   inFlightUrls,
+  retryingFailedIds,
+  createSendRequestId,
+  isFailedSendRetrying,
+  beginFailedSendRetry,
+  endFailedSendRetry,
+  recordConfirmedSend,
+  isSendConfirmed,
+  trackInFlightSend,
+  finishInFlightSend,
+  hydrateFailedSends,
+  persistFailedSends,
+  upsertFailedSend,
+  deleteFailedSend,
+  retireFailedSendsByRequestId,
+  getFailedSends,
+  setFailedSendsForChat,
+  flushFailedSends,
   hasPendingFailedAttachments,
+  hasUnpersistedFailedSends,
+  registerDraftConfirmReconciler,
   revokeUrl,
   trackFailedUrls,
   trackInFlightUrls,
+  subscribeFailedSends,
+  notifyFailedSends,
+  reconcileFailedSends,
   pruneFailedSends,
   clearFailedSends,
   createDraftFiles,
   pruneRemovedChatDrafts,
 } from './drafts.js'
 export {
+  assembleTeamActions,
   sectionFoldWrites,
+  SETTINGS_PANEL_IDS,
   teamActions,
   createStoreActions,
   createNavigationActions,

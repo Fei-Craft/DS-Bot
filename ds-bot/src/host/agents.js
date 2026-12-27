@@ -10,13 +10,33 @@ export function install(rt) {
 
   /** @type {Map<string, string>} Session id -> DSH Agent record id. */
   const sessionIndex = new Map()
-  // store.js calls this from indexSessions after every adopt and save.
+  /** @type {Map<string, string>} DSH Agent record id -> display name. */
+  const agentNames = new Map()
+  // Re-indexes DSH Agent sessions whenever store.js re-indexes team ownership.
   rt.indexAgents = () => {
-    sessionIndex.clear()
-    for (const agent of Object.values(state.agents)) {
-      for (const sessionId of agent.sessions ?? []) sessionIndex.set(sessionId, agent.id)
+    let changed = false
+    const nextSessions = new Map()
+    const nextNames = new Map()
+    for (const agent of Object.values(state.agents ?? {})) {
+      if (agent === null || typeof agent !== 'object' || typeof agent.id !== 'string' || agent.id === '') continue
+      const name = typeof agent.name === 'string' ? agent.name : ''
+      nextNames.set(agent.id, name)
+      if (agentNames.get(agent.id) !== name) changed = true
+      for (const sessionId of agent.sessions ?? []) {
+        nextSessions.set(sessionId, agent.id)
+        if (sessionIndex.get(sessionId) !== agent.id) changed = true
+      }
+    }
+    if (nextSessions.size !== sessionIndex.size || nextNames.size !== agentNames.size) changed = true
+    if (changed) {
+      sessionIndex.clear()
+      for (const [sessionId, agentId] of nextSessions) sessionIndex.set(sessionId, agentId)
+      agentNames.clear()
+      for (const [agentId, name] of nextNames) agentNames.set(agentId, name)
+      rt.bumpOwnershipRevision?.()
     }
   }
+  rt.onSessionsIndexed?.(() => rt.indexAgents())
   // The DSH Agent a Session belongs to; Bot and group Sessions get undefined.
   const agentOf = sessionId => state.agents[sessionIndex.get(sessionId)]
   // A DSH Agent by id, for the windows that page its Sessions.

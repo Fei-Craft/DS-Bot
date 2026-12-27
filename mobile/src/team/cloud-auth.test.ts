@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
@@ -6,6 +7,7 @@ import { test } from 'node:test'
 import { generateSigningJwk } from '../../../cloud-auth/src/crypto.js'
 import { handleRequest as handleCloudAuth } from '../../../cloud-auth/src/index.js'
 import {
+  AUTH_INFO_CACHE_MS,
   canSendCloudTokenToRelay,
   createCloudAuthClient,
   isAccountAuthError,
@@ -415,6 +417,41 @@ test('resolveRelayTokenIssuer caches HTTP 404 responses until invalidated', asyn
   assert.equal(hits, 2)
 })
 
+test('resolveRelayTokenIssuer caches for AUTH_INFO_CACHE_MS and respects AbortSignal', async () => {
+  let clock = 1_000_000
+  const client = createCloudAuthClient({ store: memoryStore(), now: () => clock })
+  let hits = 0
+  const fetchOk: typeof fetch = async () => {
+    hits += 1
+    return new Response(JSON.stringify({ authMode: 'required', authIssuer: ISSUER }), { status: 200 })
+  }
+  assert.equal(await client.resolveRelayTokenIssuer('wss://relay.dsbot.app/v1/link', { fetchFn: fetchOk }), ISSUER)
+  clock += 120_000 // 2 minutes: still within 5-minute cache
+  assert.equal(await client.resolveRelayTokenIssuer('wss://relay.dsbot.app/v1/link', { fetchFn: fetchOk }), ISSUER)
+  assert.equal(hits, 1)
+  clock += AUTH_INFO_CACHE_MS
+  assert.equal(await client.resolveRelayTokenIssuer('wss://relay.dsbot.app/v1/link', { fetchFn: fetchOk }), ISSUER)
+  assert.equal(hits, 2)
+
+  // Aborting signal cancels an in-flight auth-info fetch instead of waiting for timeout.
+  client.invalidateRelayAuthInfo('wss://relay.dsbot.app/v1/link')
+  let sawAbort = false
+  const controller = new AbortController()
+  const slowFetch: typeof fetch = async (_url, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => {
+      sawAbort = true
+      reject(new Error('aborted'))
+    }, { once: true })
+  })
+  const pending = client.resolveRelayTokenIssuer('wss://relay.dsbot.app/v1/link', {
+    fetchFn: slowFetch,
+    signal: controller.signal,
+  })
+  controller.abort()
+  await pending
+  assert.equal(sawAbort, true)
+})
+
 test('HarmonyOS mobile browser handoff HTML + manual callback paste completes sign-in and tolerates duplicate callbacks', async () => {
   const db = createMemoryD1()
   const jwk = await generateSigningJwk()
@@ -673,4 +710,81 @@ test('stale network rejection after cancelCloudSignIn does not clobber lastAuthE
   const res = await completing
   assert.equal(res.ok, false)
   assert.equal(client.getLastCloudAuthError(), null, 'stale rejection must not pollute UI error after cancel')
+})
+
+test('stalled fire-and-forget /v1/logout revocation unrefs its timeout and does not stall Node exit', () => {
+  const coreUrl = new URL('./cloud-auth-core.ts', import.meta.url).href
+  const script = `
+    import { createCloudAuthClient } from ${JSON.stringify(coreUrl)};
+    const map = new Map();
+    const store = {
+      getItemAsync: async (k) => map.get(k) ?? null,
+      deleteItemAsync: async (k) => { map.delete(k) },
+      setItemAsync: async (k, v) => {
+        if (k === 'dsbot.cloudAuth') throw new Error('KeyStore full');
+        map.set(k, v);
+      },
+    };
+    let logoutCalled = false;
+    const fetchFn = async (input) => {
+      if (new URL(String(input)).pathname === '/v1/logout') {
+        logoutCalled = true;
+        return await new Promise(() => {});
+      }
+      return new Response(JSON.stringify({
+        access_token: 'acc',
+        refresh_token: 'ref-stalled-logout',
+        expires_in: 900,
+      }), { status: 200 });
+    };
+    const client = createCloudAuthClient({ store, fetchFn, tokenTimeoutMs: 15_000 });
+    const startUrl = await client.beginCloudSignIn({ provider: 'github', issuer: ${JSON.stringify(ISSUER)}, isWeb: false });
+    const state = new URL(startUrl).searchParams.get('client_state');
+    const res = await client.completeCloudSignIn({ code: 'c-stalled-logout', state }, { isWeb: false });
+    if (res.ok) process.exit(2);
+    if (!logoutCalled) process.exit(3);
+  `
+  const started = Date.now()
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    timeout: 5_000,
+    stdio: 'pipe',
+  })
+  assert.ok(Date.now() - started < 5_000, 'fire-and-forget /v1/logout timeout must be unreffed')
+})
+
+test('awaited auth request keeps its timeout referenced so Node waits for timeout instead of exiting early', () => {
+  const coreUrl = new URL('./cloud-auth-core.ts', import.meta.url).href
+  const script = `
+    import { createCloudAuthClient } from ${JSON.stringify(coreUrl)};
+    const map = new Map();
+    const store = {
+      getItemAsync: async (k) => map.get(k) ?? null,
+      deleteItemAsync: async (k) => { map.delete(k) },
+      setItemAsync: async (k, v) => { map.set(k, v) },
+    };
+    let tokenCalled = false;
+    let tokenSignal = null;
+    const fetchFn = async (input, init) => {
+      if (new URL(String(input)).pathname === '/v1/token') {
+        tokenCalled = true;
+        tokenSignal = init?.signal ?? null;
+        return await new Promise(() => {});
+      }
+      throw new Error('Unexpected fetch: ' + String(input));
+    };
+    const client = createCloudAuthClient({ store, fetchFn, tokenTimeoutMs: 60 });
+    const startUrl = await client.beginCloudSignIn({ provider: 'github', issuer: ${JSON.stringify(ISSUER)}, isWeb: false });
+    const state = new URL(startUrl).searchParams.get('client_state');
+    const res = await client.completeCloudSignIn({ code: 'c-timeout-ref', state }, { isWeb: false });
+    if (res.ok) process.exit(2);
+    if (!tokenCalled) process.exit(3);
+    if (!tokenSignal?.aborted) process.exit(4);
+    process.stdout.write('TIMED_OUT');
+  `
+  const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    timeout: 5_000,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  assert.equal(stdout, 'TIMED_OUT')
 })

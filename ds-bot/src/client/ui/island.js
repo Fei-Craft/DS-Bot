@@ -6,7 +6,7 @@
 // morphing glass surface rather than inventing ad-hoc top banners or popups.
 import { createElement as h, Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from '../icons.js'
-import { SPRING_SHAPE, SPRING_TAP, spring, useMorph } from '../motion.js'
+import { SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, reducedEffects, reducedMotion, spring, useMorph } from '../motion.js'
 import { ESCAPE_PRIORITY, useEscape } from '../overlay-hooks.js'
 import { t } from '../i18n.js'
 
@@ -28,6 +28,69 @@ export function IslandNotice({ shown, icon = null, label, className = '' }) {
     label))
 }
 
+const ISLAND_EXIT_MS = 230
+const canAnimateExit = () => typeof Element !== 'undefined'
+  && typeof Element.prototype?.animate === 'function'
+  && !reducedEffects()
+  && !reducedMotion()
+
+// Keeps a closing panel mounted inside the SAME wrapper element (zero React unmount/remount,
+// so child entrance animations never replay) while collapsing its layout height to 0 so
+// DynamicIsland's useMorph glides smoothly shut without an empty-box flash or mid-air hover radius.
+export function useIslandExit(open, panel) {
+  const slotRef = useRef(null)
+  const widthRef = useRef(0)
+  const lastPanelRef = useRef(null)
+  const prevOpenRef = useRef(open)
+  const [exiting, setExiting] = useState(false)
+  if (open) {
+    lastPanelRef.current = panel ?? null
+  }
+  const canAnimate = canAnimateExit()
+  const closingNow = !open && prevOpenRef.current && lastPanelRef.current !== null && canAnimate
+  useLayoutEffect(() => {
+    if (!open || !slotRef.current) return
+    const width = slotRef.current.offsetWidth
+    if (width > 0 && (!exiting || width > widthRef.current)) {
+      widthRef.current = width
+    }
+  }, [open])
+  useEffect(() => {
+    const wasOpen = prevOpenRef.current
+    prevOpenRef.current = open
+    if (open) {
+      if (exiting) setExiting(false)
+      return undefined
+    }
+    if (wasOpen && lastPanelRef.current !== null && canAnimateExit() && typeof setTimeout === 'function') {
+      setExiting(true)
+      const timer = setTimeout(() => {
+        setExiting(false)
+        lastPanelRef.current = null
+      }, ISLAND_EXIT_MS)
+      return () => clearTimeout(timer)
+    }
+    lastPanelRef.current = null
+    if (exiting) setExiting(false)
+    return undefined
+  }, [open])
+
+  if (!canAnimate) return open ? panel : null
+  const closing = !open && (exiting || closingNow) && lastPanelRef.current !== null
+  const content = open ? panel : closing ? lastPanelRef.current : null
+  if (content === null || content === undefined) return null
+  return h('div', {
+    className: 'bt-island-slot',
+    'data-closing': closing || undefined,
+    'aria-hidden': closing || undefined,
+    style: closing && widthRef.current > 0 ? { '--bt-slot-w': `${widthRef.current}px` } : undefined,
+    ref: (node) => {
+      slotRef.current = node
+      if (node && 'inert' in node) node.inert = closing
+    },
+  }, content)
+}
+
 // One standardized compact row + optional expandable panel inside DynamicIsland.
 export function IslandPod({
   dotTone = null,
@@ -37,6 +100,7 @@ export function IslandPod({
   count = null,
   faces = null,
   action = null,
+  splitAction = false,
   open = false,
   expandable = true,
   onClick = null,
@@ -47,26 +111,38 @@ export function IslandPod({
 }) {
   const interactive = typeof onClick === 'function'
   const barClasses = ['bt-island-pod-bar', barClassName, className].filter(Boolean).join(' ')
-  const content = [
+  const lead = [
     dotTone ? h('span', { key: 'dot', className: 'bt-island-pod-dot', 'data-tone': dotTone, 'aria-hidden': true }) : null,
     icon ? h('span', { key: 'ico', className: 'bt-island-pod-ico', 'aria-hidden': true }, icon) : null,
     h('span', { key: 'lbl', className: 'bt-island-pod-label' }, label),
     meta ? h('span', { key: 'meta', className: 'bt-island-pod-meta' }, meta) : null,
     count !== null && count !== undefined ? h('span', { key: 'cnt', className: 'bt-island-pod-count' }, count) : null,
     faces,
-    action,
-    expandable && interactive ? h('span', { key: 'chev', className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon)) : null,
   ]
-  const bar = interactive
-    ? h('button', {
+  const chevron = expandable && interactive ? h('span', { key: 'chev', className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon)) : null
+  // When an interactive bar also carries sibling interactive buttons (`splitAction`,
+  // e.g. LiveVoicePod), keep the outer container a <div> and wrap only the primary
+  // trigger area in a <button> so controls never produce invalid nested <button> DOM.
+  const bar = interactive && splitAction && action
+    ? h('div', { className: barClasses, ...barAttrs },
+      h('button', {
         type: 'button',
-        className: barClasses,
+        className: 'bt-island-pod-main',
         'aria-expanded': expandable ? open : undefined,
         onClick,
-        ...barAttrs,
-      }, ...content)
-    : h('div', { className: barClasses, ...barAttrs }, ...content)
-  return h(Fragment, null, bar, open ? panel : null)
+      }, ...lead, chevron),
+      action)
+    : interactive
+      ? h('button', {
+          type: 'button',
+          className: barClasses,
+          'aria-expanded': expandable ? open : undefined,
+          onClick,
+          ...barAttrs,
+        }, ...lead, action, chevron)
+      : h('div', { className: barClasses, ...barAttrs }, ...lead, action)
+  const panelSlot = useIslandExit(open, panel)
+  return h(Fragment, null, bar, panelSlot)
 }
 
 // Standardized expanded panel body inside DynamicIsland.
@@ -160,7 +236,7 @@ export function DynamicIsland({
   const anyOpen = expanded || visiblePods.some(entry => entry.open === true)
   const compact = hoverReveal && hasPods && !anyOpen && !hovered
   const resolvedMorphKey = compact ? `compact:${morphKey}` : morphKey
-  useMorph(island, resolvedMorphKey, { width: true })
+  useMorph(island, resolvedMorphKey, { width: true, curve: anyOpen ? SPRING_SHAPE : SPRING_SLIDE })
 
   useEffect(() => () => { if (leaveTimer.current) clearTimeout(leaveTimer.current) }, [])
   useEffect(() => {
@@ -200,7 +276,7 @@ export function DynamicIsland({
 }
 
 export const ISLAND_CSS = `
-:where(.bt-island-pod-bar){display:flex;align-items:center;gap:8px;width:100%;min-width:0;min-height:36px;padding:6px 12px 6px 14px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;cursor:pointer;transition:background-color .12s ease}
+:where(.bt-island-pod-bar){position:relative;z-index:1;display:flex;align-items:center;gap:8px;width:100%;min-width:0;min-height:36px;padding:6px 12px 6px 14px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;box-sizing:border-box;cursor:pointer;transition:background-color .12s ease}
 :where(div.bt-island-pod-bar){cursor:default}
 :where(button.bt-island-pod-bar:hover){background:color-mix(in srgb,var(--bt-ink) 5%,transparent)}
 :where(button.bt-island-pod-bar:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px;border-radius:12px}
@@ -211,11 +287,19 @@ export const ISLAND_CSS = `
 :where(.bt-island-pod-dot[data-tone=green]){background:var(--bt-green)}
 :where(.bt-island-pod-ico){flex:none;display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;color:var(--bt-ink-2)}
 :where(.bt-island-pod-ico svg){width:15px;height:15px}
-:where(.bt-island-pod-bar[aria-expanded=true] .bt-goal-chev svg){transform:rotate(180deg)}
+:where(.bt-island-pod-bar[aria-expanded=true] .bt-goal-chev svg,.bt-island-pod-main[aria-expanded=true] .bt-goal-chev svg){transform:rotate(180deg)}
+:where(.bt-island-pod-bar:has(>.bt-island-pod-main)){padding:2px 8px 2px 4px;gap:4px}
+:where(.bt-island-pod-main){flex:1 1 auto;min-width:0;min-height:32px;display:flex;align-items:center;gap:8px;padding:6px 8px 6px 10px;border:0;border-radius:10px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .14s ease}
+:where(.bt-island-pod-main:hover){background:color-mix(in srgb,var(--bt-ink) 5%,transparent)}
+:where(.bt-island-pod-main:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
 :where(.bt-island-pod-label){flex:1 1 auto;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :where(.bt-island-pod-meta){flex:none;font-size:12px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
 :where(.bt-island-pod-count){flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink-2);font-size:11px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums}
 :where(.bt-island-panel){display:flex;flex-direction:column;border-top:.5px solid var(--bt-line);animation:bt-veil-in .22s ease-out backwards}
+:where(.bt-island-slot){--bt-slot-w:100%;display:flex;flex-direction:column;min-width:0;opacity:1;translate:none;transition:opacity .2s ease-out,translate .2s ease-out}
+:where(.bt-island-slot[data-closing]){position:relative;z-index:0;flex:none;height:0;overflow:visible;pointer-events:none;opacity:0;translate:0 -4px}
+:where(.bt-island-slot[data-closing]:not(:last-child)){display:none}
+:where(.bt-island-slot[data-closing])>*{position:absolute;left:0;top:0;width:var(--bt-slot-w)}
 :where(.bt-island-panel-body){display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;max-height:min(60vh,520px);overflow:auto}
 :where(.bt-island-panel-foot){display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;padding:6px 12px;border-top:.5px solid var(--bt-line);box-sizing:border-box}
 :where(.bt-island-pager){display:inline-flex;align-items:center;gap:4px;flex:none}
@@ -256,5 +340,34 @@ export const ISLAND_CSS = `
 :where(.bt-cgoal-island-btn:disabled){opacity:.4;cursor:default}
 :where(.bt-cgoal-island-btn:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
 :where(.bt-cgoal-island-btn svg){width:13px;height:13px}
-@media (prefers-reduced-motion:reduce){:where(.bt-island-panel){animation:none}:where(.bt-island-page-btn,.bt-island-page-dot){transition:none}}
+:where(.bt-live-pod-bar[data-phase=listening] .bt-live-wave,:where(.bt-live-pod-bar[data-phase=hearing]) .bt-live-wave,:where(.bt-live-pod-bar[data-phase=speaking]) .bt-live-wave){color:var(--bt-accent)}
+:where(.bt-live-pod-bar[data-phase=muted] .bt-live-wave){color:var(--bt-ink-3);opacity:.55}
+:where(.bt-live-wave){display:inline-flex;align-items:center;justify-content:center;gap:2px;width:18px;height:14px;color:var(--bt-ink-2)}
+:where(.bt-live-wave i){display:block;width:2px;height:12px;border-radius:999px;background:currentColor;transform:scaleY(calc(.26 + var(--bt-level,.12) * var(--live-bar-w,.7)));transition:transform .08s linear}
+:where(.bt-live-wave[data-phase=speaking] i){animation:bt-live-speak .85s ease-in-out infinite}
+:where(.bt-live-wave[data-phase=speaking] i:nth-child(2)){animation-delay:.12s}
+:where(.bt-live-wave[data-phase=speaking] i:nth-child(3)){animation-delay:.24s}
+:where(.bt-live-wave[data-phase=speaking] i:nth-child(4)){animation-delay:.16s}
+:where(.bt-live-wave[data-phase=speaking] i:nth-child(5)){animation-delay:.08s}
+@keyframes bt-live-speak{0%,100%{transform:scaleY(.32)}50%{transform:scaleY(.95)}}
+:where(.bt-live-acts){flex:none;display:inline-flex;align-items:center;gap:2px;margin-left:auto}
+:where(.bt-live-act){width:28px;height:28px;padding:0;border:0;border-radius:8px;display:inline-grid;place-items:center;background:none;color:var(--bt-ink-2);cursor:pointer;transition:background-color .12s ease,color .12s ease,${spring(SPRING_TAP, 'scale')}}
+:where(.bt-live-act:hover:not(:disabled)){background:var(--bt-hover);color:var(--bt-ink)}
+:where(.bt-live-act:active:not(:disabled)){scale:.92}
+:where(.bt-live-act:disabled){opacity:.4;cursor:default}
+:where(.bt-live-act:focus-visible){outline:2px solid var(--bt-accent);outline-offset:-2px}
+:where(.bt-live-act[data-active]){background:var(--bt-hover);color:var(--bt-ink)}
+:where(.bt-live-act[data-accent]){background:var(--bt-accent-soft);color:var(--bt-accent)}
+:where(.bt-live-act-end:hover:not(:disabled)){background:var(--bt-danger-soft);color:var(--bt-danger)}
+:where(.bt-live-act svg){width:14px;height:14px}
+:where(.bt-live-panel .bt-island-panel-body){gap:8px;padding:10px 14px 12px}
+:where(.bt-live-caption){font-size:13px;line-height:19px;color:var(--bt-ink);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+:where(.bt-live-caption[data-role=user]){color:var(--bt-ink-2)}
+:where(.bt-live-ctx){display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:8px;background:var(--bt-hover);font-size:12px;line-height:16px;color:var(--bt-ink-2);min-width:0}
+:where(.bt-live-ctx svg){flex:none;width:13px;height:13px;color:var(--bt-accent)}
+:where(.bt-live-ctx-text){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:where(.bt-live-engine){display:flex;align-items:center}
+:where(.bt-live-setup-row){display:flex;align-items:center}
+:where(.bt-live-note){font-size:12px;line-height:16px;color:var(--bt-danger)}
+@media (prefers-reduced-motion:reduce){:where(.bt-island-panel,.bt-live-wave i){animation:none}:where(.bt-island-slot,.bt-island-page-btn,.bt-island-page-dot,.bt-live-wave i,.bt-live-act){transition:none}}
 `

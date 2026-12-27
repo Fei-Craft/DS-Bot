@@ -1,5 +1,5 @@
 import type { ChatItem } from './items.tsx'
-import type { Photo } from './composer.tsx'
+import type { DraftAttachment } from './composer.tsx'
 import { roomHeadPart } from '../../team/chat-cache.ts'
 
 // Row keys that stay the same when older pages load above or new rows arrive below,
@@ -17,6 +17,69 @@ export function keysOf(items: ChatItem[]): string[] {
     seen.set(base, count + 1)
     return count === 0 ? base : `${base}#${count}`
   })
+}
+
+// Fast zero-allocation structural equality for JSON-shaped ChatItem trees, replacing
+// `JSON.stringify(a) === JSON.stringify(b)` during page refresh reconciliation.
+export function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return Number.isNaN(a) && Number.isNaN(b)
+  }
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
+  }
+  const aIsArr = Array.isArray(a)
+  const bIsArr = Array.isArray(b)
+  if (aIsArr !== bIsArr) return false
+  if (aIsArr) {
+    const arrA = a as unknown[]
+    const arrB = b as unknown[]
+    if (arrA.length !== arrB.length) return false
+    for (let i = 0; i < arrA.length; i += 1) {
+      if (!deepEqual(arrA[i], arrB[i])) return false
+    }
+    return true
+  }
+  const objA = a as Record<string, unknown>
+  const objB = b as Record<string, unknown>
+  let countA = 0
+  for (const key in objA) {
+    if (!Object.hasOwn(objA, key)) continue
+    const valA = objA[key]
+    if (valA === undefined) continue
+    countA += 1
+    if (!Object.hasOwn(objB, key)) return false
+    if (!deepEqual(valA, objB[key])) return false
+  }
+  let countB = 0
+  for (const key in objB) {
+    if (!Object.hasOwn(objB, key)) continue
+    if (objB[key] === undefined) continue
+    countB += 1
+  }
+  return countA === countB
+}
+
+// A refreshed page reuses the item objects that did not change, so the memoized
+// rows keep their identity and only new or changed rows render again.
+export function keepSame(prev: ChatItem[], next: ChatItem[]): ChatItem[] {
+  if (prev.length === 0 && next.length === 0) return prev
+  const prevKeys = keysOf(prev)
+  const known = new Map<string, ChatItem>()
+  for (let i = 0; i < prev.length; i += 1) known.set(prevKeys[i], prev[i])
+  const nextKeys = keysOf(next)
+  let same = prev.length === next.length
+  const merged = next.map((item, index) => {
+    const old = known.get(nextKeys[index])
+    if (old !== undefined && deepEqual(old, item)) {
+      if (prev[index] !== old) same = false
+      return old
+    }
+    same = false
+    return item
+  })
+  return same ? prev : merged
 }
 
 type Head = string | number | null | undefined
@@ -66,30 +129,39 @@ export function sendBaseline(items: ChatItem[], window: OutboxWindow) {
 
 export interface Outgoing {
   item: ChatItem
-  photos: Photo[]
+  attachments: DraftAttachment[]
   sessionId: string
   agentId?: string
   attempt?: ReturnType<typeof sendBaseline>
   confirmedAfter?: number
 }
 
-// History omits the send requestId. After a lost acknowledgment an identical
-// unmarked message from another device can also look like the phone's echo.
+// Older hosts can omit the send requestId. An identical unmarked message
+// from another device can also look like the phone's echo.
 function sameMessage(item: ChatItem, sent: ChatItem): boolean {
+  const files = item.fileRefs ?? []
+  const sentFiles = sent.fileRefs ?? []
   return (item.text ?? '').trim() === (sent.text ?? '').trim()
     && (item.imageRefs?.length ?? item.images ?? 0) === (sent.localImages?.length ?? 0)
+    && files.length === sentFiles.length
+    && files.every((file, index) => file.name === sentFiles[index]?.name)
 }
 
 export function reconcileOutbox(pending: Outgoing[], items: ChatItem[], window: OutboxWindow, archived = false): Outgoing[] {
   const rows = userRows(items, window)
+  const byRequest = new Map(pending.map(entry => [entry.item.localId, entry]))
+  const identified = new Set(rows.map(({ item }) => item.requestId))
   const remaining = new Set(pending)
   const consumed: string[] = []
   for (const { item, key } of rows) {
     const seq = journalSeq(item, window.head)
     let match: Outgoing | undefined
-    for (const entry of remaining) {
+    if (item.requestId !== undefined) {
+      const entry = byRequest.get(item.requestId)
+      if (entry !== undefined && remaining.has(entry)) match = entry
+    } else for (const entry of remaining) {
       const from = entry.attempt
-      if (from === undefined || from.known.has(key) || !sameMessage(item, entry.item)) continue
+      if (from === undefined || from.known.has(key) || (entry.item.localId !== undefined && identified.has(entry.item.localId)) || !sameMessage(item, entry.item)) continue
       if (archived) {
         if (entry.confirmedAfter === undefined || window.read <= entry.confirmedAfter
           || from.part === undefined || window.part === undefined || window.part < from.part) continue

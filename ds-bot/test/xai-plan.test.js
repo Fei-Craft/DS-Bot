@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -329,6 +329,40 @@ test('loopback relay enforces Host/auth/routes/body cap/no-redirects, streams SS
   assert.equal(forbidden.status, 403)
   assert.equal(forbidden.headers.get('retry-after'), '30')
   assert.match(await forbidden.text(), /Subscription tier required/)
+
+  // Premature client disconnect mid-body aborts readBody without calling upstream,
+  // and subsequent normal requests still complete cleanly.
+  const callsBeforeAbort = upstreamCalls.length
+  const relayUrl = new URL(`${info.baseURL}/responses`)
+  await new Promise((resolve) => {
+    const req = httpRequest({
+      host: relayUrl.hostname,
+      port: Number(relayUrl.port),
+      method: 'POST',
+      path: relayUrl.pathname,
+      headers: {
+        host: relayUrl.host,
+        authorization: `Bearer ${info.secret}`,
+        'content-type': 'application/json',
+        'content-length': '100',
+      },
+    })
+    req.on('error', () => resolve())
+    req.on('close', () => resolve())
+    req.write('{"partial":')
+    setTimeout(() => req.destroy(), 20)
+  })
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(upstreamCalls.length, callsBeforeAbort)
+
+  mode = 'sse'
+  const afterAbort = await fetch(`${info.baseURL}/responses`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${info.secret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'grok-4', input: 'after-abort' }),
+  })
+  assert.equal(afterAbort.status, 200)
+  assert.match(await afterAbort.text(), /response\.output_text\.delta/)
 })
 
 test('device code sign-in polls pending/slow_down, persists encrypted tokens, creates xai-plan route, and protects providers guards', async (t) => {
@@ -410,7 +444,7 @@ test('device code sign-in polls pending/slow_down, persists encrypted tokens, cr
   }
 
   // Distinct `xai-plan` route created; existing `xai` API-key route untouched.
-  assert.equal(f.routes[XAI_PLAN_PROVIDER].displayName, 'xAI Plan')
+  assert.equal(f.routes[XAI_PLAN_PROVIDER].displayName, 'SpaceXSI Plan')
   assert.equal(f.routes[XAI_PLAN_PROVIDER].api, 'openai-responses')
   assert.equal(f.routes[XAI_PLAN_PROVIDER].apiKeyEnv, XAI_PLAN_KEY_REF)
   assert.match(f.routes[XAI_PLAN_PROVIDER].baseURL, /^http:\/\/127\.0\.0\.1:\d+\/v1$/)
@@ -433,9 +467,9 @@ test('device code sign-in polls pending/slow_down, persists encrypted tokens, cr
   assert.equal(detail.removable, false)
   assert.deepEqual(detail.fields, ['models', 'retryPolicy'])
 
-  assert.match((await f.post('provider-key', { provider: XAI_PLAN_PROVIDER, value: 'manual' })).error.message, /xAI plan sign-in/)
-  assert.match((await f.post('provider-key', { provider: XAI_PLAN_PROVIDER, value: null })).error.message, /xAI plan sign-in/)
-  assert.match((await f.post('provider-remove', { provider: XAI_PLAN_PROVIDER })).error.message, /xAI plan sign-out/)
+  assert.match((await f.post('provider-key', { provider: XAI_PLAN_PROVIDER, value: 'manual' })).error.message, /SpaceXSI plan sign-in/)
+  assert.match((await f.post('provider-key', { provider: XAI_PLAN_PROVIDER, value: null })).error.message, /SpaceXSI plan sign-in/)
+  assert.match((await f.post('provider-remove', { provider: XAI_PLAN_PROVIDER })).error.message, /SpaceXSI plan sign-out/)
 
   // Sign out revokes refresh token, deletes secrets, and retains the model route.
   const out = await f.post('xai-plan-sign-out')
@@ -608,7 +642,7 @@ test('read-only window never mutates shared DSH route or refreshes tokens; writa
   let refreshCalled = false
   const f = createFixture(t, {
     previous: {
-      displayName: 'xAI (plan)',
+      displayName: 'SpaceXSI (plan)',
       api: 'openai-responses',
       baseURL: 'http://127.0.0.1:19999/v1',
       apiKeyEnv: XAI_PLAN_KEY_REF,
@@ -639,7 +673,7 @@ test('read-only window never mutates shared DSH route or refreshes tokens; writa
   // Writable boot with a persisted previous route (even signed out) rebinds baseURL to live relay port.
   const f2 = createFixture(t, {
     previous: {
-      displayName: 'xAI (plan)',
+      displayName: 'SpaceXSI (plan)',
       api: 'openai-responses',
       baseURL: 'http://127.0.0.1:19999/v1',
       apiKeyEnv: XAI_PLAN_KEY_REF,
@@ -884,7 +918,7 @@ test('relay maps non-state token errors to 503, deduplicates concurrent 401 refr
   assert.equal(cleared, 1)
 })
 
-test('providersView lists xAI Plan in addable before sign-in and providerDetail returns a clean subscription setup view', async (t) => {
+test('providersView lists SpaceXSI Plan in addable before sign-in and providerDetail returns a clean subscription setup view', async (t) => {
   const f = createFixture(t, {
     fetchImpl: async (url) => {
       if (url.endsWith('/oauth2/token')) {
@@ -902,11 +936,12 @@ test('providersView lists xAI Plan in addable before sign-in and providerDetail 
   })
 
   const before = await f.rt.providersView()
-  assert.ok(before.addable.some(item => item.id === 'xai-plan' && item.auth === 'xai-plan'))
+  assert.ok(before.addable.some(item => item.id === 'xai-plan' && item.name === 'SpaceXSI Plan' && item.auth === 'xai-plan'))
   assert.equal(before.providers.some(item => item.id === 'xai-plan'), false)
 
   const draftDetail = await f.rt.providerDetail('xai-plan')
   assert.equal(draftDetail.id, 'xai-plan')
+  assert.equal(draftDetail.name, 'SpaceXSI Plan')
   assert.equal(draftDetail.auth, 'xai-plan')
   assert.equal(draftDetail.isNew, true)
   assert.equal(draftDetail.key, null)

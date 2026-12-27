@@ -7,13 +7,20 @@ import { test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
-function startRuntime({ state, config = {} } = {}) {
+function startRuntime({ state, config = {}, services = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-2929-'))
   if (state) writeFileSync(join(home, 'state.json'), JSON.stringify(state))
-  const ctx = fakeContext({ services: {} })
+  const ctx = fakeContext({ services })
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => register(options)
-  const rt = createRuntime(ctx, { home, pluginFetch: async () => { throw new Error('offline in test') }, ...config })
+  const rt = createRuntime(ctx, {
+    home,
+    pluginFetch: async () => { throw new Error('offline in test') },
+    // Supply a guaranteed-existing path so built-in Bot Browser passes the
+    // local-executable check on headless Linux/CI hosts without system Chrome.
+    browserExecutablePath: process.execPath,
+    ...config,
+  })
   const stop = async () => {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true, maxRetries: 5 })
@@ -37,23 +44,49 @@ test('a read-only host does not mount the browser slot synchronously (#2929)', a
   assert.equal(rt.plugins.getActiveMount('slot:browser'), null, 'nothing was mounted past the read-only guard')
 })
 
-// A bundle target needs the catalog a full pass refreshes; reconciling it alone would call an
-// installed bundle unavailable and fall back, so this change leaves it to the full store sync.
-test('a saved bundle target is left to the full store sync (#2929)', async (t) => {
-  const { rt, stop } = startRuntime({ state: { version: 1, bots: {}, plugins: { slots: { browser: 'dsh:some-bundle' } } } })
-  t.after(stop)
-  await rt.load()
-  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(rt.plugins.desiredSlotTarget('browser'), 'dsh:some-bundle', 'the saved target is still what the slot wants')
-  assert.equal(rt.plugins.getActiveMount('slot:browser'), null, 'and this change does not try to mount it alone')
+// A saved bundle target is reconciled by the full startup store sync (#2730):
+// when the bundle is installed and enabled, the full pass refreshes bundles and mounts it;
+// when missing, it fails closed to builtin:readonly with an unavailable status while keeping desired intact.
+test('a saved bundle target is reconciled by the full startup store sync (#2929 / #2730)', async (t) => {
+  const installed = startRuntime({
+    state: { version: 1, bots: {}, plugins: { slots: { browser: 'dsh:some-bundle' } } },
+    services: {
+      pluginManager: {
+        async listBundles() {
+          return [{
+            name: 'some-bundle',
+            availability: 'profile',
+            installed: true,
+            enabled: true,
+            version: '1.0.0',
+          }]
+        },
+      },
+    },
+  })
+  t.after(installed.stop)
+  await installed.rt.load()
+  for (let i = 0; i < 100 && installed.rt.plugins.getActiveMount('slot:browser') === null; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(installed.rt.plugins.desiredSlotTarget('browser'), 'dsh:some-bundle', 'the saved target is still what the slot wants')
+  assert.equal(installed.rt.plugins.getActiveMount('slot:browser')?.slotTargetId, 'dsh:some-bundle', 'full startup store sync mounts the installed bundle')
+
+  const missing = startRuntime({ state: { version: 1, bots: {}, plugins: { slots: { browser: 'dsh:missing-bundle' } } } })
+  t.after(missing.stop)
+  await missing.rt.load()
+  for (let i = 0; i < 100 && missing.rt.plugins.getActiveMount('slot:browser') === null; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(missing.rt.plugins.desiredSlotTarget('browser'), 'dsh:missing-bundle', 'missing bundle keeps desired config intact')
+  assert.equal(missing.rt.plugins.getActiveMount('slot:browser')?.slotTargetId, 'builtin:readonly', 'missing bundle fails closed to builtin:readonly')
+  assert.equal(missing.rt.plugins.summaryView().slots.browser.status, 'unavailable')
 })
 
-// The same gap on the other side: a legacy config names one target, the store saved another. The
-// synchronous pre-mount only handles the case where the two agree, and the startup sync is gone by
-// then, so the saved target has to be reconciled the same way.
+// A saved readonly slot still wins over a legacy config pointing at interactive browsing.
 test('a saved slot that differs from the legacy config still comes back (#2929)', async (t) => {
   const { rt, stop } = startRuntime({
-    state: { version: 1, bots: {}, plugins: { slots: { browser: 'builtin:refs' } } },
+    state: { version: 1, bots: {}, plugins: { slots: { browser: 'builtin:readonly' } } },
     config: { browserPlugin: 'script' },
   })
   t.after(stop)
@@ -62,11 +95,11 @@ test('a saved slot that differs from the legacy config still comes back (#2929)'
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   const active = rt.plugins.getActiveMount('slot:browser')
-  assert.equal(rt.plugins.desiredSlotTarget('browser'), 'builtin:refs', 'the saved target wins over the legacy config')
-  assert.equal(active?.slotTargetId, 'builtin:refs', 'and it is mounted, not left empty')
+  assert.equal(rt.plugins.desiredSlotTarget('browser'), 'builtin:readonly', 'the saved target wins over the legacy config')
+  assert.equal(active?.slotTargetId, 'builtin:readonly', 'and it is mounted, not left empty')
 })
 
-test('a saved builtin:refs browser slot survives a restart (#2929)', async (t) => {
+test('a saved legacy builtin:refs browser slot migrates to builtin:bot-browser across a restart (#2929)', async (t) => {
   const { rt, stop } = startRuntime({ state: { version: 1, bots: {}, plugins: { slots: { browser: 'builtin:refs' } } } })
   t.after(stop)
   await rt.load()
@@ -74,8 +107,8 @@ test('a saved builtin:refs browser slot survives a restart (#2929)', async (t) =
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   const active = rt.plugins.getActiveMount('slot:browser')
-  assert.equal(rt.plugins.desiredSlotTarget('browser'), 'builtin:refs', 'the saved target is what the slot wants')
-  assert.equal(active?.slotTargetId, 'builtin:refs', 'and a restart mounts it instead of falling back')
+  assert.equal(rt.plugins.desiredSlotTarget('browser'), 'builtin:bot-browser', 'the legacy target maps cleanly to Bot Browser')
+  assert.equal(active?.slotTargetId, 'builtin:bot-browser', 'and a restart mounts Bot Browser instead of falling back')
 })
 
 // A reconcile that leaves the slot without what it saved used to be silent, and the panel's
@@ -102,7 +135,7 @@ test('a slot reconcile that does not land what was saved says so (#2929)', async
 // The same line must stay quiet when the slot already holds what it wants, or every pass would
 // print it.
 test('a slot reconcile that lands the saved target stays quiet (#2929)', async (t) => {
-  const { rt, stop } = startRuntime({ state: { version: 1, bots: {}, plugins: { slots: { browser: 'builtin:refs' } } } })
+  const { rt, stop } = startRuntime({ state: { version: 1, bots: {}, plugins: { slots: { browser: 'builtin:bot-browser' } } } })
   t.after(stop)
   const warnings = []
   rt.warn = (template, ...args) => {
@@ -113,7 +146,7 @@ test('a slot reconcile that lands the saved target stays quiet (#2929)', async (
   for (let i = 0; i < 100 && rt.plugins.getActiveMount('slot:browser') === null; i += 1) {
     await new Promise(resolve => setTimeout(resolve, 10))
   }
-  assert.equal(rt.plugins.getActiveMount('slot:browser')?.slotTargetId, 'builtin:refs')
+  assert.equal(rt.plugins.getActiveMount('slot:browser')?.slotTargetId, 'builtin:bot-browser')
   warnings.length = 0
   await rt.plugins.reconcileSlot('browser')
   assert.deepEqual(warnings.filter(entry => entry.includes('plugin slot browser reconciled')), [], 'nothing moved, so nothing is logged')
