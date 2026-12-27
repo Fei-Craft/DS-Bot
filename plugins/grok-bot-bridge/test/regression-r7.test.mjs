@@ -105,7 +105,7 @@ test("setup template: generated commands preserve UTF-8 answers end-to-end", asy
 
 // ---------- 2. Orphan archive global bound ----------
 
-test("orphan archiving is globally bounded across many distinct random job ids", async () => {
+test("orphan archiving is globally bounded across many distinct random job ids", { timeout: 240000 }, async () => {
   const archiveDir = path.join(stateDir, "archive");
   const countOrphan = () => {
     try {
@@ -135,7 +135,7 @@ test("orphan archiving is globally bounded across many distinct random job ids",
     afterFirst,
     `orphan archive kept growing (${afterFirst} -> ${afterSecond}); a global cap must stop new files`,
   );
-}, { timeout: 120000 });
+});
 
 test("orphan writes never create a job record", async () => {
   const ghost = `job_${crypto.randomBytes(16).toString("hex")}`;

@@ -257,8 +257,9 @@ test("redaction before truncation: secrets straddling 512-char body preview and 
   });
   const redactFn = (t) => redact(t, cfg);
 
-  // 1. HTTP 400 body with URL straddling byte 512
-  const bodyWithUrl = `${"a".repeat(495)}${secretUrl}${"z".repeat(100)}`;
+  // 1. HTTP 400 body with URL straddling byte 512 (starts at 480 so the prefix
+  // inside the 512-byte window includes https://hooks.example.com and /hooks/SECRET)
+  const bodyWithUrl = `${"a".repeat(480)}${secretUrl}${"z".repeat(100)}`;
   const r1 = await postWebhook({
     url: cfg.webhookUrl,
     key: cfg.webhookKey,
@@ -268,11 +269,12 @@ test("redaction before truncation: secrets straddling 512-char body preview and 
   });
   assert.equal(r1.outcome, "rejected");
   assert.ok(r1.preview.length <= 512);
-  assert.ok(noLeakIn(r1.preview, [secretUrl, "https://hooks.example.com", "SECRET_BOUNDARY", "SIG_BOUNDARY"]),
-    `512-char boundary leaked URL fragment: ${r1.preview.slice(480)}`);
+  assert.ok(noLeakIn(r1.preview, [secretUrl, "https://hooks.example.com", "https://hooks.exa", "SECRET_BOUNDARY", "SIG_BOUNDARY"]),
+    `512-char boundary leaked URL fragment: ${r1.preview.slice(470)}`);
 
-  // 2. HTTP 500 body with Bearer key straddling byte 512
-  const bodyWithKey = `${"b".repeat(500)}${secretKey}${"y".repeat(100)}`;
+  // 2. HTTP 500 body with Bearer key straddling byte 512 (starts at 490 so the
+  // 512-byte window would expose "prod-bearer-secret-bou" if truncated before redact)
+  const bodyWithKey = `${"b".repeat(490)}${secretKey}${"y".repeat(100)}`;
   const r2 = await postWebhook({
     url: cfg.webhookUrl,
     key: cfg.webhookKey,
@@ -282,8 +284,8 @@ test("redaction before truncation: secrets straddling 512-char body preview and 
   });
   assert.equal(r2.outcome, "uncertain");
   assert.ok(r2.preview.length <= 512);
-  assert.ok(noLeakIn(r2.preview, [secretKey, "prod-bearer-secret"]),
-    `512-char boundary leaked key fragment: ${r2.preview.slice(485)}`);
+  assert.ok(noLeakIn(r2.preview, [secretKey, "prod-bearer-secret", "prod-bearer"]),
+    `512-char boundary leaked key fragment: ${r2.preview.slice(480)}`);
 
   // 3. Pathological >16KiB response filled exclusively with repeated secrets
   const floodBody = secretUrl.repeat(400);
@@ -299,8 +301,9 @@ test("redaction before truncation: secrets straddling 512-char body preview and 
   assert.ok(noLeakIn(rFlood.preview, ["hooks.example.com", "SECRET_BOUNDARY", "SIG_BOUNDARY"]),
     `secret-flood body leaked fragment: ${rFlood.preview}`);
 
-  // 4. Network error message with URL and key straddling index 200
-  const errWithUrl = `${"e".repeat(175)}${secretUrl}`;
+  // 4. Network error message with URL and key straddling index 200 (after the
+  // 15-char "network error: " prefix, index 155 places the prefix well inside 200)
+  const errWithUrl = `${"e".repeat(155)}${secretUrl}`;
   const r3 = await postWebhook({
     url: cfg.webhookUrl,
     key: cfg.webhookKey,
@@ -310,10 +313,10 @@ test("redaction before truncation: secrets straddling 512-char body preview and 
   });
   assert.equal(r3.outcome, "uncertain");
   assert.ok(r3.error.length <= 200);
-  assert.ok(noLeakIn(r3.error, [secretUrl, "https://hooks.example.com", "SECRET_BOUNDARY"]),
+  assert.ok(noLeakIn(r3.error, [secretUrl, "https://hooks.example.com", "https://hooks.exa", "SECRET_BOUNDARY"]),
     `200-char network error boundary leaked URL fragment: ${r3.error}`);
 
-  const errWithKey = `${"k".repeat(180)}${secretKey}`;
+  const errWithKey = `${"k".repeat(165)}${secretKey}`;
   const r4 = await postWebhook({
     url: cfg.webhookUrl,
     key: cfg.webhookKey,
@@ -323,7 +326,7 @@ test("redaction before truncation: secrets straddling 512-char body preview and 
   });
   assert.equal(r4.outcome, "uncertain");
   assert.ok(r4.error.length <= 200);
-  assert.ok(noLeakIn(r4.error, [secretKey, "prod-bearer"]),
+  assert.ok(noLeakIn(r4.error, [secretKey, "prod-bearer-secret", "prod-bearer"]),
     `200-char network error boundary leaked key fragment: ${r4.error}`);
 });
 

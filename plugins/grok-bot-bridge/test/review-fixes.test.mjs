@@ -38,7 +38,7 @@ import { createBridge } from "../lib/server-core.js";
 import { serveStdio } from "../lib/mcp-stdio.js";
 import { PassThrough } from "node:stream";
 
-test("answer.js redacts configured secrets in invalid archive bodyPreview and uses 0700 dirs on POSIX", async () => {
+test("answer.js omits bodyPreview from invalid archive (recording sha256 only) and uses 0700 dirs on POSIX", async () => {
   const fake = await startFakeWebhook();
   const stateDir = mkStateDir();
   const env = buildServerEnv({ harnessUrl: fake.url, stateDir });
@@ -48,22 +48,28 @@ test("answer.js redacts configured secrets in invalid archive bodyPreview and us
       const mode = fs.statSync(path.join(stateDir, "jobs")).mode & 0o777;
       assert.equal(mode, 0o700, `expected 0700 jobs dir on POSIX, got ${mode.toString(8)}`);
     }
-    const { view } = await delegateAndCapture(client, fake, {
+    const { view, post } = await delegateAndCapture(client, fake, {
       requestId: "req-redact-ans-01",
       target: "research",
       prompt: "check answer redaction",
     });
     const secretVal = "test-key-bridgeformal01";
+    const misformattedBody = `leaked ${secretVal} and ${fake.url} and ${post.body.replyToken}`;
     const r = await runCli(process.execPath, [ANSWER_CLI, "--state-dir", stateDir], {
-      input: `${view.jobId}\nbad\nleaked ${secretVal} and ${fake.url}`,
+      input: `${view.jobId}\nbad\n${misformattedBody}`,
       env,
     });
     assert.equal(r.code, 3, r.stderr);
     const files = archiveFiles(stateDir, view.jobId, "invalid");
     assert.equal(files.length, 1);
     const raw = fs.readFileSync(path.join(stateDir, "archive", files[0]), "utf8");
-    assert.ok(!raw.includes(secretVal), "archive bodyPreview must redact configured key");
-    assert.ok(!raw.includes(fake.url), "archive bodyPreview must redact configured URL");
+    const parsed = JSON.parse(raw);
+    assert.equal(parsed.bodyPreview, undefined, "invalid archive must omit plaintext bodyPreview by default");
+    assert.equal(parsed.sha256, sha256hex(misformattedBody));
+    assert.equal(parsed.bytes, Buffer.byteLength(misformattedBody, "utf8"));
+    assert.ok(!raw.includes(secretVal), "archive must not contain configured key");
+    assert.ok(!raw.includes(fake.url), "archive must not contain configured URL");
+    assert.ok(!raw.includes(post.body.replyToken), "archive must never persist real replyToken from misformatted body");
   } finally {
     await client.close();
     await fake.close();
@@ -1526,5 +1532,210 @@ test("mcp initialize negotiates supported protocolVersion instead of echoing arb
   } finally {
     await fake.close();
     fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+// ---------- Orphan .commit.json recovery, cross-Bot ownerScope, stdio preamble, HTTP 2xx contract ----------
+
+test("orphaned .commit.json: transient unlink EBUSY retries and succeeds; persistent EPERM throws instead of archiving late", async (t) => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  const origUnlink = fs.promises.unlink;
+  try {
+    // 1. Transient EBUSY on first unlink retries and accepts the on-time answer.
+    const jobTransient = "job_aaaa1111222233334444555566660001";
+    const tok1 = sha256hex("tok-orphan-transient");
+    await ledger.createJob({ jobId: jobTransient, target: "research", prompt: "orphan retry", tokenHash: tok1, deadlineAt: Date.now() + 60_000 });
+    await ledger.settleSubmission(jobTransient, { outcome: "accepted", status: 200 });
+    const commitPath1 = path.join(stateDir, "answers", `${jobTransient}.commit.json`);
+    fs.writeFileSync(commitPath1, '{"stale":true}\n', "utf8");
+
+    let transientFails = 0;
+    const mock1 = t.mock.method(fs.promises, "unlink", async (target) => {
+      if (target === commitPath1 && transientFails < 2) {
+        transientFails += 1;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      return origUnlink(target);
+    });
+    syncBuiltinESMExports();
+    try {
+      const res = await ledger.submitAnswer({ jobId: jobTransient, providedTokenHash: tok1, body: "recovered on time", mode: "success" });
+      assert.equal(res.disposition, "accepted");
+      assert.equal(res.job.status, "completed");
+      assert.equal(transientFails, 2);
+      assert.equal(await ledger.readAnswer(jobTransient), "recovered on time");
+    } finally {
+      mock1.mock.restore();
+      syncBuiltinESMExports();
+    }
+
+    // 2. Persistent EPERM on unlink throws filesystem error (never archives as late on a waiting job).
+    const jobPerm = "job_aaaa1111222233334444555566660002";
+    const tok2 = sha256hex("tok-orphan-eperm");
+    await ledger.createJob({ jobId: jobPerm, target: "research", prompt: "orphan eperm", tokenHash: tok2, deadlineAt: Date.now() + 60_000 });
+    await ledger.settleSubmission(jobPerm, { outcome: "accepted", status: 200 });
+    const commitPath2 = path.join(stateDir, "answers", `${jobPerm}.commit.json`);
+    fs.writeFileSync(commitPath2, '{"stale":true}\n', "utf8");
+
+    const mock2 = t.mock.method(fs.promises, "unlink", async (target) => {
+      if (target === commitPath2) {
+        throw Object.assign(new Error("permission denied"), { code: "EPERM" });
+      }
+      return origUnlink(target);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        ledger.submitAnswer({ jobId: jobPerm, providedTokenHash: tok2, body: "must not be archived late", mode: "success" }),
+        { code: "EPERM" },
+      );
+      const after = await ledger.getJob(jobPerm);
+      assert.equal(after.status, "waiting", "job must remain waiting when orphan cleanup fails");
+      assert.equal(after.lateAnswers, 0, "on-time answer must never be counted as late");
+      assert.deepEqual(archiveFiles(stateDir, jobPerm, "late"), [], "on-time answer must never be archived as late");
+    } finally {
+      mock2.mock.restore();
+      syncBuiltinESMExports();
+    }
+
+    // 3. Existing valid .commit.json + .txt is never overwritten by a later writer.
+    const jobWinner = "job_aaaa1111222233334444555566660003";
+    const tok3 = sha256hex("tok-commit-winner");
+    await ledger.createJob({ jobId: jobWinner, target: "research", prompt: "winner sidecar", tokenHash: tok3, deadlineAt: Date.now() + 60_000 });
+    await ledger.settleSubmission(jobWinner, { outcome: "accepted", status: 200 });
+    const winnerCommit = `${JSON.stringify({ jobId: jobWinner, mode: "failure", sha256: sha256hex("winner failure"), bytes: 14, at: Date.now() }, null, 2)}\n`;
+    const commitPath3 = path.join(stateDir, "answers", `${jobWinner}.commit.json`);
+    fs.writeFileSync(commitPath3, winnerCommit, "utf8");
+    fs.writeFileSync(path.join(stateDir, "answers", `${jobWinner}.txt`), "winner failure", "utf8");
+    const loser = await ledger.submitAnswer({ jobId: jobWinner, providedTokenHash: tok3, body: "loser success", mode: "success" });
+    assert.equal(loser.disposition, "late");
+    assert.equal(loser.job.status, "failed");
+    assert.equal(fs.readFileSync(commitPath3, "utf8"), winnerCommit, "winner commit metadata must stay untouched");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("ownerScope isolates jobs and requestIds across different webhook configs sharing a stateDir", async () => {
+  const stateDir = mkStateDir();
+  const ledger = createLedger({ stateDir });
+  await ledger.ensureDirs();
+  try {
+    let posts = 0;
+    const fetchImpl = async () => {
+      posts += 1;
+      return new Response('{"success":true}', { status: 200 });
+    };
+    const cfgA = loadConfig({
+      DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/bot-a",
+      DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-bot-a-secret-01",
+      GROKBOT_BRIDGE_STATE_DIR: stateDir,
+    });
+    const cfgB = loadConfig({
+      DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/bot-b",
+      DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-bot-b-secret-02",
+      GROKBOT_BRIDGE_STATE_DIR: stateDir,
+    });
+    const bridgeA = createBridge({ config: cfgA, ledger, fetchImpl });
+    const bridgeB = createBridge({ config: cfgB, ledger, fetchImpl });
+
+    const args = { requestId: "req-shared-scope-01", target: "research", prompt: "private prompt" };
+    const created = await bridgeA.callTool("delegate", args);
+    assert.equal(created.status, "waiting");
+    assert.equal(posts, 1);
+    assert.equal(created.ownerScope, undefined, "ownerScope must not leak on public job surface");
+
+    // Same owner replays cleanly with zero new POST.
+    const replayA = await bridgeA.callTool("delegate", args);
+    assert.equal(replayA.jobId, created.jobId);
+    assert.equal(replayA.deduplicated, true);
+    assert.equal(posts, 1);
+
+    // Different owner sharing stateDir gets conflict on same requestId (zero new POST, no jobId leak)
+    // and not_found on status/wait/result for Bot A's jobId.
+    await assert.rejects(bridgeB.callTool("delegate", args), { code: "conflict" });
+    assert.equal(posts, 1);
+    for (const tool of ["status", "wait", "result"]) {
+      await assert.rejects(bridgeB.callTool(tool, { jobId: created.jobId }), { code: "not_found" });
+    }
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("mcp-stdio: handles >256 bytes leading whitespace without wedging and caps whitespace preamble at 64 KiB", async () => {
+  const runCase = async (chunks) => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let outText = "";
+    output.on("data", (d) => { outText += d.toString("utf8"); });
+    const stdio = serveStdio({
+      input,
+      output,
+      handleRequest: async (msg) => (msg.method === "ping" ? { pong: true } : undefined),
+    });
+    for (const chunk of chunks) {
+      input.write(chunk);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    input.end();
+    await stdio.done;
+    return outText;
+  };
+
+  const pingBody = JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" });
+  const pingLen = Buffer.byteLength(pingBody, "utf8");
+
+  // >256 bytes of leading spaces before Content-Length frame must still detect 'headers' and succeed.
+  const outHeaders = await runCase([" ".repeat(400), `Content-Length: ${pingLen}\r\n\r\n${pingBody}`]);
+  assert.match(outHeaders, /^Content-Length: \d+\r\n\r\n/);
+  assert.ok(outHeaders.includes('"pong":true'));
+
+  // >256 bytes of leading newlines/spaces before JSON line must still detect 'lines' and succeed.
+  const outLines = await runCase([" \r\n\t".repeat(150), `${pingBody}\n`]);
+  assert.ok(outLines.includes('"pong":true'));
+
+  // >64 KiB of whitespace without any message must emit -32600 invalid request instead of growing unbounded.
+  const outFlood = await runCase([" ".repeat(40 * 1024), " ".repeat(40 * 1024)]);
+  assert.ok(outFlood.includes("-32600"), `expected -32600 error on oversized preamble, got: ${outFlood}`);
+});
+
+test("postWebhook verifies HTTP 200 JSON {success:true} contract and redacts unexpected 2xx bodies", async () => {
+  const { postWebhook } = await import("../lib/http.js");
+  const secretKey = "prod-key-2xx-contract-01";
+  const url = "https://hooks.example.com/automations/webhook/test";
+
+  const ok = await postWebhook({
+    url,
+    key: secretKey,
+    payload: { ping: 1 },
+    fetchImpl: async () => new Response('{"success":true}', { status: 200 }),
+  });
+  assert.equal(ok.outcome, "accepted");
+
+  const rejected = await postWebhook({
+    url,
+    key: secretKey,
+    payload: { ping: 1 },
+    fetchImpl: async () => new Response(`{"success":false,"detail":"echo ${secretKey}"}`, { status: 200 }),
+  });
+  assert.equal(rejected.outcome, "rejected");
+  assert.ok(!rejected.preview.includes(secretKey), "rejected 200 preview must be redacted");
+
+  for (const [status, body] of [
+    [200, "<html>login page</html>"],
+    [200, '{"ok":true}'],
+    [202, "accepted without body"],
+    [204, null],
+  ]) {
+    const res = await postWebhook({
+      url,
+      key: secretKey,
+      payload: { ping: 1 },
+      fetchImpl: async () => new Response(body, { status }),
+    });
+    assert.equal(res.outcome, "uncertain", `HTTP ${status} (${body}) must resolve to uncertain, not accepted`);
   }
 });

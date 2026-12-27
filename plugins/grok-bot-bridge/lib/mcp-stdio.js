@@ -3,6 +3,7 @@
 // this module never touches. Supports both Content-Length framed messages and
 // newline-delimited JSON; the framing of the first valid message wins.
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+const MAX_PREAMBLE_BYTES = 64 * 1024
 
 function isRequestLike(message) {
   return message !== null
@@ -22,6 +23,7 @@ function jsonRpcResult(id, result) {
 export function serveStdio({ handleRequest, onParseError = () => {}, input = process.stdin, output = process.stdout }) {
   let buffer = Buffer.alloc(0)
   let framing = null // 'headers' | 'lines', locked by the first valid message
+  let preambleBytes = 0
   let closed = false
   let stdinEnded = false
   let skipBytes = 0
@@ -165,15 +167,36 @@ export function serveStdio({ handleRequest, onParseError = () => {}, input = pro
     return line
   }
 
-  // Framing detection, locked by the first message: bare JSON starts with
-  // '{' or '[' → newline mode; Content-Length / Content-Type header → framed
-  // mode. Wait for ':' or '\n' while the leading bytes are still a prefix of a
-  // header name (including the exact 14-byte 'Content-Length' boundary and any
-  // horizontal whitespace before ':').
+  // Framing detection, locked by the first message: strip leading ASCII
+  // whitespace directly from `buffer` (bounded by MAX_PREAMBLE_BYTES so
+  // whitespace-only input can never wedge detection or grow memory unbounded),
+  // then inspect: '{'/'[' → newline mode; Content-Length/Content-Type header →
+  // framed mode. Wait for ':' or '\n' while the leading bytes are still a
+  // prefix of a header name (including the exact 14-byte 'Content-Length'
+  // boundary and any horizontal whitespace before ':').
   function detectFraming() {
     if (framing !== null) return
-    const peek = buffer.subarray(0, 256).toString('utf8').replace(/^\s+/, '')
-    if (peek === '') return
+    let start = 0
+    while (start < buffer.length) {
+      const byte = buffer[start]
+      if (byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d) {
+        start += 1
+      } else {
+        break
+      }
+    }
+    if (start > 0) {
+      preambleBytes += start
+      buffer = buffer.subarray(start)
+      if (preambleBytes > MAX_PREAMBLE_BYTES) {
+        preambleBytes = 0
+        buffer = Buffer.alloc(0)
+        writeMessage(jsonRpcError(null, -32600, 'invalid request'))
+        return
+      }
+    }
+    if (buffer.length === 0) return
+    const peek = buffer.subarray(0, 256).toString('utf8')
     if (peek.startsWith('{') || peek.startsWith('[')) {
       framing = 'lines'
       return

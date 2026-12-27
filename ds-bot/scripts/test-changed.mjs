@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { tokenizer } from 'acorn'
+import { parse, tokenizer } from 'acorn'
 import { discoverTopLevelTests } from './run-tests-shard.mjs'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -346,7 +346,7 @@ function alwaysFullReason(repoPath) {
   if (/(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|\.npmrc)$/u.test(path)) return `package manifest or lockfile changed: ${path}`
   if (path.startsWith('ds-bot/dev/harness/')) return `test harness changed: ${path}`
   if (path === 'ds-bot/test/harness-resolve.mjs') return `test harness loader changed: ${path}`
-  if (path === 'ds-bot/scripts/run-tests-shard.mjs' || path === 'ds-bot/scripts/test-changed.mjs') return `test runner changed: ${path}`
+  if (path === 'scripts/run-node-tests.mjs' || path === 'ds-bot/scripts/run-tests-shard.mjs' || path === 'ds-bot/scripts/test-changed.mjs') return `test runner changed: ${path}`
   if (path.startsWith('ds-bot/scripts/build-')) return `build infrastructure changed: ${path}`
   if (path.startsWith('ds-bot/test/') && !/^ds-bot\/test\/[^/]+\.test\.js$/u.test(path)) return `test support file changed: ${path}`
   if (path.startsWith('ds-bot/dev/') && !path.startsWith('ds-bot/dev/harness/')) return `test development tooling changed: ${path}`
@@ -354,7 +354,10 @@ function alwaysFullReason(repoPath) {
 }
 
 function isRelevantSource(pluginRelPath) {
-  return pluginRelPath.startsWith('src/') || pluginRelPath.startsWith('scripts/') || (!pluginRelPath.includes('/') && pluginRelPath.endsWith('.js'))
+  return pluginRelPath.startsWith('src/')
+    || pluginRelPath.startsWith('scripts/')
+    || pluginRelPath.startsWith('bin/')
+    || (!pluginRelPath.includes('/') && CODE_EXTENSIONS.some((ext) => pluginRelPath.endsWith(ext)))
 }
 
 export function stripComments(source) {
@@ -407,8 +410,15 @@ function stripCommentsFallback(source) {
 
 function hasNonLiteralDynamicImport(pluginRoot, pluginRelPath) {
   try {
-    const source = stripComments(readFileSync(join(pluginRoot, pluginRelPath), 'utf8'))
-    return /\bimport\s*\((?!\s*['"])/u.test(source)
+    const raw = readFileSync(join(pluginRoot, pluginRelPath), 'utf8')
+    try {
+      // Use AST parse (not lexer-only tokenizer) so JSX/TS files always throw and
+      // never risk treating `</div>...</div>` as a RegExp literal that hides `import(expr)`.
+      parse(raw, { ecmaVersion: 'latest', sourceType: 'module' })
+      return /\bimport\s*\((?!\s*['"])/u.test(stripComments(raw))
+    } catch {
+      return /\bimport\s*\((?!\s*['"])/u.test(raw)
+    }
   } catch {
     return false
   }

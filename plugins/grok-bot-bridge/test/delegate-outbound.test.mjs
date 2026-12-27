@@ -157,7 +157,7 @@ test("connection refused: fast failure, job unknown, exactly one attempt", async
   }
 });
 
-test("slow endpoint: submit verdict times out into unknown and nothing is resent", async () => {
+test("slow endpoint: submit verdict times out into unknown and nothing is resent", { timeout: 45000 }, async () => {
   fake.state.mode = "slow";
   const before = fake.count();
   // WEBHOOK_TIMEOUT_MS is 20s; grant the tool call 30s. This is the slowest
@@ -167,7 +167,7 @@ test("slow endpoint: submit verdict times out into unknown and nothing is resent
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(fake.count() - before, 1, "no resend after a timeout");
   fake.state.mode = "ok";
-}, { timeout: 45000 });
+});
 
 test("redirect (302) is treated as a definitive rejection: job failed, never followed, exactly one POST", async () => {
   fake.state.mode = "redirect";

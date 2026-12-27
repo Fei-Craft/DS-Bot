@@ -490,13 +490,14 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
 
   // Create the initial record. MUST be called before the webhook POST so a
   // crash mid-submit still leaves evidence of exactly one submission attempt.
-  async function createJob({ jobId, target, prompt, tokenHash, deadlineAt, createdBy, requestId }) {
+  async function createJob({ jobId, target, prompt, tokenHash, deadlineAt, createdBy, requestId, ownerScope }) {
     assertJobId(jobId)
     const now = Date.now()
     const job = {
       version: 1,
       jobId,
       requestId: typeof requestId === 'string' ? requestId : undefined,
+      ownerScope: typeof ownerScope === 'string' && ownerScope.length > 0 ? ownerScope : undefined,
       target,
       promptPreview: redact(String(prompt ?? '')).slice(0, PROMPT_PREVIEW_CHARS),
       replyTokenHash: tokenHash,
@@ -616,7 +617,7 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         pushEvent(job, 'submit_accepted', { httpStatus: outcome.status })
       } else if (outcome.outcome === 'rejected') {
         job.status = 'failed'
-        job.error = redact(`submission rejected with HTTP ${outcome.status}`).slice(0, 200)
+        job.error = redact(outcome.error ?? `submission rejected with HTTP ${outcome.status}`).slice(0, 200)
         if (outcome.preview) job.errorDetail = redact(outcome.preview).slice(0, BODY_PREVIEW_CHARS)
         job.finishedAt = Date.now()
         pushEvent(job, 'submit_rejected', { httpStatus: outcome.status })
@@ -754,11 +755,14 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         await writeJob(job, { lock, expectedRevision })
         if (job.invalidAttempts <= ARCHIVE_KEEP_PER_JOB) {
           lock.assertHeld()
+          // Omit body text on invalid-token attempts so a misformatted routine
+          // output that accidentally placed the real replyToken in the body can
+          // never be persisted in plaintext on disk.
           await archiveJson(`${jobId}-invalid-${job.invalidAttempts}`, {
             at: Date.now(),
             mode: mode ?? 'success',
-            bodyPreview: redact(body).slice(0, BODY_PREVIEW_CHARS),
             bytes,
+            sha256: sha256hex(body),
           })
         }
         return { disposition: 'invalid', job }
@@ -831,9 +835,21 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
       if (!commitCreated && !existsSync(answerPath(jobId))) {
         // Orphaned sidecar from a writer that crashed before creating the answer body:
         // safe to retire under the verified lock because no answer references it yet.
-        try { await unlink(answerCommitPath(jobId)) } catch { /* raced with another writer */ }
+        try {
+          await retryTransientFs(async () => {
+            lock.assertHeld()
+            if (existsSync(answerPath(jobId))) return
+            await unlink(answerCommitPath(jobId))
+          })
+        } catch (error) {
+          if (error?.code !== 'ENOENT' && !existsSync(answerPath(jobId))) {
+            throw error
+          }
+        }
         lock.assertHeld()
-        commitCreated = await writeTextExclusive(answerCommitPath(jobId), commitBody)
+        if (!existsSync(answerPath(jobId))) {
+          commitCreated = await writeTextExclusive(answerCommitPath(jobId), commitBody)
+        }
       }
       lock.assertHeld()
       const answerCreated = commitCreated ? await writeTextExclusive(answerPath(jobId), body) : false
@@ -842,6 +858,16 @@ export function createLedger({ stateDir, redact: redactFn, lockOptions = {} }) {
         if (canonical && !canonical.corrupt && ANSWERABLE_STATUSES.has(canonical.status)) {
           const reconciled = await reconcileAnswerRetry(canonical, canonical.revision ?? 0)
           if (reconciled !== null) return reconciled
+          // The job is still answerable and no answer file was committed on disk;
+          // failing to publish the sidecar/body is a filesystem error (exit 6),
+          // never a terminal "late" answer (exit 5).
+          lock.assertHeld()
+          const error = new Error('could not publish answer commit metadata for active job')
+          error.code = 'commit_publish_failed'
+          throw error
+        }
+        if (canonical?.corrupt) {
+          return { disposition: 'corrupt', job: canonical }
         }
         if (canonical && !canonical.corrupt) {
           const canonicalRev = canonical.revision ?? 0

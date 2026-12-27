@@ -41,9 +41,11 @@ const deleteFromSetMap = (map, key, value) => {
   set.delete(value)
   if (set.size === 0) map.delete(key)
 }
-const contentText = (content) => (Array.isArray(content) ? content : [])
-  .map(block => (typeof block?.text === 'string' ? block.text : ''))
-  .join('\n')
+const contentText = (content) => typeof content === 'string'
+  ? content
+  : (Array.isArray(content) ? content : [])
+    .map(block => (typeof block?.text === 'string' ? block.text : ''))
+    .join('\n')
 
 const truncateBytes = (text, maxBytes) => {
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') <= maxBytes) return { text: text ?? '', truncated: false }
@@ -820,6 +822,68 @@ export function install(rt) {
     if ((agent?.inbox?.nextStep ?? []).some(message => message?.source?.kind === 'user')) scheduleCut(id)
   })
 
+  const handleJobToolEvent = (track, event) => {
+    switch (event.type) {
+      case 'tool/call':
+      case 'tool/ptc-dispatch-start': {
+        if (event.data?.name === 'job_kill' || event.data?.name === 'job_output') {
+          try {
+            const rawArgs = event.data.arguments
+            const parsed = typeof rawArgs === 'string'
+              ? JSON.parse(rawArgs || '{}')
+              : (rawArgs !== null && typeof rawArgs === 'object' ? rawArgs : {})
+            const jobId = parsed?.job_id
+            if (jobId === undefined) break
+            const tracked = track.detachedJobs.has(jobId) || [...track.jobsByCall.values()].includes(jobId)
+            if (tracked) {
+              const callId = event.type === 'tool/ptc-dispatch-start'
+                ? (event.data.subCallId ?? event.data.callId)
+                : event.data.callId
+              if (event.data.name === 'job_kill') {
+                if (callId === undefined) track.killedJobs.add(jobId)
+                else {
+                  track.jobToolCalls.set(callId, { name: 'job_kill', jobId })
+                  addToSetMap(track.activeKills, jobId, callId)
+                }
+              } else if (track.detachedJobs.has(jobId) && (parsed.wait === true || track.settledJobs.has(jobId))) {
+                if (callId === undefined) track.readJobs.add(jobId)
+                else {
+                  track.jobToolCalls.set(callId, { name: 'job_output', jobId })
+                  addToSetMap(track.activeWaitReads, jobId, callId)
+                }
+              }
+            }
+          } catch { /* unparseable args carry no job target */ }
+        }
+        break
+      }
+      case 'tool/result':
+      case 'tool/ptc-dispatch': {
+        if (event.type === 'tool/result' && (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace')) break
+        const isPtc = event.type === 'tool/ptc-dispatch'
+        const callId = isPtc ? (event.data?.subCallId ?? event.data?.callId) : event.data?.message?.toolCallId
+        const call = callId !== undefined ? track.jobToolCalls.get(callId) : undefined
+        if (call === undefined) break
+        track.jobToolCalls.delete(callId)
+        const failed = isPtc
+          ? (event.data?.isError === true || event.data?.ok === false || event.data?.error !== undefined)
+          : (event.data?.message?.isError === true || event.data?.error !== undefined)
+        if (call.name === 'job_kill') {
+          deleteFromSetMap(track.activeKills, call.jobId, callId)
+          const stillTracked = track.detachedJobs.has(call.jobId) || [...track.jobsByCall.values()].includes(call.jobId)
+          if (!failed && stillTracked) track.killedJobs.add(call.jobId)
+        } else if (call.name === 'job_output') {
+          deleteFromSetMap(track.activeWaitReads, call.jobId, callId)
+          const content = isPtc ? (event.data?.content ?? event.data?.result ?? event.data?.output) : event.data?.message?.content
+          if (!failed && TERMINAL_JOB_STATUS.test(contentText(content))) {
+            track.readJobs.add(call.jobId)
+          }
+        }
+        break
+      }
+    }
+  }
+
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined || !cuttableOf(id)) return
@@ -860,51 +924,12 @@ export function install(rt) {
           }
         }
         break
-      case 'tool/call': {
-        if (event.data?.name === 'job_kill' || event.data?.name === 'job_output') {
-          try {
-            const parsed = JSON.parse(event.data.arguments ?? '{}')
-            const jobId = parsed.job_id
-            if (jobId === undefined) break
-            const tracked = track.detachedJobs.has(jobId) || [...track.jobsByCall.values()].includes(jobId)
-            if (tracked) {
-              const callId = event.data.callId
-              if (event.data.name === 'job_kill') {
-                if (callId === undefined) track.killedJobs.add(jobId)
-                else {
-                  track.jobToolCalls.set(callId, { name: 'job_kill', jobId })
-                  addToSetMap(track.activeKills, jobId, callId)
-                }
-              } else if (track.detachedJobs.has(jobId) && (parsed.wait === true || track.settledJobs.has(jobId))) {
-                if (callId === undefined) track.readJobs.add(jobId)
-                else {
-                  track.jobToolCalls.set(callId, { name: 'job_output', jobId })
-                  addToSetMap(track.activeWaitReads, jobId, callId)
-                }
-              }
-            }
-          } catch { /* unparseable args carry no job target */ }
-        }
+      case 'tool/call':
+      case 'tool/ptc-dispatch-start':
+      case 'tool/result':
+      case 'tool/ptc-dispatch':
+        handleJobToolEvent(track, event)
         break
-      }
-      case 'tool/result': {
-        const callId = event.data?.message?.toolCallId
-        const call = callId !== undefined ? track.jobToolCalls.get(callId) : undefined
-        if (call === undefined) break
-        track.jobToolCalls.delete(callId)
-        const failed = event.data?.message?.isError === true || event.data?.error !== undefined
-        if (call.name === 'job_kill') {
-          deleteFromSetMap(track.activeKills, call.jobId, callId)
-          const stillTracked = track.detachedJobs.has(call.jobId) || [...track.jobsByCall.values()].includes(call.jobId)
-          if (!failed && stillTracked) track.killedJobs.add(call.jobId)
-        } else if (call.name === 'job_output') {
-          deleteFromSetMap(track.activeWaitReads, call.jobId, callId)
-          if (!failed && TERMINAL_JOB_STATUS.test(contentText(event.data?.message?.content))) {
-            track.readJobs.add(call.jobId)
-          }
-        }
-        break
-      }
       case 'agent/inbox/spliced':
         if (isUserSteer(event)) {
           const ownerBotId = rt.chatOwners.get(id)
@@ -918,5 +943,15 @@ export function install(rt) {
         }
         break
     }
+  })
+
+  // Observe non-persisted in-process PTC dispatches from background `run_code` scripts
+  // whose originating turn/step already closed so `job_kill`/`job_output` stay tracked.
+  ctx.on('ds-bot/ptc-dispatch', (payload) => {
+    const id = payload?.sessionId
+    if (typeof id !== 'string' || id === '' || !cuttableOf(id)) return
+    if (payload.type !== 'tool/ptc-dispatch-start' && payload.type !== 'tool/ptc-dispatch') return
+    if (!payload.data || typeof payload.data !== 'object') return
+    handleJobToolEvent(stateOf(id), { type: payload.type, data: payload.data })
   })
 }

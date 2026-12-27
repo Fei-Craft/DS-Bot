@@ -83,7 +83,7 @@ const SAMPLE_TOOLS = [
     },
   },
   {
-    name: 'message_bot',
+    name: 'delegate_work',
     description: 'Send a message to another Bot.',
     parameters: {
       type: 'object',
@@ -145,7 +145,7 @@ const SAMPLE_TOOLS = [
 ]
 
 describe('code-mode parser.js', () => {
-  test('parses leading @script and @input directives with accurate lineOffset and statementAt', () => {
+  test('parses leading @script and @input directives and keeps line numbers', () => {
     const raw = [
       '',
       '// @script: {"startInBackground": true}',
@@ -162,11 +162,10 @@ describe('code-mode parser.js', () => {
     const parsed = parseScriptCall(raw)
     assert.deepEqual(parsed.control, { startInBackground: true })
     assert.deepEqual(parsed.inputs, { patch: '*** Begin Patch\n*** End Patch' })
-    assert.equal(parsed.lineOffset, 8)
     assert.deepEqual(parsed.interleavedInputs, [])
-    assert.equal(parsed.code, 'const res = await tools.apply_patch(inputs.patch)\nreturn res')
-    assert.equal(parsed.statementAt(1), 'const res = await tools.apply_patch(inputs.patch)')
-    assert.equal(parsed.statementAt(2), 'return res')
+    assert.equal(parsed.code, `${'\n'.repeat(8)}const res = await tools.apply_patch(inputs.patch)\nreturn res`)
+    assert.equal(parsed.statementAt(9), 'const res = await tools.apply_patch(inputs.patch)')
+    assert.equal(parsed.statementAt(10), 'return res')
     assert.equal(parsed.statementAt(0), undefined)
     assert.equal(parsed.statementAt(99), undefined)
   })
@@ -183,7 +182,6 @@ describe('code-mode parser.js', () => {
     ].join('\n')
 
     const parsed = parseScriptCall(raw)
-    assert.equal(parsed.lineOffset, 0)
     assert.deepEqual(parsed.interleavedInputs, ['body'])
     assert.deepEqual(parsed.inputs, { body: 'line one\nline two' })
 
@@ -198,6 +196,19 @@ describe('code-mode parser.js', () => {
     assert.equal(codeLines[6], 'return { a, b }')
     assert.equal(parsed.statementAt(6), 'const b = inputs.body')
     assert.equal(parsed.statementAt(7), 'return { a, b }')
+  })
+
+  test('leaves directives alone inside a template string or a block comment', () => {
+    for (const [open, close] of [['const doc: string = `', '`'], ['const n = `${1}`\n/*', '*/']]) {
+      for (const line of ["// @input: body <<'EOF'", '// @options: {"timeout_ms": 5}', '// @script: {"startInBackground": true}']) {
+        const raw = `${open}\n${line}\nhello\nEOF\n${close}\nreturn 1`
+        const parsed = parseScriptCall(raw)
+        assert.equal(parsed.code, raw)
+        assert.deepEqual(parsed.inputs, {})
+      }
+    }
+    const after = parseScriptCall("const doc = `a\n${1}\nb`\n// @input: body <<'EOF'\nhello\nEOF\nreturn inputs.body")
+    assert.deepEqual(after.inputs, { body: 'hello' })
   })
 
   test('does not treat @input inside a string expression as an interleaved directive', () => {
@@ -361,7 +372,7 @@ describe('code-mode parser.js', () => {
 describe('code-mode sdk-gen.js', () => {
   test('classifies program tools and direct tools accurately across all modes', () => {
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('ask_user'))
-    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('message_bot'))
+    assert.ok(TOP_LEVEL_ONLY_TOOLS.has('delegate_work'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('browser_handoff'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('browser_exec'))
     assert.ok(TOP_LEVEL_ONLY_TOOLS.has('mail_send'))
@@ -374,6 +385,7 @@ describe('code-mode sdk-gen.js', () => {
 
     // off mode
     assert.equal(isProgramTool('read', 'off'), false)
+    for (const mode of ['code-only', 'script', 'hybrid', 'layered']) assert.equal(isProgramTool('tool_search', mode), false, mode)
     assert.equal(isDirectTool('read', 'off'), true)
     assert.equal(isDirectTool('mcp__github__list_issues', 'off'), true)
 
@@ -398,7 +410,7 @@ describe('code-mode sdk-gen.js', () => {
 
     // script mode: only TOP_LEVEL_ONLY_TOOLS + run_code/wait_for_script are direct
     assert.equal(isDirectTool('ask_user', 'script'), true)
-    assert.equal(isDirectTool('message_bot', 'script'), true)
+    assert.equal(isDirectTool('delegate_work', 'script'), true)
     assert.equal(isDirectTool('run_code', 'script'), true)
     assert.equal(isDirectTool('wait_for_script', 'script'), true)
     assert.equal(isDirectTool('read', 'script'), false)
@@ -624,7 +636,7 @@ describe('code-mode preflight.js', () => {
   test('flags unknown bindings, top-level-only tools, and unloaded feature packs', () => {
     const code = [
       'await tools.ask_user({ question: "Proceed?" })',
-      'await tools.message_bot({ to: "helper", text: "hi" })',
+      'await tools.delegate_work({ bot: "helper", task: "hi" })',
       'await tools.mcp.slack.post_message({ channel: "#dev" })',
       'await tools.office_export({ path: "a.docx" })',
       'await tools.nonexistent({ x: 1 })',
@@ -642,7 +654,7 @@ describe('code-mode preflight.js', () => {
     assert.equal(res.ok, false)
     assert.equal(res.diagnostics.length, 5)
     assert.match(res.diagnostics[0].message, /tools\.ask_user is a top-level tool; call ask_user directly outside run_code\./)
-    assert.match(res.diagnostics[1].message, /tools\.message_bot is a top-level tool; call message_bot directly outside run_code\./)
+    assert.match(res.diagnostics[1].message, /tools\.delegate_work is a top-level tool; call delegate_work directly outside run_code\./)
     assert.match(res.diagnostics[2].message, /unloaded feature pack "slack"; call use_pack\(\{ name: "slack" \}\) first\./)
     assert.match(res.diagnostics[3].message, /unloaded feature pack "office-pro"; call use_pack\(\{ name: "office-pro" \}\) first\./)
     assert.match(res.diagnostics[4].message, /Unknown tool binding tools\.nonexistent\./)

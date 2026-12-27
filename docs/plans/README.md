@@ -31,6 +31,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [Bot 主动工作](2026-12-22-bot-initiative.md) | 两层主动：工作时推到交付（工作约定与 `come_back`）；对交给它负责的一件事，自己找活、做完、交付，再找下一件 |
 | [Bot 异步工作](2026-11-16-async-work.md) | 慢 Shell 自动转后台 job、前台忙收新消息转后台、`task_*` 后台任务工具与顶栏灵动岛 |
 | [消息与异步协作底座](2026-11-25-message-coordination.md) | 本机 SQLite 协调真相库（`coordination.sqlite`）、逻辑地址投递、原子终态与报告义务、统一冷历史核实与不打断工作更正（英文） |
 | [事件驱动 Watch 引擎与看门狗](2026-12-11-events-watch-engine.md) | 统一持久 Watch 引擎、零模型开销外部探针、群任务板 `task_change` 协同、回合/委派卡死看门狗、信任边界与崩溃恢复契约 |
@@ -75,7 +76,8 @@
 | [电脑操控](2026-11-04-computer-use.md) | 按 Bot 四档权限、应用授权与禁碰清单、应用/前台租约与顶部指示条 |
 | [连接器](2026-11-04-connectors.md) | 通用连接器引擎、OAuth 浏览器登录、自定义 MCP 服务器与邮箱集成 |
 | [内置 X 连接器](2026-12-09-x-connector.md) | 基于 Grok CLI 与 X Platform API 的内置 X 连接器接入与凭据边界（英文） |
-| [代码模式 v2（独立脚本沙箱）](2026-12-09-code-mode-v2.md) | 独立脚本沙箱 Worker、工具桥接与执行编排 |
+| [代码模式 v2（独立脚本沙箱）](2026-12-09-code-mode-v2.md) | 独立脚本沙箱 Worker、工具桥接与执行编排（默认模式与分层策略见 v3） |
+| [代码模式 v3（分层并发融合架构）](2026-12-21-code-mode-v3.md) | 默认 `layered` 模式、真实三层工具面、前缀缓存锁、按需发现、TS 擦除、持久化 `store`/`load`、预算自适应四步结构化输出漏斗与可复现基准 |
 | [代码模式检查脚本定时任务](2026-12-09-code-mode-schedules.md) | 结合代码模式沙箱的低成本定时检查脚本调度（英文） |
 | [ChatGPT 套餐登录](2026-11-22-chatgpt-sign-in.md) | 桌面端 OAuth 登录 ChatGPT 套餐并经系统安全存储持久化（英文） |
 | [xAI 套餐 OAuth 登录（`xai-plan`）](2026-12-09-xai-subscription.md) | SpaceXSI / xAI 套餐 OAuth 接入、本机回调中继与 `0600` 凭据存储（英文） |

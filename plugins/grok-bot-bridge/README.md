@@ -122,7 +122,9 @@ on-disk copy is always the full, untruncated body.
 Set `GROKBOT_BRIDGE_STATE_DIR` to a private directory dedicated to this Bot
 and its routine. Never share a state directory across Bots or webhook
 credentials: the directory is the ownership boundary for every job and
-answer. The MCP tools require this setting. Relative paths are resolved from
+answer (as defense-in-depth, each job and idempotency record also binds a
+SHA-256 scope hash of its webhook identity so mismatched callers receive
+`conflict` / `not_found`). The MCP tools require this setting. Relative paths are resolved from
 the MCP server's working directory; provide the same absolute path to the
 routine setup command. Use a filesystem that supports hard links for atomic
 publication. Layout:
@@ -181,7 +183,8 @@ file afterward; it never interpolates the answer into shell source.
 Outbound: one `POST` to the routine webhook URL with
 `Authorization: Bearer <key>` and a JSON body carrying
 `jobId`, `target`, `prompt`, `replyToken`, `deadlineAt`, `reply`.
-2xx → `waiting`; 3xx/4xx → `failed` (rejected); 5xx/429/network/timeout →
+HTTP 200 with JSON `{"success":true}` → `waiting`; 3xx/4xx or HTTP 200
+`{"success":false}` → `failed` (rejected); other 2xx/5xx/429/network/timeout →
 `unknown`. The POST happens exactly once per job. There is no inbound network
 listener: answers come back only through the local answer CLI, executed by the
 routine on this machine with the one-time token from its trigger payload.

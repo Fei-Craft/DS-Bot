@@ -1,7 +1,7 @@
 // Tool surface of the bridge: delegate, status, wait, result — nothing else.
 // There is deliberately no run/cancel and no shell capability: this bridge can
 // submit work and collect answers, it cannot execute anything by itself.
-import { randomBytes } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { redact } from './config.js'
 import { sha256hex, isValidJobId, isValidRequestId, contentDigestOf, MAX_ANSWER_BYTES } from './ledger.js'
 import { buildDelegatePayload } from './template.js'
@@ -124,7 +124,38 @@ function sleepWithSignal(ms, signal) {
   })
 }
 
+// Hash the configured webhook identity so jobs and idempotency records stay
+// scoped to their owning Bot/credential even if two instances mistakenly point
+// at the same state directory. Raw credentials are never written to disk.
+function ownerScopeOf(config) {
+  if (!config?.webhookUrl || !config?.webhookKey) return null
+  let endpoint
+  if (config.testHarness) {
+    // Ephemeral loopback ports can change across test-harness restarts; bind
+    // scope to scheme + hostname + path + query + fake key.
+    const url = config.webhookUrl instanceof URL ? config.webhookUrl : new URL(String(config.webhookUrl))
+    endpoint = `test\0${url.protocol}//${url.hostname}${url.pathname}${url.search}`
+  } else {
+    endpoint = `prod\0${String(config.webhookUrl)}`
+  }
+  return sha256hex(`${endpoint}\0${config.webhookKey}`)
+}
+
+function isOwnedByCaller(recordOwnerScope, callerOwnerScope) {
+  if (typeof recordOwnerScope !== 'string' || recordOwnerScope === '') {
+    // Legacy or direct-ledger record without an ownerScope stays readable so
+    // upgrading an existing per-Bot stateDir does not orphan in-flight jobs;
+    // every job/request created via delegate() binds an explicit ownerScope.
+    return true
+  }
+  if (typeof callerOwnerScope !== 'string' || callerOwnerScope.length !== recordOwnerScope.length) {
+    return false
+  }
+  return timingSafeEqual(Buffer.from(recordOwnerScope, 'utf8'), Buffer.from(callerOwnerScope, 'utf8'))
+}
+
 export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
+  const callerOwnerScope = ownerScopeOf(config)
   function answerInstructions(jobId) {
     const stateDirArg = config.stateDir ? ` --state-dir ${quoteForShell(config.stateDir)}` : ''
     return {
@@ -176,6 +207,9 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
       if (record.corrupt === true) {
         throw toolError('ledger_corrupt', `idempotency record for requestId "${requestId}" is unreadable — refusing to resubmit`)
       }
+      if (!isOwnedByCaller(record.ownerScope, callerOwnerScope)) {
+        throw toolError('conflict', `requestId "${requestId}" is already reserved by another configuration in this state directory — isolate GROKBOT_BRIDGE_STATE_DIR per Bot`)
+      }
       if (record.contentDigest !== digest) {
         throw toolError('conflict', `requestId "${requestId}" was already used with different content — pick a fresh requestId for a new delegation`)
       }
@@ -184,6 +218,9 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
       // could duplicate the run; the ambiguity is exactly what unknown is for.
       const job = record.jobId ? await ledger.getJob(record.jobId) : null
       if (job !== null) {
+        if (!job.corrupt && !isOwnedByCaller(job.ownerScope, callerOwnerScope)) {
+          throw toolError('conflict', `requestId "${requestId}" is already reserved by another configuration in this state directory — isolate GROKBOT_BRIDGE_STATE_DIR per Bot`)
+        }
         return {
           response: {
             ...ledger.publicJob(job),
@@ -220,12 +257,18 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
       //      a worst-case lock race only one winner enters postWebhook();
       //   3. the filesystem mutex is never held across a 20s network call, so a
       //      crash mid-POST leaves no stale lock behind.
-      await ledger.createJob({ jobId, target, prompt, tokenHash, deadlineAt, requestId })
+      await ledger.createJob({ jobId, target, prompt, tokenHash, deadlineAt, requestId, ownerScope: callerOwnerScope })
       if (signal?.aborted) {
         await ledger.discardUnpublishedJob?.(jobId).catch(() => {})
         throw toolError('cancelled', 'delegation cancelled before submission')
       }
-      const saved = await saveRecord({ requestId, contentDigest: digest, jobId, createdAt: Date.now() })
+      const saved = await saveRecord({
+        requestId,
+        contentDigest: digest,
+        jobId,
+        ownerScope: callerOwnerScope,
+        createdAt: Date.now(),
+      })
       if (saved && saved.created === false) {
         await ledger.discardUnpublishedJob?.(jobId).catch(() => {})
         if (saved.existing !== null) return resolveExisting(saved.existing)
@@ -283,11 +326,19 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
     }
   }
 
+  async function readOwnedJob(jobId) {
+    const job = await ledger.getJob(jobId)
+    if (job === null) throw toolError('not_found', `no job ${jobId}`)
+    if (!job.corrupt && !isOwnedByCaller(job.ownerScope, callerOwnerScope)) {
+      throw toolError('not_found', `no job ${jobId}`)
+    }
+    return job
+  }
+
   async function status(args) {
     const jobId = args?.jobId
     if (!isValidJobId(jobId)) throw toolError('invalid_args', 'jobId must look like job_<32 hex chars>')
-    const job = await ledger.getJob(jobId)
-    if (job === null) throw toolError('not_found', `no job ${jobId}`)
+    const job = await readOwnedJob(jobId)
     return { ...ledger.publicJob(job), generatedAt: Date.now() }
   }
 
@@ -299,16 +350,14 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
     const started = Date.now()
     const until = started + budget
     const isPending = (j) => !j.corrupt && (j.status === 'submitted' || j.status === 'waiting' || j.status === 'unknown')
-    let job = await ledger.getJob(jobId)
-    if (job === null) throw toolError('not_found', `no job ${jobId}`)
+    let job = await readOwnedJob(jobId)
     if (signal?.aborted) throw toolError('cancelled', 'wait cancelled')
     while (isPending(job) && Date.now() < until) {
       const remaining = until - Date.now()
       if (remaining <= 0) break
       await sleepWithSignal(Math.min(POLL_MS, remaining), signal)
       if (signal?.aborted) throw toolError('cancelled', 'wait cancelled')
-      job = await ledger.getJob(jobId)
-      if (job === null) throw toolError('not_found', `no job ${jobId}`)
+      job = await readOwnedJob(jobId)
     }
     const terminal = !job.corrupt && !isPending(job)
     return {
@@ -323,8 +372,7 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
   async function result(args) {
     const jobId = args?.jobId
     if (!isValidJobId(jobId)) throw toolError('invalid_args', 'jobId must look like job_<32 hex chars>')
-    const job = await ledger.getJob(jobId)
-    if (job === null) throw toolError('not_found', `no job ${jobId}`)
+    const job = await readOwnedJob(jobId)
     const out = {
       ...ledger.publicJob(job),
       untrusted: true,

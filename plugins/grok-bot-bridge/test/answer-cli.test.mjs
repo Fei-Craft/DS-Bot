@@ -250,7 +250,7 @@ test("--failure settles the job as failed, terminal and unoverwriteable", async 
   assert.equal(result.content, "could not do it: reason");
 });
 
-test("archive bounded retention: forgery flood writes at most 50 invalid specimens", async () => {
+test("archive bounded retention: forgery flood writes at most 50 invalid specimens", { timeout: 60000 }, async () => {
   const { jobId } = await freshJob();
   const attempts = 55;
   for (let i = 0; i < attempts; i++) {
@@ -261,9 +261,9 @@ test("archive bounded retention: forgery flood writes at most 50 invalid specime
   assert.ok(files.length <= 50, `archive must be bounded, got ${files.length} files`);
   const job = readJobFile(stateDir, jobId);
   assert.equal(job.invalidAttempts, attempts, "every attempt is still counted even when files stop growing");
-}, { timeout: 60000 });
+});
 
-test("concurrent cross-job answers: no crossing, each job gets exactly its own body", async () => {
+test("concurrent cross-job answers: no crossing, each job gets exactly its own body", { timeout: 30000 }, async () => {
   const jobs = [];
   for (let i = 0; i < 5; i++) jobs.push(await freshJob(`task ${i}`));
   const results = await Promise.all(
@@ -274,7 +274,7 @@ test("concurrent cross-job answers: no crossing, each job gets exactly its own b
     const onDisk = fs.readFileSync(path.join(stateDir, "answers", `${jobs[i].jobId}.txt`), "utf8");
     assert.equal(onDisk, `answer-for-job-${i}`);
   }
-}, { timeout: 30000 });
+});
 
 test("token never appears on disk in plaintext anywhere in the state dir", async () => {
   const { jobId, token } = await freshJob();

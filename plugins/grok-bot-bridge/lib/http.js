@@ -9,14 +9,10 @@ export const TRUNCATED_PREVIEW_NOTICE = '[response body truncated; omitted for s
 const BODY_PREVIEW_CAP = 512
 const NETWORK_ERROR_CAP = 200
 
-async function readBodyPreview(res, {
-  cap = BODY_PREVIEW_CAP,
-  readCap = BODY_READ_CAP,
-  redactFn = (s) => s,
-} = {}) {
+async function readBodyBounded(res, { readCap = BODY_READ_CAP } = {}) {
   try {
     const reader = res.body?.getReader?.()
-    if (!reader) return ''
+    if (!reader) return { raw: '', truncated: false, readError: false }
     const chunks = []
     let total = 0
     let truncatedByReadCap = false
@@ -35,23 +31,29 @@ async function readBodyPreview(res, {
     }
     await reader.cancel().catch(() => {})
     if (truncatedByReadCap) {
-      // Never persist a truncated prefix of a >readCap response body: a secret
-      // straddling readCap could evade exact-match redaction.
-      return TRUNCATED_PREVIEW_NOTICE
+      return { raw: '', truncated: true, readError: false }
     }
-    const raw = Buffer.concat(chunks, total).toString('utf8')
-    const cleaned = String(redactFn(raw) ?? '')
-    return cleaned.slice(0, cap)
+    return { raw: Buffer.concat(chunks, total).toString('utf8'), truncated: false, readError: false }
   } catch {
-    return ''
+    return { raw: '', truncated: false, readError: true }
   }
 }
 
+function previewFromBounded(body, { cap = BODY_PREVIEW_CAP, redactFn = (s) => s } = {}) {
+  if (body.truncated) {
+    // Never persist a truncated prefix of a >readCap response body: a secret
+    // straddling readCap could evade exact-match redaction.
+    return TRUNCATED_PREVIEW_NOTICE
+  }
+  if (body.readError || body.raw === '') return ''
+  return String(redactFn(body.raw) ?? '').slice(0, cap)
+}
+
 // POST the payload once. Returns one of:
-//   { outcome: 'accepted',  status }           — 2xx, the routine was triggered
-//   { outcome: 'rejected',  status, preview }  — 3xx/4xx, the endpoint refused
+//   { outcome: 'accepted',  status }           — HTTP 200 with JSON {"success":true}
+//   { outcome: 'rejected',  status, preview, error? } — 3xx/4xx or HTTP 200 {"success":false}
 //   { outcome: 'uncertain', status?, preview?, error?, cancelled? } —
-//                                               5xx/429/network/timeout/cancel:
+//                                               unexpected 2xx/5xx/429/network/timeout/cancel:
 //                                               the routine may or may not run
 export async function postWebhook({
   url,
@@ -107,11 +109,34 @@ export async function postWebhook({
     return { outcome: 'uncertain', error: reason }
   }
   const status = res.status
+  const bounded = await readBodyBounded(res)
+  const preview = previewFromBounded(bounded, { redactFn })
   if (status >= 200 && status < 300) {
-    await res.body?.cancel?.().catch(() => {})
-    return { outcome: 'accepted', status }
+    if (status === 200 && !bounded.truncated && !bounded.readError) {
+      try {
+        const parsed = JSON.parse(bounded.raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (parsed.success === true) return { outcome: 'accepted', status }
+          if (parsed.success === false) {
+            return {
+              outcome: 'rejected',
+              status,
+              preview,
+              error: 'submission rejected by webhook (HTTP 200, success: false)',
+            }
+          }
+        }
+      } catch { /* non-JSON 200 falls through to uncertain */ }
+    }
+    return {
+      outcome: 'uncertain',
+      status,
+      preview,
+      error: status === 200
+        ? 'HTTP 200 response did not confirm acceptance (expected JSON {"success":true})'
+        : `unexpected HTTP ${status} response (expected HTTP 200 with JSON {"success":true})`,
+    }
   }
-  const preview = await readBodyPreview(res, { redactFn })
   if (status >= 300 && status < 500 && status !== 429) {
     // 3xx unfollowed and 4xx both mean the endpoint definitively refused this
     // exact request — no routine run can come of it.
