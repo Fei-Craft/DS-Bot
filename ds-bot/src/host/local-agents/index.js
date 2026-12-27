@@ -2082,6 +2082,31 @@ export function install(rt, {
     localAgentCapability,
     localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels,
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
+    // Canonical backend/quota scope for cross-session fault recovery. Returns a scope string
+    // only when the session's active route and official-vs-custom backend are positively
+    // established; returns null when unverified so cross-session recovery fails closed and
+    // leaves the fault for same-session or quota-specific recovery.
+    localAgentFaultScope: (sessionId, route, { cwd } = {}) => {
+      if (typeof route !== 'string' || !isLocalAgentRoute(route)) return undefined
+      const sid = typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined
+      const live = sid === undefined ? undefined : adapter.live.get(sid)
+      const failover = sid === undefined ? null : quotaFailover.sessionFailoverOf(sid)
+      const effectiveRoute = failover?.activeRoute
+        ?? (typeof live?.route === 'string' && live.route !== '' ? live.route : route)
+      const spec = adapter.specOf(effectiveRoute)
+      if (spec === undefined) return null
+      const liveCwd = live?.cwd ?? (sid === undefined ? undefined : (adapter.sessionCwd(sid, effectiveRoute) ?? adapter.sessionCwd(sid, route)))
+      const resolvedCwd = typeof liveCwd === 'string' && liveCwd !== ''
+        ? liveCwd
+        : (typeof cwd === 'string' && cwd !== '' ? cwd : undefined)
+      if (resolvedCwd === undefined) return null
+      // ACP engines can resolve different providers/endpoints from workspace config; only
+      // match cross-session recovery when both sessions share the same route and folder.
+      if (spec.kind === 'acp' || spec.custom === true) return `local-acp:${effectiveRoute}:${resolvedCwd}`
+      const custom = live?.customProvider === true || isCustomRoute(effectiveRoute, { cwd: resolvedCwd })
+      if (custom) return `local-custom:${effectiveRoute}:${resolvedCwd}`
+      return `local-official:${effectiveRoute}`
+    },
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),
     isLocalAgentAvailable: route => registeredRoutes.has(route),
     isLocalAgentInstalled(route) {

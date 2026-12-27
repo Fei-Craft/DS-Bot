@@ -3551,6 +3551,22 @@ export function install(rt) {
 
   let faultOrder = 0
   const blockedOrder = new Map()
+  const faultScopeOf = (bot, sessionId, session, roomId, provider, code) => {
+    const resolvedProvider = provider ?? session?.requestHeader?.()?.config?.provider ?? splitRef(bot?.appliedModel ?? bot?.model)?.provider
+    const isLocal = (resolvedProvider !== undefined && rt.isLocalAgentRoute?.(resolvedProvider) === true)
+      || rt.isLocalAgentSession?.(sessionId) === true
+      || (typeof code === 'string' && code.startsWith('LOCAL_AGENT_'))
+    if (isLocal) {
+      if (resolvedProvider === undefined || typeof rt.localAgentFaultScope !== 'function') return null
+      const cwd = session?.header?.cwd
+        ?? (typeof rt.workDirOf === 'function' ? (rt.workDirOf({ botId: bot?.id, roomId }) ?? rt.teamFolder?.()) : undefined)
+      return rt.localAgentFaultScope(sessionId, resolvedProvider, { cwd }) ?? null
+    }
+    if (typeof resolvedProvider === 'string' && resolvedProvider !== '') {
+      return `provider:${resolvedProvider}`
+    }
+    return null
+  }
   const blockBot = (id, session, failure) => {
     const bot = rt.botOf(rt.selfOf(id))
     if (bot === undefined || failure?.code === undefined) return false
@@ -3566,7 +3582,8 @@ export function install(rt) {
       const room = rt.roomOf(roomId)
       if (room?.sessions?.[bot.id] !== id || !room.members.includes(bot.id) || rt.deletingRooms?.has(roomId)) return false
     }
-    const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel)?.provider
+    const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel ?? bot.model)?.provider
+    const scope = faultScopeOf(bot, id, session, roomId, provider, failure.code)
     bot.blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
@@ -3576,7 +3593,7 @@ export function install(rt) {
       ...(roomId === undefined ? {} : { roomId }),
       at: Date.now(),
     }
-    blockedOrder.set(bot.id, { at: bot.blocked.at, order: ++faultOrder })
+    blockedOrder.set(bot.id, { at: bot.blocked.at, order: ++faultOrder, scope })
     void rt.save().catch(() => {})
     void rt.eventsOnSessionSignal?.({
       type: 'blocked',
@@ -3590,18 +3607,27 @@ export function install(rt) {
     return true
   }
   rt.blockBot = blockBot
-  const unblockBot = (bot, sessionId, roomId, { recovered = false, turnStartedAt, turnStartedOrder } = {}) => {
+  const unblockBot = (bot, sessionId, roomId, { recovered = false, session, turnStartedAt, turnStartedOrder } = {}) => {
     const blocked = bot?.blocked
     if (blocked == null) return
     const sameTarget = blocked.roomId === roomId && blocked.sessionId === sessionId
-    // Cross-session recovery for model/ACP faults requires causal ordering: a turn that
-    // started before `blocked` was recorded cannot prove the newer fault was repaired.
+    // Cross-session recovery for model/ACP faults requires BOTH causal ordering AND a
+    // verified matching effective backend/quota scope so a turn on another provider,
+    // failover route, or workspace-configured custom API backend never clears an
+    // unrelated chat's fault. Unverified scopes stay blocked for same-session recovery.
     const localBlock = blockedOrder.get(bot.id)
     const sameBlock = localBlock !== undefined && localBlock.at === blocked.at
     const causallyAfter = sameBlock
       ? (typeof turnStartedOrder === 'number' && turnStartedOrder > localBlock.order)
       : (typeof blocked.at !== 'number' || (typeof turnStartedAt === 'number' && turnStartedAt >= blocked.at))
-    if (!sameTarget && !(recovered && BLOCKING_CODES.has(blocked.code) && causallyAfter)) return
+    const faultScope = sameBlock
+      ? localBlock.scope
+      : faultScopeOf(bot, blocked.sessionId, undefined, blocked.roomId, blocked.provider, blocked.code)
+    const recoverScope = sameTarget
+      ? faultScope
+      : faultScopeOf(bot, sessionId, session, roomId, undefined, blocked.code)
+    const sameScope = typeof faultScope === 'string' && faultScope !== '' && faultScope === recoverScope
+    if (!sameTarget && !(recovered && BLOCKING_CODES.has(blocked.code) && causallyAfter && sameScope)) return
     if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId, { repairOnly: true }) === true) return
     delete bot.blocked
     blockedOrder.delete(bot.id)
@@ -5494,6 +5520,7 @@ export function install(rt) {
       forgetFailure(id)
       unblockBot(rt.botOf(rt.selfOf(id)), id, (groupOwner ?? rt.pastOwners?.get(id))?.roomId, {
         recovered: true,
+        session,
         turnStartedAt: snap.since,
         turnStartedOrder: snap.startedOrder,
       })

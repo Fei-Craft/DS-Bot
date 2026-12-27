@@ -301,12 +301,35 @@ for (const code of ['TURN_PAUSED_LOOP', 'TURN_PAUSED_SWITCH_LIMIT', 'PART_SWITCH
   })
 }
 
-test('a group model or ACP fault blocks every conversation until a successful turn in another chat', async (t) => {
-  const { rt, emit, tool, stop } = await start(teamWithTwoGroups())
+test('a group model or ACP fault blocks every conversation until a successful turn in another chat with matching scope', async (t) => {
+  const sharedDir = mkdtempSync(join(tmpdir(), 'ds-bot-shared-scope-'))
+  const codexHome = mkdtempSync(join(tmpdir(), 'ds-bot-codex-home-'))
+  const savedCodexHome = process.env.CODEX_HOME
+  const savedOpenAiBaseUrl = process.env.OPENAI_BASE_URL
+  process.env.CODEX_HOME = codexHome
+  delete process.env.OPENAI_BASE_URL
+  t.after(() => {
+    if (savedCodexHome === undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME = savedCodexHome
+    if (savedOpenAiBaseUrl === undefined) delete process.env.OPENAI_BASE_URL
+    else process.env.OPENAI_BASE_URL = savedOpenAiBaseUrl
+    rmSync(sharedDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(codexHome, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'deepseek/deepseek-chat'
+  seed.bots.b.workDir = sharedDir
+  seed.rooms.r1.workDir = sharedDir
+  seed.rooms.r2.workDir = sharedDir
+  const { rt, emit, tool, stop } = await start(seed)
   t.after(stop)
   const note = () => tool('note_bot', { to: 'Writer', note: 'read later' }, 'a')
   const post = () => tool('post_to_group', { group: 'Planning', message: '@Writer plan', intent: 'request', report_back: false }, 'a')
-  for (const [code, session] of [['LOCAL_AGENT_EXIT', 'b'], ['QUOTA', 'pb']]) {
+  for (const [code, session, model] of [
+    ['LOCAL_AGENT_EXIT', 'b', 'local-codex-cli/gpt-5.4'],
+    ['QUOTA', 'pb', 'deepseek/deepseek-chat'],
+  ]) {
+    rt.botOf('b').appliedModel = model
     assert.equal(rt.blockBot('gb', undefined, { code }), true)
     assert.match(rt.statusOf('b'), /^faulted/)
     await assert.rejects(note(), /Writer is faulted/)
@@ -320,7 +343,9 @@ test('a group model or ACP fault blocks every conversation until a successful tu
 })
 
 test('a stale pre-fault turn completing in another session never clears a newer model or ACP fault', async (t) => {
-  const { rt, emit, tool, stop } = await start(teamWithTwoGroups())
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'deepseek/deepseek-chat'
+  const { rt, emit, tool, stop } = await start(seed)
   t.after(stop)
   // Turn 1 in DM starts BEFORE the group fault happens.
   emit('b', 'turn/start', { turn: 1 })
@@ -337,6 +362,79 @@ test('a stale pre-fault turn completing in another session never clears a newer 
   emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   assert.equal(rt.botOf('b').blocked, undefined)
   assert.match(await tool('note_bot', { to: 'Writer', note: 'Now healthy' }, 'a'), /^Left a silent note/)
+})
+
+test('cross-session completion on a custom API backend, failover route, or unverified scope never clears a group quota fault', async (t) => {
+  const opsDir = mkdtempSync(join(tmpdir(), 'ds-bot-ops-official-'))
+  const dmCustomDir = mkdtempSync(join(tmpdir(), 'ds-bot-dm-custom-'))
+  const claudeCfgDir = mkdtempSync(join(tmpdir(), 'ds-bot-claude-cfg-'))
+  const savedEnv = {
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+    ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+  }
+  process.env.CLAUDE_CONFIG_DIR = claudeCfgDir
+  delete process.env.ANTHROPIC_BASE_URL
+  delete process.env.ANTHROPIC_AUTH_TOKEN
+  delete process.env.ANTHROPIC_API_KEY
+  t.after(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(dmCustomDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(claudeCfgDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  // Configure a project-level custom API backend in the DM workspace while Ops stays on official subscription.
+  mkdirSync(join(dmCustomDir, '.claude'), { recursive: true })
+  writeFileSync(join(dmCustomDir, '.claude', 'settings.json'), JSON.stringify({
+    env: { ANTHROPIC_BASE_URL: 'https://custom-proxy.example.test' },
+  }))
+
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'local-claude-code/claude-sonnet-4-6'
+  seed.bots.b.workDir = dmCustomDir
+  seed.rooms.r1.workDir = opsDir
+  seed.rooms.r2.workDir = opsDir
+  const { rt, emit, tool, stop } = await start(seed)
+  t.after(stop)
+
+  // Verify real localAgentFaultScope separates official subscription vs custom API workspace vs missing cwd.
+  assert.equal(rt.localAgentFaultScope('gb', 'local-claude-code', { cwd: opsDir }), 'local-official:local-claude-code')
+  assert.equal(rt.localAgentFaultScope('b', 'local-claude-code', { cwd: dmCustomDir }), `local-custom:local-claude-code:${dmCustomDir}`)
+  assert.equal(rt.localAgentFaultScope('gb', 'local-claude-code', {}), null)
+
+  // 1. Ops exhausts official subscription quota.
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
+
+  // 2. DM turn succeeds on its custom API backend — must NOT clear the Ops official quota fault.
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
+  assert.match(
+    await tool('post_to_group', { group: 'Ops', message: '@Writer handle Ops', intent: 'request', report_back: false }, 'a'),
+    /Writer is faulted/,
+  )
+
+  // 3. Another group (Planning, sharing the same verified official subscription scope) succeeding DOES clear it.
+  emit('pb', 'turn/start', { turn: 1 })
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+
+  // 4. When scope cannot be verified (e.g. unverified ACP/missing scope), cross-session never clears; same-session does.
+  const origScope = rt.localAgentFaultScope
+  rt.localAgentFaultScope = () => null
+  t.after(() => { rt.localAgentFaultScope = origScope })
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  emit('pb', 'turn/start', { turn: 2 })
+  emit('pb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
+  emit('gb', 'turn/start', { turn: 2 })
+  emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
 })
 
 test('list_bots hides group fault names from non-Main callers outside that group', async (t) => {
