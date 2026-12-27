@@ -13,6 +13,7 @@ import { createLeases } from './leases.js'
 import { prepareComputerHelper } from './mac-helper.js'
 import { createTargetIconResolver } from './target-icons.js'
 import { REPLY_KIND, SOURCE_KIND } from '../constants.js'
+import { createTrackedMap, createTrackedObject } from '../live-versions.js'
 import { output, toolNamesOf } from '../tools.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
@@ -206,11 +207,12 @@ const normalizeCuaExecutionArguments = (exec) => {
 
 export function install(rt) {
   const { ctx, state } = rt
-  const leases = createLeases()
+  const bumpComputerLive = () => rt.bumpLive?.('computerLive')
+  const leases = createLeases({ onChange: bumpComputerLive })
   /** @type {Map<string, {state:string, app?:string, waitingFor?:string, steps:any[], lastShot?:any, allowForegroundUntil:number}>} */
-  const control = new Map()
+  const control = createTrackedMap(bumpComputerLive)
   /** @type {Map<string, {id:string, botId:string, sessionId:string, callId?:string, appName:string, icon?:string, resolve:(a:string)=>void}>} */
-  const pendingAsks = new Map()
+  const pendingAsks = createTrackedMap(bumpComputerLive)
   /** @type {Map<string, Map<string, any>>} sessionId -> appHandle/pid -> app record */
   const sessionApps = new Map()
   /** @type {Map<string, Map<string, 'once'|'deny'>>} `${botId}:${sessionId}` -> appKey -> this-session decision */
@@ -267,7 +269,7 @@ export function install(rt) {
   /** @type {Map<string, Map<string, Set<string>>>} sessionId -> windowKey -> Set<`token:${t}`> */
   const windowTokens = new Map()
   /** @type {Map<string, {by:string, reason:string, note:string, callId?:string, surface:'computer'}>} */
-  const holds = new Map()
+  const holds = createTrackedMap(bumpComputerLive)
   /** @type {Map<string, {botId:string, sessionId:string, appKey?:string, abort:AbortController}>} callId -> in-flight call */
   const inFlight = new Map()
   /** @type {Set<{botId:string, sessionId:string, callId?:string, appKey?:string, abort:AbortController, waitingAsk?:boolean, activeAppKey?:string, activeForeground?:boolean}>} calls awaiting pre-execute consent, driver setup, or downstream pre-execute hooks */
@@ -831,7 +833,14 @@ export function install(rt) {
 
   const controlOf = (botId) => {
     let entry = control.get(botId)
-    if (entry === undefined) control.set(botId, entry = { state: 'idle', steps: [], allowForegroundUntil: 0 })
+    if (entry === undefined) {
+      entry = createTrackedObject(
+        { state: 'idle', steps: [], allowForegroundUntil: 0 },
+        ['state', 'app', 'waitingFor', 'lastShot', 'steps'],
+        bumpComputerLive,
+      )
+      control.set(botId, entry)
+    }
     return entry
   }
   // After a stop, takeover, answer, or turn end, a Bot goes idle again only once it
@@ -853,6 +862,7 @@ export function install(rt) {
     const entry = controlOf(botId)
     entry.steps.push(step)
     if (entry.steps.length > STEPS_KEPT) entry.steps.splice(0, entry.steps.length - STEPS_KEPT)
+    bumpComputerLive()
   }
 
   // ---- Provider mount ----
@@ -1721,11 +1731,12 @@ export function install(rt) {
     const id = agent?.session?.id ?? agent?.id
     forgetMountedComputer(id, agent)
   })
-  const offReleased = rt.onSessionReleased?.((id, { agent } = {}) => {
+  const offReleased = rt.onSessionReleased?.((id, { agent, reason } = {}) => {
     const targetAgent = agent ?? applied.get(id)?.agent ?? service('agents')?.get?.(id)
     if (targetAgent !== undefined && targetAgent !== null) releasedAgents.add(targetAgent)
     forgetMountedComputer(id, targetAgent)
-  })
+    if (reason !== 'idle-unload') forgetSessionComputer(id)
+  }, { includeActiveOwnerOnArchive: true })
   const offUnarchiving = rt.onSessionUnarchiving?.((id, { agent } = {}) => {
     const targetAgent = agent ?? service('agents')?.get?.(id)
     if (targetAgent !== undefined && targetAgent !== null) {
@@ -2109,7 +2120,7 @@ export function install(rt) {
     if (map === undefined) winGeo.set(sessionId, map = new Map())
     return map
   }
-  const cursors = new Map()
+  const cursors = createTrackedMap(bumpComputerLive)
   const lastWindowOf = new Map()
   let cursorSeq = 0
   // Long-poll waiters: each resolves when a newer cursor event exists (or ~25 s
@@ -4049,21 +4060,23 @@ export function install(rt) {
   // A member whose turn waits on the app-access card shows 'waiting for approval'
   // in its group, the same as a DSH approval does; cancelling that Session denies
   // its pending asks so removed members or retired group Sessions never leave stale cards.
-  const baseWaits = rt.waitsForApproval
-  rt.waitsForApproval = (sessionId) => baseWaits?.(sessionId) === true
-    || [...pendingAsks.values()].some(ask => ask.sessionId === sessionId)
-  const baseCancel = rt.cancelApprovals
-  rt.cancelApprovals = (sessionId, turn) => {
-    const cancelled = baseCancel?.(sessionId, turn) === true
-    let denied = false
-    for (const ask of [...pendingAsks.values()]) {
-      if (ask.sessionId === sessionId && (!Number.isInteger(turn) || ask.activityTurn === turn)) {
-        ask.resolve('deny', { cancelled: true })
-        denied = true
+  const offApprovalSource = rt.registerApprovalSource?.({
+    waitsForApproval: (sessionId) => [...pendingAsks.values()].some(ask => ask.sessionId === sessionId),
+    cancelApprovals: (sessionId, turnOrOptions) => {
+      const turn = Number.isInteger(turnOrOptions) ? turnOrOptions : undefined
+      const scopedIds = turnOrOptions?.approvalIds instanceof Set ? turnOrOptions.approvalIds : undefined
+      if (scopedIds !== undefined && scopedIds.size === 0) return false
+      let denied = false
+      for (const [id, ask] of [...pendingAsks.entries()]) {
+        if (scopedIds !== undefined && !scopedIds.has(id)) continue
+        if (ask.sessionId === sessionId && (turn === undefined || ask.activityTurn === turn)) {
+          ask.resolve('deny', { cancelled: true })
+          denied = true
+        }
       }
-    }
-    return cancelled || denied
-  }
+      return denied
+    },
+  })
 
   rt.isComputerBusy = (botId, sessionId) => {
     if (typeof sessionId === 'string' && sessionId !== '') {
@@ -4098,6 +4111,7 @@ export function install(rt) {
   }
   rt.forgetSessionComputer = forgetSessionComputer
   const offArchived = ctx.on?.('workspace/session-archived', ({ sessionId }) => {
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     forgetSessionComputer(sessionId)
   })
   const offBotDelete = typeof rt.onBotDelete === 'function'
@@ -4167,6 +4181,7 @@ export function install(rt) {
     offSaved?.()
     offArchived?.()
     offBotDelete?.()
+    offApprovalSource?.()
     leases.dispose()
     rt.closeComputerWaiters()
     for (const { resolve } of pendingAsks.values()) resolve('deny')

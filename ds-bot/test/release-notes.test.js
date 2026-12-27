@@ -1497,7 +1497,7 @@ test('SettingsShell keeps keyboard focus inside Settings dialog after sponsor Co
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
 
   assert.deepEqual(opened, [['models', 'provider:modelgo']])
-  const settingsDialog = dom.window.document.querySelector('.bt-settings[role="dialog"]')
+  const settingsDialog = dom.window.document.querySelector('.bt-settings')?.closest('[role="dialog"]')
   assert.ok(settingsDialog, 'Settings dialog remains open')
   assert.notEqual(dom.window.document.activeElement, dom.window.document.body, 'focus must not drop to document.body')
   assert.ok(settingsDialog.contains(dom.window.document.activeElement), 'focus moves inside the underlying Settings dialog')

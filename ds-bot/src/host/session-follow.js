@@ -47,6 +47,80 @@ function assistantPreview(content, redact) {
   return preview(redact(separated))
 }
 
+function selectTurnEvents(events, turn) {
+  const turnCallIds = new Set()
+  const otherTurnCallIds = new Set()
+  let initialActiveTurn = null
+  for (const event of events) {
+    const data = event?.data
+    if (initialActiveTurn === null && typeof data?.turn === 'number') {
+      initialActiveTurn = event.type === 'turn/start' ? undefined : data.turn
+    }
+    if (event?.type === 'tool/call' && typeof data?.callId === 'string' && typeof data?.turn === 'number') {
+      if (data.turn === turn) turnCallIds.add(data.callId)
+      else otherTurnCallIds.add(data.callId)
+    } else if (event?.type === 'tool/result' && typeof data?.turn === 'number') {
+      const id = data.message?.toolCallId ?? data.message?.source?.callId ?? data.callId
+      if (typeof id === 'string' && id !== '') {
+        if (data.turn === turn) turnCallIds.add(id)
+        else otherTurnCallIds.add(id)
+      }
+    }
+  }
+  const out = []
+  let activeTurn = typeof initialActiveTurn === 'number' ? initialActiveTurn : null
+  for (const event of events) {
+    if (!event) continue
+    const { type, data } = event
+    if (type === 'turn/start') {
+      activeTurn = typeof data?.turn === 'number' ? data.turn : null
+      if (data?.turn === turn) out.push(event)
+      continue
+    }
+    if (type === 'turn/end') {
+      if (data?.turn === turn) out.push(event)
+      activeTurn = null
+      continue
+    }
+    if (typeof data?.turn === 'number') {
+      if (activeTurn === null) activeTurn = data.turn
+      if (data.turn === turn) {
+        out.push(event)
+        if ((type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch')
+          && typeof data.subCallId === 'string' && data.subCallId !== '') {
+          turnCallIds.add(data.subCallId)
+        }
+      } else if ((type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch')
+        && typeof data.subCallId === 'string' && data.subCallId !== '') {
+        otherTurnCallIds.add(data.subCallId)
+      }
+      continue
+    }
+    if (type === 'tool/ptc-dispatch-start' || type === 'tool/ptc-dispatch') {
+      const rootId = typeof data?.rootCallId === 'string' && data.rootCallId !== '' ? data.rootCallId : undefined
+      const parentId = typeof data?.parentCallId === 'string' && data.parentCallId !== '' ? data.parentCallId : undefined
+      const subId = typeof data?.subCallId === 'string' && data.subCallId !== '' ? data.subCallId : undefined
+      const belongsOther = (rootId !== undefined && otherTurnCallIds.has(rootId))
+        || (parentId !== undefined && otherTurnCallIds.has(parentId))
+        || (subId !== undefined && otherTurnCallIds.has(subId))
+      if (belongsOther) {
+        if (subId !== undefined) otherTurnCallIds.add(subId)
+        continue
+      }
+      const belongsTurn = (rootId !== undefined && turnCallIds.has(rootId))
+        || (parentId !== undefined && turnCallIds.has(parentId))
+        || (subId !== undefined && turnCallIds.has(subId))
+      if (belongsTurn || activeTurn === turn) {
+        if (subId !== undefined) turnCallIds.add(subId)
+        out.push(event)
+      } else if (activeTurn !== null && subId !== undefined) {
+        otherTurnCallIds.add(subId)
+      }
+    }
+  }
+  return out
+}
+
 function activityTrace(events, turn, redact) {
   const rows = []
   const calls = new Map()
@@ -55,8 +129,8 @@ function activityTrace(events, turn, redact) {
   let reason
   let step
   let recentError
-  for (const { type, data, time, seq } of events) {
-    if (data?.turn !== turn) continue
+  for (const event of selectTurnEvents(events, turn)) {
+    const { type, data, time, seq } = event
     if (type === 'turn/start') startedAt = time
     else if (type === 'turn/end') {
       finishedAt = time
@@ -68,6 +142,7 @@ function activityTrace(events, turn, redact) {
       rows.push(row)
       calls.set(data.subCallId ?? data.callId, row)
     } else if (type === 'tool/result' || type === 'tool/ptc-dispatch') {
+      if (type === 'tool/result' && (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace')) continue
       const message = data.message ?? data.result ?? data
       const id = data.subCallId ?? message.toolCallId ?? message.source?.callId ?? data.callId
       const row = calls.get(id) ?? { seq, kind: 'tool', name: preview(data.name ?? data.toolName), step: data.step ?? step }
@@ -162,6 +237,7 @@ export function install(rt) {
   const controller = () => ctx.sessionController
   /** @type {Set<() => void>} */
   const open = new Set()
+  let disposed = false
   const ownerSession = address => address.kind === 'session' ? address.sessionId : address.parentSessionId
   const targetSession = address => address.kind === 'session' ? address.sessionId : address.childSessionId
   const hiddenRoomMember = id => {
@@ -402,30 +478,51 @@ export function install(rt) {
     const openingTimeoutMs = Number.isFinite(rawOpeningTimeout) && rawOpeningTimeout > 0
       ? rawOpeningTimeout
       : OPENING_SNAPSHOT_TIMEOUT_MS
+    if (signal?.aborted) return
     const followStop = new AbortController()
-    const onParentAbort = () => followStop.abort(signal?.reason)
-    if (signal?.aborted) followStop.abort(signal.reason)
-    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
     let openingTimedOut = false
+    let openingAborted = false
     let openingTimer = null
+    let rejectOpening = null
     const clearOpeningTimer = () => {
       if (openingTimer !== null) {
         clearTimeout(openingTimer)
         openingTimer = null
       }
     }
+    const onParentAbort = () => {
+      clearOpeningTimer()
+      followStop.abort(signal?.reason)
+      if (rejectOpening !== null) {
+        openingAborted = true
+        const reject = rejectOpening
+        rejectOpening = null
+        reject(signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }
+    }
+    if (signal?.aborted) followStop.abort(signal.reason)
+    else signal?.addEventListener?.('abort', onParentAbort, { once: true })
     const stream = controller().follow(request, followStop.signal)
     const iterator = stream[Symbol.asyncIterator]()
     try {
       const openingPhase = await new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          openingAborted = true
+          reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+          return
+        }
+        rejectOpening = reject
+        // Keep the opening watchdog ref'd so Node 22 in-memory/IPC callers do not exit
+        // the event loop before the timeout fires; clearOpeningTimer() runs on settle,
+        // parent abort, and plugin dispose so the timer never outlives the stream.
         openingTimer = setTimeout(() => {
           openingTimer = null
+          rejectOpening = null
           openingTimedOut = true
           const err = Object.assign(new Error('Opening session snapshot timed out'), { code: 'bot/unavailable' })
           followStop.abort(err)
           reject(err)
         }, openingTimeoutMs)
-        openingTimer.unref?.()
         ;(async () => {
           const first = await iterator.next()
           if (first.done) return { done: true, gap: [], opening: undefined }
@@ -435,8 +532,8 @@ export function install(rt) {
             : []
           return { done: false, gap, opening }
         })().then(
-          (res) => { clearOpeningTimer(); resolve(res) },
-          (err) => { clearOpeningTimer(); reject(err) },
+          (res) => { clearOpeningTimer(); rejectOpening = null; resolve(res) },
+          (err) => { clearOpeningTimer(); rejectOpening = null; reject(err) },
         )
       })
       if (openingPhase.done) return
@@ -454,8 +551,9 @@ export function install(rt) {
       throw error
     } finally {
       clearOpeningTimer()
+      rejectOpening = null
       signal?.removeEventListener?.('abort', onParentAbort)
-      if (openingTimedOut) void Promise.resolve(iterator.return?.()).catch(() => {})
+      if (openingTimedOut || openingAborted) void Promise.resolve(iterator.return?.()).catch(() => {})
       else await iterator.return?.().catch?.(() => {})
     }
   }
@@ -574,7 +672,7 @@ export function install(rt) {
     }
     if (room.sessions?.[botId] !== sessionId || !room.members.includes(botId)) throw missing('Group member session not found')
     const redact = value => rt.redactGroupVault(sessionId, value)
-    const relevant = records.filter(event => event.data?.turn === turn)
+    const relevant = selectTurnEvents(records, turn)
     const backgroundRunning = backgroundOnTurn(sessionId, turn)
     if (relevant.length === 0 && live?.turn !== turn && !backgroundRunning && pinnedTurn === undefined) {
       throw missing('Group work details are no longer available')
@@ -644,16 +742,25 @@ export function install(rt) {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: async (request) => {
+      const disposedResponse = () => Response.json(
+        { ok: false, error: { code: 'bot/unavailable', message: 'Host is stopping', details: {} } },
+        { status: 503 },
+      )
+      if (disposed) return disposedResponse()
       const query = new URL(request.url).searchParams
       const stats = query.get('stats') === '1'
       let follow
       try {
         await rt.load()
+        if (disposed) return disposedResponse()
         const max = whole(query.get('max'), 'max', 1)
         const after = whole(query.get('after'), 'after', 0)
         const address = addressOf({ sessionId: query.get('id'), parent: query.get('parent'), mode: query.get('mode') })
         requireGenericRead(address)
-        if (groupAddress(address)) await rt.loadSecrets()
+        if (groupAddress(address)) {
+          await rt.loadSecrets()
+          if (disposed) return disposedResponse()
+        }
         follow = {
           request: { address, assistantStream: true, ...(max === undefined ? {} : { maxMessages: max }) },
           after,
@@ -664,6 +771,7 @@ export function install(rt) {
       if (stats) {
         const { address } = follow.request
         await rt.refresh()
+        if (disposed) return disposedResponse()
         try {
           requireClassicSession(rt, address.kind === 'session' ? address.sessionId : address.childSessionId)
           if (address.kind !== 'session') throw Object.assign(new Error('Classic stats require a top-level Session address'), { code: 'bot/refused' })
@@ -671,6 +779,7 @@ export function install(rt) {
           return Response.json({ ok: false, error: { code: error.code, message: error.message, details: {} } }, { status: 403 })
         }
       }
+      if (disposed) return disposedResponse()
       const stop = new AbortController()
       const ended = () => stop.abort()
       request.signal.addEventListener('abort', ended, { once: true })
@@ -707,6 +816,12 @@ export function install(rt) {
             }
           }
           const pump = async () => {
+            if (disposed || stop.signal.aborted) {
+              ended()
+              request.signal.removeEventListener('abort', ended)
+              try { stream.close() } catch { /* the window left */ }
+              return
+            }
             keepalive = setInterval(() => write(': keepalive\n\n', undefined, { whenEmpty: true }), KEEPALIVE_MS)
             keepalive.unref?.()
             open.add(ended)
@@ -757,6 +872,7 @@ export function install(rt) {
   }), 'ds-bot: session follow route')
 
   ctx.effect(() => () => {
+    disposed = true
     for (const end of open) end()
   }, 'ds-bot: session follows')
 }

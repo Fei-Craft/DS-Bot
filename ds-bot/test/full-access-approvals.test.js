@@ -29,11 +29,12 @@ import { fakeAttachments, fakeContext } from './fake-ctx.js'
 // window that is generous on a fast machine is already exhausted before the
 // pause can engage. Congested non-Windows CI runners (observed on
 // ubuntu-latest Node 22, where cm-direct-1 still flaked with the same
-// signature at scale 1) sit between the two, so CI gets a gentler scale
-// while local development keeps the fast timings. The window, the holds,
+// signature at scale 1) sit between the two, so CI gets an 8x scale while
+// local development uses a smaller 4x scale to stay fast without flaking
+// on busy machines. The window, the holds,
 // and the settle margins scale together so every ratio the contracts
 // depend on stays identical.
-const CM_TIMING_SCALE = process.platform === 'win32' ? 10 : process.env.CI ? 4 : 1
+const CM_TIMING_SCALE = process.platform === 'win32' ? 15 : process.env.CI ? 8 : 4
 const cmTiming = {
   foregroundWaitMs: 80 * CM_TIMING_SCALE,
   slowToolMs: 180 * CM_TIMING_SCALE,
@@ -2186,15 +2187,17 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   assert.equal(rt.isFullAccessSession(agent), true)
 
   // Register two tools callable from Code Mode:
-  // 1) `slow_no_approval`: sleeps 180ms without approval (must trip the 80ms foreground timeout).
+  // 1) `slow_no_approval`: holds until released after the foreground timeout trips.
   // 2) `plugin_manager`: triggers a real `directLocal` approval under Full access.
+  let releaseSlow = null
+  const slowWait = new Promise(resolve => { releaseSlow = resolve })
   const disposeSlow = ctx.tools.register(defineTool({
     name: 'slow_no_approval',
-    description: 'Sleeps without approval to verify foreground timer works',
+    description: 'Waits without approval to verify foreground timer works',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute() {
-      await delay(cmTiming.slowToolMs)
+      await Promise.race([slowWait, delay(cmTiming.slowToolMs * 4)])
       return 'slow-finished'
     },
   }))
@@ -2244,6 +2247,7 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
   await cmFiber
 
   t.after(async () => {
+    releaseSlow?.()
     executor?.dispose()
     manager.disposeAll()
     disposeGate()
@@ -2265,8 +2269,10 @@ test('Code Mode foreground timer pauses while waiting on a directLocal approval 
 
   // 1. Control: without any approval pause, a slow call exceeds foregroundWaitMs and backgrounds.
   const controlText = textOf(await runCode('return await tools.slow_no_approval({})', 'cm-control-1'))
-  assert.match(controlText, /\[Script running \(cm-control-1\)/, 'control run without approval must hit 80ms foreground timeout')
-  await delay(cmTiming.settleMs)
+  assert.match(controlText, /\[Script running \(cm-control-1\)/, 'control run without approval must hit foreground timeout')
+  const controlRun = manager.runs.get(manager.runKey(agent.id, 'cm-control-1'))
+  releaseSlow?.()
+  await controlRun?.donePromise
 
   // 2. A directLocal approval held open well past foregroundWaitMs MUST pause
   //    Code Mode's foreground timer and complete INLINE once answered, without entering DSH waterfall.

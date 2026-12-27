@@ -1,8 +1,16 @@
-import { createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { createHash } from 'node:crypto'
+import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 
-const SCRIPT_TOOL_NAMES = new Set(['run_code', 'wait_for_script'])
-const MAX_NOTE_CHARS = 500
-const BOILERPLATE_LINE_RE = /^\[Script (?:completed|cancelled|running)\b.*\]$/
+const SCRIPT_TOOL_NAMES = new Set(['run_code', 'wait_for_script', 'tool_search'])
+// Safe across Anthropic (^[a-zA-Z0-9_-]{1,64}$), OpenAI Chat Completions (<= 40 chars),
+// OpenAI Responses (no `|` collision, no trailing `_`, <= 64 chars), Gemini (<= 64 chars), and Bedrock.
+const MAX_PROJECTED_CALL_ID_LEN = 40
+// What Code Mode adds after the output: the closing line or, for a script that is still
+// running, its progress, why the wait ended, and its status. Only at the end, because a
+// script can print lines of the same shape.
+const TRAILER_RE = /(^|\n)(\[Script (?:(?:completed|cancelled)\b[^\n]*\]|running\b[^\n]*\]\n(?:Yielded foreground wait [^\n]*\n)?\{[^\n]*\}))\s*$/
+// In the message of a script that failed, the reason comes after that line.
+const FAILED_RE = /^(?:Error: )?([\s\S]*\n)?(\[Script failed · [^\n]*\])\n+(?=Error: )/
 const EMPTY_OUTPUT_RE = /^\(script completed with no output\)$/i
 const UNSETTLED_DISPATCH_TEXT = 'Tool call did not complete before the script ended.'
 
@@ -19,6 +27,17 @@ function serializeToolArguments(args) {
   } catch {
     return '{}'
   }
+}
+
+// The tool results of the script that this wait_for_script call is for. The call may have only the
+// beginning of the script's id.
+function resultsWaitedFor(call, resultsOfScript) {
+  let id
+  try {
+    id = JSON.parse(call.arguments).toolCallId
+  } catch {}
+  if (typeof id !== 'string' || id === '') return []
+  return resultsOfScript.get(id) ?? resultsOfScript.get([...resultsOfScript.keys()].findLast(key => key.startsWith(id))) ?? []
 }
 
 function normalizeToolContent(content) {
@@ -46,66 +65,56 @@ function textBlocksOf(content) {
     .map(block => block.text)
 }
 
-function isStatusTrailerJson(line) {
-  if (!line.startsWith('{') || !line.endsWith('}')) return false
-  try {
-    const parsed = JSON.parse(line)
-    return Boolean(parsed && typeof parsed.toolCallId === 'string' && typeof parsed.status === 'string')
-  } catch {
-    return false
-  }
+// What the closing line says beyond the state, the time and the number of calls: a call that failed
+// after the script had returned, values that were not stored, where the whole output is.
+function closingNews(line) {
+  const [first] = line.split('\n', 1)
+  if (first.startsWith('[Script running')) return /^.* · (log: .*)\]$/.exec(first)?.[1] ?? ''
+  const rest = first.slice(1, -1).replace(/ · no log$/, '')
+  if (rest.startsWith('Script cancelled')) return rest
+  return rest.replace(/^Script (?:completed|failed) · [\d.]+ s(?: · (?:\d+\/)?\d+ calls?)?(?: · [\d.]+ KiB passed through unfiltered)?(?: · |$)/, '')
 }
 
-function isRunningSnapshotText(raw) {
-  const trimmed = raw.trim()
-  if (trimmed === '') return false
-  if (/^\[Script running\b/.test(trimmed)) return true
-  const lines = trimmed.split('\n')
-  const last = lines[lines.length - 1]?.trim() ?? ''
-  if (!last.startsWith('{') || !last.endsWith('}')) return false
-  try {
-    const parsed = JSON.parse(last)
-    return Boolean(parsed && parsed.status === 'running' && typeof parsed.toolCallId === 'string')
-  } catch {
-    return false
-  }
+// Everything the script handed over, whole: the output is delivered once, so what is left out here
+// is gone for the Bot. The output cap of the script has bounded it already.
+function scriptNote(resultMessage, label) {
+  let news = ''
+  const text = textBlocksOf(resultMessage?.content).join('\n').replace(resultMessage?.isError ? FAILED_RE : TRAILER_RE, (_match, before = '', added) => {
+    news = closingNews(added)
+    return before
+  }).trim()
+  const output = EMPTY_OUTPUT_RE.test(text) ? '' : text
+  if (output === '' && (news === '' || news.startsWith('log: '))) return ''
+  return [`${resultMessage.isError ? '[Script error]' : label} ${output}`.trimEnd(), news && `[${news}]`].filter(Boolean).join('\n')
 }
 
-function stripScriptBoilerplate(raw) {
-  const lines = raw.split('\n').filter(line => {
-    const trimmed = line.trim()
-    if (trimmed === '') return false
-    if (BOILERPLATE_LINE_RE.test(trimmed)) return false
-    if (EMPTY_OUTPUT_RE.test(trimmed)) return false
-    if (isStatusTrailerJson(trimmed)) return false
-    return true
+// An assistant message cannot hold an image, so the images a script showed follow the tool
+// results, from the same internal source as the notices of a background script. An image that is
+// there more than once, also in a tool result of the script, is sent once: the copy that has not
+// been offloaded.
+function scriptImagesMessage(scriptResults, toolResults) {
+  const imagesOf = messages => messages.flatMap(message => (Array.isArray(message?.content) ? message.content.filter(block => block?.type === 'image') : []))
+  const shown = imagesOf(scriptResults)
+  const copies = new Map()
+  for (const block of [...imagesOf(toolResults), ...shown]) {
+    const id = block.attachment?.attachmentId
+    if (!copies.has(id) || (copies.get(id).offloaded && !block.offloaded)) copies.set(id, block)
+  }
+  const blocks = shown.flatMap((block) => {
+    const id = block.attachment?.attachmentId
+    if (!id) return [{ type: 'text', text: '[Image not available: it was not saved]' }]
+    if (copies.get(id) !== block) return []
+    copies.delete(id) // The ledger gives the same block for each time the script showed this image.
+    return [block]
   })
-  return lines.join('\n').trim()
-}
-
-function truncateNote(text, maxChars = MAX_NOTE_CHARS) {
-  if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars - 1)}…`
-}
-
-function extractRunCodeNote(resultMessage) {
-  if (!resultMessage) return ''
-  const raw = textBlocksOf(resultMessage.content).join('\n').trim()
-  if (raw === '') return ''
-  const cleaned = stripScriptBoilerplate(raw)
-  if (cleaned === '') return ''
-  const prefix = resultMessage.isError ? '[Script error]' : '[Script output]'
-  return `${prefix} ${truncateNote(cleaned)}`
-}
-
-function extractWaitNote(resultMessage) {
-  if (!resultMessage) return ''
-  const raw = textBlocksOf(resultMessage.content).join('\n').trim()
-  if (raw === '' || isRunningSnapshotText(raw)) return ''
-  const cleaned = stripScriptBoilerplate(raw)
-  if (cleaned === '') return ''
-  const prefix = resultMessage.isError ? '[Script error]' : '[Script result]'
-  return `${prefix} ${truncateNote(cleaned)}`
+  if (blocks.length === 0) return undefined
+  return createUserMessage({
+    content: [
+      { type: 'text', text: '[Shown by your script]' },
+      ...blocks,
+    ],
+    source: { kind: 'code-mode', internal: true },
+  })
 }
 
 function hasSubstantiveContent(blocks) {
@@ -207,7 +216,7 @@ function extractMessagesFromEvents(events) {
     const message = eventToMessage(event)
     if (message === undefined) continue
     const op = event.surfaceOp
-    if (op && typeof op === 'object' && op.kind === 'replace' && typeof op.startSeq === 'number' && typeof op.endSeq === 'number') {
+    if (op && typeof op === 'object' && (op.op === 'replace' || op.kind === 'replace') && typeof op.startSeq === 'number' && typeof op.endSeq === 'number') {
       const startIdx = nodes.findIndex(node => node.seq === op.startSeq)
       const endIdx = nodes.findIndex(node => node.seq === op.endSeq)
       if (startIdx !== -1 && endIdx !== -1 && startIdx <= endIdx) {
@@ -243,13 +252,60 @@ function collectRemovedScriptCallIds(messages) {
   return ids
 }
 
+function collectDirectToolCallIds(messages) {
+  const ids = new Set()
+  for (const message of messages) {
+    if (message?.role !== 'assistant' || !Array.isArray(message.content)) continue
+    for (const block of message.content) {
+      if (block?.type === 'tool-call' && !SCRIPT_TOOL_NAMES.has(block.name) && typeof block.id === 'string' && block.id !== '') {
+        ids.add(block.id)
+      }
+    }
+  }
+  return ids
+}
+
+function createSubCallIdProjector(existingIds) {
+  const used = new Set(existingIds)
+  return rawId => {
+    const key = String(rawId ?? '')
+    const sanitized = key.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+$/, '')
+    let candidate
+    if (sanitized.length > 0 && sanitized.length <= MAX_PROJECTED_CALL_ID_LEN && !used.has(sanitized)) {
+      candidate = sanitized
+    } else {
+      const hash = createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 12)
+      const maxPrefix = MAX_PROJECTED_CALL_ID_LEN - 1 - hash.length
+      const prefix = sanitized.slice(0, maxPrefix).replace(/_+$/, '') || 'ptc'
+      candidate = `${prefix}_${hash}`
+      let suffix = 2
+      while (used.has(candidate)) {
+        const tag = `_${suffix}`
+        const baseMax = MAX_PROJECTED_CALL_ID_LEN - tag.length
+        candidate = `${prefix.slice(0, Math.max(1, baseMax - 1 - hash.length)).replace(/_+$/, '') || 'ptc'}_${hash}${tag}`
+        suffix += 1
+      }
+    }
+    used.add(candidate)
+    return candidate
+  }
+}
+
+function stripReplayState(source) {
+  if (!source || typeof source !== 'object' || !Object.hasOwn(source, 'replayState')) return source
+  const { replayState: _omitted, ...rest } = source
+  return rest
+}
+
 export function projectMessagesFromScriptRuns(messages, events = []) {
   if (!Array.isArray(messages) || messages.length === 0) return []
   if (!hasScriptToolCalls(messages)) return messages
 
   const dispatchesByParent = indexPtcDispatches(events)
   const removedScriptCallIds = collectRemovedScriptCallIds(messages)
+  const projectSubCallId = createSubCallIdProjector(collectDirectToolCallIds(messages))
   const projected = []
+  const resultsOfScript = new Map()
 
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]
@@ -287,6 +343,8 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
     const nextContent = []
     const nextToolResults = []
     const notes = []
+    const scriptResults = []
+    const earlierResults = []
 
     for (const block of message.content) {
       if (block?.type !== 'tool-call') {
@@ -299,33 +357,41 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
         const dispatches = dispatchMap ? [...dispatchMap.values()] : []
         const scriptResult = resultByCallId.get(block.id)
 
-        if (dispatches.length > 0) {
-          for (const dispatch of dispatches) {
-            nextContent.push({
-              type: 'tool-call',
-              id: dispatch.subCallId,
-              name: dispatch.name,
-              arguments: serializeToolArguments(dispatch.arguments),
-            })
-            nextToolResults.push(createToolResultMessage({
-              callId: dispatch.subCallId,
-              content: dispatch.settled
-                ? normalizeToolContent(dispatch.content)
-                : [{ type: 'text', text: UNSETTLED_DISPATCH_TEXT }],
-              isError: dispatch.settled ? Boolean(dispatch.isError) : true,
-            }))
-          }
-        } else {
-          const note = extractRunCodeNote(scriptResult)
-          if (note !== '') notes.push({ type: 'text', text: note })
+        const dispatchResults = []
+        for (const dispatch of dispatches) {
+          const projectedId = projectSubCallId(dispatch.subCallId)
+          nextContent.push({
+            type: 'tool-call',
+            id: projectedId,
+            name: dispatch.name,
+            arguments: serializeToolArguments(dispatch.arguments),
+          })
+          dispatchResults.push(createToolResultMessage({
+            callId: projectedId,
+            content: dispatch.settled
+              ? normalizeToolContent(dispatch.content)
+              : [{ type: 'text', text: UNSETTLED_DISPATCH_TEXT }],
+            isError: dispatch.settled ? Boolean(dispatch.isError) : true,
+          }))
         }
+        nextToolResults.push(...dispatchResults)
+        resultsOfScript.set(block.id, dispatchResults)
+        scriptResults.push(scriptResult)
+        const note = scriptNote(scriptResult, '[Script output]')
+        if (note !== '') notes.push({ type: 'text', text: note })
         continue
       }
 
       if (block.name === 'wait_for_script') {
         const waitResult = resultByCallId.get(block.id)
-        const note = extractWaitNote(waitResult)
+        scriptResults.push(waitResult)
+        earlierResults.push(...resultsWaitedFor(block, resultsOfScript))
+        const note = scriptNote(waitResult, '[Script result]')
         if (note !== '') notes.push({ type: 'text', text: note })
+        continue
+      }
+
+      if (block.name === 'tool_search') {
         continue
       }
 
@@ -337,9 +403,14 @@ export function projectMessagesFromScriptRuns(messages, events = []) {
     for (const note of notes) nextContent.push(note)
 
     if (hasSubstantiveContent(nextContent)) {
-      projected.push({ ...message, content: nextContent })
+      const nextSource = stripReplayState(message.source)
+      projected.push(nextSource === message.source
+        ? { ...message, content: nextContent }
+        : { ...message, content: nextContent, source: nextSource })
       for (const toolMsg of nextToolResults) projected.push(toolMsg)
     }
+    const images = scriptImagesMessage(scriptResults, [...earlierResults, ...nextToolResults])
+    if (images !== undefined) projected.push(images)
 
     i = nextIndex - 1
   }

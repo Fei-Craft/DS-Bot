@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Image, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { GestureHandlerRootView, ScrollView as GHScrollView } from 'react-native-gesture-handler'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as Clipboard from 'expo-clipboard'
 import Svg, { Defs, LinearGradient, Rect, Stop, SvgXml } from 'react-native-svg'
-import { lexer, type Token, type Tokens } from 'marked'
+import type { Token, Tokens } from 'marked'
 import { checkShownView, compileDeepUiLang } from '../../../../ds-bot/src/deep-view/core-lite.js'
 import { isDeepViewFenceLanguage, isDeepViewHtmlFenceLanguage } from '../../../../ds-bot/src/deep-view/fence-languages.js'
 import { useTeam } from '../../team/context.tsx'
@@ -20,6 +20,9 @@ import {
   splitParagraphImages,
   tableToTsv,
 } from './markdown-model.ts'
+import { blockTokensOf, hasBlockContent } from './markdown-blocks.ts'
+
+export { hasBlockContent }
 
 // Registered by `view.tsx` at load time so Markdown fences render through the canonical
 // `ViewCard` (`DeepViewCard`) without a circular import between `markdown.tsx` and `view.tsx`.
@@ -50,28 +53,6 @@ function compileMobileDeepViewFence(raw: string): { title: string; view: unknown
 // to RN views. Tables and fenced code scroll horizontally via RNGH so pan gestures
 // do not conflict with Android text selection or outer lists.
 
-const lexed = new Map<string, Token[]>()
-const LEXED_KEPT = 400
-function tokensOf(text: string): Token[] {
-  const kept = lexed.get(text)
-  if (kept !== undefined) return kept
-  const tokens = lexer(text)
-  lexed.set(text, tokens)
-  if (lexed.size > LEXED_KEPT) lexed.delete(lexed.keys().next().value as string)
-  return tokens
-}
-
-// A message that has any block that lays out wider than its text (list, code,
-// table, heading, rule, quote, image) needs the bubble's full width to wrap inside it.
-export function hasBlockContent(text: string): boolean {
-  return text !== '' && tokensOf(text).some(token => {
-    if (token.type === 'space') return false
-    if (token.type !== 'paragraph' && token.type !== 'text') return true
-    const inlines = (token as { tokens?: Token[] }).tokens ?? []
-    return splitParagraphImages(inlines).some(seg => seg.kind === 'image')
-  })
-}
-
 export function tint(color: string, alpha: number): string {
   const hex = /^#([0-9a-f]{6})$/i.exec(color)?.[1]
   if (hex !== undefined) return `rgba(${[0, 2, 4].map(index => parseInt(hex.slice(index, index + 2), 16)).join(',')},${alpha})`
@@ -81,11 +62,15 @@ export function tint(color: string, alpha: number): string {
 
 interface Ink { text: string; muted: string; line: string; fill: string; bg: string }
 
-export function Markdown({ text, p, textColor, bg, fontSize = 16, lineHeight = 25, sessionId, botId }: {
-  text: string; p: Palette; textColor: string; bg?: string; fontSize?: number; lineHeight?: number; sessionId?: string; botId?: string
+export function Markdown({ text, p, textColor, bg, fontSize = 16, lineHeight = 25, sessionId, botId, streaming = false }: {
+  text: string; p: Palette; textColor: string; bg?: string; fontSize?: number; lineHeight?: number; sessionId?: string; botId?: string; streaming?: boolean
 }) {
-  const blocks = tokensOf(text).filter(token => token.type !== 'space')
-  const ink: Ink = { text: textColor, muted: tint(textColor, 0.48), line: tint(textColor, 0.14), fill: tint(textColor, 0.07), bg: bg ?? p.bubble }
+  const blocks = useMemo(() => blockTokensOf(text, streaming), [text, streaming])
+  const resolvedBg = bg ?? p.bubble
+  const ink = useMemo<Ink>(
+    () => ({ text: textColor, muted: tint(textColor, 0.48), line: tint(textColor, 0.14), fill: tint(textColor, 0.07), bg: resolvedBg }),
+    [textColor, resolvedBg],
+  )
   return (
     <View>
       {blocks.map((token, index) => (
@@ -108,7 +93,7 @@ function tokenPlainText(tokens?: Token[]): string {
   return out
 }
 
-function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, listDepth = 0, first = false, last = false }: {
+const Block = memo(function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, listDepth = 0, first = false, last = false }: {
   token: Token; p: Palette; ink: Ink; textColor: string; fs: number; lh: number
   sessionId?: string; botId?: string; listDepth?: number; first?: boolean; last?: boolean
 }) {
@@ -231,7 +216,7 @@ function Block({ token, p, ink, textColor, fs, lh, sessionId, botId, listDepth =
       return 'raw' in token && typeof token.raw === 'string' && token.raw.trim() !== ''
         ? <Text selectable style={base}>{normalizeSoftBreaks(token.raw)}</Text> : null
   }
-}
+})
 
 function MarkdownTable({ table, p, ink, textColor, fs, lh, top, bottom }: {
   table: Tokens.Table; p: Palette; ink: Ink; textColor: string; fs: number; lh: number; top: number; bottom: number
@@ -364,16 +349,17 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
   const { call, callBinary } = useTeam()
   const dataUri = /^data:image\//i.test(href)
   const remote = /^https?:\/\//i.test(href) || dataUri
+  const blockedCleartext = Platform.OS === 'android' && /^http:\/\//i.test(href)
   const cacheKey = remote ? href : `${sessionId ?? ''}:${botId ?? ''}:${href}`
   // Inline `data:` images decode locally without writing into global `markdownImageCache`,
   // so large inline payloads never evict workspace image entries.
   const dataRead = useMemo(() => (dataUri ? photoFromDataUri(href) : null), [dataUri, href])
   const remoteEntry = useMemo<CachedImage | null>(() => {
-    if (!remote) return null
+    if (!remote || blockedCleartext) return null
     if (!dataUri) return { uri: href, bytes: 0, objectUrl: false, at: 0 }
     const uri = dataRead?.photo === undefined ? href : photoUri(dataRead.photo)
     return { uri, mime: dataRead?.photo?.mime, bytes: 0, objectUrl: false, at: 0 }
-  }, [remote, dataUri, href, dataRead])
+  }, [remote, blockedCleartext, dataUri, href, dataRead])
   const [loaded, setLoaded] = useState<CachedImage | null>(() => (remote ? remoteEntry : markdownImageCache.get(cacheKey) ?? null))
   const [fullLoaded, setFullLoaded] = useState<CachedImage | null>(null)
   const [failed, setFailed] = useState(false)
@@ -445,10 +431,11 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
   }, [open, remote, sessionId, href, botId, loaded?.isPreview, loaded?.rev, call, callBinary, cacheKey])
 
   const shownEntry = remote ? remoteEntry : loaded
+  const hasLink = linkHref !== undefined && /^https?:\/\//i.test(linkHref)
   const onPress = useCallback(() => {
-    if (linkHref && /^https?:\/\//i.test(linkHref)) void Linking.openURL(linkHref).catch(() => {})
+    if (hasLink) void Linking.openURL(linkHref).catch(() => {})
     else if (shownEntry?.uri) setOpen(true)
-  }, [linkHref, shownEntry?.uri])
+  }, [hasLink, linkHref, shownEntry?.uri])
 
   const unavailable: PhotoUnavailable | undefined = dataUri ? dataRead?.unavailable : remote ? 'external' : undefined
   const photoEntry = remote ? null : (loaded?.isPreview === true ? fullLoaded : loaded)
@@ -458,11 +445,14 @@ function MarkdownImage({ href, alt, linkHref, p, ink, sessionId, botId }: {
     return photoFromCachedImage(photoEntry, mdFileName(href))
   }, [dataUri, dataRead, remote, photoEntry, href])
 
-  if (failed || !href) {
+  if (failed || !href || blockedCleartext) {
+    const style = [styles.imgFallback, { borderColor: ink.line, backgroundColor: ink.fill }]
+    const label = <Text style={[typeScale.caption, { color: ink.muted }]}>{alt || t('Image')}</Text>
+    if (blockedCleartext && hasLink) {
+      return <Pressable accessibilityRole="link" onPress={onPress} style={style}>{label}</Pressable>
+    }
     return (
-      <View style={[styles.imgFallback, { borderColor: ink.line, backgroundColor: ink.fill }]}>
-        <Text style={[typeScale.caption, { color: ink.muted }]}>{alt || t('Image')}</Text>
-      </View>
+      <View style={style}>{label}</View>
     )
   }
 

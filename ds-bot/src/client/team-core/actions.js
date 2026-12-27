@@ -51,7 +51,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
   }
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
-  const openSettings = (page = 'general', id = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null })) }
+  const openSettings = (page = 'overview', id = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null })) }
   const MAX_TURN_CLOCK_SESSIONS = 40
   const turnClockOrder = new Set()
   const setTurnClock = (state, sessionId, turns) => {
@@ -421,6 +421,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     dismissBlocked: (botIdOrItems, at) => after(call('dismiss-blocked', Array.isArray(botIdOrItems)
       ? { items: botIdOrItems }
       : { botId: botIdOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at) => after(call('come-back-cancel', { botId, at })),
+    // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
+    dismissEventAlert: (refOrItems, at) => after(call('dismiss-event-alert', Array.isArray(refOrItems)
+      ? { items: refOrItems }
+      : { ref: refOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
     newPart: (botId, sessionId, options) => after(call('new-part', {
       botId,
@@ -452,6 +458,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
     setPrefs: prefs => after(call('set-prefs', prefs)),
+    // Plans only: what it returns is shown first and saved through the actions above.
+    planSettings: (request, signal) => call('settings-intent', request, signal),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
     addBackground: image => call('background-add', { image }),
     setChatBackground: body => after(call('set-chat-background', body)),
@@ -471,9 +479,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
         sessionId: partFor(sessionId),
         text,
         requestId: request.requestId,
+        ...(options.fresh === true ? { fresh: true } : {}),
         ...(options.mode === 'steer' || options.mode === 'queue' ? { mode: options.mode } : {}),
         ...(options.images?.length ? { images: options.images } : {}),
         ...(options.files?.length ? { files: options.files } : {}),
+        ...(options.liveContext?.active === true ? { liveContext: options.liveContext } : {}),
       }
       const dispatch = async body => {
         const result = await call('send', body)
@@ -489,7 +499,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           }
           if (!updateSendRequest(request, error) || explicitRequestId) throw error
           try {
-            return await dispatch({ ...payload, requestId: request.requestId })
+            const { fresh: _fresh, ...retryPayload } = payload
+            return await dispatch({ ...retryPayload, requestId: request.requestId })
           } catch (retryError) {
             if (deliveryPhaseOf(retryError) === DELIVERY_PHASE.DELIVERED_UNKNOWN) {
               request.phase = DELIVERY_PHASE.DELIVERED_UNKNOWN
@@ -594,6 +605,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setDeepseekServices: patch => after(call('deepseek-services-config', patch)),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call('deepseek-synthesize', body, signal),
+    // Live Realtime front-end availability & ephemeral token minting (keys stay on host).
+    liveRealtimeStatus: () => call('live-realtime-status', {}),
+    createRealtimeSession: (body, signal) => call('live-realtime-session', body ?? {}, signal),
     phoneSet: settings => after(call('phone-set', settings)),
     phonePair: () => after(call('phone-pair')),
     phonePairCancel: () => after(call('phone-pair-cancel')),
@@ -656,7 +670,16 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     groupRelayReplies: (sessionId, preview) => call('group-relay-replies', { sessionId, preview }).catch(() => null),
     earlier: (sessionId, cursor, deliverables = false) => call('earlier', { sessionId, cursor: cursor ?? null, ...(deliverables ? { deliverables: true } : {}) }),
     // Hours come back in this browser's time zone, so days start at local midnight.
-    usage: () => call('usage', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    usage: (options) => call('usage', {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(options && typeof options === 'object' ? {
+        ...(Number.isFinite(options.sinceMs) ? { sinceMs: options.sinceMs } : {}),
+        ...(Number.isFinite(options.untilMs) ? { untilMs: options.untilMs } : {}),
+        ...(typeof options.ownerKey === 'string' && options.ownerKey !== '' ? { ownerKey: options.ownerKey } : {}),
+        ...(typeof options.focusKey === 'string' && options.focusKey !== '' ? { focusKey: options.focusKey } : {}),
+        ...(options.includeMeta === true ? { includeMeta: true } : {}),
+      } : {}),
+    }),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: botId => call('run-stats', { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
@@ -734,7 +757,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     },
     noteLive: (sessionId, id, entry) => {
       if (sessionId === undefined) return
-      live.set((state) => {
+      const update = live.setBatched ?? live.set
+      update((state) => {
         const own = state[sessionId] ?? {}
         const prev = own[id]
         if (entry === null ? prev === undefined : prev !== undefined && JSON.stringify({ ...prev, at: 0 }) === JSON.stringify({ ...entry, at: 0 })) return state
@@ -745,10 +769,14 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       })
     },
     noteCards: (sessionId, callIds, delta) => {
-      if (sessionId !== undefined) cards.set(state => countCards(state, sessionId, callIds, delta))
+      if (sessionId === undefined) return
+      const update = cards.setBatched ?? cards.set
+      update(state => countCards(state, sessionId, callIds, delta))
     },
     noteHeldCard: (sessionId, kind, requestId, delta) => {
-      if (sessionId !== undefined) heldCards.set(state => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta))
+      if (sessionId === undefined) return
+      const update = heldCards.setBatched ?? heldCards.set
+      update(state => countCards(state, sessionId, [heldCardKey(kind, requestId)], delta))
     },
     readQuestionDraft: (kind, id, subId) => questionDrafts?.readDraft(kind, id, subId) ?? '',
     noteQuestionDraft: (entry) => {
@@ -1480,23 +1508,45 @@ export function startComputerBridge({
 
   if (typeof appComputer.idleSeconds === 'function') {
     let idleTimer = 0
-    const pushIdle = () => {
-      if (stopped) return
+    let idleSeq = 0
+    const shouldSampleIdle = () => {
+      if (stopped) return false
       const current = roster.getSnapshot()
-      if (current.computer?.enabled !== true) return
-      if (!needsIdleSample(computer.getSnapshot(), current.computer)) return
+      return current.computer?.enabled === true
+        && needsIdleSample(computer.getSnapshot(), current.computer)
+    }
+    const pushIdle = () => {
+      if (!shouldSampleIdle()) return
+      const seq = ++idleSeq
       void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
-        if (!stopped && Number.isFinite(idle)) call('computer-user-active', { idleSeconds: idle }).catch(() => {})
+        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return
+        call('computer-user-active', { idleSeconds: idle }).catch(() => {})
       }).catch(() => {})
     }
     const syncIdle = () => {
-      const enabled = roster.getSnapshot().computer?.enabled === true
-      if (enabled && !idleTimer) idleTimer = setInterval(pushIdle, 2000)
-      else if (!enabled && idleTimer) { clearInterval(idleTimer); idleTimer = 0 }
+      if (stopped) return
+      const shouldSample = shouldSampleIdle()
+      if (shouldSample && !idleTimer) {
+        idleTimer = setInterval(pushIdle, 2000)
+        pushIdle()
+      } else if (!shouldSample && idleTimer) {
+        idleSeq += 1
+        clearInterval(idleTimer)
+        idleTimer = 0
+      }
     }
     syncIdle()
     const offIdleRoster = roster.subscribe(syncIdle)
-    cleanups.push(() => { offIdleRoster(); if (idleTimer) clearInterval(idleTimer) })
+    const offIdleComputer = computer.subscribe(syncIdle)
+    cleanups.push(() => {
+      offIdleRoster()
+      offIdleComputer()
+      idleSeq += 1
+      if (idleTimer) {
+        clearInterval(idleTimer)
+        idleTimer = 0
+      }
+    })
   }
 
   if (typeof appComputer.onComputerAction === 'function') {
@@ -1664,6 +1714,8 @@ export function assembleTeamActions({
     openFiles: () => host.openFiles?.(actions),
     canOpenTerminal: () => Boolean(host.canOpenTerminal?.()),
     newTerminal: () => host.newTerminal?.(actions),
+    canOpenRightStart: () => Boolean(host.canOpenRightStart?.()),
+    openRightStart: () => host.openRightStart?.(actions),
     watchAgentTerminals: sessionId => host.watchAgentTerminals?.(sessionId, actions) ?? (() => {}),
 
     canReferenceChat: () => Boolean(host.canReferenceChat?.()),
@@ -1674,6 +1726,7 @@ export function assembleTeamActions({
     closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
     turnFacts: sessionId => host.turnFacts?.(sessionId),
     watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {}),
+    watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {}),
 
     draftFiles: ids => host.drafts?.draftFiles?.(ids) ?? [],
     restoreDraftFiles: (sessionId, files) => host.drafts?.restoreDraftFiles?.(sessionId, files) ?? [],

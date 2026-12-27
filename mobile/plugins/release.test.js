@@ -1,10 +1,11 @@
 const assert = require('node:assert/strict')
-const { readFileSync } = require('node:fs')
+const { existsSync, readFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { test } = require('node:test')
 const { applyArchs, sign } = require('./android-release-signing.js')
-const { patchMainApplication, patchManifest, REQUIRED_PERMISSIONS, KOTLIN_FILES } = require('./android-native.js')
-const { versionCode } = require('../app.config.js')
+const { patchAppBuildGradle, patchMainApplication, patchManifest, REQUIRED_PERMISSIONS, KOTLIN_FILES, KOTLIN_TEST_FILES } = require('./android-native.js')
+const appConfig = require('../app.config.js')
+const { versionCode } = appConfig
 
 // app/build.gradle as `expo prebuild` of Expo 58 writes it.
 const gradle = readFileSync(join(__dirname, 'fixtures', 'expo-58-app-build.gradle'), 'utf8')
@@ -36,6 +37,10 @@ test('versionCode grows with the version, and a pre-release stays below its rele
   assert.deepEqual([...codes].sort((a, b) => a - b), codes)
   assert.equal(versionCode('0.3.2'), 300299)
   assert.throws(() => versionCode('0.3'), /cannot make/)
+  // Current ds-bot/package.json version must stay valid for Expo Android prebuild.
+  const { expo } = JSON.parse(readFileSync(join(__dirname, '..', 'app.json'), 'utf8'))
+  const resolved = appConfig({ config: expo })
+  assert.equal(Number.isInteger(resolved.android.versionCode) && resolved.android.versionCode > 0, true)
 })
 
 test('applyArchs preserves debug architectures while enabling uncompressed 16KB packaging and Gradle tuning', () => {
@@ -68,6 +73,24 @@ test('Android config pins compileSdkVersion <= targetSdkVersion (36) and declare
   assert.equal(buildProps?.android?.compileSdkVersion, 36)
   assert.ok(buildProps.android.compileSdkVersion <= buildProps.android.targetSdkVersion)
   assert.match(buildProps.android.extraProguardRules, /io\.github\.fei2411\.dsbot\.system\.\*\*/)
+})
+
+test('Android prebuild enables cleartext so private WebSocket addresses can be dialed', () => {
+  const { expo } = JSON.parse(readFileSync(join(__dirname, '..', 'app.json'), 'utf8'))
+  const buildProps = expo.plugins.find(entry => Array.isArray(entry) && entry[0] === 'expo-build-properties')?.[1]
+  assert.equal(buildProps?.android?.usesCleartextTraffic, true)
+  const sockets = readFileSync(join(__dirname, 'android-native', 'DsBotRelaySockets.kt'), 'utf8')
+  assert.match(sockets, /OkHttpClientProvider\.setOkHttpClientFactory/)
+  assert.match(sockets, /\.followSslRedirects\(false\)/)
+  assert.match(sockets, /addInterceptor\(httpCleartextBlocker\)/)
+  assert.match(sockets, /addNetworkInterceptor\(httpCleartextBlocker\)/)
+  assert.match(sockets, /isLoopbackHost\(host\)\s*\|\|\s*\(BuildConfig\.DEBUG\s*&&\s*isLocalRelayHost\(host\)\)/)
+  assert.match(sockets, /builder\.interceptors\(\)\.remove\(httpCleartextBlocker\)/)
+  assert.match(sockets, /builder\.networkInterceptors\(\)\.remove\(httpCleartextBlocker\)/)
+  assert.match(sockets, /builder\.addInterceptor\(relayCleartextGuard\)/)
+  assert.match(sockets, /builder\.addNetworkInterceptor\(relayCleartextGuard\)/)
+  assert.match(sockets, /a == 172 && b in 16\.\.31/)
+  assert.doesNotMatch(sockets, /a === 172/)
 })
 
 test('saving a photo adds no storage permission of its own: it goes through MediaStore', () => {
@@ -148,4 +171,40 @@ test('android-native plugin patches MainApplication and AndroidManifest idempote
   assert.ok(KOTLIN_FILES.includes('DsBotVendorInfo.kt'))
   assert.ok(KOTLIN_FILES.includes('DsBotXiaomiFocus.kt'))
   assert.ok(REQUIRED_PERMISSIONS.includes('android.permission.POST_PROMOTED_NOTIFICATIONS'))
+})
+
+test('android-native plugin patches app/build.gradle for JUnit JVM tests idempotently alongside release signing', () => {
+  const patched = patchAppBuildGradle(gradle)
+  assert.match(patched, /testOptions \{\n\s*unitTests\.returnDefaultValues = true\n\s*\}/)
+  assert.match(patched, /testImplementation 'junit:junit:4\.13\.2'/)
+  assert.match(patched, /testImplementation 'org\.json:json:20240303'/)
+  assert.equal(patchAppBuildGradle(patched), patched)
+  // Does not duplicate dependencies when another version, quote style, or parenthesized call is already declared.
+  const customDeps = patched
+    .replace("testImplementation 'junit:junit:4.13.2'", 'testImplementation("junit:junit:4.13.1")')
+    .replace("testImplementation 'org.json:json:20240303'", "testImplementation 'org.json:json:20231013'")
+  assert.equal(patchAppBuildGradle(customDeps), customDeps)
+  // Ignores commented-out testImplementation or unitTests lines and still inserts active declarations.
+  const commentedGradle = gradle.replace(
+    /^dependencies\s*\{/mu,
+    [
+      'dependencies {',
+      "    // testImplementation 'junit:junit:4.13.2'",
+      "    /* testImplementation 'org.json:json:20240303' */",
+      '    // unitTests.returnDefaultValues = true',
+    ].join('\n'),
+  )
+  const patchedCommented = patchAppBuildGradle(commentedGradle)
+  assert.match(patchedCommented, /^\s*testOptions \{\n\s*unitTests\.returnDefaultValues = true\n\s*\}/mu)
+  assert.match(patchedCommented, /^[ \t]*testImplementation 'junit:junit:4\.13\.2'/mu)
+  assert.match(patchedCommented, /^[ \t]*testImplementation 'org\.json:json:20240303'/mu)
+  assert.equal(patchAppBuildGradle(patchedCommented), patchedCommented)
+  // Compatible with android-release-signing regardless of plugin order.
+  assert.equal(patchAppBuildGradle(sign(gradle)), sign(patched))
+  assert.throws(() => patchAppBuildGradle('android {\n}\n'), /unexpected android block layout/)
+
+  assert.ok(KOTLIN_TEST_FILES.length >= 4)
+  for (const file of KOTLIN_TEST_FILES) {
+    assert.equal(existsSync(join(__dirname, 'android-native-test', file)), true, `missing Kotlin test file: ${file}`)
+  }
 })

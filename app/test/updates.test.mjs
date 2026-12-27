@@ -2592,12 +2592,36 @@ describe('update channels and anti-rollback', () => {
       relaunchOptionsForApp({
         platform: 'linux',
         env: { APPIMAGE: '/home/user/Applications/DS-Bot.AppImage' },
-        argv: ['/tmp/.mount_DS-Bot123/ds-bot', '--foo', 'bar'],
+        argv: ['/tmp/.mount_DS-Bot123/ds-bot', '--foo', 'bar', '--', 'extra'],
       }),
-      { execPath: '/home/user/Applications/DS-Bot.AppImage', args: ['--foo', 'bar'] },
+      { execPath: '/home/user/Applications/DS-Bot.AppImage', args: ['--foo', 'bar', '--', 'extra'] },
+    )
+    assert.deepEqual(
+      relaunchOptionsForApp({
+        platform: 'linux',
+        env: { APPIMAGE: '/opt/DS-Bot.AppImage' },
+        argv: ['/tmp/.mount_DS-Bot123/ds-bot'],
+      }),
+      { execPath: '/opt/DS-Bot.AppImage', args: [] },
+    )
+    assert.deepEqual(
+      relaunchOptionsForApp({
+        platform: 'linux',
+        env: { APPIMAGE: '/opt/DS-Bot.AppImage' },
+        argv: null,
+      }),
+      { execPath: '/opt/DS-Bot.AppImage', args: [] },
     )
     assert.equal(
       relaunchOptionsForApp({ platform: 'linux', env: { APPIMAGE: '' }, argv: ['/usr/bin/ds-bot'] }),
+      undefined,
+    )
+    assert.equal(
+      relaunchOptionsForApp({ platform: 'linux', env: { APPIMAGE: '   ' }, argv: ['/usr/bin/ds-bot'] }),
+      undefined,
+    )
+    assert.equal(
+      relaunchOptionsForApp({ platform: 'linux', env: {}, argv: ['/usr/bin/ds-bot'] }),
       undefined,
     )
     assert.equal(
@@ -2605,8 +2629,72 @@ describe('update channels and anti-rollback', () => {
       undefined,
     )
     assert.equal(
-      relaunchOptionsForApp({ platform: 'win32', env: {}, argv: ['C:\\DS Bot\\DS Bot.exe'] }),
+      relaunchOptionsForApp({ platform: 'win32', env: { APPIMAGE: '/ignored' }, argv: ['C:\\DS Bot\\DS Bot.exe'] }),
       undefined,
     )
+  })
+
+  test('disarmQuitInstall and shouldInstallOnQuit suppress autoInstallOnAppQuit across late events while preserving normal quit', () => {
+    const updater = new FakeUpdater()
+    let asked = 0
+    const updates = watchUpdates({
+      updater,
+      current: '0.4.12',
+      beforeInstall: async () => {},
+      ask: async () => { asked += 1; return false },
+      log: quietLog(),
+    })
+
+    updater.emit('update-downloaded', { version: '0.4.13' })
+    assert.equal(updater.autoInstallOnAppQuit, true, 'normal download arms quit-install')
+    assert.equal(updates.state().autoInstall, true)
+    assert.equal(asked, 1)
+
+    // Disarming for internal relaunch immediately clears autoInstallOnAppQuit and state.autoInstall.
+    updates.disarmQuitInstall()
+    assert.equal(updater.autoInstallOnAppQuit, false, 'disarmQuitInstall must clear autoInstallOnAppQuit immediately')
+    assert.equal(updates.state().autoInstall, false)
+
+    // A late update-downloaded event or autoUpdate toggle must never re-arm quit-install or prompt.
+    updater.emit('update-downloaded', { version: '0.4.14' })
+    assert.equal(updater.autoInstallOnAppQuit, false, 'late update-downloaded must not re-arm after disarmQuitInstall')
+    assert.equal(updates.state().autoInstall, false)
+    assert.equal(asked, 1, 'late update-downloaded after disarmQuitInstall must not pop restart prompt')
+
+    updates.setAutoUpdate(false)
+    updates.setAutoUpdate(true)
+    assert.equal(updater.autoInstallOnAppQuit, false, 'setAutoUpdate(true) must not re-arm after disarmQuitInstall')
+    updates.stop()
+
+    // Normal user quit (stop() without disarmQuitInstall) must keep autoInstallOnAppQuit armed.
+    const normalUpdater = new FakeUpdater()
+    const normalUpdates = watchUpdates({
+      updater: normalUpdater,
+      current: '0.4.12',
+      beforeInstall: async () => {},
+      shouldInstallOnQuit: () => true,
+      log: quietLog(),
+    })
+    normalUpdater.emit('update-downloaded', { version: '0.4.13' })
+    assert.equal(normalUpdater.autoInstallOnAppQuit, true)
+    normalUpdates.stop()
+    assert.equal(normalUpdater.autoInstallOnAppQuit, true, 'normal stop() must preserve autoInstallOnAppQuit for user quit')
+
+    // shouldInstallOnQuit returning false prevents arming even before disarmQuitInstall() is called.
+    const gatedUpdater = new FakeUpdater()
+    let allowQuitInstall = false
+    const gatedUpdates = watchUpdates({
+      updater: gatedUpdater,
+      current: '0.4.12',
+      beforeInstall: async () => {},
+      shouldInstallOnQuit: () => allowQuitInstall,
+      log: quietLog(),
+    })
+    assert.equal(gatedUpdater.autoInstallOnAppQuit, false)
+    gatedUpdater.emit('update-downloaded', { version: '0.4.13' })
+    assert.equal(gatedUpdater.autoInstallOnAppQuit, false, 'shouldInstallOnQuit=false must block arming on download')
+    assert.equal(gatedUpdates.state().autoInstall, false)
+    allowQuitInstall = true
+    gatedUpdates.stop()
   })
 })

@@ -9,8 +9,8 @@ import { pluginRuntime } from './plugin-runtime.js'
 import { Dialog } from '../../../ds-bot/src/client/ui/dialog.js'
 
 const loadSettingsChunk = createChunkLoader(
-  () => import('../../../ds-bot/src/client/settings.js'),
-  /\/settings(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  () => import('../../../ds-bot/src/client/settings-home.js'),
+  /\/settings-home(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 const loadEngineSettingsBridgeRaw = createChunkLoader(
   () => import('./engine-settings-bridge.js'),
@@ -157,22 +157,17 @@ export function preloadSettingsDialog() {
 }
 
 export function SettingsDialog(props) {
-  useEffect(() => scheduleIdlePreload(() => {
-    import('./settings-pages-lazy.js')
-      .then((mod) => {
-        mod.OverviewPage?.preload?.()
-        mod.SettingsPalette?.preload?.()
-        mod.AppearancePage?.preload?.()
-        mod.BotModelsPage?.preload?.()
-        mod.ProvidersPage?.preload?.()
-        mod.ShortcutsPage?.preload?.()
-        // One level into Team: a Bot's or a group's page, and New Bot.
-        mod.BotSettingsForm?.preload?.()
-        mod.GroupSettingsForm?.preload?.()
-        mod.CreateBot?.preload?.()
-      })
-      .catch(() => {})
-  }, 120, 400), [])
+  useEffect(() => {
+    let alive = true
+    let stopRest = null
+    const stop = scheduleIdlePreload(() => {
+      import('./settings-pages-lazy.js').then((mod) => {
+        if (!alive) return
+        stopRest = mod.preloadSettingsPages?.(loadEngineSettingsBridgeChunk) ?? null
+      }).catch(() => {})
+    }, 80, 300)
+    return () => { alive = false; stop?.(); stopRest?.() }
+  }, [])
   return h(SettingsEntryBoundary, { onClose: props.actions?.closeSettings },
     h(Suspense, { fallback: null }, h(LazySettingsDialog, props)))
 }

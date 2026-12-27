@@ -456,6 +456,7 @@ function ReadImageToolView({ block, cwd, phase, useDisclosure, openFile, loadIma
       key: item.attachment.attachmentId ?? index,
       attachment: item.attachment,
       loadImage,
+      sessionId,
       alt: displayPath || item.attachment.name || t('Image'),
       showMeta: false,
     }))) : null,

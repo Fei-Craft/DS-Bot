@@ -319,6 +319,10 @@ const compose = async (from, { to, cc, bcc, subject, text }) => {
   return await new MailComposer({ from, to, cc, bcc, subject, text }).compile().build()
 }
 
+// Cap concurrent Gmail metadata fetches to avoid HTTP 429 burst limits while
+// eliminating serialized per-message round trips during search.
+const GMAIL_SEARCH_CONCURRENCY = 6
+
 // Gmail REST API backend for accounts signed in with Google. Same interface.
 export function connectGmail(account, deps = {}) {
   let closed = false
@@ -416,12 +420,46 @@ export function connectGmail(account, deps = {}) {
         unread ? 'is:unread' : '', folder && folder !== 'INBOX' ? `in:${folder}` : '',
       ].filter(Boolean).join(' ')
       const list = await send(`/messages?${new URLSearchParams({ q, maxResults: String(limit) })}`)
-      const rows = []
-      for (const ref of list.messages ?? []) {
-        const full = await send(`/messages/${ref.id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`)
-        const headers = full.payload?.headers ?? []
-        rows.push({ uid: full.id, folder: 'gmail', from: header(headers, 'From'), to: header(headers, 'To'), subject: header(headers, 'Subject'), date: header(headers, 'Date'), seen: !(full.labelIds ?? []).includes('UNREAD'), flagged: (full.labelIds ?? []).includes('STARRED') })
+      const refs = list.messages ?? []
+      if (refs.length === 0) return []
+      const rows = Array.from({ length: refs.length })
+      const searchController = new AbortController()
+      let nextIndex = 0
+      let failed = false
+      let firstError
+      const worker = async () => {
+        while (!failed && !searchController.signal.aborted) {
+          const index = nextIndex++
+          if (index >= refs.length) return
+          try {
+            const signal = AbortSignal.any([searchController.signal, AbortSignal.timeout(30_000)])
+            const full = await send(
+              `/messages/${refs[index].id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`,
+              { signal },
+            )
+            const headers = full.payload?.headers ?? []
+            rows[index] = {
+              uid: full.id,
+              folder: 'gmail',
+              from: header(headers, 'From'),
+              to: header(headers, 'To'),
+              subject: header(headers, 'Subject'),
+              date: header(headers, 'Date'),
+              seen: !(full.labelIds ?? []).includes('UNREAD'),
+              flagged: (full.labelIds ?? []).includes('STARRED'),
+            }
+          } catch (error) {
+            if (!failed) {
+              failed = true
+              firstError = error
+              searchController.abort(error)
+            }
+            return
+          }
+        }
       }
+      await Promise.all(Array.from({ length: Math.min(GMAIL_SEARCH_CONCURRENCY, refs.length) }, worker))
+      if (failed) throw firstError
       return rows
     },
     async read({ uid, thread = false }) {

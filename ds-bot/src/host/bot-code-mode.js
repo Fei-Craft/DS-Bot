@@ -1,20 +1,35 @@
+import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { ScriptRunManager } from './code-mode/manager.js'
 import { ScriptWorkerPool } from './code-mode/sandbox-host.js'
+import { ScriptSessionStore } from './code-mode/session-store.js'
 import { renderDeltaBindings } from './code-mode/sdk-gen.js'
 import { hasScriptToolCalls, projectMessagesFromScriptRuns } from './code-mode/projection.js'
 import { serviceOf } from './services.js'
+import { isHiddenPeerTurnFor } from './steer.js'
+import { currentSession, isActiveTask } from './threads.js'
 
 // Track native fallback disposers across plugin reloads without mutating DSH services.
 const FALLBACKS_KEY = Symbol.for('ds-bot:code-mode-fallbacks')
 const fallbackMap = () => (globalThis[FALLBACKS_KEY] ??= new WeakMap())
 
-const ACTIVE_MODES = new Set(['hybrid', 'script', 'code-only'])
+const ACTIVE_MODES = new Set(['layered', 'hybrid', 'script', 'code-only'])
+// Only irreversible deletion / part-rollover / task-retirement reasons may delete script-logs;
+// reversible/transient reasons ('idle-unload', 'archived', 'agent-archived', 'replace', 'shutdown', etc.)
+// keep logs intact so unarchiving or remounting never loses spilled output pointers.
+const PERMANENT_LOG_CLEANUP_REASONS = new Set([
+  'bot-deleted',
+  'room-deleted',
+  'part-switched',
+  'group-new-part',
+  'task-archived',
+  'task-pruned',
+])
 
-export function deliverCodeModeNotice(agent, text, warn) {
+export function deliverCodeModeNotice(agent, text, warn, images = []) {
   if (!agent || agent.ctx?.fiber?.disposed === true) return false
   const body = typeof text === 'string' ? text : String(text ?? '')
   if (body === '') return false
@@ -23,7 +38,7 @@ export function deliverCodeModeNotice(agent, text, warn) {
   const hasEnqueue = typeof agent.enqueue === 'function'
   if (!hasFollowup && !hasInject && !hasEnqueue) return false
   const message = createUserMessage({
-    content: [{ type: 'text', text: body }],
+    content: [{ type: 'text', text: body }, ...images],
     source: { kind: 'code-mode', internal: true },
   })
   try {
@@ -76,12 +91,33 @@ function collectPtcDispatchEvents(session) {
 export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config = {}, defaultEnabled = true }) {
   const scopes = new Map()
   const managers = new Map()
+  const sessionStores = new Map()
+  const storeKeys = new Map()
+  const pendingSettlements = new Map()
   const disposedAgents = new WeakSet()
   const releasedAgents = new WeakSet()
   const fallbackKeys = new Map()
   const projectedMessages = new WeakSet()
   const fallbacks = fallbackMap()
   let sharedPool
+
+  const trackPendingSettlement = (id, settledTask) => {
+    if (typeof id !== 'string' || id === '' || settledTask === undefined || settledTask === null) return undefined
+    const settled = Promise.resolve(settledTask).catch(() => {})
+    let set = pendingSettlements.get(id)
+    if (set === undefined) {
+      set = new Set()
+      pendingSettlements.set(id, set)
+    }
+    set.add(settled)
+    void settled.finally(() => {
+      const current = pendingSettlements.get(id)
+      if (current === undefined) return
+      current.delete(settled)
+      if (current.size === 0) pendingSettlements.delete(id)
+    })
+    return settled
+  }
 
   const getWorkerPool = () => {
     if (sharedPool === undefined) sharedPool = new ScriptWorkerPool({ idleTtlMs: 30_000 })
@@ -96,7 +132,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (bot?.codeMode === 'off') return 'off'
     if (ACTIVE_MODES.has(bot?.codeMode)) return bot.codeMode
     if (!defaultEnabled) return 'off'
-    return ACTIVE_MODES.has(config.mode) ? config.mode : 'hybrid'
+    return ACTIVE_MODES.has(config.mode) ? config.mode : 'layered'
   }
 
   const getUnloadedPacks = sessionId => {
@@ -194,7 +230,24 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     } catch { /* Agent context is already disposing or replaced */ }
   }
 
+  const sanitizeStoreKey = raw => String(raw ?? 'default').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120) || 'default'
+
+  const storeKeyFor = id => {
+    const taskOwner = rt.taskOwners?.get?.(id)
+    if (taskOwner?.taskId) return `task-${taskOwner.taskId}`
+    const groupOwner = rt.groupOwners?.get?.(id)
+    if (groupOwner?.roomId && groupOwner?.botId) return `group-${groupOwner.roomId}-${groupOwner.botId}`
+    const chatBotId = rt.chatOwners?.get?.(id)
+    if (chatBotId) return `bot-${chatBotId}`
+    const pastOwner = rt.pastOwners?.get?.(id)
+    if (pastOwner?.roomId && pastOwner?.botId) return `group-${pastOwner.roomId}-${pastOwner.botId}`
+    if (pastOwner?.botId) return `bot-${pastOwner.botId}`
+    return `session-${id}`
+  }
+
   const disposeSessionManager = id => {
+    // Only stop active/background script runs here; keep durable ScriptSessionStore intact
+    // across mode off->on toggles, part rollovers (new sessionId), idle unloads, and restarts.
     const manager = managers.get(id)
     if (manager === undefined) return
     managers.delete(id)
@@ -206,23 +259,178 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     }
   }
 
+  const storeDir = rt.home ? join(rt.home, 'script-stores') : undefined
+  const logDir = rt.home ? join(rt.home, 'script-logs') : undefined
+  const storeFileName = key => `${sanitizeStoreKey(key)}.json`
+  const sanitizeLogSession = id => {
+    const clean = String(id ?? '').replace(/[^a-zA-Z0-9._-]/g, '_')
+    return /^\.*$/.test(clean) ? 'session' : clean
+  }
+  // Task and unowned Sessions lose their store when they are released, so it never reaches the disk.
+  const isDurableStoreKey = key => key.startsWith('bot-') || key.startsWith('group-')
+  // Writes here are synchronous, so holding the lease when one starts is enough.
+  const canWriteTeam = () => rt.readOnly?.() === undefined
+    && (typeof rt.teamWriteAccess !== 'function' || rt.teamWriteAccess() !== undefined)
+    && (typeof rt.teamWriteLease !== 'function' || rt.teamWriteLease() !== undefined)
+
+  const evictEphemeralStoreFor = id => {
+    // By now the task may be gone from the team, and with it what storeKeyFor() goes by.
+    const key = storeKeys.get(id) ?? storeKeyFor(id)
+    storeKeys.delete(id)
+    if (!isDurableStoreKey(key)) sessionStores.delete(key)
+  }
+
+  const collectActiveLogSessions = ({ ignoreTaskSessionId } = {}) => {
+    const active = new Set()
+    const keep = sid => {
+      if (typeof sid === 'string' && sid !== '') {
+        active.add(sanitizeLogSession(sid))
+      }
+    }
+    for (const sid of scopes.keys()) keep(sid)
+    for (const sid of managers.keys()) keep(sid)
+    for (const sid of fallbackKeys.keys()) keep(sid)
+    for (const sid of rt.chatOwners?.keys?.() ?? []) keep(sid)
+    for (const sid of rt.groupOwners?.keys?.() ?? []) keep(sid)
+    for (const sid of rt.taskOwners?.keys?.() ?? []) keep(sid)
+    for (const sid of rt.roomOwners?.keys?.() ?? []) keep(sid)
+    for (const [id, bot] of Object.entries(rt.state?.bots ?? {})) {
+      const botId = typeof bot?.id === 'string' && bot.id !== '' ? bot.id : id
+      keep(rt.chatOf?.(botId) ?? currentSession(bot) ?? botId)
+      // Keep every background task still present in bot.tasks (including finished tasks
+      // awaiting archiving or pruning) so reversible unloads/restarts never break their
+      // log pointers; only omit a terminal task explicitly being retired via task-archived.
+      for (const task of bot?.tasks ?? []) {
+        if (!task) continue
+        if (ignoreTaskSessionId !== undefined && task.sessionId === ignoreTaskSessionId && !isActiveTask(task)) continue
+        keep(task.sessionId)
+      }
+    }
+    for (const [id, room] of Object.entries(rt.state?.rooms ?? {})) {
+      const roomId = typeof room?.id === 'string' && room.id !== '' ? room.id : id
+      keep(rt.sessionOfRoom?.(room) ?? (typeof room?.sessionId === 'string' && room.sessionId !== '' ? room.sessionId : roomId))
+      const members = new Set(Array.isArray(room?.members) ? room.members : [])
+      for (const [botId, sid] of Object.entries(room?.sessions ?? {})) {
+        if (members.has(botId)) keep(sid)
+      }
+    }
+    for (const [oldSid, sw] of Object.entries(rt.state?.switching ?? {})) {
+      keep(oldSid)
+      keep(sw?.next)
+    }
+    return active
+  }
+
+  const removeSessionLogs = (id, { reason } = {}) => {
+    if (logDir === undefined || typeof id !== 'string' || id === '' || rt.hasLoaded?.() === false || !canWriteTeam()) return
+    // Never delete logs for a session that is live in runtime registries or owned by an active agent.
+    if (scopes.has(id) || managers.has(id) || fallbackKeys.has(id) || rt.agentOf?.(id) !== undefined) return
+    const dirName = sanitizeLogSession(id)
+    const active = collectActiveLogSessions({
+      ignoreTaskSessionId: reason === 'task-archived' ? id : undefined,
+    })
+    if (active.has(dirName)) return
+    try {
+      rmSync(join(logDir, dirName), { recursive: true, force: true })
+      prunedLogs = undefined
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        rt.warn?.('ds-bot: removing script logs for %s failed: %s', id, error)
+      }
+    }
+  }
+
+  // The team state decides which stores and script-logs live: a Bot or group may be deleted
+  // while its files are not in memory, for example right after a restart.
+  let prunedOwners
+  let prunedLogs
+  const pruneDeletedOwnerStores = () => {
+    if ((storeDir === undefined && logDir === undefined) || rt.hasLoaded?.() !== true || !canWriteTeam()) return
+    const bots = Object.keys(rt.state.bots)
+    // A member that leaves a group loses its conversation there, so its store goes too.
+    const members = Object.values(rt.state.rooms).flatMap(room => (room.members ?? []).map(botId => `group-${room.id}-${botId}`))
+    if (storeDir !== undefined) {
+      const owners = JSON.stringify([bots, members])
+      if (owners !== prunedOwners) {
+        const live = new Set([
+          ...bots.map(botId => `bot-${botId}`),
+          ...members,
+        ].map(storeFileName))
+        try {
+          for (const [key, store] of sessionStores) {
+            if (!isDurableStoreKey(key) || live.has(storeFileName(key))) continue
+            sessionStores.delete(key)
+            store.destroy()
+          }
+          for (const name of readdirSync(storeDir)) {
+            // A name with `.json.tmp.` is what a write cut short by a crash left.
+            if (/^(?:bot|group|task|session)-.*\.json(?:\.tmp\..*)?$/.test(name) && !live.has(name)) {
+              rmSync(join(storeDir, name), { force: true })
+            }
+          }
+          prunedOwners = owners
+        } catch (error) {
+          if (error?.code === 'ENOENT') prunedOwners = owners
+          else rt.warn?.('ds-bot: removing the script stores of deleted Bots failed: %s', error)
+        }
+      }
+    }
+    if (logDir !== undefined) {
+      const liveLogSessions = collectActiveLogSessions()
+      const logSnapshot = JSON.stringify([...liveLogSessions].sort())
+      if (logSnapshot !== prunedLogs) {
+        try {
+          for (const entry of readdirSync(logDir, { withFileTypes: true })) {
+            if (!entry.isDirectory()) continue
+            if (!liveLogSessions.has(entry.name)) {
+              rmSync(join(logDir, entry.name), { recursive: true, force: true })
+            }
+          }
+          prunedLogs = logSnapshot
+        } catch (error) {
+          if (error?.code === 'ENOENT') prunedLogs = logSnapshot
+          else rt.warn?.('ds-bot: removing orphaned script logs failed: %s', error)
+        }
+      }
+    }
+  }
+
   const releaseEntry = async (id, held, { restore, disposeManager = false }) => {
     if (scopes.get(id) === held) scopes.delete(id)
+    trackPendingSettlement(id, held.executor?.settled)
     if (disposeManager && !scopes.has(id)) disposeSessionManager(id)
+    // Detach executor synchronously before async scope disposal so rapid off -> active
+    // toggles on the same agent key never race or overlap tools.setExecutor() slots.
+    let detachedSync = false
+    try {
+      if (typeof held.executor?.disposeSync === 'function') {
+        held.executor.disposeSync()
+        detachedSync = true
+      }
+    } catch (error) {
+      rt.warn?.('ds-bot: synchronously detaching code-mode executor for %s failed: %s', id, error)
+    }
+    // Mount the native fallback immediately after synchronous detach (before awaiting
+    // held.scope.dispose()) so live Agents never suffer a transient fail-closed gap.
+    const restoreTask = restore && detachedSync && scopes.get(id)?.agent !== held.agent
+      ? restoreNative(id, held.agent, held.key)
+      : undefined
     try {
       await held.scope.dispose()
     } catch (error) {
       rt.warn?.('ds-bot: disposing code-mode scope for %s failed: %s', id, error)
     }
+    if (restoreTask !== undefined) await restoreTask
     if (restore && scopes.get(id)?.agent !== held.agent) await restoreNative(id, held.agent, held.key)
   }
 
-  const deliverBackgroundNotice = (sessionId, text) => {
+  const deliverBackgroundNotice = (sessionId, text, images) => {
     const agent = scopes.get(sessionId)?.agent ?? scopeCtx.get?.('agents')?.get?.(sessionId)
     if (!agent || disposedAgents.has(agent) || releasedAgents.has(agent)) return false
-    return deliverCodeModeNotice(agent, text, (_fmt, error) => {
+    // A tool result is masked on its way to the model. A notice does not go that way.
+    return deliverCodeModeNotice(agent, rt.redactSecrets?.(text) ?? text, (_fmt, error) => {
       rt.warn?.('ds-bot: failed to deliver background script notice to %s: %s', sessionId, error)
-    })
+    }, images)
   }
 
   const onBackgroundComplete = ({ sessionId, toolCallId, status, blocks, closingLine, error }) => {
@@ -232,11 +440,29 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       closingLine,
       error ? `Error: ${error}` : '',
     ].filter(Boolean)
-    deliverBackgroundNotice(sessionId, textParts.join('\n'))
+    deliverBackgroundNotice(sessionId, textParts.join('\n'), (blocks ?? []).filter(b => b.type === 'image'))
   }
 
   const onNotify = ({ sessionId, toolCallId, message }) => {
     deliverBackgroundNotice(sessionId, `[Script notify (${toolCallId})]: ${message}`)
+  }
+
+  const getSessionStore = id => {
+    const key = storeKeyFor(id)
+    storeKeys.set(id, key)
+    let store = sessionStores.get(key)
+    if (store === undefined) {
+      store = new ScriptSessionStore({
+        redact: rt.redactSecrets,
+        filePath: storeDir !== undefined && isDurableStoreKey(key) ? join(storeDir, storeFileName(key)) : undefined,
+        canPersist: canWriteTeam,
+        onPersistError: (op, error) => {
+          rt.warn?.('ds-bot: failed to %s code-mode store for %s: %s', op, key, error)
+        },
+      })
+      sessionStores.set(key, store)
+    }
+    return store
   }
 
   const getSessionManager = id => {
@@ -252,6 +478,26 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     return manager
   }
 
+  const policyFingerprintFor = sessionId => {
+    const hidden = [...(rt.hiddenToolsFor?.(sessionId) ?? [])].sort()
+    const offPrefixes = [...(rt.connectorOffFor?.(rt.selfOf?.(sessionId)) ?? [])].sort()
+    return `${hidden.join(',')}|${offPrefixes.join(',')}`
+  }
+
+  const connectedToolsOf = (sessionId, tools) => {
+    const prefixes = rt.connectorOffFor?.(rt.selfOf?.(sessionId)) ?? []
+    return prefixes.length === 0 ? tools : tools.filter(tool => !prefixes.some(prefix => prefix && tool.name.startsWith(prefix)))
+  }
+
+  // The tools a Bot may be told of. With Code Mode on, the tools cannot be listed where the masks of
+  // tools.js would hide the others, so each text that names tools goes through this.
+  const visibleToolsOf = (sessionId, tools) => {
+    const hidden = rt.hiddenToolsFor?.(sessionId)
+    const botId = rt.selfOf?.(sessionId)
+    const blocked = botId ? rt.pluginToolBlockerFor?.(botId) : undefined
+    return connectedToolsOf(sessionId, tools).filter(tool => !hidden?.has(tool.name) && !blocked?.(tool.name))
+  }
+
   const scopeCodeMode = agent => {
     const id = agent?.session?.id
     if (id === undefined) return
@@ -264,47 +510,68 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       }
       return releaseEntry(id, held, { restore: true, disposeManager: true })
     }
-    if (held?.agent === agent && held.mode === mode) return
+    if (held?.agent === agent && held.mode === mode) {
+      // Policy changes (Main Bot promotion/demotion, hidden tools, connector revocations)
+      // must invalidate the static SDK cache without tearing down active script runs.
+      const nextPolicyFp = policyFingerprintFor(id)
+      if (held.policyFingerprint !== nextPolicyFp) {
+        held.policyFingerprint = nextPolicyFp
+        held.executor?.invalidatePrefixLock?.(id, 'policy')
+      }
+      return
+    }
     if (held !== undefined) {
       // Synchronously detach prior executor before re-mounting on the same agent key;
       // the session's ScriptRunManager stays intact so active/background runs survive hot-switches.
       scopes.delete(id)
+      const priorSettled = trackPendingSettlement(id, held.executor?.settled)
       try {
         held.executor?.disposeSync?.()
-        void held.scope.dispose()
       } catch (error) {
-        rt.warn?.('ds-bot: disposing replaced code-mode scope for %s failed: %s', id, error)
+        rt.warn?.('ds-bot: detaching replaced code-mode executor for %s failed: %s', id, error)
       }
+      // A script that outlives the switch calls tools and hears of approvals through this scope.
+      void Promise.resolve(priorSettled).then(() => held.scope.dispose()).catch(error => {
+        rt.warn?.('ds-bot: disposing replaced code-mode scope for %s failed: %s', id, error)
+      })
     }
     const key = scopeOf(agent.ctx)
     if (key === undefined) throw new Error('DS Bot code-mode requires an Agent registration scope')
     releasedAgents.delete(agent)
     clearFallback(key, true, id)
     const scope = createScope(scopeCtx, key)
-    const filterTools = tools => {
-      const hidden = rt.hiddenToolsFor?.(id)
-      return hidden === undefined || hidden.size === 0 ? tools : tools.filter(tool => !hidden.has(tool.name))
-    }
-    const filterConnectorTools = tools => {
-      const prefixes = rt.connectorOffFor?.(rt.selfOf?.(id)) ?? []
-      return prefixes.length === 0 ? tools : tools.filter(tool => !prefixes.some(prefix => prefix && tool.name.startsWith(prefix)))
-    }
     const hadManager = managers.has(id)
     const manager = getSessionManager(id)
     const effectiveConfig = { ...config, mode }
+    const canYieldOnSteer = (sessionId) => {
+      if (sessionId === undefined || rt.readOnly?.() !== undefined) return false
+      if (rt.groupOwners?.has(sessionId) || rt.taskOwners?.has(sessionId)) return false
+      const botId = rt.chatOwners?.get(sessionId)
+      if (botId === undefined) return rt.agentOf?.(sessionId) !== undefined
+      if (typeof rt.chatOf === 'function' && rt.chatOf(botId) !== sessionId) return false
+      if (isHiddenPeerTurnFor(rt, sessionId)) return false
+      if (rt.isHandingOff?.(sessionId) || rt.mustIsolateHiddenWork?.(rt.botOf?.(botId), sessionId)) return false
+      // Do not gate on waitsForApproval: waitWithApprovalPause defers yielding via
+      // yieldPending while run.pauseDepth > 0 and yields as soon as approval resolves.
+      return true
+    }
     try {
+      const policyFingerprint = policyFingerprintFor(id)
       const executor = plugin.apply(scope.ctx, effectiveConfig, {
-        filterTools: tools => filterConnectorTools(filterTools(tools)),
-        filterConnectorTools,
+        filterTools: tools => visibleToolsOf(id, tools),
+        filterConnectorTools: tools => connectedToolsOf(id, tools),
+        policyFingerprint: () => policyFingerprintFor(id),
         workerPool: getWorkerPool(),
         manager,
-        logDir: rt.home ? join(rt.home, 'script-logs') : undefined,
+        sessionStore: getSessionStore(id),
+        logDir,
         redactSecrets: rt.redactSecrets,
         getUnloadedPacks,
+        canYieldOnSteer,
         onBackgroundComplete,
         onNotify,
       })
-      scopes.set(id, { agent, key, scope, mode, executor })
+      scopes.set(id, { agent, key, scope, mode, executor, policyFingerprint })
     } catch (error) {
       if (!hadManager) disposeSessionManager(id)
       void Promise.resolve().then(() => scope.dispose()).catch(disposeError => {
@@ -320,7 +587,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   rt.codeModeDeltaFor = (sessionId, newToolSchemas) => {
     const mode = effectiveModeFor(sessionId)
     if (mode === 'off' || !Array.isArray(newToolSchemas) || newToolSchemas.length === 0) return ''
-    return renderDeltaBindings(newToolSchemas, mode)
+    return renderDeltaBindings(visibleToolsOf(sessionId, newToolSchemas), mode)
   }
   rt.projectCodeModeHistory = projectCodeModeHistory
 
@@ -379,6 +646,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
   }, { prepend: true })
 
   const sync = () => {
+    pruneDeletedOwnerStores()
     for (const agent of serviceOf(scopeCtx, 'agents')?.list?.() ?? []) {
       try {
         scopeCodeMode(agent)
@@ -388,9 +656,22 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     }
   }
   const offSaved = rt.onSaved(sync)
-  const offReleased = rt.onSessionReleased?.((id, { agent } = {}) => {
+  const offLoaded = rt.onLoad?.(pruneDeletedOwnerStores)
+  // The host that held the team until now may have written these stores after they were read here.
+  const offAdopted = rt.onAdopted?.(() => {
+    // The host that wrote before may have deleted a Bot and closed before it removed the store.
+    prunedOwners = undefined
+    prunedLogs = undefined
+    pruneDeletedOwnerStores()
+    for (const store of sessionStores.values()) store.reload()
+  })
+  const offReleased = rt.onSessionReleased?.((id, { agent, reason } = {}) => {
     const held = scopes.get(id)
     const trackedFallback = fallbackKeys.get(id)
+    const isStaleAgentRelease = agent !== undefined && (
+      (held !== undefined && held.agent !== agent)
+      || (held === undefined && trackedFallback !== undefined && trackedFallback.agent !== agent)
+    )
     const targetAgent = agent ?? held?.agent ?? trackedFallback?.agent
     if (targetAgent !== undefined) releasedAgents.add(targetAgent)
     const tasks = []
@@ -399,14 +680,42 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     } else if (held === undefined && (agent === undefined || trackedFallback?.agent === agent || trackedFallback === undefined)) {
       disposeSessionManager(id)
     }
-    const key = held?.key ?? trackedFallback?.key ?? (targetAgent?.ctx === undefined ? undefined : scopeOf(targetAgent.ctx))
+    if (!isStaleAgentRelease) evictEphemeralStoreFor(id)
+    const key = isStaleAgentRelease
+      ? (agent.ctx === undefined ? undefined : scopeOf(agent.ctx))
+      : (held?.key ?? trackedFallback?.key ?? (targetAgent?.ctx === undefined ? undefined : scopeOf(targetAgent.ctx)))
     // Archived Agents stay alive in DSH without firing `agent/disposed`, so actively dispose
     // any mounted native fallback fiber instead of dropping its only disposer.
     if (key !== undefined) {
-      const fallbackTask = clearFallback(key, true, id)
+      const fallbackTask = clearFallback(key, true, isStaleAgentRelease ? undefined : id)
       if (fallbackTask !== undefined) tasks.push(fallbackTask)
     }
-    return tasks.length > 0 ? Promise.all(tasks).then(() => {}) : undefined
+    const shouldPruneLogs = !isStaleAgentRelease && PERMANENT_LOG_CLEANUP_REASONS.has(reason)
+    const trackedSettlements = shouldPruneLogs ? [...(pendingSettlements.get(id) ?? [])] : []
+    if (shouldPruneLogs && trackedSettlements.length > 0) {
+      const allSettled = Promise.all(trackedSettlements).catch(() => {})
+      let timer
+      const bounded = Promise.race([
+        allSettled,
+        new Promise(resolve => {
+          timer = setTimeout(resolve, 5_000)
+          timer.unref?.()
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer)
+      })
+      tasks.push(bounded)
+      void allSettled.then(() => {
+        removeSessionLogs(id, { reason })
+      })
+    }
+    if (tasks.length > 0) {
+      return Promise.all(tasks).then(() => {
+        if (shouldPruneLogs) removeSessionLogs(id, { reason })
+      })
+    }
+    if (shouldPruneLogs) removeSessionLogs(id, { reason })
+    return undefined
   })
   const offUnarchiving = rt.onSessionUnarchiving?.(async (id, { agent } = {}) => {
     const targetAgent = agent ?? serviceOf(scopeCtx, 'agents')?.get?.(id)
@@ -432,13 +741,27 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
       } else if (held === undefined && fallbackKeys.get(id)?.agent === agent) {
         disposeSessionManager(id)
       }
+      evictEphemeralStoreFor(id)
       if (fallbackKeys.get(id)?.agent === agent) fallbackKeys.delete(id)
     }
     const key = agent?.ctx === undefined ? undefined : scopeOf(agent.ctx)
     if (key !== undefined) clearFallback(key, false, id)
   })
+  const offCompactionEvent = typeof scopeCtx.on === 'function'
+    ? scopeCtx.on('session/event', (session, event) => {
+        // A summary rewrites the history, so the prompt is sent anew anyway. A prune only replaces
+        // old tool results after it, and must not cost the cached prompt.
+        if (session?.id && event?.type === 'compaction/summary') {
+          scopes.get(session.id)?.executor?.invalidatePrefixLock?.(session.id, event.type)
+        }
+      })
+    : undefined
+
   scopeCtx.effect(() => async () => {
     offSaved()
+    offLoaded?.()
+    offAdopted?.()
+    offCompactionEvent?.()
     offReleased?.()
     offUnarchiving?.()
     fallbackKeys.clear()
@@ -448,6 +771,7 @@ export function installBotCodeMode(rt, { ctx: scopeCtx = rt.ctx, plugin, config 
     if (rt.projectCodeModeHistory === projectCodeModeHistory) rt.projectCodeModeHistory = undefined
     const entries = [...scopes.entries()]
     await Promise.all(entries.map(([id, held]) => releaseEntry(id, held, { restore: true, disposeManager: true })))
+    pendingSettlements.clear()
     for (const id of managers.keys()) disposeSessionManager(id)
     sharedPool?.dispose()
     sharedPool = undefined

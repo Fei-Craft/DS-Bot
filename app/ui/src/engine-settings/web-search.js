@@ -289,7 +289,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
 
   useEffect(() => () => clearTimeout(savedTimer.current), [])
 
-  const hasOv = key => Object.prototype.hasOwnProperty.call(overrides, key)
+  const hasOv = key => Object.hasOwn(overrides, key)
   const setField = (key, value) => {
     setSaved(false)
     setOverrides(prev => ({ ...prev, [key]: value }))
@@ -303,7 +303,7 @@ function WebSearchDetailForm({ entries, disabled, readOnly = false, writable = t
   const stageFieldReset = (key) => {
     setSaved(false)
     setOverrides((prev) => {
-      if (!Object.prototype.hasOwnProperty.call(prev, key)) return prev
+      if (!Object.hasOwn(prev, key)) return prev
       const next = { ...prev }
       delete next[key]
       return next

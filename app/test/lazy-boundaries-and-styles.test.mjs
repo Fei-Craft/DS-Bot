@@ -1,6 +1,6 @@
 // Regression tests for PR #2447 review findings:
 // 1. Chat-shared and cross-page CSS must be available without opening sibling Settings pages.
-// 2. Retryable React.lazy boundaries for Terminal, SettingsDialog, Settings pages, and SettingsPalette.
+// 2. Retryable React.lazy boundaries for Terminal, SettingsDialog, and Settings pages.
 // 3. Locale load failure diagnostics & retryability; deep-link scroll settle on late sibling resize.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -11,6 +11,119 @@ import { build } from 'esbuild'
 
 const repoDir = fileURLToPath(new URL('../..', import.meta.url))
 const appDir = fileURLToPath(new URL('..', import.meta.url))
+
+// Memoize only the immutable esbuild JS string by build key; every test still
+// evaluates the code in its own fresh module scope / vm sandbox.
+const bundleCache = new Map()
+function memoizedBuild(key, options) {
+  let pending = bundleCache.get(key)
+  if (!pending) {
+    pending = build(options).then(({ outputFiles }) => outputFiles[0].text)
+    pending.catch(() => { bundleCache.delete(key) })
+    bundleCache.set(key, pending)
+  }
+  return pending
+}
+
+function getDeferredClassicAdapterCode() {
+  return memoizedBuild('classic-adapter-lazy-deferred', {
+    stdin: {
+      contents: [
+        "export { createClassicAdapter } from './ui/src/lazy-client/classic-adapter-lazy.js'",
+        "export * as RealClassicAdapter from './ui/src/classic-adapter.js'",
+      ].join('\n'),
+      resolveDir: appDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'defer-classic-adapter-chunk',
+      setup(bundler) {
+        bundler.onLoad({ filter: /classic-adapter-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          const patched = src.replace(
+            "() => import('../classic-adapter.js')",
+            '() => globalThis.__TEST_LOAD_CLASSIC_ADAPTER__()',
+          )
+          assert.notEqual(patched, src, 'expected dynamic import in classic-adapter-lazy.js')
+          return { contents: patched, loader: 'js' }
+        })
+      },
+    }],
+  })
+}
+
+function getDeferredBotBrowsersLazyCode() {
+  return memoizedBuild('bot-browsers-lazy-deferred', {
+    entryPoints: ['app/ui/src/lazy-client/bot-browsers-lazy.js'],
+    absWorkingDir: repoDir,
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'defer-bot-browsers-lazy-chunk',
+      setup(bundler) {
+        bundler.onLoad({ filter: /bot-browsers-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          const patched = src.replace(
+            "() => import('../../../../ds-bot/src/client/bot-browsers.js')",
+            '() => globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__()',
+          )
+          assert.notEqual(patched, src, 'expected dynamic import in bot-browsers-lazy.js')
+          return { contents: patched, loader: 'js' }
+        })
+      },
+    }],
+  })
+}
+
+function getDeferredBrowserControllerCode() {
+  return memoizedBuild('browser-controller-deferred', {
+    stdin: {
+      contents: [
+        "export { createBrowserController, assembleTeamActions, createNavigationActions, createUpdateController } from './ds-bot/src/client/team-core/actions.js'",
+        "export { createTeamStore } from './ds-bot/src/client/team-core/store.js'",
+      ].join('\n'),
+      resolveDir: repoDir,
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'lazy-bot-browsers-deferred',
+      setup(bundler) {
+        bundler.onResolve({ filter: /^\.\.\/bot-browsers\.js$/ }, () => ({
+          path: `${repoDir}/app/ui/src/lazy-client/bot-browsers-lazy.js`,
+        }))
+        bundler.onLoad({ filter: /bot-browsers-lazy\.js$/ }, (args) => {
+          const src = readFileSync(args.path, 'utf8')
+          return {
+            contents: src.replace(
+              "() => import('../../../../ds-bot/src/client/bot-browsers.js')",
+              '() => globalThis.__TEST_DEFERRED_BROWSERS_LOAD__()',
+            ),
+            loader: 'js',
+          }
+        })
+      },
+    }],
+  })
+}
 
 function clickEl(el) {
   el.dispatchEvent({
@@ -642,10 +755,10 @@ test('reloadWindowSafely guards failed-send bar attachments when composer is emp
   }
 })
 
-test('SettingsPalette failure in SettingsDialog is caught locally without unmounting SettingsDialog', async () => {
+test('a Settings page that fails to load leaves the window, its input and the other pages working', async () => {
   const { outputFiles } = await build({
     stdin: {
-      contents: "export { SettingsDialog } from './ds-bot/src/client/settings.js'",
+      contents: "export { SettingsDialog } from './ds-bot/src/client/settings-home.js'",
       resolveDir: repoDir,
       loader: 'js',
     },
@@ -657,7 +770,7 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
     nodePaths: [`${appDir}/node_modules`],
     external: ['react', 'react-dom'],
     plugins: [{
-      name: 'palette-fail-stub',
+      name: 'page-fail-stub',
       setup(bundler) {
         bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives', namespace: 'stub' }))
         bundler.onResolve({ filter: /settings-pages\.js$/ }, () => ({ path: 'pages', namespace: 'stub' }))
@@ -668,11 +781,13 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
           return {
             contents: `
               import { createElement as h } from 'react'
+              import { SlotErrorBoundary } from ${JSON.stringify(fileURLToPath(new URL('../ui/src/slots.js', import.meta.url)))}
               const ok = name => () => h('div', { 'data-page': name }, name)
               export const OverviewPage = ok('overview')
               export const AboutPage = ok('about')
               export const ApiPage = ok('api')
-              export const AppearancePage = ok('appearance')
+              const Broken = () => { if (globalThis.__pageFail) throw new Error('appearance-page chunk failed'); return h('div', { 'data-page': 'appearance' }, 'Appearance ready') }
+              export const AppearancePage = () => h(SlotErrorBoundary, { slotName: 'settings:AppearancePage', resetKey: 'AppearancePage' }, h(Broken))
               export const BotModelsPage = ok('bot-models')
               export const BotSettingsForm = ok('bot-settings')
               export const BrowserPage = ok('browser')
@@ -697,14 +812,9 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
               export const SecretsPage = ok('secrets')
               export const ShortcutsPage = ok('shortcuts')
               export const UsagePage = ok('usage')
-              export function SettingsPalette() {
-                globalThis.__paletteAttempts = (globalThis.__paletteAttempts || 0) + 1
-                if (globalThis.__paletteFail) throw new Error('settings-palette chunk failed')
-                return h('div', { className: 'bt-palette-ok' }, 'Palette Ready')
-              }
-              SettingsPalette.reset = () => { globalThis.__paletteResets = (globalThis.__paletteResets || 0) + 1 }
             `,
             loader: 'js',
+            resolveDir: appDir,
           }
         })
       },
@@ -724,9 +834,9 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
     const sandbox = {
       module: mod,
       exports: mod.exports,
-      __paletteFail: true,
-      __paletteAttempts: 0,
-      __paletteResets: 0,
+      __pageFail: true,
+      getComputedStyle: node => ({ ...globalThis.window.getComputedStyle(node), getPropertyValue: () => '' }),
+      AbortController,
       window: globalThis.window,
       document: globalThis.document,
       navigator: globalThis.navigator,
@@ -756,28 +866,23 @@ test('SettingsPalette failure in SettingsDialog is caught locally without unmoun
     const roster = { bots: [], rooms: [], byId: {}, roomsById: {}, models: [], prefs: {} }
     const actions = { openSettings() {}, closeSettings() {}, folders: async () => ({}) }
 
+    const opened = []
+    actions.openSettings = (page) => { opened.push(page) }
     await React.act(async () => {
       root.render(React.createElement(OuterBoundary, null,
-        React.createElement(SettingsDialog, { page: 'overview', roster, actions })))
+        React.createElement(SettingsDialog, { page: 'appearance', id: null, roster, actions })))
     })
+    const view = document.body
+    assert.equal(outerCaught, null, 'the failure must not leave the page')
+    assert.match(view.textContent, /could not be shown/i)
+    assert.ok(view.querySelector('.bt-settings') && view.querySelector('.bt-intent-input'), 'the window and its input stay')
+    await React.act(async () => { clickEl(view.querySelector('.bt-settings-item')) })
+    assert.deepEqual(opened, ['overview'], 'the other pages are a click away')
 
-    const searchBtn = container.querySelector('.bt-set-search')
-    assert.ok(searchBtn, 'Settings search button should exist')
-    await React.act(async () => {
-      clickEl(searchBtn)
-    })
-
-    assert.equal(outerCaught, null, 'SettingsPalette failure must NOT bubble out of SettingsDialog')
-    assert.ok(container.querySelector('.bt-settings'), 'SettingsDialog must remain mounted after palette failure')
-    assert.ok(sandbox.__paletteResets >= 1, 'SettingsPalette.reset() must be called so next attempt retries')
-    assert.match(container.textContent, /could not be shown|error/i, 'Settings should surface a palette load error')
-
-    // Now chunk recovers -> clicking Search again succeeds and renders the palette.
-    sandbox.__paletteFail = false
-    await React.act(async () => {
-      clickEl(container.querySelector('.bt-set-search'))
-    })
-    assert.ok(container.querySelector('.bt-palette-ok'), 'retrying SettingsPalette after recovery must succeed')
+    // The code arrives on the next try.
+    sandbox.__pageFail = false
+    await React.act(async () => { clickEl(view.querySelector('.dsb-slot-error').querySelector('button')) })
+    assert.match(view.textContent, /Appearance ready/)
 
     await React.act(async () => { root.unmount() })
     container.remove()
@@ -1463,43 +1568,13 @@ test('classic-adapter-lazy stays unloaded for bot-only hydration and preserves s
   // Bundle the lazy shim with the real classic-adapter.js inside: a bare Node import of
   // the chunk chain reaches ds-bot/src/client/mark.js → react, which is only resolvable
   // through the app workspace install, never in the standalone Desktop CI job.
-  const { outputFiles } = await build({
-    stdin: {
-      contents: [
-        "export { createClassicAdapter } from './ui/src/lazy-client/classic-adapter-lazy.js'",
-        "export * as RealClassicAdapter from './ui/src/classic-adapter.js'",
-      ].join('\n'),
-      resolveDir: appDir,
-      loader: 'js',
-    },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'inline-classic-adapter-chunk',
-      setup(bundler) {
-        bundler.onLoad({ filter: /classic-adapter-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          const patched = src.replace(
-            "() => import('../classic-adapter.js')",
-            '() => Promise.resolve(globalThis.__TEST_CLASSIC_ADAPTER_MODULE__)',
-          )
-          assert.notEqual(patched, src, 'expected dynamic import in classic-adapter-lazy.js')
-          return { contents: patched, loader: 'js' }
-        })
-      },
-    }],
-  })
+  const code = await getDeferredClassicAdapterCode()
 
   const React = await import('react')
   const ReactDom = await import('react-dom')
   const modExports = {}
   const mod = { exports: modExports }
-  new Function('require', 'module', 'exports', outputFiles[0].text)(
+  new Function('require', 'module', 'exports', code)(
     (id) => {
       if (id === 'react') return React
       if (id === 'react-dom') return ReactDom
@@ -1508,7 +1583,7 @@ test('classic-adapter-lazy stays unloaded for bot-only hydration and preserves s
     mod,
     modExports,
   )
-  globalThis.__TEST_CLASSIC_ADAPTER_MODULE__ = mod.exports.RealClassicAdapter
+  globalThis.__TEST_LOAD_CLASSIC_ADAPTER__ = () => Promise.resolve(mod.exports.RealClassicAdapter)
   const { createClassicAdapter } = mod.exports
 
   const calls = []
@@ -1563,7 +1638,7 @@ test('classic-adapter-lazy stays unloaded for bot-only hydration and preserves s
     assert.equal(calls[0][0], 'session-controls')
     assert.equal(adapter.lastTeamSession(), 'b1')
   } finally {
-    delete globalThis.__TEST_CLASSIC_ADAPTER_MODULE__
+    delete globalThis.__TEST_LOAD_CLASSIC_ADAPTER__
   }
 })
 
@@ -1571,47 +1646,16 @@ test('P1-1: bot-browsers-lazy buffers cold-start native view events immediately 
   const React = await import('react')
   const realMod = await import('../../ds-bot/src/client/bot-browsers.js')
   const { createSource } = await import('../../ds-bot/src/client/sources.js')
-  const { outputFiles } = await build({
-    entryPoints: ['app/ui/src/lazy-client/bot-browsers-lazy.js'],
-    absWorkingDir: repoDir,
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'defer-bot-browsers-chunk',
-      setup(bundler) {
-        bundler.onResolve({ filter: /bot-browsers\.js$/ }, () => ({ path: 'bot-browsers-stub', namespace: 'stub' }))
-        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-          contents: 'export const createBotBrowsers = (...args) => globalThis.__TEST_REAL_BOT_BROWSERS__.createBotBrowsers(...args); export const serveBrowserReads = (...args) => globalThis.__TEST_REAL_BOT_BROWSERS__.serveBrowserReads(...args);',
-          loader: 'js',
-        }))
-        bundler.onLoad({ filter: /bot-browsers-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          return {
-            contents: src.replace(
-              "() => import('../../../../ds-bot/src/client/bot-browsers.js')",
-              '() => globalThis.__TEST_LOAD_BOT_BROWSERS__()',
-            ),
-            loader: 'js',
-          }
-        })
-      },
-    }],
-  })
+  const code = await getDeferredBotBrowsersLazyCode()
 
   let resolveChunk
   let loadCalls = 0
-  globalThis.__TEST_REAL_BOT_BROWSERS__ = realMod
-  globalThis.__TEST_LOAD_BOT_BROWSERS__ = () => {
+  globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__ = () => {
     loadCalls += 1
     return new Promise((resolve) => { resolveChunk = resolve })
   }
   const mod = { exports: {} }
-  new Function('require', 'module', 'exports', outputFiles[0].text)(
+  new Function('require', 'module', 'exports', code)(
     (id) => { if (id === 'react') return React; throw new Error(`unexpected require: ${id}`) },
     mod,
     mod.exports,
@@ -1685,8 +1729,7 @@ test('P1-1: bot-browsers-lazy buffers cold-start native view events immediately 
     assert.equal(unsubscribeCalls, 1, 'dispose must unsubscribe the preload listener')
     assert.equal(listeners.size, 0)
   } finally {
-    delete globalThis.__TEST_REAL_BOT_BROWSERS__
-    delete globalThis.__TEST_LOAD_BOT_BROWSERS__
+    delete globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__
   }
 })
 
@@ -1694,47 +1737,13 @@ test('P1-2: createBrowserController waits for readable active tab before committ
   const React = await import('react')
   const realBrowsersMod = await import('../../ds-bot/src/client/bot-browsers.js')
   const { createSource } = await import('../../ds-bot/src/client/sources.js')
-  const { outputFiles } = await build({
-    stdin: {
-      contents: [
-        "export { createBrowserController, assembleTeamActions, createNavigationActions, createUpdateController } from './ds-bot/src/client/team-core/actions.js'",
-        "export { createTeamStore } from './ds-bot/src/client/team-core/store.js'",
-      ].join('\n'),
-      resolveDir: repoDir,
-      loader: 'js',
-    },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'lazy-bot-browsers-deferred',
-      setup(bundler) {
-        bundler.onResolve({ filter: /^\.\.\/bot-browsers\.js$/ }, () => ({
-          path: `${repoDir}/app/ui/src/lazy-client/bot-browsers-lazy.js`,
-        }))
-        bundler.onLoad({ filter: /bot-browsers-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          return {
-            contents: src.replace(
-              "() => import('../../../../ds-bot/src/client/bot-browsers.js')",
-              '() => globalThis.__TEST_DEFERRED_BROWSERS_LOAD__()',
-            ),
-            loader: 'js',
-          }
-        })
-      },
-    }],
-  })
+  const code = await getDeferredBrowserControllerCode()
 
   const makeHarness = () => {
     let resolveLoad = null
     globalThis.__TEST_DEFERRED_BROWSERS_LOAD__ = () => new Promise((resolve) => { resolveLoad = resolve })
     const mod = { exports: {} }
-    new Function('require', 'module', 'exports', outputFiles[0].text)(
+    new Function('require', 'module', 'exports', code)(
       (id) => { if (id === 'react') return React; throw new Error(`unexpected require: ${id}`) },
       mod,
       mod.exports,
@@ -1890,43 +1899,13 @@ test('P2-1: classic-adapter-lazy cancels stale Classic surface switch and openAg
   const React = await import('react')
   const ReactDom = await import('react-dom')
   const { createSource } = await import('../../ds-bot/src/client/sources.js')
-  const { outputFiles } = await build({
-    stdin: {
-      contents: [
-        "export { createClassicAdapter } from './ui/src/lazy-client/classic-adapter-lazy.js'",
-        "export * as RealClassicAdapter from './ui/src/classic-adapter.js'",
-      ].join('\n'),
-      resolveDir: appDir,
-      loader: 'js',
-    },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'defer-classic-adapter-chunk',
-      setup(bundler) {
-        bundler.onLoad({ filter: /classic-adapter-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          const patched = src.replace(
-            "() => import('../classic-adapter.js')",
-            '() => globalThis.__TEST_DEFERRED_CLASSIC_LOAD__()',
-          )
-          assert.notEqual(patched, src, 'expected dynamic import in classic-adapter-lazy.js')
-          return { contents: patched, loader: 'js' }
-        })
-      },
-    }],
-  })
+  const code = await getDeferredClassicAdapterCode()
 
   const makeAdapter = () => {
     let resolveLoad = null
-    globalThis.__TEST_DEFERRED_CLASSIC_LOAD__ = () => new Promise((resolve) => { resolveLoad = resolve })
+    globalThis.__TEST_LOAD_CLASSIC_ADAPTER__ = () => new Promise((resolve) => { resolveLoad = resolve })
     const mod = { exports: {} }
-    new Function('require', 'module', 'exports', outputFiles[0].text)(
+    new Function('require', 'module', 'exports', code)(
       (id) => {
         if (id === 'react') return React
         if (id === 'react-dom') return ReactDom
@@ -2013,7 +1992,7 @@ test('P2-1: classic-adapter-lazy cancels stale Classic surface switch and openAg
     await new Promise(r => setTimeout(r, 20))
     assert.equal(h2.shown.getSnapshot(), 'bot-b', 'stale openAgentSession must not overwrite newer Bot session')
   } finally {
-    delete globalThis.__TEST_DEFERRED_CLASSIC_LOAD__
+    delete globalThis.__TEST_LOAD_CLASSIC_ADAPTER__
   }
 })
 
@@ -2189,37 +2168,13 @@ test('PR #4185 R2 P1: bot-browsers-lazy initializes through a deeply frozen Elec
   const React = await import('react')
   const realMod = await import('../../ds-bot/src/client/bot-browsers.js')
   const { createSource } = await import('../../ds-bot/src/client/sources.js')
-  const { outputFiles } = await build({
-    entryPoints: ['app/ui/src/lazy-client/bot-browsers-lazy.js'],
-    absWorkingDir: repoDir,
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'defer-bot-browsers-chunk-frozen',
-      setup(bundler) {
-        bundler.onLoad({ filter: /bot-browsers-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          const patched = src.replace(
-            "() => import('../../../../ds-bot/src/client/bot-browsers.js')",
-            '() => globalThis.__TEST_LOAD_BB_FROZEN__()',
-          )
-          assert.notEqual(patched, src, 'expected dynamic import in bot-browsers-lazy.js')
-          return { contents: patched, loader: 'js' }
-        })
-      },
-    }],
-  })
+  const code = await getDeferredBotBrowsersLazyCode()
 
-  globalThis.__TEST_LOAD_BB_FROZEN__ = () => new Promise((resolve) => {
+  globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__ = () => new Promise((resolve) => {
     globalThis.__TEST_RESOLVE_BB_FROZEN__ = resolve
   })
   const mod = { exports: {} }
-  new Function('require', 'module', 'exports', outputFiles[0].text)(
+  new Function('require', 'module', 'exports', code)(
     (id) => { if (id === 'react') return React; throw new Error(`unexpected require: ${id}`) },
     mod,
     mod.exports,
@@ -2293,7 +2248,7 @@ test('PR #4185 R2 P1: bot-browsers-lazy initializes through a deeply frozen Elec
     assert.equal(await inst.navigate('frozen-1', 'https://frozen.example.com/next'), true)
     inst.dispose()
   } finally {
-    delete globalThis.__TEST_LOAD_BB_FROZEN__
+    delete globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__
     delete globalThis.__TEST_RESOLVE_BB_FROZEN__
   }
 })
@@ -2303,37 +2258,13 @@ test('PR #4185 R2 P2-1: cold-load closed event deletes the tab from a not-yet-re
   const realMod = await import('../../ds-bot/src/client/bot-browsers.js')
   const { createSource } = await import('../../ds-bot/src/client/sources.js')
   const { STORAGE } = await import('../../ds-bot/src/client/storage.js')
-  const { outputFiles } = await build({
-    entryPoints: ['app/ui/src/lazy-client/bot-browsers-lazy.js'],
-    absWorkingDir: repoDir,
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'defer-bot-browsers-chunk-strip',
-      setup(bundler) {
-        bundler.onLoad({ filter: /bot-browsers-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          const patched = src.replace(
-            "() => import('../../../../ds-bot/src/client/bot-browsers.js')",
-            '() => globalThis.__TEST_LOAD_BB_STRIP__()',
-          )
-          assert.notEqual(patched, src, 'expected dynamic import in bot-browsers-lazy.js')
-          return { contents: patched, loader: 'js' }
-        })
-      },
-    }],
-  })
+  const code = await getDeferredBotBrowsersLazyCode()
 
-  globalThis.__TEST_LOAD_BB_STRIP__ = () => new Promise((resolve) => {
+  globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__ = () => new Promise((resolve) => {
     globalThis.__TEST_RESOLVE_BB_STRIP__ = resolve
   })
   const mod = { exports: {} }
-  new Function('require', 'module', 'exports', outputFiles[0].text)(
+  new Function('require', 'module', 'exports', code)(
     (id) => { if (id === 'react') return React; throw new Error(`unexpected require: ${id}`) },
     mod,
     mod.exports,
@@ -2411,7 +2342,7 @@ test('PR #4185 R2 P2-1: cold-load closed event deletes the tab from a not-yet-re
     assert.deepEqual(inst.tabs.getSnapshot()['bot-b'], { ids: [], active: null }, 'emptied strip restores empty, without the closed tab')
     inst.dispose()
   } finally {
-    delete globalThis.__TEST_LOAD_BB_STRIP__
+    delete globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__
     delete globalThis.__TEST_RESOLVE_BB_STRIP__
   }
 })
@@ -2531,7 +2462,7 @@ test('PR #4185 R2 P2-2: serveBrowserReads re-arms host polling when the browsers
 async function buildSettingsEntryBundle() {
   const React = await import('react')
   const ReactDom = await import('react-dom')
-  const { outputFiles } = await build({
+  const code = await memoizedBuild('settings-entry-lazy', {
     stdin: {
       contents: [
         "export { SettingsDialog, reactivateErroredEngineSettingsPlugin } from './ui/src/settings-entry-lazy.js'",
@@ -2557,7 +2488,7 @@ async function buildSettingsEntryBundle() {
         bundler.onLoad({ filter: /settings-entry-lazy\.js$/ }, (args) => {
           const src = readFileSync(args.path, 'utf8')
           let patched = src.replace(
-            "() => import('../../../ds-bot/src/client/settings.js')",
+            "() => import('../../../ds-bot/src/client/settings-home.js')",
             '() => globalThis.__TEST_LOAD_SETTINGS_CHUNK__()',
           )
           patched = patched.replace(
@@ -2572,7 +2503,7 @@ async function buildSettingsEntryBundle() {
   })
   const modExports = {}
   const mod = { exports: modExports }
-  new Function('require', 'module', 'exports', outputFiles[0].text)(
+  new Function('require', 'module', 'exports', code)(
     (id) => {
       if (id === 'react') return React
       if (id === 'react-dom') return ReactDom
@@ -2829,39 +2760,15 @@ test('PR #4185 R2 P2-4: attachLazyMouseNavigation drops events intercepted by a 
   }
 })
 
-// Bundles `bot-browsers-lazy.js` on its own with the real-module dynamic import swapped
-// for a deferred, test-controlled load, so every bundle evaluation is a fresh cold proxy.
+// Bundles `bot-browsers-lazy.js` once with the real-module dynamic import swapped
+// for a deferred, test-controlled load, and evaluates it fresh per call as a cold proxy.
 async function loadDeferredBotBrowsersLazy() {
   const React = await import('react')
-  const { outputFiles } = await build({
-    entryPoints: ['app/ui/src/lazy-client/bot-browsers-lazy.js'],
-    absWorkingDir: repoDir,
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'defer-bot-browsers-chunk-r3',
-      setup(bundler) {
-        bundler.onLoad({ filter: /bot-browsers-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          const patched = src.replace(
-            "() => import('../../../../ds-bot/src/client/bot-browsers.js')",
-            '() => globalThis.__TEST_LOAD_BB_R3__()',
-          )
-          assert.notEqual(patched, src, 'expected dynamic import in bot-browsers-lazy.js')
-          return { contents: patched, loader: 'js' }
-        })
-      },
-    }],
-  })
+  const code = await getDeferredBotBrowsersLazyCode()
   const loads = []
-  globalThis.__TEST_LOAD_BB_R3__ = () => new Promise((resolve, reject) => { loads.push({ resolve, reject }) })
+  globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__ = () => new Promise((resolve, reject) => { loads.push({ resolve, reject }) })
   const mod = { exports: {} }
-  new Function('require', 'module', 'exports', outputFiles[0].text)(
+  new Function('require', 'module', 'exports', code)(
     (id) => { if (id === 'react') return React; throw new Error(`unexpected require: ${id}`) },
     mod,
     mod.exports,
@@ -2957,7 +2864,7 @@ test('PR #4185 R3 P1-2: deleting a Bot still clears its browser data while the b
     inst.dispose()
   }
 
-  delete globalThis.__TEST_LOAD_BB_R3__
+  delete globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__
 })
 
 test('PR #4185 R3 P2-6: bot-browsers-lazy replays buffered native events before onReady, and ready() never yields an instance disposed during init', async () => {
@@ -3017,54 +2924,20 @@ test('PR #4185 R3 P2-6: bot-browsers-lazy replays buffered native events before 
     assert.equal(await inst.ready(), null)
   }
 
-  delete globalThis.__TEST_LOAD_BB_R3__
+  delete globalThis.__TEST_LOAD_BOT_BROWSERS_LAZY__
 })
 
 test('PR #4185 R3 P1-3: a cold preview link re-validates the Bot after the browser chunk loads and only switches the panel while that intent holds', async () => {
   const React = await import('react')
   const realBrowsersMod = await import('../../ds-bot/src/client/bot-browsers.js')
   const { createSource } = await import('../../ds-bot/src/client/sources.js')
-  const { outputFiles } = await build({
-    stdin: {
-      contents: [
-        "export { createBrowserController } from './ds-bot/src/client/team-core/actions.js'",
-        "export { createTeamStore } from './ds-bot/src/client/team-core/store.js'",
-      ].join('\n'),
-      resolveDir: repoDir,
-      loader: 'js',
-    },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'lazy-bot-browsers-deferred-r3',
-      setup(bundler) {
-        bundler.onResolve({ filter: /^\.\.\/bot-browsers\.js$/ }, () => ({
-          path: `${repoDir}/app/ui/src/lazy-client/bot-browsers-lazy.js`,
-        }))
-        bundler.onLoad({ filter: /bot-browsers-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          return {
-            contents: src.replace(
-              "() => import('../../../../ds-bot/src/client/bot-browsers.js')",
-              '() => globalThis.__TEST_DEFERRED_BROWSERS_LOAD_R3__()',
-            ),
-            loader: 'js',
-          }
-        })
-      },
-    }],
-  })
+  const code = await getDeferredBrowserControllerCode()
 
   const makeHarness = () => {
     let resolveLoad = null
-    globalThis.__TEST_DEFERRED_BROWSERS_LOAD_R3__ = () => new Promise((resolve) => { resolveLoad = resolve })
+    globalThis.__TEST_DEFERRED_BROWSERS_LOAD__ = () => new Promise((resolve) => { resolveLoad = resolve })
     const mod = { exports: {} }
-    new Function('require', 'module', 'exports', outputFiles[0].text)(
+    new Function('require', 'module', 'exports', code)(
       (id) => { if (id === 'react') return React; throw new Error(`unexpected require: ${id}`) },
       mod,
       mod.exports,
@@ -3159,7 +3032,7 @@ test('PR #4185 R3 P1-3: a cold preview link re-validates the Bot after the brows
       h.browserCtrl.browsers?.dispose()
     }
   } finally {
-    delete globalThis.__TEST_DEFERRED_BROWSERS_LOAD_R3__
+    delete globalThis.__TEST_DEFERRED_BROWSERS_LOAD__
   }
 })
 
@@ -3279,43 +3152,13 @@ test('PR #4185 R3 P2-5: a same-Bot automatic segment switch does not cancel a pe
   const React = await import('react')
   const ReactDom = await import('react-dom')
   const { createSource } = await import('../../ds-bot/src/client/sources.js')
-  const { outputFiles } = await build({
-    stdin: {
-      contents: [
-        "export { createClassicAdapter } from './ui/src/lazy-client/classic-adapter-lazy.js'",
-        "export * as RealClassicAdapter from './ui/src/classic-adapter.js'",
-      ].join('\n'),
-      resolveDir: appDir,
-      loader: 'js',
-    },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [`${appDir}/node_modules`],
-    external: ['react', 'react-dom'],
-    plugins: [{
-      name: 'defer-classic-adapter-chunk-r3',
-      setup(bundler) {
-        bundler.onLoad({ filter: /classic-adapter-lazy\.js$/ }, (args) => {
-          const src = readFileSync(args.path, 'utf8')
-          const patched = src.replace(
-            "() => import('../classic-adapter.js')",
-            '() => globalThis.__TEST_DEFERRED_CLASSIC_LOAD_R3__()',
-          )
-          assert.notEqual(patched, src, 'expected dynamic import in classic-adapter-lazy.js')
-          return { contents: patched, loader: 'js' }
-        })
-      },
-    }],
-  })
+  const code = await getDeferredClassicAdapterCode()
 
   const makeAdapter = () => {
     let resolveLoad = null
-    globalThis.__TEST_DEFERRED_CLASSIC_LOAD_R3__ = () => new Promise((resolve) => { resolveLoad = resolve })
+    globalThis.__TEST_LOAD_CLASSIC_ADAPTER__ = () => new Promise((resolve) => { resolveLoad = resolve })
     const mod = { exports: {} }
-    new Function('require', 'module', 'exports', outputFiles[0].text)(
+    new Function('require', 'module', 'exports', code)(
       (id) => {
         if (id === 'react') return React
         if (id === 'react-dom') return ReactDom
@@ -3409,7 +3252,7 @@ test('PR #4185 R3 P2-5: a same-Bot automatic segment switch does not cancel a pe
       assert.deepEqual(h.calls, [])
     }
   } finally {
-    delete globalThis.__TEST_DEFERRED_CLASSIC_LOAD_R3__
+    delete globalThis.__TEST_LOAD_CLASSIC_ADAPTER__
   }
 })
 
@@ -3536,45 +3379,20 @@ test('PR #4185 R4 P1-2: cold shortcut recording drops DOM side-button events and
 })
 
 test('PR #4185 R5 P1: openBrowser keeps waiting across a same-Bot segment switch and still cancels on switching to another Bot', async () => {
+  const React = await import('react')
   const realBrowsersMod = await import('../../ds-bot/src/client/bot-browsers.js')
   const { createSource } = await import('../../ds-bot/src/client/sources.js')
-  const { outputFiles } = await build({
-    stdin: {
-      contents: [
-        "export { createBrowserController } from './ds-bot/src/client/team-core/actions.js'",
-        "export { createTeamStore } from './ds-bot/src/client/team-core/store.js'",
-      ].join('\n'),
-      resolveDir: repoDir,
-      loader: 'js',
-    },
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    write: false,
-    logLevel: 'silent',
-    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
-    plugins: [{
-      name: 'lazy-bot-browsers-deferred-r5',
-      setup(bundler) {
-        bundler.onResolve({ filter: /^\.\.\/bot-browsers\.js$/ }, () => ({
-          path: `${repoDir}/app/ui/src/lazy-client/bot-browsers-lazy.js`,
-        }))
-        bundler.onLoad({ filter: /bot-browsers-lazy\.js$/ }, (args) => ({
-          contents: readFileSync(args.path, 'utf8').replace(
-            "() => import('../../../../ds-bot/src/client/bot-browsers.js')",
-            '() => globalThis.__TEST_DEFERRED_BROWSERS_LOAD_R5__()',
-          ),
-          loader: 'js',
-        }))
-      },
-    }],
-  })
+  const code = await getDeferredBrowserControllerCode()
 
   const makeHarness = () => {
     let resolveLoad = null
-    globalThis.__TEST_DEFERRED_BROWSERS_LOAD_R5__ = () => new Promise((resolve) => { resolveLoad = resolve })
+    globalThis.__TEST_DEFERRED_BROWSERS_LOAD__ = () => new Promise((resolve) => { resolveLoad = resolve })
     const mod = { exports: {} }
-    new Function('module', 'exports', outputFiles[0].text)(mod, mod.exports)
+    new Function('require', 'module', 'exports', code)(
+      (id) => { if (id === 'react') return React; throw new Error(`unexpected require: ${id}`) },
+      mod,
+      mod.exports,
+    )
     const store = mod.exports.createTeamStore()
     const botA = { id: 'bot-a', name: 'Alpha', sessionId: 'a-s1', parts: ['a-s1'] }
     const botB = { id: 'bot-b', name: 'Beta', sessionId: 'b-s1', parts: ['b-s1'] }
@@ -3655,6 +3473,6 @@ test('PR #4185 R5 P1: openBrowser keeps waiting across a same-Bot segment switch
       h.ctrl.browsers.dispose()
     }
   } finally {
-    delete globalThis.__TEST_DEFERRED_BROWSERS_LOAD_R5__
+    delete globalThis.__TEST_DEFERRED_BROWSERS_LOAD__
   }
 })

@@ -6,6 +6,10 @@ Design: [docs/plans/2026-10-24-mobile-app.md](../docs/plans/2026-10-24-mobile-ap
 
 Pair by scanning the QR code in DS Bot's **Settings → Connect → Phone**. Install dependencies in [`../link`](../link) (`npm ci --prefix ../link`) before building or testing.
 
+Use `wss://` for Relay Servers by default. On Android, a `ws://` pairing address must use a private address, an IPv4 link-local address, or loopback. Use it only on a trusted LAN or VPN, and specify the actual WebSocket endpoint (the Android client does not follow redirects). The phone-to-computer link stays end-to-end encrypted, but without TLS observers on the network can see or interfere with the relay connection and its control traffic. HTTP `fetch()` and `<Image>` requests on Android remain restricted to HTTPS (plus loopback, and private/emulator hosts in debug builds for Metro), blocking HTTPS-to-HTTP redirect downgrades.
+
+Use **Edit Bot** to rename a Bot or change its avatar, including Chief, the initial Main Bot. **Group settings** lets you upload or remove a group photo when the connected host supports group avatars.
+
 ## Run & test
 
 Requires Node `24`. iOS requires Xcode on macOS; Android requires the Android SDK and an emulator or device. Expo Go is not supported because the app uses native modules.
@@ -13,12 +17,15 @@ Requires Node `24`. iOS requires Xcode on macOS; Android requires the Android SD
 ```sh
 npm ci --prefix ../link && npm ci
 npm run typecheck    # TypeScript check
+npm run lint         # React hook lint (oxlint; needs ../ds-bot harness or DSH_HARNESS)
 npm test             # Node unit tests & UI architecture guard
 npm run ios          # build and open in the iOS Simulator
 npm run android      # build and open in the Android emulator
 npm run web          # run the browser remote client locally
 npm run export:web   # export static browser remote bundle into dist/
 ```
+
+`npm run lint` uses `oxlint` from `../ds-bot/dev/harness` (run `npm run harness --prefix ../ds-bot` once in a fresh clone, or set `DSH_HARNESS` to a `deepseek-harness` checkout).
 
 `EXPO_PUBLIC_DSB_DEMO=1` skips pairing and fills the app with a demo team (must be set at bundle time):
 
@@ -33,4 +40,4 @@ npx expo run:android --device <emulator>   # rebuild native project when native 
 
 - **Android**: `.github/workflows/release.yml` builds and signs the APK (when `mobile/` changed or `force_android` is selected).
 - **iOS**: account setup, archive/upload commands, and troubleshooting live in [docs/plans/2026-11-13-ios-release.md](../docs/plans/2026-11-13-ios-release.md). With Apple signing env vars set, `npm run ios:archive` exports `ios/build/export/DSBot.ipa` and `sh scripts/ios-archive.sh --upload` uploads to TestFlight.
-- **CI**: `test.yml` runs `typecheck` and `npm test` on PRs touching `mobile/` or `link/`. Unsigned iOS simulator builds (`mobile-ios`) live in `.github/workflows/package.yml` (`Package & Native`: daily `dev` Nightly, release/hotfix PRs to `main`, packaging workflow edits, manual dispatch, or opt-in `ci/full-package` PRs).
+- **CI**: `test.yml` runs `typecheck`, `lint`, `export:web`, and `npm test` on PRs touching `mobile/` or `link/`. Unsigned iOS simulator builds (`mobile-ios`) live in `.github/workflows/package.yml` (`Package & Native`: daily `dev` Nightly, release/hotfix PRs to `main`, packaging workflow edits, manual dispatch, or opt-in `ci/full-package` PRs).
