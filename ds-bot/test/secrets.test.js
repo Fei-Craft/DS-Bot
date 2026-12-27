@@ -862,6 +862,11 @@ test('group shells that could background and local CLI sessions receive no vault
   assert.throws(() => bench.env('g-b2', command, 'bash', { run_in_background: true }), /vault_shell/)
   assert.deepEqual(bench.env('g-b2', 'sleep 1', 'bash', { timeoutMs: 10 }), {})
   assert.deepEqual(rt.secretEnvForSession('g-b2'), {})
+  rt.workerOwners.set('group-worker', { botId: 'b2', roomId: 'r1', status: 'running' })
+  assert.equal(rt.isGroupSession('group-worker'), true)
+  assert.deepEqual(rt.secretEnvForSession('group-worker'), {})
+  assert.throws(() => bench.env('group-worker', command, 'bash', { run_in_background: true }), /vault_shell/)
+  assert.equal(rt.redactGroupVault('group-worker', 'GROUP_TEST_KEY'), '[secret]')
   assert.deepEqual(rt.secretEnvForSession('b2'), { DSH_SECRET_GROUP_TEST_KEY: value })
   assert.equal(rt.hiddenTeamToolsFor('b2').has('vault_shell'), true)
   assert.equal(rt.hiddenTeamToolsFor('g-b2').has('vault_shell'), false)
@@ -1710,6 +1715,11 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
   }
 
   // 1) list_secrets through tools/execute masks raw names/purposes/values and returns an opaque ref for authorized secrets only.
+  rt.botOf('b2').workMode = 'router'
+  const routerList = await runViaPipeline(listTool, {}, 'g-b2')
+  assert.match(routerList.value, /require Direct mode/)
+  assert.doesNotMatch(routerList.value, /vault_shell|DSH_SECRET_0REF_|FORGEJO_TOKEN/)
+  delete rt.botOf('b2').workMode
   const listed = await runViaPipeline(listTool, {}, 'g-b2')
   const listText = listed.value
   for (const forbidden of [name, purpose, value, `DSH_SECRET_${name}`, adminName, adminPurpose, adminValue]) {
