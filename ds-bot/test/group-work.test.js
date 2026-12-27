@@ -5997,7 +5997,7 @@ test('a post waiting for the next round does not start one after the user stops 
   host.finish('ga', '[PASS]')
 })
 
-test('a new group message runs after a stop while the previous image reading is pending', async (t) => {
+test('#3612 R6: a new group message runs after a stop while the previous image reading is pending', async (t) => {
   const host = await start(t)
   const reading = Promise.withResolvers()
   const attachment = { attachmentId: 'sha256:pending-image', mediaType: 'image/png', name: 'shot.png' }
@@ -6030,6 +6030,7 @@ test('a new group message runs after a stop while the previous image reading is 
     assert.deepEqual(savedPost?.images, [attachment], 'the stopped image message keeps its text and attachment in group history')
     const followup = host.begin('gc')
     assert.match(text(followup), /Inspect this image/)
+    assert.match(text(followup), /\[Image attached.*not read/i)
     assert.equal(followup.content.some(block => block.type === 'image'), false, 'the next member prompt cannot reawait the stopped image')
     host.finish('gc', 'Continued')
     await waitRound(next)
@@ -6509,6 +6510,136 @@ for (const holderAlreadyGone of [false, true]) test(`#3612 Margo 1: a pre-stop u
   }
 })
 
+for (const stage of ['reading', 'saving']) test(`#3612 R6: partial Stop during ${stage} preserves the user in a mixed opening`, async t => {
+  const host = await start(t)
+  const paused = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const before = stage === 'reading'
+  // A nonempty image list gets its own round. An empty list can still yield in the reader.
+  await rt.postToRoom(rt.roomOf('r1'), rt.botOf('a'), '@Writer Withdraw this', {
+    explicitDelegate: true, route: { kind: 'call', to: ['b'] },
+  })
+  host.agentOf('r1').inbox.nextTurn.length = 0
+  host.emit('r1', 'user/message', host.takePost())
+  host.emit('r1', 'user/message', host.say('@Tester Keep this'))
+  const [bot] = rt.roomInbox.get('r1')
+  if (before) bot.images = []
+  const method = before ? 'imagesForGroup' : 'save'
+  const original = rt[method]
+  rt[method] = async (...args) => {
+    rt[method] = original
+    paused.resolve()
+    await resume.promise
+    return original(...args)
+  }
+  try {
+    await relayOpening(host, 'mixed')
+    await paused.promise
+    await rt.stopOtherRoomWork('r1', 'c')
+    resume.resolve()
+    await settle(() => !rt.roomActive('r1') || ['gb', 'gc'].some(id => host.agentOf(id).calls.length))
+    assert.ok(rt.roomOf('r1').log.some(line => line.text === '@Tester Keep this'), 'live user line was lost')
+    if (before) assert.ok(!rt.roomOf('r1').log.some(line => line.text === bot.text))
+    assert.equal(host.agentOf('gb').calls.length, 0, 'the withdrawn Bot post must not wake Writer')
+    assert.match(text(host.begin('gc')), /Keep this/)
+    host.finish('gc', '[PASS]')
+    await Promise.all(rt.roomRounds('r1'))
+  } finally {
+    resume.resolve()
+    rt.stopRoomRound('r1')
+    await Promise.allSettled(rt.roomRounds('r1'))
+  }
+})
+
+for (const tracking of [false, true]) test(`#3612 R6: a rejected opening save releases the relay without Stop (tracking=${tracking})`, async t => {
+  const { host, caller, relay, origin } = await queueCrossGroupChild(t)
+  const save = rt.save
+  try {
+    host.agentOf('r1').inbox.nextTurn.length = 0
+    host.finish('gb2', '[PASS]')
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'waiting')
+    host.emit('r1', 'user/message', relay)
+    const reportId = `room-report:${relay.source.reportId}`
+    // A replay can reference a report that has already started.
+    if (tracking) rt.coordDb.updateApiMeta(reportId, meta => ({ ...meta, status: 'tracking' }))
+    let failed = false
+    rt.save = async (...args) => {
+      if (!failed && rt.roomOf('r1').log.some(line => line.exchangeId === relay.source.exchangeId)) {
+        failed = true
+        throw new Error('EIO: opening save')
+      }
+      return save(...args)
+    }
+    await relayOpening(host, 'rejected')
+    await Promise.all(rt.roomRounds('r1'))
+    assert.ok(failed)
+    assert.equal(host.agentOf('gc').calls.length, 0)
+    if (tracking) {
+      assert.equal(rt.coordDb.getWork(reportId).status, 'waiting', 'the existing report must survive')
+      rt.coordDb.settleWork({ workId: reportId, outcome: 'stopped', summary: 'Report cancelled' })
+    } else {
+      assert.equal(rt.coordDb.getWork(reportId).status, 'stopped', 'unadmitted report was left open')
+    }
+    assert.equal(rt.hasPendingRoomChildWork(caller.workId), false, 'failed admission left a pending relay')
+    await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'stopped')
+  } finally {
+    rt.save = save
+    origin.cancel()
+    await Promise.allSettled(rt.roomRounds('r2'))
+  }
+})
+
+test('#3612 R6: a stopped tracking report excludes replies from the next opening', async t => {
+  const host = await start(t, { log: [{ seq: 1, who: 'Writer', botId: 'b', text: 'First reply' }], seq: 1 })
+  const saving = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const ledger = Promise.withResolvers()
+  const save = rt.save
+  const open = rt.ledger.openAsync
+  let held = false
+  rt.save = async (...args) => {
+    if (!held && rt.roomOf('r1').log.some(line => line.text === 'Opening note')) {
+      held = true
+      saving.resolve()
+      await resume.promise
+    }
+    return save(...args)
+  }
+  try {
+    rt.roomInbox.set('r1', [{ text: 'Opening note', stopGen: 0 }])
+    await relayOpening(host, 'interrupted')
+    await saving.promise
+    rt.openRoomReportCall(rt.roomOf('r1'), { id: 'old', botId: 'a', name: 'Chief', status: 'tracking', fromSeq: 1 })
+    await host.call('stop-room-work', { roomId: 'r1' })
+    const next = host.round('later', host.say('@Tester New request'))
+    await settle(() => !rt.roomInbox.has('r1'))
+    rt.ledger.openAsync = async (...args) => {
+      rt.ledger.openAsync = open
+      await ledger.promise
+      return open(...args)
+    }
+    resume.resolve()
+    await settle(() => host.agentOf('gc').calls.length === 1)
+    host.begin('gc')
+    host.finish('gc', 'Second reply')
+    await settle(() => rt.roomOf('r1').log.some(line => line.text === 'Second reply'))
+    ledger.resolve()
+    await waitRound(next)
+    await settle(() => host.agentOf('a').calls.length === 1)
+    const report = text(host.agentOf('a').calls[0])
+    assert.match(report, /First reply/)
+    assert.match(report, /stopped before finishing/)
+    assert.doesNotMatch(report, /Second reply/)
+  } finally {
+    resume.resolve()
+    ledger.resolve()
+    rt.save = save
+    rt.ledger.openAsync = open
+    rt.stopRoomRound('r1')
+    await Promise.allSettled(rt.roomRounds('r1'))
+  }
+})
+
 async function queueCrossGroupChild(t) {
   const host = await start(t, {}, undefined, {
     r2: { id: 'r2', name: 'Source', members: ['a', 'b'], mode: 'admin', admin: 'a', named: true, sessions: { a: 'ga2', b: 'gb2' }, log: [], seq: 0, seen: {} },
@@ -6740,6 +6871,7 @@ for (const mode of ['vision', 'cached']) test(`#3612 R5: after Stop a member can
     host.finish('gc', '[PASS]')
     await waitRound(next)
     assert.deepEqual(wake.content.filter(block => block.type === 'image').map(block => block.attachment), [openingImage])
+    assert.doesNotMatch(text(wake), /\[Image attached.*not read/i)
     assert.equal(calls, 1)
   } finally {
     reading.resolve(result)

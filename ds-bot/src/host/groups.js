@@ -685,8 +685,7 @@ export function install(rt) {
     const shown = headOf(whole, GROUP_LINE_READ)
     return whole.length > shown.length ? `${shown}… (cut; ${whole.length} characters in all)` : shown
   }
-  const memberTranscript = (room, lines) => {
-    const textOfLine = memberText(room)
+  const memberTranscript = (room, lines, textOfLine) => {
     const sessionId = rt.sessionOfRoom(room)
     return lines.map(line => {
       const user = line.botId === undefined && line.kind === undefined
@@ -7913,25 +7912,32 @@ export function install(rt) {
     const omittedNotice = omittedCount > 0
       ? `(${omittedCount} earlier unread group message${omittedCount === 1 ? '' : 's'} not shown here; use read_group_chat to read them.)`
       : ''
+    const shown = [...earlier, ...owed.flatMap(result => result.line ?? []), ...current]
+    const stoppedImages = shown.flatMap(line => line.imageReadingStopped === true ? (line.images ?? []) : [])
+    const ready = stoppedImages.length ? await rt.readyGroupImages(stoppedImages, member) : undefined
+    // Only the member missing an image needs a note. Leave the shared history intact.
+    const readLine = memberText(room)
+    const promptLine = line => line.imageReadingStopped === true && line.images?.some(image => image != null && !ready.has(image))
+      ? `${readLine(line)}\n[Image attached but not read.]`
+      : readLine(line)
     const text = [
       ...headerBlocks,
       goal,
       earlier.length
-        ? `Earlier in the group, before this round (context only):\n${omittedNotice ? `${omittedNotice}\n` : ''}${memberTranscript(room, earlier)}`
+        ? `Earlier in the group, before this round (context only):\n${omittedNotice ? `${omittedNotice}\n` : ''}${memberTranscript(room, earlier, promptLine)}`
         : omittedNotice,
       owed.length ? `Results of the work you asked for that the lines here leave out (oldest first):\n${owed.map(result => (result.line
-        ? transcript([result.line], memberText(room), line => projectRoomLine(room, line))
+        ? transcript([result.line], promptLine, line => projectRoomLine(room, line))
         : `[${result.name}'s result, message #${result.seq}, is not available here; read_group_chat with seq ${result.seq} reads it]`)).join('\n')}` : '',
       quiet.length ? `Finished without a closing message: ${quiet.join(' and ')}. What they said while they worked is their result; read_group_chat reads it.` : '',
       current.length
-        ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${memberTranscript(room, current)}`
+        ? `This round so far${spokeThisRound ? ', since your last message' : ', starting with the new message'} (oldest first):\n${memberTranscript(room, current, promptLine)}`
         : 'Nothing new in this round since your last message.',
       round.shown?.includes(member.id) ? '' : referenceNote(round.references),
       working.length > 0 ? `Still at work on what they were asked; each posts here when done: ${working.map(item => `${item.bot.name} (${minutesSince(item.since)} min${item.unread > 0 ? `, with ${item.unread} group message(s) it has not read yet` : ''})`).join(', ')}.` : '',
       ...placeLines(round, slot),
       footer,
     ].filter(Boolean).join('\n\n')
-    const shown = [...earlier, ...owed.flatMap(result => result.line ?? []), ...current]
     // If this turn's prompt is already delivering the text of an uncompleted pending ledger
     // dispatch addressed to `member` (e.g. a concurrent message B's turn picked up an earlier
     // recovered message A via `unseenWindow`), bind that seq to `slot.ledgerDispatchSeqs` so
@@ -7995,9 +8001,6 @@ export function install(rt) {
         }
       }
     }
-    // Keep stopped images in the group history without making a later text-only turn wait for their reading again.
-    const stoppedImages = shown.flatMap(line => line.imageReadingStopped === true ? (line.images ?? []) : [])
-    const ready = stoppedImages.length ? await rt.readyGroupImages(stoppedImages, member) : undefined
     const images = shown.flatMap(line => line.imageReadingStopped === true
       ? (line.images ?? []).filter(attachment => ready.has(attachment))
       : (line.images ?? []))
@@ -10360,9 +10363,16 @@ export function install(rt) {
         return
       }
       // Keep the interrupted user's image in history, but never publish a withdrawn Bot relay.
-      if (isBotPendingPost(post) && (signal.aborted || isPostStoppedByRoomGen(room, post))) {
+      if (isBotPendingPost(post) && signal.aborted) {
         clearOpeningPendingChildRelays()
         return
+      }
+      if (isBotPendingPost(post) && isPostStoppedByRoomGen(room, post)) {
+        // A partial Stop withdraws this relay without aborting the other openers.
+        if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
+        posts.splice(posts.indexOf(post), 1)
+        if (posts.length === 0) return
+        continue
       }
       const text = [post.text, ...(readings ?? []), ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
       const who = post.botId ? rt.botOf(post.botId)?.name ?? post.name ?? 'Bot' : (post.eventSource === true ? (post.sourceName ?? 'Event') : 'User')
@@ -10488,8 +10498,12 @@ export function install(rt) {
     try {
       await rt.save()
     } catch (error) {
-      if (signal.aborted || disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room) {
-        clearOpeningPendingChildRelays()
+      clearOpeningPendingChildRelays()
+      // A failed opening will never admit its queued reports. Stop owns aborted ones.
+      if (!signal.aborted && !disposed && rt.roomOf(room.id) === room && !rt.deletingRooms?.has(room.id)) {
+        for (const post of posts) {
+          if (post.reportId !== undefined) dropRoomReport(post.reportId, { queuedOnly: true })
+        }
       }
       throw error
     }
@@ -10601,7 +10615,7 @@ export function install(rt) {
       }
       // Stop must still be able to find the post while its external invite is being written.
       clearDequeuedPost(holder, room.id, post)
-      if (externalInvite && isPostStoppedByRoomGen(room, post)) continue
+      if (isBotPendingPost(post) && isPostStoppedByRoomGen(room, post)) continue
       // A post deduped at admission carries its final speaker outcome: its deduped members
       // are never woken, however long the post queued, and nothing is scanned or merged
       // a second time (the admission-time merge is the single one).
