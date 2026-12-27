@@ -1543,6 +1543,9 @@ test('recover-session without events recovers uncached DSH-strict-corrupt sessio
 })
 
 test('SessionRecoveryCard ignores stale clipboard copy resolution after switching sessions', async (t) => {
+  // DeepViewCode resets "Copied" with a 1 s timer that outlives unmount. A real one would fire
+  // after this test puts window back, and React reads window.event then.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost/' })
   const prevWindow = globalThis.window
   const prevDocument = globalThis.document

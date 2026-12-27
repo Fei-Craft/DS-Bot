@@ -2,7 +2,7 @@
 // CLI, Claude Code, Codex, ACP agents). install() scans for the CLIs, registers
 // one DSH LLM adapter for the routes it found, keeps the custom agents and the
 // Session→CLI-session map in state, and serves the Settings page.
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -42,6 +42,8 @@ import { findEngineExecutable, findExecutable, probeEnv, probeSignIn, probeVersi
 import { QuotaFailoverPool, baseRouteOf, formatCooldownRemaining } from './failover.js'
 import {
   QuotaProbes,
+  isCustomProviderRoute as isCustomProviderSpec,
+  needsCodexVersionForProjectConfig,
   parseClaudeRateLimitEvent,
   parseCodexRateLimits,
   sweepOrphanStagedAntigravityHomes,
@@ -147,6 +149,17 @@ const spawnEngineWithHooks = (kind, route, spec, hooks) => (kind === 'acp' ? new
   : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable, ...hooks })
     : new ClaudeEngine(route, spec, { findExecutable, ...hooks }))
 
+function executableFingerprint(filePath) {
+  if (typeof filePath !== 'string' || filePath === '') return null
+  try {
+    const real = realpathSync(filePath)
+    const st = statSync(real)
+    return `${real}\u0000${st.size}\u0000${st.mtimeMs}\u0000${st.ctimeMs}\u0000${st.ino ? `${st.dev}:${st.ino}` : 'no-ino'}`
+  } catch {
+    return null
+  }
+}
+
 export function install(rt, {
   probeSignIn: checkSignIn = probeSignIn,
   probeVersion: checkVersion = probeVersion,
@@ -188,6 +201,10 @@ export function install(rt, {
   const found = new Map()
   const quotaProbes = new QuotaProbes(now)
   const quotaFailover = new QuotaFailoverPool({ now })
+  // Routes whose global config is custom while a project-level override reverted a
+  // session to the official backend and armed an official cooldown/live meter reading;
+  // custom-cwd turns on the same route must not clear that official cooldown.
+  const projectOfficialCooldownRoutes = new Set()
   // Isolated probe state per profile route (`route -> { signedIn, signedInAt, signInProbe, signInEpoch, signInAbort }`).
   const profileProbes = new Map()
   let nextProbeEpoch = 0
@@ -198,11 +215,57 @@ export function install(rt, {
     profileProbes.delete(route)
     quotaProbes.invalidate(route)
     quotaFailover.clear(route)
+    projectOfficialCooldownRoutes.delete(route)
   }
   const clearEngineProfileProbes = (baseRoute) => {
     for (const route of profileProbes.keys()) {
       if (splitProfileRoute(route)?.baseRoute === baseRoute) clearProfileProbe(route)
     }
+  }
+  const invalidateRouteAndProfileQuotas = (baseRoute) => {
+    quotaProbes.invalidate(baseRoute)
+    for (const profile of store().profiles) {
+      if (profile?.baseRoute === baseRoute && isValidProfileId(profile?.id)) {
+        quotaProbes.invalidate(profileRoute(baseRoute, profile.id))
+      }
+    }
+  }
+  const cachedVersionOf = (entry) => {
+    if (entry === undefined) return undefined
+    const needsVersionCheck = entry.version !== undefined && entry.versionFingerprint !== undefined
+    const needsFailedCheck = entry.versionFailedAt !== undefined && entry.versionFailedFingerprint !== undefined
+    if (needsVersionCheck || needsFailedCheck) {
+      const currentFp = executableFingerprint(entry.path)
+      if (needsFailedCheck && currentFp !== entry.versionFailedFingerprint) {
+        delete entry.versionFailedAt
+        delete entry.versionFailedFingerprint
+      }
+      if (needsVersionCheck && currentFp !== entry.versionFingerprint) {
+        const spec = ENGINES[entry.route]
+        const prevCheckFp = entry.signedInCheckFingerprint
+          ?? signInCheckFingerprint(signedInFor(spec, entry.path, { platform, version: entry.version }))
+        entry.version = undefined
+        delete entry.versionFingerprint
+        delete entry.supportsFork
+        delete entry.versionFailedAt
+        delete entry.versionFailedFingerprint
+        delete entry.versionProbeOutcome
+        invalidateRouteAndProfileQuotas(entry.route)
+        const nextCheck = signedInFor(spec, entry.path, { platform, version: undefined })
+        if (signInCheckFingerprint(nextCheck) !== prevCheckFp) {
+          delete entry.signedIn
+          delete entry.signedInAt
+          delete entry.signedInCheckFingerprint
+          for (const [route, profileProbe] of profileProbes) {
+            if (splitProfileRoute(route)?.baseRoute !== entry.route) continue
+            delete profileProbe.signedIn
+            delete profileProbe.signedInAt
+          }
+        }
+        entry.signIn = signInFor(spec, entry.path, { platform, version: undefined })
+      }
+    }
+    return entry.version
   }
   const primeAntigravityVersion = (baseRoute) => {
     if (baseRoute !== 'local-antigravity' || disposed) return
@@ -212,11 +275,11 @@ export function install(rt, {
       // prime once that scan lands so the sign-in hint is version-aware too.
       void initialScan.then(() => {
         const scanned = found.get(baseRoute)
-        if (!disposed && scanned?.version === undefined) void probeEntryVersion(scanned).catch(() => {})
+        if (!disposed && cachedVersionOf(scanned) === undefined) void probeEntryVersion(scanned).catch(() => {})
       }).catch(() => {})
       return
     }
-    if (entry.version === undefined) void probeEntryVersion(entry).catch(() => {})
+    if (cachedVersionOf(entry) === undefined) void probeEntryVersion(entry).catch(() => {})
   }
 
   async function scan(options) {
@@ -226,7 +289,10 @@ export function install(rt, {
       const spec = ENGINES[route]
       const path = findEngineExecutable(spec, locateExecutable)
       const prev = found.get(route)
-      if (prev?.path === path) continue
+      if (prev?.path === path) {
+        if (prev !== undefined) cachedVersionOf(prev)
+        continue
+      }
       quotaProbes.invalidate(route)
       prev?.versionAbort?.abort()
       prev?.signInAbort?.abort()
@@ -250,19 +316,16 @@ export function install(rt, {
   const signInCheckFingerprint = check => JSON.stringify(check ?? null)
 
   async function probeEntryVersion(entry, { force = false, fresh = false, probeRound } = {}) {
-    if (entry === undefined) return
+    if (entry === undefined) return undefined
     const spec = ENGINES[entry.route]
-    const currentCheckFingerprint = signInCheckFingerprint(signedInFor(spec, entry.path, { platform, version: entry.version }))
-    if (force || fresh) {
-      // Explicit user-initiated consumers cannot trust a same-path cached version:
-      // the binary may have been upgraded in place. Clear before awaiting so even
-      // a transient probe failure degrades to unknown rather than resurrecting it.
-      delete entry.version
-      delete entry.supportsFork
-      delete entry.versionFailedAt
-    }
-    if (!force && !fresh && entry.version !== undefined) return
-    if (!force && !fresh && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return
+    const cached = cachedVersionOf(entry)
+    // A failed probe keeps the last confirmed version usable for ordinary
+    // consumers when the executable on disk is unchanged. Retry it after the
+    // failure TTL instead of hiding the cached version while the next probe is in flight.
+    if (!force && !fresh && cached !== undefined && entry.versionFailedAt === undefined) return cached
+    if (!force && !fresh && entry.versionFailedAt !== undefined && now() - entry.versionFailedAt < VERSION_FAIL_TTL_MS) return cached
+    const currentCheckFingerprint = entry.signedInCheckFingerprint
+      ?? signInCheckFingerprint(signedInFor(spec, entry.path, { platform, version: cached }))
     const alreadyInRound = probeRound !== undefined && entry.versionProbeRound === probeRound && entry.versionProbe !== undefined
     if ((force || fresh || entry.versionProbe === undefined) && !alreadyInRound) {
       if (entry.signInFingerprintBeforeVersionProbe === undefined) entry.signInFingerprintBeforeVersionProbe = currentCheckFingerprint
@@ -272,27 +335,51 @@ export function install(rt, {
       entry.versionAbort?.abort()
       const controller = new AbortController()
       entry.versionAbort = controller
+      const startFp = executableFingerprint(entry.path)
       const probe = Promise.resolve()
         .then(() => checkVersion(entry.path, spec.version ?? ['--version'], probeEnv(spec.env ?? {}), { signal: controller.signal }))
         .catch(() => undefined)
         .then((result) => {
-          if (entry.versionEpoch !== epoch || entry.versionProbe !== probe || found.get(entry.route) !== entry) return
-          if (result?.version !== undefined) {
+          if (entry.versionEpoch !== epoch || entry.versionProbe !== probe || found.get(entry.route) !== entry) return undefined
+          const endFp = executableFingerprint(entry.path)
+          let confirmed
+          if (result?.version !== undefined && endFp === startFp) {
             entry.version = result.version
+            entry.versionFingerprint = endFp
             entry.supportsFork = versionSupportsFork(spec.kind, result.version)
             delete entry.versionFailedAt
+            delete entry.versionFailedFingerprint
+            confirmed = true
           } else {
-            if (force || fresh) {
+            // A transient failure must not erase the last confirmed version for the
+            // same executable on disk: callers needing a live answer use this probe's
+            // outcome, while ordinary callers keep the verified cache until retry.
+            // If the executable changed on disk, invalidate the stale version immediately
+            // and do not arm the failure backoff when the swap happened mid-probe.
+            const binarySwappedMidProbe = endFp !== startFp
+            if (binarySwappedMidProbe || (entry.versionFingerprint !== undefined && endFp !== entry.versionFingerprint)) {
               entry.version = undefined
-              entry.supportsFork = false
+              delete entry.versionFingerprint
+              delete entry.supportsFork
+              invalidateRouteAndProfileQuotas(entry.route)
             }
-            entry.versionFailedAt = now()
+            if (binarySwappedMidProbe) {
+              delete entry.versionFailedAt
+              delete entry.versionFailedFingerprint
+            } else {
+              entry.versionFailedAt = now()
+              entry.versionFailedFingerprint = endFp
+            }
+            confirmed = false
           }
+          entry.versionProbeOutcome = { epoch, confirmed, version: entry.version }
           const check = signedInFor(spec, entry.path, { platform, version: entry.version })
+          const baselineFingerprint = entry.signedInCheckFingerprint ?? checkFingerprintBeforeProbe
           delete entry.signInFingerprintBeforeVersionProbe
-          if (signInCheckFingerprint(check) !== checkFingerprintBeforeProbe) {
+          if (signInCheckFingerprint(check) !== baselineFingerprint) {
             delete entry.signedIn
             delete entry.signedInAt
+            delete entry.signedInCheckFingerprint
             for (const [route, profileProbe] of profileProbes) {
               if (splitProfileRoute(route)?.baseRoute !== entry.route) continue
               delete profileProbe.signedIn
@@ -300,6 +387,7 @@ export function install(rt, {
             }
           }
           entry.signIn = signInFor(spec, entry.path, { platform, version: entry.version })
+          return confirmed
         })
         .finally(() => {
           if (entry.versionProbe === probe) {
@@ -314,6 +402,8 @@ export function install(rt, {
     while (entry.versionProbe !== undefined) {
       await entry.versionProbe
     }
+    const outcome = entry.versionProbeOutcome
+    return outcome?.epoch === entry.versionEpoch && outcome.confirmed ? outcome.version : undefined
   }
   async function probeVersions({ force = false, probeRound } = {}) {
     await Promise.all([...found.values()].map(entry => probeEntryVersion(entry, { force, probeRound })))
@@ -328,9 +418,15 @@ export function install(rt, {
     for (;;) {
       const entry = found.get(baseRoute)
       if (entry === undefined) return undefined
-      if (!fresh && entry.version !== undefined) return entry.version
-      await probeEntryVersion(entry, { fresh }).catch(() => {})
-      if (found.get(baseRoute) === entry) return entry.version
+      const cached = cachedVersionOf(entry)
+      const failPendingRetry = entry.versionFailedAt !== undefined && now() - entry.versionFailedAt >= VERSION_FAIL_TTL_MS
+      if (!fresh && cached !== undefined && !failPendingRetry) return cached
+      const confirmed = await probeEntryVersion(entry, { fresh }).catch(() => undefined)
+      if (found.get(baseRoute) !== entry) continue
+      // `fresh` is a live confirmation, not a promise that some older cache
+      // entry exists. Ordinary callers retain the last confirmed cache on a
+      // transient probe failure.
+      return fresh ? confirmed : cachedVersionOf(entry)
     }
   }
   async function probeProfileSignIn(profile, { force = false, forceVersion = false, probeRound } = {}) {
@@ -351,7 +447,7 @@ export function install(rt, {
       entry = {}
       profileProbes.set(route, entry)
     }
-    const check = signedInFor(spec, baseFound.path, { platform, version: baseFound.version })
+    const check = signedInFor(spec, baseFound.path, { platform, version: cachedVersionOf(baseFound) })
     if (check === undefined) {
       entry.signedIn = null
       return
@@ -372,7 +468,7 @@ export function install(rt, {
         .catch(() => null)
         .then((result) => {
           if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || profileProbes.get(route) !== entry) return
-          const currentCheck = signedInFor(spec, baseFound.path, { platform, version: baseFound.version })
+          const currentCheck = signedInFor(spec, baseFound.path, { platform, version: cachedVersionOf(baseFound) })
           if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
           entry.signedIn = result
           entry.signedInAt = now()
@@ -395,18 +491,31 @@ export function install(rt, {
     await Promise.all([
       ...[...found.values()].map(async (entry) => {
         const spec = ENGINES[entry.route]
+        let versionForCheck = cachedVersionOf(entry)
         if (signInProbeNeedsVersion(spec)) {
-          await probeEntryVersion(entry, { force: forceVersion, probeRound }).catch(() => {})
+          const probedVersion = await probeEntryVersion(entry, { force: forceVersion, probeRound }).catch(() => undefined)
           if (found.get(entry.route) !== entry) return
+          versionForCheck = forceVersion ? probedVersion : cachedVersionOf(entry)
         }
-        const check = signedInFor(spec, entry.path, { platform, version: entry.version })
+        const versionEpochAtCheck = entry.versionEpoch
+        const check = signedInFor(spec, entry.path, { platform, version: versionForCheck })
         if (check === undefined) {
           entry.signedIn = null
+          delete entry.signedInCheckFingerprint
           return
+        }
+        const checkFingerprint = signInCheckFingerprint(check)
+        if (!force && entry.signInProbe !== undefined && entry.signInProbeFingerprint !== checkFingerprint) {
+          while (entry.signInProbe !== undefined && entry.signInProbeFingerprint !== checkFingerprint) {
+            await entry.signInProbe
+          }
+          if (found.get(entry.route) !== entry) return
         }
         if (!force) {
           const ttl = entry.signedIn === null ? SIGNED_IN_RETRY_MS : SIGNED_IN_TTL_MS
-          if (entry.signedIn !== undefined && now() - entry.signedInAt < ttl) return
+          if (entry.signedIn !== undefined
+            && entry.signedInCheckFingerprint === checkFingerprint
+            && now() - entry.signedInAt < ttl) return
         }
         if (force || entry.signInProbe === undefined) {
           const epoch = ++nextProbeEpoch
@@ -414,21 +523,25 @@ export function install(rt, {
           entry.signInAbort?.abort()
           const controller = new AbortController()
           entry.signInAbort = controller
-          const checkFingerprint = signInCheckFingerprint(check)
+          entry.signInProbeFingerprint = checkFingerprint
           const probe = Promise.resolve()
             .then(() => checkSignIn(entry.path, check, { platform, signal: controller.signal }))
             .catch(() => null)
             .then((result) => {
               if (entry.signInEpoch !== epoch || entry.signInProbe !== probe || found.get(entry.route) !== entry) return
-              const currentCheck = signedInFor(spec, entry.path, { platform, version: entry.version })
-              if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
+              if (entry.versionEpoch !== versionEpochAtCheck || (!forceVersion && cachedVersionOf(entry) !== versionForCheck)) {
+                const currentCheck = signedInFor(spec, entry.path, { platform, version: cachedVersionOf(entry) })
+                if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
+              }
               entry.signedIn = result
               entry.signedInAt = now()
+              entry.signedInCheckFingerprint = checkFingerprint
             })
             .finally(() => {
               if (entry.signInProbe === probe) {
                 delete entry.signInProbe
                 delete entry.signInAbort
+                delete entry.signInProbeFingerprint
               }
             })
           entry.signInProbe = probe
@@ -464,7 +577,7 @@ export function install(rt, {
     if (baseEntry === undefined) return [requestedRoute]
     const pool = []
     if (registeredRoutes.has(baseRoute)) pool.push(baseRoute)
-    const grokIsolated = baseRoute !== 'local-grok-cli' || grokSocketIsolationAvailable(baseEntry.version)
+    const grokIsolated = baseRoute !== 'local-grok-cli' || grokSocketIsolationAvailable(cachedVersionOf(baseEntry))
     if (grokIsolated) {
       for (const profile of store().profiles) {
         if (profile?.baseRoute !== baseRoute || !isValidProfileId(profile?.id)) continue
@@ -485,14 +598,77 @@ export function install(rt, {
     if (split !== null) return profileProbes.get(route)?.signedIn ?? null
     return found.get(route)?.signedIn ?? null
   }
-  const unblockSameEngineBots = (route, { includeSignIn = false } = {}) => {
+  const isCustomRoute = (routeOrSpec, options) => {
+    if (routeOrSpec === undefined || routeOrSpec === null || routeOrSpec === '') return false
+    try {
+      const spec = typeof routeOrSpec === 'string' ? adapter.specOf(routeOrSpec) : routeOrSpec
+      if (spec === undefined) return false
+      const routeHint = typeof routeOrSpec === 'string'
+        ? routeOrSpec
+        : (typeof options?.route === 'string'
+            ? options.route
+            : (spec.baseRoute ?? (typeof spec.id === 'string' ? `local-${spec.id}` : undefined)))
+      const baseRoute = routeHint === undefined ? undefined : (baseRouteOf(routeHint) ?? routeHint)
+      const version = options?.version ?? (baseRoute ? cachedVersionOf(found.get(baseRoute)) : undefined)
+      return isCustomProviderSpec(spec, {
+        platform,
+        ...options,
+        ...(version === undefined ? {} : { version }),
+      })
+    } catch {
+      return false
+    }
+  }
+  const peekQuotaFor = (route, options) => (isCustomRoute(route, options) ? null : quotaProbes.peek(route))
+  // Callers that already resolved `customProxy` or `quota` pass them in so a listing
+  // or route selection checks the provider config at most once per route.
+  const cooldownStatusFor = (route, { customProxy, quota } = {}) => {
+    if (customProxy ?? isCustomRoute(route)) return null
+    return quotaFailover.statusOf(route, { quotaView: quota === undefined ? quotaProbes.peek(route) : quota })
+  }
+  const blockedBotCwd = (bot, blocked) => {
+    try {
+      const sessionId = typeof blocked?.sessionId === 'string' && blocked.sessionId !== '' ? blocked.sessionId : undefined
+      if (sessionId !== undefined) {
+        const live = adapter.live.get(sessionId)
+        if (live !== undefined && !live.dead && typeof live.cwd === 'string' && live.cwd !== '') return live.cwd
+      }
+      const fromSession = sessionId !== undefined && typeof rt.sessionFolder === 'function'
+        ? rt.sessionFolder({ id: sessionId })
+        : undefined
+      const fromWorkDir = typeof rt.workDirOf === 'function'
+        ? rt.workDirOf({ botId: bot?.id, roomId: blocked?.roomId })
+        : (typeof blocked?.roomId === 'string' ? rt.roomOf?.(blocked.roomId)?.workDir : undefined) ?? bot?.workDir
+      const team = rt.teamFolder?.()
+      if (typeof fromSession === 'string' && fromSession !== '') {
+        if (typeof fromWorkDir !== 'string' || fromWorkDir === '' || fromSession !== team || blocked?.roomId !== undefined) {
+          return fromSession
+        }
+      }
+      if (typeof fromWorkDir === 'string' && fromWorkDir !== '') return fromWorkDir
+      return typeof team === 'string' && team !== '' ? team : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const unblockSameEngineBots = (route, { includeSignIn = false, exactRoute = false, customOnly = false } = {}) => {
     if (disposed || rt.readOnly?.() !== undefined) return
     const baseRoute = baseRouteOf(route)
     if (baseRoute === null) return
+    // Custom-provider routes must only lift blocks bound to their exact route so a
+    // proxy profile never clears the official subscription route's (or a sibling's) block.
+    const exact = exactRoute || isCustomRoute(route)
     const lifted = Object.values(state.bots ?? {}).filter((bot) => {
       const blocked = bot?.blocked
       if (blocked == null) return false
-      if (blocked.code === 'LOCAL_AGENT_QUOTA' && baseRouteOf(blocked.provider) === baseRoute) return true
+      if (blocked.code === 'LOCAL_AGENT_QUOTA') {
+        const matchesRoute = exact ? blocked.provider === route : baseRouteOf(blocked.provider) === baseRoute
+        if (matchesRoute) {
+          if (!customOnly) return true
+          const cwd = blockedBotCwd(bot, blocked)
+          return cwd !== undefined && isCustomRoute(blocked.provider, { cwd })
+        }
+      }
       if (includeSignIn && blocked.code === 'LOCAL_AGENT_SIGNIN' && blocked.provider === route) return true
       return false
     })
@@ -503,9 +679,43 @@ export function install(rt, {
       void rt.releaseKickoff?.(bot)?.catch?.(error => rt.warn?.('ds-bot: greeting of %s not sent again: %s', bot.name, error))
     }
   }
+  const hasActiveCooldownNonMutating = (route, quotaView = quotaProbes.peek(route)) =>
+    quotaFailover.isCoolingDown(route, { quotaView, prune: false })
+  const pruneProjectOfficialCooldown = (route, quotaView = quotaProbes.peek(route)) => {
+    if (projectOfficialCooldownRoutes.has(route) && !hasActiveCooldownNonMutating(route, quotaView)) {
+      projectOfficialCooldownRoutes.delete(route)
+    }
+  }
+  const releaseCustomRouteCooldown = (route) => {
+    if (!isCustomRoute(route)) return false
+    if (projectOfficialCooldownRoutes.has(route)) {
+      if (hasActiveCooldownNonMutating(route)) {
+        // Official cooldown is still active for project-override turns on this route:
+        // only unblock bots whose effective workspace resolves to the custom provider,
+        // keeping official-override (and unresolved) bots blocked.
+        unblockSameEngineBots(route, { exactRoute: true, customOnly: true })
+        return true
+      }
+      projectOfficialCooldownRoutes.delete(route)
+    }
+    quotaFailover.clear(route)
+    quotaProbes.invalidate(route, { dropLastGood: true })
+    unblockSameEngineBots(route, { exactRoute: true })
+    return true
+  }
 
-  const onQuotaUpdate = (route, payload) => {
+  const onQuotaUpdate = (route, payload, { customProvider, cwd } = {}) => {
     if (disposed || typeof route !== 'string' || route === '') return
+    const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
+    const routeLevelCustom = isCustomRoute(route)
+    const customNow = cwdOpts === undefined ? routeLevelCustom : isCustomRoute(route, cwdOpts)
+    if (customNow) {
+      if (routeLevelCustom) releaseCustomRouteCooldown(route)
+      return
+    }
+    // Telemetry from a process started while pointing at a custom endpoint must not
+    // enter (nor clear) the official subscription pool after a mid-turn config edit.
+    if (customProvider === true) return
     const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
     const kind = ENGINES[baseRoute]?.kind
     let view = null
@@ -520,11 +730,26 @@ export function install(rt, {
         view = quotaProbes.ingestLive(route, windows)
       }
     }
-    if (view !== null && quotaFailover.observeQuota(route, view)) {
-      unblockSameEngineBots(route)
+    if (view !== null) {
+      if (quotaFailover.observeQuota(route, view)) {
+        pruneProjectOfficialCooldown(route, view)
+        unblockSameEngineBots(route)
+      } else if (routeLevelCustom && hasActiveCooldownNonMutating(route, view)) {
+        projectOfficialCooldownRoutes.add(route)
+      } else {
+        pruneProjectOfficialCooldown(route, view)
+      }
     }
   }
-  const spawnEngine = (kind, route, spec) => spawnEngineWithHooks(kind, route, spec, { onQuotaUpdate })
+  const spawnEngine = (kind, route, spec) => {
+    const engineCustomProvider = isCustomRoute(spec)
+    return spawnEngineWithHooks(kind, route, spec, {
+      onQuotaUpdate: (r, payload, meta) => onQuotaUpdate(r, payload, {
+        customProvider: meta?.customProvider ?? engineCustomProvider,
+        ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
+      }),
+    })
+  }
 
   const adapter = new LocalAgentAdapter({
     rt,
@@ -533,27 +758,84 @@ export function install(rt, {
     profiles,
     findExecutable,
     spawnEngine,
-    versionForBase: baseRoute => found.get(baseRoute)?.version,
+    versionForBase: baseRoute => cachedVersionOf(found.get(baseRoute)),
+    ensureVersionForBase,
     primeVersionForBase: primeAntigravityVersion,
-    resolveQuotaRoute: (requestedRoute, opts = {}) => quotaFailover.selectRoute(requestedRoute, {
-      ...opts,
-      candidates: sameEngineCandidates(requestedRoute),
-      hasRouteGate: candidate => adapter.hasRouteGate(candidate),
-      signInState: signInStateOf,
-      peekQuota: candidate => quotaProbes.peek(candidate),
+    needsCodexVersionForCwd: (route, spec, opts) => {
+      if (spec !== undefined && needsCodexVersionForProjectConfig(spec, { platform, ...opts })) return true
+      const candidates = typeof route === 'string' ? sameEngineCandidates(route) : []
+      return candidates.some(candidate => needsCodexVersionForProjectConfig(adapter.specOf(candidate), { platform, ...opts }))
+    },
+    isCustomProviderRoute: (route, spec, options) => isCustomRoute(spec ?? route, {
+      ...options,
+      ...(typeof route === 'string' ? { route } : {}),
     }),
-    onQuotaExhausted: (route, { error } = {}) => {
+    resolveQuotaRoute: (requestedRoute, opts = {}) => {
+      // Custom/third-party API routes serve their own limits and never enter the
+      // official subscription failover pool (nor fail over out into official accounts).
+      // Evaluate the effective backend for `opts.cwd` when present so both directions
+      // work: global official + project custom bypasses official gates without clearing
+      // another session's real cooldown, while global custom + project official retains
+      // full official cooldown and failover protection.
+      const hasCwd = typeof opts.cwd === 'string' && opts.cwd !== ''
+      const cwdOpts = hasCwd ? { cwd: opts.cwd } : undefined
+      const routeLevelCustom = isCustomRoute(requestedRoute)
+      const effectiveCustom = hasCwd ? isCustomRoute(requestedRoute, cwdOpts) : routeLevelCustom
+      if (effectiveCustom) {
+        if (routeLevelCustom) releaseCustomRouteCooldown(requestedRoute)
+        const excluded = opts.exclude instanceof Set ? opts.exclude : new Set(opts.exclude ?? [])
+        return {
+          route: excluded.has(requestedRoute) ? null : requestedRoute,
+          switched: false,
+          sticky: true,
+          allExhausted: false,
+          poolSize: 1,
+          earliestResetAt: null,
+          fromCooldown: null,
+        }
+      }
+      // Official subscription failover must never silently route into custom-API profiles.
+      const candidates = sameEngineCandidates(requestedRoute).filter(candidate => !isCustomRoute(candidate, cwdOpts))
+      return quotaFailover.selectRoute(requestedRoute, {
+        ...opts,
+        candidates,
+        hasRouteGate: candidate => adapter.hasRouteGate(candidate),
+        signInState: signInStateOf,
+        peekQuota: candidate => peekQuotaFor(candidate, cwdOpts),
+      })
+    },
+    onQuotaExhausted: (route, { model, error, customProvider, cwd } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
-      quotaFailover.markExhausted(route, { error, quotaView: quotaProbes.peek(route) })
+      const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
+      const routeLevelCustom = isCustomRoute(route)
+      const customNow = cwdOpts === undefined ? routeLevelCustom : isCustomRoute(route, cwdOpts)
+      if (customNow) {
+        if (routeLevelCustom) releaseCustomRouteCooldown(route)
+        return
+      }
+      // A 429 from a turn that started while pointing at a custom endpoint must not
+      // poison the official subscription pool after a mid-turn config edit.
+      if (customProvider === true) return
+      quotaFailover.markExhausted(route, { model, error, quotaView: peekQuotaFor(route, cwdOpts) })
+      if (routeLevelCustom) {
+        projectOfficialCooldownRoutes.add(route)
+        return
+      }
       quotaProbes.invalidate(route, { dropLastGood: false })
       void readRouteQuota(route, { refresh: true }).catch(() => {})
     },
-    onQuotaHealthy: (route, { generation } = {}) => {
+    onQuotaHealthy: (route, { model, generation, customProvider, cwd } = {}) => {
       if (disposed || typeof route !== 'string' || route === '') return
-      quotaFailover.markHealthy(route, { generation })
+      const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
+      if (customProvider === true || isCustomRoute(route, cwdOpts)) {
+        if (isCustomRoute(route)) releaseCustomRouteCooldown(route)
+        return
+      }
+      quotaFailover.markHealthy(route, { model, generation })
+      pruneProjectOfficialCooldown(route)
     },
-    quotaEpochOf: route => quotaFailover.generationOf(route),
-    onQuotaFailover: ({ sessionId, requestedRoute, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {
+    quotaEpochOf: (route, opts) => quotaFailover.generationOf(route, opts),
+    onQuotaFailover: ({ sessionId, requestedRoute, model, fromRoute, toRoute, fromCooldown, armedForNextTurn }) => {
       if (disposed) return
       const fromName = adapter.providerInfo(fromRoute)?.name ?? fromRoute
       const toName = adapter.providerInfo(toRoute)?.name ?? toRoute
@@ -562,6 +844,7 @@ export function install(rt, {
           requestedRoute,
           activeRoute: toRoute,
           fromRoute,
+          model,
           cooldownUntil: fromCooldown?.cooldownUntil ?? null,
         })
       }
@@ -575,14 +858,17 @@ export function install(rt, {
       rt.warn?.('ds-bot: local-agent failover on %s: %s', sessionId, statusText)
       rt.noteLocalAgentEvent?.(sessionId, { type: 'status', text: statusText })
     },
-    formatQuotaExhausted: (requestedRoute, { triedRoutes, error } = {}) => {
+    formatQuotaExhausted: (requestedRoute, { model, triedRoutes, error, cwd } = {}) => {
       const baseRoute = baseRouteOf(requestedRoute)
-      const candidates = sameEngineCandidates(requestedRoute)
+      const cwdOpts = typeof cwd === 'string' && cwd !== '' ? { cwd } : undefined
       let earliestResetAt = null
-      for (const candidate of candidates) {
-        const active = quotaFailover.cooldownOf(candidate, { quotaView: quotaProbes.peek(candidate) })
-        if (active?.cooldownUntil !== undefined && active.cooldownUntil !== null) {
-          if (earliestResetAt === null || active.cooldownUntil < earliestResetAt) earliestResetAt = active.cooldownUntil
+      if (!isCustomRoute(requestedRoute, cwdOpts)) {
+        const candidates = sameEngineCandidates(requestedRoute).filter(candidate => !isCustomRoute(candidate, cwdOpts))
+        for (const candidate of candidates) {
+          const active = quotaFailover.cooldownOf(candidate, { model, quotaView: peekQuotaFor(candidate, cwdOpts) })
+          if (active?.cooldownUntil !== undefined && active.cooldownUntil !== null) {
+            if (earliestResetAt === null || active.cooldownUntil < earliestResetAt) earliestResetAt = active.cooldownUntil
+          }
         }
       }
       const triedNames = [...(triedRoutes ?? [])].map(route => adapter.providerInfo(route)?.name ?? route)
@@ -919,25 +1205,29 @@ export function install(rt, {
   // The Settings page's endpoints.
 
   const detected = () => [...found.values()].filter(entry => registeredRoutes.has(entry.route)).map(entry => {
-    const quota = quotaProbes.peek(entry.route)
+    const version = cachedVersionOf(entry)
+    const customProxy = isCustomRoute(entry.route)
+    const quota = customProxy ? null : quotaProbes.peek(entry.route)
     return {
-      route: entry.route, name: entry.name, path: entry.path, version: entry.version ?? null, signIn: entry.signIn,
+      route: entry.route, name: entry.name, path: entry.path, version: version ?? null, signIn: entry.signIn,
       signedIn: entry.signedIn ?? null, supportsProfiles: supportsProfiles(entry.route),
       // Whether this CLI has a sign-in check at all. Without one, `signedIn` stays null
       // and the page says "Sign-in unknown" instead of reading null as "not signed in" (#2648).
       signInCheckable: signedInFor(ENGINES[entry.route], entry.path, { platform }) !== undefined,
-      supportsQuota: supportsQuota(ENGINES[entry.route]?.quota, entry.version),
+      supportsQuota: !customProxy && supportsQuota(ENGINES[entry.route]?.quota, version),
       quota,
-      cooldown: quotaFailover.statusOf(entry.route, { quotaView: quota }),
+      cooldown: cooldownStatusFor(entry.route, { customProxy, quota }),
     }
   })
   const profileViewOf = (profile) => {
     const route = profileRoute(profile.baseRoute, profile.id)
     const baseFound = found.get(profile.baseRoute)
+    const baseVersion = cachedVersionOf(baseFound)
     const spec = engineSpecOf(route, [], store().profiles, { home: rt.home })
     const pState = profileProbes.get(route)
     const available = Boolean(baseFound && registeredRoutes.has(route))
-    const quota = quotaProbes.peek(route)
+    const customProxy = isCustomRoute(spec)
+    const quota = customProxy ? null : quotaProbes.peek(route)
     return {
       id: profile.id,
       baseRoute: profile.baseRoute,
@@ -949,12 +1239,12 @@ export function install(rt, {
       env: profile.env ?? {},
       available,
       path: baseFound?.path ?? null,
-      version: baseFound?.version ?? null,
-      signIn: signInFor(spec, baseFound?.path, { platform, version: baseFound?.version }),
+      version: baseVersion ?? null,
+      signIn: signInFor(spec, baseFound?.path, { platform, version: baseVersion }),
       signedIn: baseFound ? (pState?.signedIn ?? null) : null,
-      supportsQuota: available && supportsQuota(spec?.quota, baseFound?.version),
+      supportsQuota: available && !customProxy && supportsQuota(spec?.quota, baseVersion),
       quota,
-      cooldown: quotaFailover.statusOf(route, { quotaView: quota }),
+      cooldown: cooldownStatusFor(route, { customProxy, quota }),
     }
   }
   const profilesView = () => store().profiles
@@ -1027,6 +1317,12 @@ export function install(rt, {
   async function readRouteQuota(route, { refresh = false } = {}) {
     const target = resolveQuotaTarget(route)
     if (target === null) return unsupportedQuota('engine')
+    if (isCustomRoute(target.spec)) {
+      releaseCustomRouteCooldown(route)
+      if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
+      return unsupportedQuota('custom-provider')
+    }
+    pruneProjectOfficialCooldown(route)
     await initialScan
     const entry = found.get(target.baseRoute)
     if (disposed || entry === undefined || !registeredRoutes.has(route)) return unsupportedQuota('unavailable')
@@ -1040,7 +1336,7 @@ export function install(rt, {
       refresh,
       async probe(signal) {
         signal.throwIfAborted()
-        let detectedVersion = entry.version
+        let detectedVersion = cachedVersionOf(entry)
         if (quota.minVersion !== undefined) {
           // An older CLI may treat an unknown slash command as a model prompt.
           const version = await checkVersion(entry.path, target.spec.version ?? ['--version'], probeEnv(target.spec.env ?? {}), { signal })
@@ -1072,25 +1368,34 @@ export function install(rt, {
         })
       },
     })
-    if (quotaFailover.observeQuota(route, view)) unblockSameEngineBots(route)
+    // Re-check after awaiting the probe in case the route hot-flipped to custom mid-probe.
+    if (isCustomRoute(target.spec)) {
+      releaseCustomRouteCooldown(route)
+      if (!projectOfficialCooldownRoutes.has(route)) quotaProbes.invalidate(route, { dropLastGood: true })
+      return unsupportedQuota('custom-provider')
+    }
+    if (quotaFailover.observeQuota(route, view)) {
+      pruneProjectOfficialCooldown(route, view)
+      unblockSameEngineBots(route)
+    }
     return view
   }
 
   const quotaEligibleRoutes = () => {
     const routes = []
     for (const entry of found.values()) {
-      if (registeredRoutes.has(entry.route) && supportsQuota(ENGINES[entry.route]?.quota, entry.version)) {
-        routes.push(entry.route)
-      }
+      if (!registeredRoutes.has(entry.route)) continue
+      if (isCustomRoute(entry.route)) continue
+      if (supportsQuota(ENGINES[entry.route]?.quota, cachedVersionOf(entry))) routes.push(entry.route)
     }
     for (const profile of store().profiles) {
       if (ENGINES[profile?.baseRoute] === undefined || !isValidProfileId(profile?.id)) continue
       const route = profileRoute(profile.baseRoute, profile.id)
       const baseFound = found.get(profile.baseRoute)
       const spec = engineSpecOf(route, [], store().profiles, { home: rt.home })
-      if (baseFound !== undefined && registeredRoutes.has(route) && supportsQuota(spec?.quota, baseFound.version)) {
-        routes.push(route)
-      }
+      if (baseFound === undefined || !registeredRoutes.has(route)) continue
+      if (isCustomRoute(spec)) continue
+      if (supportsQuota(spec?.quota, cachedVersionOf(baseFound))) routes.push(route)
     }
     return routes
   }
@@ -1107,18 +1412,30 @@ export function install(rt, {
         await scan({ force: true })
         await rt.catalog?.({ fresh: true })
         const list = await freshList({ forceSignIn: true, forceVersion: true })
-        for (const agent of list.detected) {
-          quotaProbes.invalidate(agent.route, { dropLastGood: agent.signedIn === false })
-          if (agent.signedIn === true) quotaFailover.clear(agent.route)
-          agent.quota = quotaProbes.peek(agent.route)
-          agent.cooldown = quotaFailover.statusOf(agent.route, { quotaView: agent.quota })
+        const refreshEntry = (entry) => {
+          if (isCustomRoute(entry.route)) {
+            if (entry.signedIn === true && projectOfficialCooldownRoutes.has(entry.route)) {
+              projectOfficialCooldownRoutes.delete(entry.route)
+              quotaFailover.clear(entry.route)
+              quotaProbes.invalidate(entry.route, { dropLastGood: true })
+              unblockSameEngineBots(entry.route, { exactRoute: true })
+              return
+            }
+            releaseCustomRouteCooldown(entry.route)
+            return
+          }
+          quotaProbes.invalidate(entry.route, { dropLastGood: entry.signedIn === false })
+          if (entry.signedIn === true) {
+            quotaFailover.clear(entry.route)
+            projectOfficialCooldownRoutes.delete(entry.route)
+          } else {
+            pruneProjectOfficialCooldown(entry.route)
+          }
+          entry.quota = quotaProbes.peek(entry.route)
+          entry.cooldown = cooldownStatusFor(entry.route, { customProxy: false, quota: entry.quota })
         }
-        for (const profile of list.profiles) {
-          quotaProbes.invalidate(profile.route, { dropLastGood: profile.signedIn === false })
-          if (profile.signedIn === true) quotaFailover.clear(profile.route)
-          profile.quota = quotaProbes.peek(profile.route)
-          profile.cooldown = quotaFailover.statusOf(profile.route, { quotaView: profile.quota })
-        }
+        for (const agent of list.detected) refreshEntry(agent)
+        for (const profile of list.profiles) refreshEntry(profile)
         return list
       }
       case 'local-agent-models': {
@@ -1136,7 +1453,7 @@ export function install(rt, {
           const routes = Array.isArray(body?.routes)
             ? [...new Set(body.routes.filter(route => typeof route === 'string' && route !== ''))]
             : quotaEligibleRoutes()
-          return { quotas: Object.fromEntries(routes.map(route => [route, quotaProbes.peek(route)])) }
+          return { quotas: Object.fromEntries(routes.map(route => [route, peekQuotaFor(route)])) }
         }
         await scan()
         await probeInventory()
@@ -1224,8 +1541,7 @@ export function install(rt, {
         // build an account whose sessions silently share the global leader.
         if (clean.baseRoute === 'local-grok-cli') {
           await scan()
-          await probeVersions()
-          const version = found.get(clean.baseRoute)?.version
+          const version = await probeEntryVersion(found.get(clean.baseRoute), { fresh: true }).catch(() => undefined)
           if (!grokSocketIsolationAvailable(version)) {
             throw invalid(`A named Grok account needs Grok ${MIN_GROK_SOCKET_VERSION} or newer; this installation cannot isolate the leader socket a profile depends on`)
           }
@@ -1336,6 +1652,7 @@ export function install(rt, {
         } finally {
           if (typeof release === 'function') release()
         }
+        if (configChanged) releaseCustomRouteCooldown(route)
         return profileViewOf(entry)
       }
       case 'local-agent-profile-remove': {
@@ -1449,6 +1766,7 @@ export function install(rt, {
     manager.clearIdentityCache(route)
     quotaProbes.invalidate(route, { dropLastGood: true })
     quotaFailover.clear(route)
+    projectOfficialCooldownRoutes.delete(route)
     const split = splitProfileRoute(route)
     if (split !== null) {
       clearProfileProbe(route)
@@ -1464,9 +1782,14 @@ export function install(rt, {
       const entry = found.get(route)
       if (entry !== undefined) {
         delete entry.signedIn
+        delete entry.signedInAt
+        delete entry.signedInCheckFingerprint
         if (typeof outcome?.signedIn === 'boolean') {
+          const seedVersion = Object.hasOwn(outcome, 'version') ? outcome.version : cachedVersionOf(entry)
+          const seedCheck = signedInFor(ENGINES[route], entry.path, { platform, version: seedVersion })
           entry.signedIn = outcome.signedIn
           entry.signedInAt = now()
+          if (seedCheck !== undefined) entry.signedInCheckFingerprint = signInCheckFingerprint(seedCheck)
         }
       }
     }
@@ -1489,7 +1812,7 @@ export function install(rt, {
     // successfully (or a logout starts) until the invalidation has persisted,
     // so no model session ever crosses into the old account's threads.
     holdRoute: route => adapter.gateRoute(route),
-    versionForBase: baseRoute => found.get(baseRoute)?.version,
+    versionForBase: baseRoute => cachedVersionOf(found.get(baseRoute)),
     ensureVersionForBase,
     warn: (...args) => rt.warn?.(...args),
     probeSignIn: checkSignIn,
@@ -1574,9 +1897,10 @@ export function install(rt, {
     const isGlobal = split === null
     const baseRoute = split?.baseRoute ?? route
     const baseFound = found.get(baseRoute)
+    const baseVersion = cachedVersionOf(baseFound)
     const adapterDef = ACCOUNT_ADAPTERS[spec.id]
     const capabilities = adapterDef !== undefined
-      ? adapterDef.capabilities({ version: baseFound?.version, isGlobal })
+      ? adapterDef.capabilities({ version: baseVersion, isGlobal })
       : {
           globalLogin: typeof spec.signIn === 'string',
           namedAccounts: supportsProfiles(baseRoute),
@@ -1612,10 +1936,10 @@ export function install(rt, {
       accountLabel: loginState === 'signed-in' ? (identity?.accountLabel ?? null) : null,
       plan: loginState === 'signed-in' ? (identity?.plan ?? null) : null,
       capabilities,
-      version: baseFound?.version ?? null,
+      version: baseVersion ?? null,
       available: Boolean(baseFound && registeredRoutes.has(route)),
-      signIn: signInFor(spec, executable, { platform, version: baseFound?.version }),
-      cooldown: quotaFailover.statusOf(route, { quotaView: quotaProbes.peek(route) }),
+      signIn: signInFor(spec, executable, { platform, version: baseVersion }),
+      cooldown: cooldownStatusFor(route),
       ...(run !== undefined ? { login: manager.snapshotOf(run) } : {}),
     }
   }
@@ -1733,7 +2057,9 @@ export function install(rt, {
     if (typeof route !== 'string' || route === '') return false
     if (adapter.isForkUnsupported(route)) return false
     const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
-    return found.get(baseRoute)?.supportsFork === true
+    const entry = found.get(baseRoute)
+    cachedVersionOf(entry)
+    return entry?.supportsFork === true
   }
 
   // On-demand version probe for one route when starting a fork-eligible task,
@@ -1745,6 +2071,7 @@ export function install(rt, {
     const baseRoute = splitProfileRoute(route)?.baseRoute ?? route
     const entry = found.get(baseRoute)
     if (entry === undefined) return false
+    cachedVersionOf(entry)
     if (entry.supportsFork !== undefined) return entry.supportsFork === true
     await probeEntryVersion(entry).catch(() => {})
     return !adapter.isForkUnsupported(route) && entry.supportsFork === true
@@ -1765,6 +2092,7 @@ export function install(rt, {
     ensureLocalAgentForkCapability,
     forkLocalAgentSession: (fromSessionId, toSessionId, options) => adapter.forkSession(fromSessionId, toSessionId, options),
     forgetLocalAgentSession,
+    clearSessionQuotaFailover: sessionId => quotaFailover.clearSessionFailover(sessionId),
     pruneLocalAgentSessions,
     retainLocalAgentSession,
     engineNameOf: ref => (isLocalAgentRef(ref) ? adapter.providerInfo(splitRef(ref).provider).name : `the model ${ref}`),

@@ -74,7 +74,7 @@ const MODEL_TIMEOUT_MS = 120_000
 // 13k-token context one spent a 2,048-token budget on reasoning alone and wrote nothing;
 // given 16,384 it wrote the answer. The first try gets that room, the retry gets more,
 // unless the adapter's default starts lower.
-const SUMMARY_MAX_TOKENS = 16_384
+export const SUMMARY_MAX_TOKENS = 16_384
 const SUMMARY_RETRY_MAX_TOKENS = 32_768
 function providerFailure(failure) {
   const label = [failure?.code, failure?.status].filter(part => part !== undefined && part !== '').join(' ')
@@ -1517,6 +1517,7 @@ export function install(rt) {
     const id = scope.kind === 'team' ? actor.id : scope.kind === 'group' ? scope.roomId : scope.botId
     if (rt.botOf(id) === undefined && rt.roomOf(id) === undefined) return
     news.set(id, { at: Date.now(), op, text: splitMeta(String(line ?? '').replace(/^- /, '')).text.slice(0, NEWS_TEXT_MAX) })
+    rt.bumpLive?.('memoryNews')
   }
 
   function addEntry(change) {
@@ -1715,7 +1716,7 @@ export function install(rt) {
     const dir = dirOf(ownScope(botId))
     summaries.delete(botId)
     summaryFailures.delete(botId)
-    news.delete(botId)
+    if (news.delete(botId)) rt.bumpLive?.('memoryNews')
     windows.delete(botId)
     contextRuntime.clearWindowCache()
     mainCache.delete(dir)
@@ -1761,7 +1762,7 @@ export function install(rt) {
     const dir = dirOf(groupScope(room.id))
     summaries.delete(room.id)
     summaryFailures.delete(room.id)
-    news.delete(room.id)
+    if (news.delete(room.id)) rt.bumpLive?.('memoryNews')
     mainCache.delete(dir)
     recallCache.delete(dir)
     tailsRead.delete(join(dir, 'journal.jsonl'))
@@ -3251,7 +3252,7 @@ export function install(rt) {
     const own = splitRef(await rt.desiredModel(bot))
     const localOwn = rt.isLocalAgentRoute?.(own?.provider) === true
     if (reviewRoute !== undefined && !localOwn) {
-      const authorizedProvider = configured?.provider ?? splitRef(await rt.defaultModel())?.provider
+      const authorizedProvider = configured?.provider ?? own?.provider ?? splitRef(await rt.defaultModel())?.provider
       return { route: reviewRoute, authorizedProvider }
     }
     const route = own ?? splitRef(await rt.defaultModel())
@@ -3262,9 +3263,11 @@ export function install(rt) {
   const modelFor = async (bot, reviewRoute) => (await resolveShotRoute(bot, reviewRoute)).route
   const modelTimeoutMs = config.memoryModelTimeoutMs ?? MODEL_TIMEOUT_MS
   // The panel's model calls belong to the Bot or group whose memory they serve;
-  // without the tag the meter would file them under "other". Auxiliary memory calls
-  // can pass a dedicated `cacheKey` so their prompt_cache_key / session-id does not
-  // collide with the Bot's main chat session while usage still bills under `tag.sessionId`.
+  // without the tag the meter would file them under "other". On active `llm-pi-ai`
+  // routes, auxiliary memory calls use their dedicated `cacheKey` (or hashed
+  // session key) so prompt_cache_key does not collide with the Bot's main chat
+  // session; non-`llm-pi-ai` adapters receive the genuine Bot / active group part
+  // `sessionId` (or omit it when none exists) while usage still bills under `tag.sessionId`.
   const shotSignal = (signal) => {
     const timeout = AbortSignal.timeout(modelTimeoutMs)
     return signal === undefined ? timeout : AbortSignal.any([signal, timeout])
@@ -3283,7 +3286,12 @@ export function install(rt) {
     const budgets = [first, retry]
     const messages = [{ role: 'user', content: [{ type: 'text', text }] }]
     if (tag !== undefined) rt.tagUsage?.(messages, tag)
-    const cacheSessionId = stableCacheKey(tag?.cacheKey) ?? tag?.sessionId
+    const rawSessionId = typeof tag?.sessionId === 'string' && tag.sessionId !== '' ? tag.sessionId : undefined
+    const room = rawSessionId === undefined ? undefined : rt.roomOf?.(rawSessionId)
+    const realSessionId = room === undefined ? rawSessionId : (rt.sessionOfRoom?.(room) ?? rawSessionId)
+    const cacheSessionId = rt.isPiAiProvider?.(route.provider) === true
+      ? (stableCacheKey(tag?.cacheKey) ?? (realSessionId !== undefined ? stableCacheKey('session', realSessionId) : undefined))
+      : realSessionId
     let lastKind = 'stop'
     for (let attempt = 0; attempt < budgets.length; attempt += 1) {
       signal?.throwIfAborted()
@@ -3404,6 +3412,9 @@ export function install(rt) {
   const isPrivacyRestrictedAuxiliary = (bot, roomId) => {
     const archivedPrivate = Array.isArray(state.privateArchives) ? state.privateArchives : []
     const isArchivedPrivateId = id => archivedPrivate.some(entry => entry?.id === id)
+    const isPrivateOrArchivedPrivateId = id => typeof id === 'string' && id !== '' && (
+      isArchivedPrivateId(id) || rt.isPrivate?.(id) === true || rt.botOf?.(id)?.private === true
+    )
     const isProvenNonPrivateBotId = (id) => {
       if (typeof id !== 'string' || id === '') return false
       if (isArchivedPrivateId(id)) return false
@@ -3420,62 +3431,106 @@ export function install(rt) {
       if (room === undefined) return true
       if (!Array.isArray(room.members) || room.members.length === 0) return true
       if (!room.members.every(isProvenNonPrivateBotId)) return true
-      if (Object.keys(room.sessions ?? {}).some(isArchivedPrivateId)) return true
-      if (Object.keys(room.segments ?? {}).some(isArchivedPrivateId)) return true
-      if (Array.isArray(room.log) && room.log.some(line => isArchivedPrivateId(line?.botId))) return true
+      if (Object.keys(room.sessions ?? {}).some(isPrivateOrArchivedPrivateId)) return true
+      if (Object.keys(room.segments ?? {}).some(isPrivateOrArchivedPrivateId)) return true
+      if (Array.isArray(room.log) && room.log.some(line => isPrivateOrArchivedPrivateId(line?.botId))) return true
     }
     return false
   }
 
-  const auxiliaryModelRoute = (bot, { roomId } = {}) => {
+  const auxiliaryModelRoute = (bot, { roomId, privacyRestricted: forcePrivacyRestricted = false, deferUnknownOwnProvider = false } = {}) => {
     const route = splitRef(state.prefs.auxiliaryModel)
     if (!route?.model || rt.isLocalAgentRoute?.(route.provider) === true) return undefined
-    const privacyRestricted = isPrivacyRestrictedAuxiliary(bot, roomId)
+    const privacyRestricted = forcePrivacyRestricted === true || isPrivacyRestrictedAuxiliary(bot, roomId)
     if (bot === undefined) {
       return privacyRestricted ? undefined : route
     }
-    const ownRef = splitRef(bot.model ?? bot.appliedModel ?? state.prefs.defaultBotModel)
+    if (rt.localAgentOf?.(bot) !== undefined) return undefined
+    // Use only the Bot's own configured/applied model here (not `state.prefs.defaultBotModel`,
+    // which only initializes new Bots at create time while `desiredModel(bot)` / `resolveShotRoute`
+    // fall back to `rt.defaultModel()` when `bot.model` is unset).
+    const ownRef = splitRef(bot.model) ?? splitRef(bot.appliedModel)
     const ownProvider = ownRef?.provider
     // Local-agent Bots always stay on their own CLI (avoiding duplicate CLI retries
     // and mismatched summary failure cache keys).
     if (ownProvider !== undefined && rt.isLocalAgentRoute?.(ownProvider) === true) return undefined
     // Fail closed for Private Bots and mixed-privacy groups: never route to a
-    // cross-provider or unknown-provider auxiliary model.
-    if (privacyRestricted && ownProvider !== route.provider) return undefined
+    // cross-provider or unknown-provider auxiliary model. Async callers (`resolveAuxiliaryRoute`)
+    // may defer missing `ownProvider` to `resolveShotRoute(bot)` so an unconfigured Private
+    // Bot can still use a same-provider auxiliary matching its resolved runtime default.
+    if (privacyRestricted && ownProvider !== route.provider && !(deferUnknownOwnProvider && ownProvider === undefined)) {
+      return undefined
+    }
     // Avoid duplicate retries when auxiliaryModel equals the Bot's own model.
     if (ownRef !== undefined && ownRef.provider === route.provider && ownRef.model === route.model) return undefined
     return route
   }
 
-  const auxiliaryShot = async (bot, system, text, tag, options = {}) => {
-    const { validate, fallbackText, onFallback, roomId, ...shotOpts } = options
-    const auxRoute = auxiliaryModelRoute(bot, { roomId })
-    const resolveFallback = async () => {
-      onFallback?.()
-      return typeof fallbackText === 'function' ? await fallbackText() : (fallbackText ?? text)
-    }
-    if (auxRoute === undefined) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
+  const resolveAuxiliaryRoute = async (bot, { roomId, forbidCrossProvider = false, privacyRestricted = false } = {}) => {
+    const auxRoute = auxiliaryModelRoute(bot, { roomId, privacyRestricted, deferUnknownOwnProvider: true })
+    if (auxRoute === undefined) return undefined
+    if (bot === undefined) return forbidCrossProvider ? undefined : auxRoute
     // Compare against the Bot's fully resolved effective route (including catalog
     // default when bot.model/appliedModel/defaultBotModel are all unset) so an
     // inherited-default Bot never invokes the exact same failing route twice, and
-    // local-agent / Private-Bot / mixed-privacy-group guards hold even when ownRef was inherited.
-    const ownResolved = bot === undefined ? undefined : (await resolveShotRoute(bot).catch(() => undefined))?.route
+    // local-agent / Private-Bot / mixed-privacy-group / forbidCrossProvider guards
+    // hold even when ownRef was inherited.
+    const ownInfo = await resolveShotRoute(bot).catch(() => undefined)
+    if (ownInfo === undefined) return undefined
+    const ownResolved = ownInfo.route
+    const restricted = privacyRestricted === true || isPrivacyRestrictedAuxiliary(bot, roomId)
+    if (forbidCrossProvider && (ownInfo.authorizedProvider === undefined || ownInfo.authorizedProvider !== auxRoute.provider)) {
+      return undefined
+    }
+    if (restricted && (ownResolved?.provider !== auxRoute.provider || ownInfo.authorizedProvider !== auxRoute.provider)) {
+      return undefined
+    }
     if (ownResolved !== undefined) {
-      if (rt.isLocalAgentRoute?.(ownResolved.provider) === true) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
-      if (isPrivacyRestrictedAuxiliary(bot, roomId) && ownResolved.provider !== auxRoute.provider) return botShot(bot, system, await resolveFallback(), tag, shotOpts)
+      if (rt.isLocalAgentRoute?.(ownResolved.provider) === true) return undefined
       if (ownResolved.provider === auxRoute.provider && ownResolved.model === auxRoute.model) {
-        return botShot(bot, system, await resolveFallback(), tag, shotOpts)
+        return undefined
       }
     }
+    return auxRoute
+  }
+
+  const auxiliaryShot = async (bot, system, text, tag, options = {}) => {
+    const { validate, fallbackText, fallbackSystem, fallbackCrossProviderText, onFallback, roomId, privacyRestricted = false, taskLabel = 'memory task', ...shotOpts } = options
+    const callBotShot = (...args) => (rt.botShot ?? botShot)(...args)
+    const auxRoute = await resolveAuxiliaryRoute(bot, {
+      roomId,
+      forbidCrossProvider: shotOpts.forbidCrossProvider === true,
+      privacyRestricted,
+    })
+    const resolveFallback = async (afterAuxiliary = false) => {
+      onFallback?.({ afterAuxiliary })
+      const nextText = typeof fallbackText === 'function' ? await fallbackText({ afterAuxiliary }) : (fallbackText ?? text)
+      const nextSystem = typeof fallbackSystem === 'function' ? await fallbackSystem({ afterAuxiliary }) : (fallbackSystem ?? system)
+      const nextCrossProvider = typeof fallbackCrossProviderText === 'function'
+        ? await fallbackCrossProviderText({ afterAuxiliary })
+        : (fallbackCrossProviderText ?? shotOpts.crossProviderText)
+      return {
+        text: nextText,
+        system: nextSystem,
+        opts: nextCrossProvider === undefined ? shotOpts : { ...shotOpts, crossProviderText: nextCrossProvider },
+      }
+    }
+    if (auxRoute === undefined) {
+      const fb = await resolveFallback(false)
+      return callBotShot(bot, fb.system, fb.text, tag, fb.opts)
+    }
     try {
-      const raw = await botShot(bot, system, text, tag, { ...shotOpts, reviewRoute: auxRoute })
+      const raw = await callBotShot(bot, system, text, tag, { ...shotOpts, reviewRoute: auxRoute })
       if (typeof validate !== 'function' || validate(raw)) return raw
-      rt.warn?.('ds-bot: auxiliary model %s/%s returned unparseable reply for memory task, falling back to Bot model', auxRoute.provider, auxRoute.model)
+      if (shotOpts.signal?.aborted) shotOpts.signal.throwIfAborted()
+      rt.warn?.('ds-bot: auxiliary model %s/%s returned unparseable reply for %s, falling back to Bot model', auxRoute.provider, auxRoute.model, taskLabel)
     } catch (error) {
       if (shotOpts.signal?.aborted) throw error
-      rt.warn?.('ds-bot: auxiliary model %s/%s failed for memory task, falling back to Bot model: %s', auxRoute.provider, auxRoute.model, error?.message ?? error)
+      rt.warn?.('ds-bot: auxiliary model %s/%s failed for %s, falling back to Bot model: %s', auxRoute.provider, auxRoute.model, taskLabel, error?.message ?? error)
     }
-    return botShot(bot, system, await resolveFallback(), tag, shotOpts)
+    if (shotOpts.signal?.aborted) shotOpts.signal.throwIfAborted()
+    const fb = await resolveFallback(true)
+    return callBotShot(bot, fb.system, fb.text, tag, fb.opts)
   }
 
   const reviewShot = (bot, system, text, tag, signal, options = {}) => {
@@ -3506,18 +3561,44 @@ export function install(rt) {
   const formatSummaryLine = entry => `- ${entry.file.topic ? `[[${entry.file.topic}]] ` : ''}${entry.text}`
   const activeLinesFor = (files, day) => allEntries(files).filter(entry => !isExpired(entry, day)).map(formatSummaryLine)
 
-  async function panelBudget(keeper, { includeAuxiliary = true, roomId } = {}) {
-    if (keeper !== undefined) await noteWindow(keeper).catch(() => {})
-    let usable = keeper === undefined ? undefined : windowUsable(keeper)
-    const auxRoute = includeAuxiliary && keeper !== undefined ? auxiliaryModelRoute(keeper, { roomId }) : undefined
+  async function usableWindowFor(keeper, { includeAuxiliary = true, roomId, forbidCrossProvider = false, privacyRestricted = false, maxOutputTokens = SUMMARY_MAX_TOKENS } = {}) {
+    const outputCap = Number.isInteger(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : undefined
+    let usable
+    if (keeper !== undefined) {
+      if (outputCap === undefined) {
+        await noteWindow(keeper).catch(() => {})
+        usable = windowUsable(keeper)
+      } else {
+        const route = await modelFor(keeper).catch(() => undefined)
+        if (route !== undefined) {
+          const sid = rt.chatOf?.(keeper.id) ?? keeper.id
+          const resolved = await contextRuntime.resolveWindow(sid, { route, cacheMs: WINDOW_ASK_MS, maxOutputTokens: outputCap }).catch(() => undefined)
+          if (resolved !== undefined && resolved.source !== 'default' && resolved.window > 0) {
+            usable = linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable
+          }
+        }
+      }
+    }
+    const auxRoute = includeAuxiliary && keeper !== undefined
+      ? await resolveAuxiliaryRoute(keeper, { roomId, forbidCrossProvider, privacyRestricted })
+      : undefined
     if (auxRoute !== undefined) {
       const sid = rt.chatOf?.(keeper.id) ?? keeper.id
-      const resolved = await contextRuntime.resolveWindow(sid, { route: auxRoute, cacheMs: WINDOW_ASK_MS }).catch(() => undefined)
+      const resolved = await contextRuntime.resolveWindow(sid, {
+        route: auxRoute,
+        cacheMs: WINDOW_ASK_MS,
+        ...(outputCap === undefined ? {} : { maxOutputTokens: outputCap }),
+      }).catch(() => undefined)
       if (resolved !== undefined && resolved.source !== 'default' && resolved.window > 0) {
-        const auxUsable = linesFor({ window: resolved.window, reserve: resolved.reserve }).usable
+        const auxUsable = linesFor({ window: resolved.window, reserve: resolved.reserve, inputCeiling: resolved.inputCeiling }).usable
         usable = usable === undefined ? auxUsable : Math.min(usable, auxUsable)
       }
     }
+    return usable
+  }
+
+  async function panelBudget(keeper, { includeAuxiliary = true, roomId } = {}) {
+    const usable = await usableWindowFor(keeper, { includeAuxiliary, roomId })
     if (usable === undefined) return PANEL_MEMORY_DEFAULT
     return Math.min(PANEL_MEMORY_MAX, Math.max(PANEL_MEMORY_MIN, Math.floor(usable * 0.25)))
   }
@@ -4269,7 +4350,7 @@ export function install(rt) {
     return entries.filter(entry => !isExpired(entry, day)).length
   }
 
-  const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, groupMemoryMask, readdGuarded: readdGuardedAsync, teamCoreLinesAsync })
+  const { tidyViewAsync, undoTidy, tidyNow, tidyTick, forgetScope: forgetTidyScope } = installTidy(rt, { TEAM, ownScope, groupScope, keeperOf, scopeKey, dirOf, today, queued, recoverPending, writable, settled, loadScope, loadScopeAsync, searchEntries, searchEntriesAsync, publish, writeStep, removeStep, appendStep, truncateStep, writeText, botShot, auxiliaryShot, languageNow, allEntries, entryProblem, USER, changedSince, changedSinceAsync, noteWindow, windowUsable, usableWindowFor, groupMemoryMask, readdGuarded: readdGuardedAsync, teamCoreLinesAsync })
 
   async function memoryTidyUndo(body) {
     const panel = panelOf(body)
@@ -4353,6 +4434,6 @@ export function install(rt) {
     },
     memoryReviewEnabled: reviewOn, memoryReviewChanged,
     memoryNews: () => Object.fromEntries([...news].map(([id, entry]) => [id, rt.roomOf(id) === undefined ? entry : { ...entry, text: projectMemory(id, entry.text) }])),
-    botShot, tidyMemoryNow: tidyNow, tidyMemoryTick: tidyTick, pruneMemorySnapshots: pruneSnapshotsAsync,
+    botShot, auxiliaryShot, usableWindowFor, tidyMemoryNow: tidyNow, tidyMemoryTick: tidyTick, pruneMemorySnapshots: pruneSnapshotsAsync,
   })
 }
