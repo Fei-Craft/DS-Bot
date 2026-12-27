@@ -797,7 +797,7 @@ export function install(rt, {
   }
   const refreshCatalogForRoute = async (route) => {
     if (disposed) return
-    const models = await adapter.listModels(route).catch(() => [])
+    const models = adapter.withConfirmedEmptyReasoning(route, await adapter.listModels(route).catch(() => []))
     if (!disposed) await syncLocalAgentModels(route, models)
   }
   const profileRoutesOfBase = baseRoute => store().profiles
@@ -2191,6 +2191,7 @@ export function install(rt, {
     isLocalAgentRoute, isLocalAgentRef, engineOf, engineOfBot, localAgentOf, isLocalAgentSession,
     localAgentCapability,
     localAgentRoutes: allRoutes, localAgentsEndpoint, localAgentModels, localAgentWorkspaceModels,
+    localAgentCatalogModels: (route, models) => adapter.withConfirmedEmptyReasoning(route, models),
     localAgentWorkspaceModelsKey: () => adapter.workspaceModelsKey(),
     localAgentSessionCwd: (sessionId, route) => adapter.sessionCwd(sessionId, route),
     withLocalAgentWorkspaceModels: (...args) => adapter.withWorkspaceModels(...args),

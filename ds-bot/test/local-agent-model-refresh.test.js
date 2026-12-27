@@ -1733,13 +1733,14 @@ test('catalog refresh notifies open workspace listings and blocks stale in-fligh
   assert.equal(freshA.find(m => m.id === 'alpha')?.reasoning?.efforts?.[0]?.id, 'high')
 })
 
-test('confirmed empty reasoning persists in modelCache so syncDiscoveredModels and readCatalog never flap modelsKey', async (t) => {
-  const { adapter } = makeAdapter(t, {
+test('confirmed empty reasoning stays absent on listModels/probeModels while syncDiscoveredModels and readCatalog project identical entries without flapping', async (t) => {
+  const { adapter, updates } = makeAdapter(t, {
     engines: { [ROUTE_A]: async () => [{ id: 'plain', name: 'Plain' }] },
   })
   await adapter.readModels(ROUTE_A)
   const listed = await adapter.listModels(ROUTE_A)
-  assert.deepEqual(listed.find(m => m.id === 'plain')?.reasoning, { efforts: [] }, 'listModels persists confirmed empty reasoning')
+  assert.equal(listed.find(m => m.id === 'plain')?.reasoning, undefined, 'listModels/probeModels keep reasoning undefined for tierless models')
+  assert.deepEqual(updates.at(-1).models.find(m => m.id === 'plain')?.reasoning, { efforts: [] }, 'syncDiscoveredModels projects confirmed empty reasoning')
 
   const ctx = {
     llm: {
@@ -1757,13 +1758,14 @@ test('confirmed empty reasoning persists in modelCache so syncDiscoveredModels a
     isLocalAgentAvailable: () => true,
     isLocalAgentRef: ref => ref.startsWith(`${ROUTE_A}/`),
     localAgentModels: async () => await adapter.listModels(ROUTE_A),
+    localAgentCatalogModels: (route, models) => adapter.withConfirmedEmptyReasoning(route, models),
     save: async () => {},
     warn() {},
   }
   installModels(rt)
   await rt.catalog({ fresh: true })
   assert.deepEqual(rt.cachedCatalog().find(entry => entry.ref === `${ROUTE_A}/plain`)?.reasoning, { efforts: [] })
-  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, await adapter.listModels(ROUTE_A)), false, 'narrow sync matches full readCatalog with zero flapping')
+  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, updates.at(-1).models), false, 'narrow sync matches full readCatalog with zero flapping')
 })
 
 test('resolveLocalModel does not spawn the CLI a second time after a cold refresh failure', async () => {

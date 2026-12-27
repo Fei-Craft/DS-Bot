@@ -1239,7 +1239,10 @@ export function install(rt) {
     )
     const perProvider = await Promise.all(listedProviders.map(async (provider) => {
       try {
-        const models = await service.listModels(provider.id)
+        const rawModels = await service.listModels(provider.id)
+        const models = rt.isLocalAgentRoute?.(provider.id) && typeof rt.localAgentCatalogModels === 'function'
+          ? rt.localAgentCatalogModels(provider.id, rawModels)
+          : rawModels
         return { provider, models, failed: false }
       } catch (error) {
         rt.warn?.('ds-bot: models of %s not listed: %s', provider.id, error)

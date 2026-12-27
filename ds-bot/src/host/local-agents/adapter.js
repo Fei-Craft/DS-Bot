@@ -353,6 +353,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     this.retiredDrivers = new Set() // superseded drivers kept alive until active holders finish
     this.live = new Map()      // sessionId -> live session
     this.modelCache = new Map()
+    this.confirmedEmptyReasoning = new Map() // route -> Set<modelId> confirmed to have no thinking levels
     this.modelFreshness = new Map() // route -> { at, failedAt, listed } for modelCache
     this.modelCatalogCwds = new Map()
     this.workspaceModelProbes = new Map()
@@ -705,6 +706,17 @@ export class LocalAgentAdapter extends LlmAdapter {
       ...(model.reasoning ? { reasoning: { ...model.reasoning, efforts: sortEfforts(model.reasoning.efforts ?? []) } } : {}),
     }))
     this.modelCache.set(route, listed)
+    const confirmedEmpty = this.confirmedEmptyReasoning.get(route)
+    if (confirmedEmpty !== undefined) {
+      const present = new Set(listed.map(model => model.id))
+      for (const id of confirmedEmpty) {
+        if (!present.has(id)) confirmedEmpty.delete(id)
+      }
+      for (const model of listed) {
+        if (model.reasoning !== undefined) confirmedEmpty.delete(model.id)
+      }
+      if (confirmedEmpty.size === 0) this.confirmedEmptyReasoning.delete(route)
+    }
     // Live session notices are partial cache hints: only explicit authoritative
     // catalog probes set the freshness timestamp in `askModels`.
     if (scoped && cwd !== undefined && epoch === undefined) this.workspaceModelProbes.get(route)?.delete(`${cwd}\u0000default`)
@@ -1151,16 +1163,20 @@ export class LocalAgentAdapter extends LlmAdapter {
         const real = (models ?? []).filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id !== '' && model.id !== 'default')
         if (real.length > 0) {
           succeeded = true
-          // Persist confirmed empty-effort markers in modelCache so both narrow
-          // syncDiscoveredModels and full readCatalog produce identical entries
-          // without periodic modelsKey flapping.
+          // Record confirmed empty-effort models separately so modelCache / probeModels /
+          // listModels keep `reasoning: undefined` for tierless models while both narrow
+          // syncDiscoveredModels and full readCatalog project identical `{ efforts: [] }`
+          // entries without periodic modelsKey flapping.
           const cached = this.modelCache.get(route)
           if (cached !== undefined) {
-            this.modelCache.set(route, cached.map((model) => {
-              if (model.reasoning !== undefined) return model
-              if (scoped && !engine?.hasProbedThoughtOptions?.(workspace, [model.id])) return model
-              return { ...model, reasoning: { efforts: [] } }
-            }))
+            const confirmed = new Set()
+            for (const model of cached) {
+              if (model.reasoning !== undefined) continue
+              if (scoped && !engine?.hasProbedThoughtOptions?.(workspace, [model.id])) continue
+              confirmed.add(model.id)
+            }
+            if (confirmed.size > 0) this.confirmedEmptyReasoning.set(route, confirmed)
+            else this.confirmedEmptyReasoning.delete(route)
           }
           this.markModelFresh(route, refresh || undefined)
           this.invalidateWorkspaceModelProbes(route, workspace, { notify: true })
@@ -1189,6 +1205,19 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
+  // Projects confirmed empty-effort markers onto catalog entries without mutating
+  // modelCache so probeModels/listModels keep `reasoning: undefined` for tierless
+  // models while both narrow syncDiscoveredModels and full readCatalog agree.
+  withConfirmedEmptyReasoning(route, models) {
+    const confirmed = this.confirmedEmptyReasoning.get(route)
+    if (confirmed === undefined || confirmed.size === 0 || !Array.isArray(models)) return models
+    return models.map(model => (
+      model?.id !== 'default' && model?.reasoning === undefined && confirmed.has(model.id)
+        ? { ...model, reasoning: { efforts: [] } }
+        : model
+    ))
+  }
+
   // Hands a freshly accepted catalog to the host's narrow catalog sync so the
   // model list and menu update in place. Never runs for superseded evidence.
   async syncDiscoveredModels(route, epoch) {
@@ -1197,7 +1226,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const models = await this.listModels(route).catch(() => undefined)
     if (models === undefined || this.modelEpochOf(route) !== epoch) return
     if (this.disposed || this.hasRouteGate(route) || this.closingRoutes.has(route)) return
-    await this.deps.onModelsUpdated(route, models)
+    await this.deps.onModelsUpdated(route, this.withConfirmedEmptyReasoning(route, models))
   }
 
   workspaceModelsKey() {
@@ -1223,6 +1252,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         this.workspaceIdentityRevisions.set(known, (this.workspaceIdentityRevisions.get(known) ?? 0) + 1)
       }
       this.modelCache.clear()
+      this.confirmedEmptyReasoning.clear()
       this.modelFreshness.clear()
       this.modelCatalogCwds.clear()
       this.workspaceModelProbes.clear()
@@ -1233,6 +1263,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       this.identityInvalidated.add(route)
       this.bumpWorkspaceInvalidationGen(route, undefined)
       this.modelCache.delete(route)
+      this.confirmedEmptyReasoning.delete(route)
       this.modelFreshness.delete(route)
       this.modelCatalogCwds.delete(route)
       this.workspaceModelProbes.delete(route)
