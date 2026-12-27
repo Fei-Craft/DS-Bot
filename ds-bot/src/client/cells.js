@@ -2,7 +2,7 @@ import { createElement as h, Fragment, useCallback, useEffect, useLayoutEffect, 
 import { createPortal } from 'react-dom'
 import { MarkdownText, writeClipboard } from './dsh-primitives.js'
 import { inkText } from '../shared/inks.js'
-import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunFromIndex, commRunIndex, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel } from './text.js'
+import { linkMentions, normalizeFileLinks, mentionTarget, dayLabel, contentText, stripHeader, stripToolCallTags, isHiddenTurn, isRelayContext, relaysBefore, relayPart, commRunFromIndex, commRunIndex, toolName, toolArgs, reminderPrompts, isScheduleChangeText, elapsedLabel, clockLabel, SELF_START_ROLES, selfStartLabel } from './text.js'
 import { messageAnchor, sessionEventMessageId } from './message-jump.js'
 import { SmileIcon, ReplyIcon, DotsIcon, CheckIcon, DownloadIcon, CopyIcon, EyeIcon, HideIcon, StopIcon, VolumeIcon } from './icons.js'
 import { speechController } from './speech.js'
@@ -14,7 +14,7 @@ import { CellEmpty } from './cell-empty.js'
 import { syncHostAncestors } from './chat-room.js'
 import { AskUserCell, SettledQuestion } from './questions.js'
 import { closedOutcome, isWaitingCall } from '../shared/closed-cards.js'
-import { isViewRefusal, viewRevisionOf } from '../shared/view-in-place.js'
+import { isRefusedViewResult, viewRevisionOf } from '../shared/view-in-place.js'
 import { AnsweredReply, ClosedView, TranscriptView, WidgetCell } from './widget-cell.js'
 import { SecretToolCell } from './secret-card.js'
 import { ConnectorToolCell, MailToolCell } from './connectors.js'
@@ -27,6 +27,7 @@ import { call } from './api.js'
 import { turnReasoning, turnActivity, thinkingStep, opensReply, stepLiveActivity } from './turn-reasoning.js'
 import { presentedFiles } from '../shared/presented-files.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
+import { callOf, sameIdKey } from './repeated-calls.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
 import { useSessionMentions } from './session-mentions.js'
 import { ReplyGuide } from './reading.js'
@@ -56,7 +57,7 @@ const useNullUi = () => null
 const EMPTY_PICKED = []
 const ASSISTANT_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs']
 const TRIGGER_ROSTER_FIELDS = ['bots', 'byId', 'roomsById', 'exchangeTurns', 'prefs', 'closedCards', 'closedCardSeqs']
-export const TOOL_ROSTER_FIELDS = ['bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'closedCardSeqs', 'resolvedViews', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
+export const TOOL_ROSTER_FIELDS = ['ready', 'bots', 'byId', 'rooms', 'roomsById', 'exchangeTurns', 'prefs', 'readOnly', 'closedCards', 'closedCardSeqs', 'resolvedViews', 'resolvedViewsRev', 'questions', 'views', 'secrets', 'secretRequests', 'connectors', 'connectorRequests', 'mailRequests', 'browser', 'computer']
 
 const sameStringList = (a, b) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => item === b[i]))
 const sameLegacyEntry = (a, b) => {
@@ -1773,11 +1774,13 @@ export function TriggerCell({ node, sessionId, openFile, useRoster, useSessions,
       if (source.role === 'report') {
         return h(GroupEvent, { prefix: t('Replies from'), room: roster.roomsById[source.roomId], name: t('a group chat'), roster, actions })
       }
+      if (SELF_START_ROLES.has(source.role) && hiddenTurns?.includes(turn)) return null
       // A request carried on keeps its role, but its message line was shown already.
       if (source.role === 'resume' || source.resumed === true) return eventText(t('Picked up its work after a restart'))
       if (source.role === 'retry' || source.retried === true) return eventText(t('Asked to make the tool call it wrote as text'))
       // The repair card's Retry: the user's message is not sent again, nor is the note to the Bot.
       if (source.role === 'continue') return eventText(t('Went on after the failed turn'))
+      if (SELF_START_ROLES.has(source.role)) return eventText(selfStartLabel(source.role, source.note))
       const run = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null
       if (run === 'folded') return null
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t('a Bot'), color: 'gray' }
@@ -2175,6 +2178,7 @@ function toolActivity(name, arg, findBot, self) {
       const target = findBot(arg('name')) ?? findBot(arg('bot')) ?? (!arg('bot') ? self : undefined)
       return { label: t('Updating {name}', { name: target?.name ?? t('a Bot') }), state: 'sending' }
     }
+    case 'come_back': return { label: t('Setting when to come back'), state: 'working' }
     case 'list_bots': return { label: t('Checking the team'), state: 'searching' }
     case 'read_group_chat': return { label: t('Reading {name}', { name: arg('group') ?? t('a group chat') }), state: 'searching' }
     case 'read_own_chat': return { label: t('Looking back through the chat'), state: 'searching' }
@@ -2370,7 +2374,7 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
     case 'ask_user':
       return h(AskUserCell, { sessionId, callId: call.callId, modelCallId: call.modelCallId, callSeq: call.callSeq, callTime: callTimeOf(call), closed: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), arg, argValue, roster, actions, heldCards })
     case 'show_view':
-      return h(WidgetCell, { sessionId, turn, step: call.step, callSeq: call.callSeq, callTime: callTimeOf(call), revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, refused: done && isViewRefusal(contentText(call.content)), callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
+      return h(WidgetCell, { sessionId, turn, step: call.step, callSeq: call.callSeq, callTime: callTimeOf(call), revision: done ? viewRevisionOf(contentText(call.content)) ?? null : undefined, refused: done && isRefusedViewResult(contentText(call.content), call.isError === true), callId: call.callId, modelCallId: call.modelCallId, closedAs: closedOutcome(roster, sessionId, { ...call, callTime: callTimeOf(call) }), args: { text: arg, value: argValue }, done, isError: call.isError, roster, actions, heldCards })
     case 'request_secret':
       return h(SecretToolCell, { sessionId, callId: call.callId, name: arg('name'), done, content: call.content, roster, actions, heldCards })
     case 'request_connector':
@@ -2412,11 +2416,10 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
   }
 }
 
-export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions }) {
+export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, useChatNodeOf, actions }) {
   const roster = useRosterPick(useRoster, TOOL_ROSTER_FIELDS)
   const heldCards = useHeldCards?.(state => state[sessionId])
-  const root = node?.data?.root
-  const safeRoot = root && typeof root === 'object' ? root : null
+  const safeRoot = useChatNodeOf?.(sameIdKey(node?.data?.root?.callId), sameId => callOf(node, sameId)) ?? callOf(node)
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn
   const hidden = isHiddenTurn(roster, sessionId, turn)
   const findBot = nameOrId => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots)

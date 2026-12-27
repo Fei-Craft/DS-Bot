@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
+import * as characters from '../../../ds-bot/src/shared/characters.js'
 import { roomTitle } from '../ui/phrases.ts'
 
 type Node = { type: unknown; props: Record<string, any> }
@@ -57,6 +58,7 @@ function screen(
     '../ui/avatar/LiveMark.tsx': { MarksShown: { Provider: 'marks-provider' } },
     '../team/mark-state.ts': { botMarkState: () => undefined, isTopBlockInView: () => true },
     '../ui/i18n.ts': { t: (value: string) => value },
+    '../../../ds-bot/src/shared/characters.js': characters,
     '../../../ds-bot/src/shared/browser-endpoints.js': { canCallEndpoint: () => true },
     '../ui/phrases.ts': { roomTitle },
   }
@@ -310,6 +312,26 @@ test('BotDetails passes the read-only state through to its permission picker', (
   const radios = nodes(tree).filter(node => node.props.accessibilityRole === 'radio')
   assert.ok(radios.length > 0, 'the picker renders')
   for (const radio of radios) assert.equal(radio.props.accessibilityState.disabled, true)
+})
+
+test('a read-only host leaves what a Bot takes care of as it is', () => {
+  for (const [name, params] of [['BotDetails', { botId: 'b1' }], ['BotEdit', { botId: 'b1' }]] as const) {
+    for (const readOnly of [undefined, 'Opened in another window']) {
+      const team: Record<string, unknown> = settingsTeam({}, { readOnly })
+      team.bots = [{ id: 'b1', name: 'Chief', sessionId: 's-1', duty: { text: 'The mail', on: true }, ownToday: { done: 0, tokens: 900 } }]
+      const opened: unknown[] = []
+      const tree = nodes(screen(team).render(name, { route: { params }, navigation: { navigate: (to: unknown) => opened.push(to), goBack: () => {} } }))
+      const off = readOnly !== undefined
+      const duty = tree.find(node => node.props.accessibilityLabel === 'Finds its own work' || (node.props.label === 'Finds its own work' && node.props.on !== undefined))
+      assert.equal(duty?.props.disabled ?? duty?.props.accessibilityState?.disabled, off, `${name}: the switch`)
+      const text = name === 'BotEdit'
+        ? tree.find(node => node.props.label === 'What it takes care of')
+        : tree.find(node => node.props.accessibilityRole === 'button' && nodes(node.props.children).some(child => child.props.children === 'The mail'))
+      assert.equal(text?.props.disabled, off, `${name}: the text`)
+      // What it took shows on a day without a result, too.
+      if (name === 'BotDetails') assert.ok(tree.some(node => node.props.children === '{tokens} tokens'))
+    }
+  }
 })
 
 test('four or more presets wrap into two fixed columns that never grow back onto one line', () => {
