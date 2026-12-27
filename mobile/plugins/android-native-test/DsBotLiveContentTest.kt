@@ -126,4 +126,26 @@ class DsBotLiveContentTest {
     assertEquals("Done", sampleContent(kind = DsBotLiveContent.Kind.DONE, chip = null, focusChip = null, locale = "en").focusWord)
     assertEquals("已失败", sampleContent(kind = DsBotLiveContent.Kind.FAILED, chip = null, focusChip = null, locale = "zh").focusWord)
   }
+
+  @Test
+  fun parseAccentColorParsesHexAndFallsBackOnInvalidValues() {
+    val withRgb = DsBotLiveContent.parsePayload(
+      """{"enabled":true,"active":true,"kind":"running","accentHex":"#12abEF"}"""
+    )
+    assertEquals(0xFF12ABEF.toInt(), withRgb!!.content!!.accentColor)
+
+    val withArgbNoHash = DsBotLiveContent.parsePayload(
+      """{"enabled":true,"active":true,"kind":"waiting","accentHex":"804D6BFE"}"""
+    )
+    assertEquals(0x804D6BFE.toInt(), withArgbNoHash!!.content!!.accentColor)
+
+    val invalidValues = listOf(null, "", "   ", "#FFF", "#12345", "#1234567", "#GGGGGG", "+12345", "-12345", "##123456")
+    for (bad in invalidValues) {
+      assertEquals(
+        "expected fallback for $bad",
+        DsBotLiveContent.defaultAccentColor(DsBotLiveContent.Kind.FAILED),
+        DsBotLiveContent.parseAccentColor(bad, DsBotLiveContent.Kind.FAILED),
+      )
+    }
+  }
 }

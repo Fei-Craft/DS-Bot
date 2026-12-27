@@ -1,6 +1,5 @@
 package io.github.fei2411.dsbot.system
 
-import android.graphics.Color
 import org.json.JSONObject
 import java.util.Locale
 
@@ -172,15 +171,16 @@ data class DsBotLiveContent(
       Kind.FAILED -> COLOR_FAILED
     }
 
-    private fun parseAccentColor(hex: String?, kind: Kind): Int {
-      if (hex.isNullOrBlank()) return defaultAccentColor(kind)
-      val candidate = if (hex.startsWith("#")) hex else "#$hex"
-      if (candidate.length != 7 && candidate.length != 9) return defaultAccentColor(kind)
-      return try {
-        Color.parseColor(candidate)
-      } catch (_: Exception) {
-        defaultAccentColor(kind)
+    internal fun parseAccentColor(hex: String?, kind: Kind): Int {
+      val trimmed = hex?.trim()
+      if (trimmed.isNullOrEmpty()) return defaultAccentColor(kind)
+      val digits = if (trimmed.startsWith("#")) trimmed.substring(1) else trimmed
+      if (digits.length != 6 && digits.length != 8) return defaultAccentColor(kind)
+      if (!digits.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+        return defaultAccentColor(kind)
       }
+      val parsed = digits.toLong(16)
+      return (if (digits.length == 6) (parsed or 0xFF000000L) else parsed).toInt()
     }
 
     private fun optTrimmed(json: JSONObject, key: String, maxLen: Int): String? {

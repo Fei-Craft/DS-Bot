@@ -195,33 +195,55 @@ const TEST_DEPENDENCIES = [
 function stripGradleComments(contents) {
   return contents.replace(
     /(['"])(?:\\.|(?!\1)[^\\\r\n])*\1|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/gu,
-    (match, quote) => (quote ? match : match.replace(/[^\r\n]/gu, '')),
+    (match, quote) => (quote ? match : match.replace(/[^\r\n]/gu, ch => ' '.repeat(ch.length))),
   )
+}
+
+function findBlockEnd(active, openBraceIdx) {
+  let depth = 0
+  let quote = null
+  for (let i = openBraceIdx; i < active.length; i += 1) {
+    const ch = active[i]
+    if (quote) {
+      if (ch === '\\') {
+        i += 1
+      } else if (ch === quote || ch === '\n' || ch === '\r') {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '\'' || ch === '"') {
+      quote = ch
+    } else if (ch === '{') {
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) return i + 1
+    }
+  }
+  return -1
 }
 
 function patchAppBuildGradle(contents) {
   let next = contents
-  const active = stripGradleComments(next)
+  let active = stripGradleComments(next)
   if (!active.includes('unitTests.returnDefaultValues = true')) {
-    const androidAnchor = /(^[ \t]*androidResources\s*\{[\s\S]*?^[ \t]*\})/mu
-    if (!androidAnchor.test(next)) {
+    const androidMatch = /^[ \t]*androidResources\s*\{/mu.exec(active)
+    const blockEnd = androidMatch ? findBlockEnd(active, androidMatch.index + androidMatch[0].length - 1) : -1
+    if (blockEnd < 0) {
       throw new Error('android-native: app/build.gradle has an unexpected android block layout')
     }
-    next = next.replace(
-      androidAnchor,
-      '$1\n    testOptions {\n        unitTests.returnDefaultValues = true\n    }',
-    )
+    next = `${next.slice(0, blockEnd)}\n    testOptions {\n        unitTests.returnDefaultValues = true\n    }${next.slice(blockEnd)}`
+    active = stripGradleComments(next)
   }
   const missingDeps = TEST_DEPENDENCIES.filter(({ pattern }) => !pattern.test(active))
   if (missingDeps.length > 0) {
-    const depsAnchor = /(^dependencies\s*\{)/mu
-    if (!depsAnchor.test(next)) {
+    const depsMatch = /^dependencies\s*\{/mu.exec(active)
+    if (!depsMatch) {
       throw new Error('android-native: app/build.gradle has no dependencies block')
     }
-    next = next.replace(
-      depsAnchor,
-      `$1\n${missingDeps.map(({ line }) => line).join('\n')}`,
-    )
+    const insertAt = depsMatch.index + depsMatch[0].length
+    next = `${next.slice(0, insertAt)}\n${missingDeps.map(({ line }) => line).join('\n')}${next.slice(insertAt)}`
   }
   return next
 }

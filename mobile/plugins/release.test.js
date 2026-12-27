@@ -199,6 +199,35 @@ test('android-native plugin patches app/build.gradle for JUnit JVM tests idempot
   assert.match(patchedCommented, /^[ \t]*testImplementation 'junit:junit:4\.13\.2'/mu)
   assert.match(patchedCommented, /^[ \t]*testImplementation 'org\.json:json:20240303'/mu)
   assert.equal(patchAppBuildGradle(patchedCommented), patchedCommented)
+  // Skips commented-out androidResources and dependencies blocks and handles nested braces inside androidResources.
+  const shadowedAnchorsGradle = [
+    '/*',
+    '    androidResources {',
+    '        ignoreAssetsPattern "old"',
+    '    }',
+    'dependencies {',
+    '}',
+    '*/',
+    '// androidResources {',
+    '// }',
+    '// dependencies {',
+    gradle.replace(
+      /androidResources\s*\{/u,
+      'androidResources {\n        nestedBlock {\n            enabled = true\n        }',
+    ),
+  ].join('\n')
+  const patchedShadowed = patchAppBuildGradle(shadowedAnchorsGradle)
+  const blockCommentEnd = patchedShadowed.indexOf('*/')
+  const testOptionsIdx = patchedShadowed.indexOf('testOptions {')
+  const junitIdx = patchedShadowed.indexOf("testImplementation 'junit:junit:4.13.2'")
+  const nestedEndIdx = patchedShadowed.indexOf('        nestedBlock {\n            enabled = true\n        }')
+  assert.ok(testOptionsIdx > blockCommentEnd, 'testOptions must not be injected inside a leading block comment')
+  assert.ok(testOptionsIdx > nestedEndIdx, 'testOptions must be injected after the full androidResources block')
+  assert.ok(junitIdx > blockCommentEnd, 'testImplementation must not be injected inside a leading block comment')
+  assert.equal(patchAppBuildGradle(patchedShadowed), patchedShadowed)
+  // Throws when androidResources or dependencies only appear inside comments.
+  assert.throws(() => patchAppBuildGradle('/*\n    androidResources {\n    }\n*/\ndependencies {\n}\n'), /unexpected android block layout/)
+  assert.throws(() => patchAppBuildGradle('android {\n    androidResources {\n    }\n}\n/*\ndependencies {\n}\n*/\n'), /no dependencies block/)
   // Compatible with android-release-signing regardless of plugin order.
   assert.equal(patchAppBuildGradle(sign(gradle)), sign(patched))
   assert.throws(() => patchAppBuildGradle('android {\n}\n'), /unexpected android block layout/)
