@@ -396,6 +396,24 @@ test('does not double-count block-end reasoning, invalidates fingerprints on in-
   const dshTraversalGit = await f.call('preview', { kind: 'plugin', id: 'dsh:custom-edit' })
   assert.ok(dshTraversalGit.facts.some(({ id, value }) => id === 'unpinned-spec' && value === true))
 
+  // For MCP packages (which may be launched via npx), pnpm-only git fragment params (`&path:` / `commit:`) stay unpinned,
+  // while plain 40-char commit SHAs and exact semver versions are pinned.
+  f.state.plugins.custom[mcpId].install.mcp.packageSpec = 'github:acme/tools#0123456789abcdef0123456789abcdef01234567&path:packages/server'
+  const mcpSubpathGit = await f.call('preview', { kind: 'mcp', id: mcpId })
+  assert.ok(mcpSubpathGit.facts.some(({ id, value }) => id === 'unpinned-spec' && value === true))
+  f.state.plugins.custom[mcpId].install.mcp.packageSpec = 'git+https://example.com/acme/tools.git#0123456789abcdef0123456789abcdef01234567&path:packages/server'
+  const mcpHttpsSubpath = await f.call('preview', { kind: 'mcp', id: mcpId })
+  assert.ok(mcpHttpsSubpath.facts.some(({ id, value }) => id === 'unpinned-spec' && value === true))
+  f.state.plugins.custom[mcpId].install.mcp.packageSpec = 'github:acme/tools#commit:0123456789abcdef0123456789abcdef01234567'
+  const mcpCommitPrefix = await f.call('preview', { kind: 'mcp', id: mcpId })
+  assert.ok(mcpCommitPrefix.facts.some(({ id, value }) => id === 'unpinned-spec' && value === true))
+  f.state.plugins.custom[mcpId].install.mcp.packageSpec = 'github:acme/tools#0123456789abcdef0123456789abcdef01234567'
+  const mcpPlainSha = await f.call('preview', { kind: 'mcp', id: mcpId })
+  assert.ok(mcpPlainSha.facts.some(({ id, value }) => id === 'unpinned-spec' && value === false))
+  f.state.plugins.custom[mcpId].install.mcp.packageSpec = '@acme/mcp@1.2.3'
+  const mcpExactSemver = await f.call('preview', { kind: 'mcp', id: mcpId })
+  assert.ok(mcpExactSemver.facts.some(({ id, value }) => id === 'unpinned-spec' && value === false))
+
   // In-place connector edit without connectedAt bump still invalidates fingerprint.
   const connBefore = await f.call('preview', mcp)
   f.state.connectors[mcp.id].custom.args = ['-y', 'different-server']

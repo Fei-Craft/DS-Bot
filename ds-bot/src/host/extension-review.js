@@ -56,14 +56,17 @@ function canonical(value) {
 }
 
 const revisionOf = value => createHash('sha256').update(JSON.stringify(canonical(value) ?? null)).digest('hex')
-const PINNED_GIT_SHA_RE = /^(?:github:[^#\s]+|git\+(?:https?|ssh):\/\/[^#\s]+|https?:\/\/[^#\s]+\.git)#(?:commit:)?[0-9a-f]{40}(?:&path:([A-Za-z0-9._/-]+))?$/i
+const PINNED_GIT_SHA_RE = /^(?:github:[^#\s]+|git\+(?:https?|ssh):\/\/[^#\s]+|https?:\/\/[^#\s]+\.git)#(commit:)?[0-9a-f]{40}(?:&path:([A-Za-z0-9._/-]+))?$/i
 const isSafeSubpath = subpath => subpath.split('/').every(seg => seg !== '' && seg !== '.' && seg !== '..')
-const unpinnedSpec = spec => {
+const unpinnedSpec = (spec, { allowPnpmGitParams = false } = {}) => {
   if (typeof spec !== 'string') return false
   const text = spec.trim()
   if (text === '') return false
   const match = PINNED_GIT_SHA_RE.exec(text)
-  if (match && (!match[1] || isSafeSubpath(match[1]))) return false
+  if (match) {
+    const hasPnpmParams = Boolean(match[1] || match[2])
+    if (!hasPnpmParams || (allowPnpmGitParams && (!match[2] || isSafeSubpath(match[2])))) return false
+  }
   return analyzePackageSpecPin(text).floating
 }
 
@@ -93,7 +96,7 @@ async function pluginFacts(rt, kind, id) {
       field('kind', 'plugin-entry'), field('source', 'custom'),
       field('selected', custom.selected),
       field('declared-execution-tier', allow(custom.row.execution, TIERS)),
-      field('unpinned-spec', unpinnedSpec(custom.row.install?.spec)),
+      field('unpinned-spec', unpinnedSpec(custom.row.install?.spec, { allowPnpmGitParams: true })),
     ],
     revision: revisionOf(custom.row),
   }
