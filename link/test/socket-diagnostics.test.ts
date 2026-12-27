@@ -2370,7 +2370,7 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['{"outer":"{\\"msg\\":\\"Bearer%20a=1%2Cb=SECRET\\",\\"api_key\\":\\"SUPER_KEY\\"}"}', ['SECRET', 'SUPER_KEY'], '{"outer":"{\\"msg\\":\\"Bearer%20[hidden]\\",\\"api_key\\":\\"[hidden]\\"}"}'],
     ['"Bearer a=\\"1\\"" Bearer%20a=1%2Cb=SECRET', ['SECRET'], '"Bearer [hidden]" Bearer%20[hidden]'],
     // Dynamic `startsWithNextHeader` callback in Bearer/Basic redaction + `X-<sensitive>` headers
-    ['Authorization: Bearer\nPassword: SUPER_SECRET', ['SUPER_SECRET'], 'Authorization: [hidden] Password: [hidden]'],
+    ['Authorization: Bearer\nPassword: SUPER_SECRET', ['SUPER_SECRET'], 'Authorization: Bearer Password: [hidden]'],
     ['Bearer\nToken: SUPER_SECRET', ['SUPER_SECRET'], 'Bearer Token: [hidden]'],
     ['Bearer\nAuth-Token: SUPER_SECRET', ['SUPER_SECRET'], 'Bearer Auth-Token: [hidden]'],
     ['Bearer\nAccess-Token: SUPER_SECRET', ['SUPER_SECRET'], 'Bearer Access-Token: [hidden]'],
@@ -2454,6 +2454,71 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['Failed to validate token: "[hidden]": expired signature', [], 'Failed to validate token: "[hidden]": expired signature'],
     ['Cookie: a=1; X-Api-Key: SUPER_SECRET', ['SUPER_SECRET'], 'Cookie: [hidden]; X-Api-Key: [hidden]'],
     ['Authorization: Digest realm="api", X-Api-Key: SUPER_SECRET', ['SUPER_SECRET'], 'Authorization: Digest [hidden], X-Api-Key: [hidden]'],
+    // Unclosed leading-space quote actualValueStart slicing for schemes/colon-prefixes
+    ['Authorization: " Token SUPER_SECRET_123', ['SUPER_SECRET_123'], 'Authorization: " Token [hidden]'],
+    ['Authorization: " Digest realm=api, response=SUPER_SECRET_123', ['SUPER_SECRET_123'], 'Authorization: " Digest [hidden]'],
+    ['Authorization: " CustomScheme SUPER_SECRET_123', ['SUPER_SECRET_123'], 'Authorization: " [hidden]'],
+    ['password: " env: SUPER_SECRET_123', ['SUPER_SECRET_123'], 'password: " [hidden]'],
+    // Quoted-key Cookie `;` continuation + sensitive quoted keys inside Authorization/Cookie headers
+    ['Cookie: "sid"="SEC1"; b=SEC2', ['SEC1', 'SEC2'], 'Cookie: [hidden]'],
+    ['Cookie: "sid": "SEC1"; b=SEC2', ['SEC1', 'SEC2'], 'Cookie: [hidden]'],
+    ['Set-Cookie: "sid"="SEC1"; b=SEC2', ['SEC1', 'SEC2'], 'Set-Cookie: [hidden]'],
+    ['Cookie: "sid"="SEC1"; "b"="SEC2"', ['SEC1', 'SEC2'], 'Cookie: [hidden]'],
+    ['Cookie: "sid"="SEC1"; X-Api-Key: SUPER_SECRET', ['SEC1', 'SUPER_SECRET'], 'Cookie: [hidden]; X-Api-Key: [hidden]'],
+    ['Authorization: "token": "k1", "response": "REAL_SECRET_999"', ['k1', 'REAL_SECRET_999'], 'Authorization: [hidden]'],
+    ['Authorization: "api_key": "k1", "signature": "REAL_SIG_999"', ['k1', 'REAL_SIG_999'], 'Authorization: [hidden]'],
+    ['Authorization: "token": "k1", "mac": "REAL_MAC_999"', ['k1', 'REAL_MAC_999'], 'Authorization: [hidden]'],
+    ['Cookie: "token"="k1"; b="REAL_SEC_999"', ['k1', 'REAL_SEC_999'], 'Cookie: [hidden]'],
+    // Enclosing quote closure with closing quote or opening grouping delimiter `(`, `{`, `<`
+    [`"Request failed: ${'password'}=",${'MySecretPass'}""`, ['MySecretPass'], '"Request failed: password="[hidden]""'],
+    [`SyntaxError: Unexpected token " in JSON; ${'password'}=",${'MySecretPass'}"(401)`, ['MySecretPass'], 'SyntaxError: Unexpected token " in JSON; password="[hidden]"(401)'],
+    [`SyntaxError: Unexpected token " in JSON; ${'password'}=" ${'my secret pass'}"(401)`, ['my secret pass'], 'SyntaxError: Unexpected token " in JSON; password="[hidden]"(401)'],
+    ['SyntaxError: Unexpected token " in JSON; Authorization: Bearer " my secret pass"(401)', ['my secret pass'], 'SyntaxError: Unexpected token " in JSON; Authorization: Bearer [hidden](401)'],
+    // Glued or `;`-attached assignment keys after `Bearer [hidden]` / `token="[hidden]"` / `token=[hidden]`
+    ['Authorization: Bearer [hidden]a="SUPER_SECRET_XYZ"', ['SUPER_SECRET_XYZ'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer token="[hidden]"a="SUPER_SECRET_XYZ"', ['SUPER_SECRET_XYZ'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer token=[hidden];a="SUPER_SECRET_XYZ"', ['SUPER_SECRET_XYZ'], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer [hidden]${'secret'}="${'SUPER_SECRET_XYZ'}"`, ['SUPER_SECRET_XYZ'], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer ${'token'}=${'sk-'}${'1234567890123456789012345'};a="SUPER_SECRET_XYZ"`, ['1234567890', 'SUPER_SECRET_XYZ'], 'Authorization: Bearer [hidden]'],
+    ['Bearer [hidden]a="SUPER_SECRET_XYZ"', ['SUPER_SECRET_XYZ'], 'Bearer [hidden]'],
+    // Folded Authorization headers + `X-Api-Key:` boundary
+    ['Authorization: Bearer\nSUPER_SECRET_XYZ', ['SUPER_SECRET_XYZ'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer\r\n  SUPER_SECRET_XYZ', ['SUPER_SECRET_XYZ'], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Basic\n${'Ym9iOnNlY3JldDE='}`, ['Ym9iOnNlY3JldDE='], 'Authorization: Basic [hidden]'],
+    ['Proxy-Authorization: Bearer\nSUPER_SECRET_XYZ', ['SUPER_SECRET_XYZ'], 'Proxy-Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer\nX-Api-Key: SUPER_SECRET_XYZ', ['SUPER_SECRET_XYZ'], 'Authorization: Bearer X-Api-Key: [hidden]'],
+    // Benign quoted metadata prose after standalone Basic/Bearer
+    ['Basic error: "connection refused"', [], 'Basic error: "connection refused"'],
+    ['Bearer header: "missing"', [], 'Bearer header: "missing"'],
+    ['Authorization: Bearer error: "SECRET"', ['SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Bearer error: "1", sig="SECRET"', ['SECRET'], 'Bearer [hidden]'],
+    // Triple-escaped JSON (7 backslashes) + 4-backslash quotes + `bs=2` 2-pass idempotency
+    [
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ msg: `password: ${'token'}="${'SUPER_SECRET_XYZ'}"` }) }) }),
+      ['SUPER_SECRET_XYZ'],
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ msg: 'password: [hidden]' }) }) }),
+    ],
+    [
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ msg: `Authorization: Bearer ${'token'}="${'SUPER_SECRET_XYZ'}"` }) }) }),
+      ['SUPER_SECRET_XYZ'],
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ msg: 'Authorization: Bearer [hidden]' }) }) }),
+    ],
+    [
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ ['token']: `${'SUPER_SECRET'}_XYZ` }) }) }),
+      ['SUPER_SECRET_XYZ'],
+      JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ token: '[hidden]' }) }) }),
+    ],
+    [`password: ${'token'}=\\\\\\\\"${'SUPER_SECRET_XYZ'}\\\\\\\\"`, ['SUPER_SECRET_XYZ'], 'password: [hidden]'],
+    [`Failed \\\\"password: ${'token'}=\\\\"${'SUPER_SECRET_XYZ'}\\\\"\\\\" ok`, ['SUPER_SECRET_XYZ'], 'Failed \\\\"password: [hidden]\\\\" ok'],
+    // `sk-[hidden]` comma continuation idempotency + `Bearer%0a` + Python string literals
+    ['Authorization: Bearer sk-[hidden], secret="realpass999"', ['realpass999'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer [hidden], secret="[hidden]"', [], 'Authorization: Bearer [hidden], secret="[hidden]"'],
+    ['Bearer%0aSUPER_SECRET_XYZ', ['SUPER_SECRET_XYZ'], 'Bearer%0a[hidden]'],
+    [`password: ${'token'}=r'${'SUPER_SECRET_XYZ'}'`, ['SUPER_SECRET_XYZ'], 'password: [hidden]'],
+    [`Bearer ${'token'}=r'${'SUPER_SECRET_XYZ'}'`, ['SUPER_SECRET_XYZ'], 'Bearer [hidden]'],
+    [`password: ${'token'}=b"${'SUPER_SECRET_XYZ'}"`, ['SUPER_SECRET_XYZ'], 'password: [hidden]'],
+    [`password: ${'token'}=f"${'SUPER_SECRET_XYZ'}"`, ['SUPER_SECRET_XYZ'], 'password: [hidden]'],
+    [`${'token'}=r'${'MY SECRET PASS'}'`, ['MY SECRET PASS'], 'token=[hidden]'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2482,6 +2547,8 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     n => `a=1 ${'Bearer a=\\"x " '.repeat(n)}`,
     n => `${'[hidden] '.repeat(n)}${'token=1 '.repeat(n)}`,
     n => `Authorization: Bearer ${'a="1";'.repeat(n)}b="SECRET"`,
+    n => `${'\\\\'.repeat(n)}x`,
+    n => `password=" ${'token=\\" '.repeat(n)}`,
   ]
   for (const gen of generators) {
     const t500Start = performance.now()
