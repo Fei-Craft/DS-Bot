@@ -403,3 +403,25 @@ test('setGrants rechecks occupied names and connector IDs before persisting gran
     { code: 'bot/refused', message: /conflicted/ },
   )
 })
+
+test('first install flushes both managed-plugins root and its parent directory before clearing durabilityPending', async t => {
+  const { root, candidate, open } = await fixture(t)
+  const synced = []
+  let failParent = true
+  const store = open({
+    syncIndexDirectory: async dir => {
+      synced.push(dir)
+      if (failParent && dir !== root) throw new Error('parent sync failed')
+      return true
+    },
+  })
+  const input = await candidate('a')
+  const first = await store.install(input)
+  assert.equal(first.durabilityPending, true)
+  assert.equal(synced.length, 2)
+  assert.equal(synced[0], root)
+  assert.notEqual(synced[1], root)
+  failParent = false
+  const retry = await store.install({ ...input, ...current(first) })
+  assert.equal(retry.durabilityPending, undefined)
+})

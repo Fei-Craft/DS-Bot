@@ -172,9 +172,15 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   }
 
   async function syncPublished(root, record) {
-    // The index is visible after rename. Keep both snapshots until the directory entry is durable.
+    // The index is visible after rename. Keep both snapshots until both the index
+    // directory and its parent (for first-install directory creation) are durable.
     try {
-      await syncIndexDirectory(root)
+      const syncedRoot = await syncIndexDirectory(root)
+      const parent = dirname(root)
+      const syncedParent = parent !== root ? await syncIndexDirectory(parent) : true
+      if (process.platform !== 'win32' && (syncedRoot === false || syncedParent === false)) {
+        return { ...record, durabilityPending: true }
+      }
     } catch {
       return { ...record, durabilityPending: true }
     }
@@ -321,7 +327,12 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       signal?.throwIfAborted()
       await verify(root, record, signal)
     }
-    if (records.length) await syncIndexDirectory(root)
+    if (records.length) {
+      const syncedRoot = await syncIndexDirectory(root)
+      const parent = dirname(root)
+      const syncedParent = parent !== root ? await syncIndexDirectory(parent) : true
+      if (process.platform !== 'win32' && (syncedRoot === false || syncedParent === false)) return records
+    }
     await cleanSnapshots(root, records)
     return records
   }
