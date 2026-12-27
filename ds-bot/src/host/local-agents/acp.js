@@ -1801,9 +1801,9 @@ export class AcpEngine {
     signal?.throwIfAborted()
   }
 
-  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch } = {}) {
+  async prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch, compact = false } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch })
+    if (worker !== undefined && worker !== this) return worker.prompt(session, blocks, { signal, effort, onProgress, onBeforeSend, onDispatch, beforeDispatch, compact })
     const checkSessionActive = (expectedPeer) => {
       signal?.throwIfAborted()
       beforeDispatch?.()
@@ -1851,6 +1851,8 @@ export class AcpEngine {
     beforeDispatch?.(true)
     const turn = session.promptTurn = {
       cancelled: false,
+      settled: false,
+      compact: compact === true,
       controller: new AbortController(),
       onProgress,
       steps: 0,
@@ -1905,6 +1907,7 @@ export class AcpEngine {
         }
       },
     ).finally(() => {
+      turn.settled = true
       if (session.pendingPrompt === reply) session.pendingPrompt = undefined
       if (session.promptTurn === turn) session.running = false
       signal?.removeEventListener('abort', onAbort)
@@ -1938,7 +1941,7 @@ export class AcpEngine {
     // A loaded session may list nothing again: what this CLI listed last stands in.
     const listed = this.commands.get(session.acpSessionId) ?? [...this.commands.values()].at(-1) ?? this.catalog.commands ?? []
     if (!listed.includes('compact')) return false
-    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch }).catch((error) => {
+    this.prompt(session, [{ type: 'text', text: '/compact' }], { signal, beforeDispatch, onDispatch, compact: true }).catch((error) => {
       session.push({ type: 'error', error })
     })
     return true
@@ -2008,10 +2011,16 @@ export class AcpEngine {
     }
   }
 
-  cancel(session) {
+  cancel(session, { compacting = false } = {}) {
     const worker = this.workerOf(session)
-    if (worker !== undefined && worker !== this) { worker.cancel(session); return }
-    if (session?.promptTurn !== undefined) session.promptTurn.cancelled = true
+    if (worker !== undefined && worker !== this) { worker.cancel(session, { compacting }); return }
+    // Do not taint an already-settled regular promptTurn when a new prompt is
+    // cancelled before reaching session/prompt dispatch; still mark cancelled
+    // for active prompts, /compact turns, and active compaction windows.
+    if (session?.promptTurn !== undefined
+      && (session.promptTurn.settled !== true || session.promptTurn.compact === true || compacting === true)) {
+      session.promptTurn.cancelled = true
+    }
     const completedCompaction = []
     for (const event of session?.drainQueue?.() ?? []) {
       if (event?.type === 'permission') event.reply?.(null)

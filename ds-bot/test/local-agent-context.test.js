@@ -80,7 +80,7 @@ after(() => {
   for (const dir of trackedCwdDirs) rmTempDir(dir)
 })
 
-function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engines = [], windows = {}, windowSaves = [], onCompaction } = {}) {
+function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engines = [], windows = {}, windowSaves = [], onCompaction, review = false } = {}) {
   const file = FIXTURE(kind === 'acp' ? 'fake-acp.mjs' : 'fake-codex.mjs')
   const ownedCwds = []
   const adapter = new LocalAgentAdapter({
@@ -105,6 +105,7 @@ function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engine
     recordUsage: entry => usage.push(entry),
     onCompaction,
     presetFor: () => 'workspace-write',
+    reviewFor: () => review,
     cwdFor: async () => {
       const dir = mkTrackedCwdDir('dsb-cwd-')
       ownedCwds.push(dir)
@@ -221,7 +222,7 @@ test('silent ACP compactions clear stale memory and re-inject team instructions 
   assert.doesNotMatch((await turn(adapter, 's1', history)).text, /Updated team instructions/)
 })
 
-test('a delayed ACP completion arriving during the next prompt deduplicates against an inferred compaction, while later growth or started counts anew', async t => {
+test('a delayed ACP completion arriving before the next prompt confirms deduplicates, while non-completed notices preserve the slot and confirmed next-turn completions count anew', async t => {
   const records = {}
   const adapter = makeAdapter({ records })
   t.after(() => adapter.dispose())
@@ -235,20 +236,39 @@ test('a delayed ACP completion arriving during the next prompt deduplicates agai
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 1)
 
-  // Next prompt dispatches without growing usage above the post-compaction floor;
-  // the delayed completion for the already-inferred compaction is consumed once.
-  history.push(user('m2', 'again'))
-  assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
-  const hashAfterPrompt2 = records.s1.promptHash
-  assert.ok(hashAfterPrompt2)
+  // Unpaired failed / missing-status compaction notices must not consume the dedupe slot.
   live.engine.onNotice('session/update', {
-    sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'failed' },
   })
+  live.engine.onNotice('_cognition.ai/compaction', { sessionId })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 1)
-  assert.equal(records.s1.promptHash, hashAfterPrompt2)
 
-  // A subsequent completion after the slot is consumed counts as a new compaction.
+  // Next prompt dispatches; a delayed completion arriving right after dispatch
+  // (before the new prompt produces wire output) is consumed once without clearing promptHash.
+  const origPrompt = live.engine.prompt.bind(live.engine)
+  let deliveredDelayed = false
+  live.engine.prompt = (target, blocks, opts) => origPrompt(target, blocks, {
+    ...opts,
+    onDispatch: () => {
+      opts.onDispatch?.()
+      if (!deliveredDelayed) {
+        deliveredDelayed = true
+        live.engine.onNotice('session/update', {
+          sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
+        })
+      }
+    },
+  })
+  history.push(user('m2', 'again'))
+  assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+  live.engine.prompt = origPrompt
+  assert.equal(deliveredDelayed, true)
+  const hashAfterPrompt2 = records.s1.promptHash
+  assert.ok(hashAfterPrompt2)
+  assert.equal(records.s1.compactions, 1)
+
+  // A subsequent completion after Prompt 2 confirmed counts as a new compaction.
   live.engine.onNotice('session/update', {
     sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
   })
@@ -256,12 +276,27 @@ test('a delayed ACP completion arriving during the next prompt deduplicates agai
   assert.equal(records.s1.compactions, 2)
   assert.equal(records.s1.promptHash, undefined)
 
-  // After another inferred compaction, an explicit started+completed proves a separate compaction.
+  // After another silent drop, once a new prompt confirms activity (e.g. a post-permission
+  // continuation before usage grows past the floor), a completion-only compaction counts anew.
   for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
     sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
   })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 3)
+  history.push(user('m3', 'confirm next turn'))
+  assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
+  assert.ok(records.s1.promptHash)
+  live.engine.onNotice('_cognition.ai/compaction', { sessionId, status: 'completed' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 4)
+  assert.equal(records.s1.promptHash, undefined)
+
+  // After another inferred compaction, an explicit started+completed proves a separate compaction.
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 5)
   live.engine.onNotice('session/update', {
     sessionId, update: { sessionUpdate: 'compaction_update', status: 'started' },
   })
@@ -269,12 +304,186 @@ test('a delayed ACP completion arriving during the next prompt deduplicates agai
     sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
   })
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(records.s1.compactions, 4)
+  assert.equal(records.s1.compactions, 6)
 
   // Malformed native compaction notice with undefined params while opening must not throw.
   live.engine.sessions.set('opening', { acpSessionId: undefined, push() {} })
   assert.doesNotThrow(() => live.engine.onNotice('_cognition.ai/compaction', undefined))
   live.engine.sessions.delete('opening')
+})
+
+test('ACP user-steer interruptAcp clears live.compacting and re-arms silent compaction detection', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  await turn(adapter, 's1', [system('sys', 'team rules'), user('m1', 'hello')])
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  const beforeContext = { ...live.context }
+
+  // Simulate an active compaction while the turn is suspended and a user steer interrupts it.
+  live.state = 'suspended'
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'started' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.notEqual(live.compacting, undefined)
+  assert.equal(live.context?.stale, true)
+
+  const sendResult = await adapter.sendInput(live, [{ type: 'text', text: 'steer now' }], AbortSignal.timeout(10_000), undefined, undefined, undefined, { interruptAcp: true })
+  assert.equal(sendResult.started, true)
+  assert.equal(live.compacting, undefined, 'interruptAcp must clear live.compacting')
+  assert.deepEqual(live.context, beforeContext, 'interruptAcp restores pre-compaction context when cancelling')
+
+  // Drain the replacement turn to idle, then confirm silent detection still fires.
+  const drainedChunks = []
+  for await (const chunk of adapter.drain(live, { signal: AbortSignal.timeout(10_000) })) drainedChunks.push(chunk)
+  assert.equal(drainedChunks.at(-1)?.type, 'finish')
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1, 'silent compaction still detects after interruptAcp cancelled compaction')
+})
+
+test('post-permission completion-only compaction on the next turn is not swallowed by a prior silent drop', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records, args: ['--compact-after-permission'], review: true })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const sessionId = live.engineSession.acpSessionId
+  for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1)
+
+  // Turn 2 asks for permission, confirms wire activity, then emits a completion-only
+  // compaction after approval before any new usage_update > 30_000 arrives.
+  const askHistory = [...history, user('m2', 'ask-permission')]
+  const askChunks = []
+  for await (const chunk of adapter.stream({ provider: 'local-acp-fake', model: 'default', sessionId: 's1', messages: askHistory, tools: [], signal: AbortSignal.timeout(30_000) })) {
+    askChunks.push(chunk)
+  }
+  const permCall = askChunks.find(c => c.type === 'block-end' && c.block?.type === 'tool-call')?.block
+  assert.ok(permCall)
+  assert.ok(records.s1.promptHash)
+
+  const resumedHistory = [
+    ...askHistory,
+    { id: 'tr1', role: 'tool', content: [{ type: 'text', text: JSON.stringify({ decision: 'allow' }) }], toolCallId: permCall.id, isError: false, source: { kind: 'tool', callId: permCall.id } },
+  ]
+  await turn(adapter, 's1', resumedHistory)
+  assert.equal(records.s1.compactions, 2, 'post-permission completion-only compaction must count anew')
+  assert.equal(records.s1.promptHash, undefined, 'post-permission compaction must invalidate promptHash')
+  const next = await turn(adapter, 's1', [...resumedHistory, user('m3', 'after permission compaction')])
+  assert.match(next.text, /Updated team instructions/)
+})
+
+test('pre-confirmation ACP compaction clears promptHashBefore and flushed memory so rollbackUnread cannot resurrect them', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  const history = [system('sys', 'team rules'), user('m1', 'hello grow:210000')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const initialHash = live.promptHash
+  assert.ok(initialHash)
+
+  // Simulate Turn 2 dispatched (unconfirmed) with rollback snapshot and flushed memory + handoff context.
+  const staleMemory = { id: 'mem-1', kind: OWN_MEMORY_SOURCE, text: 'stale memory' }
+  const keepHandoff = { id: 'ho-1', kind: 'handoff', text: 'keep handoff' }
+  live.turnConfirmed = false
+  live.handedBefore = 'm1'
+  live.promptHashBefore = initialHash
+  live.handedRolledBack = false
+  live.flushedContext = [staleMemory, keepHandoff]
+  live.pendingContext = []
+
+  // Compaction completes before any confirming event arrives, then Turn 2 fails and rolls back.
+  adapter.observe(live, { type: 'compaction', status: 'completed' })
+  assert.equal(live.promptHash, undefined)
+  assert.equal(live.promptHashBefore, undefined)
+  assert.deepEqual(live.flushedContext, [keepHandoff])
+
+  adapter.rollbackUnread(live, 's1')
+  assert.equal(live.promptHash, undefined, 'rollbackUnread must not resurrect pre-compaction promptHash')
+  assert.equal(records.s1.promptHash, undefined)
+  assert.deepEqual(live.pendingContext, [keepHandoff], 'rollbackUnread must not resurrect pre-compaction memory updates')
+})
+
+test('cancelling an ACP prompt before session.promptTurn updates preserves the settled prompt usage baseline', async t => {
+  const records = {}
+  const adapter = makeAdapter({ records })
+  t.after(() => adapter.dispose())
+  const history = [user('m1', 'hello grow:210000')]
+  await turn(adapter, 's1', history)
+  const live = adapter.live.get('s1')
+  const session = live.engineSession
+  const settledTurn = session.promptTurn
+  assert.equal(settledTurn.settled, true)
+  assert.equal(live.acpUsage?.acpPrompt, settledTurn)
+
+  // Block Turn 2 inside holdMode (before session.promptTurn is overwritten), then cancel it.
+  const holdStarted = Promise.withResolvers()
+  const holdRelease = Promise.withResolvers()
+  const origHoldMode = live.engine.holdMode.bind(live.engine)
+  live.engine.holdMode = async (s, signal) => {
+    holdStarted.resolve()
+    await Promise.race([
+      holdRelease.promise,
+      new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')), { once: true })),
+    ])
+    return origHoldMode(s, signal)
+  }
+  const controller = new AbortController()
+  const stopped = (async () => {
+    for await (const chunk of adapter.stream({
+      provider: 'local-acp-fake', model: 'default', sessionId: 's1',
+      messages: [...history, user('m2', 'cancelled before dispatch')], tools: [], signal: controller.signal,
+    })) {
+      if (chunk.type === 'finish') return chunk.reason.kind
+    }
+  })()
+  await holdStarted.promise
+  controller.abort(new Error('stopped before promptTurn update'))
+  holdRelease.resolve()
+  assert.equal(await stopped, 'aborted')
+  live.engine.holdMode = origHoldMode
+
+  assert.equal(settledTurn.cancelled, false, 'already-settled Turn 1 promptTurn must not be marked cancelled')
+  assert.equal(live.acpUsage?.acpPrompt, settledTurn, 'Turn 1 usage baseline must survive pre-dispatch cancel of Turn 2')
+
+  // Turn 3's first low usage_update compares against Turn 1's preserved baseline and detects compaction.
+  live.engine.onNotice('session/update', {
+    sessionId: session.acpSessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 1)
+})
+
+test('a stale high-water acpBeforePrompt replay sample does not false-trigger Turn-1 silent compaction', () => {
+  const adapter = makeAdapter()
+  const live = {
+    sessionId: 's1', route: 'local-acp-fake', spec: { kind: 'acp' }, model: 'default',
+    engineSession: { configOptions: [{ category: 'model', currentValue: 'default' }], modelChangeGeneration: 0 },
+    context: undefined, compactions: 0,
+  }
+  // Session load replays only a stale high-water snapshot without a trailing low snapshot.
+  adapter.observe(live, { type: 'context', used: 220_000, size: 262_000, acpBeforePrompt: true })
+  assert.equal(live.compactions, 0)
+  assert.equal(live.acpUsage?.acpBeforePrompt, true)
+  // First real Turn-1 reading at 30_000 establishes the live baseline without false inference.
+  const turn1 = { cancelled: false, settled: false }
+  adapter.observe(live, { type: 'context', used: 30_000, size: 262_000, acpPrompt: turn1, acpBeforePrompt: false })
+  assert.equal(live.compactions, 0)
+  assert.equal(live.acpUsage?.acpBeforePrompt, undefined)
+  // Subsequent real drop during live turns still detects normally.
+  adapter.observe(live, { type: 'context', used: 220_000, size: 262_000, acpPrompt: turn1, acpBeforePrompt: false })
+  adapter.observe(live, { type: 'context', used: 30_000, size: 262_000, acpPrompt: turn1, acpBeforePrompt: false })
+  assert.equal(live.compactions, 1)
 })
 
 test('replayed ACP usage on session/load updates context without counting old compactions', async t => {

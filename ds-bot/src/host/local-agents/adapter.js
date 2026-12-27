@@ -346,11 +346,11 @@ function trackAcpUsage(live, used, size, { acpModel, acpPrompt, acpBeforePrompt 
   const baseline = acpUsageBaseline(live, size, acpModel)
   const previous = live.acpUsage
   const comparable = !acpBeforePrompt && sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
-    && previous.acpPrompt?.cancelled !== true
+    && previous.acpPrompt?.cancelled !== true && previous.acpBeforePrompt !== true
   if (!comparable) live.acpUsage = undefined
   if (live.pendingInferredCompaction !== undefined && !acpBeforePrompt) {
-    // Keep the pending completion slot across prompt boundaries until session/model/window
-    // changes or usage grows past the post-compaction floor.
+    // Keep the pending completion slot across prompt dispatch until session/model/window
+    // changes, usage grows past the post-compaction floor, or a newer prompt confirms work.
     if (!sameAcpUsageBaseline(live.pendingInferredCompaction, baseline)
       || (used > 0 && used > live.pendingInferredCompaction.used)) {
       live.pendingInferredCompaction = undefined
@@ -359,9 +359,29 @@ function trackAcpUsage(live, used, size, { acpModel, acpPrompt, acpBeforePrompt 
   if (baseline === undefined || live.compacting !== undefined || !(used > 0)) return false
   const drop = comparable ? previous.used - used : 0
   const inferred = drop >= 100_000 && drop >= previous.used / 2
-  if (inferred) live.pendingInferredCompaction = { ...baseline, used }
-  live.acpUsage = { ...baseline, used, acpPrompt }
+  if (inferred) live.pendingInferredCompaction = { ...baseline, used, acpPrompt }
+  live.acpUsage = { ...baseline, used, acpPrompt, ...(acpBeforePrompt ? { acpBeforePrompt: true } : {}) }
   return inferred
+}
+
+// Clears in-flight ACP compaction / active-turn usage tracking before sending
+// session/cancel so cancelled compactions never leave live.compacting stuck and
+// cancelling a new prompt before dispatch preserves the previous settled turn's
+// usage baseline. Returns true when an active compaction was cancelled.
+function resetAcpTrackingOnCancel(live) {
+  if (live.spec.kind !== 'acp') return false
+  if (live.compacting !== undefined) {
+    if (live.context?.stale === true) live.context = live.compacting.before
+    live.compacting = undefined
+    live.acpUsage = undefined
+    live.pendingInferredCompaction = undefined
+    return true
+  }
+  const promptTurn = live.engineSession?.promptTurn
+  if (promptTurn !== undefined && promptTurn.settled !== true && live.acpUsage?.acpPrompt === promptTurn) {
+    live.acpUsage = undefined
+  }
+  return false
 }
 
 export class LocalAgentAdapter extends LlmAdapter {
@@ -1258,6 +1278,14 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (event.type === 'compaction' && event.status === 'completed') this.observe(live, event)
         return
       }
+      if (live.pendingInferredCompaction !== undefined
+        && TURN_CONFIRMING_EVENTS.has(event?.type)
+        && live.engineSession?.promptTurn !== live.pendingInferredCompaction.acpPrompt) {
+        // Once a newer prompt produces its own wire activity/output/permission,
+        // any later completion-only compaction belongs to that prompt rather than
+        // being a delayed tail notice for an earlier prompt's silent drop.
+        live.pendingInferredCompaction = undefined
+      }
       const canConfirm = hasWireAttempt(live)
       if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
         live.preDispatchAbort = undefined
@@ -1676,6 +1704,8 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (event?.type !== 'compaction') return
     live.acpUsage = undefined
     if (event.status === 'started') {
+      // Explicit started begins a distinct compaction (e.g. /compact right after
+      // a silent drop), so clear any prior silent-drop dedupe slot.
       live.pendingInferredCompaction = undefined
       live.compacting = { before: live.context }
       live.context = { ...live.context, stale: true }
@@ -1683,12 +1713,14 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const during = live.compacting
     live.compacting = undefined
-    const pendingInferred = live.pendingInferredCompaction
-    live.pendingInferredCompaction = undefined
     if (event.status !== 'completed') {
+      // Non-completed notices (e.g. failed or malformed status) must not consume
+      // a pending silent-compaction dedupe slot meant for a trailing completed notice.
       if (during !== undefined && live.context?.stale === true) live.context = during.before
       return
     }
+    const pendingInferred = live.pendingInferredCompaction
+    live.pendingInferredCompaction = undefined
     if (during === undefined && pendingInferred !== undefined
       && sameAcpUsageBaseline(pendingInferred, acpUsageBaseline(live, live.context?.size, event.acpModel))) return
     if (during === undefined) live.context = { ...live.context, stale: true }
@@ -1698,12 +1730,21 @@ export class LocalAgentAdapter extends LlmAdapter {
   recordCompletedCompaction(live) {
     live.compactions += 1
     // An ACP agent read the team instructions as a prompt, which a compaction may
-    // have condensed away: the next prompt carries them again.
-    if (live.spec.kind === 'acp') live.promptHash = undefined
-    // Drop pre-compaction memory updates/snapshots from pendingContext; the next
-    // step in the new epoch injects fresh full own+group memory snapshots.
+    // have condensed away: the next prompt carries them again. Clear any pre-confirm
+    // rollback snapshot so a turn error before confirmation cannot resurrect the
+    // pre-compaction promptHash or stale memory updates.
+    if (live.spec.kind === 'acp') {
+      live.promptHash = undefined
+      if (Object.hasOwn(live, 'promptHashBefore')) live.promptHashBefore = undefined
+    }
+    // Drop pre-compaction memory updates/snapshots from pendingContext and
+    // flushedContext; the next step in the new epoch injects fresh full own+group
+    // memory snapshots.
     if (Array.isArray(live.pendingContext) && live.pendingContext.length > 0) {
       live.pendingContext = live.pendingContext.filter(entry => !MEMORY_CONTEXT_KINDS.has(entry.kind ?? entry.key))
+    }
+    if (Array.isArray(live.flushedContext) && live.flushedContext.length > 0) {
+      live.flushedContext = live.flushedContext.filter(entry => !MEMORY_CONTEXT_KINDS.has(entry.kind ?? entry.key))
     }
     live.contextDirty = false
     this.deps.saveRecord(live.sessionId, this.recordOf(live))
@@ -1950,16 +1991,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   stopTurn(live, reason) {
     live.state = 'idle'
     live.stopped = true
-    if (live.spec.kind === 'acp') {
-      if (live.compacting !== undefined) {
-        if (live.context?.stale === true) live.context = live.compacting.before
-        live.compacting = undefined
-        live.acpUsage = undefined
-        live.pendingInferredCompaction = undefined
-      } else if (live.acpUsage?.acpPrompt === live.engineSession?.promptTurn) {
-        live.acpUsage = undefined
-      }
-    }
+    const wasCompacting = resetAcpTrackingOnCancel(live)
     if (live.preDispatchAbort !== undefined) {
       const preDispatch = live.preDispatchAbort
       live.preDispatchAbort = undefined
@@ -1981,7 +2013,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     // next one. The gate lifts when the next prompt is dispatched.
     this.gateLoopbackCalls(live, reason)
     this.clearCancelledEvents(live)
-    const stopped = live.engineSession === undefined ? undefined : live.engine.cancel?.(live.engineSession)
+    const stopped = live.engineSession === undefined ? undefined : live.engine.cancel?.(live.engineSession, { compacting: wasCompacting })
     // A stopped turn may hold the longer running-tool deadline; idle again starts
     // the idle one (staying on the shorter idleCloseMs while an ACP cancel is
     // unacknowledged, then extending to idleSessionCloseMs in arm() once settled).
@@ -3426,8 +3458,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           live.continuation = undefined
           this.gateLoopbackCalls(live, 'interrupted by user')
           if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
+          const wasCompacting = resetAcpTrackingOnCancel(live)
           this.clearCancelledEvents(live)
-          live.engine.cancel?.(live.engineSession)
+          live.engine.cancel?.(live.engineSession, { compacting: wasCompacting })
           live.mcp?.failAll(new Error('interrupted by user'))
           if (live.pending.size > 0) {
             for (const pending of live.pending.values()) pending.resolve({ text: 'interrupted by user', isError: true })
@@ -3512,7 +3545,8 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (queueForHandoff && deferredInterruptPending.length > 0) {
           if (!otherDrainOwnsLive && isAcpSwitchInterrupt()) {
             this.gateLoopbackCalls(live, 'interrupted by user')
-            live.engine.cancel?.(live.engineSession)
+            const wasCompacting = resetAcpTrackingOnCancel(live)
+            live.engine.cancel?.(live.engineSession, { compacting: wasCompacting })
             settleDeferredInterruptPending('interrupted by user')
           } else {
             for (const entry of deferredInterruptPending.splice(0)) {
@@ -4301,8 +4335,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           // timeout recovery path.
           this.gateLoopbackCalls(live, 'interrupted by user')
           if (live.sessionId !== undefined) this.approvalDecisions.delete(String(live.sessionId))
+          const wasCompacting = resetAcpTrackingOnCancel(live)
           this.clearCancelledEvents(live)
-          live.engine.cancel?.(live.engineSession)
+          live.engine.cancel?.(live.engineSession, { compacting: wasCompacting })
           // Settle the suspended calls only after session/cancel is on the wire.
           live.mcp?.failAll(new Error('interrupted by user'))
           if (live.pending.size > 0) {
