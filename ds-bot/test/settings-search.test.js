@@ -256,6 +256,21 @@ test('searchHits finds real granular settings across pages in both Chinese and E
   assert.equal(searchHits('openai compatibility', { roster, dsh: dshDesktop })[0]?.id, 'api-openai-compat')
   assert.equal(searchHits('toggle sidebar', { roster, dsh: dshDesktop })[0]?.id, 'shortcut:sidebar')
 
+  // Global shortcuts (Quick Assistant) are indexed only in desktop ownWindow when dsBotApp.globalShortcuts exists.
+  assert.equal(searchHits('quick assistant', { roster, dsh: dshDesktop }).some(h => h.id === 'shortcut:global:quick-assistant'), false)
+  const prevDsBotApp = globalThis.dsBotApp
+  try {
+    globalThis.dsBotApp = { globalShortcuts: { getState: async () => ({}) } }
+    const qaHit = searchHits('quick assistant', { roster, dsh: dshDesktop }).find(h => h.id === 'shortcut:global:quick-assistant')
+    assert.ok(qaHit, 'Quick Assistant global shortcut is indexed in desktop settings search')
+    assert.equal(qaHit.page, 'shortcuts')
+    assert.equal(qaHit.settingId, 'shortcut:global:quick-assistant')
+    assert.equal(searchHits('quick assistant', { roster, dsh: { ...dshDesktop, ownWindow: false } }).some(h => h.id === 'shortcut:global:quick-assistant'), false)
+  } finally {
+    if (prevDsBotApp === undefined) delete globalThis.dsBotApp
+    else globalThis.dsBotApp = prevDsBotApp
+  }
+
   // Desktop-only items stay hidden when ownWindow is false, unless hosted by a matching DSH item.
   const webDsh = { ...dshDesktop, ownWindow: false, items: [{ id: 'language' }] }
   assert.equal(searchHits('color mode', { roster, dsh: webDsh }).some(h => h.id === 'color-mode'), false)

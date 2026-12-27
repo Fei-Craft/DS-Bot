@@ -436,6 +436,7 @@ describe('Quick Assistant renderer real contracts', () => {
       followFeed,
       followSession,
       applyMode: (m) => { modeCalls.push(m) },
+      feedDebounceMs: 0,
     })
 
     let tree = app.render()
@@ -848,6 +849,120 @@ describe('Quick Assistant renderer real contracts', () => {
     assert.ok(reconnectBtn)
     reconnectBtn.props.onClick()
     assert.equal(handle.reopenCount, 2)
+
+    app.unmount()
+  })
+
+  test('coalesces rapid feed refreshes, ignores out-of-order state responses, and preserves failed requestIds across intervening sends', async () => {
+    const { mod, mount } = createHarness()
+
+    const stateResolvers = []
+    const sendPayloads = []
+    let feedHandler = null
+    const failTexts = new Set(['First prompt'])
+
+    const bridge = {
+      quickAssistant: {
+        isQuickAssistant: true,
+        hide: () => {},
+        setPinned: async p => ({ pinned: p }),
+        setContentProtection: () => {},
+        setTheme: () => {},
+        getState: async () => ({ pinned: false }),
+        openInMain: () => {},
+        onShown: () => () => {},
+        onState: () => () => {},
+      },
+      globalShortcuts: {
+        getState: async () => ({ wayland: false, items: {} }),
+        onChange: () => () => {},
+      },
+    }
+
+    const rpc = (method, payload) => {
+      if (method === 'state') {
+        return new Promise((resolve) => { stateResolvers.push(resolve) })
+      }
+      if (method === 'send') {
+        sendPayloads.push(payload)
+        if (failTexts.has(payload.text)) {
+          failTexts.delete(payload.text)
+          return Promise.reject(new Error('DELIVERED_UNKNOWN'))
+        }
+        return Promise.resolve(true)
+      }
+      return Promise.resolve(true)
+    }
+
+    const app = mount(mod.QuickAssistantApp, {
+      bridge,
+      rpc,
+      followFeed: (cb) => { feedHandler = cb; return () => {} },
+      followSession: () => ({ close: () => {}, reopen: () => {} }),
+      applyMode: () => {},
+      feedDebounceMs: 30,
+    })
+
+    app.render()
+    assert.equal(stateResolvers.length, 1)
+
+    // Rapid revision + live events coalesce into a single debounced state request.
+    feedHandler?.('revision', { rev: 2 })
+    feedHandler?.('live', {})
+    feedHandler?.('revision', { rev: 3 })
+    assert.equal(stateResolvers.length, 1)
+    await new Promise(resolve => setTimeout(resolve, 45))
+    assert.equal(stateResolvers.length, 2)
+
+    // Newer state response (#2) resolves first, then older stale response (#1) resolves later:
+    // the stale response must NOT overwrite the newer roster.
+    stateResolvers[1]({
+      mainBotId: 'bot-main',
+      bots: [{ id: 'bot-main', name: 'New Bot Name', sessionId: 'sess-main' }],
+    })
+    await new Promise(resolve => setTimeout(resolve, 5))
+    let tree = app.render()
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /New Bot Name/)
+
+    stateResolvers[0]({
+      mainBotId: 'bot-main',
+      bots: [{ id: 'bot-main', name: 'Stale Bot Name', sessionId: 'sess-main' }],
+    })
+    await new Promise(resolve => setTimeout(resolve, 5))
+    tree = app.render()
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /New Bot Name/)
+
+    // Send prompt A -> fails with DELIVERED_UNKNOWN (fresh: true).
+    const textarea1 = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+    textarea1.props.onChange({ target: { value: 'First prompt' } })
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.equal(sendPayloads.length, 1)
+    assert.equal(sendPayloads[0].fresh, true)
+    const firstId = sendPayloads[0].requestId
+
+    // Send a different prompt B -> succeeds; must NOT overwrite prompt A's pending requestId.
+    const textarea2 = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+    textarea2.props.onChange({ target: { value: 'Second prompt' } })
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    tree = app.render()
+    assert.equal(sendPayloads.length, 2)
+    assert.notEqual(sendPayloads[1].requestId, firstId)
+    assert.equal(sendPayloads[1].fresh, true)
+
+    // Retry prompt A -> must still reuse firstId and omit fresh: true.
+    const textarea3 = findAll(tree, n => n.type === 'textarea' && n.props?.className === 'bt-qa-input')[0]
+    textarea3.props.onChange({ target: { value: 'First prompt' } })
+    tree = app.render()
+    findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-send')[0].props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(sendPayloads.length, 3)
+    assert.equal(sendPayloads[2].requestId, firstId)
+    assert.equal('fresh' in sendPayloads[2], false)
 
     app.unmount()
   })

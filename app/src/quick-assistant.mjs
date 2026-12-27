@@ -230,6 +230,7 @@ export function createGlobalShortcutManager({
 
   const snapshot = () => ({
     wayland,
+    suspended,
     items: {
       'quick-assistant': {
         id: entry.id,
@@ -398,6 +399,8 @@ export function createGlobalShortcutManager({
   const dispose = () => {
     if (disposed) return
     disposed = true
+    suspended = false
+    suspendedWasRegistered = false
     try {
       if (entry.registered && entry.accelerator) tryUnregister(entry.accelerator)
     } catch (error) {

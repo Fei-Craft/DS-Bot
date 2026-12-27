@@ -157,6 +157,7 @@ export function QuickAssistantApp({
   followSession = openSessionFollow,
   followFeed = openFeed,
   applyMode = paintMode,
+  feedDebounceMs = 250,
 } = {}) {
   const mac = isMacPlatform()
   const [roster, setRoster] = useState(null)
@@ -211,25 +212,49 @@ export function QuickAssistantApp({
   // Load initial team roster & listen for real DSH feed SSE events (`revision`, `live`, `hello`).
   useEffect(() => {
     let alive = true
+    let stateSeq = 0
+    let debounceTimer = null
     const loadState = () => {
+      const reqSeq = ++stateSeq
       Promise.resolve(rpc('state')).then((next) => {
-        if (!alive || !next || typeof next !== 'object') return
+        if (!alive || reqSeq !== stateSeq || !next || typeof next !== 'object') return
         setRoster(next)
       }).catch(() => {})
+    }
+    const scheduleLoadState = () => {
+      if (feedDebounceMs <= 0) {
+        loadState()
+        return
+      }
+      if (debounceTimer !== null) return
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null
+        loadState()
+      }, feedDebounceMs)
     }
     loadState()
     const stopFeed = typeof followFeed === 'function'
       ? followFeed((event, data) => {
-        if (event === 'revision' || event === 'live' || (event === 'hello' && data?.resumed !== true)) {
+        if (event === 'hello' && data?.resumed !== true) {
+          if (debounceTimer !== null) {
+            clearTimeout(debounceTimer)
+            debounceTimer = null
+          }
           loadState()
+        } else if (event === 'revision' || event === 'live') {
+          scheduleLoadState()
         }
       })
       : undefined
     return () => {
       alive = false
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer)
+        debounceTimer = null
+      }
       if (typeof stopFeed === 'function') stopFeed()
     }
-  }, [rpc, followFeed])
+  }, [rpc, followFeed, feedDebounceMs])
 
   // Sync team theme, accent, fonts, appearance mode, and Electron window background.
   // Warm up from saved prefs until `roster` arrives so colors and fonts match the main window.
@@ -482,12 +507,22 @@ export function QuickAssistantApp({
     const targetSessionId = activeSessionId
     if (!text || !targetSessionId || sending) return
     const seq = ++sendSeqRef.current
-    const existing = pendingRequestsRef.current.get(targetSessionId)
-    const isRetry = Boolean(existing && existing.text === text)
+    let sessionPending = pendingRequestsRef.current.get(targetSessionId)
+    if (!sessionPending) {
+      sessionPending = new Map()
+      pendingRequestsRef.current.set(targetSessionId, sessionPending)
+    }
+    const existingRequestId = sessionPending.get(text)
+    const isRetry = typeof existingRequestId === 'string' && existingRequestId !== ''
     const requestId = isRetry
-      ? existing.requestId
+      ? existingRequestId
       : `qa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-    pendingRequestsRef.current.set(targetSessionId, { text, requestId })
+    sessionPending.delete(text)
+    sessionPending.set(text, requestId)
+    while (sessionPending.size > 20) {
+      const oldestKey = sessionPending.keys().next().value
+      sessionPending.delete(oldestKey)
+    }
     setSending(true)
     setSendError('')
     setDraft('')
@@ -497,8 +532,10 @@ export function QuickAssistantApp({
         : { sessionId: targetSessionId, text, requestId, fresh: true }
       const ok = await rpc('send', payload)
       if (ok !== true) throw new Error(t('Request failed'))
-      if (pendingRequestsRef.current.get(targetSessionId)?.requestId === requestId) {
-        pendingRequestsRef.current.delete(targetSessionId)
+      const currentPending = pendingRequestsRef.current.get(targetSessionId)
+      if (currentPending?.get(text) === requestId) {
+        currentPending.delete(text)
+        if (currentPending.size === 0) pendingRequestsRef.current.delete(targetSessionId)
       }
     } catch (error) {
       if (mountedRef.current && sendSeqRef.current === seq && activeSessionRef.current === targetSessionId) {

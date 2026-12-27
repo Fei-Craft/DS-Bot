@@ -1215,6 +1215,9 @@ test('ShortcutsPage suspends global shortcuts during recording, checks bidirecti
     await new Promise(r => setImmediate(r))
     tree = pageInst.render()
 
+    // 0. Mounting ShortcutsPage clears any stale suspended state from a previous reload.
+    assert.equal(suspendCalls[0], false)
+
     // 1. Customized global shortcut alone enables "Reset all".
     assert.match(textOf(tree), /Reset all/)
 
@@ -1261,11 +1264,29 @@ test('ShortcutsPage suspends global shortcuts during recording, checks bidirecti
     assert.ok(inAppConflictAlert)
     assert.match(textOf(inAppConflictAlert), /Already used by.*Quick Assistant/i)
 
-    // Cancel recording and click "Reset all" -> resets customized global shortcut too.
+    // Cancel recording, then click Reset on Inbox (whose default Cmd+I is now held by Quick Assistant):
+    // must surface conflict prompt with Quick Assistant and resolve cleanly on Replace.
     for (const fn of [...(winListeners.get('keydown') ?? [])]) {
       fn({ key: 'Escape', code: 'Escape', preventDefault() {}, stopPropagation() {} })
     }
     tree = pageInst.render()
+    const inboxRow = all(tree, n => n.props?.['data-shortcut-row'] === 'inbox')[0]
+    const inboxResetBtn = all(inboxRow, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-sc-reset'))[0]
+    assert.ok(inboxResetBtn)
+    inboxResetBtn.props.onClick()
+    tree = pageInst.render()
+    const resetConflictAlert = all(tree, n => n.props?.role === 'alert')[0]
+    assert.ok(resetConflictAlert)
+    assert.match(textOf(resetConflictAlert), /Already used by.*Quick Assistant/i)
+    const replaceResetBtn = all(resetConflictAlert, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-sc-replace'))[0]
+    assert.ok(replaceResetBtn)
+    replaceResetBtn.props.onClick()
+    await new Promise(r => setImmediate(r))
+    tree = pageInst.render()
+    assert.equal(store.bindingOf('inbox')?.code, 'KeyI')
+    assert.equal(setCalls.at(-1)?.binding, null)
+
+    // Click "Reset all" -> resets customized (now unbound) global shortcut too.
     const resetAllBtn = all(tree, n => n.type === 'button' && /Reset all/.test(textOf(n)))[0]
     assert.ok(resetAllBtn)
     resetAllBtn.props.onClick()

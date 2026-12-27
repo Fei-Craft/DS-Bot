@@ -2,6 +2,7 @@
 // and control, the Bots, group chats and models, and the match of a few words on them.
 import { modelLine, modelName } from './bot-models-page.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
+import { GLOBAL_SHORTCUT_DEFS } from './global-shortcuts-model.js'
 import { shortcutsForHost } from './shortcuts-model.js'
 import { pluginText, shownPlugins } from './plugin-text.js'
 import { layoutOf } from './themes.js'
@@ -189,6 +190,10 @@ const SHORTCUT_KEYWORDS = {
   settings: 'open settings preferences 打开设置',
 }
 
+const GLOBAL_SHORTCUT_KEYWORDS = {
+  'quick-assistant': 'quick assistant floating window global hotkey 快捷助手 悬浮窗 全局热键 全局快捷键',
+}
+
 // Engine sub-pages hosted under merged DSH sections (`plugins` / `models`), indexed in ⌘K search.
 const ENGINE_PLUGIN_SEARCH_ENTRIES = [
   { id: 'engine:plugins', label: 'Engine plugins', page: 'plugins', target: 'dsh', icon: 'plugins', keywords: 'engine plugins bundles extensions install 引擎插件 插件 扩展 安装' },
@@ -368,7 +373,7 @@ function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
     && (!def.requiresBrowser || roster?.browser !== false)
     && (!classic || (!def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch))
     && (def.slot === undefined || def.slot === 0))
-  return defs.map((def) => {
+  const inAppEntries = defs.map((def) => {
     const rawLabel = surfaceMode === 'agent' && def.classicLabel ? def.classicLabel : def.label
     const title = def.slot === 0 ? t('Switch to conversation {n}', { n: '1–9' }) : t(rawLabel)
     const meta = `${t('General')} › ${t('Keyboard shortcuts')}`
@@ -389,6 +394,30 @@ function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
       ...buildHaystack({ label: rawLabel, group: 'General', section: 'Keyboard shortcuts', keywords }, title, meta),
     }
   })
+  const globalEntries = ownWindow && Boolean(globalThis.dsBotApp?.globalShortcuts)
+    ? GLOBAL_SHORTCUT_DEFS.map((def) => {
+      const rawLabel = def.label
+      const title = t(rawLabel)
+      const meta = `${t('General')} › ${t('Keyboard shortcuts')}`
+      const extraKw = GLOBAL_SHORTCUT_KEYWORDS[def.id] ?? ''
+      const keywords = `global shortcut hotkey keybind 全局快捷键 快捷键 热键 ${extraKw}`
+      return {
+        id: `shortcut:global:${def.id}`,
+        kind: 'setting',
+        isShortcut: true,
+        label: rawLabel,
+        group: 'General',
+        section: 'Keyboard shortcuts',
+        page: 'shortcuts',
+        icon: 'shortcuts',
+        settingId: `shortcut:global:${def.id}`,
+        title,
+        meta,
+        ...buildHaystack({ label: rawLabel, group: 'General', section: 'Keyboard shortcuts', keywords }, title, meta),
+      }
+    })
+    : []
+  return [...globalEntries, ...inAppEntries]
 }
 
 // Every setting and settings page this window can open right now, in rail order.

@@ -2788,6 +2788,7 @@ function createWindow() {
     mainFrameLoaded = false
     mainReady = false
     clearPendingMenuActions(win)
+    globalShortcuts?.setSuspended(false)
     dropTrayReloadAsk()
     if (mainHadRenderer) {
       botViews?.setWindowHidden(true)

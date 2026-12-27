@@ -110932,6 +110932,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
       return void 0;
     }
     let alive = true;
+    if (!recordingRef.current) globalShortcuts.setSuspended?.(false);
     Promise.resolve(globalShortcuts.getState()).then((next) => {
       if (alive && next && typeof next === "object") setGlobalState(next);
     }).catch(() => {
@@ -111194,6 +111195,19 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
   };
   const resetOne = (id) => {
     setRecordingId(null);
+    const def = shortcutsForHost("desktop").find((d) => d.id === id);
+    const globalConflict = def?.defaultBinding ? findGlobalConflict(def.defaultBinding) : null;
+    if (globalConflict) {
+      setNotice({
+        id,
+        kind: "conflict",
+        conflict: globalConflict,
+        conflictIsGlobal: true,
+        binding: def.defaultBinding,
+        fromReset: true
+      });
+      return;
+    }
     const result = store.resetBinding(id);
     if (result && !result.ok && result.reason === "conflict") {
       setNotice({
@@ -116234,6 +116248,9 @@ var SHORTCUT_KEYWORDS = {
   "stop-turn": "stop generating cancel abort 停止生成 中断",
   settings: "open settings preferences 打开设置"
 };
+var GLOBAL_SHORTCUT_KEYWORDS = {
+  "quick-assistant": "quick assistant floating window global hotkey 快捷助手 悬浮窗 全局热键 全局快捷键"
+};
 var ENGINE_PLUGIN_SEARCH_ENTRIES = [
   { id: "engine:plugins", label: "Engine plugins", page: "plugins", target: "dsh", icon: "plugins", keywords: "engine plugins bundles extensions install 引擎插件 插件 扩展 安装" },
   { id: "engine:web-search", label: "Web search", page: "plugins", target: "dsh:web-search", icon: "browser", legacyWebSearch: true, keywords: "web search fetch provider billing deepseek search api 联网搜索 网页搜索 搜索引擎 抓取 计费" },
@@ -116381,7 +116398,7 @@ function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
   const host = ownWindow ? "desktop" : "plugin";
   const classic = surfaceMode === "agent";
   const defs = shortcutsForHost(host).filter((def) => def.id !== "shortcuts" && (!def.requiresSurface || hasSurface) && (!def.requiresBrowser || roster?.browser !== false) && (!classic || !def.requiresInbox && !def.requiresDetails && !def.requiresMemory && !def.requiresGroupSearch) && (def.slot === void 0 || def.slot === 0));
-  return defs.map((def) => {
+  const inAppEntries = defs.map((def) => {
     const rawLabel = surfaceMode === "agent" && def.classicLabel ? def.classicLabel : def.label;
     const title = def.slot === 0 ? t("Switch to conversation {n}", { n: "1–9" }) : t(rawLabel);
     const meta = `${t("General")} › ${t("Keyboard shortcuts")}`;
@@ -116402,6 +116419,28 @@ function shortcutSearchEntries({ ownWindow, hasSurface, surfaceMode, roster }) {
       ...buildHaystack({ label: rawLabel, group: "General", section: "Keyboard shortcuts", keywords }, title, meta)
     };
   });
+  const globalEntries = ownWindow && Boolean(globalThis.dsBotApp?.globalShortcuts) ? GLOBAL_SHORTCUT_DEFS.map((def) => {
+    const rawLabel = def.label;
+    const title = t(rawLabel);
+    const meta = `${t("General")} › ${t("Keyboard shortcuts")}`;
+    const extraKw = GLOBAL_SHORTCUT_KEYWORDS[def.id] ?? "";
+    const keywords = `global shortcut hotkey keybind 全局快捷键 快捷键 热键 ${extraKw}`;
+    return {
+      id: `shortcut:global:${def.id}`,
+      kind: "setting",
+      isShortcut: true,
+      label: rawLabel,
+      group: "General",
+      section: "Keyboard shortcuts",
+      page: "shortcuts",
+      icon: "shortcuts",
+      settingId: `shortcut:global:${def.id}`,
+      title,
+      meta,
+      ...buildHaystack({ label: rawLabel, group: "General", section: "Keyboard shortcuts", keywords }, title, meta)
+    };
+  }) : [];
+  return [...globalEntries, ...inAppEntries];
 }
 function settingEntries({ roster, extra = [], dsh = null, pageAvailable = () => true, hasSurface = false }) {
   const dshSections = dsh?.sections ?? [];

@@ -139,6 +139,7 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
       return undefined
     }
     let alive = true
+    if (!recordingRef.current) globalShortcuts.setSuspended?.(false)
     Promise.resolve(globalShortcuts.getState()).then((next) => {
       if (alive && next && typeof next === 'object') setGlobalState(next)
     }).catch(() => {})
@@ -422,6 +423,19 @@ export function ShortcutsPage({ roster, actions, surfaceMode = 'bot', Section, R
 
   const resetOne = (id) => {
     setRecordingId(null)
+    const def = shortcutsForHost('desktop').find(d => d.id === id)
+    const globalConflict = def?.defaultBinding ? findGlobalConflict(def.defaultBinding) : null
+    if (globalConflict) {
+      setNotice({
+        id,
+        kind: 'conflict',
+        conflict: globalConflict,
+        conflictIsGlobal: true,
+        binding: def.defaultBinding,
+        fromReset: true,
+      })
+      return
+    }
     const result = store.resetBinding(id)
     if (result && !result.ok && result.reason === 'conflict') {
       setNotice({

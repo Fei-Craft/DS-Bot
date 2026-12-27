@@ -7,7 +7,6 @@
   background: var(--bt-solid-main);
   color: var(--bt-ink);
   border: 1px solid var(--bt-line);
-  border-radius: 12px;
   box-sizing: border-box;
   font-family: var(--bt-font, -apple-system, BlinkMacSystemFont, 'Inter', sans-serif);
   -webkit-font-smoothing: antialiased;
@@ -230,11 +229,6 @@
   color: var(--bt-ink);
 }
 
-.bt-qa-empty-sub {
-  font-size: 13px;
-  color: var(--bt-ink-3);
-}
-
 .bt-qa-user-row {
   display: flex;
   justify-content: flex-end;
@@ -246,8 +240,8 @@
   border-radius: 16px 16px 4px 16px;
   background: var(--bt-bubble);
   border: 1px solid var(--bt-line);
-  font-size: 14px;
-  line-height: 1.45;
+  font-size: var(--bt-content-fs, 14px);
+  line-height: var(--bt-line-height, calc(var(--bt-content-fs, 14px) + 8px));
   color: var(--bt-ink);
   white-space: pre-wrap;
   word-break: break-word;
@@ -262,9 +256,9 @@
 }
 
 .bt-qa-prose {
-  font-family: var(--bt-reply-font, Georgia, 'Times New Roman', serif);
-  font-size: 15px;
-  line-height: 1.6;
+  font-family: var(--bt-reply-font, var(--bt-reply-font-default, sans-serif));
+  font-size: var(--bt-content-fs, 14px);
+  line-height: var(--bt-line-height, calc(var(--bt-content-fs, 14px) + 10px));
   color: var(--bt-ink);
   -webkit-user-select: text;
   user-select: text;

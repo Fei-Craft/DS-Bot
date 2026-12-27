@@ -282,8 +282,10 @@ describe('global shortcut manager', () => {
     // Suspend unregisters active global shortcuts; resume re-registers them.
     mgr.setSuspended(true)
     assert.equal(gs.handlers.has('Alt+Shift+Space'), false)
+    assert.equal(mgr.getState().suspended, true)
     mgr.setSuspended(false)
     assert.equal(gs.handlers.has('Alt+Shift+Space'), true)
+    assert.equal(mgr.getState().suspended, false)
 
     // If another app claims the previous shortcut while set() attempts a conflicting new binding,
     // rollback failure must surface registered: false and a non-null error instead of stale null.
