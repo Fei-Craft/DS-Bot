@@ -2511,8 +2511,33 @@ export function install(rt) {
 
   // The user's answer to an ask_user card, from the web or an IM chat. A Bot id or an
   // earlier part of its own chat means the current one.
+  const questionAnswersInFlight = new Map()
+  const inFlightQuestionIds = () => new Set([...questionAnswersInFlight.values()].map(entry => entry.questionId))
+  // The in-progress gate for a question id lets IM wait for a first answer
+  // attempt (including a flush failure + restore) instead of treating the
+  // temporary absence from state.questions as "already answered".
+  const questionAnswerGateFor = (questionId) => {
+    for (const entry of questionAnswersInFlight.values()) {
+      if (entry.questionId === questionId) return entry.gate
+    }
+    return undefined
+  }
+  // Serialize answers per session: a second submission (another button, a typed
+  // number, or a different client) waits for the first attempt — including its
+  // flush failure and question restore — before reading state.questions. It then
+  // sees either the genuinely answered question (stale) or the restored open one,
+  // never a half-deleted in-progress state that looked "already answered".
   async function answerQuestion(sessionRef, questionId, answer, requestId) {
     const sessionId = ownThreadTarget(sessionRef) ?? sessionRef
+    for (;;) {
+      const previous = questionAnswersInFlight.get(sessionId)
+      if (previous === undefined) break
+      await previous.gate
+    }
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    questionAnswersInFlight.set(sessionId, { questionId, gate })
+    try {
     const question = rt.own(state.questions, sessionId)
     if (question === undefined || question.id !== questionId) throw Object.assign(new Error('This question is no longer open'), { code: 'bot/stale' })
     const reply = questionReply(question, answer)
@@ -2553,6 +2578,10 @@ export function install(rt) {
     })
     await rt.save()
     return true
+    } finally {
+      if (questionAnswersInFlight.get(sessionId)?.gate === gate) questionAnswersInFlight.delete(sessionId)
+      release()
+    }
   }
 
   async function answerView(sessionRef, viewId, action, values, requestId) {
@@ -2632,7 +2661,7 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait })
+  Object.assign(rt, { sendUser: sendUserSerialized, answerQuestion, answerView, resolveUserQuestionWait, inFlightQuestionIds, questionAnswerGateFor })
 
   async function handleBinaryUpload(request) {
     const jsonRes = (payload, status = 200) => new Response(JSON.stringify(payload), {

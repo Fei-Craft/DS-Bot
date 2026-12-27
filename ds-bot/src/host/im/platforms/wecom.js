@@ -15,6 +15,7 @@ import {
   isHttpUrl, mediaSignal, readCappedBytes,
 } from './media.js'
 import { retryDelay } from './retry.js'
+import { stripEscalationReasonPrefix } from '../../../shared/approval-reason.js'
 // `ws` is unconditional here even in tests: the gateway matches Connection /
 // Upgrade case-sensitively and Node's built-in WebSocket lowercases them, so
 // there is no injected-socket path to preserve. `ws` also carries terminate(),
@@ -40,9 +41,16 @@ const CARD_OPTION_BYTES = 120
 // Bound the grey-out registry: entries expire after 30 minutes anyway, but a
 // burst of cards must not grow the map without limit.
 const CARD_REGISTRY_MAX = 200
-// The empty-submit hint rides the event's passive channel; it is copy, not a
-// data payload, so it lives with the other wire-facing strings here.
-const EMPTY_PICK_HINT = '未选择任何选项，请先勾选后再提交'
+// Card chrome defaults (English); the core passes localized strings through
+// handlers.strings so the same card follows the active IM language.
+const DEFAULT_CARD_STRINGS = {
+  submit: 'Submit',
+  submitted: 'Submitted',
+  emptyPickHint: 'Select at least one option before submitting.',
+}
+// Bounded outbox for accepted-card receipts / hints (retry when ready or transient).
+const CARD_RECEIPT_QUEUE_MAX = 100
+const CARD_RECEIPT_MAX_ATTEMPTS = 6
 // Truncate to a UTF-8 byte budget without splitting a code point (UTF-8
 // encodes whole code points, so walking code points is surrogate-pair-safe).
 const byteTruncate = (text, maxBytes) => {
@@ -94,6 +102,10 @@ const TRANSIENT_SEND_ERRCODES = new Set([-1, 45009, 45011])
 // retries the same message object, so what it already delivered is tracked here
 // and the retry picks up at the first chunk that never left.
 const delivered = new WeakMap()
+// One stable task_id per outgoing card message object: a retry of the same
+// message (after a failed send) replaces its registry entry instead of adding
+// another keyed by a fresh id.
+const cardTaskIds = new WeakMap()
 
 const socketUrl = env => String(env.config?.gateway ?? env.config?.api ?? WSS).replace(/\/+$/, '')
 // Keep the cause on screen: a refused handshake reports its HTTP status here.
@@ -150,6 +162,10 @@ export default {
   connect(fields, env, handlers) {
     const botId = String(fields.botId ?? '').trim()
     const secret = String(fields.secret ?? '').trim()
+    const cardStrings = {
+      ...DEFAULT_CARD_STRINGS,
+      ...(handlers?.strings !== null && typeof handlers?.strings === 'object' ? handlers.strings : {}),
+    }
     let stopped = false
     const stopping = new AbortController()
     let socket
@@ -303,10 +319,38 @@ export default {
         return false
       }
     }
-    // task_id -> { title, desc, sub, mode, optionList } so a vote card can grey
-    // itself out, with the pick highlighted, inside WeCom's 5-second
-    // update_template_card window after the submit event arrives.
+    // task_id -> { title, desc, sub, mode, optionList, pendingGrey? } so a vote card
+    // can grey itself out, with the pick highlighted, inside WeCom's 5-second
+    // update_template_card window after the submit event arrives. Entries live for
+    // the card's lifecycle (bounded LRU, removed when greyed) and are mirrored to
+    // the connection runtime so a restart can still rebuild the original card.
     const cardRegistry = new Map()
+    const pendingGreys = new Map()
+    const savedCards = env.runtime?.get?.()?.wecomCardRegistry
+    if (savedCards !== null && typeof savedCards === 'object' && !Array.isArray(savedCards)) {
+      for (const [taskId, entry] of Object.entries(savedCards)) {
+        if (cardRegistry.size >= CARD_REGISTRY_MAX) break
+        if (entry === null || typeof entry !== 'object') continue
+        const optionList = Array.isArray(entry.optionList)
+          ? entry.optionList.filter(option => option && typeof option.id === 'string' && typeof option.text === 'string').slice(0, 20)
+          : []
+        cardRegistry.set(taskId, {
+          title: String(entry.title ?? cardStrings.submitted),
+          desc: String(entry.desc ?? ''),
+          mode: entry.mode === 1 ? 1 : 0,
+          optionList,
+          ...(Array.isArray(entry.pendingGrey) && entry.pendingGrey.length > 0 ? { pendingGrey: entry.pendingGrey.filter(id => typeof id === 'string').slice(0, 20) } : {}),
+        })
+        if (Array.isArray(entry.pendingGrey) && entry.pendingGrey.length > 0) {
+          pendingGreys.set(taskId, { ids: entry.pendingGrey.filter(id => typeof id === 'string').slice(0, 20) })
+        }
+      }
+    }
+    const persistCardRegistry = () => {
+      try { env.runtime?.set?.({ wecomCardRegistry: Object.fromEntries(cardRegistry) }) } catch (error) {
+        env.log?.warn?.('ds-bot im: wecom card registry persist failed: %s', error?.message ?? error)
+      }
+    }
     const stopHeartbeat = () => {
       clearInterval(pingTimer)
       pingTimer = undefined
@@ -499,14 +543,140 @@ export default {
       const labels = options.filter(option => ids.includes(option.id)).map(option => option.text)
       return labels.length > 0 ? labels : ids.map(id => String(id).slice(id.lastIndexOf(':') + 1))
     }
-    const sendAcceptedReceipt = async (chatKey, reg, ids) => {
-      if (chatKey === '') return
-      const content = pickedLabels(reg, ids).join(', ')
-      if (content === '') return
+    // Bounded pending outbox for accepted-card receipts and empty-pick hints:
+    // transient failures or a disconnected/unsubscribed socket wait for ready and
+    // retry with backoff; stop cancels and clears it. Never silently swallowed.
+    const receiptQueue = []
+    let receiptDraining = false
+    let receiptRetryTimer
+    let receiptBackoff = 0
+    function scheduleReceiptDrain() {
+      if (stopped || receiptRetryTimer !== undefined) return
+      receiptRetryTimer = setTimeout(() => {
+        receiptRetryTimer = undefined
+        void drainAcceptedReceipts()
+      }, retryDelay(receiptBackoff))
+      receiptRetryTimer.unref?.()
+    }
+    const queueReceiptText = (chatKey, content) => {
+      if (chatKey === '' || content === '') return false
+      if (receiptQueue.length >= CARD_RECEIPT_QUEUE_MAX) {
+        const dropped = receiptQueue.shift()
+        env.log?.warn?.('ds-bot im: wecom receipt queue full, dropped oldest for chat %s', dropped?.chatKey ?? '')
+      }
+      receiptQueue.push({ chatKey, content, attempts: 0 })
+      void drainAcceptedReceipts()
+      return true
+    }
+    async function drainAcceptedReceipts() {
+      if (receiptDraining || stopped) return
+      if (receiptQueue.length === 0) return
+      if (socket?.readyState !== 1 || !subscribed) return // drained once subscribe lands
+      receiptDraining = true
       try {
-        await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content }, chatid: chatKey })
+        while (receiptQueue.length > 0 && !stopped && socket?.readyState === 1 && subscribed) {
+          const item = receiptQueue[0]
+          try {
+            await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: item.content }, chatid: item.chatKey })
+            receiptQueue.shift()
+            receiptBackoff = 0
+          } catch (error) {
+            if (stopped) return
+            if (error?.permanent === true) {
+              receiptQueue.shift()
+              env.log?.warn?.('ds-bot im: wecom accepted-card receipt rejected permanently for chat %s: %s', item.chatKey, error?.message ?? error)
+              continue
+            }
+            item.attempts += 1
+            receiptBackoff = Math.min(receiptBackoff + 1, 5)
+            if (item.attempts >= CARD_RECEIPT_MAX_ATTEMPTS) {
+              receiptQueue.shift()
+              env.log?.warn?.('ds-bot im: wecom accepted-card receipt failed after %d attempts for chat %s: %s', item.attempts, item.chatKey, error?.message ?? error)
+              continue
+            }
+            env.log?.warn?.('ds-bot im: wecom accepted-card receipt for chat %s failed (attempt %d/%d), retrying: %s', item.chatKey, item.attempts, CARD_RECEIPT_MAX_ATTEMPTS, error?.message ?? error)
+            scheduleReceiptDrain()
+            return
+          }
+        }
+      } finally {
+        receiptDraining = false
+      }
+    }
+    const sendAcceptedReceipt = (chatKey, reg, ids) => {
+      if (chatKey === '') return false
+      const content = pickedLabels(reg, ids).join(', ')
+      if (content === '') return false
+      return queueReceiptText(chatKey, content)
+    }
+    const rememberSeenEvent = (eventMsgId) => {
+      if (eventMsgId === '') return
+      seenEventIds.set(eventMsgId, Date.now())
+      while (seenEventIds.size >= LAST_EVENT_ID_MAX) seenEventIds.delete(seenEventIds.keys().next().value)
+    }
+    const releaseSeenEvent = (eventMsgId) => { if (eventMsgId !== '') seenEventIds.delete(eventMsgId) }
+    const pendingGreyIds = (taskId) => {
+      if (taskId === undefined) return undefined
+      const stored = pendingGreys.get(taskId)
+      if (stored !== undefined) return stored.ids
+      const reg = cardRegistry.get(taskId)
+      return reg?.pendingGrey !== undefined ? reg.pendingGrey : undefined
+    }
+    const rememberPendingGrey = (taskId, ids) => {
+      if (taskId === undefined) return
+      if (pendingGreys.size >= CARD_REGISTRY_MAX && !pendingGreys.has(taskId)) pendingGreys.delete(pendingGreys.keys().next().value)
+      pendingGreys.set(taskId, { ids: [...ids] })
+      const reg = cardRegistry.get(taskId)
+      if (reg !== undefined) { reg.pendingGrey = [...ids]; persistCardRegistry() }
+    }
+    const greyTemplate = (reg, taskId, ids) => {
+      const chosen = new Set(ids)
+      if (reg !== undefined) {
+        return {
+          card_type: 'vote_interaction',
+          ...(taskId !== undefined ? { task_id: taskId } : {}),
+          main_title: { title: reg.title, ...(reg.desc ? { desc: reg.desc } : {}) },
+          card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+          checkbox: {
+            question_key: 'choice',
+            disable: true,
+            mode: reg.mode ?? 0,
+            option_list: reg.optionList.map(o => ({ id: o.id, text: o.text, is_checked: chosen.has(o.id) })),
+          },
+          submit_button: { text: cardStrings.submitted, key: 'submit' },
+        }
+      }
+      return {
+        card_type: 'vote_interaction',
+        ...(taskId !== undefined ? { task_id: taskId } : {}),
+        main_title: { title: cardStrings.submitted },
+        card_action: { type: 1, url: 'https://work.weixin.qq.com' },
+        checkbox: {
+          question_key: 'choice',
+          disable: true,
+          mode: 0,
+          option_list: ids.map(id => ({ id, text: id.slice(id.lastIndexOf(':') + 1), is_checked: true })),
+        },
+        submit_button: { text: cardStrings.submitted, key: 'submit' },
+      }
+    }
+    async function sendGreyUpdate(reqId, eventBody, taskId, reg, ids) {
+      if (reg === undefined) env.log?.warn?.('ds-bot im: wecom card %s has no registry entry, greying out from the event', String(taskId ?? '<none>'))
+      try {
+        await request('aibot_respond_update_msg', {
+          response_type: 'update_template_card',
+          ...(eventBody.chattype === 'single' && eventBody.from?.userid ? { userids: [String(eventBody.from.userid)] } : {}),
+          template_card: greyTemplate(reg, taskId, ids),
+        }, reqId)
+        if (taskId !== undefined) {
+          cardRegistry.delete(taskId)
+          pendingGreys.delete(taskId)
+          persistCardRegistry()
+        }
+        return true
       } catch (error) {
-        if (!stopped) env.log?.warn?.('ds-bot im: wecom accepted-card receipt failed: %s', error?.message ?? error)
+        env.log?.warn?.('ds-bot im: wecom grey-out for card %s failed: %s', String(taskId ?? '<none>'), error?.message ?? error)
+        return false
       }
     }
     const onEvent = async (headers, body, session = {}) => {
@@ -524,12 +694,29 @@ export default {
       if (!isCardEvent) return
       const card = evt.template_card_event ?? evt
       const eventMsgId = String(body.msgid ?? '')
-      if (eventMsgId !== '') {
-        if (seenEventIds.has(eventMsgId)) return
-        seenEventIds.set(eventMsgId, Date.now())
-        while (seenEventIds.size >= LAST_EVENT_ID_MAX) seenEventIds.delete(seenEventIds.keys().next().value)
-      }
+      if (eventMsgId !== '' && seenEventIds.has(eventMsgId)) return
       const key = chatKeyOf(body, card)
+      const taskId = card.task_id ?? evt.task_id
+      const reqIdUsable = () => headers?.req_id !== undefined && headers?.req_id !== null
+        && isCurrentSession() && Date.now() - receivedAt <= CARD_UPDATE_WINDOW_MS
+      // A previous accepted answer could not confirm its grey-out (socket down,
+      // gateway refusal). Retry it now, before re-running the core action, using
+      // this event's fresh callback req_id; the answer itself is already accepted.
+      if (taskId !== undefined) {
+        const pendingIds = pendingGreyIds(taskId)
+        if (pendingIds !== undefined) {
+          if (reqIdUsable()) {
+            const reg = cardRegistry.get(taskId)
+            const greyed = await sendGreyUpdate(headers.req_id, body, taskId, reg, pendingIds)
+            if (greyed) {
+              rememberSeenEvent(eventMsgId)
+              return
+            }
+          }
+          releaseSeenEvent(eventMsgId)
+          return
+        }
+      }
       // Checkbox votes answer with selected_items, whose option ids are this
       // adapter's button data payloads; button taps answer with event_key.
       // selected_items wins over event_key: the submit button's key ("submit")
@@ -544,108 +731,65 @@ export default {
         actionData = ids.length === 1 ? String(ids[0]) : `${prefix}:${ids.map(id => id.slice(id.lastIndexOf(':') + 1)).join(',')}`
       }
       // A submit with nothing selected has no answer for the core to accept:
-      // tell the user right away on the event's own passive channel instead of
-      // forwarding a bare 'submit' the core would silently drop.
+      // tell the user right away instead of forwarding a bare 'submit'.
       const eventKey = String(card.event_key ?? card.key ?? '')
       if (ids.length === 0 && eventKey === 'submit') {
-        if (headers?.req_id !== undefined) {
-          sendFrame({
-            cmd: 'aibot_respond_msg',
-            headers: { req_id: headers.req_id },
-            body: { msgtype: 'markdown', markdown: { content: EMPTY_PICK_HINT } },
-          })
+        rememberSeenEvent(eventMsgId)
+        let hinted = false
+        if (reqIdUsable()) {
+          try {
+            await request('aibot_respond_msg', { msgtype: 'markdown', markdown: { content: cardStrings.emptyPickHint } }, headers.req_id)
+            hinted = true
+          } catch (error) {
+            env.log?.warn?.('ds-bot im: wecom empty-pick hint via passive reply failed: %s', error?.message ?? error)
+          }
+        }
+        if (!hinted) hinted = queueReceiptText(key, cardStrings.emptyPickHint)
+        if (!hinted) {
+          env.log?.warn?.('ds-bot im: wecom empty-pick hint was not sent and no channel was available')
+          releaseSeenEvent(eventMsgId)
         }
         return
       }
       if (actionData === '') actionData = eventKey
       // The core owns authorization and state: let it accept or reject the
-      // action BEFORE the card is touched. Greying out unconditionally let an
-      // unpaired group member disable the card for everyone (the update frame
-      // carries no userids in groups) and locked in a stranger's pick even
-      // when the core then rejected the action. The core's answer path is
-      // in-memory work, well inside WeCom's 5-second update window.
-      const accepted = await handlers.onAction({
-        chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
-        sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
-        data: actionData,
-        messageId: eventMsgId,
-      }) === true
-      if (!accepted || ids.length === 0) return
-      const greyTaskId = card.task_id ?? evt.task_id
-      const reg = greyTaskId !== undefined ? cardRegistry.get(greyTaskId) : undefined
-      const selSet = new Set(ids)
-      if (headers?.req_id === undefined || !isCurrentSession() || Date.now() - receivedAt > CARD_UPDATE_WINDOW_MS) {
-        // The event's req_id belongs to an old socket session or its 5s update
-        // window is gone; never send it over a new connection. The answer is
-        // already accepted, so tell the chat with an active receipt message.
-        await sendAcceptedReceipt(key, reg, ids)
+      // action BEFORE the card is touched. In-flight msgid dedupe lasts only
+      // until acceptance; a temporary failure or rejection releases it so a
+      // gateway replay is processed again instead of being swallowed.
+      rememberSeenEvent(eventMsgId)
+      let accepted = false
+      try {
+        accepted = await handlers.onAction({
+          chat: { key, kind: body.chattype === 'single' ? 'direct' : 'group', title: '' },
+          sender: { id: String(body.from?.userid ?? card.userid ?? ''), name: '' },
+          data: actionData,
+          messageId: eventMsgId,
+        }) === true
+      } catch (error) {
+        releaseSeenEvent(eventMsgId)
+        throw error
+      }
+      if (!accepted) {
+        releaseSeenEvent(eventMsgId)
         return
       }
-      if (reg === undefined) {
-        // The registry entry is gone (restart, the 30-minute budget, an unknown
-        // task_id): the core accepted the action, so grey the card out with
-        // what the event itself carries — the picks stay visible, everything
-        // else unticked — instead of leaving an answered card clickable. The
-        // option texts are best-effort reconstructions from the payload ids.
-        env.log?.warn?.('ds-bot im: wecom card %s has no registry entry, greying out from the event', String(greyTaskId ?? '<none>'))
-        sendFrame({
-          cmd: 'aibot_respond_update_msg',
-          headers: { req_id: headers.req_id },
-          body: {
-            response_type: 'update_template_card',
-            ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
-            template_card: {
-              card_type: 'vote_interaction',
-              ...(greyTaskId !== undefined ? { task_id: greyTaskId } : {}),
-              main_title: { title: reg === undefined ? '已提交' : reg.title },
-              card_action: { type: 1, url: 'https://work.weixin.qq.com' },
-              checkbox: {
-                question_key: 'choice',
-                disable: true,
-                mode: 0,
-                option_list: ids.map(id => ({ id, text: id.slice(id.lastIndexOf(':') + 1), is_checked: true })),
-              },
-              submit_button: { text: '已提交', key: 'submit' },
-            },
-          },
-        })
-        if (greyTaskId !== undefined) cardRegistry.delete(greyTaskId)
+      if (ids.length === 0) return
+      const reg = taskId !== undefined ? cardRegistry.get(taskId) : undefined
+      // Grey out only after the gateway acknowledges the update frame; keep the
+      // registry entry (and the selected ids) for a retry when it does not.
+      if (!reqIdUsable()) {
+        rememberPendingGrey(taskId, ids)
+        sendAcceptedReceipt(key, reg, ids)
+        releaseSeenEvent(eventMsgId)
         return
       }
-      // Accepted: grey the card out — update_template_card rides the event
-      // frame's req_id and must land inside WeCom's 5-second window, with the
-      // pick kept visible on the answered card.
-      const greyed = sendFrame({
-        cmd: 'aibot_respond_update_msg',
-        headers: { req_id: headers.req_id },
-        body: {
-          response_type: 'update_template_card',
-          ...(body.chattype === 'single' && body.from?.userid ? { userids: [String(body.from.userid)] } : {}),
-          template_card: {
-            card_type: 'vote_interaction',
-            task_id: greyTaskId,
-            main_title: { title: reg.title, ...(reg.desc ? { desc: reg.desc } : {}) },
-            card_action: { type: 1, url: 'https://work.weixin.qq.com' },
-            checkbox: {
-              question_key: 'choice',
-              disable: true,
-              mode: reg.mode ?? 0,
-              option_list: reg.optionList.map(o => ({ id: o.id, text: o.text, is_checked: selSet.has(o.id) })),
-            },
-            submit_button: { text: '已提交', key: 'submit' },
-          },
-        },
-      })
-      // Dropping the entry before the frame left would waste the replay: if
-      // the grey-out never reached the wire, a later replay of this event can
-      // still grey the card out through the surviving registry entry.
-      if (greyed) cardRegistry.delete(greyTaskId)
-      else {
-        env.log?.warn?.('ds-bot im: wecom grey-out for card %s did not leave the socket, keeping the registry entry', String(greyTaskId))
-        await sendAcceptedReceipt(key, reg, ids)
+      const greyed = await sendGreyUpdate(headers.req_id, body, taskId, reg, ids)
+      if (!greyed) {
+        rememberPendingGrey(taskId, ids)
+        sendAcceptedReceipt(key, reg, ids)
+        releaseSeenEvent(eventMsgId)
       }
     }
-
     const open = async () => {
       if (stopped || fatalAuth) return
       const gen = ++generation
@@ -757,6 +901,10 @@ export default {
             // back and none is judged before the session exists.
             startHeartbeat(gen, next)
             handlers.onStatus({ state: 'ready', account: { id: botId, name: botId } })
+            // Flush accepted-card receipts/hints queued while the socket was down.
+            clearTimeout(receiptRetryTimer)
+            receiptRetryTimer = undefined
+            void drainAcceptedReceipts()
           }
           return
         }
@@ -798,7 +946,6 @@ export default {
             terminateSocket(next, 4000, 'disconnected_event')
             return
           }
-          const key = chatKeyOf(body, body.event?.template_card_event ?? body.template_card_event ?? {})
           // Card actions are time-sensitive (5s update window) and must not
           // wait behind media downloads/uploads in the per-chat inbound queue.
           const session = {
@@ -946,7 +1093,17 @@ export default {
             } else if (cardMeta?.kind === 'approval') {
               cardTitle = Array.from(String(cardMeta.title ?? '')).slice(0, 26).join('')
               const shortPath = typeof cardMeta.shortPath === 'string' ? cardMeta.shortPath : ''
-              const reason = String(cardMeta.reason ?? '').replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '').trim()
+              const detailCode = String(cardMeta.detailCode ?? '').trim()
+              const detailCodeField = String(cardMeta.detailCodeField ?? '')
+              // A shortened path (detailCodeField file_path/path, or legacy pure
+              // path) is still represented by its tail in desc; commands, queries
+              // and URLs must appear verbatim or force the full detail message.
+              const codePath = detailCodeField === 'file_path' || detailCodeField === 'path'
+                || (detailCodeField === '' && detailCode !== '' && !/\s/.test(detailCode)
+                  && !/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(detailCode) && !/[$`{}()[\];|&<>*?!"']/.test(detailCode)
+                  && /[\\/]/.test(detailCode))
+              const codeCovered = detailCode === '' || detailCode === shortPath || (codePath && shortPath !== '')
+              const reason = stripEscalationReasonPrefix(cardMeta.reason)
               const facts = [shortPath, String(cardMeta.tool ?? '').trim(), reason].filter(part => part !== '').join(' ｜ ')
               if (Array.from(facts).length > CARD_DESC_MAX) {
                 cardDesc = Array.from(facts).slice(0, CARD_DESC_MAX - 1).join('') + '…'
@@ -957,27 +1114,34 @@ export default {
                 text: byteTruncate(String(b.label ?? ''), CARD_OPTION_BYTES),
               }))
               cardMode = buttons.multiSelect === true ? 1 : 0
-              needDetail = descTruncated || Array.from(chunk).length > 120
+              // The compact desc may omit part of detail.code (a shortened path, a
+              // command cut by the budget). When it does not show detail.code
+              // verbatim (and it isn't a safely shortened path), send the full plain
+              // detail before the card.
+              needDetail = descTruncated || !codeCovered || Array.from(chunk).length > 120
             } else {
               // Manual/legacy messages without structured metadata: keep the
               // previous parsing fallback, without deleting literal * # > | `
-              // characters from business text.
+              // characters from business text. Work on code points throughout so
+              // emoji never split a surrogate pair or trip a UTF‑16 length check.
               const plain = chunk.replace(/\s+/g, ' ').trim()
-              cardTitle = Array.from(plain).slice(0, 26).join('')
+              const plainChars = Array.from(plain)
+              let titleChars = plainChars.slice(0, 26)
               const cutAt = Math.max(
-                cardTitle.lastIndexOf('。'),
-                cardTitle.lastIndexOf('，'),
-                cardTitle.lastIndexOf('—'),
-                cardTitle.lastIndexOf(' '),
+                titleChars.lastIndexOf('。'),
+                titleChars.lastIndexOf('，'),
+                titleChars.lastIndexOf('—'),
+                titleChars.lastIndexOf(' '),
               )
-              if (cutAt > 10) cardTitle = cardTitle.slice(0, cutAt + 1).trim()
-              const headAt = plain.search(/[:：]/)
-              if (headAt > 0 && headAt <= 14) cardTitle = plain.slice(0, headAt).trim()
+              if (cutAt > 10) titleChars = titleChars.slice(0, cutAt + 1)
+              const headAt = plainChars.findIndex(ch => ch === ':' || ch === '：')
+              if (headAt > 0 && headAt <= 14) titleChars = plainChars.slice(0, headAt)
+              cardTitle = titleChars.join('').trim()
               if (isApproval) {
                 // Keep the previous compact approval summary for unannotated
                 // messages; structured approval cards use the branch above.
-                const packed = plain.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 0)
-                  .replace(/escalate sandbox to [^:：]+[:：]\s*/gi, '')
+                const packed = plainChars.slice(headAt > 0 && headAt <= 14 ? headAt + 1 : 0).join('')
+                  .replace(/Allow this operation with danger-full-access permissions:\s*|escalate sandbox to danger-full-access:\s*/gi, '')
                 const shortPath = typeof buttons.approvalPath === 'string' && buttons.approvalPath !== '' ? buttons.approvalPath : ''
                 cardDesc = [shortPath, ...packed.split(/\s+—\s+/).filter(Boolean)].filter(Boolean).join(' ｜ ')
                 if (Array.from(cardDesc).length > CARD_DESC_MAX) {
@@ -986,9 +1150,10 @@ export default {
                 }
               } else {
                 const qLine = (chunk.split('\n').find(line => line.trim() !== '') ?? '').trim()
-                const qAt = qLine.search(/[:：]/)
+                const qChars = Array.from(qLine)
+                const qAt = qChars.findIndex(ch => ch === ':' || ch === '：')
                 if (qAt > 0) {
-                  cardDesc = qLine.slice(qAt + 1).trim()
+                  cardDesc = qChars.slice(qAt + 1).join('').trim()
                   if (Array.from(cardDesc).length > CARD_DESC_MAX) {
                     cardDesc = Array.from(cardDesc).slice(0, CARD_DESC_MAX - 1).join('') + '…'
                     descTruncated = true
@@ -999,13 +1164,14 @@ export default {
                 id: byteTruncate(String(b.data ?? ''), CARD_OPTION_BYTES),
                 text: byteTruncate(String(b.label ?? ''), CARD_OPTION_BYTES),
               }))
+              const plainLength = plainChars.length
               needDetail = !isApproval
-                ? (buttons.some(b => String(b.label ?? '').length > CARD_DETAIL_OPTION_CHARS)
+                ? (buttons.some(b => Array.from(String(b.label ?? '')).length > CARD_DETAIL_OPTION_CHARS)
                   || Array.from(cardDesc).length > CARD_DETAIL_DESC_CHARS
                   || buttons.length > 20
                   || descTruncated
-                  || chunk.split('\n').some(line => line.trim().length > CARD_DETAIL_LINE_CHARS))
-                : (descTruncated || plain.length > 120)
+                  || chunk.split('\n').some(line => Array.from(line.trim()).length > CARD_DETAIL_LINE_CHARS))
+                : (descTruncated || plainLength > 120)
             }
             if (needDetail) {
               // The full text is required before an interactive card can be
@@ -1013,9 +1179,17 @@ export default {
               // deliver a truncated card alone.
               await request('aibot_send_msg', { msgtype: 'markdown', markdown: { content: chunk }, chatid: chat.key })
             }
+            // A retry of the same message keeps one stable task_id, replacing its
+            // registry entry instead of registering a fresh duplicate each attempt.
+            const cardMessage = message !== null && typeof message === 'object' ? message : undefined
+            let taskId = cardMessage !== undefined ? cardTaskIds.get(cardMessage) : undefined
+            if (taskId === undefined) {
+              taskId = `dsbot_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+              if (cardMessage !== undefined) cardTaskIds.set(cardMessage, taskId)
+            }
             body.template_card = {
               card_type: 'vote_interaction',
-              task_id: `dsbot_q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+              task_id: taskId,
               main_title: { title: cardTitle, ...(cardDesc ? { desc: cardDesc } : {}) },
               card_action: { type: 1, url: 'https://work.weixin.qq.com' },
               checkbox: {
@@ -1023,19 +1197,24 @@ export default {
                 mode: cardMode,
                 option_list: optionList,
               },
-              submit_button: { text: '提交', key: 'submit' },
+              submit_button: { text: cardStrings.submit, key: 'submit' },
             }
             // Registered so the submit event can grey this card out with the
-            // pick highlighted; the entry dies with the question's own budget.
-            while (cardRegistry.size >= CARD_REGISTRY_MAX) cardRegistry.delete(cardRegistry.keys().next().value)
-            cardRegistry.set(body.template_card.task_id, {
+            // pick highlighted; entries live until greyed (bounded LRU) and are
+            // mirrored to the connection runtime so a restart can rebuild the card.
+            if (!cardRegistry.has(taskId) && cardRegistry.size >= CARD_REGISTRY_MAX) {
+              const oldest = cardRegistry.keys().next().value
+              cardRegistry.delete(oldest)
+              pendingGreys.delete(oldest)
+            }
+            cardRegistry.set(taskId, {
               title: cardTitle,
               desc: cardDesc,
               mode: cardMode,
               optionList,
             })
-            const regTimer = setTimeout(() => cardRegistry.delete(body.template_card.task_id), 30 * 60_000)
-            regTimer.unref?.()
+            pendingGreys.delete(taskId)
+            persistCardRegistry()
           }
           // One callback req_id answers the whole turn: the protocol streams a
           // reply across several frames on the same req_id, so the id is reused
@@ -1060,9 +1239,15 @@ export default {
         subscribeTimer = undefined
         clearSessionReqIds()
         // Pending grey-outs die with the connection: their update frames could
-        // not land after the socket went away anyway.
+        // not land after the socket went away anyway. The persisted registry
+        // snapshot is kept so the next connection can rebuild the original card.
         cardRegistry.clear()
+        pendingGreys.clear()
         seenEventIds.clear()
+        clearTimeout(receiptRetryTimer)
+        receiptRetryTimer = undefined
+        if (receiptQueue.length > 0) env.log?.warn?.('ds-bot im: wecom stopped with %d pending accepted-card receipt(s)', receiptQueue.length)
+        receiptQueue.length = 0
         // An interrupted send is indistinguishable from a socket close: its frame
         // may or may not have left. The rejection stays retryable — without the
         // stopped marker the core hands it to the replacement runner on a

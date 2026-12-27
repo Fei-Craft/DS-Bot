@@ -23,7 +23,23 @@ test('a command line is kept whole, never cut to its last two segments', () => {
 test('a JSON body contributes its file_path under the same rules', () => {
   assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/data/prod/config.yaml","content":"…"}' } }), 'prod/config.yaml')
   assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/home/u/my docs/notes.txt"}' } }), '/home/u/my docs/notes.txt')
-  assert.equal(approvalDetailPath({ detail: { code: '{"content":"no path here"}' } }), '')
+  // A JSON object without file_path falls back to the original text (never '')
+  // and continues through the normal rules (whitespace keeps it whole).
+  assert.equal(approvalDetailPath({ detail: { code: '{"content":"no path here"}' } }), '{"content":"no path here"}')
+})
+
+test('a brace command that is not JSON falls back to the original value and stays whole', () => {
+  assert.equal(approvalDetailPath({ detail: { code: '{ rm -rf /data/prod; }' } }), '{ rm -rf /data/prod; }')
+  assert.equal(approvalDetailPath({ detail: { code: '{ rm -rf /data/prod; }', codeField: 'command' } }), '{ rm -rf /data/prod; }')
+})
+
+test('commands and queries keep their whole value when the source field is known', () => {
+  assert.equal(approvalDetailPath({ detail: { code: 'rm${IFS}/etc/passwd', codeField: 'command' } }), 'rm${IFS}/etc/passwd')
+  assert.equal(approvalDetailPath({ detail: { code: 'rm${IFS}/etc/passwd' } }), 'rm${IFS}/etc/passwd')
+  assert.equal(approvalDetailPath({ detail: { code: 'owner/repo/path', codeField: 'query' } }), 'owner/repo/path')
+  assert.equal(approvalDetailPath({ detail: { code: 'https://example.com/a/b', codeField: 'url' } }), 'https://example.com/a/b')
+  assert.equal(approvalDetailPath({ detail: { code: '/data/prod/config.yaml', codeField: 'file_path' } }), 'prod/config.yaml')
+  assert.equal(approvalDetailPath({ detail: { code: '/data/prod/config.yaml', codeField: 'path' } }), 'prod/config.yaml')
 })
 
 // Absent or unusable input stays quiet.
@@ -36,7 +52,8 @@ test('absent input returns an empty string', () => {
 test('JSON file_path is decoded as JSON (unicode escapes and escaped quotes)', () => {
   assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/data/\\u4ea7/cfg.yaml"}' } }), '产/cfg.yaml')
   assert.equal(approvalDetailPath({ detail: { code: JSON.stringify({ file_path: '/data/x"y/z.sh' }) } }), 'x"y/z.sh')
-  assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/data/prod/cfg.yaml"' } }), '')
+  // Malformed JSON keeps the original text rather than hiding it as ''.
+  assert.equal(approvalDetailPath({ detail: { code: '{"file_path":"/data/prod/cfg.yaml"' } }), '{"file_path":"/data/prod/cfg.yaml"')
 })
 
 test('forward-slash drive and relative paths shorten while URLs and commands stay whole', () => {

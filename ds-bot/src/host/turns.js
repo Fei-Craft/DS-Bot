@@ -3485,8 +3485,15 @@ export function install(rt) {
     const first = keys => keys.map(key => args?.[key]).find(value => typeof value === 'string' && value.trim() !== '')
     const redact = rt.groupVaultMask?.(ownerSessionId) ?? (value => value)
     const text = redact(first(['description', 'justification']))
-    const code = redact(first(['command', 'cmd', 'file_path', 'path', 'url', 'query']))
-    return { ...(text ? { text: text.trim().slice(0, 300) } : {}), ...(code ? { code: code.trim().slice(0, 400) } : {}) }
+    // Record which argument matched so card shorteners only path-shorten file_path/
+    // path values and keep command/cmd/query/url values whole.
+    const codeField = ['command', 'cmd', 'file_path', 'path', 'url', 'query']
+      .find(key => typeof args?.[key] === 'string' && args[key].trim() !== '')
+    const code = codeField === undefined ? '' : redact(args[codeField])
+    return {
+      ...(text ? { text: text.trim().slice(0, 300) } : {}),
+      ...(code ? { code: code.trim().slice(0, 400), codeField } : {}),
+    }
   }
 
   const placeOf = (id) => {

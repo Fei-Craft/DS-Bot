@@ -1,7 +1,6 @@
 import { language, t } from './i18n.js'
 import { toTraditional } from './locales/zh-tw.js'
-
-const ESCALATION_PREFIX = /^(?:Allow this operation with danger-full-access permissions:|escalate sandbox to danger-full-access:)\s*/i
+import { stripEscalationReasonPrefix } from '../shared/approval-reason.js'
 
 /**
  * Resolves the localized approval reason from `entry.displayReason` if present,
@@ -29,7 +28,7 @@ export function resolveApprovalReason(entry, lang = language()) {
  */
 export function cleanApprovalReason(entry, duplicateText = '', lang = language()) {
   const raw = resolveApprovalReason(entry, lang)
-  const clean = raw.replace(ESCALATION_PREFIX, '').trim()
+  const clean = stripEscalationReasonPrefix(raw)
   if (!clean) return ''
   return clean === String(duplicateText ?? '').trim() ? '' : clean
 }

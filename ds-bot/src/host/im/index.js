@@ -179,6 +179,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ Background helper declined the task.',
         helperErrorGeneric: `⚠️ Background helper failed (${values.detail}).`,
         stale: 'This card was already answered.',
+        submit: 'Submit',
+        submitted: 'Submitted',
+        emptyPickHint: 'Select at least one option before submitting.',
+        invalidPick: 'That selection is not valid for this card.',
         noFile: 'This file cannot be sent here; send it on the computer.',
         greeting: `Hello, I am ${values.name}.`,
         question: `${values.bot} asks: `,
@@ -254,6 +258,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ 后台助手拒绝了该任务。',
         helperErrorGeneric: `⚠️ 后台助手执行失败（${values.detail}）。`,
         stale: '这张卡已经答过了。',
+        submit: '提交',
+        submitted: '已提交',
+        emptyPickHint: '未选择任何选项，请先勾选后再提交',
+        invalidPick: '该选择对此卡片无效。',
         noFile: '这个文件发不过去，请在电脑上发。',
         greeting: `你好，我是 ${values.name}。`,
         question: `${values.bot} 问你：`,
@@ -329,6 +337,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ 背景助手拒絕了該任務。',
         helperErrorGeneric: `⚠️ 背景助手執行失敗（${values.detail}）。`,
         stale: '這張卡已經答過了。',
+        submit: '提交',
+        submitted: '已提交',
+        emptyPickHint: '未選擇任何選項，請先勾選後再提交',
+        invalidPick: '該選擇對此卡片無效。',
         noFile: '這個檔案傳不過去，請在電腦上傳。',
         greeting: `你好，我是 ${values.name}。`,
         question: `${values.bot} 問你：`,
@@ -404,6 +416,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ バックグラウンドヘルパーがタスクを辞退しました。',
         helperErrorGeneric: `⚠️ バックグラウンドヘルパーが失敗しました（${values.detail}）。`,
         stale: 'このカードは回答済みです。',
+        submit: '送信',
+        submitted: '送信済み',
+        emptyPickHint: '選択肢を1つ以上選んでから送信してください。',
+        invalidPick: 'このカードには無効な選択です。',
         noFile: 'このファイルはここでは送信できません。PC から送信してください。',
         greeting: `こんにちは、${values.name} です。`,
         question: `${values.bot} からの質問：`,
@@ -479,6 +495,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ 백그라운드 도우미가 작업을 거절했습니다.',
         helperErrorGeneric: `⚠️ 백그라운드 도우미 실행 실패 (${values.detail}).`,
         stale: '이미 응답한 카드입니다.',
+        submit: '제출',
+        submitted: '제출됨',
+        emptyPickHint: '제출하기 전에 하나 이상의 항목을 선택하세요.',
+        invalidPick: '이 카드에 유효하지 않은 선택입니다.',
         noFile: '이 파일은 여기서 보낼 수 없습니다. 컴퓨터에서 보내 주세요.',
         greeting: `안녕하세요, ${values.name}입니다.`,
         question: `${values.bot}의 질문: `,
@@ -554,6 +574,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ El asistente en segundo plano rechazó la tarea.',
         helperErrorGeneric: `⚠️ Falló el asistente en segundo plano (${values.detail}).`,
         stale: 'Esta tarjeta ya fue respondida.',
+        submit: 'Enviar',
+        submitted: 'Enviado',
+        emptyPickHint: 'Selecciona al menos una opción antes de enviar.',
+        invalidPick: 'Esa selección no es válida para esta tarjeta.',
         noFile: 'Este archivo no se puede enviar por aquí; envíalo desde el ordenador.',
         greeting: `Hola, soy ${values.name}.`,
         question: `${values.bot} pregunta: `,
@@ -629,6 +653,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ L’assistant en arrière-plan a refusé la tâche.',
         helperErrorGeneric: `⚠️ Échec de l’assistant en arrière-plan (${values.detail}).`,
         stale: 'Cette carte a déjà reçu une réponse.',
+        submit: 'Envoyer',
+        submitted: 'Envoyé',
+        emptyPickHint: 'Sélectionnez au moins une option avant d\'envoyer.',
+        invalidPick: 'Cette sélection n\'est pas valide pour cette carte.',
         noFile: 'Ce fichier ne peut pas être envoyé ici ; envoyez-le depuis l’ordinateur.',
         greeting: `Bonjour, je suis ${values.name}.`,
         question: `${values.bot} demande : `,
@@ -704,6 +732,10 @@ export function install(rt) {
         helperErrorRefusal: '⚠️ Hintergrund-Helfer hat die Aufgabe abgelehnt.',
         helperErrorGeneric: `⚠️ Hintergrund-Helfer fehlgeschlagen (${values.detail}).`,
         stale: 'Diese Karte wurde bereits beantwortet.',
+        submit: 'Senden',
+        submitted: 'Gesendet',
+        emptyPickHint: 'Wählen Sie mindestens eine Option aus, bevor Sie senden.',
+        invalidPick: 'Diese Auswahl ist für diese Karte ungültig.',
         noFile: 'Diese Datei kann hier nicht gesendet werden; sende sie am Computer.',
         greeting: `Hallo, ich bin ${values.name}.`,
         question: `${values.bot} fragt: `,
@@ -3231,9 +3263,20 @@ export function install(rt) {
   // was not an answer to this card at all.
   const answerQuestionCard = async (conn, chat, cardKey, labels, senderId, actionId, accountPin, proofRef, expectedEpoch = runtimeEpoch, expectedRunner) => {
     assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-    const held = openCard(conn, chat.key, cardKey)
+    let held = openCard(conn, chat.key, cardKey)
     if (held === undefined) return false
-    const found = questionById(held.cardKey.slice(2))
+    let found = questionById(held.cardKey.slice(2))
+    // A concurrent answer may be mid-flush: wait for its gate and re-read both
+    // the open card and the question before treating a missing question as stale.
+    while (found === undefined) {
+      const gate = rt.questionAnswerGateFor?.(held.cardKey.slice(2))
+      if (gate === undefined) break
+      await gate
+      assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
+      held = openCard(conn, chat.key, cardKey)
+      if (held === undefined) return false
+      found = questionById(held.cardKey.slice(2))
+    }
     if (found === undefined) {
       // The question already left the state. For a redelivered button action
       // this can mean its own answer landed but the runtime file lost the
@@ -3285,8 +3328,11 @@ export function install(rt) {
     } catch (error) {
       if (error?.durable !== false && error?.staleRunner !== true) requests.delete(requestId)
       if (error?.code === 'bot/stale') {
-        assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
-        await settleCard(conn.id, held.cardKey, text('answered'), expectedEpoch, conn, expectedRunner)
+        // The question was answered/withdrawn elsewhere. Do not write the
+        // card ledger as answered from this losing attempt: only a durable
+        // confirmation may settle the card (the answer itself would have been
+        // confirmed above). Send the stale note and leave settlement to the
+        // normal confirmed path / settleGone.
         assertInboundWriteLease(conn.id, expectedEpoch, conn, expectedRunner)
         await sendCardReply(conn, chat, text('stale'))
         await settledEdits(conn)
@@ -3735,7 +3781,18 @@ export function install(rt) {
         // source, an out-of-range pick, several picks on a single choice — is a
         // normal message for the Bot, never swallowed and never 'stale'.
         if (held !== undefined && held.cardKey.startsWith('q:')) {
-          const found = questionById(held.cardKey.slice(2))
+          const questionId = held.cardKey.slice(2)
+          let found = questionById(questionId)
+          if (found === undefined) {
+            // The first answer might be mid-flush (question temporarily removed,
+            // restored on failure): wait for its gate, then re-read the card/question.
+            const gate = rt.questionAnswerGateFor?.(questionId)
+            if (gate !== undefined) {
+              await gate
+              assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+              if (openCard(conn, msg.chat.key, held.cardKey, { requireDelivered: true }) !== undefined) found = questionById(questionId)
+            }
+          }
           if (found !== undefined) {
             const options = found.question.options ?? []
             const inRange = picked.length > 0 && (found.question.multiSelect === true || picked.length === 1)
@@ -4007,7 +4064,17 @@ export function install(rt) {
     const cardKey = data.slice(0, cut)
     const choice = data.slice(cut + 1)
     if (data.startsWith('q:') && cut > 2) {
-      const found = questionById(cardKey.slice(2))
+      let found = questionById(cardKey.slice(2))
+      // A prior answer may be mid-flush (question temporarily removed and then
+      // restored on failure): wait for its gate then re-read the open question.
+      if (found === undefined) {
+        const gate = rt.questionAnswerGateFor?.(cardKey.slice(2))
+        if (gate !== undefined) {
+          await gate
+          assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
+          found = questionById(cardKey.slice(2))
+        }
+      }
       // choice is one option index, or comma-separated indices for a
       // multi-select vote pick (the WeCom checkbox card composes them). Every
       // part must be a safe in-range index; any malformed part rejects the
@@ -4024,32 +4091,44 @@ export function install(rt) {
         && (found?.question.multiSelect === true || uniqueIndices.length === 1)
       const labels = validPick ? uniqueIndices.map(index => options[index]?.label).filter(l => l !== undefined) : []
       if (labels.length === 0) {
-        // The question (or this button index) is gone. Never dismiss a
-        // deterministic action as stale before its own receipt was checked:
-        // the question can be gone because this very action answered it, and
-        // an answer that was never durably confirmed must keep the cursor
-        // back instead of being acked as consumed.
-        const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
-        assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
-        if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
+        if (found === undefined) {
+          // The question (or this button index) is gone. Never dismiss a
+          // deterministic action as stale before its own receipt was checked:
+          // the question can be gone because this very action answered it, and
+          // an answer that was never durably confirmed must keep the cursor
+          // back instead of being acked as consumed.
+          const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
+          assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
+          if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
+          return false
+        }
+        // The question is still open: this is an invalid selection (out-of-range,
+        // malformed or a multi-index pick on a single-select question), not a
+        // settled card. Tell the user the pick was invalid instead of the stale
+        // "already answered" text.
+        await sendCardReply(conn, chat, text('invalidPick'))
         return false
       }
-      const answered = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
-      if (answered === false) {
+      let accepted = await answerQuestionCard(conn, chat, cardKey, labels, action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
+      if (accepted === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
+        accepted = consumed === 'answered' ? 'answered' : false
       }
-      return answered !== false && answered !== 'stale'
+      return accepted === 'answered'
     }
     if (data.startsWith('v:') && cut > 2) {
-      const answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
+      let answered = /^\d+$/.test(choice) && await answerViewCard(conn, chat, cardKey, Number(choice), action.sender.id, actionId, accountPin, undefined, actionEpoch, actionRunner)
       if (answered === false) {
         const consumed = await consumedCardAction(conn, chat, cardKey, actionId, accountPin, undefined, actionEpoch, actionRunner)
         assertInboundWriteLease(conn.id, actionEpoch, conn, actionRunner)
         if (consumed !== 'answered') await sendCardReply(conn, chat, text('stale'))
+        answered = consumed === 'answered' ? 'answered' : false
       }
-      return false
+      // Report the real acceptance (including a receipt-confirmed repeat) so
+      // platforms that grey cards out on `true` (WeCom) do so for view cards too.
+      return answered === 'answered'
     }
     if (data.startsWith('a:') && cut > 2) {
       if (choice === 'allow' || choice === 'reject') {
@@ -4123,6 +4202,7 @@ export function install(rt) {
         reason: String(entry?.reason ?? ''),
         detailText: String(entry?.detail?.text ?? ''),
         detailCode: String(entry?.detail?.code ?? ''),
+        detailCodeField: String(entry?.detail?.codeField ?? ''),
       }
       return buttons
     },
@@ -4423,6 +4503,10 @@ export function install(rt) {
       let touched = false
       let needsEdit = false
       const openIds = new Set(Object.values(state.questions ?? {}).map(question => `q:${question.id}`))
+      // A question briefly absent from state while its answer is being persisted
+      // (answerQuestion deletes it before flushing and restores it on failure) is
+      // still open: do not mark its IM cards answered or prune them mid-flight.
+      for (const questionId of rt.inFlightQuestionIds?.() ?? []) openIds.add(`q:${questionId}`)
       const openSecret = new Set(Object.values(state.secretRequests ?? {}).flat().filter(entry => entry.status === 'pending').map(entry => `s:${entry.id}`))
       const openViews = new Set(Object.values(state.views ?? {}).map(view => `v:${view.id}`))
       const openApprovals = (rt.approvalsView?.() ?? []).map(entry => ({ entry, localOnly: isLocalOnlyApprovalEntry(entry) }))
@@ -4875,6 +4959,12 @@ export function install(rt) {
             runner.accountId = next.account.id
           }
           pinOnStatus(next)
+        },
+        // User-visible card chrome follows the active IM language (English default).
+        strings: {
+          submit: text('submit'),
+          submitted: text('submitted'),
+          emptyPickHint: text('emptyPickHint'),
         },
       })
       // A stop() or disable/swap during connect took the slot or eligibility back:

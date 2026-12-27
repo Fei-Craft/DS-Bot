@@ -910,6 +910,8 @@ export interface HostRuntime {
   inData: any
   /** @owner src/host/agents.js */
   indexAgents: any
+  /** @owner src/host/channel.js */
+  inFlightQuestionIds: any
   /** @owner src/host/initiative.js */
   initiativeSpent: any
   /** @owner src/host/initiative.js */
@@ -1468,6 +1470,8 @@ export interface HostRuntime {
   purgeRemovedRoomTombstones: any
   /** @owner src/host/dsh-adapter.js */
   queryDeliveryStatus: any
+  /** @owner src/host/channel.js */
+  questionAnswerGateFor: any
   /** @owner src/host/im/index.js */
   questionImWithheld: any
   /** @owner src/host/store.js */

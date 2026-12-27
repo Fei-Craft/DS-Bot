@@ -945,6 +945,10 @@ test('question card: malformed comma picks reject atomically and numeric duplica
     await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: bad, messageId: 1 })
     assert.ok(s.rt.state.questions.a !== undefined, `${bad} must not answer the question`)
   }
+  // A still-open question with an invalid pick gets the invalid-selection hint,
+  // never the contradictory "already answered" stale text.
+  assert.ok(s.fake.sent.some(job => String(job.text ?? '').includes('That selection is not valid for this card.')), 'invalid pick hint is sent')
+  assert.equal(s.fake.sent.some(job => String(job.text ?? '').includes('This card was already answered.')), false, 'stale text is not sent while the question is still open')
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0,00', messageId: 1 })
   assert.ok(s.rt.state.questions.a === undefined, 'duplicate numeric indices collapse to one answer')
   let payload = JSON.parse(String(s.agentOf('a')?.lastFollowup?.content?.[0]?.text ?? ''))
@@ -955,10 +959,58 @@ test('question card: malformed comma picks reject atomically and numeric duplica
   await s.rt.imWhenIdle()
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q2:0,1', messageId: 1 })
   assert.ok(s.rt.state.questions.a !== undefined, 'a single-select question rejects a multi-index pick as a whole')
+  assert.ok(s.fake.sent.some(job => String(job.text ?? '').includes('That selection is not valid for this card.')), 'single-select multi-index pick gets the invalid-selection hint')
   await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data: 'q:q2:1', messageId: 1 })
   assert.ok(s.rt.state.questions.a === undefined, 'a valid single pick still answers')
   payload = JSON.parse(String(s.agentOf('a')?.lastFollowup?.content?.[0]?.text ?? ''))
   assert.deepEqual(payload.answers[0].selected, ['B'])
+})
+
+test('concurrent question answers serialize across a flush failure and restore', async (t) => {
+  const s = await start()
+  t.after(s.stop)
+  const conn = await add(s)
+  const one = s.rt.state.im.connections[conn.id]
+  one.paired.push({ id: 'u1', name: 'U1', at: 1 })
+  await s.rt.save()
+  await dm(s, 'u1', 'hi')
+  s.imTurn('a')
+  s.fake.sent.length = 0
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }, { label: 'no' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const card = s.fake.sent.find(entry => entry.buttons !== undefined)
+  assert.ok(card)
+
+  const flushGate = Promise.withResolvers()
+  const origFlush = s.ctx.sessions.flush
+  let flushCalls = 0
+  s.ctx.sessions.flush = async session => {
+    flushCalls += 1
+    if (flushCalls === 1) {
+      await flushGate.promise
+      throw new Error('disk full')
+    }
+    return origFlush(session)
+  }
+  const action = (data, messageId) => s.fake.handlers.onAction({
+    chat: { key: 'dm-u1', kind: 'direct', title: 'U1' }, sender: { id: 'u1', name: 'U1' }, data, messageId,
+  })
+  const first = action('q:q1:0', 'm-card-1')
+  await waitFor(() => flushCalls === 1 && s.rt.state.questions.a === undefined, { label: 'first answer is flushing' })
+  // The second card submission arrives while the question is temporarily absent
+  // during the first answer's flush; it must wait, not report "already answered".
+  const second = action('q:q1:1', 'm-card-2')
+  await s.flush()
+  flushGate.resolve()
+  const firstOutcome = await first.then(() => 'ok', () => 'failed')
+  assert.equal(firstOutcome, 'failed', 'the first flush failed')
+  const secondOutcome = await second
+  assert.equal(secondOutcome, true, 'the waiting answer is accepted after the question is restored')
+  assert.equal(s.rt.state.questions.a, undefined, 'the restored question is answered by the waiting submission')
+  assert.equal(flushCalls, 2)
+  const payload = JSON.parse(String(s.agentOf('a')?.lastFollowup?.content?.[0]?.text ?? ''))
+  assert.deepEqual(payload.answers[0].selected, ['no'], 'the second submission answered with its own pick')
 })
 
 test('a settled card leaves the runtime file once its source is gone; an open one stays', async (t) => {
@@ -2373,7 +2425,8 @@ test('own-chat IM views accept a button answer using the shared view reply path'
   await waitFor(() => s.fake.sent.some(job => job.buttons?.some(button => button.data === `v:${view.id}:1`)), {
     label: 'single-select view card with buttons was delivered',
   })
-  await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `v:${view.id}:1` })
+  const viewAccepted = await s.fake.handlers.onAction({ chat: { key: 'dm-u1', kind: 'direct' }, sender: { id: 'u1' }, data: `v:${view.id}:1` })
+  assert.equal(viewAccepted, true, 'an accepted view card button reports acceptance so platforms can grey it')
   assert.equal(s.rt.state.views.a, undefined)
   assert.deepEqual(JSON.parse(s.agentOf('a').lastFollowup.content[0].text).answers[0], { id: view.id, action: 'pick', values: { selected: ['B'] } })
   await s.rt.teamTools.find(tool => tool.name === 'show_view').execute({ title: 'Multi route', view: { type: 'options', id: 'routes', multi: true, options: [{ label: 'A' }, { label: 'B' }] } }, { agent: { id: 'a' }, concludeTurn() {} })
