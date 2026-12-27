@@ -14,8 +14,11 @@ import { STORAGE } from './storage.js'
 
 export const TOUR_SEEN_KEY = STORAGE.settingsTour
 
+let seenInSession = false
+
 export function canAutoStartTour() {
   if (typeof window === 'undefined') return false
+  if (seenInSession) return false
   try {
     if (typeof window.localStorage?.getItem !== 'function') return false
     return window.localStorage.getItem(TOUR_SEEN_KEY) !== '1'
@@ -25,12 +28,18 @@ export function canAutoStartTour() {
 }
 
 export function markTourSeen() {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined') return false
   try {
-    window.localStorage?.setItem?.(TOUR_SEEN_KEY, '1')
+    if (typeof window.localStorage?.setItem === 'function') {
+      window.localStorage.setItem(TOUR_SEEN_KEY, '1')
+      seenInSession = false
+      return true
+    }
   } catch {
-    // Storage unavailable in restricted browser contexts.
+    // Storage unavailable or read-only in restricted browser contexts.
   }
+  seenInSession = true
+  return false
 }
 
 const SECTION_TOURS = {

@@ -14,7 +14,7 @@ const bundleCache = new Map()
 const SETTINGS_BUNDLE_ENTRY = [
   "export { GeneralPage, SettingsPages as SettingsDialog } from './src/client/settings.js'",
   "export { searchHits } from './src/client/settings-palette.js'",
-  "export { SettingsTour, TOUR_SEEN_KEY, placeCard, stepsForTour } from './src/client/settings-tour.js'",
+  "export { SettingsTour, TOUR_SEEN_KEY, canAutoStartTour, markTourSeen, placeCard, stepsForTour } from './src/client/settings-tour.js'",
 ].join('\n')
 
 function loadBundle(contents, extraOptions = {}) {
@@ -945,6 +945,78 @@ test('SettingsTour stays opt-in on first open, offers a dismissible Overview ban
     assert.ok(stylesSrc.includes('.bt-set-card{flex-shrink:0;container-type:inline-size;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow);display:flex;flex-direction:column;overflow:clip}'))
     assert.ok(stylesSrc.includes('button.bt-select{display:inline-flex;align-items:center;'))
     harness.unmount()
+  })
+})
+
+test('SettingsTour banner stays hidden for the session when localStorage.setItem throws', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  const runReadOnlyCase = async (actionLabel) => {
+    await withGlobals(async () => {
+      globalThis.window.localStorage = {
+        getItem: () => null,
+        setItem: () => { throw new Error('QuotaExceededError') },
+      }
+      const harness = makeStatefulReact()
+      const mod = { exports: {} }
+      new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+        id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+      ))
+      const { SettingsDialog, canAutoStartTour, markTourSeen } = mod.exports
+      assert.equal(canAutoStartTour(), true, 'banner can show initially when storage is readable and unset')
+      const actions = {
+        openSettings() {},
+        closeSettings() {},
+        providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+        deepseekServices: () => Promise.resolve(null),
+        folders: () => Promise.resolve({ team: '/work' }),
+        schedules: () => Promise.resolve({ available: true, tasks: [] }),
+        diagnostics: () => Promise.resolve({ entries: [], total: 0, markdown: '' }),
+        repoStars: () => Promise.resolve(null),
+        setPrefs: () => Promise.resolve(),
+      }
+      const draw = () => harness.render(harness.React.createElement(SettingsDialog, {
+        frameRef: { current: null },
+        page: 'overview',
+        id: null,
+        roster: baseRoster,
+        actions,
+        useUpdate: sel => sel({}),
+      }))
+
+      let tree = draw()
+      const banner = findAll(tree, n => n.props?.className === 'bt-ov-tour')[0]
+      assert.ok(banner, `tour banner renders before ${actionLabel} under read-only storage`)
+      const btn = findAll(banner, n => n.type === 'button' && textOf(n) === actionLabel)[0]
+      assert.ok(btn, `tour banner exposes ${actionLabel} button`)
+      btn.props.onClick()
+      assert.equal(canAutoStartTour(), false, `${actionLabel} suppresses banner for the session when setItem throws`)
+      assert.equal(markTourSeen(), false, 'markTourSeen returns false when localStorage.setItem throws')
+
+      harness.unmount()
+      tree = draw()
+      assert.equal(findAll(tree, n => n.props?.className === 'bt-ov-tour').length, 0, `tour banner stays hidden after remounting Settings following ${actionLabel}`)
+      harness.unmount()
+    })
+  }
+
+  await runReadOnlyCase('Dismiss')
+  await runReadOnlyCase('Take a quick tour')
+
+  await withGlobals(async () => {
+    const store = new Map()
+    globalThis.window.localStorage = {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, val) => { store.set(key, String(val)) },
+    }
+    const harness = makeStatefulReact()
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : harness.React
+    ))
+    const { TOUR_SEEN_KEY, canAutoStartTour, markTourSeen } = mod.exports
+    assert.equal(markTourSeen(), true, 'markTourSeen returns true when localStorage.setItem succeeds')
+    assert.equal(store.get(TOUR_SEEN_KEY), '1')
+    assert.equal(canAutoStartTour(), false)
   })
 })
 

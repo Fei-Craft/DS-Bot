@@ -90075,8 +90075,10 @@ var FEEDBACK_CSS = `
 var import_react79 = require("react");
 init_i18n();
 var TOUR_SEEN_KEY = STORAGE.settingsTour;
+var seenInSession = false;
 function canAutoStartTour() {
   if (typeof window === "undefined") return false;
+  if (seenInSession) return false;
   try {
     if (typeof window.localStorage?.getItem !== "function") return false;
     return window.localStorage.getItem(TOUR_SEEN_KEY) !== "1";
@@ -90085,11 +90087,17 @@ function canAutoStartTour() {
   }
 }
 function markTourSeen() {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined") return false;
   try {
-    window.localStorage?.setItem?.(TOUR_SEEN_KEY, "1");
+    if (typeof window.localStorage?.setItem === "function") {
+      window.localStorage.setItem(TOUR_SEEN_KEY, "1");
+      seenInSession = false;
+      return true;
+    }
   } catch {
   }
+  seenInSession = true;
+  return false;
 }
 var SECTION_TOURS = {
   general: [
