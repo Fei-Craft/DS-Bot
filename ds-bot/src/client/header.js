@@ -17,6 +17,7 @@ import { LiveVoicePod } from './voice.js'
 import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
+import { WorkerIslandPod } from './worker-island.js'
 import { viewBottom } from './motion.js'
 import { t } from './i18n.js'
 
@@ -239,7 +240,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -253,7 +254,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const visit = useUi(state => state.visits?.[sessionId])
   const bot = resolveRosterBot(roster, sessionId) ?? undefined
   const room = roster.roomsById[sessionId]
-  const cleanHistory = inlineCleanHistory && !away && typeof actions.earlier === 'function'
+  // Desktop renders its own earlier parts. Only the plugin injects the DOM portal.
+  const cleanHistory = Boolean(CleanHistory) && !away && typeof actions.earlier === 'function'
     && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room, room?.ownParts, sessionId))
   const [cleanHistoryMounted, setCleanHistoryMounted] = useState(false)
   useEffect(() => {
@@ -471,7 +473,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
-  const podShown = { learning: showLearning, todo: showTodos, computer: showComputer, 'live-voice': showLiveVoice, 'member-work': memberWorkExpandable }
+  const podShown = { learning: showLearning, todo: showTodos, computer: showComputer, 'live-voice': showLiveVoice, 'member-work': memberWorkExpandable, workers: true }
   useEffect(() => {
     if (externalPodOpen || (openExtraPod && (openExtraPod.sessionId !== sessionId || !podShown[openExtraPod.id]))) setOpenExtraPod(null)
   }, [externalPodOpen, openExtraPod, sessionId, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
@@ -489,7 +491,11 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     const open = activeExtraPod === id && Boolean(podShown[id])
     return { id, open, node: make(open, () => toggleExtraPod(id)), ...extra }
   }
+  const workerOwner = room ?? bot
   const extraPods = [
+    pod('workers', !away && workerOwner?.workers?.length && (room || bot.sessionId === sessionId), (open, onToggle) => h(WorkerIslandPod, {
+      bot: workerOwner, roster, actions, open, onToggle,
+    })),
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
     pod('live-voice', showLiveVoice, (open, onToggle) => h(LiveVoicePod, {
       key: `live:${bot?.id ?? liveSessionId}`, sessionId: liveSessionId, open, onToggle,
@@ -539,7 +545,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const headRef = useRef(null)
   return h('div', { ref: headRef, className: 'bt-head' },
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
-    cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
+    cleanHistory ? h(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
     room !== undefined && !away
       ? h('button', {
