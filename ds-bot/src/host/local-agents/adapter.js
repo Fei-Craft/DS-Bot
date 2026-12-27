@@ -258,6 +258,7 @@ const SECRETS_RETRIED = Symbol('secrets retried')
 const FAILOVER_ROUTE = Symbol('failover route')
 const FAILOVER_TRIED = Symbol('failover tried')
 const FAILOVER_CWD = Symbol('failover cwd')
+const FAILOVER_NOTICED = Symbol('failover noticed')
 const FAILOVER_IDENTITY_CHANGED = Symbol('failover identity changed')
 const FAILOVER_ORIGIN_EPOCH = Symbol('failover origin epoch')
 const FAILOVER_ORIGIN_GATED = Symbol('failover origin gated')
@@ -2732,6 +2733,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     await this.ensureCodexVersionForCwd(effectiveRoute, routeSpec, quotaCwd)
     let resolution
+    let failoverNoticed = options[FAILOVER_NOTICED] === true
     let pinnedBusyLive
     if (options[FAILOVER_ROUTE] === undefined) {
       const warmBusy = existingLive !== undefined
@@ -2781,6 +2783,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (resolution?.route && resolution.route !== requestedRoute) {
           effectiveRoute = resolution.route
           if (resolution.switched === true && resolution.sticky !== true) {
+            if (typeof this.deps.onQuotaFailover === 'function') failoverNoticed = true
             this.deps.onQuotaFailover?.({
               sessionId: String(sessionId),
               requestedRoute,
@@ -3182,6 +3185,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       } else {
       const opened = await this.openLiveSession(live, sessionId, effectiveOptions, {
         allowFork: true,
+        emitStatus: !failoverNoticed,
         signal: live.spec.kind === 'acp' && live.spec.sessionPerProcess === true ? options.signal : undefined,
         // When starting a fresh CLI session that replays history with memory changes
         // (including Claude's post-resumeMissing retry), refresh the authorized memory
@@ -4032,6 +4036,7 @@ export class LocalAgentAdapter extends LlmAdapter {
               ...options,
               [FAILOVER_ROUTE]: next.route,
               [FAILOVER_TRIED]: nextTried,
+              ...(typeof this.deps.onQuotaFailover === 'function' ? { [FAILOVER_NOTICED]: true } : {}),
               ...forwardFollowupsOption(),
               ...(effectiveCwd === undefined ? {} : { [FAILOVER_CWD]: effectiveCwd }),
               ...(consumedPending.size > 0 ? { [EXIT_ORPHANED]: consumedPending } : {}),
@@ -6068,7 +6073,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
   }
 
-  async _openLiveSession(live, sessionId, options, { allowFork = false, refreshMemoryBeforeOpen = false, signal, resumeDroppedLog = 'local-agents: %s did not resume session %s for %s (opened %s); replaying conversation history' } = {}) {
+  async _openLiveSession(live, sessionId, options, { allowFork = false, refreshMemoryBeforeOpen = false, emitStatus = true, signal, resumeDroppedLog = 'local-agents: %s did not resume session %s for %s (opened %s); replaying conversation history' } = {}) {
     const messages = options.messages ?? []
     const rawSystem = messages.filter(message => message.role === 'system').map(message => textOf(message.content)).join('\n').trim()
     const cwd = live.engineSession === undefined
@@ -6204,7 +6209,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             claudeSystem: instructions,
           }), {
             ...(signal === undefined ? {} : { signal }),
-            onStatus: reportOpenStatus,
+            ...(emitStatus ? { onStatus: reportOpenStatus } : {}),
             onOpenError: async (error) => {
               if (live.spec.kind === 'codex' || error?.code === 'LOCAL_AGENT_SESSION_LOST') await this.closeLive(live)
               else releaseFreshMcp()

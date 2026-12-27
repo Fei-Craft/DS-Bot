@@ -596,3 +596,176 @@ test('shared-process ACP resume emits Resuming status directly without flickerin
     { sessionId: 's1', type: 'idle' },
   ])
 })
+
+test('quota failover preserves its switch status instead of overwriting or clearing it during backup open', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-acp-failover-status-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const recorded = []
+  const records = {}
+  let primaryFailed = false
+
+  const adapter = new LocalAgentAdapter({
+    home: dir,
+    rt: {
+      warn: () => {},
+      noteLocalAgentEvent: (sessionId, event) => recorded.push({ sessionId, ...event }),
+    },
+    profiles: () => [{ id: 'backup', baseRoute: 'local-antigravity', name: 'Backup' }],
+    findExecutable: path => path,
+    spawnEngine: (_kind, route, spec) => ({
+      async open() {
+        const events = []
+        const waiters = []
+        const push = (event) => {
+          const w = waiters.shift()
+          if (w !== undefined) w(event)
+          else events.push(event)
+        }
+        return {
+          acpSessionId: `${route}-1`,
+          resumed: false,
+          dead: false,
+          push,
+          next: () => (events.length > 0 ? Promise.resolve(events.shift()) : new Promise(resolve => waiters.push(resolve))),
+        }
+      },
+      async prompt(session) {
+        if (route === 'local-antigravity') {
+          primaryFailed = true
+          session.push({ type: 'error', error: { message: 'Individual quota reached. Resets in 20m.' } })
+          return
+        }
+        session.push({ type: 'text', text: `answered-by-${spec.name}` })
+        session.push({ type: 'done' })
+      },
+      async closeSession(session) { session.dead = true },
+      async close() {},
+      forget() {},
+      abortSession() {},
+    }),
+    resolveQuotaRoute: (requested, { exclude } = {}) => {
+      if (exclude?.has('local-antigravity') || primaryFailed) {
+        return { route: 'local-antigravity@backup', switched: true, sticky: false }
+      }
+      return { route: requested, switched: false, sticky: false }
+    },
+    onQuotaFailover: ({ sessionId, fromRoute, toRoute }) => {
+      recorded.push({ sessionId, type: 'status', text: `Switched to ${toRoute} (${fromRoute} reached quota)` })
+    },
+    record: sid => records[sid],
+    saveRecord: (sid, rec) => { records[sid] = rec },
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => dir,
+    probeCwd: () => dir,
+    toolsFor: () => [],
+  })
+  t.after(() => adapter.dispose())
+
+  // Reactive failover: backup open must NOT overwrite the failover status with Starting or clear it with idle.
+  const reactive = await collect(adapter.stream({
+    provider: 'local-antigravity',
+    model: 'model-a',
+    sessionId: 's-react',
+    messages: [user('m1', 'hi')],
+    tools: [],
+  }))
+  assert.equal(reactive.text, 'answered-by-Antigravity (Backup)')
+  const failoverIdx = recorded.findIndex(e => e.type === 'status' && e.text.startsWith('Switched to local-antigravity@backup'))
+  assert.notEqual(failoverIdx, -1)
+  const afterFailover = recorded.slice(failoverIdx + 1)
+  assert.equal(afterFailover.some(e => e.type === 'status' && e.text.startsWith('Starting ')), false)
+  assert.equal(afterFailover[0]?.type, 'text')
+
+  // Proactive failover on a new session also keeps the failover notice intact through open.
+  recorded.length = 0
+  const proactive = await collect(adapter.stream({
+    provider: 'local-antigravity',
+    model: 'model-a',
+    sessionId: 's-pro',
+    messages: [user('m1', 'hi')],
+    tools: [],
+  }))
+  assert.equal(proactive.text, 'answered-by-Antigravity (Backup)')
+  assert.deepEqual(
+    recorded.filter(e => e.type === 'status').map(e => e.text),
+    ['Switched to local-antigravity@backup (local-antigravity reached quota)'],
+  )
+  assert.equal(recorded[1]?.type, 'text')
+})
+
+test('non-ACP local agents emit Starting / Resuming handshake status cleanly without leaking into reasoning', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-nonacp-status-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const recorded = []
+  const records = {}
+
+  const adapter = new LocalAgentAdapter({
+    rt: {
+      warn: () => {},
+      noteLocalAgentEvent: (sessionId, event) => recorded.push({ sessionId, ...event }),
+    },
+    findExecutable: path => path,
+    spawnEngine: () => ({
+      async open(_sid, args) {
+        const events = []
+        const waiters = []
+        const push = (event) => {
+          const w = waiters.shift()
+          if (w !== undefined) w(event)
+          else events.push(event)
+        }
+        return {
+          threadId: args.resumeId ?? 'codex-thread-1',
+          resumed: args.resumeId !== undefined,
+          dead: false,
+          push,
+          next: () => (events.length > 0 ? Promise.resolve(events.shift()) : new Promise(resolve => waiters.push(resolve))),
+        }
+      },
+      async prompt(session) {
+        session.push({ type: 'text', text: 'codex ok' })
+        session.push({ type: 'done' })
+      },
+      async closeSession(session) { session.dead = true },
+      async close() {},
+      forget() {},
+      abortSession() {},
+    }),
+    record: sid => records[sid],
+    saveRecord: (sid, rec) => { records[sid] = rec },
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => dir,
+    probeCwd: () => dir,
+    toolsFor: () => [],
+  })
+  t.after(() => adapter.dispose())
+
+  const fresh = await collect(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 'c1',
+    messages: [user('m1', 'hello')],
+    tools: [],
+  }))
+  assert.equal(fresh.text, 'codex ok')
+  assert.equal(fresh.thinking, '')
+  assert.deepEqual(recorded.slice(0, 2), [
+    { sessionId: 'c1', type: 'status', text: 'Starting Codex CLI' },
+    { sessionId: 'c1', type: 'idle' },
+  ])
+
+  await adapter.closeLive(adapter.live.get('c1'), { idle: true })
+  recorded.length = 0
+  const resumed = await collect(adapter.stream({
+    provider: 'local-codex-cli',
+    model: 'default',
+    sessionId: 'c1',
+    messages: [user('m1', 'hello'), user('m2', 'again')],
+    tools: [],
+  }))
+  assert.equal(resumed.text, 'codex ok')
+  assert.deepEqual(recorded.slice(0, 2), [
+    { sessionId: 'c1', type: 'status', text: 'Resuming Codex CLI session' },
+    { sessionId: 'c1', type: 'idle' },
+  ])
+})
