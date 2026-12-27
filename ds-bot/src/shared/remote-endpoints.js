@@ -74,6 +74,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   'connector-import',
   // Claims the computer's own post-upgrade release notes notice; phones track their own app version locally.
   'release-notes-claim',
+  // Version rollback installs a different package version on the host computer only.
+  'update-versions',
+  'update-rollback',
   // Side Apps act on this computer alone: `open` moves a window on it, and
   // read/diff/preview/opened/bytes all read files out of the computer's own working
   // folders. No phone authorization surface exists for them yet, so a paired phone
@@ -107,6 +110,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Live Realtime voice mints short-lived tokens for local computer audio sessions.
   'live-realtime-status',
   'live-realtime-session',
+  // On-demand lookup of resolved show_view snapshots for local desktop and plugin cells;
+  // paired phones and browsers receive pre-projected views through chat/room-chat/earlier/feed.
+  'resolved-views',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
