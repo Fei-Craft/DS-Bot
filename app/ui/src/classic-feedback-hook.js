@@ -19,13 +19,11 @@ export function useSessionFeedbackState(sessionId, enabled, loadRpc) {
   useEffect(() => {
     const empty = new Map()
     itemsRef.current = empty
+    setAvailable(false)
     setItems(empty)
     setPendingIds(new Set())
     queuesRef.current.clear()
-    if (!enabled || !sessionId) {
-      setAvailable(false)
-      return undefined
-    }
+    if (!enabled || !sessionId) return undefined
     let alive = true
     void Promise.resolve()
       .then(() => loadRpc())
@@ -47,6 +45,13 @@ export function useSessionFeedbackState(sessionId, enabled, loadRpc) {
       setPendingIds(set => new Set(set).add(messageId))
       try {
         return await fn()
+      } catch (failure) {
+        if (sessionRef.current !== sessionId) return { ok: false, stale: true }
+        return {
+          ok: false,
+          ...(failure?.code ? { code: failure.code } : {}),
+          ...(typeof failure?.message === 'string' && failure.message ? { message: failure.message } : {}),
+        }
       } finally {
         if (sessionRef.current === sessionId) {
           setPendingIds((set) => {
