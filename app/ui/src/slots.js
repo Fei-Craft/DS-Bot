@@ -75,6 +75,8 @@ function installInjection(callback) {
 const SETTINGS_SLOTS = new Set([
   SETTINGS_SECTION_SLOT, SETTINGS_SECTION_ICON_SLOT, SETTINGS_GENERAL_ITEM_SLOT, ...SETTINGS_GENERAL_GROUP_ITEM_SLOTS, PLUGINS_BUNDLE_CONFIG_SLOT,
 ])
+const HOST_SLOT_NAMES = new Set(HOST_SPECS.map(([slotName]) => slotName))
+const RESERVED_CHILD_SLOTS = new Set([...HOST_SLOT_NAMES, ...SETTINGS_SLOTS])
 
 const identity = value => value
 const sourceHookCache = new WeakMap()
@@ -233,7 +235,8 @@ export function createSlotRegistry() {
   let seq = 0
 
   const isSettingsSlot = name => SETTINGS_SLOTS.has(name)
-    || (bySlot.get(SETTINGS_SECTION_SLOT)?.some(entry => entry.children && Object.hasOwn(entry.children, name)) ?? false)
+    || (!HOST_SLOT_NAMES.has(name)
+      && (bySlot.get(SETTINGS_SECTION_SLOT)?.some(entry => entry.children && Object.hasOwn(entry.children, name)) ?? false))
 
   const notify = (name) => {
     versions.set(name, (versions.get(name) ?? 0) + 1)
@@ -343,9 +346,13 @@ export function createSlotRegistry() {
         else if (isObservableSource(store) || store.actions) storeHandle = store
       }
       const childDisposers = []
+      let declaredChildren
       if (children && typeof children === 'object' && !Array.isArray(children)) {
         for (const [childName, childSpec] of Object.entries(children)) {
-          if (!specs.has(childName) && childSpec && typeof childSpec === 'object') {
+          if (childName === name || RESERVED_CHILD_SLOTS.has(childName) || !childSpec || typeof childSpec !== 'object') continue
+          declaredChildren ??= {}
+          declaredChildren[childName] = childSpec
+          if (!specs.has(childName)) {
             try {
               childDisposers.push(registry.declare(childName, childSpec))
             } catch { /* ignore concurrent declaration */ }
@@ -359,7 +366,7 @@ export function createSlotRegistry() {
         order: ++seq,
         options,
         locale: typeof locale === 'string' && locale !== '' ? locale : undefined,
-        children: children && typeof children === 'object' ? children : undefined,
+        children: declaredChildren,
         store: storeHandle,
         select: typeof select === 'function' ? select : undefined,
         inject,
@@ -374,9 +381,8 @@ export function createSlotRegistry() {
       entries.sort((a, b) => (a.priority - b.priority)
         || ((specs.get(name)?.kind === 'list') ? ((a.options.order ?? 0) - (b.options.order ?? 0)) : 0)
         || (a.order - b.order))
-      notify(name)
       let disposed = false
-      return () => {
+      const dispose = () => {
         if (disposed) return
         disposed = true
         while (childDisposers.length > 0) {
@@ -389,6 +395,13 @@ export function createSlotRegistry() {
         if (at >= 0) current.splice(at, 1)
         notify(name)
       }
+      try {
+        notify(name)
+      } catch (error) {
+        try { dispose() } catch { /* preserve original registration failure */ }
+        throw error
+      }
+      return dispose
     },
     list(name) {
       return snapshots.get(name) ?? EMPTY_LIST

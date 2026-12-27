@@ -26,7 +26,7 @@ function peekRouteState(routeStateRef, route) {
 }
 
 const CATEGORIES = [['dev', 'Developer'], ['docs', 'Docs & files'], ['work', 'Work'], ['design', 'Design'], ['data', 'Data'], ['commerce', 'Commerce'], ['search', 'Search']]
-const FEATURED = ['github', 'mail', 'notion', 'linear', 'slack', 'context7']
+const FEATURED = ['github', 'mail', 'notion', 'linear', 'feishu', 'context7']
 const PREVIEW = 6
 
 // The row that just turned ready plays one sweep; rows that load already
@@ -487,7 +487,7 @@ export const CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
-.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
+.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-conn-detail{display:flex;flex-direction:column;gap:16px}
 .bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}

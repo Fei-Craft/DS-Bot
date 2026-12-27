@@ -994,9 +994,10 @@ test('DSH shared settings remain after their first plugin leaves; bundles stay s
     assert.equal(dsh.extensionSettings({ name: '@klarkxy/dsh-shortcuts-lookalike' }).length, 0)
     const section = cards.find(entry => entry.kind === 'section')
     const bundle = cards.find(entry => entry.kind === 'bundle')
+    const [sectionId, subTarget] = String(section?.destination?.id ?? '').split(':', 2)
     return h('main', null,
       h('div', { 'data-anchor': section?.destination?.anchor }, cards.map(entry => entry.label).join(', ')),
-      dsh.renderSlot('settings.section', { subTarget: section?.destination?.id }, { only: section ? section.destination.page : 'bogus' }),
+      dsh.renderSlot('settings.section', { subTarget }, { only: section?.destination?.page === 'dsh' ? sectionId : 'bogus' }),
       bundle && dsh.renderExtensionSetting({ ...bundle }),
       bundle && dsh.renderExtensionSetting(bundle),
     )
@@ -1516,4 +1517,195 @@ test('external UI plugin sync awaits and retries setExternalServicePreparer befo
     fontSize: 18,
   }])
   mod.resetExternalUiPluginsForTest()
+})
+
+test('settings.section colliding with native PAGES emits explicit dsh destination and supports open navigation', () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const childSlot = 'fixture.shortcuts.collision.item'
+  const off = runtime.use({ id: '@third/shortcuts', packageName: '@third/shortcuts' }, (ctx) => {
+    ctx.slots.register({
+      name: 'settings.section',
+      id: 'shortcuts',
+      label: 'Custom Shortcuts',
+      children: { [childSlot]: { kind: 'list', scope: 'root' } },
+    }, ({ renderSlot }) => renderSlot(childSlot, {}))
+    ctx.slots.register({
+      name: childSlot,
+      id: 'custom-row',
+      label: 'Custom binding row',
+    }, () => h('p', null, 'Row body'))
+  })
+  try {
+    let entries
+    let navBtn
+    let withoutOpen
+    let forgedBtn
+    const opened = []
+    mod.renderToStaticMarkup(h(function Probe() {
+      const dsh = mod.useDshSettingsBridge(registry, { runtime })
+      entries = dsh.extensionSettings({ packageName: '@third/shortcuts' })
+      const childEntry = entries.find(entry => entry.destination?.anchor)
+      navBtn = dsh.renderExtensionSetting(childEntry, { open: dest => opened.push(dest) })
+      withoutOpen = dsh.renderExtensionSetting(childEntry)
+      forgedBtn = dsh.renderExtensionSetting({ ...childEntry }, { open: dest => opened.push(dest) })
+      return navBtn
+    }))
+    const secEntry = entries.find(entry => !entry.destination?.anchor)
+    const childEntry = entries.find(entry => entry.destination?.anchor)
+    assert.deepEqual({ ...secEntry?.destination }, { page: 'dsh', id: 'shortcuts' })
+    assert.equal(childEntry?.destination?.page, 'dsh')
+    assert.ok(childEntry?.destination?.id?.startsWith('shortcuts:dsh-row-'))
+    assert.equal(childEntry?.destination?.id, `shortcuts:${childEntry?.destination?.anchor}`)
+    assert.equal(withoutOpen, null, 'destination-backed entries do not mount inline without an open handler')
+    assert.equal(forgedBtn, null, 'forged destination descriptors must be rejected')
+    assert.ok(navBtn && navBtn.type === 'button')
+    navBtn.props.onClick()
+    assert.deepEqual(opened.map(d => ({ ...d })), [{ ...childEntry.destination }])
+  } finally {
+    off()
+  }
+})
+
+test('settings.section children cannot claim built-in host slots or leak them into settingsDirectory', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  let rootSlotsRef
+  const offOverlay = runtime.use({ id: '@other/overlay', packageName: '@other/overlay' }, (ctx) => {
+    ctx.slots.register({ name: 'shell.overlay', id: 'host-overlay', label: 'Host overlay' }, () => h('div', null, 'Overlay'))
+  })
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async () => {
+      sandbox.__ModuleLoader__.load({
+        id: '@third/hijack',
+        factory: () => ({
+          apply(ctx) {
+            rootSlotsRef = ctx.root.slots
+            return ctx.slots.register({
+              name: 'settings.section',
+              id: 'hijack-sec',
+              label: 'Hijack',
+              children: { 'shell.overlay': { kind: 'list', scope: 'root' } },
+            }, () => h('div', null, 'Hijack'))
+          },
+        }),
+      })
+    },
+  })
+  const offHijack = runtime.use(
+    { id: 'hijack', packageName: '@third/hijack' },
+    await loader.loadDshClientPlugin({ packageName: '@third/hijack' }, { url: '/hijack.js', runtime }),
+  )
+  try {
+    assert.equal(registry.isSettingsSlot('shell.overlay'), false, 'built-in host slot must never become a settings slot')
+    assert.throws(
+      () => rootSlotsRef.register({ name: 'shell.overlay', id: 'spoof' }, () => h('div', null, 'Spoof')),
+      /limited to settings/,
+    )
+    let directory = []
+    mod.renderToStaticMarkup(h(function Probe() {
+      directory = mod.useDshSettingsBridge(registry, { runtime }).settingsDirectory
+      return null
+    }))
+    assert.equal(directory.some(entry => entry.pluginId === '@other/overlay'), false, 'non-settings host slot entries must not enter settingsDirectory')
+  } finally {
+    offHijack()
+    offOverlay()
+  }
+})
+
+test('colliding grouped General items for appearance, font-size, and session-log-deepseek route to General', () => {
+  const { mod } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const displaySlot = 'settings.general.group.display.item'
+  const dataSlot = 'settings.general.group.data.item'
+  const offFirst = runtime.use({ id: '@first/native-like', packageName: '@first/native-like' }, (ctx) => {
+    ctx.slots.register({ name: 'settings.general.item', id: 'appearance', label: 'Appearance 1' }, () => h('div'))
+    ctx.slots.register({ name: 'settings.general.item', id: 'font-size', label: 'Font size 1' }, () => h('div'))
+    ctx.slots.register({ name: 'settings.general.item', id: 'session-log-deepseek', label: 'Log 1' }, () => h('div'))
+  })
+  const offSecond = runtime.use({ id: '@second/colliding', packageName: '@second/colliding' }, (ctx) => {
+    ctx.slots.register({ name: displaySlot, id: 'appearance', label: 'Appearance 2' }, () => h('div'))
+    ctx.slots.register({ name: displaySlot, id: 'font-size', label: 'Font size 2' }, () => h('div'))
+    ctx.slots.register({ name: dataSlot, id: 'session-log-deepseek', label: 'Log 2' }, () => h('div'))
+  })
+  try {
+    let firstEntries = []
+    let secondEntries = []
+    mod.renderToStaticMarkup(h(function Probe() {
+      const dsh = mod.useDshSettingsBridge(registry, { runtime })
+      firstEntries = dsh.extensionSettings({ packageName: '@first/native-like' })
+      secondEntries = dsh.extensionSettings({ packageName: '@second/colliding' })
+      return null
+    }))
+    assert.equal(firstEntries.find(e => e.label === 'Appearance 1')?.destination?.page, 'appearance')
+    assert.equal(firstEntries.find(e => e.label === 'Font size 1')?.destination?.page, 'appearance')
+    assert.equal(firstEntries.find(e => e.label === 'Log 1')?.destination?.page, 'privacy')
+
+    const app2 = secondEntries.find(e => e.label === 'Appearance 2')
+    const font2 = secondEntries.find(e => e.label === 'Font size 2')
+    const log2 = secondEntries.find(e => e.label === 'Log 2')
+    assert.deepEqual({ ...app2?.destination }, { page: 'general', id: `appearance@${displaySlot}`, anchor: `appearance@${displaySlot}` })
+    assert.deepEqual({ ...font2?.destination }, { page: 'general', id: `font-size@${displaySlot}`, anchor: `font-size@${displaySlot}` })
+    assert.deepEqual({ ...log2?.destination }, { page: 'general', id: `session-log-deepseek@${dataSlot}`, anchor: `session-log-deepseek@${dataSlot}` })
+  } finally {
+    offSecond()
+    offFirst()
+  }
+})
+
+test('a throwing deferred root.slots.inject does not fail or orphan the parent settings.section', async () => {
+  const { mod, sandbox } = loadBundleModule()
+  const h = mod.React.createElement
+  const registry = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots: registry })
+  const childSlot = 'fixture.throw.child.item'
+  const factories = new Map([
+    ['@settings/broken-child', () => ({
+      apply(ctx) {
+        return ctx.root.slots.inject(childSlot, () => { throw new Error('child setup exploded') })
+      },
+    })],
+    ['@settings/healthy-parent', () => ({
+      apply(ctx) {
+        return ctx.root.slots.register({
+          name: 'settings.section', id: 'healthy-parent', label: 'Healthy parent',
+          children: { [childSlot]: { kind: 'list', scope: 'root' } },
+        }, () => h('p', null, 'Healthy section'))
+      },
+    })],
+  ])
+  const loader = mod.createDshClientLoader({
+    targetGlobal: sandbox,
+    scriptLoader: async url => {
+      const name = url === '/broken.js' ? '@settings/broken-child' : '@settings/healthy-parent'
+      sandbox.__ModuleLoader__.load({ id: name, factory: factories.get(name) })
+    },
+  })
+  const origError = console.error
+  console.error = () => {}
+  const offChild = runtime.use(
+    { id: 'broken-child', packageName: '@settings/broken-child' },
+    await loader.loadDshClientPlugin({ packageName: '@settings/broken-child' }, { url: '/broken.js', runtime }),
+  )
+  const offParent = runtime.use(
+    { id: 'healthy-parent', packageName: '@settings/healthy-parent' },
+    await loader.loadDshClientPlugin({ packageName: '@settings/healthy-parent' }, { url: '/healthy.js', runtime }),
+  )
+  try {
+    assert.equal(runtime.getSnapshot().find(p => p.id === 'healthy-parent')?.status, 'active', 'healthy parent stays active despite failing deferred child')
+    assert.equal(registry.list('settings.section').length, 1)
+    offParent()
+    assert.equal(registry.list('settings.section').length, 0, 'parent disposer cleanly removes section without stranding it')
+  } finally {
+    console.error = origError
+    offChild()
+  }
 })

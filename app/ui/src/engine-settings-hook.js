@@ -97,20 +97,20 @@ export function createExtensionSettingsDirectory({ registry, sectionEntries, ite
 
   if (!readOnly) {
     for (const section of sectionEntries) {
-      add(section, SETTINGS_SECTION_SLOT, 'section', { page: section.id })
+      add(section, SETTINGS_SECTION_SLOT, 'section', { page: 'dsh', id: section.id })
       for (const childName of Object.keys(section.children ?? {})) {
         for (const child of registry.list(childName)) {
           const anchor = settingsChildAnchor(section, childName, child)
-          add(child, childName, 'section', { page: section.id, id: anchor, anchor }, sectionLabel(section))
+          add(child, childName, 'section', { page: 'dsh', id: `${section.id}:${anchor}`, anchor }, sectionLabel(section))
         }
       }
     }
     for (const { slot, entry: item, address } of itemEntries) {
-      // Some contributions intentionally override native rows with a null view.
-      if (item.id === 'font-size' && sectionEntries.some(section => section.id === 'font' && section.pluginId === item.pluginId)) continue
-      const page = ['appearance', 'font-size'].includes(item.id) ? 'appearance' : 'general'
       const anchorId = address ?? item.id
-      const destination = item.id === 'session-log-deepseek' ? { page: 'privacy' } : { page, id: anchorId, anchor: anchorId }
+      // Some contributions intentionally override native rows with a null view.
+      if (anchorId === 'font-size' && sectionEntries.some(section => section.id === 'font' && section.pluginId === item.pluginId)) continue
+      const page = ['appearance', 'font-size'].includes(anchorId) ? 'appearance' : 'general'
+      const destination = anchorId === 'session-log-deepseek' ? { page: 'privacy' } : { page, id: anchorId, anchor: anchorId }
       add(item, slot, 'general', destination)
     }
     for (const bundle of bundleEntries) add(bundle, PLUGINS_BUNDLE_CONFIG_SLOT, 'bundle')
@@ -139,9 +139,15 @@ export function createExtensionSettingsDirectory({ registry, sectionEntries, ite
     },
     renderExtensionSetting(descriptor, props = {}) {
       const record = records.get(descriptor?.id)
-      if (readOnly || props.readOnly || !record || record.descriptor !== descriptor || descriptor.destination
-        || record.descriptor.kind !== 'bundle'
+      if (readOnly || props.readOnly || !record || record.descriptor !== descriptor
         || !registry.list(record.name).includes(record.entry)) return null
+      if (descriptor.destination) {
+        if (typeof props.open === 'function') {
+          return h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => props.open(descriptor.destination) }, t('Open settings'))
+        }
+        return null
+      }
+      if (record.descriptor.kind !== 'bundle') return null
       return h('div', { className: 'dsb-dsh-plugin-surface' }, renderSlotComponent(
         record.entry, props, `${record.name}:${record.entry.id}`, record.entry.meta?.sync !== true, registry))
     },

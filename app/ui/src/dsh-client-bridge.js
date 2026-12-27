@@ -854,7 +854,13 @@ export function createDshClientLoader({
           if (registry.isSettingsSlot(name)) {
             if (active) return
             active = true
-            stop = registry.inject(name, () => (disposed || !registry.isSettingsSlot(name) ? undefined : callback()))
+            try {
+              stop = registry.inject(name, () => (disposed || !registry.isSettingsSlot(name) ? undefined : callback()))
+            } catch (error) {
+              active = false
+              stop = null
+              console.error(`ds-bot: deferred settings injection for "${name}" failed`, error)
+            }
           } else if (active) {
             active = false
             const off = stop

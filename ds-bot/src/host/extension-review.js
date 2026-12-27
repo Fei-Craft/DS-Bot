@@ -56,7 +56,14 @@ function canonical(value) {
 }
 
 const revisionOf = value => createHash('sha256').update(JSON.stringify(canonical(value) ?? null)).digest('hex')
-const unpinnedSpec = spec => typeof spec === 'string' && spec.trim() !== '' && analyzePackageSpecPin(spec).floating
+const PINNED_GIT_SHA_RE = /^(?:github:[^#\s]+|git\+(?:https?|ssh):\/\/[^#\s]+|https?:\/\/[^#\s]+\.git)#(?:commit:)?[0-9a-f]{40}$/i
+const unpinnedSpec = spec => {
+  if (typeof spec !== 'string') return false
+  const text = spec.trim()
+  if (text === '') return false
+  if (PINNED_GIT_SHA_RE.test(text)) return false
+  return analyzePackageSpecPin(text).floating
+}
 
 function savedDshPlugin(rt, id) {
   const store = rt.state.plugins

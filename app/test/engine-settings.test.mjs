@@ -43,6 +43,8 @@ const entryCode = `
   export {
     SETTINGS_SECTION_ICON_SLOT,
     OpenDocumentAction,
+    applyEngineSettingsPlugin,
+    preloadEngineSettingsChunk,
     registerEngineSettingsPlugin,
   } from './ui/src/engine-settings-bridge.js'
   export { useDshSettingsBridge } from './ui/src/engine-settings-hook.js'
@@ -438,13 +440,18 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   assert.equal(mod.resolveLocalizedMetaText({ en: 'Voice input', zh: '语音输入' }, 'zh-TW'), '語音輸入')
 
   const extensionTargets = []
+  const openedDestinations = []
   const harness = createHarness(mod.PluginsSettingsPage, {
     readOnly: false,
     detailComponents: { ExtensionDetail: mod.ExtensionDetail, ExtensionSettings: mod.ExtensionSettings },
+    openExtensionSettings: dest => openedDestinations.push(dest),
     extensionSettings: target => {
       extensionTargets.push(target)
       return target.packageName === 'community-weather'
-        ? [{ kind: 'bundle', id: 'weather-config', label: 'Forecast options' }] : []
+        ? [
+          { kind: 'bundle', id: 'weather-config', label: 'Forecast options' },
+          { kind: 'section', id: 'weather-section', label: 'Weather alerts', destination: { page: 'dsh', id: 'weather:dsh-row-alerts', anchor: 'dsh-row-alerts' } },
+        ] : []
     },
     renderExtensionSetting: entry => entry.id === 'weather-config' ? 'Fixture weather settings' : null,
   })
@@ -511,6 +518,10 @@ test('PluginsSettingsPage renders 3 clean sections, hides internal/banned subage
   findAll(detail, n => n.type === 'button' && textOf(n) === 'Settings')[0].props.onClick()
   detail = harness.render()
   assert.match(textOf(detail), /Fixture weather settings/)
+  const openWeatherBtn = findAll(detail, n => n.type === 'button' && textOf(n) === 'Open settings')[0]
+  assert.ok(openWeatherBtn, 'destination-backed section entry renders Open settings navigation button')
+  openWeatherBtn.props.onClick()
+  assert.deepEqual(openedDestinations, [{ page: 'dsh', id: 'weather:dsh-row-alerts', anchor: 'dsh-row-alerts' }])
   findAll(detail, n => n.type === 'button' && textOf(n) === 'Back to plugins')[0].props.onClick()
   harness.render()
   const weatherImgs = findAll(weatherRow, n => n.type === 'img')
@@ -3186,4 +3197,26 @@ test('PluginsSettingsPage shares engine settings handlers with cache sync, combi
   await locked.openConfigFile()
   assert.deepEqual(structuredClone(batchRes), { ok: false, saved: [] })
   assert.equal(calls.length, callsBeforeBusy, 'non-empty busyKey blocks mutateField, saveNamespaces, and openConfigFile RPCs')
+})
+
+test('applyEngineSettingsPlugin returns a disposer that clears registeredEngineLazies on unload', async () => {
+  const { mod } = loadMod()
+  const slots = mod.createSlotRegistry()
+  const runtime = mod.createPluginRuntime({ slots })
+  const stop = mod.registerEngineSettingsPlugin(runtime)
+  const entries = slots.list(mod.SETTINGS_SECTION_SLOT)
+  assert.ok(entries.length > 0)
+  let preloadCalls = 0
+  for (const entry of entries) {
+    entry.component.preload = () => { preloadCalls += 1; return Promise.resolve(null) }
+  }
+  // Positive control: before dispose, preloadEngineSettingsChunk invokes registered lazy preloads.
+  await mod.preloadEngineSettingsChunk()
+  assert.equal(preloadCalls, entries.length, 'active registered lazy wrappers are invoked before dispose')
+  preloadCalls = 0
+  // Disposing the plugin unregisters slots and clears preloadable lazy references cleanly.
+  stop()
+  assert.equal(slots.list(mod.SETTINGS_SECTION_SLOT).length, 0)
+  await mod.preloadEngineSettingsChunk()
+  assert.equal(preloadCalls, 0, 'disposed lazy wrappers are cleared and not invoked on subsequent preload')
 })
