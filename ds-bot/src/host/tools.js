@@ -33,6 +33,7 @@ import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
 import { isWaitingCall } from '../shared/closed-cards.js'
+import { callMark } from './call-mark.js'
 import { isDrawn, keepViewApart, placeView, placedViewKey, savedCallKey, savedCallView, staleViewNote, trimSavedCalls, unknownViewNote, viewRevisionNote } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
@@ -2173,17 +2174,15 @@ export function install(rt) {
         .slice(0, 6)
       if (options.length === 0) return 'Give at least one option.'
       const prevQuestion = rt.own(state.questions, id)
-      const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
-      const callTime = exec.callId ? rt.callTime?.(id, exec.callId) : undefined
-      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || !isWaitingCall(prevQuestion, { callId: exec.callId, callSeq, callTime }))) {
+      const mark = callMark(rt, id, exec.callId)
+      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || !isWaitingCall(prevQuestion, { callId: exec.callId, ...mark }))) {
         rt.closeCard(id, prevQuestion, 'dismissed')
       }
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
-        ...(typeof callSeq === 'number' && Number.isInteger(callSeq) ? { callSeq } : {}),
-        ...(Number.isFinite(callTime) ? { callTime } : {}),
+        ...mark,
         question: String(args.question ?? '').trim(),
         ...(args.detail ? { detail: String(args.detail).trim() } : {}),
         options,
@@ -2384,17 +2383,15 @@ export function install(rt) {
       }
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
       const prevView = rt.own(state.views, id)
-      const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
-      const callTime = exec.callId ? rt.callTime?.(id, exec.callId) : undefined
-      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || !isWaitingCall(prevView, { callId: exec.callId, callSeq, callTime }))) {
+      const mark = callMark(rt, id, exec.callId)
+      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || !isWaitingCall(prevView, { callId: exec.callId, ...mark }))) {
         rt.closeCard(id, prevView, 'dismissed')
       }
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
-        ...(typeof callSeq === 'number' && Number.isInteger(callSeq) ? { callSeq } : {}),
-        ...(Number.isFinite(callTime) ? { callTime } : {}),
+        ...mark,
         title,
         view,
         ...(issueDraft === undefined ? {} : { issueDraft }),
