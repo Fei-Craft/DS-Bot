@@ -406,7 +406,7 @@ export function install(rt) {
   /** @type {Map<string, object[]>} */
   const observedColdQuestions = new Map()
 
-  const notify = () => { rt.notifyLive?.() }
+  const notify = () => { rt.notifyLive?.('userQuestions', 'sessionQueues') }
 
   const isOwnedClassic = sessionId => rt.agentOf?.(sessionId) !== undefined
   const isForegroundBotSession = (sessionId) => {
