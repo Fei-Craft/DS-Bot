@@ -2173,6 +2173,37 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['{"msg":"SyntaxError: Unexpected token \\" in JSON; password: token=\\"SUPER_SECRET\\""}', ['SUPER_SECRET'], '{"msg":"SyntaxError: Unexpected token \\" in JSON; password: [hidden]"}'],
     ['error="password: token=" secret="MY_RAW_SECRET"', ['MY_RAW_SECRET'], 'error="password: [hidden]" secret="[hidden]"'],
     ['error="password: token="secret="MY_RAW_SECRET"', ['MY_RAW_SECRET'], 'error="password: [hidden]"secret="[hidden]"'],
+    // Query `%2C`/`%3D`/`%22` auth-params + `Authorization=` / `?`/`&`/`#` boundaries
+    ['https://relay.example.test/v1/link?authorization=Bearer%20id="1"%2Cmac="super_secret_123"&ok=1', ['super_secret_123'], 'https://relay.example.test/v1/link?authorization=[hidden]&ok=1'],
+    ['https://relay.example.test/v1/link?authorization=Bearer%20id="1"%2Cmac%3D%22super_secret_123%22&ok=1', ['super_secret_123'], 'https://relay.example.test/v1/link?authorization=[hidden]&ok=1'],
+    ['https://relay.example.test/v1/link?authorization=Bearer%20id="1"%2Cmac=super_secret_123&ok=1', ['super_secret_123'], 'https://relay.example.test/v1/link?authorization=[hidden]&ok=1'],
+    ['https://relay.example.test/v1/link?x=Bearer%20id="1"%2C%09mac%3D%22super_secret_123%22&ok=1', ['super_secret_123'], 'https://relay.example.test/v1/link?x=Bearer%20[hidden]&ok=1'],
+    ['https://relay.example.test/v1/link?x=Bearer%20id="k1"%2Cstatus%3D500&ok=1', ['k1'], 'https://relay.example.test/v1/link?x=Bearer%20[hidden]%2Cstatus%3D500&ok=1'],
+    ['Authorization=Bearer id="1", code="abc", mac="super_secret_123"', ['abc', 'super_secret_123'], 'Authorization=Bearer [hidden]'],
+    ['https://relay.example.test/v1/link?authorization=Bearer+id="1",code="abc",mac="super_secret_123"&ok=1', ['abc', 'super_secret_123'], 'https://relay.example.test/v1/link?authorization=[hidden]&ok=1'],
+    ['{"msg":"?authorization=Bearer%20id=\\"1\\"%2Cbad=","api_key":"SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"?authorization=[hidden]","api_key":"[hidden]"}'],
+    ['{"msg":"?authorization=Bearer%20id=\\"1\\"%2Cbad%3D","api_key":"SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"?authorization=[hidden]","api_key":"[hidden]"}'],
+    ['{"msg":"?authorization=Bearer%20id=\\"1\\"%2Cbad%3D%22","raw":"a=%22b%22&api_key=SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"?authorization=[hidden]","raw":"a=%22b%22&api_key=[hidden]"}'],
+    // Multiline Cookie / Set-Cookie / non-sensitive line-2 values must still redact
+    ['Cookie:\nsession="s3cr3t_value"', ['s3cr3t_value'], 'Cookie: [hidden]'],
+    ['Set-Cookie:\r\nPHPSESSID="s3cr3t_value"', ['s3cr3t_value'], 'Set-Cookie: [hidden]'],
+    ['Cookie:\nsid="s3cr3t_value"; ok=1', ['s3cr3t_value'], 'Cookie: [hidden]'],
+    ['Cookie:\nsid="s3cr3t_value"; ok=1\napi_key="OTHER_SECRET"', ['s3cr3t_value', 'OTHER_SECRET'], 'Cookie: [hidden] api_key="[hidden]"'],
+    ['token:\nfoo="s3cr3t_value"', ['s3cr3t_value'], 'token: [hidden]'],
+    ['Failed "password:\nfoo=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "password: [hidden]" and "api_key": "[hidden]"'],
+    // Unclosed quoted parameter before subsequent credential key
+    ['err: Bearer realm="acme, token="SECRET_TOKEN"', ['SECRET_TOKEN'], 'err: Bearer [hidden]"acme, token="[hidden]"'],
+    ['err: Bearer realm="acme, api_key="SECRET_TOKEN"', ['SECRET_TOKEN'], 'err: Bearer [hidden]"acme, api_key="[hidden]"'],
+    ['{"msg":"Bearer realm=\\"acme, token=\\"SECRET_TOKEN\\""}', ['SECRET_TOKEN'], '{"msg":"Bearer [hidden]\\"acme, token=\\"[hidden]\\""}'],
+    ['err: Bearer realm="acme, "api_key": "SECRET_TOKEN"', ['SECRET_TOKEN'], 'err: Bearer [hidden]"acme, "api_key": "[hidden]"'],
+    // Aligned ALREADY_REDACTED_NESTED_RE & Bearer/Basic [hidden] boundary
+    ['Bearer token=[hidden]', [], 'Bearer token=[hidden]'],
+    ['Bearer token  = [hidden]', [], 'Bearer token = [hidden]'],
+    ['Bearer token="[hidden]"', [], 'Bearer token="[hidden]"'],
+    ['Bearer token=[hidden]SECRET', ['SECRET'], 'Bearer [hidden]'],
+    ['Bearer foo=[hidden]SECRET', ['SECRET'], 'Bearer [hidden]'],
+    ['Bearer token="[hidden]SECRET"', ['SECRET'], 'Bearer [hidden]'],
+    ['Bearer token="[hidden]", sig="SECRET"', ['SECRET'], 'Bearer [hidden]'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2188,6 +2219,7 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   for (const [input, forbidden, expected] of [
     ['password: "unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'password: "[hidden] api_key="[hidden]"'],
     ['"Bearer\nfoo=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], '"Bearer foo=" and "api_key": "[hidden]"'],
+    ['token:\n"detail": "ok"', [], 'token: "detail": "ok"'],
   ] as const) {
     const out = sanitizeSocketDiagnosticText(input, 4096)
     const out2 = sanitizeSocketDiagnosticText(out, 4096)
@@ -2208,6 +2240,8 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     n => 'Bearer a=\\"x Bearer b=\\\\\\"y '.repeat(n),
     n => `{"msg":"${"password: a='".repeat(n)}","api_key":"SECRET"}`,
     n => `SyntaxError: " ${'password: a="'.repeat(n)}`,
+    n => `https://x/?authorization=Bearer%20${'id="1"%2C'.repeat(n)}mac="SECRET"&ok=1`,
+    n => `err: Bearer ${'realm="a, '.repeat(n)}token="SECRET"`,
   ]
   for (const gen of generators) {
     const t500Start = performance.now()

@@ -34,7 +34,7 @@ const CREDENTIALS = [
   [/\bAIza[A-Za-z0-9_-]{20,}/g, '[hidden]'],
   // JSON web tokens: three base64url parts, the first always starting eyJ.
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, '[hidden]'],
-  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
+  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\]|[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]{0,4}[:=][ \t\u00A0]{0,4}(?:(\\{0,3}["'])\[hidden\]\3|\[hidden\](?![A-Za-z0-9._~+/=*-])))(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|\[hidden\](?=[A-Za-z0-9._~+/=*-])|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
 ]
 // Normalized (lowercase, `_` and `-` stripped) credential keys shared by URL query,
 // percent-encoded query, and standalone key=value / header / JSON redaction (kept aligned
@@ -167,6 +167,7 @@ const startsWithNextHeader = (slice) => {
     || SHARED_SENSITIVE_KEYS.has(normalizeSensitiveKey(lower))
 }
 const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i
+const ALREADY_REDACTED_NESTED_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]{0,4}[:=][ \t\u00A0]{0,4}(?:(\\{0,3}["'])\[hidden\]\1|\[hidden\])$/
 const ENCODED_SCHEME_SEP_RE = /%3[Aa]%2[Ff]%2[Ff]/g
 
 const QUERY_KEY_BREAK = /[\s=&?#;:,/"'`()<>\]{}[]/
@@ -958,7 +959,8 @@ const findEnclosingFrameClose = (text, from, limit, stack, excludeQuote, exclude
 }
 const NESTED_ASSIGNMENT_PREFIX_RE = /[ \t\u00A0]*[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]*[:=][ \t\u00A0]*/y
 const EMPTY_DELIM_GAP_RE = /^[\s,;:})[\]]+$/
-const TRAILING_ASSIGNMENT_TAIL_RE = /(?:^|[\s,;])["']?[A-Za-z][A-Za-z0-9_.-]{0,40}["']?[ \t\u00A0]*[:=]$/
+const TRAILING_ASSIGNMENT_TAIL_RE = /[\s,;]["']?[A-Za-z][A-Za-z0-9_.-]{0,40}["']?[ \t\u00A0]*[:=]$/
+const TRAILING_ENCLOSING_ASSIGNMENT_TAIL_RE = /(?:^|[\s,;])["']?[A-Za-z][A-Za-z0-9_.-]{0,40}["']?[ \t\u00A0]*[:=]$/
 const OPENED_QUOTED_KEY_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}/
 const scanNestedQuotedAssignmentEnd = (text, start, tracker) => {
   NESTED_ASSIGNMENT_PREFIX_RE.lastIndex = start
@@ -1008,16 +1010,15 @@ const scanNestedQuotedAssignmentEnd = (text, start, tracker) => {
     if (inner !== '' && EMPTY_DELIM_GAP_RE.test(inner)) return -1
     if (
       inner !== ''
-      && (enclosing || /^[\s,;:})[\]]/.test(inner))
       && quotedEnd.closeEnd < text.length
-      && !/[\s,;:})[\]]/.test(text[quotedEnd.closeEnd])
+      && !/[\s,;:})[\]"'\\]/.test(text[quotedEnd.closeEnd])
     ) {
       let tEnd = quotedEnd.valueEnd
       while (tEnd > innerStart && isHorizontalSpace(text[tEnd - 1])) tEnd -= 1
       if (tEnd > innerStart && (text[tEnd - 1] === '=' || text[tEnd - 1] === ':')
-        && TRAILING_ASSIGNMENT_TAIL_RE.test(text.slice(Math.max(innerStart, tEnd - 64), tEnd))) return -1
+        && (enclosing ? TRAILING_ENCLOSING_ASSIGNMENT_TAIL_RE : TRAILING_ASSIGNMENT_TAIL_RE).test(text.slice(Math.max(innerStart, tEnd - 64), tEnd))) return -1
     }
-    if (inner !== '' && /^[\s,;:})[\]{(]/.test(inner)) {
+    if (inner !== '' && /^[\s,;:})[\]{(]|[\s,;:})[\]{(]$/.test(inner)) {
       const keyMatch = OPENED_QUOTED_KEY_RE.exec(text.slice(quotedEnd.closeEnd, quotedEnd.closeEnd + 44))
       if (keyMatch !== null && text.startsWith(openQuote, quotedEnd.closeEnd + keyMatch[0].length)) {
         let p = quotedEnd.closeEnd + keyMatch[0].length + openQuote.length
@@ -1040,13 +1041,16 @@ const OUTER_META_KEYS = new Set([
   'status', 'code', 'ok', 'error', 'message', 'reason', 'detail', 'line', 'col',
   'count', 'retry', 'timeout', 'duration', 'elapsed', 'pid', 'port', 'host', 'path', 'url', 'method',
 ])
-const AUTH_HEADER_BEFORE_RE = /(?:^|[\s"'({[,;])(?:proxy-)?authorization[ \t\u00A0]*:[ \t\u00A0]*$/i
+const AUTH_HEADER_BEFORE_RE = /(?:^|[\s"'({[,;?&#]|%3[Ff]|%2[63])(?:proxy-)?authorization(?:[ \t\u00A0]|%20|\+){0,4}(?:[:=]|%3[Dd])(?:[ \t\u00A0]|%20|\+){0,4}$/i
 const skipBearerSpaces = (text, pos, allowQuerySpaces) => {
   let p = pos
   while (p < text.length) {
     if (isHorizontalSpace(text[p]) || (allowQuerySpaces && text[p] === '+')) p += 1
-    else if (allowQuerySpaces && text[p] === '%' && hexPairAt(text, p + 1) === '20') p += 3
-    else break
+    else if (allowQuerySpaces && text[p] === '%') {
+      const h = hexPairAt(text, p + 1)
+      if (h === '20' || h === '09') p += 3
+      else break
+    } else break
   }
   return p
 }
@@ -1063,28 +1067,50 @@ const redactBearerNestedAssignments = (text, resetOnTab = false) => {
     const allowQuerySpaces = /%20/i.test(match[0]) || match[0].includes('+')
     while (end < text.length) {
       const commaPos = skipBearerSpaces(text, end, allowQuerySpaces)
-      if (text[commaPos] !== ',') break
-      const nextStart = skipBearerSpaces(text, commaPos + 1, allowQuerySpaces)
+      let afterComma = -1
+      if (text[commaPos] === ',') afterComma = commaPos + 1
+      else if (allowQuerySpaces && text[commaPos] === '%' && hexPairAt(text, commaPos + 1) === '2c') afterComma = commaPos + 3
+      if (afterComma === -1) break
+      const nextStart = skipBearerSpaces(text, afterComma, allowQuerySpaces)
       if (nextStart >= text.length) break
       if (!isAuthHeaderPrefix) {
-        const keyPeek = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*[:=]/.exec(text.slice(nextStart, nextStart + 48))
+        const keyPeek = /^([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*(?:[:=]|%3[Dd])/.exec(text.slice(nextStart, nextStart + 48))
         if (keyPeek !== null && OUTER_META_KEYS.has(keyPeek[1].toLowerCase())) break
       }
       let nextEnd = scanNestedQuotedAssignmentEnd(text, nextStart, tracker)
       if (nextEnd <= nextStart) {
-        const paramKey = AUTH_PARAM_KEY_RE.exec(text.slice(nextStart, nextStart + 64))
-        if (paramKey !== null && readQuoteDelimiter(text, nextStart + paramKey[0].length) === '') {
-          nextEnd = scanSingleAuthParam(text, nextStart)
-          if (allowQuerySpaces && nextEnd > nextStart) {
-            for (const sep of ['&', '#']) {
-              const idx = text.indexOf(sep, nextStart)
-              if (idx !== -1 && idx < nextEnd) nextEnd = idx
+        if (allowQuerySpaces) {
+          const nameMatch = AUTH_PARAM_NAME_RE.exec(text.slice(nextStart, nextStart + 48))
+          if (nameMatch !== null) {
+            const eqPos = skipBearerSpaces(text, nextStart + nameMatch[0].length, true)
+            let afterEq = -1
+            if (text[eqPos] === '=') afterEq = eqPos + 1
+            else if (text[eqPos] === '%' && hexPairAt(text, eqPos + 1) === '3d') afterEq = eqPos + 3
+            if (afterEq !== -1) {
+              const valPos = skipBearerSpaces(text, afterEq, true)
+              const q = readQuoteDelimiter(text, valPos)
+              if (q === '' || (text[eqPos] === '%' && !isEnclosingQuoteAt(text, valPos, q, tracker))) {
+                nextEnd = scanSingleQueryAuthParam(text, nextStart, true)
+                if (nextEnd > valPos && tracker.stack.length > 0) {
+                  const encStop = findEnclosingFrameClose(text, valPos, nextEnd, tracker.stack, '', -1)
+                  if (encStop !== -1) nextEnd = encStop > valPos ? encStop : -1
+                }
+              }
             }
+          }
+        } else {
+          const paramKey = AUTH_PARAM_KEY_RE.exec(text.slice(nextStart, nextStart + 64))
+          if (paramKey !== null && readQuoteDelimiter(text, nextStart + paramKey[0].length) === '') {
+            nextEnd = scanSingleAuthParam(text, nextStart)
           }
         }
       }
       if (nextEnd <= nextStart) break
       end = nextEnd
+    }
+    if (ALREADY_REDACTED_NESTED_RE.test(text.slice(valueStart, end))) {
+      BEARER_PREFIX_RE.lastIndex = end
+      continue
     }
     out += text.slice(copied, match.index) + match[0] + '[hidden]'
     copied = end
@@ -1194,6 +1220,7 @@ const redactKeyValueCredentials = (text, keySpans) => {
     const nextIndex = quoted ? scanned.closeEnd : valueEnd
     if (
       ALREADY_REDACTED_VALUE_RE.test(rawValue)
+      || ALREADY_REDACTED_NESTED_RE.test(rawValue)
       || (authSchemePrefix !== '' && rawValue.slice(authSchemePrefix.length) === '[hidden]')
     ) {
       KEY_VALUE_CANDIDATE_RE.lastIndex = nextIndex

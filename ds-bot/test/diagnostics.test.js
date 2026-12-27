@@ -2070,6 +2070,30 @@ test('cleanText redacts nested quoted credential assignments with quote-tracked 
     ['Cookie: sid="unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'Cookie: [hidden]\napi_key="[hidden]"'],
     ['Authorization: Digest realm="unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'Authorization: Digest [hidden]\napi_key="[hidden]"'],
     ['password: Bearer "unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'password: Bearer [hidden]\napi_key="[hidden]"'],
+    // Query `%2C`/`%3D`/`%22` auth-params + `Authorization=` / `?`/`&`/`#` boundaries
+    ['https://relay.example.test/v1/link?authorization=Bearer%20id="1"%2Cmac="super_secret_123"&ok=1', ['super_secret_123'], 'https://relay.example.test/v1/link?authorization=[hidden]&ok=1'],
+    ['https://relay.example.test/v1/link?authorization=Bearer%20id="1"%2Cmac%3D%22super_secret_123%22&ok=1', ['super_secret_123'], 'https://relay.example.test/v1/link?authorization=[hidden]&ok=1'],
+    ['https://relay.example.test/v1/link?authorization=Bearer%20id="1"%2Cmac=super_secret_123&ok=1', ['super_secret_123'], 'https://relay.example.test/v1/link?authorization=[hidden]&ok=1'],
+    ['https://relay.example.test/v1/link?x=Bearer%20id="1"%2C%09mac%3D%22super_secret_123%22&ok=1', ['super_secret_123'], 'https://relay.example.test/v1/link?x=Bearer%20[hidden]&ok=1'],
+    ['https://relay.example.test/v1/link?x=Bearer%20id="k1"%2Cstatus%3D500&ok=1', ['k1'], 'https://relay.example.test/v1/link?x=Bearer%20[hidden]%2Cstatus%3D500&ok=1'],
+    ['Authorization=Bearer id="1", code="abc", mac="super_secret_123"', ['abc', 'super_secret_123'], 'Authorization=Bearer [hidden]'],
+    ['https://relay.example.test/v1/link?authorization=Bearer+id="1",code="abc",mac="super_secret_123"&ok=1', ['abc', 'super_secret_123'], 'https://relay.example.test/v1/link?authorization=[hidden]&ok=1'],
+    ['{"msg":"?authorization=Bearer%20id=\\"1\\"%2Cbad=","api_key":"SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"?authorization=[hidden]","api_key":"[hidden]"}'],
+    ['{"msg":"?authorization=Bearer%20id=\\"1\\"%2Cbad%3D","api_key":"SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"?authorization=[hidden]","api_key":"[hidden]"}'],
+    ['{"msg":"?authorization=Bearer%20id=\\"1\\"%2Cbad%3D%22","raw":"a=%22b%22&api_key=SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"?authorization=[hidden]","raw":"a=%22b%22&api_key=[hidden]"}'],
+    // Unclosed quoted parameter before subsequent credential key
+    ['err: Bearer realm="acme, token="SECRET_TOKEN"', ['SECRET_TOKEN'], 'err: Bearer [hidden]"acme, token="[hidden]"'],
+    ['err: Bearer realm="acme, api_key="SECRET_TOKEN"', ['SECRET_TOKEN'], 'err: Bearer [hidden]"acme, api_key="[hidden]"'],
+    ['{"msg":"Bearer realm=\\"acme, token=\\"SECRET_TOKEN\\""}', ['SECRET_TOKEN'], '{"msg":"Bearer [hidden]\\"acme, token=\\"[hidden]\\""}'],
+    ['err: Bearer realm="acme, "api_key": "SECRET_TOKEN"', ['SECRET_TOKEN'], 'err: Bearer [hidden]"acme, "api_key": "[hidden]"'],
+    // Aligned ALREADY_REDACTED_NESTED_RE & Bearer/Basic [hidden] boundary
+    ['Bearer token=[hidden]', [], 'Bearer token=[hidden]'],
+    ['Bearer token  = [hidden]', [], 'Bearer token  = [hidden]'],
+    ['Bearer token="[hidden]"', [], 'Bearer token="[hidden]"'],
+    ['Bearer token=[hidden]SECRET', ['SECRET'], 'Bearer [hidden]'],
+    ['Bearer foo=[hidden]SECRET', ['SECRET'], 'Bearer [hidden]'],
+    ['Bearer token="[hidden]SECRET"', ['SECRET'], 'Bearer [hidden]'],
+    ['Bearer token="[hidden]", sig="SECRET"', ['SECRET'], 'Bearer [hidden]'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2090,6 +2114,7 @@ test('cleanText redacts nested quoted credential assignments with quote-tracked 
   for (const [input, forbidden, expected] of [
     ['password: "unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'password: "[hidden]\napi_key="[hidden]"'],
     ['"Bearer\nfoo=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], '"Bearer\nfoo=" and "api_key": "[hidden]"'],
+    ['token:\n"detail": "ok"', [], 'token:\n"detail": "ok"'],
   ]) {
     const out = cleanText(input, { home: '' })
     const linkOut = sanitizeSocketDiagnosticText(input, 4096)
@@ -2114,6 +2139,8 @@ test('cleanText redacts nested quoted credential assignments with quote-tracked 
     n => 'Bearer a=\\"x Bearer b=\\\\\\"y '.repeat(n),
     n => `{"msg":"${"password: a='".repeat(n)}","api_key":"SECRET"}`,
     n => `SyntaxError: " ${'password: a="'.repeat(n)}`,
+    n => `https://x/?authorization=Bearer%20${'id="1"%2C'.repeat(n)}mac="SECRET"&ok=1`,
+    n => `err: Bearer ${'realm="a, '.repeat(n)}token="SECRET"`,
   ]
   for (const gen of generators) {
     const t500Start = performance.now()
