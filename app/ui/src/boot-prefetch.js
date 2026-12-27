@@ -102,6 +102,7 @@ export function startInitialStatePrefetch(locale, openFollow) {
     since: -1,
     models: '',
     live: undefined,
+    liveVersions: {},
     locale: entry.locale,
     avatars: 'ref',
   })

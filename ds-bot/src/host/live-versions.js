@@ -38,7 +38,8 @@ export const LIVE_DOMAINS = Object.freeze([
 
 export const LIVE_DOMAIN_SET = new Set(LIVE_DOMAINS)
 
-// Computer-local live domains excluded from remote/relay/phone state payloads.
+// Computer-local live domains excluded from remote/relay/phone state payloads
+// (matches `REMOTE_LOCAL_FIELDS` in `phone.js`, including `'cloudAuth'`).
 export const REMOTE_EXCLUDED_LIVE_DOMAINS = new Set([
   'api',
   'cloudAuth',

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
 import { SESSION_STORAGE, STORAGE } from '../../ds-bot/src/client/storage.js'
-import { predictInitialDmSession } from '../ui/src/boot-prefetch.js'
+import { consumeInitialStatePrefetch, predictInitialDmSession, startInitialStatePrefetch } from '../ui/src/boot-prefetch.js'
 
 const memoryStorage = (entries = {}) => {
   const map = new Map(Object.entries(entries))
@@ -63,3 +63,48 @@ test('team.js storage key literals stay aligned with STORAGE and SESSION_STORAGE
   assert.equal(shownMatch?.[1], SESSION_STORAGE.desktopSession)
   assert.equal(tabsMatch?.[1], STORAGE.workspaceTabs)
 })
+
+test('startInitialStatePrefetch sends liveVersions: {} to seed initial live delta tokens', async () => {
+  const prevFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) })
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        value: {
+          revision: 1,
+          modelsKey: 'm1',
+          liveKey: 'run:1',
+          liveDelta: true,
+          liveVersions: { work: 'run:1' },
+          bots: [],
+          rooms: [],
+        },
+      }),
+    }
+  }
+  try {
+    const promise = startInitialStatePrefetch('en')
+    const consumed = consumeInitialStatePrefetch('en')
+    assert.equal(consumed, promise)
+    const value = await consumed
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].body.endpoint, 'state')
+    assert.deepEqual(calls[0].body.payload, {
+      since: -1,
+      models: '',
+      liveVersions: {},
+      locale: 'en',
+      avatars: 'ref',
+    })
+    assert.equal(value.liveDelta, true)
+    assert.deepEqual(value.liveVersions, { work: 'run:1' })
+  } finally {
+    consumeInitialStatePrefetch('en')
+    globalThis.fetch = prevFetch
+  }
+})
+
