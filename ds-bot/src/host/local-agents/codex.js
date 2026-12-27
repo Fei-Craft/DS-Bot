@@ -260,36 +260,36 @@ export class CodexEngine {
     if (typeof delta !== 'string' || delta === '') return
     const owner = turnId ?? thread.turnId
     const key = itemKey(owner, params?.itemId)
-    if (key !== undefined && thread.completedReasonings.has(key)) return
+    // Require a trackable (turnId, itemId) before emitting incremental chunks so
+    // an untagged item cannot be emitted once as deltas and again on item/completed.
+    if (key === undefined || thread.completedReasonings.has(key)) return
     const rawIndex = channel === 'summary' ? params?.summaryIndex : params?.contentIndex
     const index = typeof rawIndex === 'number' && Number.isFinite(rawIndex) ? rawIndex : undefined
-    let chunk = delta
-    if (key !== undefined) {
-      const state = thread.streamedReasonings.get(key) ?? emptyReasoningStream()
-      const sameSummaryIndex = index !== undefined && state.lastSummaryIndex !== undefined && index === state.lastSummaryIndex
-      const summaryBreak = channel === 'summary' && state.summaryEmitted !== '' && !sameSummaryIndex && (
-        state.pendingSummaryBreak
-        || (index !== undefined && state.lastSummaryIndex !== undefined)
-      )
-      const contentBreak = channel === 'content' && state.contentEmitted !== ''
-        && index !== undefined && state.lastContentIndex !== undefined && index !== state.lastContentIndex
-      const needsBreak = state.emitted !== '' && (state.lastChannel !== channel || summaryBreak || contentBreak)
-      const sep = needsBreak ? paragraphSeparator(state.emitted, delta) : ''
-      chunk = sep + delta
-      if (channel === 'summary') {
-        state.summaryEmitted += (summaryBreak ? paragraphSeparator(state.summaryEmitted, delta) : '') + delta
-        if (index !== undefined) state.lastSummaryIndex = index
-        if (summaryBreak) state.pendingSummaryBreak = false
-        state.hasSummary = true
-      } else {
-        state.contentEmitted += (contentBreak ? paragraphSeparator(state.contentEmitted, delta) : '') + delta
-        if (index !== undefined) state.lastContentIndex = index
-        state.hasContent = true
-      }
-      state.emitted += chunk
-      state.lastChannel = channel
-      setBoundedMap(thread.streamedReasonings, key, state)
+    const state = thread.streamedReasonings.get(key) ?? emptyReasoningStream()
+    const sameSummaryIndex = index !== undefined && state.lastSummaryIndex !== undefined && index === state.lastSummaryIndex
+    const summaryBreak = channel === 'summary' && state.summaryEmitted !== '' && !sameSummaryIndex && (
+      state.pendingSummaryBreak
+      || (index !== undefined && state.lastSummaryIndex !== undefined)
+    )
+    const contentBreak = channel === 'content' && state.contentEmitted !== ''
+      && index !== undefined && state.lastContentIndex !== undefined && index !== state.lastContentIndex
+    const needsBreak = state.emitted !== '' && (state.lastChannel !== channel || summaryBreak || contentBreak)
+    const sep = needsBreak ? paragraphSeparator(state.emitted, delta) : ''
+    const chunk = sep + delta
+    if (channel === 'summary') {
+      state.summaryEmitted += (summaryBreak ? paragraphSeparator(state.summaryEmitted, delta) : '') + delta
+      if (index !== undefined) state.lastSummaryIndex = index
+      if (summaryBreak) state.pendingSummaryBreak = false
+      state.hasSummary = true
+    } else {
+      state.contentEmitted += (contentBreak ? paragraphSeparator(state.contentEmitted, delta) : '') + delta
+      if (index !== undefined) state.lastContentIndex = index
+      state.hasContent = true
     }
+    state.emitted += chunk
+    state.lastChannel = channel
+    const evicted = setBoundedMap(thread.streamedReasonings, key, state)
+    if (evicted !== undefined) rememberBoundedSet(thread.completedReasonings, evicted)
     thread.push({ type: 'thought', text: chunk, turnId })
   }
 
@@ -309,10 +309,9 @@ export class CodexEngine {
         if (typeof delta !== 'string' || delta === '') break
         const owner = turnId ?? thread.turnId
         const key = itemKey(owner, params?.itemId)
-        if (key !== undefined) {
-          if (thread.completedMessages.has(key)) break
-          setBoundedMap(thread.streamedMessages, key, (thread.streamedMessages.get(key) ?? '') + delta)
-        }
+        if (key === undefined || thread.completedMessages.has(key)) break
+        const evicted = setBoundedMap(thread.streamedMessages, key, (thread.streamedMessages.get(key) ?? '') + delta)
+        if (evicted !== undefined) rememberBoundedSet(thread.completedMessages, evicted)
         thread.push({ type: 'text', text: delta, turnId })
         break
       }
@@ -389,10 +388,27 @@ export class CodexEngine {
           let thought = ''
           if (hasStreamed) {
             if (streamed.hasSummary && streamed.hasContent) {
-              if (streamed.lastChannel === 'summary' && completedSummary.startsWith(streamed.summaryEmitted)) {
-                thought = completedSummary.slice(streamed.summaryEmitted.length)
-              } else if (streamed.lastChannel === 'content' && completedContent.startsWith(streamed.contentEmitted)) {
-                thought = completedContent.slice(streamed.contentEmitted.length)
+              const summarySuffix = completedSummary.startsWith(streamed.summaryEmitted)
+                ? completedSummary.slice(streamed.summaryEmitted.length)
+                : ''
+              const contentSuffix = completedContent.startsWith(streamed.contentEmitted)
+                ? completedContent.slice(streamed.contentEmitted.length)
+                : ''
+              const parts = streamed.lastChannel === 'summary'
+                ? [
+                    { suffix: summarySuffix, sameChannel: true },
+                    { suffix: contentSuffix, sameChannel: false },
+                  ]
+                : [
+                    { suffix: contentSuffix, sameChannel: true },
+                    { suffix: summarySuffix, sameChannel: false },
+                  ]
+              let tail = streamed.emitted
+              for (const { suffix, sameChannel } of parts) {
+                if (suffix === '') continue
+                const sep = sameChannel && thought === '' ? '' : paragraphSeparator(tail, suffix)
+                thought += sep + suffix
+                tail += sep + suffix
               }
             } else if (streamed.hasSummary) {
               if (completedSummary.startsWith(streamed.summaryEmitted)) {
@@ -438,6 +454,7 @@ export class CodexEngine {
         // make the next input start a turn instead of steering the live one (#1513).
         thread.completedTurnId = turnId
         this.clearActiveTools(thread, turnId)
+        clearStreamedTurn(thread, turnId)
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
         if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
           if (thread.pendingInterrupt?.turnId === turnId) {
@@ -458,6 +475,7 @@ export class CodexEngine {
         if (thread === undefined) break
         const turnId = params?.turn?.id ?? params?.turnId
         const becameIdle = this.clearActiveTools(thread, turnId)
+        clearStreamedTurn(thread, turnId)
         if (turnId === undefined || thread.turnId === turnId) thread.turnId = undefined
         if (turnId !== undefined && thread.cancelledTurns?.delete(turnId)) {
           if (thread.pendingInterrupt?.turnId === turnId) {
@@ -980,6 +998,7 @@ export class CodexEngine {
     if (thread.cancelledTurns?.has(turnId)) return thread.pendingInterrupt?.promise
     thread.cancelledTurns ??= new Set()
     thread.cancelledTurns.add(turnId)
+    clearStreamedTurn(thread, turnId)
     if (thread.turnId === turnId) thread.turnId = undefined
     for (const event of thread.drainQueue?.() ?? []) {
       if (event?.turnId === turnId || event?.type === 'permission') {
@@ -1250,7 +1269,23 @@ function rememberBoundedSet(set, key) {
 function setBoundedMap(map, key, value) {
   if (map.has(key)) map.delete(key)
   map.set(key, value)
-  if (map.size > ITEM_CACHE_MAX) map.delete(map.keys().next().value)
+  if (map.size > ITEM_CACHE_MAX) {
+    const oldest = map.keys().next().value
+    map.delete(oldest)
+    return oldest
+  }
+  return undefined
+}
+
+function clearStreamedTurn(thread, turnId) {
+  if (thread === undefined || turnId === undefined) return
+  const prefix = `${JSON.stringify([turnId]).slice(0, -1)},`
+  for (const key of thread.streamedMessages.keys()) {
+    if (key.startsWith(prefix)) thread.streamedMessages.delete(key)
+  }
+  for (const key of thread.streamedReasonings.keys()) {
+    if (key.startsWith(prefix)) thread.streamedReasonings.delete(key)
+  }
 }
 
 function emptyReasoningStream() {

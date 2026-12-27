@@ -1268,6 +1268,12 @@ test('CodexEngine streams item/agentMessage/delta incrementally without duplicat
   engine.onNotice('item/agentMessage/delta', { threadId: 'thr-msg', turnId: 'u1', itemId: 42, delta: 'Num' })
   engine.onNotice('item/completed', { threadId: 'thr-msg', turnId: 'u1', item: { id: 42, type: 'agentMessage', text: 'Num' } })
   assert.deepEqual(pushed, [{ type: 'text', text: 'Num', turnId: 'u1' }])
+
+  // Deltas lacking a trackable (turnId, itemId) identity are deferred to item/completed to prevent duplication.
+  pushed.length = 0
+  engine.onNotice('item/agentMessage/delta', { threadId: 'thr-msg', turnId: 'u1', delta: 'No id' })
+  engine.onNotice('item/completed', { threadId: 'thr-msg', turnId: 'u1', item: { type: 'agentMessage', text: 'No id' } })
+  assert.deepEqual(pushed, [{ type: 'text', text: 'No id', turnId: 'u1' }])
 })
 
 test('CodexEngine streams reasoning summary and raw content deltas with clean part separators and zero duplication', () => {
@@ -1396,6 +1402,22 @@ test('CodexEngine streams reasoning summary and raw content deltas with clean pa
     { type: 'thought', text: ' tail', turnId: 'u1' },
     { type: 'thought', text: '\n\nPart 1', turnId: 'u1' },
   ])
+
+  // 8. When both summary and content streamed, item/completed still recovers an unstreamed suffix on the earlier channel.
+  pushed.length = 0
+  engine.onNotice('item/reasoning/summaryTextDelta', { threadId: 'thr-r', turnId: 'u1', itemId: 'r8', summaryIndex: 0, delta: 'Part A' })
+  engine.onNotice('item/reasoning/summaryPartAdded', { threadId: 'thr-r', turnId: 'u1', itemId: 'r8', summaryIndex: 1 })
+  engine.onNotice('item/reasoning/textDelta', { threadId: 'thr-r', turnId: 'u1', itemId: 'r8', contentIndex: 0, delta: 'Raw' })
+  engine.onNotice('item/completed', {
+    threadId: 'thr-r',
+    turnId: 'u1',
+    item: { id: 'r8', type: 'reasoning', summary: ['Part A', 'Part B'], content: ['Raw'] },
+  })
+  assert.deepEqual(pushed, [
+    { type: 'thought', text: 'Part A', turnId: 'u1' },
+    { type: 'thought', text: '\n\nRaw', turnId: 'u1' },
+    { type: 'thought', text: '\n\nPart B', turnId: 'u1' },
+  ])
 })
 
 test('CodexEngine falls back cleanly when item/completed arrives with no prior deltas', () => {
@@ -1458,6 +1480,8 @@ test('CodexEngine suppresses deltas on cancelled turns, isolates threads, and bo
   engine.onNotice('item/reasoning/textDelta', { threadId: 'thr-1', turnId: 'u1', itemId: 'r1', contentIndex: 0, delta: 'after-cancel' })
   engine.onNotice('item/completed', { threadId: 'thr-1', turnId: 'u1', item: { id: 'm1', type: 'agentMessage', text: 'after-cancel' } })
   assert.deepEqual(t1.drainQueue(), [])
+  assert.equal(t1.streamedMessages.size, 0, 'cancel() must clear cancelled turn entries from streamedMessages')
+  assert.equal(t1.streamedReasonings.size, 0, 'cancel() must clear cancelled turn entries from streamedReasonings')
 
   // Turn u2 on thr-1 and turn u1 on thr-2 with identical itemIds are completely isolated.
   engine.onNotice('turn/started', { threadId: 'thr-1', turn: { id: 'u2' } })
@@ -1468,16 +1492,25 @@ test('CodexEngine suppresses deltas on cancelled turns, isolates threads, and bo
   assert.deepEqual(t1.drainQueue(), [{ type: 'text', text: 't1-u2', turnId: 'u2' }])
   assert.deepEqual(t2.drainQueue(), [{ type: 'text', text: 't2-u1', turnId: 'u1' }])
 
-  // Bounded cache eviction prevents unbounded growth when > 256 items stream without completion.
+  // Bounded cache eviction prevents unbounded growth when > 256 items stream without completion,
+  // and evicted items stay marked so a late item/completed does not duplicate already-streamed output.
   const t3 = engine.threadFor('s3')
   t3.threadId = 'thr-3'
-  t3.push = () => {}
+  const t3Events = []
+  t3.push = event => t3Events.push(event)
   for (let i = 0; i < 300; i += 1) {
     engine.onNotice('item/agentMessage/delta', { threadId: 'thr-3', turnId: 'u1', itemId: `m-${i}`, delta: 'x' })
     engine.onNotice('item/reasoning/summaryTextDelta', { threadId: 'thr-3', turnId: 'u1', itemId: `r-${i}`, summaryIndex: 0, delta: 'y' })
   }
   assert.ok(t3.streamedMessages.size <= 256, `expected streamedMessages <= 256, got ${t3.streamedMessages.size}`)
   assert.ok(t3.streamedReasonings.size <= 256, `expected streamedReasonings <= 256, got ${t3.streamedReasonings.size}`)
+  const beforeEvictedComplete = t3Events.length
+  engine.onNotice('item/completed', { threadId: 'thr-3', turnId: 'u1', item: { id: 'm-0', type: 'agentMessage', text: 'x' } })
+  engine.onNotice('item/completed', { threadId: 'thr-3', turnId: 'u1', item: { id: 'r-0', type: 'reasoning', summary: ['y'], content: [] } })
+  assert.equal(t3Events.length, beforeEvictedComplete, 'evicted streamed items must not duplicate on late item/completed')
+  engine.onNotice('turn/completed', { threadId: 'thr-3', turn: { id: 'u1', status: 'completed' } })
+  assert.equal(t3.streamedMessages.size, 0, 'turn/completed must clear remaining streamedMessages for that turn')
+  assert.equal(t3.streamedReasonings.size, 0, 'turn/completed must clear remaining streamedReasonings for that turn')
 })
 
 test('CodexEngine preserves multi-item, multi-turn, activeTools, and usage flows with delta streaming', () => {
