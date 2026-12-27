@@ -6177,6 +6177,24 @@ export class LocalAgentAdapter extends LlmAdapter {
       const inflight = { promise: undefined, callerAborted: false, resumeDropped: false }
       const isForkOpen = allowFork && live.forkFrom === true && priorCliId !== undefined
       const opener = (async () => {
+        // Surface transient handshake status during cold start / resume via the
+        // live turn tracker only — never into reasoning blocks or session history.
+        let statusClosed = false
+        let statusReported = false
+        let lastStatus
+        const reportOpenStatus = (text) => {
+          if (statusClosed || signal?.aborted || live.dead || typeof text !== 'string' || text === '' || text === lastStatus) return
+          lastStatus = text
+          statusReported = true
+          this.deps.rt?.noteLocalAgentEvent?.(sessionId, { type: 'status', text })
+        }
+        const clearOpenStatus = () => {
+          statusClosed = true
+          if (!statusReported) return
+          statusReported = false
+          lastStatus = undefined
+          this.deps.rt?.noteLocalAgentEvent?.(sessionId, { type: 'idle' })
+        }
         try {
           await this.openEngineSession(live, sessionId, this.buildSessionOpenOptions(live, {
             cwd, extraDirs, mcp, resumeId: priorCliId, forkSession: isForkOpen,
@@ -6186,6 +6204,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             claudeSystem: instructions,
           }), {
             ...(signal === undefined ? {} : { signal }),
+            onStatus: reportOpenStatus,
             onOpenError: async (error) => {
               if (live.spec.kind === 'codex' || error?.code === 'LOCAL_AGENT_SESSION_LOST') await this.closeLive(live)
               else releaseFreshMcp()
@@ -6199,6 +6218,8 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (signal?.aborted) inflight.callerAborted = true
           else releaseFreshMcp()
           throw error
+        } finally {
+          clearOpenStatus()
         }
         live.claimedMcpMeta = undefined
         live.pendingAttachMeta = undefined
@@ -6278,7 +6299,7 @@ export class LocalAgentAdapter extends LlmAdapter {
   // Opens `live.engineSession` with the latest effective permissions and re-checks
   // both `live.dead` and preset/review after `engine.open()` returns so a mid-open
   // downgrade never launches or runs with stale policy.
-  async openEngineSession(live, sessionId, buildOpenArgs, { onOpenError, signal } = {}) {
+  async openEngineSession(live, sessionId, buildOpenArgs, { onOpenError, signal, onStatus } = {}) {
     const isSharedAcp = usesSharedAcpPeer(live)
     for (let attempt = 0; ; attempt += 1) {
       if (signal?.aborted) {
@@ -6343,6 +6364,19 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       if (live.spec.kind === 'acp' && signal !== undefined) {
         openArgs.signal = signal
+      }
+      if (live.spec.kind === 'acp' && onStatus !== undefined) {
+        openArgs.onStatus = onStatus
+      }
+      if (onStatus !== undefined) {
+        const cliName = live.spec.name || live.route
+        const isResume = openArgs.resumeId !== undefined && openArgs.forkSession !== true
+        // Per-session ACP engines always spawn and initialize a fresh child
+        // before session/load, so begin with Starting and let AcpEngine.open()
+        // advance to Resuming once the process is ready.
+        onStatus(isResume && !(live.spec.kind === 'acp' && live.spec.sessionPerProcess === true)
+          ? `Resuming ${cliName} session`
+          : `Starting ${cliName}`)
       }
       const clearClockTimeout = this.deps.clearTimeout ?? clearTimeout
       clearClockTimeout(live.idle)

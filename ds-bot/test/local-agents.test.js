@@ -5622,6 +5622,8 @@ test('stream reports live thoughts, tool activities and end-of-stream idle to th
   const out = await collect(adapter.stream(options('s1', [user('m1', 'inspect files')])))
   assert.equal(out.finish.kind, 'stop')
   assert.deepEqual(seen, [
+    ['s1', 'status', 'Starting Fake ACP', false],
+    ['s1', 'idle', null, false],
     ['s1', 'thought', 'thought about: The conversation so far (oldest first):\n', false],
     ['s1', 'activity', '▸ Read src/a.js', false],
     ['s1', 'activity', '▸ Run `npm test`', false],
@@ -5657,6 +5659,7 @@ test('Devin and Cursor recorded ACP team-MCP streams emit only team-marked activ
   const devin = await collect(adapter.stream(options('s1', [user('m1', 'devin-team')])))
   assert.equal(devin.calls[0]?.name, 'message_bot')
   assert.deepEqual(seen.filter(([, type]) => type === 'activity' || type === 'status'), [
+    ['s1', 'status', 'Starting Fake ACP', false],
     ['s1', 'activity', '▸ Calling message_bot from dsbot', true],
   ])
   assert.deepEqual(seen.at(-1), ['s1', 'idle', null, false])
@@ -5665,6 +5668,7 @@ test('Devin and Cursor recorded ACP team-MCP streams emit only team-marked activ
   const cursor = await collect(adapter.stream(options('s2', [user('m1', 'team-permission')])))
   assert.equal(cursor.calls[0]?.name, 'message_bot')
   assert.deepEqual(seen.filter(([, type]) => type === 'activity' || type === 'status'), [
+    ['s2', 'status', 'Starting Fake ACP', false],
     ['s2', 'activity', '▸ dsbot: message_bot', true],
   ])
   assert.deepEqual(seen.at(-1), ['s2', 'idle', null, false])

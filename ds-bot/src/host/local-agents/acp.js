@@ -879,6 +879,7 @@ export class AcpEngine {
       configGenerations: new Map(),
       modelChangeGeneration: 0,
       thoughtGenerationsByModel: new Map(),
+      hasOwnModelConfig: false,
       toolCalls: new Map(),
       reportedToolCalls: new Set(),
       failedToolCalls: new Set(),
@@ -1054,6 +1055,7 @@ export class AcpEngine {
             const modelChanged = incomingModel !== undefined && prevModel !== undefined && incomingModel !== prevModel
             const merged = mergeConfigOptions(prevConfig, update.configOptions, { complete })
             session.configOptions = merged
+            if (incomingModel !== undefined) session.hasOwnModelConfig = true
             session.modes = update.modes?.availableModes ?? configOptionsOf(update.configOptions, 'mode')?.options ?? session.modes
             // A complete notification carries the CLI's full state as of now
             // and supersedes every in-flight config request on this session; a
@@ -1104,6 +1106,7 @@ export class AcpEngine {
             }
           } else {
             session.configOptions = update.configOptions
+            session.hasOwnModelConfig = false
             session.modes = update.modes?.availableModes ?? session.modes
           }
         }
@@ -1212,6 +1215,7 @@ export class AcpEngine {
             // before either waiting for a replacement or returning the final error.
             if (attached) workerArgs.onAttach(undefined)
             if (attempt >= this.catalogRetryDelaysMs.length) throw error
+            openArgs.onStatus?.(`Starting ${this.engine.name}`)
             try {
               await delay(this.catalogRetryDelaysMs[attempt], undefined, { signal: retrySignal })
             } finally {
@@ -1330,7 +1334,7 @@ export class AcpEngine {
   }
 
   // Resumes an ACP session across the same MCP transport fallback ladder as newSession.
-  async loadSession(peer, { cwd, mcp, resumeId, resumeOnly = false, checkPinned, mcpServerName = MCP_SERVER }) {
+  async loadSession(peer, { cwd, mcp, resumeId, resumeOnly = false, checkPinned, mcpServerName = MCP_SERVER, onStatus }) {
     const modes = this.mcpModes(mcp)
     let index = 0
     let busyRetries = 0
@@ -1355,6 +1359,7 @@ export class AcpEngine {
         if (peer.closeError !== undefined || error?.code === 'LOCAL_AGENT_EXIT' || AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text)) throw error
         if (++index === modes.length) {
           if (resumeOnly) throw Object.assign(new Error('the saved local agent session could not be resumed'), { code: 'LOCAL_AGENT_SESSION_LOST' })
+          onStatus?.(`Starting ${this.engine.name}`)
           const reply = await this.newSession(peer, { cwd, mcp, mcpServerName })
           const mcpAttached = reply !== null && typeof reply === 'object' && replyMcpAttached.has(reply)
             ? replyMcpAttached.get(reply)
@@ -1370,7 +1375,7 @@ export class AcpEngine {
     if (this.usesWorkers) return this.openInWorker(dshSessionId, openArgs)
     const hasSecretEnv = openArgs.env !== undefined && openArgs.env !== null && Object.keys(openArgs.env).length > 0
     if (hasSecretEnv && !this.secretIsolated) return this.openInSecretWorker(dshSessionId, openArgs)
-    const { cwd, mcp, resumeId, resumeOnly = false, expectedPeer, expectedRetainedEntry, preset, model, onAttach, signal } = openArgs
+    const { cwd, mcp, resumeId, resumeOnly = false, expectedPeer, expectedRetainedEntry, preset, model, onAttach, onStatus, signal } = openArgs
     const recoveryKey = String(dshSessionId)
     const existingRecovery = this.sessionWorkers.get(recoveryKey)
     if (existingRecovery !== undefined && existingRecovery !== this && !existingRecovery.retired && this.recoveryWorkers.has(existingRecovery)) {
@@ -1395,6 +1400,7 @@ export class AcpEngine {
     // yield point: it orders the evidence this request's reply carries against
     // every other in-flight request and notification, whoever replies first.
     const configSeq = (this.catalog.nextConfigSeq = (this.catalog.nextConfigSeq ?? 0) + 1)
+    if (openArgs._retriedDeadPeer === true) onStatus?.(`Starting ${this.engine.name}`)
     const peer = expectedPeer ?? await this.ensure()
     signal?.throwIfAborted()
     checkPinned()
@@ -1450,7 +1456,8 @@ export class AcpEngine {
         }
         let res
         try {
-          res = await this.loadSession(peer, { cwd, mcp, resumeId, resumeOnly, checkPinned, mcpServerName })
+          onStatus?.(`Resuming ${this.engine.name} session`)
+          res = await this.loadSession(peer, { cwd, mcp, resumeId, resumeOnly, checkPinned, mcpServerName, onStatus })
         } catch (error) {
           if (mcp !== undefined && !TIMEOUT_ERROR.test(String(error?.message ?? error))) {
             onAttach?.(undefined)
@@ -1519,6 +1526,7 @@ export class AcpEngine {
       session.configOptions = hasReplyConfig
         ? appliedConfig.sessionConfig
         : (session.configOptions ?? listed.configOptions)
+      if (hasReplyConfig && currentModelOf(reply.configOptions) !== undefined) session.hasOwnModelConfig = true
       if (hasReplyConfig && !configStale && configStamps.get(appliedConfig.sessionConfig) === undefined) {
         const stamp = configStamps.get(rememberConfig) ?? configStamps.get(prevSessionConfig)
         if (stamp !== undefined) configStamps.set(appliedConfig.sessionConfig, stamp)
@@ -1527,15 +1535,24 @@ export class AcpEngine {
       session.models = listed.models
       // The preset maps to a mode only once the agent has listed its own.
       const mode = acpMode(preset, session.modes, this.engine.modes)
-      session.modeId = configOptionsOf(reply?.configOptions ?? [], 'mode')?.currentValue ?? reply?.modes?.currentModeId
+      const replyModeId = configOptionsOf(reply?.configOptions ?? [], 'mode')?.currentValue ?? reply?.modes?.currentModeId
+      const modeStale = (session.modeNotices ?? 0) > 0 || configStale || order.isCategoryStale('mode')
+      if (!modeStale) session.modeId = replyModeId
       signal?.throwIfAborted()
-      const applied = mode !== undefined && await this.setOption(session, 'mode', mode, { strict: true, signal }).then(
+      // Skip the mode RPC when this session's fresh/loaded reply already
+      // confirms the target mode and no strict requiredPreset check applies.
+      const modeAlreadyActive = mode !== undefined
+        && !modeStale
+        && confirmedModeOf(reply) === mode
+        && session.modeId === mode
+        && openArgs.requiredPreset?.() === undefined
+      const applied = modeAlreadyActive || (mode !== undefined && await this.setOption(session, 'mode', mode, { strict: true, signal }).then(
         () => session.modeId === mode,
         (error) => {
           if (signal?.aborted) throw error
           return false
         },
-      )
+      ))
       signal?.throwIfAborted()
       session.requiredPreset = openArgs.requiredPreset
       // A required mode the agent does not take fails the turn: its own mode may
@@ -1554,8 +1571,23 @@ export class AcpEngine {
       // A model the agent does not take fails the turn: going on would answer with a
       // model the user did not pick.
       const modelKey = model !== undefined && model !== 'default' ? model : ''
+      const replyLegacyModel = !session.hasOwnModelConfig
+        && configOptionsOf(reply?.configOptions ?? [], 'model') === undefined
+        && !this.catalog.hasModelConfig
+        && !configStale
+        && !order.isCategoryStale('model')
+        && Array.isArray(reply?.models?.availableModels)
+        && reply.models.availableModels.some(entry => catalogEntryId(entry) === modelKey)
+        ? scalarValueOf(reply?.models?.currentModelId).trim() || undefined
+        : undefined
+      const confirmedModel = session.hasOwnModelConfig
+        ? confirmedModelOf(session.configOptions)
+        : replyLegacyModel
+      // Skip the model RPC only when this session's own live/reply config (never
+      // the shared catalog fallback) affirmatively confirms the target model.
+      const modelAlreadyActive = modelKey !== '' && confirmedModel === modelKey
       let modelReply
-      if (modelKey !== '') {
+      if (modelKey !== '' && !modelAlreadyActive) {
         modelReply = await this.setOption(session, 'model', modelKey, { signal }).catch((error) => {
           if (signal?.aborted || peer.closeError !== undefined || this.peer === undefined || error?.code === 'LOCAL_AGENT_EXIT') throw error
           if (isModelAuthError(error)) throw error
@@ -1574,7 +1606,7 @@ export class AcpEngine {
       const switchedModel = currentModelOf(modelReply?.configOptions)
       session.liveModel = switchedModel !== undefined
         ? this.observedModel(modelReply.configOptions, modelKey)
-        : this.observedModel(reply?.configOptions)
+        : this.observedModel(modelAlreadyActive && session.hasOwnModelConfig ? session.configOptions : reply?.configOptions, modelAlreadyActive ? modelKey : undefined)
       if (!loaded) {
         const freshDefault = switchedEffort ?? configOptionsOf(session.configOptions ?? [], 'thought_level')?.currentValue
         if (freshDefault !== undefined && modelKey !== '') this.defaultEfforts.set(modelKey, freshDefault)
@@ -1663,6 +1695,7 @@ export class AcpEngine {
         const appliedConfig = applyReplyConfig(session.configOptions, reply.configOptions, order)
         const prevSessionConfig = session.configOptions
         if (!configStale && reply.configOptions.length > 0) session.configOptions = appliedConfig.sessionConfig
+        if (!configStale && currentModelOf(reply.configOptions) !== undefined) session.hasOwnModelConfig = true
         const rememberConfig = appliedConfig.rememberConfig
         const rememberReply = rememberConfig !== reply.configOptions
           ? { ...reply, configOptions: rememberConfig }
@@ -3661,6 +3694,38 @@ const currentModelOf = (options) => {
   if (value === undefined || value === null) return undefined
   const id = scalarValueOf(value).trim()
   return id === '' ? undefined : id
+}
+const optionMatchesValue = (entry, target) => (
+  typeof entry === 'string'
+    ? entry === target
+    : entry?.value === target || entry?.id === target || optionValueOf(entry) === target
+)
+const confirmedModelOf = (options) => {
+  if (!Array.isArray(options)) return undefined
+  const modelOption = configOptionsOf(options, 'model')
+  const current = currentModelOf(options)
+  if (current === undefined) return undefined
+  if (Array.isArray(modelOption?.options) && !modelOption.options.some(entry => optionMatchesValue(entry, current))) {
+    return undefined
+  }
+  return current
+}
+const confirmedModeOf = (reply) => {
+  const modeOption = configOptionsOf(Array.isArray(reply?.configOptions) ? reply.configOptions : [], 'mode')
+  if (modeOption !== undefined) {
+    const current = modeOption.currentValue
+    if (typeof current !== 'string' || current === '') return undefined
+    if (Array.isArray(modeOption.options) && !modeOption.options.some(entry => optionMatchesValue(entry, current))) {
+      return undefined
+    }
+    return current
+  }
+  const current = reply?.modes?.currentModeId
+  if (typeof current !== 'string' || current === '') return undefined
+  if (Array.isArray(reply?.modes?.availableModes) && !reply.modes.availableModes.some(entry => optionMatchesValue(entry, current))) {
+    return undefined
+  }
+  return current
 }
 const isCompleteConfigSnapshot = options => Array.isArray(options)
   && configOptionsOf(options, 'model') !== undefined

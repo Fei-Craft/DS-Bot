@@ -151,14 +151,15 @@ test('a stale setOption reply cannot pin the default tier a newer notification a
     name: 'Test ACP', kind: 'acp', command: process.execPath,
   }, { findExecutable: path => path })
   t.after(() => engine.close())
-  const modelOption = { id: 'model', category: 'model', name: 'Model', currentValue: 'fake-small', options: [{ value: 'fake-small', name: 'Fake Small' }] }
+  const initialModelOption = { id: 'model', category: 'model', name: 'Model', currentValue: 'fake-large', options: [{ value: 'fake-large', name: 'Fake Large' }, { value: 'fake-small', name: 'Fake Small' }] }
+  const modelOption = { id: 'model', category: 'model', name: 'Model', currentValue: 'fake-small', options: [{ value: 'fake-large', name: 'Fake Large' }, { value: 'fake-small', name: 'Fake Small' }] }
   const modeOption = { id: 'mode', category: 'mode', name: 'Mode', currentValue: 'build', options: [{ value: 'build', name: 'build' }] }
   const thoughtAt = currentValue => ({ id: 'thought_level', category: 'thought_level', name: 'Thinking Level', currentValue, options: [{ value: 'low', name: 'low' }, { value: 'high', name: 'high' }] })
   const switching = deferred()
   let switchRequests = 0
   const peer = {
     request: async (method) => {
-      if (method === 'session/new') return { sessionId: 'acp-1', configOptions: [modelOption, thoughtAt('low'), modeOption] }
+      if (method === 'session/new') return { sessionId: 'acp-1', configOptions: [initialModelOption, thoughtAt('low'), modeOption] }
       if (method === 'session/set_config_option') { switchRequests += 1; return switching.promise }
       if (method === 'session/prompt') return { stopReason: 'end_turn' }
       return {}
@@ -626,6 +627,7 @@ test('a model-only partial reply switching from a reasoning model to a tierless 
 
     // Staying on the same model A with a model-only reply keeps model A's thought_level.
     const sameSession = await engine.open('same-model', { cwd, preset: undefined, model: 'model-a' })
+    await engine.setOption(sameSession, 'model', 'model-a')
     assert.equal(configOptionsOfTest(sameSession.configOptions, 'thought_level')?.currentValue, 'high', 'same-model partial reply preserves thought_level')
 
     // Switching from model A to tierless model B with a model-only reply must drop model A's thought_level.
