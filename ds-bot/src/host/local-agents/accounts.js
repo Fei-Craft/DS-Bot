@@ -519,6 +519,7 @@ export function peekAntigravityKeyringMeta({ platform = process.platform, env = 
 
 export function invalidateAntigravityKeyringMeta() {
   keyringMetaCache.clear()
+  keyringMetaInFlight.clear()
 }
 
 // Asynchronous OS keyring metadata probe backed by `runProbeCommand` (bounded
@@ -539,16 +540,18 @@ export async function probeAntigravityKeyringMeta({
   }
   const legacy = legacyAntigravityVersion(version)
   const key = keyringCacheKey(platform, env, { version })
-  const cached = keyringMetaCache.get(key)
-  if (!force && cached !== undefined && nowMs() < cached.expiresAt) return { ...cached }
   const inFlight = keyringMetaInFlight.get(key)
   if (inFlight !== undefined && !force) return inFlight
+  const cached = keyringMetaCache.get(key)
+  if (!force && cached !== undefined && nowMs() < cached.expiresAt) return { ...cached }
 
-  const storeResult = (present, meta, ttlMs = KEYRING_META_TTL_MS) => {
+  const result = (present, meta, ttlMs = KEYRING_META_TTL_MS) => {
     const t = nowMs()
-    const entry = { present, meta, checkedAt: t, expiresAt: t + ttlMs }
-    keyringMetaCache.set(key, entry)
-    return { ...entry }
+    return { present, meta, checkedAt: t, expiresAt: t + ttlMs }
+  }
+  const retry = () => {
+    const fresh = cached && nowMs() < cached.expiresAt ? cached : null
+    return result(fresh?.present ?? true, fresh?.meta ?? null, KEYRING_META_RETRY_TTL_MS)
   }
 
   const probePromise = (async () => {
@@ -564,13 +567,13 @@ export async function probeAntigravityKeyringMeta({
           signal,
         })
         if (res?.ok) {
-          return storeResult(true, parseAntigravityKeyringMeta('darwin', res.stdout))
+          return result(true, parseAntigravityKeyringMeta('darwin', res.stdout))
         }
         if (isMacKeychainNotFound(res)) continue
-        if (res?.error?.code === 'ENOENT') return storeResult(false, null)
-        return storeResult(cached?.present ?? true, cached?.meta ?? null, KEYRING_META_RETRY_TTL_MS)
+        if (res?.error?.code === 'ENOENT') return result(false, null)
+        return retry()
       }
-      return storeResult(false, null)
+      return result(false, null)
     }
     const root = envString(env, 'SystemRoot', 'win32')
     const primary = root !== '' && win32.isAbsolute(root) ? win32.join(root, 'System32', 'cmdkey.exe') : 'cmdkey.exe'
@@ -586,18 +589,23 @@ export async function probeAntigravityKeyringMeta({
       if (res?.ok) {
         for (const target of targets) {
           if (hasAntigravityKeyringEntry('win32', res.stdout, { target })) {
-            return storeResult(true, parseAntigravityKeyringMeta('win32', res.stdout, { target }))
+            return result(true, parseAntigravityKeyringMeta('win32', res.stdout, { target }))
           }
         }
-        return storeResult(false, null)
+        return result(false, null)
       }
       if (res?.timedOut || res?.aborted || (res?.error && res.error.code !== 'ENOENT')) {
-        return storeResult(cached?.present ?? true, cached?.meta ?? null, KEYRING_META_RETRY_TTL_MS)
+        return retry()
       }
-      return storeResult(false, null)
+      return result(false, null)
     }
-    return storeResult(false, null)
-  })().finally(() => {
+    return result(false, null)
+  })().then(entry => {
+    // Only the current probe can publish. Invalidation also detaches old waiters.
+    if (keyringMetaInFlight.get(key) !== probePromise) return keyringMetaInFlight.get(key) ?? null
+    keyringMetaCache.set(key, entry)
+    return { ...entry }
+  }).finally(() => {
     if (keyringMetaInFlight.get(key) === probePromise) keyringMetaInFlight.delete(key)
   })
   keyringMetaInFlight.set(key, probePromise)
@@ -767,7 +775,7 @@ export function readRouteAccountFingerprint(spec, {
       }
     } else if (platform === process.platform && (platform === 'darwin' || platform === 'win32')) {
       const cached = peekAntigravityKeyringMeta({ platform, env, version, now: nowMs })
-      if (cached === null) return null
+      if (cached === null || cached.stale) return null
       if (cached.present === true) {
         return typeof cached.meta === 'string' && cached.meta.trim() !== ''
           ? hashFingerprint('agy', cached.meta.trim())

@@ -179,6 +179,7 @@ export function install(rt, {
   now = Date.now,
   readAccountFingerprint: customReadFingerprint,
   readKeyringMeta: customReadKeyringMeta,
+  probeKeyringMeta = probeAntigravityKeyringMeta,
   env: hostEnv = process.env,
   userHome,
   platform = process.platform,
@@ -618,28 +619,28 @@ export function install(rt, {
     || rt.hasLoaded?.() === false
     || (typeof rt.teamWriteAccess === 'function' && rt.teamWriteAccess() === undefined)
   const blockedQuotaRoute = blocked => blocked?.quotaRoute ?? blocked?.provider
-  const warmKeyringForRoute = (route, { force = false } = {}) => {
+  const warmKeyringForRoute = (route, { force = false, deferRecycle = false } = {}) => {
     if (disposed || typeof customReadKeyringMeta === 'function') return undefined
-    if (route !== 'local-antigravity' || platform !== process.platform || (platform !== 'darwin' && platform !== 'win32')) return undefined
-    const version = found.get('local-antigravity')?.version
+    if (baseRouteOf(route) !== 'local-antigravity' || platform !== process.platform || (platform !== 'darwin' && platform !== 'win32')) return undefined
+    const version = cachedVersionOf(found.get('local-antigravity'))
     const prev = peekAntigravityKeyringMeta({ platform, env: hostEnv, version, now })
     if (!force && prev !== null && !prev.stale) return undefined
-    return probeAntigravityKeyringMeta({ platform, env: hostEnv, version, force, now })
-      .then((res) => {
+    return probeKeyringMeta({ platform, env: hostEnv, version, force, now })
+      .catch(() => null)
+      .then(async (res) => {
         if (!disposed && res !== null && (prev === null || prev.present !== res.present || prev.meta !== res.meta)) {
-          reconcileRouteQuotaAccount(route)
+          await reconcileRouteQuotaAccount('local-antigravity', { deferRecycle })?.recycle
         }
         return res
       })
-      .catch(() => null)
   }
   const readAccountFingerprint = (route) => {
     if (typeof route !== 'string' || route === '') return null
     const spec = engineSpecOf(route, customAgents(), store().profiles, { home: rt.home })
     if (typeof customReadFingerprint === 'function') return customReadFingerprint(route, spec) ?? null
-    const version = spec?.id === 'antigravity' && spec.profile !== true ? found.get('local-antigravity')?.version : undefined
+    const version = spec?.id === 'antigravity' && spec.profile !== true ? cachedVersionOf(found.get('local-antigravity')) : undefined
     if (spec?.id === 'antigravity' && spec.profile !== true && typeof customReadKeyringMeta !== 'function') {
-      void warmKeyringForRoute(route)
+      void warmKeyringForRoute(route)?.catch(() => {})
     }
     const writeLease = typeof rt.teamWriteLease === 'function' ? rt.teamWriteLease() : undefined
     const assertWriteLease = typeof rt.assertTeamWriteLease === 'function'
@@ -657,11 +658,11 @@ export function install(rt, {
       ...(typeof customReadKeyringMeta === 'function' ? { readKeyringMeta: customReadKeyringMeta } : {}),
     })
   }
-  const writeQuotaCooldownsToStore = () => {
+  const writeQuotaCooldownsToStore = (omitPendingRecycle) => {
     if (disposed || readOnlyNow()) return
     const exported = quotaFailover.exportState()
     const pendingRecycles = [...pendingRouteRecycle.keys()]
-      .filter(route => typeof route === 'string' && route !== '')
+      .filter(route => route !== omitPendingRecycle && typeof route === 'string' && route !== '')
       .sort()
     if (pendingRecycles.length > 0) exported.pendingRecycles = pendingRecycles
     const hasEntries = Object.keys(exported.byRoute).length > 0
@@ -675,7 +676,14 @@ export function install(rt, {
     if (disposed || readOnlyNow() || typeof route !== 'string' || route === '') return []
     const lifted = Object.values(state.bots ?? {}).filter((bot) => {
       const blocked = bot?.blocked
-      if (blocked == null || blocked.code !== 'LOCAL_AGENT_QUOTA' || blockedQuotaRoute(blocked) !== route) return false
+      if (blocked?.code !== 'LOCAL_AGENT_QUOTA') return false
+      if (blockedQuotaRoute(blocked) !== route) {
+        // A healthy provider switch restores a way to run. A routine poll of
+        // the unchanged primary must not dismiss a sibling's failure.
+        return blocked.provider === route && previousFingerprint !== null && currentFingerprint !== null
+          && baseRouteOf(blocked.quotaRoute) === baseRouteOf(route) && !isCustomRoute(route)
+          && !quotaFailover.isCoolingDown(route, { quotaView: quotaProbes.peek(route) })
+      }
       // Legacy quota cards carried neither an account nor a deadline.
       // Only reach this migration when the route has no effective cooldown.
       if (blocked.accountFingerprint == null && blocked.cooldownUntil == null) return true
@@ -709,23 +717,29 @@ export function install(rt, {
     if (!pendingRouteRecycle.has(route)) return Promise.resolve(true)
     const running = pendingRouteRecycle.get(route)
     if (running) return running
+    const release = adapter.gateRoute(route)
+    let committed = false
     const closing = adapter.closeRoute(route, 'the account on this route changed', { code: 'LOCAL_AGENT_EXIT' })
       .then(async () => {
         if (disposed || readOnlyNow()) return false
         clearRouteSessions(route)
-        pendingRouteRecycle.delete(route)
-        // Persist cleared sessions and removed recycle tombstone in the same save.
-        writeQuotaCooldownsToStore()
+        // Persist the cleared sessions without the tombstone, while callers
+        // still share this promise until the required write completes.
+        writeQuotaCooldownsToStore(route)
         const saved = await rt.save({ required: true })
-        if (saved?.skipped || disposed || readOnlyNow()) return false
-        return true
+        committed = !saved?.skipped && !disposed && !readOnlyNow()
+        return committed
       })
-      .then((cleared) => {
-        if (!cleared) pendingRouteRecycle.set(route, null)
-        return cleared
-      }, error => {
-        pendingRouteRecycle.set(route, null)
-        throw error
+      .finally(() => {
+        try {
+          if (pendingRouteRecycle.get(route) === closing) {
+            if (committed) pendingRouteRecycle.delete(route)
+            else pendingRouteRecycle.set(route, null)
+            writeQuotaCooldownsToStore()
+          }
+        } finally {
+          release()
+        }
       })
     pendingRouteRecycle.set(route, closing)
     return closing
@@ -1076,7 +1090,15 @@ export function install(rt, {
     ensureVersionForBase,
     primeVersionForBase: primeAntigravityVersion,
     recycleQuotaRoute,
-    warmQuotaAccount: route => warmKeyringForRoute(route),
+    warmQuotaAccount: (route, { reactive = false } = {}) => {
+      // An error handler still owns the failing CLI. Never wait for that same
+      // CLI to finish closing. Selection excludes it and recycles the next one.
+      if (reactive) return warmKeyringForRoute(route, { deferRecycle: true })
+      // A recycle gate is temporary, not evidence that the pool is exhausted.
+      // Wait for the requested route before evaluating the eligible candidates.
+      const running = pendingRouteRecycle.get(route)
+      return running ? running.then(() => warmKeyringForRoute(route)) : warmKeyringForRoute(route)
+    },
     reconcileQuotaRoute: async (route) => {
       if (typeof route !== 'string' || route === '') return true
       await warmKeyringForRoute(route)

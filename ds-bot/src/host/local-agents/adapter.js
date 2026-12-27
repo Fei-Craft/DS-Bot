@@ -2802,7 +2802,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const requestedModel = options.model
     const triedRoutes = options[FAILOVER_TRIED] ?? new Set()
     let effectiveRoute = options[FAILOVER_ROUTE] ?? requestedRoute
-    if (options[FAILOVER_ROUTE] === undefined && typeof this.deps.warmQuotaAccount === 'function') {
+    if (typeof this.deps.warmQuotaAccount === 'function') {
       const warming = this.deps.warmQuotaAccount(requestedRoute)
       if (warming !== undefined) {
         await warming
@@ -2870,18 +2870,24 @@ export class LocalAgentAdapter extends LlmAdapter {
         })
         if (resolution?.route && resolution.route !== requestedRoute) {
           effectiveRoute = resolution.route
-          if (resolution.switched === true && resolution.sticky !== true) {
-            this.deps.onQuotaFailover?.({
-              sessionId: String(sessionId),
-              requestedRoute,
-              model: requestedModel,
-              fromRoute: requestedRoute,
-              toRoute: effectiveRoute,
-              fromCooldown: resolution.fromCooldown,
-              proactive: true,
-            })
-          }
         }
+      }
+    }
+    if (effectiveRoute !== requestedRoute && pinnedBusyLive === undefined) {
+      const warming = this.deps.warmQuotaAccount?.(effectiveRoute)
+      if (warming !== undefined) {
+        await warming
+        options.signal?.throwIfAborted()
+        // The sibling may have changed accounts while its metadata was loading.
+        // Re-select once with the same exclusions before acquiring a live CLI.
+        resolution = this.deps.resolveQuotaRoute?.(requestedRoute, {
+          sessionId: String(sessionId),
+          model: requestedModel,
+          exclude: triedRoutes,
+          warmRoute: effectiveRoute,
+          ...(quotaCwd === undefined ? {} : { cwd: quotaCwd }),
+        })
+        if (resolution?.route) effectiveRoute = resolution.route
       }
     }
     // Fail fast when every signed-in account of the same-engine pool is cooling down:
@@ -2893,12 +2899,17 @@ export class LocalAgentAdapter extends LlmAdapter {
     if (resolution?.route == null && resolution?.allExhausted === true) {
       throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, triedRoutes, { model: requestedModel, cwd: quotaCwd }), 'LOCAL_AGENT_QUOTA')
     }
-    if (effectiveRoute !== requestedRoute && typeof this.deps.warmQuotaAccount === 'function') {
-      const warming = this.deps.warmQuotaAccount(effectiveRoute)
-      if (warming !== undefined) {
-        await warming
-        options.signal?.throwIfAborted()
-      }
+    if (options[FAILOVER_ROUTE] === undefined && effectiveRoute !== requestedRoute
+      && resolution?.switched === true && resolution.sticky !== true) {
+      this.deps.onQuotaFailover?.({
+        sessionId: String(sessionId),
+        requestedRoute,
+        model: requestedModel,
+        fromRoute: requestedRoute,
+        toRoute: effectiveRoute,
+        fromCooldown: resolution.fromCooldown,
+        proactive: true,
+      })
     }
     if (resolution?.recycleRoute === true) {
       await this.recycleQuotaRoute(effectiveRoute)
@@ -4079,6 +4090,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           && typeof this.deps.resolveQuotaRoute === 'function'
         ) {
           await this.ensureCodexVersionForCwd(requestedRoute, routeSpec, effectiveCwd)
+          const warming = this.deps.warmQuotaAccount?.(requestedRoute, { reactive: true })
+          if (warming !== undefined) await warming
+          options.signal?.throwIfAborted()
           const nextTried = new Set([...triedRoutes, effectiveRoute])
           const next = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
@@ -4130,6 +4144,9 @@ export class LocalAgentAdapter extends LlmAdapter {
           }
         } else if (!customTurn && yieldedFromDrain && llmError[SWITCH_HANDED_OFF] !== true && typeof this.deps.resolveQuotaRoute === 'function') {
           await this.ensureCodexVersionForCwd(requestedRoute, routeSpec, effectiveCwd)
+          const warming = this.deps.warmQuotaAccount?.(requestedRoute, { reactive: true })
+          if (warming !== undefined) await warming
+          options.signal?.throwIfAborted()
           const standby = this.deps.resolveQuotaRoute(requestedRoute, {
             sessionId: String(sessionId),
             model: requestedModel,
@@ -6820,27 +6837,32 @@ export class LocalAgentAdapter extends LlmAdapter {
         signal?.throwIfAborted()
         probeDir = this.deps.probeCwd()
       }
-      if (route !== undefined && typeof this.deps.warmQuotaAccount === 'function') {
-        const warming = this.deps.warmQuotaAccount(route)
-        if (warming !== undefined) await awaitBarrier(warming)
-      }
+      const select = () => this.deps.resolveQuotaRoute?.(requestedRoute, {
+        sessionId: String(sessionId),
+        model: requestedModel,
+        exclude: tried,
+        preserveSessionBinding: true,
+        ...(probeDir === undefined ? {} : { cwd: probeDir }),
+      })
       let resolution
-      if (pinnedRoute === undefined && route !== undefined && typeof this.deps.resolveQuotaRoute === 'function') {
-        await this.ensureCodexVersionForCwd(requestedRoute, this.specOf(requestedRoute), probeDir)
-        signal?.throwIfAborted()
-        if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
-        resolution = this.deps.resolveQuotaRoute(requestedRoute, {
-          sessionId: String(sessionId),
-          model: requestedModel,
-          exclude: tried,
-          preserveSessionBinding: true,
-          ...(probeDir === undefined ? {} : { cwd: probeDir }),
-        })
-        if (resolution?.route) route = resolution.route
-      }
-      if (route !== requestedRoute && route !== undefined && typeof this.deps.warmQuotaAccount === 'function') {
-        const warming = this.deps.warmQuotaAccount(route)
+      if (route !== undefined) {
+        const warming = this.deps.warmQuotaAccount?.(route)
         if (warming !== undefined) await awaitBarrier(warming)
+        if ((pinnedRoute === undefined || warming !== undefined) && typeof this.deps.resolveQuotaRoute === 'function') {
+          await this.ensureCodexVersionForCwd(requestedRoute, this.specOf(requestedRoute), probeDir)
+          signal?.throwIfAborted()
+          if (this.disposed) throw new LlmError('the local agents adapter is disposed', 'NO_ADAPTER')
+          resolution = select()
+          if (resolution?.route) route = resolution.route
+        }
+      }
+      if (route !== requestedRoute && route !== undefined && pinnedRoute === undefined) {
+        const warming = this.deps.warmQuotaAccount?.(route)
+        if (warming !== undefined) {
+          await awaitBarrier(warming)
+          resolution = select()
+          if (resolution?.route) route = resolution.route
+        }
       }
       if (resolution?.route == null && resolution?.allExhausted === true) {
         throw new LlmError(this.allExhaustedMessage(requestedRoute, resolution, tried, { model: requestedModel, cwd: probeDir }), 'LOCAL_AGENT_QUOTA')
@@ -6945,6 +6967,8 @@ export class LocalAgentAdapter extends LlmAdapter {
             })
           }
           if (quotaCustomProvider !== true && !effectiveSignal.aborted && typeof this.deps.resolveQuotaRoute === 'function') {
+            const warming = this.deps.warmQuotaAccount?.(requestedRoute, { reactive: true })
+            if (warming !== undefined) await awaitBarrier(warming)
             const nextTried = new Set([...tried, route])
             const next = this.deps.resolveQuotaRoute(requestedRoute, {
               sessionId: String(sessionId),

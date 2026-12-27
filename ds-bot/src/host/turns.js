@@ -3953,7 +3953,10 @@ export function install(rt) {
     const currentId = rt.chatOf(bot.id)
     const blocked = bot.blocked
     if (blocked?.code === 'LOCAL_AGENT_QUOTA' && typeof blocked.provider === 'string') {
-      await rt.reconcileLocalAgentQuota?.(blocked.provider)
+      const routes = new Set([blocked.provider, blocked.quotaRoute])
+      for (const route of routes) {
+        if (typeof route === 'string' && route !== '') await rt.reconcileLocalAgentQuota?.(route)
+      }
     }
     const targetId = sessionId ?? (roomId === undefined || roomId === blocked?.roomId ? blocked?.sessionId : undefined)
     const targetRoom = roomId ?? rt.groupOwners.get(targetId)?.roomId

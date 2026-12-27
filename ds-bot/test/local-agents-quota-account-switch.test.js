@@ -5,23 +5,20 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { DEFAULT_COOLDOWN_MS, QuotaFailoverPool, parseQuotaCooldownMs, quotaViewProvesHealthy } from '../src/host/local-agents/failover.js'
 import { install as installLocalAgents } from '../src/host/local-agents/index.js'
-import {
-  fingerprintKeyIdOf,
-  fingerprintsComparable,
-  hasAntigravityKeyringEntry,
-  invalidateAntigravityKeyringMeta,
-  parseAntigravityKeyringMeta,
-  peekAntigravityKeyringMeta,
-  probeAntigravityKeyringMeta,
-  readFileAccountIdentity,
-  readRouteAccountFingerprint,
-} from '../src/host/local-agents/accounts.js'
+import * as accounts from '../src/host/local-agents/accounts.js'
 import { parseCodexRateLimits, QuotaProbes } from '../src/host/local-agents/quota.js'
 import { install as installStore } from '../src/host/store.js'
 import { install as installTurns } from '../src/host/turns.js'
 import { createRuntime } from '../index.js'
 import { derivePrivacyLists, manifestEntry } from '../src/host/storage-manifest.js'
 import { fakeContext } from './fake-ctx.js'
+
+// The swap scenario must also load on the pre-fingerprint host.
+const {
+  fingerprintKeyIdOf, fingerprintsComparable, hasAntigravityKeyringEntry,
+  invalidateAntigravityKeyringMeta, parseAntigravityKeyringMeta, peekAntigravityKeyringMeta,
+  probeAntigravityKeyringMeta, readFileAccountIdentity, readRouteAccountFingerprint,
+} = accounts
 
 const makeJwt = (payload) => {
   const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url')
@@ -81,6 +78,7 @@ function makeTestHost({
   profiles = [],
   bots = {},
   readKeyringMeta = () => null,
+  probeKeyringMeta,
 } = {}) {
   const listeners = new Map()
   const adoptedListeners = new Set()
@@ -164,6 +162,7 @@ function makeTestHost({
     probeSignIn: async () => true,
     refreshSearchDirs: async () => {},
     readKeyringMeta,
+    probeKeyringMeta,
   })
 
   // Replace spawnEngine on the registered adapter with a deterministic in-process fake CLI.
@@ -629,7 +628,7 @@ const backup = 'local-codex-cli@work'
 const quotaError = { code: 'LOCAL_AGENT_QUOTA', message: 'Usage limit reached. Resets in 20m.' }
 const fixtureTime = Date.parse('2026-12-13T08:00:00Z')
 
-async function quotaHost(t, { profile = false, blocked, quotaBehavior, readOnly, hasLoaded, teamWriteAccess } = {}) {
+async function quotaHost(t, { profile = false, blocked, quotaBehavior, readOnly, hasLoaded, teamWriteAccess, probeKeyringMeta } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsb-quota-r2-'))
   const home = join(root, 'host')
   const userHome = join(root, 'user')
@@ -642,6 +641,7 @@ async function quotaHost(t, { profile = false, blocked, quotaBehavior, readOnly,
   const bot = { id: 'b', name: 'Bot', sessionId: 's', model: primary + '/default', ...(blocked ? { blocked } : {}) }
   const host = makeTestHost({
     home, userHome, codexHome, bots: { b: bot }, quotaBehavior, readOnly, hasLoaded, teamWriteAccess, now: () => fixtureTime,
+    ...(probeKeyringMeta ? { readKeyringMeta: null, probeKeyringMeta } : {}),
     profiles: profile ? [{ id: 'work', baseRoute: primary, name: 'Work', configDir: work }] : [],
   })
   t.after(async () => {
@@ -1980,13 +1980,16 @@ test('R5 [2] Antigravity keyring probe caches async runCommand results, coalesce
   assert.equal(calls, 1, 'concurrent probes must coalesce')
   assert.equal(r1.present, true)
   assert.equal(r2.meta, r1.meta)
-  const fpWarm = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {} })
+  const fpWarm = readRouteAccountFingerprint({ id: 'antigravity' }, { home: userHome, stateDir: home, env: {}, now: () => clock })
   assert.ok(fpWarm)
   assert.equal(calls, 1)
 
   // TTL expiry marks cached entry stale until next async refresh; invalidation drops it.
   clock += 60_000
   assert.equal(peekAntigravityKeyringMeta({ env: {}, now: () => clock })?.stale, true)
+  assert.equal(readRouteAccountFingerprint({ id: 'antigravity' }, {
+    home: userHome, stateDir: home, env: {}, now: () => clock,
+  }), null, 'stale metadata must not identify an account')
   invalidateAntigravityKeyringMeta()
   assert.equal(peekAntigravityKeyringMeta({ env: {}, now: () => clock }), null)
 })
@@ -2078,19 +2081,20 @@ test('R5 [5] ordinaryUsageAllowed=false passive cooldown expires after resetAt a
   assert.equal(pool.cooldownOf(primary, { quotaView: { status: 'ok', ordinaryUsageAllowed: false, groups: [] } }), null, 'missing fetchedAt and resetAt must not loop forever')
 })
 
-test('R5 [6] markExhausted(null) clears conflicting accountCooldowns and syncAccount does not falsely flag unchanged account as switched', () => {
+test('R7 [P2.2] unknown exhaustion preserves the longer owner deadline without a false switch', () => {
   let clock = 1_000_000
   const pool = new QuotaFailoverPool({ now: () => clock })
   pool.syncAccount(primary, 'fpA')
   pool.markExhausted(primary, { accountFingerprint: 'fpA', error: { message: 'Usage limit reached. Resets in 20m.' } })
   pool.markExhausted(primary, { accountFingerprint: null, error: { message: 'Usage limit reached. Resets in 5m.' } })
-  assert.equal(pool.exportState().byAccount[`${primary}::fpA`], undefined)
-
+  const until = 1_000_000 + 20 * 60_000
+  assert.equal(pool.exportState().byAccount[`${primary}::fpA`]?.cooldownUntil, until)
   clock += 5 * 60_000 + 1
-  assert.equal(pool.cooldownOf(primary), null)
   const res = pool.syncAccount(primary, 'fpA')
   assert.equal(res.switched, false)
-  assert.equal(res.activeCooldown, null)
+  assert.equal(res.activeCooldown?.cooldownUntil, until)
+  clock = until
+  assert.equal(pool.syncAccount(primary, 'fpA').activeCooldown, null)
 })
 
 test('R5 [7] importState enforces byRoute map key and canonicalizes byAccount keys while dropping null-owner entries', () => {
@@ -2712,4 +2716,196 @@ test('R6 [8] suppressed LOCAL_AGENT_QUOTA hands back later/joined coord deliveri
   assert.equal(settled.length, 0, 'suppressed stale-account quota must not settle later/joined coord deliveries as unrecoverable failures')
   assert.equal(delivered.some(d => d.coordWorkId === 'W-later' && d.deferred === true), true)
   assert.equal(delivered.some(d => d.coordWorkId === 'W-joined' && d.deferred === true), true)
+})
+
+test('R7 [P1.1] recycle holds its gate and shares the save until a skipped write can be retried', async t => {
+  const { adapter, state, change, rt } = await quotaHost(t)
+  await rt.reconcileLocalAgentQuota(primary)
+  state.sessions.s = { route: primary, cliSessionId: 'old-session' }
+  const saving = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const original = rt.save
+  rt.save = async opts => {
+    if (!opts?.required) return
+    started.resolve()
+    return saving.promise
+  }
+  change('second')
+  const first = rt.reconcileLocalAgentQuota(primary)
+  await started.promise
+  const gated = adapter.hasRouteGate(primary)
+  const concurrent = adapter.deps.recycleQuotaRoute(primary)
+  const pendingOnDisk = state.quotaCooldowns.pendingRecycles
+  change('third')
+  const third = rt.reconcileLocalAgentQuota(primary)
+  saving.resolve({ skipped: true })
+  const results = await Promise.all([first, concurrent, third])
+  rt.save = original
+  assert.equal(gated, true)
+  assert.equal(pendingOnDisk, undefined)
+  assert.deepEqual(results, [false, false, false])
+  assert.equal(adapter.hasRouteGate(primary), false)
+  assert.deepEqual(state.quotaCooldowns.pendingRecycles, [primary])
+  assert.equal(await adapter.deps.recycleQuotaRoute(primary), true)
+  assert.equal(state.sessions.s, undefined)
+  assert.equal(state.quotaCooldowns.pendingRecycles, undefined)
+})
+
+test('R7 [P1.2] a real switch under the rebuilt key invalidates affinity but retains the old cooldown', () => {
+  const pool = new QuotaFailoverPool()
+  const older = 'codex:k:aaaaaaaaaaaa:1111'
+  const first = 'codex:k:bbbbbbbbbbbb:2222'
+  const second = 'codex:k:bbbbbbbbbbbb:3333'
+  pool.syncAccount(primary, older)
+  const deadline = pool.markExhausted(primary, { accountFingerprint: older, error: quotaError }).cooldownUntil
+  assert.equal(pool.syncAccount(primary, first).switched, false)
+  const epoch = pool.generationOf(primary)
+  const swap = pool.syncAccount(primary, second)
+  assert.equal(swap.switched, true)
+  assert.equal(swap.restored, true)
+  assert.ok(pool.generationOf(primary) > epoch)
+  assert.equal(pool.syncAccount(primary, second).switched, false)
+  assert.equal(pool.cooldownOf(primary).cooldownUntil, deadline)
+})
+
+test('R7 [P1.4] a primary account switch releases a sibling-served quota block exactly once', async t => {
+  const { rt, bot, change, adapter } = await quotaHost(t, { profile: true })
+  await rt.reconcileLocalAgentQuota(primary)
+  adapter.deps.onQuotaExhausted(backup, { error: quotaError })
+  bot.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: primary, quotaRoute: backup, ...rt.localAgentQuotaBlockMeta(backup) }
+  let released = 0
+  rt.releaseKickoff = async () => { released++ }
+  change('new-primary')
+  await rt.reconcileLocalAgentQuota(primary)
+  await rt.reconcileLocalAgentQuota(primary)
+  assert.equal(bot.blocked, undefined)
+  assert.equal(released, 1)
+  assert.ok(rt.localAgentQuotaBlockMeta(backup)?.cooldownUntil)
+})
+
+test('R7 [P1.4] retry reconciles the serving sibling and the configured provider before dispatch', async t => {
+  const { rt, bot } = await quotaHost(t, { profile: true })
+  bot.blocked = { code: 'LOCAL_AGENT_QUOTA', provider: primary, quotaRoute: backup, sessionId: 's' }
+  const routes = []
+  const stop = new Error('stop before dispatch')
+  rt.deliver = async () => { throw stop }
+  rt.reconcileLocalAgentQuota = async route => {
+    routes.push(route)
+    if (routes.length === 2) throw stop
+  }
+  await assert.rejects(rt.resumeBot(bot), stop)
+  assert.deepEqual(new Set(routes), new Set([primary, backup]))
+})
+
+for (const method of ['stream', 'ask']) {
+  test(`R7 [P1.3] ${method} warms the pool again before reactive selection`, async t => {
+    const host = await quotaHost(t, { profile: true, quotaBehavior: route => route === primary ? 'quota' : 'ok' })
+    const { deps } = host.adapter
+    const resolve = deps.resolveQuotaRoute
+    let ready = false
+    deps.warmQuotaAccount = async () => { ready = true }
+    deps.resolveQuotaRoute = (route, opts) => {
+      if (opts.exclude?.has(primary)) assert.ok(ready, 'reactive selection used an unwarmed pool')
+      const result = resolve(route, opts)
+      ready = false
+      return result
+    }
+    const result = method === 'ask'
+      ? await host.adapter.ask('s', { route: primary, model: 'default', prompt: 'hello', system: '' })
+      : await host.runTurn('s', primary)
+    assert.equal(result, 'ok-from-' + backup)
+  })
+
+  test(`R7 [P1.5] ${method} cannot dispatch after warming reveals a cooling sibling`, async t => {
+    const host = await quotaHost(t, { profile: true })
+    const { deps } = host.adapter
+    deps.onQuotaExhausted(primary, { error: quotaError })
+    let acquired = false
+    const liveFor = host.adapter.liveFor.bind(host.adapter)
+    host.adapter.liveFor = (...args) => {
+      acquired = true
+      return liveFor(...args)
+    }
+    deps.warmQuotaAccount = async route => {
+      if (route === backup) deps.onQuotaExhausted(backup, { error: quotaError })
+    }
+    await assert.rejects(method === 'ask'
+      ? host.adapter.ask('s', { route: primary, model: 'default', prompt: 'hello', system: '' })
+      : host.runTurn('s', primary), { code: 'LOCAL_AGENT_QUOTA' })
+    assert.equal(acquired, false)
+    assert.equal(host.spawnCounts.prompts, 0)
+  })
+}
+
+test('R7 [P2.1] invalidation and forced refresh supersede late keyring probes', async t => {
+  if (!['darwin', 'win32'].includes(process.platform)) return t.skip('no OS keyring probe')
+  t.after(invalidateAntigravityKeyringMeta)
+  for (const force of [true, false]) {
+    invalidateAntigravityKeyringMeta()
+    const delayed = Promise.withResolvers()
+    const first = probeAntigravityKeyringMeta({ env: {}, runCommand: () => delayed.promise })
+    if (!force) invalidateAntigravityKeyringMeta()
+    let started = false
+    const next = probeAntigravityKeyringMeta({ env: {}, force, runCommand: async () => {
+      started = true
+      return { error: { code: 'ENOENT' } }
+    } })
+    const fresh = started && await next
+    delayed.resolve({ timedOut: true })
+    await first
+    await next
+    assert.equal(started, true)
+    assert.equal(peekAntigravityKeyringMeta({ env: {} }).present, fresh.present)
+  }
+})
+
+test('R7 [P2.3] explicit unknown success cannot clear the known account even at matching generation', () => {
+  const pool = new QuotaFailoverPool()
+  pool.syncAccount(primary, 'first')
+  pool.markExhausted(primary, { accountFingerprint: 'first', error: quotaError })
+  const generation = pool.generationOf(primary)
+  assert.equal(pool.markHealthy(primary, { generation, accountFingerprint: null }), false)
+  assert.ok(pool.cooldownOf(primary))
+  assert.ok(pool.exportState().byAccount[primary + '::first'])
+  assert.equal(pool.markHealthy(primary, { generation, accountFingerprint: 'first' }), true)
+})
+
+test('R7 model-specific account cooldowns survive restart and swap back without blocking a sibling model', () => {
+  const pool = new QuotaFailoverPool()
+  pool.syncAccount(primary, 'first')
+  pool.markExhausted(primary, { model: 'one', accountFingerprint: 'first', error: quotaError })
+  pool.syncAccount(primary, 'second')
+  const restored = new QuotaFailoverPool()
+  restored.importState(pool.exportState())
+  assert.equal(restored.cooldownOf(primary, { model: 'one' }), null)
+  restored.syncAccount(primary, 'first')
+  assert.ok(restored.cooldownOf(primary, { model: 'one' }))
+  assert.equal(restored.cooldownOf(primary, { model: 'two' }), null)
+})
+
+test('R7 [P1.3] warming an Antigravity profile awaits the global sibling probe before selection', async t => {
+  if (!['darwin', 'win32'].includes(process.platform)) return t.skip('no OS keyring probe')
+  invalidateAntigravityKeyringMeta()
+  t.after(invalidateAntigravityKeyringMeta)
+  let probes = 0
+  const host = await quotaHost(t, { probeKeyringMeta: async () => { probes++; return null } })
+  const before = probes
+  await host.adapter.deps.warmQuotaAccount('local-antigravity@work')
+  assert.equal(probes, before + 1)
+})
+
+test('R7 [P1.1] rejected recycle save leaves a retry marker and releases the route', async t => {
+  const { adapter, state, change, rt } = await quotaHost(t)
+  await rt.reconcileLocalAgentQuota(primary)
+  change('next')
+  const save = rt.save
+  rt.save = async opts => {
+    if (opts?.required) throw new Error('fixture write failure')
+  }
+  await assert.rejects(rt.reconcileLocalAgentQuota(primary), /fixture write failure/)
+  assert.equal(adapter.hasRouteGate(primary), false)
+  assert.deepEqual(state.quotaCooldowns.pendingRecycles, [primary])
+  rt.save = save
+  assert.equal(await adapter.deps.recycleQuotaRoute(primary), true)
+  assert.equal(state.quotaCooldowns.pendingRecycles, undefined)
 })

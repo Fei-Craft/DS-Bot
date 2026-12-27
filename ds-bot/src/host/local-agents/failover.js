@@ -272,10 +272,8 @@ export class QuotaFailoverPool {
     }
     if (fp !== null) this.accountCooldowns.set(accountCooldownKey(key, fp), entry)
     if (stale) return { ...entry, archived: true }
-    const existing = this.cooldowns.get(key)
-    if (fp === null && existing?.accountFingerprint != null) {
-      this.accountCooldowns.delete(accountCooldownKey(key, existing.accountFingerprint))
-    }
+    // Unknown exhaustion still gates this route but cannot revoke a known
+    // owner's deadline. Reconciliation restores it after the unknown entry expires.
     this.cooldowns.set(key, entry)
     this.history.set(key, { lastExhaustedAt: nowMs, consecutiveExhaustions })
     // Every fresh exhaustion bumps both the specific key's generation and the per-route
@@ -322,11 +320,14 @@ export class QuotaFailoverPool {
       value !== undefined && !fingerprintsComparable(value, fp))
     const saved = [...this.accountCooldowns.values()].filter(entry =>
       entry.route === route && fp !== null && entry.accountFingerprint === fp)
-    const switched = fp !== null && !keyMismatch && (
-      (previousAccount !== undefined && previousAccount !== fp)
-      || (owner !== undefined && owner !== fp)
+    // An old cooldown may still be signed by a retired key. Two observations
+    // made with the new key can nevertheless prove the warm account changed.
+    const accountChanged = previousAccount !== undefined && fp !== null
+      && fingerprintsComparable(previousAccount, fp) && previousAccount !== fp
+    const switched = accountChanged || (fp !== null && !keyMismatch && (
+      (owner !== undefined && owner !== fp)
       || (saved.length > 0 && previousAccount !== fp && owner !== fp)
-    )
+    ))
     if (fp !== null) this.currentAccounts.set(route, fp)
     if (switched) {
       for (const key of this.history.keys()) {
@@ -526,7 +527,7 @@ export class QuotaFailoverPool {
   }
 
   clearHealthyEntry(key, entry, accountFingerprint) {
-    const fp = normalizeFingerprint(accountFingerprint) ?? entry.accountFingerprint
+    const fp = accountFingerprint === undefined ? entry.accountFingerprint : normalizeFingerprint(accountFingerprint)
     if (entry.accountFingerprint !== null && entry.accountFingerprint !== fp) return false
     const current = this.currentAccounts.get(entry.route)
     if (current !== undefined && fp !== null && current !== fp) return false
@@ -581,14 +582,8 @@ export class QuotaFailoverPool {
     else this.currentAccounts.delete(route)
     if (snapshot.hasGeneration) this.generations.set(route, snapshot.generation)
     else this.generations.delete(route)
-    for (const [key, entry] of this.accountCooldowns) {
-      if (entry.route === route) this.accountCooldowns.delete(key)
-    }
     for (const [key, entry] of snapshot.accountCooldowns) {
       this.accountCooldowns.set(key, { ...entry })
-    }
-    for (const [sessionId, info] of this.sessionRoutes) {
-      if (info.activeRoute === route || info.requestedRoute === route) this.sessionRoutes.delete(sessionId)
     }
     for (const [sessionId, info] of snapshot.sessionRoutes) {
       this.sessionRoutes.set(sessionId, { ...info })
