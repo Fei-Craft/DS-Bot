@@ -587,6 +587,7 @@ registerDraftConfirmReconciler((chatKey, confirmedIds, { recoveredIds } = {}) =>
 
 export const Composer = memo(function Composer({
   sessionId,
+  quoteSessionId = null,
   placeholder,
   disabled,
   running,
@@ -622,6 +623,7 @@ export const Composer = memo(function Composer({
   const isAgentChat = roster.agentOf?.[sessionId] !== undefined || (roster.ready === true && !isTeamChat)
   const chatInfo = chatOfSession(roster, sessionId)
   const chatId = chatInfo?.id ?? null
+  const quoteChatId = quoteSessionId ? (chatOfSession(roster, quoteSessionId)?.id ?? null) : null
   const draftScopeId = chatId ?? (isSubagent && sessionId ? sessionId : null)
   const chatKey = chatId ?? sessionId
   const [text, setText] = useState(() => readSavedDraftText(draftScopeId))
@@ -1338,10 +1340,13 @@ export const Composer = memo(function Composer({
   if (addFilesRef) addFilesRef.current = addFiles
 
   useEffect(() => feed?.on((event, data) => {
-    if (event !== 'attach-preview-quote' || disabled || (data.sessionId !== sessionId && data.sessionId !== chatId)) return
+    if (event !== 'attach-preview-quote' || disabled) return
+    const target = data?.sessionId
+    if (!target) return
+    if (target !== sessionId && target !== chatId && target !== quoteSessionId && target !== quoteChatId) return
     data.accept()
     addFiles([data.quote.file], { pastedText: data.quote.text })
-  }), [feed, sessionId, chatId, disabled, addFiles])
+  }), [feed, sessionId, chatId, quoteSessionId, quoteChatId, disabled, addFiles])
 
   const removeAttachment = useCallback((id) => {
     draftEditSeqRef.current += 1
@@ -3276,6 +3281,7 @@ export const ComposerArea = memo(function ComposerArea({
       ? h(MemoSubagentReadOnlyBar, { onBack: popSubagent })
       : h(Composer, {
         sessionId: composerSessionId,
+        quoteSessionId: activeSessionId,
         disabled: locked,
         running,
         placeholder,

@@ -22,13 +22,24 @@ test('empty selections are not attached', () => {
 
 test('source and location stay on one metadata line without changing selected line breaks', async () => {
   const { file, text } = previewQuoteFile({
-    source: 'reports/Q4\r\nsummary.pdf',
-    location: 'Page 2\rAppendix\nA',
+    source: 'reports/Q4\r\nsummary\u0000\u202e.pdf',
+    location: 'Page\t2\rAppendix\u001b\nA\u200b',
     text: 'first line\nsecond line',
   })
   assert.equal(text, 'Source: reports/Q4 summary.pdf (Page 2 Appendix A)\n\nfirst line\nsecond line')
   assert.equal(await file.text(), text)
   assert.equal(previewQuoteFile({ text: 'excerpt', source: '\r\n' }), null)
+  assert.equal(previewQuoteFile({ text: 'excerpt', source: '\u0000\u200b\u202e' }), null)
+})
+
+test('vite config routes PDF.js WASM fallback scripts on both POSIX and Windows separators', () => {
+  const viteConfig = readFileSync(new URL('../vite.config.js', import.meta.url), 'utf8')
+  const match = viteConfig.match(/asset\.originalFileNames\.some\(name =>\s*(\/[^\r\n]+\/)\.test\(name\)\)/)
+  assert.ok(match, 'expected pdfjs-dist wasm fallback regex in app/vite.config.js')
+  const re = new RegExp(match[1].slice(1, -1))
+  assert.equal(re.test('node_modules/pdfjs-dist/wasm/jbig2_nowasm_fallback.js'), true)
+  assert.equal(re.test('node_modules\\pdfjs-dist\\wasm\\openjpeg_nowasm_fallback.js'), true)
+  assert.equal(re.test('pdfjs-dist/wasm/jbig2.wasm'), false)
 })
 
 test('web quote names use the hostname and keep location out of the filename path', () => {

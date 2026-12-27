@@ -471,7 +471,7 @@ export default defineConfig({
       treeshake: { moduleSideEffects: [{ test: ON_DEMAND_CLIENT, sideEffects: false }] },
       output: {
         assetFileNames: asset => asset.originalFileNames.some(name =>
-          /(?:^|\/)pdfjs-dist\/wasm\/(?:jbig2|openjpeg)_nowasm_fallback\.js$/.test(name))
+          /(?:^|[\\/])pdfjs-dist[\\/]wasm[\\/](?:jbig2|openjpeg)_nowasm_fallback\.js$/.test(name))
           ? 'assets/pdf-wasm/[name][extname]'
           : 'assets/[name]-[hash][extname]',
         codeSplitting: {

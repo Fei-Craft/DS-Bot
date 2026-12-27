@@ -852,18 +852,28 @@ export function createTeam({ onPluginsChange } = {}) {
       ...classic.extraActions,
       uploadAttachment: (file, opts) => uploadAttachmentHttp(file, opts),
       attachPreviewQuote: async (sessionId, excerpt) => {
-        let accepted = false
+        if (roster.getSnapshot().readOnly) {
+          actions.notice(t('Read-only'))
+          return
+        }
         const quote = sessionId ? await import('./preview-quote.js')
           .then(mod => mod.previewQuoteFile(excerpt)).catch(() => null) : null
         const snapshot = roster.getSnapshot()
-        if (quote && !snapshot.readOnly) {
-          const bot = snapshot.byId[sessionId]
-          const room = snapshot.roomsById[sessionId]
-          const target = bot?.parts?.includes(sessionId) ? currentPart(bot)
-            : room?.ownParts?.includes(sessionId) ? room.sessionId ?? room.id
-              : sessionId
-          chat.emit('attach-preview-quote', { sessionId: target, quote, accept: () => { accepted = true } })
+        if (snapshot.readOnly) {
+          actions.notice(t('Read-only'))
+          return
         }
+        if (!quote) {
+          actions.notice(t('Select text'))
+          return
+        }
+        let accepted = false
+        const bot = snapshot.byId?.[sessionId]
+        const room = snapshot.roomsById?.[sessionId]
+        const target = bot && (sessionId === bot.id || bot.parts?.includes(sessionId)) ? currentPart(bot)
+          : room && (sessionId === room.id || room.ownParts?.includes(sessionId)) ? room.sessionId ?? room.id
+            : sessionId
+        chat.emit('attach-preview-quote', { sessionId: target, quote, accept: () => { accepted = true } })
         if (!accepted) actions.notice(t('Session unavailable'))
       },
       refreshLocale: () => pull().catch(() => {}),

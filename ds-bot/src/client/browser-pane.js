@@ -517,7 +517,7 @@ export { browserPaneMode }
 // The browser view: toolbar (back, forward, reload/stop, address) over the frame
 // the guest webview covers. Local dev URLs auto-enable lightweight preview tools
 // (element picker, viewport presets, appearance emulation, zoom, console errors).
-export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions, useBrowserPages, hold, browserSlot }) {
+export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, readOnly = false, actions, useBrowserPages, hold, browserSlot }) {
   const browserId = ownerId ?? bot?.id ?? ''
   const targetSessionId = sessionId ?? bot?.id ?? ownerId ?? ''
   const page = useBrowserPages(pages => pages[tabId ?? '']) ?? EMPTY_PAGE
@@ -567,7 +567,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
   useMorph(importBoxRef, importStageKey)
 
   const canPickElement = typeof actions.browserExecute === 'function' && Boolean(pageUrl) && !page.error && !page.loading && flow === null
-  const canQuote = canPickElement && !picking && !leaving && Boolean(targetSessionId && sanitizePreviewUrl(pageUrl)) && typeof actions.attachPreviewQuote === 'function'
+  const canQuote = canPickElement && !readOnly && !picking && !leaving && Boolean(targetSessionId && sanitizePreviewUrl(pageUrl)) && typeof actions.attachPreviewQuote === 'function'
   useLayoutEffect(() => () => { quoteRequest.current = null }, [tabId, pageUrl, targetSessionId, canQuote])
 
   const quoteSelection = async () => {
@@ -1467,7 +1467,7 @@ export function BotPanel({ pane, leaving, covered, room, overlay, roster, action
     view === 'workspace'
       ? (!hasWs ? h('div', { key: 'workspace-empty', className: 'bt-panel-view bt-panel-workspace' }) : null)
       : view === 'browser' && browserOwner
-        ? h(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser })
+        ? h(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, readOnly: Boolean(roster.readOnly), actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser })
         : fileTab && typeof activeFileApp?.render === 'function'
           ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id })
           : customSideApp

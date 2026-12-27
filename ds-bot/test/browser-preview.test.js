@@ -436,10 +436,91 @@ test('element picker scripts parse cleanly, redact password inputs, and support 
   assert.equal(escRun.result.cancelled, true)
 })
 
-test('BrowserView only offers selection quotes for HTTP and HTTPS pages', async () => {
+test('WEB_SELECTION_SCRIPT captures selection inside same-origin iframes and skips cross-origin frames safely', () => {
+  const emptySelection = { rangeCount: 0, toString: () => '' }
+  const heading = { contains: () => false, textContent: 'Embedded section' }
+  const block = { childNodes: [{}], querySelector: () => null }
+  const range = {
+    startContainer: {}, endContainer: block,
+    intersectsNode: () => true,
+    comparePoint: node => node === heading ? -1 : 0,
+    cloneRange: () => ({ setStart() {}, setEnd() {}, toString: () => 'iframe quote' }),
+  }
+  const frameSelection = {
+    rangeCount: 1,
+    toString: () => 'iframe quote',
+    getRangeAt: () => range,
+  }
+  const crossOriginFrame = {
+    tagName: 'IFRAME',
+    get contentWindow() {
+      return {
+        get document() { throw new Error('Blocked a frame with origin') },
+        get location() { throw new Error('Blocked a frame with origin') },
+      }
+    },
+  }
+  const sameOriginDoc = {
+    activeElement: null,
+    querySelectorAll: selector => selector.startsWith('h1')
+      ? [heading]
+      : selector.startsWith('iframe') ? [] : [block],
+  }
+  const sameOriginFrame = {
+    tagName: 'IFRAME',
+    contentWindow: {
+      getSelection: () => frameSelection,
+      document: sameOriginDoc,
+      location: { href: 'https://user:pass@frame.example.test/embed?token=secret#part' },
+    },
+  }
+  const embedded = runInNewContext(WEB_SELECTION_SCRIPT, {
+    window: { getSelection: () => emptySelection },
+    document: {
+      activeElement: null,
+      querySelectorAll: selector => selector.startsWith('iframe') ? [crossOriginFrame, sameOriginFrame] : [],
+    },
+    location: { href: 'https://parent.example.test/page?secret=1' },
+  })
+  assert.deepEqual(webPreviewQuote(embedded), {
+    text: 'iframe quote',
+    source: 'https://frame.example.test/embed',
+    location: 'Embedded section · Text block 1',
+  })
+
+  // Focused iframe with about:srcdoc falls back to the sanitized top-level URL even if the parent has an older selection.
+  const srcdocFrame = {
+    tagName: 'IFRAME',
+    contentWindow: {
+      getSelection: () => frameSelection,
+      document: sameOriginDoc,
+      location: { href: 'about:srcdoc' },
+    },
+  }
+  const topSelection = {
+    rangeCount: 1,
+    toString: () => 'stale parent text',
+    getRangeAt: () => range,
+  }
+  const focused = runInNewContext(WEB_SELECTION_SCRIPT, {
+    window: { getSelection: () => topSelection },
+    document: {
+      activeElement: srcdocFrame,
+      querySelectorAll: selector => selector.startsWith('iframe') ? [srcdocFrame] : [],
+    },
+    location: { href: 'https://parent.example.test/doc?token=hidden#top' },
+  })
+  assert.deepEqual(webPreviewQuote(focused), {
+    text: 'iframe quote',
+    source: 'https://parent.example.test/doc',
+    location: 'Embedded section · Text block 1',
+  })
+})
+
+test('BrowserView only offers selection quotes for HTTP and HTTPS pages and hides Quote in readOnly windows', async () => {
   const h = createHarness()
   const targets = []
-  const props = url => ({
+  const props = (url, extra = {}) => ({
     sessionId: 'b1', tabId: 'tab-1', landed: true,
     useBrowserPages: select => select({ 'tab-1': { url } }),
     actions: {
@@ -447,11 +528,13 @@ test('BrowserView only offers selection quotes for HTTP and HTTPS pages', async 
       browserExecute: async () => ({ url, text: 'Snippet' }),
       attachPreviewQuote: (id, excerpt) => targets.push([id, excerpt.source]),
     },
+    ...extra,
   })
   const view = h.mount(h.exports.BrowserView, props('blob:https://example.com/document'))
   const quote = tree => allNodes(tree, n => n.type === 'button' && n.props['aria-label'] === 'Quote')[0]
   try {
     assert.equal(quote(view.render()), undefined)
+    assert.equal(quote(view.render(props('https://example.com/document', { readOnly: true }))), undefined)
     await quote(view.render(props('https://example.com/document?q=private'))).props.onClick()
     assert.deepEqual(targets, [['b1', 'https://example.com/document']])
   } finally {

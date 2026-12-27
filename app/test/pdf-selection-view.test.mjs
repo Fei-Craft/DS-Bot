@@ -151,14 +151,20 @@ function mountSelectionView(props, stage) {
       }
     },
   }
-  globalThis.__psvHooks = api
-  const tree = PdfSelectionView(props)
-  const inner = tree.props.children[0] ?? tree.props.children
-  inner.props.ref.current = stage
-  for (const run of effects.splice(0)) run()
-  return () => {
+  const render = (nextProps) => {
+    cursor = 0
+    globalThis.__psvHooks = api
+    const tree = PdfSelectionView(nextProps)
+    const inner = tree.props.children[0] ?? tree.props.children
+    inner.props.ref.current = stage
+    for (const run of effects.splice(0)) run()
+  }
+  render(props)
+  const unmount = () => {
     for (const slot of slots) slot?.cleanup?.()
   }
+  unmount.rerender = render
+  return unmount
 }
 
 const settle = async () => {
@@ -242,6 +248,35 @@ test('a fixed zoom applied while the tab is hidden is applied once the stage get
     stage.clientWidth = 640
     observer.cb()
     assert.equal(viewer.currentScaleValue, '1.5')
+  } finally {
+    unmount()
+  }
+})
+
+test('a fixed zoom changed while the tab is hidden defers scale until the stage gets a width', async () => {
+  resetRuntime()
+  globalThis.__psvGetDocument = () => ({
+    promise: Promise.resolve({ getPermissions: async () => null }),
+    destroy: async () => {},
+  })
+  const stage = makeStage(800)
+  const baseProps = { url: 'blob:pdf', zoom: 100, setSelection() {}, onFailure() {} }
+  const unmount = mountSelectionView(baseProps, stage)
+  try {
+    await settle()
+    const viewer = globalThis.__psvViewers[0]
+    const bus = globalThis.__psvBuses[0]
+    const observer = globalThis.__psvResizeObservers[0]
+    bus.emit('pagesinit')
+    assert.equal(viewer.currentScaleValue, '1')
+
+    stage.clientWidth = 0
+    unmount.rerender({ ...baseProps, zoom: 175 })
+    assert.ok(!viewer.scaleValues.includes('1.75'), 'hidden stage must skip direct currentScaleValue write')
+
+    stage.clientWidth = 720
+    observer.cb()
+    assert.equal(viewer.currentScaleValue, '1.75', 'ResizeObserver must apply deferred fixed zoom once visible')
   } finally {
     unmount()
   }

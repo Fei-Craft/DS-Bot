@@ -29,6 +29,7 @@ export default function PdfSelectionView({ url, zoom, setSelection, onFailure })
   const container = useRef(null)
   const viewer = useRef(null)
   const zoomRef = useRef(zoom)
+  const initialScaleApplied = useRef(false)
   zoomRef.current = zoom
 
   useEffect(() => {
@@ -36,6 +37,7 @@ export default function PdfSelectionView({ url, zoom, setSelection, onFailure })
     const abort = new AbortController()
     const { signal } = abort
     let loading
+    initialScaleApplied.current = false
     const updateSelection = () => setSelection(pdfPreviewSelection(stage, stage.ownerDocument.getSelection(), url))
     void (async () => {
       const [{ EventBus, PDFLinkService, PDFViewer }, , workerSrc, fallbackSrc] = await Promise.all([
@@ -53,15 +55,14 @@ export default function PdfSelectionView({ url, zoom, setSelection, onFailure })
         container: stage, eventBus, linkService, abortSignal: signal, enablePermissions: true,
         annotationMode: AnnotationMode.ENABLE,
       })
-      let initialScaleApplied = false
       const scale = () => {
         if (stage.clientWidth <= 0 || !viewer.current) return
         viewer.current.currentScaleValue = zoomRef.current === null ? 'page-width' : String(zoomRef.current / 100)
-        initialScaleApplied = true
+        initialScaleApplied.current = true
       }
       eventBus.on('pagesinit', scale, { signal })
       const resize = new ResizeObserver(() => {
-        if ((zoomRef.current === null || !initialScaleApplied) && viewer.current?.pdfDocument) scale()
+        if ((zoomRef.current === null || !initialScaleApplied.current) && viewer.current?.pdfDocument) scale()
       })
       resize.observe(stage)
       signal.addEventListener('abort', () => resize.disconnect(), { once: true })
@@ -101,7 +102,14 @@ export default function PdfSelectionView({ url, zoom, setSelection, onFailure })
   }, [url, setSelection, onFailure])
 
   useEffect(() => {
-    if (viewer.current?.pdfDocument) viewer.current.currentScaleValue = zoom === null ? 'page-width' : String(zoom / 100)
+    if (!viewer.current?.pdfDocument) return
+    const stage = container.current
+    if (!stage || stage.clientWidth <= 0) {
+      initialScaleApplied.current = false
+      return
+    }
+    viewer.current.currentScaleValue = zoom === null ? 'page-width' : String(zoom / 100)
+    initialScaleApplied.current = true
   }, [zoom])
 
   return h('div', { className: 'dsb-pv-selectable-pdf' }, h('div', { ref: container }, h('div', { className: 'pdfViewer' })))

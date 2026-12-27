@@ -4499,6 +4499,87 @@ test('preview quotes follow Bot and group foreground rollover without retargetin
   }
 })
 
+test('attachPreviewQuote distinguishes read-only, empty selection, and unavailable session notices', async () => {
+  const notices = []
+  let readOnly = true
+  sandbox.__testCall = async endpoint => endpoint === 'state' ? {
+    revision: 1,
+    modelsKey: 'm1',
+    readOnly,
+    bots: [{ id: 'bot', name: 'Bot', sessionId: 'bot-new', parts: ['bot-old', 'bot-new'] }],
+    rooms: [],
+    agents: [],
+  } : {}
+  const team = createTeam()
+  await team.actions.refreshLocale()
+  const origNotice = team.actions.notice
+  team.actions.notice = message => { notices.push(message); return origNotice(message) }
+  try {
+    await team.actions.attachPreviewQuote('bot-old', { text: 'Snippet', source: 'sample.pdf' })
+    assert.deepEqual(notices, ['Read-only'])
+
+    readOnly = false
+    await team.actions.refreshLocale()
+    await team.actions.attachPreviewQuote('bot-old', { text: '   ', source: 'sample.pdf' })
+    assert.deepEqual(notices, ['Read-only', 'Select text'])
+
+    await team.actions.attachPreviewQuote('bot-old', { text: 'Snippet', source: 'sample.pdf' })
+    assert.deepEqual(notices, ['Read-only', 'Select text', 'Session unavailable'])
+  } finally {
+    team.actions.notice = origNotice
+  }
+})
+
+test('WorkspacePaneBody routes quotes from stale preview entry sessions to the active chat', async () => {
+  storageMap.clear()
+  const targets = []
+  sandbox.__testCall = async (endpoint) => {
+    if (endpoint === 'state') return {
+      revision: 1,
+      modelsKey: 'm1',
+      bots: [{ id: 'bot', name: 'Bot', sessionId: 'bot-part3', parts: ['bot', 'bot-part2'] }],
+      rooms: [],
+      agents: [],
+    }
+    if (endpoint === 'workspace-read') {
+      return { kind: 'pdf', path: 'reports/summary.pdf', name: 'summary.pdf', base64: 'Zg==' }
+    }
+    return {}
+  }
+  const team = createTeam()
+  await team.actions.refreshLocale()
+  team.actions.openSession('bot')
+  const off = team.chat.on((event, data) => {
+    if (event !== 'attach-preview-quote') return
+    targets.push(data.sessionId)
+    data.accept()
+  })
+  const panel = {
+    tab: 'preview:stale',
+    tabs: ['preview:stale'],
+    previews: {
+      'preview:stale': { id: 'preview:stale', path: 'reports/summary.pdf', sessionId: 'subagent-old' },
+    },
+  }
+  const body = mount(WorkspacePaneBody, { team, sessionId: 'bot-part3', panel })
+  try {
+    body.render()
+    await tick()
+    body.render()
+    all(body.render(), n => n.type === 'button' && textOf(n) === 'Select text')[0].props.onClick()
+    body.render()
+    await tick()
+    all(body.render(), n => n.type === 'selectable-pdf')[0].props.select('Selected from stale tab')
+    all(body.render(), n => n.props?.['aria-label'] === 'Quote')[0].props.onClick()
+    await tick()
+    assert.deepEqual(targets, ['bot-part3'])
+  } finally {
+    off()
+    body.unmount()
+    storageMap.clear()
+  }
+})
+
 test('a group deliverable reads from the member session and quotes into the group composer', async () => {
   storageMap.clear()
   const reads = []

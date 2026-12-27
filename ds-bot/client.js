@@ -130903,27 +130903,81 @@ function sanitizeErrorSource2(rawSource) {
   return trimmed2.split(/[?#]/)[0];
 }
 var WEB_SELECTION_SCRIPT = `(${function() {
-  const selection = window.getSelection();
-  const text = selection?.toString().trim();
-  if (!text || !selection.rangeCount) return null;
-  const range = selection.getRangeAt(0);
   const headings = "h1, h2, h3, h4, h5, h6";
   const blocks2 = `p, li, blockquote, pre, td, th, ${headings}`;
-  const list = Array.from(document.querySelectorAll(blocks2)).filter((block) => !block.querySelector(blocks2));
-  let first = 0;
-  let last = 0;
-  for (const [index, block] of list.entries()) {
-    if (!range.intersectsNode(block)) continue;
-    const slice = range.cloneRange();
-    const end = block.childNodes.length;
-    if (range.comparePoint(block, 0) >= 0) slice.setStart(block, 0);
-    if (range.comparePoint(block, end) <= 0) slice.setEnd(block, end);
-    if (!slice.toString().trim()) continue;
-    first ||= index + 1;
-    last = index + 1;
-  }
-  const heading = Array.from(document.querySelectorAll(headings)).findLast((node) => node === range.startContainer || node.contains(range.startContainer) || range.comparePoint(node, 0) < 0);
-  return { text, url: location.href, first, last, heading: heading?.textContent };
+  const docOf = (win) => {
+    if (win === window) return document;
+    try {
+      return win?.document ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const urlOf = (win) => {
+    let href = "";
+    try {
+      href = (win === window ? location : win?.location)?.href || "";
+    } catch {
+      href = "";
+    }
+    return /^https?:\/\//i.test(href) ? href : location.href;
+  };
+  const readFrom = (win) => {
+    const doc = docOf(win);
+    if (!doc) return null;
+    let selection;
+    try {
+      selection = win.getSelection?.();
+    } catch {
+      return null;
+    }
+    const text = selection?.toString().trim();
+    if (!text || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    const list = Array.from(doc.querySelectorAll(blocks2)).filter((block) => !block.querySelector(blocks2));
+    let first = 0;
+    let last = 0;
+    for (const [index, block] of list.entries()) {
+      if (!range.intersectsNode(block)) continue;
+      const slice = range.cloneRange();
+      const end = block.childNodes.length;
+      if (range.comparePoint(block, 0) >= 0) slice.setStart(block, 0);
+      if (range.comparePoint(block, end) <= 0) slice.setEnd(block, end);
+      if (!slice.toString().trim()) continue;
+      first ||= index + 1;
+      last = index + 1;
+    }
+    const heading = Array.from(doc.querySelectorAll(headings)).findLast((node) => node === range.startContainer || node.contains(range.startContainer) || range.comparePoint(node, 0) < 0);
+    return { text, url: urlOf(win), first, last, heading: heading?.textContent };
+  };
+  const seen = /* @__PURE__ */ new Set();
+  const inspect = (win) => {
+    if (!win || seen.has(win)) return null;
+    seen.add(win);
+    const doc = docOf(win);
+    if (!doc) return null;
+    const active = doc.activeElement;
+    const activeTag = active?.tagName?.toUpperCase?.();
+    if (activeTag === "IFRAME" || activeTag === "FRAME") {
+      try {
+        const hit = inspect(active.contentWindow);
+        if (hit) return hit;
+      } catch {
+      }
+    }
+    const direct = readFrom(win);
+    if (direct) return direct;
+    const frames = doc.querySelectorAll?.("iframe, frame") ?? [];
+    for (const frame3 of frames) {
+      try {
+        const hit = inspect(frame3.contentWindow);
+        if (hit) return hit;
+      } catch {
+      }
+    }
+    return null;
+  };
+  return inspect(window);
 }})()`;
 function webPreviewQuote(selection) {
   const source = sanitizePreviewUrl(selection?.url);
@@ -132060,7 +132114,7 @@ function shouldCheckBrowserCover(records) {
     return hasOverlayNode(record.addedNodes) || hasOverlayNode(record.removedNodes);
   });
 }
-function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions, useBrowserPages, hold, browserSlot }) {
+function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, readOnly = false, actions, useBrowserPages, hold, browserSlot }) {
   const browserId = ownerId ?? bot?.id ?? "";
   const targetSessionId = sessionId ?? bot?.id ?? ownerId ?? "";
   const page = useBrowserPages((pages) => pages[tabId ?? ""]) ?? EMPTY_PAGE;
@@ -132117,7 +132171,7 @@ function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, actions,
   const importStageKey = flow === null ? null : flow === "menu" ? "menu" : flow.stage;
   useMorph(importBoxRef, importStageKey);
   const canPickElement = typeof actions.browserExecute === "function" && Boolean(pageUrl) && !page.error && !page.loading && flow === null;
-  const canQuote = canPickElement && !picking && !leaving && Boolean(targetSessionId && sanitizePreviewUrl(pageUrl)) && typeof actions.attachPreviewQuote === "function";
+  const canQuote = canPickElement && !readOnly && !picking && !leaving && Boolean(targetSessionId && sanitizePreviewUrl(pageUrl)) && typeof actions.attachPreviewQuote === "function";
   (0, import_react151.useLayoutEffect)(() => () => {
     quoteRequest.current = null;
   }, [tabId, pageUrl, targetSessionId, canQuote]);
@@ -133119,7 +133173,7 @@ function BotPanel({ pane, leaving, covered, room: room2, overlay, roster, action
       { key: "workspace", className: "bt-panel-view bt-panel-workspace", hidden: view !== "workspace" },
       workspace.render(workspace.active, view === "workspace")
     ) : null,
-    view === "workspace" ? !hasWs ? (0, import_react151.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react151.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react151.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react151.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react151.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react151.createElement)(
+    view === "workspace" ? !hasWs ? (0, import_react151.createElement)("div", { key: "workspace-empty", className: "bt-panel-view bt-panel-workspace" }) : null : view === "browser" && browserOwner ? (0, import_react151.createElement)(BrowserView, { key: `browser:${active}`, bot, ownerId: browserOwner, sessionId: pane.id, tabId: active, leaving, landed: landed && !settling, readOnly: Boolean(roster.readOnly), actions, useBrowserPages, hold, browserSlot: roster.plugins?.slots?.browser }) : fileTab && typeof activeFileApp?.render === "function" ? activeFileApp.render({ tab: fileTab, mode: fileTab.mode, onMode: setMode, visible: !leaving, actions: panelActions, openFile, roster, subject: pane.id }) : customSideApp ? (0, import_react151.createElement)("div", { key: `side-app:${customSideApp.id}`, className: "bt-panel-view" }, customSideApp.render({ subject: pane.id, roster, actions: panelActions, visible: !leaving, useSessions, useSessionStatus })) : view === "side" && sideChat ? (0, import_react151.createElement)("div", { key: `side:${sideChat.id}`, className: "bt-panel-view" }, (0, import_react151.createElement)(SideChatView, { subject: pane.id, chat: sideChat, roster, actions: panelActions })) : hasSubjectDetails || workspace === void 0 ? (0, import_react151.createElement)(
       "div",
       { key: `details:${subjectId}:${pane.renaming ? "rename" : ""}:${pane.tab ?? ""}`, className: "bt-panel-view" },
       (0, import_react151.createElement)(DetailsDrawer, {
