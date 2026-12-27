@@ -202,6 +202,7 @@ test('app/package.json wires npm test and test:browser through app/scripts/run-t
 test('classifyTestFiles separates desktop browser suites (including transitive helper imports) from unit suites', () => {
   const { unitFiles, browserFiles } = classifyTestFiles()
   assert.deepEqual(browserFiles, [
+    'test/hit-targets.test.mjs',
     'test/session-scroll-restore.test.mjs',
     'test/session-virtual-scroll-blank.test.mjs',
     'test/transcript-tall-scroll-e2e.test.mjs',
