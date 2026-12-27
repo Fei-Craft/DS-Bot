@@ -2922,10 +2922,34 @@ test('PowerShell here-strings parse single/double-quoted forms without quote des
   const nestedInSub = 'Write-Output "$(Write-Output @\'\n)\n\'@; Remove-Item secret.txt)"'
   assert.equal(classifyCommand(nestedInSub, { tool: 'pwsh' }).action, 'refuse')
 
+  // Odd backtick before newline inside @"..."@ escapes the newline so column-0 `"@`
+  // on the next line does NOT close the here-string; even `` before newline DOES close it.
+  const oddBacktickBypass = [
+    'Set-Content a.txt @"',
+    'line1`',
+    '"@',
+    '"@',
+    'Remove-Item secret.txt',
+    '# "',
+  ].join('\n')
+  assert.equal(classifyCommand(oddBacktickBypass, { tool: 'pwsh' }).action, 'refuse')
+
+  const oddBacktickInSub = `Write-Output "$(${oddBacktickBypass})"`
+  assert.equal(classifyCommand(oddBacktickInSub, { tool: 'pwsh' }).action, 'refuse')
+
+  const evenBacktickClose = [
+    'Set-Content a.txt @"',
+    'line1``',
+    '"@',
+    'Remove-Item secret.txt',
+  ].join('\n')
+  assert.equal(classifyCommand(evenBacktickClose, { tool: 'pwsh' }).action, 'refuse')
+
   // Safe here-strings pass through, including literal $(...) inside single-quoted @'...'@.
   assert.equal(classifyCommand("Write-Output @'\nhello\n'@", { tool: 'pwsh' }).action, 'passthrough')
   assert.equal(classifyCommand("Write-Output @'\n$(Remove-Item secret.txt)\n'@", { tool: 'pwsh' }).action, 'passthrough')
   assert.equal(classifyCommand('Write-Output @"\nhello $(Write-Output ok)\n"@', { tool: 'pwsh' }).action, 'passthrough')
+  assert.equal(classifyCommand('Write-Output @"\nline1`\n"@\n"@', { tool: 'pwsh' }).action, 'passthrough')
   assert.equal(classifyCommand("Write-Output @'\n'@", { tool: 'pwsh' }).action, 'passthrough')
 })
 
@@ -2945,7 +2969,30 @@ test('nested powershell positional command and pwsh positional script operands a
   assert.equal(classifyCommand('powershell "Write-Output hi; Remove-Item secret.txt"').action, 'refuse')
   assert.equal(classifyCommand('powershell Write-Output hello').action, 'passthrough')
 
-  for (const scriptCmd of ['powershell ./delete.ps1', 'powershell -NoProfile script.ps1', 'pwsh script.ps1', 'pwsh -NoProfile ./delete.ps1']) {
+  // Slash-prefixed PowerShell switches (/c, /ec, /file, /NoProfile) behave like `-` flags.
+  const slashCmd = classifyCommand('powershell /c "Remove-Item secret.txt"')
+  assert.equal(slashCmd.action, 'trash')
+  assert.deepEqual(slashCmd.ops[0].paths, ['secret.txt'])
+
+  const slashNoProfile = classifyCommand('powershell /NoProfile rm secret.txt')
+  assert.equal(slashNoProfile.action, 'trash')
+  assert.deepEqual(slashNoProfile.ops[0].paths, ['secret.txt'])
+
+  const pwshSlashCmd = classifyCommand('pwsh -NoProfile /c "Remove-Item secret.txt"')
+  assert.equal(pwshSlashCmd.action, 'trash')
+  assert.deepEqual(pwshSlashCmd.ops[0].paths, ['secret.txt'])
+
+  for (const scriptCmd of [
+    'powershell ./delete.ps1',
+    'powershell -NoProfile script.ps1',
+    'powershell /ec UmVtb3ZlLUl0ZW0gc2VjcmV0LnR4dA==',
+    'powershell /file evil.ps1',
+    'powershell /ep /c "Remove-Item secret.txt"',
+    'pwsh script.ps1',
+    'pwsh -NoProfile ./delete.ps1',
+    'pwsh /ec UmVtb3ZlLUl0ZW0gc2VjcmV0LnR4dA==',
+    'pwsh /file evil.ps1',
+  ]) {
     assert.equal(classifyCommand(scriptCmd).action, 'refuse', scriptCmd)
   }
 })
@@ -3022,18 +3069,18 @@ test('apply_patch rollback restores a Windows NTFS junction without elevation', 
   assert.equal(realpathSync(junction), realpathSync(targetDir))
   assert.deepEqual(trashPayloads(env.home), [])
 
-  // Dangling junction also rolls back cleanly without EPERM.
-  const danglingTarget = join(env.workspace, 'gone-dir')
-  const danglingJunction = join(env.workspace, 'dangling-link')
+  // Dangling junction with special characters & Unicode also rolls back cleanly without admin.
+  const danglingTarget = join(env.workspace, 'gone [target]')
+  const danglingJunction = join(env.workspace, 'dangling [1] & 链接')
   mkdirSync(danglingTarget)
   symlinkSync(danglingTarget, danglingJunction, 'junction')
   rmSync(danglingTarget, { recursive: true, force: true })
-  const input2 = '*** Begin Patch\n*** Delete File: dangling-link\n*** Delete File: dangling-link\n*** End Patch'
+  const input2 = '*** Begin Patch\n*** Delete File: dangling [1] & 链接\n*** Delete File: dangling [1] & 链接\n*** End Patch'
   const res2 = await env.run(execOf('apply_patch', env.workspace, { input: input2 }), async () => assert.fail('delegated'))
   assert.equal(res2.isError, true)
   assert.doesNotMatch(res2.error.message, /could not be restored safely/)
   assert.equal(lstatSync(danglingJunction).isSymbolicLink(), true)
-  assert.equal(readlinkSync(danglingJunction).toLowerCase(), realpathSync(env.workspace).toLowerCase() + '\\gone-dir')
+  assert.equal(readlinkSync(danglingJunction).toLowerCase(), `${realpathSync(env.workspace).toLowerCase()}\\gone [target]`)
   assert.deepEqual(trashPayloads(env.home), [])
 })
 

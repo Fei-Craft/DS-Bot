@@ -387,7 +387,10 @@ function readPowerShellHereString(text, start) {
         if (next === '\r' && text[pos + 2] === '\n') pos += 2
         else pos += 1
         body += '\n'
-        atLineStart = true
+        // An unescaped backtick immediately before a newline escapes that
+        // newline in PowerShell @"..."@, so a column-0 `"@` on the next line
+        // does not close the here-string (an even `` before \n is consumed in
+        // the branch below so the newline itself sets atLineStart = true).
         continue
       }
       if (/[nrt]/.test(next)) whitespaceEscape = true
@@ -1175,10 +1178,14 @@ function nestedScriptSource(name, rest, outerTool) {
     return { token: joinedScript(parts) }
   }
   if (name === 'pwsh' || name === 'powershell') {
+    // Windows PowerShell and pwsh also accept a single-segment `/` switch prefix
+    // (e.g. /c, /ec, /file, /NoProfile); multi-segment paths like /dev/stdin stay paths.
+    const normalizePsFlag = raw => (raw.startsWith('/') && raw.length > 1 && !raw.includes('/', 1) ? `-${raw.slice(1)}` : raw)
     for (let i = 0; i < rest.length; i += 1) {
       const token = rest[i]
       const colon = token.text.indexOf(':')
-      const flag = (colon < 0 ? token.text : token.text.slice(0, colon)).toLowerCase()
+      const rawFlag = (colon < 0 ? token.text : token.text.slice(0, colon)).toLowerCase()
+      const flag = normalizePsFlag(rawFlag)
       if (flag === '-' || !flag.startsWith('-')) {
         if (flag === '-' || stdinScriptOperand(token) || token.process) {
           return { stdin: stdinScriptOperand(token), process: token.process }
@@ -1204,7 +1211,12 @@ function nestedScriptSource(name, rest, outerTool) {
         return { token: joinedScript(parts) }
       }
       if (/^-(?:ep|ex|executionpolicy|if|inputformat|of|outputformat|w|windowstyle|v|version|custompipename)$/.test(flag)) {
-        if (colon < 0 && (!rest[++i] || rest[i].text.startsWith('-'))) return { problem: 'missing PowerShell option value' }
+        if (colon < 0) {
+          const nextToken = rest[++i]
+          if (!nextToken || normalizePsFlag(nextToken.text.toLowerCase()).startsWith('-')) {
+            return { problem: 'missing PowerShell option value' }
+          }
+        }
         continue
       }
       if (!/^-(?:nop|noprofile|noni|noninteractive|nologo|nol|noexit|noe|sta|mta|login)$/.test(flag) || colon >= 0) {
@@ -3174,21 +3186,48 @@ function reportMoved(moved) {
 const LINK_FALLBACK_CODES = new Set(['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS', 'EMLINK'])
 const execFileAsync = promisify(execFile)
 
-// Distinguish an NTFS directory junction (IO_REPARSE_TAG_MOUNT_POINT,
-// 0xa0000003) from a regular Windows symlink (IO_REPARSE_TAG_SYMLINK,
-// 0xa000000c) so rollback restores junctions with type 'junction' (working
-// without elevation and preserving junction semantics) without turning a
-// regular symlink into a junction.
+// Distinguish an NTFS directory junction (<JUNCTION>) from a regular Windows
+// symlink (<SYMLINK>/<SYMLINKD>) using non-admin Windows primitives so both live
+// and dangling junctions roll back with explicit type 'junction' without elevation
+// and without ever converting a regular symlink into a junction.
 async function windowsLinkType(src, linkTarget) {
   try {
-    const { stdout } = await execFileAsync('fsutil', ['reparsepoint', 'query', src], {
+    const { stdout } = await execFileAsync('cmd.exe', ['/u', '/d', '/v:off', '/c', 'dir /a:l "%__DSBOT_DIR%"'], {
+      encoding: 'buffer',
       windowsHide: true,
+      windowsVerbatimArguments: true,
       timeout: 3000,
+      env: { ...process.env, __DSBOT_DIR: dirname(src) },
     })
-    if (/0xa0000003/i.test(stdout)) return 'junction'
-    if (/0xa000000c/i.test(stdout)) return undefined
+    const text = stdout.toString('utf16le')
+    const leafPrefix = `${basename(src).toLowerCase()} [`
+    for (const line of text.split(/\r?\n/)) {
+      const match = /<(JUNCTION|SYMLINKD|SYMLINK)>\s+(.*)\s*$/i.exec(line)
+      if (match === null) continue
+      const rest = match[2].trimEnd()
+      if (rest.toLowerCase().startsWith(leafPrefix) && rest.endsWith(']')) {
+        return match[1].toUpperCase() === 'JUNCTION' ? 'junction' : undefined
+      }
+    }
   } catch {
-    // Fall through when fsutil is unavailable.
+    // Fall through to PowerShell Get-Item when cmd.exe is unavailable.
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', '[Console]::Out.Write((Get-Item -LiteralPath $env:__DSBOT_SRC -Force).LinkType)'],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5000,
+        env: { ...process.env, __DSBOT_SRC: src },
+      },
+    )
+    const kind = stdout.trim().toLowerCase()
+    if (kind === 'junction') return 'junction'
+    if (kind === 'symboliclink') return undefined
+  } catch {
+    // Fall through to directory stat check when both shells are unavailable.
   }
   if (isAbsolute(linkTarget)) {
     const targetInfo = await stat(src).catch(() => undefined)
