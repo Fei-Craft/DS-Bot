@@ -114,7 +114,7 @@ const modeRefused = (name, preset) => Object.assign(new Error(`${name} did not s
 const openingClosed = name => Object.assign(new Error(`${name} session closed while opening`), { code: 'LOCAL_AGENT_EXIT' })
 
 export class AcpEngine {
-  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs, catalogRetryDelaysMs, onListedUpdate, catalog, refusedSessions, secretEnv, secretIsolated = false, mcpServerNameForSession } = {}) {
+  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs, catalogRetryDelaysMs, onListedUpdate, catalog, refusedSessions, refusalCleaners, secretEnv, secretIsolated = false, mcpServerNameForSession } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
@@ -139,7 +139,11 @@ export class AcpEngine {
     this.wedgedUnloads = new WeakMap()
     // CLI session ids a `session/prompt` refusal proved unusable: they must never be
     // loaded, claimed, or reused again, even on a CLI without `session/close`.
+    // `refusalCleaners` tracks live worker-family instances weakly so a refusal
+    // closes matching retained MCP bridges across sibling/recovery workers too.
     this.refusedSessions = refusedSessions ?? new Set()
+    this.refusalCleaners = refusalCleaners ?? new Set()
+    this.refusalCleaners.add(new WeakRef(this))
     this.caps = {}
     // What the CLI listed: its modes, config options and model variants. None of it
     // is per-process state — every worker of a cwdPerProcess engine runs the same
@@ -355,6 +359,14 @@ export class AcpEngine {
     this.sessionEfforts.delete(acpSessionId)
     if (session._peer !== undefined) this.retireRetainedForSession(session._peer, acpSessionId)
     else this.retireRetainedForSession(undefined, acpSessionId)
+    for (const ref of this.refusalCleaners) {
+      const peerEngine = ref.deref()
+      if (peerEngine === undefined) {
+        this.refusalCleaners.delete(ref)
+        continue
+      }
+      if (peerEngine !== this) peerEngine.retireRetainedForSession(undefined, acpSessionId)
+    }
   }
 
   isRefusedSession(cliSessionId) {
@@ -695,6 +707,7 @@ export class AcpEngine {
         // Tombstoned session ids are family-wide, including isolated workers:
         // a refusal recorded on one worker must keep every sibling from resurrecting that CLI session.
         refusedSessions: this.refusedSessions,
+        refusalCleaners: this.refusalCleaners,
         cancelAckTimeoutMs: this.cancelAckTimeoutMs,
         closeTimeoutMs: this.closeTimeoutMs,
         unloadWaitTimeoutMs: this.unloadWaitTimeoutMs,

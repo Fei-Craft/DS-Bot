@@ -311,7 +311,10 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text), repeatBadge),
     reason ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, reason) : null,
     h(TechnicalDetails, { facts }))
-  if (!current) return settled()
+  if (!current) {
+    if (confirmingForce) setConfirmingForce(false)
+    return settled()
+  }
   const official = provider === OFFICIAL
   const canSignIn = typeof actions.signIn === 'function' && actions.canSignIn?.() === true
   const keyHere = typeof actions.setProviderKey === 'function' && provider !== undefined
@@ -322,6 +325,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
     actions.signIn()
   }
   const startNewPart = (options) => {
+    setConfirmingForce(false)
     setSwitching('busy')
     setError('')
     setErrorCode('')

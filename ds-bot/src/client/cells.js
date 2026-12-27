@@ -35,6 +35,7 @@ import { consumeEarlierPages, peekEarlierPage, peekEarlierPages, primeEarlierPag
 import { noHover, useViewport, viewBottom } from './motion.js'
 import { CARD_TOOLS, EVENT_TOOLS, compactChatRows, isCua as isComputerCall, walkCalls } from './transcript-compaction.js'
 import { EventGroup, GroupReplies, MemoryEvent, RelayEvent } from './transcript-grouping.js'
+import { compareFailureRank, useGroupFailureRanks } from './group-failure-rank.js'
 import { HoverTip, createHoverGroup } from './ui/hover.js'
 import { measureScrollFade } from './ui/scroll-fade.js'
 import { BtwCardView } from './btw.js'
@@ -1630,16 +1631,35 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     return claimed
   }, [rows, sessionId])
   const room = roster?.roomsById?.[sessionId]
-  const lastFailureByBot = useMemo(() => {
-    const map = new Map()
-    const currentPart = room?.sessionId
+  const viewingArchivedPart = room?.sessionId !== undefined && sessionId !== room.sessionId
+  const currentPart = room?.sessionId
+  const { lastFailureByBot, failureRanks } = useMemo(() => {
+    const byBot = new Map()
+    const ranks = new Map()
+    if (viewingArchivedPart) return { lastFailureByBot: byBot, failureRanks: ranks }
     rows.forEach((row, index) => {
       if (row.kind !== 'relay' || row.reply?.kind !== 'failed' || !row.reply?.botId) return
-      if (currentPart !== undefined && row.sessionId !== undefined && row.sessionId !== currentPart) return
-      map.set(row.reply.botId, index)
+      const botId = row.reply.botId
+      // Keep earlier-part relay rows eligible (tier 0) so a group folder rollover
+      // that moved only room.sessionId still offers recovery on the unresolved
+      // member failure, while any current-part failure (tier 1) strictly wins.
+      const partTier = currentPart !== undefined && row.sessionId !== undefined && row.sessionId !== currentPart ? 0 : 1
+      const rank = {
+        partTier,
+        roomSeq: Number.isInteger(row.reply.roomSeq) ? row.reply.roomSeq : undefined,
+        turn: Number.isInteger(row.turn) ? row.turn : undefined,
+        time: Number.isFinite(row.reply.time) ? row.reply.time : (Number.isFinite(row.time) ? row.time : undefined),
+        at: index,
+      }
+      const prev = ranks.get(botId)
+      if (prev === undefined || compareFailureRank({ ...rank, order: 0 }, { ...prev, order: 0 }) >= 0) {
+        byBot.set(botId, index)
+        ranks.set(botId, rank)
+      }
     })
-    return map
-  }, [rows, room?.sessionId])
+    return { lastFailureByBot: byBot, failureRanks: ranks }
+  }, [rows, viewingArchivedPart, currentPart])
+  const isWinningFailure = useGroupFailureRanks(sessionId, failureRanks, { enabled: !viewingArchivedPart })
   useEffect(() => {
     if (!clock || typeof actions?.noteTurnTime !== 'function') return
     rows.forEach((row, index) => {
@@ -1658,7 +1678,9 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     const count = seenKeys.get(baseKey) ?? 0
     seenKeys.set(baseKey, count + 1)
     const key = count === 0 ? baseKey : `${baseKey}#${count}`
-    const latestFailure = row.kind === 'relay' && lastFailureByBot.get(row.reply?.botId) === rowIndex
+    const latestFailure = row.kind === 'relay'
+      && lastFailureByBot.get(row.reply?.botId) === rowIndex
+      && isWinningFailure(row.reply?.botId)
     // A part's first entry shows its time under the part's line, as a chat's first one does.
     if (row.kind === 'divider') {
       before = undefined
@@ -2363,7 +2385,7 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
       return target ? h(EventLine, { prefix: t('Updated'), bots: [target], onOpen: bot => actions.openSession(bot.id) }) : h(CellEmpty)
     }
     case 'group_relay':
-      return h(GroupReplies, { sessionId, callId: call.callId, done, content: call.content, roster, actions, useRoster, useUi, useWork, openFile, parts: GROUP_REPLY_PARTS })
+      return h(GroupReplies, { sessionId, callId: call.callId, callSeq: call.callSeq, turn, done, content: call.content, roster, actions, useRoster, useUi, useWork, openFile, parts: GROUP_REPLY_PARTS })
     case 'create_group':
     case 'update_group':
     case 'delete_group':

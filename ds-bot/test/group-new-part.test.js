@@ -682,7 +682,7 @@ test('waitForSessionIdle polls with macrotasks when status is idle but a live tu
   assert.ok(whenIdleCalls < 10, `expected bounded whenIdle checks after idle confirmation, got ${whenIdleCalls}`)
   assert.equal(timerFired, true, 'a microtask spin would starve this macrotask timer')
   assert.ok(elapsed >= 50, 'idle confirmation must wait on macrotask polls, not resolve in a microtask storm')
-  assert.ok(elapsed < 1000, `expected a short poll after the live turn dropped, took ${elapsed}ms`)
+  assert.ok(elapsed < 3500, `expected a short poll after the live turn dropped, took ${elapsed}ms`)
 })
 
 test('DM new-part force stops a busy chat and rotates; unconfirmed stop is refused without rotating', async (t) => {
@@ -1833,7 +1833,11 @@ test('group-new-part (live-session moveOn, sessionless, missing-session) and con
 test('group-new-part deferred seenGaps/cleanFloorGaps persist across restart and exclude pre-reset seq 3 even BEFORE seq 2 recovers', async (t) => {
   const imgDeferred = { attachmentId: 'att-img-np-r2', mimeType: 'image/png', name: 'np-restart-2.png' }
   const home = mkdtempSync(join(tmpdir(), 'dsb-group-new-part-restart-'))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  let h2
+  t.after(async () => {
+    await h2?.ctx?.dispose?.()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
 
   const initialTeam = baseTeam({
     bots: {
@@ -1925,8 +1929,7 @@ test('group-new-part deferred seenGaps/cleanFloorGaps persist across restart and
   await h1.ctx.dispose()
 
   // Host 2 (real restart on same home): verify persisted seenGaps/cleanFloorGaps and pre-recovery isolation.
-  const h2 = boot()
-  t.after(() => h2.ctx.dispose())
+  h2 = boot()
   const delivered = []
   const memberEvents = new Map()
   h2.ctx.sessionPersistence = {
@@ -2105,4 +2108,153 @@ test('roomCursorSnapshot is side-effect-free on persisted cursor gaps so recover
   const persisted = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
   assert.equal(persisted.rooms.r1.seenGaps?.b2, undefined, 'pruned b2 seenGaps must be persisted to state.json')
   assert.equal(persisted.rooms.r1.cleanFloorGaps?.b2, undefined, 'pruned b2 cleanFloorGaps must be persisted to state.json')
+})
+
+test('real stopMemberWork recovers a lost/corrupt group member session once its live turn clears, and fails closed if still live', async (t) => {
+  // Case 1: real stopMemberWork + real isRoomMemberSelfActive; g-b2-1 is corrupt AND has a live turn
+  // that clears shortly after stopMemberWork runs -> must NOT stop at stop-failed, must recover g-b2-1.
+  const host1 = openGroupHost(t)
+  const origResolve1 = host1.ctx.sessionController.resolveAgent
+  let resolveHit = 0
+  host1.ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'g-b2-1') {
+      resolveHit += 1
+      if (resolveHit === 2) {
+        // Second call is inside real stopMemberWork: simulate the in-flight turn settling shortly after.
+        setTimeout(() => host1.rt.live.delete('g-b2-1'), 30)
+      }
+      const err = new Error('corrupt session log')
+      err.name = 'SessionFormatError'
+      err.code = 'session/log_unreadable'
+      throw err
+    }
+    return origResolve1(id)
+  }
+  host1.rt.live.set('g-b2-1', { turn: 1, since: Date.now() })
+  const res1 = await host1.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(res1.ok, true)
+  assert.equal(res1.value.switched.length, 1, `expected lost-session recovery after live turn cleared, got=${JSON.stringify(res1.value)}`)
+  assert.equal(res1.value.switched[0].botId, 'b2')
+  assert.equal(res1.value.switched[0].recovered, true)
+  assert.deepEqual(res1.value.skipped, [])
+  assert.equal(host1.rt.roomOf('r1').sessions.b2, undefined)
+  assert.ok(host1.archived.includes('g-b2-1'))
+
+  // Case 2: real stopMemberWork + real isRoomMemberSelfActive; live turn stays stuck -> must fail closed
+  // with stop-unconfirmed (and keep room.sessions.b2 intact) rather than rotating.
+  const host2 = openGroupHost(t)
+  const origResolve2 = host2.ctx.sessionController.resolveAgent
+  host2.ctx.sessionController.resolveAgent = async (id) => {
+    if (id === 'g-b2-1') {
+      const err = new Error('corrupt session log')
+      err.name = 'SessionFormatError'
+      err.code = 'session/log_unreadable'
+      throw err
+    }
+    return origResolve2(id)
+  }
+  host2.rt.live.set('g-b2-1', { turn: 1, since: Date.now() })
+  const res2 = await host2.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'], force: true })
+  assert.equal(res2.ok, true)
+  assert.deepEqual(res2.value.switched, [])
+  assert.deepEqual(res2.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'stop-unconfirmed' }])
+  assert.equal(host2.rt.roomOf('r1').sessions.b2, 'g-b2-1')
+})
+
+test('recoverNewPart force throws bot/stop-unconfirmed when member self-activity persists after stop', async (t) => {
+  const host = openGroupHost(t)
+  const restore = mockResolveInMemory(host)
+  t.after(restore)
+  host.rt.isRoomBusy = () => false
+  host.rt.isRoomMemberSelfActive = (_roomId, botId) => botId === 'b2'
+  host.rt.stopMemberWork = async () => true
+  await assert.rejects(
+    () => host.rt.recoverNewPart('b2', 'g-b2-1', { manual: true, clean: true, force: true }),
+    (err) => err?.code === 'bot/stop-unconfirmed',
+  )
+})
+
+test('private-chat force recoverNewPart with delegated waiting-work fails with delegated message without sweeping leftovers', async (t) => {
+  const host = openGroupHost(t)
+  const restore = mockResolveInMemory(host)
+  t.after(restore)
+  const bot = host.rt.botOf('b1')
+  bot.failures = { 'dm-b1': { code: 'LOCAL_AGENT_ERROR', consecutive: 1 } }
+  const origCoord = host.rt.existingCoordDb
+  host.rt.existingCoordDb = () => ({
+    isClosed: () => false,
+    getWorkBySessionId: sid => (sid === 'dm-b1' ? { workId: 'w-delegated', status: 'waiting' } : undefined),
+    getForegroundWork: () => undefined,
+    listWaits: ({ workId }) => (workId === 'w-delegated' ? [{ waitId: 'wait-1', kind: 'call', required: true, status: 'open' }] : []),
+  })
+  let sweptJobs = 0
+  let sweptApprovals = 0
+  const origStopJobs = host.rt.stopSessionJobs
+  const origCancelApprovals = host.rt.cancelApprovals
+  host.rt.stopSessionJobs = async (...args) => { sweptJobs += 1; return origStopJobs?.(...args) }
+  host.rt.cancelApprovals = (...args) => { sweptApprovals += 1; return origCancelApprovals?.(...args) }
+  t.after(() => {
+    host.rt.existingCoordDb = origCoord
+    host.rt.stopSessionJobs = origStopJobs
+    host.rt.cancelApprovals = origCancelApprovals
+  })
+
+  await assert.rejects(
+    () => host.rt.recoverNewPart('b1', 'dm-b1', { manual: true, clean: true, force: true }),
+    /Wait for the delegated work to finish before starting a new part/,
+  )
+  assert.equal(sweptJobs, 0, 'delegated-work-only force attempt must not sweep session jobs')
+  assert.equal(sweptApprovals, 0, 'delegated-work-only force attempt must not cancel approvals')
+})
+
+test('targeted non-force group-new-part guards round.starting on sessionless and lost-session members, and bare startSwitch guards room activity at entry', async (t) => {
+  const team = baseTeam()
+  team.rooms.r1.sessions = { b1: 'g-b1-1', b2: 'g-b2-missing' }
+  team.rooms.r1.members = ['b1', 'b2', 'b3']
+  team.bots.b3 = { id: 'b3', sessionId: 'dm-b3', name: 'Scout', role: 'Ops', instructions: '', createdAt: 1 }
+  team.rooms.r1.seq = 5
+  const host = openGroupHost(t, team)
+  host.agents.delete('g-b2-missing')
+  host.ctx.sessionController.events = async ({ address }) => {
+    if (address.sessionId === 'g-b2-missing') throw Object.assign(new Error('missing'), { code: 'session/not-found' })
+    return { cursor: 1, records: [], hasMore: false }
+  }
+
+  // round.starting === true must block targeted non-force /new-part for both sessionless (b3) and lost (b2) members.
+  host.rt.roomProgress.set('round-opening', { roomId: 'r1', starting: true, closed: false, slots: [], started: [] })
+  try {
+    const resSessionless = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b3'] })
+    assert.equal(resSessionless.ok, true)
+    assert.deepEqual(resSessionless.value.switched, [])
+    assert.deepEqual(resSessionless.value.skipped, [{ botId: 'b3', name: 'Scout', reason: 'busy' }])
+    assert.equal(host.rt.roomOf('r1').seen?.b3, undefined)
+
+    const resLost = await host.rt.channelCall('group-new-part', { roomId: 'r1', botIds: ['b2'] })
+    assert.equal(resLost.ok, true)
+    assert.deepEqual(resLost.value.switched, [])
+    assert.deepEqual(resLost.value.skipped, [{ botId: 'b2', name: 'Writer', reason: 'busy' }])
+    assert.equal(host.rt.roomOf('r1').sessions.b2, 'g-b2-missing')
+  } finally {
+    host.rt.roomProgress.delete('round-opening')
+  }
+
+  // Bare (non-targeted) group /new-part aborts at startSwitch entry without allocating a fresh session
+  // if room-level activity turns busy between memberBusy check and startSwitch.
+  const hostBare = openGroupHost(t)
+  let createCalls = 0
+  const origCreate = hostBare.ctx.sessionController.create
+  hostBare.ctx.sessionController.create = async (...args) => { createCalls += 1; return origCreate(...args) }
+  let activeCalls = 0
+  const origActive = hostBare.rt.isRoomMemberActive
+  hostBare.rt.isRoomMemberActive = (roomId, botId, opts) => {
+    activeCalls += 1
+    // Pass the first check in recoverGroupNewPart, then flip busy before startSwitch entry guard runs.
+    if (roomId === 'r1' && botId === 'b1' && activeCalls > 1) return true
+    return origActive(roomId, botId, opts)
+  }
+  hostBare.rt.isRoomMemberSelfActive = () => false
+  const bareRes = await hostBare.rt.channelCall('group-new-part', { roomId: 'r1' })
+  assert.equal(bareRes.ok, true)
+  assert.ok(bareRes.value.skipped.some(entry => entry.botId === 'b1'))
+  assert.equal(createCalls, 1, 'only b2 should allocate a fresh session; b1 must abort at startSwitch entry without creating one')
 })

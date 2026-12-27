@@ -86,11 +86,12 @@ test('overlapping prompt starts wait for the previous request before dispatching
   assert.equal(engine.isRefusedSession('cli-1'), false)
 })
 
-test('a sibling tombstone blocks lookup and claim even while a retained MCP entry exists', async () => {
+test('a sibling tombstone closes sibling retained MCP bridges and blocks re-claim', async () => {
   const engine = makeEngine()
   const sibling = engine.spawnWorker()
   const peer = sibling.peer = {}
-  const mcp = { server: { listening: true }, close() {} }
+  let closed = 0
+  const mcp = { server: { listening: true }, close() { closed += 1 } }
   const entry = { peer, mcp, cliSessionId: 'cli-1' }
   const options = { cliSessionId: 'cli-1' }
   sibling.retainedMcps.set('dsh-1', entry)
@@ -105,7 +106,12 @@ test('a sibling tombstone blocks lookup and claim even while a retained MCP entr
   assert.equal(engine.isRefusedSession('cli-1'), true)
   assert.equal(engine.sessions.has('dsh-1'), false)
 
-  assert.equal(sibling.retainedMcps.get('dsh-1'), entry)
+  // Sibling retained MCP bridges for the refused CLI session are closed and removed immediately.
+  assert.equal(sibling.retainedMcps.has('dsh-1'), false)
+  assert.equal(closed, 1)
+
+  // Defense in depth: even if a stale entry were still present, lookup and claim stay blocked.
+  sibling.retainedMcps.set('dsh-1', entry)
   assert.equal(sibling.retainedMcpEntry('dsh-1', options), undefined)
   assert.equal(await sibling.claimRetainedMcp('dsh-1', options), undefined)
 })

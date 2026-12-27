@@ -5447,6 +5447,14 @@ export function install(rt) {
     autoSwitchChains.delete(id)
   }
 
+  const isRoomStarting = (roomId) => {
+    if (roomId === undefined || !(rt.roomProgress instanceof Map)) return false
+    for (const round of rt.roomProgress.values()) {
+      if (round?.roomId === roomId && round.starting === true) return true
+    }
+    return false
+  }
+
   function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, blockedRoomCursor: recoveryRoomCursor, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, targeted = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
     if (place === undefined || switches.has(agent.id) || readOnly()) return false
@@ -5454,7 +5462,12 @@ export function install(rt) {
     if (idle && !isAgentIdle(agent)) return false
     if (idle && (!hard || manualClean)) {
       const liveSignals = activeWorkSignals(agent)
-      const roomActive = manualClean && place.roomId !== undefined && rt.isRoomMemberSelfActive?.(place.roomId, place.botId) === true
+      const roomActive = manualClean && place.roomId !== undefined && (
+        isRoomStarting(place.roomId)
+        || (targeted
+          ? rt.isRoomMemberSelfActive?.(place.roomId, place.botId) === true
+          : rt.isRoomMemberActive?.(place.roomId, place.botId) === true)
+      )
       if (liveSignals.hasLiveActivity || roomActive) {
         ctx.logger.info('ds-bot: deferring idle part switch for %s while live activity is active (%s)', agent.id, [...liveSignals.reasons, ...(roomActive ? ['room-active'] : [])].join(', '))
         return false
@@ -6156,7 +6169,7 @@ export function install(rt) {
       // mid-creation never lands in a torn part. ignoreSessionSwitch keeps this
       // switch itself from looking like member activity.
       const manualRoomBusy = job.manualClean === true && room !== undefined && bot !== undefined && (
-        [...rt.roomProgress.values()].some(round => round.roomId === room.id && round.starting === true)
+        isRoomStarting(room.id)
         || (job.targeted === true
           ? rt.isRoomMemberSelfActive?.(room.id, bot.id, { ignoreSessionSwitch: agent.id }) === true
           : rt.isRoomMemberActive?.(room.id, bot.id, { ignoreSessionSwitch: agent.id }) === true)
@@ -10236,15 +10249,24 @@ export function install(rt) {
     await clearForcedLeftovers(targetId, message)
   }
 
-  async function stopMemberForForce(agent, roomId, botId, sessionId) {
+  async function stopMemberForForce(agent, roomId, botId, sessionId, { targetLost = false } = {}) {
     const message = 'The member could not be stopped before a forced new part'
     let stopped = false
+    let lostCancelError = false
     try {
       // Force recovery stops one member. Parking the group goal belongs to an
       // explicit group stop, not to rotating a failed member onto a new part.
       stopped = await rt.stopMemberWork?.(roomId, botId, { parkGoal: false }) === true
-    } catch {
-      throw forceStopFailed(message)
+    } catch (error) {
+      // If the member's session was already known lost/corrupt, stopMemberWork still
+      // ran subagent/job/approval cleanup before rethrowing its own resolveAgent error.
+      // Let waitForLostSessionCleared confirm live/subagent/member activity clears
+      // instead of aborting early with stop-failed.
+      if (targetLost && isLostGroupSessionError(error)) {
+        lostCancelError = true
+      } else {
+        throw forceStopFailed(message)
+      }
     }
     // A live turn belongs to stopMemberWork's own cancel. Only the running
     // agent it never saw (no rt.live entry) is cancelled here, so a turn that
@@ -10257,7 +10279,7 @@ export function install(rt) {
     // including when the stop failed closed. Sweep only the no-rt.live running
     // agent fallback, which the scoped stop never saw.
     if (!stopped && untrackedRunning) await clearForcedLeftovers(sessionId, message)
-    if (!stopped && forceTargetStillBlocking(sessionId, roomId, botId)) throw forceStopFailed(message)
+    if (!stopped && !lostCancelError && forceTargetStillBlocking(sessionId, roomId, botId)) throw forceStopFailed(message)
   }
 
   async function recoverNewPart(botId, sessionId, { manual = false, clean = false, force = false } = {}) {
@@ -10320,10 +10342,21 @@ export function install(rt) {
       // The trigger matches recoverGroupNewPart: a running turn, a subagent, the
       // member's own activity, or another live work signal.
       const memberSelfActive = place.roomId !== undefined && rt.isRoomMemberSelfActive?.(place.roomId, bot.id) === true
+      const liveSignals = activeWorkSignals(agent)
+      // Delegated coordination waits are not force-stoppable: fail early with the
+      // dedicated message instead of sweeping unrelated leftovers and reporting stop-unconfirmed.
+      if (place.roomId === undefined
+        && isAgentIdle(agent)
+        && rt.hasSubagents?.(targetId) !== true
+        && liveSignals.hasDelegatedWorkWait
+        && liveSignals.reasons.length === 1
+        && liveSignals.reasons[0] === 'waiting-work') {
+        throw new Error('Wait for the delegated work to finish before starting a new part')
+      }
       const needsForceStop = memberSelfActive
         || !isAgentIdle(agent)
         || rt.hasSubagents?.(targetId) === true
-        || activeWorkSignals(agent).hasLiveActivity
+        || liveSignals.hasLiveActivity
       if (place.roomId !== undefined && rt.isRoomBusy?.(place.roomId) === true) {
         throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
       }
@@ -10337,7 +10370,16 @@ export function install(rt) {
         // that cannot be re-read, or live work that survived the stop, is
         // stop-unconfirmed rather than a bare "still busy" error.
         const checkAgent = await rt.resolveAgent(targetId).catch(() => undefined)
-        if (checkAgent === undefined || !isAgentIdle(checkAgent) || activeWorkSignals(checkAgent).hasLiveActivity) {
+        const checkSignals = checkAgent !== undefined ? activeWorkSignals(checkAgent) : undefined
+        if (checkAgent !== undefined
+          && isAgentIdle(checkAgent)
+          && place.roomId === undefined
+          && checkSignals.hasDelegatedWorkWait
+          && checkSignals.reasons.length === 1
+          && checkSignals.reasons[0] === 'waiting-work') {
+          throw new Error('Wait for the delegated work to finish before starting a new part')
+        }
+        if (checkAgent === undefined || !isAgentIdle(checkAgent) || checkSignals.hasLiveActivity) {
           throw Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
         }
         agent = checkAgent
@@ -10347,7 +10389,7 @@ export function install(rt) {
           throw Object.assign(new Error('Cannot force a new part while the group is coordinating'), { code: 'bot/room-busy' })
         }
         if (rt.isRoomMemberSelfActive?.(place.roomId, bot.id) === true) {
-          throw Object.assign(new Error('Wait for the current turn to finish before starting a new part'), { code: 'bot/busy' })
+          throw Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
         }
       }
     }
@@ -10681,13 +10723,13 @@ export function install(rt) {
           memberBusy(botId)
           || (forceStopAgent !== undefined && (!isAgentIdle(forceStopAgent) || activeWorkSignals(forceStopAgent).hasLiveActivity))
         )
-        if (memberBusy(botId) && !force) {
+        if ((memberBusy(botId) || isRoomStarting(room.id)) && !force) {
           skipped.push({ botId, name: bot.name, reason: 'busy' })
           continue
         }
         if (needsForceStop) {
           try {
-            await stopMemberForForce(forceStopAgent, room.id, botId, targetSid)
+            await stopMemberForForce(forceStopAgent, room.id, botId, targetSid, { targetLost: forceTargetLost })
           } catch (error) {
             if (error?.code === 'bot/stop-failed') {
               skipped.push({ botId, name: bot.name, reason: 'stop-failed' })
@@ -10746,12 +10788,12 @@ export function install(rt) {
           const needsFloorCatchup = (hadSeen && room.seen[botId] < anchorSeq) || (hadFloor && room.cleanFloor[botId] < anchorSeq)
           if (needsAdvance || !hadSeen || !hadFloor || needsFloorCatchup || prunesStaleGap) {
             const outcome = await persistGroupNewPartMutation({
-              isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== undefined || memberBusy(botId),
+              isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== undefined || memberBusy(botId) || isRoomStarting(room.id),
               snapshot: () => snapshotRoomCursorState(room, botId),
               apply: () => applyRoomCursorAnchor(room, botId, cursor, { cleanFloor: true }),
             })
             if (!outcome.committed) {
-              if (!memberGone(botId) && (memberBusy(botId) || room.sessions?.[botId] !== undefined)) {
+              if (!memberGone(botId) && (memberBusy(botId) || isRoomStarting(room.id) || room.sessions?.[botId] !== undefined)) {
                 skipped.push({ botId, name: bot.name, reason: 'busy' })
               } else {
                 skipped.push({ botId, name: bot.name, reason: 'failed' })
@@ -10783,7 +10825,7 @@ export function install(rt) {
             skipped.push({ botId, name: bot.name, reason: 'switching' })
             continue
           }
-          if (memberBusy(botId)) {
+          if (memberBusy(botId) || isRoomStarting(room.id)) {
             skipped.push({ botId, name: bot.name, reason: 'busy' })
             continue
           }
@@ -10797,7 +10839,7 @@ export function install(rt) {
             ...(verified.corrupt ? { corrupt: true } : { missing: true }),
           }
           const outcome = await persistGroupNewPartMutation({
-            isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || memberBusy(botId),
+            isStale: () => readOnly() || memberGone(botId) || room.sessions?.[botId] !== targetSid || switches.has(targetSid) || memberBusy(botId) || isRoomStarting(room.id),
             snapshot: () => {
               const hadSessionsObj = Object.hasOwn(room, 'sessions')
               const prevSessionsObj = room.sessions
@@ -10889,7 +10931,7 @@ export function install(rt) {
               ? 'failed'
               : switches.has(targetSid)
                 ? 'switching'
-                : memberBusy(botId)
+                : (memberBusy(botId) || isRoomStarting(room.id))
                   ? 'busy'
                   : 'failed'
             skipped.push({ botId, name: bot.name, reason })

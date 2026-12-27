@@ -510,6 +510,15 @@ test('LOCAL_AGENT_ERROR offers a manual new part and a confirm-gated force path 
   assert.equal(walk(cancelled.render(), n => n.props?.role === 'alertdialog').length, 0)
   assert.deepEqual(cancelled.calls, [])
 
+  const switchedWhileConfirming = cell({ code: 'LOCAL_AGENT_ERROR' })
+  switchedWhileConfirming.buttons(switchedWhileConfirming.render())[1].node.props.onClick()
+  const openConfirmTree = switchedWhileConfirming.render()
+  assert.ok(walk(openConfirmTree, n => n.props?.role === 'alertdialog')[0])
+  switchedWhileConfirming.buttons(openConfirmTree).find(entry => entry.label === 'Start a new part').node.props.onClick()
+  assert.equal(walk(switchedWhileConfirming.render(), n => n.props?.role === 'alertdialog').length, 0, 'regular Start a new part must dismiss the force confirmation dialog')
+  await tick()
+  assert.deepEqual(switchedWhileConfirming.calls, [['newPart', 'chief', 'chief-part', { manual: true, clean: true }]])
+
   const failed = cell({ code: 'LOCAL_AGENT_ERROR' })
   failed.actions.failNewPart = Object.assign(new Error('The current turn did not stop in time for a forced new part'), { code: 'bot/stop-unconfirmed' })
   failed.buttons(failed.render())[1].node.props.onClick()

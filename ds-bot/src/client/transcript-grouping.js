@@ -13,6 +13,7 @@ import { SPRING_SLIDE, reducedMotion, useLinger, useMorph } from './motion.js'
 import { postReactionIdentity } from './reaction-key.js'
 import { contentText, isScheduleChangeText, toolArgs, toolName } from './text.js'
 import { GroupFailureEvent } from './turn-error.js'
+import { useGroupFailureRanks } from './group-failure-rank.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { compressedRelayPreview, parseReplies, relayRange, stackReplies } from '../shared/group-replies.js'
 import { compactGroupReplies, walkCalls } from './transcript-compaction.js'
@@ -584,49 +585,6 @@ export function RelayEvent({ reply, bot, room, sessionId, actions, latestPaused 
 const MAX_SETTLED_ROWS = 120
 export const settledRows = new Map()
 
-// Track mounted GroupReplies instances' latest failure rank per (room, bot) so
-// earlier rounds hide Start/Force recovery once a newer round fails for that bot.
-let nextGroupReplyInstance = 0
-const groupFailureRounds = new Map() // sessionId -> Map<instanceId, Map<botId, rank>>
-const groupFailureListeners = new Map() // sessionId -> Set<() => void>
-
-function compareFailureRank(a, b) {
-  if (a.roomSeq !== undefined && b.roomSeq !== undefined && a.roomSeq !== b.roomSeq) return a.roomSeq - b.roomSeq
-  if (a.rangeTo !== undefined && b.rangeTo !== undefined && a.rangeTo !== b.rangeTo) return a.rangeTo - b.rangeTo
-  if (a.rangeFrom !== undefined && b.rangeFrom !== undefined && a.rangeFrom !== b.rangeFrom) return a.rangeFrom - b.rangeFrom
-  if (a.time !== undefined && b.time !== undefined && a.time !== b.time) return a.time - b.time
-  if (a.order !== b.order) return a.order - b.order
-  return a.at - b.at
-}
-
-function winningFailureInstance(sessionId, botId) {
-  const byInstance = groupFailureRounds.get(sessionId)
-  if (!byInstance) return undefined
-  let bestId
-  let bestRank
-  for (const [id, bots] of byInstance) {
-    const rank = bots.get(botId)
-    if (rank === undefined) continue
-    if (bestRank === undefined || compareFailureRank(rank, bestRank) > 0) {
-      bestId = id
-      bestRank = rank
-    }
-  }
-  return bestId
-}
-
-function snapshotWinners(sessionId, botIds) {
-  const winners = new Map()
-  for (const botId of botIds) winners.set(botId, winningFailureInstance(sessionId, botId))
-  return winners
-}
-
-function notifyFailureListeners(sessionId) {
-  const listeners = groupFailureListeners.get(sessionId)
-  if (!listeners) return
-  for (const fn of [...listeners]) fn()
-}
-
 // One poller per (actions, room) while any unsettled relay row is mounted: the room's
 // progress is one request per tick regardless of how many rows wait on it. The entry
 // is dropped (and its timer cleared) as soon as the last row unsubscribes.
@@ -722,10 +680,8 @@ function groupRowsOnce(actions, sessionId, range, scopeKey = '') {
   }
 }
 
-export function GroupReplies({ sessionId, callId, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
+export function GroupReplies({ sessionId, callId, callSeq, turn, done, content, roster, actions, useRoster, useUi, useWork, openFile, parts }) {
   const { GroupMessage, EarlierUser, Shimmer, workPhrase } = parts
-  const [instanceId] = useState(() => ++nextGroupReplyInstance)
-  const [, setFailureRev] = useState(0)
   const [live, setLive] = useState({ replies: [], speaking: [] })
   useEffect(() => {
     if (done) return undefined
@@ -830,83 +786,41 @@ export function GroupReplies({ sessionId, callId, done, content, roster, actions
   // Recovery follows the member's current session and recorded failure across
   // rounds. Another member answering later closes this GroupReplies, while a
   // newer round's failure for the same member supersedes older rounds via the
-  // transcript-level groupFailureRounds registry.
+  // transcript-level groupFailureRounds registry. Viewing an archived earlier
+  // group part never renders live recovery buttons.
+  const viewingArchivedPart = room?.sessionId !== undefined && sessionId !== room.sessionId
   const lastFailureByBot = new Map()
   const failureRanks = new Map()
-  const rangeFrom = Number.isInteger(range?.from) ? range.from : undefined
-  const rangeTo = Number.isInteger(range?.to) ? range.to : undefined
-  for (let at = 0; at < compacted.length; at += 1) {
-    const reply = compacted[at].reply
-    if (reply?.kind === 'failed' && reply.botId) {
-      lastFailureByBot.set(reply.botId, at)
-      failureRanks.set(reply.botId, {
-        roomSeq: Number.isInteger(reply.roomSeq) ? reply.roomSeq : undefined,
-        rangeFrom,
-        rangeTo,
-        time: Number.isFinite(reply.time) ? reply.time : undefined,
-        order: instanceId,
-        at,
-      })
+  if (!viewingArchivedPart) {
+    const rangeFrom = Number.isInteger(range?.from) ? range.from : undefined
+    const rangeTo = Number.isInteger(range?.to) ? range.to : undefined
+    const roundCallSeq = Number.isInteger(callSeq) ? callSeq : undefined
+    const roundTurn = Number.isInteger(turn) ? turn : undefined
+    for (let at = 0; at < compacted.length; at += 1) {
+      const reply = compacted[at].reply
+      if (reply?.kind === 'failed' && reply.botId) {
+        lastFailureByBot.set(reply.botId, at)
+        failureRanks.set(reply.botId, {
+          partTier: 1,
+          roomSeq: Number.isInteger(reply.roomSeq) ? reply.roomSeq : undefined,
+          rangeFrom,
+          rangeTo,
+          callSeq: roundCallSeq,
+          turn: roundTurn,
+          open: latestRound,
+          time: Number.isFinite(reply.time) ? reply.time : undefined,
+          at,
+        })
+      }
     }
   }
-  const failureKey = [...failureRanks.entries()]
-    .map(([botId, r]) => `${botId}:${r.roomSeq ?? ''}:${r.rangeFrom ?? ''}:${r.rangeTo ?? ''}:${r.time ?? ''}:${r.at}`)
-    .join('|')
-  useEffect(() => {
-    let listeners = groupFailureListeners.get(sessionId)
-    if (!listeners) {
-      listeners = new Set()
-      groupFailureListeners.set(sessionId, listeners)
-    }
-    const bump = () => setFailureRev(v => v + 1)
-    listeners.add(bump)
-    return () => {
-      listeners.delete(bump)
-      if (listeners.size === 0) groupFailureListeners.delete(sessionId)
-    }
-  }, [sessionId])
-  useEffect(() => {
-    let byInstance = groupFailureRounds.get(sessionId)
-    const previous = byInstance?.get(instanceId)
-    const affected = new Set([...(previous?.keys() ?? []), ...failureRanks.keys()])
-    const before = snapshotWinners(sessionId, affected)
-    if (failureRanks.size > 0) {
-      if (!byInstance) {
-        byInstance = new Map()
-        groupFailureRounds.set(sessionId, byInstance)
-      }
-      byInstance.set(instanceId, failureRanks)
-    } else if (byInstance) {
-      byInstance.delete(instanceId)
-      if (byInstance.size === 0) groupFailureRounds.delete(sessionId)
-    }
-    let changed = false
-    for (const botId of affected) {
-      if (winningFailureInstance(sessionId, botId) !== before.get(botId)) { changed = true; break }
-    }
-    if (changed) notifyFailureListeners(sessionId)
-  }, [sessionId, instanceId, failureKey])
-  useEffect(() => () => {
-    const byInstance = groupFailureRounds.get(sessionId)
-    const previous = byInstance?.get(instanceId)
-    if (!previous) return
-    const affected = new Set(previous.keys())
-    const before = snapshotWinners(sessionId, affected)
-    byInstance.delete(instanceId)
-    if (byInstance.size === 0) groupFailureRounds.delete(sessionId)
-    let changed = false
-    for (const botId of affected) {
-      if (winningFailureInstance(sessionId, botId) !== before.get(botId)) { changed = true; break }
-    }
-    if (changed) notifyFailureListeners(sessionId)
-  }, [sessionId, instanceId])
+  const isWinningFailure = useGroupFailureRanks(sessionId, failureRanks, { enabled: !viewingArchivedPart })
   if (replies.length === 0 && pending.length === 0) {
     return broken ? h('div', { className: 'bt-group-replies' }, h('div', { className: 'bt-event' }, t('The group replies could not be shown'))) : h(CellEmpty)
   }
   const isLatestTranscriptFailure = (botId, at) => {
-    if (at < 0 || !botId || lastFailureByBot.get(botId) !== at) return false
-    const winner = winningFailureInstance(sessionId, botId)
-    return winner === undefined || winner === instanceId
+    if (viewingArchivedPart || at < 0 || !botId || lastFailureByBot.get(botId) !== at) return false
+    return isWinningFailure(botId)
   }
   const renderRelayEntry = (entry, at) => {
     const { reply, index } = entry
