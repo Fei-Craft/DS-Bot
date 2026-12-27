@@ -574,7 +574,9 @@ test('the icon is served under an address that carries a hash of the file, so a 
 test('Agent mode keeps only the Back button styles, so they must fit the custom icon too', () => {
   const sidebar = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
   const css = sidebar.slice(sidebar.indexOf('export const RETURN_CSS'))
-  assert.match(css, /\.bt-return \.bt-mark-img\{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block\}/)
+  assert.match(css, /\.bt-return \.bt-mark-img\{width:100%;height:100%;border-radius:50%;corner-shape:round;object-fit:cover;display:block\}/)
+  // DSH rounds every corner as a superellipse, so a circle has to say it is one.
+  assert.match(css, /\.bt-return \.bt-mark\{overflow:hidden;border-radius:50%;corner-shape:round\}/)
   assert.match(css, /\.bt-return \.bt-mark\{[^}]*overflow:hidden/)
 })
 
