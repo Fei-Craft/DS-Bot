@@ -10,6 +10,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { PRESETS, presetOf, mailSecretName } from './presets.js'
 import { connectImap, connectGmail } from './transport.js'
 import { output } from '../../tools.js'
+import { callMark } from '../../call-mark.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../../oauth-callback-page.js'
 import { matchSecretRefs } from '../../secret-refs.js'
 import { createTrackedMap } from '../../live-versions.js'
@@ -555,6 +556,17 @@ export function install(rt, host) {
     }
   }
 
+  const MAIL_UID_RE = /^[A-Za-z0-9_-]{1,256}$/
+  const validateMailUid = (raw) => {
+    const uid = typeof raw === 'string' || (typeof raw === 'number' && Number.isFinite(raw))
+      ? String(raw)
+      : ''
+    if (!MAIL_UID_RE.test(uid)) {
+      throw new Error('Invalid message uid.')
+    }
+    return uid
+  }
+
   const tools = [
     defineTool({
       name: 'mail_search',
@@ -586,8 +598,9 @@ export function install(rt, host) {
       },
       output,
       async execute(args, exec) {
+        const uid = validateMailUid(args.uid)
         return toolExec(exec, args, async (session) => {
-          const { messages } = await session.read({ uid: String(args.uid), folder: args.folder, thread: args.thread === true })
+          const { messages } = await session.read({ uid, folder: args.folder, thread: args.thread === true })
           const saved = []
           if (args.save_attachments === true) {
             const dir = workDir(exec)
@@ -671,6 +684,7 @@ export function install(rt, host) {
           id: randomUUID(),
           ...(exec.callId ? { callId: exec.callId } : {}),
           ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
+          ...callMark(rt, exec.agent?.id, exec.callId),
           sessionId: exec.agent?.id,
           account: account.id,
           to: String(args.to ?? ''), cc: String(args.cc ?? ''), bcc: String(args.bcc ?? ''),
@@ -722,8 +736,9 @@ export function install(rt, host) {
       },
       output,
       async execute(args, exec) {
+        const uid = validateMailUid(args.uid)
         return toolExec(exec, args, async (session) => {
-          await session.update({ uid: String(args.uid), folder: args.folder, seen: args.seen, flagged: args.flagged, move: args.move })
+          await session.update({ uid, folder: args.folder, seen: args.seen, flagged: args.flagged, move: args.move })
           return 'Done.'
         })
       },

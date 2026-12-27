@@ -176,7 +176,9 @@ Run checks for any other package you touch:
 
 ```sh
 # app/
-ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci && npm run build && npm test
+ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci && npm run build
+npx playwright-core install --only-shell chromium   # once; without a browser the browser tests skip locally and fail in CI
+npm test
 node ../scripts/check-desktop-selectors.mjs
 
 # link/
