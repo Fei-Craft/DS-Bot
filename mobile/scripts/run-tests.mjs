@@ -1,31 +1,32 @@
-// Cross-platform recursive test runner for mobile unit tests.
-// Discovers all *.test.ts and *.test.js files under mobile/src/ and mobile/plugins/
-// so new test files in any subdirectory are automatically executed by `npm test`.
+// Recursively discover and execute all mobile test files under src/, plugins/, and scripts/
+// with a bounded per-test timeout and forced exit so hung handles cannot stall CI.
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const MOBILE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const DEFAULT_ROOTS = ['src', 'plugins']
-const TEST_FILE_RE = /\.test\.(?:ts|js)$/u
-const IGNORED_DIRS = new Set(['node_modules', '.git'])
+const MOBILE_ROOT = resolve(import.meta.dirname, '..')
+export const SEARCH_DIRS = ['src', 'plugins', 'scripts']
+const TEST_FILE_RE = /\.test\.(?:ts|tsx|js|mjs)$/u
 
-const NODE_VALUE_FLAGS = new Set([
+export const VALUE_FLAGS = new Set([
   '--test-name-pattern',
   '--test-skip-pattern',
   '--test-reporter',
   '--test-reporter-destination',
-  '--test-coverage-branches',
-  '--test-coverage-exclude',
-  '--test-coverage-functions',
-  '--test-coverage-include',
-  '--test-coverage-lines',
-  '--test-rerun-failures',
-  '--test-global-setup',
+  '--test-shard',
   '--test-concurrency',
   '--test-timeout',
-  '--test-shard',
+  '--test-isolation',
+  '--experimental-test-isolation',
+  '--test-coverage-branches',
+  '--test-coverage-functions',
+  '--test-coverage-lines',
+  '--test-coverage-include',
+  '--test-coverage-exclude',
+  '--test-global-setup',
+  '--test-global-teardown',
+  '--test-rerun-failures',
   '--import',
   '--require',
   '-r',
@@ -35,122 +36,142 @@ const NODE_VALUE_FLAGS = new Set([
   '--experimental-loader',
   '--env-file',
   '--env-file-if-exists',
+  '--input-type',
+  '--title',
+  '--watch-path',
+  '--watch-kill-signal',
+  '--disable-warning',
+  '--redirect-warnings',
+  '--cpu-prof-dir',
+  '--cpu-prof-interval',
+  '--cpu-prof-name',
+  '--heap-prof-dir',
+  '--heap-prof-interval',
+  '--heap-prof-name',
+  '--max-http-header-size',
+  '--report-dir',
+  '--report-directory',
+  '--report-filename',
+  '--report-signal',
+  '--unhandled-rejections',
+  '--v8-pool-size',
+  '--inspect-port',
+  '--debug-port',
 ])
 
-function compareAscii(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0
+export const BOOLEAN_FLAGS = new Set([
+  '--test-only',
+  '--test-force-exit',
+  '--test-update-snapshots',
+  '--experimental-test-coverage',
+  '--experimental-test-module-mocks',
+  '--experimental-test-snapshots',
+  '--experimental-transform-types',
+  '--experimental-strip-types',
+  '--experimental-vm-modules',
+  '--experimental-require-module',
+  '--experimental-detect-module',
+  '--watch',
+  '-w',
+  '--watch-preserve-output',
+  '--trace-warnings',
+  '--trace-deprecation',
+  '--throw-deprecation',
+  '--pending-deprecation',
+  '--trace-uncaught',
+  '--enable-source-maps',
+  '--expose-gc',
+  '--cpu-prof',
+  '--heap-prof',
+  '--prof',
+  '--preserve-symlinks',
+  '--preserve-symlinks-main',
+  '--zero-fill-buffers',
+  '--inspect',
+  '--inspect-brk',
+  '--inspect-wait',
+])
+
+function collectTests(dir, rootDir, out) {
+  if (!existsSync(dir)) return
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === '.git') continue
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      collectTests(full, rootDir, out)
+    } else if (entry.isFile() && TEST_FILE_RE.test(entry.name)) {
+      out.push(relative(rootDir, full).split('\\').join('/'))
+    }
+  }
 }
 
-/**
- * Recursively discover *.test.ts and *.test.js files under mobile/src and mobile/plugins.
- * Returns deterministic, ASCII-sorted POSIX-relative paths.
- * @param {string} [mobileRoot]
- * @param {string[]} [roots]
- * @returns {string[]}
- */
-export function discoverMobileTestFiles(mobileRoot = MOBILE_ROOT, roots = DEFAULT_ROOTS) {
-  const discovered = []
-
-  const walk = (dir) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) continue
-        walk(join(dir, entry.name))
-      } else if (entry.isFile() && TEST_FILE_RE.test(entry.name)) {
-        const rel = relative(mobileRoot, join(dir, entry.name)).split('\\').join('/')
-        discovered.push(rel)
+export function hasPositionalTarget(extraArgs) {
+  for (let i = 0; i < extraArgs.length; i += 1) {
+    const arg = extraArgs[i]
+    if (arg === '--') return i + 1 < extraArgs.length
+    if (arg.length > 1 && arg.startsWith('-')) {
+      const eq = arg.indexOf('=')
+      if (eq !== -1) continue
+      // Short option with attached value (e.g. -r./setup.mjs, -Cproduction) does not consume the next token.
+      if (!arg.startsWith('--') && arg.length > 2) continue
+      if (VALUE_FLAGS.has(arg)) {
+        if (i + 1 >= extraArgs.length) {
+          throw new Error(`run-tests: missing value for option ${arg}`)
+        }
+        i += 1
+      } else if (!BOOLEAN_FLAGS.has(arg) && !arg.startsWith('--no-')) {
+        if (i + 1 < extraArgs.length && !extraArgs[i + 1].startsWith('-')) {
+          throw new Error(
+            `run-tests: ambiguous option ${arg} followed by ${extraArgs[i + 1]}; use ${arg}=${extraArgs[i + 1]} or separate test targets with --`,
+          )
+        }
       }
-    }
-  }
-
-  for (const root of roots) {
-    const absRoot = join(mobileRoot, root)
-    if (existsSync(absRoot)) walk(absRoot)
-  }
-
-  discovered.sort(compareAscii)
-  return discovered
-}
-
-/**
- * Split CLI arguments into flags and explicit test file paths.
- * @param {string[]} argv
- * @returns {{ listOnly: boolean, flags: string[], explicitFiles: string[] }}
- */
-export function parseCliArgs(argv) {
-  let listOnly = false
-  const flags = []
-  const explicitFiles = []
-  let afterDoubleDash = false
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]
-    if (!afterDoubleDash && arg === '--') {
-      afterDoubleDash = true
-      continue
-    }
-    if (!afterDoubleDash && arg === '--list') {
-      listOnly = true
-      continue
-    }
-    if (NODE_VALUE_FLAGS.has(arg)) {
-      const value = argv[++i]
-      if (value === undefined) throw new Error(`Missing value for ${arg}`)
-      flags.push(arg, value)
-    } else if (arg.startsWith('-')) {
-      flags.push(arg)
     } else {
-      explicitFiles.push(arg)
+      return true
     }
   }
-
-  return { listOnly, flags, explicitFiles }
+  return false
 }
 
-function main(argv) {
-  let opts
-  try {
-    opts = parseCliArgs(argv)
-  } catch (err) {
-    console.error(`mobile/scripts/run-tests.mjs: ${err instanceof Error ? err.message : String(err)}`)
-    process.exit(2)
-  }
-  const { listOnly, flags, explicitFiles } = opts
-  const files = explicitFiles.length > 0 ? explicitFiles : discoverMobileTestFiles()
+export function discoverTestFiles(rootDir = MOBILE_ROOT) {
+  const testFiles = []
+  for (const dir of SEARCH_DIRS) collectTests(join(rootDir, dir), rootDir, testFiles)
+  testFiles.sort()
+  return testFiles
+}
 
-  if (files.length === 0) {
-    console.error('mobile/scripts/run-tests.mjs: no *.test.ts or *.test.js files found under src/ or plugins/')
+export function buildNodeArgs(extraArgs, rootDir = MOBILE_ROOT) {
+  const positional = hasPositionalTarget(extraArgs)
+  const testFiles = positional ? [] : discoverTestFiles(rootDir)
+  if (!positional && testFiles.length === 0) {
+    throw new Error('run-tests: no mobile test files discovered under src/, plugins/, or scripts/')
+  }
+  return ['--test', '--test-timeout=60000', '--test-force-exit', ...extraArgs, ...testFiles]
+}
+
+export function resolveExitResult(result) {
+  if (result.error) {
+    return { code: 1, errorMessage: `run-tests: ${result.error.message}` }
+  }
+  if (result.signal) {
+    return { code: 1, errorMessage: `run-tests: terminated by signal ${result.signal}` }
+  }
+  return { code: result.status ?? 1, errorMessage: null }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  let nodeArgs
+  try {
+    nodeArgs = buildNodeArgs(process.argv.slice(2), MOBILE_ROOT)
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err))
     process.exit(1)
   }
-
-  if (listOnly) {
-    for (const file of files) process.stdout.write(`${file}\n`)
-    return
-  }
-
-  const res = spawnSync(process.execPath, ['--test', ...flags, ...files], {
+  const result = spawnSync(process.execPath, nodeArgs, {
     cwd: MOBILE_ROOT,
     stdio: 'inherit',
   })
-
-  if (res.error) {
-    console.error(`mobile/scripts/run-tests.mjs: failed to spawn node: ${res.error.message}`)
-    process.exit(1)
-  }
-  if (res.signal) {
-    console.error(`mobile/scripts/run-tests.mjs: terminated by signal ${res.signal}`)
-    process.exit(1)
-  }
-  process.exit(res.status ?? 1)
-}
-
-function isEntrypoint(argvPath, moduleUrl) {
-  if (!argvPath) return false
-  const a = resolve(argvPath)
-  const b = fileURLToPath(moduleUrl)
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
-}
-
-if (isEntrypoint(process.argv[1], import.meta.url)) {
-  main(process.argv.slice(2))
+  const { code, errorMessage } = resolveExitResult(result)
+  if (errorMessage) console.error(errorMessage)
+  process.exit(code)
 }
