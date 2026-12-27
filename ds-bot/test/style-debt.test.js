@@ -132,4 +132,48 @@ test('focus outline guard catches unreplaced resets, invisible values, and scope
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input:focus .icon{outline:2px solid var(--bt-accent)}'), ['.bt-foo-input'])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo-input{outline:none}.bt-foo-input .icon:focus{outline:2px solid var(--bt-accent)}'), ['.bt-foo-input'])
   assert.deepEqual(findUnreplacedFocusOutlines('.bt-foo input{outline:none}.bt-foo:has(input:focus-visible) .icon{outline:2px solid var(--bt-accent)}'), ['.bt-foo input'])
+  // Template interpolations must not glue digits onto selectors or hide static const resets,
+  // and an unclosed comment in an earlier template must not swallow later CSS chunks.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('const CSS = `.bt-input${suffix}{outline:none}`', { isJs: true }),
+    ['.bt-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('const decl = "outline:none"; const CSS = `.bt-foo-input{${decl}}`', { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('const prop = "outline"; const CSS = `.bt-foo-input{${prop}:none}`', { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('const broken = `/* unclosed`; const CSS = `.bt-foo-input{outline:none}`', { isJs: true }),
+    ['.bt-foo-input'],
+  )
+  // Sibling combinators (+ / ~) must not treat a preceding sibling as a :focus-within ancestor.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-label + .bt-input{outline:none}.bt-label:focus-within{outline:2px solid var(--bt-accent)}'),
+    ['.bt-label + .bt-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-label ~ .bt-input{outline:none}.bt-label:focus-within{outline:2px solid var(--bt-accent)}'),
+    ['.bt-label ~ .bt-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.bt-wrap > .bt-label + .bt-input{outline:none}.bt-wrap:focus-within{outline:2px solid var(--bt-accent)}'),
+    [],
+  )
+  // directMatch must not cross unrelated ancestor scopes or element types sharing a class.
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.dsb-login input.bt-input{outline:none}.dsb-settings .bt-input:focus-visible{outline:2px solid var(--bt-accent)}'),
+    ['.dsb-login input.bt-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.card select.bt-input{outline:none}button.bt-input:focus-visible{outline:2px solid var(--bt-accent)}'),
+    ['.card select.bt-input'],
+  )
+  assert.deepEqual(
+    findUnreplacedFocusOutlines('.dsb-login input.bt-input{outline:none}.bt-input:focus-visible{outline:2px solid var(--bt-accent)}'),
+    [],
+  )
 })

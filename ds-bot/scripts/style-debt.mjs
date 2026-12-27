@@ -280,7 +280,6 @@ function extractCssFromJsFallback(source) {
             else if (source[i] === '}') depth -= 1
             i += 1
           }
-          buf += '0'
           continue
         }
         if (source[i] === '`') { i += 1; break }
@@ -307,7 +306,7 @@ function extractCssFromJsFallback(source) {
     canStartRegex = '([{,;: =!&|?~+-*%^<>'.includes(ch)
     i += 1
   }
-  return chunks.join('\n')
+  return chunks
 }
 
 // Extracts template-literal CSS chunks from JS/JSX modules using acorn AST (falling
@@ -315,13 +314,40 @@ function extractCssFromJsFallback(source) {
 function extractCssFromJs(source) {
   try {
     const ast = parseModule(source)
+    const constStrings = new Map()
+    walkAst(ast, (node) => {
+      if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return
+      for (const decl of node.declarations) {
+        if (decl.id?.type !== 'Identifier' || !decl.init) continue
+        let val = null
+        if (decl.init.type === 'Literal' && typeof decl.init.value === 'string') {
+          val = decl.init.value
+        } else if (decl.init.type === 'TemplateLiteral' && decl.init.expressions.length === 0) {
+          val = decl.init.quasis[0]?.value.raw ?? ''
+        }
+        if (val !== null) {
+          constStrings.set(decl.id.name, constStrings.has(decl.id.name) ? null : val)
+        }
+      }
+    })
     const chunks = []
     walkAst(ast, (node) => {
       if (node.type !== 'TemplateLiteral') return
-      const buf = node.quasis.map(q => q.value.raw).join('0')
+      let buf = ''
+      for (let i = 0; i < node.quasis.length; i += 1) {
+        buf += node.quasis[i].value.raw
+        if (i < node.expressions.length) {
+          const expr = node.expressions[i]
+          if (expr.type === 'Identifier' && typeof constStrings.get(expr.name) === 'string') {
+            buf += constStrings.get(expr.name)
+          } else if (expr.type === 'Literal' && typeof expr.value === 'string') {
+            buf += expr.value
+          }
+        }
+      }
       if (buf.includes('{') && buf.includes(':')) chunks.push(buf)
     })
-    return chunks.join('\n')
+    return chunks
   } catch {
     return extractCssFromJsFallback(source)
   }
@@ -476,9 +502,9 @@ function parseCssBlock(css, atScopes, parentSelectors, out) {
 }
 
 function parseCssRules(text, isJs = false) {
-  const css = stripCssComments(isJs ? extractCssFromJs(text) : text)
+  const chunks = isJs ? extractCssFromJs(text) : [text]
   const rules = []
-  parseCssBlock(css, [], [], rules)
+  for (const chunk of chunks) parseCssBlock(stripCssComments(chunk), [], [], rules)
   return rules
 }
 
@@ -626,20 +652,100 @@ function splitCombinators(sel) {
     if (ch === '[') { bracketDepth += 1; cur += ch; continue }
     if (ch === ']') { if (bracketDepth > 0) bracketDepth -= 1; cur += ch; continue }
     if (parenDepth === 0 && bracketDepth === 0 && /[\s>+~]/.test(ch)) {
+      let run = ch
+      while (i + 1 < sel.length && /[\s>+~]/.test(sel[i + 1])) {
+        i += 1
+        run += sel[i]
+      }
       const part = cur.trim()
-      if (part) out.push(part)
+      if (part) {
+        const combinator = run.includes('+') ? '+' : run.includes('~') ? '~' : run.includes('>') ? '>' : ' '
+        out.push({ compound: part, combinator })
+      }
       cur = ''
       continue
     }
     cur += ch
   }
   const tail = cur.trim()
-  if (tail) out.push(tail)
+  if (tail) out.push({ compound: tail, combinator: '' })
+  else if (out.length) out[out.length - 1].combinator = ''
   return out
 }
 
 function subjectCompound(sel) {
-  return splitCombinators(sel).pop() ?? ''
+  return splitCombinators(sel).at(-1)?.compound ?? ''
+}
+
+function compoundTag(compound) {
+  const m = stripNegationAndHas(compound).trim().match(/^[a-z][a-z0-9-]*/i)
+  return m ? m[0].toLowerCase() : ''
+}
+
+function compoundCovers(focusCompound, resetCompound) {
+  const fTag = compoundTag(focusCompound)
+  const rTag = compoundTag(resetCompound)
+  if (fTag && fTag !== rTag) return false
+  const fClasses = compoundClasses(focusCompound)
+  const rClasses = compoundClasses(resetCompound)
+  if (fClasses.length === 0) return fTag !== '' && fTag === rTag
+  return fClasses.every(c => rClasses.includes(c))
+}
+
+function expandSelectorBranches(sel, limit = 2) {
+  if (limit <= 0) return [sel]
+  const m = sel.match(/:(?:is|where)\(/i)
+  if (!m) return [sel]
+  const start = m.index
+  const open = start + m[0].length - 1
+  let depth = 1
+  let j = open + 1
+  while (j < sel.length && depth > 0) {
+    if (sel[j] === '(') depth += 1
+    else if (sel[j] === ')') depth -= 1
+    j += 1
+  }
+  if (depth !== 0) return [sel]
+  const prefix = sel.slice(0, start)
+  const suffix = sel.slice(j)
+  const inner = sel.slice(open + 1, j - 1)
+  const out = []
+  for (const branch of splitTopLevel(inner, ',')) {
+    out.push(...expandSelectorBranches(`${prefix}${branch}${suffix}`.trim(), limit - 1))
+  }
+  return out
+}
+
+function selectorCovers(focusBase, resetBase) {
+  if (focusBase === resetBase) return true
+  const fBranches = expandSelectorBranches(focusBase)
+  if (fBranches.length > 1 || fBranches[0] !== focusBase) {
+    return fBranches.some(b => selectorCovers(b, resetBase))
+  }
+  const fSegs = splitCombinators(focusBase)
+  const rSegs = splitCombinators(resetBase)
+  if (!fSegs.length || !rSegs.length) return false
+  if (!compoundCovers(fSegs.at(-1).compound, rSegs.at(-1).compound)) return false
+  if (fSegs.length === 1) return true
+  const fPre = fSegs.slice(0, -1)
+  const rPre = rSegs.slice(0, -1)
+  let ri = 0
+  for (const fSeg of fPre) {
+    let matched = false
+    while (ri < rPre.length) {
+      const rSeg = rPre[ri]
+      ri += 1
+      const combOk = fSeg.combinator === ' '
+        ? (rSeg.combinator === ' ' || rSeg.combinator === '>')
+        : fSeg.combinator === rSeg.combinator
+      if (combOk && compoundCovers(fSeg.compound, rSeg.compound)) {
+        matched = true
+        break
+      }
+    }
+    if (!matched) return false
+  }
+  return true
 }
 
 function stripNegationAndHas(compound) {
@@ -731,13 +837,14 @@ export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
     const base = clean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
     const ruleRestricted = isRestrictedScope(rule.atScopes, sel)
     const zeroBorder = baseHasZeroBorder(base)
-    const compounds = splitCombinators(base)
-    const subject = compounds.at(-1) ?? ''
+    const segments = splitCombinators(base)
+    const subject = segments.at(-1)?.compound ?? ''
     const subjectClasses = compoundClasses(subject)
     const lastSubjectClass = subjectClasses.at(-1) ?? ''
     const ancestors = []
-    for (const part of compounds.slice(0, -1)) {
-      for (const cls of compoundClasses(part)) {
+    for (const { compound, combinator } of segments.slice(0, -1)) {
+      if (combinator !== ' ' && combinator !== '>') continue
+      for (const cls of compoundClasses(compound)) {
         ancestors.push(cls)
         const parentStem = cls.replace(/-(?:input|in|wrap|inner)$/, '')
         if (parentStem !== cls) ancestors.push(parentStem)
@@ -755,9 +862,7 @@ export function findUnreplacedFocusOutlines(text, { isJs = false } = {}) {
         if (!ruleRestricted && isRestrictedScope(fr.atScopes, fs)) continue
         const fClean = stripModalityPrefix(unwrapPseudo(fs))
         const fBase = fClean.replace(/:(?:focus-visible|focus-within|focus)\b/g, '').trim()
-        const fSubjectClasses = compoundClasses(subjectCompound(fBase))
-        const directMatch = fBase === base
-          || (lastSubjectClass !== '' && fSubjectClasses.includes(lastSubjectClass))
+        const directMatch = selectorCovers(fBase, base)
         if (directMatch && hasVisibleFocusStyle(fr.decls, zeroBorder)) return true
         if (/:focus-within\b|:has\([^)]*:focus/.test(fClean)) {
           const fAncSubjectClasses = compoundClasses(subjectCompound(fClean))
