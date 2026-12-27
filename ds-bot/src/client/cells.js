@@ -1637,6 +1637,16 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
     const byBot = new Map()
     const ranks = new Map()
     if (viewingArchivedPart) return { lastFailureByBot: byBot, failureRanks: ranks }
+    const partHistory = Array.isArray(room?.parts) ? room.parts : []
+    const partOrderBySession = new Map()
+    let usePartHistory = partHistory.length > 0
+    for (const row of rows) {
+      if (row.kind !== 'relay' || row.reply?.kind !== 'failed' || !row.reply?.botId) continue
+      const isEarlier = currentPart !== undefined && row.sessionId !== undefined && row.sessionId !== currentPart
+      if (!isEarlier) continue
+      if (!partOrderBySession.has(row.sessionId)) partOrderBySession.set(row.sessionId, partOrderBySession.size)
+      if (usePartHistory && !partHistory.includes(row.sessionId)) usePartHistory = false
+    }
     rows.forEach((row, index) => {
       if (row.kind !== 'relay' || row.reply?.kind !== 'failed' || !row.reply?.botId) return
       const botId = row.reply.botId
@@ -1644,8 +1654,12 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
       // that moved only room.sessionId still offers recovery on the unresolved
       // member failure, while any current-part failure (tier 1) strictly wins.
       const partTier = currentPart !== undefined && row.sessionId !== undefined && row.sessionId !== currentPart ? 0 : 1
+      const partOrder = partTier === 0
+        ? (usePartHistory ? partHistory.indexOf(row.sessionId) : partOrderBySession.get(row.sessionId))
+        : undefined
       const rank = {
         partTier,
+        ...(partOrder === undefined ? {} : { partOrder }),
         roomSeq: Number.isInteger(row.reply.roomSeq) ? row.reply.roomSeq : undefined,
         turn: Number.isInteger(row.turn) ? row.turn : undefined,
         time: Number.isFinite(row.reply.time) ? row.reply.time : (Number.isFinite(row.time) ? row.time : undefined),
@@ -1658,7 +1672,7 @@ export function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, c
       }
     })
     return { lastFailureByBot: byBot, failureRanks: ranks }
-  }, [rows, viewingArchivedPart, currentPart])
+  }, [rows, viewingArchivedPart, currentPart, room?.parts])
   const isWinningFailure = useGroupFailureRanks(sessionId, failureRanks, { enabled: !viewingArchivedPart })
   useEffect(() => {
     if (!clock || typeof actions?.noteTurnTime !== 'function') return

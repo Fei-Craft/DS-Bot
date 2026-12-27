@@ -383,3 +383,62 @@ test('synchronous registration prevents stale winners and prepended metadata-fre
   assert.equal(findAll(r1Node, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 0, 'older round rendered after newer round must see newer winner synchronously on first render')
   assert.equal(findAll(r2Node, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1)
 })
+
+test('newer archived group part beats an older archived part with a higher part-local turn number and different failure code', () => {
+  const olderPartFailure = {
+    ...failedItem('f-part-1', 100, { code: 'TIMEOUT', text: 'timed out in part 1' }),
+    sessionId: 'r1-part-1',
+    turn: 20,
+  }
+  const newerPartFailure = {
+    ...failedItem('f-part-2', 500, { code: 'LOCAL_AGENT_ERROR', text: 'failed in part 2' }),
+    sessionId: 'r1-part-2',
+    turn: 2,
+  }
+  const actions = { groupNewPart: async () => ({ switched: [] }), notice: () => {} }
+
+  // 1. With room.parts history populated (standard runtime state) and room on r1-part-3.
+  harness.unmount()
+  const roomWithHistory = {
+    id: 'r1', name: 'Launch', members: ['b1', 'b2'],
+    memberSessions: { b1: 'g-b1', b2: 'g-b2' },
+    sessionId: 'r1-part-3',
+    parts: ['r1-part-1', 'r1-part-2'],
+  }
+  const rosterWithHistory = {
+    byId: { b2: { id: 'b2', name: 'Beta', color: 'green', failures: { 'g-b2': { code: 'LOCAL_AGENT_ERROR', turn: 2, consecutive: 1 } } } },
+    roomsById: { 'r1-part-1': roomWithHistory, 'r1-part-2': roomWithHistory, 'r1-part-3': roomWithHistory },
+    prefs: {},
+    exchangeTurns: {},
+  }
+  const tree1 = harness.render(harness.React.createElement(ChatRows, {
+    items: [olderPartFailure, newerPartFailure],
+    sessionId: 'r1-part-3',
+    roster: rosterWithHistory,
+    actions,
+    clock: false,
+  }))
+  assert.equal(findAll(tree1, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1, 'part 2 failure (turn 2, LOCAL_AGENT_ERROR) must beat part 1 failure (turn 20, TIMEOUT)')
+  assert.equal(findAll(tree1, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 1)
+
+  // 2. Even without room.parts metadata, chronological part order across rows still beats part-local turn numbers.
+  harness.unmount()
+  const roomNoParts = {
+    id: 'r1', name: 'Launch', members: ['b1', 'b2'],
+    memberSessions: { b1: 'g-b1', b2: 'g-b2' },
+    sessionId: 'r1-part-3',
+  }
+  const rosterNoParts = {
+    ...rosterWithHistory,
+    roomsById: { 'r1-part-1': roomNoParts, 'r1-part-2': roomNoParts, 'r1-part-3': roomNoParts },
+  }
+  const tree2 = harness.render(harness.React.createElement(ChatRows, {
+    items: [olderPartFailure, newerPartFailure],
+    sessionId: 'r1-part-3',
+    roster: rosterNoParts,
+    actions,
+    clock: false,
+  }))
+  assert.equal(findAll(tree2, n => n.props?.['aria-label'] === 'Start a new part for Beta').length, 1)
+  assert.equal(findAll(tree2, n => n.props?.['aria-label'] === 'Force a new part for Beta').length, 1)
+})

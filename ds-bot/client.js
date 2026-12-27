@@ -83251,6 +83251,9 @@ function compareFailureRank(a, b2) {
   const aPart = a.partTier ?? 1;
   const bPart = b2.partTier ?? 1;
   if (aPart !== bPart) return aPart - bPart;
+  if (a.partOrder !== void 0 && b2.partOrder !== void 0 && a.partOrder !== b2.partOrder) {
+    return a.partOrder - b2.partOrder;
+  }
   if (a.roomSeq !== void 0 && b2.roomSeq !== void 0 && a.roomSeq !== b2.roomSeq) return a.roomSeq - b2.roomSeq;
   if (a.rangeTo !== void 0 && b2.rangeTo !== void 0 && a.rangeTo !== b2.rangeTo) return a.rangeTo - b2.rangeTo;
   if (a.rangeFrom !== void 0 && b2.rangeFrom !== void 0 && a.rangeFrom !== b2.rangeFrom) return a.rangeFrom - b2.rangeFrom;
@@ -86944,12 +86947,24 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
     const byBot = /* @__PURE__ */ new Map();
     const ranks = /* @__PURE__ */ new Map();
     if (viewingArchivedPart) return { lastFailureByBot: byBot, failureRanks: ranks };
+    const partHistory = Array.isArray(room2?.parts) ? room2.parts : [];
+    const partOrderBySession = /* @__PURE__ */ new Map();
+    let usePartHistory = partHistory.length > 0;
+    for (const row of rows2) {
+      if (row.kind !== "relay" || row.reply?.kind !== "failed" || !row.reply?.botId) continue;
+      const isEarlier = currentPart2 !== void 0 && row.sessionId !== void 0 && row.sessionId !== currentPart2;
+      if (!isEarlier) continue;
+      if (!partOrderBySession.has(row.sessionId)) partOrderBySession.set(row.sessionId, partOrderBySession.size);
+      if (usePartHistory && !partHistory.includes(row.sessionId)) usePartHistory = false;
+    }
     rows2.forEach((row, index) => {
       if (row.kind !== "relay" || row.reply?.kind !== "failed" || !row.reply?.botId) return;
       const botId = row.reply.botId;
       const partTier = currentPart2 !== void 0 && row.sessionId !== void 0 && row.sessionId !== currentPart2 ? 0 : 1;
+      const partOrder = partTier === 0 ? usePartHistory ? partHistory.indexOf(row.sessionId) : partOrderBySession.get(row.sessionId) : void 0;
       const rank = {
         partTier,
+        ...partOrder === void 0 ? {} : { partOrder },
         roomSeq: Number.isInteger(row.reply.roomSeq) ? row.reply.roomSeq : void 0,
         turn: Number.isInteger(row.turn) ? row.turn : void 0,
         time: Number.isFinite(row.reply.time) ? row.reply.time : Number.isFinite(row.time) ? row.time : void 0,
@@ -86962,7 +86977,7 @@ function ChatRows({ items, sessionId, roster, actions, useUi = NOOP_UI, clock: c
       }
     });
     return { lastFailureByBot: byBot, failureRanks: ranks };
-  }, [rows2, viewingArchivedPart, currentPart2]);
+  }, [rows2, viewingArchivedPart, currentPart2, room2?.parts]);
   const isWinningFailure = useGroupFailureRanks(sessionId, failureRanks, { enabled: !viewingArchivedPart });
   (0, import_react73.useEffect)(() => {
     if (!clock5 || typeof actions?.noteTurnTime !== "function") return;

@@ -11,6 +11,11 @@ export function compareFailureRank(a, b) {
   const aPart = a.partTier ?? 1
   const bPart = b.partTier ?? 1
   if (aPart !== bPart) return aPart - bPart
+  // Compare archived part-history position before part-local metadata (`roomSeq`,
+  // `turn`, etc.) because turn numbers and per-session sequences reset in each part.
+  if (a.partOrder !== undefined && b.partOrder !== undefined && a.partOrder !== b.partOrder) {
+    return a.partOrder - b.partOrder
+  }
   if (a.roomSeq !== undefined && b.roomSeq !== undefined && a.roomSeq !== b.roomSeq) return a.roomSeq - b.roomSeq
   if (a.rangeTo !== undefined && b.rangeTo !== undefined && a.rangeTo !== b.rangeTo) return a.rangeTo - b.rangeTo
   if (a.rangeFrom !== undefined && b.rangeFrom !== undefined && a.rangeFrom !== b.rangeFrom) return a.rangeFrom - b.rangeFrom
