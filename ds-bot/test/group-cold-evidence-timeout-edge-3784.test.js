@@ -1807,6 +1807,8 @@ test('Aria R2b (allowRerun before timeout): timed-out entry A with needMore awai
 
 test('Aria R2b (permit queue abort): member read queued behind full 4-permit semaphore exits immediately on signal abort (#3784)', async (t) => {
   const h = makeHarness(t)
+  // Leave a cold slot for B's native read while A holds all four member permits.
+  h.rt.config.coldRoomEvidenceConcurrency = 5
   await h.rt.load()
   const roomA = installColdRoom(h, { roomId: 'r3784-perm-a', memberCount: 5, mode: 'everyone' }).room
   roomA.sessionId = 'room-sid-perm-a'
