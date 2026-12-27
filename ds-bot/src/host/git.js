@@ -101,26 +101,35 @@ const isUncLike = (value, platform = process.platform) => typeof value === 'stri
   platform === 'win32' ? /^[\\/]{2}/.test(value) : value.startsWith('\\\\')
 )
 
+// When simulating `platform: 'win32'` on a POSIX host (tests), keep native POSIX
+// separators for host-filesystem paths like `/tmp/...` while still applying win32
+// path mechanics to real Windows hosts and Windows-formatted inputs (drive letters / `\`).
+const useWin32FsPath = (platform, ...values) => platform === 'win32' && (
+  process.platform === 'win32'
+  || values.some(v => typeof v === 'string' && (/^[a-z]:/i.test(v) || v.includes('\\')))
+)
+
 const resolvePathFor = (base, target, platform = process.platform) => (
-  platform === 'win32' ? win32Path.resolve(base, target) : resolve(base, target)
+  useWin32FsPath(platform, base, target) ? win32Path.resolve(base, target) : resolve(base, target)
 )
 
 const dirnameFor = (target, platform = process.platform) => (
-  platform === 'win32' ? win32Path.dirname(target) : dirname(target)
+  useWin32FsPath(platform, target) ? win32Path.dirname(target) : dirname(target)
 )
 
 const joinFor = (base, segment, platform = process.platform) => (
-  platform === 'win32' ? win32Path.join(base, segment) : join(base, segment)
+  useWin32FsPath(platform, base, segment) ? win32Path.join(base, segment) : join(base, segment)
 )
 
 const parseRootFor = (target, platform = process.platform) => (
-  platform === 'win32' ? win32Path.parse(target).root : parse(target).root
+  useWin32FsPath(platform, target) ? win32Path.parse(target).root : parse(target).root
 )
 
 const splitRelativeSegments = (anchor, target, platform = process.platform) => {
-  const rel = platform === 'win32' ? win32Path.relative(anchor, target) : relative(anchor, target)
+  const win32Fs = useWin32FsPath(platform, anchor, target)
+  const rel = win32Fs ? win32Path.relative(anchor, target) : relative(anchor, target)
   if (rel === '') return []
-  return rel.split(platform === 'win32' ? /[\\/]+/ : /\/+/).filter(Boolean)
+  return rel.split(win32Fs ? /[\\/]+/ : /\/+/).filter(Boolean)
 }
 
 const deepestContainingRoot = (target, roots, platform = process.platform) => {
@@ -432,7 +441,7 @@ const realPathOf = async (rt, path, platform = process.platform) => {
       if (typeof found === 'string' && found !== '') return found
     } catch { /* the next resolver, then the path as written */ }
   }
-  return platform === 'win32' ? win32Path.resolve(path) : resolve(path)
+  return useWin32FsPath(platform, path) ? win32Path.resolve(path) : resolve(path)
 }
 
 const canonicalDir = async (rt, folder, platform = process.platform) => {
@@ -450,7 +459,56 @@ const selfOf = (rt, sessionId) => {
   return owner?.botId ?? rt.selfOf?.(sessionId) ?? rt.botOf?.(sessionId)?.id
 }
 
-const passiveSessionCwd = async (ctx, sessionId, signal) => {
+const extractObservedCwd = (observation) => {
+  const values = observation?.projections?.values
+  if (values !== null && typeof values === 'object' && Object.hasOwn(values, 'workingDirectory')) {
+    if (typeof values.workingDirectory === 'string' && values.workingDirectory !== '') {
+      return values.workingDirectory
+    }
+  }
+  if (typeof observation?.header?.cwd === 'string' && observation.header.cwd !== '') {
+    return observation.header.cwd
+  }
+  return undefined
+}
+
+const passiveSessionCwd = async (rt, sessionId, signal) => {
+  const ctx = rt?.ctx
+  // Resolve the saved workingDirectory projection cold before falling back to
+  // creation-time header.cwd, mirroring `session-pool.js`'s `readSessionFolder`
+  // without falling back to the team workspace when no directory is recorded.
+  if (typeof rt?.observeSession === 'function') {
+    try {
+      const observed = await rt.observeSession(sessionId, extractObservedCwd, { projectionMode: 'all' })
+      if (typeof observed === 'string' && observed !== '') return observed
+    } catch { /* fall through */ }
+  } else {
+    const query = ctx?.get?.('sessionQuery') ?? ctx?.sessionQuery
+    if (typeof query?.observeSession === 'function') {
+      let observation
+      try {
+        observation = await query.observeSession(sessionId, { projectionMode: 'all' })
+        const observed = extractObservedCwd(observation)
+        if (typeof observed === 'string' && observed !== '') return observed
+      } catch { /* fall through */ } finally {
+        try { observation?.[Symbol.dispose]?.() } catch {}
+      }
+    }
+  }
+  if (typeof rt?.inspectSession === 'function') {
+    try {
+      const inspected = await rt.inspectSession(sessionId, (session) => {
+        const projected = ctx?.get?.('workingDirectory')?.get?.(session)
+        if (typeof projected === 'string' && projected !== '') return projected
+        if (typeof session?.header?.cwd === 'string' && session.header.cwd !== '') return session.header.cwd
+        if (typeof session?.cwd === 'string' && session.cwd !== '') return session.cwd
+        return undefined
+      }, signal)
+      if (inspected?.ok && typeof inspected.value === 'string' && inspected.value !== '') {
+        return inspected.value
+      }
+    } catch { /* fall through */ }
+  }
   if (typeof ctx?.sessionController?.list === 'function') {
     try {
       const listed = await ctx.sessionController.list({}, signal)
@@ -503,7 +561,7 @@ const rootsOf = async (rt, sessionId, signal, platform = process.platform) => {
       ? (rt.sessionFolder?.(liveSession) ?? (typeof liveSession.cwd === 'string' ? liveSession.cwd : undefined))
       : undefined
     if (typeof raw !== 'string' || raw === '') {
-      raw = await passiveSessionCwd(rt.ctx, sessionId, signal)
+      raw = await passiveSessionCwd(rt, sessionId, signal)
     }
     const dir = await canonicalDir(rt, raw, platform)
     if (dir === undefined) throw notFound('Workspace folder does not exist')
@@ -735,7 +793,7 @@ const assertEntryReadable = async (rt, roots, self, candidate, outside = STORE_O
             const remaining = segments.slice(index + 1)
             const missingTarget = remaining.length === 0
               ? next
-              : joinFor(next, remaining.join(platform === 'win32' ? '\\' : '/'), platform)
+              : joinFor(next, remaining.join(useWin32FsPath(platform, next) ? '\\' : '/'), platform)
             if (hops > 0 || requireInsideEvenIfMissing || anchor === undefined) {
               await assertReadable(rt, roots, self, missingTarget, outside, platform)
             }
@@ -761,7 +819,7 @@ const assertEntryReadable = async (rt, roots, self, candidate, outside = STORE_O
             resolvedLink = resolvePathFor(cur, linkTarget, platform)
           }
           const remaining = segments.slice(index + 1)
-          const tail = remaining.join(platform === 'win32' ? '\\' : '/')
+          const tail = remaining.join(useWin32FsPath(platform, resolvedLink) ? '\\' : '/')
           currentTarget = remaining.length === 0
             ? resolvedLink
             : (isUncLike(resolvedLink, platform)
@@ -1139,7 +1197,7 @@ const assertDirTreeReadable = async (rt, roots, self, rootDir, visitedDirs, budg
         const full = joinFor(dir, entry.name, platform)
         const prefix = await readFilePrefix(full, 512)
         if (prefix.startsWith('ref:')) {
-          const relRef = (platform === 'win32' ? win32Path.relative(storeDir, full) : relative(storeDir, full)).replace(/\\/g, '/')
+          const relRef = (useWin32FsPath(platform, storeDir, full) ? win32Path.relative(storeDir, full) : relative(storeDir, full)).replace(/\\/g, '/')
           await followSymrefChain(rt, roots, self, storeDirs, relRef, signal, { platform })
         }
       }

@@ -2056,8 +2056,8 @@ test('withinRoot normalizes Windows forward slashes for drive roots, UNC shares,
   assert.equal(withinRoot('\\\\server\\share\\', '\\\\server\\share', 'win32'), true)
   assert.equal(withinRoot('//server/share/team/repo', '\\\\server\\share', 'win32'), true)
   assert.equal(withinRoot('//server/share2', '\\\\server\\share', 'win32'), false)
-  assert.equal(withinRoot('C:/Users/Alice/repo', 'C:\\users\\alice', 'win32'), true)
-  assert.equal(withinRoot('C:/Users/Alice2', 'C:\\users\\alice', 'win32'), false)
+  assert.equal(withinRoot('C:/Work/Project/repo', 'C:\\work\\project', 'win32'), true)
+  assert.equal(withinRoot('C:/Work/Project2', 'C:\\work\\project', 'win32'), false)
 })
 
 test('.git/lfs is skipped during store crawl while top-level .git/lfs symlinks and symrefs into lfs/ are refused', async (t) => {
@@ -2308,4 +2308,56 @@ exec "${realGit}" "$@"
     }
     assert.equal(existsSync(siblingExited), true, 'slow sibling rev-list process must be aborted on failure')
   })
+})
+
+test('dormant Classic session resolves saved workingDirectory projection over creation-time header.cwd', async (t) => {
+  const frontend = tempRepo(t, 'classic-frontend')
+  writeFileSync(join(frontend, 'fe.txt'), 'fe\n')
+  git(frontend, 'add', 'fe.txt')
+  commit(frontend, 'frontend commit')
+
+  const backend = tempRepo(t, 'classic-backend')
+  writeFileSync(join(backend, 'be.txt'), 'be\n')
+  git(backend, 'add', 'be.txt')
+  commit(backend, 'backend commit')
+
+  let disposed = 0
+  let observeCalls = 0
+  const fakeRt = {
+    load: async () => {},
+    real: async p => realpathSync(p),
+    agentOf: id => (id === 'classic-dormant' ? { id } : undefined),
+    resolveWorkspaceRoots: async () => [{ path: frontend, primary: true }],
+    ctx: {
+      sessions: { get: () => undefined },
+      get: name => (
+        name === 'agents' ? new Map()
+          : name === 'sessionQuery' ? {
+            observeSession: async (id, opts) => {
+              observeCalls += 1
+              assert.equal(id, 'classic-dormant')
+              assert.equal(opts?.projectionMode, 'all')
+              return {
+                header: { id, cwd: frontend },
+                projections: { values: { workingDirectory: backend } },
+                [Symbol.dispose]() { disposed += 1 },
+              }
+            },
+          }
+            : name === 'sessionPersistence' ? {
+              list: async () => [{ header: { id: 'classic-dormant', cwd: frontend } }],
+            }
+              : undefined
+      ),
+    },
+  }
+
+  const routes = gitRoutes(fakeRt)
+  const repo = await call(routes, 'git-repo', { sessionId: 'classic-dormant' })
+  assert.equal(repo.root, backend)
+  assert.equal(observeCalls, 1)
+  assert.equal(disposed, 1)
+
+  const log = await call(routes, 'git-log', { sessionId: 'classic-dormant' })
+  assert.equal(log.commits[0].subject, 'backend commit')
 })
