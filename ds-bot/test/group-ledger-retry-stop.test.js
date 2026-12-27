@@ -1692,3 +1692,246 @@ for (const progress of ['handoff', 'supersede']) {
     assert.ok(delivered.some(text => text.includes('pending 2')), 'new durable progress must wake remaining work')
   })
 }
+
+for (const source of ['first read', 'scheduled read']) {
+  test('R6: partial stop preserves unlogged work during the ' + source, async t => {
+    const { rt, recover, delivered, tick } = await retryRoom(t, { roomSessionEvents: freshTurn })
+    if (source === 'scheduled read') {
+      rt.readSessionEvidence = async () => unreadableRoom
+      await recover()
+    }
+    rt.readSessionEvidence = async sid => sid === 'r1' ? { ...readableRoom, events: freshTurn } : readableRoom
+    const hold = suspendOnce(t, rt, 'readSessionEvidence', sid => sid === 'r1')
+    const scan = source === 'first read' ? recover() : t.mock.timers.tick(200)
+    await hold.started
+    await rt.stopOtherRoomWork('r1', 'a')
+    hold.resume()
+    await scan
+    await loopTurn(10)
+    await tick(3)
+    await waitForLedgerEffect(() => delivered.length > 0)
+    await Promise.all(rt.roomRounds('r1'))
+    assert.equal(delivered.length, 1, 'a partial stop must resume the interrupted cold read')
+    assert.match(delivered[0], /native input/)
+  })
+}
+
+async function rejectRoomCancellation(t) {
+  const { installLedgerAppendHook } = await import('./web-dm-send-durability-helpers.js')
+  const hook = installLedgerAppendHook(async (path, data, proceed) => {
+    if (data.includes('"cancelled":true')) throw new Error('cancel write failed')
+    return proceed()
+  })
+  t.after(() => hook.restore())
+}
+
+for (const overlap of [false, true]) {
+  test('R6: failed stop parks work after ' + (overlap ? 'an earlier stop deferred it' : 'an untagged recovery'), async t => {
+    const { rt, ctx, append, recover, tick, delivered, emit } = await retryRoom(t)
+    const { agent } = await ctx.sessionController.resolveAgent('r1')
+    const hold = suspendOnce(t, rt, 'resolveAgent', sid => sid === 'r1')
+    if (!overlap) await append(1)
+    await rejectRoomCancellation(t)
+    const first = rt.stopRoomWork('r1')
+    await hold.started
+    if (overlap) {
+      await emit('session/event', agent.session, { type: 'agent/inbox/spliced', data: {
+        inserted: [{ id: 'm1', source: { kind: 'user', rpcId: 'rpc1' } }],
+      } })
+      await append(1)
+    }
+    await recover()
+    if (overlap) await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+    hold.resume()
+    if (overlap) await first
+    else await assert.rejects(first, /cancel write failed/)
+    const reads = t.mock.method(rt, 'readSessionEvidence')
+    await tick(3)
+    assert.equal(reads.mock.callCount(), 0, 'the failed cancellation must not restart automatic recovery')
+    assert.deepEqual(delivered, [])
+  })
+}
+
+test('R6: a failed cold stop cannot inherit an earlier deferred scan across a partial stop', async t => {
+  const { rt, agents, recover, tick } = await retryRoom(t)
+  rt.readSessionEvidence = async () => unreadableRoom
+  await recover()
+  const hold = suspendOnce(t, rt, 'readSessionEvidence')
+  const stopping = rt.stopRoomWork('r1')
+  await hold.started
+  await recover()
+  await rt.stopOtherRoomWork('r1', 'a')
+  hold.resume()
+  await assert.rejects(stopping, /receipt unavailable/)
+  agents.delete('r1')
+  const reads = t.mock.method(rt, 'readSessionEvidence')
+  await tick(2)
+  assert.equal(reads.mock.callCount(), 0, 'the old cold marker must stay parked')
+})
+
+test('R6: a late native confirmation cannot revive a turn after failed cancellation', async t => {
+  const { rt, ctx, recover, tick, delivered, getRoomSnapshotCalls } = await retryRoom(t, { roomSessionEvents: freshTurn })
+  await ctx.sessionController.resolveAgent('r1')
+  const hold = suspendOnce(t, ctx.get('sessionPersistence'), 'open', sid => sid === 'r1')
+  const scan = recover()
+  await hold.started
+  await rejectRoomCancellation(t)
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  hold.resume()
+  await scan
+  const snapshots = getRoomSnapshotCalls()
+  await tick(3)
+  assert.equal(getRoomSnapshotCalls(), snapshots, 'pre-stop confirmation cannot schedule a new scan')
+  assert.deepEqual(delivered, [])
+})
+
+test('R6: opening failure on fresh user input wakes an exhausted room', async t => {
+  const { rt, ctx, agents, recover, tick, warnings } = await retryRoom(t)
+  rt.readSessionEvidence = async () => unreadableRoom
+  await recover()
+  await tick(17)
+  assert.ok(warnings.some(line => line.includes('pausing pending room ledger')))
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  rt.imagesForGroup = async () => { throw new Error('fresh opening failed') }
+  rt.roomInbox.set('r1', [{ text: 'fresh', rpcId: 'fresh', messageId: 'fresh', images: [] }])
+  await rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent, callId: 'fresh', concludeTurn() {} })
+  await Promise.all(rt.roomRounds('r1'))
+  assert.ok(warnings.some(line => line.includes('fresh opening failed')))
+  agents.delete('r1')
+  const reads = t.mock.method(rt, 'readSessionEvidence')
+  await tick()
+  assert.ok(reads.mock.callCount() > 0, 'new user input must grant a new retry budget')
+})
+
+test('R6: explicit recovery while retry sixteen is reading renews its budget', async t => {
+  const { rt, append, recover, tick, warnings } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  await tick(15)
+  const hold = suspendOnce(t, rt, 'readSessionEvidence', sid => sid === 'gb')
+  t.mock.timers.tick(30_000)
+  await hold.started
+  await recover()
+  hold.resume()
+  await loopTurn(20)
+  const reads = t.mock.method(rt, 'readSessionEvidence')
+  await tick(17)
+  assert.equal(reads.mock.calls.filter(c => c.arguments[0] === 'gb').length, 16, 'exactly one fresh budget')
+  assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1)
+})
+
+test('R6: rejected explicit recovery after exhaustion leaves a bounded retry armed', async t => {
+  const { rt, append, recover, tick, warnings, delivered } = await retryRoom(t)
+  await append(1)
+  rt.readSessionEvidence = async sid => sid === 'gb' ? unreadableRoom : readableRoom
+  await recover()
+  await tick(17)
+  assert.ok(warnings.some(line => line.includes('pausing pending room ledger')))
+  rt.readSessionEvidence = async () => readableRoom
+  const hold = suspendOnce(t, rt.ledger, 'hasBookAsync', book => book === 'group-r1')
+  const recovery = recover()
+  await hold.started
+  hold.fail(new Error('book unavailable'))
+  await assert.rejects(recovery, /book unavailable/)
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  assert.equal(delivered.length, 1, 'a transient book failure cannot strand the row')
+})
+
+test('R6: retry after the cold stop boundary sees a new native turn without a live snapshot', async t => {
+  const { rt, agents, recover, tick, delivered } = await retryRoom(t, { roomSessionEvents: freshTurn })
+  const hold = suspendOnce(t, rt, 'resolveAgent', sid => sid === 'r1')
+  const stopping = rt.stopRoomWork('r1')
+  await hold.started
+  assert.equal(agents.has('r1'), false)
+  rt.readSessionEvidence = async sid => sid === 'r1' ? { ...readableRoom, events: freshTurn } : readableRoom
+  await recover()
+  hold.resume()
+  await stopping
+  agents.delete('r1')
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.equal(delivered.length, 1, 're-read a cold session after the stop has frozen its cancellation scope')
+  assert.match(delivered[0], /native input/)
+})
+
+test('R6: late idle notification cannot unpark a failed cancellation', async t => {
+  const { rt, ctx, append, emit, tick, delivered } = await retryRoom(t)
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  await append(1)
+  await rejectRoomCancellation(t)
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  await emit('agent/status', { agent, status: 'idle' })
+  await tick(3)
+  assert.deepEqual(delivered, [], 'an idle notification alone is not fresh work')
+})
+
+test('R6: an interrupted ledger read cannot replay an uncancelled row after a failed stop', async t => {
+  const { rt, append, recover, tick, delivered } = await retryRoom(t)
+  await append(1)
+  const hold = suspendOnce(t, rt, 'readSessionEvidence', sid => sid === 'gb')
+  const scan = recover()
+  await hold.started
+  await rejectRoomCancellation(t)
+  await assert.rejects(rt.stopRoomWork('r1'), /cancel write failed/)
+  hold.resume()
+  await scan
+  await tick(3)
+  assert.deepEqual(delivered, [], 'the interrupted scan must respect a failed stop')
+})
+
+test('R6: a partial stop during agent reconciliation preserves a second unlogged native turn', async t => {
+  const old = {
+    ...freshTurn[0],
+    data: { id: 'm1', content: [{ type: 'text', text: 'old' }], source: { kind: 'user', rpcId: 'rpc1' } },
+  }
+  const { rt, ctx, emit, tick, delivered } = await retryRoom(t, { roomSessionEvents: [old, { ...freshTurn[0], seq: 2 }] })
+  // Reconcile an already delivered line. No pending row can wake the second turn.
+  rt.ledger.append('group-r1', { seq: 1, who: 'User', text: 'old', messageId: 'm1', rpcId: 'rpc1', time: 100 })
+  await rt.ledger.written('group-r1')
+  rt.roomOf('r1').seq = 1
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  const hold = suspendOnce(t, ctx.get('sessionPersistence'), 'open', sid => sid === 'r1')
+  const scan = emit('agent/created', { agent })
+  await hold.started
+  await rt.stopOtherRoomWork('r1', 'a')
+  hold.resume()
+  await scan
+  await tick(3)
+  await waitForLedgerEffect(() => delivered.length > 0)
+  await Promise.all(rt.roomRounds('r1'))
+  assert.ok(delivered.some(text => text.includes('native input')), 'the second turn must survive reconciliation')
+})
+
+test('R6: an inbox drain write that fails after stop cannot restart recovery', async t => {
+  const { rt, ctx, tick, getRoomSnapshotCalls, warnings } = await retryRoom(t)
+  const { agent } = await ctx.sessionController.resolveAgent('r1')
+  const { installLedgerAppendHook } = await import('./web-dm-send-durability-helpers.js')
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const hook = installLedgerAppendHook(async (path, data, proceed) => {
+    if (data.includes('"rpcId":"drain"') && data.includes('"dispatch":"pending"')) {
+      entered.resolve()
+      await release.promise
+      throw new Error('late drain failure')
+    }
+    return proceed()
+  })
+  t.after(() => { release.resolve(); hook.restore() })
+  rt.roomInbox.set('r1', [{ text: 'opener', messageId: 'open', rpcId: 'open' }])
+  agent.inbox.nextTurn.push({ id: 'later', content: [{ type: 'text', text: 'follow up' }], source: { kind: 'user', rpcId: 'drain' } })
+  await rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent, callId: 'open', concludeTurn() {} })
+  await entered.promise
+  const stopping = rt.stopRoomWork('r1')
+  await waitForLedgerEffect(() => rt.roomStopGenOf('r1') > 0)
+  assert.ok(rt.roomStopGenOf('r1') > 0)
+  release.resolve()
+  await stopping
+  await Promise.all(rt.roomRounds('r1'))
+  assert.ok(warnings.some(line => line.includes('late drain failure')))
+  const before = getRoomSnapshotCalls()
+  await tick(2)
+  assert.equal(getRoomSnapshotCalls(), before, 'a stopped drain must not revive its old recovery')
+})

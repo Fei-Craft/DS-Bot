@@ -1260,6 +1260,17 @@ export function install(rt) {
       || pendingColdRoomReconstructions.get(room.id) >= minColdGen)
   )
 
+  const retryInterruptedRoomScan = (room, entryGen) => {
+    const latest = latestRoomStop.get(room)
+    const currentGen = roomStopGen.get(room.id) ?? 0
+    if (latest?.parked && entryGen < latest.gen) return
+    if (currentGen !== entryGen && (latest?.gen ?? 0) <= entryGen) {
+      // A partial stop can interrupt the very first read before any ledger row exists.
+      notePendingColdRoomReconstruction(room.id, currentGen)
+    }
+    if (hasPendingRoomLedgerWork(room, currentGen)) schedulePendingRoomLedgerRetry(room.id, { stopGen: currentGen })
+  }
+
   const clearPendingRoomLedgerRetry = (roomId) => {
     const entry = pendingRoomLedgerRetries.get(roomId)
     if (entry === undefined) return
@@ -4486,13 +4497,7 @@ export function install(rt) {
         ? eventsHaveRoomNativeUserMessage(options.persistedEvents, identity)
         : await confirmRoomNativeUserMessagePersisted(room, { rpcId, ...(inboxId !== '' ? { messageId: inboxId } : {}) }, options)
       if (roomGone()) break
-      if (stopSuperseded()) {
-        // A partial stop can invalidate this scan before the message has a ledger row.
-        if (!isStoppingRoom(room.id) && !isRoomIdentityCancelled(room, identity)) {
-          notePendingColdRoomReconstruction(room.id, roomStopGen.get(room.id))
-        }
-        break
-      }
+      if (stopSuperseded()) break
       if (!confirmed) {
         hadFailure = true
         noteBlockedOrigin(ev)
@@ -4623,7 +4628,7 @@ export function install(rt) {
     }
     if (stopSuperseded()) {
       if (isStoppingRoom(room.id)) clearPendingRoomLedgerRetry(room.id)
-      else if (!roomGone() && hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id, { stopGen: roomStopGen.get(room.id) ?? 0 })
+      else retryInterruptedRoomScan(room, entryStopGen)
       return created
     }
     if (hadFailure) {
@@ -8907,7 +8912,8 @@ export function install(rt) {
         } finally {
           untrackInFlightRoomDrain(room.id, drainEntry)
           if (
-            !disposed
+            round.stopGen === (roomStopGen.get(room.id) ?? 0)
+            && !disposed
             && !rt.deletingRooms?.has(room.id)
             && rt.readOnly?.() === undefined
             && agent?.status !== 'running'
@@ -9854,7 +9860,6 @@ export function install(rt) {
     deferredRoomLedgerRetryGen.clear()
     activeRoomLedgerRecoveries.clear()
     activeStopGuards.clear()
-    roomPostStopKeys.clear()
     stoppingRoomDepth.clear()
     strippedPreStepByTurn.clear()
     roomRoundSeq.clear()
@@ -10028,7 +10033,10 @@ export function install(rt) {
             if (runningRound(room.id) === undefined && !finalizing.has(room.id) && backfillSettledDeferredRoomLog(room)) {
               saveSoon()
             }
-            if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id, { stopGen: holder.stopGen })
+            if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id, {
+              stopGen: holder.stopGen,
+              resetBackoff: openingFailed && queuedRecoveredSeqs.length === 0 && holder.userIdentities.size > 0,
+            })
             else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
           } else {
             const roomAlive = !disposed
@@ -12616,7 +12624,9 @@ export function install(rt) {
 
   const stoppingRoomDepth = new Map()
   const activeStopGuards = new Map()
-  const roomPostStopKeys = new Map()
+  // A partial stop invalidates scans but does not cancel native input. Only the
+  // latest full stop owns the cancellation boundary, regardless of completion order.
+  const latestRoomStop = new WeakMap()
   const strippedPreStepByTurn = new Map()
   const isStoppingRoom = roomId => (stoppingRoomDepth.get(roomId) ?? 0) > 0
   const noteStrippedPreStep = (sid, turn, keys) => {
@@ -12754,6 +12764,8 @@ export function install(rt) {
       && roomSid !== ''
     const coldBoundaryGate = needsColdBoundary ? Promise.withResolvers() : undefined
     const stopGuard = {
+      completed: false,
+      rescan: false,
       postStopKeys: new Set(),
       restoring: false,
       coldBoundaryReady: coldBoundaryGate?.promise,
@@ -12771,6 +12783,7 @@ export function install(rt) {
       activeStopGuards.set(room.id, guards)
     }
     guards.add(stopGuard)
+    latestRoomStop.set(room, stopGuard)
     try {
     const failures = []
     const attempt = async (work) => {
@@ -12843,6 +12856,7 @@ export function install(rt) {
     clearPendingRoomLedgerRetry(room.id)
     bumpRoomStopGen(room.id)
     const stopEntryGen = roomStopGen.get(room.id) ?? 0
+    stopGuard.gen = stopEntryGen
     for (const byRoom of inflightDequeuedPosts.values()) {
       const list = byRoom.get(room.id)
       if (!Array.isArray(list) || list.length === 0) continue
@@ -13167,6 +13181,7 @@ export function install(rt) {
     if (goalParkSave !== undefined) await attempt(() => goalParkSave)
     void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     if (failures.length > 0) throw failures[0]
+    stopGuard.completed = true
     // Only a verified stop can retire earlier cold work. Pass two may overlap a new opening.
     if ((entryHadLiveSession || coldRoomEvents !== undefined) && pendingColdRoomReconstructions.get(room.id) < stopEntryGen) {
       pendingColdRoomReconstructions.delete(room.id)
@@ -13184,25 +13199,29 @@ export function install(rt) {
         stoppingRoomDepth.delete(room.id)
         const currentGen = roomStopGen.get(room.id) ?? 0
         const deferredGen = deferredRoomLedgerRetryGen.get(room.id)
-        const accumulatedPostStopKeys = new Set(roomPostStopKeys.get(room.id) ?? [])
-        for (const key of stopGuard.postStopKeys) accumulatedPostStopKeys.add(key)
-        // Overlapping stops bump roomStopGen mid-flight: keep pending deferrals from an
-        // earlier nested stop and aggregate every stop round's postStopKeys until depth
-        // reaches 0, gated by uncancelled pending room ledger work.
-        const hasDeferredPostStopRetry = deferredGen !== undefined
-          || (accumulatedPostStopKeys.size > 0 && pendingRoomLedgerDispatches(room).some((item) => {
+        const latest = latestRoomStop.get(room)
+        // A failed cancellation leaves its rows parked, even when an older stop
+        // or an untagged caller requested recovery before the failure.
+        latest.parked = !latest.completed
+        if (latest.completed && latest.rescan) notePendingColdRoomReconstruction(room.id, currentGen)
+        // An earlier deferral can still cover a new row outside both successful stops.
+        const hasDeferredPostStopRetry = latest.completed && (
+          latest.rescan || deferredGen === currentGen
+          || (deferredGen !== undefined && pendingRoomLedgerDispatches(room).length > 0)
+          || (latest.postStopKeys.size > 0 && pendingRoomLedgerDispatches(room).some(item => {
             const keys = roomIdentityKeysOf({ inboxId: item.record?.messageId, rpcId: item.record?.rpcId })
-            return keys.some(key => accumulatedPostStopKeys.has(key))
+            return keys.some(key => latest.postStopKeys.has(key))
           }))
+        )
+        latest.postStopKeys.clear()
         deferredRoomLedgerRetryGen.delete(room.id)
-        roomPostStopKeys.delete(room.id)
         if (
           hasDeferredPostStopRetry
           && !disposed
           && !rt.deletingRooms?.has(room.id)
           && rt.readOnly?.() === undefined
           && rt.roomOf(room.id) === room
-          && hasPendingRoomLedgerWork(room)
+          && hasPendingRoomLedgerWork(room, currentGen)
         ) {
           schedulePendingRoomLedgerRetry(room.id, { stopGen: currentGen })
         }
@@ -13470,11 +13489,7 @@ export function install(rt) {
       } else if (isStoppingRoom(room.id)) {
         clearPendingRoomLedgerRetry(room.id)
       } else {
-        // A stale scan has no evidence that a pending cold reconstruction is complete.
-        const currentGen = roomStopGen.get(room.id) ?? 0
-        if (hasPendingRoomLedgerWork(room, currentGen) || deferredRoomLedgerRetryGen.get(room.id) === currentGen) {
-          schedulePendingRoomLedgerRetry(room.id, { stopGen: currentGen })
-        }
+        retryInterruptedRoomScan(room, entryStopGen)
       }
       return 0
     }
@@ -14570,17 +14585,24 @@ export function install(rt) {
     if (isStoppingRoom(roomId)) {
       // A retried native message can be committed before group_relay creates its row.
       const session = agent?.session ?? liveSessionOf(rt.sessionOfRoom(room))
-      if (!fromRetryTimer && typeof session?.snapshotEvents === 'function') {
-        const { turns } = collectUnhandledNativeRoomTurnsWithMeta(session.snapshotEvents(), { includeOpenTurn: true, session })
-        if (turns.some(turn => !isRoomIdentityCancelled(room, turn))) notePendingColdRoomReconstruction(roomId, entryStopGen)
+      const latest = latestRoomStop.get(room)
+      if (!fromRetryTimer && latest && (latest.coldBoundaryReady === undefined || latest.postStopKeys.size > 0)) {
+        if (typeof session?.snapshotEvents === 'function') {
+          const { turns } = collectUnhandledNativeRoomTurnsWithMeta(session.snapshotEvents(), { includeOpenTurn: true, session })
+          if (turns.some(turn => !isRoomIdentityCancelled(room, turn))) latest.rescan = true
+        } else {
+          latest.rescan = true
+        }
       }
       deferredRoomLedgerRetryGen.set(roomId, entryStopGen)
       clearPendingRoomLedgerRetry(roomId)
       return 0
     }
     if (!fromRetryTimer) {
+      const latest = latestRoomStop.get(room)
+      if (latest) latest.parked = false
       const existingRetry = pendingRoomLedgerRetries.get(roomId)
-      if (existingRetry?.exhausted === true) {
+      if (existingRetry?.exhausted || (existingRetry?.inFlight && existingRetry.attempts >= ROOM_LEDGER_MAX_RETRIES)) {
         existingRetry.attempts = 0
         existingRetry.exhausted = false
       }
@@ -14588,6 +14610,12 @@ export function install(rt) {
     activeRoomLedgerRecoveries.set(roomId, (activeRoomLedgerRecoveries.get(roomId) ?? 0) + 1)
     try {
       return await recoverPendingRoomLedgerDispatchesInner(roomId, agent, { stopGen: entryStopGen })
+    } catch (error) {
+      // A rejected explicit wake can lose the only retry when the room was paused.
+      if (!fromRetryTimer && pendingRoomLedgerRetries.has(roomId) && !isStoppingRoom(roomId)) {
+        schedulePendingRoomLedgerRetry(roomId, { stopGen: entryStopGen })
+      }
+      throw error
     } finally {
       const next = (activeRoomLedgerRecoveries.get(roomId) ?? 1) - 1
       if (next <= 0) {
@@ -15018,7 +15046,7 @@ export function install(rt) {
     ) {
       const currentGen = roomStopGen.get(roomId) ?? 0
       if (pendingStoppedClaims.length > 0) notePendingColdRoomReconstruction(roomId, currentGen)
-      if (hasPendingRoomLedgerWork(initialRoom, currentGen)) schedulePendingRoomLedgerRetry(roomId, { stopGen: currentGen })
+      retryInterruptedRoomScan(initialRoom, entryStopGen)
     }
     if (restoredAborted > 0 && agent.status === 'idle' && !createdStale()) {
       wakePendingRoomAgentInbox(rt.roomOf(roomId), agent)
@@ -15049,12 +15077,11 @@ export function install(rt) {
             for (const guard of guards) {
               for (const k of keys) guard.postStopKeys.add(k)
             }
-            let roomKeys = roomPostStopKeys.get(room.id)
-            if (roomKeys === undefined) {
-              roomKeys = new Set()
-              roomPostStopKeys.set(room.id, roomKeys)
+            // The newest stop may already have returned while an older one drains.
+            const latest = latestRoomStop.get(room)
+            if (latest && !guards.has(latest)) {
+              for (const k of keys) latest.postStopKeys.add(k)
             }
-            for (const k of keys) roomKeys.add(k)
           }
         }
       }
@@ -15207,6 +15234,7 @@ export function install(rt) {
           const released = handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: sid, agent })
           if (
             released === 0
+            && !latestRoomStop.get(room)?.parked
             && !disposed
             && !rt.deletingRooms?.has(room.id)
             && rt.readOnly?.() === undefined
