@@ -1028,6 +1028,11 @@ function deleteLocalVarEntry(map, name) {
 
 function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = false, overflowCaseInsensitive = false, unsetOnCaseMiss = false } = {}) {
   if (localVars) {
+    // Under case-insensitive lookup (Windows `$env:` / cmd `%VAR%`), a differently-cased
+    // 64-var overflow entry may have overwritten `name`; fail closed before returning `direct`.
+    if (caseInsensitive && hasOverflowedVar(localVars, name, { caseInsensitive: true })) {
+      return [SHELL_VAR_INDETERMINATE]
+    }
     const direct = getLocalVarEntry(localVars, name)
     if (direct !== undefined && direct.length > 0) return direct
     if (hasOverflowedVar(localVars, name)) return [SHELL_VAR_INDETERMINATE]
@@ -1040,9 +1045,6 @@ function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = f
       const lower = name.toLowerCase()
       const mapped = getLocalVarEntryCI(localVars, lower)
       if (mapped !== undefined && mapped.length > 0) return mapped
-      if (hasOverflowedVar(localVars, name, { caseInsensitive: true })) {
-        return [SHELL_VAR_INDETERMINATE]
-      }
     }
   }
   const builtin = lookupShellVar(name, vars, pwd)
@@ -1336,6 +1338,143 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
   // Single-pass parse into ordered literal / resolved-variable segments. Only references
   // whose lookup returned a value (vals !== undefined) emit variable segments and count
   // toward per-state binding (>= 2 effective refs); unresolved text stays literal.
+  // Variables mutated mid-word (e.g. `${x:=..}`, nested `${y:-${x=..}}`, `$((x=...))`, or
+  // PowerShell `$($x=...)`) are excluded from per-state binding so later references are never
+  // pinned to pre-assignment values.
+  const mutatedBindKeys = new Set()
+  const mutatedPsEnvLower = new Set()
+  const inlineAssigned = new Map()
+  const addInlineAssigned = (name, vals) => {
+    if (!vals || vals.length === 0) return
+    const items = []
+    let indet = false
+    for (const v of vals) {
+      if (v === SHELL_VAR_INDETERMINATE) indet = true
+      else if (typeof v === 'string') items.push(v)
+    }
+    if (items.length === 0 && !indet) return
+    const prev = inlineAssigned.get(name)
+    const merged = prev ? [...prev, ...items] : items
+    inlineAssigned.set(name, packShellVarValues(merged, indet || (prev?.includes(SHELL_VAR_INDETERMINATE) ?? false)))
+  }
+  const mergeInlineAssigned = (name, vals) => {
+    const extra = inlineAssigned.get(name)
+    if (!extra) return vals
+    const items = vals ? [...vals] : []
+    let indet = items.includes(SHELL_VAR_INDETERMINATE)
+    for (const v of extra) {
+      if (v === SHELL_VAR_INDETERMINATE) indet = true
+      else items.push(v)
+    }
+    const packed = packShellVarValues(items, indet)
+    return packed.length > 0 ? packed : vals
+  }
+  const recordBracedMutations = (inner, topVals, nestedDepth = 0) => {
+    const topAssign = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=(.*)$/s.exec(inner)
+    if (topAssign !== null) {
+      const assignName = topAssign[1]
+      mutatedBindKeys.add(`sh:${assignName}`)
+      if (topVals !== undefined) {
+        addInlineAssigned(assignName, topVals)
+      } else if (topAssign[2] !== '' && depth + nestedDepth < MAX_EXPAND_DEPTH) {
+        const expanded = expandShellExprVariantsWithMeta(topAssign[2], vars, pwd, localVars, depth + nestedDepth + 1)
+        const vals = expanded.indeterminate ? [...expanded.values, SHELL_VAR_INDETERMINATE] : expanded.values
+        addInlineAssigned(assignName, vals)
+      }
+    }
+    if (!inner.includes('${')) return
+    if (nestedDepth >= MAX_EXPAND_DEPTH) {
+      for (const m of inner.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
+        mutatedBindKeys.add(`sh:${m[1]}`)
+      }
+      return
+    }
+    for (let k = 0; k < inner.length; k += 1) {
+      if (inner[k] === '\\' && k + 1 < inner.length) { k += 1; continue }
+      if (inner[k] !== '$' || inner[k + 1] !== '{') continue
+      let braceDepth = 1
+      let end = -1
+      for (let j = k + 2; j < inner.length; j += 1) {
+        if (inner[j] === '\\' && j + 1 < inner.length) { j += 1; continue }
+        if (inner[j] === '{') braceDepth += 1
+        else if (inner[j] === '}') {
+          braceDepth -= 1
+          if (braceDepth === 0) { end = j; break }
+        }
+      }
+      if (end !== -1) {
+        recordBracedMutations(inner.slice(k + 2, end), undefined, nestedDepth + 1)
+        k = end
+      } else {
+        for (const m of inner.slice(k).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
+          mutatedBindKeys.add(`sh:${m[1]}`)
+        }
+        break
+      }
+    }
+  }
+  const collectArithMutations = (body) => {
+    for (const m of body.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*(?:[+\-*/%&^|]|<<|>>)?=(?!=)/g)) {
+      mutatedBindKeys.add(`sh:${m[1]}`)
+    }
+    for (const m of body.matchAll(/(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      mutatedBindKeys.add(`sh:${m[1]}`)
+    }
+    for (const m of body.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)/g)) {
+      mutatedBindKeys.add(`sh:${m[1]}`)
+    }
+  }
+  const collectPsSubMutations = (sub) => {
+    for (const m of sub.matchAll(/\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?\s*\+?=(?!=)/gi)) {
+      mutatedPsEnvLower.add(m[1].toLowerCase())
+    }
+    for (const m of sub.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)\s*(?:[+\-*/%]?=(?!=)|\+\+|--)/g)) {
+      mutatedBindKeys.add(`sh:${m[1]}`)
+    }
+    for (const m of sub.matchAll(/(?:\+\+|--)\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+      mutatedBindKeys.add(`sh:${m[1]}`)
+    }
+  }
+  if (text.includes('$(')) {
+    for (let k = 0; k < text.length; k += 1) {
+      if (text[k] === '\\' && k + 1 < text.length) { k += 1; continue }
+      if (text[k] !== '$' || text[k + 1] !== '(') continue
+      if (text[k + 2] === '(') {
+        let parenDepth = 0
+        let end = -1
+        for (let j = k + 3; j < text.length; j += 1) {
+          if (text[j] === '\\' && j + 1 < text.length) { j += 1; continue }
+          if (text[j] === '(') parenDepth += 1
+          else if (text[j] === ')') {
+            if (parenDepth === 0 && text[j + 1] === ')') { end = j; break }
+            if (parenDepth > 0) parenDepth -= 1
+          }
+        }
+        const body = text.slice(k + 3, end === -1 ? text.length : end)
+        collectArithMutations(body)
+        if (body.includes('$(')) collectPsSubMutations(body)
+        if (end === -1) break
+        k = end + 1
+        continue
+      }
+      let parenDepth = 1
+      let end = -1
+      for (let j = k + 2; j < text.length; j += 1) {
+        if (text[j] === '\\' && j + 1 < text.length) { j += 1; continue }
+        if (text[j] === '(') parenDepth += 1
+        else if (text[j] === ')') {
+          parenDepth -= 1
+          if (parenDepth === 0) { end = j; break }
+        }
+      }
+      const sub = text.slice(k + 2, end === -1 ? text.length : end)
+      collectPsSubMutations(sub)
+      if (sub.includes('$((')) collectArithMutations(sub)
+      if (end === -1) break
+      k = end
+    }
+  }
+
   const segments = []
   let litStart = 0
   const pushVarSegment = (start, end, vals, rawBindKey) => {
@@ -1350,9 +1489,21 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         const closeIdx = findMatchingCloseBrace(i + 1)
         if (closeIdx !== -1) {
           const inner = text.slice(i + 2, closeIdx)
-          const vals = expandBracedShellParam(inner, vars, pwd, localVars, depth)
-          if (vals !== undefined) pushVarSegment(i, closeIdx + 1, vals, rawBindKeyForBraced(inner))
+          const rawBindKey = rawBindKeyForBraced(inner)
+          let vals = expandBracedShellParam(inner, vars, pwd, localVars, depth)
+          if (rawBindKey !== null && rawBindKey.startsWith('sh:')) {
+            vals = mergeInlineAssigned(rawBindKey.slice(3), vals)
+          }
+          recordBracedMutations(inner, vals)
+          if (vals !== undefined) pushVarSegment(i, closeIdx + 1, vals, rawBindKey)
           i = closeIdx
+        } else {
+          const restText = text.slice(i + 2)
+          const topUnclosed = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/.exec(restText)
+          if (topUnclosed !== null) mutatedBindKeys.add(`sh:${topUnclosed[1]}`)
+          for (const m of restText.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
+            mutatedBindKeys.add(`sh:${m[1]}`)
+          }
         }
         continue
       }
@@ -1373,7 +1524,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       const bareVar = BARE_VAR_STICKY_RE.exec(text)
       if (bareVar !== null) {
         const end = i + 1 + bareVar[0].length
-        const vals = resolveShellVarValues(bareVar[0], vars, pwd, localVars)
+        const vals = mergeInlineAssigned(bareVar[0], resolveShellVarValues(bareVar[0], vars, pwd, localVars))
         if (vals !== undefined) pushVarSegment(i, end, vals, `sh:${bareVar[0]}`)
         i = end - 1
       }
@@ -1390,16 +1541,35 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
   }
   if (text.length > litStart) segments.push({ kind: 'lit', text: text.slice(litStart), end: text.length })
 
+  const isMutatedBindKey = (key) => {
+    if (mutatedBindKeys.has(key)) return true
+    if (mutatedPsEnvLower.size > 0 && key.startsWith('psenv:')) {
+      return mutatedPsEnvLower.has(key.slice(6).toLowerCase())
+    }
+    return false
+  }
   const refCounts = new Map()
   const lastSpanEnd = new Map()
   for (const seg of segments) {
-    if (seg.kind !== 'var' || seg.rawBindKey === null) continue
+    if (seg.kind !== 'var' || seg.rawBindKey === null || isMutatedBindKey(seg.rawBindKey)) continue
     refCounts.set(seg.rawBindKey, (refCounts.get(seg.rawBindKey) ?? 0) + 1)
     lastSpanEnd.set(seg.rawBindKey, seg.end)
   }
 
   const MAX_STATE_CAP = MAX_EXPAND_VARIANTS * 4
   let forceFullIndetWildcard = false
+  const tailForcesFullAfter = (spanEnd) => {
+    const tailAfterCap = text.slice(spanEnd)
+    return !tailAfterCap || /[$%]/.test(tailAfterCap) || /^[.-]/.test(tailAfterCap)
+  }
+  const isTruncatedExpansionUnsafe = (prefix, piece, tailForcesFull) => (
+    tailForcesFull
+    || /[\\/~:]/.test(prefix)
+    || /[\\/~:]/.test(piece)
+    || prefix.includes('..')
+    || piece.includes('..')
+    || (prefix.endsWith('.') && piece.startsWith('.'))
+  )
   const appendChoices = (choices, spanEnd, rawBindKey = null) => {
     const bindKey = rawBindKey !== null && (refCounts.get(rawBindKey) ?? 0) >= 2 ? rawBindKey : null
     const isLastRef = bindKey !== null && lastSpanEnd.get(bindKey) <= spanEnd
@@ -1407,6 +1577,9 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       if (states[0].text.length + choices[0].length > maxOutputLen) {
         indeterminate = true
         if (spanEnd > lastIndetEnd) lastIndetEnd = spanEnd
+        if (isTruncatedExpansionUnsafe(states[0].text, choices[0], tailForcesFullAfter(spanEnd))) {
+          forceFullIndetWildcard = true
+        }
       } else {
         states[0].text += choices[0]
       }
@@ -1418,8 +1591,8 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
     let overflowed = false
     let stateCapHit = false
     let textCapUnsafe = false
-    const tailAfterCap = text.slice(spanEnd)
-    const tailForcesFull = !tailAfterCap || /[$%]/.test(tailAfterCap) || /^[.-]/.test(tailAfterCap)
+    let tailForcesFull
+    const getTailForcesFull = () => (tailForcesFull ??= tailForcesFullAfter(spanEnd))
     outer: for (const state of states) {
       const hasBound = bindKey !== null && state.bound !== null && state.bound.has(bindKey)
       const pieceList = hasBound ? [state.bound.get(bindKey)] : choices
@@ -1427,12 +1600,15 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       for (const piece of pieceList) {
         if (state.text.length + piece.length > maxOutputLen) {
           overflowed = true
+          if (isTruncatedExpansionUnsafe(state.text, piece, getTailForcesFull())) {
+            textCapUnsafe = true
+          }
           continue
         }
         const combined = state.text + piece
         if (!seenTexts.has(combined) && seenTexts.size >= MAX_EXPAND_VARIANTS) {
           overflowed = true
-          if (tailForcesFull || /[\\/~:]/.test(combined) || combined.includes('..')) {
+          if (isTruncatedExpansionUnsafe(state.text, piece, getTailForcesFull())) {
             textCapUnsafe = true
           }
           continue

@@ -328,7 +328,7 @@ test('$env: / ${env:} and %VAR% never share case-folded binding keys across plat
       HOST_BLOCK_MSG,
     ],
     [
-      "if($x){ $env:ci='x/../' } else { $env:ci='y/../' }; $env:CI='SH/bot/api-uploads/'; Get-Content \"%ci%%ci%../../../D%CI%\"",
+      "$u='uploads/'; if($x){ $env:ci='x/../' } else { $env:ci='y/../' }; $env:CI='SH/bot/api-'; Get-Content \"%ci%%ci%../../../D%CI%$u\"",
       API_BLOCK_MSG,
     ],
   ]
@@ -337,6 +337,40 @@ test('$env: / ${env:} and %VAR% never share case-folded binding keys across plat
     assert.equal(res.ran, false, `expected blocked on all platforms: ${command}\nactual: ${JSON.stringify(res)}`)
     assert.match(res.error, msgPattern, `unexpected guard message for ${command}: ${res.error}`)
   }
+
+  // Falsifiability control for case 4: the split setup assignments alone must not trip
+  // flat-text `referencesApiFile` checks before `%ci%`/`%CI%` binding expansion runs.
+  const case4Control = await run('pwsh', {
+    command: "$u='uploads/'; if($x){ $env:ci='x/../' } else { $env:ci='y/../' }; $env:CI='SH/bot/api-'; Get-Content \"safe\"",
+    workdir: project,
+  })
+  assert.deepEqual(case4Control, { ran: true }, `case 4 setup must not be pre-blocked by flat text: ${JSON.stringify(case4Control)}`)
+
+  // Unit assertions confirming cross-case bindings never merge across `$env:`, `${env:}`, or `%VAR%`.
+  const lvSplit = new Map([
+    ['CI', ['x/../', 'y/../']],
+    ['ci', ['SH/bot/state.json/']],
+    ['p', ['../../../D']],
+  ])
+  for (const expr of ['$env:CI$env:CI$p$env:ci', '${env:CI}${env:CI}$p${env:ci}', '%CI%%CI%../../../D%ci%']) {
+    const meta = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, '/tmp', lvSplit)
+    assert.equal(meta.indeterminate, false)
+    assert.ok(
+      meta.values.includes('x/../x/../../../../DSH/bot/state.json/'),
+      `expected independent cross-case expansion for ${expr}, got ${JSON.stringify(meta.values)}`,
+    )
+  }
+  const lvApi = new Map([
+    ['ci', ['x/../', 'y/../']],
+    ['CI', ['SH/bot/api-']],
+    ['u', ['uploads/']],
+  ])
+  const metaApi = expandShellExprVariantsWithMeta('%ci%%ci%../../../D%CI%$u', { home: '/tmp' }, '/tmp', lvApi)
+  assert.equal(metaApi.indeterminate, false)
+  assert.ok(
+    metaApi.values.includes('x/../x/../../../../DSH/bot/api-uploads/'),
+    `expected independent %ci%/%CI% expansion, got ${JSON.stringify(metaApi.values)}`,
+  )
 })
 
 test('Private Bot guard stays intact with repeated conditional variable binding (#4506)', async (t) => {
@@ -410,17 +444,22 @@ test('text-cap overflow with benign literal path tail keeps narrow wildcard (#45
     assert.equal(meta.indeterminateWildcard, expectedWildcard, `expected narrow wildcard for ${expr}, got ${meta.indeterminateWildcard}`)
   }
 
-  // On platforms where `cat /**/foo` itself is not blocked by root-walk symlink truncation
-  // (e.g. Linux/Windows CI), confirm the full guard chain allows benign literal tails.
-  const rootFooProbe = await run('bash', { command: 'cat /**/foo', workdir: project })
-  if (rootFooProbe.ran) {
-    for (const tail of ['/foo', '/report.txt', 'report.txt']) {
-      const exprTail = tail.startsWith('/') ? `$a$b${tail}` : `$a\${b}${tail}`
-      const cmd = `a=1; if c1; then a=2; fi; if c2; then a=3; fi; b=1; if c3; then b=2; fi; if c4; then b=3; fi; cat "${exprTail}"`
-      const res = await run('bash', { command: cmd, workdir: project })
-      assert.deepEqual(res, { ran: true }, `expected benign text-cap overflow allowed: ${cmd}\nactual: ${JSON.stringify(res)}`)
-    }
+  // Under same-drive protected dirs (`api-uploads`), `/**/<tail>` matches `<home>/api-uploads/<tail>`
+  // via `prefixDir` in `globPathCouldMatch`, so the full guard chain deterministically blocks
+  // these overflowing commands with `API_BLOCK_MSG` (never silently skipped), while a non-overflowing
+  // benign control stays allowed.
+  for (const tail of ['/foo', '/report.txt', 'report.txt']) {
+    const exprTail = tail.startsWith('/') ? `$a$b${tail}` : `$a\${b}${tail}`
+    const cmd = `a=1; if c1; then a=2; fi; if c2; then a=3; fi; b=1; if c3; then b=2; fi; if c4; then b=3; fi; cat "${exprTail}"`
+    const res = await run('bash', { command: cmd, workdir: project })
+    assert.equal(res.ran, false, `expected /**/<tail> blocked against protected api-uploads dir: ${cmd}\nactual: ${JSON.stringify(res)}`)
+    assert.match(res.error, API_BLOCK_MSG, `unexpected guard error for ${cmd}: ${res.error}`)
   }
+  const benignSmall = await run('bash', {
+    command: 'a=1; if c1; then a=2; fi; b=1; if c2; then b=2; fi; cat "$a$b/foo"',
+    workdir: project,
+  })
+  assert.deepEqual(benignSmall, { ran: true }, `expected non-overflowing benign command allowed: ${JSON.stringify(benignSmall)}`)
 
   // Dropped path-like expansion with `/foo` tail still widens to full '/**'.
   const lvRisk = new Map([
@@ -431,4 +470,131 @@ test('text-cap overflow with benign literal path tail keeps narrow wildcard (#45
   const metaRisk = expandShellExprVariantsWithMeta('$a$b$c/foo', { home: '/tmp' }, '/tmp', lvRisk)
   assert.equal(metaRisk.indeterminate, true)
   assert.equal(metaRisk.indeterminateWildcard, '/**', `expected full wildcard for dropped path-like text, got ${metaRisk.indeterminateWildcard}`)
+})
+
+test('Mid-word parameter and arithmetic assignments invalidate per-state binding (#4506 R5 P0)', async (t) => {
+  // Unit assertions: mid-word `${x:=..}`, `${x=..}`, nested `${y:-${x:=..}}`, arithmetic `$((...))`,
+  // and PowerShell `$($a=...)` must not pin later references to pre-assignment values.
+  const lvDotDot = new Map([['x', ['..', '']]])
+  for (const expr of [
+    '$x${x:=..}/${x}/bot/state.json',
+    '$x${x=..}/${x}/bot/state.json',
+    '$x${y:-${x:=..}}/${x}/bot/state.json',
+    '$x${y:-${x=..}}/${x}/bot/state.json',
+  ]) {
+    const meta = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, '/tmp', lvDotDot)
+    assert.ok(
+      meta.values.includes('../../bot/state.json'),
+      `expected '../../bot/state.json' in ${expr}, got ${JSON.stringify(meta.values)}`,
+    )
+  }
+
+  // Even when `x` was only conditionally assigned a benign value before, `${x:=..}` introduces `..`
+  // for subsequent references in the same word (or fails closed to '/**' when Cartesian variants overflow).
+  const lvSafe = new Map([['x', ['safe', '']]])
+  const metaAssignedDirect = expandShellExprVariantsWithMeta('${x:=..}/${x}/bot/state.json', { home: '/tmp' }, '/tmp', lvSafe)
+  assert.ok(
+    metaAssignedDirect.values.includes('../../bot/state.json'),
+    `expected newly assigned '..' in subsequent reference, got ${JSON.stringify(metaAssignedDirect.values)}`,
+  )
+  const metaAssignedOverflow = expandShellExprVariantsWithMeta('$x${x:=..}/${x}/bot/state.json', { home: '/tmp' }, '/tmp', lvSafe)
+  assert.equal(metaAssignedOverflow.indeterminate, true)
+  assert.equal(metaAssignedOverflow.indeterminateWildcard, '/**')
+
+  const lvNum = new Map([['x', ['0', '1']]])
+  for (const expr of ['$x$((x=2))/$x', '$x$((++x))/$x', '$x$((x+=1))/$x']) {
+    const meta = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, '/tmp', lvNum)
+    assert.ok(
+      meta.values.some(v => v.startsWith('0') && v.endsWith('/1')),
+      `expected cross-value expansion after arithmetic mutation in ${expr}, got ${JSON.stringify(meta.values)}`,
+    )
+  }
+
+  const lvPs = new Map([['a', ['..', '']]])
+  const metaPs = expandShellExprVariantsWithMeta("$a$($a='..')/$a", { home: '/tmp' }, '/tmp', lvPs)
+  assert.ok(
+    metaPs.values.some(v => v.startsWith('$(') && v.endsWith('/..')),
+    `expected cross-value expansion after PowerShell subexpression assignment, got ${JSON.stringify(metaPs.values)}`,
+  )
+
+  // End-to-end host state guard (`guardHostDataFiles`) without private Bot noise.
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  const hostTeam = join(hostEnv.home, 'workspace')
+  for (const [cmd, wd, msgPattern] of [
+    ['if false; then x=..; fi; cat "$x${x:=..}/${x}/../DSH/bot/state.json"', hostEnv.project, HOST_BLOCK_MSG],
+    ['if false; then x=..; fi; cat "$x${x=..}/${x}/../DSH/bot/state.json"', hostEnv.project, HOST_BLOCK_MSG],
+    ['if false; then x=..; fi; cat "$x${y:-${x:=..}}/${x}/../DSH/bot/state.json"', hostEnv.project, HOST_BLOCK_MSG],
+    ['if false; then x=..; fi; cat "$x${y:-${x=..}}/${x}/../DSH/bot/state.json"', hostEnv.project, HOST_BLOCK_MSG],
+    ['if false; then x=safe; fi; cat "${x:=..}/${x}/../DSH/bot/state.json"', hostEnv.project, HOST_BLOCK_MSG],
+    ['if false; then x=safe; fi; cat "$x${x:=..}/${x}/../DSH/bot/state.json"', hostEnv.project, API_BLOCK_MSG],
+    ['if false; then x=..; fi; cat "$x${x:=..}/${x}/bot/state.json"', hostTeam, HOST_BLOCK_MSG],
+  ]) {
+    const res = await hostEnv.run('bash', { command: cmd, workdir: wd })
+    assert.equal(res.ran, false, `expected host guard block: ${cmd}\nactual: ${JSON.stringify(res)}`)
+    assert.match(res.error, msgPattern, `unexpected error for ${cmd}: ${res.error}`)
+  }
+  const hostBenign = await hostEnv.run('bash', {
+    command: 'if false; then x=safe; fi; cat "$x${x:=safe}/${x}/notes.txt"',
+    workdir: hostEnv.project,
+  })
+  assert.deepEqual(hostBenign, { ran: true }, `expected benign mid-word assignment allowed: ${JSON.stringify(hostBenign)}`)
+
+  // End-to-end private Bot guard (`guardFiles`).
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+  for (const cmd of [
+    'if false; then x=..; fi; cat "$x${x:=..}/${x}/../diary/notes.txt"',
+    'if false; then x=..; fi; cat "$x${x=..}/${x}/../diary/notes.txt"',
+    'if false; then x=..; fi; cat "$x${y:-${x:=..}}/${x}/../diary/notes.txt"',
+    'if false; then x=..; fi; cat "$x${y:-${x=..}}/${x}/../diary/notes.txt"',
+    'if false; then x=safe; fi; cat "$x${x:=..}/${x}/../diary/notes.txt"',
+  ]) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    assert.equal(res.ran, false, `expected private Bot guard block: ${cmd}\nactual: ${JSON.stringify(res)}`)
+    assert.match(res.error, /private Bot/, `unexpected error for ${cmd}: ${res.error}`)
+  }
+})
+
+test('maxOutputLen truncation matches textCapUnsafe wildcard widening (#4506 R5 P2)', () => {
+  const longPathPrefix = './'.repeat(2040)
+  // Multi-state branch: overflowing `maxOutputLen` with `.bak` tail must widen to '/**', never '/**/*.bak'.
+  const lvMulti = new Map([['p', ['ok', '../../../DSH/bot/state.json']]])
+  const metaMulti = expandShellExprVariantsWithMeta(`${longPathPrefix}$p.bak`, { home: '/tmp' }, '/tmp', lvMulti)
+  assert.equal(metaMulti.indeterminate, true)
+  assert.equal(metaMulti.indeterminateWildcard, '/**', `expected full wildcard for multi-state maxOutputLen truncation, got ${metaMulti.indeterminateWildcard}`)
+
+  // Single-state fast path: same rule applies when a single choice exceeds `maxOutputLen`.
+  const lvSingle = new Map([['p', ['../../../DSH/bot/state.json']]])
+  const metaSingle = expandShellExprVariantsWithMeta(`${longPathPrefix}$p.bak`, { home: '/tmp' }, '/tmp', lvSingle)
+  assert.equal(metaSingle.indeterminate, true)
+  assert.equal(metaSingle.indeterminateWildcard, '/**', `expected full wildcard for single-state maxOutputLen truncation, got ${metaSingle.indeterminateWildcard}`)
+
+  // Benign non-path overflow where `/report.txt` tail still fits retains narrow wildcard.
+  const longBenignPrefix = 'a'.repeat(4080)
+  const lvBenign = new Map([['p', ['b'.repeat(20), 'c'.repeat(20)]]])
+  const metaBenign = expandShellExprVariantsWithMeta(`${longBenignPrefix}$p/report.txt`, { home: '/tmp' }, '/tmp', lvBenign)
+  assert.equal(metaBenign.indeterminate, true)
+  assert.equal(metaBenign.indeterminateWildcard, '/**/report.txt', `expected narrow wildcard for benign maxOutputLen truncation, got ${metaBenign.indeterminateWildcard}`)
+})
+
+test('Case-insensitive lookup checks 64-var overflow before exact-case direct hit (#4506 R5 P2)', () => {
+  const lv = new Map([['CI', ['safe']]])
+  lv.overflowedVars = new Set(['ci'])
+  lv.overflowedVarsLower = new Map([['ci', 1]])
+
+  // `%CI%` always resolves case-insensitively: overflowed sibling `ci` must fail closed.
+  const metaCmd = expandShellExprVariantsWithMeta('%CI%', { home: '/tmp' }, '/tmp', lv)
+  assert.equal(metaCmd.indeterminate, true, `expected indeterminate for %CI% when ci overflowed, got ${JSON.stringify(metaCmd)}`)
+  assert.equal(metaCmd.indeterminateWildcard, '/**')
+
+  // `$env:CI` is case-insensitive on Windows and case-sensitive on POSIX.
+  const metaPs = expandShellExprVariantsWithMeta('$env:CI', { home: '/tmp' }, '/tmp', lv)
+  if (process.platform === 'win32') {
+    assert.equal(metaPs.indeterminate, true)
+    assert.equal(metaPs.indeterminateWildcard, '/**')
+  } else {
+    assert.equal(metaPs.indeterminate, false)
+    assert.deepEqual(metaPs.values, ['safe'])
+  }
 })
