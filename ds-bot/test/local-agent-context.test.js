@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { format } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { createRuntime } from '../index.js'
 import { LocalAgentAdapter, mergeUsage } from '../src/host/local-agents/adapter.js'
 import { AcpEngine, modelsFromProbe, usageOf } from '../src/host/local-agents/acp.js'
@@ -17,7 +17,7 @@ import { ENGINES } from '../src/host/local-agents/engines.js'
 import { CodexEngine } from '../src/host/local-agents/codex.js'
 import { LoopbackMcp } from '../src/host/local-agents/mcp.js'
 import { install as partsInstall } from '../src/host/parts.js'
-import { runStatsOf } from '../src/client/text.js'
+import { runStatsOf } from '../src/client/bot-figures.js'
 import { fakeContext } from './fake-ctx.js'
 
 const FIXTURE = name => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url))
@@ -62,9 +62,26 @@ test('Codex 0.166, as recorded: the last request is the context, its usage count
 const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
 const system = (id, text) => ({ id, role: 'system', content: [{ type: 'text', text }], source: { kind: 'system-prompt' } })
 
+const trackedCwdDirs = new Set()
+const rmTempDir = (dir) => {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    trackedCwdDirs.delete(dir)
+  } catch {}
+}
+const mkTrackedCwdDir = (prefix = 'dsb-cwd-') => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  trackedCwdDirs.add(dir)
+  return dir
+}
+after(() => {
+  for (const dir of trackedCwdDirs) rmTempDir(dir)
+})
+
 function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engines = [], windows = {}, windowSaves = [] } = {}) {
   const file = FIXTURE(kind === 'acp' ? 'fake-acp.mjs' : 'fake-codex.mjs')
-  return new LocalAgentAdapter({
+  const ownedCwds = []
+  const adapter = new LocalAgentAdapter({
     rt: { warn: () => {} },
     customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [] }],
     findExecutable: path => path,
@@ -85,10 +102,27 @@ function makeAdapter({ kind = 'acp', args = [], records = {}, usage = [], engine
     patchRecord: (sessionId, patch) => { if (records[sessionId]) Object.assign(records[sessionId], patch) },
     recordUsage: entry => usage.push(entry),
     presetFor: () => 'workspace-write',
-    cwdFor: async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-')),
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    cwdFor: async () => {
+      const dir = mkTrackedCwdDir('dsb-cwd-')
+      ownedCwds.push(dir)
+      return dir
+    },
+    probeCwd: () => {
+      const dir = mkTrackedCwdDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: () => [],
   })
+  const origDispose = adapter.dispose.bind(adapter)
+  adapter.dispose = async (...disposeArgs) => {
+    try {
+      return await origDispose(...disposeArgs)
+    } finally {
+      for (const dir of ownedCwds.splice(0)) rmTempDir(dir)
+    }
+  }
+  return adapter
 }
 
 async function turn(adapter, sessionId, messages, provider = 'local-acp-fake') {
@@ -827,7 +861,7 @@ test('ask() finishing on a shared ACP engine does not close it underneath an in-
 
 // The model card's share is what the Session used over the window resolveModel reports:
 // the loop stamps that figure into request/context and the contextPressure view hands it
-// to `text.js`'s runStatsOf. Every local route answered DEFAULT_CONTEXT_WINDOW there, so a
+// to `bot-figures.js`'s runStatsOf. Every local route answered DEFAULT_CONTEXT_WINDOW there, so a
 // CLI that reports 1M -- antigravity-acp-1.5.9.json has 1048576 in every usage_update --
 // read "Context 100%" from 200K up, with 200.0K on hover (#1823).
 test('the window a CLI reports is the one its model card shows', async (t) => {
@@ -1271,6 +1305,7 @@ test('settling, suspending on call/permission, or collecting flushes CLI context
   const liveRecords = {}
   const saveCounts = { s1: 0 }
   const file = FIXTURE('fake-acp.mjs')
+  const ownedCwds = []
   const make = () => new LocalAgentAdapter({
     rt: { warn: () => {} },
     customAgents: () => [{ id: 'fake', name: 'Fake ACP', command: 'x', args: [] }],
@@ -1286,13 +1321,27 @@ test('settling, suspending on call/permission, or collecting flushes CLI context
       if (liveRecords[sessionId]) Object.assign(liveRecords[sessionId], patch)
     },
     presetFor: () => 'workspace-write',
-    cwdFor: async () => mkdtempSync(join(tmpdir(), 'dsb-cwd-')),
-    probeCwd: () => mkdtempSync(join(tmpdir(), 'dsb-probe-')),
+    cwdFor: async () => {
+      const dir = mkTrackedCwdDir('dsb-cwd-')
+      ownedCwds.push(dir)
+      return dir
+    },
+    probeCwd: () => {
+      const dir = mkTrackedCwdDir('dsb-probe-')
+      ownedCwds.push(dir)
+      return dir
+    },
     toolsFor: () => [],
   })
 
   const first = make()
-  t.after(() => first.dispose())
+  t.after(async () => {
+    try {
+      await first.dispose()
+    } finally {
+      for (const dir of ownedCwds.splice(0)) rmTempDir(dir)
+    }
+  })
   const history = [system('sys', 'rules'), user('m1', 'hello grow:10000')]
   const firstOut = await turn(first, 's1', history)
   const usedAfterFirst = first.contextOf('s1').used

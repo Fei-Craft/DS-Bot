@@ -27,9 +27,9 @@ export const BROWSER_ALLOWED = new Set([
   'stage-upload-start', 'stage-upload-chunk', 'stage-upload-finish', 'stage-upload-abort',
   'image', 'markdown-image',
   'file-text', 'file-download', 'stop-chat', 'stop-room-work',
-  'answer-question', 'dismiss-question', 'view-reply', 'dismiss-view', 'dismiss-blocked',
+  'answer-question', 'dismiss-question', 'view-reply', 'dismiss-view', 'dismiss-blocked', 'dismiss-event-alert',
   'approval-answer', 'btw-delete', 'secret-cancel', 'connector-request-cancel',
-  'resume-work', 'cancel-work', 'resume-room-pause',
+  'resume-work', 'cancel-work', 'resume-room-pause', 'come-back-cancel',
   // Bot background tasks and queue controls
   'bot-queue-update', 'bot-steer-queue', 'bot-stop-task',
   // Side questions

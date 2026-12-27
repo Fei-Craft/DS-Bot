@@ -45,6 +45,12 @@ export interface Bot {
   main?: boolean
   private?: boolean
   instructions?: string
+  // What it takes care of by itself, and where it is with that (host/initiative.js).
+  duty?: { text: string; on: boolean }
+  nextLook?: { at?: number; for?: string; held?: boolean }
+  ownToday?: { done: number; tokens: number }
+  // The return it set for something the user asked for.
+  comeBack?: { at: number; for: string }
   sessionId?: string
   parts?: string[]
   tasks?: BotTask[]
