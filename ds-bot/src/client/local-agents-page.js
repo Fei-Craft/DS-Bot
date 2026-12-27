@@ -2,7 +2,7 @@
 // and named accounts, and custom ACP agents the user added. A Bot runs on one of these
 // when the user chooses it: on the Create Bot form, or later under Runs on in the Bot's
 // settings.
-import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgentLogo } from './agent-cards.js'
 import { AccountRow, accountGroups, signedInOf, uniquePaths } from './local-agent-accounts.js'
 import { PlusIcon, TrashIcon } from './icons.js'
@@ -143,7 +143,7 @@ function quotaEligibleRoutesOf(viewData) {
   return routes
 }
 
-export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota = false, onAutoQuotaChange }) {
+export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota: savedAutoQuota = false, onAutoQuotaChange }) {
   const [view, setView] = useState(null)
   const [editing, setEditing] = useState(null) // 'new' | 'profile:new' | custom.id | 'profile:' + route
   const [armedRemove, setArmedRemove] = useState(null) // custom.id | 'profile:' + route | 'logout:' + route
@@ -156,8 +156,14 @@ export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota = fal
   const latestViewRef = useRef(null)
   const latestLoadPromiseRef = useRef(null)
   const droppedRoutesRef = useRef(new Set())
+  // Account reloads can finish after leaving this page or while the opt-out is saving.
+  const [disabling, setDisabling] = useState(false)
+  const autoQuota = savedAutoQuota && !disabling
   const autoQuotaRef = useRef(autoQuota)
-  autoQuotaRef.current = autoQuota
+  useLayoutEffect(() => {
+    autoQuotaRef.current = autoQuota
+    return () => { autoQuotaRef.current = false }
+  }, [autoQuota])
   // run() reports a failure and resolves to whether it worked, so the page's
   // data is taken from the call itself.
   // Only a host that does not know the endpoint falls back to the copy-command sign-in; any
@@ -351,8 +357,13 @@ export function LocalAgentsPage({ run, readOnly = false, Switch, autoQuota = fal
               h(Switch, {
                 label: t('Check quotas automatically'),
                 on: autoQuota,
-                disabled: readOnly,
-                onChange: next => { if (!readOnly) onAutoQuotaChange(next) },
+                disabled: readOnly || disabling,
+                onChange: async next => {
+                  if (readOnly || disabling) return
+                  if (next) return onAutoQuotaChange(true)
+                  setDisabling(true)
+                  try { await onAutoQuotaChange(false) } finally { setDisabling(false) }
+                },
               })))
           : null,
         accountsError ? h('div', { className: 'bt-set-row' },

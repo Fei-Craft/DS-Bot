@@ -99949,7 +99949,7 @@ function quotaEligibleRoutesOf(viewData) {
   }
   return routes;
 }
-function LocalAgentsPage({ run: run2, readOnly = false, Switch: Switch2, autoQuota = false, onAutoQuotaChange }) {
+function LocalAgentsPage({ run: run2, readOnly = false, Switch: Switch2, autoQuota: savedAutoQuota = false, onAutoQuotaChange }) {
   const [view, setView] = (0, import_react96.useState)(null);
   const [editing, setEditing] = (0, import_react96.useState)(null);
   const [armedRemove, setArmedRemove] = (0, import_react96.useState)(null);
@@ -99962,8 +99962,15 @@ function LocalAgentsPage({ run: run2, readOnly = false, Switch: Switch2, autoQuo
   const latestViewRef = (0, import_react96.useRef)(null);
   const latestLoadPromiseRef = (0, import_react96.useRef)(null);
   const droppedRoutesRef = (0, import_react96.useRef)(/* @__PURE__ */ new Set());
+  const [disabling, setDisabling] = (0, import_react96.useState)(false);
+  const autoQuota = savedAutoQuota && !disabling;
   const autoQuotaRef = (0, import_react96.useRef)(autoQuota);
-  autoQuotaRef.current = autoQuota;
+  (0, import_react96.useLayoutEffect)(() => {
+    autoQuotaRef.current = autoQuota;
+    return () => {
+      autoQuotaRef.current = false;
+    };
+  }, [autoQuota]);
   const loadAccounts = () => {
     const mine = ++accountsSeq.current;
     return call("local-agent-accounts").then((next) => {
@@ -100193,9 +100200,16 @@ function LocalAgentsPage({ run: run2, readOnly = false, Switch: Switch2, autoQuo
             (0, import_react96.createElement)(Switch2, {
               label: t("Check quotas automatically"),
               on: autoQuota,
-              disabled: readOnly,
-              onChange: (next) => {
-                if (!readOnly) onAutoQuotaChange(next);
+              disabled: readOnly || disabling,
+              onChange: async (next) => {
+                if (readOnly || disabling) return;
+                if (next) return onAutoQuotaChange(true);
+                setDisabling(true);
+                try {
+                  await onAutoQuotaChange(false);
+                } finally {
+                  setDisabling(false);
+                }
               }
             })
           )
@@ -110841,7 +110855,7 @@ ${normalizedFocusId ?? ""}`;
   const queryFailed = failed.key === queryKey && failed.message !== "";
   const error = failed.key === null || failed.key === queryKey ? failed.message : "";
   const readOnly = Boolean(roster?.readOnly);
-  const autoQuota = roster?.prefs?.localAgentAutoQuota === true;
+  const autoQuota = active && roster?.prefs?.localAgentAutoQuota === true;
   const canEditColors = !readOnly && typeof actions?.setPrefs === "function";
   const showColorEditor = editingColors && canEditColors;
   useEscape(() => setEditingColors(false), showColorEditor, { priority: ESCAPE_PRIORITY.MENU });

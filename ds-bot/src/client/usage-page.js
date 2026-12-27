@@ -630,7 +630,7 @@ export function UsagePage({ roster, actions, focusId, active = true }) {
   const queryFailed = failed.key === queryKey && failed.message !== ''
   const error = (failed.key === null || failed.key === queryKey) ? failed.message : ''
   const readOnly = Boolean(roster?.readOnly)
-  const autoQuota = roster?.prefs?.localAgentAutoQuota === true
+  const autoQuota = active && roster?.prefs?.localAgentAutoQuota === true
   const canEditColors = !readOnly && typeof actions?.setPrefs === 'function'
   const showColorEditor = editingColors && canEditColors
   useEscape(() => setEditingColors(false), showColorEditor, { priority: ESCAPE_PRIORITY.MENU })

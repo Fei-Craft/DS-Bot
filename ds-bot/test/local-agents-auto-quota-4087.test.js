@@ -465,7 +465,8 @@ test('UsageQuotasCard stays manual by default, resumes automatic checks when ena
   }
 })
 
-test('UsagePage passes the localAgentAutoQuota preference through to its quotas card', async () => {
+for (const history of [false, true]) test(`UsagePage only polls quotas while active (history=${history})`, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const code = await loadClientBundle("export { UsagePage } from './src/client/usage-page.js'")
   const mount = async (prefs) => {
     const harness = makeStatefulReact()
@@ -473,9 +474,14 @@ test('UsagePage passes the localAgentAutoQuota preference through to its quotas 
     const requests = []
     const timers = makeTimers()
     const ReactShim = { ...harness.React, startTransition: fn => fn() }
-    const usageView = { now: '2026-12-16 10', scanning: false, rows: [], owners: [], models: [], kinds: [] }
+    const usageView = {
+      now: '2026-12-16 10', scanning: false, rows: [], owners: [], models: [], kinds: [],
+      firstHour: history ? '2026-12-01 00' : null,
+    }
+    const document = new EventTarget()
     const view = localAgentsView([codexAgent])
     runInNewContext(code, {
+      Date, document,
       module: mod,
       exports: mod.exports,
       btoa,
@@ -501,12 +507,12 @@ test('UsagePage passes the localAgentAutoQuota preference through to its quotas 
     })
     const actions = { usage: async () => usageView, openSettings() {}, setPrefs: async () => {} }
     const roster = { byId: {}, roomsById: {}, prefs }
-    const draw = () => harness.render(harness.React.createElement(mod.exports.UsagePage, { roster, actions }))
+    const draw = (active = true) => harness.render(harness.React.createElement(mod.exports.UsagePage, { roster, actions, active }))
     for (let i = 0; i < 5; i += 1) {
       draw()
       await settle()
     }
-    return { harness, requests, timers, tree: draw() }
+    return { harness, requests, timers, draw, document, tree: draw() }
   }
   const off = await mount({})
   try {
@@ -520,7 +526,19 @@ test('UsagePage passes the localAgentAutoQuota preference through to its quotas 
   const on = await mount({ localAgentAutoQuota: true })
   try {
     assert.ok(liveQuotaProbes(on.requests).some(request => request.endpoint === 'local-agent-quota' && request.payload?.route === 'local-codex-cli'), 'UsagePage should probe quotas when the preference is on')
-    assert.equal(on.timers.intervals.size, 1, 'UsagePage should let its quotas card start the automatic timer when the preference is on')
+    assert.equal(on.timers.intervals.size, 1)
+    const before = liveQuotaProbes(on.requests).length
+    on.draw(false)
+    t.mock.timers.tick(120_000)
+    on.document.dispatchEvent(new Event('visibilitychange'))
+    for (const timer of on.timers.intervals.values()) timer.fn()
+    await settle()
+    assert.equal(liveQuotaProbes(on.requests).length, before, 'hidden Usage must not poll or refresh on visibility return')
+    assert.equal(on.timers.intervals.size, 0)
+    on.draw(true)
+    await settle()
+    assert.equal(liveQuotaProbes(on.requests).length, before + 1, 'returning to Usage refreshes the expired quota once')
+    assert.equal(on.timers.intervals.size, 1)
   } finally {
     on.harness.unmount()
   }
@@ -582,8 +600,23 @@ test('set-prefs stores localAgentAutoQuota opt-in, clears it on false or null, a
   assert.equal(Object.hasOwn(await prefs(), 'localAgentAutoQuota'), false, 'an unknown value does not turn the preference on')
 })
 
-test('turning automatic checks off before an account reload returns stops the pending quota refresh', async () => {
-  const code = await loadClientBundle("export { LocalAgentsPage } from './src/client/local-agents-page.js'")
+test('paired devices cannot change automatic quota checks, even in a mixed preference update', async (t) => {
+  const { rt } = startRuntime(t)
+  const remote = patch => rt.channelCall('set-prefs', patch, undefined, true)
+  const prefs = async () => (await rt.channelCall('state', {})).value.prefs
+  assert.equal((await remote({ appearance: { radius: 40 } })).ok, true)
+  for (const value of [true, false, null]) {
+    if (value === false) await rt.channelCall('set-prefs', { localAgentAutoQuota: true })
+    const before = await prefs()
+    const answer = await remote({ localAgentAutoQuota: value, appearance: { radius: 60 } })
+    assert.equal(answer.ok, false, 'the computer owns the quota preference')
+    assert.equal(answer.error.code, 'bot/refused')
+    assert.deepEqual(await prefs(), before, 'refusal leaves the entire update unapplied')
+  }
+})
+
+for (const stop of ['preference', 'switch', 'unmount']) test(`account reload respects quota cancellation via ${stop}`, async () => {
+  const code = await loadClientBundle("export { LocalAgentsPage } from './src/client/local-agents-page.js'; export { Switch } from './src/client/ui/controls.js'")
   const harness = makeStatefulReact()
   const mod = { exports: {} }
   const requests = []
@@ -622,9 +655,13 @@ test('turning automatic checks off before an account reload returns stops the pe
       return ok(null)
     },
   })
+  const savePreference = Promise.withResolvers()
+  const changes = []
   const draw = (autoQuota) => harness.render(harness.React.createElement(mod.exports.LocalAgentsPage, {
     run: promise => promise,
     autoQuota,
+    Switch: mod.exports.Switch,
+    onAutoQuotaChange: next => { changes.push(next); return savePreference.promise },
   }))
   try {
     let tree = draw(true)
@@ -645,16 +682,34 @@ test('turning automatic checks off before an account reload returns stops the pe
     assert.equal(localAgentsCalls, 2, 'saving the profile starts the account reload')
     assert.equal(liveQuotaProbes(requests).length, probesBefore, 'no quota probe starts before the reload returns')
 
-    tree = draw(false)
-    await settle(3)
-    tree = draw(false)
-    assert.equal(liveQuotaProbes(requests).length, probesBefore, 'turning automatic checks off does not probe quotas')
+    if (stop === 'unmount') {
+      harness.unmount()
+    } else if (stop === 'switch') {
+      const toggle = findAll(tree, node => node.props?.role === 'switch' && node.props['aria-label'] === 'Check quotas automatically')[0]
+      toggle.props.onClick()
+      assert.deepEqual(changes, [false])
+      draw(true) // The host still reports the old preference while the save is pending.
+    } else {
+      draw(false)
+      await settle(3)
+      draw(false)
+    }
+    assert.equal(liveQuotaProbes(requests).length, probesBefore, 'stopping does not probe quotas')
 
     releaseReload()
     await settle(10)
-    tree = draw(false)
-    await settle(6)
-    assert.deepEqual(liveQuotaProbes(requests).slice(probesBefore), [], 'the pending account reload must honor the current automatic-checks setting')
+    if (stop !== 'unmount') {
+      draw(stop === 'switch')
+      await settle(6)
+    }
+    assert.deepEqual(liveQuotaProbes(requests).slice(probesBefore), [], 'a cancelled reload must not force a quota probe')
+    if (stop === 'switch') {
+      assert.equal(timers.intervals.size, 0, 'pause polling while saving the opt-out')
+      savePreference.resolve(false) // run() reports a failed save. The saved opt-in still applies.
+      await settle()
+      draw(true)
+      assert.equal(timers.intervals.size, 1, 'resume polling if the save failed')
+    }
   } finally {
     releaseReload()
     harness.unmount()
