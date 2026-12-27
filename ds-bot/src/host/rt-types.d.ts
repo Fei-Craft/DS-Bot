@@ -54,6 +54,8 @@ export interface HostRuntime {
   adoptLiveWork: any
   /** @owner src/host/dsh-adapter.js */
   adoptQueuedDelivery: any
+  /** @owner src/host/groups.js */
+  advanceRoomCursor: any
   /** @owner src/host/agents.js */
   agentById: any
   /** @owner src/host/agents.js */
@@ -146,6 +148,8 @@ export interface HostRuntime {
   attachLong: any
   /** @owner src/host/store.js */
   autoRoomName: any
+  /** @owner src/host/memory.js */
+  auxiliaryShot: any
   /** @owner src/host/avatar-library.js */
   avatarLibraryDelete: any
   /** @owner src/host/avatar-library.js */
@@ -214,6 +218,8 @@ export interface HostRuntime {
   btwPartCards: any
   /** @owner src/host/btw.js */
   btwView: any
+  /** @owner src/host/live-versions.js */
+  bumpLive: any
   /** @owner src/host/store.js */
   bumpOwnershipRevision: any
   /** @owner src/host/store.js */
@@ -1096,6 +1102,8 @@ export interface HostRuntime {
   liveOf: any
   /** @owner src/host/turns.js */
   liveRoomActivityJobTurn: any
+  /** @owner src/host/live-versions.js */
+  liveVersions: any
   /** @owner src/host/store.js */
   load: any
   /** @owner src/host/capabilities.js */
@@ -1683,6 +1691,8 @@ export interface HostRuntime {
   /** @owner src/host/roster.js */
   roomBusy: any
   /** @owner src/host/groups.js */
+  roomCursorSnapshot: any
+  /** @owner src/host/groups.js */
   roomDelegationsView: any
   /** @owner src/host/secrets.js */
   roomFileTextMask: any
@@ -1954,6 +1964,10 @@ export interface HostRuntime {
   subWorkRun: any
   /** @owner src/host/turns.js */
   suppressToolJobs: any
+  /** @owner src/host/phone.js */
+  sweepPhonePairing: any
+  /** @owner src/host/side-app.js */
+  sweepSideAppOpens: any
   /** @owner src/host/parts.js */
   switchJobs: any
   /** @owner src/host/models.js */
@@ -2046,14 +2060,20 @@ export interface HostRuntime {
   updateBot: any
   /** @owner src/host/update.js */
   updateCheck: any
+  /** @owner src/host/update.js */
+  updateRollback: any
   /** @owner src/host/roster.js */
   updateRoom: any
   /** @owner src/host/update.js */
   updateStart: any
   /** @owner src/host/update.js */
+  updateVersions: any
+  /** @owner src/host/update.js */
   updateView: any
   /** @owner src/host/handoffs.js */
   upstreamOf: any
+  /** @owner src/host/memory.js */
+  usableWindowFor: any
   /** @owner src/host/usage.js */
   usageDayRows: any
   /** @owner src/host/usage.js */
