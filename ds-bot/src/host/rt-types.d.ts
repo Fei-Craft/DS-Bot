@@ -54,6 +54,8 @@ export interface HostRuntime {
   adoptLiveWork: any
   /** @owner src/host/dsh-adapter.js */
   adoptQueuedDelivery: any
+  /** @owner src/host/groups.js */
+  advanceRoomCursor: any
   /** @owner src/host/agents.js */
   agentById: any
   /** @owner src/host/agents.js */
@@ -216,6 +218,8 @@ export interface HostRuntime {
   btwPartCards: any
   /** @owner src/host/btw.js */
   btwView: any
+  /** @owner src/host/live-versions.js */
+  bumpLive: any
   /** @owner src/host/store.js */
   bumpOwnershipRevision: any
   /** @owner src/host/store.js */
@@ -1098,6 +1102,8 @@ export interface HostRuntime {
   liveOf: any
   /** @owner src/host/turns.js */
   liveRoomActivityJobTurn: any
+  /** @owner src/host/live-versions.js */
+  liveVersions: any
   /** @owner src/host/store.js */
   load: any
   /** @owner src/host/capabilities.js */
@@ -1685,6 +1691,8 @@ export interface HostRuntime {
   /** @owner src/host/roster.js */
   roomBusy: any
   /** @owner src/host/groups.js */
+  roomCursorSnapshot: any
+  /** @owner src/host/groups.js */
   roomDelegationsView: any
   /** @owner src/host/secrets.js */
   roomFileTextMask: any
@@ -1956,6 +1964,10 @@ export interface HostRuntime {
   subWorkRun: any
   /** @owner src/host/turns.js */
   suppressToolJobs: any
+  /** @owner src/host/phone.js */
+  sweepPhonePairing: any
+  /** @owner src/host/side-app.js */
+  sweepSideAppOpens: any
   /** @owner src/host/parts.js */
   switchJobs: any
   /** @owner src/host/models.js */
