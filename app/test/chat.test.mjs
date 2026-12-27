@@ -402,6 +402,65 @@ test('Composer Send and Stop have enabled-only press feedback without scale unde
   assert.match(appCss, /\.dsb-send:focus-visible,\.dsb-stop:focus-visible,[^{]+\{outline:/)
 })
 
+test('targeted reduced-motion rules in app.css override base indicator animations in cascade order', () => {
+  const findMediaRuleIndex = (css, rulePattern) => {
+    const mediaRe = /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{/g
+    let match
+    while ((match = mediaRe.exec(css)) !== null) {
+      let depth = 1
+      let i = match.index + match[0].length
+      while (i < css.length && depth > 0) {
+        if (css[i] === '{') depth++
+        else if (css[i] === '}') depth--
+        i++
+      }
+      const block = css.slice(match.index, i)
+      const inner = rulePattern.exec(block)
+      if (inner) return match.index + inner.index
+    }
+    return -1
+  }
+  const assertRuleAfter = (css, basePattern, overrideIndex, label) => {
+    const baseMatch = basePattern.exec(css)
+    assert.ok(baseMatch, `${label}: base animation rule must exist`)
+    assert.ok(overrideIndex >= 0, `${label}: reduced-motion override rule must exist`)
+    assert.ok(
+      overrideIndex > baseMatch.index,
+      `${label}: override rule (index ${overrideIndex}) must appear after base rule (index ${baseMatch.index})`,
+    )
+  }
+
+  const appCss = readFileSync(new URL('../ui/src/app.css', import.meta.url), 'utf8')
+  const retryBase = /\.dsb-retry-row\[data-active\]\s+\.dsb-retry-dot\{[^}]*animation:/
+  assertRuleAfter(
+    appCss,
+    retryBase,
+    findMediaRuleIndex(appCss, /\.dsb-retry-row\[data-active\]\s+\.dsb-retry-dot\{animation:\s*none\}/),
+    'app.css .dsb-retry-dot @media',
+  )
+  assertRuleAfter(
+    appCss,
+    retryBase,
+    appCss.search(/body\[data-bt-effects=off\]\s+:is\([^)]*\.dsb-retry-row\[data-active\]\s+\.dsb-retry-dot\)\{animation:\s*none\}/),
+    'app.css .dsb-retry-dot effects=off',
+  )
+  const reducedAppRuleIdx = appCss.search(/body\[data-bt-effects=reduced\]\s+:is\([^)]*\)\{animation:\s*none\}/)
+  const reducedAppRule = reducedAppRuleIdx >= 0 ? appCss.slice(reducedAppRuleIdx, appCss.indexOf('}', reducedAppRuleIdx) + 1) : ''
+  for (const [sel, baseRe] of [
+    ['.dsb-pending-dot', /\.dsb-pending-dot\{[^}]*animation:/],
+    ['.dsb-turn-proc-dot', /\.dsb-turn-proc-dot\{[^}]*animation:/],
+    ['.dsb-send-spin', /\.dsb-send-spin\{[^}]*animation:/],
+    ['.dsb-retry-row[data-active] .dsb-retry-dot', retryBase],
+  ]) {
+    assertRuleAfter(
+      appCss,
+      baseRe,
+      reducedAppRule.includes(sel) ? reducedAppRuleIdx : -1,
+      `app.css ${sel} effects=reduced`,
+    )
+  }
+})
+
 test('clearing an unconfirmed draft and typing the same message starts a new send', async () => {
   const ids = []
   const waitForSend = ({ requestId }) => {
