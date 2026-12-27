@@ -2415,6 +2415,45 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
       ['SUPER_SECRET'],
       JSON.stringify({ outer: JSON.stringify({ url: 'https://x/?token=', api_key: '[hidden]' }) }),
     ],
+    // Base64 `=` secrets inside enclosing quotes must not be rejected by TRAILING_SINGLE_ASSIGNMENT_RE / TRAILING_ASSIGNMENT_TAIL_RE
+    [`"Request failed: ${'token'}="${'YWJjZGVmMTIzNA='}" (status 401)"`, ['YWJjZGVmMTIzNA='], '"Request failed: token="[hidden]" (status 401)"'],
+    [`"Authorization: Bearer ${'token'}="${'YWJjZGVmMTIzNA='}" ok"`, ['YWJjZGVmMTIzNA='], '"Authorization: Bearer [hidden] ok"'],
+    [`"Authorization: Bearer ${'token'}="${'YWJjZGVmMTIzNA=='}" ok"`, ['YWJjZGVmMTIzNA=='], '"Authorization: Bearer [hidden] ok"'],
+    [`"Request failed: ${'password'}="my secret=" (status 401)"`, ['my secret='], '"Request failed: password="[hidden]" (status 401)"'],
+    [`"Request failed: ${'password'}="my secret=" ${'secret'}="${'REAL_SECRET'}"`, ['my secret=', 'REAL_SECRET'], '"Request failed: password="[hidden]" secret="[hidden]"'],
+    // Unspaced `;` after pre-redacted `sk-[hidden]` / `[hidden]` in Bearer/Digest vs spaced `; status=500`
+    [`Authorization: Bearer a="${'sk-'}${'1234567890123456789012345'}";b=REAL_SECRET_999`, ['1234567890', 'REAL_SECRET_999'], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer a="${'ghp_'}${'1234567890abcdef123456'}";b=REAL_SECRET_999`, ['1234567890', 'REAL_SECRET_999'], 'Authorization: Bearer [hidden]'],
+    [`Bearer a="${'sk-'}${'1234567890123456789012345'}";b=REAL_SECRET_999`, ['1234567890', 'REAL_SECRET_999'], 'Bearer [hidden]'],
+    [`Bearer a=${'sk-'}${'1234567890123456789012345'};b=REAL_SECRET_999`, ['1234567890', 'REAL_SECRET_999'], 'Bearer [hidden]'],
+    [`Authorization: Bearer a="${'sk-'}${'1234567890123456789012345'}";b="REAL_SECRET_999";c="MORE_SEC"`, ['1234567890', 'REAL_SECRET_999', 'MORE_SEC'], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Digest a="${'sk-'}${'1234567890123456789012345'}";b=REAL_SECRET_999`, ['1234567890', 'REAL_SECRET_999'], 'Authorization: Digest [hidden]'],
+    ['password: token="[hidden]"; status=500', [], 'password: token="[hidden]"; status=500'],
+    ['Bearer token="[hidden]"; status=500', [], 'Bearer token="[hidden]"; status=500'],
+    ['{"msg": "Bearer a=\\"1\\";", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "Bearer [hidden];", "api_key": "[hidden]"}'],
+    // Unquoted first auth param with space/`%20`-separated continuation + AUTH_CONTINUATION_KEYS in scanAuthParamListEnd
+    [`Bearer ${'token'}=${'sk-'}${'abcdef123456'} sig="MY_SECRET"`, ['abcdef123456', 'MY_SECRET'], 'Bearer [hidden]'],
+    [`Bearer foo=${'sk-'}${'abcdef123456'} mac="MY_SECRET"`, ['abcdef123456', 'MY_SECRET'], 'Bearer [hidden]'],
+    [`https://x/?x=Bearer%20${'token'}=${'sk-'}${'abcdef123456'}%20mac=MY_SECRET&ok=1`, ['abcdef123456', 'MY_SECRET'], 'https://x/?x=Bearer%20[hidden]&ok=1'],
+    ['Bearer token=[hidden] sig=MY_SECRET', ['MY_SECRET'], 'Bearer [hidden]'],
+    ['Bearer token=[hidden] oauth_signature="MY_SECRET"', ['MY_SECRET'], 'Bearer [hidden]'],
+    [`Bearer ${'token'}=${'sk-'}${'abcdef123456'} status=500`, ['abcdef123456'], 'Bearer token=[hidden] status=500'],
+    ['Bearer token=[hidden] status=500', [], 'Bearer token=[hidden] status=500'],
+    ['Bearer token=[hidden] sig=[hidden]', [], 'Bearer token=[hidden] sig=[hidden]'],
+    [`Authorization: Bearer ${'token'}=${'sk-'}${'abcdef123456'} mac=MY_SECRET`, ['abcdef123456', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer token=[hidden] mac=MY_SECRET', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Digest id=[hidden] response=MY_SECRET', ['MY_SECRET'], 'Authorization: Digest [hidden]'],
+    ['Authorization: Digest id=[hidden] oauth_signature=MY_SECRET', ['MY_SECRET'], 'Authorization: Digest [hidden]'],
+    // Enclosing closure precision on opaque symbol-prefixed secrets + Python string prefix apostrophe guard
+    [`"failed ${'token'}="!${'MySecret123'}"x"`, ['MySecret123'], '"failed token="[hidden]"x"'],
+    [`"failed ${'password'}=":${'MySecret123'}"x"`, ['MySecret123'], '"failed password="[hidden]"x"'],
+    [`msg=f's foo ' ${'password'}='!${'MySecret123'}'x'`, ['MySecret123'], "msg=f's foo ' password='[hidden]'x'"],
+    // Multi-param colon-quoted-key Authorization + already-redacted `[hidden]` prose preservation + next-header parity
+    ['Authorization: "realm": "my_realm", "response": "REAL_SECRET_999"', ['my_realm', 'REAL_SECRET_999'], 'Authorization: [hidden]'],
+    ['Authorization: "realm": "my_realm", X-Api-Key: SUPER_SECRET', ['my_realm', 'SUPER_SECRET'], 'Authorization: [hidden], X-Api-Key: [hidden]'],
+    ['Failed to validate token: "[hidden]": expired signature', [], 'Failed to validate token: "[hidden]": expired signature'],
+    ['Cookie: a=1; X-Api-Key: SUPER_SECRET', ['SUPER_SECRET'], 'Cookie: [hidden]; X-Api-Key: [hidden]'],
+    ['Authorization: Digest realm="api", X-Api-Key: SUPER_SECRET', ['SUPER_SECRET'], 'Authorization: Digest [hidden], X-Api-Key: [hidden]'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2442,6 +2481,7 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     n => `Bearer ${'[hidden]'.repeat(n)}x`,
     n => `a=1 ${'Bearer a=\\"x " '.repeat(n)}`,
     n => `${'[hidden] '.repeat(n)}${'token=1 '.repeat(n)}`,
+    n => `Authorization: Bearer ${'a="1";'.repeat(n)}b="SECRET"`,
   ]
   for (const gen of generators) {
     const t500Start = performance.now()

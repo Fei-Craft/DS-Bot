@@ -12133,7 +12133,7 @@ var CREDENTIAL_PATTERNS = [
   [/\bAIza[A-Za-z0-9_-]{20,}/g, "[hidden]"],
   [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}/g, "[hidden]"],
   [/\bwhsec_[A-Za-z0-9]{16,}/g, "[hidden]"],
-  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|%09|\+)+)(?!\[hidden\](?![A-Za-z0-9_~+/=*-]|\.(?![\s]|$)|%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2})|[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]{0,4}[:=][ \t\u00A0]{0,4}(?:(\\{0,3}["'])(?:sk-)?\[hidden\]\3(?=$|[\s,;})[\]]|:(?:\s|$))|(?:sk-)?\[hidden\](?![A-Za-z0-9_~+/=*-]|\.(?![\s]|$)|%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2})))(?:(?:sk-)?\[hidden\](?:%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2}|[A-Za-z0-9_~+/=*-]|\.(?![\s]|$))(?:%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2}|\[hidden\]|[A-Za-z0-9._~+/=*-])*|(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|\[hidden\](?=[A-Za-z0-9_~+/=*-]|\.(?![\s]|$)|%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2})|[A-Za-z0-9._~+/=*-]){4,})/gi, (match, scheme, sep, _q, offset, full) => startsWithNextHeader(full.slice(offset + scheme.length + sep.length, offset + scheme.length + sep.length + 48)) ? match : `${scheme}${sep}[hidden]`]
+  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|%09|\+)+)(?!\[hidden\](?![A-Za-z0-9_~+/=*-]|\.(?![\s]|$)|%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2})|[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]{0,4}[:=][ \t\u00A0]{0,4}(?:(\\{0,3}["'])(?:sk-)?\[hidden\]\3(?=$|[\s,})[\]]|[:;](?:\s|$))|(?:sk-)?\[hidden\](?![A-Za-z0-9_~+/=*-]|\.(?![\s]|$)|%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2})))(?:(?:sk-)?\[hidden\](?:%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2}|[A-Za-z0-9_~+/=*-]|\.(?![\s]|$))(?:%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2}|\[hidden\]|[A-Za-z0-9._~+/=*-])*|(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|\[hidden\](?=[A-Za-z0-9_~+/=*-]|\.(?![\s]|$)|%(?!20|0[9AaDd]|2[36Cc]|3[Bb])[0-9A-Fa-f]{2})|[A-Za-z0-9._~+/=*-]){4,})/gi, (match, scheme, sep, _q, offset, full) => startsWithNextHeader(full.slice(offset + scheme.length + sep.length, offset + scheme.length + sep.length + 48)) ? match : `${scheme}${sep}[hidden]`]
 ];
 var SHARED_SENSITIVE_KEYS = /* @__PURE__ */ new Set([
   "token",
@@ -13028,7 +13028,7 @@ function scanAuthParamListEnd(text, start, tracker) {
     while (text[next] === " " || text[next] === "	") next += 1;
     let nextEnd = -1;
     let isComma = false;
-    if (text[next] === ",") {
+    if (text[next] === "," || next === cursor && text[next] === ";" && next + 1 < text.length && !/[\s"'`<>{}),\]]/.test(text[next + 1])) {
       isComma = true;
       next += 1;
       while (text[next] === " " || text[next] === "	") next += 1;
@@ -13039,7 +13039,7 @@ function scanAuthParamListEnd(text, start, tracker) {
       const km = AUTH_PARAM_KEY_RE.exec(text.slice(next, next + 64));
       if (km !== null) {
         const isQuotedVal = readQuoteDelimiter(text, next + km[0].length) !== "";
-        if (isQuotedVal || isSensitiveCredentialKey(km[1], "query") && !OUTER_META_KEYS.has(km[1].toLowerCase())) {
+        if (isQuotedVal || (isSensitiveCredentialKey(km[1], "query") || AUTH_CONTINUATION_KEYS.has(km[1].toLowerCase())) && !OUTER_META_KEYS.has(km[1].toLowerCase())) {
           nextEnd = scanSingleAuthParam(text, next, tracker);
         }
       }
@@ -13074,13 +13074,16 @@ function scanKeyValueEnd(text, valueStart, openQuote, normalizedKey) {
   const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, isCookie);
   return { valueEnd, closeEnd: valueEnd, quoted: false };
 }
-var PYTHON_STR_PREFIX_RE = /(?:^|[^A-Za-z0-9_])(?:[rbuf]|rb|br|rf|fr)$/i;
+var PYTHON_STR_PREFIX_RE = /(?:^|[^A-Za-z0-9_])([rbuf]|rb|br|rf|fr)$/i;
 var ENGLISH_CONTRACTION_RE = /^(?:t|s|re|ve|ll|d|m)(?![A-Za-z0-9_])/i;
 function isLikelyApostrophe(text, quotePos, bs, insideSingleQuote) {
   if (bs !== 0 || insideSingleQuote) return false;
   const beforePos = quotePos - 1;
   if (beforePos < 0 || !/[A-Za-z0-9_]/.test(text[beforePos])) return false;
-  if (PYTHON_STR_PREFIX_RE.test(text.slice(Math.max(0, beforePos - 2), beforePos + 1))) {
+  const pyMatch = PYTHON_STR_PREFIX_RE.exec(text.slice(Math.max(0, beforePos - 2), beforePos + 1));
+  if (pyMatch !== null) {
+    const charBeforePrefix = beforePos - pyMatch[1].length;
+    if (charBeforePrefix >= 0 && /[=:([,{ \t]/.test(text[charBeforePrefix])) return false;
     return text[quotePos + 1] !== void 0 && ENGLISH_CONTRACTION_RE.test(text.slice(quotePos + 1, quotePos + 4));
   }
   return true;
@@ -13190,11 +13193,11 @@ function isUnclosedEnclosingRejection(text, innerStart) {
   return innerStart >= text.length || /^[\s,;:})[\]]/.test(text[innerStart]) || GLUED_ASSIGNMENT_START_RE.test(text.slice(innerStart, innerStart + 48));
 }
 function isEnclosingQuoteClosure(text, inner, closeEnd, openQuote) {
-  if (!/^[\s,;:})[\].!?]/.test(inner)) return false;
-  return closeEnd < text.length && !/[\s,;:})[\].!?]/.test(text[closeEnd]) && !(openQuote.length > 1 && !openQuote.startsWith("%") && (text[closeEnd] === '"' || text[closeEnd] === "'"));
+  if (!(/^[,;})\]]/.test(inner) || /^[\s:.[!?]/.test(inner) && /\s/.test(inner))) return false;
+  return closeEnd < text.length && !/[\s,;:})[\].!?&#/]/.test(text[closeEnd]) && !(openQuote.length > 1 && !openQuote.startsWith("%") && (text[closeEnd] === '"' || text[closeEnd] === "'"));
 }
 function isSafeNestedRedactedBoundary(text, pos) {
-  return pos >= text.length || /[\s,;})[\]]/.test(text[pos]) || text[pos] === ":" && (pos + 1 >= text.length || /\s/.test(text[pos + 1]));
+  return pos >= text.length || /[\s,})[\]]/.test(text[pos]) || (text[pos] === ":" || text[pos] === ";") && (pos + 1 >= text.length || /\s/.test(text[pos + 1]));
 }
 function scanQuotedEndMemoized(text, innerStart, openQuote, tracker, queryDelim) {
   const cacheKey = `${openQuote}:${queryDelim ?? ""}`;
@@ -13251,19 +13254,21 @@ function classifyBridgingQuotedGap(text, innerStart, valueEnd, closeEnd, openQuo
       const tail = text.slice(Math.max(innerStart, tEnd - 64), tEnd);
       const tailMatch = TRAILING_ASSIGNMENT_TAIL_RE.exec(tail);
       if (tailMatch !== null) {
-        if (hasSubsequentQuotedClose(text, closeEnd, openQuote, tracker, queryDelim)) {
-          return enclosing || /^[\s,;:})[\]]/.test(inner) ? "reject" : "unclosed";
-        }
-        if (!enclosing && isSensitiveCredentialKey(tailMatch[1], "keyValue") && isHorizontalSpace(afterClose)) {
-          let afterSp = closeEnd;
-          while (isHorizontalSpace(text[afterSp])) afterSp += 1;
-          if (afterSp < text.length && !/[,;})[\]]/.test(text[afterSp]) && !GLUED_ASSIGNMENT_START_RE.test(text.slice(afterSp, afterSp + 48))) {
-            return "unclosed";
+        if (!(enclosing && !/^[\s,;:})[\]]/.test(inner) && isHorizontalSpace(afterClose))) {
+          if (hasSubsequentQuotedClose(text, closeEnd, openQuote, tracker, queryDelim)) {
+            return enclosing || /^[\s,;:})[\]]/.test(inner) ? "reject" : "unclosed";
+          }
+          if (!enclosing && isSensitiveCredentialKey(tailMatch[1], "keyValue") && isHorizontalSpace(afterClose)) {
+            let afterSp = closeEnd;
+            while (isHorizontalSpace(text[afterSp])) afterSp += 1;
+            if (afterSp < text.length && !/[,;})[\]]/.test(text[afterSp]) && !GLUED_ASSIGNMENT_START_RE.test(text.slice(afterSp, afterSp + 48))) {
+              return "unclosed";
+            }
           }
         }
-      } else if (tEnd - innerStart <= 64) {
+      } else if (tEnd - innerStart <= 64 && !isHorizontalSpace(afterClose)) {
         const singleMatch = TRAILING_SINGLE_ASSIGNMENT_RE.exec(tail);
-        if (singleMatch !== null && (enclosing || isSensitiveCredentialKey(singleMatch[1], "keyValue")) && hasSubsequentQuotedClose(text, closeEnd, openQuote, tracker, queryDelim)) {
+        if (singleMatch !== null && (isSensitiveCredentialKey(singleMatch[1], "keyValue") || enclosing && singleMatch[1].length <= 16 && /^[a-z][a-z0-9_.-]*$/.test(singleMatch[1])) && hasSubsequentQuotedClose(text, closeEnd, openQuote, tracker, queryDelim)) {
           return "reject";
         }
       }
@@ -13378,7 +13383,8 @@ function scanNestedQuotedAssignmentEnd(text, start, tracker, queryDelim) {
     if (gap === "unclosed") return scanUnclosedTail(text.length);
     let end = quotedEnd.closeEnd;
     const extHex = text[end] === "%" ? hexPairAt(text, end + 1) : void 0;
-    if (end < text.length && !/[\s,;})[\]"'\\]/.test(text[end]) && !(text[end] === ":" && (end + 1 >= text.length || /\s/.test(text[end + 1]))) && !(extHex === "2c" || extHex === "20" || extHex === "09" || extHex === "26" || extHex === "23") && !(queryDelim !== void 0 && (text[end] === "&" || text[end] === "#" || text[end] === "+" || text[end] === "%")) && !GLUED_ASSIGNMENT_START_RE.test(text.slice(end, end + 48))) {
+    const semiAssignMatch = text[end] === ";" ? GLUED_ASSIGNMENT_START_RE.exec(text.slice(end + 1, end + 49)) : null;
+    if (end < text.length && !/[\s,})[\]"'\\]/.test(text[end]) && !((text[end] === ":" || text[end] === ";") && (end + 1 >= text.length || /[\s"'`<>{}),\]]/.test(text[end + 1]))) && !(semiAssignMatch !== null && readQuoteDelimiter(text, end + 1 + semiAssignMatch[0].length) !== "") && !(extHex === "2c" || extHex === "20" || extHex === "09" || extHex === "26" || extHex === "23") && !(queryDelim !== void 0 && (text[end] === "&" || text[end] === "#" || text[end] === "+" || text[end] === "%")) && !GLUED_ASSIGNMENT_START_RE.test(text.slice(end, end + 48))) {
       let extEnd = queryDelim !== void 0 ? scanQueryAuthParamValueEnd(text, end, queryDelim === "encoded") : scanUnquotedKeyValueEnd(text, end, false);
       if (hasOtherEnclosingFrames && extEnd > end) {
         const encStop = findEnclosingFrameClose(text, end, extEnd, tracker.stack, quoteChar, bsLen, tracker);
@@ -13447,6 +13453,13 @@ function hasRawQueryContextBefore(text, index) {
   }
   return false;
 }
+function isAllowedSpaceAuthParam(key, quotedVal, isAuthHeaderPrefix) {
+  const lower = key.toLowerCase();
+  if (isSensitiveCredentialKey(key, "query") || AUTH_CONTINUATION_KEYS.has(lower)) {
+    return quotedVal || !OUTER_META_KEYS.has(lower);
+  }
+  return quotedVal && (isAuthHeaderPrefix || !OUTER_META_KEYS.has(lower));
+}
 function redactBearerNestedAssignments(text) {
   if (!BEARER_QUICK_RE.test(text)) return text;
   BEARER_PREFIX_RE.lastIndex = 0;
@@ -13485,10 +13498,24 @@ function redactBearerNestedAssignments(text) {
         if (encStop !== -1) uEnd = encStop;
       }
       if (uEnd <= firstValPos) continue;
+      const hasUnredactedSemi = text.slice(firstValPos, uEnd).includes(";") && !(ALREADY_REDACTED_NESTED_RE.test(text.slice(valueStart, uEnd)) && isSafeNestedRedactedBoundary(text, uEnd));
       const afterFirst = skipBearerSpaces(text, uEnd, allowQuerySpaces);
-      if (text[afterFirst] !== "," && !(text[afterFirst] === "%" && hexPairAt(text, afterFirst + 1) === "2c")) continue;
+      if (!hasUnredactedSemi && text[afterFirst] !== "," && !(text[afterFirst] === "%" && hexPairAt(text, afterFirst + 1) === "2c")) {
+        let sepQuerySpaces = allowQuerySpaces;
+        let nextCand = afterFirst;
+        if (!allowQuerySpaces && text[afterFirst] === "%" && (hexPairAt(text, afterFirst + 1) === "20" || hexPairAt(text, afterFirst + 1) === "09")) {
+          sepQuerySpaces = true;
+          nextCand = skipBearerSpaces(text, afterFirst, true);
+        }
+        if (nextCand <= uEnd) continue;
+        const nextKey = (sepQuerySpaces ? BEARER_KEY_PEEK_ENCODED_RE : BEARER_KEY_PEEK_RE).exec(text.slice(nextCand, nextCand + 64));
+        if (nextKey === null) continue;
+        const nextValPos = skipBearerSpaces(text, nextCand + nextKey[0].length, sepQuerySpaces);
+        const nextValQuoted = readQuoteDelimiter(text, nextValPos) !== "" || sepQuerySpaces && text[nextValPos] === "%" && (hexPairAt(text, nextValPos + 1) === "22" || hexPairAt(text, nextValPos + 1) === "27");
+        if (!isAllowedSpaceAuthParam(nextKey[1], nextValQuoted, isAuthHeaderPrefix)) continue;
+      }
       end = uEnd;
-      firstWasUnquoted = true;
+      firstWasUnquoted = !hasUnredactedSemi;
     }
     let scanEnd = end;
     let sawUnredacted = !(ALREADY_REDACTED_NESTED_RE.test(text.slice(valueStart, end)) && isSafeNestedRedactedBoundary(text, end));
@@ -13499,7 +13526,7 @@ function redactBearerNestedAssignments(text) {
       let afterComma = -1;
       let isComma = false;
       let paramQuerySpaces = allowQuerySpaces;
-      if (text[commaPos] === ",") {
+      if (text[commaPos] === "," || commaPos === scanEnd && text[commaPos] === ";" && commaPos + 1 < text.length && !/[\s"'`<>{}),\]]/.test(text[commaPos + 1])) {
         isComma = true;
         afterComma = commaPos + 1;
       } else if (text[commaPos] === "%" && hexPairAt(text, commaPos + 1) === "2c") {
@@ -13531,7 +13558,7 @@ function redactBearerNestedAssignments(text) {
       if (isComma) {
         if (!isAuthHeaderPrefix && keyPeek !== null && OUTER_META_KEYS.has(keyPeek[1].toLowerCase()) && !peekValQuoted) break;
       } else {
-        if (keyPeek === null || !isSensitiveCredentialKey(keyPeek[1], "query") && !AUTH_CONTINUATION_KEYS.has(keyPeek[1].toLowerCase()) || OUTER_META_KEYS.has(keyPeek[1].toLowerCase()) && !peekValQuoted) break;
+        if (keyPeek === null || !isAllowedSpaceAuthParam(keyPeek[1], peekValQuoted, isAuthHeaderPrefix)) break;
       }
       const paramQueryDelim = paramQuerySpaces ? "encoded" : queryDelim;
       let nextEnd = scanNestedQuotedAssignmentEnd(text, nextStart, getTracker(), paramQueryDelim);
@@ -13685,23 +13712,18 @@ function redactKeyValueCredentials(text, keySpans) {
           KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart;
           continue;
         }
-      } else if (!match[0].includes("=")) {
+      } else if (!match[0].includes("=") && quotedRaw !== "[hidden]" && quotedRaw !== "sk-[hidden]") {
         let sepPos = scanned.closeEnd;
         while (isHorizontalSpace(text[sepPos])) sepPos += 1;
         if (text[sepPos] === ":" || text[sepPos] === "=") {
           let rhsPos = sepPos + 1;
           while (isHorizontalSpace(text[rhsPos])) rhsPos += 1;
           const rhsQuote = readQuoteDelimiter(text, rhsPos);
+          let rhsEnd = -1;
           if (rhsQuote !== "") {
-            const rhsEnd = scanGuardedQuotedPayloadEnd(text, rhsPos, rhsQuote, getTracker(), -1);
-            if (rhsEnd > rhsPos) {
-              out += text.slice(copied, valueStart - openQuote.length) + "[hidden]";
-              copied = rhsEnd;
-              KEY_VALUE_CANDIDATE_RE.lastIndex = rhsEnd;
-              continue;
-            }
+            rhsEnd = scanGuardedQuotedPayloadEnd(text, rhsPos, rhsQuote, getTracker(), -1);
           } else if (rhsPos < text.length && !KEY_VALUE_BREAK.test(text[rhsPos]) && !/[({[\]};,.]/.test(text[rhsPos]) && !startsWithNextHeader(text.slice(rhsPos, rhsPos + 48))) {
-            let rhsEnd = scanUnquotedKeyValueEnd(text, rhsPos, isCookie);
+            rhsEnd = scanUnquotedKeyValueEnd(text, rhsPos, isCookie);
             if (hasQuotes) rhsEnd = Math.max(rhsEnd, scanNestedQuotedAssignmentEnd(text, rhsPos, getTracker()));
             if (rhsEnd > rhsPos) {
               const rhsFirstWord = text.slice(rhsPos, rhsEnd);
@@ -13717,11 +13739,29 @@ function redactKeyValueCredentials(text, keySpans) {
                   if (secondEnd > afterRhs) rhsEnd = secondEnd;
                 }
               }
-              out += text.slice(copied, valueStart - openQuote.length) + "[hidden]";
-              copied = rhsEnd;
-              KEY_VALUE_CANDIDATE_RE.lastIndex = rhsEnd;
-              continue;
             }
+          }
+          if (rhsEnd > rhsPos) {
+            if (isAuthHeader) {
+              while (rhsEnd < text.length) {
+                let next = rhsEnd;
+                while (isHorizontalSpace(text[next])) next += 1;
+                if (text[next] !== ",") break;
+                next += 1;
+                while (isHorizontalSpace(text[next])) next += 1;
+                if (next >= text.length || startsWithNextHeader(text.slice(next, next + 48))) break;
+                const nextEnd = Math.max(
+                  scanSingleAuthParam(text, next, getTracker()),
+                  hasQuotes ? scanNestedQuotedAssignmentEnd(text, next, getTracker()) : -1
+                );
+                if (nextEnd <= next) break;
+                rhsEnd = nextEnd;
+              }
+            }
+            out += text.slice(copied, valueStart - openQuote.length) + "[hidden]";
+            copied = rhsEnd;
+            KEY_VALUE_CANDIDATE_RE.lastIndex = rhsEnd;
+            continue;
           }
         }
       }
