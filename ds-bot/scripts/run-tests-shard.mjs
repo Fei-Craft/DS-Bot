@@ -649,7 +649,12 @@ function main(argv) {
   console.error(
     `run-tests-shard: shard ${String(opts.index)}/${String(opts.total)} — running ${String(selected.length)}/${String(allTests.length)} test files (concurrency=${String(opts.concurrency)}, timeout=${String(opts.timeoutMs)}ms, retries=${String(opts.retries)})`,
   )
-  if (selected.length === 0) return
+  if (selected.length === 0) {
+    console.error(
+      `run-tests-shard: warning: shard ${String(opts.index)}/${String(opts.total)} selected 0 test files; nothing to run`,
+    )
+    return
+  }
 
   const allowlist = readForceExitAllowlist()
   const { clean, allowlisted } = splitByForceExitAllowlist(selected, allowlist, { strict: opts.strict })

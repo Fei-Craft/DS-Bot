@@ -59,19 +59,18 @@ const NODE_VALUE_FLAGS = new Set([
 export { ALLOWLIST_PATH, readForceExitAllowlist, splitByForceExitAllowlist }
 
 export function normalizeTestPath(file, root = PLUGIN_ROOT) {
-  const abs = resolve(root, file)
+  const abs = resolve(root, file.split('\\').join('/'))
   const rel = relative(root, abs)
   if (isAbsolute(rel) || rel.startsWith('..')) return abs
   return rel.split('\\').join('/')
 }
 
 export function discoverTestsInDir(relDir = 'test', root = PLUGIN_ROOT) {
-  const normalizedDir = relDir.split('\\').join('/').replace(/^\/+|\/+$/gu, '')
-  const absDir = join(root, normalizedDir)
+  const absDir = resolve(root, relDir.split('\\').join('/'))
   const entries = readdirSync(absDir, { withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith('.test.js'))
     .map(entry => ({
-      file: `${normalizedDir}/${entry.name}`,
+      file: normalizeTestPath(join(absDir, entry.name), root),
       size: statSync(join(absDir, entry.name)).size,
     }))
   entries.sort((a, b) => compareAscii(a.file, b.file))
@@ -171,6 +170,7 @@ export function parseCliArgs(argv) {
   }
 
   if (!dir) throw new Error('Missing --dir value')
+  dir = normalizeTestPath(dir) || '.'
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
     throw new Error(`Invalid timeout: ${String(timeoutMs)}`)
   }
@@ -199,6 +199,12 @@ function main(argv) {
 
   let selected
   if (opts.explicitFiles.length > 0) {
+    if (opts.shard) {
+      console.error(
+        `ds-bot/scripts/run-tests.mjs: --shard/--test-shard (${String(opts.shard.index)}/${String(opts.shard.total)}) cannot be combined with explicit test files`,
+      )
+      process.exit(2)
+    }
     selected = expandExplicitFiles(opts.explicitFiles, PLUGIN_ROOT)
   } else {
     const discovered = discoverTestsInDir(opts.dir)
@@ -220,7 +226,13 @@ function main(argv) {
     return
   }
 
-  if (selected.length === 0) return
+  if (selected.length === 0) {
+    const detail = opts.shard
+      ? `shard ${String(opts.shard.index)}/${String(opts.shard.total)} selected 0 test files`
+      : 'selected 0 test files'
+    console.error(`ds-bot/scripts/run-tests.mjs: warning: ${detail}; nothing to run`)
+    return
+  }
 
   const exitCode = runScopedTestBatches({
     clean,

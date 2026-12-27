@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   ALLOWLIST_PATH,
+  discoverTestsInDir,
   expandExplicitFiles,
   normalizeTestPath,
   parseCliArgs,
@@ -266,6 +267,59 @@ test('ds-bot test runner splits allowlisted files and supports --no-force-exit s
   assert.equal(resolveRunBudgetMs({}, DEFAULT_UNSHARDED_BUDGET_MS), DEFAULT_UNSHARDED_BUDGET_MS)
   assert.equal(resolveRunBudgetMs({}, DEFAULT_SHARD_BUDGET_MS), DEFAULT_SHARD_BUDGET_MS)
   assert.equal(resolveRunBudgetMs({ TEST_RUN_BUDGET_MS: '45000' }, DEFAULT_SHARD_BUDGET_MS), 45_000)
+
+  // Non-canonical --dir forms (e.g. ./test, ./test/browser/, test\\browser) must normalize to
+  // canonical POSIX paths so allowlist entries match reliably.
+  assert.equal(parseCliArgs(['--dir', './test']).dir, 'test')
+  assert.equal(parseCliArgs(['--dir=./test/browser/']).dir, 'test/browser')
+  assert.equal(parseCliArgs(['--dir', 'test\\browser']).dir, 'test/browser')
+  assert.equal(parseCliArgs(['--dir', '.']).dir, '.')
+
+  const discoveredFromDotSlash = discoverTestsInDir('./test', PLUGIN_ROOT).map(entry => entry.file)
+  assert.ok(discoveredFromDotSlash.includes('test/session-pool.test.js'))
+  assert.ok(!discoveredFromDotSlash.some(file => file.startsWith('./')))
+  const splitFromDotSlash = splitByForceExitAllowlist(discoveredFromDotSlash, allowlist)
+  assert.deepEqual(splitFromDotSlash.allowlisted, ['test/session-pool.test.js'])
+  assert.ok(!splitFromDotSlash.clean.includes('test/session-pool.test.js'))
+
+  const { NODE_TEST_CONTEXT: _ignoredCtx, ...cleanEnv } = process.env
+  const listRes = spawnSync(process.execPath, [RUNNER_SCRIPT, '--dir', './test', '--list'], {
+    cwd: PLUGIN_ROOT,
+    env: cleanEnv,
+    encoding: 'utf8',
+    timeout: 15_000,
+  })
+  assert.equal(listRes.status, 0, `expected --dir ./test --list to succeed: ${listRes.stderr}`)
+  assert.ok(
+    listRes.stdout.split(/\r?\n/u).includes('force-exit test/session-pool.test.js'),
+    'expected --dir ./test --list to classify test/session-pool.test.js as force-exit',
+  )
+
+  const shardWithExplicitRes = spawnSync(
+    process.execPath,
+    [RUNNER_SCRIPT, '--test-shard=1/2', 'test/force-exit-allowlist.test.js'],
+    {
+      cwd: PLUGIN_ROOT,
+      env: cleanEnv,
+      encoding: 'utf8',
+      timeout: 15_000,
+    },
+  )
+  assert.equal(shardWithExplicitRes.status, 2)
+  assert.match(shardWithExplicitRes.stderr, /cannot be combined with explicit test files/u)
+
+  const emptyShardRes = spawnSync(
+    process.execPath,
+    [RUNNER_SCRIPT, '--dir', 'test/browser', '--shard', '99/100'],
+    {
+      cwd: PLUGIN_ROOT,
+      env: cleanEnv,
+      encoding: 'utf8',
+      timeout: 15_000,
+    },
+  )
+  assert.equal(emptyShardRes.status, 0)
+  assert.match(emptyShardRes.stderr, /warning: shard 99\/100 selected 0 test files; nothing to run/u)
 })
 
 test('non-allowlisted ds-bot test runs without --test-force-exit so open handles keep the process alive', (t) => {
