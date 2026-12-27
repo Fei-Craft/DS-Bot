@@ -84,7 +84,7 @@ body:not([data-bt-layout=flat]) .bt-group-msg>.bt-changes-row{margin:4px 0 0 30p
 .bt-changes-add{color:var(--bt-green);font-variant-numeric:tabular-nums;font-size:12px}
 .bt-changes-del{color:var(--bt-danger);font-variant-numeric:tabular-nums;font-size:12px}
 .bt-changes-files{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;min-width:0;color:var(--bt-ink-2)}
-.bt-changes-file{font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11.5px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:min(320px,100%)}
+.bt-changes-file{font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:min(320px,100%)}
 .bt-changes-file-btn{display:inline-flex;align-items:baseline;min-width:0;padding:2px 8px;margin:0;border:0;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease,box-shadow .12s ease}
 .bt-changes-file-btn:hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-accent)}
 .bt-changes-file-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}

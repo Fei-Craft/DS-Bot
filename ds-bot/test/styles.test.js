@@ -259,6 +259,8 @@ test('on touch, the message toolbar sits below the message and is shorter', () =
   assert.doesNotMatch(touch, /\.bt-tool\{width:44px;height:44px\}/)
   // The open pill is 36px plus a 4px gap; reserve it so the next message's text stays clear.
   assert.match(touch, /\.bt-msg:has\(>\.bt-msg-line>\.bt-tools\[data-open\]\)\{margin-bottom:40px\}/)
+  // The empty assistant hover strip is only useful with hover, so touch hides it.
+  assert.match(touch, /\.bt-astack>\.bt-utime:empty\{display:none\}/)
 })
 
 test('an active message toolbar stacks above the next message', () => {
@@ -393,7 +395,7 @@ test('hidden Usage pane suppresses ghost scrollbar and Settings separates Level-
   assert.match(offRule, /opacity:0/)
   assert.match(offRule, /overflow:hidden/)
   assert.match(css, /\.bt-part-head\{[^}]*font-size:16px[^}]*font-weight:650[^}]*color:var\(--bt-ink\)/)
-  assert.match(css, /\.bt-set-section>h3,\.bt-la-sec-head>h3\{[^}]*font-size:12\.5px[^}]*font-weight:500[^}]*color:var\(--bt-ink-2\)/)
+  assert.match(css, /\.bt-set-section>h3,\.bt-la-sec-head>h3\{[^}]*font-size:13px[^}]*font-weight:500[^}]*color:var\(--bt-ink-2\)/)
 })
 
 test('sidebar top stays a single clean row with New section moved to CommandPalette', () => {

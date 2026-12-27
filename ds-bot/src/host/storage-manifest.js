@@ -96,6 +96,22 @@ export const STORAGE_MANIFEST = Object.freeze([
     privacyShared: true,
     bareKnownHostDir: true,
   }),
+  entry({
+    name: 'script-stores',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/bot-code-mode.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: true,
+    recovery: 'Per-Bot and per-group-member Code Mode store()/load() data (bot-<id>.json, group-<room>-<bot>.json) written via temp+rename; a missing or corrupt file starts empty, and files whose Bot or group was deleted are removed after load and on save.',
+    rebuildable: false,
+    hideFromBots: true,
+    moveWithData: true,
+    privacyClass: 'home-generic',
+    privacyTier: 'host',
+    privacyShared: true,
+    bareKnownHostDir: true,
+  }),
 
   // --- SQLite databases (transactional runtime vs mutable rebuildable index/aggregate) ---
   entry({
@@ -674,6 +690,20 @@ export const STORAGE_MANIFEST = Object.freeze([
     writeDiscipline: 'dir-entries',
     writeLeaseRequired: false,
     recovery: 'Per-Bot browser download directories isolated per private Bot; recreated on demand.',
+    rebuildable: false,
+    hideFromBots: false,
+    moveWithData: true,
+    privacyTier: 'bot-region',
+  }),
+
+  entry({
+    name: 'script-logs',
+    scope: 'bot-home',
+    kind: 'dir',
+    owner: 'src/host/code-mode/output.js',
+    writeDiscipline: 'dir-entries',
+    writeLeaseRequired: false,
+    recovery: 'Full output of Code Mode scripts (<Session id>/<call id>.log), capped per Session. A Bot reads its own; the Session id in the path keeps those of a private Bot from the others.',
     rebuildable: false,
     hideFromBots: false,
     moveWithData: true,
