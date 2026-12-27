@@ -6349,8 +6349,8 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.deepEqual(dmInbox.removed, ['web-dm-1', 'web-dm-unknown'], 'non-blocking web DM pre-step failure is captured by turns.js and removed')
 
-    // 2. Room relay session: blocking / adapter errors and all IM/API prompts stay in inbox;
-    //    non-blocking web pre-step failures are removed so findAdmittedForSend never falsely confirms them.
+    // 2. Room relay session: ALL returned user prompts (blocking, adapter, and non-blocking,
+    //    web + IM + API) stay in agent.inbox so DSH 0.3 returned claims are never lost.
     emit('agent/inbox/claimed', {
       agent: roomAgent,
       message: { id: 'room-u-auth', content: [{ type: 'text', text: 'hello room' }], source: { kind: 'user', rpcId: 'room-rpc-1' } },
@@ -6378,7 +6378,8 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     }
     emit('session/event', roomAgent.session, { type: 'turn/end', data: { turn: 3, reason: { kind: 'error', error: preStepErr } } })
     await new Promise(resolve => setTimeout(resolve, 10))
-    assert.deepEqual(roomInbox.removed, ['room-u-web-err'], 'non-blocking room pre-step failure removes only web room prompt, preserving IM/API')
+    assert.deepEqual(roomInbox.removed, [], 'non-blocking room pre-step failure preserves web, IM, and API room claims in inbox')
+    assert.equal(roomInbox.present.has('room-u-web-err'), true)
     assert.equal(roomInbox.present.has('room-im-err'), true)
     assert.equal(roomInbox.present.has('room-api-err'), true)
 

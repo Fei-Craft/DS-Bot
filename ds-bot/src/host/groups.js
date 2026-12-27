@@ -4890,7 +4890,7 @@ export function install(rt) {
 
   Object.assign(rt, {
     dropGroupLines, groupRows, groupRowsView: rowsView, groupRelayReplies, groupSearch, projectRoomLine,
-    findRoomLedgerRpc, roomLedgerGen, pruneCommittedRoomInbox,
+    findRoomLedgerRpc, roomLedgerGen, pruneCommittedRoomInbox, wakeReturnedRoomClaim,
     isRoomIdentityCancelled: (roomOrSid, identity) => {
       const resolvedId = typeof roomOrSid === 'string'
         ? (rt.roomOf(roomOrSid)?.id ?? rt.pastOwners?.get?.(roomOrSid)?.roomId ?? roomOrSid)
@@ -12874,6 +12874,44 @@ export function install(rt) {
     if (tail !== undefined && typeof roomAgent.send === 'function' && roomAgent.inbox?.remove?.(tail.id) === true) {
       roomAgent.send(tail, target, true)
     }
+  }
+
+  // Explicitly wakes an idle room relay session that still holds an uncancelled
+  // user message returned to `agent.inbox` by DSH 0.3 after a pre-step error.
+  // Committed ledger rows and durable cancel tombstones are pruned first so
+  // deliberately cancelled messages are never revived.
+  async function wakeReturnedRoomClaim(sessionId, requestId) {
+    if (typeof sessionId !== 'string' || sessionId === '' || typeof requestId !== 'string' || requestId === '') {
+      return { woke: false }
+    }
+    if (disposed || rt.readOnly?.() !== undefined) return { woke: false }
+    const room = rt.roomOf(sessionId)
+    if (room === undefined || isStoppingRoom(room.id)) return { woke: false }
+    if (isRoomIdentityCancelPersisted(room, { rpcId: requestId, inboxId: requestId })) {
+      return { woke: false, cancelled: true }
+    }
+    if (findRoomLedgerHandover(room.id, { rpcId: requestId, inboxId: requestId }).persisted === true) {
+      return { woke: false, committed: true }
+    }
+    const roomAgent = ctx.get?.('agents')?.get?.(sessionId) ?? await rt.resolveAgent?.(sessionId)
+    if (roomAgent === undefined || disposed || rt.readOnly?.() !== undefined || isStoppingRoom(room.id)) {
+      return { woke: false }
+    }
+    pruneCommittedRoomInbox(room, roomAgent)
+    if (findRoomLedgerHandover(room.id, { rpcId: requestId, inboxId: requestId }).persisted === true) {
+      return { woke: false, committed: true }
+    }
+    if (isRoomIdentityCancelPersisted(room, { rpcId: requestId, inboxId: requestId })) {
+      return { woke: false, cancelled: true }
+    }
+    const matches = msg => msg?.id === requestId || msg?.source?.rpcId === requestId
+    const present = (roomAgent.inbox?.nextTurn ?? []).some(matches) || (roomAgent.inbox?.nextStep ?? []).some(matches)
+    if (!present) return { woke: false }
+    if (roomAgent.status === 'idle') {
+      wakePendingRoomAgentInbox(room, roomAgent)
+      return { woke: true }
+    }
+    return { woke: roomAgent.status === 'running' }
   }
 
   async function stopRoomWork(roomId) {

@@ -92,24 +92,37 @@ export function messagingRoutes(rt, ch) {
               requestId: callerRequestId,
               callerSupplied: true,
             })
-            if (admittedBefore?.admitted === true) {
-              const confirmed = await ch.confirmSendForHttp(
-                {
-                  sessionId: admittedBefore.sessionId,
-                  requestId: admittedBefore.requestId ?? callerRequestId,
-                  durable: admittedBefore.durable === true,
-                  userMessage: admittedBefore.userMessage === true,
-                },
-                callerRequestId,
-                body.sessionId,
-                signal,
-                { remote },
-              )
-              if (ch.isConfirmedDurableNow(confirmed)) {
-                ch.notifySendConfirmed(confirmed, callerRequestId)
-                return true
+            if (admittedBefore?.admitted === true || typeof admittedBefore?.returnedErrorSessionId === 'string') {
+              let delivered = {
+                sessionId: admittedBefore.sessionId ?? admittedBefore.returnedErrorSessionId,
+                requestId: admittedBefore.requestId ?? callerRequestId,
+                durable: admittedBefore.admitted === true && admittedBefore.durable === true,
+                userMessage: admittedBefore.admitted === true && admittedBefore.userMessage === true,
               }
-              throw ch.unconfirmedSendFailureError(confirmed, callerRequestId)
+              if (admittedBefore.admitted !== true && typeof admittedBefore.returnedErrorSessionId === 'string') {
+                const woken = await rt.wakeReturnedRoomClaim?.(admittedBefore.returnedErrorSessionId, callerRequestId)
+                if (woken?.committed === true) {
+                  delivered = { ...delivered, durable: true, userMessage: true }
+                } else if (woken?.woke === true) {
+                  delivered = { ...delivered, durable: false, userMessage: false, wokeReturnedRoomClaim: true }
+                } else {
+                  delivered = undefined
+                }
+              }
+              if (delivered !== undefined) {
+                const confirmed = await ch.confirmSendForHttp(
+                  delivered,
+                  callerRequestId,
+                  body.sessionId,
+                  signal,
+                  { remote },
+                )
+                if (ch.isConfirmedDurableNow(confirmed)) {
+                  ch.notifySendConfirmed(confirmed, callerRequestId)
+                  return true
+                }
+                throw ch.unconfirmedSendFailureError(confirmed, callerRequestId)
+              }
             }
           }
           throw missingImage

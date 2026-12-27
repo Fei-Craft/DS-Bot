@@ -404,9 +404,14 @@ export function install(rt) {
     const userMessages = new Set()
     const completedClaims = new Set()
     const abortedStoppedClaims = new Set()
-    if (!Array.isArray(events)) return { admitted, userMessages, completedClaims, abortedStoppedClaims }
+    const activeReturnedErrorClaims = new Set()
+    if (!Array.isArray(events)) {
+      return { admitted, userMessages, completedClaims, abortedStoppedClaims, returnedErrorClaims: activeReturnedErrorClaims }
+    }
     const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
     const turnClaimed = []
+    const returnedInTurn = []
+    const returnedErrorClaims = new Set()
     const recoverableAborted = []
     const dropFrom = (list, id) => {
       if (id === undefined) return
@@ -414,12 +419,16 @@ export function install(rt) {
         if (list[i].inboxId === id || list[i].rpcId === id) list.splice(i, 1)
       }
     }
+    const hasInList = (list, inboxId, rpcId) => list.some(entry => (
+      (inboxId !== undefined && entry.inboxId === inboxId)
+      || (rpcId !== undefined && entry.rpcId === rpcId)
+    ))
     for (const ev of events) {
       if (ev?.type === 'turn/end') {
         if (includeCompletedRoomClaims && ev.data?.reason?.kind === 'completed') {
           for (const { inboxId, rpcId } of turnClaimed) {
-            if (inboxId !== undefined) { admitted.add(inboxId); completedClaims.add(inboxId); dropFrom(recoverableAborted, inboxId) }
-            if (rpcId !== undefined) { admitted.add(rpcId); completedClaims.add(rpcId); dropFrom(recoverableAborted, rpcId) }
+            if (inboxId !== undefined) { admitted.add(inboxId); completedClaims.add(inboxId); dropFrom(recoverableAborted, inboxId); returnedErrorClaims.delete(inboxId) }
+            if (rpcId !== undefined) { admitted.add(rpcId); completedClaims.add(rpcId); dropFrom(recoverableAborted, rpcId); returnedErrorClaims.delete(rpcId) }
           }
         } else if (includeCompletedRoomClaims && isStoppedAbortTurnEnd(ev)) {
           for (const { inboxId, rpcId } of turnClaimed) {
@@ -429,8 +438,18 @@ export function install(rt) {
             dropFrom(recoverableAborted, rpcId)
             recoverableAborted.push({ inboxId, rpcId })
           }
+        } else if (includeCompletedRoomClaims && ev.data?.reason?.kind === 'error') {
+          // DSH 0.3 returns unopened claims to `agent.inbox` right before `turn/end: error`.
+          // Track them as needing a wake instead of reporting an idle failed turn as admitted.
+          for (const { inboxId, rpcId } of returnedInTurn) {
+            if (typeof isRoomClaimCancelled === 'function' && isRoomClaimCancelled({ inboxId, rpcId }) === true) continue
+            if ((inboxId !== undefined && userMessages.has(inboxId)) || (rpcId !== undefined && userMessages.has(rpcId))) continue
+            if (inboxId !== undefined) returnedErrorClaims.add(inboxId)
+            if (rpcId !== undefined) returnedErrorClaims.add(rpcId)
+          }
         }
         turnClaimed.length = 0
+        returnedInTurn.length = 0
         continue
       }
       if (ev?.type === 'user/message') {
@@ -440,6 +459,8 @@ export function install(rt) {
             userMessages.add(id)
             dropFrom(recoverableAborted, id)
             dropFrom(turnClaimed, id)
+            dropFrom(returnedInTurn, id)
+            returnedErrorClaims.delete(id)
           }
         }
       } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
@@ -453,94 +474,27 @@ export function install(rt) {
             const removed = inbox.splice(start, removedCount, ...inserted)
             for (const msg of inserted) {
               if (msg?.source?.kind !== 'user') continue
-              // Re-inserting into inbox consumes any earlier `ds-bot/stopped` abort evidence;
-              // durability from this point on depends strictly on what happens to the restored item.
-              dropFrom(recoverableAborted, msg?.id)
-              dropFrom(recoverableAborted, msg?.source?.rpcId)
+              const inboxId = msg?.id !== undefined ? msg.id : undefined
+              const rpcId = msg?.source?.rpcId !== undefined ? msg.source.rpcId : undefined
+              // Re-inserting into inbox consumes any earlier `ds-bot/stopped` abort evidence
+              // and clears prior returned-error status (e.g. explicit wake / re-queue).
+              dropFrom(recoverableAborted, inboxId)
+              dropFrom(recoverableAborted, rpcId)
+              if (inboxId !== undefined) returnedErrorClaims.delete(inboxId)
+              if (rpcId !== undefined) returnedErrorClaims.delete(rpcId)
+              if (includeCompletedRoomClaims && hasInList(turnClaimed, inboxId, rpcId)) {
+                returnedInTurn.push({ inboxId, rpcId })
+              }
             }
-            if (includeCompletedRoomClaims && inserted.length === 0 && ev.data.outcome !== 'canceled') {
+            if (inserted.length === 0) {
               for (const msg of removed) {
                 if (msg?.source?.kind !== 'user') continue
                 const inboxId = msg?.id !== undefined ? msg.id : undefined
                 const rpcId = msg?.source?.rpcId !== undefined ? msg.source.rpcId : undefined
-                if (inboxId !== undefined || rpcId !== undefined) turnClaimed.push({ inboxId, rpcId })
-              }
-            }
-          }
-        }
-      }
-    }
-    for (const list of [pending['next-turn'], pending['next-step']]) {
-      for (const msg of list) {
-        if (msg?.id !== undefined) { admitted.add(msg.id); dropFrom(recoverableAborted, msg.id) }
-        if (msg?.source?.rpcId !== undefined) { admitted.add(msg.source.rpcId); dropFrom(recoverableAborted, msg.source.rpcId) }
-      }
-    }
-    for (const { inboxId, rpcId } of recoverableAborted) {
-      if ((inboxId !== undefined && userMessages.has(inboxId)) || (rpcId !== undefined && userMessages.has(rpcId))) continue
-      if (inboxId !== undefined) { admitted.add(inboxId); abortedStoppedClaims.add(inboxId) }
-      if (rpcId !== undefined) { admitted.add(rpcId); abortedStoppedClaims.add(rpcId) }
-    }
-    return { admitted, userMessages, completedClaims, abortedStoppedClaims }
-  }
-
-  const collectAdmittedIdsFromEvents = (events, claimed, { includeCompletedRoomClaims = false, isRoomClaimCancelled } = {}) => {
-    if (claimed === undefined) return classifyAdmittedEvidence(events, { includeCompletedRoomClaims, isRoomClaimCancelled }).admitted
-    const found = new Set()
-    if (!Array.isArray(events)) return found
-    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
-    const turnClaimed = []
-    const recoverableAborted = []
-    const dropFrom = (list, id) => {
-      if (id === undefined) return
-      for (let i = list.length - 1; i >= 0; i -= 1) {
-        if (list[i].inboxId === id || list[i].rpcId === id) list.splice(i, 1)
-      }
-    }
-    for (const ev of events) {
-      if (ev?.type === 'turn/end') {
-        if (includeCompletedRoomClaims && ev.data?.reason?.kind === 'completed') {
-          for (const { inboxId, rpcId } of turnClaimed) {
-            if (inboxId !== undefined) { found.add(inboxId); dropFrom(recoverableAborted, inboxId) }
-            if (rpcId !== undefined) { found.add(rpcId); dropFrom(recoverableAborted, rpcId) }
-          }
-        } else if (includeCompletedRoomClaims && isStoppedAbortTurnEnd(ev)) {
-          for (const { inboxId, rpcId } of turnClaimed) {
-            if (typeof isRoomClaimCancelled === 'function' && isRoomClaimCancelled({ inboxId, rpcId }) === true) continue
-            dropFrom(recoverableAborted, inboxId)
-            dropFrom(recoverableAborted, rpcId)
-            recoverableAborted.push({ inboxId, rpcId })
-          }
-        }
-        turnClaimed.length = 0
-        claimed.clear()
-      }
-      if (ev?.type === 'user/message') {
-        if (ev.data?.id !== undefined) { found.add(ev.data.id); dropFrom(turnClaimed, ev.data.id); dropFrom(recoverableAborted, ev.data.id) }
-        if (ev.data?.message?.id !== undefined) { found.add(ev.data.message.id); dropFrom(turnClaimed, ev.data.message.id); dropFrom(recoverableAborted, ev.data.message.id) }
-        if (ev.data?.source?.rpcId !== undefined) { found.add(ev.data.source.rpcId); dropFrom(turnClaimed, ev.data.source.rpcId); dropFrom(recoverableAborted, ev.data.source.rpcId) }
-      } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
-        const inbox = pending[ev.data.target]
-        if (inbox !== undefined) {
-          const start = ev.data.start
-          const removedCount = ev.data.removedCount ?? 0
-          const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
-          if (Number.isSafeInteger(start) && start >= 0 && start <= inbox.length
-            && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= inbox.length) {
-            const removed = inbox.splice(start, removedCount, ...inserted)
-            for (const msg of inserted) {
-              if (msg?.source?.kind !== 'user') continue
-              dropFrom(recoverableAborted, msg?.id)
-              dropFrom(recoverableAborted, msg?.source?.rpcId)
-            }
-            if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
-              for (const msg of removed) {
-                claimed.add(msg?.id)
-                claimed.add(msg?.source?.rpcId)
-                if (includeCompletedRoomClaims && msg?.source?.kind === 'user') {
-                  const inboxId = msg?.id !== undefined ? msg.id : undefined
-                  const rpcId = msg?.source?.rpcId !== undefined ? msg.source.rpcId : undefined
-                  if (inboxId !== undefined || rpcId !== undefined) turnClaimed.push({ inboxId, rpcId })
+                if (inboxId !== undefined) returnedErrorClaims.delete(inboxId)
+                if (rpcId !== undefined) returnedErrorClaims.delete(rpcId)
+                if (includeCompletedRoomClaims && ev.data.outcome !== 'canceled' && (inboxId !== undefined || rpcId !== undefined)) {
+                  turnClaimed.push({ inboxId, rpcId })
                 }
               }
             }
@@ -550,13 +504,66 @@ export function install(rt) {
     }
     for (const list of [pending['next-turn'], pending['next-step']]) {
       for (const msg of list) {
-        if (msg?.id !== undefined) { found.add(msg.id); dropFrom(recoverableAborted, msg.id) }
-        if (msg?.source?.rpcId !== undefined) { found.add(msg.source.rpcId); dropFrom(recoverableAborted, msg.source.rpcId) }
+        const inboxId = msg?.id
+        const rpcId = msg?.source?.rpcId
+        if (typeof isRoomClaimCancelled === 'function' && isRoomClaimCancelled({ inboxId, rpcId }) === true) {
+          dropFrom(recoverableAborted, inboxId)
+          dropFrom(recoverableAborted, rpcId)
+          continue
+        }
+        const isReturnedError = (inboxId !== undefined && returnedErrorClaims.has(inboxId))
+          || (rpcId !== undefined && returnedErrorClaims.has(rpcId))
+        if (isReturnedError) {
+          dropFrom(recoverableAborted, inboxId)
+          dropFrom(recoverableAborted, rpcId)
+          if (inboxId !== undefined && !userMessages.has(inboxId)) activeReturnedErrorClaims.add(inboxId)
+          if (rpcId !== undefined && !userMessages.has(rpcId)) activeReturnedErrorClaims.add(rpcId)
+          continue
+        }
+        if (inboxId !== undefined) { admitted.add(inboxId); dropFrom(recoverableAborted, inboxId) }
+        if (rpcId !== undefined) { admitted.add(rpcId); dropFrom(recoverableAborted, rpcId) }
       }
     }
     for (const { inboxId, rpcId } of recoverableAborted) {
-      if (inboxId !== undefined) found.add(inboxId)
-      if (rpcId !== undefined) found.add(rpcId)
+      if ((inboxId !== undefined && userMessages.has(inboxId)) || (rpcId !== undefined && userMessages.has(rpcId))) continue
+      if (inboxId !== undefined) { admitted.add(inboxId); abortedStoppedClaims.add(inboxId) }
+      if (rpcId !== undefined) { admitted.add(rpcId); abortedStoppedClaims.add(rpcId) }
+    }
+    return { admitted, userMessages, completedClaims, abortedStoppedClaims, returnedErrorClaims: activeReturnedErrorClaims }
+  }
+
+  const collectAdmittedIdsFromEvents = (events, claimed, { includeCompletedRoomClaims = false, isRoomClaimCancelled } = {}) => {
+    if (claimed === undefined) return classifyAdmittedEvidence(events, { includeCompletedRoomClaims, isRoomClaimCancelled }).admitted
+    const classified = classifyAdmittedEvidence(events, { includeCompletedRoomClaims, isRoomClaimCancelled })
+    const found = new Set(classified.admitted)
+    if (!Array.isArray(events)) return found
+    const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
+    for (const ev of events) {
+      if (ev?.type === 'turn/end') {
+        claimed.clear()
+      }
+      if (ev?.type === 'user/message') {
+        if (ev.data?.id !== undefined) claimed.delete(ev.data.id)
+        if (ev.data?.message?.id !== undefined) claimed.delete(ev.data.message.id)
+        if (ev.data?.source?.rpcId !== undefined) claimed.delete(ev.data.source.rpcId)
+      } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
+        const inbox = pending[ev.data.target]
+        if (inbox !== undefined) {
+          const start = ev.data.start
+          const removedCount = ev.data.removedCount ?? 0
+          const inserted = Array.isArray(ev.data.inserted) ? ev.data.inserted : []
+          if (Number.isSafeInteger(start) && start >= 0 && start <= inbox.length
+            && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= inbox.length) {
+            const removed = inbox.splice(start, removedCount, ...inserted)
+            if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
+              for (const msg of removed) {
+                claimed.add(msg?.id)
+                claimed.add(msg?.source?.rpcId)
+              }
+            }
+          }
+        }
+      }
     }
     return found
   }
@@ -608,22 +615,45 @@ export function install(rt) {
   )
 
   const liveAgentAdmission = (agent, requestId) => {
-    if (requestId === undefined || agent === undefined) return { admitted: false, abortedStoppedOnly: false }
-    for (const list of [agent.inbox?.nextStep ?? [], agent.inbox?.nextTurn ?? []]) {
-      if (list.some(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)) {
-        return { admitted: true, abortedStoppedOnly: false }
-      }
+    if (requestId === undefined || agent === undefined) {
+      return { admitted: false, abortedStoppedOnly: false, returnedErrorOnly: false }
     }
+    const cancelCheck = roomClaimCancelChecker(agent.id)
     const classified = classifyAdmittedEvidence(agent.session?.snapshotEvents?.(), {
       includeCompletedRoomClaims: canTrustCompletedRoomClaims(agent.id),
-      isRoomClaimCancelled: roomClaimCancelChecker(agent.id),
+      isRoomClaimCancelled: cancelCheck,
     })
-    if (!classified.admitted.has(requestId)) return { admitted: false, abortedStoppedOnly: false }
+    let matchedInboxMsg
+    for (const list of [agent.inbox?.nextStep ?? [], agent.inbox?.nextTurn ?? []]) {
+      const found = list.find(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)
+      if (found !== undefined) {
+        matchedInboxMsg = found
+        break
+      }
+    }
+    if (matchedInboxMsg !== undefined) {
+      if (classified.userMessages.has(requestId)) {
+        return { admitted: true, abortedStoppedOnly: false, returnedErrorOnly: false }
+      }
+      if (typeof cancelCheck === 'function'
+        && cancelCheck({ inboxId: matchedInboxMsg.id, rpcId: matchedInboxMsg.source?.rpcId }) === true) {
+        return { admitted: false, abortedStoppedOnly: false, returnedErrorOnly: false }
+      }
+      if (classified.returnedErrorClaims.has(requestId) && agent.status !== 'running') {
+        return { admitted: false, abortedStoppedOnly: false, returnedErrorOnly: true }
+      }
+      return { admitted: true, abortedStoppedOnly: false, returnedErrorOnly: false }
+    }
+    if (!classified.admitted.has(requestId)) {
+      const returnedErrorOnly = classified.returnedErrorClaims.has(requestId) && agent.status !== 'running'
+      return { admitted: false, abortedStoppedOnly: false, returnedErrorOnly }
+    }
     return {
       admitted: true,
       abortedStoppedOnly: classified.abortedStoppedClaims.has(requestId)
         && !classified.userMessages.has(requestId)
         && !classified.completedClaims.has(requestId),
+      returnedErrorOnly: false,
     }
   }
 
@@ -664,6 +694,9 @@ export function install(rt) {
         if (classified.completedClaims.has(requestId) || classified.abortedStoppedClaims.has(requestId)) {
           return 'inbox'
         }
+        if (classified.returnedErrorClaims.has(requestId)) {
+          return 'returned-error'
+        }
       }
       // Pending-in-inbox outranks the claim: both are reconstructed from the
       // same splice history, so an id still pending is the durable shape.
@@ -681,7 +714,14 @@ export function install(rt) {
         }
       }
       for (const list of [pending['next-turn'], pending['next-step']]) {
-        if (list.some(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)) return 'inbox'
+        const matched = list.find(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)
+        if (matched !== undefined) {
+          if (typeof isRoomClaimCancelled === 'function'
+            && isRoomClaimCancelled({ inboxId: matched.id, rpcId: matched.source?.rpcId }) === true) {
+            return undefined
+          }
+          return 'inbox'
+        }
       }
       if (admitted.has(requestId)) return 'inbox'
       if (claimed.has(requestId)) return 'claimed'
@@ -689,10 +729,19 @@ export function install(rt) {
     }
     const agent = ctx.get?.('agents')?.get?.(sid)
     if (agent !== undefined) {
-      for (const list of [agent.inbox?.nextStep ?? [], agent.inbox?.nextTurn ?? []]) {
-        if (list.some(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)) return 'inbox'
-      }
       const kind = inspectEvents(agent.session?.snapshotEvents?.())
+      if (kind === 'userMessage') return 'userMessage'
+      if (kind === 'returned-error') return agent.status === 'running' ? 'inbox' : undefined
+      for (const list of [agent.inbox?.nextStep ?? [], agent.inbox?.nextTurn ?? []]) {
+        const matched = list.find(msg => msg?.id === requestId || msg?.source?.rpcId === requestId)
+        if (matched !== undefined) {
+          if (typeof isRoomClaimCancelled === 'function'
+            && isRoomClaimCancelled({ inboxId: matched.id, rpcId: matched.source?.rpcId }) === true) {
+            return undefined
+          }
+          return 'inbox'
+        }
+      }
       // A claim is evidence only while its turn is actually consuming: a turn
       // that died mid-claim — crash or cancel before the user/message write —
       // leaves the claimed marker on the event tail forever, and trusting it
@@ -703,7 +752,7 @@ export function install(rt) {
     const session = ctx.sessions?.get?.(sid)
     if (session !== undefined) {
       const kind = inspectEvents(session.snapshotEvents?.())
-      return kind === 'claimed' ? undefined : kind
+      return kind === 'claimed' || kind === 'returned-error' ? undefined : kind
     }
     return undefined
   }
@@ -1203,7 +1252,7 @@ export function install(rt) {
   // proves nothing until its step logs it (a crash in between loses it), so the
   // check waits for that step and its flush up to `claimWaitMs` in total. `trace`
   // receives why a check failed; it never carries message content.
-  const confirmSessionFlushed = async (sessionId, requestId, { claimWaitMs = SEND_CONFIRM_CLAIM_WAIT_MS, signal, trace } = {}) => {
+  const confirmSessionFlushed = async (sessionId, requestId, { claimWaitMs = SEND_CONFIRM_CLAIM_WAIT_MS, signal, trace, requireDelivery = false } = {}) => {
     const startedAt = Date.now()
     const boundedWaitMs = Number.isFinite(claimWaitMs) ? Math.min(Math.max(0, claimWaitMs), MAX_TIMER_MS) : 0
     const claimDeadline = startedAt + boundedWaitMs
@@ -1260,7 +1309,7 @@ export function install(rt) {
       ),
     )
     const roomClaimInfoIn = (events) => {
-      if (!canTrustCompletedRoomClaims(sessionId)) return { completed: false, abortedStopped: false }
+      if (!canTrustCompletedRoomClaims(sessionId)) return { completed: false, abortedStopped: false, returnedError: false }
       const classified = classifyAdmittedEvidence(events, {
         includeCompletedRoomClaims: true,
         isRoomClaimCancelled: roomClaimCancelChecker(sessionId),
@@ -1268,6 +1317,7 @@ export function install(rt) {
       return {
         completed: classified.completedClaims.has(requestId),
         abortedStopped: classified.abortedStoppedClaims.has(requestId),
+        returnedError: classified.returnedErrorClaims.has(requestId),
       }
     }
     const hasUserMessageNow = () => hasUserMessageIn(session.snapshotEvents?.() ?? [])
@@ -1279,19 +1329,94 @@ export function install(rt) {
     // through to replacement confirmation instead of trusting this part.
     const supersededWithInboxOnlyEvidence = () => !hasUserMessageNow() && isSupersededPart(sessionId)
     const stopReason = () => (hostStopped() ? 'disposed' : signal?.aborted === true ? 'aborted' : undefined)
+    if (requireDelivery === true) {
+      try {
+        if (hasPersistedRoomLedger()) return true
+        const waitForWokenDelivery = () => {
+          const waitMs = claimDeadline - Date.now()
+          if (waitMs <= 0 || typeof ctx.on !== 'function') return Promise.resolve(hasUserMessageNow() || hasPersistedRoomLedger())
+          return new Promise((resolve) => {
+            let settled = false
+            let timer
+            const offs = []
+            const finish = (ok) => {
+              if (settled) return
+              settled = true
+              activeAdmissionWaiters.delete(onHostDispose)
+              clearTimeout(timer)
+              signal?.removeEventListener?.('abort', onAbort)
+              for (const off of offs.splice(0)) {
+                try { off?.() } catch {}
+              }
+              resolve(ok)
+            }
+            const onHostDispose = () => finish(false)
+            const onAbort = () => finish(false)
+            const check = (turnEnded = false) => {
+              if (hasPersistedRoomLedger() || hasUserMessageNow()) return finish(true)
+              if (hostStopped()) return finish(false)
+              const evs = session.snapshotEvents?.() ?? []
+              const roomInfo = roomClaimInfoIn(evs)
+              if (roomInfo.returnedError && (turnEnded || agent?.status !== 'running')) return finish(false)
+              const pending = pendingStateOf(evs, requestId).pending
+              if (!pending && !isClaimedInTurn(agent, requestId) && (turnEnded || agent?.status !== 'running')) return finish(false)
+            }
+            try {
+              offs.push(ctx.on('session/event', (evSession, ev) => {
+                if (evSession?.id !== sessionId) return
+                if (ev?.type === 'user/message' || ev?.type === 'agent/inbox/spliced') check()
+                else if (ev?.type === 'turn/end') {
+                  check(true)
+                  if (!settled) queueMicrotask(() => check(true))
+                }
+              }))
+              offs.push(ctx.on('agent/disposed', (ev) => {
+                const disposedAgent = ev?.agent ?? ev
+                if ((disposedAgent?.id ?? disposedAgent?.session?.id) === sessionId) finish(hasUserMessageNow() || hasPersistedRoomLedger())
+              }))
+            } catch {
+              finish(hasUserMessageNow() || hasPersistedRoomLedger())
+              return
+            }
+            activeAdmissionWaiters.add(onHostDispose)
+            signal?.addEventListener?.('abort', onAbort, { once: true })
+            timer = setTimeout(() => finish(hasUserMessageNow() || hasPersistedRoomLedger()), Math.min(waitMs, MAX_TIMER_MS))
+            check()
+          })
+        }
+        const landed = await waitForWokenDelivery()
+        if (hasPersistedRoomLedger()) return true
+        if (!landed || !hasUserMessageNow()) {
+          const waitedMs = Date.now() - startedAt
+          if (stopReason() !== undefined) return unproven(stopReason(), { waitedMs })
+          return unproven('claim-ended', { waitedMs })
+        }
+        if (!await flushOnce()) return hasPersistedRoomLedger()
+        noteSessionRpcDurability(sessionId, requestId, { durable: true, userMessage: true })
+        noteLogicalAdmittedRpc(sessionId, requestId, { durable: true, userMessage: true })
+        return true
+      } catch (error) {
+        return hasPersistedRoomLedger() ? true : threw(error)
+      }
+    }
     try {
       for (let pass = 0; pass < 4; pass += 1) {
         if (hasPersistedRoomLedger()) return true
         if (stopReason() !== undefined) return unproven(stopReason(), { waitedMs: Date.now() - startedAt })
         let before = session.snapshotEvents?.() ?? []
         let hadUserMessageBeforeFlush = hasUserMessageIn(before)
-        const roomClaimBeforeFlush = hadUserMessageBeforeFlush ? { completed: false, abortedStopped: false } : roomClaimInfoIn(before)
+        const roomClaimBeforeFlush = hadUserMessageBeforeFlush
+          ? { completed: false, abortedStopped: false, returnedError: false }
+          : roomClaimInfoIn(before)
         const hadCompletedRoomClaimBeforeFlush = roomClaimBeforeFlush.completed
         const hadAbortedStoppedRoomClaimBeforeFlush = !hadCompletedRoomClaimBeforeFlush && roomClaimBeforeFlush.abortedStopped
+        const idleReturnedRoomErrorBeforeFlush = roomClaimBeforeFlush.returnedError && agent?.status !== 'running'
         const hadPendingBeforeFlush = !hadUserMessageBeforeFlush && !hadCompletedRoomClaimBeforeFlush && !hadAbortedStoppedRoomClaimBeforeFlush
+          && !idleReturnedRoomErrorBeforeFlush
           && pendingStateOf(before, requestId).pending
         if (!hadUserMessageBeforeFlush && !hadCompletedRoomClaimBeforeFlush && !hadAbortedStoppedRoomClaimBeforeFlush && !hadPendingBeforeFlush) {
           if (hasPersistedRoomLedger()) return true
+          if (idleReturnedRoomErrorBeforeFlush) return unproven('claim-ended', { waitedMs: Date.now() - startedAt })
           if (agent === undefined || !isClaimedInTurn(agent, requestId)) return unproven('no-evidence')
           // The step that claimed it logs it only after every pre-step hook ran:
           // compaction, or a part switch deciding to move on, can take far longer
@@ -1305,7 +1430,11 @@ export function install(rt) {
             const waitedMs = Date.now() - startedAt
             if (stopReason() !== undefined) return unproven(stopReason(), { waitedMs })
             // A part switch parks what the step claimed back in this inbox; the
-            // next pass proves that entry like any other pending one.
+            // next pass proves that entry like any other pending one (excluding
+            // an idle room claim returned by DSH 0.3 after a pre-step error).
+            if (roomClaimInfoIn(before).returnedError && agent?.status !== 'running') {
+              return unproven('claim-ended', { waitedMs })
+            }
             if (pendingStateOf(before, requestId).pending) continue
             if (isClaimedInTurn(agent, requestId)) return unproven('claim-timeout', { waitedMs })
             return unproven('claim-ended', { waitedMs })
@@ -1345,6 +1474,9 @@ export function install(rt) {
           return true
         }
         if (after.length < beforeLen) continue
+        if (roomClaimInfoIn(after).returnedError && agent?.status !== 'running') {
+          return unproven('claim-ended', { waitedMs: Date.now() - startedAt })
+        }
         // Every state on disk now is a prefix of `after` at least `beforeLen` long.
         // If the entry stayed pending through all of them, any crash keeps it.
         // Splices of other messages do not matter; a claim, park or removal of
@@ -1580,6 +1712,15 @@ export function install(rt) {
 
     const agents = ctx.get?.('agents')
     const coldCandidates = []
+    let returnedErrorSessionId
+    const noteReturnedErrorSession = (sid) => {
+      if (returnedErrorSessionId === undefined && typeof sid === 'string' && sid !== '' && !isSupersededPart(sid)) {
+        returnedErrorSessionId = sid
+      }
+    }
+    const notAdmittedResult = () => (
+      returnedErrorSessionId !== undefined ? { admitted: false, returnedErrorSessionId } : { admitted: false }
+    )
     for (const [sid, meta] of candidates) {
       if (admittedRpcIds.get(sid)?.has(requestId)) {
         // The session-level cache says the evidence was seen here — but for a
@@ -1601,6 +1742,7 @@ export function install(rt) {
           if (!hit.abortedStoppedOnly) noteAdmittedRpc(sid, requestId)
           return { admitted: true, sessionId: sid, durable: false }
         }
+        if (hit.returnedErrorOnly) noteReturnedErrorSession(sid)
         // A message already CLAIMED by the in-flight turn — spliced out of
         // the pending inbox but not yet written as its `user/message` — is
         // admitted evidence too: the card can be gone precisely because this
@@ -1628,6 +1770,7 @@ export function install(rt) {
           if (!classified.abortedStoppedClaims.has(requestId)) noteAdmittedRpc(sid, requestId)
           return { admitted: true, sessionId: sid, durable: false }
         }
+        if (classified.returnedErrorClaims.has(requestId)) noteReturnedErrorSession(sid)
         continue
       }
       coldCandidates.push([sid, meta])
@@ -1653,7 +1796,7 @@ export function install(rt) {
       && !recordedBefore
     )
     if (skipColdScan || coldCandidates.length === 0) {
-      return pendingLedgerHit ?? (await resolveReissuedHit()) ?? { admitted: false }
+      return pendingLedgerHit ?? (await resolveReissuedHit()) ?? notAdmittedResult()
     }
     let readFailure
     // Persisted evidence on a retired past part proves durability only when it is
@@ -1710,7 +1853,7 @@ export function install(rt) {
         continue
       }
       const read = await rt.readSessionEvidence?.(sid, AbortSignal.timeout(HISTORY_TIMEOUT_MS), { preferPersisted: true })
-      if (!read || read.status === 'unavailable') return pendingLedgerHit ?? { admitted: false }
+      if (!read || read.status === 'unavailable') return pendingLedgerHit ?? notAdmittedResult()
       if (read.status === 'error') {
         if (typeof rt.isCorruptSessionError === 'function' && rt.isCorruptSessionError(read.error)) {
           skipCorruptArchive(sid, read.error)
@@ -1744,6 +1887,7 @@ export function install(rt) {
         }
         return { admitted: true, sessionId: sid, durable, userMessage }
       }
+      if (classified.returnedErrorClaims.has(requestId)) noteReturnedErrorSession(sid)
       if (!isPersisted || read.status === 'not_found') {
         const attachedAgent = agents?.get?.(sid)
         const attachedHit = liveAgentAdmission(attachedAgent, requestId)
@@ -1751,6 +1895,7 @@ export function install(rt) {
           if (!attachedHit.abortedStoppedOnly) noteAdmittedRpc(sid, requestId)
           return { admitted: true, sessionId: sid, durable: false }
         }
+        if (attachedHit.returnedErrorOnly) noteReturnedErrorSession(sid)
         // Same uncacheable-transient rule as the live-agent branch above: a
         // claim that never becomes a `user/message` is no admission at all,
         // so it must be re-derived on every scan instead of poisoning the cache.
@@ -1767,6 +1912,7 @@ export function install(rt) {
             if (!attachedClassified.abortedStoppedClaims.has(requestId)) noteAdmittedRpc(sid, requestId)
             return { admitted: true, sessionId: sid, durable: false }
           }
+          if (attachedClassified.returnedErrorClaims.has(requestId)) noteReturnedErrorSession(sid)
         }
       }
     }
@@ -1777,7 +1923,7 @@ export function install(rt) {
       // message is ever stepped past or blocked by damage it cannot see.
       throw readFailure
     }
-    return pendingLedgerHit ?? (await resolveReissuedHit()) ?? { admitted: false }
+    return pendingLedgerHit ?? (await resolveReissuedHit()) ?? notAdmittedResult()
   }
 
   const isDurableProofStillValid = (sid, requestId, userMessage = false) => {

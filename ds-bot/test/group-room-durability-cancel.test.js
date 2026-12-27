@@ -88,8 +88,32 @@ test('PR #3128 R34 P1-1: completed handoff takeover on superseded room part does
   await witness.rt.load()
   const proof = await witness.rt.findAdmittedForSend({ ref: room.id, sessionId: newSid, requestId: rid })
   assert.equal(proof.admitted, false, 'superseded old part completed takeover must not confirm failed replacement')
-  const retry = await witness.postBot('send', sendBody)
-  assert.equal(retry.body.ok, false, 'same-ID retry must report unavailable rather than false success')
+  assert.equal(proof.returnedErrorSessionId, newSid, 'DSH 0.3 returned pre-step claim stays recoverable on replacement part')
+
+  // While the pre-step error still persists, same-ID retry must report bot/unavailable (never false success)
+  // without discarding the returned inbox claim.
+  let failOnWitness = true
+  const offWitnessPre = witness.root.on('agent/pre-step', async (payload, next) => {
+    if (failOnWitness && payload.agent.id === newSid && payload.messages.some(m => m.source?.rpcId === rid)) {
+      throw new Error('R34 witness persistent pre-step failure')
+    }
+    return next()
+  }, true)
+  t.after(() => offWitnessPre())
+  const failingRetry = await witness.postBot('send', sendBody)
+  assert.equal(failingRetry.body.ok, false, 'same-ID retry while pre-step fails must report unavailable rather than false success')
+  assert.equal(failingRetry.body.error?.code, 'bot/unavailable')
+  const { agent: witnessNewAgent } = await witness.root.sessionController.resolveAgent(newSid)
+  await settle(() => witnessNewAgent.status === 'idle', 6000)
+  assert.equal(witnessNewAgent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data?.source?.rpcId === rid).length, 0)
+  assert.equal(witnessNewAgent.inbox.nextTurn.some(m => m.source?.rpcId === rid), true, 'returned room claim stays in inbox while error persists')
+
+  // Once the transient error clears, retrying the same requestId wakes and delivers the acknowledged room message.
+  failOnWitness = false
+  const recoveredRetry = await witness.postBot('send', sendBody)
+  assert.deepEqual(recoveredRetry.body, { ok: true, value: true }, 'same-ID retry after error clears must wake and confirm returned room claim')
+  await settle(() => witnessNewAgent.status === 'idle' && !witness.rt.roomActive(room.id), 10000)
+  assert.equal(witnessNewAgent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data?.source?.rpcId === rid).length, 1)
 })
 
 test('PR #3128 R34 P1-2a: durable suffix Q waits behind partially deliverable D while remaining target receipt is unreadable', { timeout: 30000 }, async (t) => {
@@ -1817,27 +1841,107 @@ test('PR #3128 R39 P1-2: if restored A fails on second claim before user/message
 
   const cold1Events = cold1Agent.session.snapshotEvents()
   assert.equal(cold1Events.filter(e => e.type === 'user/message' && e.data?.source?.rpcId === ridA).length, 0, 'cold1 must have 0 user/message for A')
-  assert.equal(cold1Agent.inbox.nextStep.length + cold1Agent.inbox.nextTurn.length, 0, 'cold1 inbox must be empty after failed second claim')
+  // DSH 0.3 returns the unopened claim to next-turn before turn/end: error so the
+  // acknowledged message is not discarded while remaining marked as needing wake.
+  assert.equal(cold1Agent.inbox.nextStep.length + cold1Agent.inbox.nextTurn.length, 1, 'DSH 0.3 keeps returned claim A in cold1 inbox')
+  assert.equal(cold1Agent.inbox.nextTurn[0]?.source?.rpcId, ridA)
   const crashDisk2 = cold1.snapshotCrashDisk()
 
-  // Cold Host 2: stale first ds-bot/stopped abort must NOT falsely confirm A when there is no
-  // recovery path left (either A lands 1 user/message on retry, or same-ID retry explicitly
-  // returns bot/unavailable — never ok:true with 0 user/message).
+  // Cold Host 2: stale first ds-bot/stopped abort must NOT falsely confirm A as admitted before
+  // retry; retrying the same requestId wakes the returned claim and lands 1 user/message.
   const cold2 = await createRealDshWebHost(t, { baseDir: crashDisk2 })
   await cold2.rt.load()
   const preRetryEvidence = await cold2.rt.findAdmittedForSend({ ref: room.id, sessionId: sid, requestId: ridA, callerSupplied: true })
-  assert.equal(preRetryEvidence.admitted, false, 'stale ds-bot/stopped abort must NOT report admitted:true after restored claim failed with error')
+  assert.equal(preRetryEvidence.admitted, false, 'stale ds-bot/stopped abort and idle returned-error claim must NOT report admitted:true')
+  assert.equal(preRetryEvidence.returnedErrorSessionId, sid)
 
   const retryRes = await cold2.postBot('send', { sessionId: room.id, requestId: ridA, text: textA })
   const { agent: cold2Agent } = await cold2.root.sessionController.resolveAgent(sid)
   await settle(() => cold2Agent.status === 'idle' && !cold2.rt.roomActive(room.id), 10000, 'cold2 did not settle')
   const aLanded = cold2Agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data?.source?.rpcId === ridA).length
-  if (retryRes.body.ok === true) {
-    assert.equal(aLanded, 1, 'if same-ID retry confirms ok:true, A must land 1 user/message')
-  } else {
-    assert.equal(retryRes.body.error?.code, 'bot/unavailable', 'when DSH dedups previously-errored requestId, host must return bot/unavailable instead of false ok:true')
-    assert.equal(aLanded, 0)
-  }
+  assert.equal(retryRes.body.ok, true, 'same-ID retry after transient pre-step error clears must wake and deliver returned room claim')
+  assert.equal(aLanded, 1, 'if same-ID retry confirms ok:true, A must land 1 user/message')
+})
+
+test('DSH 0.3 returned room pre-step claim stays recoverable on retry and respects durable stop-cancel tombstones', { timeout: 60000 }, async (t) => {
+  clearFailedSends()
+  t.after(() => clearFailedSends())
+
+  const host = await createRealDshWebHost(t)
+  const st = (await host.postBot('state', {})).body.value
+  const chief = st.bots.find(b => b.id === st.mainBotId)
+  const writer = (await host.postBot('create-bot', { name: 'WriterReturnedClaim', role: 'Writer' })).body.value
+  const room = (await host.postBot('create-room', { name: 'ReturnedRoomClaim', members: [chief.id, writer.id] })).body.value
+  const sid = host.rt.sessionOfRoom(host.rt.roomOf(room.id))
+  const { agent } = await host.root.sessionController.resolveAgent(sid)
+
+  // 1) Acknowledged room send while busy -> non-blocking pre-step error -> error clears -> same-ID retry delivers 1 user/message.
+  const rid1 = randomUUID()
+  const maintAt = Promise.withResolvers()
+  const maintGo = Promise.withResolvers()
+  let failRid1 = true
+  let rid1PreStepHits = 0
+  const offPre = host.root.on('agent/pre-step', async (payload, next) => {
+    if (payload.agent.id === sid && payload.messages.some(m => m.source?.rpcId === rid1)) {
+      rid1PreStepHits += 1
+      if (failRid1) throw new Error('transient non-blocking room pre-step error')
+    }
+    return next()
+  }, true)
+  t.after(() => { maintGo.resolve(); offPre() })
+
+  const maint = agent.runMaintenance(() => { maintAt.resolve(); return maintGo.promise })
+  await Promise.race([maintAt.promise, delay(5000).then(() => assert.fail('maint did not start'))])
+  assert.deepEqual((await host.postBot('send', { sessionId: room.id, requestId: rid1, text: `@${writer.name} keep-${rid1}` })).body, { ok: true, value: true })
+  maintGo.resolve()
+  await maint
+  await settle(() => rid1PreStepHits >= 1 && agent.status === 'idle', 8000, 'failed room pre-step did not settle')
+
+  assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data?.source?.rpcId === rid1).length, 0)
+  assert.equal(agent.inbox.nextTurn.some(m => m.source?.rpcId === rid1), true, 'acknowledged room message must stay in inbox after non-blocking pre-step error')
+  const beforeRetry = await host.rt.findAdmittedForSend({ ref: room.id, sessionId: sid, requestId: rid1, callerSupplied: true })
+  assert.equal(beforeRetry.admitted, false, 'idle returned-after-error room claim must not report admitted:true')
+  assert.equal(beforeRetry.returnedErrorSessionId, sid)
+
+  // Retry after the transient error clears wakes the idle room and delivers the message.
+  failRid1 = false
+  const retry1 = await host.postBot('send', { sessionId: room.id, requestId: rid1, text: `@${writer.name} keep-${rid1}` })
+  assert.deepEqual(retry1.body, { ok: true, value: true })
+  await settle(() => agent.status === 'idle' && !host.rt.roomActive(room.id), 10000, 'recovered room turn did not settle')
+  assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data?.source?.rpcId === rid1).length, 1)
+
+  // 2) A returned-after-error room claim that is later durably cancelled via stop-room-work must NOT be revived on retry.
+  const rid2 = randomUUID()
+  const maint2At = Promise.withResolvers()
+  const maint2Go = Promise.withResolvers()
+  let rid2Hits = 0
+  const offPre2 = host.root.on('agent/pre-step', async (payload, next) => {
+    if (payload.agent.id === sid && payload.messages.some(m => m.source?.rpcId === rid2)) {
+      rid2Hits += 1
+      throw new Error('pre-step error before user stops room')
+    }
+    return next()
+  }, true)
+  t.after(() => { maint2Go.resolve(); offPre2() })
+
+  const maint2 = agent.runMaintenance(() => { maint2At.resolve(); return maint2Go.promise })
+  await Promise.race([maint2At.promise, delay(5000).then(() => assert.fail('maint2 did not start'))])
+  assert.deepEqual((await host.postBot('send', { sessionId: room.id, requestId: rid2, text: `@${writer.name} cancel-${rid2}` })).body, { ok: true, value: true })
+  maint2Go.resolve()
+  await maint2
+  await settle(() => rid2Hits >= 1 && agent.status === 'idle', 8000, 'rid2 pre-step failure did not settle')
+  assert.equal(agent.inbox.nextTurn.some(m => m.source?.rpcId === rid2), true)
+
+  assert.equal((await host.postBot('stop-room-work', { roomId: room.id })).body.ok, true)
+  await host.rt.ledger.flush()
+  assert.equal(agent.inbox.nextTurn.some(m => m.source?.rpcId === rid2), false, 'stop-room-work removes returned room claim from inbox')
+  const afterCancel = await host.rt.findAdmittedForSend({ ref: room.id, sessionId: sid, requestId: rid2, callerSupplied: true })
+  assert.equal(afterCancel.returnedErrorSessionId, undefined, 'durable cancel tombstone must prevent returned-error wake')
+  assert.deepEqual(await host.rt.wakeReturnedRoomClaim(sid, rid2), { woke: false, cancelled: true })
+  offPre2()
+  await host.postBot('send', { sessionId: room.id, requestId: rid2, text: `@${writer.name} cancel-${rid2}` })
+  await settle(() => agent.status === 'idle' && !host.rt.roomActive(room.id), 6000)
+  assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data?.source?.rpcId === rid2).length, 0, 'cancelled room requestId must never be revived on retry')
 })
 
 test('PR #3128 R40 P1-1: cold room stop awaiting readSessionEvidence preserves subsequently confirmed Web & native prompts while still cancelling pre-stop cold pending input', { timeout: 90000 }, async (t) => {

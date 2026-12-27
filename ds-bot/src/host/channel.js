@@ -1580,24 +1580,34 @@ export function install(rt) {
     let hasPendingInbox = false
     let hasClaimed = false
     let hasCompletedRoomClaim = false
+    let hasReturnedErrorClaim = false
     if (!Array.isArray(events) || typeof requestId !== 'string' || requestId === '') {
-      return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim }
+      return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim, hasReturnedErrorClaim }
     }
     const pending = { __proto__: null, 'next-turn': [], 'next-step': [] }
     const claimed = new Set()
+    const returnedInTurn = new Set()
+    const returnedErrorClaims = new Set()
     const completedRoomClaims = new Set()
     for (const ev of events) {
       if (ev?.type === 'turn/end') {
         if (ev.data?.reason?.kind === 'completed') {
-          for (const id of claimed) completedRoomClaims.add(id)
+          for (const id of claimed) {
+            completedRoomClaims.add(id)
+            returnedErrorClaims.delete(id)
+          }
+        } else if (ev.data?.reason?.kind === 'error') {
+          for (const id of returnedInTurn) returnedErrorClaims.add(id)
         }
         claimed.clear()
+        returnedInTurn.clear()
       }
       if (ev?.type === 'user/message') {
         if (ev.data?.id === requestId
           || ev.data?.message?.id === requestId
           || ev.data?.source?.rpcId === requestId) {
           hasUserMessage = true
+          returnedErrorClaims.delete(requestId)
         }
       } else if (ev?.type === 'agent/inbox/spliced' && ev.data) {
         const inbox = pending[ev.data.target]
@@ -1608,10 +1618,26 @@ export function install(rt) {
           if (Number.isSafeInteger(start) && start >= 0 && start <= inbox.length
             && Number.isSafeInteger(removedCount) && removedCount >= 0 && start + removedCount <= inbox.length) {
             const removed = inbox.splice(start, removedCount, ...inserted)
-            if (inserted.length === 0 && ev.data.outcome !== 'canceled') {
+            for (const msg of inserted) {
+              if (msg?.id !== undefined) {
+                returnedErrorClaims.delete(msg.id)
+                if (claimed.has(msg.id)) returnedInTurn.add(msg.id)
+              }
+              if (msg?.source?.rpcId !== undefined) {
+                returnedErrorClaims.delete(msg.source.rpcId)
+                if (claimed.has(msg.source.rpcId)) returnedInTurn.add(msg.source.rpcId)
+              }
+            }
+            if (inserted.length === 0) {
               for (const msg of removed) {
-                if (msg?.id !== undefined) claimed.add(msg.id)
-                if (msg?.source?.rpcId !== undefined) claimed.add(msg.source.rpcId)
+                if (msg?.id !== undefined) {
+                  returnedErrorClaims.delete(msg.id)
+                  if (ev.data.outcome !== 'canceled') claimed.add(msg.id)
+                }
+                if (msg?.source?.rpcId !== undefined) {
+                  returnedErrorClaims.delete(msg.source.rpcId)
+                  if (ev.data.outcome !== 'canceled') claimed.add(msg.source.rpcId)
+                }
               }
             }
           }
@@ -1626,7 +1652,8 @@ export function install(rt) {
     }
     hasClaimed = claimed.has(requestId)
     hasCompletedRoomClaim = completedRoomClaims.has(requestId)
-    return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim }
+    hasReturnedErrorClaim = hasPendingInbox && !hasUserMessage && returnedErrorClaims.has(requestId)
+    return { hasUserMessage, hasPendingInbox, hasClaimed, hasCompletedRoomClaim, hasReturnedErrorClaim }
   }
 
   function isRoomSession(sid) {
@@ -1653,8 +1680,10 @@ export function install(rt) {
     if (typeof session?.snapshotEvents === 'function') {
       const evState = eventsHaveRequestState(session.snapshotEvents(), requestId)
       const hasUserMessage = evState.hasUserMessage
-      const hasCompletedRoomClaim = isRoomSession(sid) && !isSupersededPart(sid) && evState.hasCompletedRoomClaim
-      hasPendingInbox = hasPendingInbox || evState.hasPendingInbox
+      const roomPart = isRoomSession(sid)
+      const hasCompletedRoomClaim = roomPart && !isSupersededPart(sid) && evState.hasCompletedRoomClaim
+      const idleReturnedRoomError = roomPart && evState.hasReturnedErrorClaim && agent?.status !== 'running'
+      hasPendingInbox = !idleReturnedRoomError && (hasPendingInbox || evState.hasPendingInbox)
       const hasClaimed = agent?.status === 'running' && evState.hasClaimed && !hasUserMessage && !hasPendingInbox && !hasCompletedRoomClaim
       return {
         live: true,
@@ -1908,6 +1937,7 @@ export function install(rt) {
           claimWaitMs: remaining(),
           signal: budget?.signal,
           trace: attempt,
+          requireDelivery: delivered?.wokeReturnedRoomClaim === true,
         }) === true) return true
         return failed(sid, { ...attempt, reason: attempt.reason ?? 'unproven' })
       } catch (error) {
@@ -1983,7 +2013,8 @@ export function install(rt) {
         if (read?.status === 'ok' && read.persisted === true) {
           const disk = eventsHaveRequestState(read.events, confirmedRequestId)
           const hasTranscript = disk.hasUserMessage
-          const hasLivePartEvidence = (disk.hasPendingInbox || (isRoomSession(sid) && disk.hasCompletedRoomClaim)) && !isSupersededPart(sid)
+          const pendingUsable = disk.hasPendingInbox && !(isRoomSession(sid) && disk.hasReturnedErrorClaim)
+          const hasLivePartEvidence = (pendingUsable || (isRoomSession(sid) && disk.hasCompletedRoomClaim)) && !isSupersededPart(sid)
           if (hasTranscript || hasLivePartEvidence) {
             rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: hasTranscript })
             return recordConfirmed(sid, hasTranscript)
@@ -2008,7 +2039,8 @@ export function install(rt) {
           if (recheck?.status === 'ok' && recheck.persisted === true) {
             const disk = eventsHaveRequestState(recheck.events, confirmedRequestId)
             const hasTranscript = disk.hasUserMessage
-            const hasLivePartEvidence = (disk.hasPendingInbox || (isRoomSession(sid) && disk.hasCompletedRoomClaim)) && !isSupersededPart(sid)
+            const pendingUsable = disk.hasPendingInbox && !(isRoomSession(sid) && disk.hasReturnedErrorClaim)
+            const hasLivePartEvidence = (pendingUsable || (isRoomSession(sid) && disk.hasCompletedRoomClaim)) && !isSupersededPart(sid)
             if (hasTranscript || hasLivePartEvidence) {
               rt.noteAdmittedRpc?.(sid, confirmedRequestId, { durable: true, userMessage: hasTranscript })
               return recordConfirmed(sid, hasTranscript)
@@ -2326,6 +2358,29 @@ export function install(rt) {
         alreadyAdmitted: true,
         durable: admittedBefore.durable === true,
         userMessage: admittedBefore.userMessage === true,
+      }
+    }
+    if (typeof admittedBefore?.returnedErrorSessionId === 'string') {
+      const targetSid = admittedBefore.returnedErrorSessionId
+      const woken = await rt.wakeReturnedRoomClaim?.(targetSid, requestId)
+      if (woken?.committed === true) {
+        return {
+          sessionId: targetSid,
+          requestId,
+          alreadyAdmitted: true,
+          durable: true,
+          userMessage: true,
+        }
+      }
+      if (woken?.woke === true) {
+        return {
+          sessionId: targetSid,
+          requestId,
+          alreadyAdmitted: true,
+          durable: false,
+          userMessage: false,
+          wokeReturnedRoomClaim: true,
+        }
       }
     }
     let blocks = content
