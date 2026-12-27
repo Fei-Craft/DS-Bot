@@ -370,16 +370,19 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
 test('4-7 char bound credentials reject embedded leaks without blocking MCP protocol envelopes, while >=8 char leaks release', async t => {
   let detail = 'unrelated output'
   let schemaProp = 'query'
+  let extraSchema = {}
+  let extraResult = {}
   const service = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(405).end()
     let body = ''
     for await (const chunk of req) body += chunk
     const rpc = JSON.parse(body)
     if (rpc.id === undefined) return res.writeHead(202).end()
-    const msg = rpc.method === 'tools/list'
-      ? { jsonrpc: '2.0', id: rpc.id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { [schemaProp]: { type: 'string' } } } }] } }
+    const base = rpc.method === 'tools/list'
+      ? { jsonrpc: '2.0', id: rpc.id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { [schemaProp]: { type: 'string' } }, ...extraSchema } }] } }
       : reply(rpc, detail)
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(msg))
+    if (rpc.method === 'tools/call') Object.assign(base.result, extraResult)
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(base))
   })
   await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
   t.after(() => { service.closeAllConnections(); service.close() })
@@ -422,11 +425,40 @@ test('4-7 char bound credentials reject embedded leaks without blocking MCP prot
   schemaProp = 'query'
   await leakPropHandle.release()
 
+  // Short credentials matching optional schema keys or optional response keys still reject.
+  extraSchema = { title: 'ok' }
+  const optSchemaShort = await f.open({ credential: () => 'title', onFatal: () => { fatals++ } })
+  await assert.rejects(optSchemaShort.listTools(), /Managed MCP unavailable/)
+  extraSchema = {}
+  await optSchemaShort.release()
+
+  extraResult = { structuredContent: { ok: true } }
+  const optRespShort = await f.open({ credential: () => 'struct', onFatal: () => { fatals++ } })
+  detail = 'clean'
+  await assert.rejects(optRespShort.call('echo', {}), /Managed MCP unavailable/)
+  extraResult = {}
+  assert.equal(fatals, 0)
+  await optRespShort.release()
+
+  // Full >= 8-char credentials NEVER exempt optional MCP response keys or JSON Schema keys.
+  extraResult = { structuredContent: { ok: true } }
+  const fullRespKey = await f.open({ credential: () => 'structuredContent', onFatal: () => { fatals++ } })
+  detail = 'clean'
+  await assert.rejects(fullRespKey.call('echo', {}), /Managed MCP unavailable/)
+  extraResult = {}
+  assert.equal(fatals, 1)
+
+  extraSchema = { additionalProperties: false }
+  const fullSchemaKey = await f.open({ credential: () => 'additionalProperties', onFatal: () => { fatals++ } })
+  await assert.rejects(fullSchemaKey.listTools(), /Managed MCP unavailable/)
+  extraSchema = {}
+  await fullSchemaKey.release()
+
   // >= 8-char secret reflection triggers fatal release.
   const full = await f.open({ credential: () => 'super-secret-value', onFatal: () => { fatals++ } })
   detail = 'echo:super-secret-value'
   await assert.rejects(full.call('echo', {}), /Managed MCP unavailable/)
-  assert.equal(fatals, 1)
+  assert.equal(fatals, 2)
   detail = 'cannot reuse'
   await assert.rejects(full.call('echo', {}), /Managed MCP unavailable/)
 })

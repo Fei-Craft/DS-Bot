@@ -331,3 +331,60 @@ test('list_capabilities omits packs whose managed members are all uninstalled fr
   assert.match(catalogSection, /In catalog \(use_pack\):[\s\S]*- empty-pack/, 'intentionally empty pack stays callable')
   assert.match(after, /Unavailable in catalog \(detach or restore\):[\s\S]*- notes-pack/, 'unavailable pack remains visible for detach/restore')
 })
+
+test('managed-grants runs resume on read-only takeover, notifies on uncontended resume revocation, aligns view conflicts, and refreshes published first installs', async t => {
+  const { createManagedGrants } = await import('../src/host/plugins/managed-grants.js')
+  let readOnlyReason = 'another window owns lock'
+  let lease = { epoch: 1, serial: 1, access: 'read-write' }
+  let resumed = 0
+  const notified = []
+  let disk = [{
+    sourceId: 'src-1', sourcePath: '/pkg', packageId: 'pkg', version: '1', fingerprint: 'fp-1', generation: 1,
+    components: [{ key: 'k1', type: 'skill', id: 'raw-foo', shortName: 'pkg-deadbeef', conflict: null }],
+    tombstones: [], dataBots: [], grants: [{ component: 'k1', subject: { kind: 'bot', id: 'alice' }, operation: 'skill.read', generation: 1 }],
+  }]
+  const store = {
+    list: async () => structuredClone(disk),
+    resume: async () => {
+      resumed += 1
+      disk = [{ ...disk[0], generation: 2, grants: [] }]
+      return structuredClone(disk)
+    },
+    install: async () => {
+      disk = [...disk, {
+        sourceId: 'src-2', sourcePath: '/pkg2', packageId: 'pkg2', version: '1', fingerprint: 'fp-2', generation: 1,
+        components: [{ key: 'k2', type: 'skill', id: 'other', shortName: 'other', conflict: null }],
+        tombstones: [], dataBots: [], grants: [],
+      }]
+      throw Object.assign(new Error('post-rename syncDir failed'), { published: true })
+    },
+    resolveComponent: async () => ({ component: disk[0].components[0], revision: disk[0].fingerprint, generation: disk[0].generation }),
+  }
+  const rt = {
+    readOnly: () => readOnlyReason,
+    teamWriteLease: () => lease,
+    assertTeamWriteLease() {},
+    botOf: id => ({ id }),
+    load: async () => {},
+  }
+  const occupied = () => [{ id: 'raw-foo', owner: 'manual' }]
+  const g = createManagedGrants(rt, () => store, { load: async () => {}, evaluate: () => false }, occupied)
+  t.after(g.dispose)
+  g.managed.subscribe(id => { notified.push(id) })
+
+  // 1. Read-only startup reads list() without resume(), and view() checks shortName (not raw id) matching resolveComponent().
+  await g.managed.refresh()
+  assert.equal(resumed, 0)
+  assert.equal(g.view()[0].components[0].conflict, null, 'view() must align with resolveComponent() on hashed shortName')
+
+  // 2. Takeover to writable triggers resume() via endpoint() even though hasRead is already true, and notifies subscribers on uncontended revocation!
+  readOnlyReason = undefined
+  await assert.rejects(g.endpoint('describe-managed', { sourceId: 'src-1', expectedGeneration: 1, component: 'k1', botId: 'alice' }), /Stale or pending/)
+  assert.equal(resumed, 1, 'endpoint() must run write-lease resume() on read-only -> writable takeover')
+  assert.ok(notified.includes('src-1'), 'uncontended readRecords() must notify subscribers when resume() revokes grants')
+  assert.equal(g.managed.records()[0].generation, 2)
+
+  // 3. First-install post-rename syncDir error with failure.published refreshes in-memory records from disk.
+  await assert.rejects(g.install({ path: '/pkg2' }, lease), /post-rename syncDir failed/)
+  assert.equal(g.managed.records().some(r => r.sourceId === 'src-2'), true, 'published first install must sync into records')
+})
