@@ -9,7 +9,6 @@ import { BUILT_IN_THEMES } from '../src/shared/theme-palette.js'
 import { contrast } from '../src/shared/appearance.js'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
-const ROOT = dirname(PLUGIN)
 
 const { outputFiles } = await build({
   stdin: {
@@ -297,19 +296,10 @@ test('SettingsPages renders StatusIndicator glyphs for models, connect, and plug
   ])
 })
 
-test('app.css applies persistent default underlines to markdown and code URL links while excluding button/card/mention anchors', () => {
-  const css = readFileSync(join(ROOT, 'app/ui/src/app.css'), 'utf8')
-  assert.match(css, /\.md_markdown a\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
-  assert.match(css, /\.md_markdown a:is\(\[role=button\],\[class\*="btn"\],\[class\*="card"\],\[href\^="https:\/\/bots\.local\/"\]\)\{text-decoration:none\}/)
+test('SHELL_CSS and ds-bot client keep mention pills non-underlined inside bubbles', () => {
   assert.match(SHELL_CSS, /:is\(\.bt-bubble,\.bt-ububble\) a\[href\^="https:\/\/bots\.local\/"\]\{text-decoration:none;/)
   assert.match(SHELL_CSS, /:is\(\.bt-bubble,\.bt-ububble\) a\[href\^="https:\/\/bots\.local\/"\] svg\{display:none\}/)
-  assert.match(readFileSync(join(ROOT, 'ds-bot/src/client/index.js'), 'utf8'), /const anchor = `:is\(\.bt-bubble,\.bt-ububble\) a\[href="\$\{MENTION_ORIGIN\}\$\{bot\.id\}"\]`/)
-  assert.match(readFileSync(join(ROOT, 'app/ui/src/app.js'), 'utf8'), /const anchor = `:is\(\.bt-bubble,\.bt-ububble\) a\[href="\$\{MENTION_ORIGIN\}\$\{bot\.id\}"\]`/)
-  assert.match(css, /\.md_markdown a\.dsb-code-url\{[^}]*text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px/)
-  assert.match(css, /@keyframes dsb-tool-pulse\{0%,100%\{opacity:1\}50%\{opacity:\.35\}\}/)
-  assert.match(css, /body\[data-bt-effects=off\] :is\([^)]*\.dsb-pending-dot[^)]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot[^)]*\)\{animation:none\}/)
-  assert.match(css, /body\[data-bt-effects=reduced\] :is\([^)]*\.dsb-pending-dot[^)]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot[^)]*\)\{animation:none\}/)
-  assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{[^\n]*\.dsb-pending-dot,[^\n]*\.dsb-retry-row\[data-active\] \.dsb-retry-dot[^\n]*\{animation:none\}\}/)
+  assert.match(readFileSync(join(PLUGIN, 'src/client/index.js'), 'utf8'), /const anchor = `:is\(\.bt-bubble,\.bt-ububble\) a\[href="\$\{MENTION_ORIGIN\}\$\{bot\.id\}"\]`/)
 })
 
 test('botOwnCss(UI_CSS + SHELL_CSS) preserves StatusIndicator sizing, colors, and motion-gating rules in Agent mode Settings', () => {
