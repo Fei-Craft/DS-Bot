@@ -2555,7 +2555,7 @@ export function install(rt) {
             if (bare(source)) {
               if (!opened) bareHandoffSource = source
               else if (entry.backgroundNotice && !entry.info) entry.info = { ...source, handoffNotice: true }
-            } else if (backgroundNotice(source) && !opened) {
+            } else if (backgroundNotice(source) && !opened && isGroupMemberSession(sessionId, bareHandoffSource)) {
               opened = true
               entry.opened = true
               entry.answers = true
@@ -4799,7 +4799,7 @@ export function install(rt) {
         if (activity[id] === undefined) setActivity(id, 'thinking')
       }
     } else if (entry.turn !== undefined && !entry.suppressedSubagent && !entry.suppressedToolJobs
-      && backgroundNotice(source)) {
+      && groupOwner && backgroundNotice(source)) {
       // A notice wakes the turn in either order, without adopting the handoff's work.
       entry.backgroundNotice = !entry.answers || entry.backgroundNotice
       entry.opened = true

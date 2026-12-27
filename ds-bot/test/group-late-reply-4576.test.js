@@ -1109,3 +1109,17 @@ test('R3: rejected retry releases its orphan after dispatch fails', async t => {
   rt.deliver = deliver
   assert.equal(rt.coordDb.getWork(work.workId).status, 'needs_verification')
 })
+
+test('R3 private: a tool notice does not take over a direct request on reload', async t => {
+  const { rt, agentOf, ctx } = await startHost(t)
+  const agent = agentOf('b')
+  const request = { kind: SOURCE_KIND, role: 'request', exchangeId: 'private-request', senderSessionId: 'a' }
+  agent.status = 'running'
+  agent.session.snapshotEvents = () => [
+    { type: 'turn/start', data: { turn: 1 } },
+    ...[toolNotice, request].map(source => ({ type: 'user/message', data: { source, content: [] } })),
+  ]
+  ctx.get('agents').list = () => [agent]
+  await rt.adoptLiveTurnMaps()
+  assert.equal(rt.live.get('b')?.info?.exchangeId, request.exchangeId)
+})
