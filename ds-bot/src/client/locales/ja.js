@@ -1715,6 +1715,7 @@ export const JA = {
   "Search or enter address": "検索またはアドレスを入力",
   "This page didn’t load": "このページを読み込めませんでした",
   "Try again": "再試行",
+  "Use Bot Browser": "Bot Browser を使用",
   "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "ここでページを開くと、{name} と一緒に閲覧できます。ログイン状態や Cookie は {name} 専用で、他の Bot からは見えません。",
   "Only http and https addresses open here.": "ここでは http と https のアドレスのみ開けます。",
   "The page crashed.": "ページがクラッシュしました。",
@@ -4059,6 +4060,15 @@ export const HOST_ERRORS_JA = [
   [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、$3 はそこで作業できません"],
   [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、グループチャットはそこで作業できません"],
   [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 はプライベート Bot「$2」のフォルダ内またはその上位にあるため、チームワークスペースには設定できません"],
+  [/^A Bot or a group can have at most (\d+) extra folders$/, "Bot またはグループチャットに追加できる追加フォルダは最大 $1 個までです"],
+  [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 は独自のファイル権限を管理するローカルエージェント上で動作しているため、追加フォルダは設定できません"],
+  [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 には追加フォルダが設定されていますが、プライベート Bot は専用フォルダ内でのみ作業できます。先に追加フォルダを外してください"],
+  // DeepSeek services: host status reasons, shown where the capability is not ready.
+  [/^The DeepSeek API key \((.+)\) is not set$/, "DeepSeek API キー（$1）が設定されていません"],
+  [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "この DSH には音声認識サービスがありません（音声入力プラグインが読み込まれていません）"],
+  [/^The speech provider is registering$/, "音声プロバイダーを登録しています"],
+  [/^This DSH has no credential store\.$/, "この DSH には認証情報ストアがありません。"],
+  [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot は DeepSeek キーと他のサーバーのキーを区別できないため、これらのサービスはオフのままになっています。"],
   [/^This looks like a key, token, or password[\s\S]*$/, "シークレット、トークン、またはパスワードのように見えるため、メモリには保存されません"],
   [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "1 つのメモリ項目は最大 $1 文字までですが、$2 文字あります"],
   [/^[\s\S]*'s MEMORY\.md would have (\d+) of its (\d+) characters\.[\s\S]*$/, "メインメモリが上限の $2 文字を超えてしまいます（$1 文字）。先に不要な項目を削除してください"],
@@ -4089,6 +4099,10 @@ export const HOST_ERRORS_JA = [
   [/^A theme needs a name$/, "テーマには名前が必要です"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
   [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, 'プラグイン「$1」はこのプロファイルにインストールされていません。'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'プラグイン「$1」はエンジンプラグインで無効になっています。'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, 'プラグイン「$1」はまだ読み込まれていません。'],
 ]
 
 export const DSH_JA = {

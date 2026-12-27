@@ -1715,6 +1715,7 @@ export const FR = {
   "Search or enter address": "Rechercher ou saisir une adresse",
   "This page didn’t load": "Cette page ne s’est pas chargée",
   "Try again": "Réessayer",
+  "Use Bot Browser": "Utiliser Bot Browser",
   "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Ouvrez une page ici pour que {name} puisse la lire avec vous. Les identifiants et les cookies restent propres à {name} ; les autres Bots n’y ont jamais accès.",
   "Only http and https addresses open here.": "Seules les adresses http et https s’ouvrent ici.",
   "The page crashed.": "La page a planté.",
@@ -4059,6 +4060,15 @@ export const HOST_ERRORS_FR = [
   [/^(.+) is in or around the folder of (.+), a private Bot, so (.+) cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; $3 ne peut pas y travailler"],
   [/^(.+) is in or around the folder of (.+), a private Bot, so a group cannot work there$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » ; un groupe ne peut pas y travailler"],
   [/^(.+) is in or around the folder of (.+), a private Bot, so it cannot be the team workspace$/, "$1 se trouve dans ou englobe le dossier du Bot privé « $2 » et ne peut donc pas servir d’espace de travail de l’équipe"],
+  [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot ou un groupe peut avoir au maximum $1 dossiers supplémentaires"],
+  [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 s’exécute sur un agent local qui gère ses propres permissions de fichiers et n’a donc pas de dossiers supplémentaires"],
+  [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 travaille dans des dossiers supplémentaires, alors qu’un Bot privé ne travaille que dans son propre dossier. Retirez d’abord ses dossiers supplémentaires"],
+  // DeepSeek services: host status reasons, shown where the capability is not ready.
+  [/^The DeepSeek API key \((.+)\) is not set$/, "La clé API DeepSeek ($1) n’est pas définie"],
+  [/^This DSH has no speech-to-text service \(voice input is not mounted\)$/, "Ce DSH ne dispose d’aucun service de transcription vocale (l’entrée vocale n’est pas montée)"],
+  [/^The speech provider is registering$/, "Le fournisseur vocal est en cours d’enregistrement"],
+  [/^This DSH has no credential store\.$/, "Ce DSH ne dispose d’aucun stockage d’identifiants."],
+  [/^DS Bot cannot tell the DeepSeek key from another server's: [\s\S]*$/, "DS Bot ne peut pas distinguer la clé DeepSeek de celle d’un autre serveur ; ces services restent désactivés."],
   [/^This looks like a key, token, or password[\s\S]*$/, "Cela ressemble à une clé, un jeton ou un mot de passe ; la mémoire n’enregistre pas ce type d’information"],
   [/^An entry holds at most (\d+) characters; this one has (\d+)\.[\s\S]*$/, "Une entrée peut contenir au maximum $1 caractères ; celle-ci en compte $2."],
   [/^[\s\S]*'s MEMORY\.md would have (\d+) of its (\d+) characters\.[\s\S]*$/, "MEMORY.md atteindrait $1 caractères sur la limite de $2. Supprimez d’abord certaines entrées."],
@@ -4089,6 +4099,10 @@ export const HOST_ERRORS_FR = [
   [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
   [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, 'L’extension « $1 » n’est pas installée dans ce profil.'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'L’extension « $1 » est désactivée dans Extensions du moteur.'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, 'L’extension « $1 » n’est pas encore chargée.'],
 ]
 
 export const DSH_FR = {
