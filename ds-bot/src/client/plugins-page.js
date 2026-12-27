@@ -583,10 +583,12 @@ function managedConflictText(conflict) {
   }
 }
 
-function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
+function LocalPluginPreview({ result, onBack, onInstall, busy, busyMode = null, Section, Row }) {
   const { preview, error, managedSource, migrationCandidate } = result
   const back = () => { if (!busy) onBack() }
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
+  const migrateBusy = busy && busyMode !== 'separate'
+  const separateBusy = busy && (!migrationCandidate || busyMode === 'separate')
   return h(Subview, {
     title: t('Preview local plugin'), onBack: back, backDisabled: busy,
     end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: back }, t('Cancel')),
@@ -611,16 +613,16 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
     onInstall && preview.components.length > 0 && migrationCandidate && h(DeepViewActions, {
       key: 'migrate',
       actions: [{
-        variant: 'primary', busy, onClick: () => onInstall(true),
-        label: busy ? t('Installing…') : t('Move existing installation'),
+        variant: 'primary', busy: migrateBusy, disabled: busy && !migrateBusy, onClick: () => onInstall(true),
+        label: migrateBusy ? t('Installing…') : t('Move existing installation'),
       }],
     }),
     onInstall && preview.components.length > 0 && h(DeepViewActions, {
       key: 'install', start: t('Installation grants no permissions and runs no code.'),
       actions: [{
-        ...(migrationCandidate ? { disabled: busy } : { variant: 'primary', busy }),
+        ...(migrationCandidate ? { busy: separateBusy, disabled: busy && !separateBusy } : { variant: 'primary', busy }),
         onClick: () => onInstall(false),
-        label: busy && !migrationCandidate
+        label: separateBusy
           ? t('Installing…')
           : managedSource
             ? t('Confirm update or repair')
@@ -661,6 +663,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     folders: actions.folders, folderList: actions.folderList, folderPick: actions.folderPick,
   }), [actions.folders, actions.folderList, actions.folderPick])
   const [result, setResult] = useState(null)
+  const [installMode, setInstallMode] = useState(null)
   const installAttempt = useRef(null)
   useEffect(() => () => { installAttempt.current = null }, [])
   const showError = error => ({ error: pluginErrorText(error?.message || error) || t('Failed to load') })
@@ -675,7 +678,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
     }
   }
   if (result) return h(LocalPluginPreview, {
-    result, busy, Section, Row,
+    result, busy, busyMode: busy ? installMode : null, Section, Row,
     onBack: () => {
       if (installAttempt.current) return
       setResult(null)
@@ -686,6 +689,7 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
       const source = migrate ? result.migrationCandidate : result.managedSource
       const attempt = {}
       installAttempt.current = attempt
+      setInstallMode(migrate ? 'migrate' : 'separate')
       const isCurrent = () => installAttempt.current === attempt
       try {
         await onInstallManaged({
@@ -696,7 +700,10 @@ function AddCustomSection({ actions, view, busy, readOnly, onBack, onSaveCustom,
       } catch (error) {
         setResult(current => current === result ? showError(error) : current)
       } finally {
-        if (isCurrent()) installAttempt.current = null
+        if (isCurrent()) {
+          installAttempt.current = null
+          setInstallMode(null)
+        }
       }
     } : null,
   })

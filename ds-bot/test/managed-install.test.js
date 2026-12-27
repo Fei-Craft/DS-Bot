@@ -424,4 +424,10 @@ test('first install flushes both managed-plugins root and its parent directory b
   failParent = false
   const retry = await store.install({ ...input, ...current(first) })
   assert.equal(retry.durabilityPending, undefined)
+
+  // Unsupported directory sync (returns false) cleans superseded snapshots instead of looping forever.
+  const unsupported = open({ syncIndexDirectory: async () => false })
+  const v2 = await unsupported.install({ ...await candidate('a', ['review', 'notes'], '2'), ...current(retry) })
+  assert.equal(v2.durabilityPending, undefined)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', v2.snapshot].sort())
 })
