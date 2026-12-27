@@ -3560,7 +3560,7 @@ export function install(rt) {
       if (resolvedProvider === undefined || typeof rt.localAgentFaultScope !== 'function') return null
       const cwd = session?.header?.cwd
         ?? (typeof rt.workDirOf === 'function' ? (rt.workDirOf({ botId: bot?.id, roomId }) ?? rt.teamFolder?.()) : undefined)
-      return rt.localAgentFaultScope(sessionId, resolvedProvider, { cwd }) ?? null
+      return rt.localAgentFaultScope(sessionId, resolvedProvider, { cwd, code }) ?? null
     }
     if (typeof resolvedProvider === 'string' && resolvedProvider !== '') {
       return `provider:${resolvedProvider}`

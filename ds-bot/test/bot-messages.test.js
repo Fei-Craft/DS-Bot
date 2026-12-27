@@ -437,6 +437,52 @@ test('cross-session completion on a custom API backend, failover route, or unver
   assert.equal(rt.botOf('b').blocked, undefined)
 })
 
+test('LOCAL_AGENT_MISSING recovers across different ACP workspace folders while ACP backend faults keep workspace isolation', async (t) => {
+  const opsDir = mkdtempSync(join(tmpdir(), 'ds-bot-acp-ops-'))
+  const teamDir = mkdtempSync(join(tmpdir(), 'ds-bot-acp-team-'))
+  t.after(() => {
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
+  })
+
+  const seed = teamWithTwoGroups()
+  seed.bots.b.appliedModel = 'local-gemini-cli/gemini-2.5-pro'
+  seed.bots.b.workDir = teamDir
+  seed.rooms.r1.workDir = opsDir
+  seed.rooms.r2.workDir = teamDir
+  const { rt, emit, tool, stop } = await start(seed)
+  t.after(stop)
+
+  assert.equal(
+    rt.localAgentFaultScope('gb', 'local-gemini-cli', { code: 'LOCAL_AGENT_MISSING' }),
+    'local-executable:local-gemini-cli',
+  )
+  assert.equal(
+    rt.localAgentFaultScope('gb', 'local-gemini-cli', { cwd: opsDir, code: 'LOCAL_AGENT_QUOTA' }),
+    `local-acp:local-gemini-cli:${opsDir}`,
+  )
+
+  // 1. Group Ops hits LOCAL_AGENT_MISSING (CLI not installed yet).
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_MISSING' }), true)
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'blocked while missing' }, 'a'), /Writer is faulted/)
+
+  // 2. After installing the CLI, a successful DM turn in another folder (/teamDir) clears the missing-executable fault.
+  emit('b', 'turn/start', { turn: 1 })
+  emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'recovered after install' }, 'a'), /^Left a silent note/)
+
+  // 3. By contrast, a workspace-scoped ACP fault (LOCAL_AGENT_QUOTA) in Ops does NOT clear from a DM turn in teamDir.
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  emit('b', 'turn/start', { turn: 2 })
+  emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
+  emit('gb', 'turn/start', { turn: 2 })
+  emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+})
+
 test('list_bots hides group fault names from non-Main callers outside that group', async (t) => {
   const seed = teamWithTwoGroups()
   seed.bots.c = { id: 'c', name: 'Editor', role: 'Edit', sessionId: 'c', createdAt: 3 }

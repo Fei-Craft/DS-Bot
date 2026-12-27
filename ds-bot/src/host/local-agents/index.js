@@ -2086,13 +2086,17 @@ export function install(rt, {
     // only when the session's active route and official-vs-custom backend are positively
     // established; returns null when unverified so cross-session recovery fails closed and
     // leaves the fault for same-session or quota-specific recovery.
-    localAgentFaultScope: (sessionId, route, { cwd } = {}) => {
+    localAgentFaultScope: (sessionId, route, { cwd, code } = {}) => {
       if (typeof route !== 'string' || !isLocalAgentRoute(route)) return undefined
       const sid = typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined
       const live = sid === undefined ? undefined : adapter.live.get(sid)
       const failover = sid === undefined ? null : quotaFailover.sessionFailoverOf(sid)
       const effectiveRoute = failover?.activeRoute
         ?? (typeof live?.route === 'string' && live.route !== '' ? live.route : route)
+      // Executable lookup is per CLI route regardless of workspace folder, so installing
+      // or restoring the missing CLI and succeeding on the same effective route in any
+      // folder proves recovery from LOCAL_AGENT_MISSING.
+      if (code === 'LOCAL_AGENT_MISSING') return `local-executable:${effectiveRoute}`
       const spec = adapter.specOf(effectiveRoute)
       if (spec === undefined) return null
       const liveCwd = live?.cwd ?? (sid === undefined ? undefined : (adapter.sessionCwd(sid, effectiveRoute) ?? adapter.sessionCwd(sid, route)))
