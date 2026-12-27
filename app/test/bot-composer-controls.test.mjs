@@ -1242,3 +1242,277 @@ test('real popover mousedown + requestAnimationFrame focus restoration respects 
 
   await React.act(async () => { root.unmount() })
 })
+
+test('SilentErrorBoundary failure hides /model, /permission, and /folder from Bot DM slash menu until reset', () => {
+  const roster = makeRoster()
+  roster.byId['bot-other'] = {
+    ...roster.byId['bot-research'],
+    id: 'bot-other',
+    name: 'Other Bot',
+  }
+  const actions = makeActions()
+  let shouldCrash = true
+  const origConsoleError = console.error
+  console.error = () => {}
+  try {
+    const baseProps = {
+      sessionId: 'bot-research',
+      placeholder: 'Message Research Bot',
+      disabled: false,
+      running: false,
+      onSend: async () => {},
+      actions,
+      useUi: sel => sel({}),
+      useRoster: sel => sel(roster),
+      useWork: sel => sel({}),
+      useSessions: sel => sel({}),
+    }
+    const dmMounted = mount(mod.Composer, baseProps, {
+      throwIn: fn => shouldCrash && fn.name === 'BotControls',
+    })
+
+    // First render triggers SilentErrorBoundary -> onError marks BotControls failed
+    dmMounted.render()
+    let tree = dmMounted.render()
+    assert.equal(findOne(tree, n => n.props?.['data-bot-controls'] !== undefined), undefined)
+
+    // Typing `/model`, `/permission`, `/folder` must not expose unavailable BotControls commands
+    for (const cmd of ['/model', '/permission', '/folder']) {
+      findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: cmd, selectionStart: cmd.length } })
+      tree = dmMounted.render()
+      const opt = findOne(tree, n => n.props?.role === 'option' && textOf(n).includes(cmd))
+      assert.equal(opt, undefined, `${cmd} is hidden when BotControls failed`)
+    }
+
+    // Switching to another Bot resets the failure state and restores commands
+    shouldCrash = false
+    dmMounted.render({ ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' })
+    tree = dmMounted.render({ ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' })
+    findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: '/folder', selectionStart: 7 } })
+    tree = dmMounted.render({ ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' })
+    assert.ok(findOne(tree, n => n.props?.role === 'option' && textOf(n).includes('/folder')), '/folder reappears on another Bot')
+
+    // Switching back to the original Bot also allows recovery
+    dmMounted.render(baseProps)
+    tree = dmMounted.render(baseProps)
+    findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: '/folder', selectionStart: 7 } })
+    tree = dmMounted.render(baseProps)
+    assert.ok(findOne(tree, n => n.props?.role === 'option' && textOf(n).includes('/folder')), '/folder recovers when switching back to original Bot')
+  } finally {
+    console.error = origConsoleError
+  }
+})
+
+test('PopupModelMenu after effort change preserves trigger focus on Escape and restores composer focus on outside/scroll dismiss', async () => {
+  const roster = makeRoster()
+  const updates = []
+  const actions = makeActions(updates)
+  const afterPickReasons = []
+  const mounted = mount(mod.BotControls, {
+    bot: roster.byId['bot-research'],
+    roster,
+    actions,
+    onSelectDone: (reason) => { afterPickReasons.push(reason) },
+  })
+
+  // 1. Adjust effort then dismiss with Escape -> must NOT call onAfterPick (preserves trigger focus)
+  let tree = mounted.render()
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
+  tree = mounted.render()
+  findOne(tree, n => n.props?.role === 'slider').props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+  await new Promise(r => setTimeout(r, 0))
+  tree = mounted.render()
+  assert.equal(updates.length, 1, 'effort update recorded before Escape')
+  sandbox.__lastAnchoredDismiss('escape')
+  tree = mounted.render()
+  assert.deepEqual(afterPickReasons, [], 'Escape after effort change preserves trigger focus without calling onAfterPick')
+
+  // 2. Adjust effort then dismiss with outside click -> calls onAfterPick('outside')
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
+  tree = mounted.render()
+  findOne(tree, n => n.props?.role === 'slider').props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
+  await new Promise(r => setTimeout(r, 0))
+  tree = mounted.render()
+  assert.equal(updates.length, 2, 'effort update recorded before outside dismiss')
+  sandbox.__lastAnchoredDismiss('outside')
+  tree = mounted.render()
+  assert.deepEqual(afterPickReasons, ['outside'], 'outside dismiss after effort change forwards "outside" to onAfterPick')
+
+  // 3. Adjust effort then dismiss with scroll -> calls onAfterPick('scroll')
+  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
+  tree = mounted.render()
+  findOne(tree, n => n.props?.role === 'slider').props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
+  await new Promise(r => setTimeout(r, 0))
+  tree = mounted.render()
+  assert.equal(updates.length, 3, 'effort update recorded before scroll dismiss')
+  sandbox.__lastAnchoredDismiss('scroll')
+  tree = mounted.render()
+  assert.deepEqual(afterPickReasons, ['outside', 'scroll'], 'scroll dismiss after effort change forwards "scroll" to onAfterPick')
+})
+
+test('async bare slash submit ignores stale completion after part rollover or subagent switch', async () => {
+  let resolveMenus = null
+  const { outputFiles: lazyMenuFiles } = await build({
+    stdin: {
+      contents: `
+        export { Composer } from './ui/src/composer-area.js'
+        export { BotControls } from './ui/src/bot-controls.js'
+      `,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'deferred-menus-stub',
+      setup(bundler) {
+        bundler.onResolve({ filter: /composer-menus\.js$/ }, () => ({ path: 'composer-menus.js', namespace: 'dm-stub' }))
+        bundler.onResolve({ filter: /ui\/popover\.js$/ }, () => ({ path: 'popover.js', namespace: 'dm-stub' }))
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives.js', namespace: 'dm-stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'dm-stub' }, (args) => {
+          if (args.path === 'composer-menus.js') {
+            return {
+              contents: `
+                export const ComposerMenu = () => null
+                export const activeComposerTrigger = () => null
+                export const applyTriggerText = (text) => ({ text, caret: text.length })
+                export const loadComposerMenus = () => globalThis.__waitComposerMenus()
+                export const useComposerMenusModule = () => null
+                export const resolveClassicCommand = () => null
+                export const shouldBypassBareSlash = () => false
+              `,
+              loader: 'js',
+            }
+          }
+          return { contents: stubs[args.path], loader: 'js' }
+        })
+      },
+    }],
+  })
+
+  const localSandbox = {
+    ...sandbox,
+    module: { exports: {} },
+    exports: {},
+    __waitComposerMenus: () => new Promise((resolve) => { resolveMenus = resolve }),
+  }
+  localSandbox.globalThis = localSandbox
+  runInNewContext(lazyMenuFiles[0].text, localSandbox)
+  const { Composer: LazyMenuComposer } = localSandbox.module.exports
+
+  const roster = makeRoster({ bot: { id: 'bot-research', sessionId: 'part-1' } })
+  roster.byId['part-1'] = roster.byId['bot-research']
+  const actions = makeActions()
+  let sentCount = 0
+  let suspended = true
+  const baseProps = {
+    sessionId: 'part-1',
+    placeholder: 'Message Research Bot',
+    disabled: false,
+    running: false,
+    onSend: async () => { sentCount += 1 },
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  }
+
+  const dmMounted = mount(LazyMenuComposer, baseProps, {
+    suspend: fn => suspended && fn.name === 'BotControls',
+  })
+
+  // Type `/folder` on part-1 and submit via send button (triggers async loadComposerMenus)
+  let tree = dmMounted.render()
+  findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: '/folder', selectionStart: 7 } })
+  tree = dmMounted.render()
+  const sendBtn = findOne(tree, n => String(n.props?.className ?? '').includes('dsb-send'))
+  assert.ok(sendBtn, 'renders send button')
+  const submitPromise = sendBtn.props.onClick()
+  assert.ok(typeof resolveMenus === 'function', 'loadComposerMenus is awaiting')
+
+  // Switch into subagent view before loadComposerMenus resolves, and type a new draft
+  const subProps = { ...baseProps, sessionId: 'sub-1', isSubagent: true }
+  tree = dmMounted.render(subProps)
+  findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: 'keep subagent draft', selectionStart: 19 } })
+  tree = dmMounted.render(subProps)
+
+  // Resolve loadComposerMenus now that context has changed
+  resolveMenus({
+    buildSlashCommands: ({ onOpenFolder }) => [{ name: '/folder', kind: 'action', run: () => onOpenFolder?.() }],
+  })
+  await submitPromise
+  tree = dmMounted.render(subProps)
+  assert.equal(findOne(tree, n => n.type === 'textarea').props.value, 'keep subagent draft', 'stale bare slash submit must not clear new draft')
+  assert.equal(sentCount, 0, 'stale bare slash submit must not fall through to send')
+
+  // Return to Bot DM and let BotControls mount -> no stale pending folder menu should pop open
+  suspended = false
+  dmMounted.render(baseProps)
+  tree = dmMounted.render(baseProps)
+  assert.equal(
+    findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-folder-menu')),
+    undefined,
+    'stale bare slash submit must not queue pendingBotPickerRef for later mount',
+  )
+})
+
+test('Classic /permission async ensureClassicCommands does not clear Bot DM draft or open Bot DM permission menu after session switch', async () => {
+  const roster = makeRoster()
+  let resolveCommands = null
+  const actions = {
+    ...makeActions(),
+    sessionCommands: () => new Promise((resolve) => { resolveCommands = resolve }),
+    runSessionCommand: async () => ({ ok: true }),
+  }
+  const classicProps = {
+    sessionId: 'agent-1',
+    placeholder: 'Message Agent',
+    disabled: false,
+    running: false,
+    onSend: async () => {},
+    actions,
+    useUi: sel => sel({}),
+    useRoster: sel => sel(roster),
+    useWork: sel => sel({}),
+    useSessions: sel => sel({}),
+  }
+  const botProps = {
+    ...classicProps,
+    sessionId: 'bot-research',
+    placeholder: 'Message Research Bot',
+  }
+
+  const mounted = mount(mod.Composer, classicProps)
+  let tree = mounted.render()
+  findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: '/permission', selectionStart: 11 } })
+  tree = mounted.render()
+  const sendBtn = findOne(tree, n => String(n.props?.className ?? '').includes('dsb-send'))
+  assert.ok(sendBtn, 'renders send button in Classic chat')
+  const submitPromise = sendBtn.props.onClick()
+  assert.ok(typeof resolveCommands === 'function', 'ensureClassicCommands is awaiting host response')
+
+  // Switch to Bot DM (with mounted BotControls sharing openPermissionRef) and type a draft
+  tree = mounted.render(botProps)
+  assert.ok(findOne(tree, n => n.props?.['data-bot-controls'] !== undefined), 'BotControls mounted in Bot DM')
+  findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: 'hello bot', selectionStart: 9 } })
+  tree = mounted.render(botProps)
+
+  // Resolve Classic sessionCommands with /permission
+  resolveCommands({ commands: [{ name: 'permission', description: 'Change permission' }] })
+  await submitPromise
+  tree = mounted.render(botProps)
+
+  assert.equal(findOne(tree, n => n.type === 'textarea').props.value, 'hello bot', 'Classic /permission completion must not clear Bot DM draft')
+  assert.equal(
+    findOne(tree, n => n.props?.role === 'menu' && String(n.props?.className ?? '').includes('bt-perm-menu')),
+    undefined,
+    'Classic /permission completion must not open Bot DM permission menu',
+  )
+})
+

@@ -61,6 +61,7 @@ export function BotControls({
   }, [bot?.id, pendingPickerRef, openModelRef, openPermissionRef, openFolderRef])
 
   const handleAfterPick = useCallback((reason) => {
+    if (reason === 'escape') return
     if (typeof onSelectDone === 'function') {
       onSelectDone(reason)
       return

@@ -74868,7 +74868,7 @@ function PopupModelMenu({ bot, roster, actions, run: run2, wide = false, compact
   const handleDismiss = (reason) => {
     const changed = effortChangedRef.current;
     effortChangedRef.current = false;
-    if (changed && reason === "escape") onAfterPick?.();
+    if (changed && reason !== "escape") onAfterPick?.(reason);
   };
   const { isOpen, shownPlace, leaving, button, menu, open, close } = useAnchoredMenu(allowEngineSwitch ? 280 : wide ? 260 : 240, align, handleDismiss);
   const picker = useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort, withEfforts, fallbackModel, allowEngineSwitch, isOpen });

@@ -673,9 +673,16 @@ export const Composer = memo(function Composer({
   const openFolderRef = useRef(undefined)
   const pendingBotPickerRef = useRef(null)
   const botId = bot?.id ?? null
+  const botControlsResetKey = bot?.id ?? sessionId
+  const [failedBotControlsKey, setFailedBotControlsKey] = useState(null)
+  const botControlsFailed = failedBotControlsKey !== null && failedBotControlsKey === botControlsResetKey
   useEffect(() => {
     pendingBotPickerRef.current = null
   }, [botId, showBotFooter])
+  useEffect(() => {
+    if (!showBotFooter) setFailedBotControlsKey(null)
+    else setFailedBotControlsKey(prev => (prev === null || prev === botControlsResetKey ? prev : null))
+  }, [botControlsResetKey, showBotFooter])
   const seqRef = useRef(0)
   const fileQuerySeq = useRef(0)
   const draftEditSeqRef = useRef(0)
@@ -1860,22 +1867,42 @@ export const Composer = memo(function Composer({
     }
   }, [isAgentChat, disabled, actions, sessionId, chatKey, setClassicControls])
 
+  const pickerStateRef = useRef(null)
+  pickerStateRef.current = {
+    isAgentChat,
+    disabled,
+    showBotFooter,
+    botId,
+    botControlsDisabled,
+    botModelDisabled,
+    botControlsFailed,
+  }
+
   const openPicker = useCallback((kind) => {
+    const live = pickerStateRef.current
+    if (!live) return
     const isModel = kind === 'model'
     const isPerm = kind === 'permission'
-    const locked = isAgentChat ? disabled : (isModel ? botModelDisabled : botControlsDisabled)
-    if (locked) return
+    if (live.isAgentChat) {
+      if (live.disabled || (!isModel && !isPerm)) return
+    } else if (!live.showBotFooter || live.botControlsFailed || (isModel ? live.botModelDisabled : live.botControlsDisabled)) {
+      return
+    }
     const ref = isModel ? openModelRef : isPerm ? openPermissionRef : openFolderRef
     if (typeof ref.current === 'function') {
       pendingBotPickerRef.current = null
       ref.current()
       return
     }
-    const selector = isModel
-      ? '[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact, [data-bot-controls] .bt-model-trigger-compact'
-      : isPerm
-        ? '[data-classic-controls] .dsb-perm-btn, [data-bot-controls] .bt-perm-trigger'
-        : '[data-bot-controls] .bt-folder-trigger'
+    const selector = live.isAgentChat
+      ? (isModel
+        ? '[data-classic-controls] [data-model-menu], [data-classic-controls] .bt-model-trigger-compact'
+        : '[data-classic-controls] .dsb-perm-btn')
+      : (isModel
+        ? '[data-bot-controls] .bt-model-trigger-compact'
+        : isPerm
+          ? '[data-bot-controls] .bt-perm-trigger'
+          : '[data-bot-controls] .bt-folder-trigger')
     const triggerBtn = field.current?.closest?.('[data-bt-composer]')?.querySelector?.(selector)
     if (triggerBtn) {
       pendingBotPickerRef.current = null
@@ -1883,8 +1910,10 @@ export const Composer = memo(function Composer({
       triggerBtn.click?.()
       return
     }
-    if (showBotFooter && botId) pendingBotPickerRef.current = { kind, botId }
-  }, [isAgentChat, disabled, botModelDisabled, botControlsDisabled, showBotFooter, botId])
+    if (!live.isAgentChat && live.showBotFooter && live.botId && !live.botControlsFailed) {
+      pendingBotPickerRef.current = { kind, botId: live.botId }
+    }
+  }, [])
 
   const openFilePicker = useCallback(() => {
     if (disabled) return
@@ -1959,7 +1988,7 @@ export const Composer = memo(function Composer({
     planActive,
   }), [isAgentChat, classicCommands, classicSkills, classicFiles, planActive])
 
-  const canOpenBotControls = showBotFooter && !botControlsDisabled
+  const canOpenBotControls = showBotFooter && !botControlsDisabled && !botControlsFailed
   const composerMenus = useComposerMenusModule(Boolean(trigger))
   const menuItems = useMemo(() => (trigger && composerMenus
     ? composerMenus.buildComposerMenuItems({
@@ -2189,15 +2218,24 @@ export const Composer = memo(function Composer({
     // instead of sending the literal slash text to the Bot.
     if (!isAgentChat && stagedQuotes.length === 0 && items.length === 0 && /^\/[^\s]+$/u.test(rawValue)) {
       const bare = rawValue.toLowerCase()
+      const submitEditSeq = draftEditSeqRef.current
       const menusMod = await loadComposerMenus().catch(() => null)
+      if (!mountedRef.current
+        || chatKeyRef.current !== originChatKey
+        || sessionIdRef.current !== originSessionId
+        || draftEditSeqRef.current !== submitEditSeq) {
+        return
+      }
+      const live = pickerStateRef.current
+      const liveCanOpenBotControls = Boolean(live?.showBotFooter && !live.botControlsDisabled && !live.botControlsFailed)
       const matched = menusMod
         ? menusMod.buildSlashCommands({
           roster: rosterRef.current,
           sessionId: originSessionId,
           actions,
-          onOpenModel: canOpenBotControls ? () => openPicker('model') : null,
-          onOpenPermission: canOpenBotControls ? () => openPicker('permission') : null,
-          onOpenFolder: canOpenBotControls ? () => openPicker('folder') : null,
+          onOpenModel: liveCanOpenBotControls ? () => openPicker('model') : null,
+          onOpenPermission: liveCanOpenBotControls ? () => openPicker('permission') : null,
+          onOpenFolder: liveCanOpenBotControls ? () => openPicker('folder') : null,
         })
           .find(cmd => cmd.kind !== 'insert'
             && typeof cmd.run === 'function'
@@ -2273,9 +2311,16 @@ export const Composer = memo(function Composer({
             const commands = commandsLoadedForRef.current === originSessionId
               ? classicCommandsRef.current
               : await ensureClassicCommands()
+            if (!mountedRef.current
+              || chatKeyRef.current !== originChatKey
+              || sessionIdRef.current !== originSessionId
+              || draftEditSeqRef.current !== submitEditSeq) {
+              return
+            }
             const resolved = resolveClassicCommand(rawToken, commands)
             if (resolved) {
               if (!hasArgs && items.length === 0 && resolved.name === 'permission') {
+                if (!pickerStateRef.current?.isAgentChat || pickerStateRef.current.disabled) return
                 textRef.current = ''
                 setText('')
                 setCaret(0)
@@ -2284,6 +2329,7 @@ export const Composer = memo(function Composer({
                 return
               }
               if (!hasArgs && items.length === 0 && resolved.name === 'feedback') {
+                if (!pickerStateRef.current?.isAgentChat || pickerStateRef.current.disabled) return
                 textRef.current = ''
                 setText('')
                 setCaret(0)
@@ -3196,8 +3242,12 @@ export const Composer = memo(function Composer({
               })
               : h(SilentErrorBoundary, {
                 name: 'bot-controls',
-                resetKey: bot?.id ?? sessionId,
+                resetKey: botControlsResetKey,
                 actions,
+                onError: () => {
+                  pendingBotPickerRef.current = null
+                  setFailedBotControlsKey(botControlsResetKey)
+                },
               },
               h(BotControls, {
                 bot,
