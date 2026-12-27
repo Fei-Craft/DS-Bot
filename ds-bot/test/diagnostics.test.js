@@ -1969,7 +1969,7 @@ test('cleanText redacts nested quoted credential assignments with local gap safe
     [`{${jk('msg', 'password: token=')},${jk('api_key', sec)}}`, [sec], '{"msg":"password: [hidden]","api_key":"[hidden]"}'],
     [`[{"msg":"password: token="}, {${jk('api_key', sec)}}]`, [sec], '[{"msg":"password: [hidden]"}, {"api_key":"[hidden]"}]'],
     ['{"msg":"password: token=", ""}', [], '{"msg":"password: [hidden]", ""}'],
-    ['{"msg":"password: token=""next"}', [], '{"msg":"password: [hidden]""next"}'],
+    [`{"msg": "password: token=""api_key": "${sec}"}`, [sec], '{"msg": "password: [hidden]""api_key": "[hidden]"}'],
     [`Failed "Basic ${b64}" on "X-Api-Key: ${sec}"`, [b64, sec], 'Failed "Basic [hidden]" on "X-Api-Key: [hidden]"'],
     [`Failed "Basic ${b64}" rejected with ("password: ${sec}")`, [b64, sec], 'Failed "Basic [hidden]" rejected with ("password: [hidden]")'],
     [`Failed "Basic ${b64}" on " SECRET"`, [b64], 'Failed "Basic [hidden]" on " SECRET"'],
@@ -2210,6 +2210,40 @@ test('cleanText redacts nested quoted credential assignments with local gap safe
     [`password: token="1":foo="${sec}"`, [sec], 'password: [hidden]'],
     [`password: ${skFake}_${kv('api_key', '"', sec)}`, [skFake, sec], 'password: [hidden]'],
     [`password: ${aizaFake}_${kv('token', '"', sec)}`, [aizaFake, sec], 'password: [hidden]'],
+
+    // 9. Multi-plus Base64, leadQ & unclosed query quotes, trailing-underscore glued prefixes,
+    //    empty/space trailing secrets, embedded quoted Bearer, Bearer [hidden] tail, and ?/&#/%20 idempotency.
+    [`${kv('password', '"', '+AbCd+EfGhIjKlMn=')} status="401"`, ['+AbCd+EfGhIjKlMn='], 'password="[hidden]" status="401"'],
+    ['Authorization: Hawk id="dh37fgj492je", ts="1353832234", mac="+AbCd+EfGhIjKlMn=" error="invalid"', ['dh37fgj492je', '+AbCd+EfGhIjKlMn='], 'Authorization: Hawk [hidden] error="invalid"'],
+    [`https://example.com/?${kv('token', '"', '+AbCd+EfGhIjKlMn=')}&ok=1`, ['+AbCd+EfGhIjKlMn='], 'https://example.com/?token=[hidden]&ok=1'],
+    [`${kv('password', '"', `',${sec} `)}`, [sec], 'password="[hidden]"'],
+    [`https://example.com/?token="'${sec}&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
+    [`https://example.com/?token=",${sec}&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
+    [`password: ${kv('token', '"', sec)}._${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]'],
+    [`Authorization: Bearer foo="${sec}"/_${kv('api_key', '"', tok)}`, [sec, tok], 'Authorization: Bearer [hidden]'],
+    [`password: ${kv('token', '"', sec)}+_password: "${tok}"`, [sec, tok], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}._-${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]'],
+    [`password: token=""${sec}""`, [sec], 'password: [hidden]""'],
+    [`password: token=" "${sec}""`, [sec], 'password: [hidden]""'],
+    [`{"msg":"password: token=\\" \\"${sec}\\""}`, [sec], '{"msg":"password: [hidden]\\""}'],
+    [`Authorization: Bearer id="" ${sec}`, [sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer " " ${sec}`, [sec], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id="" msg="hello"', [], 'Authorization: Bearer [hidden] msg="hello"'],
+    [`Authorization: Bearer "${kv('token', '', sec)}" msg="hello"`, [sec], 'Authorization: Bearer [hidden] msg="hello"'],
+    [`%3Ftoken%3D%22%22%20${sec}%26ok%3D1`, [sec], '%3Ftoken%3D[hidden]%26ok%3D1'],
+    [`{"url":"https://example.com/?token=%22%2C%22%20${sec}"}`, [sec], '{"url":"https://example.com/?token=[hidden]"}'],
+    [`token="Bearer "${sec}""`, [sec], 'token="Bearer [hidden]"'],
+    [`authorization="Bearer "${sec}""`, [sec], 'authorization="Bearer [hidden]"'],
+    [`token="Basic "${sec}""`, [sec], 'token="Basic [hidden]"'],
+    [`Bearer token=[hidden]${sec}`, [sec], 'Bearer [hidden]'],
+    ['Bearer token=[hidden] SECRET123', ['[hidden][hidden]'], 'Bearer [hidden] SECRET123'],
+    [`Bearer token=sk-[hidden]${sec}`, [sec], 'Bearer [hidden]'],
+    [`https://example.com/?token="a"%20"${sec}"&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
+    [`https://example.com/?token=%22a%22%20%22${sec}%22&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
+    ['password: token="1"&ok=1', [], 'password: [hidden]&ok=1'],
+    ['password: token="1"#frag', [], 'password: [hidden]#frag'],
+    ['password: token="1"?a=2', [], 'password: [hidden]?a=2'],
+    [`password: [hidden]&token: "${sec}"`, [sec], 'password: [hidden]'],
   ]
 
   for (const [input, forbidden, expected] of parityCases) {
@@ -2265,6 +2299,9 @@ test('cleanText redacts nested quoted credential assignments with local gap safe
   cleanText('a=Bearer%20a=%22,%22%20'.repeat(4_000), { home: '', maxLength: 200_000 })
   cleanText('a=Bearer%20ab%3d12%20'.repeat(4_000), { home: '', maxLength: 200_000 })
   cleanText(`?${'a=Bearer ab=12, '.repeat(4_000)}`, { home: '', maxLength: 200_000 })
+  cleanText('Bearer+token:'.repeat(10_000), { home: '', maxLength: 200_000 })
+  cleanText('Bearer+secret:'.repeat(10_000), { home: '', maxLength: 200_000 })
+  cleanText('Basic+password:'.repeat(10_000), { home: '', maxLength: 200_000 })
   const stressElapsed = performance.now() - stressStart
   assert.ok(stressElapsed < 500, `nested-quote cleanText stress suite must finish in linear time (<500ms), took ${stressElapsed.toFixed(1)}ms`)
 })
