@@ -34,7 +34,7 @@ const CREDENTIALS = [
   [/\bAIza[A-Za-z0-9_-]{20,}/g, '[hidden]'],
   // JSON web tokens: three base64url parts, the first always starting eyJ.
   [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g, '[hidden]'],
-  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
+  [/(?:(?<![A-Za-z0-9_])|(?<=%(?:20|09|0[AaDd]|3[AaBbFfDd]|2[2678CcFf]|5[Bb]|7[Bb])))(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd]|2[2367])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
 ]
 // Normalized (lowercase, `_` and `-` stripped) credential keys shared by URL query,
 // percent-encoded query, and standalone key=value / header / JSON redaction (kept aligned
@@ -91,7 +91,19 @@ const isSensitiveCredentialKey = (rawKey, mode) => {
 // percent-encoded whitespace/delimiter escapes) still consume `&` and `#` inside the
 // credential value instead of leaking suffixes, keeping hyphenated non-flag keys
 // (e.g. `non-secret=ok`) intact.
-const KEY_VALUE_CANDIDATE_RE = /(?:(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)|(?<=%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?))((?:(?<!\\)\\{0,1023}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t\u00A0]*[:=][ \t\u00A0]*((?:\\{0,3}["'])?)/g
+const KEY_VALUE_CANDIDATE_RE = /(?:(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)|(?<=%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?)|(?<=["'][_-]))([A-Za-z][A-Za-z0-9_-]{1,40})[ \t\u00A0]*[:=][ \t\u00A0]*((?:\\{0,3}["'])?)|(["'])([A-Za-z][A-Za-z0-9_-]{1,40})(\\{0,1023})\3[ \t\u00A0]*[:=][ \t\u00A0]*((?:\\{0,3}["'])?)/g
+const PERCENT_KEY_BOUNDARY_RE = /%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?$/
+const isAllowedQuotedKeyLeftBoundary = (text, pos) => {
+  if (pos === 0) return true
+  const prev = text[pos - 1]
+  if (!/[A-Za-z0-9_?&#]/.test(prev) && !(prev === '-' && pos >= 2 && /[A-Za-z0-9_]/.test(text[pos - 2]))) {
+    return true
+  }
+  if ((prev === '_' || prev === '-') && pos >= 2 && (text[pos - 2] === '"' || text[pos - 2] === "'")) {
+    return true
+  }
+  return pos >= 3 && PERCENT_KEY_BOUNDARY_RE.test(text.slice(Math.max(0, pos - 4), pos))
+}
 const KEY_VALUE_BREAK = /[\s"',}]/
 const COOKIE_BARE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/
 const COOKIE_FLAG_RE = /^(?:httponly|secure|partitioned)(?=\s*;)/i
@@ -122,10 +134,10 @@ const indexOfSemiOnLine = (text, pos) => {
   let seenEq = false
   let seenSpace = false
   let firstSkippedQuoteWithSemi = -1
-  const failAt = stop => ({ semi: -1, stopPos: firstSkippedQuoteWithSemi !== -1 ? firstSkippedQuoteWithSemi : stop })
+  const failAt = stop => ({ semi: -1, stopPos: firstSkippedQuoteWithSemi !== -1 ? firstSkippedQuoteWithSemi : stop, firstSkippedQuoteWithSemi })
   while (j < text.length) {
     const ch = text[j]
-    if (ch === ';') return { semi: j, stopPos: j }
+    if (ch === ';') return { semi: j, stopPos: j, firstSkippedQuoteWithSemi }
     if (ch === '=') {
       const canQuoteVal = !seenEq && !seenSpace
       seenEq = true
@@ -152,7 +164,7 @@ const indexOfSemiOnLine = (text, pos) => {
       while (afterBreak < text.length && (text[afterBreak] === '\r' || text[afterBreak] === '\n' || isHorizontalSpace(text[afterBreak]))) {
         afterBreak += 1
       }
-      if (text[afterBreak] === ';') return { semi: afterBreak, stopPos: afterBreak }
+      if (text[afterBreak] === ';') return { semi: afterBreak, stopPos: afterBreak, firstSkippedQuoteWithSemi }
       if (
         isExpires
         && afterBreak < text.length
@@ -198,6 +210,8 @@ const findCookiePairAfterFlags = (text, pos, tracker) => {
   const cached = startsExpires ? tracker?.cookieExpiresFailRange : tracker?.cookieFailRange
   if (cached !== undefined && pos >= cached.start && pos <= cached.end) return -1
   let cur = pos
+  let safeStart = pos
+  let hadSkippedQuoteWithSemi = false
   let failedStop = pos
   let failedExpires = startsExpires
   while (cur < text.length) {
@@ -210,12 +224,14 @@ const findCookiePairAfterFlags = (text, pos, tracker) => {
         break
       }
       const res = indexOfSemiOnLine(text, cur)
+      if (res.firstSkippedQuoteWithSemi !== -1) hadSkippedQuoteWithSemi = true
       if (res.semi === -1) {
         failedStop = res.stopPos
         failedExpires = false
         break
       }
       cur = skipCookieSpaces(text, res.semi + 1)
+      if (res.firstSkippedQuoteWithSemi !== -1) safeStart = cur
       continue
     }
     if (!startsWithCookiePair(text, cur)) break
@@ -228,21 +244,28 @@ const findCookiePairAfterFlags = (text, pos, tracker) => {
       break
     }
     const res = indexOfSemiOnLine(text, cur)
+    if (res.firstSkippedQuoteWithSemi !== -1) hadSkippedQuoteWithSemi = true
     if (res.semi === -1) {
       failedStop = res.stopPos
       failedExpires = isCurExpires
       break
     }
     cur = skipCookieSpaces(text, res.semi + 1)
+    if (res.firstSkippedQuoteWithSemi !== -1) safeStart = cur
   }
-  if (tracker !== undefined && Math.max(cur, failedStop) >= pos) {
-    if (startsExpires) {
-      tracker.cookieExpiresFailRange = mergeFailRange(tracker.cookieExpiresFailRange, pos, failedExpires ? Math.max(cur, failedStop) : cur)
+  const cacheStart = hadSkippedQuoteWithSemi ? safeStart : pos
+  const end = Math.max(cur, failedStop)
+  if (tracker !== undefined && cacheStart < text.length && end >= cacheStart) {
+    const cacheStartsExpires = hadSkippedQuoteWithSemi
+      ? COOKIE_EXPIRES_RE.test(text.slice(cacheStart, cacheStart + 16))
+      : startsExpires
+    if (cacheStartsExpires) {
+      tracker.cookieExpiresFailRange = mergeFailRange(tracker.cookieExpiresFailRange, cacheStart, failedExpires ? end : cur)
       if (!failedExpires && failedStop > cur) {
         tracker.cookieFailRange = mergeFailRange(tracker.cookieFailRange, cur, failedStop)
       }
     } else {
-      tracker.cookieFailRange = mergeFailRange(tracker.cookieFailRange, pos, failedExpires ? cur : Math.max(cur, failedStop))
+      tracker.cookieFailRange = mergeFailRange(tracker.cookieFailRange, cacheStart, failedExpires ? cur : end)
       if (failedExpires && failedStop > cur) {
         tracker.cookieExpiresFailRange = mergeFailRange(tracker.cookieExpiresFailRange, cur, failedStop)
       }
@@ -318,17 +341,24 @@ const KNOWN_HTTP_HEADER_NAMES = new Set([
   'pragma',
   'transfer-encoding',
 ])
-const startsWithNextHeader = (slice) => {
-  const match = HEADER_NAME_START_RE.exec(slice)
-  if (match === null) return false
-  const lower = match[1].toLowerCase()
+const ENCODED_HEADER_NAME_START_RE = /^([A-Za-z][A-Za-z0-9_-]{0,40})(?::|%3[Aa])(?:[ \t\u00A0+]|%(?:20|09)|\[hidden\])/
+const isKnownHeaderName = (name) => {
+  const lower = name.toLowerCase()
   return KNOWN_HTTP_HEADER_NAMES.has(lower)
     || lower.startsWith('x-')
     || lower.startsWith('sec-websocket-')
     || lower.startsWith('accept-')
     || SHARED_SENSITIVE_KEYS.has(normalizeSensitiveKey(lower))
 }
-const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i
+const startsWithNextHeader = (slice) => {
+  const match = HEADER_NAME_START_RE.exec(slice)
+  return match !== null && isKnownHeaderName(match[1])
+}
+const startsWithNextEncodedHeader = (slice) => {
+  const match = ENCODED_HEADER_NAME_START_RE.exec(slice)
+  return match !== null && isKnownHeaderName(match[1])
+}
+const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:%20|%09|\+)*(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i
 const ENCODED_SCHEME_SEP_RE = /%3[Aa]%2[Ff]%2[Ff]/g
 
 const QUERY_KEY_BREAK = /[\s=&?#;:,/"'`()<>\]{}[]/
@@ -454,7 +484,7 @@ const scanQueryValueEnd = (text, valueStart) => {
         break
       }
       if (sepEnd > valueEnd) {
-        if (startsWithNextHeader(text.slice(sepEnd, sepEnd + 48))) break
+        if (startsWithNextEncodedHeader(text.slice(sepEnd, sepEnd + 48))) break
         valueEnd = sepEnd
         continue
       }
@@ -497,7 +527,7 @@ const scanEncodedQueryValueEnd = (text, valueStart) => {
         }
         break
       }
-      if (startsWithNextHeader(text.slice(sepEnd, sepEnd + 48))) break
+      if (startsWithNextEncodedHeader(text.slice(sepEnd, sepEnd + 48))) break
       valueEnd = plusEnd
       continue
     }
@@ -618,7 +648,13 @@ const multilineQuoteCollisionCut = (text, valueStart, valueEnd, openQuote, lastS
   const sliceStart = Math.max(valueStart, valueEnd - 48)
   const slice = text.slice(sliceStart, valueEnd)
   const trail = TRAILING_ASSIGNMENT_RE.exec(slice)
-  if (trail !== null && isSensitiveCredentialKey(trail[2], 'keyValue')) {
+  if (
+    trail !== null
+    && (
+      isSensitiveCredentialKey(trail[2], 'keyValue')
+      || (keyEnd !== undefined && !keyEnd.partial && !text.startsWith(openQuote, keyEnd.closeEnd))
+    )
+  ) {
     let cut = sliceStart + trail.index
     while (cut > valueStart && (isHorizontalSpace(text[cut - 1]) || text[cut - 1] === ',' || text[cut - 1] === ';')) {
       cut -= 1
@@ -634,8 +670,9 @@ const scanQuotedEnd = (text, valueStart, openQuote, queryDelim, allowMultiline =
   let crossedLineBreak = false
   let firstLineHasToken = false
   let firstLineHasSpace = false
+  let proseAfterBlankFirstLine = false
   let lastSafeEnd = -1
-  const partialAt = pos => (pos > valueStart ? { valueEnd: pos, closeEnd: pos, partial: true } : undefined)
+  const partialAt = pos => (!proseAfterBlankFirstLine && pos > valueStart ? { valueEnd: pos, closeEnd: pos, partial: true } : undefined)
   while (j < text.length) {
     const ch = text[j]
     if (ch === '\r' || ch === '\n') {
@@ -645,7 +682,9 @@ const scanQuotedEnd = (text, valueStart, openQuote, queryDelim, allowMultiline =
       if (isNonContinuationLineStart(text, next)) return partialAt(j)
       if (!firstLineHasToken) {
         const nextSlice = text.slice(next, next + 64)
-        if (UNCLOSED_LOWERCASE_PROSE_RE.test(nextSlice) || SENTENCE_PROSE_RE.test(nextSlice)) return undefined
+        if (UNCLOSED_LOWERCASE_PROSE_RE.test(nextSlice) || SENTENCE_PROSE_RE.test(nextSlice)) {
+          proseAfterBlankFirstLine = true
+        }
       }
       crossedLineBreak = true
       lastSafeEnd = j
@@ -1103,17 +1142,24 @@ const redactEncodedQueryCredentials = (text) => {
   let copied = 0
   let i = 0
   while (i < text.length) {
-    if (text[i] !== '%') {
+    const ch = text[i]
+    let keyStart = -1
+    let isAmp = false
+    if (ch === '%') {
+      const boundaryHex = hexPairAt(text, i + 1)
+      if (boundaryHex === '3f' || boundaryHex === '26' || boundaryHex === '23') {
+        keyStart = i + 3
+        isAmp = boundaryHex === '26'
+      }
+    } else if (ch === '?' || ch === '&' || ch === '#') {
+      keyStart = i + 1
+      isAmp = ch === '&'
+    }
+    if (keyStart === -1) {
       i += 1
       continue
     }
-    const boundaryHex = hexPairAt(text, i + 1)
-    if (boundaryHex !== '3f' && boundaryHex !== '26' && boundaryHex !== '23') {
-      i += 1
-      continue
-    }
-    let keyStart = i + 3
-    if (boundaryHex === '26' && text.slice(keyStart, keyStart + 3).toLowerCase() === 'amp') {
+    if (isAmp && text.slice(keyStart, keyStart + 3).toLowerCase() === 'amp') {
       if (text[keyStart + 3] === '%' && hexPairAt(text, keyStart + 4) === '3b') {
         keyStart += 6
       } else if (text[keyStart + 3] === ';') {
@@ -1314,10 +1360,13 @@ const findCookieQuoteCloseAfterPartial = (text, startPos, openQuote, tracker) =>
   }
   return recordFail(linePos)
 }
-const scanUnquotedKeyValueEnd = (text, valueStart, isCookie, tracker) => {
+const scanUnquotedKeyValueEnd = (text, valueStart, isCookie, tracker, cookieOuterStack) => {
   let valueEnd = valueStart
   let parenDepth = 0
   let bracketDepth = 0
+  const outerStack = cookieOuterStack ?? (isCookie && tracker !== undefined ? (advanceQuoteTracker(text, tracker, valueStart), tracker.stack.slice()) : undefined)
+  const cookieEnclosedDouble = outerStack !== undefined && stackEnclosesQuote(outerStack, '"')
+  const cookieEnclosedSingle = outerStack !== undefined && stackEnclosesQuote(outerStack, "'")
   while (valueEnd < text.length) {
     const ch = text[valueEnd]
     if (
@@ -1385,7 +1434,18 @@ const scanUnquotedKeyValueEnd = (text, valueStart, isCookie, tracker) => {
     if (!isCookie && valueEnd > valueStart && !/[A-Za-z0-9_?&#\-\\()[\]'"\s]/.test(ch) && startsWithSensitiveKeyAssignment(text, valueEnd + 1)) {
       break
     }
-    if (KEY_VALUE_BREAK.test(ch)) break
+    if (KEY_VALUE_BREAK.test(ch)) {
+      if (
+        isCookie
+        && ((ch === '"' && !cookieEnclosedDouble) || (ch === "'" && !cookieEnclosedSingle))
+        && text[valueEnd + 1] !== undefined
+        && !/[\s,;}]/.test(text[valueEnd + 1])
+      ) {
+        valueEnd += 1
+        continue
+      }
+      break
+    }
     if (ch === '\\') {
       let bs = 1
       while (valueEnd + bs < text.length && text[valueEnd + bs] === '\\') bs += 1
@@ -1399,6 +1459,16 @@ const scanUnquotedKeyValueEnd = (text, valueStart, isCookie, tracker) => {
             valueEnd = arb.closeEnd
             continue
           }
+        }
+        if (
+          isCookie
+          && isValidQuoteBs(bs)
+          && text[valueEnd + bs + 1] !== undefined
+          && !/[\s,;}]/.test(text[valueEnd + bs + 1])
+          && !(outerStack !== undefined && stackEnclosesQuote(outerStack, text.slice(valueEnd, valueEnd + bs + 1)))
+        ) {
+          valueEnd += bs + 1
+          continue
         }
         valueEnd += bs % 2 === 1 ? bs - 1 : bs
         break
@@ -1671,12 +1741,12 @@ const scanAuthPayloadEnd = (text, start, tracker, allowFirstMeta = true) => {
   }
   return { end: firstEnd, maskedParamCount: 0 }
 }
-const scanKeyValueEnd = (text, valueStart, openQuote, normalizedKey, tracker) => {
+const scanKeyValueEnd = (text, valueStart, openQuote, normalizedKey, tracker, cookieOuterStack) => {
   const isCookie = normalizedKey === 'cookie' || normalizedKey === 'setcookie'
   if (openQuote !== '') {
     if (isCookie && matchCookieQuotedName(text, valueStart - openQuote.length) > 0) {
       const startAtQuote = valueStart - openQuote.length
-      const valueEnd = scanUnquotedKeyValueEnd(text, startAtQuote, true, tracker)
+      const valueEnd = scanUnquotedKeyValueEnd(text, startAtQuote, true, tracker, cookieOuterStack)
       return { valueEnd, closeEnd: valueEnd, quoted: false, partial: false, replaceStart: startAtQuote }
     }
     const quotedEnd = scanQuotedEnd(text, valueStart, openQuote, undefined, true)
@@ -1690,7 +1760,7 @@ const scanKeyValueEnd = (text, valueStart, openQuote, normalizedKey, tracker) =>
           || (text[quotedEnd.closeEnd] !== undefined && !/[\s,;})\]]/.test(text[quotedEnd.closeEnd]))
         )
       ) {
-        const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, true, tracker)
+        const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, true, tracker, cookieOuterStack)
         if (valueEnd > valueStart) {
           return { valueEnd, closeEnd: valueEnd, quoted: false, partial: false }
         }
@@ -1702,7 +1772,7 @@ const scanKeyValueEnd = (text, valueStart, openQuote, normalizedKey, tracker) =>
     }
     const uStart = resolveUnclosedQuotedStart(text, valueStart - openQuote.length, openQuote, isCookie, tracker)
     if (uStart === -1) return { valueEnd: valueStart, closeEnd: valueStart, quoted: false, partial: false }
-    const unquotedEnd = scanUnquotedKeyValueEnd(text, uStart, isCookie, tracker)
+    const unquotedEnd = scanUnquotedKeyValueEnd(text, uStart, isCookie, tracker, cookieOuterStack)
     const valueEnd = unquotedEnd > uStart ? unquotedEnd : valueStart
     return { valueEnd, closeEnd: valueEnd, quoted: false, partial: false }
   }
@@ -1715,7 +1785,7 @@ const scanKeyValueEnd = (text, valueStart, openQuote, normalizedKey, tracker) =>
       if (arb !== undefined) return arb
     }
   }
-  const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, isCookie, tracker)
+  const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, isCookie, tracker, cookieOuterStack)
   return { valueEnd, closeEnd: valueEnd, quoted: false, partial: false }
 }
 const PYTHON_STR_PREFIX_RE = /(?:^|[^A-Za-z0-9_])(?:[rbuf]|rb|br|rf|fr)$/i
@@ -1774,15 +1844,18 @@ const advanceQuoteTracker = (text, tracker, target) => {
   }
   tracker.pos = i
 }
+const stackEnclosesQuote = (stack, openQuote) => {
+  const bsLen = openQuote.length - 1
+  const quoteChar = openQuote[bsLen]
+  for (let k = stack.length - 1; k >= 0; k -= 1) {
+    if (stack[k].quote === quoteChar && closesQuoteDepth(bsLen, stack[k].bsLen)) return true
+  }
+  return false
+}
 const isEnclosingQuoteAt = (text, quotePos, openQuote, tracker) => {
   if (tracker === undefined) return false
   advanceQuoteTracker(text, tracker, quotePos)
-  const bsLen = openQuote.length - 1
-  const quoteChar = openQuote[bsLen]
-  for (let k = tracker.stack.length - 1; k >= 0; k -= 1) {
-    if (tracker.stack[k].quote === quoteChar && closesQuoteDepth(bsLen, tracker.stack[k].bsLen)) return true
-  }
-  return false
+  return stackEnclosesQuote(tracker.stack, openQuote)
 }
 const NESTED_ASSIGNMENT_PREFIX_RE = /[ \t\u00A0]*([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*[:=][ \t\u00A0]*/y
 const PURE_STRUCTURAL_GAP_RE = /^\s*[,;:})[\]][\s,;:})[\]]*$/
@@ -1994,19 +2067,33 @@ const scanNestedQuotedEnd = (text, valueStart, openQuote, allowMultiline = true)
   const quoteChar = openQuote[bsLen]
   let j = valueStart
   let crossedLineBreak = false
+  let firstLineHasToken = false
   let firstLineHasSpace = false
+  let proseAfterBlankFirstLine = false
   while (j < text.length) {
     const ch = text[j]
     if (ch === '\r' || ch === '\n') {
-      if (!allowMultiline) return { stopPos: j, crossedLineBreak }
+      if (!allowMultiline) return { stopPos: j, crossedLineBreak: !proseAfterBlankFirstLine && crossedLineBreak }
       let next = j + 1
       while (next < text.length && (text[next] === '\r' || text[next] === '\n' || isHorizontalSpace(text[next]))) next += 1
-      if (isNonContinuationLineStart(text, next)) return { stopPos: j, crossedLineBreak }
+      if (isNonContinuationLineStart(text, next)) return { stopPos: j, crossedLineBreak: !proseAfterBlankFirstLine && crossedLineBreak }
+      if (!firstLineHasToken) {
+        const nextSlice = text.slice(next, next + 64)
+        if (UNCLOSED_LOWERCASE_PROSE_RE.test(nextSlice) || SENTENCE_PROSE_RE.test(nextSlice)) {
+          proseAfterBlankFirstLine = true
+        }
+      }
       crossedLineBreak = true
       j = next
       continue
     }
-    if (!crossedLineBreak && isHorizontalSpace(ch)) firstLineHasSpace = true
+    if (!crossedLineBreak) {
+      if (isHorizontalSpace(ch)) {
+        if (firstLineHasToken) firstLineHasSpace = true
+      } else {
+        firstLineHasToken = true
+      }
+    }
     if (ch === '\\') {
       let bs = 1
       while (j + bs < text.length && text[j + bs] === '\\') bs += 1
@@ -2020,15 +2107,15 @@ const scanNestedQuotedEnd = (text, valueStart, openQuote, allowMultiline = true)
         j = quotePos + 1
         continue
       }
-      return { stopPos: j, crossedLineBreak }
+      return { stopPos: j, crossedLineBreak: !proseAfterBlankFirstLine && crossedLineBreak }
     }
     if (ch === quoteChar) {
       if (bsLen === 0) return { valueEnd: j, closeEnd: j + 1 }
-      return { stopPos: j, crossedLineBreak }
+      return { stopPos: j, crossedLineBreak: !proseAfterBlankFirstLine && crossedLineBreak }
     }
     j += 1
   }
-  return { stopPos: text.length, crossedLineBreak: crossedLineBreak && !firstLineHasSpace }
+  return { stopPos: text.length, crossedLineBreak: !proseAfterBlankFirstLine && crossedLineBreak && !firstLineHasSpace }
 }
 const scanQuotedEndMemo = (text, innerStart, openQuote, tracker) => {
   const cached = tracker?.unclosedQuotes.get(openQuote)
@@ -2057,7 +2144,11 @@ const isQuotedJsonKey = (text, innerStart, quotedEnd) => {
   while (isHorizontalSpace(text[p])) p += 1
   const next = text[p]
   return next !== undefined && (
-    readAnyQuoteDelimiter(text, p) !== '' || next === '{' || next === '[' || /^(?:-?\d|true\b|false\b|null\b)/.test(text.slice(p, p + 8))
+    readAnyQuoteDelimiter(text, p) !== ''
+    || next === '{'
+    || next === '['
+    || /^(?:-?\d|true\b|false\b|null\b)/.test(text.slice(p, p + 8))
+    || (isSensitiveCredentialKey(inner, 'keyValue') && !/[\s,;})\]]/.test(next))
   )
 }
 const quoteOpensJsonKey = (text, quoteStart, openQuote, tracker) => {
@@ -2663,12 +2754,40 @@ const redactKeyValueCredentials = (text, keySpans) => {
   let copied = 0
   let match
   while ((match = KEY_VALUE_CANDIDATE_RE.exec(text)) !== null) {
-    const keyStart = match.index + match[1].length
-    const rawKey = match[2]
-    let openQuote = match[3] ?? ''
-    if (!isSensitiveCredentialKey(rawKey, 'keyValue')) continue
-    if (keySpans.length > 0 && containingSpan(keySpans, keyStart) !== undefined) continue
-    if (protectedSpans.length > 0 && containingSpan(protectedSpans, keyStart) !== undefined) continue
+    let keyStart
+    let rawKey
+    let openQuote
+    if (match[3] !== undefined) {
+      const closingBs = match[5].length
+      let leadingBs = 0
+      while (match.index - leadingBs > 0 && text[match.index - leadingBs - 1] === '\\') leadingBs += 1
+      const keyQuoteStart = match.index - closingBs
+      if (
+        leadingBs < closingBs
+        || ((leadingBs - closingBs) & 1) !== 0
+        || !isAllowedQuotedKeyLeftBoundary(text, keyQuoteStart)
+      ) {
+        KEY_VALUE_CANDIDATE_RE.lastIndex = match.index + 1
+        continue
+      }
+      keyStart = match.index + 1
+      rawKey = match[4]
+      openQuote = match[6] ?? ''
+    } else {
+      keyStart = match.index
+      rawKey = match[1]
+      openQuote = match[2] ?? ''
+    }
+    if (
+      !isSensitiveCredentialKey(rawKey, 'keyValue')
+      || (keySpans.length > 0 && containingSpan(keySpans, keyStart) !== undefined)
+      || (protectedSpans.length > 0 && containingSpan(protectedSpans, keyStart) !== undefined)
+    ) {
+      if (openQuote !== '') {
+        KEY_VALUE_CANDIDATE_RE.lastIndex = match.index + match[0].length - openQuote.length
+      }
+      continue
+    }
     const normalizedKey = normalizeSensitiveKey(rawKey)
     const isAuthHeader = normalizedKey === 'authorization' || normalizedKey === 'proxyauthorization'
     const isCookie = normalizedKey === 'cookie' || normalizedKey === 'setcookie'
@@ -2710,7 +2829,10 @@ const redactKeyValueCredentials = (text, keySpans) => {
       KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart
       continue
     }
-    const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey, tracker)
+    const cookieOuterStack = isCookie
+      ? (advanceQuoteTracker(text, tracker, openQuote !== '' ? valueStart - openQuote.length : valueStart), tracker.stack.slice())
+      : undefined
+    const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey, tracker, cookieOuterStack)
     let valueEnd = scanned.valueEnd
     let quoted = scanned.quoted
     let partial = scanned.partial
@@ -2907,8 +3029,6 @@ const redactKeyValueCredentials = (text, keySpans) => {
       const nestedEnd = scanNestedQuotedAssignmentEnd(text, valueStart, tracker, isCookie)
       if (nestedEnd > valueEnd) valueEnd = nestedEnd
       if (isCookie) {
-        const cookieEnclosedDouble = isEnclosingQuoteAt(text, valueStart, '"', tracker)
-        const cookieEnclosedSingle = isEnclosingQuoteAt(text, valueStart, "'", tracker)
         while (valueEnd < text.length) {
           if (valueEnd > valueStart && text[valueEnd - 1] === '=' && readQuoteDelimiter(text, valueEnd) !== '') {
             const pairEnd = scanNestedQuotedValueAt(text, valueEnd, tracker, true)
@@ -2919,11 +3039,9 @@ const redactKeyValueCredentials = (text, keySpans) => {
           }
           let semi = valueEnd
           while (isHorizontalSpace(text[semi]) || text[semi] === '\r' || text[semi] === '\n') semi += 1
-          if (
-            (text[semi] === '"' && !cookieEnclosedDouble)
-            || (text[semi] === "'" && !cookieEnclosedSingle)
-          ) {
-            let afterStray = semi + 1
+          const strayQ = readQuoteDelimiter(text, semi)
+          if (strayQ !== '' && !(cookieOuterStack !== undefined && stackEnclosesQuote(cookieOuterStack, strayQ))) {
+            let afterStray = semi + strayQ.length
             while (isHorizontalSpace(text[afterStray])) afterStray += 1
             if (text[afterStray] === ';') semi = afterStray
           }
@@ -2931,7 +3049,7 @@ const redactKeyValueCredentials = (text, keySpans) => {
           const next = skipCookieSpaces(text, semi + 1)
           const contPos = nextCookieContinuePos(text, next, tracker)
           if (contPos === -1) break
-          const rest = Math.max(scanUnquotedKeyValueEnd(text, contPos, true, tracker), scanNestedQuotedAssignmentEnd(text, contPos, tracker, true))
+          const rest = Math.max(scanUnquotedKeyValueEnd(text, contPos, true, tracker, cookieOuterStack), scanNestedQuotedAssignmentEnd(text, contPos, tracker, true))
           if (rest <= contPos) break
           valueEnd = rest
         }
@@ -3476,7 +3594,7 @@ const redactBearerBasicTokens = (text, pattern) => {
     const tokenStart = match.index + scheme.length + sep.length
     let matchEnd = match.index + match[0].length
     const slice = text.slice(tokenStart, tokenStart + 48)
-    if (startsWithNextHeader(slice)) {
+    if (startsWithNextEncodedHeader(slice)) {
       pattern.lastIndex = tokenStart
       continue
     }

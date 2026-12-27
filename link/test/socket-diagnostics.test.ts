@@ -2619,15 +2619,75 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['\\\\\\\\"token\\\\\\\\": \\\\\\\\"MY_SECRET_4\\\\\\\\"', ['MY_SECRET_4'], '\\\\\\\\"token\\\\\\\\": \\\\\\\\"[hidden]\\\\\\\\"'],
     ['\\\\\\\\\\\\"token\\\\\\\\\\\\": \\\\\\\\\\\\"MY_SECRET_6\\\\\\\\\\\\"', ['MY_SECRET_6'], '\\\\\\\\\\\\"token\\\\\\\\\\\\": \\\\\\\\\\\\"[hidden]\\\\\\\\\\\\"'],
     ['{"Cookie": ""a"=SECRET_A; "b"=SECRET_B"}', ['SECRET_A', 'SECRET_B'], '{"Cookie": "[hidden]"}'],
+    // Round-12 P1/P2 hardening: Cookie fail-range cache isolation, two-branch KEY_VALUE_CANDIDATE_RE + openQuote rewind, blank-line prose closed/unclosed quotes, encoded query `+` header & `%20Bearer%20`, top-level glued quoted assignments, unquoted values on quoted sensitive keys, mixed raw/`%3D` query credentials, and backslash-prefixed Cookie stray quotes.
+    ['Set-Cookie: a=1; Expires="Wed; Set-Cookie: b=2; Expires=Thu; sid=MY_SECRET"; Path=/', ['MY_SECRET'], 'Set-Cookie: [hidden]; Expires="Wed; Set-Cookie: [hidden]"; Path=/'],
+    ['Set-Cookie: a=1; HttpOnly; Path="x; Set-Cookie: b=2; HttpOnly; sid=MY_SECRET"; Secure', ['MY_SECRET'], 'Set-Cookie: [hidden]; HttpOnly; Path="x; Set-Cookie: [hidden]"; Secure'],
+    ['Set-Cookie: a=1; Expires="Wed; Set-Cookie: b=2; Expires=Thu; sid=MY_SECRET"', ['MY_SECRET'], 'Set-Cookie: [hidden]; Expires="Wed; Set-Cookie: [hidden]"'],
+    ['Set-Cookie: a=1; Expires=Wed; Path="a; Set-Cookie: b=2; Expires=Thu; sid=MY_SECRET"', ['MY_SECRET'], 'Set-Cookie: [hidden]; Expires=Wed; Path="a; Set-Cookie: [hidden]"'],
+    ['{"msg": "Set-Cookie: a=1; Path=\\"x; Set-Cookie: b=2; HttpOnly; sid=MY_SECRET\\"; Secure"}', ['MY_SECRET'], '{"msg": "Set-Cookie: [hidden]; Secure"}'],
+    ['foo\\\\"token":"MY_SECRET_123"', ['MY_SECRET_123'], 'foo\\\\"token":"[hidden]"'],
+    ['foo\\\\\\"token\\":\\"MY_SECRET_123\\"', ['MY_SECRET_123'], 'foo\\\\\\"token\\":\\"[hidden]\\"'],
+    ['{"error":"auth failed: \\"token\\":\\"TOPSECRET123\\"","ok":true}', ['TOPSECRET123'], '{"error":"auth failed: \\"token\\":\\"[hidden]\\"","ok":true}'],
+    ['{"error":"auth failed: \\"token\\"=\\"TOPSECRET123\\""}', ['TOPSECRET123'], '{"error":"auth failed: \\"token\\"=\\"[hidden]\\""}'],
+    ['{"error":"auth failed: \\\\\\"token\\\\\\":\\\\\\"TOPSECRET123\\\\\\""}', ['TOPSECRET123'], '{"error":"auth failed: \\\\\\"token\\\\\\":\\\\\\"[hidden]\\\\\\""}'],
+    ['{"error":"auth failed: \\\\\\\\\\\\\\"token\\\\\\\\\\\\\\":\\\\\\\\\\\\\\"TOPSECRET123\\\\\\\\\\\\\\""}', ['TOPSECRET123'], '{"error":"auth failed: \\\\\\\\\\\\\\"token\\\\\\\\\\\\\\":\\\\\\\\\\\\\\"[hidden]\\\\\\\\\\\\\\""}'],
+    ['{"error":"\\"token\\":\\"TOPSECRET123\\""}', ['TOPSECRET123'], '{"error":"\\"token\\":\\"[hidden]\\""}'],
+    ['{"error":"auth failed: \\"token\\"=TOPSECRET123"}', ['TOPSECRET123'], '{"error":"auth failed: \\"token\\"=[hidden]"}'],
+    ['foo\\"token":"MY_SECRET"', [], 'foo\\"token":"MY_SECRET"'],
+    ['foo\\\\\\"token":"MY_SECRET"', [], 'foo\\\\\\"token":"MY_SECRET"'],
+    [`${'\\\\'.repeat(500)}"token":"MY_SECRET"`, ['MY_SECRET'], `${'\\\\'.repeat(500)}"token":"[hidden]"`],
+    ['token="\nthis is MY_SECRET_PART2"', ['MY_SECRET_PART2'], 'token="[hidden]"'],
+    ['token="\nThis is MY_SECRET_PART2"', ['MY_SECRET_PART2'], 'token="[hidden]"'],
+    ['token="   \nthis is MY_SECRET_PART2"', ['MY_SECRET_PART2'], 'token="[hidden]"'],
+    ['password: token="\nthis is MY_SECRET_PART2"', ['MY_SECRET_PART2'], 'password: [hidden]'],
+    ['{"msg":"token=\\"\nthis is MY_SECRET_PART2\\""}', ['MY_SECRET_PART2'], '{"msg":"token=\\"[hidden]\\""}'],
+    ['https://x/%3Ftoken%3DTOPSECRET123+Authorization:%20Bearer%20REAL2', ['TOPSECRET123', 'REAL2'], 'https://x/%3Ftoken%3D[hidden]+Authorization:%20Bearer%20[hidden]'],
+    ['https://x/%3Ftoken%3DTOPSECRET123+Authorization%3A%20Bearer%20REAL2', ['TOPSECRET123', 'REAL2'], 'https://x/%3Ftoken%3D[hidden]+Authorization%3A%20Bearer%20[hidden]'],
+    ['https://x/%3Ftoken%3DTOPSECRET123+X-Api-Key:%20MY_SECRET', ['TOPSECRET123', 'MY_SECRET'], 'https://x/%3Ftoken%3D[hidden]+X-Api-Key:[hidden]'],
+    ['https://x/%3Ftoken%3DTOPSECRET123+Authorization:%20Basic%20dXNlcjpwYXNz', ['TOPSECRET123', 'dXNlcjpwYXNz'], 'https://x/%3Ftoken%3D[hidden]+Authorization:%20Basic%20[hidden]'],
+    ['https://x/%3Ftoken%3DTOPSECRET123+Cookie:%20sid=MY_SECRET', ['TOPSECRET123', 'MY_SECRET'], 'https://x/%3Ftoken%3D[hidden]+Cookie:[hidden]'],
+    ['https://x/?token=TOPSECRET123%20Authorization:%20Bearer%20REAL2', ['TOPSECRET123', 'REAL2'], 'https://x/?token=[hidden]%20Authorization:%20Bearer%20[hidden]'],
+    ['token="a"_password="TOPSECRET123"', ['TOPSECRET123'], 'token="[hidden]"_password="[hidden]"'],
+    ['token="a"_api_key="SEC2"', ['SEC2'], 'token="[hidden]"_api_key="[hidden]"'],
+    ['token="a"-api_key="SEC2"', ['SEC2'], 'token="[hidden]"-api_key="[hidden]"'],
+    ['token="a"_"password"="TOPSECRET123"', ['TOPSECRET123'], 'token="[hidden]"_"password"="[hidden]"'],
+    ['token="a"_status=500', [], 'token="[hidden]"_status=500'],
+    ['token="a"_non-secret="ok"', [], 'token="[hidden]"_non-secret="ok"'],
+    ['{"msg":"token=\\"a\\"_password=\\"TOPSECRET123\\""}', ['TOPSECRET123'], '{"msg":"token=\\"[hidden]\\"_password=\\"[hidden]\\""}'],
+    ["token='a'_password='TOPSECRET123'", ['TOPSECRET123'], "token='[hidden]'_password='[hidden]'"],
+    ['password: "api_key"=MY_SECRET', ['MY_SECRET'], 'password: "api_key"=[hidden]'],
+    ['password: "secret": MY_SECRET', ['MY_SECRET'], 'password: "secret": [hidden]'],
+    ['token="SEC1\nline2 "password"=MY_SECRET', ['SEC1', 'MY_SECRET'], 'token=[hidden] "password"=[hidden]'],
+    ['token="SEC1\nline2 "api_key": MY_SECRET', ['SEC1', 'MY_SECRET'], 'token=[hidden] "api_key": [hidden]'],
+    ['Authorization: Bearer "api_key"=MY_SECRET', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer "api_key": MY_SECRET', ['MY_SECRET'], 'Authorization: [hidden] "api_key": [hidden]'],
+    ['password: \\\\\\\\"api_key\\\\\\\\": MY_SECRET', ['MY_SECRET'], 'password: \\\\\\\\"api_key\\\\\\\\": [hidden]'],
+    ['{"msg": "password: \\"api_key\\"=MY_SECRET"}', ['MY_SECRET'], '{"msg": "password: \\"api_key\\"=[hidden]"}'],
+    ['https://x/?token%3DTOPSECRET123', ['TOPSECRET123'], 'https://x/?token%3D[hidden]'],
+    ['https://x/?authorization%3DBearer%20TOPSECRET123', ['TOPSECRET123'], 'https://x/?authorization%3D[hidden]'],
+    ['https://x/?token%3D%22TOPSECRET123%0APART2%22&ok=1', ['TOPSECRET123', 'PART2'], 'https://x/?token%3D[hidden]&ok=1'],
+    ['https://x/?ok=1&token%3DTOPSECRET123&next=2', ['TOPSECRET123'], 'https://x/?ok=1&token%3D[hidden]&next=2'],
+    ['https://x/?ok=1&amp;token%3DTOPSECRET123&amp;next=2', ['TOPSECRET123'], 'https://x/?ok=1&amp;token%3D[hidden]&amp;next=2'],
+    ['https://x/?ok=1&amp%3Btoken%3DTOPSECRET123&next=2', ['TOPSECRET123'], 'https://x/?ok=1&amp%3Btoken%3D[hidden]&next=2'],
+    ['https://x/#token%3DTOPSECRET123', ['TOPSECRET123'], 'https://x/#token%3D[hidden]'],
+    ['https://x/?token=RAW_SECRET&api_key%3DENC_SECRET&next=2', ['RAW_SECRET', 'ENC_SECRET'], 'https://x/?token=[hidden]&api_key%3D[hidden]&next=2'],
+    ['Cookie: a=\\x"TOPSECRET123"; b=SECRET2', ['TOPSECRET123', 'SECRET2'], 'Cookie: [hidden]'],
+    ['Cookie: a=\\x"TOPSECRET123" ; b=SECRET2', ['TOPSECRET123', 'SECRET2'], 'Cookie: [hidden]'],
+    ['Cookie: a=1", status=500', [], 'Cookie: [hidden]", status=500'],
+    ['{"Cookie": "a=1; b=2"}', ['a=1', 'b=2'], '{"Cookie": "[hidden]"}'],
+    ['{"msg": "Cookie: a=\\\\x\\"TOPSECRET123\\"; b=SECRET2"}', ['TOPSECRET123', 'SECRET2'], '{"msg": "Cookie: [hidden]"}'],
+    ['Cookie: a=\\x"TOP1"y"TOP2"; b=SECRET2', ['TOP1', 'TOP2', 'SECRET2'], 'Cookie: [hidden]'],
+    ['Cookie: a="x"', ['x'], 'Cookie: [hidden]'],
+    ['{"msg": "Cookie: a=1\\"; \\"next\\": \\"ok\\""}', [], '{"msg": "Cookie: [hidden]\\"; \\"next\\": \\"ok\\""}'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
-    const out = sanitizeSocketDiagnosticText(input, 1024)
+    const out = sanitizeSocketDiagnosticText(input, 2048)
     for (const secret of forbidden) {
       assert.equal(out.includes(secret), false, `sanitizeSocketDiagnosticText nested case leaked ${secret}: ${out}`)
     }
     assert.equal(out, expected)
-    assert.equal(sanitizeSocketDiagnosticText(out, 1024), expected)
+    assert.equal(sanitizeSocketDiagnosticText(out, 2048), expected)
   }
   assert.equal(sanitizeSocketDiagnosticText('missing password:\nconnection refused', 1024), 'missing password: connection refused')
   assert.equal(sanitizeSocketDiagnosticText('missing token:\n"my_field": "connection refused"', 1024), 'missing token: "my_field": "connection refused"')
@@ -2636,6 +2696,11 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   assert.equal(sanitizeSocketDiagnosticText('Authorization:\nconnection refused', 1024), 'Authorization: connection refused')
   assert.equal(sanitizeSocketDiagnosticText('Authorization:\nConnection refused by upstream', 1024), 'Authorization: Connection refused by upstream')
   assert.equal(sanitizeSocketDiagnosticText('password: " \nconnection refused', 1024), 'password: " connection refused')
+  assert.equal(sanitizeSocketDiagnosticText('token="\nthis is normal log text', 1024), 'token=" this is normal log text')
+  assert.equal(sanitizeSocketDiagnosticText('token="\nthis is normal log\nfoo="bar"', 1024), 'token=" this is normal log foo="bar"')
+  assert.equal(sanitizeSocketDiagnosticText('token="\nThis is normal error text', 1024), 'token=" This is normal error text')
+  assert.equal(sanitizeSocketDiagnosticText('token="\nthis is normal log\napi_key="MY_SECRET"', 1024), 'token=" this is normal log api_key="[hidden]"')
+  assert.equal(sanitizeSocketDiagnosticText('password: token="\nthis is normal log text', 1024), 'password: [hidden]" this is normal log text')
 
   for (const tripleJson of [
     JSON.stringify(JSON.stringify({ msg: 'token=\\"MY_SECRET\\"' })),
@@ -2734,6 +2799,21 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   const tCookieJsonl2 = performance.now() - tCookieJsonl2Start
   assert.ok(tCookieJsonl2 < Math.max(80, tCookieJsonl1 * 5), `JSONL partial Cookie scaling must stay linear (n=500: ${tCookieJsonl1.toFixed(1)}ms, n=1000: ${tCookieJsonl2.toFixed(1)}ms)`)
   sanitizeSocketDiagnosticText("err ' Cookie: a='x\nRetry-After: 5\n".repeat(2_000), 1024)
+  // Round-12 O(N) scaling: quoted Cookie attr + trailing Path=/; chain, backslash runs, escaped JSON keys, blank-line prose, mixed query, glued top-level, stray Cookie quotes.
+  const tTrail1Start = performance.now()
+  sanitizeSocketDiagnosticText(`Set-Cookie: a=1; Expires="Wed; Set-Cookie: b=2; sid=SEC"; ${'Path=/; '.repeat(2_000)}Secure`, 40_000)
+  const tTrail1 = performance.now() - tTrail1Start
+  const tTrail2Start = performance.now()
+  const trailOut = sanitizeSocketDiagnosticText(`Set-Cookie: a=1; Expires="Wed; Set-Cookie: b=2; sid=SEC"; ${'Path=/; '.repeat(4_000)}Secure`, 80_000)
+  const tTrail2 = performance.now() - tTrail2Start
+  assert.equal(trailOut.includes('SEC'), false)
+  assert.ok(tTrail2 < Math.max(80, tTrail1 * 5), `Set-Cookie trailing Path=/; scaling must stay linear (n=2000: ${tTrail1.toFixed(1)}ms, n=4000: ${tTrail2.toFixed(1)}ms)`)
+  sanitizeSocketDiagnosticText(`${'\\\\'.repeat(10_000)}x`, 1024)
+  sanitizeSocketDiagnosticText('Cookie: a=1" ; '.repeat(4_000), 1024)
+  sanitizeSocketDiagnosticText('{"error":"auth failed: \\"token\\":\\"SEC\\""} '.repeat(2_000), 1024)
+  sanitizeSocketDiagnosticText('foo token="\nthis is normal log '.repeat(2_000), 1024)
+  sanitizeSocketDiagnosticText('https://x/?ok=1&token%3DSEC&'.repeat(2_000), 1024)
+  sanitizeSocketDiagnosticText(`token="a"${'_password="SEC"'.repeat(2_000)}`, 1024)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 2500, `nested quoted assignment sanitizeSocketDiagnosticText must finish in linear time (<2500ms), took ${elapsed.toFixed(1)}ms`)
 })
