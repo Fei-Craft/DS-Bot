@@ -90,19 +90,32 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     '{url: https://example.org, tags: [a, b], nested: {k: v}}',
     '{}',
     '# block follows\n  author: Example',
+    '{\n  author: Example,\n  version: "1.0"\n  }',
+    '{author: Example,\n  version: "1.0"}',
+    '{\n  # wrapped comment\n  author: "Jane Doe",\n  tags: [\n    a,\n    b\n  ]\n}',
   ]) {
     const inlineMeta = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + meta + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': inlineMeta }).components,
       [{ type: 'skill', id: 'demo', dependencies: [] }], meta)
   }
+  // Multiline metadata must not swallow following top-level fields or supply a missing name.
+  const wrappedBeforeDesc = Buffer.from('---\nname: demo\nmetadata: {\n  author: Example,\n  version: "1.0"\n  }\ndescription: Valid skill\n---\n')
+  assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': wrappedBeforeDesc }).components,
+    [{ type: 'skill', id: 'demo', dependencies: [] }])
+  const smuggledName = Buffer.from('---\nmetadata: {\n  name: demo\n  }\ndescription: Valid skill\n---\n')
+  assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': smuggledName }).diagnostics,
+    ['Skipped invalid skill (demo)', 'No usable components'])
   for (const badMeta of [
     '{author: Example',
     '{author: Example}}',
     '{author: Example} trailing',
+    '{author: Example}#missing-space',
     'author: Example',
     '{author: "unterminated}',
     '{author: a: b}',
     '{: Example}',
+    '{\n  author: Example,\n  version: "1.0"',
+    '{\n  author: Example\n  version: "1.0"\n  }',
   ]) {
     const malformed = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + badMeta + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': malformed }).diagnostics,
