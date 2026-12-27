@@ -1517,6 +1517,7 @@ export function install(rt) {
     const id = scope.kind === 'team' ? actor.id : scope.kind === 'group' ? scope.roomId : scope.botId
     if (rt.botOf(id) === undefined && rt.roomOf(id) === undefined) return
     news.set(id, { at: Date.now(), op, text: splitMeta(String(line ?? '').replace(/^- /, '')).text.slice(0, NEWS_TEXT_MAX) })
+    rt.bumpLive?.('memoryNews')
   }
 
   function addEntry(change) {
@@ -1715,7 +1716,7 @@ export function install(rt) {
     const dir = dirOf(ownScope(botId))
     summaries.delete(botId)
     summaryFailures.delete(botId)
-    news.delete(botId)
+    if (news.delete(botId)) rt.bumpLive?.('memoryNews')
     windows.delete(botId)
     contextRuntime.clearWindowCache()
     mainCache.delete(dir)
@@ -1761,7 +1762,7 @@ export function install(rt) {
     const dir = dirOf(groupScope(room.id))
     summaries.delete(room.id)
     summaryFailures.delete(room.id)
-    news.delete(room.id)
+    if (news.delete(room.id)) rt.bumpLive?.('memoryNews')
     mainCache.delete(dir)
     recallCache.delete(dir)
     tailsRead.delete(join(dir, 'journal.jsonl'))
