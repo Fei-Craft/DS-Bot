@@ -166,7 +166,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), restart 
   }
   const env = (agentId, command = '', name = 'bash', args = {}) => contributors.filter(entry => entry.live).at(-1)?.resolve({ name, agent: { id: agentId, session: { header: { id: agentId } } }, arguments: { command, ...args } }) ?? {}
   const stop = async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) }
-  return { ctx, home, call, tool, view, env, listeners, delivered, streamed, contributors, stop }
+  return { ctx, home, rt, call, tool, view, env, listeners, delivered, streamed, contributors, stop }
 }
 
 // Bootstrap would create a Main Bot when none exists; this team has one, so it only loads.
@@ -175,6 +175,8 @@ test('a card saves a key the Bot never sees, and the shell gets it', async (t) =
   t.after(bench.stop)
   const value = fresh()
 
+  bench.rt.callSeq = (id, callId) => (id === 'b2' && callId === 'call-b2-request_secret' ? 9 : undefined)
+  bench.rt.callTime = (id, callId) => (id === 'b2' && callId === 'call-b2-request_secret' ? 2000 : undefined)
   const asked = await bench.tool('request_secret', { name: 'demo_token', purpose: '测试' }, 'b2')
   assert.equal(asked.concluded, true)
   assert.match(asked.text, /card asking the user for DEMO_TOKEN is on screen/)
@@ -184,6 +186,7 @@ test('a card saves a key the Bot never sees, and the shell gets it', async (t) =
   assert.equal(request.kind, 'fill')
   assert.equal(request.status, 'pending')
   assert.equal(request.callId, 'call-b2-request_secret')
+  assert.deepEqual([request.callSeq, request.callTime], [9, 2000], 'the page can tell its call from a later one with that id')
 
   assert.match((await bench.call('secret-set', { requestId: request.id, value: 'abc' })).error.message, /at least 4/)
   const saved = await bench.call('secret-set', { requestId: request.id, value: `  ${value}\n` })
@@ -859,6 +862,11 @@ test('group shells that could background and local CLI sessions receive no vault
   assert.throws(() => bench.env('g-b2', command, 'bash', { run_in_background: true }), /vault_shell/)
   assert.deepEqual(bench.env('g-b2', 'sleep 1', 'bash', { timeoutMs: 10 }), {})
   assert.deepEqual(rt.secretEnvForSession('g-b2'), {})
+  rt.workerOwners.set('group-worker', { botId: 'b2', roomId: 'r1', status: 'running' })
+  assert.equal(rt.isGroupSession('group-worker'), true)
+  assert.deepEqual(rt.secretEnvForSession('group-worker'), {})
+  assert.throws(() => bench.env('group-worker', command, 'bash', { run_in_background: true }), /vault_shell/)
+  assert.equal(rt.redactGroupVault('group-worker', 'GROUP_TEST_KEY'), '[secret]')
   assert.deepEqual(rt.secretEnvForSession('b2'), { DSH_SECRET_GROUP_TEST_KEY: value })
   assert.equal(rt.hiddenTeamToolsFor('b2').has('vault_shell'), true)
   assert.equal(rt.hiddenTeamToolsFor('g-b2').has('vault_shell'), false)
@@ -1707,6 +1715,11 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
   }
 
   // 1) list_secrets through tools/execute masks raw names/purposes/values and returns an opaque ref for authorized secrets only.
+  rt.botOf('b2').workMode = 'router'
+  const routerList = await runViaPipeline(listTool, {}, 'g-b2')
+  assert.match(routerList.value, /require Direct mode/)
+  assert.doesNotMatch(routerList.value, /vault_shell|DSH_SECRET_0REF_|FORGEJO_TOKEN/)
+  delete rt.botOf('b2').workMode
   const listed = await runViaPipeline(listTool, {}, 'g-b2')
   const listText = listed.value
   for (const forbidden of [name, purpose, value, `DSH_SECRET_${name}`, adminName, adminPurpose, adminValue]) {
