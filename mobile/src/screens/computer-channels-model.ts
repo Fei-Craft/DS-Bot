@@ -87,8 +87,7 @@ export function resolveDisplayChannels(source: ChannelOrderSource): StoredChanne
       if (ai !== undefined && bi !== undefined) return ai - bi
       if (ai !== undefined) return -1
       if (bi !== undefined) return 1
-      if (a.priority !== b.priority) return a.priority - b.priority
-      return compareAsciiId(a.id, b.id)
+      return compareDefaultChannelOrder(a, b)
     })
   }
 

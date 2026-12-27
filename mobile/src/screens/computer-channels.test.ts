@@ -180,6 +180,22 @@ test('resolveDisplayChannels keeps disabled channels visible while preserving ex
     resolveOrderedChannels(customOrdered).map(c => c.id),
   )
 
+  // Unlisted channels with identical priority tie-break local before host (matching link/src/channels.ts).
+  const unlistedTieBreak: SavedComputer = {
+    ...computer,
+    channels: [
+      makeStoredChannel('pinned-relay', 'wss://relay.dsbot.app/v1/link', { priority: 50, scope: 'wan' }),
+      makeStoredChannel('a-host-ch', 'ws://192.168.1.20:8789/v1/link', { priority: 10, scope: 'lan', source: 'host' }),
+      makeStoredChannel('z-local-ch', 'ws://127.0.0.1:8789/v1/link', { priority: 10, scope: 'loopback', source: 'local' }),
+    ],
+    localChannelOrder: ['pinned-relay'],
+  }
+  assert.deepEqual(
+    resolveDisplayChannels(unlistedTieBreak).map(c => c.id),
+    resolveOrderedChannels(unlistedTieBreak).map(c => c.id),
+  )
+  assert.deepEqual(resolveDisplayChannels(unlistedTieBreak).map(c => c.id), ['pinned-relay', 'z-local-ch', 'a-host-ch'])
+
   setLang('en')
   assert.match(formatChannelSubtitle(displayed[1]!), /LAN · Host · 192\.168\.1\.10:8789 · Disabled/)
   assert.match(
