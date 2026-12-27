@@ -857,7 +857,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       }
     }
     reconnectRef.current = () => {
-      if (stopped || connecting) return
+      if (stopped || connecting || clientRef.current !== undefined) return
       rejectedPairing = false
       blockedConfig = false
       failStreak = 0
@@ -866,7 +866,6 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       setAuthError(null)
       setPairingRejected(false)
       setConfigBlocked(false)
-      if (clientRef.current !== undefined) return
       void connect()
     }
     const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {

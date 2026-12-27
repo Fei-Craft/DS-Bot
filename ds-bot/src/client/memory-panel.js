@@ -250,6 +250,7 @@ export function History({ owner, actions, undo, now }) {
   const [rows, setRows] = useState(null)
   const [more, setMore] = useState(null)
   const [paging, setPaging] = useState(false)
+  const [reloading, setReloading] = useState(false)
   const [loadError, setLoadError] = useState('')
   const reloadInFlight = useRef(null)
   const reloadQueued = useRef(false)
@@ -276,6 +277,7 @@ export function History({ owner, actions, undo, now }) {
     setRows(null)
     setMore(null)
     setPaging(false)
+    setReloading(false)
     void load()
     return () => {
       alive.current = false
@@ -290,6 +292,7 @@ export function History({ owner, actions, undo, now }) {
       if (again) reloadQueued.current = true
       return reloadInFlight.current
     }
+    setReloading(true)
     const run = (async () => {
       try {
         do {
@@ -302,6 +305,7 @@ export function History({ owner, actions, undo, now }) {
         if (reloadInFlight.current === run) {
           reloadQueued.current = false
           reloadInFlight.current = null
+          if (alive.current) setReloading(false)
         }
       }
     })()
@@ -310,6 +314,7 @@ export function History({ owner, actions, undo, now }) {
   }
   const undoRow = async row => (await undo(row) ? reload({ again: true }) : false)
   const moreClick = async () => {
+    if (!alive.current || paging || reloadInFlight.current) return
     setPaging(true)
     let ticket
     try {
@@ -328,7 +333,7 @@ export function History({ owner, actions, undo, now }) {
   if (rows.length === 0) return h('div', { className: 'bt-mem-none' }, t('No changes yet'))
   return h('div', { className: 'bt-mem-entries' },
     h('ul', { className: 'bt-mem-list' }, rows.map(row => h(HistoryRow, { key: row.id, row, undo: undoRow, now }))),
-    more ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: paging, onClick: () => void moreClick() }, t('Load more')) : null)
+    more ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: paging || reloading, onClick: () => void moreClick() }, t('Load more')) : null)
 }
 
 function Reply({ answer, dismiss }) {
@@ -355,9 +360,11 @@ function useMemoryView(id, actions) {
   const latest = useRef(0)
   const alive = useRef(true)
   const inFlight = useRef(false)
-  const show = useCallback((next) => {
+  const failedFlags = useRef(null)
+  const applyView = useCallback((next) => {
     setView(next)
     setError('')
+    failedFlags.current = null
     noteCount(id, next.entries.length)
   }, [id])
   const load = useCallback(async (flags = {}) => {
@@ -367,22 +374,42 @@ function useMemoryView(id, actions) {
     try {
       const next = await actions.memoryView(id, flags)
       if (!alive.current || ticket !== latest.current) return
-      show(next)
+      applyView(next)
       if (next.summarizing) timer.current = setTimeout(() => void load({ summarize: flags.summarize || flags.regenerate }), POLL_MS)
     } catch (failure) {
-      if (alive.current && ticket === latest.current) setError(failure?.message ?? String(failure))
+      if (alive.current && ticket === latest.current) {
+        failedFlags.current = flags
+        setError(failure?.message ?? String(failure))
+      }
     } finally {
       if (ticket === latest.current) inFlight.current = false
     }
-  }, [id])
-  const retry = useCallback((flags = { summarize: true }) => {
+  }, [id, applyView])
+  // Commit a host-returned view from a mutation (pin, delete, move, etc.): invalidate any
+  // older read ticket, release in-flight retry state, cancel stale polling, and resume
+  // polling only if the committed view itself is still summarizing.
+  const show = useCallback((next) => {
+    if (!alive.current) return
+    clearTimeout(timer.current)
+    latest.current += 1
+    inFlight.current = false
+    applyView(next)
+    if (next?.summarizing) timer.current = setTimeout(() => void load({ summarize: true }), POLL_MS)
+  }, [applyView, load])
+  const retry = useCallback((fallbackFlags = { summarize: true }) => {
     if (inFlight.current) return undefined
-    return load(flags)
+    return load(failedFlags.current ?? fallbackFlags)
   }, [load])
   useEffect(() => {
     alive.current = true
     void load({ summarize: true })
-    return () => { alive.current = false; clearTimeout(timer.current) }
+    return () => {
+      alive.current = false
+      latest.current += 1
+      inFlight.current = false
+      failedFlags.current = null
+      clearTimeout(timer.current)
+    }
   }, [id])
   return { view, error, load, retry, show }
 }

@@ -76704,6 +76704,7 @@ function History({ owner, actions, undo, now: now3 }) {
   const [rows2, setRows] = (0, import_react57.useState)(null);
   const [more, setMore] = (0, import_react57.useState)(null);
   const [paging, setPaging] = (0, import_react57.useState)(false);
+  const [reloading, setReloading] = (0, import_react57.useState)(false);
   const [loadError, setLoadError] = (0, import_react57.useState)("");
   const reloadInFlight = (0, import_react57.useRef)(null);
   const reloadQueued = (0, import_react57.useRef)(false);
@@ -76730,6 +76731,7 @@ function History({ owner, actions, undo, now: now3 }) {
     setRows(null);
     setMore(null);
     setPaging(false);
+    setReloading(false);
     void load();
     return () => {
       alive.current = false;
@@ -76744,6 +76746,7 @@ function History({ owner, actions, undo, now: now3 }) {
       if (again) reloadQueued.current = true;
       return reloadInFlight.current;
     }
+    setReloading(true);
     const run2 = (async () => {
       try {
         do {
@@ -76756,6 +76759,7 @@ function History({ owner, actions, undo, now: now3 }) {
         if (reloadInFlight.current === run2) {
           reloadQueued.current = false;
           reloadInFlight.current = null;
+          if (alive.current) setReloading(false);
         }
       }
     })();
@@ -76764,6 +76768,7 @@ function History({ owner, actions, undo, now: now3 }) {
   };
   const undoRow = async (row) => await undo(row) ? reload({ again: true }) : false;
   const moreClick = async () => {
+    if (!alive.current || paging || reloadInFlight.current) return;
     setPaging(true);
     let ticket;
     try {
@@ -76784,7 +76789,7 @@ function History({ owner, actions, undo, now: now3 }) {
     "div",
     { className: "bt-mem-entries" },
     (0, import_react57.createElement)("ul", { className: "bt-mem-list" }, rows2.map((row) => (0, import_react57.createElement)(HistoryRow, { key: row.id, row, undo: undoRow, now: now3 }))),
-    more ? (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: paging, onClick: () => void moreClick() }, t("Load more")) : null
+    more ? (0, import_react57.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: paging || reloading, onClick: () => void moreClick() }, t("Load more")) : null
   );
 }
 function Reply({ answer, dismiss }) {
@@ -76817,9 +76822,11 @@ function useMemoryView(id, actions) {
   const latest = (0, import_react57.useRef)(0);
   const alive = (0, import_react57.useRef)(true);
   const inFlight = (0, import_react57.useRef)(false);
-  const show2 = (0, import_react57.useCallback)((next) => {
+  const failedFlags = (0, import_react57.useRef)(null);
+  const applyView = (0, import_react57.useCallback)((next) => {
     setView(next);
     setError("");
+    failedFlags.current = null;
     noteCount(id, next.entries.length);
   }, [id]);
   const load = (0, import_react57.useCallback)(async (flags = {}) => {
@@ -76829,23 +76836,37 @@ function useMemoryView(id, actions) {
     try {
       const next = await actions.memoryView(id, flags);
       if (!alive.current || ticket !== latest.current) return;
-      show2(next);
+      applyView(next);
       if (next.summarizing) timer3.current = setTimeout(() => void load({ summarize: flags.summarize || flags.regenerate }), POLL_MS2);
     } catch (failure) {
-      if (alive.current && ticket === latest.current) setError(failure?.message ?? String(failure));
+      if (alive.current && ticket === latest.current) {
+        failedFlags.current = flags;
+        setError(failure?.message ?? String(failure));
+      }
     } finally {
       if (ticket === latest.current) inFlight.current = false;
     }
-  }, [id]);
-  const retry = (0, import_react57.useCallback)((flags = { summarize: true }) => {
+  }, [id, applyView]);
+  const show2 = (0, import_react57.useCallback)((next) => {
+    if (!alive.current) return;
+    clearTimeout(timer3.current);
+    latest.current += 1;
+    inFlight.current = false;
+    applyView(next);
+    if (next?.summarizing) timer3.current = setTimeout(() => void load({ summarize: true }), POLL_MS2);
+  }, [applyView, load]);
+  const retry = (0, import_react57.useCallback)((fallbackFlags = { summarize: true }) => {
     if (inFlight.current) return void 0;
-    return load(flags);
+    return load(failedFlags.current ?? fallbackFlags);
   }, [load]);
   (0, import_react57.useEffect)(() => {
     alive.current = true;
     void load({ summarize: true });
     return () => {
       alive.current = false;
+      latest.current += 1;
+      inFlight.current = false;
+      failedFlags.current = null;
       clearTimeout(timer3.current);
     };
   }, [id]);
@@ -106403,6 +106424,10 @@ function ProviderEditor({ kind, id, actions, roster }) {
       if (ticket === loads.current) loadingDetail.current = false;
     });
   };
+  const cancelPendingLoad = () => {
+    loads.current += 1;
+    loadingDetail.current = false;
+  };
   const retryLoad = () => {
     if (loadingDetail.current) return void 0;
     return load(true);
@@ -106527,6 +106552,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       }));
       drafts.delete(memoryKey);
       if (!live2.current) return;
+      cancelPendingLoad();
       adopt2(next, false);
       setConfirmImpact(false);
       setNotice(t("Saved"));
@@ -106539,6 +106565,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     }
   };
   const discard = () => {
+    cancelPendingLoad();
     drafts.delete(memoryKey);
     setDraftState(base);
     setEpoch((value) => value + 1);
@@ -106659,7 +106686,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   };
   const apply2 = (promise) => translated(promise).then(
     () => {
-      void load(false);
+      void load(!creating);
       return true;
     },
     (failure) => {

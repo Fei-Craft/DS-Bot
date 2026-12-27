@@ -594,6 +594,10 @@ function ProviderEditor({ kind, id, actions, roster }) {
         if (ticket === loads.current) loadingDetail.current = false
       })
   }
+  const cancelPendingLoad = () => {
+    loads.current += 1
+    loadingDetail.current = false
+  }
   const retryLoad = () => {
     if (loadingDetail.current) return undefined
     return load(true)
@@ -708,6 +712,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       }))
       drafts.delete(memoryKey)
       if (!live.current) return
+      cancelPendingLoad()
       adopt(next, false)
       setConfirmImpact(false)
       setNotice(t('Saved'))
@@ -720,6 +725,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
     }
   }
   const discard = () => {
+    cancelPendingLoad()
     drafts.delete(memoryKey)
     setDraftState(base)
     setEpoch(value => value + 1)
@@ -839,8 +845,9 @@ function ProviderEditor({ kind, id, actions, roster }) {
       .finally(() => { busy.current = false })
   }
   // ChatGPT and xAI plan sign-in report through `apply`; the page reads the provider again.
+  // Existing editors preserve unsaved drafts when the provider's baseline config is unchanged.
   const apply = promise => translated(promise).then(
-    () => { void load(false); return true },
+    () => { void load(!creating); return true },
     (failure) => {
       if (creating && isPlan) throw failure
       setSaveError(failure.message)

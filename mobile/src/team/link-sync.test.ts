@@ -2437,3 +2437,65 @@ test('rapid Host A -> Host B -> Host A switch does not let stale Host A finally(
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal((h.render(hostA).team as TeamState).bots[0].avatar?.image, 'fresh-img-from-second-visit')
 })
+
+test('useTeamLink reconnect() while already connected preserves scheduled foreground state polling', async (t) => {
+  const scheduled: { delay: number; run: () => void; cancelled: boolean }[] = []
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  let nextId = 1
+  const activeTimers = new Map<number, { delay: number; run: () => void; cancelled: boolean }>()
+
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    const delay = typeof ms === 'number' ? ms : 0
+    if (delay >= 1000) {
+      const id = nextId++
+      const entry = { delay, run: fn, cancelled: false }
+      activeTimers.set(id, entry)
+      scheduled.push(entry)
+      return id as unknown as ReturnType<typeof setTimeout>
+    }
+    return origSetTimeout(fn, ms)
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    const entry = activeTimers.get(id as unknown as number)
+    if (entry) {
+      entry.cancelled = true
+      activeTimers.delete(id as unknown as number)
+      return
+    }
+    origClearTimeout(id)
+  }) as typeof clearTimeout
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout
+    globalThis.clearTimeout = origClearTimeout
+  })
+
+  let stateCalls = 0
+  const h = mountUseTeamLink({
+    async onStateCall() {
+      stateCalls += 1
+      return {
+        revision: stateCalls,
+        bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }],
+        questions: {},
+        work: { approvals: [] },
+      }
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(stateCalls, 1)
+  assert.equal(scheduled.length, 1, 'initial state poll should schedule next foreground POLL_MS timer')
+
+  // Calling reconnect() while connected must be a no-op and MUST NOT cancel the scheduled poll timer.
+  h.render().reconnect()
+  assert.equal(scheduled[0].cancelled, false, 'reconnect() while connected must not clear the foreground poll timer')
+
+  // Firing the scheduled timer still polls the host and advances revision.
+  scheduled[0].run()
+  await new Promise(resolve => origSetTimeout(resolve, 20))
+  assert.equal(stateCalls, 2, 'scheduled foreground state poll must still execute')
+  assert.equal((h.render().team as TeamState).revision, 2)
+})

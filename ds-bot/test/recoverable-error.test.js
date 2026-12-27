@@ -438,7 +438,7 @@ test('ProvidersPage, AddChooser, and ProviderEditor recover from fetch failures 
   assert.equal(detailCalls, 2)
 
   // 4. ProviderEditor keeps existing draft visible with a compact inline banner if a later reload fails,
-  //    and clears that inline loadError when saving or discarding edits.
+  //    and clears that inline loadError when saving or discarding edits (using real openai-chatgpt fields).
   let chatgptReloadCalls = 0
   let savedDetail = {
     id: 'openai-chatgpt',
@@ -446,10 +446,14 @@ test('ProvidersPage, AddChooser, and ProviderEditor recover from fetch failures 
     auth: 'chatgpt',
     revision: 1,
     writable: true,
-    fields: ['displayName', 'baseURL'],
-    displayName: { value: 'ChatGPT Plan' },
-    baseURL: { value: 'https://chatgpt.com/backend-api' },
+    fields: ['models', 'retryPolicy'],
     models: { served: [], user: [] },
+    retry: {
+      modes: ['normal', 'always'],
+      codes: ['RATE_LIMIT', 'SERVER'],
+      defaults: { mode: 'normal', maxRetries: 5, retryableCodes: ['RATE_LIMIT', 'SERVER'], initialDelayMs: 500, maxDelayMs: 10000, jitterRatio: 0.1 },
+      value: undefined,
+    },
   }
   const draftActions = {
     providerDetail: async () => {
@@ -464,7 +468,7 @@ test('ProvidersPage, AddChooser, and ProviderEditor recover from fetch failures 
       savedDetail = {
         ...savedDetail,
         revision: savedDetail.revision + 1,
-        displayName: { value: patch.displayName ?? savedDetail.displayName.value },
+        retry: { ...savedDetail.retry, value: patch.retryPolicy ?? savedDetail.retry.value },
       }
       return savedDetail
     },
@@ -476,20 +480,14 @@ test('ProvidersPage, AddChooser, and ProviderEditor recover from fetch failures 
   rt.render(elDraft())
   await tick()
   tree = rt.render(elDraft())
-  const findInput = (node, label) => {
-    let found = null
-    walk(node, (n) => {
-      if (!found && n.type === 'input' && n.props?.['aria-label'] === label) found = n
-    })
-    return found
-  }
-  const nameInput = findInput(tree, 'Name')
-  assert.ok(nameInput)
-  nameInput.props.onChange({ target: { value: 'My Unsaved Draft' } })
+  const retryModeBtn = (node, label) => findButtons(node, label)[0]
+  const alwaysBtn = retryModeBtn(tree, 'Always') ?? retryModeBtn(tree, 'All errors') ?? findButtons(tree).find(b => b.props?.['aria-pressed'] === false)
+  assert.ok(alwaysBtn, 'expected a retry policy mode button')
+  alwaysBtn.props.onClick()
   tree = rt.render(elDraft())
-  assert.equal(findInput(tree, 'Name')?.props.value, 'My Unsaved Draft')
+  assert.ok(findButtons(tree, 'Save')[0], 'editing retryPolicy should make SaveBar visible')
 
-  // Trigger a background reload failure via ChatGPTSettings sign-in -> apply -> load(false).
+  // Trigger a background reload failure via ChatGPTSettings sign-in -> apply -> load(true).
   const signInBtn = findButtons(tree, 'Sign in with ChatGPT')[0]
   assert.ok(signInBtn, 'expected Sign in with ChatGPT button')
   signInBtn.props.onClick()
@@ -500,7 +498,7 @@ test('ProvidersPage, AddChooser, and ProviderEditor recover from fetch failures 
   assert.ok(inlineAlert, 'ProviderEditor should show compact inline alert when background reload fails')
   assert.ok(String(inlineAlert.props.className).includes('bt-rec-err-inline'))
   assert.ok(!String(inlineAlert.props.className).includes('bt-set-card'))
-  assert.equal(findInput(tree, 'Name')?.props.value, 'My Unsaved Draft', 'unsaved draft must stay visible')
+  assert.ok(findButtons(tree, 'Save')[0], 'unsaved retryPolicy draft must stay visible')
 
   // Saving the edited draft adopts the fresh detail and clears loadError.
   const saveBtn = findButtons(tree, 'Save')[0]
@@ -510,19 +508,139 @@ test('ProvidersPage, AddChooser, and ProviderEditor recover from fetch failures 
   tree = rt.render(elDraft())
   assert.equal(findAlerts(tree).length, 0, 'saving successfully must clear compact loadError')
 
-  // Trigger another background reload failure, edit Name, then Discard -> clears loadError too.
+  // Trigger another background reload failure, edit retryPolicy, then Discard -> clears loadError too.
   findButtons(tree, 'Sign in with ChatGPT')[0].props.onClick()
   await tick()
   await tick()
   tree = rt.render(elDraft())
   assert.equal(findAlerts(tree).length, 1)
-  findInput(tree, 'Name').props.onChange({ target: { value: 'Temporary Edit' } })
+  const resetModeBtn = findButtons(tree).find(b => b.props?.['aria-pressed'] === false)
+  assert.ok(resetModeBtn, 'expected another retry policy mode button')
+  resetModeBtn.props.onClick()
   tree = rt.render(elDraft())
   const discardBtn = findButtons(tree, 'Discard')[0]
   assert.ok(discardBtn, 'expected Discard button')
   discardBtn.props.onClick()
   tree = rt.render(elDraft())
   assert.equal(findAlerts(tree).length, 0, 'discarding edits must clear compact loadError')
+  rt.cleanup()
+})
+
+test('ProviderEditor invalidates in-flight retries on save/discard and preserves drafts on subscription refresh', async () => {
+  const rt = createRuntime()
+  const { ProviderPage } = await loadModules(rt.react)
+  const baseRetry = {
+    modes: ['normal', 'always'],
+    codes: ['RATE_LIMIT', 'SERVER'],
+    defaults: { mode: 'normal', maxRetries: 5, retryableCodes: ['RATE_LIMIT', 'SERVER'], initialDelayMs: 500, maxDelayMs: 10000, jitterRatio: 0.1 },
+    value: undefined,
+  }
+  let detailCalls = 0
+  let resolveSlowRetry
+  let rejectDiscardRetry
+  const savedRevisions = []
+  let serverDetail = {
+    id: 'openai-chatgpt',
+    name: 'ChatGPT Plan',
+    auth: 'chatgpt',
+    revision: 5,
+    writable: true,
+    fields: ['models', 'retryPolicy'],
+    models: { served: [], user: [] },
+    retry: baseRetry,
+  }
+  const actions = {
+    providerDetail: () => {
+      detailCalls += 1
+      if (detailCalls === 1) return Promise.resolve(serverDetail)
+      if (detailCalls === 2) return Promise.reject(new Error('Background refresh failed'))
+      if (detailCalls === 3) return new Promise(resolve => { resolveSlowRetry = resolve })
+      if (detailCalls === 4) return Promise.resolve({ ...serverDetail, revision: 6 })
+      if (detailCalls === 5) return Promise.reject(new Error('Second refresh failed'))
+      return new Promise((_, reject) => { rejectDiscardRetry = reject })
+    },
+    providers: async () => ({ available: true, providers: [], addable: [], protocols: [] }),
+    chatgpt: async () => ({ state: 'signed-out' }),
+    chatgptSignIn: async () => ({ state: 'signed-out' }),
+    saveProvider: async ({ revision, patch }) => {
+      savedRevisions.push({ revision, patch })
+      serverDetail = {
+        ...serverDetail,
+        revision: revision + 1,
+        retry: { ...serverDetail.retry, value: patch.retryPolicy ?? serverDetail.retry.value },
+      }
+      return serverDetail
+    },
+    openSettings() {},
+  }
+  const el = () => rt.react.createElement(ProviderPage, { route: 'provider:openai-chatgpt', actions, roster: { bots: [] } })
+  rt.render(el())
+  await tick()
+  rt.render(el())
+  await tick()
+  let tree = rt.render(el())
+
+  // 1. Edit retryPolicy, trigger background failure, then start Retry (in-flight).
+  const firstUnpressed = findButtons(tree).find(b => b.props?.['aria-pressed'] === false)
+  assert.ok(firstUnpressed)
+  firstUnpressed.props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Sign in with ChatGPT')[0].props.onClick()
+  await tick()
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findAlerts(tree).length, 1)
+  findButtons(tree, 'Retry')[0].props.onClick()
+  tree = rt.render(el())
+  assert.equal(detailCalls, 3)
+
+  // Save succeeds (revision 5 -> 6) while Retry #3 is still in flight.
+  findButtons(tree, 'Save')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.equal(savedRevisions.length, 1)
+  assert.equal(savedRevisions[0].revision, 5)
+  assert.equal(findAlerts(tree).length, 0)
+
+  // Late Retry #3 returns stale revision 5: must be ignored so saved revision 6 and retryPolicy stay intact.
+  resolveSlowRetry({
+    ...serverDetail,
+    revision: 5,
+    retry: baseRetry,
+  })
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findAlerts(tree).length, 0)
+
+  // 2. Edit retryPolicy again; subscription refresh via apply -> load(true) returns unchanged baseline -> draft preserved!
+  const nextUnpressed = findButtons(tree).find(b => b.props?.['aria-pressed'] === false)
+  assert.ok(nextUnpressed)
+  nextUnpressed.props.onClick()
+  tree = rt.render(el())
+  assert.ok(findButtons(tree, 'Save')[0], 'draft should be dirty before subscription refresh')
+  findButtons(tree, 'Sign in with ChatGPT')[0].props.onClick()
+  await tick()
+  await tick()
+  tree = rt.render(el())
+  assert.equal(detailCalls, 4)
+  assert.ok(findButtons(tree, 'Save')[0], 'subscription refresh with unchanged baseline must preserve unsaved draft')
+
+  // 3. Trigger refresh failure (#5), start Retry (#6), then Discard before #6 rejects -> late rejection ignored.
+  findButtons(tree, 'Sign in with ChatGPT')[0].props.onClick()
+  await tick()
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findAlerts(tree).length, 1)
+  findButtons(tree, 'Retry')[0].props.onClick()
+  tree = rt.render(el())
+  assert.equal(detailCalls, 6)
+  findButtons(tree, 'Discard')[0].props.onClick()
+  tree = rt.render(el())
+  assert.equal(findAlerts(tree).length, 0)
+  rejectDiscardRetry(new Error('Late retry failure after discard'))
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findAlerts(tree).length, 0, 'late failure from invalidated retry after Discard must be ignored')
   rt.cleanup()
 })
 
@@ -694,5 +812,126 @@ test('History coalesces a second undo reload while the first reload is still in 
   tree = rt.render(el())
   assert.equal(findButtons(tree, 'Undo').length, 0, 'both rows must now be marked Undone')
   assert.ok(collectText(tree).includes('Undone'))
+  rt.cleanup()
+})
+
+test('History disables Load more while an undo reload is in flight so paging cannot discard the reload', async () => {
+  const rt = createRuntime()
+  const { History } = await loadModules(rt.react)
+  const now = Date.parse('2026-12-26T00:00:00Z')
+  const rowA = { id: 'a', time: '2026-12-25T23:59:00Z', by: 'user', kind: 'add', text: 'Fact A', restored: false }
+  const calls = []
+  let resolveReload
+  const actions = {
+    memoryHistory: (_id, before) => {
+      calls.push(before)
+      if (calls.length === 1) return Promise.resolve({ rows: [rowA], more: 'cursor-1' })
+      return new Promise(resolve => { resolveReload = resolve })
+    },
+  }
+  const el = () => rt.react.createElement(History, {
+    owner: { id: 'b1', name: 'Bot' },
+    actions,
+    undo: async () => true,
+    now,
+  })
+  rt.render(el())
+  await tick()
+  let tree = rt.render(el())
+  assert.equal(findButtons(tree, 'Load more')[0]?.props.disabled, false)
+
+  // Confirm undo on row A -> starts first-page reload.
+  findButtons(tree, 'Undo')[0].props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Undo')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.equal(calls.length, 2)
+  const loadMoreBtn = findButtons(tree, 'Load more')[0]
+  assert.ok(loadMoreBtn)
+  assert.equal(loadMoreBtn.props.disabled, true, 'Load more must be disabled while reload is in flight')
+
+  // Even a direct click during reload must be ignored and must not issue a paging request.
+  loadMoreBtn.props.onClick()
+  await tick()
+  assert.equal(calls.length, 2, 'moreClick must not fire while reloadInFlight is active')
+
+  // Reload finishes with rowA marked restored; Load more re-enables.
+  resolveReload({ rows: [{ ...rowA, restored: true }], more: 'cursor-2' })
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findButtons(tree, 'Undo').length, 0, 'undone row must stay restored')
+  assert.equal(findButtons(tree, 'Load more')[0]?.props.disabled, false, 'Load more re-enables after reload')
+  rt.cleanup()
+})
+
+test('MemoryDialog preserves regenerate flag on retry and prevents late retries from overwriting mutations', async () => {
+  const rt = createRuntime()
+  const { MemoryDialog } = await loadModules(rt.react)
+  const entry1 = { id: 'e1', scope: 'own', topic: null, text: 'Prefers concise answers', pinned: false, always: false, source: 'chat', at: Date.now() - 60_000 }
+  const initialView = {
+    entries: [entry1],
+    sizes: { own: 23, team: 0 },
+    limits: { own: 4000, team: 4000 },
+    summary: { text: 'Old summary', at: Date.now() - 60_000 },
+    summarizing: false,
+    fresh: true,
+  }
+  const pinnedView = { ...initialView, entries: [{ ...entry1, pinned: true }] }
+
+  const viewCalls = []
+  let resolveLateRetry
+  const actions = {
+    memoryView: (_id, flags) => {
+      viewCalls.push({ ...flags })
+      if (viewCalls.length === 1) return Promise.resolve(initialView)
+      if (viewCalls.length === 2) return Promise.reject(new Error('Regenerate RPC failed'))
+      if (viewCalls.length === 3) return new Promise(resolve => { resolveLateRetry = resolve })
+      return Promise.resolve(pinnedView)
+    },
+    memoryPin: async () => pinnedView,
+    closeMemory() {},
+  }
+  const el = () => rt.react.createElement(MemoryDialog, { owner: { id: 'b1', name: 'Bot' }, actions })
+  rt.render(el())
+  await tick()
+  let tree = rt.render(el())
+  assert.deepEqual(viewCalls[0], { summarize: true })
+
+  // 1. Open menu -> click Regenerate summary -> fails (#2).
+  const menuBtn = findButtons(tree).find(b => b.props?.['aria-label'] === 'Memory options')
+  assert.ok(menuBtn)
+  menuBtn.props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Regenerate summary')[0].props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.deepEqual(viewCalls[1], { regenerate: true })
+  assert.equal(findAlerts(tree).length, 1)
+
+  // Switch to All entries tab, then click Retry -> must still replay { regenerate: true } (#3)!
+  findButtons(tree).find(b => b.props?.['aria-label'] === 'Memory options').props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'All entries')[0].props.onClick()
+  tree = rt.render(el())
+  findButtons(tree, 'Retry')[0].props.onClick()
+  tree = rt.render(el())
+  assert.equal(viewCalls.length, 3)
+  assert.deepEqual(viewCalls[2], { regenerate: true }, 'Retry must preserve regenerate: true even after switching tabs')
+
+  // 2. While Retry #3 is in flight, pin entry1 -> commits pinnedView and invalidates Retry #3.
+  const pinBtn = findButtons(tree).find(b => b.props?.['aria-label'] === 'Pin')
+  assert.ok(pinBtn, 'expected Pin button in Entries view')
+  pinBtn.props.onClick()
+  await tick()
+  tree = rt.render(el())
+  assert.equal(findAlerts(tree).length, 0, 'successful pin commits fresh view and clears error')
+  assert.ok(findButtons(tree).find(b => b.props?.['aria-label'] === 'Unpin'), 'entry should now be pinned')
+
+  // Late Retry #3 resolves with stale unpinned view: must be ignored!
+  resolveLateRetry(initialView)
+  await tick()
+  tree = rt.render(el())
+  assert.ok(findButtons(tree).find(b => b.props?.['aria-label'] === 'Unpin'), 'late retry response must not overwrite newer pinned mutation')
   rt.cleanup()
 })
