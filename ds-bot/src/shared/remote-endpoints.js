@@ -52,6 +52,7 @@ export const TEAM_ENDPOINTS = new Set([
   'state', 'stop-agent', 'stop-chat', 'stop-member-work',
   'stop-room-work', 'stop-subagent', 'task-cancel', 'task-note', 'team-workspace',
   'thinking', 'update-bot', 'update-check', 'update-install',
+  'worker-inspect', 'worker-page', 'worker-send', 'worker-stop',
   'update-room', 'usage', 'usage-summary', 'view-reply',
   'xai-plan', 'xai-plan-cancel', 'xai-plan-models', 'xai-plan-sign-out',
 ])
@@ -110,6 +111,9 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Live Realtime voice mints short-lived tokens for local computer audio sessions.
   'live-realtime-status',
   'live-realtime-session',
+  // On-demand lookup of resolved show_view snapshots for local desktop and plugin cells;
+  // paired phones and browsers receive pre-projected views through chat/room-chat/earlier/feed.
+  'resolved-views',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*

@@ -102,6 +102,16 @@ test('a cancelled Full answer does not commit or overwrite the queued downgrade 
   save.restore()
 })
 
+test('an app access card tells the page which call it waits at', async (t) => {
+  const { rt, gate } = await boot(t, { level: 'foreground' })
+  rt.callSeq = (id, callId) => (id === 'w1' && callId === 'call_0' ? 9 : undefined)
+  rt.callTime = (id, callId) => (id === 'w1' && callId === 'call_0' ? 2000 : undefined)
+  const { pending, ask } = await openAsk(rt, gate, { callId: 'call_0' })
+  assert.deepEqual([ask.sessionId, ask.callId, ask.callSeq, ask.callTime], ['w1', 'call_0', 9, 2000])
+  assert.equal(await rt.computerEndpoint('app-answer', { id: ask.id, answer: 'once' }), true)
+  await pending
+})
+
 test('a queued downgrade supersedes an in-flight Full answer and the old card cannot bypass it', async (t) => {
   const { rt, gate } = await boot(t, { level: 'foreground' })
   const { pending, ask } = await openAsk(rt, gate, { callId: 'c-downgrade-race' })

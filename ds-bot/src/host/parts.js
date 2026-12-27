@@ -52,7 +52,7 @@ import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
-import { isViewRefusal, savedView } from '../shared/view-in-place.js'
+import { isRefusedViewResult, savedView } from '../shared/view-in-place.js'
 import { closedCardKeys, closedOutcome, untimedCards } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
@@ -468,14 +468,17 @@ export function resolveHeldBackStartupDelayMs(raw) {
   return RESUME_DELAY_MS
 }
 
-// Whether the result that follows a show_view call in the log is a refusal.
+// Whether the result that follows a show_view call in the log is a refusal or error.
 function isRefusedView(events, index) {
   const { callId } = events[index].data
   for (const event of events.slice(index + 1)) {
     if (event.type === 'tool/call' && event.data?.callId === callId) return false
     if (event.type !== 'tool/result') continue
     const message = event.data?.message
-    if ((message?.source?.callId ?? message?.toolCallId ?? event.data?.callId) === callId) return isViewRefusal(textOf(message?.content))
+    if ((message?.source?.callId ?? message?.toolCallId ?? event.data?.callId) === callId) {
+      const failed = message?.isError === true || message?.ok === false || event.data?.isError === true || (event.data?.error !== undefined && event.data?.error !== null)
+      return isRefusedViewResult(textOf(message?.content), failed)
+    }
   }
   return false
 }
@@ -1067,8 +1070,15 @@ export function install(rt) {
   const timedSessions = new Set()
   async function timeCards(sessionId) {
     if (timedSessions.has(sessionId) || rt.readOnly?.() !== undefined) return
-    const waiting = () => [['ask_user', rt.own(state.questions, sessionId)], ['show_view', rt.own(state.views, sessionId)]]
-      .filter(([, card]) => typeof card?.callId === 'string' && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
+    // Forms are kept after their answer too, and stay at their call then.
+    const forms = (tool, byBot) => Object.values(byBot ?? {}).flat().filter(form => form.sessionId === sessionId).map(form => [tool, form])
+    const waiting = () => [
+      ['ask_user', rt.own(state.questions, sessionId)],
+      ['show_view', rt.own(state.views, sessionId)],
+      ...forms('request_secret', state.secretRequests),
+      ...forms('request_connector', state.connectorRequests),
+      ...forms('mail_send', state.mailRequests),
+    ].filter(([, card]) => typeof card?.callId === 'string' && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
     const untimed = untimedCards(rt.own(state.closedCardSeqs, sessionId))
     if (untimed.length === 0 && waiting().length === 0) return
     const found = await rt.observeSession?.(sessionId, ({ events }) => {
@@ -6736,6 +6746,8 @@ export function install(rt) {
   // place or moving on to a fresh part), and the backend's own pre-step listener sees
   // the wrapper.
   ctx.on('agent/pre-step', async (payload, next) => {
+    // A Worker owns a separate model and folder. It cannot rotate the Bot's DM.
+    if (rt.workerOwners?.has(payload.agent?.id)) return next()
     await rt.load()
     const { agent } = payload
     // A raw user-authored prompt must never be consumed by a background task: the
@@ -8099,8 +8111,8 @@ export function install(rt) {
             if (!isWaiting && closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
-          const refused = args?.base_revision !== undefined && isRefusedView(events, eventIndex)
-          const savedResolved = callId === null ? undefined : savedView(rt.own(state.resolvedViews, partId), {
+          const refused = isRefusedView(events, eventIndex)
+          const savedResolved = callId === null ? undefined : savedView(typeof rt.resolvedViewsOf === 'function' ? rt.resolvedViewsOf(partId) : rt.own(state.resolvedViews, partId), {
             turn: event.data?.turn ?? turn, step: event.data?.step, callTime: event.time, viewId: args?.view_id, baseRevision: args?.base_revision, callId,
             refused,
           })
@@ -8408,6 +8420,9 @@ export function install(rt) {
       : rawEvents.filter(event => !Number.isInteger(event?.seq) || event.seq >= minSeq)
     const hitFloor = minSeq !== undefined && (rawEvents.length === 0 || (Number.isInteger(rawEvents[0]?.seq) && rawEvents[0].seq <= minSeq))
     const seedTurn = agent === undefined ? await turnBefore(part.sessionId, events[0]?.seq, signal) : undefined
+    if (events.some(event => event?.type === 'tool/call' && event?.data?.name === 'show_view')) {
+      await rt.loadResolvedViews?.(part.sessionId)
+    }
     const items = displayItems(part.sessionId, events, agent?.session, seedTurn, options)
     if (options.taskView === true) {
       for (const item of items) {
@@ -9445,6 +9460,9 @@ export function install(rt) {
             latestTurn = maxTurn(latestTurn, positiveTurn(event?.data?.turn))
           }
           if (latest === undefined || lastBotAt === undefined) {
+            if (events.some(event => event?.type === 'tool/call' && event?.data?.name === 'show_view')) {
+              await rt.loadResolvedViews?.(sessionId)
+            }
             // A cold page can start inside a hidden exchange. Use its turn before showing its text.
             const seedTurn = page.hasMore && events[0]?.type !== 'turn/start' && (state.exchangeTurns[sessionId]?.length ?? 0) > 0
               ? await turnBefore(sessionId, events[0]?.seq, signal)
@@ -10141,6 +10159,41 @@ export function install(rt) {
         keepLocalAgentBinding: !PERMANENT_RETIRE_REASONS.has(reason),
       })))
 
+  // Resolve every target before switching any of them. Re-check the whole set
+  // synchronously after the last cold activation, not just the last session.
+  rt.switchWorkModeParts = async bot => {
+    const targets = [rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)]
+    const checkWorkers = () => {
+      if (rt.existingCoordDb?.()?.workers?.hasPending(bot.id)) throw new Error('Finish or stop active Workers before changing work mode')
+    }
+    checkWorkers()
+    const agents = await Promise.all(targets.map(id => rt.resolveAgent(id)))
+    if (readOnly() || rt.botOf(bot.id) !== bot) throw new Error('Bot changed during work mode switch')
+    checkWorkers()
+    const current = new Set([rt.chatOf(bot.id), ...rt.groupSessionsOf(bot.id)])
+    if (current.size !== targets.length || targets.some(id => !current.has(id))) {
+      throw new Error('Conversations changed during work mode switch')
+    }
+    for (const [index, agent] of agents.entries()) {
+      const id = targets[index]
+      const place = placeOf(id)
+      const signals = activeWorkSignals(agent)
+      if (agent.id !== id || place?.botId !== bot.id || threadTargetOf(id, place) !== id || switches.has(id) || !isAgentIdle(agent)
+        || signals.hasLiveActivity || agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length
+        || (place.roomId && rt.isRoomMemberActive?.(place.roomId, bot.id))) {
+        throw new Error('Wait for the current turn to finish before starting a new part')
+      }
+      if (signals.hasDelegatedWorkWait) {
+        throw new Error('Wait for the delegated work to finish before starting a new part')
+      }
+    }
+    // Enter every startSwitch before yielding. Re-resolving agents between
+    // checks would let a new turn start in one part while another is moving.
+    const moves = await Promise.allSettled(agents.map(agent => switchNewPart(bot, agent, { manual: true, clean: true })))
+    const failed = moves.find(move => move.status === 'rejected')
+    if (failed) throw failed.reason
+  }
+
   async function recoverNewPart(botId, sessionId, { manual = false, clean = false } = {}) {
     await rt.load()
     if (readOnly()) throw new Error('DS Bot is read-only in this window')
@@ -10158,6 +10211,13 @@ export function install(rt) {
       : undefined
     const blockedRoomSeq = blockedRoomCursor?.watermark ?? initialRoom?.seq
     const agent = await rt.resolveAgent(targetId)
+    if (!isCurrent()) throw new Error('Unknown conversation part')
+    return switchNewPart(bot, agent, { manual, clean, blockedRoomSeq, blockedRoomCursor, targetId })
+  }
+
+  async function switchNewPart(bot, agent, { manual, clean, blockedRoomSeq, blockedRoomCursor, targetId = agent.id }) {
+    const place = placeOf(targetId)
+    const isCurrent = () => place?.botId === bot.id && threadTargetOf(targetId, place) === targetId
     if (!isAgentIdle(agent)) throw new Error('Wait for the current turn to finish before starting a new part')
     const end = lastTurnEnd(agent)
     const reason = end?.data?.reason
