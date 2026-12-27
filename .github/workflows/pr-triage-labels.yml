@@ -13,13 +13,26 @@ permissions:
 
 # Base-retarget events use a dedicated concurrency lane so comments, body edits, or
 # synchronize pushes can never evict a pending base-retarget invalidation run.
+# Skipped noop events (bot comments/reviews, untrusted authors, empty inline-review
+# wrappers, non-verdict comments, closed PRs, title-only edits) land in a unique
+# per-run noop lane so they never queue behind or evict a pending real sync run.
 concurrency:
   group: >-
-    ${{ github.event_name == 'pull_request_target' && github.event.action == 'edited' && github.event.changes.base != null
+    ${{
+      (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && github.event.action == 'edited' && github.event.changes.base != null)
         && format('pr-triage-retarget-{0}', github.event.pull_request.number)
-        || (github.event_name == 'pull_request_review' && github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id
-            && format('pr-triage-fork-queue-{0}', github.run_id))
-        || format('pr-triage-labels-{0}', github.event.pull_request.number || github.event.issue.number) }}
+      || (
+        (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null))
+        || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open' && github.event.comment.user.type == 'User' && (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR') && github.event.comment.body != '' && contains(github.event.comment.body, 'review') && (contains(github.event.comment.body, ':') || contains(github.event.comment.body, '：')))
+        || (github.event_name == 'pull_request_review' && github.event.pull_request.state == 'open' && github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && github.event.review.user.type == 'User' && (github.event.review.author_association == 'OWNER' || github.event.review.author_association == 'MEMBER' || github.event.review.author_association == 'COLLABORATOR') && github.event.review.body != '' && contains(github.event.review.body, 'review') && (contains(github.event.review.body, ':') || contains(github.event.review.body, '：')))
+      )
+        && format('pr-triage-labels-{0}', github.event.pull_request.number || github.event.issue.number)
+      || (
+        github.event_name == 'pull_request_review' && github.run_attempt == 1 && github.event.pull_request.state == 'open' && github.event.pull_request.head.repo.id != null && github.event.pull_request.base.repo.id != null && github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && github.event.review.user.type == 'User' && (github.event.review.author_association == 'OWNER' || github.event.review.author_association == 'MEMBER' || github.event.review.author_association == 'COLLABORATOR') && github.event.review.body != '' && contains(github.event.review.body, 'review') && (contains(github.event.review.body, ':') || contains(github.event.review.body, '：'))
+      )
+        && format('pr-triage-fork-queue-{0}', github.run_id)
+      || format('pr-triage-noop-{0}', github.run_id)
+    }}
   cancel-in-progress: false
 
 jobs:
@@ -32,13 +45,13 @@ jobs:
       pull-requests: write
     if: >-
       (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null)) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open' && github.event.comment.user.type == 'User' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
-      (github.event_name == 'pull_request_review' && github.event.pull_request.state == 'open' && github.event.pull_request.base.sha != null && github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id)
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open' && github.event.comment.user.type == 'User' && (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR') && github.event.comment.body != '' && contains(github.event.comment.body, 'review') && (contains(github.event.comment.body, ':') || contains(github.event.comment.body, '：'))) ||
+      (github.event_name == 'pull_request_review' && github.event.pull_request.state == 'open' && github.event.pull_request.head.repo.id != null && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && github.event.review.user.type == 'User' && (github.event.review.author_association == 'OWNER' || github.event.review.author_association == 'MEMBER' || github.event.review.author_association == 'COLLABORATOR') && github.event.review.body != '' && contains(github.event.review.body, 'review') && (contains(github.event.review.body, ':') || contains(github.event.review.body, '：')))
     steps:
-      - name: Checkout label helpers from trusted base
+      - name: Checkout label helpers from trusted default branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'pull_request_review' && github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.event_name == 'pull_request_review' && github.event.repository.default_branch || github.sha }}
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: |
@@ -417,7 +430,10 @@ jobs:
       github.event.pull_request.base.repo.id != null &&
       github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id &&
       github.event.review.user.type == 'User' &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)
+      (github.event.review.author_association == 'OWNER' || github.event.review.author_association == 'MEMBER' || github.event.review.author_association == 'COLLABORATOR') &&
+      github.event.review.body != '' &&
+      contains(github.event.review.body, 'review') &&
+      (contains(github.event.review.body, ':') || contains(github.event.review.body, '：'))
     runs-on: ubuntu-latest
     permissions: {}
     steps:

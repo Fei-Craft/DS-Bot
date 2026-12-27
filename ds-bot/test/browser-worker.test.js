@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { fork } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -305,12 +306,45 @@ test('isolated browser worker forwards approval gate, uncaughtException isolatio
   const snap = await session.snapshotText()
   assert.match(snap, /button "Post"/u)
 
-  // Screenshot syncs lastImage and takeLastImage() clears it.
+  // Standalone shot() returns its image without populating lastImage (privacy isolation);
+  // runScript screenshot() syncs lastImage and takeLastImage() clears it.
   const shot = await session.shot()
   assert.ok(shot.image)
+  assert.equal(session.lastImage, '')
+  const scriptedShot = await session.runScript('await screenshot(); return "ok"', { sessionId: 's1' })
+  assert.equal(scriptedShot, 'ok')
   assert.equal(session.lastImage, shot.image)
   assert.equal(session.takeLastImage(), shot.image)
   assert.equal(session.lastImage, '')
+
+  // allowHandoff: false is enforced on both direct and scripted handoff/resume through the worker proxy.
+  assert.throws(
+    () => session.handoff('login', 'Sign in', { allowHandoff: false, handoffHint: 'top-level' }),
+    /top-level browser_handoff/u,
+  )
+  assert.throws(
+    () => session.resume({ allowHandoff: false, handoffHint: 'top-level' }),
+    /top-level browser_resume/u,
+  )
+  await assert.rejects(
+    () => session.runScript('await handoff("login", "Sign in")', { sessionId: 's1', allowHandoff: false, handoffHint: 'top-level' }),
+    /top-level browser_handoff/u,
+  )
+  await assert.rejects(
+    () => session.runScript('await resume()', { sessionId: 's1', allowHandoff: false, handoffHint: 'top-level' }),
+    /top-level browser_resume/u,
+  )
+
+  // Worker-side CPU limit during a paused approval aborts the host gateSignal over IPC.
+  let workerGateSignal = null
+  const cpuSpin = gateScope.run(async (_action, gateSignal) => {
+    workerGateSignal = gateSignal
+    await new Promise((_resolve, reject) => {
+      gateSignal.addEventListener('abort', () => reject(new Error('approval cancelled')), { once: true })
+    })
+  }, () => session.runScript('const p = click("e1"); setTimeout(() => { while (true) {} }, 150); await p', { sessionId: 's1' }, undefined, { timeout: 1_200 }))
+  await assert.rejects(cpuSpin, /CPU time limit/u)
+  assert.ok(workerGateSignal instanceof AbortSignal && workerGateSignal.aborted, 'worker cb-abort must cancel host gateSignal')
 
   // Uncaught exception inside worker is also isolated and aborts session.signal.
   let aborted = false
@@ -754,33 +788,54 @@ export const chromium = {
 }
 `)
   const pwUrl = pathToFileURL(stubFile).href
+  let spawnedChild = null
   const openPromise = openIsolatedBotBrowser({
     botId: 'b-inflight',
     profileRoot: join(dir, 'profiles'),
     playwrightUrl: pwUrl,
     logger: { warn: () => {} },
+    forkImpl: (...args) => {
+      spawnedChild = fork(...args)
+      return spawnedChild
+    },
   })
   // Wait until launchPersistentContext has created the context inside the worker.
+  const readMarker = () => {
+    if (!existsSync(markerPath)) return null
+    try {
+      return JSON.parse(readFileSync(markerPath, 'utf8'))
+    } catch {
+      return null
+    }
+  }
   const waitStart = Date.now() + 5_000
   let workerPid = null
   while (Date.now() < waitStart) {
-    if (existsSync(markerPath)) {
-      workerPid = JSON.parse(readFileSync(markerPath, 'utf8')).pid
+    const snap = readMarker()
+    if (snap?.pid) {
+      workerPid = snap.pid
       break
     }
     await new Promise(resolve => setTimeout(resolve, 15))
   }
   assert.ok(workerPid, 'worker should have started launchPersistentContext')
-  process.kill(workerPid, 'SIGTERM')
+  // On Windows, process.kill(pid, 'SIGTERM') calls TerminateProcess (uncatchable hard kill);
+  // graceful host-initiated teardown uses IPC disconnect (`worker.js` 'disconnect' -> shutdownAndExit).
+  if (process.platform === 'win32') {
+    assert.ok(spawnedChild?.connected, 'worker IPC channel should be connected before disconnect')
+    spawnedChild.disconnect()
+  } else {
+    process.kill(workerPid, 'SIGTERM')
+  }
   await assert.rejects(() => openPromise)
   // Worker must have waited for in-flight openBotBrowser to finish/abort and closed context before exiting.
   const closeDeadline = Date.now() + 3_000
-  let marker = JSON.parse(readFileSync(markerPath, 'utf8'))
-  while (Date.now() < closeDeadline && !marker.closed) {
+  let marker = readMarker()
+  while (Date.now() < closeDeadline && !marker?.closed) {
     await new Promise(resolve => setTimeout(resolve, 25))
-    marker = JSON.parse(readFileSync(markerPath, 'utf8'))
+    marker = readMarker()
   }
-  assert.equal(marker.closed, true, 'in-flight launched context must be closed before worker exits on SIGTERM')
+  assert.equal(marker?.closed, true, 'in-flight launched context must be closed before worker exits on graceful teardown')
 
   // Verify mountBrowserPlugin tracks early-aborted openSession() results in closingSessions
   // so the next tool call waits for teardown before launching a replacement session.
@@ -1251,4 +1306,70 @@ export const chromium = {
   const missingReply = fakeWorker.sent.find(m => m.type === 'cb-reply' && m.cbId === 'cb-missing')
   assert.equal(missingReply?.ok, false)
   assert.match(missingReply?.error?.message ?? '', /approval context.*no longer available/u)
+})
+
+test('aborting exec.signal cancels single-step browser write approval under isolated worker', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-worker-single-abort-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const pwUrl = writeStubPlaywright(dir)
+
+  const tools = new Map()
+  const disposers = []
+  const ctx = {
+    logger: { warn: () => {} },
+    effect(fn) {
+      const dispose = fn()
+      disposers.push(dispose)
+      return () => {}
+    },
+    tools: {
+      register(tool) { tools.set(tool.name, tool) },
+    },
+    get: () => undefined,
+  }
+  t.after(async () => {
+    for (const d of disposers) await d?.()
+  })
+
+  let authSignal = null
+  mountBrowserPlugin(ctx, {
+    toolDefs: [
+      {
+        name: 'browser_open',
+        needsBrowser: true,
+        execute: (args, { session }) => session.open(args.url),
+      },
+      {
+        name: 'browser_click',
+        needsBrowser: true,
+        execute: (args, { session }) => session.click(args.ref),
+      },
+    ],
+    defineTool: def => def,
+    keyOf: async () => 'bot-abort-single',
+    profileRoot: join(dir, 'profiles'),
+    headless: true,
+    playwrightUrl: pwUrl,
+    connect: async () => 'http://127.0.0.1:9999/abort-single',
+    authorize: async (exec) => {
+      authSignal = exec.signal
+      assert.ok(authSignal instanceof AbortSignal && !authSignal.aborted)
+      await new Promise((_resolve, reject) => {
+        authSignal.addEventListener('abort', () => reject(new Error('The approval was cancelled. Nothing was done.')), { once: true })
+      })
+    },
+  })
+
+  await tools.get('browser_open').execute({ url: 'https://example.test/form' }, {})
+  const controller = new AbortController()
+  const clickRun = tools.get('browser_click').execute({ ref: 'e1' }, { signal: controller.signal })
+  const start = Date.now()
+  while (!authSignal && Date.now() - start < 3_000) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+  assert.ok(authSignal, 'authorize must receive combined AbortSignal')
+  assert.equal(authSignal.aborted, false)
+  controller.abort(new Error('turn stopped'))
+  await assert.rejects(clickRun, /approval was cancelled/u)
+  assert.equal(authSignal.aborted, true, 'aborting exec.signal must cancel pending single-step approval under isolated worker')
 })

@@ -1,4 +1,4 @@
-const { REVIEW_STATUS_LABELS, parseTrustedReview, matchesReviewHead, createLabelWriter } = require('./pr-review-labels.cjs');
+const { REVIEW_STATUS_LABELS, REVIEWED_BY_LABELS, parseTrustedReview, matchesReviewHead, createLabelWriter } = require('./pr-review-labels.cjs');
 
 const ARTIFACT_PREFIX = 'fork-pr-review-';
 const SUBMITTED_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED']);
@@ -7,6 +7,10 @@ const MAX_CLOCK_SKEW_MS = 30_000;
 
 function isId(value) {
   return Number.isSafeInteger(value) && value > 0;
+}
+
+function isAfter(timeA, idA, timeB, idB) {
+  return timeA > timeB || (timeA === timeB && idA > idB);
 }
 
 function getSourceRun(context) {
@@ -79,60 +83,189 @@ async function resolveForkReview({ github, context }) {
   return candidate ? { pullNumber, reviewId } : null;
 }
 
+function hasRetargetOrForcePush(timeline, sinceTs) {
+  return timeline.some((event) => {
+    if (!(Date.parse(event.created_at) >= sinceTs)) return false;
+    return event.event === 'base_ref_changed' || event.event === 'head_ref_force_pushed';
+  });
+}
+
+function hasManualLabelChange(timeline, sinceTs) {
+  return timeline.some((event) => {
+    if (!(Date.parse(event.created_at) >= sinceTs)) return false;
+    return (event.event === 'labeled' || event.event === 'unlabeled') &&
+      event.actor?.type === 'User' && REVIEW_STATUS_LABELS.includes(event.label?.name);
+  });
+}
+
+function matchingCommentsSince(comments, headSha, sinceTs) {
+  const matched = [];
+  for (const comment of comments) {
+    if (!(Date.parse(comment.created_at) >= sinceTs)) continue;
+    const parsed = parseTrustedReview(comment);
+    if (parsed && matchesReviewHead(parsed, headSha, null)) {
+      matched.push({ comment, parsed });
+    }
+  }
+  return matched;
+}
+
+// Resolve the effective trusted review on `headSha` at or after `base`:
+// - A delayed relay must not overwrite newer comments, retargets, or manual label edits.
+// - When out-of-order `resolve` jobs cause an older review to evict a newer pending
+//   `apply-labels` job inside `pr-triage-fork-apply-<pr>`, adopt the newest valid
+//   unsuperseded trusted review on the same live `headSha` directly so its verdict is
+//   never lost.
+function resolveEffectiveReview(base, reviews, comments, timeline, headSha) {
+  const candidates = [{
+    review: base.review,
+    marker: base.marker,
+    submittedAt: base.submittedAt,
+    nativeOnly: false,
+  }];
+  for (const other of reviews) {
+    if (!other || other.id === base.review.id) continue;
+    const time = Date.parse(other.submitted_at);
+    if (!Number.isFinite(time) || !isAfter(time, other.id, base.submittedAt, base.review.id)) continue;
+    // A later inline-thread reply is COMMENTED with an empty body and no Review:
+    // header. Only a parsed trusted marker or a native approve / request-changes
+    // submission supersedes the relayed review.
+    const marker = other.user?.type === 'User' ? getReviewMarker(other, headSha) : null;
+    if (marker) {
+      candidates.push({ review: other, marker, submittedAt: time, nativeOnly: false });
+    } else if (
+      other.user?.id === base.review.user.id &&
+      (other.state === 'APPROVED' || other.state === 'CHANGES_REQUESTED')
+    ) {
+      candidates.push({ review: other, marker: null, submittedAt: time, nativeOnly: true });
+    }
+  }
+  candidates.sort((a, b) => (a.submittedAt - b.submittedAt) || (a.review.id - b.review.id));
+  const newest = candidates.at(-1);
+  if (!newest || newest.nativeOnly) return null;
+  if (hasRetargetOrForcePush(timeline, newest.submittedAt)) return null;
+  if (hasManualLabelChange(timeline, newest.submittedAt)) return null;
+  if (matchingCommentsSince(comments, headSha, newest.submittedAt).length > 0) return null;
+  return newest;
+}
+
 async function applyForkReview({ github, context, core, pullNumber, reviewId }) {
   const run = getSourceRun(context);
   if (!run || !isId(pullNumber) || !isId(reviewId)) return;
   const candidate = await getForkReview({ github, context, run, pullNumber, reviewId });
   if (!candidate) return;
-  const { pr, review, submittedAt } = candidate;
+  const { pr } = candidate;
   const headSha = pr.head.sha;
+  const baseRef = pr.base.ref;
+  const pullParams = { ...context.repo, pull_number: pullNumber };
   const issueParams = { ...context.repo, issue_number: pullNumber, per_page: 100 };
-  const listReviews = () => github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pullNumber, per_page: 100 });
+  const listReviews = () => github.paginate(github.rest.pulls.listReviews, { ...pullParams, per_page: 100 });
   const listComments = () => github.paginate(github.rest.issues.listComments, issueParams);
   const listTimeline = () => github.paginate(github.rest.issues.listEventsForTimeline, issueParams);
 
-  // A delayed relay must not overwrite newer verdicts or manual decisions.
-  const isSuperseded = (reviews, comments, timeline) => {
-    if (timeline.some((event) => {
-      if (!(Date.parse(event.created_at) >= submittedAt)) return false;
-      if (event.event === 'base_ref_changed') return true;
-      return (event.event === 'labeled' || event.event === 'unlabeled') &&
-        event.actor?.type === 'User' && REVIEW_STATUS_LABELS.includes(event.label?.name);
-    })) return true;
-    if (reviews.some((other) => {
-      const time = Date.parse(other.submitted_at);
-      if (!(time > submittedAt || (time === submittedAt && other.id > review.id))) return false;
-      // A later inline-thread reply is COMMENTED with an empty body and no Review:
-      // header. That is not a verdict; only a parsed marker or a native approve /
-      // request-changes submission supersedes the relayed review.
-      if (getReviewMarker(other, headSha)) return true;
-      return other.user?.id === review.user.id &&
-        (other.state === 'APPROVED' || other.state === 'CHANGES_REQUESTED');
-    })) return true;
-    if (comments.some((comment) => {
-      if (!(Date.parse(comment.created_at) >= submittedAt)) return false;
-      const parsed = parseTrustedReview(comment);
-      return parsed && matchesReviewHead(parsed, headSha, null);
-    })) return true;
-    return false;
+  const verifyLiveTarget = async (target) => {
+    try {
+      const { data: livePr } = await github.rest.pulls.get(pullParams);
+      if (!matchesForkPull(livePr, run, pullNumber) || livePr.base.ref !== baseRef) return null;
+      if (target.review.id === reviewId) {
+        const { data: liveReview } = await github.rest.pulls.getReview({ ...pullParams, review_id: reviewId });
+        if (liveReview?.id !== reviewId || liveReview.user?.type !== 'User' || liveReview.user.id !== run.actor.id) return null;
+        const marker = getReviewMarker(liveReview, livePr.head.sha);
+        return marker ? { ...target, review: liveReview, marker } : null;
+      }
+      const { data: liveReview } = await github.rest.pulls.getReview({ ...pullParams, review_id: target.review.id });
+      if (liveReview?.id !== target.review.id || liveReview.user?.type !== 'User') return null;
+      const marker = getReviewMarker(liveReview, livePr.head.sha);
+      return marker ? { ...target, review: liveReview, marker } : null;
+    } catch (error) {
+      if (error?.status === 404) return null;
+      throw error;
+    }
   };
 
   const [reviews, comments, timeline] = await Promise.all([listReviews(), listComments(), listTimeline()]);
-  if (isSuperseded(reviews, comments, timeline)) return;
+  const initialTarget = resolveEffectiveReview(candidate, reviews, comments, timeline, headSha);
+  if (!initialTarget) return;
 
-  const liveCandidate = await getForkReview({ github, context, run, pullNumber, reviewId });
-  if (!liveCandidate || liveCandidate.pr.base.ref !== pr.base.ref) return;
+  let liveTarget = await verifyLiveTarget(initialTarget);
+  if (!liveTarget) return;
 
-  // A retarget or manual label change can land while the live review is re-fetched;
-  // re-read right before writing so the relay never applies a stale verdict.
+  // A retarget, manual label change, or newer review can land while the live review is
+  // re-fetched; re-read right before writing so the relay never applies a stale verdict.
   const [latestReviews, latestComments, latestTimeline] = await Promise.all([
     listReviews(), listComments(), listTimeline(),
   ]);
-  if (isSuperseded(latestReviews, latestComments, latestTimeline)) return;
+  const finalTarget = resolveEffectiveReview(candidate, latestReviews, latestComments, latestTimeline, headSha);
+  if (!finalTarget) return;
+  if (finalTarget.review.id !== liveTarget.review.id) {
+    liveTarget = await verifyLiveTarget(finalTarget);
+    if (!liveTarget) return;
+  }
 
-  const { syncReviewLabels } = createLabelWriter({ github, core });
+  const { getCurrentLabels, applyLabelDiff, syncReviewLabels } = createLabelWriter({ github, core });
   const { owner, repo } = context.repo;
-  await syncReviewLabels(owner, repo, pullNumber, liveCandidate.marker);
+  await syncReviewLabels(owner, repo, pullNumber, liveTarget.marker);
+
+  // Post-write TOCTOU check: pr-triage-labels.yml (synchronize / base retarget) runs in
+  // a separate workflow and may have seen no active verdict label before our write landed.
+  // Re-fetch live state immediately and roll back if the PR moved, retargeted, closed,
+  // dismissed the review, or received a superseding decision while we were writing.
+  if (liveTarget.marker.status === 'review/re-review') return;
+
+  let postPr = null;
+  let postReview = null;
+  try {
+    ({ data: postPr } = await github.rest.pulls.get(pullParams));
+    ({ data: postReview } = await github.rest.pulls.getReview({ ...pullParams, review_id: liveTarget.review.id }));
+  } catch (error) {
+    if (error?.status !== 404) throw error;
+  }
+  const [postReviews, postComments, postTimeline] = await Promise.all([
+    listReviews(), listComments(), listTimeline(),
+  ]);
+
+  const movedOrRetargeted = postPr?.state === 'open' && (
+    postPr.head?.sha !== headSha ||
+    postPr.base?.ref !== baseRef ||
+    hasRetargetOrForcePush(postTimeline, liveTarget.submittedAt)
+  );
+  if (movedOrRetargeted) {
+    const current = await getCurrentLabels(owner, repo, pullNumber);
+    const toRemove = ['review/approved', 'review/changes-requested', 'review/needs-decision', ...REVIEWED_BY_LABELS];
+    await applyLabelDiff(owner, repo, pullNumber, current, toRemove, ['review/re-review']);
+    core.info(`PR #${pullNumber}: rolled back stale fork review verdict after concurrent head move or base retarget.`);
+    return;
+  }
+
+  const reviewStillValid = postPr?.state === 'open' &&
+    postReview?.user?.type === 'User' &&
+    Boolean(getReviewMarker(postReview, headSha));
+  const postTarget = reviewStillValid
+    ? resolveEffectiveReview(liveTarget, postReviews, postComments, postTimeline, headSha)
+    : null;
+
+  if (postTarget && postTarget.review.id === liveTarget.review.id) return;
+
+  if (postTarget && postTarget.review.id !== liveTarget.review.id) {
+    const verifiedNewer = await verifyLiveTarget(postTarget);
+    if (verifiedNewer) {
+      await syncReviewLabels(owner, repo, pullNumber, verifiedNewer.marker);
+      return;
+    }
+  }
+
+  const newerComments = matchingCommentsSince(postComments, headSha, liveTarget.submittedAt);
+  const keepStatusFromComment = newerComments.some(({ parsed }) => parsed.status === liveTarget.marker.status);
+  const current = await getCurrentLabels(owner, repo, pullNumber);
+  const rollbackRemove = [];
+  if (!keepStatusFromComment) rollbackRemove.push(liveTarget.marker.status);
+  if (liveTarget.marker.reviewedBy && !newerComments.some(({ parsed }) => parsed.reviewedBy === liveTarget.marker.reviewedBy)) {
+    rollbackRemove.push(liveTarget.marker.reviewedBy);
+  }
+  if (rollbackRemove.length > 0) {
+    await applyLabelDiff(owner, repo, pullNumber, current, rollbackRemove, []);
+    core.info(`PR #${pullNumber}: rolled back stale fork review labels (${rollbackRemove.join(', ')}).`);
+  }
 }
 
 module.exports = { resolveForkReview, applyForkReview };

@@ -54,6 +54,39 @@ const NON_INTERACTIVE_ROLES = new Set([
   'form', 'group', 'none', 'presentation',
 ])
 
+const BARE_CONTAINER_RE = /^- (?:generic|none|presentation|group)(?:\s+\[[^\]]+\])*:\s*$/
+
+function formatSnapshotUrl(rawUrl, truncateUrls) {
+  const trimmed = String(rawUrl ?? '').trim()
+  const quoted = trimmed.length >= 2
+    && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  const url = quoted ? trimmed.slice(1, -1).trim() : trimmed
+  if (/^data:/i.test(url) && url.length > 64) {
+    return `${url.slice(0, 32)}...(${Buffer.byteLength(url, 'utf8')}B)`
+  }
+  if (truncateUrls && url.length > 84) {
+    return `${url.slice(0, 81)}...`
+  }
+  return trimmed
+}
+
+function quotedLabelOf(lineText) {
+  const match = /^- '?[a-z][\w-]* "((?:[^"\\]|\\.)*)"/.exec(lineText)
+  return match ? match[1].replace(/\\(["\\])/g, '$1').trim() : ''
+}
+
+function isRedundantChildLabel(childText, parentLabel) {
+  if (!parentLabel) return false
+  if (/\[ref=(?:f\d+)?e\d+\]/.test(childText) || INTERACTIVE_STATE_RE.test(childText)) return false
+  const textMatch = /^- (?:text|generic):\s*(.+)$/.exec(childText)
+  if (!textMatch) return false
+  const raw = textMatch[1].trim()
+  const unquoted = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')
+    ? raw.slice(1, -1).replace(/\\(["\\])/g, '$1').trim()
+    : raw
+  return unquoted === parentLabel
+}
+
 export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'string' && yaml.length > 20_000 } = {}) {
   if (typeof yaml !== 'string' || yaml.length === 0) return ''
   const nodes = yaml.split('\n').map(line => {
@@ -65,13 +98,11 @@ export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'stri
     if (hasPointer) node.text = node.text.replace(/ \[cursor=pointer\]/g, '')
     const roleMatch = /^- ['"]?([a-z][\w-]*)\b/.exec(node.text)
     const role = roleMatch?.[1] ?? ''
-    if (role === 'generic') {
-      // Collapse bare container generic wrappers (no direct text) by dropping their ref,
-      // while keeping refs on generic nodes that hold direct text or pointer interaction.
-      const isBareContainer = /^- generic(?:\s+\[[^\]]+\])*:\s*$/.test(node.text)
-      if (isBareContainer && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
-        node.text = '- generic:'
-      }
+    if ((role === 'generic' || role === 'none' || role === 'presentation' || role === 'group')
+      && BARE_CONTAINER_RE.test(node.text) && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
+      // Collapse bare structural wrappers (no direct text, label, or interaction) by
+      // dropping their ref, while keeping refs on nodes with text or pointer interaction.
+      node.text = '- generic:'
     } else if (role && NON_INTERACTIVE_ROLES.has(role) && !INTERACTIVE_ROLES.has(role) && !hasPointer && !INTERACTIVE_STATE_RE.test(node.text)) {
       node.text = node.text.replace(/ \[ref=(?:f\d+)?e\d+\]/g, '')
     }
@@ -91,18 +122,50 @@ export function compactAriaSnapshot(yaml, { truncateUrls = typeof yaml === 'stri
       continue
     }
     let lineText = cur.text
-    if (lineText.endsWith(':') && i + 1 < nodes.length) {
-      const next = nodes[i + 1]
-      const afterNext = nodes[i + 2]
-      const urlMatch = /^- \/url:\s*(.+)$/.exec(next.text)
-      if (urlMatch && next.indent > cur.indent && (!afterNext || afterNext.indent <= cur.indent)) {
-        const rawUrl = urlMatch[1]
-        const shownUrl = truncateUrls && rawUrl.length > 84 ? `${rawUrl.slice(0, 81)}...` : rawUrl
-        lineText = `${lineText.slice(0, -1)} -> ${shownUrl}`
-        i += 1
-        const newIndent = Math.max(0, cur.indent - skippedAbove * 2)
-        out.push(`${' '.repeat(newIndent)}${lineText}`)
-        continue
+    if (lineText.endsWith(':') && i + 1 < nodes.length && nodes[i + 1].indent > cur.indent) {
+      // Inline direct `/url:` children onto the parent line (even when sibling
+      // children exist) and drop duplicate direct child text that merely repeats the parent label.
+      // Track `blockedUntilIndent` so we never steal `/url:` or text from a nested child's subtree.
+      const parentLabel = quotedLabelOf(lineText)
+      let inlinedUrl = null
+      let cursor = i + 1
+      let hasKeptDescendant = false
+      let blockedUntilIndent = Infinity
+      while (cursor < nodes.length && nodes[cursor].indent > cur.indent) {
+        const child = nodes[cursor]
+        if (child.indent > blockedUntilIndent) {
+          hasKeptDescendant = true
+          cursor += 1
+          continue
+        }
+        blockedUntilIndent = Infinity
+        if (!child.text || child.text === '- generic:') {
+          cursor += 1
+          continue
+        }
+        const isLeaf = !nodes[cursor + 1] || nodes[cursor + 1].indent <= child.indent
+        const urlMatch = inlinedUrl === null && isLeaf ? /^- \/url:\s*(.+)$/.exec(child.text) : null
+        if (urlMatch) {
+          inlinedUrl = formatSnapshotUrl(urlMatch[1], truncateUrls)
+          child.text = ''
+          cursor += 1
+          continue
+        }
+        if (isLeaf && isRedundantChildLabel(child.text, parentLabel)) {
+          child.text = ''
+          cursor += 1
+          continue
+        }
+        hasKeptDescendant = true
+        blockedUntilIndent = child.indent
+        cursor += 1
+      }
+      if (inlinedUrl !== null) {
+        lineText = hasKeptDescendant
+          ? `${lineText.slice(0, -1)} -> ${inlinedUrl}:`
+          : `${lineText.slice(0, -1)} -> ${inlinedUrl}`
+      } else if (!hasKeptDescendant) {
+        lineText = lineText.slice(0, -1)
       }
     }
     const newIndent = Math.max(0, cur.indent - skippedAbove * 2)
@@ -715,6 +778,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   let lastImage = ''
   let activeDownloads = null
   let inScriptDepth = 0
+  let activeScriptState = null
   let closed = false
   let closing = null
   // A context that ended on its own (crash, external close, browser disconnect) cannot
@@ -855,16 +919,18 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     }
   }
 
-  function sleepAbortable(ms) {
-    if (ms <= 0 || lifetime.signal.aborted) return Promise.resolve()
+  function sleepAbortable(ms, extraSignal) {
+    if (ms <= 0 || lifetime.signal.aborted || extraSignal?.aborted) return Promise.resolve()
     return new Promise(resolve => {
       const done = () => {
         clearTimeout(timer)
         lifetime.signal.removeEventListener('abort', done)
+        extraSignal?.removeEventListener('abort', done)
         resolve()
       }
       const timer = setTimeout(done, ms)
       lifetime.signal.addEventListener('abort', done, { once: true })
+      extraSignal?.addEventListener('abort', done, { once: true })
     })
   }
 
@@ -917,7 +983,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     await target.mouse?.wheel?.(0, dir === 'up' || dir === 'top' ? -700 : 700)
   }
 
-  async function waitBeforeSnapshot(target, { waitMs, waitFor } = {}) {
+  async function waitBeforeSnapshot(target, { waitMs, waitFor, signal } = {}) {
     const needle = typeof waitFor === 'string' ? waitFor.trim() : ''
     const rawMs = Number(waitMs)
     const timeoutMs = Number.isFinite(rawMs) && rawMs > 0
@@ -925,12 +991,12 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       : needle ? 5_000 : 0
     if (!needle && timeoutMs <= 0) return
     if (!needle) {
-      await sleepAbortable(timeoutMs)
+      await sleepAbortable(timeoutMs, signal)
       return
     }
     const lower = needle.toLowerCase()
     const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline && !lifetime.signal.aborted && !target.isClosed()) {
+    while (Date.now() < deadline && !lifetime.signal.aborted && !signal?.aborted && !target.isClosed()) {
       let matched = false
       if (typeof target.evaluate === 'function') {
         const text = await bounded(target.evaluate(() => document.body?.innerText ?? '')).catch(() => '')
@@ -943,7 +1009,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       if (matched) return
       const remaining = deadline - Date.now()
       if (remaining <= 0) return
-      await sleepAbortable(Math.min(200, remaining))
+      await sleepAbortable(Math.min(200, remaining), signal)
     }
   }
 
@@ -959,7 +1025,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     })))
   }
 
-  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false } = {}) {
+  async function snapshotText({ observe = true, updateRefs = true, drainNotices = true, from = 0, query, waitMs, waitFor, scroll, allowDiff = false, signal } = {}) {
     ready()
     await pendingPageReady
     const target = activePage()
@@ -969,7 +1035,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       await settle()
     }
     if (waitFor || waitMs) {
-      await waitBeforeSnapshot(target, { waitMs, waitFor })
+      await waitBeforeSnapshot(target, { waitMs, waitFor, signal })
+      if (signal?.aborted) throw (signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason || 'The browser script was aborted.')))
     }
     const searchQuery = typeof query === 'string' ? query.trim() : ''
     const [title, rawYaml, openTabs, scrollInfo] = await Promise.all([
@@ -1331,7 +1398,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     return new Error(`An earlier "${previous.label}" action on ${previous.host} has an unknown result. Call browser_snapshot and check the page first. Do not repeat it unless the page shows it did not go through.`)
   }
 
-  async function unknownResult(action, error, target, resultPages = []) {
+  function markWriteUnknown(action, target, resultPages = []) {
     const entry = {
       origin: action.origin,
       host: action.host,
@@ -1363,11 +1430,15 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       adopt: safeUrl(page) === 'about:blank',
       entry,
     })
-    unknownPageOrigins.set(target, bindOutcome(target))
+    if (target) unknownPageOrigins.set(target, bindOutcome(target))
     for (const resultPage of resultPages) {
       if (resultPage.isClosed()) continue
       unknownPageOrigins.set(resultPage, bindOutcome(resultPage))
     }
+  }
+
+  async function unknownResult(action, error, target, resultPages = []) {
+    markWriteUnknown(action, target, resultPages)
     const detail = String(error?.message ?? error ?? 'page did not respond').replace(/\s+/g, ' ').slice(0, 120)
     const text = `The "${action.label}" action on ${action.host} was sent, but its result is unknown (${detail || 'page did not respond'}). Do not repeat it. Call browser_snapshot and look for evidence that it went through (a confirmation, the new item, an order number) before doing anything else.`
     try {
@@ -1408,7 +1479,10 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
   async function performWrite(action, target, perform, inspectAgain) {
     await authorizeWrite(action)
     if (inspectAgain && JSON.stringify(await inspectAgain()) !== JSON.stringify(action)) throw new Error('The action changed while approval was pending. Inspect it and ask again. Nothing was done.')
-    return captureAction(async () => {
+    const scriptState = activeScriptState
+    const writeRecord = scriptState ? { action, target, settledBeforeFinish: false } : null
+    if (writeRecord) scriptState.writes.push(writeRecord)
+    const result = await captureAction(async () => {
       const requests = []
       const pendingRequests = new Map()
       // Once a frame starts loading another document, the requests that follow from it, or
@@ -1690,6 +1764,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         if (browserCdp) await browserCdp.detach().catch(() => {})
       }
     }, { target, waitForDownload: true })
+    if (writeRecord && !scriptState.finished) writeRecord.settledBeforeFinish = true
+    return result
   }
 
   async function finishAction(perform, target = activePage(), waitForDownload = true, { allowDiff = false } = {}) {
@@ -1709,8 +1785,9 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     if (!target) throw new Error('The browser has no open tabs.')
     const image = await target.screenshot({ type: 'jpeg', quality: 32 })
     if (image.length > 180_000) return { text: `Screenshot of ${target.url()} was too large to attach.` }
-    lastImage = image.toString('base64')
-    return { text: `Screenshot of ${target.url()}.`, image: lastImage }
+    const encoded = image.toString('base64')
+    if (inScriptDepth > 0) lastImage = encoded
+    return { text: `Screenshot of ${target.url()}.`, image: encoded }
   }
 
   return {
@@ -1998,8 +2075,14 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
       const url = new URL(target.url())
       const label = labels.join(', ').slice(0, 80) || 'uploaded files'
       // File selection can send bytes through arbitrary page handlers.
-      await authorizeWrite({ kind: 'upload', label, origin: url.origin, host: url.hostname, files, evidenceComplete: false })
-      return finishAction(() => locator.setInputFiles(files, { timeout: actionTimeout }), target, false)
+      const uploadAction = { kind: 'upload', label, origin: url.origin, host: url.hostname, files, evidenceComplete: false }
+      await authorizeWrite(uploadAction)
+      const scriptState = activeScriptState
+      const writeRecord = scriptState ? { action: uploadAction, target, settledBeforeFinish: false } : null
+      if (writeRecord) scriptState.writes.push(writeRecord)
+      const result = await finishAction(() => locator.setInputFiles(files, { timeout: actionTimeout }), target, false)
+      if (writeRecord && !scriptState.finished) writeRecord.settledBeforeFinish = true
+      return result
     },
     async scroll(direction = 'down') {
       ready()
@@ -2026,6 +2109,11 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
     // `origin` names the call and Session that asked, so a card can answer them.
     handoff(reason, note, origin) {
       ready()
+      if (origin?.allowHandoff === false) {
+        throw new Error(origin?.handoffHint === 'top-level'
+          ? 'Call the top-level browser_handoff tool instead of handoff() inside browser_exec.'
+          : 'Browser handoff is unavailable in background tasks or scheduled checks. Finish without handing off or report back in the main chat.')
+      }
       const kind = REASONS.has(reason) ? reason : 'other'
       hold = { reason: kind, note: String(note ?? '').slice(0, 300) }
       onHold?.({ by: 'bot', reason: kind, note: hold.note, ...origin })
@@ -2035,24 +2123,30 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         : 'Stop calling browser tools now and ask the user to act; do not call browser_resume until after they reply. Call browser_resume when they have finished.'
       return `Waiting for the user (${kind}). ${hold.note || 'Ask them to take over.'} ${guidance}`
     },
-    resume() {
+    resume(origin) {
+      if (origin?.allowHandoff === false) {
+        throw new Error(origin?.handoffHint === 'top-level'
+          ? 'Call the top-level browser_resume tool instead of resume() inside browser_exec.'
+          : 'Browser handoff/resume is unavailable in background tasks or scheduled checks.')
+      }
       if (getHold?.()?.by === 'user') throw new Error('The user has taken over this browser. Only the user can give it back.')
       hold = null
       onHold?.(null)
       return 'The browser is yours again.'
     },
-    async runScript(source, origin, signal) {
+    async runScript(source, origin, signal, { timeout } = {}) {
       const body = String(source ?? '')
       if (body.length > 8_000) throw new Error('Script is longer than 8000 characters.')
       let lastHandoffText = ''
       let capturedScreenshot = false
+      const scriptAbort = new AbortController()
       const helpers = {
         goto: url => this.open(url),
-        snapshot: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false }),
+        snapshot: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false, signal: scriptAbort.signal }),
         items: async options => {
           const opts = publicSnapshotOptions(options)
           if (opts.query !== undefined || opts.from !== undefined) {
-            return (await this.snapshotData({ ...opts, observe: false, updateRefs: false, drainNotices: false, allowDiff: false })).items
+            return (await this.snapshotData({ ...opts, observe: false, updateRefs: false, drainNotices: false, allowDiff: false, signal: scriptAbort.signal })).items
           }
           ready()
           await pendingPageReady
@@ -2063,7 +2157,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
             await settle()
           }
           if (opts.waitFor || opts.waitMs) {
-            await waitBeforeSnapshot(target, { waitMs: opts.waitMs, waitFor: opts.waitFor })
+            await waitBeforeSnapshot(target, { waitMs: opts.waitMs, waitFor: opts.waitFor, signal: scriptAbort.signal })
+            if (scriptAbort.signal.aborted) throw (scriptAbort.signal.reason instanceof Error ? scriptAbort.signal.reason : new Error('The browser script was aborted.'))
           }
           const rawYaml = await bounded(target.ariaSnapshot({ mode: 'ai' }))
           return parseSnapshotItems(compactAriaSnapshot(rawYaml, { truncateUrls: false }))
@@ -2096,8 +2191,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         press: key => this.press(key),
         scroll: direction => this.scroll(direction),
         wait: (msOrText, timeoutMs) => (typeof msOrText === 'string'
-          ? this.snapshotText({ waitFor: msOrText, waitMs: timeoutMs, allowDiff: false })
-          : this.snapshotText({ waitMs: msOrText, allowDiff: false })),
+          ? this.snapshotText({ waitFor: msOrText, waitMs: timeoutMs, allowDiff: false, signal: scriptAbort.signal })
+          : this.snapshotText({ waitMs: msOrText, allowDiff: false, signal: scriptAbort.signal })),
         tabs: (action, index) => {
           const act = String(action ?? '').trim().toLowerCase()
           if (act === 'list') return this.tabs()
@@ -2110,7 +2205,7 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
           capturedScreenshot = Boolean(picture.image)
           return picture.text
         },
-        text: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false }),
+        text: options => this.snapshotText({ ...publicSnapshotOptions(options), allowDiff: false, signal: scriptAbort.signal }),
         upload: (ref, paths) => this.upload(ref, paths),
         handoff: async (reason, note) => {
           const message = onScriptHandoff
@@ -2121,8 +2216,8 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         },
         resume: async () => {
           const message = onScriptResume
-            ? await onScriptResume()
-            : this.resume()
+            ? await onScriptResume(origin)
+            : this.resume(origin)
           lastHandoffText = ''
           return message
         },
@@ -2139,27 +2234,78 @@ export function createSession({ context, browser, page, botId, userDataDir, cook
         return running
       }]))
       const gate = gateScope.getStore()
+      const onOuterAbort = () => scriptAbort.abort(signal?.reason ?? new Error('The browser script was aborted.'))
+      const onLifetimeAbort = () => scriptAbort.abort(new Error('The browser session was closed.'))
+      if (signal?.aborted) onOuterAbort()
+      else signal?.addEventListener('abort', onOuterAbort, { once: true })
+      if (lifetime.signal.aborted) onLifetimeAbort()
+      else lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true })
       let cancelGate
       const canceled = new Promise((_, reject) => { cancelGate = reject })
-      // A script's timeout also ends its host-side approval wait. The underlying
-      // approval may answer later; it must never resume a finished script's action.
+      // A script's timeout or termination also aborts its host-side approval wait so no
+      // orphaned approval card lingers in the UI and no late answer can resume a finished action.
       canceled.catch(() => {})
+      let timerControl = null
       const scriptGate = async action => {
-        if (finished) throw new Error('The browser script has finished.')
-        await Promise.race([Promise.resolve().then(() => gate?.(action)), canceled])
-        if (finished) throw new Error('The browser script has finished.')
+        if (finished || scriptAbort.signal.aborted) throw new Error('The browser script has finished.')
+        // Pause the 45s script wall-clock timeout while waiting for human approval on a write action.
+        timerControl?.pause()
+        try {
+          await Promise.race([Promise.resolve().then(() => gate?.(action, scriptAbort.signal)), canceled])
+        } finally {
+          timerControl?.resume()
+        }
+        if (finished || scriptAbort.signal.aborted) throw new Error('The browser script has finished.')
       }
+      const scriptState = { writes: [], finished: false }
+      const prevScriptState = activeScriptState
+      activeScriptState = scriptState
       inScriptDepth += 1
+      lastImage = ''
       let answer = null
+      let scriptSucceeded = false
       try {
-        answer = await gateScope.run(scriptGate, () => runIsolatedScript(body, ordered, { signal }))
+        answer = await gateScope.run(scriptGate, () => runIsolatedScript(body, ordered, {
+          ...(timeout !== undefined ? { timeout } : {}),
+          signal: scriptAbort.signal,
+          onTimerControl: control => { timerControl = control },
+        }))
+        scriptSucceeded = true
       } finally {
         finished = true
+        scriptState.finished = true
+        signal?.removeEventListener('abort', onOuterAbort)
+        lifetime.signal.removeEventListener('abort', onLifetimeAbort)
+        if (!scriptAbort.signal.aborted) scriptAbort.abort(new Error('The browser script has finished.'))
         cancelGate(new Error('The browser script has finished.'))
         // A helper already running in the host survives the script child.
         // Drain it before computing any fallback snapshot or returning the browser.
         await pending
+        activeScriptState = prevScriptState
+        const unverifiedWrites = scriptSucceeded
+          ? scriptState.writes.filter(w => !w.settledBeforeFinish)
+          : scriptState.writes
+        if (unverifiedWrites.length > 0) {
+          // A write that executed before the script failed/aborted OR was left unawaited
+          // when the script returned may have landed without the model verifying it.
+          // Mark its origin unknown so retries must snapshot and verify before writing again.
+          for (const { action, target } of unverifiedWrites) {
+            const existing = unknownByOrigin.get(action.origin)
+            if (!existing || existing.observed) markWriteUnknown(action, target)
+          }
+        }
+        if (!scriptSucceeded || !capturedScreenshot) lastImage = ''
         inScriptDepth -= 1
+      }
+      const pendingUnknown = scriptState.writes
+        .map(w => unknownByOrigin.get(w.action.origin))
+        .find(u => u && !u.observed)
+      if (pendingUnknown) {
+        const snap = !closed && activePage()
+          ? await this.snapshotText({ observe: false, allowDiff: false }).catch(() => '')
+          : ''
+        const warning = pendingWriteError(pendingUnknown).message
+        return snap ? `${warning}\n\n${snap}` : warning
       }
       if (answer !== null) return answer
       const externalHold = getHold?.()
