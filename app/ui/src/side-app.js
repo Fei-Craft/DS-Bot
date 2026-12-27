@@ -106,10 +106,10 @@ if (bridge) {
       return
     }
     if (message?.command === 'close-terminal') {
-      if (latest?.pane?.view === 'workspace' && sideAppVisibleWorkspaceTab(latest.panel) === 'terminal') {
-        const result = closeActiveTerminalRef.current?.()
-        if (result !== 'closed-subtab') void bridge.act('closeWorkspaceTab', ['terminal']).catch(() => {})
-      }
+      const result = latest?.pane?.view === 'workspace' && sideAppVisibleWorkspaceTab(latest.panel) === 'terminal'
+        ? closeActiveTerminalRef.current?.()
+        : undefined
+      if (result !== 'closed-subtab') void bridge.act('closeWorkspaceTab', ['terminal']).catch(() => {})
       return
     }
     if (!message?.pane) return

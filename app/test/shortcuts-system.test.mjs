@@ -664,6 +664,7 @@ test('a detached workspace close targets the Side App window visible built-in ta
   const closed = []
   const actions = {
     closeWorkspaceTab: tab => closed.push(tab),
+    closeSideChat: side => closed.push(['closeSideChat', side]),
     closePanel: () => closed.push('panel'),
     browserCommand: (tab, cmd) => closed.push([tab, cmd]),
   }
@@ -699,6 +700,15 @@ test('a detached workspace close targets the Side App window visible built-in ta
   assert.equal(closeActiveSurface({
     fromSideApp: true,
     uiSnap: { ...uiSnap, rightPanel: { tab: 'plugin:notes', tabs: ['plugin:notes'] } },
+    actions,
+  }), true)
+  assert.deepEqual(closed, ['panel'])
+
+  // Detached side chat: Cmd+W dismisses the panel non-destructively without calling closeSideChat.
+  closed.length = 0
+  assert.equal(closeActiveSurface({
+    fromSideApp: true,
+    uiSnap: { details: 'bot-1', view: 'side', side: 'side-1' },
     actions,
   }), true)
   assert.deepEqual(closed, ['panel'])
@@ -816,6 +826,14 @@ test('Side App window handles Ctrl+W/Ctrl+R on Win/Linux while respecting xterm 
   const brR = makeEvent('r', 'KeyR')
   assert.equal(handleSideAppKeyDown(brR, { isMac: false, state: browserState, actions }), true)
   assert.deepEqual(calls, [['browserCommand', 'tab-1', 'reload']])
+
+  // Detached side chat: Ctrl+W dismisses the panel non-destructively and never deletes the side chat.
+  calls.length = 0
+  const sideChatState = { ...baseState, pane: { id: 'b1', view: 'side', side: 'side-1' } }
+  const sideW = makeEvent('w', 'KeyW')
+  assert.equal(handleSideAppKeyDown(sideW, { isMac: false, state: sideChatState, actions }), true)
+  assert.equal(sideW.defaultPrevented, true)
+  assert.deepEqual(calls, [['closePanel']])
 
   // Empty pane falls back to closing the Side App window.
   const emptyW = makeEvent('w', 'KeyW')

@@ -176,6 +176,15 @@ test('the page\'s actions are the team window\'s by name, with its own for what 
   await actions.closeOverlay()
   assert.deepEqual(bridge.acted.at(-1), ['closePanel', []])
 
+  // Fire-and-forget closeOverlay catches rejections via notify like every other remote action.
+  const failingBridge = fakeBridge()
+  failingBridge.act = () => Promise.reject(new Error('team window reloading'))
+  const failNotices = []
+  const failingActions = remoteActions(failingBridge, ['closePanel'], { files: false, terminal: false }, (text, tone) => failNotices.push([text, tone]))
+  failingActions.closeOverlay()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(failNotices, [['team window reloading', 'error']])
+
   actions.notice('Copied', { tone: 'good' })
   actions.reportError(new Error('nope'))
   assert.deepEqual(notices, [['Copied', 'good'], ['nope', 'error']])
@@ -277,6 +286,42 @@ test('a browser open that fails is reported and not placed, and the next show tr
   await actions.browserShow('T1', box)
   assert.deepEqual(bridge.acted, [['browserShow', ['T1', null]], ['browserShow', ['T1', null]]])
   assert.deepEqual(bridge.placed, [['T1', box, true]])
+})
+
+test('a stale browserShow resolution after hide and reopen cannot wedge opened or block retry', async () => {
+  const bridge = fakeBridge()
+  const deferred = []
+  bridge.act = (name, args) => {
+    bridge.acted.push([name, args])
+    if (args[0] === null) return Promise.resolve('ok')
+    return new Promise((resolve, reject) => { deferred.push({ resolve, reject }) })
+  }
+  const notices = []
+  const actions = remoteActions(bridge, [], { files: false, terminal: false }, (text, tone) => notices.push([text, tone]))
+  const r1 = { left: 0, top: 0, width: 300, height: 200 }
+  const r2 = { left: 0, top: 0, width: 360, height: 240 }
+  const r3 = { left: 0, top: 0, width: 400, height: 260 }
+
+  const p1 = actions.browserShow('A', r1)
+  await actions.browserShow(null, null)
+  const p2 = actions.browserShow('A', r2)
+  assert.equal(deferred.length, 2)
+
+  // Request #1 resolves late after Request #2 superseded it: must NOT place or mark opened = 'A'.
+  deferred[0].resolve('ok')
+  await p1
+  assert.deepEqual(bridge.placed, [['A', null, false]], 'stale resolution must not place view')
+
+  // Request #2 fails: opened stays null, so a subsequent resize retries browserShow('A', null).
+  deferred[1].reject(new Error('retry me'))
+  await p2
+  assert.deepEqual(notices, [['retry me', 'error']])
+
+  const p3 = actions.browserShow('A', r3)
+  assert.equal(deferred.length, 3, 'resize after failed open retries browserShow instead of taking the fast path')
+  deferred[2].resolve('ok')
+  await p3
+  assert.deepEqual(bridge.placed.at(-1), ['A', r3, true])
 })
 
 test('the shared window theme sets the platform for Side App styles', async (t) => {
@@ -933,15 +978,31 @@ test('SideAppCoordinator bridges close-terminal command and closes an open() tha
     assert.equal(state.sideAppWindowOpen(), false, 'late open after unmount must not set sideAppWindowOpen true')
     assert.equal(main.closeCalls(), 1, 'late open after unmount closes the orphaned window')
 
-    // Remount with normal open: closeActiveTerminalRef delegates close-terminal to the active generation.
+    // Remount with normal open: closeActiveTerminalRef only intercepts once Side App is ready
+    // and showing the workspace terminal tab, flushing any pending coalesced snapshot first.
     const main2 = fakeMainBridge()
     globalThis.dsBotApp = { sideApp: main2 }
     const view2 = mount()
     try {
       await view2.render({ team: now, actions: now.actions, closeActiveTerminalRef })
       assert.equal(typeof closeActiveTerminalRef.current, 'function')
+      assert.equal(closeActiveTerminalRef.current(), undefined, 'must not swallow Cmd/Ctrl+W before Side App reports ready')
+
+      await view2.tell(() => main2.ready(1))
+      // Switch to files tab: closeRemoteTerminal must return undefined rather than swallowing close.
+      now.state.ui = { ...now.state.ui, rightPanel: { tab: 'files', tabs: ['files', 'terminal'] } }
+      await view2.render({ team: now, actions: now.actions, closeActiveTerminalRef })
+      assert.equal(closeActiveTerminalRef.current(), undefined, 'non-terminal workspace tab must not be intercepted')
+
+      // Switch back to terminal tab: coalesced 60ms snapshot is flushed before sending close-terminal.
+      const beforeSwitch = main2.sent.length
+      now.state.ui = { ...now.state.ui, rightPanel: { tab: 'terminal', tabs: ['files', 'terminal'] } }
+      await view2.render({ team: now, actions: now.actions, closeActiveTerminalRef })
       assert.equal(closeActiveTerminalRef.current(), 'closed-subtab')
-      assert.deepEqual(main2.sent.at(-1), { generation: 1, payload: { command: 'close-terminal' } })
+      const trailing = main2.sent.slice(beforeSwitch)
+      assert.ok(trailing.length >= 2, 'pending snapshot is flushed before close-terminal')
+      assert.equal(trailing.at(-2).payload.tab, 'terminal')
+      assert.deepEqual(trailing.at(-1), { generation: 1, payload: { command: 'close-terminal' } })
       await view2.unmount()
       assert.equal(closeActiveTerminalRef.current, null, 'unmount clears the terminal close delegate')
     } finally {

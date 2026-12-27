@@ -12,6 +12,27 @@ export const SIDE_APP_PAGE = 'side-app.html'
 export const SIDE_APP_WINDOW_SIZE = Object.freeze({ width: 720, height: 680 })
 export const SIDE_APP_WINDOW_MIN = Object.freeze({ width: 420, height: 360 })
 export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
+export const SIDE_APP_ACTION_TIMEOUT_MS = 30_000
+
+// Interactive OS pickers and user-driven auth/prompt dialogs can stay open longer than 30s;
+// they still reject promptly if either window reloads, crashes, or closes.
+const INTERACTIVE_SIDE_APP_ACTIONS = new Set([
+  'browserPick',
+  'computerPermission',
+  'connectorConnect',
+  'connectorImport',
+  'connectorImportScan',
+  'connectorSignInCode',
+  'folderPick',
+  'importAvatars',
+  'secretDecrypt',
+  'secretUnlock',
+  'signIn',
+])
+
+export function sideAppActionTimeoutMs(name) {
+  return typeof name === 'string' && INTERACTIVE_SIDE_APP_ACTIONS.has(name) ? null : SIDE_APP_ACTION_TIMEOUT_MS
+}
 
 /**
  * @param {{
@@ -21,6 +42,7 @@ export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
  *   getOrigin: () => string | undefined,
  *   preloadPath: string,
  *   title?: string,
+ *   platform?: string,
  *   onBeforeClose?: () => void,
  *   onClosed?: (reason: 'closed' | 'user-closed' | 'crash') => void,
  *   onAway?: (away: boolean) => void,
@@ -28,15 +50,21 @@ export const SIDE_APP_WINDOW_TITLE = 'Side App — DS Bot'
  *   openExternal?: (url: string) => void,
  * }} deps
  */
-export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, onBeforeClose, onClosed, onAway, onNavigate, openExternal }) {
+export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrigin, preloadPath, title = SIDE_APP_WINDOW_TITLE, platform = process.platform, onBeforeClose, onClosed, onAway, onNavigate, openExternal }) {
   let win = null
   let bounds = null
   // Every window gets a number, so a late message from one that is gone can be refused.
   let generation = 0
   let hiddenWithMain = false
+  let pendingFullscreenHide = null
   let closing = false
   const hasWindow = () => win !== null && !win.isDestroyed()
   const isOpen = () => hasWindow() && !closing
+  const clearPendingFullscreenHide = () => {
+    if (pendingFullscreenHide === null) return
+    pendingFullscreenHide.target.removeListener?.('leave-full-screen', pendingFullscreenHide.onLeave)
+    pendingFullscreenHide = null
+  }
   const beforeClose = () => {
     if (closing) return
     closing = true
@@ -60,6 +88,7 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     const leaving = win
     if (leaving === null) return
     if (destroy) beforeClose()
+    clearPendingFullscreenHide()
     bounds?.flush()
     bounds?.dispose()
     bounds = null
@@ -86,6 +115,8 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     const url = pageUrl()
     if (url === undefined || closing) return undefined
     if (win !== null && !win.isDestroyed()) {
+      hiddenWithMain = false
+      clearPendingFullscreenHide()
       if (win.isMinimized()) win.restore()
       if (!win.isVisible()) win.show()
       win.focus()
@@ -193,8 +224,30 @@ export function createSideAppWindow({ BrowserWindow, screen, boundsFile, getOrig
     /** The Side App window follows the main window into the tray and back out. */
     follow(mainVisible) {
       if (!isOpen()) return
-      if (!mainVisible) { hiddenWithMain = true; win.hide() }
-      else if (hiddenWithMain) { hiddenWithMain = false; win.showInactive() }
+      if (!mainVisible) {
+        hiddenWithMain = true
+        if (pendingFullscreenHide !== null) return
+        // On macOS, hiding a native fullscreen BrowserWindow leaves an empty black Space;
+        // exit fullscreen first and hide only if follow(true) has not cancelled it.
+        if (platform === 'darwin' && win.isFullScreen?.()) {
+          const target = win
+          const onLeave = () => {
+            if (pendingFullscreenHide?.target === target && pendingFullscreenHide?.onLeave === onLeave) {
+              pendingFullscreenHide = null
+            }
+            if (win === target && isOpen() && hiddenWithMain) target.hide()
+          }
+          pendingFullscreenHide = { target, onLeave }
+          target.once('leave-full-screen', onLeave)
+          target.setFullScreen(false)
+          return
+        }
+        win.hide()
+      } else if (hiddenWithMain) {
+        hiddenWithMain = false
+        clearPendingFullscreenHide()
+        win.showInactive()
+      }
     },
     /** Closes the window on the team window's behalf; the team window decides what the panel does next. */
     close() {

@@ -738,6 +738,8 @@ export class BotViews {
   /** The window the Side App window's views belong to, once one exists. */
   setSideWindow(read) {
     this.#sideWindow = typeof read === 'function' ? read : () => undefined
+    this.#hostState.side.hidden = false
+    this.#syncVisibility()
   }
 
   /**

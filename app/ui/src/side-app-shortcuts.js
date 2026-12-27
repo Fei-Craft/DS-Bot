@@ -69,8 +69,8 @@ export function closeSideAppSurface({ state, actions, closeActiveTerminal } = {}
     return true
   }
   if (pane.view === 'side') {
-    if (pane.side) void actions?.closeSideChat?.(pane.side)
-    else actions?.closePanel?.()
+    // Ctrl/Cmd+W dismisses the detached side chat non-destructively; explicit deletion stays on the tab close button.
+    actions?.closePanel?.()
     return true
   }
   if (pane.view === 'browser') {

@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { sideAppModeOf } from '../../../ds-bot/src/client/side-app-mode.js'
 import { runPanelAction, serializable } from './side-app-protocol.js'
+import { sideAppVisibleWorkspaceTab } from './side-app-shortcuts.js'
 import { setSideAppWindowOpen, sideAppWindowOpen } from './side-app-window-state.js'
 
 // Snapshots are coalesced, so a busy turn sends one at most this often.
@@ -111,6 +112,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
     registryVersion, actions, refreshNonce, language: document.documentElement.lang || 'en',
   }
   const generation = useRef(null)
+  const readyRef = useRef(false)
   const epoch = useRef(0)
   const mountedRef = useRef(true)
   // An open() IPC is in flight until it settles; sideAppWindowOpen() stays false
@@ -144,12 +146,14 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
         if (alreadyOpen && !wantsRef.current) {
           epoch.current += 1
           generation.current = null
+          readyRef.current = false
           openingRef.current = false
           setOpen(false)
           setSideAppWindowOpen(false)
           bridge.close()
         } else if (alreadyOpen && Number.isSafeInteger(reportedGeneration) && reportedGeneration > 0 && wantsRef.current) {
           generation.current = reportedGeneration
+          readyRef.current = true
           setOpen(true)
           setSideAppWindowOpen(true)
           send()
@@ -161,6 +165,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
       // Only state() or the current epoch's open() can establish a generation.
       // If ready arrives first, the open effect sends the initial snapshot.
       if (!wantsRef.current || generation.current === null || message.generation !== generation.current) return
+      readyRef.current = true
       send()
     })
     const offAction = bridge.onAction?.((request = {}) => {
@@ -178,6 +183,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
       if (message.generation !== generation.current) return
       epoch.current += 1
       generation.current = null
+      readyRef.current = false
       openingRef.current = false
       setOpen(false)
       setSideAppWindowOpen(false)
@@ -199,6 +205,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
       // resolves, so bump the epoch and close whatever the main process created.
       epoch.current += 1
       generation.current = null
+      readyRef.current = false
       openingRef.current = false
       setOpen(false)
       setSideAppWindowOpen(false)
@@ -212,6 +219,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
       if (!mountedRef.current || !wantsRef.current) {
         openingRef.current = false
         generation.current = null
+        readyRef.current = false
         if (mountedRef.current) setOpen(false)
         setSideAppWindowOpen(false)
         bridge.close()
@@ -227,6 +235,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
         return
       }
       generation.current = answer
+      readyRef.current = false
       setOpen(true)
       setSideAppWindowOpen(true)
     }).catch(() => {
@@ -244,7 +253,16 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
       return undefined
     }
     const closeRemoteTerminal = () => {
-      if (generation.current === null) return undefined
+      if (generation.current === null || !readyRef.current) return undefined
+      const now = latest.current
+      if (now.pane?.view !== 'workspace' || sideAppVisibleWorkspaceTab(now.ui?.rightPanel) !== 'terminal') return undefined
+      // Flush any coalesced snapshot first so the Side App window processes close-terminal
+      // against the current workspace tab state instead of dropping a raced command.
+      if (timer.current) {
+        clearTimeout(timer.current)
+        timer.current = 0
+        send()
+      }
       bridge.send({ generation: generation.current, payload: { command: 'close-terminal' } })
       return 'closed-subtab'
     }
@@ -266,6 +284,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiv
       epoch.current += 1
       openingRef.current = false
       generation.current = null
+      readyRef.current = false
       clearTimeout(timer.current)
       timer.current = 0
       setSideAppWindowOpen(false)

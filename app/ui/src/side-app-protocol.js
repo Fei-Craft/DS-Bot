@@ -100,15 +100,16 @@ export function runPanelAction(actions, request, generation) {
  * @param {(text: string, tone: string) => void} notify shows a toast in this window
  */
 export function remoteActions(bridge, names, capabilities, notify, browserShow = createRemoteBrowserShow(bridge, notify)) {
+  const call = (name, args) => {
+    const result = bridge.act(name, args)
+    // A handler that ignores the result still must not crash the window.
+    result.catch(error => notify(error?.message ?? String(error), 'error'))
+    return result
+  }
   const actions = {}
   for (const name of names) {
     if (!forwarded.has(name)) continue
-    actions[name] = (...args) => {
-      const result = bridge.act(name, args)
-      // A handler that ignores the result still must not crash the window.
-      result.catch(error => notify(error?.message ?? String(error), 'error'))
-      return result
-    }
+    actions[name] = (...args) => call(name, args)
   }
   actions.canOpenFiles = () => capabilities.files === true
   actions.canOpenRightStart = () => false
@@ -118,7 +119,7 @@ export function remoteActions(bridge, names, capabilities, notify, browserShow =
   actions.reportError = error => notify(error?.message ?? String(error), 'error')
   // This window has no conversation and no dialog of its own, so closing "the overlay"
   // here closes the panel, whatever the team window has open beside it.
-  actions.closeOverlay = () => bridge.act('closePanel', [])
+  actions.closeOverlay = () => call('closePanel', [])
   actions.browserShow = browserShow
   return actions
 }
@@ -143,6 +144,7 @@ export function createRemoteBrowserShow(bridge, notify) {
     box = target === null ? null : (rect ?? null)
     if (previous && previous !== target) void place(previous, null)
     if (target === null) {
+      epoch += 1
       pending = 0
       opened = null
       return bridge.act('browserShow', [null, null]).catch(reportError)
@@ -153,11 +155,12 @@ export function createRemoteBrowserShow(bridge, notify) {
     pending = token
     return bridge.act('browserShow', [requested, null]).then(() => {
       if (pending === token) pending = 0
-      if (shown !== requested) return undefined
+      if (token !== epoch || shown !== requested) return undefined
       opened = requested
       return bridge.placeView(requested, box, Boolean(box))
     }).catch(error => {
       if (pending === token) pending = 0
+      if (token !== epoch) return
       reportError(error)
     })
   }

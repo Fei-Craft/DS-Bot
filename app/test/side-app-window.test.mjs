@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { SIDE_APP_PAGE, SIDE_APP_WINDOW_MIN, SIDE_APP_WINDOW_SIZE, createSideAppWindow } from '../src/side-app-window.mjs'
+import { SIDE_APP_ACTION_TIMEOUT_MS, SIDE_APP_PAGE, SIDE_APP_WINDOW_MIN, SIDE_APP_WINDOW_SIZE, createSideAppWindow, sideAppActionTimeoutMs } from '../src/side-app-window.mjs'
 
 const ORIGIN = 'http://127.0.0.1:7777'
 const PRIMARY = { workArea: { x: 0, y: 0, width: 1920, height: 1080 } }
@@ -19,14 +19,15 @@ function fakeWindow(options) {
     setWindowOpenHandler: handler => { contents.openHandler = handler },
   })
   Object.assign(win, {
-    options, webContents: contents, destroyed: false, visible: false, minimized: false, focused: 0, loaded: [],
+    options, webContents: contents, destroyed: false, visible: false, minimized: false, fullScreen: false, fullScreenCalls: [], focused: 0, loaded: [],
     isDestroyed: () => win.destroyed,
     isVisible: () => win.visible,
     isMinimized: () => win.minimized,
     isMaximized: () => win.maximized === true,
     maximize: () => { win.maximized = true; win.emit('maximize') },
     showInactive: () => { win.shownInactive = true; win.visible = true; win.emit('show') },
-    isFullScreen: () => false,
+    isFullScreen: () => win.fullScreen,
+    setFullScreen: (value) => { win.fullScreenCalls.push(value); win.fullScreen = Boolean(value) },
     getNormalBounds: () => ({ x: options.x, y: options.y, width: options.width, height: options.height }),
     getBounds: () => ({ x: options.x, y: options.y, width: options.width, height: options.height }),
     getContentBounds: () => win.getBounds(),
@@ -40,7 +41,7 @@ function fakeWindow(options) {
   return win
 }
 
-function setup(t, { displays = [PRIMARY], origin = ORIGIN, onBeforeClose, onNavigate, getCursorScreenPoint } = {}) {
+function setup(t, { displays = [PRIMARY], origin = ORIGIN, platform, onBeforeClose, onNavigate, getCursorScreenPoint } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ds-bot-side-app-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const windows = []
@@ -51,6 +52,7 @@ function setup(t, { displays = [PRIMARY], origin = ORIGIN, onBeforeClose, onNavi
     boundsFile: join(dir, 'side-app-window-bounds.json'),
     getOrigin: () => origin,
     preloadPath: '/app/src/side-app-preload.cjs',
+    platform,
     onBeforeClose,
     onNavigate,
     onClosed: reason => closed.push(reason),
@@ -423,4 +425,41 @@ test('messages carry the window number and only go to an open window', (t) => {
   const { window: win, generation } = manager.open()
   assert.equal(manager.send('ds-bot:side-app-snapshot', { a: 1 }), true)
   assert.deepEqual(win.webContents.sent, [['ds-bot:side-app-snapshot', { generation, payload: { a: 1 } }]])
+})
+
+test('macOS follow(false) exits native fullscreen before hiding and cancels hide if follow(true) arrives first', (t) => {
+  const { manager } = setup(t, { platform: 'darwin' })
+  const { window: win } = manager.open()
+  win.emit('ready-to-show')
+  win.fullScreen = true
+
+  // Hiding while fullscreen exits native fullscreen first instead of calling win.hide() directly.
+  manager.follow(false)
+  manager.follow(false)
+  assert.deepEqual(win.fullScreenCalls, [false], 'exits native fullscreen once')
+  assert.equal(win.visible, true, 'does not hide directly while leaving fullscreen')
+
+  // Completing fullscreen exit hides the window.
+  win.emit('leave-full-screen')
+  assert.equal(win.visible, false, 'hides once leave-full-screen fires')
+
+  // Restoring and re-entering fullscreen: if follow(true) cancels before leave-full-screen, stay visible.
+  manager.follow(true)
+  assert.equal(win.visible, true)
+  win.fullScreen = true
+  win.fullScreenCalls.length = 0
+  manager.follow(false)
+  assert.deepEqual(win.fullScreenCalls, [false])
+  manager.follow(true)
+  win.emit('leave-full-screen')
+  assert.equal(win.visible, true, 'cancelled fullscreen hide must not hide the restored window')
+})
+
+test('sideAppActionTimeoutMs exempts interactive dialogs while keeping the 30s timeout for non-interactive actions', () => {
+  for (const name of ['folderPick', 'importAvatars', 'signIn', 'browserPick', 'connectorConnect', 'secretUnlock']) {
+    assert.equal(sideAppActionTimeoutMs(name), null, `${name} should not abort on a fixed 30s timer`)
+  }
+  for (const name of ['closePanel', 'draftInsert', 'browserShow', 'setRightPanelTab']) {
+    assert.equal(sideAppActionTimeoutMs(name), SIDE_APP_ACTION_TIMEOUT_MS, `${name} keeps the 30s IPC timeout`)
+  }
 })

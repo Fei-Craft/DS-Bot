@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -14,7 +14,7 @@ const APP_DIR = fileURLToPath(new URL('..', import.meta.url))
 const PRELOAD_SOURCE = readFileSync(new URL('../src/preload.cjs', import.meta.url), 'utf8')
 
 test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @media, and custom properties, and built CSS contains scaled rules', () => {
-  for (const file of ['app.css', 'composer-classic.css', 'message-parity.css', 'sidebar-slots.css']) {
+  for (const file of ['app.css', 'composer-classic.css', 'message-parity.css', 'sidebar-slots.css', 'side-app.css']) {
     const raw = readFileSync(new URL(`../ui/src/${file}`, import.meta.url), 'utf8')
     const scaled = scaleCss(raw)
     // Idempotence: scaling twice must be identical.
@@ -52,13 +52,28 @@ test('scaleCss safely transforms app/ui/src/*.css while preserving @keyframes, @
   const materialCss = readFileSync(new URL('../src/material.css', import.meta.url), 'utf8')
   assert.match(materialCss, /\.dsb-main\[data-classic\] \.dsb-classic-bar:not\(\[data-blank\]\)/)
 
-  // Verify the built Vite CSS output actually ran the scaleAppCss plugin.
-  const builtCssFiles = readdirSync(new URL('../ui/dist/assets', import.meta.url)).filter(f => /^index-.*\.css$/.test(f))
-  assert.ok(builtCssFiles.length >= 1, 'built index CSS asset exists')
-  const builtCss = builtCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets/${f}`, import.meta.url), 'utf8')).join('\n')
-  assert.match(builtCss, /var\(--bt-r,1\)/)
-  assert.match(builtCss, /var\(--bt-fs,1\)/)
-  assert.match(builtCss, /var\(--bt-content-fs,14px\)/)
+  // Verify the built Vite CSS outputs ran scaleAppCss when ui/dist is present (e.g. `npm run build && npm test`).
+  // Unbuilt targeted unit runs rely on first-load-bundle.test.mjs, which owns ensureFreshDist() without racing.
+  const builtAssetsUrl = new URL('../ui/dist/assets', import.meta.url)
+  if (existsSync(builtAssetsUrl)) {
+    const builtCssFiles = readdirSync(builtAssetsUrl).filter(f => /^index-.*\.css$/.test(f))
+    if (builtCssFiles.length >= 1) {
+      const builtCss = builtCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets/${f}`, import.meta.url), 'utf8')).join('\n')
+      assert.match(builtCss, /var\(--bt-r,1\)/)
+      assert.match(builtCss, /var\(--bt-fs,1\)/)
+      assert.match(builtCss, /var\(--bt-content-fs,14px\)/)
+    }
+  }
+  const builtSideAppAssetsUrl = new URL('../ui/dist/assets-side-app', import.meta.url)
+  if (existsSync(builtSideAppAssetsUrl)) {
+    const sideAppCssFiles = readdirSync(builtSideAppAssetsUrl).filter(f => /^side-app-.*\.css$/.test(f))
+    if (sideAppCssFiles.length >= 1) {
+      const sideAppCss = sideAppCssFiles.map(f => readFileSync(new URL(`../ui/dist/assets-side-app/${f}`, import.meta.url), 'utf8')).join('\n')
+      assert.match(sideAppCss, /var\(--bt-r,1\)/)
+      assert.match(sideAppCss, /var\(--bt-fs,1\)/)
+      assert.match(sideAppCss, /var\(--bt-content-fs,14px\)/)
+    }
+  }
 })
 
 test('createLocale exposes .dicts and registerBuiltinPresetLocales localizes built-in presets in en, zh, zh-TW, and ja', async () => {

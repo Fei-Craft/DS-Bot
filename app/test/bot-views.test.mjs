@@ -286,6 +286,17 @@ test('each window hides its own views, and a suspended machine hides both', t =>
   assert.deepEqual([views[0].visible, views[1].visible], [false, false], 'a suspended machine hides every window')
   manager.setSystemPaused(false)
   assert.deepEqual([views[0].visible, views[1].visible], [true, true])
+
+  // Closing a hidden Side App window and attaching a new one must not leak stale hidden state.
+  manager.setWindowHidden(true, 'side')
+  assert.equal(views[1].visible, false)
+  manager.recall('side')
+  manager.setSideWindow(null)
+  const nextSide = sideWindow()
+  manager.setSideWindow(() => nextSide.window)
+  assert.equal(manager.migrate('T2', 'side'), true)
+  manager.place('T2', { left: 0, top: 0, width: 100, height: 100 }, true, 'side')
+  assert.equal(views[1].visible, true, 'fresh Side App window starts unhidden before show emits')
 })
 
 test('pane placement converts CSS pixels to window DIPs at the current page zoom', t => {

@@ -72,7 +72,7 @@ export function closeActiveSurface({
       return true
     }
     if (uiSnap.view === 'side') {
-      if (uiSnap.side) void actions?.closeSideChat?.(uiSnap.side)
+      if (!fromSideApp && uiSnap.side) void actions?.closeSideChat?.(uiSnap.side)
       else actions?.closePanel?.()
       return true
     }

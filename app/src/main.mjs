@@ -55,7 +55,7 @@ import { langOf } from './start/text.mjs'
 import { createDeferredPrompt } from './update-prompt.mjs'
 import { CAPTION_HEIGHT, cssColor, frameOptions, framelessOn, keepVibrancy, materialOf, nativeThemeSource } from './window-frame.mjs'
 import { deferMaximizeOnShow, isAllowedWindowTitle, readWindowBounds, resolveRestoredBounds, watchWindowBounds, WINDOW_BOUNDS_FILE } from './window-bounds.mjs'
-import { SIDE_APP_BOUNDS_FILE, SIDE_APP_PAGE, createSideAppWindow } from './side-app-window.mjs'
+import { SIDE_APP_BOUNDS_FILE, SIDE_APP_PAGE, createSideAppWindow, sideAppActionTimeoutMs } from './side-app-window.mjs'
 import { pickPreferredLanguageTag } from './locale-match.mjs'
 import {
   createSubframeNavigationGuard,
@@ -2640,6 +2640,7 @@ function createWindow() {
     prepareManualReload = undefined
     stopReloadWatch?.()
     // The Side App window was coordinated by this window; it goes with it.
+    rejectSideAppActions('DS Bot: the team window closed')
     sideApp?.close()
     // The Bot browsers' tabs wait for the next team window.
     botViews.release()
@@ -3442,7 +3443,10 @@ function sideAppWindow() {
 
 // One action from the Side App page runs in the team window, which owns the team.
 function rejectSideAppActions(message) {
-  for (const pending of sideAppActions.values()) { clearTimeout(pending.timer); pending.reject(new Error(message)) }
+  for (const pending of sideAppActions.values()) {
+    if (pending.timer !== null) clearTimeout(pending.timer)
+    pending.reject(new Error(message))
+  }
   sideAppActions.clear()
 }
 
@@ -3452,15 +3456,16 @@ function forwardSideAppAction({ generation, name, args }) {
     return Promise.reject(new Error('DS Bot: the team window is not ready'))
   }
   const id = ++sideAppActionId
+  const timeoutMs = sideAppActionTimeoutMs(name)
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const timer = timeoutMs === null ? null : setTimeout(() => {
       sideAppActions.delete(id)
       reject(new Error('DS Bot: the team window did not answer'))
-    }, 30_000)
-    timer.unref?.()
+    }, timeoutMs)
+    timer?.unref?.()
     sideAppActions.set(id, { resolve, reject, timer })
     if (!sendToMainFrame(contents, IPC.sideAppAction, { id, generation, name, args })) {
-      clearTimeout(timer)
+      if (timer !== null) clearTimeout(timer)
       sideAppActions.delete(id)
       reject(new Error('DS Bot: the team window is not answering'))
     }
@@ -3471,7 +3476,7 @@ function settleSideAppAction({ id, ok, value, error }) {
   const pending = sideAppActions.get(id)
   if (pending === undefined) return false
   sideAppActions.delete(id)
-  clearTimeout(pending.timer)
+  if (pending.timer !== null) clearTimeout(pending.timer)
   if (ok === true) pending.resolve(value)
   else pending.reject(new Error(typeof error === 'string' && error !== '' ? error : 'DS Bot: the action failed'))
   return true

@@ -115,6 +115,9 @@ test('built ui/dist stays within eager JS budget, extracts ds-bot CSS into stati
   const cssText = readFileSync(join(distDir, 'assets', eagerCss[0]), 'utf8')
   assert.match(cssText, /\.bt-leftcol/, 'build-time extracted ds-bot sidebar CSS must live in static index.css')
   assert.match(cssText, /\.bt-bubble/, 'build-time extracted ds-bot conversation CSS must live in static index.css')
+  assert.match(cssText, /var\(--bt-r,1\)/, 'built index CSS must include scaleAppCss --bt-r rules')
+  assert.match(cssText, /var\(--bt-fs,1\)/, 'built index CSS must include scaleAppCss --bt-fs rules')
+  assert.match(cssText, /var\(--bt-content-fs,14px\)/, 'built index CSS must preserve --bt-content-fs')
 
   const allAssets = readdirSync(join(distDir, 'assets'))
   for (const prefix of ['settings-', 'right-panel-', 'browser-pane-', 'bot-browsers-', 'classic-adapter-', 'deep-view-', 'engine-settings-bridge-', 'mouse-navigation-', 'live-', 'model-menu-', 'secret-card-', 'session-recovery-card-', 'connectors-', 'goal-', 'member-status-', 'widget-cell-', 'computer-', 'learning-card-', 'questions-', 'approval-tail-', 'agent-badge-', 'image-lightbox-', 'queue-dock-', 'failed-send-bar-', 'side-app-card-', 'reload-recovery-', 'classic-session-ui-', 'feedback-', 'text-annotation-', 'turn-error-', 'btw-', 'speech-', 'tool-card-', 'deepseek-account-modal-', 'notification-watcher-', 'dsh-session-services-', 'ds-bot-on-demand-']) {
@@ -203,6 +206,12 @@ test('the Side App window page is built beside the main one, with its own chunks
     // (app/engine/index.js), which is why the directory keeps the `assets` prefix.
     assert.match(ref, /^assets-/, `the Side App page's chunks must stay under an assets/ prefix: ${ref}`)
   }
+  const sideAppCssRefs = refs.filter(ref => ref.endsWith('.css'))
+  assert.ok(sideAppCssRefs.length >= 1, 'side-app.html should reference its built CSS asset')
+  const sideAppCss = sideAppCssRefs.map(ref => readFileSync(join(distDir, ref), 'utf8')).join('\n')
+  assert.match(sideAppCss, /var\(--bt-r,1\)/, 'built side-app CSS must include scaleAppCss --bt-r rules')
+  assert.match(sideAppCss, /var\(--bt-fs,1\)/, 'built side-app CSS must include scaleAppCss --bt-fs rules')
+  assert.match(sideAppCss, /var\(--bt-content-fs,14px\)/, 'built side-app CSS must preserve --bt-content-fs')
   // The page stays at the root: the panel calls the engine through document-relative
   // `api/bot`, which a page one directory down would send to a path that is not there.
   assert.equal(posix.normalize(posix.join('side-app.html', '../api/bot')), 'api/bot')
