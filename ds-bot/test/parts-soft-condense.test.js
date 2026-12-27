@@ -17,6 +17,7 @@ function buildSoftHost({
   config = SOFT_CONFIG,
   withEngine = true,
   pruner = undefined,
+  warm = false,
   onCompact = () => null,
 } = {}) {
   let currentTokens = tokens
@@ -91,6 +92,7 @@ function buildSoftHost({
     renewMemory: () => {}, moveSchedules: async () => {}, deliver: async () => {},
     teamFolder: () => '/tmp/team', workDirOf: () => '/tmp/team', isFolder: async () => true,
     roomProgress: new Map(),
+    ...(warm ? { prefixTracker: { isSessionPrefixWarm: () => true } } : {}),
   }
   installParts(rt)
   for (const listener of ctx.listeners.get('agent/created') ?? []) listener({ agent })
@@ -140,6 +142,49 @@ test('a failed soft-line condense still lets later steps prune below the soft li
   assert.equal(host.getTokens(), 15_000)
 
   // Step 3: pruning below the soft line cleared the latch, so condense resumes.
+  prunable = false
+  host.setTokens(24_000)
+  assert.equal(await host.runStep(2), host.next)
+  assert.equal(host.counts().condenseCalls, 2, 'dropping below soft re-arms soft compaction')
+})
+
+test('a spent soft-line latch still prunes tool results on a warm cache', async () => {
+  let prunable = false
+  let pruneCalls = 0
+  let host
+  host = buildSoftHost({
+    tokens: 38_000,
+    warm: true,
+    // The compaction engine declines every attempt (returns null -> condense false).
+    onCompact: () => null,
+    pruner: {
+      pruneContent: () => [{ type: 'text', text: '[pruned]' }],
+      pruneSession: () => {
+        pruneCalls += 1
+        if (!prunable) return { pruned: [], charsRemoved: 0 }
+        host.setTokens(15_000)
+        return { pruned: [{ originalSeq: 1 }], charsRemoved: 30_000 }
+      },
+    },
+  })
+
+  // Step 1: warm cache skips the pre-condense prune; condense fails, its warm-cache
+  // fallback prunes (nothing prunable yet), and the failed pass latches the soft line.
+  assert.equal(await host.runStep(2), host.next)
+  assert.equal(pruneCalls, 1)
+  assert.equal(host.counts().condenseCalls, 1)
+  assert.equal(host.getTokens(), 38_000)
+
+  // Step 2: still in [soft, hard), warm, with the latch spent. The latch must NOT make
+  // skipPruneForWarmCache skip pruneToolResults: pruning runs, drops below soft and clears it.
+  prunable = true
+  host.setTokens(41_500)
+  assert.equal(await host.runStep(2), host.next)
+  assert.equal(pruneCalls, 2, 'warm-cache pruning must run even while the soft latch is spent')
+  assert.equal(host.counts().condenseCalls, 1, 'the spent latch still suppresses condense')
+  assert.equal(host.getTokens(), 15_000)
+
+  // Step 3: below soft again, condense is re-armed.
   prunable = false
   host.setTokens(24_000)
   assert.equal(await host.runStep(2), host.next)

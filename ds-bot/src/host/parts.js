@@ -7077,6 +7077,7 @@ export function install(rt) {
       const pruner = prunerOf(agent)
       const canCompact = engineOf(agent) !== undefined
       const skipPruneForWarmCache = canCompact
+        && !softCondenseSpent.has(agent.id)
         && pruner !== undefined
         && !allowCacheAwarePrune(agent.session, pruner, { tokens, target: midTurnSoft, usable: lines.usable })
       const pruned = skipPruneForWarmCache

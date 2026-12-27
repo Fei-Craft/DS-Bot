@@ -18,8 +18,9 @@ const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:
 const TERMINAL_COORD_STATUSES = new Set(['done', 'failed', 'stopped'])
 
 // Per-Bot rotation thresholds: an absent field inherits the global bot config; null/empty
-// clears the override. Tokens must be a whole number above zero; the ratio is a share of
-// the usable window between 0 and 1. Accept numeric strings from the settings inputs.
+// clears the override. Tokens must be a whole number of at least MIN_CHECK_TOKENS (32,768);
+// the ratio is a share of the usable window in [MIN_CHECK_RATIO (0.01), 1). Accept numeric
+// strings from the settings inputs.
 function cleanCheckTokens(input) {
   if (input === null || input === '') return null
   let value = input
@@ -686,6 +687,11 @@ export function install(rt) {
   async function createBot(options, actorId) {
     if (actorId === API_ACTOR) options = { ...options, createdBy: 'api:external', main: false }
     const cleanName = String(options.name ?? '').trim().slice(0, 40)
+    // Context rotation is user-only at creation too, matching updateBot: no Bot or external
+    // API actor may write per-Bot checkTokens/checkRatio on a new Bot.
+    if ((options.checkTokens !== undefined || options.checkRatio !== undefined) && actorId !== undefined) {
+      throw new Error(`Only the user can change context rotation for ${cleanName}`)
+    }
     const problem = nameProblem(cleanName)
     if (problem !== undefined) throw new Error(problem)
     if (botNameTaken(cleanName)) throw new Error(`A Bot named ${cleanName} already exists`)

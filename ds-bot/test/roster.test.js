@@ -3085,8 +3085,21 @@ test('per-Bot context rotation fields validate, clear to inherit, copy on duplic
 
   // Another Bot (or the Bot itself) may not change these settings; only the user can.
   await assert.rejects(rt.updateBot(main.id, { checkTokens: 50_000 }, main.id), /Only the user can change context rotation/)
-  await assert.rejects(rt.createBot({ name: 'Bad Limit', checkTokens: 0 }, null), /Context check limit must be a whole number of at least 32768/)
-  await assert.rejects(rt.createBot({ name: 'Bad Ratio', checkRatio: 0.001 }, null), /Context check ratio must be a number of at least 0.01 and below 1/)
+  await assert.rejects(rt.createBot({ name: 'Bad Limit', checkTokens: 0 }), /Context check limit must be a whole number of at least 32768/)
+  await assert.rejects(rt.createBot({ name: 'Bad Ratio', checkRatio: 0.001 }), /Context check ratio must be a number of at least 0.01 and below 1/)
+
+  // Non-user actors cannot create a Bot with rotation thresholds either (matching updateBot).
+  await assert.rejects(rt.createBot({ name: 'Bad Actor', checkTokens: 50_000 }, main.id), /Only the user can change context rotation/)
+  await assert.rejects(rt.createBot({ name: 'Bad API Actor', checkRatio: 0.5 }, API_ACTOR), /Only the user can change context rotation/)
+
+  // The external API whitelist rejects rotation fields on both create and update.
+  const principal = { hasScope: () => true, assertBotAccess: () => ({ ok: true }), assertRoomAccess: () => ({ ok: true }), canAccessBot: () => true }
+  const routes = createApiRoutes(rt, { auth: {}, runs: {}, sseClients: new Set() })
+  t.after(() => routes.dispose())
+  for (const field of [{ checkTokens: 50_000 }, { checkRatio: 0.5 }]) {
+    await assert.rejects(routes.service.createBot(principal, { name: 'API Threshold', ...field }), error => error.status === 400 && error.code === 'api/invalid-field')
+    await assert.rejects(routes.service.updateBot(principal, main.id, field), error => error.status === 400 && error.code === 'api/invalid-field')
+  }
 })
 
 test('updateBot preserves session quota failover stickiness when only effort changes, and clears it when model changes', async (t) => {
