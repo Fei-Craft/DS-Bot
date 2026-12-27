@@ -253,6 +253,7 @@ export const isToolHistoryInvalidMessage = (message) => {
 export const MIN_LEARNED_WINDOW = 1_024
 
 export const RATE_LIMIT_TEXT = /(?<![a-z0-9])(?:rate[\s_-]*limit(?:ed|ing|er|s|error|exceeded|exception)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|insufficient[\s_-]*quota|quota[\s_-]*exceeded|tokens?\s+per\s+(?:minute|second|hour|day)|tpm|rpm|tpd|rpd)(?![a-z0-9])/i
+const EXPLICIT_THROTTLE = /\b(?:rate[\s_-]*limit(?:ed|[\s_-]*(?:error|exception|reached|exceeded))|throttling[\s_-]*exception|too[\s_-]*many[\s_-]*requests|[tr]p[md][\s_-]+(?:limit[\s_-]+)?(?:reached|exceeded))\b/i
 const RATE_LIMIT_CODE_RE = /^(?:RATE_LIMIT|HTTP_429|rate[\s_-]*limit(?:_error|_exceeded|error|exceeded|exception|ed)?|too[\s_-]*many[\s_-]*requests(?:exception|error)?|throttling[\s_-]*exception|resource[\s_-]*exhausted|insufficient[\s_-]*quota|quota[\s_-]*exceeded|tpm[\s_-]*limit(?:[\s_-]*exceeded)?|rpm[\s_-]*limit(?:[\s_-]*exceeded)?)$/i
 const EXPLICIT_CONTEXT_OVERFLOW_CODE_RE = /^(?:context[\s_-]*(?:length|window|limit)[\s_-]*exceeded|prompt[\s_-]*too[\s_-]*long|max[\s_-]*context[\s_-]*length[\s_-]*exceeded)$/i
 // Only explicit exhaustion should block the Bot. Rate-limit help often mentions billing.
@@ -260,9 +261,9 @@ const QUOTA_CODE = /^(?:quota|insufficient[\s_-]*quota|billing_hard_limit_reache
 const QUOTA_FAILURE_INDICATOR = /\b(?:insufficient[\s_-]*quota|billing[\s_-]+hard[\s_-]+limit|payment required|out of (?:quota|balance|credits?)|credit balance is too low)\b/i
 // Rate, quota, and time-period limits are never per-request context-window
 // overflows and must never be exempted by combined input+output token phrasing.
-export const RATE_OR_QUOTA_LIMIT = new RegExp(
+const REFILLABLE_LIMIT = new RegExp(
   [
-    String.raw`\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|quota|usage\s+limit)\b`,
+    String.raw`\b(?:rate[\s_-]*limit|tpm|rpm|tpd|rpd|too[\s_-]*many[\s_-]*requests)\b`,
     String.raw`\b(?:hourly|daily|weekly|monthly|yearly|annual)\b`,
     String.raw`\bper\s+(?:\d+\s+)?(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
     String.raw`\/\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?|years?)\b`,
@@ -270,6 +271,8 @@ export const RATE_OR_QUOTA_LIMIT = new RegExp(
   ].join('|'),
   'i',
 )
+
+export const RATE_OR_QUOTA_LIMIT = new RegExp(REFILLABLE_LIMIT.source + String.raw`|\b(?:quota|usage\s+limit)\b`, 'i')
 
 // Combined input+output overflow (e.g. "input length and max_tokens exceed context limit",
 // "max_tokens and input length exceed context limit") IS genuine context overflow; only
@@ -357,7 +360,7 @@ export function parseContextWindowLimit(message) {
   if (text === '') return undefined
   const embedded = embeddedRateLimitInfo(text)
   if (messageLimitCode(text, embedded)) return undefined
-  const source = embedded.primaryMessage ?? text
+  const source = embedded.message
   for (const { regex, contextAnchored } of CONTEXT_WINDOW_LIMIT_PATTERNS) {
     regex.lastIndex = 0
     for (const match of source.matchAll(regex)) {
@@ -452,7 +455,7 @@ export function isOutputConfigLimitMessage(message) {
 }
 
 // Some providers use quota_exceeded for both exhausted credit and a refillable bucket.
-function fieldLimitCode(item) {
+function fieldLimitCode(item, outerMessage) {
   let quotaExceeded = false
   let rateLimited = false
   for (const field of [item.code, item.type, item.status, item.errorCode, item.providerCode]) {
@@ -463,18 +466,26 @@ function fieldLimitCode(item) {
     else if (RATE_LIMIT_CODE_RE.test(value) || RATE_LIMIT_TEXT.test(value)) rateLimited = true
   }
   if (rateLimited) return 'RATE_LIMIT'
-  if (quotaExceeded) return /\b(?:per (?:second|minute|hour|day)|[tr]p[md]|rate[ _-]*limit)\b/i.test(item.message) ? 'RATE_LIMIT' : 'QUOTA'
+  if (quotaExceeded) {
+    const refillable = REFILLABLE_LIMIT.test(item.message) || REFILLABLE_LIMIT.test(outerMessage)
+    return refillable ? 'RATE_LIMIT' : 'QUOTA'
+  }
 }
 
 function embeddedRateLimitInfo(text) {
   const body = parseEmbeddedJsonObject(text)
-  if (body === undefined) {
-    return { body: undefined, status: undefined, rateLimitCode: false, contextOverflowCode: false, primaryMessage: undefined, prefixBeforeJson: '' }
-  }
+  if (body === undefined) return { message: text }
   const targets = [body.error, body.details?.error, body.details, body]
     .filter(value => value !== null && typeof value === 'object' && !Array.isArray(value))
+  // Keep provider descriptions and surrounding text separate from metadata such as rate_limit.tpm.
+  const prefix = text.slice(0, text.indexOf('{'))
+  const message = [
+    prefix,
+    ...targets.flatMap(item => [item.message, item.detail]),
+    text.slice(text.lastIndexOf('}') + 1),
+  ].filter(value => typeof value === 'string' && value.trim()).join('; ')
   let status
-  let rateLimitCode = false
+  let rateLimitCode = RATE_LIMIT_TEXT.test(prefix)
   let quotaCode = false
   let contextOverflowCode = false
   for (const item of targets) {
@@ -482,7 +493,7 @@ function embeddedRateLimitInfo(text) {
       .find(value => Number.isInteger(value) && value >= 400 && value <= 599)
     if (numeric === 429) status = 429
     else if (status === undefined && numeric !== undefined) status = numeric
-    const limit = fieldLimitCode(item)
+    const limit = fieldLimitCode(item, message)
     if (limit === 'RATE_LIMIT') rateLimitCode = true
     if (limit === 'QUOTA') quotaCode = true
     for (const field of [item.code, item.type, item.status, item.errorCode, item.providerCode]) {
@@ -492,23 +503,23 @@ function embeddedRateLimitInfo(text) {
       if (EXPLICIT_CONTEXT_OVERFLOW_CODE_RE.test(trimmed)) contextOverflowCode = true
     }
   }
-  const primaryMessage = [body.error?.message, body.details?.error?.message, body.details?.message, body.message]
-    .find(value => typeof value === 'string' && value.trim() !== '')
-  const jsonStart = text.indexOf('{')
-  const prefixBeforeJson = jsonStart > 0 ? text.slice(0, jsonStart) : ''
-  return { body, status, rateLimitCode, quotaCode, contextOverflowCode, primaryMessage, prefixBeforeJson }
+  return { status, rateLimitCode, quotaCode, contextOverflowCode, message }
 }
 
 // A numeric cap alone can be a daily budget. Only an independent overflow
 // clause can disambiguate it from a rate hint in the same provider message.
 function messageLimitCode(text, embedded = embeddedRateLimitInfo(text)) {
-  const message = embedded.primaryMessage ?? text
+  const message = embedded.message
   if (embedded.quotaCode || QUOTA_FAILURE_INDICATOR.test(message)) return 'QUOTA'
   if (embedded.rateLimitCode || embedded.status === 429 || httpStatusOfError(undefined, text) === 429) return 'RATE_LIMIT'
   const hasLimit = value => RATE_LIMIT_TEXT.test(value) || RATE_OR_QUOTA_LIMIT.test(value)
-  if (!hasLimit(message) && !hasLimit(embedded.prefixBeforeJson)) return undefined
+  // A declared throttle can include instructions to shorten the prompt or a model cap.
+  // A separate RPM hint beside a real context overflow is only metadata.
+  if (EXPLICIT_THROTTLE.test(message)) return 'RATE_LIMIT'
+  if (!hasLimit(message)) return undefined
   const overflow = message.split(/[.;\n]+/).some(clause =>
-    !hasLimit(clause) && CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(clause)))
+    !hasLimit(clause) && /\b(?:context(?:\b|[_-])|combined\b|total\b)|>\s*[\d,]+/i.test(clause)
+    && CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(clause)))
   return overflow ? undefined : 'RATE_LIMIT'
 }
 
@@ -522,11 +533,13 @@ function rateLimitCodeOf(error) {
     if (typeof current === 'string') return messageLimitCode(current) ?? (rateLimited ? 'RATE_LIMIT' : undefined)
     if (seen.has(current)) break
     seen.add(current)
+    const outerMessage = [current.message, current.failure?.message, current.details?.message, current.failure?.details?.message]
+      .filter(value => typeof value === 'string').join('\n')
     for (const item of [current, current.failure, current.error, current.data, current.data?.error,
       current.details, current.details?.error, current.failure?.details, current.failure?.details?.error]) {
       if (item === null || typeof item !== 'object') continue
       if (httpStatusOfError(item) === 429 || item.code === 429) rateLimited = true
-      const limit = fieldLimitCode(item)
+      const limit = fieldLimitCode(item, outerMessage)
       if (limit === 'QUOTA') return limit
       if (limit === 'RATE_LIMIT') rateLimited = true
       if (typeof item.message === 'string') {
@@ -704,7 +717,7 @@ export function isContextOverflowMessage(message) {
   if (BYTE_PAYLOAD_LIMIT.test(text) && !/\btokens?\b/i.test(text)) return false
   const embedded = embeddedRateLimitInfo(text)
   if (messageLimitCode(text, embedded)) return false
-  return embedded.contextOverflowCode || CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(embedded.primaryMessage ?? text))
+  return embedded.contextOverflowCode || CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(embedded.message))
 }
 
 export function isRequestTooLargeMessage(error, message) {
@@ -786,7 +799,7 @@ export function normalizeFailureCode(error) {
   if ((rawCode === 'INVALID_REQUEST' || rawCode === 'BAD_REQUEST' || rawCode === 'HTTP_400') && inputContentBlocked(error, raw)) {
     return INPUT_CONTENT_BLOCKED
   }
-  if (rawCode === 'CONTEXT_WINDOW_EXCEEDED') {
+  if (rawCode === 'CONTEXT_WINDOW_EXCEEDED' || rawCode === 'RATE_LIMIT') {
     const limit = rateLimitCodeOf(error)
     if (limit !== undefined) return limit
   }

@@ -7070,6 +7070,7 @@ function toLlmError(error, live) {
   // BEFORE context-window overflow so rate limits never trigger an unnecessary part switch.
   const rateLimitOrQuota = status === 429
     || isRateLimitFailure({
+      code: error?.code, providerCode: error?.providerCode, errorCode: error?.errorCode, type: error?.type,
       message: text,
       ...(status === undefined ? {} : { status }),
       data: error?.data,
@@ -7105,7 +7106,8 @@ function toLlmError(error, live) {
                 : /exited|spawn|ENOENT/i.test(text) ? 'LOCAL_AGENT_EXIT'
                   : nonEmptyString(error?.code) ? error.code : 'LOCAL_AGENT_ERROR')
   const genericRequest = /^(?:invalid_request(?:_error)?|bad_request|http_400)$/i.test(code)
-  const normalized = code === 'LOCAL_AGENT_ERROR' && localFailure === 'LOCAL_AGENT_BUSY' ? localFailure
+  const normalized = code === 'CONTEXT_WINDOW_EXCEEDED' && rateLimitOrQuota ? 'LOCAL_AGENT_QUOTA'
+    : code === 'LOCAL_AGENT_ERROR' && localFailure === 'LOCAL_AGENT_BUSY' ? localFailure
     : inputBlocked && (code === 'LOCAL_AGENT_ERROR' || genericRequest) ? INPUT_CONTENT_BLOCKED : code
   const signInVersion = typeof live?._signInVersion === 'function' ? live._signInVersion() : undefined
   const hint = normalized === 'LOCAL_AGENT_SIGNIN' ? ` Sign in with: ${signInFor(live?.spec, live?.engine?.bin, { version: signInVersion }) ?? `${live?.spec?.command ?? 'the CLI'} login`}.` : ''

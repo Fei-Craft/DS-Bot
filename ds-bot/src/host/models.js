@@ -1,7 +1,7 @@
 // Models. Every Bot runs on one model of its own, fixed when it is created and changed
 // only in its settings or by a Main Bot. The team's first Main Bot has none until the
 // user picks one in its chat. The Session keeps the selection durably.
-import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, LlmError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
 import { normalize, splitRef } from './text.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
@@ -211,6 +211,13 @@ export async function assembleLlmStream(ctx, options, { signal, backoff, random 
     if (thrown !== undefined) {
       const failure = thrown?.failure ?? thrown
       const code = failureCode(failure) ?? thrown?.code
+      // Match finish chunks without mutating the provider's frozen failure or its retry hints.
+      if (thrown?.failure?.code === 'CONTEXT_WINDOW_EXCEEDED' && (code === 'RATE_LIMIT' || code === 'QUOTA')) {
+        const corrected = { ...failure, code }
+        thrown = thrown instanceof LlmError
+          ? LlmError.fromFailure(corrected, { cause: thrown })
+          : Object.assign(new Error(thrown.message ?? failure.message, { cause: thrown }), { code, failure: corrected })
+      }
       if (fused?.aborted || !TRANSIENT_LLM_CODES.has(code)) throw thrown
       const policy = retryPolicyOf(ctx, options.provider)
       if (!canRetryPolicy(policy, code, retry)) throw thrown

@@ -72,7 +72,8 @@ const PERMANENT_FAILURE_CODES = new Set([
   'TOOL_HISTORY_INVALID', 'HOSTED_ENGINE_ROUTE',
 ])
 const PERMANENT_HTTP_STATUSES = new Set([400, 401, 402, 403, 404, 422])
-const PERMANENT_FAILURE_MESSAGE = /(?:insufficient[_ -]?quota|billing|invalid[_ -]?api[_ -]?key|invalid model)/i
+const PERMANENT_FAILURE_MESSAGE = /(?:insufficient[_ -]?quota|billing)/i
+const INVALID_KEY_OR_MODEL = /invalid[_ -]?api[_ -]?key|invalid[_ -]?model/i
 
 const httpStatusOfFailure = (failure) => {
   if (Number.isInteger(failure?.status)) return failure.status
@@ -96,8 +97,14 @@ export const isPermanentTurnFailure = (failure) => {
   if (typeof code === 'string' && PERMANENT_FAILURE_CODES.has(code)) return true
   if (PERMANENT_HTTP_STATUSES.has(httpStatusOfFailure(failure))) return true
   // A 429 may include a billing help link even when the request can retry.
-  if (code === 'CONTEXT_WINDOW_EXCEEDED' && normalizeFailureCode(failure) === 'RATE_LIMIT') return false
-  return PERMANENT_FAILURE_MESSAGE.test(failureTextOf(failure))
+  const text = failureTextOf(failure)
+  if (INVALID_KEY_OR_MODEL.test(text)) return true
+  if (code === 'CONTEXT_WINDOW_EXCEEDED' || code === 'RATE_LIMIT') {
+    const normalized = normalizeFailureCode(failure)
+    if (normalized === 'QUOTA') return true
+    if (normalized === 'RATE_LIMIT') return false
+  }
+  return PERMANENT_FAILURE_MESSAGE.test(text)
 }
 
 export const isTransientTurnFailure = (failure) => {

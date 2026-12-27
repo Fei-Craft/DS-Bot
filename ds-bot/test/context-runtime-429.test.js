@@ -3,12 +3,12 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { createUserMessage, LlmAdapter, LlmRuntime, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmAdapter, LlmError, LlmRuntime, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
 import * as llmRetry from '@deepseek-ai/dsh-llm-retry'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { install as installContextRuntime, isTokenContextOverflow, parseContextWindowLimit } from '../src/host/context-runtime.js'
-import { isTransientTurnFailure } from '../src/host/coordination-db.js'
+import { isPermanentTurnFailure, isTransientTurnFailure } from '../src/host/coordination-db.js'
 import { LocalAgentAdapter } from '../src/host/local-agents/adapter.js'
 import { assembleLlmStream, install as installModels } from '../src/host/models.js'
 import * as overload from '../src/host/overload.js'
@@ -569,6 +569,19 @@ test('local-agents adapter toLlmError classifies status-less rate_limit_error/in
     })
   }
 
+  for (const fields of [
+    { errorCode: 'ThrottlingException' },
+    { providerCode: 'rate_limit_exceeded' },
+    { type: 'rate_limit_error' },
+    { data: { error: { code: 'context_length_exceeded' } }, details: { code: 'rate_limit_exceeded' } },
+    { code: 'CONTEXT_WINDOW_EXCEEDED', type: 'rate_limit_error' },
+    { data: { error: { code: 'context_length_exceeded' } }, providerCode: 'ThrottlingException' },
+  ]) {
+    const adapter = makeAdapter(Object.assign(new Error('Request rejected'), fields))
+    t.after(() => adapter.dispose())
+    await assert.rejects(collect(adapter.stream(opts)), { code: 'LOCAL_AGENT_QUOTA' })
+  }
+
   // Genuine HTTP 400 context overflow with sidecar rate_limit metadata must still map to CONTEXT_WINDOW_EXCEEDED.
   const overflowErr = Object.assign(
     new Error('400 {"error":{"code":"context_length_exceeded","message":"This model\'s maximum context length is 128000 tokens"},"rate_limit":{"tpm":800000}}'),
@@ -702,3 +715,120 @@ for (const code of ['CONTEXT_WINDOW_EXCEEDED', 'RATE_LIMIT']) {
     assert.equal(attempts, 1)
   })
 }
+
+for (const message of [
+  'Rate limit reached for gpt-4o on tokens per min (TPM): Limit 30000, Requested 35000. Please reduce the length of the messages.',
+  'Rate limit exceeded. Please reduce the length of the messages.',
+  '30,000 tokens/min. Please reduce the length of the messages.',
+  'TPM limit exceeded. Prompt is too long: 30000 tokens',
+  'RateLimitError: {"message":"Too many input tokens"}',
+  'RateLimit: {"message":"maximum context length is 30000 tokens"}',
+  'ThrottlingException: {"message":"Prompt is too long"}',
+  'Too many requests. This model has a maximum context length of 30000 tokens.',
+]) {
+  test('explicit throttling never lowers the shared ceiling: ' + message, () => {
+    const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+    const route = { provider: 'gateway', model: 'shared' }
+    const error = { code: 'CONTEXT_WINDOW_EXCEEDED', message }
+    assert.equal(cr.learnWindowCeiling(route, { error, lastInputTokens: 35_000 }), undefined)
+    assert.equal(cr.learnedCeilingOf(route.provider, route.model), undefined)
+    assert.equal(normalizeFailureCode(error), 'RATE_LIMIT')
+    assert.equal(isContextOverflowMessage(message), false)
+    assert.equal(isTokenContextOverflow(error), false)
+    assert.equal(parseContextWindowLimit(message), undefined)
+  })
+}
+
+test('nested quota_exceeded uses the outer refill period and keeps hard exhaustion blocking', () => {
+  const code = 'CONTEXT_WINDOW_EXCEEDED'
+  for (const message of ['Quota exceeded: 30000 tokens per minute', 'Quota exceeded: 30000 tokens/min', 'Quota exceeded per 20 seconds', 'Too many requests']) {
+    for (const error of [
+      { code, message, details: { status: 429, providerCode: 'quota_exceeded' } },
+      { code, message, details: { code: 'quota_exceeded', message: 'Quota exceeded' } },
+      { code, failure: { message, details: { error: { code: 'quota_exceeded' } } } },
+      { code, message: '429 ' + JSON.stringify({ message, details: { code: 'quota_exceeded' } }) },
+    ]) {
+      assert.equal(normalizeFailureCode(error), 'RATE_LIMIT', JSON.stringify(error))
+      assert.equal(isTransientTurnFailure(error), true)
+    }
+  }
+  for (const providerCode of ['insufficient_quota', 'billing_hard_limit_reached']) {
+    assert.equal(normalizeFailureCode({ code, message: 'Too many requests', details: { providerCode } }), 'QUOTA')
+  }
+  assert.equal(normalizeFailureCode({ code, status: 429, message: 'Quota exceeded', details: { code: 'quota_exceeded' } }), 'QUOTA')
+})
+
+test('429 billing help links stay retryable before and after normalization', () => {
+  for (const code of ['RATE_LIMIT', 'CONTEXT_WINDOW_EXCEEDED']) {
+    const failure = { code, status: 429, message: 'Rate limit exceeded. See https://example.com/billing for higher limits' }
+    assert.equal(isPermanentTurnFailure(failure), false)
+    assert.equal(isTransientTurnFailure(failure), true)
+    for (const message of ['invalid_api_key', 'invalid model', 'billing hard limit reached', 'insufficient_quota']) {
+      assert.equal(isTransientTurnFailure({ ...failure, message }), false, message)
+    }
+    assert.equal(isTransientTurnFailure({ ...failure, details: { code: 'insufficient_quota' } }), false)
+    assert.equal(isTransientTurnFailure({ ...failure, status: 401 }), false)
+  }
+})
+
+for (const expected of ['RATE_LIMIT', 'QUOTA']) {
+  test('assembleLlmStream exposes ' + expected + ' on terminal throws with frozen failure facts', async () => {
+    const backoff = { initialDelayMs: 1, maxDelayMs: 5, jitterRatio: 0 }
+    const thrown = new LlmError(expected === 'QUOTA' ? 'insufficient_quota' : 'Too many tokens',
+      'CONTEXT_WINDOW_EXCEEDED', { status: 429, requestId: 'req' })
+    let calls = 0
+    const ctx = { llm: {
+      providerRetryPolicy: () => resolveRetryPolicy({ mode: 'normal', maxRetries: 1, backoff }, 'gw'),
+      stream() { calls++; throw thrown },
+    } }
+    const run = signal => assembleLlmStream(ctx, { provider: 'gw', model: 'm', messages: [], signal }, { backoff })
+    for (const signal of [undefined, AbortSignal.abort()]) {
+      calls = 0
+      await assert.rejects(run(signal), err => {
+        assert.equal(err.failure.code, expected)
+        assert.equal(err.code, expected)
+        assert.equal(err.failure.status, 429)
+        assert.equal(err.failure.requestId, 'req')
+        assert.ok(err instanceof LlmError)
+        return true
+      })
+      assert.equal(calls, signal || expected === 'QUOTA' ? 1 : 2)
+      assert.equal(thrown.failure.code, 'CONTEXT_WINDOW_EXCEEDED')
+    }
+  })
+}
+
+test('embedded errors retain independent overflow details and surrounding text without reading metadata', () => {
+  // A bare input count describes the rejected prompt, not the model's maximum.
+  const inputOnly = JSON.stringify({ error: { message: 'Request rejected', detail: 'prompt is too long: 128000 tokens' } })
+  assert.equal(isContextOverflowMessage(inputOnly), true)
+  assert.equal(parseContextWindowLimit(inputOnly), undefined)
+  const detail = 'prompt is too long: 210500 tokens > 128000 maximum'
+  const body = { error: { message: 'Request rejected' }, rate_limit: { tpm: 800000 } }
+  for (const message of [
+    JSON.stringify({ error: { message: 'Request rejected', detail } }),
+    JSON.stringify({ ...body, details: { message: 'maximum context length is 128000 tokens' } }),
+    detail + ' ' + JSON.stringify(body),
+    JSON.stringify(body) + ' ' + detail,
+  ]) {
+    const cr = installContextRuntime({ ctx: fakeContext(), config: {}, state: {} })
+    assert.equal(parseContextWindowLimit(message), 128_000, message)
+    assert.equal(isContextOverflowMessage(message), true)
+    assert.equal(cr.learnWindowCeiling({ provider: 'gw', model: 'm' }, { error: { message }, lastInputTokens: 200_000 }), 128_000)
+  }
+  assert.equal(parseContextWindowLimit(JSON.stringify({ ...body, metadata: { message: detail } })), undefined)
+})
+
+test('auxiliary throws preserve plain provider facts when retry is disabled', async () => {
+  const failure = Object.freeze({
+    code: 'CONTEXT_WINDOW_EXCEEDED', message: 'Quota exceeded: 30000 tokens per minute',
+    details: { providerCode: 'quota_exceeded' }, status: 429, providerRetryAfterMs: 3000,
+  })
+  const thrown = Object.assign(new Error('Provider rejected request'), { failure })
+  const ctx = { llm: { providerRetryPolicy: () => ({ mode: 'off' }), stream() { throw thrown } } }
+  await assert.rejects(assembleLlmStream(ctx, { provider: 'gw', model: 'm', messages: [] }), err => {
+    assert.deepEqual(err.failure, { ...failure, code: 'RATE_LIMIT' })
+    assert.equal(err.cause, thrown)
+    return true
+  })
+})
