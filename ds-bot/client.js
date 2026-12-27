@@ -3340,6 +3340,7 @@ var init_settings = __esm({
       "Checking for updates…": "正在检查更新…",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "选择官方中转、自定义中转服务器、Tailscale 组网或 SSH 隧道。",
       "Choose the agent preset to inspect": "选择要查看的 Agent 预设",
+      "Choose…": "选择…",
       "Classic inactivity preview timed out": "经典会话闲置预览超时",
       "Cleared sent telemetry history.": "已清空发送记录。",
       "Cleared the error log.": "已清空错误日志。",
@@ -3400,15 +3401,19 @@ var init_settings = __esm({
       "Could not install the update. Try again later.": "安装更新失败，请稍后重试。",
       "Could not leave full screen. Leave full screen and try again.": "无法退出全屏，请退出全屏后重试更新",
       "Could not load models.": "无法加载模型列表。",
+      "Could not load previous versions.": "无法加载历史版本。",
       "Could not load session feedback": "无法加载会话反馈",
       "Could not open the settings file": "无法打开配置文件",
       "Could not read the ChatGPT connection. Retry.": "无法读取 ChatGPT 连接状态，请重试。",
       "Could not read the SpaceXSI plan connection. Retry.": "无法读取 SpaceXSI 套餐连接状态，请重试。",
       "Could not remove feedback": "无法撤回反馈",
+      "Could not roll back to {version}.": "未能回退到 {version}。",
+      "Could not roll back.": "未能回退版本。",
       "Could not save. Try again.": "保存失败，请重试",
       "Could not submit feedback": "无法提交反馈",
       "Creator mode": "创造模式",
       "Credential name": "凭据名称",
+      "Current: v{version}": "当前：v{version}",
       "Currently unavailable": "当前不可用",
       "Custom endpoint": "自定义端点",
       "Custom font…": "自定义字体…",
@@ -3416,6 +3421,8 @@ var init_settings = __esm({
       "Customize the engine through conversation. Write host plugins, tools, or custom modes; use Appearance or ui-plugins for desktop themes and UI.": "用对话定制引擎：编写后端插件、工具或自定义模式；桌面端主题与界面请使用外观设置或 ui-plugins。",
       Customized: "已自定义",
       "DS Bot data": "DS Bot 数据",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "将下载 v{version} 并关闭自动更新，避免自动升回当前版本。",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot 将安装 v{version}，完成后重启 DSH 生效。",
       "Daily active count, versions, OS, built-in features, and rough token totals.": "日活、版本、系统、内置功能和大致用量。",
       "Daily active count, versions, OS, built-in features, and rough token totals. Random ID rotates monthly.": "日活、版本、系统、内置功能和大致用量，随机 ID 每月自动轮换。",
       "Dark mode": "深色",
@@ -3443,6 +3450,7 @@ var init_settings = __esm({
       "Downloaded the log. Keys, tokens, and your home folder are hidden in it.": "已下载日志。里面的密钥、令牌和用户目录都已隐藏。",
       "Downloading the update: {percent}%, version {version}": "正在下载更新：{percent}%，目标版本：{version}",
       "Downloading {version}…": "正在下载 {version}…",
+      "Downloading {version}… {percent}%": "正在下载 {version}… {percent}%",
       "Edit files and run commands without asking.": "直接修改文件并运行命令，不再询问。",
       "Edit in config file": "在配置文件中编辑",
       "Enable local API server": "启用本地 API 服务",
@@ -3531,6 +3539,7 @@ var init_settings = __esm({
       Lively: "活泼",
       "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "最后加载，在所有样式之后。打开窗口时按住 Shift 可以不加载它。",
       Loading: "加载中",
+      "Loading versions…": "正在加载历史版本…",
       "Local credentials were cleared, but remote revocation was not confirmed.": "本地凭据已清除，但未能确认远程凭据已撤销。",
       "Local {count}": "本地 {count}",
       Locations: "位置",
@@ -3596,6 +3605,7 @@ var init_settings = __esm({
       "No models are available for this ChatGPT account.": "此 ChatGPT 账户暂无可用模型。",
       "No models are available for this SpaceXSI account.": "此 SpaceXSI 账户暂无可用模型。",
       "No models available.": "当前没有可用模型。",
+      "No older versions available.": "没有可回退的旧版本。",
       "No plugins are available.": "暂无插件。",
       "No proxy": "直连",
       "No release notes for this version yet.": "当前版本暂无更新说明。",
@@ -3617,6 +3627,7 @@ var init_settings = __esm({
       "Open Inbox": "打开收件箱",
       "Open chat": "打开对话",
       "Open memory": "打开记忆",
+      "Open release notes for v{version}": "查看 v{version} 更新日志",
       "Open settings": "打开设置",
       "Open settings file": "打开配置文件",
       "Open terminal": "打开终端",
@@ -3678,12 +3689,18 @@ var init_settings = __esm({
       "Report on GitHub": "在 GitHub 上报告",
       "Reserved system shortcut": "系统保留快捷键，无法绑定",
       "Reset all": "全部恢复默认",
+      "Restart to roll back": "重启回退",
       "Restart to update": "重启更新",
       Restore: "恢复",
       "Restore default appearance": "恢复默认外观",
       Results: "结果",
       "Results per search": "每次搜索结果数",
       "Retry update": "重试更新",
+      "Roll back": "回退",
+      "Roll back to v{version}?": "回退到 v{version}？",
+      "Roll back version": "回退版本",
+      "Rolling back DS Bot…": "正在回退 DS Bot…",
+      "Rolling back…": "正在回退…",
       Roomy: "宽松",
       "Rotates monthly on {month}": "按月自动轮换，当前 {month}",
       "Safety & permissions": "安全与权限",
@@ -3766,6 +3783,7 @@ var init_settings = __esm({
       "The browser blocked the new window.": "浏览器拦截了新窗口。",
       "The file could not be read": "文件读不了",
       "The picture is too large: the limit is {mb} MB": "图片太大：最大 {mb} MB",
+      "The rollback did not finish: {reason}": "回退未完成：{reason}",
       "The service version changed": "服务版本变化",
       "The stylesheet holds at most {kb} KB": "样式表最大 {kb} KB",
       Theme: "主题",
@@ -3807,6 +3825,7 @@ var init_settings = __esm({
       "Use a device code instead": "改用设备码登录",
       "VS Code theme": "VS Code 主题",
       "Verifying the update…": "正在校验更新文件…",
+      "Version rollback is not available for this update source.": "当前更新源不支持版本回退。",
       "Version {version}": "版本 {version}",
       "Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.": "版本、系统、模型和最近的错误。已保存的密钥、令牌和你的用户目录都已隐藏。",
       "Via presets": "预设中启用",
@@ -7767,6 +7786,7 @@ var init_settings2 = __esm({
       "Checking for updates…": "アップデートを確認中…",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "公式リレー、カスタムリレーサーバー、Tailscale、または SSH トンネルを選択します。",
       "Choose the agent preset to inspect": "確認するエージェントプリセットを選択",
+      "Choose…": "選択…",
       "Classic inactivity preview timed out": "非アクティブなクラシックセッションのプレビューがタイムアウトしました",
       "Cleared sent telemetry history.": "送信履歴を消去しました。",
       "Cleared the error log.": "エラーログを消去しました。",
@@ -7827,15 +7847,19 @@ var init_settings2 = __esm({
       "Could not install the update. Try again later.": "アップデートをインストールできませんでした。後でもう一度お試しください。",
       "Could not leave full screen. Leave full screen and try again.": "フルスクリーンを終了できませんでした。フルスクリーンを終了してから再試行してください。",
       "Could not load models.": "モデルを読み込めませんでした。",
+      "Could not load previous versions.": "以前のバージョンを読み込めませんでした。",
       "Could not load session feedback": "セッションのフィードバックを読み込めませんでした",
       "Could not open the settings file": "設定ファイルを開けませんでした",
       "Could not read the ChatGPT connection. Retry.": "ChatGPT の接続状態を取得できませんでした。再試行してください。",
       "Could not read the SpaceXSI plan connection. Retry.": "SpaceXSI プランの接続状態を取得できませんでした。再試行してください。",
       "Could not remove feedback": "フィードバックを取り消せませんでした",
+      "Could not roll back to {version}.": "{version} に戻せませんでした。",
+      "Could not roll back.": "バージョンを戻せませんでした。",
       "Could not save. Try again.": "保存できませんでした。再試行してください。",
       "Could not submit feedback": "フィードバックを送信できませんでした",
       "Creator mode": "クリエイターモード",
       "Credential name": "認証情報名",
+      "Current: v{version}": "現在：v{version}",
       "Currently unavailable": "現在利用不可",
       "Custom endpoint": "カスタムエンドポイント",
       "Custom font…": "カスタムフォント…",
@@ -7843,6 +7867,8 @@ var init_settings2 = __esm({
       "Customize the engine through conversation. Write host plugins, tools, or custom modes; use Appearance or ui-plugins for desktop themes and UI.": "会話でエンジンをカスタマイズします。ホストプラグインやツール、カスタムモードを作成できます。デスクトップのテーマや UI には外観設定または ui-plugins を使ってください。",
       Customized: "カスタマイズ済み",
       "DS Bot data": "DS Bot データ",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot は v{version} をダウンロードし、すぐに元に戻らないよう自動更新をオフにします。",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot は v{version} をインストールします。完了後に DSH を再起動すると切り替わります。",
       "Daily active count, versions, OS, built-in features, and rough token totals.": "日次アクティブ数、バージョン、OS、組み込み機能、概算トークン量。",
       "Daily active count, versions, OS, built-in features, and rough token totals. Random ID rotates monthly.": "日次アクティブ数、バージョン、OS、組み込み機能、概算トークン量。ランダム ID は毎月更新されます。",
       "Dark mode": "ダーク",
@@ -7870,6 +7896,7 @@ var init_settings2 = __esm({
       "Downloaded the log. Keys, tokens, and your home folder are hidden in it.": "ログをダウンロードしました。シークレット、トークン、ホームフォルダのパスは伏せられています。",
       "Downloading the update: {percent}%, version {version}": "アップデートをダウンロード中: {percent}%（バージョン {version}）",
       "Downloading {version}…": "{version} をダウンロード中…",
+      "Downloading {version}… {percent}%": "{version} をダウンロード中… {percent}%",
       "Edit files and run commands without asking.": "確認なしでファイルの編集とコマンド実行を行います。",
       "Edit in config file": "設定ファイルで編集",
       "Enable local API server": "ローカル API サーバーを有効にする",
@@ -7958,6 +7985,7 @@ var init_settings2 = __esm({
       Lively: "活発",
       "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "ほかのすべてのスタイルの後に読み込まれます。ウインドウを開くときに Shift を押していると読み込みません。",
       Loading: "読み込み中",
+      "Loading versions…": "バージョンを読み込み中…",
       "Local credentials were cleared, but remote revocation was not confirmed.": "ローカルの認証情報は削除されましたが、リモートでの取り消しは確認できませんでした。",
       "Local {count}": "ローカル {count}",
       Locations: "場所",
@@ -8023,6 +8051,7 @@ var init_settings2 = __esm({
       "No models are available for this ChatGPT account.": "この ChatGPT アカウントで利用できるモデルはありません。",
       "No models are available for this SpaceXSI account.": "この SpaceXSI アカウントで利用できるモデルはありません。",
       "No models available.": "利用可能なモデルがありません。",
+      "No older versions available.": "戻せる旧バージョンはありません。",
       "No plugins are available.": "利用可能なプラグインはありません。",
       "No proxy": "直接接続",
       "No release notes for this version yet.": "このバージョンのリリースノートはまだありません。",
@@ -8044,6 +8073,7 @@ var init_settings2 = __esm({
       "Open Inbox": "受信トレイを開く",
       "Open chat": "チャットを開く",
       "Open memory": "メモリを開く",
+      "Open release notes for v{version}": "v{version} のリリースノートを開く",
       "Open settings": "設定を開く",
       "Open settings file": "設定ファイルを開く",
       "Open terminal": "ターミナルを開く",
@@ -8105,12 +8135,18 @@ var init_settings2 = __esm({
       "Report on GitHub": "GitHub で報告",
       "Reserved system shortcut": "システム予約済みのショートカットです",
       "Reset all": "すべてリセット",
+      "Restart to roll back": "再起動して戻す",
       "Restart to update": "再起動してアップデート",
       Restore: "戻す",
       "Restore default appearance": "外観を既定に戻す",
       Results: "検索結果",
       "Results per search": "1 検索あたりの結果数",
       "Retry update": "アップデートを再試行",
+      "Roll back": "戻す",
+      "Roll back to v{version}?": "v{version} に戻しますか？",
+      "Roll back version": "バージョンを戻す",
+      "Rolling back DS Bot…": "DS Bot を戻しています…",
+      "Rolling back…": "戻しています…",
       Roomy: "ゆったり",
       "Rotates monthly on {month}": "毎月自動更新、現在 {month}",
       "Safety & permissions": "安全性と権限",
@@ -8193,6 +8229,7 @@ var init_settings2 = __esm({
       "The browser blocked the new window.": "ブラウザが新しいウィンドウをブロックしました。",
       "The file could not be read": "ファイルを読み込めませんでした",
       "The picture is too large: the limit is {mb} MB": "画像が大きすぎます：上限は {mb} MB です",
+      "The rollback did not finish: {reason}": "ロールバックが完了しませんでした：{reason}",
       "The service version changed": "サービスのバージョンが変更されました",
       "The stylesheet holds at most {kb} KB": "スタイルシートは最大 {kb} KB です",
       Theme: "テーマ",
@@ -8234,6 +8271,7 @@ var init_settings2 = __esm({
       "Use a device code instead": "デバイスコードでサインイン",
       "VS Code theme": "VS Code テーマ",
       "Verifying the update…": "アップデートファイルを検証中…",
+      "Version rollback is not available for this update source.": "この更新元ではバージョンを戻せません。",
       "Version {version}": "バージョン {version}",
       "Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.": "バージョン、システム、モデル、最新のエラー情報です。保存されたシークレット、トークン、ホームフォルダのパスは伏せられます。",
       "Via presets": "プリセット経由",
@@ -12660,6 +12698,7 @@ var init_settings3 = __esm({
       "Checking for updates…": "업데이트 확인 중…",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "공식 릴레이, 사용자 지정 릴레이 서버, Tailscale 또는 SSH 터널을 선택하세요.",
       "Choose the agent preset to inspect": "확인할 Agent 프리셋 선택",
+      "Choose…": "선택…",
       "Classic inactivity preview timed out": "비활성 클래식 세션 미리보기 시간이 초과되었습니다",
       "Cleared sent telemetry history.": "전송 기록을 지웠습니다.",
       "Cleared the error log.": "오류 로그를 비웠습니다.",
@@ -12720,15 +12759,19 @@ var init_settings3 = __esm({
       "Could not install the update. Try again later.": "업데이트를 설치하지 못했습니다. 나중에 다시 시도하세요.",
       "Could not leave full screen. Leave full screen and try again.": "전체 화면을 종료할 수 없습니다. 전체 화면을 종료한 후 다시 시도하세요.",
       "Could not load models.": "모델을 불러올 수 없습니다.",
+      "Could not load previous versions.": "이전 버전을 불러오지 못했습니다.",
       "Could not load session feedback": "세션 피드백을 불러올 수 없습니다",
       "Could not open the settings file": "설정 파일을 열 수 없습니다",
       "Could not read the ChatGPT connection. Retry.": "ChatGPT 연결 상태를 읽을 수 없습니다. 다시 시도하세요.",
       "Could not read the SpaceXSI plan connection. Retry.": "SpaceXSI 요금제 연결 상태를 읽을 수 없습니다. 다시 시도하세요.",
       "Could not remove feedback": "피드백을 삭제할 수 없습니다",
+      "Could not roll back to {version}.": "{version}(으)로 되돌리지 못했습니다.",
+      "Could not roll back.": "버전을 되돌리지 못했습니다.",
       "Could not save. Try again.": "저장하지 못했습니다. 다시 시도하세요.",
       "Could not submit feedback": "피드백을 제출할 수 없습니다",
       "Creator mode": "크리에이터 모드",
       "Credential name": "자격 증명 이름",
+      "Current: v{version}": "현재: v{version}",
       "Currently unavailable": "현재 사용 불가",
       "Custom endpoint": "사용자 지정 엔드포인트",
       "Custom font…": "사용자 지정 글꼴…",
@@ -12736,6 +12779,8 @@ var init_settings3 = __esm({
       "Customize the engine through conversation. Write host plugins, tools, or custom modes; use Appearance or ui-plugins for desktop themes and UI.": "대화로 엔진을 맞춤 설정합니다. 호스트 플러그인, 도구 또는 사용자 지정 모드를 작성할 수 있으며 데스크톱 테마와 UI는 모양 설정 또는 ui-plugins를 사용하세요.",
       Customized: "사용자 지정됨",
       "DS Bot data": "DS Bot 데이터",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot이 v{version}을(를) 다운로드하고 바로 다시 업데이트되지 않도록 자동 업데이트를 끕니다.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot이 v{version}을(를) 설치합니다. 완료 후 DSH를 다시 시작하면 적용됩니다.",
       "Daily active count, versions, OS, built-in features, and rough token totals.": "일간 활성 수, 버전, OS, 기본 기능 및 대략적인 토큰 사용량입니다.",
       "Daily active count, versions, OS, built-in features, and rough token totals. Random ID rotates monthly.": "일간 활성 수, 버전, OS, 기본 기능 및 대략적인 토큰 사용량입니다. 무작위 ID는 매월 교체됩니다.",
       "Dark mode": "다크",
@@ -12763,6 +12808,7 @@ var init_settings3 = __esm({
       "Downloaded the log. Keys, tokens, and your home folder are hidden in it.": "로그를 다운로드했습니다. 키, 토큰, 홈 폴더 경로는 가려져 있습니다.",
       "Downloading the update: {percent}%, version {version}": "업데이트 다운로드 중: {percent}%, 버전 {version}",
       "Downloading {version}…": "{version} 다운로드 중…",
+      "Downloading {version}… {percent}%": "{version} 다운로드 중… {percent}%",
       "Edit files and run commands without asking.": "확인 없이 파일 편집과 명령 실행을 허용합니다.",
       "Edit in config file": "설정 파일에서 편집",
       "Enable local API server": "로컬 API 서버 사용",
@@ -12851,6 +12897,7 @@ var init_settings3 = __esm({
       Lively: "활발함",
       "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "다른 모든 스타일 다음에 마지막으로 불러옵니다. 창을 열 때 Shift를 누르고 있으면 불러오지 않습니다.",
       Loading: "로딩 중",
+      "Loading versions…": "버전 불러오는 중…",
       "Local credentials were cleared, but remote revocation was not confirmed.": "로컬 인증 정보는 삭제되었지만 원격 취소는 확인되지 않았습니다.",
       "Local {count}": "로컬 {count}",
       Locations: "위치",
@@ -12916,6 +12963,7 @@ var init_settings3 = __esm({
       "No models are available for this ChatGPT account.": "이 ChatGPT 계정에서 사용할 수 있는 모델이 없습니다.",
       "No models are available for this SpaceXSI account.": "이 SpaceXSI 계정에서 사용할 수 있는 모델이 없습니다.",
       "No models available.": "사용 가능한 모델이 없습니다.",
+      "No older versions available.": "되돌릴 수 있는 이전 버전이 없습니다.",
       "No plugins are available.": "사용 가능한 플러그인이 없습니다.",
       "No proxy": "직접 연결",
       "No release notes for this version yet.": "이 버전의 릴리스 노트가 아직 없습니다.",
@@ -12937,6 +12985,7 @@ var init_settings3 = __esm({
       "Open Inbox": "받은편지함 열기",
       "Open chat": "채팅 열기",
       "Open memory": "메모리 열기",
+      "Open release notes for v{version}": "v{version} 릴리스 노트 열기",
       "Open settings": "설정 열기",
       "Open settings file": "설정 파일 열기",
       "Open terminal": "터미널 열기",
@@ -12998,12 +13047,18 @@ var init_settings3 = __esm({
       "Report on GitHub": "GitHub에 신고",
       "Reserved system shortcut": "예약된 시스템 단축키입니다",
       "Reset all": "모두 초기화",
+      "Restart to roll back": "다시 시작하여 되돌리기",
       "Restart to update": "재시작하여 업데이트",
       Restore: "되돌리기",
       "Restore default appearance": "기본 모양으로 되돌리기",
       Results: "검색 결과",
       "Results per search": "검색당 결과 수",
       "Retry update": "업데이트 재시도",
+      "Roll back": "되돌리기",
+      "Roll back to v{version}?": "v{version}(으)로 되돌릴까요?",
+      "Roll back version": "버전 되돌리기",
+      "Rolling back DS Bot…": "DS Bot 되돌리는 중…",
+      "Rolling back…": "되돌리는 중…",
       Roomy: "넓게",
       "Rotates monthly on {month}": "매월 자동 교체, 현재 {month}",
       "Safety & permissions": "보안 및 권한",
@@ -13086,6 +13141,7 @@ var init_settings3 = __esm({
       "The browser blocked the new window.": "브라우저에서 새 창을 차단했습니다.",
       "The file could not be read": "파일을 읽을 수 없습니다",
       "The picture is too large: the limit is {mb} MB": "사진이 너무 큽니다: 최대 {mb} MB",
+      "The rollback did not finish: {reason}": "되돌리기를 완료하지 못했습니다: {reason}",
       "The service version changed": "서비스 버전 변경됨",
       "The stylesheet holds at most {kb} KB": "스타일시트는 최대 {kb} KB입니다",
       Theme: "테마",
@@ -13127,6 +13183,7 @@ var init_settings3 = __esm({
       "Use a device code instead": "대신 기기 코드 사용",
       "VS Code theme": "VS Code 테마",
       "Verifying the update…": "업데이트 파일 확인 중…",
+      "Version rollback is not available for this update source.": "이 업데이트 소스에서는 버전 되돌리기를 지원하지 않습니다.",
       "Version {version}": "버전 {version}",
       "Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.": "버전, 시스템, 모델 및 최근 오류입니다. 저장된 키, 토큰, 사용자 홈 폴더 경로는 가려집니다.",
       "Via presets": "프리셋으로 활성화",
@@ -17554,6 +17611,7 @@ var init_settings4 = __esm({
       "Checking for updates…": "Buscando actualizaciones…",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Elige el relé oficial, un servidor de relé personalizado, Tailscale o un túnel SSH.",
       "Choose the agent preset to inspect": "Elige el ajuste preestablecido de agente para inspeccionar",
+      "Choose…": "Elegir…",
       "Classic inactivity preview timed out": "Se agotó el tiempo de espera de la vista previa de sesiones clásicas inactivas",
       "Cleared sent telemetry history.": "Historial de telemetría borrado.",
       "Cleared the error log.": "Registro de errores borrado.",
@@ -17614,15 +17672,19 @@ var init_settings4 = __esm({
       "Could not install the update. Try again later.": "No se pudo instalar la actualización. Inténtalo más tarde.",
       "Could not leave full screen. Leave full screen and try again.": "No se pudo salir de pantalla completa. Sal de pantalla completa e inténtalo de nuevo.",
       "Could not load models.": "No se pudieron cargar los modelos.",
+      "Could not load previous versions.": "No se pudieron cargar las versiones anteriores.",
       "Could not load session feedback": "No se pudieron cargar los comentarios de la sesión",
       "Could not open the settings file": "No se pudo abrir el archivo de ajustes",
       "Could not read the ChatGPT connection. Retry.": "No se pudo consultar la conexión de ChatGPT. Reintenta.",
       "Could not read the SpaceXSI plan connection. Retry.": "No se pudo consultar la conexión del plan de SpaceXSI. Reintenta.",
       "Could not remove feedback": "No se pudieron retirar los comentarios",
+      "Could not roll back to {version}.": "No se pudo revertir a {version}.",
+      "Could not roll back.": "No se pudo revertir la versión.",
       "Could not save. Try again.": "No se pudo guardar. Inténtalo de nuevo.",
       "Could not submit feedback": "No se pudieron enviar los comentarios",
       "Creator mode": "Modo creador",
       "Credential name": "Nombre de credencial",
+      "Current: v{version}": "Actual: v{version}",
       "Currently unavailable": "No disponible actualmente",
       "Custom endpoint": "Endpoint personalizado",
       "Custom font…": "Fuente personalizada…",
@@ -17630,6 +17692,8 @@ var init_settings4 = __esm({
       "Customize the engine through conversation. Write host plugins, tools, or custom modes; use Appearance or ui-plugins for desktop themes and UI.": "Personaliza el motor mediante conversación. Escribe complementos de host, herramientas o modos propios; usa Apariencia o ui-plugins para temas e interfaz de escritorio.",
       Customized: "Personalizado",
       "DS Bot data": "Datos de DS Bot",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot descargará v{version} y desactivará las actualizaciones automáticas para no volver a actualizar.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot instalará v{version}. Reinicia DSH al terminar para cambiar.",
       "Daily active count, versions, OS, built-in features, and rough token totals.": "Actividad diaria, versiones, SO, funciones integradas y uso aproximado de tokens.",
       "Daily active count, versions, OS, built-in features, and rough token totals. Random ID rotates monthly.": "Actividad diaria, versiones, SO, funciones integradas y uso aproximado de tokens. El ID aleatorio rota cada mes.",
       "Dark mode": "Oscuro",
@@ -17657,6 +17721,7 @@ var init_settings4 = __esm({
       "Downloaded the log. Keys, tokens, and your home folder are hidden in it.": "Registro descargado. Las claves, tokens y tu carpeta personal están ocultos en él.",
       "Downloading the update: {percent}%, version {version}": "Descargando la actualización: {percent}%, versión {version}",
       "Downloading {version}…": "Descargando {version}…",
+      "Downloading {version}… {percent}%": "Descargando {version}… {percent}%",
       "Edit files and run commands without asking.": "Edita archivos y ejecuta comandos sin preguntar.",
       "Edit in config file": "Editar en el archivo de configuración",
       "Enable local API server": "Habilitar servidor API local",
@@ -17745,6 +17810,7 @@ var init_settings4 = __esm({
       Lively: "Animada",
       "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "Se carga al final, después de todos los demás estilos. Mantén Mayús al abrir la ventana para empezar sin ella.",
       Loading: "Cargando",
+      "Loading versions…": "Cargando versiones…",
       "Local credentials were cleared, but remote revocation was not confirmed.": "Se borraron las credenciales locales, pero no se confirmó la revocación remota.",
       "Local {count}": "Local {count}",
       Locations: "Ubicaciones",
@@ -17810,6 +17876,7 @@ var init_settings4 = __esm({
       "No models are available for this ChatGPT account.": "No hay modelos disponibles para esta cuenta de ChatGPT.",
       "No models are available for this SpaceXSI account.": "No hay modelos disponibles para esta cuenta de SpaceXSI.",
       "No models available.": "No hay modelos disponibles.",
+      "No older versions available.": "No hay versiones anteriores disponibles.",
       "No plugins are available.": "No hay complementos disponibles.",
       "No proxy": "Sin proxy",
       "No release notes for this version yet.": "Aún no hay notas de lanzamiento para esta versión.",
@@ -17831,6 +17898,7 @@ var init_settings4 = __esm({
       "Open Inbox": "Abrir bandeja de entrada",
       "Open chat": "Abrir chat",
       "Open memory": "Abrir memoria",
+      "Open release notes for v{version}": "Abrir notas de la versión v{version}",
       "Open settings": "Abrir ajustes",
       "Open settings file": "Abrir archivo de ajustes",
       "Open terminal": "Abrir terminal",
@@ -17892,12 +17960,18 @@ var init_settings4 = __esm({
       "Report on GitHub": "Informar en GitHub",
       "Reserved system shortcut": "Atajo reservado del sistema",
       "Reset all": "Restablecer todo",
+      "Restart to roll back": "Reiniciar para revertir",
       "Restart to update": "Reiniciar para actualizar",
       Restore: "Restaurar",
       "Restore default appearance": "Restaurar la apariencia predeterminada",
       Results: "Resultados",
       "Results per search": "Resultados por búsqueda",
       "Retry update": "Reintentar actualización",
+      "Roll back": "Revertir",
+      "Roll back to v{version}?": "¿Revertir a v{version}?",
+      "Roll back version": "Revertir versión",
+      "Rolling back DS Bot…": "Revirtiendo DS Bot…",
+      "Rolling back…": "Revirtiendo…",
       Roomy: "Amplia",
       "Rotates monthly on {month}": "Se renueva mensualmente en {month}",
       "Safety & permissions": "Seguridad y permisos",
@@ -17980,6 +18054,7 @@ var init_settings4 = __esm({
       "The browser blocked the new window.": "El navegador bloqueó la ventana nueva.",
       "The file could not be read": "No se pudo leer el archivo",
       "The picture is too large: the limit is {mb} MB": "La imagen es demasiado grande: el límite es {mb} MB",
+      "The rollback did not finish: {reason}": "No se completó la reversión: {reason}",
       "The service version changed": "La versión del servicio cambió",
       "The stylesheet holds at most {kb} KB": "La hoja de estilos admite como máximo {kb} KB",
       Theme: "Tema",
@@ -18021,6 +18096,7 @@ var init_settings4 = __esm({
       "Use a device code instead": "Usar un código de dispositivo",
       "VS Code theme": "Tema de VS Code",
       "Verifying the update…": "Verificando la actualización…",
+      "Version rollback is not available for this update source.": "Esta fuente de actualización no admite revertir versiones.",
       "Version {version}": "Versión {version}",
       "Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.": "Versiones, sistema, modelos y los últimos errores. Las claves guardadas, tokens y tu carpeta personal se ocultan.",
       "Via presets": "Por ajustes preestablecidos",
@@ -22448,6 +22524,7 @@ var init_settings5 = __esm({
       "Checking for updates…": "Recherche de mises à jour…",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Choisissez le relais officiel, un serveur relais personnalisé, Tailscale ou un tunnel SSH.",
       "Choose the agent preset to inspect": "Choisissez le préréglage d'agent à inspecter",
+      "Choose…": "Choisir…",
       "Classic inactivity preview timed out": "Le délai d’aperçu des sessions classiques inactives a expiré",
       "Cleared sent telemetry history.": "Historique d’envoi effacé.",
       "Cleared the error log.": "Journal d’erreurs effacé.",
@@ -22508,15 +22585,19 @@ var init_settings5 = __esm({
       "Could not install the update. Try again later.": "Impossible d’installer la mise à jour. Réessayez plus tard.",
       "Could not leave full screen. Leave full screen and try again.": "Impossible de quitter le mode plein écran. Quittez le plein écran et réessayez.",
       "Could not load models.": "Impossible de charger les modèles.",
+      "Could not load previous versions.": "Impossible de charger les versions antérieures.",
       "Could not load session feedback": "Impossible de charger les retours de la session",
       "Could not open the settings file": "Impossible d’ouvrir le fichier de configuration",
       "Could not read the ChatGPT connection. Retry.": "Impossible de consulter la connexion ChatGPT. Réessayez.",
       "Could not read the SpaceXSI plan connection. Retry.": "Impossible de consulter la connexion au forfait SpaceXSI. Réessayez.",
       "Could not remove feedback": "Impossible de retirer l’avis",
+      "Could not roll back to {version}.": "Impossible de revenir à {version}.",
+      "Could not roll back.": "Impossible de revenir à une version antérieure.",
       "Could not save. Try again.": "Échec de l’enregistrement. Réessayez.",
       "Could not submit feedback": "Impossible d’envoyer l’avis",
       "Creator mode": "Mode créateur",
       "Credential name": "Nom de l’identifiant",
+      "Current: v{version}": "Actuelle : v{version}",
       "Currently unavailable": "Actuellement indisponible",
       "Custom endpoint": "Point de terminaison personnalisé",
       "Custom font…": "Police personnalisée…",
@@ -22524,6 +22605,8 @@ var init_settings5 = __esm({
       "Customize the engine through conversation. Write host plugins, tools, or custom modes; use Appearance or ui-plugins for desktop themes and UI.": "Personnalisez le moteur par la conversation. Créez des extensions hôte, des outils ou des modes personnalisés ; utilisez Apparence ou ui-plugins pour les thèmes et l’interface de bureau.",
       Customized: "Personnalisé",
       "DS Bot data": "Données DS Bot",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot téléchargera v{version} et désactivera les mises à jour automatiques pour éviter une mise à niveau immédiate.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot installera v{version}. Redémarrez DSH une fois terminé pour basculer.",
       "Daily active count, versions, OS, built-in features, and rough token totals.": "Activité quotidienne, versions, OS, fonctions intégrées et volume approximatif de jetons.",
       "Daily active count, versions, OS, built-in features, and rough token totals. Random ID rotates monthly.": "Activité quotidienne, versions, OS, fonctions intégrées et volume approximatif de jetons. L’ID aléatoire change chaque mois.",
       "Dark mode": "Sombre",
@@ -22551,6 +22634,7 @@ var init_settings5 = __esm({
       "Downloaded the log. Keys, tokens, and your home folder are hidden in it.": "Journal téléchargé. Les clés, jetons et votre dossier personnel y sont masqués.",
       "Downloading the update: {percent}%, version {version}": "Téléchargement de la mise à jour : {percent} %, version {version}",
       "Downloading {version}…": "Téléchargement de {version}…",
+      "Downloading {version}… {percent}%": "Téléchargement de {version}… {percent}%",
       "Edit files and run commands without asking.": "Modifie les fichiers et exécute les commandes sans demander.",
       "Edit in config file": "Modifier dans le fichier de configuration",
       "Enable local API server": "Activer le serveur API local",
@@ -22639,6 +22723,7 @@ var init_settings5 = __esm({
       Lively: "Vif",
       "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "Chargée en dernier, après tous les autres styles. Maintenez Maj à l'ouverture de la fenêtre pour démarrer sans elle.",
       Loading: "Chargement",
+      "Loading versions…": "Chargement des versions…",
       "Local credentials were cleared, but remote revocation was not confirmed.": "Les identifiants locaux ont été effacés, mais la révocation à distance n’a pas été confirmée.",
       "Local {count}": "Local {count}",
       Locations: "Emplacements",
@@ -22704,6 +22789,7 @@ var init_settings5 = __esm({
       "No models are available for this ChatGPT account.": "Aucun modèle n’est disponible pour ce compte ChatGPT.",
       "No models are available for this SpaceXSI account.": "Aucun modèle n’est disponible pour ce compte SpaceXSI.",
       "No models available.": "Aucun modèle disponible.",
+      "No older versions available.": "Aucune version antérieure disponible.",
       "No plugins are available.": "Aucun plugin n'est disponible.",
       "No proxy": "Sans proxy",
       "No release notes for this version yet.": "Aucune note de version pour l’instant.",
@@ -22725,6 +22811,7 @@ var init_settings5 = __esm({
       "Open Inbox": "Ouvrir la boîte de réception",
       "Open chat": "Ouvrir le chat",
       "Open memory": "Ouvrir la mémoire",
+      "Open release notes for v{version}": "Ouvrir les notes de version v{version}",
       "Open settings": "Ouvrir les paramètres",
       "Open settings file": "Ouvrir le fichier de configuration",
       "Open terminal": "Ouvrir le terminal",
@@ -22786,12 +22873,18 @@ var init_settings5 = __esm({
       "Report on GitHub": "Signaler sur GitHub",
       "Reserved system shortcut": "Raccourci système réservé",
       "Reset all": "Tout réinitialiser",
+      "Restart to roll back": "Redémarrer pour revenir",
       "Restart to update": "Redémarrer pour mettre à jour",
       Restore: "Rétablir",
       "Restore default appearance": "Rétablir l'apparence par défaut",
       Results: "Résultats",
       "Results per search": "Résultats par recherche",
       "Retry update": "Réessayer la mise à jour",
+      "Roll back": "Revenir",
+      "Roll back to v{version}?": "Revenir à v{version} ?",
+      "Roll back version": "Revenir à une version",
+      "Rolling back DS Bot…": "Retour de DS Bot…",
+      "Rolling back…": "Retour…",
       Roomy: "Aérée",
       "Rotates monthly on {month}": "Renouvelé chaque mois en {month}",
       "Safety & permissions": "Sécurité et autorisations",
@@ -22874,6 +22967,7 @@ var init_settings5 = __esm({
       "The browser blocked the new window.": "Le navigateur a bloqué la nouvelle fenêtre.",
       "The file could not be read": "Le fichier n'a pas pu être lu",
       "The picture is too large: the limit is {mb} MB": "L'image est trop grande : la limite est de {mb} Mo",
+      "The rollback did not finish: {reason}": "Le retour n’a pas abouti : {reason}",
       "The service version changed": "La version du service a changé",
       "The stylesheet holds at most {kb} KB": "La feuille de style fait au plus {kb} Ko",
       Theme: "Thème",
@@ -22915,6 +23009,7 @@ var init_settings5 = __esm({
       "Use a device code instead": "Utiliser plutôt un code d’appareil",
       "VS Code theme": "Thème VS Code",
       "Verifying the update…": "Vérification de la mise à jour…",
+      "Version rollback is not available for this update source.": "Cette source de mise à jour ne permet pas de revenir en arrière.",
       "Version {version}": "Version {version}",
       "Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.": "Versions, système, modèles et dernières erreurs. Les clés enregistrées, jetons et votre dossier personnel sont masqués.",
       "Via presets": "Via les préréglages",
@@ -27341,6 +27436,7 @@ var init_settings6 = __esm({
       "Checking for updates…": "Suche nach Updates…",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Wähle das offizielle Relay, einen eigenen Relay-Server, Tailscale oder einen SSH-Tunnel.",
       "Choose the agent preset to inspect": "Agent-Voreinstellung zum Prüfen auswählen",
+      "Choose…": "Auswählen…",
       "Classic inactivity preview timed out": "Zeitüberschreitung bei der Vorschau inaktiver klassischer Sitzungen",
       "Cleared sent telemetry history.": "Gesendeter Telemetrieverlauf geleert.",
       "Cleared the error log.": "Fehlerprotokoll geleert.",
@@ -27401,15 +27497,19 @@ var init_settings6 = __esm({
       "Could not install the update. Try again later.": "Installation des Updates fehlgeschlagen. Bitte später erneut versuchen.",
       "Could not leave full screen. Leave full screen and try again.": "Vollbildmodus konnte nicht verlassen werden. Verlasse den Vollbildmodus und versuche es erneut.",
       "Could not load models.": "Modelle konnten nicht geladen werden.",
+      "Could not load previous versions.": "Frühere Versionen konnten nicht geladen werden.",
       "Could not load session feedback": "Sitzungsfeedback konnte nicht geladen werden",
       "Could not open the settings file": "Konfigurationsdatei konnte nicht geöffnet werden",
       "Could not read the ChatGPT connection. Retry.": "Die ChatGPT-Verbindung konnte nicht abgefragt werden. Versuche es erneut.",
       "Could not read the SpaceXSI plan connection. Retry.": "Die SpaceXSI-Abo-Verbindung konnte nicht abgefragt werden. Versuche es erneut.",
       "Could not remove feedback": "Feedback konnte nicht entfernt werden",
+      "Could not roll back to {version}.": "Zurücksetzen auf {version} fehlgeschlagen.",
+      "Could not roll back.": "Version konnte nicht zurückgesetzt werden.",
       "Could not save. Try again.": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
       "Could not submit feedback": "Feedback konnte nicht gesendet werden",
       "Creator mode": "Creator-Modus",
       "Credential name": "Name der Zugangsdaten",
+      "Current: v{version}": "Aktuell: v{version}",
       "Currently unavailable": "Derzeit nicht verfügbar",
       "Custom endpoint": "Benutzerdefinierter Endpunkt",
       "Custom font…": "Eigene Schrift…",
@@ -27417,6 +27517,8 @@ var init_settings6 = __esm({
       "Customize the engine through conversation. Write host plugins, tools, or custom modes; use Appearance or ui-plugins for desktop themes and UI.": "Passe die Engine im Gespräch an. Schreibe Host-Plugins, Werkzeuge oder eigene Modi; nutze Darstellung oder ui-plugins für Desktop-Themes und UI.",
       Customized: "Angepasst",
       "DS Bot data": "DS Bot-Daten",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot lädt v{version} herunter und deaktiviert automatische Updates, damit es nicht sofort wieder aktualisiert.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot installiert v{version}. Starte DSH danach neu, um zu wechseln.",
       "Daily active count, versions, OS, built-in features, and rough token totals.": "Tägliche Aktivität, Versionen, OS, integrierte Funktionen und grobe Token-Summen.",
       "Daily active count, versions, OS, built-in features, and rough token totals. Random ID rotates monthly.": "Tägliche Aktivität, Versionen, OS, integrierte Funktionen und grobe Token-Summen. Zufällige ID wechselt monatlich.",
       "Dark mode": "Dunkel",
@@ -27444,6 +27546,7 @@ var init_settings6 = __esm({
       "Downloaded the log. Keys, tokens, and your home folder are hidden in it.": "Protokoll heruntergeladen. Schlüssel, Tokens und dein Benutzerordner sind darin ausgeblendet.",
       "Downloading the update: {percent}%, version {version}": "Update wird heruntergeladen: {percent}%, Version {version}",
       "Downloading {version}…": "{version} wird heruntergeladen…",
+      "Downloading {version}… {percent}%": "{version} wird heruntergeladen… {percent}%",
       "Edit files and run commands without asking.": "Bearbeitet Dateien und führt Befehle ohne Rückfrage aus.",
       "Edit in config file": "In Konfigurationsdatei bearbeiten",
       "Enable local API server": "Lokalen API-Server aktivieren",
@@ -27532,6 +27635,7 @@ var init_settings6 = __esm({
       Lively: "Lebhaft",
       "Loaded last, after every other style. Hold Shift while the window opens to start without it.": "Wird zuletzt geladen, nach allen anderen Stilen. Halte beim Öffnen des Fensters die Umschalttaste gedrückt, um ohne es zu starten.",
       Loading: "Wird geladen",
+      "Loading versions…": "Versionen werden geladen…",
       "Local credentials were cleared, but remote revocation was not confirmed.": "Die lokalen Anmeldedaten wurden gelöscht, aber der Widerruf beim Anbieter wurde nicht bestätigt.",
       "Local {count}": "Lokal {count}",
       Locations: "Speicherorte",
@@ -27597,6 +27701,7 @@ var init_settings6 = __esm({
       "No models are available for this ChatGPT account.": "Für dieses ChatGPT-Konto sind keine Modelle verfügbar.",
       "No models are available for this SpaceXSI account.": "Für dieses SpaceXSI-Konto sind keine Modelle verfügbar.",
       "No models available.": "Keine Modelle verfügbar.",
+      "No older versions available.": "Keine älteren Versionen verfügbar.",
       "No plugins are available.": "Keine Plugins verfügbar.",
       "No proxy": "Kein Proxy",
       "No release notes for this version yet.": "Für diese Version gibt es noch keine Versionshinweise.",
@@ -27618,6 +27723,7 @@ var init_settings6 = __esm({
       "Open Inbox": "Posteingang öffnen",
       "Open chat": "Chat öffnen",
       "Open memory": "Gedächtnis öffnen",
+      "Open release notes for v{version}": "Versionshinweise für v{version} öffnen",
       "Open settings": "Einstellungen öffnen",
       "Open settings file": "Konfigurationsdatei öffnen",
       "Open terminal": "Terminal öffnen",
@@ -27679,12 +27785,18 @@ var init_settings6 = __esm({
       "Report on GitHub": "Auf GitHub melden",
       "Reserved system shortcut": "Reserviertes System-Tastenkürzel",
       "Reset all": "Alle zurücksetzen",
+      "Restart to roll back": "Zum Zurücksetzen neu starten",
       "Restart to update": "Zum Aktualisieren neu starten",
       Restore: "Zurücksetzen",
       "Restore default appearance": "Standard-Erscheinungsbild wiederherstellen",
       Results: "Ergebnisse",
       "Results per search": "Ergebnisse pro Suche",
       "Retry update": "Update erneut versuchen",
+      "Roll back": "Zurücksetzen",
+      "Roll back to v{version}?": "Auf v{version} zurücksetzen?",
+      "Roll back version": "Version zurücksetzen",
+      "Rolling back DS Bot…": "DS Bot wird zurückgesetzt…",
+      "Rolling back…": "Wird zurückgesetzt…",
       Roomy: "Großzügig",
       "Rotates monthly on {month}": "Wechselt monatlich am {month}",
       "Safety & permissions": "Sicherheit & Berechtigungen",
@@ -27767,6 +27879,7 @@ var init_settings6 = __esm({
       "The browser blocked the new window.": "Der Browser hat das neue Fenster blockiert.",
       "The file could not be read": "Die Datei konnte nicht gelesen werden",
       "The picture is too large: the limit is {mb} MB": "Das Bild ist zu groß: höchstens {mb} MB",
+      "The rollback did not finish: {reason}": "Zurücksetzen nicht abgeschlossen: {reason}",
       "The service version changed": "Dienstversion geändert",
       "The stylesheet holds at most {kb} KB": "Das Stylesheet darf höchstens {kb} KB groß sein",
       Theme: "Design",
@@ -27808,6 +27921,7 @@ var init_settings6 = __esm({
       "Use a device code instead": "Stattdessen Gerätecode verwenden",
       "VS Code theme": "VS-Code-Design",
       "Verifying the update…": "Update wird überprüft…",
+      "Version rollback is not available for this update source.": "Diese Update-Quelle unterstützt kein Zurücksetzen.",
       "Version {version}": "Version {version}",
       "Versions, system, models, and the latest errors. Saved keys, tokens, and your home folder are hidden.": "Versionen, System, Modelle und die letzten Fehler. Gespeicherte Schlüssel, Tokens und dein Benutzerordner werden ausgeblendet.",
       "Via presets": "Über Voreinstellungen",
@@ -42759,7 +42873,10 @@ function createUpdateController({
 }) {
   const mergeUpdate = (value) => {
     if (!value || typeof value !== "object") return;
-    update.set((previous) => ({ ...previous, ...value, app: previous.app, ownApp: previous.ownApp }));
+    update.set((previous) => {
+      const { action: _action, targetVersion: _targetVersion, ...rest } = previous;
+      return { ...rest, ...value, app: previous.app, ownApp: previous.ownApp };
+    });
   };
   let wakeUpdate = () => {
   };
@@ -42805,8 +42922,10 @@ function createUpdateController({
     let unsubscribeOwn = null;
     const ownAppUpdates = getOwnAppUpdates();
     if (ownAppUpdates?.state && ownAppUpdates.subscribe) {
+      const hasRollback = typeof ownAppUpdates.listVersions === "function" && typeof ownAppUpdates.rollback === "function";
       const takeOwn = (ownApp) => {
-        if (!stopped && ownApp) update.set((previous) => ({ ...previous, ownApp }));
+        if (stopped || !ownApp) return;
+        update.set((previous) => ({ ...previous, ownApp, ownAppCanRollback: hasRollback }));
       };
       void Promise.resolve(ownAppUpdates.state()).then(takeOwn, () => {
       });
@@ -42840,6 +42959,13 @@ function createUpdateController({
       mergeUpdate(value);
       wakeUpdate();
     },
+    listUpdateVersions: async (options) => await call2("update-versions", { fresh: options?.fresh === true }),
+    rollbackUpdate: async (version2) => {
+      const value = await call2("update-rollback", { version: version2 });
+      mergeUpdate(value);
+      wakeUpdate();
+      return value;
+    },
     installDshUpdate: async () => {
       const dsh = await call2("dsh-update-install");
       update.set((previous) => ({ ...previous, dsh }));
@@ -42855,9 +42981,7 @@ function createUpdateController({
     checkOwnApp: async () => {
       await getOwnAppUpdates()?.check?.();
     },
-    installOwnApp: async () => {
-      await getOwnAppUpdates()?.install?.();
-    },
+    installOwnApp: async () => await getOwnAppUpdates()?.install?.(),
     openOwnApp: async () => {
       await getOwnAppUpdates()?.open?.();
     },
@@ -42869,7 +42993,10 @@ function createUpdateController({
     },
     setOwnAppUpdateChannel: async (channel3) => {
       await getOwnAppUpdates()?.setChannel?.(channel3);
-    }
+    },
+    listOwnAppVersions: async (options) => await getOwnAppUpdates()?.listVersions?.({ fresh: options?.fresh === true }) ?? { supported: false, canInstall: false, versions: [] },
+    rollbackOwnApp: async (version2) => await getOwnAppUpdates()?.rollback?.(version2),
+    cancelOwnAppRollback: async () => await getOwnAppUpdates()?.cancelRollback?.()
   };
   return { actions, start };
 }
@@ -43608,6 +43735,7 @@ function assembleTeamActions({
     voiceSetup: (providerId) => host.voiceSetup?.(providerId) ?? null,
     closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
     turnFacts: (sessionId) => host.turnFacts?.(sessionId),
+    refreshCards: () => after(Promise.resolve()),
     watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {
     }),
     watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {
@@ -71887,13 +72015,49 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
     (0, import_react47.createElement)(BlueprintCard, { key: view.id, title: view.title ?? "", view: view.view, onSubmit, onDismiss, busy, sessionId })
   );
 }
+var viewCells = /* @__PURE__ */ new Map();
+function useCardWait({ sessionId, turn, viewId, baseRevision, done, actions }) {
+  const ranHere = (0, import_react47.useRef)(false);
+  const key = viewId === void 0 || turn === void 0 ? void 0 : JSON.stringify([sessionId, turn, viewId]);
+  (0, import_react47.useEffect)(() => {
+    if (key === void 0) return void 0;
+    const cells = viewCells.get(key) ?? /* @__PURE__ */ new Set();
+    viewCells.set(key, cells.add(ranHere));
+    return () => {
+      cells.delete(ranHere);
+      if (cells.size === 0 && viewCells.get(key) === cells) viewCells.delete(key);
+    };
+  }, [key]);
+  const [first = ranHere] = viewCells.get(key) ?? [];
+  const isUpdate = baseRevision !== void 0 || first !== ranHere;
+  if (!done) ranHere.current = true;
+  const isAsking = done && ranHere.current && viewId !== void 0;
+  const [isKnown, setKnown] = (0, import_react47.useState)(false);
+  (0, import_react47.useEffect)(() => {
+    if (!isAsking) return void 0;
+    let isGone = false;
+    void Promise.resolve(actions?.refreshCards?.()).catch(() => {
+    }).then(() => {
+      if (!isGone) setKnown(true);
+    });
+    return () => {
+      isGone = true;
+      setKnown(false);
+    };
+  }, [isAsking, actions]);
+  return viewId !== void 0 && isUpdate && (!done || isAsking && !isKnown);
+}
 function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision, refused, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId];
   const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, { callId, modelCallId, callSeq, callTime });
   const held = isPending && heldCards?.[heldCardKey("view", record.id)] > 0;
   const skipShown = isPending || done && isError;
   const saved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId] : void 0;
-  const savedResolved = savedView(saved, { turn, step, callTime, revision, refused, viewId: args?.text?.("view_id"), baseRevision: args?.value?.("base_revision"), callId: modelCallId });
+  const viewId = args?.text?.("view_id");
+  const baseRevision = args?.value?.("base_revision");
+  const isWaiting = useCardWait({ sessionId, turn, viewId, baseRevision, done, actions });
+  const known = savedView(saved, { turn, step, callTime, revision, refused, viewId, baseRevision, callId: modelCallId });
+  const savedResolved = known === void 0 && isWaiting && closedAs === void 0 ? null : known;
   const rawView = skipShown || savedResolved !== void 0 ? null : args?.value?.("view") ?? args?.text?.("view");
   const resolved = skipShown || savedResolved === null ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
   const shown = resolved === null ? null : resolved.error === void 0 ? resolved.shown : { error: resolved.error };
@@ -89927,13 +90091,20 @@ function UpdateButton({ useUpdate, actions }) {
     setError("");
     void actions.installUpdate().catch((failure) => setError(hostText(failure?.message ?? String(failure))));
   };
+  const startRollback = () => {
+    if (!update?.targetVersion || typeof actions.rollbackUpdate !== "function") return;
+    setError("");
+    void actions.rollbackUpdate(update.targetVersion).catch((failure) => setError(hostText(failure?.message ?? String(failure))));
+  };
   const startDsh = () => {
     setDshError("");
     void actions.installDshUpdate().catch((failure) => setDshError(hostText(failure?.message ?? String(failure))));
   };
-  const label = phase === "installing" ? t("Updating DS Bot…") : dshPhase === "installing" ? t("Updating DSH…") : phase === "installed" ? t("DS Bot {version} is installed. Restart DSH to use it.", { version: update.installed ?? update.latest }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : t("DSH {version} is available", { version: dsh?.verified });
+  const isRollback = phase !== "idle" && update?.action === "rollback";
+  const botTargetVersion = phase === "idle" ? update?.latest : update?.installed ?? update?.targetVersion ?? update?.latest;
   const message = error || (phase === "failed" ? update.error : "");
   const dshMessage = dshError || (dshPhase === "failed" ? dsh?.error : "");
+  const label = phase === "installing" ? isRollback ? t("Rolling back DS Bot…") : t("Updating DS Bot…") : dshPhase === "installing" ? t("Updating DSH…") : phase === "installed" ? t("DS Bot {version} is installed. Restart DSH to use it.", { version: botTargetVersion }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : phase === "failed" ? isRollback ? botTargetVersion ? t("Could not roll back to {version}.", { version: botTargetVersion }) : t("Could not roll back.") : message ? t("The update did not finish: {reason}", { reason: hostText(message) }) : t("DS Bot update") : dshPhase === "failed" ? dshMessage ? t("The update did not finish: {reason}", { reason: hostText(dshMessage) }) : t("DSH update") : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : dsh?.verified ? t("DSH {version} is available", { version: dsh.verified }) : t("DS Bot update");
   const dshText = dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : dsh?.available === false && dsh?.blockedBy ? t("Update DS Bot {version} first.", { version: dsh.blockedBy }) : t("You have {version}.", { version: dsh?.current });
   return (0, import_react76.createElement)(
     import_react76.Fragment,
@@ -89955,19 +90126,30 @@ function UpdateButton({ useUpdate, actions }) {
       update?.available || phase !== "idle" ? (0, import_react76.createElement)(
         import_react76.Fragment,
         null,
-        (0, import_react76.createElement)("div", { className: "bt-update-title" }, phase === "installed" || phase === "updated" ? t("Update installed") : t("DS Bot {version}", { version: update.latest })),
-        (0, import_react76.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? t("Restart DSH to start using DS Bot {version}.", { version: update.installed ?? update.latest }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : t("You have {version}.", { version: update.current })),
-        message ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: message })) : null,
+        (0, import_react76.createElement)("div", { className: "bt-update-title" }, (phase === "installed" || phase === "updated") && !isRollback ? t("Update installed") : t("DS Bot {version}", { version: botTargetVersion })),
+        (0, import_react76.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? t("Restart DSH to start using DS Bot {version}.", { version: botTargetVersion }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : t("You have {version}.", { version: update.current })),
+        message ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, isRollback ? t("The rollback did not finish: {reason}", { reason: hostText(message) }) : t("The update did not finish: {reason}", { reason: hostText(message) })) : null,
         (0, import_react76.createElement)(
           "div",
           { className: "bt-update-actions" },
           update.notesUrl ? (0, import_react76.createElement)("a", { className: "bt-update-notes", href: update.notesUrl, target: "_blank", rel: "noopener noreferrer" }, t("What's new")) : null,
-          phase === "installed" || phase === "updated" ? null : (0, import_react76.createElement)("button", {
+          phase === "installed" || phase === "updated" ? null : isRollback && phase === "failed" ? update.targetVersion && typeof actions.rollbackUpdate === "function" ? (0, import_react76.createElement)("button", { type: "button", className: "bt-update-go", onClick: startRollback }, t("Try again")) : null : (0, import_react76.createElement)("button", {
             type: "button",
             className: "bt-update-go",
             disabled: phase === "installing",
             onClick: start
-          }, phase === "installing" ? t("Updating…") : phase === "failed" ? t("Try again") : t("Update"))
+          }, phase === "installing" ? isRollback ? t("Rolling back…") : t("Updating…") : phase === "failed" ? t("Try again") : t("Update"))
+        )
+      ) : null,
+      isRollback && phase === "failed" && update?.available && update?.latest ? (0, import_react76.createElement)(
+        "div",
+        { className: "bt-update-dsh" },
+        (0, import_react76.createElement)("div", { className: "bt-update-title" }, t("DS Bot {version}", { version: update.latest })),
+        (0, import_react76.createElement)("div", { className: "bt-update-text" }, t("You have {version}.", { version: update.current })),
+        (0, import_react76.createElement)(
+          "div",
+          { className: "bt-update-actions" },
+          (0, import_react76.createElement)("button", { type: "button", className: "bt-update-go", onClick: start }, t("Update"))
         )
       ) : null,
       dshRow ? (0, import_react76.createElement)(
@@ -89975,7 +90157,7 @@ function UpdateButton({ useUpdate, actions }) {
         { className: "bt-update-dsh" },
         (0, import_react76.createElement)("div", { className: "bt-update-title" }, t("DSH {version}", { version: dsh.verified })),
         (0, import_react76.createElement)("div", { className: "bt-update-text" }, dshText),
-        dshMessage ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: dshMessage })) : null,
+        dshMessage ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: hostText(dshMessage) })) : null,
         (0, import_react76.createElement)(
           "div",
           { className: "bt-update-actions" },
@@ -92180,11 +92362,33 @@ var import_react81 = require("react");
 init_i18n();
 var CHEER_MS = 1800;
 var starCount = (count) => new Intl.NumberFormat(dateLocale(), { notation: "compact", maximumFractionDigits: 1 }).format(count);
+function formatReleaseDate(iso) {
+  if (typeof iso !== "string" || iso.trim() === "") return "";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  try {
+    return new Intl.DateTimeFormat(dateLocale(), { year: "numeric", month: "short", day: "numeric" }).format(new Date(ts));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+function isSafeHttpsUrl(url) {
+  if (typeof url !== "string" || url.trim() === "") return false;
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 function botHint(update) {
-  if (update.phase === "installing") return t("Updating DS Bot…");
-  if (update.phase === "installed") return t("Restart DSH to start using DS Bot {version}.", { version: update.installed ?? update.latest });
-  if (update.phase === "updated") return t("DS Bot {version} is installed.", { version: update.installed ?? update.latest });
-  if (update.phase === "failed") return t("The update did not finish: {reason}", { reason: hostText(update.error ?? "") });
+  const isRollback = update.action === "rollback";
+  const version2 = update.installed ?? update.targetVersion ?? update.latest;
+  if (update.phase === "installing") return isRollback ? t("Rolling back DS Bot…") : t("Updating DS Bot…");
+  if (update.phase === "installed") return t("Restart DSH to start using DS Bot {version}.", { version: version2 });
+  if (update.phase === "updated") return t("DS Bot {version} is installed.", { version: version2 });
+  if (update.phase === "failed") {
+    return isRollback ? t("The rollback did not finish: {reason}", { reason: hostText(update.error ?? "") }) : t("The update did not finish: {reason}", { reason: hostText(update.error ?? "") });
+  }
   if (update.available) return t("DS Bot {version} is available", { version: update.latest });
   if (update.source === "app") return t("Updates come with the DS Bot app.");
   if (update.enabled === false) return t("Update checks are off.");
@@ -92197,6 +92401,8 @@ function botHint(update) {
 function ownAppRow(ownApp) {
   if (ownApp === null || typeof ownApp !== "object") return null;
   const version2 = typeof ownApp.version === "string" ? ownApp.version : "";
+  const isRollback = ownApp.action === "rollback";
+  const pct = typeof ownApp.percent === "number" && Number.isFinite(ownApp.percent) && ownApp.percent > 0 ? Math.min(100, Math.floor(ownApp.percent)) : 0;
   switch (ownApp.phase) {
     case "idle":
       return { hint: ownApp.autoUpdate === false ? t("Automatic updates are off.") : null, button: "check" };
@@ -92205,16 +92411,22 @@ function ownAppRow(ownApp) {
     case "current":
       return { hint: t("Up to date"), button: "check" };
     case "downloading":
-      return { hint: t("Downloading {version}…", { version: version2 }), button: null };
+      return {
+        hint: pct > 0 ? t("Downloading {version}… {percent}%", { version: version2, percent: pct }) : t("Downloading {version}…", { version: version2 }),
+        button: isRollback ? "cancel-rollback" : null
+      };
     case "downloaded":
       return {
-        hint: ownApp.autoInstall === false ? t("{version} is ready", { version: version2 }) : t("{version} is ready; it installs when you restart", { version: version2 }),
-        button: "restart"
+        hint: isRollback || ownApp.autoInstall === false ? t("{version} is ready", { version: version2 }) : t("{version} is ready; it installs when you restart", { version: version2 }),
+        button: isRollback ? "restart-rollback" : "restart"
       };
     case "available":
       return { hint: t("{version} is available", { version: version2 }), button: ownApp.canDownload === true ? "download" : "open" };
     case "failed":
-      return { hint: t("Could not check for updates."), button: "check" };
+      return {
+        hint: isRollback ? version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.") : t("Could not check for updates."),
+        button: "check"
+      };
     default:
       return null;
   }
@@ -92228,10 +92440,229 @@ function dshHint(dsh, shown) {
   return t("Version {version}", { version: dsh.current });
 }
 var linkProps = (href) => ({ className: "bt-soft bt-soft-sm bt-about-link", href, target: "_blank", rel: "noopener noreferrer" });
+function VersionRollbackDialog({
+  open,
+  leaving = false,
+  current: current2 = "",
+  isDesktop = false,
+  loadVersions,
+  onSelectVersion,
+  onClose
+}) {
+  const [loading, setLoading] = (0, import_react81.useState)(false);
+  const [error, setError] = (0, import_react81.useState)("");
+  const [supported, setSupported] = (0, import_react81.useState)(true);
+  const [versions, setVersions] = (0, import_react81.useState)([]);
+  const [tab, setTab] = (0, import_react81.useState)("stable");
+  const [confirmItem, setConfirmItem] = (0, import_react81.useState)(null);
+  const [submitting, setSubmitting] = (0, import_react81.useState)(false);
+  const [confirmShown, confirmLeaving] = useLinger(confirmItem !== null, 160);
+  const heldConfirmRef = (0, import_react81.useRef)(null);
+  if (confirmItem !== null) heldConfirmRef.current = confirmItem;
+  const activeConfirm = confirmItem ?? (confirmShown ? heldConfirmRef.current : null);
+  const listRef = (0, import_react81.useRef)(null);
+  const reqSeqRef = (0, import_react81.useRef)(0);
+  const fetchList = (fresh = false) => {
+    const seq = ++reqSeqRef.current;
+    setLoading(true);
+    setError("");
+    void Promise.resolve().then(() => loadVersions({ fresh })).then(
+      (res) => {
+        if (seq !== reqSeqRef.current) return;
+        const list = Array.isArray(res?.versions) ? res.versions : [];
+        setSupported(res?.supported !== false);
+        setVersions(list);
+        const hasStable2 = list.some((item) => item.prerelease !== true);
+        const hasAlpha2 = list.some((item) => item.prerelease === true);
+        if (!hasStable2 && hasAlpha2) setTab("alpha");
+        else if (hasStable2) setTab("stable");
+        setLoading(false);
+      },
+      () => {
+        if (seq !== reqSeqRef.current) return;
+        setError(t("Could not load previous versions."));
+        setLoading(false);
+      }
+    );
+  };
+  (0, import_react81.useEffect)(() => {
+    if (!open) {
+      setConfirmItem(null);
+      setSubmitting(false);
+      return;
+    }
+    fetchList(false);
+  }, [open]);
+  const { hasStable, hasAlpha, visible } = (0, import_react81.useMemo)(() => {
+    let stableCount = 0;
+    let alphaCount = 0;
+    for (const item of versions) {
+      if (item.prerelease === true) alphaCount += 1;
+      else stableCount += 1;
+    }
+    const list = stableCount > 0 && alphaCount > 0 ? versions.filter((item) => tab === "alpha" ? item.prerelease === true : item.prerelease !== true) : versions;
+    return { hasStable: stableCount > 0, hasAlpha: alphaCount > 0, visible: list };
+  }, [versions, tab]);
+  useScrollFade(listRef, { axis: "y", active: open && !loading && visible.length > 0, syncKey: `${tab}:${visible.length}` });
+  const handlePick = (item) => {
+    if (submitting || confirmItem !== null) return;
+    if (item.canInstall === false) {
+      setSubmitting(true);
+      void Promise.resolve().then(() => onSelectVersion(item)).then(
+        () => {
+          setSubmitting(false);
+          onClose();
+        },
+        (failure) => {
+          setSubmitting(false);
+          setError(hostText(failure?.message ?? String(failure)));
+        }
+      );
+      return;
+    }
+    setConfirmItem(item);
+  };
+  const handleConfirm = () => {
+    if (!confirmItem || submitting) return;
+    const target = confirmItem;
+    setSubmitting(true);
+    void Promise.resolve().then(() => onSelectVersion(target)).then(
+      () => {
+        setSubmitting(false);
+        setConfirmItem(null);
+        onClose();
+      },
+      (failure) => {
+        setSubmitting(false);
+        setConfirmItem(null);
+        setError(hostText(failure?.message ?? String(failure)));
+      }
+    );
+  };
+  return [
+    (0, import_react81.createElement)(
+      Dialog,
+      {
+        key: "picker",
+        variant: "modal",
+        portal: true,
+        open,
+        leaving,
+        title: t("Roll back version"),
+        className: "bt-rb-dialog",
+        onClose: () => {
+          if (!submitting && confirmItem === null) onClose();
+        }
+      },
+      (0, import_react81.createElement)(
+        "div",
+        { className: "bt-rb-bar" },
+        current2 ? (0, import_react81.createElement)("span", { className: "bt-rb-current" }, t("Current: v{version}", { version: current2 })) : (0, import_react81.createElement)("span", null),
+        hasStable && hasAlpha ? (0, import_react81.createElement)(Choice, {
+          label: t("Update channel"),
+          value: tab,
+          options: [["stable", t("Stable")], ["alpha", t("Alpha")]],
+          translate: false,
+          pick: setTab,
+          className: "bt-rb-seg"
+        }) : null
+      ),
+      error ? (0, import_react81.createElement)(
+        "div",
+        { className: "bt-rb-state" },
+        (0, import_react81.createElement)(StatusAlert, { error }),
+        (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => fetchList(true) }, t("Try again"))
+      ) : loading ? (0, import_react81.createElement)("div", { className: "bt-rb-state bt-rb-muted" }, t("Loading versions…")) : !supported ? (0, import_react81.createElement)("div", { className: "bt-rb-state bt-rb-muted" }, t("Version rollback is not available for this update source.")) : visible.length === 0 ? (0, import_react81.createElement)("div", { className: "bt-rb-state bt-rb-muted" }, t("No older versions available.")) : (0, import_react81.createElement)(
+        "div",
+        { ref: listRef, className: "bt-rb-list" },
+        visible.map((item) => {
+          const dateText = formatReleaseDate(item.publishedAt);
+          const safePage = isSafeHttpsUrl(item.page) ? item.page : null;
+          return (0, import_react81.createElement)(
+            "div",
+            { key: item.version, className: "bt-rb-row" },
+            (0, import_react81.createElement)(
+              "div",
+              { className: "bt-rb-info" },
+              (0, import_react81.createElement)(
+                "div",
+                { className: "bt-rb-top" },
+                (0, import_react81.createElement)("span", { className: "bt-rb-ver" }, `v${item.version}`),
+                item.prerelease ? (0, import_react81.createElement)("span", { className: "bt-rb-tag" }, t("Alpha")) : null,
+                dateText ? (0, import_react81.createElement)("span", { className: "bt-rb-date" }, dateText) : null
+              ),
+              item.summary ? (0, import_react81.createElement)("div", { className: "bt-rb-summary" }, item.summary) : null
+            ),
+            (0, import_react81.createElement)(
+              "div",
+              { className: "bt-rb-actions" },
+              safePage ? (0, import_react81.createElement)("a", {
+                className: "bt-icon-btn bt-rb-notes",
+                href: safePage,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                "aria-label": t("Open release notes for v{version}", { version: item.version }),
+                title: t("Open release notes for v{version}", { version: item.version })
+              }, (0, import_react81.createElement)(ArrowUpRightIcon)) : null,
+              (0, import_react81.createElement)("button", {
+                type: "button",
+                className: "bt-soft bt-soft-sm",
+                disabled: submitting,
+                onClick: () => handlePick(item)
+              }, item.canInstall === false ? t("Download") : t("Roll back"))
+            )
+          );
+        })
+      )
+    ),
+    confirmShown && activeConfirm ? (0, import_react81.createElement)(
+      Dialog,
+      {
+        key: "confirm",
+        variant: "confirm",
+        portal: true,
+        open: confirmItem !== null,
+        leaving: confirmLeaving,
+        title: t("Roll back to v{version}?", { version: activeConfirm.version }),
+        onClose: () => {
+          if (!submitting) setConfirmItem(null);
+        },
+        footer: [
+          (0, import_react81.createElement)("button", {
+            key: "cancel",
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: submitting || confirmItem === null,
+            onClick: () => setConfirmItem(null)
+          }, t("Cancel")),
+          (0, import_react81.createElement)("button", {
+            key: "go",
+            type: "button",
+            className: "bt-fb-primary",
+            disabled: submitting || confirmItem === null,
+            "aria-busy": submitting || void 0,
+            onClick: handleConfirm
+          }, t("Roll back"))
+        ]
+      },
+      (0, import_react81.createElement)(
+        "p",
+        { className: "bt-rb-confirm-body" },
+        isDesktop ? t("DS Bot will download v{version} and turn off automatic updates so it won’t update back.", { version: activeConfirm.version }) : t("DS Bot will install v{version}. Restart DSH after it finishes to switch.", { version: activeConfirm.version })
+      )
+    ) : null
+  ];
+}
 function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4, Switch: Switch2 = null, onStartTour = null, inlineFeedback = false }) {
   const update = useUpdate((value) => value) ?? {};
   const [checking, setChecking] = (0, import_react81.useState)(false);
+  const [installingOwn, setInstallingOwn] = (0, import_react81.useState)(false);
   const [stars, setStars] = (0, import_react81.useState)(null);
+  const [rollbackOpen, setRollbackOpen] = (0, import_react81.useState)(false);
+  const [rollbackShown, rollbackLeaving] = useLinger(rollbackOpen, 160);
+  (0, import_react81.useEffect)(() => {
+    if (update.ownApp?.phase !== "downloaded") setInstallingOwn(false);
+  }, [update.ownApp?.phase]);
   (0, import_react81.useEffect)(() => {
     let live2 = true;
     actions.repoStars().then((count) => {
@@ -92267,19 +92698,74 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
   const markState = checking ? "searching" : phase === "installing" || dshPhase === "installing" ? "working" : cheer ? "done" : "idle";
   const dshNew = showsDshRow(dsh, update.app);
   const dshShown = dshNew && dsh.available;
+  const installOwn = () => {
+    if (installingOwn) return;
+    setInstallingOwn(true);
+    let started = false;
+    let pending;
+    try {
+      pending = actions.installOwnApp();
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    void run2(Promise.resolve(pending).then((ok) => {
+      started = ok !== false;
+      return ok;
+    })).then((done) => {
+      if (!done || !started) setInstallingOwn(false);
+    });
+  };
   const ownRow = update.source === "app" ? ownAppRow(update.ownApp) : null;
-  const ownControl = ownRow?.button === "restart" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-fb-primary", onClick: () => run2(actions.installOwnApp()) }, t("Restart to update")) : ownRow?.button === "check" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t("Download")) : null;
-  const botControl = ownRow !== null ? ownControl : phase === "installed" || phase === "updated" || update.source === "app" ? null : update.available || phase === "installing" ? (0, import_react81.createElement)(
+  const ownControl = ownRow?.button === "restart" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to update")) : ownRow?.button === "restart-rollback" ? [
+    typeof actions.cancelOwnAppRollback === "function" ? (0, import_react81.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: installingOwn, onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null,
+    (0, import_react81.createElement)("button", { key: "restart", type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to roll back"))
+  ] : ownRow?.button === "cancel-rollback" ? typeof actions.cancelOwnAppRollback === "function" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null : ownRow?.button === "check" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t("Download")) : null;
+  const isPluginRollback = phase !== "idle" && update.action === "rollback";
+  const canRetryPluginRollback = isPluginRollback && phase === "failed" && typeof update.targetVersion === "string" && update.targetVersion !== "" && typeof actions.rollbackUpdate === "function";
+  const botControl = ownRow !== null ? ownControl : phase === "installed" || phase === "updated" || update.source === "app" ? null : canRetryPluginRollback ? [
+    (0, import_react81.createElement)("button", {
+      key: "retry-rollback",
+      ref: update.available ? void 0 : botBtnStable.ref,
+      type: "button",
+      className: update.available ? "bt-soft bt-soft-sm" : "bt-fb-primary",
+      style: update.available ? void 0 : botBtnStable.style,
+      onClick: () => {
+        if (!update.available) botBtnStable.capture();
+        void run2(actions.rollbackUpdate(update.targetVersion));
+      }
+    }, t("Try again")),
+    update.available ? (0, import_react81.createElement)("button", {
+      key: "forward-update",
+      ref: botBtnStable.ref,
+      type: "button",
+      className: "bt-fb-primary",
+      style: botBtnStable.style,
+      onClick: () => {
+        botBtnStable.capture();
+        void run2(actions.installUpdate());
+      }
+    }, t("Update")) : null
+  ] : isPluginRollback && phase === "failed" ? update.available ? (0, import_react81.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, onClick: () => {
+    botBtnStable.capture();
+    void run2(actions.installUpdate());
+  } }, t("Update")) : (0, import_react81.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
+    botBtnStable.capture();
+    check();
+  } }, checking ? t("Checking…") : t("Check for updates")) : update.available || phase === "installing" ? (0, import_react81.createElement)(
     "button",
     { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, disabled: phase === "installing", "aria-busy": phase === "installing" || void 0, onClick: () => {
       botBtnStable.capture();
       void run2(actions.installUpdate());
     } },
-    phase === "installing" ? t("Updating…") : phase === "failed" ? t("Try again") : t("Update")
+    phase === "installing" ? isPluginRollback ? t("Rolling back…") : t("Updating…") : phase === "failed" ? t("Try again") : t("Update")
   ) : (0, import_react81.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
     botBtnStable.capture();
     check();
   } }, checking ? t("Checking…") : t("Check for updates"));
+  const canRollbackDesktop = ownRow !== null && update.ownAppCanRollback !== false && update.ownApp?.canRollback !== false && typeof actions.listOwnAppVersions === "function" && typeof actions.rollbackOwnApp === "function";
+  const canRollbackPlugin = ownRow === null && update.rollbackSupported !== false && (update.source === "registry" || update.source === "git") && typeof actions.listUpdateVersions === "function" && typeof actions.rollbackUpdate === "function";
+  const showRollbackRow = canRollbackDesktop || canRollbackPlugin;
+  const rollbackBusy = ownRow !== null ? update.ownApp?.phase === "downloading" || update.ownApp?.phase === "checking" || installingOwn : phase === "installing" || checking;
   const dshControl = !dshNew || dshPhase === "installed" ? null : dsh.kind === "app" ? dsh.available ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openAppUpdates(dsh.verified)) }, t("Open updates")) : null : dsh.available || dshPhase !== "idle" ? (0, import_react81.createElement)(
     "button",
     { ref: dshBtnStable.ref, type: "button", className: "bt-fb-primary", style: dshBtnStable.style, disabled: dshPhase === "installing", "aria-busy": dshPhase === "installing" || void 0, onClick: () => {
@@ -92322,13 +92808,14 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react81.createElement)(
         Row4,
         { label: t("Automatic updates"), settingId: "auto-update" },
-        (0, import_react81.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
+        (0, import_react81.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
       ) : null,
       ownRow !== null && typeof update.ownApp?.channel === "string" && typeof actions.setOwnAppUpdateChannel === "function" ? (0, import_react81.createElement)(
         Row4,
         { label: t("Update channel"), settingId: "update-channel" },
         (0, import_react81.createElement)(SelectMenu, {
           "aria-label": t("Update channel"),
+          disabled: installingOwn,
           value: update.ownApp.channel === "alpha" ? "alpha" : "stable",
           options: [
             { value: "stable", label: t("Stable") },
@@ -92340,6 +92827,16 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
           }
         })
       ) : null,
+      showRollbackRow ? (0, import_react81.createElement)(
+        Row4,
+        { label: t("Roll back version"), settingId: "version-rollback" },
+        (0, import_react81.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: rollbackBusy,
+          onClick: () => setRollbackOpen(true)
+        }, t("Choose…"))
+      ) : null,
       dsh?.current ? (0, import_react81.createElement)(Row4, { label: "DeepSeek Harness", hint: dshHint(dsh, dshShown) }, dshControl) : null
     ),
     (0, import_react81.createElement)(
@@ -92349,7 +92846,17 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       repo ? (0, import_react81.createElement)(Row4, { label: t("Source code"), hint: repo.replace(/^https:\/\//, "") }, (0, import_react81.createElement)("a", linkProps(repo), (0, import_react81.createElement)(GitHubMark), t("Open"))) : null,
       typeof actions.openReleaseNotes === "function" ? (0, import_react81.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t("Open"))) : update.notesUrl ? (0, import_react81.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react81.createElement)("a", linkProps(update.notesUrl), t("Open"))) : null,
       inlineFeedback ? null : (0, import_react81.createElement)(Row4, { label: t("Report a problem") }, (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("feedback") }, t("Open")))
-    )
+    ),
+    showRollbackRow && rollbackShown ? (0, import_react81.createElement)(VersionRollbackDialog, {
+      key: "rollback-dialog",
+      open: rollbackOpen,
+      leaving: rollbackLeaving,
+      current: update.current ?? "",
+      isDesktop: canRollbackDesktop,
+      loadVersions: (opts) => canRollbackDesktop ? actions.listOwnAppVersions(opts) : actions.listUpdateVersions(opts),
+      onSelectVersion: (item) => canRollbackDesktop ? actions.rollbackOwnApp(item.version) : actions.rollbackUpdate(item.version),
+      onClose: () => setRollbackOpen(false)
+    }) : null
   ];
 }
 var ABOUT_CSS = `
@@ -92373,6 +92880,29 @@ var ABOUT_CSS = `
 .bt-about-link{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
 .bt-about-link svg{width:14px;height:14px}
 .bt-fb-primary:disabled{opacity:.6;cursor:default;filter:none}
+.bt-rb-dialog{width:min(460px,100%)}
+.bt-rb-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 16px 12px;border-bottom:1px solid var(--bt-line)}
+.bt-rb-current{font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
+.bt-rb-seg{flex:none}
+.bt-rb-list{max-height:360px;overflow-y:auto;padding:4px 8px 12px}
+.bt-rb-list[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+.bt-rb-list[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+.bt-rb-list[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+.bt-rb-row{display:flex;align-items:center;gap:12px;min-height:48px;padding:10px 8px;border-radius:8px;transition:background-color .12s ease}
+.bt-rb-row+.bt-rb-row{border-top:1px solid var(--bt-line);border-top-left-radius:0;border-top-right-radius:0}
+.bt-rb-row:hover{background:var(--bt-hover)}
+.bt-rb-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-rb-top{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.bt-rb-ver{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);font-variant-numeric:tabular-nums}
+.bt-rb-tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;background:var(--bt-hover);border:1px solid var(--bt-line);font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
+.bt-rb-date{font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-rb-summary{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-rb-actions{flex:none;display:flex;align-items:center;gap:6px}
+.bt-rb-notes{text-decoration:none}
+.bt-rb-notes svg{width:14px;height:14px}
+.bt-rb-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:140px;padding:20px 16px;text-align:center}
+.bt-rb-muted{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-rb-confirm-body{margin:12px 16px 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
 @media (prefers-reduced-motion:reduce){.bt-star:hover .bt-star-icon,.bt-star-count{animation:none}}
 `;
 
@@ -113897,6 +114427,7 @@ var SEARCH_ENTRIES = [
   { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },
   { id: "auto-update", label: "Automatic updates", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "auto-update", requiresOwnWindow: true, keywords: "auto update automatic download install background 自动更新 自动检查更新" },
   { id: "update-channel", label: "Update channel", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "update-channel", requiresOwnWindow: true, keywords: "update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版" },
+  { id: "version-rollback", label: "Roll back version", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "version-rollback", keywords: "rollback downgrade previous older version history revert 回退版本 降级 旧版本 历史版本 退回" },
   { id: "settings-guide", label: "Settings guide", group: "About DS Bot", page: "about", icon: "about", settingId: "settings-guide", keywords: "guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程" },
   { id: "release-notes", label: "Release notes", group: "About DS Bot", page: "about", icon: "about", settingId: "release-notes", keywords: "release notes changelog what is new version history 更新日志 变更记录 新版本" },
   { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", isPage: true, keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
