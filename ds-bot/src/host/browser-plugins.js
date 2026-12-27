@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { callMark } from './call-mark.js'
 import { checkLocalBrowserAvailable } from './browser/executable.js'
 import { mountBrowserPlugin } from './browser/mount.js'
 import { openBotBrowser } from './browser/session.js'
@@ -131,7 +132,9 @@ export function handoffHold(rt, botId, { sessionId, callId, rootCallId, ...hold 
   return own && callId !== undefined
     ? {
         ...hold,
+        id: randomUUID(),
         callId,
+        ...callMark(rt, sessionId, callId),
         ...(typeof rootCallId === 'string' && rootCallId !== '' && rootCallId !== callId ? { rootCallId } : {}),
         sessionId,
       }
@@ -337,6 +340,10 @@ export function install(rt) {
   // Bot Browser is registered first as the default built-in browser control plugin,
   // combining single-step ARIA ref tools with QuickJS-sandboxed `browser_exec` batching.
   const botBrowserDefs = botBrowserToolDefs
+  function checkBotBrowserAvailable() {
+    if (controlsAppPane || playwrightUrl) return { ok: true }
+    return checkLocalBrowserAvailable({ executablePath, headless })
+  }
   rt.plugins?.registerBuiltin?.({
     id: DEFAULT_BROWSER_PLUGIN_ID,
     name: BOT_BROWSER_META.name,
@@ -347,11 +354,10 @@ export function install(rt) {
     controlsPane: controlsAppPane,
     toolPrefixes: botBrowserDefs.map(t => t.name),
     locales: BOT_BROWSER_META.locales,
+    checkAvailable: checkBotBrowserAvailable,
     mount(host) {
-      if (!controlsAppPane && !playwrightUrl) {
-        const check = checkLocalBrowserAvailable({ executablePath, headless })
-        if (!check.ok) throw Object.assign(new Error(check.reason), { code: 'browser/unavailable' })
-      }
+      const check = checkBotBrowserAvailable()
+      if (!check.ok) throw Object.assign(new Error(check.reason), { code: 'browser/unavailable' })
       return mountToolsWithHost(host, { toolDefs: botBrowserDefs })
     },
   })
