@@ -3203,6 +3203,46 @@ function detectInlineInterpreterHostAccess(code, vars, { homeRoot, dshRoots = []
 // Parses shell command text into a flow of simple-command token arrays plus subshell
 // push/pop markers and trailing separators (`&&`, `||`, `|`, `;`, etc.) so callers can
 // track `cd` / `pushd` / `Set-Location` across chains and subshells accurately.
+const ANSI_C_HEX2_RE = /^[0-9a-fA-F]{1,2}/
+const ANSI_C_OCT3_RE = /^[0-7]{1,3}/
+const ANSI_C_HEX4_RE = /^[0-9a-fA-F]{1,4}/
+const ANSI_C_HEX8_RE = /^[0-9a-fA-F]{1,8}/
+
+function decodeAnsiCEscape(text, slashIdx) {
+  const nextCh = text[slashIdx + 1]
+  if (nextCh === 'a') return { decoded: '\x07', consumed: 2 }
+  if (nextCh === 'b') return { decoded: '\b', consumed: 2 }
+  if (nextCh === 'e' || nextCh === 'E') return { decoded: '\x1b', consumed: 2 }
+  if (nextCh === 'f') return { decoded: '\f', consumed: 2 }
+  if (nextCh === 'n') return { decoded: '\n', consumed: 2 }
+  if (nextCh === 'r') return { decoded: '\r', consumed: 2 }
+  if (nextCh === 't') return { decoded: '\t', consumed: 2 }
+  if (nextCh === 'v') return { decoded: '\v', consumed: 2 }
+  if (nextCh === 'x') {
+    const m = ANSI_C_HEX2_RE.exec(text.slice(slashIdx + 2, slashIdx + 4))
+    if (m) return { decoded: String.fromCharCode(parseInt(m[0], 16)), consumed: 2 + m[0].length }
+    return { decoded: '\\x', consumed: 2 }
+  }
+  if (nextCh >= '0' && nextCh <= '7') {
+    const m = ANSI_C_OCT3_RE.exec(text.slice(slashIdx + 1, slashIdx + 4))
+    return { decoded: String.fromCharCode(parseInt(m[0], 8) & 0xff), consumed: 1 + m[0].length }
+  }
+  if (nextCh === 'u' || nextCh === 'U') {
+    const isLong = nextCh === 'U'
+    const re = isLong ? ANSI_C_HEX8_RE : ANSI_C_HEX4_RE
+    const m = re.exec(text.slice(slashIdx + 2, slashIdx + (isLong ? 10 : 6)))
+    if (m) {
+      const cp = parseInt(m[0], 16)
+      if (cp <= 0x10ffff) return { decoded: String.fromCodePoint(cp), consumed: 2 + m[0].length }
+    }
+    return { decoded: `\\${nextCh}`, consumed: 2 }
+  }
+  if (nextCh === "'" || nextCh === '"' || nextCh === '\\' || nextCh === '?') {
+    return { decoded: nextCh, consumed: 2 }
+  }
+  return { decoded: `\\${nextCh}`, consumed: 2 }
+}
+
 function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpansion } = {}) {
   const events = []
   let current = []
@@ -3511,15 +3551,13 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       if (ch === "'") {
         quote = null
       } else if (ch === '\\' && i + 1 < text.length) {
-        const nextCh = text[i + 1]
+        const { decoded, consumed } = decodeAnsiCEscape(text, i)
         startToken(i)
-        const decoded = nextCh === 'n' ? '\n'
-          : nextCh === 'r' ? '\r'
-            : nextCh === 't' ? '\t'
-              : nextCh
-        markBraceLiteral(decoded)
-        buf += decoded
-        i += 1
+        for (const c of decoded) {
+          markBraceLiteral(c)
+          buf += c
+        }
+        i += consumed - 1
       } else {
         startToken(i)
         markBraceLiteral(ch)
@@ -5267,7 +5305,6 @@ function isForLoopHeader(event, rawTokens, { braceExpansion = false } = {}) {
   if (rawTokens[2].quoted || rawTokens[2].value.toLowerCase() !== 'in') return false
   return rawTokens.length >= 4
     || (braceExpansion && Array.isArray(event?.braceWords) && event.braceWords.length > 0)
-    || isCommandSubstSep(event?.nextSep)
 }
 
 function expandBraceCommandVerbs(tokens, event, { braceExpansion = false } = {}) {
@@ -5376,7 +5413,11 @@ function collectForHeaderWords(event, rawTokens, bases, vars, activeVars, { brac
       }
     }
   }
-  if (isCommandSubstSep(event?.nextSep)) {
+  const hasHeaderBraces = braceExpansion && (
+    (Array.isArray(event?.braceWords) && event.braceWords.length > 0)
+    || rawTokens.slice(3).some(t => !t.redir && t.braceSpans !== undefined)
+  )
+  if (hasHeaderBraces && isCommandSubstSep(event?.nextSep)) {
     expandedWords.push(SHELL_VAR_INDETERMINATE)
   }
   return expandedWords

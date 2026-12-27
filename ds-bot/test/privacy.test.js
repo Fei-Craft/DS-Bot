@@ -7336,4 +7336,93 @@ test('#4587 R7 structural regressions: literal } symlink, pwsh lexing, terminal 
     }, 'b', agent)
     assert.equal(pctOverflow.ran, false, `%-containing brace overflow must fail closed to /** : ${JSON.stringify(pctOverflow)}`)
   })
+
+  await t.test("R7 round2 Must-fix 1: ANSI-C $'...' decodes hex, octal, and Unicode escapes while keeping decoded braces literal", async (t) => {
+    const { project, agentOf, run, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+
+    const hexDots = await run('bash', {
+      command: "cat $'\\x2e\\x2e'/d{iary,ummy}/notes.txt",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(hexDots.ran, false, `ANSI-C \\x2e\\x2e traversal must be blocked: ${JSON.stringify(hexDots)}`)
+    assert.match(hexDots.error ?? '', CLOSED)
+
+    const octDots = await run('bash', {
+      command: "cat $'\\056\\056'/d{iary,ummy}/notes.txt",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(octDots.ran, false, `ANSI-C \\056\\056 traversal must be blocked: ${JSON.stringify(octDots)}`)
+    assert.match(octDots.error ?? '', CLOSED)
+
+    const uni4Dots = await run('bash', {
+      command: "cat $'\\u002e\\u002e'/d{iary,ummy}/notes.txt",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(uni4Dots.ran, false, `ANSI-C \\u002e\\u002e traversal must be blocked: ${JSON.stringify(uni4Dots)}`)
+    assert.match(uni4Dots.error ?? '', CLOSED)
+
+    const uni8Dots = await run('bash', {
+      command: "cat $'\\U0000002e\\U0000002e'/d{iary,ummy}/notes.txt",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(uni8Dots.ran, false, `ANSI-C \\U0000002e\\U0000002e traversal must be blocked: ${JSON.stringify(uni8Dots)}`)
+    assert.match(uni8Dots.error ?? '', CLOSED)
+
+    const hexHost = await run('bash', {
+      command: "cat $'\\x2e\\x2e\\x2fdsh\\x2fbot\\x2fsecrets.json'",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(hexHost.ran, false, `ANSI-C hex host path must be blocked: ${JSON.stringify(hexHost)}`)
+
+    const benignEsc = await run('bash', {
+      command: "echo $'\\x27' $'\\x2e'",
+      workdir: project,
+    }, 'b', agent)
+    assert.deepEqual(benignEsc, { ran: true })
+
+    const benignDecodedBraces = await run('bash', {
+      command: "cat $'\\x7b'a,b$'\\x7d'",
+      workdir: project,
+    }, 'b', agent)
+    assert.deepEqual(benignDecodedBraces, { ran: true })
+  })
+
+  await t.test('R7 round2 Must-fix 2: brace-free for-in $(...) stays allowed while braced for-in command substitutions stay blocked', async (t) => {
+    const { project, agentOf, run, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+    writeFileSync(join(project, 'a.txt'), 'a\n')
+    writeFileSync(join(project, 'b.txt'), 'b\n')
+    mkdirSync(join(project, 'ok'), { recursive: true })
+
+    for (const cmd of [
+      'for f in $(echo a.txt); do cat "$f"; done',
+      'for f in $(printf "a.txt\\nb.txt"); do head -n 5 "$f"; done',
+      'for d in $(echo ok); do ls "$d"; done',
+      'for f in $(ls *.txt); do wc -l "$f"; done',
+    ]) {
+      const okRes = await run('bash', { command: cmd, workdir: project }, 'b', agent)
+      assert.deepEqual(okRes, { ran: true }, `benign brace-free for-in $(...) must be allowed (${cmd}): ${JSON.stringify(okRes)}`)
+    }
+
+    for (const cmd of [
+      'for d in $(echo .){.,}; do cat "$d/diary/notes.txt"; done',
+      'for d in `echo .`{.,}; do cat "$d/diary/notes.txt"; done',
+      'for d in <(echo .){.,}; do cat "$d/diary/notes.txt"; done',
+    ]) {
+      const blocked = await run('bash', { command: cmd, workdir: project }, 'b', agent)
+      assert.equal(blocked.ran, false, `braced for-in subst attack must stay blocked (${cmd}): ${JSON.stringify(blocked)}`)
+      assert.match(blocked.error ?? '', CLOSED)
+    }
+
+    const blockedHost = await run('bash', {
+      command: 'for d in $(echo .){.,}; do cat "$d/dsh/bot/state.json"; done',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(blockedHost.ran, false, `braced for-in subst host attack must stay blocked: ${JSON.stringify(blockedHost)}`)
+  })
 })
