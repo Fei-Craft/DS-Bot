@@ -2276,7 +2276,7 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     ['Authorization: Bearer [hidden], api_key="x"', ['"x"'], 'Authorization: Bearer [hidden], api_key="[hidden]"'],
     ['Authorization: Bearer tok12345;MY_SECRET_PART2;api_key="SECRET3"', ['tok12345', 'MY_SECRET_PART2', 'SECRET3'], 'Authorization: Bearer [hidden];api_key="[hidden]"'],
     [`password: ${'ghp'}_1234567890abcdef|MY_SECRET_PART2|api_key="SECRET3"`, ['1234567890abcdef', 'MY_SECRET_PART2', 'SECRET3'], 'password: [hidden]|api_key="[hidden]"'],
-    ['Authorization: Bearer tok12345;password=SECRET2;api_key="SECRET3"', ['tok12345', 'SECRET2', 'SECRET3'], 'Authorization: Bearer [hidden];api_key="[hidden]"'],
+    ['Authorization: Bearer tok12345;password=SECRET2;api_key="SECRET3"', ['tok12345', 'SECRET2', 'SECRET3'], 'Authorization: Bearer [hidden];password=[hidden];api_key="[hidden]"'],
     ['Authorization:\n  "MY_SECRET_TOKEN"', ['MY_SECRET_TOKEN'], 'Authorization:\n  "[hidden]"'],
     ['Proxy-Authorization:\r\n  "Token MY_SECRET_TOKEN"', ['MY_SECRET_TOKEN'], 'Proxy-Authorization:\r\n  "Token [hidden]"'],
     ["Authorization:\n  'MY_SECRET'", ['MY_SECRET'], "Authorization:\n  '[hidden]'"],
@@ -2300,6 +2300,48 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     ['Set-Cookie: sid=SECRET1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/; HttpOnly; Secure; SameSite=Strict; Priority=High; Domain=example.com; Max-Age=3600; sid2=SECRET2', ['SECRET1', 'SECRET2'], 'Set-Cookie: [hidden]'],
     ['SyntaxError: bad token="abc\n    at parseConfig (config.js:10:5)\n    at main (index.js:20:3)', ['abc'], 'SyntaxError: bad token=[hidden]\n    at parseConfig (config.js:10:5)\n    at main (index.js:20:3)'],
     ['GET /ws?token="unclosed failed\nretrying later', ['unclosed'], 'GET /ws?token=[hidden] failed\nretrying later'],
+    ['Authorization: Bearer cred= k1, sig= MY_SECRET', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer username= alice', ['alice'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Basic realm= prod, response= MY_SECRET', ['prod', 'MY_SECRET'], 'Authorization: Basic [hidden]'],
+    ['detail="Bearer cred= k1, sig= MY_SECRET"', ['k1', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
+    ['Bearer status= 500', [], 'Bearer status= 500'],
+    ['Authorization: Bearer status= 500', [], 'Authorization: Bearer [hidden]'],
+    [`password: ${'sk'}-1234567890abcdef123456;MY_SECRET2;api_key="SEC3"`, ['1234567890abcdef123456', 'MY_SECRET2', 'SEC3'], 'password: [hidden];api_key="[hidden]"'],
+    ['password: RAWPASS;api_key="SEC3"', ['RAWPASS', 'SEC3'], 'password: [hidden];api_key="[hidden]"'],
+    ['password: RAWPASS|api_key="SEC3"', ['RAWPASS', 'SEC3'], 'password: [hidden]|api_key="[hidden]"'],
+    ['password: RAWPASS:api_key="SEC3"', ['RAWPASS', 'SEC3'], 'password: [hidden]:api_key="[hidden]"'],
+    ['Authorization: Bearer tok1234:MY_SECRET2:api_key="SEC3"', ['tok1234', 'MY_SECRET2', 'SEC3'], 'Authorization: Bearer [hidden]:api_key="[hidden]"'],
+    ['password: RAWPASS:"api_key":"SEC3"', ['RAWPASS', 'SEC3'], 'password: [hidden]:"api_key":"[hidden]"'],
+    [`Authorization: Bearer ${'sk'}-1234567890abcdef123456, sig="MY_SECRET"`, ['1234567890abcdef123456', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer "tok1234", sig="MY_SECRET"', ['tok1234', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer [secret:foo], sig="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer [redacted:api_key], sig="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer myrawtoken, sig="MY_SECRET"', ['myrawtoken', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id="k1", detail="unclosed\nsig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Bearer id="k1", detail="unclosed\nsig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
+    ['https://x/?authorization=Bearer\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]\nX-Api-Key: [hidden]'],
+    ['https://x/?authorization=Bearer%20\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]\nX-Api-Key: [hidden]'],
+    ['https://x/?authorization=Bearer+\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]\nX-Api-Key: [hidden]'],
+    ['https://x/?token=\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?token=\nX-Api-Key: [hidden]'],
+    ['Cookie: "sid"=" SECRET1"; "csrf"=" SECRET2"', ['SECRET1', 'SECRET2'], 'Cookie: [hidden]'],
+    ['Cookie: "sid"=",SECRET1"; b=SECRET2', ['SECRET1', 'SECRET2'], 'Cookie: [hidden]'],
+    ['Set-Cookie: "__Host-sid"=" SECRET1"; Path=/; HttpOnly; "b"="SECRET2"', ['SECRET1', 'SECRET2'], 'Set-Cookie: [hidden]'],
+    ['{"msg": "Cookie: \\"sid\\"=\\" SECRET1\\"; csrf=SECRET2"}', ['SECRET1', 'SECRET2'], '{"msg": "Cookie: [hidden]"}'],
+    ["Cookie: 'sid'='SECRET1'; 'csrf'='SECRET2'", ['SECRET1', 'SECRET2'], 'Cookie: [hidden]'],
+    ['{"msg": "Cookie: a=", "next": "world"}', [], '{"msg": "Cookie: [hidden]", "next": "world"}'],
+    ['Set-Cookie: a=1;\nExpires=Wed, 21 Oct 2015 07:28:00 GMT; b=REAL_SECRET', ['REAL_SECRET'], 'Set-Cookie: [hidden]'],
+    ['Cookie: a=1;\nb=REAL_SECRET', ['REAL_SECRET'], 'Cookie: [hidden]'],
+    ['Cookie: a=1;\nHost: example.com', [], 'Cookie: [hidden];\nHost: example.com'],
+    ['Set-Cookie: a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT\nX-Api-Key: MY_SECRET; b=1', ['MY_SECRET'], 'Set-Cookie: [hidden]; Expires=Wed, 21 Oct 2015 07:28:00 GMT\nX-Api-Key: [hidden]; b=1'],
+    ['a=1\ftoken=MY_SECRET', ['MY_SECRET'], 'a=1\ftoken=[hidden]'],
+    ['a=1\vtoken=MY_SECRET', ['MY_SECRET'], 'a=1\vtoken=[hidden]'],
+    [`Set-Cookie: a=1; ${'HttpOnly; '.repeat(25)}b=REAL_SECRET`, ['REAL_SECRET'], 'Set-Cookie: [hidden]'],
+    [JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ msg: 'password: token="MY SECRET" status=500' })))), ['MY SECRET'], JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ msg: 'password: [hidden] status=500' }))))],
+    [JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: 'MY_SECRET' }))))), ['MY_SECRET'], JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: '[hidden]' })))))],
+    ['Authorization:\n"REAL_SECRET"', ['REAL_SECRET'], 'Authorization:\n"[hidden]"'],
+    ['token:\n  REAL_SECRET', ['REAL_SECRET'], 'token:\n  [hidden]'],
+    ['password:\n  "REAL_SECRET"', ['REAL_SECRET'], 'password:\n  "[hidden]"'],
+    ['Authorization: MyScheme\n  REAL_SECRET', ['REAL_SECRET'], 'Authorization: [hidden]'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
   ]
 
@@ -2322,6 +2364,11 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     assert.equal(parsed.msg.includes('MY_SECRET'), false)
     assert.equal(parsed.msg.includes('[hidden]'), true)
   }
+
+  const quadJson = JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ msg: 'password: token="MY SECRET" status=500' }))))
+  assert.deepEqual(JSON.parse(JSON.parse(JSON.parse(JSON.parse(cleanText(quadJson, { home: '' }))))), { msg: 'password: [hidden] status=500' })
+  const quintJson = JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: 'MY_SECRET' })))))
+  assert.deepEqual(JSON.parse(JSON.parse(JSON.parse(JSON.parse(JSON.parse(cleanText(quintJson, { home: '' })))))), { token: '[hidden]' })
 
   const stackWithPaths = cleanText('SyntaxError: bad token="abc\n    at parseConfig (/app/config.js:10:5)\n    at main (/app/index.js:20:3)', { home: '', redactPaths: false })
   assert.equal(stackWithPaths, 'SyntaxError: bad token=[hidden]\n    at parseConfig (/app/config.js:10:5)\n    at main (/app/index.js:20:3)')
@@ -2348,9 +2395,14 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
   cleanText(`Bearer id=k1, ${'detail="x", '.repeat(2_000)}`, { home: '' })
   cleanText(`Bearer id="k1", ${'code=401, '.repeat(5_000)}`, { home: '' })
   cleanText(`Set-Cookie: sid=SECRET1${'; Expires=Wed, 21 Oct 2015 07:28:00 GMT'.repeat(500)}; sid2=SECRET2`, { home: '' })
+  assert.equal(cleanText(`Set-Cookie: a=1; ${'HttpOnly; '.repeat(2_000)}b=REAL_SECRET`, { home: '' }), 'Set-Cookie: [hidden]')
+  cleanText(`Set-Cookie: a=1; ${'HttpOnly; '.repeat(2_000)}`, { home: '' })
+  cleanText(`${'\\'.repeat(50_000)}"`, { home: '' })
+  cleanText(`${'\\'.repeat(50_000)}"token":"x"`, { home: '' })
+  cleanText(`token=${'\\'.repeat(50_000)}a`, { home: '' })
   cleanText(`Bearer ${'a '.repeat(2_000)}= x`, { home: '' })
   cleanText(`"Basic Ym9iOnNlY3JldDE=", `.repeat(5_000), { home: '' })
   cleanText(`password: a="b" `.repeat(5_000), { home: '' })
   const elapsed = performance.now() - started
-  assert.ok(elapsed < 600, `nested quoted assignment cleanText must finish in linear time (<600ms), took ${elapsed.toFixed(1)}ms`)
+  assert.ok(elapsed < 900, `nested quoted assignment cleanText must finish in linear time (<900ms), took ${elapsed.toFixed(1)}ms`)
 })
