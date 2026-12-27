@@ -905,7 +905,10 @@ export function createUpdateController({
 }) {
   const mergeUpdate = (value) => {
     if (!value || typeof value !== 'object') return
-    update.set(previous => ({ ...previous, ...value, app: previous.app, ownApp: previous.ownApp }))
+    update.set((previous) => {
+      const { action: _action, targetVersion: _targetVersion, ...rest } = previous
+      return { ...rest, ...value, app: previous.app, ownApp: previous.ownApp }
+    })
   }
   let wakeUpdate = () => {}
   let scheduleUpdate = () => {}
@@ -945,7 +948,11 @@ export function createUpdateController({
     let unsubscribeOwn = null
     const ownAppUpdates = getOwnAppUpdates()
     if (ownAppUpdates?.state && ownAppUpdates.subscribe) {
-      const takeOwn = (ownApp) => { if (!stopped && ownApp) update.set(previous => ({ ...previous, ownApp })) }
+      const hasRollback = typeof ownAppUpdates.listVersions === 'function' && typeof ownAppUpdates.rollback === 'function'
+      const takeOwn = (ownApp) => {
+        if (stopped || !ownApp) return
+        update.set(previous => ({ ...previous, ownApp, ownAppCanRollback: hasRollback }))
+      }
       void Promise.resolve(ownAppUpdates.state()).then(takeOwn, () => {})
       unsubscribeOwn = ownAppUpdates.subscribe(takeOwn)
     }
@@ -977,6 +984,13 @@ export function createUpdateController({
       mergeUpdate(value)
       wakeUpdate()
     },
+    listUpdateVersions: async (options) => await call('update-versions', { fresh: options?.fresh === true }),
+    rollbackUpdate: async (version) => {
+      const value = await call('update-rollback', { version })
+      mergeUpdate(value)
+      wakeUpdate()
+      return value
+    },
     installDshUpdate: async () => {
       const dsh = await call('dsh-update-install')
       update.set(previous => ({ ...previous, dsh }))
@@ -990,11 +1004,16 @@ export function createUpdateController({
       if (sameVersion(app?.version, verified)) await appUpdates.open?.()
     },
     checkOwnApp: async () => { await getOwnAppUpdates()?.check?.() },
-    installOwnApp: async () => { await getOwnAppUpdates()?.install?.() },
+    installOwnApp: async () => await getOwnAppUpdates()?.install?.(),
     openOwnApp: async () => { await getOwnAppUpdates()?.open?.() },
     downloadOwnApp: async () => { await getOwnAppUpdates()?.download?.() },
     setOwnAppAutoUpdate: async (enabled) => { await getOwnAppUpdates()?.setAutoUpdate?.(enabled === true) },
     setOwnAppUpdateChannel: async (channel) => { await getOwnAppUpdates()?.setChannel?.(channel) },
+    listOwnAppVersions: async (options) => (
+      await getOwnAppUpdates()?.listVersions?.({ fresh: options?.fresh === true })
+    ) ?? { supported: false, canInstall: false, versions: [] },
+    rollbackOwnApp: async (version) => await getOwnAppUpdates()?.rollback?.(version),
+    cancelOwnAppRollback: async () => await getOwnAppUpdates()?.cancelRollback?.(),
   }
 
   return { actions, start }
@@ -1726,6 +1745,7 @@ export function assembleTeamActions({
     voiceSetup: providerId => host.voiceSetup?.(providerId) ?? null,
     closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
     turnFacts: sessionId => host.turnFacts?.(sessionId),
+    refreshCards: () => after(Promise.resolve()),
     watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {}),
     watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {}),
 
