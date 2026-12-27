@@ -36,6 +36,7 @@ const PLUGIN_ACTION_ALLOWLIST = {
 }
 
 const DSH_SLOT_HOOK_REASONS = {
+  useChatNodeOf: 'Injected by the tool-call keyedHooks on DSH’s own page (ToolCell); DS Bot’s own chats give each call its id in session-transcript.js.',
   useConnectionState: 'Injected by DSH’s SettingsShell slot runtime, not by the team face.',
   useContextMenu: 'Injected by DSH’s context-menu plugin via slots.provideRoot in plugin mode (AssistantCell).',
   useConversation: 'Injected by DSH’s conversation slot runtime (DraftKeeper only mounts in plugin mode).',
