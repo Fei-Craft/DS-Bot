@@ -2,12 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   assembleTeamActions,
+  batchSources,
   clearFailedSends,
   createBrowserController,
   createDraftFiles,
   createFeedController,
   createNavigationActions,
   createSessionStore,
+  createSource,
   createStoreActions,
   createTeamPull,
   createTeamStore,
@@ -27,6 +29,7 @@ import {
 import { sectionFoldWrites } from '../src/client/team-actions.js'
 import { readRescuedForChat } from '../src/client/question-draft.js'
 import { legacyKeys, STORAGE } from '../src/client/storage.js'
+import { selectTrayBots } from '../src/client/tray-status.js'
 
 function makeStorage(initial = {}) {
   const map = new Map(Object.entries(initial))
@@ -1187,4 +1190,820 @@ test('team-core send resolves on host confirmation without waiting on a slow bac
   failSend = true
   await assert.rejects(() => actions.send('bot-a', 'hello'), /offline/)
   assert.equal(pullCalls, 1)
+})
+
+test('followWork clears retired Bot/Room part running and tool indicators without clearing active task sessions', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const liveTools = new Map()
+  const sessionStore = createSessionStore({
+    store,
+    workPhrase: doing => doing.tool ?? '',
+    onNoteLive: (sid, kind, value) => {
+      if (kind !== 'tool') return
+      if (value === null) liveTools.delete(sid)
+      else liveTools.set(sid, value)
+    },
+  })
+  const stopRoster = store.roster.subscribe(sessionStore.followWork)
+  const stopWork = store.work.subscribe(sessionStore.followWork)
+  try {
+    // Seed a pre-existing stale running flag on an archived part and an active task session.
+    sessionStore.setStatus('b1-p0', { running: true })
+    sessionStore.setStatus('b1-task-1', { running: true })
+
+    store.roster.set(indexRoster({
+      bots: [{
+        id: 'b1',
+        name: 'Bot',
+        sessionId: 'b1-p1',
+        parts: ['b1', 'b1-p0'],
+        tasks: [{ id: 't1', sessionId: 'b1-task-1' }],
+      }],
+      rooms: [{ id: 'r1', name: 'Room', sessionId: 'r1-p1', ownParts: ['r1'] }],
+    }))
+    store.work.set({
+      bots: { b1: { since: 1000, tool: 'bash' } },
+      rooms: { r1: [{ botId: 'b1', tool: 'bash' }] },
+      activeRooms: ['r1'],
+      approvals: [],
+      turns: {},
+      agents: {},
+    })
+
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p0')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-task-1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('r1-p1')?.running, true)
+    assert.ok(liveTools.has('b1-p1'))
+
+    // Mid-turn part switch on both the Bot (skipping an intermediate part) and the Room.
+    store.roster.set(indexRoster({
+      bots: [{
+        id: 'b1',
+        name: 'Bot',
+        sessionId: 'b1-p3',
+        parts: ['b1', 'b1-p0', 'b1-p1', 'b1-p2'],
+        tasks: [{ id: 't1', sessionId: 'b1-task-1' }],
+      }],
+      rooms: [{ id: 'r1', name: 'Room', sessionId: 'r1-p2', ownParts: ['r1', 'r1-p1'] }],
+    }))
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p3')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-task-1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('r1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('r1-p2')?.running, true)
+    assert.equal(liveTools.has('b1-p1'), false)
+    assert.ok(liveTools.has('b1-p3'))
+
+    // Turn finishes: foreground returns to idle, tray does not stick on working once task also stops.
+    sessionStore.setStatus('b1-task-1', { running: false })
+    store.work.set({ bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p3')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('r1-p2')?.running, false)
+    assert.equal(liveTools.size, 0)
+    assert.equal(
+      selectTrayBots({ roster: store.roster.getSnapshot(), statuses: sessionStore.status.getSnapshot() }).find(row => row.id === 'b1')?.state,
+      'idle',
+    )
+
+    // Removing a running Bot clears its live running and tool indicator cleanly.
+    store.work.set({ bots: { b1: { since: 2000, tool: 'read' } }, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p3')?.running, true)
+    assert.ok(liveTools.has('b1-p3'))
+    const emptyRoster = indexRoster({ bots: [], rooms: [] })
+    store.roster.set(emptyRoster)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p3')?.running, false)
+    assert.equal(liveTools.has('b1-p3'), false)
+    sessionStore.pruneSessions(emptyRoster)
+    assert.equal(sessionStore.status.getSnapshot().has('b1-p3'), false)
+  } finally {
+    stopRoster()
+    stopWork()
+  }
+})
+
+test('followWork preserves running status when a live foreground session moves into bot.tasks and clears it when the task finishes', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const liveTools = new Map()
+  const sessionStore = createSessionStore({
+    store,
+    workPhrase: doing => doing.tool ?? '',
+    onNoteLive: (sid, kind, value) => {
+      if (kind !== 'tool') return
+      if (value === null) liveTools.delete(sid)
+      else liveTools.set(sid, value)
+    },
+  })
+  const stopRoster = store.roster.subscribe(sessionStore.followWork)
+  const stopWork = store.work.subscribe(sessionStore.followWork)
+  const trayState = botId => selectTrayBots({
+    roster: store.roster.getSnapshot(),
+    statuses: sessionStore.status.getSnapshot(),
+  }).find(row => row.id === botId)?.state
+
+  try {
+    // 1. Foreground turns run on b1-p1, b2-p1, and b3-p1 so followWork records all three in liveRunning.
+    store.roster.set(indexRoster({
+      bots: [
+        { id: 'b1', name: 'Bot 1', sessionId: 'b1-p1', parts: ['b1', 'b1-p1'] },
+        { id: 'b2', name: 'Bot 2', sessionId: 'b2-p1', parts: ['b2'] },
+        { id: 'b3', name: 'Bot 3', sessionId: 'b3-p1', parts: ['b3'] },
+      ],
+      rooms: [],
+    }))
+    store.work.set({
+      bots: {
+        b1: { since: 1000, tool: 'bash' },
+        b2: { since: 1001, tool: 'read' },
+        b3: { since: 1002 },
+      },
+      rooms: {},
+      activeRooms: [],
+      approvals: [],
+      turns: {},
+      agents: {},
+    })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b3-p1')?.running, true)
+    assert.ok(liveTools.has('b1-p1'))
+    assert.ok(liveTools.has('b2-p1'))
+
+    // 2. All three busy foreground sessions move into bot.tasks while each Bot switches to a fresh idle part.
+    store.roster.set(indexRoster({
+      bots: [
+        { id: 'b1', name: 'Bot 1', sessionId: 'b1-p2', parts: ['b1', 'b1-p1'], tasks: [{ id: 't1', sessionId: 'b1-p1', status: 'running' }] },
+        { id: 'b2', name: 'Bot 2', sessionId: 'b2-p2', parts: ['b2'], tasks: [{ id: 't2', sessionId: 'b2-p1' }] },
+        { id: 'b3', name: 'Bot 3', sessionId: 'b3-p2', parts: ['b3'], tasks: [{ id: 't3', sessionId: 'b3-p1' }] },
+      ],
+      rooms: [],
+    }))
+    store.work.set({ bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p2')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b3-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b3-p2')?.running, false)
+    // Stale foreground tool indicators clear once work.bots stops driving those sessions.
+    assert.equal(liveTools.size, 0)
+    assert.equal(trayState('b1'), 'working')
+    assert.equal(trayState('b2'), 'working')
+    assert.equal(trayState('b3'), 'working')
+
+    // 3. Running and finishing a subsequent foreground turn on b1-p2 does not disturb background task b1-p1.
+    store.work.set({ bots: { b1: { since: 2000, tool: 'grep' } }, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.ok(liveTools.has('b1-p2'))
+    store.work.set({ bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(liveTools.size, 0)
+    assert.equal(trayState('b1'), 'working')
+
+    // 4. Tasks finish via three paths:
+    //    - b1's task transitions to terminal status while staying listed in bot.tasks
+    //    - b2's task disappears from bot.tasks (without being in bot.parts)
+    //    - b3's task clears via explicit status update while staying listed without a status field
+    sessionStore.setStatus('b3-p1', { running: false })
+    store.roster.set(indexRoster({
+      bots: [
+        { id: 'b1', name: 'Bot 1', sessionId: 'b1-p2', parts: ['b1', 'b1-p1'], tasks: [{ id: 't1', sessionId: 'b1-p1', status: 'completed' }] },
+        { id: 'b2', name: 'Bot 2', sessionId: 'b2-p2', parts: ['b2'], tasks: [] },
+        { id: 'b3', name: 'Bot 3', sessionId: 'b3-p2', parts: ['b3'], tasks: [{ id: 't3', sessionId: 'b3-p1' }] },
+      ],
+      rooms: [],
+    }))
+
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b3-p1')?.running, false)
+    assert.equal(trayState('b1'), 'idle')
+    assert.equal(trayState('b2'), 'idle')
+    assert.equal(trayState('b3'), 'idle')
+  } finally {
+    stopRoster()
+    stopWork()
+  }
+})
+
+test('createTeamPull commits roster and work atomically so foreground-to-task handoff keeps running without transient flashes', async () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  const liveTools = new Map()
+  const liveToolLog = []
+  const sessionStore = createSessionStore({
+    store,
+    workPhrase: doing => doing.tool ?? '',
+    onNoteLive: (sid, kind, value) => {
+      if (kind !== 'tool') return
+      liveToolLog.push([sid, value])
+      if (value === null) liveTools.delete(sid)
+      else liveTools.set(sid, value)
+    },
+  })
+  const stopRoster = store.roster.subscribe(sessionStore.followWork)
+  const stopWork = store.work.subscribe(sessionStore.followWork)
+
+  // Observe every intermediate status change so we prove neither premature clears nor
+  // transient `running: true` flashes on idle new foreground parts ever happen.
+  const b1p1RunningHistory = []
+  const b1p2RunningHistory = []
+  const stopStatusWatch = sessionStore.status.subscribe(() => {
+    const snap = sessionStore.status.getSnapshot()
+    if (snap.has('b1-p1')) b1p1RunningHistory.push(snap.get('b1-p1')?.running)
+    if (snap.has('b1-p2')) b1p2RunningHistory.push(snap.get('b1-p2')?.running)
+  })
+
+  const trayState = botId => selectTrayBots({
+    roster: store.roster.getSnapshot(),
+    statuses: sessionStore.status.getSnapshot(),
+  }).find(row => row.id === botId)?.state
+
+  const responses = [
+    // Pull 1: foreground turns running on b1-p1 and b2-p1 (tracked in liveRunning).
+    {
+      revision: 1,
+      modelsKey: 'm1',
+      liveKey: 'lk-1',
+      bots: [
+        { id: 'b1', name: 'Bot 1', sessionId: 'b1-p1', parts: ['b1'] },
+        { id: 'b2', name: 'Bot 2', sessionId: 'b2-p1', parts: ['b2'] },
+      ],
+      rooms: [],
+      agents: [],
+      work: {
+        bots: {
+          b1: { since: 1000, tool: 'bash' },
+          b2: { since: 1001, tool: 'read' },
+        },
+        rooms: {},
+        activeRooms: [],
+        approvals: [],
+        turns: {},
+        agents: {},
+      },
+    },
+    // Pull 2: foreground sessions b1-p1 and b2-p1 move into bot.tasks while each Bot
+    // switches to a fresh idle foreground part (host workView omits taskOwners).
+    {
+      revision: 2,
+      modelsKey: 'm1',
+      liveKey: 'lk-2',
+      bots: [
+        {
+          id: 'b1',
+          name: 'Bot 1',
+          sessionId: 'b1-p2',
+          parts: ['b1', 'b1-p1'],
+          tasks: [{ id: 't1', sessionId: 'b1-p1', status: 'running' }],
+        },
+        {
+          id: 'b2',
+          name: 'Bot 2',
+          sessionId: 'b2-p2',
+          parts: ['b2', 'b2-p1'],
+          tasks: [{ id: 't2', sessionId: 'b2-p1' }],
+        },
+      ],
+      rooms: [],
+      agents: [],
+      work: { bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} },
+    },
+    // Pull 3 (work-only, unchanged revision): a new foreground turn starts on b1-p2.
+    {
+      revision: 2,
+      unchanged: true,
+      modelsKey: 'm1',
+      liveKey: 'lk-3',
+      work: {
+        bots: { b1: { since: 2000, tool: 'grep' } },
+        rooms: {},
+        activeRooms: [],
+        approvals: [],
+        turns: {},
+        agents: {},
+      },
+    },
+    // Pull 4 (work-only, unchanged revision): foreground turn on b1-p2 finishes while task b1-p1 stays active.
+    {
+      revision: 2,
+      unchanged: true,
+      modelsKey: 'm1',
+      liveKey: 'lk-4',
+      work: { bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} },
+    },
+    // Pull 5: active task t1 rotates via pushThreadPart (b1-p1 -> b1-t1-p2, b1-p1 archived in task.parts),
+    // and b2's task t2 finishes with terminal status.
+    {
+      revision: 3,
+      modelsKey: 'm1',
+      liveKey: 'lk-5',
+      bots: [
+        {
+          id: 'b1',
+          name: 'Bot 1',
+          sessionId: 'b1-p2',
+          parts: ['b1', 'b1-p1'],
+          tasks: [{ id: 't1', sessionId: 'b1-t1-p2', status: 'running', parts: ['b1-p1'] }],
+        },
+        {
+          id: 'b2',
+          name: 'Bot 2',
+          sessionId: 'b2-p2',
+          parts: ['b2', 'b2-p1'],
+          tasks: [{ id: 't2', sessionId: 'b2-p1', status: 'completed' }],
+        },
+      ],
+      rooms: [],
+      agents: [],
+      work: { bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} },
+    },
+  ]
+
+  // Force an async microtask inside hydrate to match real avatarRef hydration across pulls.
+  const avatarRefs = {
+    hydrate: async (state) => {
+      await Promise.resolve()
+      return { state, incomplete: false }
+    },
+    clear: () => {},
+  }
+  const { pull } = createTeamPull({
+    call: async () => responses.shift(),
+    store,
+    storage,
+    avatarRefs,
+  })
+
+  try {
+    // 1. Initial pull: foreground turns running.
+    assert.equal(await pull(), true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p1')?.running, true)
+    assert.ok(liveTools.has('b1-p1'))
+    assert.ok(liveTools.has('b2-p1'))
+
+    // 2. Real pull handoff: work.bots is now empty while roster moves b1-p1/b2-p1 into bot.tasks.
+    b1p1RunningHistory.length = 0
+    b1p2RunningHistory.length = 0
+    liveToolLog.length = 0
+    assert.equal(await pull(), true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p1')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running ?? false, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p2')?.running ?? false, false)
+    assert.equal(sessionStore.status.getSnapshot().has('b1-p2'), false, 'idle new foreground part must never receive a transient running status entry')
+    assert.equal(sessionStore.status.getSnapshot().has('b2-p2'), false, 'idle new foreground part must never receive a transient running status entry')
+    assert.equal(b1p1RunningHistory.includes(false), false, 'handed-off task must never transiently drop to running: false')
+    assert.equal(b1p2RunningHistory.includes(true), false, 'idle new foreground part must never transiently flash running: true')
+    assert.equal(liveToolLog.some(([sid, val]) => sid === 'b1-p2' && val !== null), false, 'idle new foreground part must never flash a stale tool')
+    assert.equal(liveTools.size, 0)
+    assert.equal(trayState('b1'), 'working')
+    assert.equal(trayState('b2'), 'working')
+
+    // 3 & 4. Work-only unchanged-revision pulls start and finish a foreground turn on b1-p2 without disturbing b1-p1.
+    assert.equal(await pull(), true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.ok(liveTools.has('b1-p2'))
+
+    assert.equal(await pull(), true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p2')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, true)
+    assert.equal(liveTools.size, 0)
+    assert.equal(trayState('b1'), 'working')
+
+    // 5. Task t1 rotates (archiving b1-p1 into task.parts) and t2 completes: both b1-p1 and b2-p1 clear.
+    assert.equal(await pull(), true)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-p1')?.running, false)
+    assert.equal(trayState('b1'), 'idle')
+    assert.equal(trayState('b2'), 'idle')
+  } finally {
+    stopStatusWatch()
+    stopRoster()
+    stopWork()
+  }
+})
+
+test('followWork retires archived task.parts and task.segments on active task rotation while keeping active task.sessionId', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const sessionStore = createSessionStore({ store })
+  const stopRoster = store.roster.subscribe(sessionStore.followWork)
+  const stopWork = store.work.subscribe(sessionStore.followWork)
+  const trayState = botId => selectTrayBots({
+    roster: store.roster.getSnapshot(),
+    statuses: sessionStore.status.getSnapshot(),
+  }).find(row => row.id === botId)?.state
+
+  try {
+    // External status flags on two active tasks before rotation plus an already-archived segment.
+    sessionStore.setStatus('t1-p1', { running: true })
+    sessionStore.setStatus('t1-p2', { running: true })
+    sessionStore.setStatus('t2-p0', { running: true })
+    sessionStore.setStatus('t2-p1', { running: true })
+    sessionStore.setStatus('t2-p2', { running: false })
+
+    store.roster.set(indexRoster({
+      bots: [
+        {
+          id: 'b1',
+          name: 'Bot 1',
+          sessionId: 'b1-fg',
+          parts: ['b1'],
+          // Active task t1 rotated to t1-p2 (also redundantly listing t1-p2 in parts to guard skip logic).
+          tasks: [{ id: 't1', sessionId: 't1-p2', status: 'running', parts: ['t1-p1', 't1-p2'] }],
+        },
+        {
+          id: 'b2',
+          name: 'Bot 2',
+          sessionId: 'b2-fg',
+          parts: ['b2'],
+          // Active task t2 rotated to idle t2-p2; archived parts/segments had stale running: true.
+          tasks: [{ id: 't2', sessionId: 't2-p2', status: 'running', parts: ['t2-p1'], segments: [{ sessionId: 't2-p0' }] }],
+        },
+      ],
+      rooms: [],
+    }))
+
+    assert.equal(sessionStore.status.getSnapshot().get('t1-p1')?.running, false, 'archived task.parts entry must clear')
+    assert.equal(sessionStore.status.getSnapshot().get('t1-p2')?.running, true, 'current active task.sessionId must remain running')
+    assert.equal(sessionStore.status.getSnapshot().get('t2-p0')?.running, false, 'archived task.segments entry must clear')
+    assert.equal(sessionStore.status.getSnapshot().get('t2-p1')?.running, false, 'archived task.parts entry must clear')
+    assert.equal(trayState('b1'), 'working')
+    assert.equal(trayState('b2'), 'idle')
+  } finally {
+    stopRoster()
+    stopWork()
+  }
+})
+
+test('batchSources coalesces shared listeners, supports nesting, and skips listeners unsubscribed during flush', () => {
+  const a = createSource(0)
+  const b = createSource(0)
+  const seen = []
+  let unsubSecond = null
+  const shared = () => {
+    seen.push([a.getSnapshot(), b.getSnapshot()])
+    unsubSecond?.()
+  }
+  let secondCalls = 0
+  const offA = a.subscribe(shared)
+  const offB = b.subscribe(shared)
+  unsubSecond = b.subscribe(() => { secondCalls += 1 })
+  try {
+    batchSources(() => {
+      a.set(1)
+      batchSources(() => {
+        b.set(2)
+      })
+      assert.deepEqual(seen, [], 'nested batch must not flush before outermost batch exits')
+    })
+    assert.deepEqual(seen, [[1, 2]], 'shared listener runs once with both updated snapshots')
+    assert.equal(secondCalls, 0, 'listener unsubscribed during flush must be skipped')
+  } finally {
+    offA()
+    offB()
+    unsubSecond()
+  }
+})
+
+test('followWork and pruneSessions clear running/tool on terminal task leaves without wiping completionUnread', () => {
+  const store = createTeamStore({ storage: makeStorage() })
+  const liveTools = new Map()
+  const sessionStore = createSessionStore({
+    store,
+    workPhrase: doing => doing.tool ?? '',
+    onNoteLive: (sid, kind, value) => {
+      if (kind !== 'tool') return
+      if (value === null) liveTools.delete(sid)
+      else liveTools.set(sid, value)
+    },
+  })
+  const stopRoster = store.roster.subscribe(sessionStore.followWork)
+  const stopWork = store.work.subscribe(sessionStore.followWork)
+  const trayState = botId => selectTrayBots({
+    roster: store.roster.getSnapshot(),
+    statuses: sessionStore.status.getSnapshot(),
+  }).find(row => row.id === botId)?.state
+
+  try {
+    // 1. Bot b1 runs a foreground turn on b1-p1 (tracked in liveRunning + liveTools),
+    //    then hands off into background task t1 while switching foreground to b1-p2.
+    //    Bot b2 runs a standalone background task t2 with archived parts/segments.
+    store.roster.set(indexRoster({
+      bots: [
+        { id: 'b1', name: 'HandedOff', sessionId: 'b1-p1', parts: ['b1'] },
+        {
+          id: 'b2',
+          name: 'Background',
+          sessionId: 'b2-fg',
+          parts: ['b2'],
+          tasks: [{ id: 't2', sessionId: 'b2-t2-p2', status: 'running', parts: ['b2-t2-p1'], segments: [{ sessionId: 'b2-t2-p0' }] }],
+        },
+      ],
+      rooms: [],
+    }))
+    store.work.set({
+      bots: { b1: { since: 1000, tool: 'bash' } },
+      rooms: {},
+      activeRooms: [],
+      approvals: [],
+      turns: {},
+      agents: {},
+    })
+    sessionStore.setStatus('b2-t2-p2', { running: true })
+    sessionStore.setStatus('b2-t2-p1', { running: true, completionUnread: true })
+    sessionStore.setStatus('b2-t2-p0', { running: true, completionUnread: true })
+
+    // Hand off b1-p1 to background task t1.
+    batchSources(() => {
+      store.roster.set(indexRoster({
+        bots: [
+          {
+            id: 'b1',
+            name: 'HandedOff',
+            sessionId: 'b1-p2',
+            parts: ['b1', 'b1-p1'],
+            tasks: [{ id: 't1', sessionId: 'b1-p1', status: 'running' }],
+          },
+          {
+            id: 'b2',
+            name: 'Background',
+            sessionId: 'b2-fg',
+            parts: ['b2'],
+            tasks: [{ id: 't2', sessionId: 'b2-t2-p2', status: 'running', parts: ['b2-t2-p1'], segments: [{ sessionId: 'b2-t2-p0' }] }],
+          },
+        ],
+        rooms: [],
+      }))
+      store.work.set({ bots: {}, rooms: {}, activeRooms: [], approvals: [], turns: {}, agents: {} })
+    })
+    assert.equal(trayState('b1'), 'working')
+    assert.equal(trayState('b2'), 'working')
+
+    // 2. Both background tasks finish while unviewed: completionUnread lands on their leaf sessions,
+    //    then the next roster snapshot marks t1 'done' and t2 'completed'.
+    sessionStore.setStatus('b1-p1', { completionUnread: true })
+    sessionStore.setStatus('b2-t2-p2', { completionUnread: true })
+
+    const settledRoster = indexRoster({
+      bots: [
+        {
+          id: 'b1',
+          name: 'HandedOff',
+          sessionId: 'b1-p2',
+          parts: ['b1', 'b1-p1'],
+          tasks: [{ id: 't1', sessionId: 'b1-p1', status: 'done' }],
+        },
+        {
+          id: 'b2',
+          name: 'Background',
+          sessionId: 'b2-fg',
+          parts: ['b2'],
+          tasks: [{ id: 't2', sessionId: 'b2-t2-p2', status: 'completed', parts: ['b2-t2-p1'], segments: [{ sessionId: 'b2-t2-p0' }] }],
+        },
+      ],
+      rooms: [],
+    })
+    store.roster.set(settledRoster)
+    sessionStore.pruneSessions(settledRoster)
+
+    // followWork clears running & live tool flags without touching completionUnread;
+    // pruneSessions keeps terminal task leaf entries intact while listed in bot.tasks.
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.completionUnread, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p2')?.running, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p2')?.completionUnread, true)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p1')?.running, false)
+    assert.equal(liveTools.size, 0)
+    assert.equal(trayState('b1'), 'unread')
+    assert.equal(trayState('b2'), 'unread')
+
+    // 3. Opening each finished task leaf clears completionUnread and returns the tray to idle,
+    //    even though archived task part b2-t2-p1 still carried a stale completionUnread flag.
+    sessionStore.show('b1-p1')
+    sessionStore.show('b2-t2-p2')
+    assert.equal(sessionStore.status.getSnapshot().get('b1-p1')?.completionUnread, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p2')?.completionUnread, false)
+    assert.equal(sessionStore.status.getSnapshot().get('b2-t2-p1')?.completionUnread, true)
+    assert.equal(trayState('b1'), 'idle')
+    assert.equal(trayState('b2'), 'idle')
+  } finally {
+    stopRoster()
+    stopWork()
+  }
+})
+
+test('startComputerBridge syncIdle arms 2s idleTimer only while enabled and needsIdleSample is true', async () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  store.roster.set({
+    ...indexRoster({
+      revision: 1,
+      computer: { enabled: true, bots: { 'bot-a': { level: 'observe' } } },
+      bots: [{ id: 'bot-a', name: 'Alpha', sessionId: 'bot-a', parts: ['bot-a'] }],
+      rooms: [],
+    }),
+    ready: true,
+  })
+  store.computer.set({ leases: [], bots: {} })
+
+  const activeIntervals = new Map()
+  let intervalSeq = 0
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  globalThis.setInterval = (fn, ms) => {
+    const id = ++intervalSeq
+    activeIntervals.set(id, { fn, ms })
+    return id
+  }
+  globalThis.clearInterval = (id) => {
+    activeIntervals.delete(id)
+  }
+
+  const rpcCalls = []
+  let idleReads = 0
+  const stopComputer = startComputerBridge({
+    call: async (name, body) => {
+      rpcCalls.push([name, body])
+      return {}
+    },
+    store,
+    appComputer: {
+      idleSeconds: async () => { idleReads += 1; return 7 },
+    },
+  })
+
+  try {
+    // Computer enabled, but no bot has foreground/full control or user-idle wait -> 0 intervals and 0 samples!
+    assert.equal(activeIntervals.size, 0, 'no 2s idleTimer when needsIdleSample is false')
+    assert.equal(idleReads, 0)
+
+    // Computer store transitions bot-a into waitingFor: 'user-idle' -> arms 2s timer AND pushes immediately.
+    store.computer.set({ leases: [], bots: { 'bot-a': { waitingFor: 'user-idle' } } })
+    assert.equal(activeIntervals.size, 1, 'computer waitingFor user-idle arms 2s idleTimer')
+    const [entry] = activeIntervals.values()
+    assert.equal(entry.ms, 2000)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(idleReads, 1, 'transitioning to active sampling must push an immediate idle sample')
+    assert.deepEqual(rpcCalls, [['computer-user-active', { idleSeconds: 7 }]])
+
+    // Tick the interval and verify subsequent idle sample is read and posted.
+    entry.fn()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(idleReads, 2)
+    assert.deepEqual(rpcCalls, [
+      ['computer-user-active', { idleSeconds: 7 }],
+      ['computer-user-active', { idleSeconds: 7 }],
+    ])
+
+    // Clearing waitingFor disarms the 2s timer immediately.
+    store.computer.set({ leases: [], bots: {} })
+    assert.equal(activeIntervals.size, 0, 'clearing waitingFor disarms idleTimer')
+
+    // Roster granting foreground control arms the 2s timer and pushes an immediate sample.
+    store.roster.set({
+      ...indexRoster({
+        revision: 2,
+        computer: { enabled: true, bots: { 'bot-a': { level: 'foreground' } } },
+        bots: [{ id: 'bot-a', name: 'Alpha', sessionId: 'bot-a', parts: ['bot-a'] }],
+        rooms: [],
+      }),
+      ready: true,
+    })
+    assert.equal(activeIntervals.size, 1, 'foreground level in roster arms idleTimer')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(idleReads, 3, 're-arming on foreground level must push an immediate idle sample')
+    assert.equal(rpcCalls.length, 3)
+
+    // Subsequent roster update while already armed must NOT re-arm or emit a redundant immediate sample.
+    store.roster.set({
+      ...indexRoster({
+        revision: 3,
+        computer: { enabled: true, bots: { 'bot-a': { level: 'full' } } },
+        bots: [{ id: 'bot-a', name: 'Alpha', sessionId: 'bot-a', parts: ['bot-a'] }],
+        rooms: [],
+      }),
+      ready: true,
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(activeIntervals.size, 1)
+    assert.equal(idleReads, 3)
+
+    // Disabling computer in roster disarms the timer.
+    store.roster.set({
+      ...indexRoster({
+        revision: 4,
+        computer: { enabled: false, bots: { 'bot-a': { level: 'foreground' } } },
+        bots: [{ id: 'bot-a', name: 'Alpha', sessionId: 'bot-a', parts: ['bot-a'] }],
+        rooms: [],
+      }),
+      ready: true,
+    })
+    assert.equal(activeIntervals.size, 0, 'disabling computer disarms idleTimer')
+  } finally {
+    stopComputer()
+    globalThis.setInterval = origSetInterval
+    globalThis.clearInterval = origClearInterval
+  }
+  assert.equal(activeIntervals.size, 0)
+})
+
+test('startComputerBridge suppresses stale computer-user-active RPC when disabled or unneeded mid-idleSeconds await', async () => {
+  const storage = makeStorage()
+  const store = createTeamStore({ storage })
+  const setRoster = (revision, computer) => {
+    store.roster.set({
+      ...indexRoster({
+        revision,
+        computer,
+        bots: [{ id: 'bot-a', name: 'Alpha', sessionId: 'bot-a', parts: ['bot-a'] }],
+        rooms: [],
+      }),
+      ready: true,
+    })
+  }
+  setRoster(1, { enabled: false, bots: { 'bot-a': { level: 'foreground' } } })
+  store.computer.set({ leases: [], bots: {} })
+
+  const activeIntervals = new Map()
+  let intervalSeq = 0
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  globalThis.setInterval = (fn, ms) => {
+    const id = ++intervalSeq
+    activeIntervals.set(id, { fn, ms })
+    return id
+  }
+  globalThis.clearInterval = (id) => {
+    activeIntervals.delete(id)
+  }
+
+  const pendingReads = []
+  const rpcCalls = []
+  const stopComputer = startComputerBridge({
+    call: async (name, body) => {
+      rpcCalls.push([name, body])
+      return {}
+    },
+    store,
+    appComputer: {
+      idleSeconds: () => new Promise((resolve) => { pendingReads.push(resolve) }),
+    },
+  })
+
+  try {
+    // 1. Enabling computer control immediately starts an idleSeconds() sample; disabling before it
+    // resolves must suppress the stale computer-user-active RPC.
+    assert.equal(pendingReads.length, 0)
+    setRoster(2, { enabled: true, bots: { 'bot-a': { level: 'foreground' } } })
+    assert.equal(activeIntervals.size, 1)
+    assert.equal(pendingReads.length, 1, 'enabling computer control must trigger immediate idleSeconds() read')
+
+    setRoster(3, { enabled: false, bots: { 'bot-a': { level: 'foreground' } } })
+    assert.equal(activeIntervals.size, 0)
+    pendingReads.shift()(12)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(rpcCalls, [], 'stale sample resolved after computer.enabled became false must not emit RPC')
+
+    // 2. Entering user-idle wait starts an immediate sample; clearing waitingFor before it resolves
+    // (needsIdleSample -> false) must also suppress the stale RPC.
+    setRoster(4, { enabled: true, bots: { 'bot-a': { level: 'observe' } } })
+    assert.equal(pendingReads.length, 0)
+    store.computer.set({ leases: [], bots: { 'bot-a': { waitingFor: 'user-idle' } } })
+    assert.equal(pendingReads.length, 1)
+
+    store.computer.set({ leases: [], bots: {} })
+    assert.equal(activeIntervals.size, 0)
+    pendingReads.shift()(3)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(rpcCalls, [], 'stale sample resolved after needsIdleSample became false must not emit RPC')
+
+    // 3. Disabling and quickly re-enabling before the pre-disable sample resolves drops the older
+    // sample and only reports the fresh post-enable sample.
+    setRoster(5, { enabled: true, bots: { 'bot-a': { level: 'foreground' } } })
+    assert.equal(pendingReads.length, 1)
+    const staleResolve = pendingReads.shift()
+    setRoster(6, { enabled: false, bots: { 'bot-a': { level: 'foreground' } } })
+    setRoster(7, { enabled: true, bots: { 'bot-a': { level: 'foreground' } } })
+    assert.equal(pendingReads.length, 1)
+    const freshResolve = pendingReads.shift()
+
+    staleResolve(99)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(rpcCalls, [], 'pre-disable reading must not overwrite after re-enable')
+
+    freshResolve(1)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(rpcCalls, [['computer-user-active', { idleSeconds: 1 }]])
+  } finally {
+    stopComputer()
+    globalThis.setInterval = origSetInterval
+    globalThis.clearInterval = origClearInterval
+  }
+  assert.equal(activeIntervals.size, 0)
 })

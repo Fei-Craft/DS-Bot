@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  MAX_ENVELOPE_ID_LENGTH,
   SecureMessageCodec,
   createMessage,
   decodeBinaryRelayFrame,
   decodeControlFrame,
   decodeMessageWithBinary,
+  encodeMessage,
   uuidBytesToHex,
   uuidToBytes,
   withBinary,
@@ -17,6 +19,7 @@ import {
   positiveLimit,
   transitionHostStatus,
   type HostLinkStatus,
+  type HostP2pSession,
   type HostTunnel,
   type HostTunnelSocket,
 } from '../src/host-tunnels.ts'
@@ -191,13 +194,13 @@ test('HostTunnelController emit backpressure drops slow tunnels and skips encodi
   assert.equal(browserTunnel.emitPending ?? 0, 0)
 })
 
-test('HostTunnelController emit backpressure on P2P tears down only P2P and keeps the Relay tunnel', async () => {
+test('HostTunnelController emit backpressure on P2P tears down only P2P, keeps Relay alive while stalled P2P settles asynchronously, and delivers events over Relay', async () => {
   const dropped: Array<{ id: string; code: string | undefined }> = []
-  const p2pFailures: Array<{ id: string; reason: string }> = []
+  const p2pFailures: Array<{ id: string; reason: string; upgradeId: string | undefined }> = []
   const sentTexts: string[] = []
   const socket: HostTunnelSocket = { readyState: 1 }
-  let releaseP2pSends!: () => void
-  const p2pBlocked = new Promise<void>(resolve => { releaseP2pSends = resolve })
+  let rejectP2pSends!: (err: Error) => void
+  const p2pBlocked = new Promise<void>((_resolve, reject) => { rejectP2pSends = reject })
   const controller = new HostTunnelController<HostTunnel>({
     dropTunnel: (tunnel, code) => {
       dropped.push({ id: tunnel.connectionId, code })
@@ -207,44 +210,55 @@ test('HostTunnelController emit backpressure on P2P tears down only P2P and keep
     sendBinary: () => {},
     sendText: (_sock, frame) => sentTexts.push(frame),
     sendP2p: () => p2pBlocked,
-    onP2pSendFailure: (tunnel, reason) => {
-      if (tunnel.activePath === 'p2p') p2pFailures.push({ id: tunnel.connectionId, reason })
-      // Mirrors HostLink.teardownTunnelP2p: reset path back to Relay without dropping the
-      // tunnel, unblocking the stalled sends so their finally blocks drain emitPending.
+    onP2pSendFailure: (tunnel, reason, session) => {
+      if (tunnel.p2p !== undefined && session !== undefined && tunnel.p2p !== session) return
+      if (tunnel.activePath === 'p2p') p2pFailures.push({ id: tunnel.connectionId, reason, upgradeId: session?.upgradeId })
+      // Mirrors HostLink.teardownTunnelP2p: flip path back to Relay synchronously while
+      // the 256 queued P2P promises are STILL unsettled (async waitForDataChannelCapacity).
+      tunnel.p2p = undefined
       tunnel.activePath = 'relay'
-      releaseP2pSends()
     },
     getLimits: () => ({}),
     handle: async () => null,
   })
 
+  const sessionA = { upgradeId: 'upg-a', stage: 'ready' } as unknown as HostP2pSession
   const p2pTunnel = makeTunnel({
     connectionId: 'p2p-stall',
     deviceId: 'dev-p2p',
     activePath: 'p2p',
+    p2p: sessionA,
   })
   controller.readyTunnels.set(p2pTunnel.connectionId, p2pTunnel)
 
-  for (let i = 0; i < MAX_EMIT_PENDING; i += 1) controller.emit('tick', { n: i })
-  assert.equal(p2pTunnel.emitPending, MAX_EMIT_PENDING)
+  for (let i = 0; i < MAX_EMIT_PENDING; i += 1) controller.emit('stream', { n: i })
+  assert.equal(sessionA.emitPending, MAX_EMIT_PENDING)
+  assert.equal(p2pTunnel.emitPending ?? 0, 0, 'Relay emitPending must stay isolated from P2P backpressure')
 
+  // Overflowing emit triggers P2P teardown and immediately delivers over healthy Relay
+  // even BEFORE the 256 stalled P2P promises settle!
   let forDeviceCalls = 0
-  controller.emit('tick', { n: MAX_EMIT_PENDING }, () => {
+  controller.emit('notice', undefined, () => {
     forDeviceCalls += 1
-    return { n: 1 }
+    return { seq: 1 }
   })
-  assert.deepEqual(p2pFailures, [{ id: 'p2p-stall', reason: 'emit_backpressure' }])
+  assert.deepEqual(p2pFailures, [{ id: 'p2p-stall', reason: 'emit_backpressure', upgradeId: 'upg-a' }])
   assert.equal(dropped.length, 0, 'Relay tunnel must not be dropped when P2P backpressure overflows')
   assert.equal(controller.readyTunnels.get('p2p-stall'), p2pTunnel)
   assert.equal(p2pTunnel.activePath, 'relay')
-  assert.equal(forDeviceCalls, 0, 'overflowing emit is skipped rather than sent while stalled')
+  assert.equal(forDeviceCalls, 1, 'overflowing notice event falls through to Relay instead of being dropped')
 
-  // Stalled sends settle and drain emitPending; subsequent emits flow over healthy Relay.
+  // Immediately emit another event while all 256 P2P promises are STILL pending: Relay stays alive!
+  controller.emit('notice', { seq: 2 })
+  assert.equal(dropped.length, 0, 'immediate post-fallback Relay emit must not be poisoned by unsettled P2P emits')
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(p2pTunnel.emitPending, 0)
-  controller.emit('tick', { n: MAX_EMIT_PENDING + 1 })
+  assert.equal(sentTexts.length, 2)
+  assert.equal(p2pTunnel.emitPending ?? 0, 0)
+
+  // Stalled P2P sends later reject asynchronously and drain sessionA.emitPending without killing Relay.
+  rejectP2pSends(new Error('datachannel stalled'))
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(sentTexts.length, 1)
+  assert.equal(sessionA.emitPending, 0)
   assert.equal(dropped.length, 0)
 
   // Without an onP2pSendFailure handler, the previous dropTunnel fallback still applies.
@@ -260,11 +274,115 @@ test('HostTunnelController emit backpressure on P2P tears down only P2P and keep
     connectionId: 'p2p-no-handler',
     deviceId: 'dev-orphan',
     activePath: 'p2p',
-    emitPending: MAX_EMIT_PENDING,
+    p2pEmitPending: MAX_EMIT_PENDING,
   })
   controllerNoP2p.readyTunnels.set(orphanP2p.connectionId, orphanP2p)
   controllerNoP2p.emit('tick', { n: 3 })
   assert.deepEqual(dropped, [{ id: 'p2p-no-handler', code: 'SEND_FAILED' }])
+})
+
+test('HostTunnelController resends failed discrete P2P emits over Relay and scopes failures to the failing P2P session', async () => {
+  const sentTexts: string[] = []
+  const teardownCalls: Array<{ reason: string; upgradeId: string | undefined }> = []
+  const socket: HostTunnelSocket = { readyState: 1 }
+  let rejectSessionA!: (err: Error) => void
+  const sessionAPromise = new Promise<void>((_resolve, reject) => { rejectSessionA = reject })
+  const controller = new HostTunnelController<HostTunnel>({
+    dropTunnel: () => { throw new Error('must not drop healthy Relay tunnel') },
+    getSocket: () => socket,
+    sendBinary: () => {},
+    sendText: (_sock, frame) => sentTexts.push(frame),
+    sendP2p: (_tunnel, _data, session) => (session?.upgradeId === 'upg-a' ? sessionAPromise : Promise.resolve()),
+    onP2pSendFailure: (tunnel, reason, session) => {
+      if (session !== undefined && tunnel.p2p !== session) return
+      teardownCalls.push({ reason, upgradeId: session?.upgradeId })
+      tunnel.p2p = undefined
+      tunnel.activePath = 'relay'
+    },
+    getLimits: () => ({}),
+    handle: async () => null,
+  })
+
+  // 1. Failed P2P notice emit falls back and resends over Relay.
+  const sessionA = { upgradeId: 'upg-a', stage: 'ready' } as unknown as HostP2pSession
+  const tunnel = makeTunnel({ connectionId: 't-resend', deviceId: 'dev-1', activePath: 'p2p', p2p: sessionA })
+  controller.readyTunnels.set(tunnel.connectionId, tunnel)
+  controller.emit('notice', { seq: 42 })
+  rejectSessionA(new Error('dc closed'))
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.deepEqual(teardownCalls, [{ reason: 'emit_send_failed', upgradeId: 'upg-a' }])
+  assert.equal(tunnel.activePath, 'relay')
+  assert.equal(sentTexts.length, 1, 'failed P2P notice must resend over Relay')
+  const codec = new SecureMessageCodec()
+  const relayPayload = decodeControlFrame(sentTexts[0]!, {}).payload as { ciphertext: string }
+  const resentMsg = decodeMessageWithBinary(codec.decode(fromBase64Url(relayPayload.ciphertext))!).message
+  assert.equal(resentMsg.type, 'event')
+  assert.deepEqual(resentMsg.payload, { event: 'notice', data: { seq: 42 } })
+
+  // 2. Stale replaced session A send rejection never tears down superseding session B.
+  let rejectStaleA!: (err: Error) => void
+  const staleAPromise = new Promise<void>((_resolve, reject) => { rejectStaleA = reject })
+  const sessionA2 = { upgradeId: 'upg-a2', stage: 'ready' } as unknown as HostP2pSession
+  const sessionB = { upgradeId: 'upg-b', stage: 'ready' } as unknown as HostP2pSession
+  const staleTeardownCalls: Array<{ reason: string; upgradeId: string | undefined }> = []
+  const controller2 = new HostTunnelController<HostTunnel>({
+    dropTunnel: () => { throw new Error('must not drop tunnel') },
+    getSocket: () => socket,
+    sendBinary: () => {},
+    sendText: () => {},
+    sendP2p: (_t, _d, session) => (session === sessionA2 ? staleAPromise : Promise.resolve()),
+    onP2pSendFailure: (t, reason, session) => {
+      if (session !== undefined && t.p2p !== session) return
+      staleTeardownCalls.push({ reason, upgradeId: session?.upgradeId })
+      t.p2p = undefined
+      t.activePath = 'relay'
+    },
+    getLimits: () => ({}),
+    handle: async () => null,
+  })
+  const tunnel2 = makeTunnel({ connectionId: 't-stale', deviceId: 'dev-2', activePath: 'p2p', p2p: sessionA2 })
+  controller2.readyTunnels.set(tunnel2.connectionId, tunnel2)
+  controller2.emit('notice', { seq: 1 })
+  // Session B supersedes session A2 before A2's send rejects.
+  tunnel2.p2p = sessionB
+  tunnel2.activePath = 'p2p'
+  rejectStaleA(new Error('old dc closed'))
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(staleTeardownCalls.length, 0, 'stale session A2 failure must not tear down superseding session B')
+  assert.equal(tunnel2.p2p, sessionB)
+  assert.equal(tunnel2.activePath, 'p2p')
+})
+
+test('oversized message.id is rejected by decodeMessageWithBinary and ignored by HostTunnelController.serve', async () => {
+  const oversizedId = 'x'.repeat(MAX_ENVELOPE_ID_LENGTH + 1)
+  const rawOversized = new TextEncoder().encode(JSON.stringify({
+    v: 1,
+    id: oversizedId,
+    type: 'rpc.request',
+    timestamp: Date.now(),
+    payload: { method: 'ping', params: {} },
+  }))
+  assert.throws(() => decodeMessageWithBinary(rawOversized), /invalid/i)
+
+  // Valid max-length id still decodes cleanly.
+  const maxId = 'x'.repeat(MAX_ENVELOPE_ID_LENGTH)
+  const validEncoded = encodeMessage(createMessage('rpc.request', { method: 'ping', params: {} }, maxId))
+  assert.equal(decodeMessageWithBinary(validEncoded).message.id, maxId)
+
+  let handleCalls = 0
+  const controller = new HostTunnelController<HostTunnel>({
+    dropTunnel: () => {},
+    getSocket: () => ({ readyState: 1 }),
+    sendBinary: () => {},
+    sendText: () => {},
+    getLimits: () => ({}),
+    handle: async () => { handleCalls += 1; return { ok: true } },
+  })
+  const tunnel = makeTunnel({ connectionId: 't-id-cap', deviceId: 'dev-cap' })
+  controller.readyTunnels.set(tunnel.connectionId, tunnel)
+  await controller.serve(tunnel, createMessage('rpc.request', { method: 'ping' }, oversizedId))
+  assert.equal(handleCalls, 0)
+  assert.equal(tunnel.recentRequestIds?.has(oversizedId) ?? false, false)
 })
 
 test('HostTunnelController sendSecure serializes concurrent sends with monotonic counters', async () => {

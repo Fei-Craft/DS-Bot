@@ -78,6 +78,7 @@ const tick = (ms = 15) => new Promise(resolve => setTimeout(resolve, ms))
 function mountHarness(options: {
   linkHooks: Record<string, unknown>
   openLinkImpl: (attempt: number, args: unknown[]) => Promise<unknown>
+  callBotImpl?: (client: unknown, endpoint: string, payload?: unknown) => Promise<unknown>
 }) {
   let states: any[] = []
   let refs: { current: any }[] = []
@@ -128,7 +129,8 @@ function mountHarness(options: {
       openArgs.push(args)
       return options.openLinkImpl(opens, args)
     },
-    callBot: async (_client: unknown, endpoint: string) => {
+    callBot: async (client: unknown, endpoint: string, payload?: unknown) => {
+      if (options.callBotImpl !== undefined) return options.callBotImpl(client, endpoint, payload)
       if (endpoint === 'state') return { revision: 1, liveKey: 'ok', bots: [], rooms: [] } as unknown as TeamState
       if (endpoint === 'hello') return { api: 1, capabilities: [], boot: 'boot-1', seq: 0 }
       if (endpoint === 'notices') return { reset: false, notices: [] }
@@ -356,4 +358,125 @@ test('reconnectAfterConnect finally cleanup resets stale transportPath from p2p 
   secondOpenGate.resolve()
   await tick(30)
   assert.equal(h.render().online, true)
+})
+
+test('offP2pPref toggling while disconnected does not arm a spurious reconnect and toggling off mid-dial clears reconnectAfterConnect', async (t) => {
+  let p2pOn = false
+  let prefListener: ((enabled: boolean) => void) | undefined
+  let authListener: (() => void) | undefined
+  const clients: ReturnType<typeof makeClientMock>[] = []
+
+  // 1. Disconnected (backoff after failed dial): enabling P2P must not trigger a double connect.
+  const h = mountHarness({
+    linkHooks: {
+      p2pEnabled: () => p2pOn,
+      p2pRuntime: () => ({ fake: 'runtime' }),
+      subscribeP2pPref: (fn: (enabled: boolean) => void) => {
+        prefListener = fn
+        return () => { prefListener = undefined }
+      },
+      subscribeCloudAuth: (fn: () => void) => {
+        authListener = fn
+        return () => { authListener = undefined }
+      },
+    },
+    openLinkImpl: async (attempt) => {
+      if (attempt === 1) throw new Error('offline')
+      const c = makeClientMock('relay')
+      clients.push(c)
+      return c
+    },
+  })
+  t.after(h.cleanup)
+  h.render()
+  await tick(30)
+  assert.equal(h.openArgs.length, 1, 'initial attempt failed and is now disconnected/backing off')
+
+  // Toggle P2P ON while disconnected (`connecting === false`), then wake reconnect via cloud auth.
+  p2pOn = true
+  prefListener?.(true)
+  authListener?.()
+  await tick(40)
+  assert.equal(h.openArgs.length, 2, 'only one fresh dial runs with P2P enabled (no spurious second reconnect)')
+  assert.ok((h.openArgs[1][3] as { p2p?: { enabled: boolean } })?.p2p?.enabled === true)
+  assert.equal(clients[0].closeCount, 0)
+
+  // 2. Toggling ON then OFF while openLink() is in flight clears reconnectAfterConnect.
+  let p2pOn2 = false
+  let prefListener2: ((enabled: boolean) => void) | undefined
+  const gate2 = deferred()
+  const client2 = makeClientMock('relay')
+  const h2 = mountHarness({
+    linkHooks: {
+      p2pEnabled: () => p2pOn2,
+      p2pRuntime: () => ({ fake: 'runtime' }),
+      subscribeP2pPref: (fn: (enabled: boolean) => void) => {
+        prefListener2 = fn
+        return () => { prefListener2 = undefined }
+      },
+    },
+    openLinkImpl: async () => {
+      await gate2.promise
+      return client2
+    },
+  })
+  t.after(h2.cleanup)
+  h2.render()
+  await tick()
+  p2pOn2 = true
+  prefListener2?.(true)
+  p2pOn2 = false
+  prefListener2?.(false)
+  gate2.resolve()
+  await tick(40)
+  assert.equal(h2.openArgs.length, 1, 'cancelling opt-in mid-dial must not reconnect after connect')
+  assert.equal(client2.closeCount, 0)
+})
+
+test('P2P fallback to Relay reconciles missed notices via notices catch-up without duplicates', async (t) => {
+  const client = makeClientMock('p2p')
+  const noticeCalls: unknown[] = []
+  const receivedNotices: unknown[] = []
+  const cursors: Array<{ boot: string; seq: number }> = []
+  let callIndex = 0
+
+  const h = mountHarness({
+    linkHooks: {
+      onCursor: (boot: string, seq: number) => cursors.push({ boot, seq }),
+    },
+    openLinkImpl: async () => client,
+    callBotImpl: async (_c, endpoint, payload) => {
+      if (endpoint === 'state') return { revision: 1, liveKey: 'ok', bots: [], rooms: [] } as unknown as TeamState
+      if (endpoint === 'hello') return { api: 1, capabilities: [], boot: 'boot-1', seq: 5 }
+      if (endpoint === 'notices') {
+        noticeCalls.push(payload)
+        callIndex += 1
+        if (callIndex === 1) return { boot: 'boot-1', seq: 5, reset: false, notices: [] }
+        return { boot: 'boot-1', seq: 7, reset: false, notices: [{ seq: 6, title: 'missed-on-p2p' }, { seq: 7, title: 'second-missed' }] }
+      }
+      return {}
+    },
+  })
+  t.after(h.cleanup)
+  const view = h.render()
+  view.onFeed((event: string, data: unknown) => {
+    if (event === 'notice') receivedNotices.push(data)
+  })
+  await tick(30)
+  assert.equal(noticeCalls.length, 1)
+  assert.equal(receivedNotices.length, 0)
+
+  // P2P drops back to Relay -> triggers notices catch-up from seq 5.
+  client.fallbackToRelay('p2p_drop')
+  await tick(30)
+  assert.equal(noticeCalls.length, 2)
+  assert.deepEqual(noticeCalls[1], { boot: 'boot-1', since: 5 })
+  assert.deepEqual(
+    receivedNotices.map((n: any) => ({ seq: n.seq, title: n.title, boot: n.boot })),
+    [
+      { seq: 6, title: 'missed-on-p2p', boot: 'boot-1' },
+      { seq: 7, title: 'second-missed', boot: 'boot-1' },
+    ],
+  )
+  assert.deepEqual(cursors.at(-1), { boot: 'boot-1', seq: 7 })
 })

@@ -713,3 +713,42 @@ test('RpcClient deduplicates duplicate event message IDs and Host caps ICE candi
   assert.equal(P2P_WEBRTC_FEATURE, 'p2p-webrtc')
   assert.equal(P2P_MAX_CANDIDATES_PER_UPGRADE, 64)
 })
+
+test('HostLink.sendP2pSignal drops the Relay tunnel when sendSecure fails so Noise nonces never desynchronize', async (t) => {
+  const hostId = makeIdentity()
+  const phoneId = makeIdentity()
+  const registry = new DeviceRegistry([
+    { deviceId: phoneId.deviceId, identityKey: phoneId.publicKey, name: 'Phone', pairedAt: Date.now(), kind: 'phone' },
+  ])
+  const pair = createControllableWebRtcPair()
+  const host = new HostLink({
+    url: server.url,
+    identity: hostId,
+    accessToken: randomToken(),
+    admits: (id, key) => registry.admits(id, key),
+    authorize: (id, key, hello) => registry.authorize(id, key, hello),
+    handle: async (_m, params) => params,
+    p2p: { enabled: true, runtime: pair.hostRuntime, stunServers: [] },
+  })
+  host.start()
+  t.after(() => host.stop())
+  await host.waitOnline()
+
+  const relay = new RelayTransport(server.url, { deviceId: phoneId.deviceId, identityKey: phoneId.publicKey, accessToken: randomToken(), targetDeviceId: hostId.deviceId })
+  const secure = new SecureTransport(relay, phoneId, { deviceId: hostId.deviceId, identityKey: hostId.publicKey })
+  const client = new RpcClient(secure)
+  t.after(() => client.close())
+  await client.connect()
+  await waitFor(() => host.connectedDevices().length === 1, 3_000, 'host ready tunnel')
+
+  // Force sendSecure to reject on the next signal send and verify sendP2pSignal drops the tunnel.
+  const internalHost = host as unknown as {
+    tunnels: { readyTunnels: Map<string, unknown>; sendSecure: (...args: unknown[]) => Promise<void> }
+    sendP2pSignal(tunnel: unknown, payload: unknown): void
+  }
+  const tunnel = [...internalHost.tunnels.readyTunnels.values()][0]
+  assert.ok(tunnel !== undefined)
+  internalHost.tunnels.sendSecure = () => Promise.reject(new Error('forced frame send error'))
+  internalHost.sendP2pSignal(tunnel, { upgradeId: 'upg-fail', kind: 'close', reason: 'test' })
+  await waitFor(() => host.connectedDevices().length === 0, 2_000, 'tunnel dropped on sendP2pSignal sendSecure failure')
+})

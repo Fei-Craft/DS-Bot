@@ -1,4 +1,5 @@
 import {
+  MAX_ENVELOPE_ID_LENGTH,
   SecureMessageCodec,
   createControlFrame,
   createMessage,
@@ -55,6 +56,9 @@ export interface HostP2pSession {
   keepaliveTimer?: ReturnType<typeof setInterval>
   lastHeard: number
   pingSentAt: number
+  // Unsettled emit() sends on this P2P session, tracked independently from Relay
+  // so stalled P2P promises never poison Relay's backpressure counter after fallback.
+  emitPending?: number
 }
 
 export interface HostTunnel {
@@ -75,8 +79,10 @@ export interface HostTunnel {
   calls: Map<string, AbortController>
   handshakeTimer?: ReturnType<typeof setTimeout>
   readyReserved?: boolean
-  // Unsettled emit() sends; a phone too far behind gets dropped and reconnects.
+  // Unsettled Relay emit() sends; a phone too far behind gets dropped and reconnects.
   emitPending?: number
+  // Fallback P2P emit counter when activePath === 'p2p' has no attached HostP2pSession.
+  p2pEmitPending?: number
   /** Active data path for outbound events ('relay' or upgraded 'p2p'). */
   activePath?: TransportPath
   /** Whether both sides negotiated P2P capability during Noise handshake. */
@@ -100,8 +106,8 @@ export interface HostTunnelControllerOptions<T extends HostTunnel, S extends Hos
   getSocket(tunnel: T): S | undefined
   sendBinary(socket: S, frame: Uint8Array<ArrayBuffer>): void
   sendText(socket: S, frame: string): void
-  sendP2p?(tunnel: T, data: Uint8Array): Promise<void>
-  onP2pSendFailure?(tunnel: T, reason: string): void
+  sendP2p?(tunnel: T, data: Uint8Array, session?: HostP2pSession): Promise<void>
+  onP2pSendFailure?(tunnel: T, reason: string, session?: HostP2pSession): void
   getLimits(): ControlFrameByteLimits
   handle(method: string, params: unknown, request: HostRequest): Promise<unknown>
   onReadyCount?: (count: number) => void
@@ -161,18 +167,40 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     }
   }
 
+  private emitOverRelay(tunnel: T, message: Uint8Array): void {
+    tunnel.emitPending = (tunnel.emitPending ?? 0) + 1
+    void this.sendSecure(tunnel, message)
+      .catch(() => this.options.dropTunnel(tunnel, 'SEND_FAILED'))
+      .finally(() => {
+        if (tunnel.emitPending !== undefined && tunnel.emitPending > 0) tunnel.emitPending -= 1
+      })
+  }
+
   /** Tells every connected phone that something changed. Returning undefined from forDevice skips that device. */
   emit(event: string, data: unknown, forDevice?: (deviceId: string) => unknown): void {
     let shared: Uint8Array | undefined
-    for (const tunnel of this.readyTunnels.values()) {
-      if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
-        // A stalled P2P DataChannel can back up emits for seconds while Relay is still
-        // healthy: drop only the P2P session so Relay stays connected.
-        if (tunnel.activePath === 'p2p' && this.options.onP2pSendFailure !== undefined) {
-          this.options.onP2pSendFailure(tunnel, 'emit_backpressure')
-        } else {
-          this.options.dropTunnel(tunnel, 'SEND_FAILED')
+    const maxFallbackResendPending = Math.max(1, Math.floor(MAX_EMIT_PENDING / 2))
+    for (const tunnel of [...this.readyTunnels.values()]) {
+      if (this.readyTunnels.get(tunnel.connectionId) !== tunnel) continue
+      if (tunnel.activePath === 'p2p') {
+        const p2pSession = tunnel.p2p
+        const p2pPending = p2pSession !== undefined ? (p2pSession.emitPending ?? 0) : (tunnel.p2pEmitPending ?? 0)
+        if (p2pPending >= MAX_EMIT_PENDING) {
+          // A stalled P2P DataChannel can back up emits while Relay is still healthy:
+          // tear down only the stalled P2P session and fall through to deliver over Relay.
+          if (this.options.onP2pSendFailure !== undefined) {
+            this.options.onP2pSendFailure(tunnel, 'emit_backpressure', p2pSession)
+            if (p2pSession === undefined) tunnel.p2pEmitPending = 0
+          } else {
+            this.options.dropTunnel(tunnel, 'SEND_FAILED')
+            continue
+          }
         }
+      }
+      if (this.readyTunnels.get(tunnel.connectionId) !== tunnel) continue
+      const useP2p = tunnel.activePath === 'p2p' && this.options.sendP2p !== undefined
+      if (!useP2p && (tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
+        this.options.dropTunnel(tunnel, 'SEND_FAILED')
         continue
       }
       let message: Uint8Array
@@ -183,14 +211,35 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
         if (deviceData === undefined) continue
         message = encodeMessage(createMessage('event', { event, data: deviceData }))
       }
-      tunnel.emitPending = (tunnel.emitPending ?? 0) + 1
-      const useP2p = tunnel.activePath === 'p2p' && this.options.sendP2p !== undefined
-      const sendTask = useP2p
-        ? this.options.sendP2p!(tunnel, message).catch(() => {
-            this.options.onP2pSendFailure?.(tunnel, 'emit_send_failed')
-          })
-        : this.sendSecure(tunnel, message).catch(() => this.options.dropTunnel(tunnel, 'SEND_FAILED'))
-      void sendTask.finally(() => { if (tunnel.emitPending !== undefined) tunnel.emitPending -= 1 })
+      if (useP2p) {
+        const session = tunnel.p2p
+        if (session !== undefined) {
+          session.emitPending = (session.emitPending ?? 0) + 1
+        } else {
+          tunnel.p2pEmitPending = (tunnel.p2pEmitPending ?? 0) + 1
+        }
+        void this.options.sendP2p!(tunnel, message, session).catch(() => {
+          this.options.onP2pSendFailure?.(tunnel, 'emit_send_failed', session)
+          // Best-effort resend discrete events (such as notice/revision/live) over healthy Relay
+          // after P2P falls back, while capping resend occupancy so P2P stalls never saturate Relay.
+          if (
+            event !== 'stream'
+            && this.readyTunnels.get(tunnel.connectionId) === tunnel
+            && tunnel.activePath !== 'p2p'
+            && (tunnel.emitPending ?? 0) < maxFallbackResendPending
+          ) {
+            this.emitOverRelay(tunnel, message)
+          }
+        }).finally(() => {
+          if (session !== undefined) {
+            if (session.emitPending !== undefined && session.emitPending > 0) session.emitPending -= 1
+          } else if (tunnel.p2pEmitPending !== undefined && tunnel.p2pEmitPending > 0) {
+            tunnel.p2pEmitPending -= 1
+          }
+        })
+      } else {
+        this.emitOverRelay(tunnel, message)
+      }
     }
   }
 
@@ -243,7 +292,14 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
   }
 
   async serve(tunnel: T, message: RemoteMessage, binary?: Uint8Array, replyPath: TransportPath = 'relay'): Promise<void> {
-    if (message.type !== 'rpc.request' || tunnel.calls.has(message.id)) return
+    if (
+      message.type !== 'rpc.request'
+      || typeof message.id !== 'string'
+      || message.id.length === 0
+      || message.id.length > MAX_ENVELOPE_ID_LENGTH
+      || tunnel.calls.has(message.id)
+    ) return
+    const p2pSession = replyPath === 'p2p' ? tunnel.p2p : undefined
     const recent = (tunnel.recentRequestIds ??= new BoundedIdSet(512))
     if (!recent.add(message.id)) return
     const { method, params } = message.payload as Partial<RpcRequestPayload>
@@ -282,9 +338,10 @@ export class HostTunnelController<T extends HostTunnel, S extends HostTunnelSock
     const encoded = encodeMessage(reply, replyBinary)
     if (replyPath === 'p2p' && this.options.sendP2p !== undefined) {
       // Reply on the same P2P channel that delivered the request; if P2P already fell
-      // back, never cross-deliver on Relay (client already rejected P2P-in-flight calls).
-      await this.options.sendP2p(tunnel, encoded).catch(() => {
-        this.options.onP2pSendFailure?.(tunnel, 'reply_send_failed')
+      // back or was replaced by a newer session, never cross-deliver on Relay or tear down
+      // the superseding session.
+      await this.options.sendP2p(tunnel, encoded, p2pSession).catch(() => {
+        this.options.onP2pSendFailure?.(tunnel, 'reply_send_failed', p2pSession)
       })
       return
     }

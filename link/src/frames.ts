@@ -347,11 +347,13 @@ function parseControlFrame(value: unknown): ControlFrame {
   return value as ControlFrame
 }
 
+export const MAX_ENVELOPE_ID_LENGTH = 128
+
 function isEnvelope(value: unknown): value is { v: number; id: string; type: string; timestamp: number; payload: unknown } {
   if (typeof value !== 'object' || value === null) return false
   const frame = value as Record<string, unknown>
   return frame.v === PROTOCOL_VERSION
-    && typeof frame.id === 'string' && frame.id.length > 0
+    && typeof frame.id === 'string' && frame.id.length > 0 && frame.id.length <= MAX_ENVELOPE_ID_LENGTH
     && typeof frame.type === 'string'
     && typeof frame.timestamp === 'number'
     && typeof frame.payload === 'object' && frame.payload !== null
