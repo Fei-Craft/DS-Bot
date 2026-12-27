@@ -339,7 +339,7 @@ test('#4224: a clean ACP stop hides the exchange and sends nothing to its paired
     const source = { ...reply, exchangeId: 'reply-' + turn, imOrigin }
     emit('turn/start', { turn })
     emit('user/message', message(source))
-    assert.deepEqual(rt.captureImOrigin('a'), imOrigin)
+    assert.deepEqual(rt.captureImOrigin('a'), { ...imOrigin, accountEpoch: 0 })
     const { blocks } = await drain(pieces, { source, host: rt })
     emit('assistant/message', { turn, step: 1, message: { role: 'assistant', content: blocks } })
     emit('turn/end', { turn, reason: { kind: 'completed' } })
