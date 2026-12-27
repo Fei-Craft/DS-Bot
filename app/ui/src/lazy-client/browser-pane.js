@@ -12,8 +12,10 @@ const loadRightPanelTabs = createChunkLoader(
 
 // A late/failed chunk must not turn an open workspace into an empty panel.
 const pendingLabels = { files: 'Files', terminal: 'Terminal', changes: 'Changes' }
-function pendingWorkspaceTabs(panel, entries) {
+function pendingWorkspaceTabs(panel, entries, collapseFailed) {
   const ids = Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : [])
+  // The real builder always retains these tabs. A failed import cannot prove the workspace empty.
+  if (collapseFailed && !ids.some(id => id === 'files' || id === 'terminal' || (id === 'changes' && panel?.changes))) return EMPTY_LIST
   return ids.filter(id => typeof id === 'string' && id !== '').map(id => {
     const key = pendingLabels[id]
     let label
@@ -65,7 +67,7 @@ export function createBotPanel(loadTabs = loadRightPanelTabs) {
     }, [needsTabs, mod])
     const tabs = useMemo(
       () => mod ? mod.buildWorkspaceTabs(panel, pluginEntries, { hasSubjectDetails })
-        : needsTabs && !collapseFailed ? pendingWorkspaceTabs(panel, pluginEntries) : EMPTY_LIST,
+        : needsTabs ? pendingWorkspaceTabs(panel, pluginEntries, collapseFailed) : EMPTY_LIST,
       [mod, needsTabs, collapseFailed, panel, pluginEntries, hasSubjectDetails, localeVersion],
     )
     const menuItems = useMemo(

@@ -580,3 +580,17 @@ test('leaving a restored workspace consumes the pending collapse even with the s
     assert.equal(ui.getSnapshot().collapseEmptyTabs, null, exit)
   }
 })
+
+test('following a temporary document to a new chat arms collapse for that visit only', async () => {
+  const { ui } = createTeamStore()
+  const { actions } = sideAppBench(async () => ({}), {}, { ui })
+  await actions.openSideApp('bot1', card)
+  const tabs = ['plugin:gone']
+  ui.set(state => ({ ...state, rightPanel: { tabs, tab: tabs[0] } }))
+  actions.followPanel('bot2')
+  assert.equal(ui.getSnapshot().details, 'bot2')
+  assert.equal(ui.getSnapshot().view, 'workspace')
+  assert.equal(ui.getSnapshot().collapseEmptyTabs, tabs)
+  actions.followPanel('bot1')
+  assert.equal(ui.getSnapshot().collapseEmptyTabs, null)
+})

@@ -83,6 +83,8 @@ export function install(rt) {
     if (role === 'group-note') return `[Group chat "${roomName}" · body @Name woke nobody · no reply needed]`
     if (role === 'report') return `[Group chat "${roomName}" · ${reportLabel}${goesOn}]`
     if (role === 'kickoff') return '[Bot team setup]'
+    if (role === 'own-time') return '[Your own time · what you take care of]'
+    if (role === 'come-back') return '[You are back, as you set]'
     if (role === 'continue') return '[Retry after a failed turn]'
     if (role === 'update') return '[Your profile was updated — follow the latest version]'
     if (role === 'secret') return '[Secret card]'
@@ -454,6 +456,10 @@ export function install(rt) {
     roomMessageIdentities,
     shouldEnqueue,
     eventMeta,
+    duty,
+    forDuty,
+    onBehalf,
+    byUser,
     onFlushSettled,
   }) {
     const from = rt.botOf(fromId)
@@ -530,7 +536,12 @@ export function install(rt) {
       ...(fromPart ? { senderPart: fromPart } : {}),
       ...(replyTo ? { replyTo } : {}),
       ...(roomId ? { roomId } : {}),
+      ...((role === 'come-back' || role === 'own-time') && note && !retried ? { note } : {}),
       ...(audience === 'user' ? { audience } : {}),
+      ...(duty ? { duty: true } : {}),
+      ...(forDuty ? { forDuty: true } : {}),
+      ...(onBehalf ? { onBehalf } : {}),
+      ...(byUser ? { byUser: true } : {}),
       ...(deferred ? { deferred: true } : {}),
       ...(resumed ? { resumed: true } : {}),
       ...(retried ? { retried: true } : {}),

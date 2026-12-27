@@ -198,7 +198,7 @@ function mountApp(loadTabs, { ui = {}, roster = null, slotEntries = [], selectTa
       pendingLayout = []
       const appTree = App()
       rawWorkspace = workspaceOf(appTree)
-      tree = Panel({ workspace: rawWorkspace })
+      tree = Panel({ workspace: rawWorkspace, pane: { view: ui.view, collapseEmpty: ui.collapseEmptyTabs != null && ui.collapseEmptyTabs === ui.rightPanel?.tabs } })
       const layout = pendingLayout
       const effects = pendingEffects
       pendingLayout = []
@@ -358,4 +358,26 @@ test('late completion of a discarded request cannot replace the builders on remo
   requests[0](builders('obsolete'))
   await flush()
   assert.equal(app.workspaceOf(app.remount(app.rawWorkspace())).tabs[0].label, 'current')
+})
+
+test('an exhausted temporary restore keeps placeholders when a built-in tab will survive', async () => {
+  for (const tab of ['files', 'terminal', 'changes']) {
+    const tabs = [tab, 'plugin:gone']
+    const ui = { details: 'b1', view: 'workspace', collapseEmptyTabs: tabs, rightPanel: { tab, tabs, changes: tab === 'changes' } }
+    const app = mountApp(() => Promise.reject(new Error('chunk 404')), { ui })
+    app.render()
+    await flush()
+    const workspace = app.workspaceOf(app.render())
+    assert.deepEqual(Array.from(workspace.tabs, entry => entry.id), tabs)
+    assert.equal(workspace.active, tab)
+  }
+})
+
+test('an exhausted temporary restore with only stale tabs can collapse', async () => {
+  const tabs = ['plugin:gone', 'preview:gone', 'changes']
+  const ui = { details: 'b1', view: 'workspace', collapseEmptyTabs: tabs, rightPanel: { tab: tabs[0], tabs } }
+  const app = mountApp(() => Promise.reject(new Error('chunk 404')), { ui })
+  app.render()
+  await flush()
+  assert.equal(app.workspaceOf(app.render()).tabs.length, 0)
 })

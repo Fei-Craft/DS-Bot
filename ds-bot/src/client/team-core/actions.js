@@ -248,7 +248,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
           if (origin && !temporary && origin.view !== 'details' && origin.view !== 'task') origin.followed = true
           if (matching) return { ...state, ...showFileTab(state, snap, id, matching), task: null }
           if (temporary) return hasWorkspace
-            ? { ...subjectPanel(state, id, 'workspace'), fileTab: null }
+            ? { ...subjectPanel(state, id, 'workspace'), fileTab: null, collapseEmptyTabs: state.rightPanel.tabs }
             : { ...closedPanel(state), panelYield: false }
         }
         const view = state.view === 'workspace'
@@ -516,6 +516,8 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     dismissBlocked: (botIdOrItems, at) => after(call('dismiss-blocked', Array.isArray(botIdOrItems)
       ? { items: botIdOrItems }
       : { botId: botIdOrItems, ...(typeof at === 'number' && Number.isFinite(at) ? { at } : {}) })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at) => after(call('come-back-cancel', { botId, at })),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at) => after(call('dismiss-event-alert', Array.isArray(refOrItems)
       ? { items: refOrItems }
@@ -1823,6 +1825,7 @@ export function assembleTeamActions({
     voiceSetup: providerId => host.voiceSetup?.(providerId) ?? null,
     closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
     turnFacts: sessionId => host.turnFacts?.(sessionId),
+    refreshCards: () => after(Promise.resolve()),
     watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {}),
     watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {}),
 
