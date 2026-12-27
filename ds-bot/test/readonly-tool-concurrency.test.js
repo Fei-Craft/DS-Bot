@@ -456,7 +456,7 @@ test('only the four verified tools carry a classifier; all other tools stay excl
     ['list_connectors', {}],
     ['open_canvas', { path: 'a.html' }],
     ['open_reader', { path: 'a.md' }],
-    ['delegate_work', { to: 'Writer', goal: 'Do it' }],
+    ['delegate_work', { to: 'Writer', goal: 'Do it', deliver_to: 'me' }],
     ['note_bot', { to: 'Writer', note: 'fyi' }],
     ['post_to_group', { group: 'Ops', message: 'hi' }],
     ['schedule_script', { action: 'list' }],

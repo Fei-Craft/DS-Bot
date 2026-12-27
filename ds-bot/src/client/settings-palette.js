@@ -24,6 +24,7 @@ export const SEARCH_ENTRIES = [
   { id: 'language', label: 'Language', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'language', requiresDshItem: 'language', keywords: 'language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言' },
   { id: 'enter-send', label: 'Enter sends message', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-send', keywords: 'input keyboard enter send newline 回车 发送 换行 输入' },
   { id: 'enter-while-running', label: 'Enter while running', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-while-running', keywords: 'enter running busy queue steer interrupt send 运行中 回车 排队 插话 引导 发送' },
+  { id: 'settings-expanded', label: 'Always open full settings', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'settings-expanded', keywords: 'classic full expanded traditional settings window default open 传统 完整 展开 设置页 默认 传统模式' },
   { id: 'approval-model', label: 'Approval model', group: 'General', section: 'Approvals', page: 'general', icon: 'general', settingId: 'approval-model', keywords: 'approval model auto approve review safety risk 审批模型 审批 模型 自动审批 审查' },
   { id: 'locations', label: 'Locations', group: 'General', page: 'general', icon: 'general', settingId: 'locations', keywords: 'team workspace data location folder path directory 目录 位置 文件夹 总工作区 数据位置 路径' },
   { id: 'team-workspace', label: 'Team workspace', group: 'General', section: 'Locations', page: 'general', icon: 'general', settingId: 'team-workspace', keywords: 'workspace folder directory default path working dir 总工作区 工作目录 默认文件夹 文件夹 路径' },
@@ -35,6 +36,7 @@ export const SEARCH_ENTRIES = [
   { id: 'memory', label: 'Bring up related memory', group: 'General', section: 'Memory', page: 'general', icon: 'general', settingId: 'memory-recall', expandAdvanced: true, keywords: 'memory bring up related memory group bot team memory size recall limits auto 记忆 自动召回 召回 相关记忆 上限' },
   { id: 'memory-review', label: 'Automatic memory review', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-review', expandAdvanced: true, requiresMemoryReview: true, keywords: 'model memory review provider automatic 自动记忆审查 自动审查 记忆 审查 模型' },
   { id: 'memory-review-model', label: 'Automatic memory review model', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-review-model', expandAdvanced: true, requiresMemoryReview: true, keywords: 'memory review model provider 自动记忆审查模型 记忆审查模型 模型' },
+  { id: 'auxiliary-model', label: 'Auxiliary tasks model', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'auxiliary-model', expandAdvanced: true, keywords: 'auxiliary lightweight background model compaction steward summary memory token cost 辅助任务模型 辅助模型 轻量模型 后台模型 省token 压缩 摘要' },
   { id: 'learning', label: 'Automatic skill & AGENTS.md suggestions', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'learning', expandAdvanced: true, requiresLearning: true, keywords: 'learning skill agents md suggestions 自动学习 技能 规则 建议' },
   { id: 'memory-limit-group', label: 'Group memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-group', expandAdvanced: true, keywords: 'group memory size limit characters 群记忆上限 群聊记忆 记忆大小 容量' },
   { id: 'memory-limit-bot', label: 'Bot memory size', group: 'General', section: 'Advanced', page: 'general', icon: 'general', settingId: 'memory-limit-bot', expandAdvanced: true, keywords: 'bot memory size limit characters Bot 记忆上限 记忆大小 容量' },
@@ -95,7 +97,7 @@ export const SEARCH_ENTRIES = [
   { id: 'schedules', label: 'Scheduled tasks', group: 'Team', page: 'schedules', icon: 'schedules', isPage: true, keywords: 'cron timer automation schedule task 定时任务 计划任务 周期 自动执行' },
 
   // Connect
-  { id: 'connectors', label: 'Connectors', group: 'Extensions', page: 'connectors', icon: 'connectors', isPage: true, keywords: 'github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成' },
+  { id: 'connectors', label: 'Connectors', group: 'Extensions', page: 'connectors', icon: 'connectors', isPage: true, keywords: 'github gitlab mail email mailbox notion linear feishu posthog tavily firecrawl mcp 连接器 飞书 邮箱 应用 集成' },
   { id: 'im', label: 'IM', group: 'Connect', page: 'im', icon: 'im', isPage: true, keywords: 'wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯' },
   { id: 'phone', label: 'Phone', group: 'Connect', page: 'phone', icon: 'phone', isPage: true, keywords: 'mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端' },
   { id: 'phone-access', label: 'Phone access', group: 'Connect', section: 'Phone', page: 'phone', icon: 'phone', settingId: 'phone-access', keywords: 'phone access remote enable mobile 手机访问 开启手机远控 远程访问' },
@@ -521,15 +523,15 @@ export function entityEntries({ roster, dsh, device, pageAvailable = () => true 
 // The hits for one query, in the order the list shows them: settings (exact/title hits before
 // keyword-only hits), apps and plugins, Bots, group chats, then models with the batch switch
 // beside each one.
-export function searchHits(query, context) {
+export function searchHits(query, context, index = null) {
   const plan = buildQueryPlan(query)
   if (plan.tokens.length === 0) return []
   const { roster } = context
   const named = text => matchesTokens(text, plan.tokens) || (plan.core !== '' && text.includes(plan.core))
-  const entities = entityEntries(context).filter(entry => named(entry.haystack)).slice(0, PER_KIND)
+  const entities = (index?.entities ?? entityEntries(context)).filter(entry => named(entry.haystack)).slice(0, PER_KIND)
   // A page that came up for a word in its keywords gives way to the thing of that name.
   const covered = new Set(entities.map(entry => entry.page))
-  const scoredSettings = settingEntries(context)
+  const scoredSettings = (index?.settings ?? settingEntries(context))
     .map((entry, order) => ({ entry, score: matchSetting(entry, plan), order }))
     .filter(item => item.score >= 0 && !(item.entry.isPage && item.score < TITLE_SCORE && covered.has(item.entry.page)))
     .sort((a, b) => (b.score - a.score) || (a.order - b.order))
