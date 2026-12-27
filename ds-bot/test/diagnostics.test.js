@@ -2240,10 +2240,68 @@ test('cleanText redacts nested quoted credential assignments with local gap safe
     [`Bearer token=sk-[hidden]${sec}`, [sec], 'Bearer [hidden]'],
     [`https://example.com/?token="a"%20"${sec}"&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
     [`https://example.com/?token=%22a%22%20%22${sec}%22&ok=1`, [sec], 'https://example.com/?token=[hidden]&ok=1'],
-    ['password: token="1"&ok=1', [], 'password: [hidden]&ok=1'],
-    ['password: token="1"#frag', [], 'password: [hidden]#frag'],
-    ['password: token="1"?a=2', [], 'password: [hidden]?a=2'],
+    ['password: token="1"&ok=1', [], 'password: [hidden]'],
+    ['password: token="1"#frag', [], 'password: [hidden]'],
+    ['password: token="1"?a=2', [], 'password: [hidden]'],
+    ['password: token="1"?', [], 'password: [hidden]?'],
     [`password: [hidden]&token: "${sec}"`, [sec], 'password: [hidden]'],
+
+    // 10. Trailing-assign space/query guards, ?/&# glued [hidden] tails, embedded unclosed
+    //     direct-quoted assignments, raw/encoded empty/delim query tails, quoted Basic/Bearer
+    //     boundaries, and `!` glued prefixes.
+    [`${kv('token', '"', ' CustomScheme abcdef123=')} msg="ok"`, ['abcdef123'], 'token="[hidden]" msg="ok"'],
+    [`${kv('password', '"', ' my secret=')} msg="ok"`, ['my secret'], 'password="[hidden]" msg="ok"'],
+    [`${kv('password', '"', ' secret=')} msg="ok"`, ['secret='], 'password="[hidden]" msg="ok"'],
+    [`https://example.com/?${kv('token', '"', ' mySecret foo=')}&msg="ok"`, ['mySecret', 'foo'], 'https://example.com/?token=[hidden]&msg="ok"'],
+    ['Authorization: Digest realm="x", response=" mySecret foo=" msg="ok"', ['mySecret', 'foo'], 'Authorization: Digest [hidden] msg="ok"'],
+    ['Authorization: Bearer a="1", b=" x y=" msg="ok"', [' x y='], 'Authorization: Bearer [hidden] msg="ok"'],
+    [`msg="password: foo=" ${kv('api_key', '"', ` ${sec}=`)}`, [sec], 'msg="password: [hidden]" api_key="[hidden]"'],
+    [`password: ghp_1234567890abcdef?${sec}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef&${sec}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef#${sec}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: [hidden]?${sec}`, [sec], 'password: [hidden]'],
+    [`password: [hidden]&${sec}`, [sec], 'password: [hidden]'],
+    [`password: [hidden]#${sec}`, [sec], 'password: [hidden]'],
+    [`password: [hidden]?x=1&${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: token="1"?a=2&${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef?foo="${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef?x=1&foo="${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    ['https://example.com/?token="1"&ok=1', [], 'https://example.com/?token=[hidden]&ok=1'],
+    [`${kv('password', '"', `foo ${kv('token', '"', sec)}`)}`, [sec], 'password="[hidden]"'],
+    [`${kv('password', '"', `old ${kv('password', '"', sec)}"`)}`, [sec], 'password="[hidden]"'],
+    [`{"password": "foo ${kv('token', '"', sec)}}`, [sec], '{"password": "[hidden]"}'],
+    [`{"password": "${kv('token', '"', sec)}}`, [sec], '{"password": "[hidden]"}'],
+    [`${kv('password', '"', kv('token', '"', sec))}`, [sec], 'password="[hidden]"'],
+    [`${kv('token', '"', `a ${kv('secret', '"', sec)}`)}`, [sec], 'token="[hidden]"'],
+    [`${kv('token', '"', `x ${kv('api_key', '"', sec)}`)}`, [sec], 'token="[hidden]"'],
+    [`${kv('api_key', '"', `a_b ${kv('token', '"', sec)}`)}`, [sec], 'api_key="[hidden]"'],
+    [`${kv('token', '"', `abc def ${kv('token', '"', sec)}`)}`, [sec], 'token="[hidden]"'],
+    [`{"password": "foo baz="${sec}"}`, [sec], '{"password": "[hidden]"}'],
+    [`{"password": "foo ${kv('token', '"', sec)}, "other": "ok"}`, [sec], '{"password": "[hidden]", "other": "ok"}'],
+    [`{"password": "foo ${kv('token', '"', sec)}", "other": "ok"}`, [sec], '{"password": "[hidden]", "other": "ok"}'],
+    [`{"password": "foo token="${sec}`, [sec], '{"password": "[hidden]'],
+    [`https://example.test/?token="{}"${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=""${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token="" ${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=" " ${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=%22%20%22${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=%22{}%22${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?token=%22,%22${sec}&ok=1`, [sec], 'https://example.test/?token=[hidden]&ok=1'],
+    [`https://example.test/?x=Bearer%20token=%22{}%22${sec}&ok=1`, [sec], 'https://example.test/?x=Bearer%20[hidden]&ok=1'],
+    [`https://example.test/?x=Bearer%20token="{}"${sec}&ok=1`, [sec], 'https://example.test/?x=Bearer%20[hidden]&ok=1'],
+    [`${kv('password', '"', `{}${sec}`)}`, [sec], 'password="[hidden]"'],
+    [`${kv('password', '"', `()${sec}`)}`, [sec], 'password="[hidden]"'],
+    ['{"url": "https://example.com/?token=\\"", "safe": "visible"}', [], '{"url": "https://example.com/?token=\\"", "safe": "visible"}'],
+    ['["https://example.com/?token=", "bare_string"]', [], '["https://example.com/?token=", "bare_string"]'],
+    ['https://example.test/?token="" msg="ok"', [], 'https://example.test/?token=[hidden] msg="ok"'],
+    ['Failed "Basic Ym9iOnNlY3JldDE=" HTTP 401 "invalid_grant"', ['Ym9iOnNlY3JldDE='], 'Failed "Basic [hidden]" HTTP 401 "invalid_grant"'],
+    ['Failed "Basic Ym9iOnNlY3JldDE=" with error "unauthorized"', ['Ym9iOnNlY3JldDE='], 'Failed "Basic [hidden]" with error "unauthorized"'],
+    ['"Authorization: Basic Ym9iOnNlY3JldDE=" HTTP 401 "invalid_grant"', ['Ym9iOnNlY3JldDE='], '"Authorization: Basic [hidden]" HTTP 401 "invalid_grant"'],
+    [`password: ghp_1234567890abcdef!foo="${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    ['password: [hidden]!a="ok"', [], 'password: [hidden]'],
+    [`password: token="1"!a="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef!${kv('token', '"', ` ${sec}`)}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]!token="[hidden]"'],
+    ['password: token="1"! next', [], 'password: [hidden]! next'],
   ]
 
   for (const [input, forbidden, expected] of parityCases) {
@@ -2302,6 +2360,18 @@ test('cleanText redacts nested quoted credential assignments with local gap safe
   cleanText('Bearer+token:'.repeat(10_000), { home: '', maxLength: 200_000 })
   cleanText('Bearer+secret:'.repeat(10_000), { home: '', maxLength: 200_000 })
   cleanText('Basic+password:'.repeat(10_000), { home: '', maxLength: 200_000 })
+  const hiddenQueryStart = performance.now()
+  cleanText('password=[hidden]?x:'.repeat(6_000), { home: '', maxLength: 200_000 })
+  cleanText('password=[hidden]&x:'.repeat(6_000), { home: '', maxLength: 200_000 })
+  cleanText('password=[hidden]#x:'.repeat(6_000), { home: '', maxLength: 200_000 })
+  cleanText('password=[hidden]?x: '.repeat(6_000), { home: '', maxLength: 200_000 })
+  const hiddenQueryElapsed = performance.now() - hiddenQueryStart
+  assert.ok(hiddenQueryElapsed < 150, `glued [hidden]?/&# stress must stay O(N) (<150ms), took ${hiddenQueryElapsed.toFixed(1)}ms`)
+  const tokenColonStart = performance.now()
+  cleanText('token=x '.repeat(20_000), { home: '', maxLength: 200_000 })
+  cleanText('token=x" '.repeat(20_000), { home: '', maxLength: 200_000 })
+  const tokenColonElapsed = performance.now() - tokenColonStart
+  assert.ok(tokenColonElapsed < 250, `bounded colon scan stress must stay O(N) (<250ms), took ${tokenColonElapsed.toFixed(1)}ms`)
   const stressElapsed = performance.now() - stressStart
-  assert.ok(stressElapsed < 500, `nested-quote cleanText stress suite must finish in linear time (<500ms), took ${stressElapsed.toFixed(1)}ms`)
+  assert.ok(stressElapsed < 1500, `nested-quote cleanText stress suite must finish in linear time (<1500ms), took ${stressElapsed.toFixed(1)}ms`)
 })
