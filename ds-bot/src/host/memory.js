@@ -33,7 +33,7 @@ import { HarnessError, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { REPLY_KIND } from './constants.js'
 import { warnPersistenceError } from './errors.js'
-import { isActiveTask, openSessions } from './threads.js'
+import { executionRoomId, isActiveTask, openSessions } from './threads.js'
 import { replaceFile, replaceFileSync, syncDir, syncFile, writeFileFlushed, writeFileFlushedSync } from './files.js'
 import { assembleLlmStream } from './models.js'
 import { stableCacheKey } from './cache-key.js'
@@ -169,7 +169,7 @@ export function install(rt) {
   }
   // The group a Session speaks in, an earlier part of it included: none for a Bot's
   // own chat. Writes check membership again, so a member that has left writes nothing.
-  const roomIdOf = sessionId => rt.groupOwners.get(sessionId)?.roomId ?? rt.taskOwners?.get(sessionId)?.roomId ?? rt.pastOwners.get(sessionId)?.roomId
+  const roomIdOf = sessionId => executionRoomId(rt, sessionId, { includePast: true })
   // The Bot whose model keeps a group's memory: its admin, else its first member.
   const keeperOf = room => rt.botOf(room.admin) ?? room.members.map(id => rt.botOf(id)).find(Boolean)
 
@@ -1517,6 +1517,7 @@ export function install(rt) {
     const id = scope.kind === 'team' ? actor.id : scope.kind === 'group' ? scope.roomId : scope.botId
     if (rt.botOf(id) === undefined && rt.roomOf(id) === undefined) return
     news.set(id, { at: Date.now(), op, text: splitMeta(String(line ?? '').replace(/^- /, '')).text.slice(0, NEWS_TEXT_MAX) })
+    rt.bumpLive?.('memoryNews')
   }
 
   function addEntry(change) {
@@ -1715,7 +1716,7 @@ export function install(rt) {
     const dir = dirOf(ownScope(botId))
     summaries.delete(botId)
     summaryFailures.delete(botId)
-    news.delete(botId)
+    if (news.delete(botId)) rt.bumpLive?.('memoryNews')
     windows.delete(botId)
     contextRuntime.clearWindowCache()
     mainCache.delete(dir)
@@ -1761,7 +1762,7 @@ export function install(rt) {
     const dir = dirOf(groupScope(room.id))
     summaries.delete(room.id)
     summaryFailures.delete(room.id)
-    news.delete(room.id)
+    if (news.delete(room.id)) rt.bumpLive?.('memoryNews')
     mainCache.delete(dir)
     recallCache.delete(dir)
     tailsRead.delete(join(dir, 'journal.jsonl'))
@@ -2423,6 +2424,7 @@ export function install(rt) {
     && message?.source?.failed !== true
     && (epoch === 0 ? true : (message.source?.epoch ?? 0) >= epoch)
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+    if (rt.workerOwners?.has(agent.id)) return next()
     const decision = await next()
     if (decision.kind === 'reject' || signal?.aborted || !Array.isArray(decision.messages)) return decision
     await rt.load()

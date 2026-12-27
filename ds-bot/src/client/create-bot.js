@@ -15,6 +15,7 @@ import { CliList, ReadingModels, RunModeSwitch, useLocalAgents } from './agent-c
 import { agentAvatar, modelsFor, routeOf } from '../shared/agent-routes.js'
 import { hostText, t } from './i18n.js'
 import { nameProblem } from '../shared/mentions.js'
+import { WorkMode } from './work-mode.js'
 
 const pick = list => list[Math.floor(Math.random() * list.length)]
 const randomLook = (avoid = {}) => {
@@ -33,6 +34,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const moreId = useId()
   const [name, setName] = useState(() => initialDraft?.name ?? start?.name ?? '')
   const [mode, setMode] = useState(() => initialDraft?.mode ?? 'model')
+  const [routing, setRouting] = useState(() => initialDraft?.routing ?? { workMode: 'direct' })
   const defaultModel = startModel(roster)
   const [model, setModel] = useState(() => initialDraft?.model || defaultModel)
   const [agentModel, setAgentModel] = useState(() => initialDraft?.agentModel ?? '')
@@ -83,7 +85,8 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     setError('')
     setBusy(true)
     try {
-      const bot = await actions.createBot(createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId }))
+      const payload = createPayload({ name: finalName, look, image, model: chosen, effort: chosenEffort, brief, role, instructions, workDir, extraDirs, agentPreset: local ? undefined : pickedPreset, ownLook, sectionId: start?.sectionId })
+      const bot = await actions.createBot(local || routing.workMode !== 'router' ? payload : { ...payload, ...routing })
       onDraftChange?.(null)
       onCreated(bot)
     } catch (failure) {
@@ -123,7 +126,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
     if (!openModels) return
     if (inline) {
       onDraftChange?.({
-        look, image, moreOpen, name, mode, model: activeModel, agentModel, ownLook,
+        look, image, moreOpen, name, mode, routing, model: activeModel, agentModel, ownLook,
         effort, agentEffort, pickedPreset, role, instructions, workDir, extraDirs,
       })
       openModels()
@@ -250,6 +253,12 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         local ? h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Local agent')),
           h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
+        !local ? h('div', { className: 'bt-field' },
+          h('span', { className: 'bt-field-label' }, t('Work mode')),
+          h(WorkMode, {
+            mode: routing.workMode, model: routing.workerModel, actions, roster, portalRef, disabled: busy,
+            change: patch => setRouting(prev => ({ ...prev, ...patch })),
+          })) : null,
         !local ? h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Agent preset')),
           h(AgentPresetMenu, { value: agentPreset, presets, dsBotDefault, error: presetError, onPick: setPickedPreset, onRefresh: refreshPresets, allowReselect: true, wide: true, portalRef }),

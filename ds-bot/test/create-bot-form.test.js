@@ -50,13 +50,17 @@ const rerender = () => {
 // — in local mode without a picked CLI the menu does not render at all, and stale
 // props would act on the wrong mode.
 let modelMenuProps = null
+let workerMenuProps = null
 let presetMenuProps = null
 let folderMenuProps = null
 let cliListProps = null
 let avatarLibraryProps = null
 const react = {
   createElement: (type, p, ...children) => {
-    if (typeof type === 'function' && type.name === 'ModelMenu') modelMenuProps = p
+    if (typeof type === 'function' && type.name === 'ModelMenu') {
+      if (p.bot.id === 'worker-model') workerMenuProps = p
+      else modelMenuProps = p
+    }
     if (typeof type === 'function' && type.name === 'AgentPresetMenu') presetMenuProps = p
     if (typeof type === 'function' && type.name === 'FolderMenu') folderMenuProps = p
     if (typeof type === 'function' && type.name === 'CliList') cliListProps = p
@@ -117,6 +121,7 @@ const expandMore = () => {
 const render = (roster, extra = {}) => {
   slots.clear()
   modelMenuProps = null
+  workerMenuProps = null
   presetMenuProps = null
   folderMenuProps = null
   cliListProps = null
@@ -155,6 +160,7 @@ test('the form opens collapsed on Model API with Name, Instructions, Model, Shuf
   assert.ok(button('Upload photo'))
   assert.ok(button('Library'))
   assert.equal(button('Model API').props['aria-pressed'], true)
+  assert.equal(button('Work directly').props['aria-pressed'], true)
   assert.equal(button('Local agent').props['aria-pressed'], false)
 })
 
@@ -179,7 +185,7 @@ test('expanding More options reveals Label, Working folder, Engine, and Agent pr
   expandMore()
   const order = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
     .map(n => (n.props.role === 'group' ? 'Engine' : flatten(n).join('')))
-  assert.deepEqual(order, ['Name', 'Instructions', 'Model', 'Label', 'Working folder', 'Engine', 'Agent preset'])
+  assert.deepEqual(order, ['Name', 'Instructions', 'Model', 'Label', 'Working folder', 'Engine', 'Work mode', 'Agent preset'])
 
   button('Local agent').props.onClick()
   const localOrder = collect(n => (n.type === 'span' && n.props.className === 'bt-field-label') || (n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === 'Engine'))
@@ -368,11 +374,16 @@ test('a thinking level picked for a DS Bot model reaches the creation payload', 
   props.actions = { createBot: async payload => { created.push(payload); return { id: 'new' } } }
   rerender()
   modelMenuProps.onPickEffort('low')
+  expandMore()
+  button('Router').props.onClick()
+  workerMenuProps.onStageEngineSwitch({ target: 'local-codex-cli/default' })
   button('Create').props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(created.length, 1)
   assert.equal(created[0].effort, 'low')
   assert.equal(created[0].model, MODELS[0].ref)
+  assert.equal(created[0].workMode, 'router')
+  assert.equal(created[0].workerModel, 'local-codex-cli/default')
 })
 
 test('re-picking the current model keeps the selected thinking level on both modes', async () => {

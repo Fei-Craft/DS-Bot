@@ -14,6 +14,22 @@ function bench() {
   return { actions, sent, ui, pulls: () => pulls }
 }
 
+test('Worker replies on LAN HTTP still have distinct request IDs without crypto.randomUUID', async () => {
+  const { actions, sent } = bench()
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+  Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true })
+  try {
+    await actions.sendWorker('bot', 'worker', 'answer', 1, 'room')
+    await actions.sendWorker('bot', 'worker', 'follow-up', 2, 'room')
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'crypto', descriptor)
+    else delete globalThis.crypto
+  }
+  assert.ok(sent[0][1].requestId)
+  assert.notEqual(sent[0][1].requestId, sent[1][1].requestId)
+  assert.equal(sent[1][1].roomId, 'room')
+})
+
 test('rapid section folds save in order, keeping the latest intent visible until it settles', async () => {
   const roster = createSource({ sections: [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }], revision: 1 })
   const ui = createSource({})
