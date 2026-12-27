@@ -2241,6 +2241,45 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['Bearer a="foo Bearer b="SEC1 SEC2"', ['foo', 'SEC1', 'SEC2'], 'Bearer [hidden] Bearer [hidden]'],
     ['password: token="a"b"c"', ['b'], 'password: [hidden]"c"'],
     ['password:\n"secret": "SIG_SEC"', ['SIG_SEC'], 'password: "secret": "[hidden]"'],
+    // Multiline/left-truncated trailing Bearer/scheme header must not swallow next JSON key
+    ['{"msg": "Authorization:\n  Bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "line1\nAuthorization: Bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "line1 Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "Authorization:\n  Token ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "password:\n  bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    ['{"msg": "password:\n  env: ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    ['...Authorization: Bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '...Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    ['...password: bearer ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '...password: [hidden] ", "api_key": "[hidden]"}'],
+    ['...password: env: ", "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '...password: [hidden] ", "api_key": "[hidden]"}'],
+    // Leading `[hidden]` glued suffixes (ghp/AKIA/JWT/sk/short suffix) & untouched `[hidden]`
+    [`Bearer ${'ghp_'}${'1234567890abcdef123456'}%3DSUPER_SECRET`, ['1234567890', 'SUPER_SECRET'], 'Bearer [hidden]'],
+    [`Bearer ${'ghp_'}${'1234567890abcdef123456'}.SUPER_SECRET`, ['1234567890', 'SUPER_SECRET'], 'Bearer [hidden]'],
+    [`Bearer ${'AKIA'}${'IOSFODNN7EXAMPLE'}.SUPER_SECRET`, ['IOSFODNN7EXAMPLE', 'SUPER_SECRET'], 'Bearer [hidden]'],
+    [`Bearer ${'eyJ'}${'hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig1234'}%3DSUPER_SECRET`, ['sig1234', 'SUPER_SECRET'], 'Bearer [hidden]'],
+    [`Bearer ${'sk-'}${'abcdef123456'}%3DSUPER_SECRET`, ['abcdef123456', 'SUPER_SECRET'], 'Bearer [hidden]'],
+    ['Bearer [hidden]LEAK4', ['LEAK4'], 'Bearer [hidden]'],
+    ['Bearer [hidden].x', ['.x'], 'Bearer [hidden]'],
+    ['Bearer [hidden]', [], 'Bearer [hidden]'],
+    ['Bearer [hidden], status=500', [], 'Bearer [hidden], status=500'],
+    ['Bearer [hidden]%20ok', [], 'Bearer [hidden]%20ok'],
+    // Double-backslash `bs === 2` quote frame safety
+    ['Failed \\\\"password: token=\\\\" on \\\\"X-Api-Key: MY_SECRET_KEY\\\\"', ['MY_SECRET_KEY'], 'Failed \\\\"password: [hidden]" on \\\\"X-Api-Key: [hidden]"'],
+    ['{"val": "foo\\\\"} password: token="SECRET"', ['SECRET'], '{"val": "foo\\\\"} password: [hidden]'],
+    ['{"path": "C:\\\\\\\\"} password: token="SECRET"', ['SECRET'], '{"path": "C:\\\\\\\\"} password: [hidden]'],
+    // `%20`-separated query auth params & `%3D`/`%22` first param after `Bearer%20`/`Bearer+`
+    ['https://x/?authorization=Bearer%20id="1"%20mac="SECRET2"&ok=1', ['SECRET2'], 'https://x/?authorization=[hidden]&ok=1'],
+    ['https://x/?authorization=Bearer%20id="1"%20token="SECRET2"&ok=1', ['SECRET2'], 'https://x/?authorization=[hidden]&ok=1'],
+    ['https://x/?x=Bearer%20a%3D"LEAK21"&ok=1', ['LEAK21'], 'https://x/?x=Bearer%20[hidden]&ok=1'],
+    ['https://x/?x=Bearer%20a%3D%22LEAK21%22&ok=1', ['LEAK21'], 'https://x/?x=Bearer%20[hidden]&ok=1'],
+    ['https://x/?x=Bearer+a%3D"LEAK21"&ok=1', ['LEAK21'], 'https://x/?x=Bearer+[hidden]&ok=1'],
+    // Already-redacted middle param in Bearer/Digest auth param lists + literal-space `%2C`
+    ['Authorization: Bearer a="1" token="[hidden]" sig="LEAK42"', ['LEAK42'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer a=\\"1\\" token=\\"[hidden]\\" sig=\\"LEAK43\\"', ['LEAK43'], 'Authorization: Bearer [hidden]'],
+    ['Bearer a="1" token="[hidden]" sig="LEAK41"', ['LEAK41'], 'Bearer [hidden]'],
+    ['Authorization: Digest [hidden] api_key="[hidden]"', [], 'Authorization: Digest [hidden] api_key="[hidden]"'],
+    ['Authorization: Digest a="1" token="[hidden]" sig="LEAK44"', ['LEAK44'], 'Authorization: Digest [hidden]'],
+    ['Bearer a="1"%2Cb="LEAK29"', ['LEAK29'], 'Bearer [hidden]'],
+    ['Bearer a="1"%2cb="LEAK30"', ['LEAK30'], 'Bearer [hidden]'],
+    ['Bearer a="1"%2Cb%3D%22LEAK31%22', ['LEAK31'], 'Bearer [hidden]'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2257,6 +2296,8 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['password: "unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'password: "[hidden] api_key="[hidden]"'],
     ['"Bearer\nfoo=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], '"Bearer foo=" and "api_key": "[hidden]"'],
     ['token:\n"detail": "ok"', [], 'token: "detail": "ok"'],
+    ['password:\n"a": "ok", "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'password: "a": "ok", "api_key": "[hidden]"'],
+    ['password:\n"a.b": "ok", "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'password: "a.b": "ok", "api_key": "[hidden]"'],
   ] as const) {
     const out = sanitizeSocketDiagnosticText(input, 4096)
     const out2 = sanitizeSocketDiagnosticText(out, 4096)
