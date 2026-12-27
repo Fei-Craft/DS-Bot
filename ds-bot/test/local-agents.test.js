@@ -3790,6 +3790,15 @@ test('ownToolCall and hasExplicitExternalServer enforce exact per-session alias 
   assert.equal(mcp.closed, true)
   assert.equal(mcp.exposedToolNames().size, 0)
 
+  let packTools = [{ name: 'message_bot', description: 'Message another Bot', parameters: { type: 'object', properties: {} } }]
+  const livePackMcp = new LoopbackMcp(() => packTools, async () => ({ text: 'ok' }), { allowLivePacks: true })
+  assert.equal(livePackMcp.exposedToolNames().has(META_LIST_TOOLS), false)
+  assert.equal(livePackMcp.exposedToolNames().has(META_CALL_TOOL), false)
+  packTools = [...packTools, { name: 'use_pack', description: 'Load a pack', parameters: { type: 'object', properties: {} } }]
+  assert.equal(livePackMcp.exposedToolNames().has(META_LIST_TOOLS), true)
+  assert.equal(livePackMcp.exposedToolNames().has(META_CALL_TOOL), true)
+  livePackMcp.close()
+
   // Progressive-disclosure meta tools remain in exposedToolNames() after liveTools()
   // shrinks below schemaBudget until a refreshed tools/list, rebind(), or close(),
   // and repeated lookups hit the cache without re-running packMcpTools/flattenSchema.
@@ -4805,6 +4814,28 @@ test('the loopback bridge carries MCP capabilities attached to that Bot', async 
   assert.ok(!probes.includes(foreignTool.name))
   registrations.set(mcpTool.name, { ...mcpTool, description: 'same-named custom connector' })
   assert.deepEqual(bridged(ptcOptions), [teamTool.name, scheduleTool.name], 'a probe cannot substitute a different registration')
+
+  // DSH 0.3.0 wraps registered tool definitions with `.origin` pointing to the
+  // underlying definition; own wrapped MCP mounts must pass while wrapped
+  // foreign connectors with the same name remain rejected across both live
+  // enumeration and PTC per-name probing.
+  const wrappedOwn = { ...mcpTool, origin: mcpTool }
+  const wrappedForeign = { ...mcpTool, description: 'wrapped foreign connector', origin: { ...mcpTool, description: 'foreign origin' } }
+  mounted = [mcpTool]
+  registrations.set(mcpTool.name, wrappedOwn)
+  assert.deepEqual(bridged(ptcOptions), expected, 'DSH 0.3.0 .origin-wrapped own MCP mount crosses under PTC probing')
+  registrations.set(mcpTool.name, wrappedForeign)
+  assert.deepEqual(bridged(ptcOptions), [teamTool.name, scheduleTool.name], 'DSH 0.3.0 .origin-wrapped foreign connector stays out under PTC probing')
+
+  ctx.tools.getAll = scope => {
+    assert.equal(scope, agent)
+    return [teamTool, wrappedOwn, scheduleTool]
+  }
+  registrations.set(mcpTool.name, wrappedOwn)
+  assert.deepEqual(bridged(ptcOptions), [teamTool.name, mcpTool.name, scheduleTool.name], 'DSH 0.3.0 .origin-wrapped own MCP mount crosses under bulk enumeration')
+  registrations.set(mcpTool.name, wrappedForeign)
+  assert.deepEqual(bridged(ptcOptions), [teamTool.name, scheduleTool.name], 'DSH 0.3.0 .origin-wrapped foreign connector stays out under bulk enumeration')
+  ctx.tools.getAll = () => ptcOptions.tools
 
   const secondTool = { ...mcpTool, name: 'mcp__layerfs-admin__store_get' }
   mounted = [secondTool]

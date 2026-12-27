@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { satisfies } from 'semver'
+import { unwrapToolOrigin } from '../dsh-tools-compat.js'
 import { serviceOf } from '../services.js'
 import { splitRef } from '../text.js'
 import { output, projectToolSchemaEntry, toolSchemasByName, toolSchemasOf } from '../tools.js'
@@ -961,9 +962,12 @@ export function install(rt, {
       const names = new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action', ...BRIDGED_HARNESS_TOOLS])
       const liveAgent = sessionId === undefined ? undefined : ctx.get?.('agents')?.get?.(sessionId)
       const mounted = rt.mountedMcpOf?.(sessionId, liveAgent)?.tools ?? []
-      const owned = new Set(mounted)
+      // DSH 0.3.0 wraps registered tool definitions with `.origin` pointing to
+      // the underlying definition; unwrap both sides so own mounted MCP tools
+      // match while same-named foreign connectors stay excluded.
+      const owned = new Set(mounted.filter(Boolean).map(unwrapToolOrigin))
       const capabilityNames = new Set(mounted.map(tool => tool.name))
-      const accepts = definition => names.has(definition?.name) || owned.has(definition)
+      const accepts = definition => names.has(definition?.name) || (definition != null && owned.has(unwrapToolOrigin(definition)))
       const live = liveAgent === undefined ? undefined : toolSchemasOf(ctx, liveAgent)
       if (live !== undefined) {
         const probed = capabilityNames.size === 0 ? [] : toolSchemasByName(ctx, liveAgent, capabilityNames, accepts)
