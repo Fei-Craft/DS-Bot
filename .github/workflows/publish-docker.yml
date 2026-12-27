@@ -41,6 +41,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download the tested image
         uses: actions/download-artifact@v4
@@ -49,6 +51,7 @@ jobs:
           path: ${{ runner.temp }}
       - run: docker load --input "$RUNNER_TEMP/ds-bot-image.tar"
       - name: Publish the tested image
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GHCR_ACTOR: ${{ github.actor }}
@@ -67,6 +70,15 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
           docker tag ds-bot:test "$image:sha-$GHCR_SHA"
           docker push "$image:sha-$GHCR_SHA"
+          digest="$(docker inspect --format='{{range .RepoDigests}}{{println .}}{{end}}' "$image:sha-$GHCR_SHA" | awk -F'@' -v img="$image" '$1 == img { print $2; exit }')"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Failed to resolve pushed image digest for $image:sha-$GHCR_SHA (got: ${digest:-<empty>})"
+            exit 1
+          fi
+          {
+            echo "image=$image"
+            echo "digest=$digest"
+          } >> "$GITHUB_OUTPUT"
           if [ "$GHCR_BRANCH" = "main" ]; then
             branch_sha="$(gh api "repos/$GHCR_REPOSITORY/git/ref/heads/$GHCR_BRANCH" --jq .object.sha)"
             if [ "$GHCR_SHA" != "$branch_sha" ]; then
@@ -110,3 +122,13 @@ jobs:
           fi
           docker tag ds-bot:test "$image:$tag"
           docker push "$image:$tag"
+      - name: Attest Docker image provenance
+        # Only attest when the built image's source commit matches the workflow OIDC
+        # subject (github.sha). Scheduled :dev builds run from default branch (main)
+        # while checking out dev, so attesting them would bind :dev images to main's SHA.
+        if: github.event_name == 'push' && needs.test.outputs.image_sha == github.sha && steps.publish.outputs.digest != ''
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.publish.outputs.image }}
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
