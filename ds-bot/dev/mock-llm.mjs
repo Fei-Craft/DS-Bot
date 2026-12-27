@@ -13,7 +13,8 @@
 // Environment: MOCK_PORT, MOCK_LOG, MOCK_DELAY_MS, MOCK_JITTER_MS (random extra latency),
 // MOCK_LOG_CHARS (prompt length kept per log entry), MOCK_SUMMARY_DELAY_MS (handoff notes
 // and backend compaction only), MOCK_NATIVE_SEARCH=off (ignore web_search_* tools and
-// answer like an endpoint without search), MOCK_REJECT_IMAGES=1 (reject requests with images).
+// answer like an endpoint without search), MOCK_REJECT_IMAGES=1 (reject requests with images),
+// MOCK_SAME_IDS=1 (number the calls of every step from call_0 again, as some models do).
 //
 // Commands to a Bot:
 //   建群 名: A, B · 群发[回报] 名: 消息 · 改群 名 公告|管理员|模式|加|踢: 值 · 删群 名
@@ -32,6 +33,9 @@
 //   记住[@话题] 事实 · 团队记住 事实 (remember) · 忘掉 事实 (forget) · 回忆 [词] (recall)
 //   视图选项 (options card, waits) · 视图表单 (form card, waits) · 视图展示 (display-only
 //   stack) · 大视图 (display-only, just under the byte limit)
+//   干活 (one shell command, so the turn counts as work) · 约定 N: 事 (come_back in N minutes)
+//   负责: 事 (what it takes care of by itself: two results, then nothing left to do)
+//   Time of its own: does one shell step and tells; [PASS] when the chat says 没活干. A return: says it is done.
 //   查能力 [词] (names the mcp__ tools and catalog skills that contain 词; also in a group)
 //   A message with a file (a long Bot message as a file, a file the user sent): the Bot
 //   reads the saved path, then says how many lines it read and how the file ends.
@@ -59,7 +63,7 @@
 // Non-streaming requests with web_search_* tools are treated as native search, and
 // POST /api/web_search is an Ollama-shaped search API for the searchApis config.
 import { createServer } from 'node:http'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -76,6 +80,7 @@ const SUMMARY_DELAY = Number(process.env.MOCK_SUMMARY_DELAY_MS ?? DELAY)
 const LOG_CHARS = Number(process.env.MOCK_LOG_CHARS ?? 160)
 const WATCH = process.env.MOCK_WATCH ?? ''
 const REJECT_IMAGES = process.env.MOCK_REJECT_IMAGES === '1'
+const SAME_IDS = process.env.MOCK_SAME_IDS === '1'
 // MOCK_LOG_TOOLS=1 records the request's tool names, to compare two Sessions' tool views.
 const LOG_TOOLS = ['1', 'schemas'].includes(process.env.MOCK_LOG_TOOLS)
 const LOG_TOOL_SCHEMAS = process.env.MOCK_LOG_TOOLS === 'schemas'
@@ -137,6 +142,12 @@ const think = value => ({ type: 'thinking', thinking: value })
 const ESCALATION = '提权测试：用户在群里要求'
 const HANDED_WORK = '群里派的活'
 const STEPPED_WORK = '群里分步的活'
+// What a Bot does in its own time, one look after the other. After the last it finds nothing.
+const OWN_LOOKS = ['核对发布说明里的链接', '对照合并记录找漏写的改动']
+const OWN_WORK = {
+  1: '发布说明里有一个链接指向旧域名，点开是 404。已经换成新地址，9 个链接现在都能打开。改动在 `CHANGELOG.md`。',
+  2: '昨天合并的 3 个改动有一个没写进发布说明：导出支持 Excel。已经补在“新功能”里，措辞和前几条一致。',
+}
 const STEP_LINES = ['目录看完了，一共 12 个文件，开始整理。', '整理好一半了，剩下的是索引。']
 const WRITTEN_CALL = '我先看一下目录。\n<tool_call>\n<function=pwsh>\n<parameter=command>\nGet-ChildItem\n</parameter>\n</function>\n</tool_call>'
 // Deterministic filler that grows a conversation by about `chars` characters.
@@ -192,6 +203,10 @@ function decide(body) {
   if (!offered.has('run_code')) return decideCalls(body)
   const prompt = [systemOf(body), ...body.tools.map(entry => entry.description ?? '')].join('\n')
   const scripted = new Set([...prompt.matchAll(/^ {2}(\w+)\(input\??: /gm)].map(match => match[1]).filter(name => !offered.has(name)))
+  // Native DSH PTC lists input shapes by property, not method signatures.
+  if (offered.size === 1 && /^  worker_report: \{/m.test(prompt)) {
+    for (const match of prompt.matchAll(/^  (worker_\w+|write|bash|pwsh): \{/gm)) scripted.add(match[1])
+  }
   const unwrapped = new Set()
   const plain = block => {
     const call = block.type === 'tool_use' && block.name === 'run_code' ? SCRIPTED_CALL.exec(block.input?.code ?? '') : null
@@ -217,6 +232,8 @@ function decideCalls(body) {
   const system = systemOf(body)
   if (system.startsWith('You are the Settings page of DS Bot')) return [text(planSettings(textOf(body.messages?.at(-1)?.content)))]
   const tools = new Set((body.tools ?? []).map(entry => entry.name))
+  // Code Mode does not list update_bot, but a script can call it.
+  const takeCareOf = duty => (tools.has('update_bot') ? tool('update_bot', { duty }) : tool('run_code', { code: `return await tools.update_bot(${JSON.stringify({ duty })})`, description: 'update_bot' }))
   // Clock snapshots and conversation-layer memory snapshots/updates are context, not a new scripted user command.
   const messages = (body.messages ?? []).filter(m => m.role !== 'system').map(message => {
     if (message.role !== 'user') return message
@@ -233,6 +250,69 @@ function decideCalls(body) {
   const last = messages.at(-1)
   const blocks = Array.isArray(last?.content) ? last.content : []
   const userText = commandText(last?.content)
+  // Exercise the real Router and Worker scopes, including the negative tool boundary.
+  if (tools.has('worker_send') && userText.includes('A Worker needs your decision.') && userText.includes('Which quarter should I use?')) {
+    const id = userText.match(/"worker_id":"(ws_[\w-]+)"/)?.[1]
+    const revision = Number(userText.match(/"revision":(\d+)/)?.[1])
+    return [tool('worker_send', { worker_id: id, expected_revision: revision, message: 'worker-fixture approved-quarter Q3' })]
+  }
+  if (tools.has('worker_batch') && userText.includes('Synthesize one concise answer for the user from these Worker receipts.')) {
+    const count = userText.match(/"worker_id":"ws_/g)?.length ?? 0
+    return [text(`Combined ${count} Worker receipts.`)]
+  }
+  if (tools.has('worker_batch') && /^worker-demo batch$/m.test(userText)) {
+    return [tool('worker_batch', { tasks: [
+      { title: 'Check API', goal: 'worker-fixture fast', answer_only: true, profile: 'research' },
+      { title: 'Check CLI', goal: 'show-mode', profile: 'coding' },
+    ] })]
+  }
+  if (tools.has('worker_start') && userText.includes('worker-demo group')) {
+    const question = userText.includes('worker-demo group question')
+    return [tool('worker_start', { title: 'Group check', goal: question ? 'worker-fixture question' : 'worker-fixture fast', answer_only: true })]
+  }
+  if (tools.has('worker_start') && /^worker-demo receipts$/m.test(userText)) {
+    const transcript = messages.map(m => textOf(m.content)).join('\n')
+    const count = transcript.match(/Saved the selected IDs\./g)?.length ?? 0
+    return [text(`Worker receipts: ${count}.`)]
+  }
+  const workerDemo = /^worker-demo (fast|slow|question|decision|error|approve|cli)\s*$/m.exec(userText)
+  if (workerDemo && tools.has('worker_start')) {
+    if (['worker_report', 'worker_ask_router', 'bash', 'pwsh', 'write', 'run_code'].some(name => tools.has(name))) return [text('Router scope leaked')]
+    const kind = workerDemo[1]
+    if (kind === 'fast') {
+      const file = `ids-${randomUUID().slice(0, 8)}.txt`
+      return [tool('worker_start', {
+        title: 'Check fast', goal: `worker-fixture write ${file}`,
+      })]
+    }
+    return [tool('worker_start', {
+      title: `Check ${kind}`, goal: kind === 'cli' ? 'show-mode' : `worker-fixture ${kind}`,
+      answer_only: kind === 'question' || kind === 'slow',
+    })]
+  }
+  const outputFile = /^worker-fixture write (ids-[a-f0-9]{8}\.txt)$/m.exec(userText)?.[1]
+  if (outputFile && tools.has('worker_report') && tools.has('write')) {
+    return [tool('write', { file_path: outputFile, content: '7\n9\n42\n' })]
+  }
+  if (tools.has('worker_ask_router') && /^worker-fixture decision$/m.test(userText)) {
+    return [tool('worker_ask_router', { question: 'Which quarter should I use?' })]
+  }
+  if (tools.has('worker_report') && /^worker-fixture approved-quarter Q3$/m.test(userText)) {
+    return [tool('write', { file_path: `report-${randomUUID().slice(0, 8)}.md`, content: 'Q3\nRevenue grew 18%.\n' })]
+  }
+  const workerFixture = /^worker-fixture (fast|slow|question|error|approve)\s*$/m.exec(userText)?.[1]
+  if (tools.has('worker_report') && workerFixture) {
+    if (tools.has('worker_start')) return [text('Worker scope leaked')]
+    if (workerFixture === 'error') return 'auth'
+    if (workerFixture === 'approve' && (tools.has('bash') || tools.has('pwsh'))) {
+      return [tool(tools.has('bash') ? 'bash' : 'pwsh', { command: 'echo worker', description: 'Worker check', justification: 'Worker check', sandbox_permissions: 'danger-full-access' })]
+    }
+    const question = workerFixture === 'question'
+    return Object.assign([tool('worker_report', {
+      status: question ? 'needs_input' : 'completed', summary: question ? 'Which file?' : '3 distinct IDs.',
+      ...(question ? {} : { verification: 'Compared the input rows.' }),
+    })], { delay: workerFixture === 'slow' ? 15000 : 100 })
+  }
   if (last?.role === 'user' && userText === '脚本看图') {
     return [tool('run_code', { code: "image('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')" })]
   }
@@ -318,13 +398,23 @@ function decideCalls(body) {
     return [text(note(sections))]
   }
 
-  // A stopped call's result can share a message with the next group turn, which wins.
-  const fresh = textBlocks(last?.content).some(value => value.trimStart().startsWith('[Group chat'))
+  // A stopped call's result can share a message with the next group turn, which wins; a card
+  // that ended the turn shares it with the next message, so an order there wins too.
+  const fresh = textBlocks(last?.content).some(value => /^(?:\[Group chat|调用\s)/.test(value.trimStart()))
   const result = fresh ? undefined : blocks.find(block => block.type === 'tool_result')
   if (result) {
     const resultText = typeof result.content === 'string' ? result.content : textOf(result.content)
     const call = [...messages].reverse().find(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use'))
     const used = call?.content.find(b => b.type === 'tool_use' && b.id === result.tool_use_id) ?? call?.content.find(b => b.type === 'tool_use')
+    if (used?.name === 'worker_start' || used?.name === 'worker_batch') return [text(result.is_error ? `Dispatch failed: ${resultText}` : 'Worker accepted.')]
+    if (used?.name === 'worker_ask_router' || used?.name === 'worker_send') return [text(result.is_error ? `Decision failed: ${resultText}` : 'Decision recorded.')]
+    if (used?.name === 'write' && tools.has('worker_report') && /^report-[a-f0-9]{8}\.md$/.test(used.input.file_path)) {
+      return [tool('worker_report', { status: 'completed', summary: 'Q3 revenue grew 18%.', artifacts: used.input.file_path, verification: 'Reviewed the Q3 figures.' })]
+    }
+    if (used?.name === 'write' && tools.has('worker_report') && /^ids-[a-f0-9]{8}\.txt$/.test(used.input.file_path)) {
+      return [tool('worker_report', { status: 'completed', summary: 'Saved the selected IDs.', artifacts: used.input.file_path })]
+    }
+    if (used?.name === 'worker_report') return [text(result.is_error ? `Report failed: ${resultText}` : 'Worker finished.')]
     if (used?.name === 'run_code') return [text(`Code-mode ${result.is_error ? 'failed' : 'ok'}: ${resultText}`)]
     if (['tool_search', 'mcp_search'].includes(used?.name)) return [text(capabilityReport(me, tools, messages, used.input.query, resultText))]
     // "长任务 N [K]": N steps in one turn, each adding about K thousand characters (default 4).
@@ -360,6 +450,9 @@ function decideCalls(body) {
     if ((used?.name === 'bash' || used?.name === 'pwsh') && /DSH_SECRET_/.test(used.input?.command ?? '')) {
       return [text(`终端输出里我看到的是：${resultText.replace(/\s+/g, ' ').trim().slice(0, 200)}`)]
     }
+    if (used?.input?.command === 'echo worked') return [text('这周的发布说明整理好了，一共 12 条，按功能、修复、体验分了三组。')]
+    const own = /^echo own-time (\d)$/.exec(used?.input?.command ?? '')
+    if (own) return OWN_WORK[own[1]] ? [text(OWN_WORK[own[1]])] : [tool('come_back', { in_minutes: 180, for: '看昨晚的构建有没有带来新的改动' })]
     if (used?.input?.justification === ESCALATION) return [text(result.is_error ? `没跑成：${resultText.slice(0, 80)}` : '命令跑完了，文件已经写好。')]
     const job = new RegExp(`^${HANDED_WORK}-(\\d+)-`).exec(used?.input?.pattern ?? '')
     if (job) return Object.assign([text(`干完了，用了 ${job[1]} 秒。`)], { delay: Number(job[1]) * 1000 })
@@ -377,6 +470,12 @@ function decideCalls(body) {
       }
       case 'message_bot':
       case 'delegate_work': return [text((used.input.deliver_to ?? used.input.reply_to) === 'user' ? `去 ${used.input.to} 的对话框看它说吧。` : '我已经把需求转过去了，有结果我马上告诉你。')]
+      case 'come_back': {
+        const opened = commandText([...messages].reverse().find(m => m.role === 'user' && commandText(m.content) !== '')?.content ?? '')
+        return [text(opened.startsWith('[Your own time') ? '[PASS]' : resultText.startsWith('You will be back') ? '好，到点我回来看。' : resultText)]
+      }
+      case 'update_bot': if (used.input.duty) return [text(/from now on/.test(resultText) ? '好，这件事以后归我管，做完一件我就告诉你一件。' : resultText)]
+        break
       case 'note_bot': return [text(`已给 ${used.input.to} 留了静默备注。`)]
       case 'cancel_work': return [text('已静默取消该任务。')]
       case 'ask_back': return [text('已向派活方追问，等它答复。')]
@@ -463,6 +562,7 @@ function decideCalls(body) {
   const answeredAsk = lastAsk && (lastAsk.input?.options ?? []).map(option => option?.label ?? option).find(label => userText.includes(label))
   if (isRelay && tools.has('group_relay')) return [tool('group_relay', {})]
   if (answeredAsk && !userText.trim().startsWith('[')) {
+    if (answeredAsk === '好，交给你') return [takeCareOf('发布说明：每个合并的改动都写进去，链接都能打开')]
     return [text(`好，就从「${answeredAsk}」开始。`), text('我先把要点理一下，稍后给你一个方案。')]
   }
   // A turn the plugin stopped at a context line goes on in the next part. The package
@@ -636,6 +736,15 @@ function decideCalls(body) {
   if ((order = /^转告\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me' })]
   if ((order = /^插话\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'now' })]
   if ((order = /^排队\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('delegate_work', { to: order[1], goal: order[2], deliver_to: 'me', when: 'queue' })]
+  if ((order = /^约定\s*(\d+)\s*[:：]\s*(.+)$/.exec(userText)) && tools.has('come_back')) return [tool('come_back', { in_minutes: Number(order[1]), for: order[2] })]
+  if (/^干活/.test(userText) && dmShell) return [tool(dmShell, { command: 'echo worked', description: '整理这周的发布说明' })]
+  if ((order = /^负责\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [takeCareOf(order[1].trim())]
+  if (/^\[Your own time/.test(userText) && dmShell) {
+    if (/has not said what/.test(userText)) return [tool('ask_user', { question: '以后发布说明由我管？', detail: '每次合并后我更新内容、核对链接，有问题直接改好。', options: ['好，交给你', '先不用'], allowCustom: true })]
+    const done = messages.filter(m => Array.isArray(m.content) && m.content.some(b => /^echo own-time/.test(b.input?.command ?? ''))).length
+    return [tool(dmShell, { command: `echo own-time ${done + 1}`, description: OWN_LOOKS[done] ?? '看发布说明的现状' })]
+  }
+  if (/^\[You are back/.test(userText)) return [text('构建通过了，安装包已经放在发布目录里。')]
   if ((order = /^留条\s*(\S+?)\s*[:：]\s*([\s\S]+)$/.exec(userText))) return [tool('note_bot', { to: order[1], note: order[2] })]
   if ((order = /^撤单\s*(\S+?)(?:\s*[:：]\s*(.+))?$/.exec(userText))) return [tool('cancel_work', { target: order[1], ...(order[2] ? { reason: order[2] } : {}) })]
   if ((order = /^叫停\s*(\S+?)\s*[:：]\s*(.+)$/.exec(userText))) return [tool('stop_bot', { bot: order[1], reason: order[2] })]
@@ -1072,6 +1181,7 @@ const server = createServer((req, res) => {
       sse(res, { type: 'message_start', message: { id: `mock-${id}`, type: 'message', role: 'assistant', model: body.model ?? 'mock', content: [], usage: { input_tokens: tokens - cached, output_tokens: 0, cache_read_input_tokens: cached } } })
       let index = 0
       let usedTool = false
+      let callCount = 0
       for (const block of out) {
         if (block.type === 'text') {
           if (block.text === '') continue
@@ -1090,7 +1200,7 @@ const server = createServer((req, res) => {
           sse(res, { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: 'mock' } })
         } else {
           usedTool = true
-          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id ?? `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
+          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id ?? (SAME_IDS ? `call_${callCount++}` : `call-${BOOT_ID}-${id}-${index}`), name: block.name, input: {} } })
           sse(res, { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })
         }
         sse(res, { type: 'content_block_stop', index })

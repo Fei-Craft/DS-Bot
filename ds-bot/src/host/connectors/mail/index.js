@@ -10,8 +10,10 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { PRESETS, presetOf, mailSecretName } from './presets.js'
 import { connectImap, connectGmail } from './transport.js'
 import { output } from '../../tools.js'
+import { callMark } from '../../call-mark.js'
 import { preferredCallbackLang, sendOAuthCallbackPage } from '../../oauth-callback-page.js'
 import { matchSecretRefs } from '../../secret-refs.js'
+import { createTrackedMap } from '../../live-versions.js'
 import { refreshTokens, invalidGrant, discover, rediscover, beginBrowser, exchange } from '../oauth.js'
 
 const GOOGLE_ISSUER = 'https://accounts.google.com'
@@ -670,6 +672,7 @@ export function install(rt, host) {
           id: randomUUID(),
           ...(exec.callId ? { callId: exec.callId } : {}),
           ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
+          ...callMark(rt, exec.agent?.id, exec.callId),
           sessionId: exec.agent?.id,
           account: account.id,
           to: String(args.to ?? ''), cc: String(args.cc ?? ''), bcc: String(args.bcc ?? ''),
@@ -1578,7 +1581,7 @@ export function install(rt, host) {
   // --- Google sign-in ------------------------------------------------------
 
   const SIGN_IN_TIMEOUT_MS = 10 * 60_000
-  const googlePendings = new Map()
+  const googlePendings = createTrackedMap(() => rt.bumpLive?.('connectors'))
   const activeGoogleListeners = new Set()
   const closeGoogleListener = (listener, { immediate = false, response } = {}) => {
     if (!listener) return
@@ -1684,6 +1687,7 @@ export function install(rt, host) {
       pending.url = authUrl.toString()
       pending.timer = setTimeout(() => dropGooglePending(address), SIGN_IN_TIMEOUT_MS)
       pending.timer.unref?.()
+      rt.bumpLive?.('connectors')
     } catch (error) {
       closeGoogleListener(listener, { immediate: true })
       if (googlePendings.get(address) === pending) dropGooglePending(address)
