@@ -522,6 +522,77 @@ describe('Fork PR review relaying', () => {
     assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/needs-decision'])
   })
 
+  it('post-write rollback removes inherited approval labels when a second relay sees the adopted review lose its marker', async () => {
+    const fixture = forkReviewFixture('changes-requested')
+    fixture.labels.delete('review/approved')
+    fixture.labels.add('review/changes-requested')
+    const review42 = {
+      ...fixture.review,
+      id: 42,
+      submitted_at: '2026-12-14T05:32:36Z',
+      body: `Review: approved\nReviewer: Codex @ ${fixture.pr.head.sha.slice(0, 8)}`,
+    }
+    fixture.reviews.push(review42)
+
+    // Run 1: relay for #41 adopts newer #42 and writes review/approved + reviewed-by/codex.
+    const receipt41 = await resolveForkReview(fixture)
+    assert.deepEqual(receipt41, { pullNumber: 1, reviewId: 41 })
+    await applyForkReview({ ...fixture, ...receipt41 })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved', 'reviewed-by/codex'])
+
+    // Run 2: relay for #42 sees both labels already present; #42 loses its Review: header during label sync.
+    fixture.artifacts[0].name = 'fork-pr-review-1-42'
+    const receipt42 = await resolveForkReview(fixture)
+    assert.deepEqual(receipt42, { pullNumber: 1, reviewId: 42 })
+    const origListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let stripped = false
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      const res = await origListLabels(params)
+      if (!stripped) {
+        stripped = true
+        review42.body = 'Withdrawn — waiting on follow-up.'
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt42 })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin'])
+  })
+
+  it('post-write rollback preserves approval backed by an independent valid review while removing unbacked reviewer label', async () => {
+    const fixture = forkReviewFixture('approved')
+    const review42 = {
+      ...fixture.review,
+      id: 42,
+      user: { id: 22, type: 'User' },
+      submitted_at: '2026-12-14T05:32:36Z',
+      body: `Review: approved\nReviewer: Codex @ ${fixture.pr.head.sha.slice(0, 8)}`,
+    }
+    fixture.reviews.push(review42)
+
+    // Run 1: relay for #41 adopts #42 and applies review/approved + reviewed-by/codex.
+    const receipt41 = await resolveForkReview(fixture)
+    await applyForkReview({ ...fixture, ...receipt41 })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved', 'reviewed-by/codex'])
+
+    // Run 2: relay for #42 runs while #42 loses its marker; independent valid #41 still backs review/approved.
+    fixture.context.payload.workflow_run.actor.id = 22
+    fixture.artifacts[0].name = 'fork-pr-review-1-42'
+    const receipt42 = await resolveForkReview(fixture)
+    assert.deepEqual(receipt42, { pullNumber: 1, reviewId: 42 })
+    const origListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let stripped = false
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      const res = await origListLabels(params)
+      if (!stripped) {
+        stripped = true
+        review42.body = 'Removed header'
+      }
+      return res
+    }
+    await applyForkReview({ ...fixture, ...receipt42 })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved'])
+  })
+
   it('does not skip labeling after a same-author inline COMMENTED reply without a Review header', async () => {
     const fixture = forkReviewFixture()
     const receipt = await resolveForkReview(fixture)

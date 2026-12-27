@@ -116,6 +116,87 @@ function sameMarker(a, b) {
     (a.reviewedBy || null) === (b.reviewedBy || null);
 }
 
+function isSupersededByNative(candidate, reviews, matchState) {
+  return reviews.some((other) => {
+    if (!other || other.id === candidate.review.id) return false;
+    if (other.user?.type !== 'User' || other.user.id !== candidate.review.user?.id) return false;
+    if (other.state !== 'APPROVED' && other.state !== 'CHANGES_REQUESTED') return false;
+    if (matchState && !matchState(other)) return false;
+    const time = Date.parse(other.submitted_at);
+    return Number.isFinite(time) && isAfter(time, other.id, candidate.submittedAt, candidate.review.id);
+  });
+}
+
+function getLabelBacking({ reviews, comments, timeline, headSha, excludedReviewId, status, reviewedBy }) {
+  let lastResetTs = -Infinity;
+  const labelLastActor = new Map();
+  for (const event of timeline) {
+    const time = Date.parse(event.created_at);
+    if (event.event === 'base_ref_changed' || event.event === 'head_ref_force_pushed') {
+      if (Number.isFinite(time) && time > lastResetTs) lastResetTs = time;
+      labelLastActor.clear();
+      continue;
+    }
+    const name = event.label?.name;
+    if (!name) continue;
+    if (event.event === 'labeled') {
+      labelLastActor.set(name, event.actor?.type === 'User' ? 'User' : 'Other');
+    } else if (event.event === 'unlabeled') {
+      labelLastActor.set(name, null);
+    }
+  }
+
+  const entries = [];
+  for (const other of reviews) {
+    if (!other || other.id === excludedReviewId || other.user?.type !== 'User') continue;
+    const time = Date.parse(other.submitted_at);
+    if (!Number.isFinite(time) || time < lastResetTs) continue;
+    const marker = getReviewMarker(other, headSha);
+    if (!marker) continue;
+    if (isSupersededByNative({ review: other, submittedAt: time }, reviews)) continue;
+    entries.push({ time, id: other.id, marker });
+  }
+  for (const comment of comments) {
+    const time = Date.parse(comment.created_at);
+    if (!Number.isFinite(time) || time < lastResetTs) continue;
+    const marker = parseTrustedReview(comment);
+    if (!marker || !matchesReviewHead(marker, headSha, null)) continue;
+    entries.push({ time, id: isId(comment.id) ? comment.id : 0, marker });
+  }
+  entries.sort((a, b) => (a.time - b.time) || (a.id - b.id));
+
+  let lastReReviewIdx = -1;
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].marker.status === 'review/re-review') lastReReviewIdx = i;
+  }
+  const latestDecision = entries.at(-1) || null;
+  const statusBackedByReview = Boolean(
+    latestDecision &&
+    latestDecision.marker.status === status &&
+    !hasManualLabelChange(timeline, latestDecision.time)
+  );
+  const hasManualUnlabelSince = (label, sinceTs) => timeline.some((event) =>
+    Date.parse(event.created_at) >= sinceTs &&
+    event.event === 'unlabeled' &&
+    event.actor?.type === 'User' &&
+    event.label?.name === label
+  );
+  const reviewedByBackedByReview = Boolean(
+    reviewedBy &&
+    entries.slice(lastReReviewIdx + 1).some((entry) =>
+      entry.marker.status !== 'review/re-review' &&
+      entry.marker.reviewedBy === reviewedBy &&
+      !hasManualUnlabelSince(reviewedBy, entry.time)
+    )
+  );
+  return {
+    statusBacked: statusBackedByReview || labelLastActor.get(status) === 'User',
+    reviewedByBacked: Boolean(
+      reviewedBy && (reviewedByBackedByReview || labelLastActor.get(reviewedBy) === 'User')
+    ),
+  };
+}
+
 // Resolve the effective trusted review on `headSha` at or after `base`:
 // - A delayed relay must not overwrite newer comments, retargets, or manual label edits.
 // - When out-of-order `resolve` jobs cause an older review to evict a newer pending
@@ -143,14 +224,7 @@ function resolveEffectiveReview(base, reviews, comments, timeline, headSha) {
   // A later inline-thread reply is COMMENTED with an empty body and no Review:
   // header. Only a later native approve / request-changes submission by the
   // candidate's own author supersedes that candidate (whether original or adopted).
-  const supersededByNative = reviews.some((other) => {
-    if (!other || other.id === newest.review.id) return false;
-    if (other.user?.type !== 'User' || other.user.id !== newest.review.user?.id) return false;
-    if (other.state !== 'APPROVED' && other.state !== 'CHANGES_REQUESTED') return false;
-    const time = Date.parse(other.submitted_at);
-    return Number.isFinite(time) && isAfter(time, other.id, newest.submittedAt, newest.review.id);
-  });
-  if (supersededByNative) return null;
+  if (isSupersededByNative(newest, reviews)) return null;
   if (hasRetargetOrForcePush(timeline, newest.submittedAt)) return null;
   if (hasManualLabelChange(timeline, newest.submittedAt)) return null;
   if (matchingCommentsSince(comments, headSha, newest.submittedAt).length > 0) return null;
@@ -257,16 +331,28 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
 
   if (postTarget && postTarget.review.id === liveTarget.review.id && sameMarker(postTarget.marker, liveTarget.marker)) return;
 
+  const backing = getLabelBacking({
+    reviews: postReviews,
+    comments: postComments,
+    timeline: postTimeline,
+    headSha,
+    excludedReviewId: liveTarget.review.id,
+    status: liveTarget.marker.status,
+    reviewedBy: liveTarget.marker.reviewedBy,
+  });
+
   if (postTarget && (postTarget.review.id !== liveTarget.review.id || !sameMarker(postTarget.marker, liveTarget.marker))) {
     const verifiedNewer = await verifyLiveTarget(postTarget);
     if (verifiedNewer) {
       await syncReviewLabels(owner, repo, pullNumber, verifiedNewer.marker);
-      if (
+      const staleReviewedBy = Boolean(
         liveTarget.marker.reviewedBy &&
-        addedByRelay.has(liveTarget.marker.reviewedBy) &&
         verifiedNewer.marker.status !== 'review/re-review' &&
-        verifiedNewer.marker.reviewedBy !== liveTarget.marker.reviewedBy
-      ) {
+        verifiedNewer.marker.reviewedBy !== liveTarget.marker.reviewedBy &&
+        (addedByRelay.has(liveTarget.marker.reviewedBy) || !postMarker || postMarker.reviewedBy !== liveTarget.marker.reviewedBy) &&
+        !backing.reviewedByBacked
+      );
+      if (staleReviewedBy) {
         const currentAfter = await getCurrentLabels(owner, repo, pullNumber);
         await applyLabelDiff(owner, repo, pullNumber, currentAfter, [liveTarget.marker.reviewedBy], []);
       }
@@ -274,8 +360,23 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
     }
   }
 
-  const newerComments = matchingCommentsSince(postComments, headSha, liveTarget.submittedAt);
-  const keepStatusFromComment = newerComments.some(({ parsed }) => parsed.status === liveTarget.marker.status);
+  const supersededByConflictingNative = Boolean(
+    postBase &&
+    isSupersededByNative(postBase, postReviews, (other) =>
+      (other.state === 'APPROVED' && liveTarget.marker.status !== 'review/approved') ||
+      (other.state === 'CHANGES_REQUESTED' && liveTarget.marker.status !== 'review/changes-requested')
+    )
+  );
+  const statusInvalidated = postPr?.state === 'open' && (
+    !postMarker ||
+    postMarker.status !== liveTarget.marker.status ||
+    supersededByConflictingNative
+  );
+  const reviewedByInvalidated = Boolean(liveTarget.marker.reviewedBy) && postPr?.state === 'open' && (
+    !postMarker ||
+    postMarker.reviewedBy !== liveTarget.marker.reviewedBy
+  );
+
   const manualStatusState = new Map();
   let lastManualLabeledStatus = null;
   for (const event of postTimeline) {
@@ -294,13 +395,17 @@ async function applyForkReview({ github, context, core, pullNumber, reviewId }) 
   const manualLabeledStatus = manualStatusState.get(liveTarget.marker.status) === 'labeled';
   const current = await getCurrentLabels(owner, repo, pullNumber);
   const rollbackRemove = [];
-  if (addedByRelay.has(liveTarget.marker.status) && !keepStatusFromComment && !manualLabeledStatus) {
+  if (
+    (addedByRelay.has(liveTarget.marker.status) || statusInvalidated) &&
+    !backing.statusBacked &&
+    !manualLabeledStatus
+  ) {
     rollbackRemove.push(liveTarget.marker.status);
   }
   if (
     liveTarget.marker.reviewedBy &&
-    addedByRelay.has(liveTarget.marker.reviewedBy) &&
-    !newerComments.some(({ parsed }) => parsed.reviewedBy === liveTarget.marker.reviewedBy)
+    (addedByRelay.has(liveTarget.marker.reviewedBy) || reviewedByInvalidated) &&
+    !backing.reviewedByBacked
   ) {
     rollbackRemove.push(liveTarget.marker.reviewedBy);
   }
