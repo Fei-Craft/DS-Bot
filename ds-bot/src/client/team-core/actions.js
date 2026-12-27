@@ -202,6 +202,7 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openModels: () => openSettings('models'),
     // Do not dismiss Settings mid-save or failure alerts and Undo controls are dropped.
     closeSettings: () => { ui.set(state => (state.settings && !state.settingsSaving ? { ...state, settings: null } : state)) },
+    isSettingsSaving: () => ui.getSnapshot().settingsSaving === true,
     setSettingsSaving: (saving) => {
       const next = Boolean(saving)
       ui.set(state => (state.settingsSaving === next ? state : { ...state, settingsSaving: next }))
@@ -1697,6 +1698,7 @@ export function assembleTeamActions({
       return host.openAgentSession?.(sessionId, { nav, actions })
     },
     setSurface: (mode) => {
+      if (ui.getSnapshot().settingsSaving) return undefined
       browserCtrl.cancelPendingOpen?.()
       return host.setSurface?.(mode, { actions })
     },

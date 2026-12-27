@@ -41390,6 +41390,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     closeSettings: () => {
       ui.set((state) => state.settings && !state.settingsSaving ? { ...state, settings: null } : state);
     },
+    isSettingsSaving: () => ui.getSnapshot().settingsSaving === true,
     setSettingsSaving: (saving) => {
       const next = Boolean(saving);
       ui.set((state) => state.settingsSaving === next ? state : { ...state, settingsSaving: next });
@@ -42927,6 +42928,7 @@ function assembleTeamActions({
       return host.openAgentSession?.(sessionId, { nav, actions });
     },
     setSurface: (mode) => {
+      if (ui.getSnapshot().settingsSaving) return void 0;
       browserCtrl.cancelPendingOpen?.();
       return host.setSurface?.(mode, { actions });
     },
@@ -111239,13 +111241,16 @@ function useLive2({ env, start }) {
       mounted2.current = false;
     };
   }, []);
-  const run2 = (0, import_react113.useCallback)((promise) => Promise.resolve(promise).then(() => {
-    if (mounted2.current) setError("");
-    return true;
-  }).catch((failure) => {
-    if (mounted2.current) setError(failure?.message ?? String(failure));
-    return false;
-  }), []);
+  const run2 = (0, import_react113.useCallback)((promise) => {
+    const pending = env.trackSave ? env.trackSave(promise) : Promise.resolve(promise);
+    return pending.then(() => {
+      if (mounted2.current) setError("");
+      return true;
+    }).catch((failure) => {
+      if (mounted2.current) setError(failure?.message ?? String(failure));
+      return false;
+    });
+  }, [env.trackSave]);
   return {
     at: at3,
     moved: trail.length > 1,
@@ -111292,17 +111297,18 @@ function LiveSettings({ hits, env }) {
       observer2.disconnect();
       observer2 = null;
     };
+    const hasStandIn = ids.some((id) => Object.hasOwn(STAND_INS, String(id ?? "")));
     const look = () => {
       const matches = ids.map((id) => settingSelectorMatch(box.current, id));
       const nextFound2 = [...new Set(matches.map((match) => match?.selector).filter(Boolean))].join(",");
       const allDirect2 = ids.length > 0 && matches.every((match) => match?.direct === true);
       setFound(nextFound2);
       if (nextFound2 !== "") clearGiveUp();
-      if (allDirect2) disconnect();
+      if (allDirect2 && !hasStandIn) disconnect();
       return { nextFound: nextFound2, allDirect: allDirect2 };
     };
     const { nextFound, allDirect } = look();
-    if (allDirect) return void 0;
+    if (allDirect && !hasStandIn) return void 0;
     if (nextFound === "") {
       giveUpTimer = setTimeout(() => {
         giveUpTimer = 0;
@@ -111443,7 +111449,7 @@ function partAt(box) {
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
-function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
+function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, trackSave, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react114.useEffect)(() => {
     if (leaving) {
       closeActiveQuotaPopover();
@@ -111520,11 +111526,12 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     setTour(null);
   }, []);
   const close = (0, import_react114.useCallback)(() => {
+    if (hostActions.isSettingsSaving?.()) return;
     connectorStateRef.current.nav = null;
     connectorStateRef.current.scrollTop = null;
     dismissTour();
     closeWindow();
-  }, [dismissTour, closeWindow]);
+  }, [hostActions, dismissTour, closeWindow]);
   (0, import_react114.useLayoutEffect)(() => {
     if (!handleRef) return void 0;
     handleRef.current = { dismissTour };
@@ -111555,13 +111562,16 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
       mounted2.current = false;
     };
   }, []);
-  const run2 = (0, import_react114.useCallback)((promise) => Promise.resolve(promise).then(() => {
-    if (mounted2.current) setError("");
-    return true;
-  }).catch((failure) => {
-    if (mounted2.current) setError(failure?.message ?? String(failure));
-    return false;
-  }), []);
+  const run2 = (0, import_react114.useCallback)((promise) => {
+    const pending = trackSave ? trackSave(promise) : Promise.resolve(promise);
+    return pending.then(() => {
+      if (mounted2.current) setError("");
+      return true;
+    }).catch((failure) => {
+      if (mounted2.current) setError(failure?.message ?? String(failure));
+      return false;
+    });
+  }, [trackSave]);
   const hasProviders = actions.providers !== void 0;
   const hasServices = actions.deepseekServices !== void 0;
   const hasAnyAccount = hasSection(dsh, "account") || typeof actions.cloudAuthStatus === "function";
@@ -114241,7 +114251,7 @@ var firstFocusable = (item) => {
   const all = [...item.querySelectorAll(FOCUSABLE)];
   return all.find((node) => node.getClientRects().length > 0) ?? all[0];
 };
-function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, onSavingChange, pages = null, frameRef, pagesRef }) {
+function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
   ensureIntentStyles();
   const { roster, actions, dsh } = base;
   const paged = pages !== null;
@@ -114282,18 +114292,31 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const asked = (0, import_react116.useRef)({ text: "", at: Infinity, abort: null, settling: false });
   const latest = (0, import_react116.useRef)({});
   Object.assign(latest.current, { context, catalog, phase, rows: rows2, paged, text, leaving });
-  const saving = phase === "saving";
+  const [inFlight, setInFlight] = (0, import_react116.useState)(0);
+  const inFlightRef = (0, import_react116.useRef)(0);
+  const saving = phase === "saving" || inFlight > 0;
+  const isSaving = (0, import_react116.useCallback)(() => latest.current.phase === "saving" || inFlightRef.current > 0, []);
+  const trackSave = (0, import_react116.useCallback)((promise) => {
+    inFlightRef.current += 1;
+    if (inFlightRef.current === 1) actions.setSettingsSaving?.(true);
+    setInFlight((count) => count + 1);
+    return Promise.resolve(promise).finally(() => {
+      if (!mounted2.current) return;
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+      if (inFlightRef.current === 0 && latest.current.phase !== "saving") actions.setSettingsSaving?.(false);
+      setInFlight((count) => Math.max(0, count - 1));
+    });
+  }, [actions]);
   (0, import_react116.useLayoutEffect)(() => {
-    onSavingChange?.(saving);
     actions.setSettingsSaving?.(saving);
-    return () => {
-      onSavingChange?.(false);
-      actions.setSettingsSaving?.(false);
-    };
-  }, [saving, onSavingChange, actions]);
+  }, [saving, actions]);
+  (0, import_react116.useLayoutEffect)(() => () => {
+    inFlightRef.current = 0;
+    actions.setSettingsSaving?.(false);
+  }, [actions]);
   const closeIfIdle = (0, import_react116.useCallback)(() => {
-    if (latest.current.phase !== "saving") onClose();
-  }, [onClose]);
+    if (!isSaving()) onClose();
+  }, [isSaving, onClose]);
   const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === "function";
   const toInput = (0, import_react116.useCallback)((select = false) => {
     input.current?.focus({ preventScroll: true });
@@ -114344,13 +114367,13 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     setPhase(nextPhase);
   };
   const clear = (0, import_react116.useCallback)(() => {
-    if (latest.current.phase === "saving") return;
+    if (isSaving()) return;
     asked.current.abort?.abort();
     asked.current.settling = false;
     setText("");
     setDone(null);
     show2("idle");
-  }, []);
+  }, [isSaving]);
   const open = (0, import_react116.useCallback)((hit) => {
     clear();
     onOpen(hit);
@@ -114456,7 +114479,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const commit = async (changes, after) => {
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph();
     const before = changes.map(({ control }) => ({ control, value: control.value }));
-    const { saved, failed } = await saveChanges(changes);
+    const { saved, failed } = await trackSave(saveChanges(changes));
     if (!mounted2.current) return;
     const kept = new Set(saved.map(({ control }) => control.id));
     setFailures(Object.fromEntries(failed.map(({ control, message }) => [control.id, hostText(message)])));
@@ -114510,7 +114533,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     });
   };
   const stop = () => {
-    if (phase === "saving") return;
+    if (isSaving()) return;
     if (phase === "thinking" || asked.current.settling && !asked.current.abort?.signal.aborted) {
       asked.current.abort?.abort();
       asked.current.settling = false;
@@ -114611,6 +114634,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
     deviceSaves,
     plugins: device.plugins,
     close: closeIfIdle,
+    trackSave,
     startTour: () => open({ tour: true })
   };
   const blockNode = (block) => {
@@ -114643,7 +114667,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
       event.preventDefault();
       submit();
     } },
-    (0, import_react116.createElement)("span", { className: "bt-intent-lead" }, paged ? filled ? round2("back", t("Back"), ChevronLeftIcon, { disabled: phase === "saving", onClick: () => {
+    (0, import_react116.createElement)("span", { className: "bt-intent-lead" }, paged ? filled ? round2("back", t("Back"), ChevronLeftIcon, { disabled: saving, onClick: () => {
       clear();
       toInput();
     } }) : (0, import_react116.createElement)(SearchIcon) : null),
@@ -114721,7 +114745,7 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
         "div",
         { key: "sheet", ref: frameRef, className: paged ? "bt-intent-sheet bt-settings" : "bt-intent-sheet", style: box ? { height: box.height } : void 0 },
         askBar,
-        paged ? pages({ covered: results !== null, leave: clear, deviceSaves }) : null,
+        paged ? pages({ covered: results !== null, leave: clear, deviceSaves, trackSave }) : null,
         results
       )
     )
@@ -114807,16 +114831,12 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
   const [arrival, setArrival] = (0, import_react117.useState)(null);
   const frameRef = (0, import_react117.useRef)(null);
   const pagesRef = (0, import_react117.useRef)(null);
-  const savingRef = (0, import_react117.useRef)(false);
-  const onSavingChange = (0, import_react117.useCallback)((saving) => {
-    savingRef.current = saving;
-  }, []);
   const open = (0, import_react117.useCallback)((hit) => {
     setArrival(hit === null ? null : { ...hit });
     setOpened(true);
   }, []);
   const close = (0, import_react117.useCallback)(() => {
-    if (savingRef.current) return;
+    if (actions.isSettingsSaving?.()) return;
     pagesRef.current?.dismissTour();
     actions.closeSettings();
   }, [actions]);
@@ -114836,8 +114856,7 @@ function SettingsDialog({ page, id, roster, actions, useUpdate, leaving = false,
     pagesRef,
     onOpen: open,
     onClose: close,
-    onSavingChange,
-    pages: opened || direct ? ({ covered, leave, deviceSaves }) => (0, import_react117.createElement)(MemoSettingsPages, { deviceSaves, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
+    pages: opened || direct ? ({ covered, leave, deviceSaves, trackSave }) => (0, import_react117.createElement)(MemoSettingsPages, { deviceSaves, trackSave, handleRef: pagesRef, frameRef, page, id, roster, actions, useUpdate, leaving, dsh, arrival, covered, onMove: leave, close }) : null
   });
 }
 
@@ -135704,6 +135723,7 @@ ${rules.join("\n")}` : rules.join("\n");
       // surface closes first so nothing stale reopens on the way back.
       setSurface: (mode) => {
         if (mode !== "bot" && mode !== "agent") return;
+        if (ui.getSnapshot().settingsSaving) return;
         if (surface.getSnapshot().mode === mode) {
           if (mode === "bot") ensureBotHome();
           return;

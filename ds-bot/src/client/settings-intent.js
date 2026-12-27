@@ -526,11 +526,11 @@ const firstFocusable = (item) => {
  * @param {object} props
  * @param {object} props.context - what the search and the controls read: roster, actions, dsh, extra, pageAvailable, hasSurface
  * @param {(hit: object | null) => void} props.onOpen - opens the settings pages, on a hit or on Overview
- * @param {null | ((view: { covered: boolean, leave: () => void, deviceSaves: number }) => unknown)} props.pages - draws the open settings pages; `covered` while what was found lies over them, `deviceSaves` grows when a value the pages read by themselves was saved here
+ * @param {null | ((view: { covered: boolean, leave: () => void, deviceSaves: number, trackSave: <T>(promise: Promise<T>) => Promise<T> }) => unknown)} props.pages - draws the open settings pages; `covered` while what was found lies over them, `deviceSaves` grows when a value the pages read by themselves was saved here
  * @param {{ current: HTMLElement | null }} props.frameRef - the box that holds the input and the pages
  * @param {{ current: { dismissTour?: () => void } | null }} props.pagesRef
  */
-export function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, onSavingChange, pages = null, frameRef, pagesRef }) {
+export function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onClose, pages = null, frameRef, pagesRef }) {
   // Install before child commit/useLayoutEffect so LiquidSurface and SettingsPages never
   // measure unstyled DOM on the first open; subsequent renders short-circuit on isConnected.
   ensureIntentStyles()
@@ -571,20 +571,33 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const asked = useRef({ text: '', at: Infinity, abort: null, settling: false })
   const latest = useRef({})
   Object.assign(latest.current, { context, catalog, phase, rows, paged, text, leaving })
-  const saving = phase === 'saving'
-  // Share saving state with host/store close paths so shortcuts and external callers cannot
-  // dismiss Settings mid-save; always clear on cleanup so a crashed or unmounted dialog never sticks.
+  const [inFlight, setInFlight] = useState(0)
+  const inFlightRef = useRef(0)
+  const saving = phase === 'saving' || inFlight > 0
+  const isSaving = useCallback(() => latest.current.phase === 'saving' || inFlightRef.current > 0, [])
+  const trackSave = useCallback((promise) => {
+    inFlightRef.current += 1
+    if (inFlightRef.current === 1) actions.setSettingsSaving?.(true)
+    setInFlight(count => count + 1)
+    return Promise.resolve(promise).finally(() => {
+      if (!mounted.current) return
+      inFlightRef.current = Math.max(0, inFlightRef.current - 1)
+      if (inFlightRef.current === 0 && latest.current.phase !== 'saving') actions.setSettingsSaving?.(false)
+      setInFlight(count => Math.max(0, count - 1))
+    })
+  }, [actions])
+  // Share saving state with host/store close paths so shortcuts, surface switches, and external
+  // callers cannot dismiss Settings mid-save; always clear on unmount so a crashed dialog never sticks.
   useLayoutEffect(() => {
-    onSavingChange?.(saving)
     actions.setSettingsSaving?.(saving)
-    return () => {
-      onSavingChange?.(false)
-      actions.setSettingsSaving?.(false)
-    }
-  }, [saving, onSavingChange, actions])
+  }, [saving, actions])
+  useLayoutEffect(() => () => {
+    inFlightRef.current = 0
+    actions.setSettingsSaving?.(false)
+  }, [actions])
   const closeIfIdle = useCallback(() => {
-    if (latest.current.phase !== 'saving') onClose()
-  }, [onClose])
+    if (!isSaving()) onClose()
+  }, [isSaving, onClose])
   const needsModel = (catalogNeeded ? catalog.models.length : intentModels(roster).length) === 0 && typeof actions.providers === 'function'
 
   const toInput = useCallback((select = false) => {
@@ -639,13 +652,13 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     setPhase(nextPhase)
   }
   const clear = useCallback(() => {
-    if (latest.current.phase === 'saving') return
+    if (isSaving()) return
     asked.current.abort?.abort()
     asked.current.settling = false
     setText('')
     setDone(null)
     show('idle')
-  }, [])
+  }, [isSaving])
   const open = useCallback((hit) => { clear(); onOpen(hit) }, [clear, onOpen])
   // What the words already name shows up while the user is still typing.
   useEffect(() => {
@@ -755,7 +768,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const commit = async (changes, after) => {
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph()
     const before = changes.map(({ control }) => ({ control, value: control.value }))
-    const { saved, failed } = await saveChanges(changes)
+    const { saved, failed } = await trackSave(saveChanges(changes))
     if (!mounted.current) return
     const kept = new Set(saved.map(({ control }) => control.id))
     setFailures(Object.fromEntries(failed.map(({ control, message }) => [control.id, hostText(message)])))
@@ -809,7 +822,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   }
 
   const stop = () => {
-    if (phase === 'saving') return
+    if (isSaving()) return
     if (phase === 'thinking' || (asked.current.settling && !asked.current.abort?.signal.aborted)) {
       asked.current.abort?.abort()
       asked.current.settling = false
@@ -892,7 +905,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
     : { width: roomy ? Math.min(ROOMY, screen.width - 24) : full, radius: filled || needsModel ? 26 : INPUT_HEIGHT / 2, y: top })
 
   const env = {
-    roster, actions, dsh, useUpdate, deviceSaves, plugins: device.plugins, close: closeIfIdle,
+    roster, actions, dsh, useUpdate, deviceSaves, plugins: device.plugins, close: closeIfIdle, trackSave,
     startTour: () => open({ tour: true }),
   }
   const blockNode = (block) => {
@@ -921,7 +934,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
 
   const askBar = h('form', { ref: barRef, className: 'bt-intent-ask', 'data-tour': 'search', onSubmit: (event) => { event.preventDefault(); submit() } },
     h('span', { className: 'bt-intent-lead' }, paged
-      ? (filled ? round('back', t('Back'), ChevronLeftIcon, { disabled: phase === 'saving', onClick: () => { clear(); toInput() } }) : h(SearchIcon))
+      ? (filled ? round('back', t('Back'), ChevronLeftIcon, { disabled: saving, onClick: () => { clear(); toInput() } }) : h(SearchIcon))
       : null),
     h('input', {
       ref: input, className: 'bt-intent-input', value: text, autoComplete: 'off', spellCheck: false, enterKeyHint: 'go', readOnly: phase === 'saving' || phase === 'thinking',
@@ -971,7 +984,7 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
           phase === 'done' ? doneLine : h('span', { className: 'bt-shimmer' }, text.trim() || t('Saving…')))
       : h('div', { key: 'sheet', ref: frameRef, className: paged ? 'bt-intent-sheet bt-settings' : 'bt-intent-sheet', style: box ? { height: box.height } : undefined },
           askBar,
-          paged ? pages({ covered: results !== null, leave: clear, deviceSaves }) : null,
+          paged ? pages({ covered: results !== null, leave: clear, deviceSaves, trackSave }) : null,
           results)))
 }
 

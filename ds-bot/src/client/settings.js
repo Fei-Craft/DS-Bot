@@ -86,7 +86,7 @@ const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback
  * @param {boolean} [props.covered] - what the input found lies over the page
  * @param {() => void} [props.onMove] - every trip to a page, so the input lets go of its words
  */
-export function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
+export function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, trackSave, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   // Warm host and client local-agent quota caches as soon as Settings opens so Models →
   // Local agents and Usage show readings with zero wait. The proxy below passes
   // `providers` through unchanged, so the host's own reference keys the effect.
@@ -173,11 +173,12 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   }, [])
   // Closing Settings under a first walkthrough counts as having seen it.
   const close = useCallback(() => {
+    if (hostActions.isSettingsSaving?.()) return
     connectorStateRef.current.nav = null
     connectorStateRef.current.scrollTop = null
     dismissTour()
     closeWindow()
-  }, [dismissTour, closeWindow])
+  }, [hostActions, dismissTour, closeWindow])
   useLayoutEffect(() => {
     if (!handleRef) return undefined
     handleRef.current = { dismissTour }
@@ -205,9 +206,12 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const run = useCallback(promise => Promise.resolve(promise)
-    .then(() => { if (mounted.current) setError(''); return true })
-    .catch(failure => { if (mounted.current) setError(failure?.message ?? String(failure)); return false }), [])
+  const run = useCallback((promise) => {
+    const pending = trackSave ? trackSave(promise) : Promise.resolve(promise)
+    return pending
+      .then(() => { if (mounted.current) setError(''); return true })
+      .catch(failure => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
+  }, [trackSave])
 
   const hasProviders = actions.providers !== undefined
   const hasServices = actions.deepseekServices !== undefined

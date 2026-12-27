@@ -93,9 +93,12 @@ function useLive({ env, start }) {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const run = useCallback(promise => Promise.resolve(promise)
-    .then(() => { if (mounted.current) setError(''); return true })
-    .catch((failure) => { if (mounted.current) setError(failure?.message ?? String(failure)); return false }), [])
+  const run = useCallback((promise) => {
+    const pending = env.trackSave ? env.trackSave(promise) : Promise.resolve(promise)
+    return pending
+      .then(() => { if (mounted.current) setError(''); return true })
+      .catch((failure) => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })
+  }, [env.trackSave])
   return {
     at, moved: trail.length > 1, back: () => { setError(''); setTrail(list => list.slice(0, -1)) },
     env: { ...env, actions, run, pluginsView, connectorStateRef, jump: trail.length },
@@ -145,17 +148,20 @@ export function LiveSettings({ hits, env }) {
       observer.disconnect()
       observer = null
     }
+    // Conditional settings with STAND_INS can unmount after async provider state settles;
+    // keep observing them so removing a direct row falls back to its stand-in selector.
+    const hasStandIn = ids.some(id => Object.hasOwn(STAND_INS, String(id ?? '')))
     const look = () => {
       const matches = ids.map(id => settingSelectorMatch(box.current, id))
       const nextFound = [...new Set(matches.map(match => match?.selector).filter(Boolean))].join(',')
       const allDirect = ids.length > 0 && matches.every(match => match?.direct === true)
       setFound(nextFound)
       if (nextFound !== '') clearGiveUp()
-      if (allDirect) disconnect()
+      if (allDirect && !hasStandIn) disconnect()
       return { nextFound, allDirect }
     }
     const { nextFound, allDirect } = look()
-    if (allDirect) return undefined
+    if (allDirect && !hasStandIn) return undefined
     if (nextFound === '') {
       giveUpTimer = setTimeout(() => {
         giveUpTimer = 0

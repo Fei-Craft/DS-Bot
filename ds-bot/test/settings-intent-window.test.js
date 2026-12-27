@@ -742,6 +742,50 @@ test('in paged mode, the close button and shared saving lock block closing while
   assert.equal(ui.closed(), 1)
 })
 
+test('inline setValue and SettingsPages.run saves acquire the close lock and preserve failure alerts', async () => {
+  const savingLog = []
+  let rejectPref
+  const ui = await open({
+    page: 'general',
+    plan: () => ({ items: [], note: '' }),
+    more: {
+      setPrefs: () => new Promise((_, fail) => { rejectPref = () => fail(new Error('Save refused')) }),
+      setSettingsSaving: value => savingLog.push(value),
+      isSettingsSaving: () => savingLog.at(-1) === true,
+    },
+  })
+
+  // 1. Paged SettingsPages.run() save locks close until settled and keeps page error alert.
+  await act(async () => {
+    ui.$('[data-setting="enter-send"] [role="switch"]').click()
+  })
+  assert.equal(savingLog.at(-1), true, 'SettingsPages.run acquires settingsSaving')
+  assert.equal(ui.$('.bt-settings-close').disabled, true)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 0)
+  await act(async () => rejectPref())
+  assert.equal(savingLog.at(-1), false, 'SettingsPages.run releases settingsSaving on settle')
+  assert.equal(ui.$('.bt-settings-close').disabled, false)
+  assert.match(ui.$('.bt-error[role=alert]')?.textContent ?? '', /Save refused/)
+
+  // 2. Inline control setValue() save (no proposed value) locks close/Escape and keeps failure alert.
+  await ui.type('show thinking')
+  await ui.wait(220)
+  await ui.click('.bt-intent-cover .bt-intent-item [role=switch]')
+  assert.equal(savingLog.at(-1), true, 'inline setValue acquires settingsSaving')
+  assert.equal(ui.$('.bt-settings-close').disabled, true)
+  await ui.click('.bt-settings-close')
+  await ui.escape()
+  assert.equal(ui.closed(), 0)
+  assert.ok(ui.$('.bt-intent-cover'), 'Escape does not clear inline preview while setValue is in flight')
+  await act(async () => rejectPref())
+  assert.equal(savingLog.at(-1), false, 'inline setValue releases settingsSaving on settle')
+  assert.deepEqual(ui.text('.bt-intent-item [role=alert]'), ['Save refused'])
+  assert.equal(ui.$('.bt-settings-close').disabled, false)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 1)
+})
+
 test('unmounting Settings while saving releases the shared settingsSaving lock', async () => {
   const savingLog = []
   const ui = await open({
@@ -801,7 +845,8 @@ test('LiveSettings resets late across same-page queries after timeout and discon
   assert.equal(host.querySelector('.bt-live').hasAttribute('data-wait'), false)
   assert.equal(created.length, 0, 'no MutationObserver attached when all requested IDs match directly')
 
-  // 2. STAND_INS match keeps observer active even past GIVE_UP_MS until direct row arrives, then disconnects.
+  // 2. STAND_INS match keeps observer active past GIVE_UP_MS for direct upgrade AND stays active
+  //    so if the conditional direct row unmounts later, found falls back to the STAND_INS selector.
   created.length = 0
   await renderLive([{ page: 'general', settingId: 'enter-while-running', title: 'Enter while running' }])
   assert.equal(settingSelector(host.querySelector('.bt-live-page'), 'enter-while-running'), '[data-item="composer-enter"]')
@@ -809,14 +854,20 @@ test('LiveSettings resets late across same-page queries after timeout and discon
   assert.equal(created[0].disconnected, false)
   await wait(2_600)
   assert.equal(created[0].disconnected, false, 'observer stays active past GIVE_UP_MS while still on STAND_INS')
+  let directRow
   await act(async () => {
-    const directRow = window.document.createElement('div')
+    directRow = window.document.createElement('div')
     directRow.setAttribute('data-setting', 'enter-while-running')
     host.querySelector('.bt-live-page').append(directRow)
     await new Promise(done => setTimeout(done, 10))
   })
-  assert.equal(created[0].disconnected, true, 'observer disconnects once direct selector resolves')
+  assert.equal(created[0].disconnected, false, 'observer stays active for STAND_INS IDs to detect direct-row removal')
   assert.match(host.querySelector('.bt-live > style')?.textContent ?? '', /data-setting="enter-while-running"/, 'aloneStyle upgrades from stand-in to direct selector')
+  await act(async () => {
+    directRow.remove()
+    await new Promise(done => setTimeout(done, 10))
+  })
+  assert.match(host.querySelector('.bt-live > style')?.textContent ?? '', /data-item="composer-enter"/, 'aloneStyle falls back to STAND_INS selector when conditional direct row unmounts')
 
   // 3. After GIVE_UP_MS (2500 ms), late becomes true without disconnecting observer so late-arriving rows still isolate,
   //    and switching to another setting on the same page resets late to false.
