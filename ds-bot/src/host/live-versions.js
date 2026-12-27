@@ -35,6 +35,7 @@ export const LIVE_DOMAINS = Object.freeze([
   'releaseNotes',
   'sideAppOpens',
   'corruptSessions',
+  'resolvedViewsRev',
 ])
 
 export const LIVE_DOMAIN_SET = new Set(LIVE_DOMAINS)
@@ -49,6 +50,7 @@ export const REMOTE_EXCLUDED_LIVE_DOMAINS = new Set([
   'sessionQueues',
   'sideAppOpens',
   'corruptSessions',
+  'resolvedViewsRev',
 ])
 
 // Explicit cross-domain dependency DAG: bumping an upstream domain automatically
