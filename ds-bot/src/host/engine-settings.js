@@ -392,6 +392,7 @@ export function install(rt) {
       || rt.live?.get(id)?.turn !== undefined
       || rt.hasPendingRecovery?.(id) === true
       || rt.hasSubagents?.(id) === true
+      || rt.hasDispatchedSessions?.(id) === true
       || rt.hasPendingApproval?.(id) === true
       || rt.waitsForApproval?.(id) === true
       || state.questions?.[id] !== undefined

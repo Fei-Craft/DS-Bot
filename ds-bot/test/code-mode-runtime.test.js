@@ -831,3 +831,24 @@ test('memory hygiene: ScriptOutputLedger omits entries, clears echoIndex on clos
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('output: closed ScriptOutputLedger ignores late writeLogSection calls and never recreates a deleted sessionLogDir', () => {
+  const dir = makeTempDir('ds-bot-closed-ledger-')
+  try {
+    const ledger = new ScriptOutputLedger({ logDir: dir, sessionId: 'sess-closed', callId: 'c1' })
+    ledger.recordNestedResult({ handle: 'r1', toolName: 'bash', label: 'cmd', value: 'hello' })
+    assert.equal(existsSync(ledger.sessionLogDir), true)
+    assert.equal(existsSync(ledger.logPath), true)
+
+    ledger.close()
+    rmSync(ledger.sessionLogDir, { recursive: true, force: true })
+    assert.equal(existsSync(ledger.sessionLogDir), false)
+
+    ledger.writeLogSection('late-section', 'must not write')
+    ledger.recordNestedResult({ handle: 'r2', toolName: 'bash', label: 'late', value: 'late result' })
+    ledger.recordOverflowError('E'.repeat(40_000))
+    assert.equal(existsSync(ledger.sessionLogDir), false, 'closed ledger must not recreate deleted sessionLogDir')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
