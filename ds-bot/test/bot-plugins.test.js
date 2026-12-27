@@ -268,7 +268,18 @@ test('managed install endpoint binds updates, repairs and migrations to the prev
   const relocation = { ...update, path: moved, expectedGeneration: repaired.generation }
   const movedPreview = await preview(moved)
   assert.equal(movedPreview.managedSource, undefined)
-  assert.deepEqual(movedPreview.migrationCandidate, { sourceId: first.sourceId, generation: repaired.generation, packageId: 'sample', sourcePath: path })
+  assert.deepEqual(movedPreview.migrationCandidate, {
+    sourceId: first.sourceId, generation: repaired.generation, packageId: 'sample', sourcePath: path, canInstallSeparately: false,
+  })
+  const sibling = join(root, 'sibling-same-name')
+  mkdirSync(join(sibling, 'skills', 'review'), { recursive: true })
+  writeManifest(sibling, '2')
+  writeFileSync(join(sibling, 'skills', 'review', 'SKILL.md'), '---\nname: review\ndescription: Review\n---\n')
+  const siblingPreview = await preview(sibling)
+  assert.equal(siblingPreview.managedSource, undefined)
+  assert.deepEqual(siblingPreview.migrationCandidate, {
+    sourceId: first.sourceId, generation: repaired.generation, packageId: 'sample', sourcePath: path, canInstallSeparately: true,
+  })
   assert.match((await install(relocation)).error.message, /Confirm plugin source migration/)
   assert.equal((await install({ ...relocation, confirmMigration: 'true' })).error.code, 'bot/invalid')
   const migrated = (await install({ ...relocation, confirmMigration: true })).value.managed[0]
@@ -278,7 +289,15 @@ test('managed install endpoint binds updates, repairs and migrations to the prev
   assert.deepEqual(afterMigrate.managedSource, { sourceId: first.sourceId, generation: 4 })
   assert.equal(afterMigrate.migrationCandidate, undefined)
 
-  const duplicate = (await install({ path, fingerprint: update.fingerprint })).value.managed.find(record => record.sourceId !== first.sourceId)
+  // Installing the non-colliding same-name sibling separately coexists without conflicts.
+  const separateRes = await install({ path: sibling, fingerprint: siblingPreview.preview.fingerprint })
+  assert.equal(separateRes.ok, true, separateRes.error?.message)
+  const separateRec = separateRes.value.managed.find(record => record.sourceId !== first.sourceId)
+  assert.ok(separateRec)
+  assert.equal(separateRec.components[0].id, 'review')
+  assert.equal(separateRec.components[0].conflict, null)
+
+  const duplicate = (await install({ path, fingerprint: update.fingerprint })).value.managed.find(record => record.sourceId !== first.sourceId && record.sourceId !== separateRec.sourceId)
   assert.deepEqual(duplicate.components[0].conflict, { kind: 'managed', owner: 'sample', component: 'notes' })
   const distinct = join(root, 'another-source')
   mkdirSync(distinct)

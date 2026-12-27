@@ -107,6 +107,9 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).components,
       [{ type: 'skill', id: 'demo', dependencies: [] }], description)
   }
+  const inlineMeta = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: {author: Example}\n---\n')
+  assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': inlineMeta }).components,
+    [{ type: 'skill', id: 'demo', dependencies: [] }])
 })
 
 test('a mismatched MCP schema skips only MCP', () => {

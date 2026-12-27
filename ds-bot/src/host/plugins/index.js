@@ -27,7 +27,7 @@ import {
 } from './catalog.js'
 import { CONTENT_HASH_LIMITS, hashPluginTreeWithRetry, isAsarPath, isOversizedHashError, isTransientHashReadError, localPluginDirOf } from './content-hash.js'
 import { BUILTIN_CAPABILITIES } from '../catalog-skills.js'
-import { createManagedInstallStore } from './managed-install.js'
+import { createManagedInstallStore, hasManagedComponentCollision } from './managed-install.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { consentFingerprint, evaluateConsent } from './consent.js'
 import { envNullificationOverlay, sanitizePluginEnv } from './env.js'
@@ -8661,8 +8661,12 @@ function oversizedConsentMessage(hashError) {
         if (existing) return { preview, managedSource: { sourceId: existing.sourceId, generation: existing.generation } }
         const candidates = records.filter(record => record.packageId === preview.name)
         if (candidates.length !== 1) return { preview }
-        const { sourceId, generation, packageId, sourcePath } = candidates[0]
-        return { preview, migrationCandidate: { sourceId, generation, packageId, sourcePath } }
+        const candidate = candidates[0]
+        const { sourceId, generation, packageId, sourcePath } = candidate
+        // Allow installing a same-name package as a separate copy when its components
+        // do not collide with the migration candidate's active or tombstoned names.
+        const canInstallSeparately = !hasManagedComponentCollision(preview, [candidate])
+        return { preview, migrationCandidate: { sourceId, generation, packageId, sourcePath, canInstallSeparately } }
       }
       case 'catalog-refresh':
         await rt.load()

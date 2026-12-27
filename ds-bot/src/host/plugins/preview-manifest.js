@@ -148,7 +148,7 @@ function validSkill(id, bytes) {
         blockMode = 'block'
         blockLines = []
         blockQuoted = false
-      } else if (/:(?:\s|$)/u.test(value)) return false
+      } else if (/:(?:\s|$)/u.test(value) && key !== 'metadata') return false
       else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
     }
     values.set(key, block ? '' : value)

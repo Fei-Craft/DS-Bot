@@ -83,6 +83,17 @@ function componentsFor(preview, sourceId, records, occupied) {
   })
 }
 
+// Check whether installing `preview` as a fresh managed source would collide
+// with any active or tombstoned component owned by `records`.
+export function hasManagedComponentCollision(preview, records) {
+  const known = new Set()
+  for (const record of records) {
+    for (const item of [...record.components, ...record.tombstones]) known.add(item.key)
+  }
+  const freshId = `preview:${randomUUID()}`
+  return componentsFor(preview, freshId, records, []).some(item => item.conflict && known.has(item.conflict))
+}
+
 function validGrant(record, grant) {
   return grant?.revision === record.fingerprint && grant.generation === record.generation &&
     record.components.some(c => !c.conflict && c.key === grant.component) &&
@@ -194,9 +205,15 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   }
 
   async function syncPublished(root, record) {
-    // The index is visible after rename. Keep both snapshots until the directory entry is durable.
+    // The index is visible after rename. Keep both snapshots until both the index
+    // directory and its parent (for first-install directory creation) are durable.
     try {
-      await syncIndexDirectory(root)
+      const syncedRoot = await syncIndexDirectory(root)
+      const parent = dirname(root)
+      const syncedParent = parent !== root ? await syncIndexDirectory(parent) : true
+      if (process.platform !== 'win32' && (syncedRoot === false || syncedParent === false)) {
+        return { ...record, durabilityPending: true }
+      }
     } catch {
       return { ...record, durabilityPending: true }
     }
@@ -350,7 +367,12 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       signal?.throwIfAborted()
       await verify(root, record, signal)
     }
-    if (records.length) await syncIndexDirectory(root)
+    if (records.length) {
+      const syncedRoot = await syncIndexDirectory(root)
+      const parent = dirname(root)
+      const syncedParent = parent !== root ? await syncIndexDirectory(parent) : true
+      if (process.platform !== 'win32' && (syncedRoot === false || syncedParent === false)) return records
+    }
     await cleanSnapshots(root, records)
     return records
   }

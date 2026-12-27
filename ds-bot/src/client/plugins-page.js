@@ -588,6 +588,7 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
   const back = () => { if (!busy) onBack() }
   const field = (label, value) => h(Row, { label }, h('code', { className: 'bt-plg-code' }, value))
   const migrating = Boolean(migrationCandidate && !managedSource)
+  const allowSeparate = migrating && migrationCandidate.canInstallSeparately === true
   return h(Subview, {
     title: t('Preview local plugin'), onBack: back, backDisabled: busy,
     end: h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: busy, onClick: back }, t('Cancel')),
@@ -617,16 +618,23 @@ function LocalPluginPreview({ result, onBack, onInstall, busy, Section, Row }) {
       start: migrating
         ? t('Migrating updates the saved source path and clears existing grants.')
         : t('Installation grants no permissions and runs no code.'),
-      actions: [{
-        variant: 'primary', busy, onClick: () => onInstall(migrating),
-        label: busy
-          ? t('Installing…')
-          : migrating
-            ? t('Confirm source migration')
-            : managedSource
-              ? t('Confirm update or repair')
-              : t('Confirm installation'),
-      }],
+      actions: [
+        ...(allowSeparate ? [{
+          disabled: busy,
+          onClick: () => onInstall(false),
+          label: t('Install as separate copy'),
+        }] : []),
+        {
+          variant: 'primary', busy, onClick: () => onInstall(migrating),
+          label: busy
+            ? t('Installing…')
+            : migrating
+              ? t('Confirm source migration')
+              : managedSource
+                ? t('Confirm update or repair')
+                : t('Confirm installation'),
+        },
+      ],
     }),
   ])
 }

@@ -324,6 +324,39 @@ test('managed preview with migrationCandidate shows existing source and requires
   }])
 })
 
+test('managed preview with non-colliding migrationCandidate offers separate installation alongside explicit migration', async () => {
+  const requests = []
+  for (const label of ['Install as separate copy', 'Confirm source migration']) {
+    const { draw } = mountPluginsPage({ actions: {
+      pluginsPreview: async () => ({
+        preview: {
+          sourceCandidate: '/second-kit', fingerprint: 'def', name: 'toolkit', schemaVersion: '1.0.0',
+          components: [{ type: 'skill', id: 'review', dependencies: [] }], diagnostics: [],
+        },
+        migrationCandidate: {
+          sourceId: 'local-tools', generation: 2, packageId: 'toolkit', sourcePath: '/original-kit', canInstallSeparately: true,
+        },
+      }),
+      pluginsInstallManaged: async body => {
+        requests.push(body)
+        return { managed: [] }
+      },
+    } })
+    const button = name => findAll(draw(), n => n.type === 'button' && textOf(n) === name)[0]
+    draw()
+    await flush()
+    button('Custom').props.onClick()
+    await button('Choose a folder…').props.onClick()
+    assert.ok(button('Confirm source migration'))
+    assert.ok(button('Install as separate copy'))
+    await button(label).props.onClick()
+  }
+  assert.deepEqual(requests, [
+    { path: '/second-kit', fingerprint: 'def' },
+    { path: '/second-kit', fingerprint: 'def', sourceId: 'local-tools', expectedGeneration: 2, confirmMigration: true },
+  ])
+})
+
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }
   const first = mountPluginsPage({ viewCache })
