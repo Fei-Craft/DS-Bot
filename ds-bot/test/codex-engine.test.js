@@ -1262,6 +1262,12 @@ test('CodexEngine streams item/agentMessage/delta incrementally without duplicat
   engine.onNotice('item/completed', { threadId: 'thr-msg', turnId: 'u1', item: { id: 'm4', type: 'agentMessage', text: '' } })
   engine.onNotice('item/completed', { threadId: 'thr-msg', turnId: 'u1', item: { id: 'm4', type: 'agentMessage', text: 'Streamed only' } })
   assert.deepEqual(pushed, [{ type: 'text', text: 'Streamed only', turnId: 'u1' }])
+
+  // Numeric itemIds normalize consistently between deltas and item/completed (matching toolItemId).
+  pushed.length = 0
+  engine.onNotice('item/agentMessage/delta', { threadId: 'thr-msg', turnId: 'u1', itemId: 42, delta: 'Num' })
+  engine.onNotice('item/completed', { threadId: 'thr-msg', turnId: 'u1', item: { id: 42, type: 'agentMessage', text: 'Num' } })
+  assert.deepEqual(pushed, [{ type: 'text', text: 'Num', turnId: 'u1' }])
 })
 
 test('CodexEngine streams reasoning summary and raw content deltas with clean part separators and zero duplication', () => {
@@ -1495,6 +1501,15 @@ test('CodexEngine preserves multi-item, multi-turn, activeTools, and usage flows
   engine.onNotice('item/agentMessage/delta', { threadId: 'thr-multi', turnId: 'turn-1', itemId: 'm2', delta: 'Final' })
   engine.onNotice('item/agentMessage/delta', { threadId: 'thr-multi', turnId: 'turn-1', itemId: 'm2', delta: ' answer.' })
   engine.onNotice('item/completed', { threadId: 'thr-multi', turnId: 'turn-1', item: { id: 'm2', type: 'agentMessage', text: 'Final answer.' } })
+  engine.onNotice('thread/tokenUsage/updated', {
+    threadId: 'thr-multi',
+    turnId: 'turn-1',
+    tokenUsage: {
+      modelContextWindow: 200_000,
+      last: { totalTokens: 1_200, inputTokens: 1_000, cachedInputTokens: 400, cacheWriteInputTokens: 0, outputTokens: 200, reasoningOutputTokens: 50 },
+      total: { totalTokens: 1_200, inputTokens: 1_000, cachedInputTokens: 400, cacheWriteInputTokens: 0, outputTokens: 200, reasoningOutputTokens: 50 },
+    },
+  })
   engine.onNotice('turn/completed', { threadId: 'thr-multi', turn: { id: 'turn-1', status: 'completed' } })
 
   // Turn 2 reuses the same itemId ('m1') with identical text and streams cleanly.
@@ -1510,6 +1525,8 @@ test('CodexEngine preserves multi-item, multi-turn, activeTools, and usage flows
     { type: 'text', text: 'Step 1 done.', turnId: 'turn-1' },
     { type: 'text', text: 'Final', turnId: 'turn-1' },
     { type: 'text', text: ' answer.', turnId: 'turn-1' },
+    { type: 'context', used: 1_200, size: 200_000, turnId: 'turn-1' },
+    { type: 'usage', turnId: 'turn-1', usage: { inputTokens: 600, outputTokens: 200, cacheReadTokens: 400, reasoningTokens: 50 } },
     { type: 'done', reason: 'stop', turnId: 'turn-1' },
     { type: 'text', text: 'Step 1 done.', turnId: 'turn-2' },
     { type: 'done', reason: 'stop', turnId: 'turn-2' },

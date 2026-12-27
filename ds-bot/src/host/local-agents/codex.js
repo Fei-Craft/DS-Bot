@@ -1233,8 +1233,13 @@ const activityOf = item => {
 const detailText = params => JSON.stringify(params ?? {})
 
 function itemKey(owner, itemId) {
-  if (owner === undefined || typeof itemId !== 'string' || itemId === '') return undefined
-  return JSON.stringify([owner, itemId])
+  if (owner === undefined) return undefined
+  const id = typeof itemId === 'string' && itemId !== ''
+    ? itemId
+    : typeof itemId === 'number' && Number.isFinite(itemId)
+      ? String(itemId)
+      : undefined
+  return id === undefined ? undefined : JSON.stringify([owner, id])
 }
 
 function rememberBoundedSet(set, key) {
