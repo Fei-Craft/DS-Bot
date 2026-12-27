@@ -29,7 +29,6 @@ import {
 } from './frames.ts'
 import {
   HostLinkHub,
-  type HostLinkHubAcceptor,
   type HostSessionIntake,
 } from './host-hub.ts'
 import {
@@ -53,7 +52,7 @@ export interface DirectHostLinkOptions {
   identity: DeviceIdentity
   name?: string
   /** Shared multi-channel hub; when omitted, an internal private HostLinkHub is created. */
-  hub?: HostLinkHubAcceptor
+  hub?: HostLinkHub
   /** Channel identifier used to isolate connection IDs inside a shared HostLinkHub. */
   channelId?: string
   /** Whether a device may start a handshake (required when `hub` is omitted). */
@@ -139,7 +138,7 @@ class DirectError extends Error {
 export class DirectHostLink {
   private readonly options: DirectHostLinkOptions
   private readonly channelId: string
-  private readonly hub: HostLinkHubAcceptor
+  private readonly hub: HostLinkHub
   private readonly ownedHub?: HostLinkHub
   private upgradeRejector: UpgradeRejector
   private server?: Server
@@ -339,24 +338,15 @@ export class DirectHostLink {
   }
 
   connectedDevices(): string[] {
-    if (this.ownedHub !== undefined) return this.ownedHub.connectedDevices()
-    return this.hub instanceof HostLinkHub ? this.hub.connectedDevices() : []
+    return this.hub.connectedDevices()
   }
 
   disconnect(deviceId: string): void {
-    if (this.ownedHub !== undefined) {
-      this.ownedHub.disconnect(deviceId)
-      return
-    }
-    if (this.hub instanceof HostLinkHub) this.hub.disconnect(deviceId)
+    this.hub.disconnect(deviceId)
   }
 
   emit(event: string, data: unknown, forDevice?: (deviceId: string) => unknown): void {
-    if (this.ownedHub !== undefined) {
-      this.ownedHub.emit(event, data, forDevice)
-      return
-    }
-    if (this.hub instanceof HostLinkHub) this.hub.emit(event, data, forDevice)
+    this.hub.emit(event, data, forDevice)
   }
 
   private setStatus(status: HostLinkStatus): void {

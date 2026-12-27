@@ -97,6 +97,7 @@ test('isLocalRelayHost rejects public IPs, out-of-range octets, non-ULA IPv6, le
     '[febf::2]',
     'fbff::1',
     '::ffff:127.0.0.1',
+    '::127.0.0.1',
     // Malformed brackets / non-IPv6 starting with fd00:
     '[::1',
     '::1]',
@@ -128,6 +129,8 @@ test('normalizeHost, isLoopbackHost, isLoopbackOrUnspecifiedHost, isTailscaleCgn
   assert.equal(isLoopbackOrUnspecifiedHost('0.0.0.0'), true)
   assert.equal(isLoopbackOrUnspecifiedHost('[::]'), true)
   assert.equal(isLoopbackOrUnspecifiedHost('ws://[::ffff:127.0.0.1]:8789/v1/link'), true)
+  assert.equal(isLoopbackOrUnspecifiedHost('ws://[::127.0.0.1]:8789/v1/link'), true)
+  assert.equal(isLoopbackOrUnspecifiedHost('::127.255.255.254'), true)
   assert.equal(isLoopbackOrUnspecifiedHost('ws://192.168.1.42:8789/v1/link'), false)
 
   assert.equal(isTailscaleCgnatHost('ws://100.64.10.20:8789/v1/link'), true)
@@ -140,6 +143,7 @@ test('normalizeHost, isLoopbackHost, isLoopbackOrUnspecifiedHost, isTailscaleCgn
   assert.equal(classifyHostScope('ws://0.0.0.0:8789/v1/link'), 'loopback')
   assert.equal(classifyHostScope('ws://[::]:8789/v1/link'), 'loopback')
   assert.equal(classifyHostScope('ws://[::ffff:127.0.0.1]:8789/v1/link'), 'loopback')
+  assert.equal(classifyHostScope('ws://[::127.0.0.1]:8789/v1/link'), 'loopback')
   assert.equal(classifyHostScope('ws://100.77.1.2:8789/v1/link'), 'vpn')
   assert.equal(classifyHostScope('ws://192.168.1.42:8789/v1/link'), 'lan')
   assert.equal(classifyHostScope('ws://[fd00::1]:8789/v1/link'), 'lan')

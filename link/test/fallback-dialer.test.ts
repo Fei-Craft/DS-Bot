@@ -144,7 +144,7 @@ test('resolveDialBudget matches all 5 profiles from the design spec', () => {
 })
 
 test('classifyDialError enforces all 5 error classes accurately', () => {
-  for (const code of ['PEER_IDENTITY_MISMATCH', 'NOT_PAIRED', 'DEVICE_REVOKED', 'PAIRING_REJECTED', 'UNSUPPORTED_PROTOCOL', 'UNSUPPORTED_VERSION', 'AUTH_INVALID']) {
+  for (const code of ['PEER_IDENTITY_MISMATCH', 'NOT_PAIRED', 'DEVICE_REVOKED', 'PAIRING_REJECTED']) {
     assert.deepEqual(classifyDialError(Object.assign(new Error(code), { code })), { action: 'TerminalAll', code })
   }
   assert.deepEqual(classifyDialError(Object.assign(new Error('x'), { code: 'LINK_ABORTED' })), { action: 'Aborted', code: 'LINK_ABORTED' })
@@ -155,7 +155,17 @@ test('classifyDialError enforces all 5 error classes accurately', () => {
   for (const code of ['RATE_LIMITED', 'SERVER_FULL', 'HOST_BUSY', 'SLOW_CONSUMER']) {
     assert.deepEqual(classifyDialError(Object.assign(new Error(code), { code })), { action: 'RateLimitedChannel', code })
   }
-  for (const code of ['HANDSHAKE_FAILED', 'ANDROID_RELAY_TLS_REQUIRED', 'HOST_OFFLINE', 'SERVER_UNREACHABLE', 'CONNECT_TIMEOUT', 'HANDSHAKE_TIMEOUT']) {
+  for (const code of [
+    'HANDSHAKE_FAILED',
+    'ANDROID_RELAY_TLS_REQUIRED',
+    'UNSUPPORTED_PROTOCOL',
+    'UNSUPPORTED_VERSION',
+    'AUTH_INVALID',
+    'HOST_OFFLINE',
+    'SERVER_UNREACHABLE',
+    'CONNECT_TIMEOUT',
+    'HANDSHAKE_TIMEOUT',
+  ]) {
     assert.deepEqual(classifyDialError(Object.assign(new Error(code), { code })), { action: 'SkipChannel', code })
   }
 })
@@ -194,6 +204,7 @@ test('prefilterChannel enforces loopback never-skipped, cellular LAN skip, VPN s
   // Web platform enforces webRemote capability and mixed-content protection (including whitespace-prefixed ws://).
   const webHttps: ClientPlatformHooks = { os: 'web', pageProtocol: 'https:', pageHostname: 'relay.dsbot.app' }
   const webHttpLocal: ClientPlatformHooks = { os: 'web', pageProtocol: 'http:', pageHostname: 'localhost' }
+  const webHttpsLocal: ClientPlatformHooks = { os: 'web', pageProtocol: 'https:', pageHostname: 'localhost' }
   const webHttpLan: ClientPlatformHooks = { os: 'web', pageProtocol: 'http:', pageHostname: '192.168.1.10' }
   assert.deepEqual(prefilterChannel(wan, driver, WIFI_ONLINE, webHttps), { eligible: true })
   assert.deepEqual(prefilterChannel(wanNoWeb, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
@@ -211,9 +222,19 @@ test('prefilterChannel enforces loopback never-skipped, cellular LAN skip, VPN s
     capabilities: { webRemote: true },
     dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' },
   })
+  const loopbackWssWeb = makeChannel({
+    id: 'local-https-web',
+    scope: 'loopback',
+    capabilities: { webRemote: true },
+    dial: { driver: 'ws-link', url: 'wss://localhost:8443/v1/link' },
+  })
   assert.deepEqual(prefilterChannel(loopbackWeb, driver, WIFI_ONLINE, webHttpLocal), { eligible: true })
+  assert.deepEqual(prefilterChannel(loopbackWeb, driver, WIFI_ONLINE, webHttpsLocal), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
   assert.deepEqual(prefilterChannel(loopbackWeb, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
   assert.deepEqual(prefilterChannel(loopbackWeb, driver, WIFI_ONLINE, webHttpLan), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+  assert.deepEqual(prefilterChannel(loopbackWssWeb, driver, WIFI_ONLINE, webHttpsLocal), { eligible: true })
+  assert.deepEqual(prefilterChannel(loopbackWssWeb, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+  assert.deepEqual(prefilterChannel(loopbackWssWeb, driver, WIFI_ONLINE, webHttpLan), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
 
   // Unspecified / localhost-variant WS targets cannot bypass the Web loopback gate under scope 'lan'/'wan'.
   for (const sneakyUrl of ['ws://0.0.0.0:8080/v1/link', 'ws://foo.localhost:8080/v1/link', 'ws://[::ffff:127.0.0.1]:8080/v1/link']) {
@@ -981,4 +1002,54 @@ test('dialWithFallback wraps WebIDL DOMException aborts safely, skips internal p
   assert.deepEqual(observedPhases, ['ch-fail:dialing', 'ch-fail:failed', 'ch-ok:dialing', 'ch-ok:connected'])
   await observerRes.client.close()
   assert.equal(closedLive, true)
+
+  // 4. Unauthenticated relay control-plane rejections (UNSUPPORTED_VERSION, UNSUPPORTED_PROTOCOL, AUTH_INVALID)
+  // must stay per-channel SkipChannel so one outdated or hostile relay never locks out healthy fallback channels.
+  const controlDialed: string[] = []
+  const controlRegistry = new ClientChannelRegistry()
+  controlRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: (ch) => {
+      controlDialed.push(ch.id)
+      if (ch.id === 'old-ver') {
+        return makeWorkingLoopbackTransport(host, phone, {
+          failConnectWith: Object.assign(new Error('old'), { code: 'UNSUPPORTED_VERSION' }),
+        })
+      }
+      if (ch.id === 'old-proto') {
+        return makeWorkingLoopbackTransport(host, phone, {
+          failConnectWith: Object.assign(new Error('old proto'), { code: 'UNSUPPORTED_PROTOCOL' }),
+        })
+      }
+      if (ch.id === 'bad-auth') {
+        return makeWorkingLoopbackTransport(host, phone, {
+          failConnectWith: Object.assign(new Error('bad auth'), { code: 'AUTH_INVALID' }),
+        })
+      }
+      return makeWorkingLoopbackTransport(host, phone)
+    },
+  })
+  const controlRes = await dialWithFallback(
+    [
+      makeChannel({ id: 'old-ver', priority: 10 }),
+      makeChannel({ id: 'old-proto', priority: 20 }),
+      makeChannel({ id: 'bad-auth', priority: 30 }),
+      makeChannel({ id: 'healthy', priority: 40 }),
+    ],
+    controlRegistry,
+    {
+      hostDeviceId: host.deviceId,
+      hostKey: host.publicKey,
+      identity: phone,
+      profile: 'foreground',
+      network: WIFI_ONLINE,
+      platform: ANDROID_PLATFORM,
+    },
+  )
+  await controlRes.client.close()
+  assert.deepEqual(controlDialed, ['old-ver', 'old-proto', 'bad-auth', 'healthy'])
+  assert.equal(controlRes.channel.id, 'healthy')
+  assert.deepEqual(controlRes.attempts.slice(0, 3).map(a => a.code), ['UNSUPPORTED_VERSION', 'UNSUPPORTED_PROTOCOL', 'AUTH_INVALID'])
 })

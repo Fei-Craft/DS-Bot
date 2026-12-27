@@ -353,8 +353,15 @@ test('HostLinkHub serializes emit() behind async sendHandshake(2) and evicts rep
   assert.deepEqual(wireOrder, ['hs:start'])
 
   // Trigger concurrent hub.emit() while async sendHandshake(2) is still in flight!
-  hub.emit('concurrent-tick', { n: 1 })
+  // emit() must skip unconfirmed tunnels (readyNotified === false) so forDevice is not
+  // double-invoked and ciphertext is never queued before step 2 completes.
+  let forDeviceCalls = 0
+  hub.emit('concurrent-tick', undefined, () => {
+    forDeviceCalls += 1
+    return { n: 1 }
+  })
   await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(forDeviceCalls, 1, 'forDevice must only fire for the already-confirmed old tunnel, not the unconfirmed replacement')
   assert.deepEqual(wireOrder, ['hs:start'], 'ciphertext must not be sent before async sendHandshake(2) resolves')
 
   releaseAsyncHandshake()
@@ -363,10 +370,10 @@ test('HostLinkHub serializes emit() behind async sendHandshake(2) and evicts rep
 
   assert.equal(wireOrder[0], 'hs:start')
   assert.equal(wireOrder[1], 'hs:done')
-  assert.ok(wireOrder.slice(2).every(step => step === 'ciphertext') && wireOrder.length >= 4)
+  assert.ok(wireOrder.slice(2).every(step => step === 'ciphertext') && wireOrder.length >= 2)
   assert.equal(oldClosedBeforeOnConnected, true, 'replaced tunnel must be evicted before onDeviceConnected fires')
   assert.equal(oldReceivedPostConnectedEmit, false, 'evicted old tunnel must not receive emit() triggered in onDeviceConnected')
-  assert.equal(replacementEvents.length, 2, 'replacement tunnel must receive both queued concurrent-tick and onDeviceConnected link-channels events')
+  assert.equal(replacementEvents.length, 1, 'replacement tunnel receives link-channels emitted in onDeviceConnected without duplicate pre-ready delivery')
 
   await replacementClient.close()
   await old.client.close()
@@ -571,4 +578,100 @@ test('HostLinkHub keeps onReadyCount and connectedDevices accurate when an exist
 
   await t4.client.close()
   hub.stopAll()
+})
+
+test('HostLinkHub times out stalled async sendHandshake(2) to free maxTunnels, and HostLink rejects case-variant binary UUID collisions', async () => {
+  const host = identity()
+  const phoneA = identity()
+  const phoneB = identity()
+  const registry = new DeviceRegistry([phoneA, phoneB].map(paired))
+
+  // 1. Stalled async carrier sendHandshake(2) must hit handshakeTimeoutMs and release maxTunnels=1.
+  const hub = new HostLinkHub({
+    identity: host,
+    admits: (id, key) => registry.admits(id, key),
+    authorize: (id, key, hello) => registry.authorize(id, key, hello),
+    handle: async () => ({ ok: true }),
+    maxTunnels: 1,
+    handshakeTimeoutMs: 60,
+  })
+  let stalledCloseCode: string | undefined
+  let intake!: { onHandshake(step: number, data: Uint8Array): void; onCiphertext(data: Uint8Array): void; onClosed(code?: string): void }
+  const stalledCarrier: HostCarrierSession = {
+    channelId: 'ch-stalled',
+    connectionId: 'conn-stalled',
+    clientDeviceId: phoneA.deviceId,
+    clientIdentityKey: phoneA.publicKey,
+    // Never resolves -> must be evicted by handshakeTimeoutMs!
+    sendHandshake: () => new Promise<void>(() => {}),
+    sendCiphertext: async () => {},
+    close(code) { stalledCloseCode = code },
+  }
+  const accepted = hub.acceptCarrierSession(stalledCarrier)
+  assert.equal(accepted.accepted, true)
+  intake = accepted.intake
+  const stalledClientCarrier: SecureHandshakeTransport = {
+    async connect() {},
+    async send() {},
+    onMessage: () => () => {},
+    onHandshake: () => () => {},
+    connectionInfo: () => ({ connectionId: 'conn-stalled', localDeviceId: phoneA.deviceId, remoteDeviceId: host.deviceId }),
+    async sendHandshake(step, data) { intake.onHandshake(step, data) },
+    async close() {},
+    getStats: () => ({ mode: 'Plugin', connected: true, bytesSent: 0, bytesReceived: 0 }),
+  }
+  const stalledSecure = new SecureTransport(stalledClientCarrier, phoneA, { deviceId: host.deviceId, identityKey: host.publicKey }, { handshakeTimeoutMs: 200 })
+  await assert.rejects(stalledSecure.connect())
+  // Wait slightly past handshakeTimeoutMs so HostLinkHub evicts the stalled tunnel.
+  for (let i = 0; i < 30 && stalledCloseCode === undefined; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(stalledCloseCode, 'HANDSHAKE_TIMEOUT')
+
+  // Slot is now free for phoneB!
+  const healthyB = connectCustomCarrierPhone(hub, 'ch-ok', 'conn-ok', host, phoneB)
+  await healthyB.client.connect()
+  assert.deepEqual(hub.connectedDevices(), [phoneB.deviceId])
+  await healthyB.client.close()
+  hub.stopAll()
+
+  // 2. HostLink.incoming() rejects case-variant duplicate binary UUID connectionIds without overwriting sessionsByHex.
+  const sentFrames: string[] = []
+  const fakeSocket = {
+    readyState: 1,
+    send(data: string) { sentFrames.push(data) },
+    close() {},
+  } as unknown as WebSocket
+  const hostLink = new HostLink({
+    url: 'ws://127.0.0.1:9999/v1/link',
+    identity: host,
+    accessToken: randomToken(),
+    admits: (id, key) => registry.admits(id, key),
+    authorize: (id, key, hello) => registry.authorize(id, key, hello),
+    handle: async () => null,
+  })
+  const internal = hostLink as unknown as {
+    socket: WebSocket
+    serverBinaryRelay: boolean
+    sessions: Map<string, unknown>
+    sessionsByHex: Map<string, { connectionId: string }>
+    incoming(payload: { connectionId: string; clientDeviceId: string; clientIdentityKey: string; binary?: boolean }): void
+  }
+  internal.socket = fakeSocket
+  internal.serverBinaryRelay = true
+
+  const lowerUuid = '550e8400-e29b-41d4-a716-446655440000'
+  const upperUuid = '550E8400-E29B-41D4-A716-446655440000'
+  internal.incoming({ connectionId: lowerUuid, clientDeviceId: phoneA.deviceId, clientIdentityKey: phoneA.publicKey, binary: true })
+  assert.equal(internal.sessions.size, 1)
+  assert.equal(internal.sessionsByHex.get('550e8400e29b41d4a716446655440000')?.connectionId, lowerUuid)
+
+  internal.incoming({ connectionId: upperUuid, clientDeviceId: phoneB.deviceId, clientIdentityKey: phoneB.publicKey, binary: true })
+  assert.equal(internal.sessions.size, 1, 'duplicate case-variant UUID must be rejected')
+  assert.equal(internal.sessionsByHex.get('550e8400e29b41d4a716446655440000')?.connectionId, lowerUuid, 'sessionsByHex entry must remain intact')
+  const lastControl = JSON.parse(sentFrames.at(-1)!) as { type: string; payload: { connectionId: string; code: string } }
+  assert.equal(lastControl.type, 'connect.rejected')
+  assert.equal(lastControl.payload.connectionId, upperUuid)
+  assert.equal(lastControl.payload.code, 'INVALID_MESSAGE')
+  await hostLink.stop()
 })

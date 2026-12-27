@@ -143,6 +143,7 @@ export class HostTunnelController<T extends HostTunnel = HostTunnel> {
   emit(event: string, data: unknown, forDevice?: (deviceId: string) => unknown): void {
     let shared: Uint8Array | undefined
     for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue
       if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
         this.options.dropTunnel(tunnel, 'SEND_FAILED')
         continue

@@ -58,6 +58,7 @@ test('sanitizeChannelDescriptor validates fields, rejects credentials, rejects p
     'ws://0.0.0.0:8789/v1/link',
     'ws://[::]:8789/v1/link',
     'ws://[::ffff:127.0.0.1]:8789/v1/link',
+    'ws://[::127.0.0.1]:8789/v1/link',
   ]) {
     assert.equal(
       sanitizeChannelDescriptor(sampleChannel({
@@ -96,13 +97,29 @@ test('sanitizeChannelDescriptor validates fields, rejects credentials, rejects p
     null,
   )
 
-  // Uppercase PLUGIN: prefix must still be blocked from loopback by default.
+  // Uppercase and untrimmed PLUGIN: prefixes must be blocked.
   assert.equal(
     sanitizeChannelDescriptor(sampleChannel({
       id: 'plugin-upper',
       type: 'PLUGIN:custom',
       scope: 'loopback',
       dial: { driver: 'ws-link', url: 'ws://127.0.0.1:9000/v1/link' },
+    })),
+    null,
+  )
+  assert.equal(
+    sanitizeChannelDescriptor(sampleChannel({
+      id: 'plugin-ws',
+      type: ' plugin:custom',
+      scope: 'lan',
+      dial: { driver: 'ws-link', url: 'ws://127.0.0.1:9000/v1/link' },
+    })),
+    null,
+  )
+  assert.equal(
+    sanitizeChannelDescriptor(sampleChannel({
+      id: 'type-trailing',
+      type: 'builtin:relay ',
     })),
     null,
   )

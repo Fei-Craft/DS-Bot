@@ -140,6 +140,10 @@ test('v=2 parsePairingUri rejects browser marker, plugin loopback, oversized pay
     () => parsePairingUri(makeV2([{ id: 'evil-upper', type: 'PLUGIN:evil', driver: 'ws-link', scope: 'loopback', dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' } }])),
     /invalid channel descriptors/,
   )
+  assert.throws(
+    () => parsePairingUri(makeV2([{ id: 'evil-ws', type: ' plugin:evil', driver: 'ws-link', scope: 'lan', dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' } }])),
+    /invalid channel descriptors/,
+  )
   // Empty array disallowed.
   assert.throws(() => parsePairingUri(makeV2([])), /invalid channel descriptors/)
   // > 2 KiB ch payload disallowed.

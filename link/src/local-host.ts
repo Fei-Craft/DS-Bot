@@ -7,6 +7,7 @@ const STRICT_IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/
 const IPV6_CHARS_RE = /^[0-9a-f:.]+$/
 const ULA_IPV6_RE = /^f[cd][0-9a-f]{2}:/
 const MAPPED_LOOPBACK_IPV6_RE = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/
+const COMPAT_LOOPBACK_IPV6_RE = /^::7f[0-9a-f]{2}:[0-9a-f]{1,4}$/
 const INVALID_RAW_HOST_RE = /[\s/@?#\u0000-\u001f\u007f]/
 
 function extractRawHost(hostOrUrl: string): string | undefined {
@@ -94,6 +95,7 @@ export function isLoopbackOrUnspecifiedHost(hostOrUrl: string): boolean {
       || ipv6 === '::'
       || ipv6 === '::ffff:0:0'
       || MAPPED_LOOPBACK_IPV6_RE.test(ipv6)
+      || COMPAT_LOOPBACK_IPV6_RE.test(ipv6)
   }
   const ipv4 = parseStrictIpv4(host)
   if (ipv4 === undefined) return false

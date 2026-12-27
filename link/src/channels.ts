@@ -270,7 +270,8 @@ export function sanitizeChannelDescriptor(
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
   if (typeof obj.id !== 'string' || !CHANNEL_ID_RE.test(obj.id)) return null
-  if (typeof obj.type !== 'string' || obj.type.length === 0 || obj.type.length > MAX_TYPE_LENGTH || CONTROL_CHARS_RE.test(obj.type)) {
+  if (typeof obj.type !== 'string' || obj.type.length === 0 || obj.type.length > MAX_TYPE_LENGTH
+    || CONTROL_CHARS_RE.test(obj.type) || obj.type.trim() !== obj.type) {
     return null
   }
   if (typeof obj.label !== 'string' || CONTROL_CHARS_RE.test(obj.label)) return null

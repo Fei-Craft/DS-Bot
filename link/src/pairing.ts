@@ -105,18 +105,19 @@ function sanitizePairingChannelHint(raw: unknown): PairingChannelHint | null {
   if (typeof obj.id !== 'string' || !CHANNEL_ID_RE.test(obj.id)) return null
   if (typeof obj.driver !== 'string' || !CHANNEL_DRIVER_RE.test(obj.driver)) return null
   if (!isChannelNetworkScope(obj.scope)) return null
-  const isPlugin = typeof obj.type === 'string' && obj.type.toLowerCase().startsWith('plugin:')
-  if (isPlugin && obj.scope === 'loopback') return null
-  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin })
-  if (dial === null) return null
 
   let type: string | undefined
   if (obj.type !== undefined) {
-    if (typeof obj.type !== 'string' || obj.type.length === 0 || obj.type.length > 64 || CONTROL_CHARS_RE.test(obj.type)) {
+    if (typeof obj.type !== 'string' || obj.type.length === 0 || obj.type.length > 64
+      || CONTROL_CHARS_RE.test(obj.type) || obj.type.trim() !== obj.type) {
       return null
     }
     type = obj.type
   }
+  const isPlugin = type !== undefined && type.toLowerCase().startsWith('plugin:')
+  if (isPlugin && obj.scope === 'loopback') return null
+  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin })
+  if (dial === null) return null
   let label: string | undefined
   if (obj.label !== undefined) {
     if (typeof obj.label !== 'string' || CONTROL_CHARS_RE.test(obj.label)) return null

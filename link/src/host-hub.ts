@@ -156,7 +156,9 @@ export class HostLinkHub implements HostLinkHubAcceptor {
     if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
       tunnel.handshakeTimer = setTimeout(() => {
         tunnel.handshakeTimer = undefined
-        if (tunnel.stage !== 'ready') this.dropTunnel(tunnel, 'HANDSHAKE_TIMEOUT', true)
+        if (tunnel.stage !== 'ready' || tunnel.readyNotified === false) {
+          this.dropTunnel(tunnel, 'HANDSHAKE_TIMEOUT', true)
+        }
       }, handshakeTimeoutMs)
       ;(tunnel.handshakeTimer as { unref?: () => void }).unref?.()
     }
@@ -228,16 +230,13 @@ export class HostLinkHub implements HostLinkHubAcceptor {
         ...(tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}),
       }
       const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello))
-      if (tunnel.handshakeTimer !== undefined) {
-        clearTimeout(tunnel.handshakeTimer)
-        tunnel.handshakeTimer = undefined
-      }
 
       // Only a device that proved its static private key may occupy a ready slot.
       // Insert the replacement before evicting older tunnels (across all channels) so
       // ready-count observers never see a transient 0 during same-device replacement,
-      // and gate sendTail behind handshake step-2 delivery so concurrent emit() never
-      // writes ciphertext ahead of an async sendHandshake().
+      // and gate sendTail behind handshake step-2 delivery so concurrent replies never
+      // write ciphertext ahead of an async sendHandshake(). Keep handshakeTimer armed
+      // across `await hsSent` so a stalled async carrier cannot permanently leak a slot.
       const replacing = [...this.tunnels.readyTunnels.values()].filter(
         existing => existing.deviceId === tunnel.deviceId && existing.tunnelKey !== tunnel.tunnelKey,
       )
@@ -257,6 +256,10 @@ export class HostLinkHub implements HostLinkHubAcceptor {
 
       await hsSent
       if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel) return
+      if (tunnel.handshakeTimer !== undefined) {
+        clearTimeout(tunnel.handshakeTimer)
+        tunnel.handshakeTimer = undefined
+      }
       // Notify ready count only after step 2 leaves the wire so failed handshakes never
       // emit a spurious 0 -> 1 -> 0 observer flap, while still firing before replacing
       // eviction so same-device replacement never dips to 0.

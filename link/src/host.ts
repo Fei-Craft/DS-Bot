@@ -23,7 +23,6 @@ import {
 } from './frames.ts'
 import {
   HostLinkHub,
-  type HostLinkHubAcceptor,
   type HostSessionIntake,
 } from './host-hub.ts'
 import {
@@ -61,7 +60,7 @@ export interface HostLinkOptions {
   onAuthError?: (code: string, message: string) => void
   name?: string
   /** Shared multi-channel hub; when omitted, an internal private HostLinkHub is created. */
-  hub?: HostLinkHubAcceptor
+  hub?: HostLinkHub
   /** Channel identifier used to isolate connection IDs inside a shared HostLinkHub. */
   channelId?: string
   /** Whether a device may start a handshake (required when `hub` is omitted). */
@@ -134,7 +133,7 @@ class TunnelError extends Error {
 export class HostLink {
   private readonly options: HostLinkOptions
   private readonly channelId: string
-  private readonly hub: HostLinkHubAcceptor
+  private readonly hub: HostLinkHub
   private readonly ownedHub?: HostLinkHub
   private readonly sessions = new Map<string, RelaySession>()
   private readonly sessionsByHex = new Map<string, RelaySession>()
@@ -254,26 +253,17 @@ export class HostLink {
 
   /** Phones with a finished handshake. */
   connectedDevices(): string[] {
-    if (this.ownedHub !== undefined) return this.ownedHub.connectedDevices()
-    return this.hub instanceof HostLinkHub ? this.hub.connectedDevices() : []
+    return this.hub.connectedDevices()
   }
 
   /** Ends every link of a device, for example when the user removes it. */
   disconnect(deviceId: string): void {
-    if (this.ownedHub !== undefined) {
-      this.ownedHub.disconnect(deviceId)
-      return
-    }
-    if (this.hub instanceof HostLinkHub) this.hub.disconnect(deviceId)
+    this.hub.disconnect(deviceId)
   }
 
   /** Tells every connected phone that something changed. */
   emit(event: string, data: unknown, forDevice?: (deviceId: string) => unknown): void {
-    if (this.ownedHub !== undefined) {
-      this.ownedHub.emit(event, data, forDevice)
-      return
-    }
-    if (this.hub instanceof HostLinkHub) this.hub.emit(event, data, forDevice)
+    this.hub.emit(event, data, forDevice)
   }
 
   private setStatus(status: HostLinkStatus): void {
@@ -1121,6 +1111,10 @@ export class HostLink {
     }
     const idBytes = this.serverBinaryRelay && payload.binary === true ? uuidToBytes(connectionId) : undefined
     const idHex = idBytes === undefined ? undefined : uuidBytesToHex(idBytes)
+    if (idHex !== undefined && this.sessionsByHex.has(idHex)) {
+      reject('INVALID_MESSAGE')
+      return
+    }
     const session: RelaySession = {
       connectionId,
       connectionIdBytes: idBytes,

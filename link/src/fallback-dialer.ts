@@ -53,14 +53,15 @@ const MIN_CHANNEL_BUDGET_MS = 600
 const VPN_SHORT_PROBE_MS = 1_500
 const PERIODIC_SYNC_FAST_PATH_MAX_MS = 4_000
 
+// Only host-identity and pairing-revocation failures abort the entire fallback chain.
+// Unauthenticated relay/control-plane rejections (UNSUPPORTED_PROTOCOL, UNSUPPORTED_VERSION,
+// AUTH_INVALID) stay per-channel SkipChannel so one outdated, misconfigured, or hostile relay
+// cannot lock out healthy fallback channels (AggregateDialError still surfaces them if all fail).
 const TERMINAL_ALL_CODES = new Set([
   'PEER_IDENTITY_MISMATCH',
   'NOT_PAIRED',
   'DEVICE_REVOKED',
   'PAIRING_REJECTED',
-  'UNSUPPORTED_PROTOCOL',
-  'UNSUPPORTED_VERSION',
-  'AUTH_INVALID',
 ])
 
 const RATE_LIMITED_CHANNEL_CODES = new Set([
@@ -240,17 +241,18 @@ export function prefilterChannel(
     if (ch.capabilities?.webRemote !== true) {
       return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
     }
+    if (platform.pageProtocol === 'https:' && isCleartextWsChannel(ch)) {
+      return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
+    }
     const wsLoopbackTarget = isWsLinkDial(ch.dial) && isLoopbackOrUnspecifiedHost(ch.dial.url)
     if (ch.scope === 'loopback' || wsLoopbackTarget) {
-      const loopbackPage = platform.pageProtocol === 'http:'
+      const loopbackPage = (platform.pageProtocol === 'http:' || platform.pageProtocol === 'https:')
         && typeof platform.pageHostname === 'string'
         && isLoopbackHost(platform.pageHostname)
       if (!loopbackPage) return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
       if (isWsLinkDial(ch.dial) && !isLoopbackHost(ch.dial.url)) {
         return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
       }
-    } else if (platform.pageProtocol === 'https:' && isCleartextWsChannel(ch)) {
-      return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
     }
   }
 

@@ -4010,6 +4010,7 @@ var STRICT_IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/;
 var IPV6_CHARS_RE = /^[0-9a-f:.]+$/;
 var ULA_IPV6_RE = /^f[cd][0-9a-f]{2}:/;
 var MAPPED_LOOPBACK_IPV6_RE = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
+var COMPAT_LOOPBACK_IPV6_RE = /^::7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
 var INVALID_RAW_HOST_RE = /[\s/@?#\u0000-\u001f\u007f]/;
 function extractRawHost(hostOrUrl) {
   if (typeof hostOrUrl !== "string" || hostOrUrl.length === 0) return void 0;
@@ -4075,7 +4076,7 @@ function isLoopbackOrUnspecifiedHost(hostOrUrl) {
   }
   const ipv6 = canonicalizeIpv6(host);
   if (ipv6 !== void 0) {
-    return ipv6 === "::1" || ipv6 === "::" || ipv6 === "::ffff:0:0" || MAPPED_LOOPBACK_IPV6_RE.test(ipv6);
+    return ipv6 === "::1" || ipv6 === "::" || ipv6 === "::ffff:0:0" || MAPPED_LOOPBACK_IPV6_RE.test(ipv6) || COMPAT_LOOPBACK_IPV6_RE.test(ipv6);
   }
   const ipv4 = parseStrictIpv4(host);
   if (ipv4 === void 0) return false;
@@ -4209,7 +4210,7 @@ function sanitizeChannelDescriptor(raw, options = {}) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const obj = raw;
   if (typeof obj.id !== "string" || !CHANNEL_ID_RE.test(obj.id)) return null;
-  if (typeof obj.type !== "string" || obj.type.length === 0 || obj.type.length > MAX_TYPE_LENGTH || CONTROL_CHARS_RE.test(obj.type)) {
+  if (typeof obj.type !== "string" || obj.type.length === 0 || obj.type.length > MAX_TYPE_LENGTH || CONTROL_CHARS_RE.test(obj.type) || obj.type.trim() !== obj.type) {
     return null;
   }
   if (typeof obj.label !== "string" || CONTROL_CHARS_RE.test(obj.label)) return null;
@@ -12358,17 +12359,17 @@ function sanitizePairingChannelHint(raw) {
   if (typeof obj.id !== "string" || !CHANNEL_ID_RE.test(obj.id)) return null;
   if (typeof obj.driver !== "string" || !CHANNEL_DRIVER_RE.test(obj.driver)) return null;
   if (!isChannelNetworkScope(obj.scope)) return null;
-  const isPlugin = typeof obj.type === "string" && obj.type.toLowerCase().startsWith("plugin:");
-  if (isPlugin && obj.scope === "loopback") return null;
-  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin });
-  if (dial === null) return null;
   let type;
   if (obj.type !== void 0) {
-    if (typeof obj.type !== "string" || obj.type.length === 0 || obj.type.length > 64 || CONTROL_CHARS_RE2.test(obj.type)) {
+    if (typeof obj.type !== "string" || obj.type.length === 0 || obj.type.length > 64 || CONTROL_CHARS_RE2.test(obj.type) || obj.type.trim() !== obj.type) {
       return null;
     }
     type = obj.type;
   }
+  const isPlugin = type !== void 0 && type.toLowerCase().startsWith("plugin:");
+  if (isPlugin && obj.scope === "loopback") return null;
+  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin });
+  if (dial === null) return null;
   let label;
   if (obj.label !== void 0) {
     if (typeof obj.label !== "string" || CONTROL_CHARS_RE2.test(obj.label)) return null;
@@ -12832,10 +12833,7 @@ var TERMINAL_ALL_CODES = /* @__PURE__ */ new Set([
   "PEER_IDENTITY_MISMATCH",
   "NOT_PAIRED",
   "DEVICE_REVOKED",
-  "PAIRING_REJECTED",
-  "UNSUPPORTED_PROTOCOL",
-  "UNSUPPORTED_VERSION",
-  "AUTH_INVALID"
+  "PAIRING_REJECTED"
 ]);
 var RATE_LIMITED_CHANNEL_CODES = /* @__PURE__ */ new Set([
   "RATE_LIMITED",
@@ -12901,15 +12899,16 @@ function prefilterChannel(ch, driver, network, platform) {
     if (ch.capabilities?.webRemote !== true) {
       return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
     }
+    if (platform.pageProtocol === "https:" && isCleartextWsChannel(ch)) {
+      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+    }
     const wsLoopbackTarget = isWsLinkDial(ch.dial) && isLoopbackOrUnspecifiedHost(ch.dial.url);
     if (ch.scope === "loopback" || wsLoopbackTarget) {
-      const loopbackPage = platform.pageProtocol === "http:" && typeof platform.pageHostname === "string" && isLoopbackHost(platform.pageHostname);
+      const loopbackPage = (platform.pageProtocol === "http:" || platform.pageProtocol === "https:") && typeof platform.pageHostname === "string" && isLoopbackHost(platform.pageHostname);
       if (!loopbackPage) return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
       if (isWsLinkDial(ch.dial) && !isLoopbackHost(ch.dial.url)) {
         return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
       }
-    } else if (platform.pageProtocol === "https:" && isCleartextWsChannel(ch)) {
-      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
     }
   }
   if (ch.scope === "loopback" || ch.scope === "local-radio") {
@@ -13345,6 +13344,7 @@ var HostTunnelController = class {
   emit(event, data, forDevice) {
     let shared;
     for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue;
       if ((tunnel.emitPending ?? 0) >= MAX_EMIT_PENDING) {
         this.options.dropTunnel(tunnel, "SEND_FAILED");
         continue;
@@ -13550,7 +13550,9 @@ var HostLinkHub = class {
     if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
       tunnel.handshakeTimer = setTimeout(() => {
         tunnel.handshakeTimer = void 0;
-        if (tunnel.stage !== "ready") this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT", true);
+        if (tunnel.stage !== "ready" || tunnel.readyNotified === false) {
+          this.dropTunnel(tunnel, "HANDSHAKE_TIMEOUT", true);
+        }
       }, handshakeTimeoutMs);
       tunnel.handshakeTimer.unref?.();
     }
@@ -13619,10 +13621,6 @@ var HostLinkHub = class {
         ...tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}
       };
       const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello));
-      if (tunnel.handshakeTimer !== void 0) {
-        clearTimeout(tunnel.handshakeTimer);
-        tunnel.handshakeTimer = void 0;
-      }
       const replacing = [...this.tunnels.readyTunnels.values()].filter(
         (existing) => existing.deviceId === tunnel.deviceId && existing.tunnelKey !== tunnel.tunnelKey
       );
@@ -13640,6 +13638,10 @@ var HostLinkHub = class {
       tunnel.sendTail = hsSent.catch(() => void 0);
       await hsSent;
       if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+      if (tunnel.handshakeTimer !== void 0) {
+        clearTimeout(tunnel.handshakeTimer);
+        tunnel.handshakeTimer = void 0;
+      }
       tunnel.readyNotified = true;
       this.tunnels.notifyReadyCount();
       for (const existing of replacing) {
@@ -15093,24 +15095,15 @@ var HostLink = class {
   }
   /** Phones with a finished handshake. */
   connectedDevices() {
-    if (this.ownedHub !== void 0) return this.ownedHub.connectedDevices();
-    return this.hub instanceof HostLinkHub ? this.hub.connectedDevices() : [];
+    return this.hub.connectedDevices();
   }
   /** Ends every link of a device, for example when the user removes it. */
   disconnect(deviceId) {
-    if (this.ownedHub !== void 0) {
-      this.ownedHub.disconnect(deviceId);
-      return;
-    }
-    if (this.hub instanceof HostLinkHub) this.hub.disconnect(deviceId);
+    this.hub.disconnect(deviceId);
   }
   /** Tells every connected phone that something changed. */
   emit(event, data, forDevice) {
-    if (this.ownedHub !== void 0) {
-      this.ownedHub.emit(event, data, forDevice);
-      return;
-    }
-    if (this.hub instanceof HostLinkHub) this.hub.emit(event, data, forDevice);
+    this.hub.emit(event, data, forDevice);
   }
   setStatus(status) {
     try {
@@ -15901,6 +15894,10 @@ var HostLink = class {
     }
     const idBytes = this.serverBinaryRelay && payload.binary === true ? uuidToBytes(connectionId) : void 0;
     const idHex = idBytes === void 0 ? void 0 : uuidBytesToHex(idBytes);
+    if (idHex !== void 0 && this.sessionsByHex.has(idHex)) {
+      reject("INVALID_MESSAGE");
+      return;
+    }
     const session = {
       connectionId,
       connectionIdBytes: idBytes,
@@ -17980,22 +17977,13 @@ var DirectHostLink = class {
     }
   }
   connectedDevices() {
-    if (this.ownedHub !== void 0) return this.ownedHub.connectedDevices();
-    return this.hub instanceof HostLinkHub ? this.hub.connectedDevices() : [];
+    return this.hub.connectedDevices();
   }
   disconnect(deviceId) {
-    if (this.ownedHub !== void 0) {
-      this.ownedHub.disconnect(deviceId);
-      return;
-    }
-    if (this.hub instanceof HostLinkHub) this.hub.disconnect(deviceId);
+    this.hub.disconnect(deviceId);
   }
   emit(event, data, forDevice) {
-    if (this.ownedHub !== void 0) {
-      this.ownedHub.emit(event, data, forDevice);
-      return;
-    }
-    if (this.hub instanceof HostLinkHub) this.hub.emit(event, data, forDevice);
+    this.hub.emit(event, data, forDevice);
   }
   setStatus(status) {
     transitionHostStatus(this.currentStatus, status, (next) => {
