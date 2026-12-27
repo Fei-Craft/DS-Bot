@@ -7,6 +7,7 @@ import { Segmented, useMorph } from './motion.js'
 import { openPage, reserveWindow } from './open-window.js'
 import { contentText, currentPart } from './text.js'
 import { useDockHold } from './card-hold.js'
+import { requestOfCall } from '../shared/closed-cards.js'
 import { heldCardKey } from './sources.js'
 import { CellEmpty } from './cell-empty.js'
 import { hostText, t } from './i18n.js'
@@ -911,10 +912,10 @@ function SettledConnector({ bot, request }) {
 const humanSize = bytes => bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`
 
 const NONE = {}
-export function ConnectorToolCell({ sessionId, callId, done, content, roster, actions, heldCards = NONE }) {
+export function ConnectorToolCell({ sessionId, callId, modelCallId, callSeq, callTime, done, content, roster, actions, heldCards = NONE }) {
   const bot = roster.byId[sessionId]
   if (!bot) return h(CellEmpty)
-  const request = (roster.connectorRequests?.[bot.id] ?? []).find(entry => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId)
+  const request = requestOfCall(roster.connectorRequests?.[bot.id], sessionId, { callId, modelCallId, callSeq, callTime })
   if (request?.status === 'pending' && heldCards[heldCardKey('connector', request.id)] > 0) return h(CellEmpty)
   if (request) {
     return request.status === 'pending'
@@ -932,7 +933,7 @@ export function ConnectorTail({ ctx }) {
   const held = use.heldCards(state => state[sessionId]) ?? NONE
   const bot = roster.byId?.[sessionId]
   if (!bot || currentPart(bot) !== sessionId) return null
-  const drawn = entry => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey('connector', entry.id)] > 0)
+  const drawn = entry => shown[entry.id] > 0 && !(held[heldCardKey('connector', entry.id)] > 0)
   const waiting = (roster.connectorRequests?.[bot.id] ?? []).filter(entry => entry.status === 'pending' && !drawn(entry))
   if (waiting.length === 0) return null
   return waiting.map(request => h('div', { key: request.id, className: 'bt-q-inline' },
@@ -1056,10 +1057,10 @@ function SettledMail({ request }) {
   })
 }
 
-export function MailToolCell({ sessionId, callId, roster, actions, heldCards = NONE }) {
+export function MailToolCell({ sessionId, callId, modelCallId, callSeq, callTime, roster, actions, heldCards = NONE }) {
   const bot = roster.byId[sessionId]
   if (!bot) return h(CellEmpty)
-  const request = (roster.mailRequests?.[bot.id] ?? []).find(entry => entry.callId === callId && (entry.sessionId ?? sessionId) === sessionId)
+  const request = requestOfCall(roster.mailRequests?.[bot.id], sessionId, { callId, modelCallId, callSeq, callTime })
   if (request?.status === 'pending' && heldCards[heldCardKey('mail', request.id)] > 0) return h(CellEmpty)
   if (request) {
     return request.status === 'pending'
@@ -1076,7 +1077,7 @@ export function MailTail({ ctx }) {
   const held = use.heldCards(state => state[sessionId]) ?? NONE
   const bot = roster.byId?.[sessionId]
   if (!bot || currentPart(bot) !== sessionId) return null
-  const drawn = entry => entry.callId && entry.sessionId === sessionId && shown[entry.callId] > 0 && !(held[heldCardKey('mail', entry.id)] > 0)
+  const drawn = entry => shown[entry.id] > 0 && !(held[heldCardKey('mail', entry.id)] > 0)
   const waiting = (roster.mailRequests?.[bot.id] ?? []).filter(entry => entry.status === 'pending' && !drawn(entry))
   if (waiting.length === 0) return null
   return waiting.map(request => h('div', { key: request.id, className: 'bt-q-inline' },
