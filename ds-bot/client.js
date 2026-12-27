@@ -48270,6 +48270,7 @@ var ESCAPE_PRIORITY = {
   TOUR: 5,
   PALETTE: 10,
   INLINE_ACTION: 12,
+  INLINE_CONFIRM: 13,
   MENU: 15,
   SHORTCUTS: 20,
   MODAL_CHILD: 30,
@@ -49124,7 +49125,7 @@ function DeepViewActions({ actions: items = [], start = null, hidden = false, cl
     setConfirmingKey(null);
   }, []);
   useEscape(cancelConfirm, Boolean(activeEntry), {
-    priority: ESCAPE_PRIORITY.INLINE_ACTION,
+    priority: ESCAPE_PRIORITY.INLINE_CONFIRM,
     when: () => inlineConfirmOwnsKeyboard(confirmBarRef.current)
   });
   (0, import_react10.useEffect)(() => {

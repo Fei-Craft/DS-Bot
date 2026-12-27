@@ -492,7 +492,7 @@ export function DeepViewActions({ actions: items = [], start = null, hidden = fa
   }, [])
 
   useEscape(cancelConfirm, Boolean(activeEntry), {
-    priority: ESCAPE_PRIORITY.INLINE_ACTION,
+    priority: ESCAPE_PRIORITY.INLINE_CONFIRM,
     when: () => inlineConfirmOwnsKeyboard(confirmBarRef.current),
   })
 

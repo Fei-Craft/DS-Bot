@@ -946,3 +946,74 @@ test('DeepViewActions ignores truthy non-object confirm values instead of turnin
   assert.equal(h.hasActiveInlineConfirm(), false)
   inst.unmount()
 })
+
+test('focused inline confirm bar wins Escape over later-registered INLINE_ACTION layers but yields when unfocused or under MENU', () => {
+  const h = loadHarness()
+  let browserPickedOpen = false
+  let browserClosed = 0
+  let menuOpen = false
+  let menuClosed = 0
+
+  function Host() {
+    h.useEscape(() => { browserClosed += 1; browserPickedOpen = false }, browserPickedOpen, { priority: h.ESCAPE_PRIORITY.INLINE_ACTION })
+    h.useEscape(() => { menuClosed += 1; menuOpen = false }, menuOpen, { priority: h.ESCAPE_PRIORITY.MENU })
+    return h.react.createElement(h.DeepViewActions, {
+      actions: [{
+        key: 'full',
+        label: 'Full access',
+        variant: 'danger',
+        confirm: { prompt: 'Grant full access?', confirmLabel: 'Confirm full access' },
+        onClick: () => {},
+      }],
+    })
+  }
+
+  const inst = h.mount(Host, {})
+  let tree = inst.render()
+  // 1. Open inline confirm bar first (registers INLINE_CONFIRM before browser-pane INLINE_ACTION).
+  all(tree, n => n.type === 'button' && textOf(n) === 'Full access')[0].props.onClick()
+  tree = inst.render()
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // Wire a realistic confirm-bar DOM ref so inlineConfirmOwnsKeyboard enforces bar.contains(activeElement).
+  const cancelBtn = { tagName: 'BUTTON' }
+  const confirmBarEl = {
+    isConnected: true,
+    contains: node => node === cancelBtn,
+  }
+  const barNode = all(tree, n => n.props && 'data-inline-confirm' in n.props)[0]
+  assert.ok(barNode && barNode.props.ref, 'expected confirm bar ref')
+  barNode.props.ref.current = confirmBarEl
+
+  // 2. Register browser-pane transient layer (INLINE_ACTION, no when) AFTER the confirm bar.
+  browserPickedOpen = true
+  inst.render()
+
+  // 3. When focus is outside the confirm bar (e.g. in browser-pane note input), Escape closes browser-pane layer only.
+  h.document.activeElement = { tagName: 'INPUT' }
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, true)
+  assert.equal(browserClosed, 1)
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // 4. Re-open browser-pane layer AFTER confirm bar, then move focus back to confirm bar's Cancel button.
+  browserPickedOpen = true
+  inst.render()
+  h.document.activeElement = cancelBtn
+
+  // 5. While a higher-priority MENU (15) is open, MENU still beats INLINE_CONFIRM (13).
+  menuOpen = true
+  inst.render()
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, true)
+  assert.equal(menuClosed, 1)
+  assert.equal(browserClosed, 1)
+  assert.equal(h.hasActiveInlineConfirm(), true)
+
+  // 6. With MENU closed and focus on confirm bar's Cancel button, Escape cancels the confirm bar instead of browser-pane layer.
+  inst.render()
+  assert.equal(h.dispatchKey('Escape').defaultPrevented, true)
+  inst.render()
+  assert.equal(h.hasActiveInlineConfirm(), false)
+  assert.equal(browserClosed, 1)
+  inst.unmount()
+})
+
