@@ -13,6 +13,8 @@ import { GoalIsland, goalView } from './goal.js'
 import { LearningIslandPod, usePendingLearning } from './learning-card.js'
 import { ApprovalIslandPod, MemberWorkIslandPod, memberWorkCount, roomApprovals } from './member-status.js'
 import { hasActiveTodos, TodoIslandPod } from './todo-island.js'
+import { LiveVoicePod } from './voice.js'
+import { isSameLiveTarget, resolveRosterBot } from './live/target.js'
 import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { viewBottom } from './motion.js'
@@ -195,7 +197,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useComputer, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, inlineCleanHistory = false }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -207,7 +209,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   })
   const hiddenTurns = roster.exchangeTurns?.[sessionId]
   const visit = useUi(state => state.visits?.[sessionId])
-  const bot = roster.byId[sessionId]
+  const bot = resolveRosterBot(roster, sessionId) ?? undefined
   const room = roster.roomsById[sessionId]
   const cleanHistory = inlineCleanHistory && !away && typeof actions.earlier === 'function'
     && (followsCleanPart(bot, bot?.parts, sessionId) || followsCleanPart(room, room?.ownParts, sessionId))
@@ -429,6 +431,23 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const memberWorkExpandable = memberWorkItems > 1
   const hasComputerLeases = useComputer?.(live => computerLeasesOf(live).total > 0) === true
   const showComputer = !away && !globalThis.dsBotApp?.computer && hasComputerLeases
+  const voiceTarget = useUi(state => state.voice)
+  const liveVoiceSelected = isSameLiveTarget(roster, sessionId, voiceTarget)
+  const showLiveVoice = !away && room === undefined && liveVoiceSelected
+  const liveSessionId = bot ? currentPart(bot) : sessionId
+  // Clear ui.voice when navigating to a different conversation (or away/group view)
+  // OR when HeaderPill unmounts (e.g. switching to Agent mode / plain session), so
+  // revisiting the previous chat later never silently re-activates the microphone.
+  const showLiveVoiceRef = useRef(showLiveVoice)
+  showLiveVoiceRef.current = showLiveVoice
+  const closeVoiceRef = useRef(actions.closeVoice)
+  closeVoiceRef.current = actions.closeVoice
+  useEffect(() => {
+    if (voiceTarget && !showLiveVoice) actions.closeVoice?.()
+  }, [voiceTarget, showLiveVoice, actions])
+  useEffect(() => () => {
+    if (showLiveVoiceRef.current) closeVoiceRef.current?.()
+  }, [])
   const [openExtraPod, setOpenExtraPod] = useState(null)
   const externalPodOpen = goalOpen || goalCompose || approvalOpen
   const activeExtraPod = !externalPodOpen && openExtraPod?.sessionId === sessionId ? openExtraPod.id : null
@@ -439,8 +458,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     if (activeExtraPod === 'learning' && !showLearning) setOpenExtraPod(null)
     else if (activeExtraPod === 'todo' && !showTodos) setOpenExtraPod(null)
     else if (activeExtraPod === 'computer' && !showComputer) setOpenExtraPod(null)
+    else if (activeExtraPod === 'live-voice' && !showLiveVoice) setOpenExtraPod(null)
     else if (activeExtraPod === 'member-work' && !memberWorkExpandable) setOpenExtraPod(null)
-  }, [activeExtraPod, showLearning, showTodos, showComputer, memberWorkExpandable])
+  }, [activeExtraPod, showLearning, showTodos, showComputer, showLiveVoice, memberWorkExpandable])
   useEffect(() => {
     if (externalPodOpen) setOpenExtraPod(null)
   }, [externalPodOpen])
@@ -456,9 +476,28 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const learningOpen = activeExtraPod === 'learning' && showLearning
   const todoOpen = activeExtraPod === 'todo' && showTodos
   const computerOpen = activeExtraPod === 'computer' && showComputer
+  const liveVoiceOpen = activeExtraPod === 'live-voice' && showLiveVoice
   const memberWorkOpen = activeExtraPod === 'member-work' && memberWorkExpandable
   const extraPods = [
     connStatus ? { id: 'connection', node: h(ConnectionIslandPod, { status: connStatus, onReconnect }), open: false } : null,
+    showLiveVoice ? {
+      id: 'live-voice',
+      node: h(LiveVoicePod, {
+        key: `live:${bot?.id ?? liveSessionId}`,
+        sessionId: liveSessionId,
+        open: liveVoiceOpen,
+        onToggle: () => toggleExtraPod('live-voice'),
+        roster,
+        actions,
+        useUi,
+        useSessionStatus,
+        useWork,
+        useBrowserPages,
+        useFrame,
+        useSidebarPref,
+      }),
+      open: liveVoiceOpen,
+    } : null,
     showComputer ? {
       id: 'computer',
       node: h(ComputerIslandPod, {
@@ -511,7 +550,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
       count: memberWorkItems,
     } : null,
   ].filter(Boolean)
-  const extraOpen = learningOpen || todoOpen || computerOpen || memberWorkOpen
+  const extraOpen = learningOpen || todoOpen || computerOpen || liveVoiceOpen || memberWorkOpen
   const showIsland = showGoal || showApprovals || extraPods.length > 0
   // Once the last approval is answered, reset approvalOpen so future approvals
   // appear as a compact bar rather than popping straight into a 560px panel.
