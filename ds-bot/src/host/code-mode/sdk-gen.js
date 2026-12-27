@@ -51,6 +51,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'schedule_create',
   'schedule_edit',
   'watch',
+  'come_back',
   'todo_write',
   'create_goal',
   'update_goal',

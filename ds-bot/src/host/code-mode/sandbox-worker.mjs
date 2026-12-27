@@ -27,7 +27,8 @@ const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
 const DEFAULT_DRY_RUN_MAX_CALLS = 128
 const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
 const MEM_CHECK_INTERVAL_MS = 10
-const MAX_VALUE_BYTES = MAX_HEADER_BYTES + MAX_SLOTS_BYTES
+const MAX_VALUE_BYTES = Math.min(MAX_HEADER_BYTES, MAX_SLOTS_BYTES)
+const MAX_TRUNCATED_RETURN_PREVIEW_BYTES = 256 * 1024
 // Reading an error after the script failed: enough for any real error, and an end for one
 // whose getters never return or keep allocating.
 const ERROR_READ_MS = 1000
@@ -65,6 +66,24 @@ function writeEncodedParts(parts) {
   for (let i = 0; i < parts.length; i++) {
     process.stdout.write(parts[i])
   }
+}
+
+function frameFitsLimits(header, buffers = []) {
+  const slotsBytes = measureSlotBuffersBytes(buffers)
+  if (slotsBytes > MAX_SLOTS_BYTES) return { fits: false, headerBytes: 0, slotsBytes }
+  const headerBytes = Buffer.byteLength(JSON.stringify(header), 'utf8')
+  return { fits: headerBytes > 0 && headerBytes <= MAX_HEADER_BYTES, headerBytes, slotsBytes }
+}
+
+function truncateUtf8ForFrame(str, maxBytes, suffix) {
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8')
+  if (maxBytes <= suffixBytes) return suffix.slice(0, Math.max(0, maxBytes))
+  const buf = Buffer.from(str, 'utf8')
+  const keep = maxBytes - suffixBytes
+  if (buf.length <= keep) return str
+  let end = keep
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1
+  return buf.subarray(0, end).toString('utf8') + suffix
 }
 
 function writeFrame(header, buffers = []) {
@@ -877,11 +896,68 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     : String(config.taintSentinel || '')
   const TAINT_SENTINEL_LOWER = TAINT_SENTINEL.toLowerCase()
   const taintedProxies = new WeakSet()
+  const origObjectKeys = Object.keys
+  const origObjectValues = Object.values
+  const origObjectEntries = Object.entries
+  const origJsonParse = JSON.parse
+  const origRegExpExec = RegExp.prototype.exec
+  const origStrSplit = String.prototype.split
+  const origStrMatch = String.prototype.match
+  const origStrMatchAll = String.prototype.matchAll
+  const origStrToLowerCase = String.prototype.toLowerCase
+  const origStrIncludes = String.prototype.includes
+  const INDEX_RE = /^(?:0|[1-9]\\d*)$/
+  const TAINTED_STRING_METHODS = new Set([
+    'slice',
+    'trim',
+    'trimStart',
+    'trimEnd',
+    'trimLeft',
+    'trimRight',
+    'toLowerCase',
+    'toUpperCase',
+    'toLocaleLowerCase',
+    'toLocaleUpperCase',
+    'replace',
+    'replaceAll',
+    'join',
+    'substring',
+    'substr',
+    'padStart',
+    'padEnd',
+    'repeat',
+    'concat',
+    'normalize',
+    'charAt',
+    'at',
+  ])
+  const TAINTED_SPLIT_MATCH_METHODS = new Set([
+    'split',
+    'match',
+    'exec',
+    'matchAll',
+  ])
+  const TAINTED_ARRAY_SUB_METHODS = new Set([
+    'slice',
+    'splice',
+    'concat',
+    'flat',
+    'reverse',
+    'toReversed',
+    'sort',
+    'toSorted',
+    'with',
+  ])
+  const MAX_TAINTED_ITER = 8
+  const MAX_TOTAL_TAINTED_ITER_STEPS = 64
+  let hasDynamicSource = false
+  let totalBridgeCalls = 0
+  let totalTaintedIterSteps = 0
 
   function isTaintedString(str) {
     return typeof str === 'string' && TAINT_SENTINEL.length > 0 && (
-      str.includes(TAINT_SENTINEL) ||
-      str.toLowerCase().includes(TAINT_SENTINEL_LOWER)
+      origStrIncludes.call(str, TAINT_SENTINEL) ||
+      origStrIncludes.call(origStrToLowerCase.call(str), TAINT_SENTINEL_LOWER)
     )
   }
 
@@ -898,6 +974,172 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     return false
   }
 
+  function createTaintedIterator(firstItem, hasFirst) {
+    const callsAtStart = totalBridgeCalls
+    let idx = 0
+    return {
+      next() {
+        if (idx >= MAX_TAINTED_ITER) return { value: undefined, done: true }
+        if (idx >= 1 && (totalBridgeCalls > callsAtStart || totalTaintedIterSteps >= MAX_TOTAL_TAINTED_ITER_STEPS)) {
+          return { value: undefined, done: true }
+        }
+        totalTaintedIterSteps += 1
+        const value = idx === 0 && hasFirst ? firstItem : makeTainted()
+        idx += 1
+        return { value, done: false }
+      },
+      [Symbol.iterator]() { return this },
+    }
+  }
+
+  function makeTaintedArray(seed, markWholeTainted = true) {
+    const target = Array.isArray(seed) && seed.length > 0 ? seed.slice() : [makeTainted()]
+    const proxy = new Proxy(target, {
+      get(t, prop, receiver) {
+        if (prop === 'then') return undefined
+        if (prop === 'toJSON') {
+          return markWholeTainted ? function taintedToJSON() { return TAINT_SENTINEL } : undefined
+        }
+        if (prop === Symbol.toPrimitive) {
+          return function toPrimitive(hint) {
+            return hint === 'number' ? NaN : TAINT_SENTINEL
+          }
+        }
+        if (prop === 'toString' || prop === 'valueOf') {
+          return function toTaintedString() { return TAINT_SENTINEL }
+        }
+        if (prop === Symbol.iterator || prop === 'values') {
+          return function taintedArrayIterator() {
+            return createTaintedIterator(t[0], true)
+          }
+        }
+        if (prop === 'entries') {
+          return function taintedArrayEntries() {
+            return createTaintedIterator([0, t[0]], true)
+          }
+        }
+        if (prop === 'length') return t.length
+        if (typeof prop === 'string' && INDEX_RE.test(prop)) {
+          const n = Number(prop)
+          return n < t.length ? t[n] : makeTainted()
+        }
+        if (prop === 'at') {
+          return function taintedAt(index) {
+            return index === 0 || index === -t.length ? t[0] : makeTainted()
+          }
+        }
+        if (prop === 'map' || prop === 'flatMap') {
+          return function taintedMap(cb) {
+            if (typeof cb !== 'function') return makeTaintedArray()
+            try {
+              const out = cb(t[0], 0, proxy)
+              if (prop === 'flatMap' && Array.isArray(out)) {
+                if (out.length === 0) return makeTaintedArray()
+                return makeTaintedArray(out, out.every(isTaintedValue))
+              }
+              return makeTaintedArray([out], isTaintedValue(out))
+            } catch {
+              return makeTaintedArray()
+            }
+          }
+        }
+        if (prop === 'filter') {
+          return function taintedFilter(cb) {
+            if (typeof cb !== 'function') return makeTaintedArray()
+            if (markWholeTainted) {
+              try { cb(t[0], 0, proxy) } catch {}
+              return makeTaintedArray()
+            }
+            const kept = []
+            for (let i = 0; i < t.length; i++) {
+              let match = false
+              try {
+                match = Boolean(cb(t[i], i, proxy))
+              } catch {
+                return makeTaintedArray()
+              }
+              if (match) kept.push(t[i])
+            }
+            if (kept.length === 0) return makeTaintedArray()
+            return makeTaintedArray(kept, kept.every(isTaintedValue))
+          }
+        }
+        if (prop === 'forEach') {
+          return function taintedForEach(cb) {
+            if (typeof cb !== 'function') return
+            try { cb(t[0], 0, proxy) } catch {}
+          }
+        }
+        if (prop === 'find' || prop === 'findLast') {
+          return function taintedFind(cb) {
+            if (typeof cb !== 'function') return makeTainted()
+            if (markWholeTainted) {
+              try { cb(t[0], 0, proxy) } catch {}
+              return makeTainted()
+            }
+            const start = prop === 'findLast' ? t.length - 1 : 0
+            const step = prop === 'findLast' ? -1 : 1
+            for (let i = start; i >= 0 && i < t.length; i += step) {
+              let matched = false
+              try {
+                matched = Boolean(cb(t[i], i, proxy))
+              } catch {
+                return makeTainted()
+              }
+              if (matched) return t[i]
+            }
+            return makeTainted()
+          }
+        }
+        if (prop === 'reduce' || prop === 'reduceRight') {
+          return function taintedReduce(cb, init) {
+            if (typeof cb !== 'function') return makeTainted()
+            try {
+              const acc = arguments.length >= 2 ? init : makeTainted()
+              return cb(acc, t[0], 0, proxy)
+            } catch {
+              return makeTainted()
+            }
+          }
+        }
+        if (prop === 'some' || prop === 'every') {
+          return function taintedSomeEvery(cb) {
+            if (typeof cb !== 'function') return true
+            try { return Boolean(cb(t[0], 0, proxy)) } catch { return true }
+          }
+        }
+        if (prop === 'includes') {
+          return function taintedIncludes() { return true }
+        }
+        if (prop === 'indexOf' || prop === 'lastIndexOf' || prop === 'findIndex' || prop === 'findLastIndex') {
+          return function taintedIndexOf(arg) {
+            if ((prop === 'findIndex' || prop === 'findLastIndex') && typeof arg === 'function') {
+              try { arg(t[0], 0, proxy) } catch {}
+            }
+            return 0
+          }
+        }
+        if (prop === 'pop' || prop === 'shift' || prop === 'join') {
+          return function taintedArrayScalar() { return makeTainted() }
+        }
+        if (TAINTED_ARRAY_SUB_METHODS.has(prop)) {
+          return function taintedArraySub() { return makeTaintedArray() }
+        }
+        if (typeof prop === 'symbol') return Reflect.get(t, prop, receiver)
+        if (prop in t) {
+          const val = Reflect.get(t, prop, receiver)
+          return typeof val === 'function' ? val.bind(t) : val
+        }
+        return makeTainted()
+      },
+      has() {
+        return true
+      },
+    })
+    if (markWholeTainted) taintedProxies.add(proxy)
+    return proxy
+  }
+
   function makeTainted() {
     const fn = function __tainted() {}
     const proxy = new Proxy(fn, {
@@ -912,19 +1154,23 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
           return function toTaintedString() { return TAINT_SENTINEL }
         }
         if (prop === Symbol.iterator) {
-          return function* taintedIterator() {
-            yield makeTainted()
+          return function taintedIterator() {
+            return createTaintedIterator(undefined, false)
           }
         }
         if (prop === 'length') return 1
         if (prop === 'map' || prop === 'flatMap') {
           return function taintedMap(cb) {
-            if (typeof cb !== 'function') return [makeTainted()]
+            if (typeof cb !== 'function') return makeTaintedArray()
             try {
-              const out = cb(makeTainted(), 0, [makeTainted()])
-              return prop === 'flatMap' && Array.isArray(out) ? out : [out]
+              const out = cb(makeTainted(), 0, makeTaintedArray())
+              if (prop === 'flatMap' && Array.isArray(out)) {
+                if (out.length === 0) return makeTaintedArray()
+                return makeTaintedArray(out, out.every(isTaintedValue))
+              }
+              return makeTaintedArray([out], isTaintedValue(out))
             } catch {
-              return [makeTainted()]
+              return makeTaintedArray()
             }
           }
         }
@@ -932,60 +1178,46 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
           return function taintedFilter(cb) {
             if (typeof cb === 'function') {
               try {
-                cb(makeTainted(), 0, [makeTainted()])
+                cb(makeTainted(), 0, makeTaintedArray())
               } catch {}
             }
-            return [makeTainted()]
+            return makeTaintedArray()
           }
         }
         if (prop === 'forEach') {
           return function taintedForEach(cb) {
             if (typeof cb !== 'function') return
             try {
-              cb(makeTainted(), 0, [makeTainted()])
+              cb(makeTainted(), 0, makeTaintedArray())
             } catch {}
           }
         }
-        if (prop === 'find') {
+        if (prop === 'find' || prop === 'findLast') {
           return function taintedFind(cb) {
             if (typeof cb === 'function') {
               try {
-                cb(makeTainted(), 0, [makeTainted()])
+                cb(makeTainted(), 0, makeTaintedArray())
               } catch {}
             }
             return makeTainted()
           }
         }
-        if (prop === 'reduce') {
+        if (prop === 'reduce' || prop === 'reduceRight') {
           return function taintedReduce(cb, init) {
             if (typeof cb !== 'function') return makeTainted()
             try {
               const acc = arguments.length >= 2 ? init : makeTainted()
-              return cb(acc, makeTainted(), 0, [makeTainted()])
+              return cb(acc, makeTainted(), 0, makeTaintedArray())
             } catch {
               return makeTainted()
             }
           }
         }
-        if (prop === 'split') {
-          return function taintedSplit() { return [TAINT_SENTINEL] }
+        if (TAINTED_SPLIT_MATCH_METHODS.has(prop)) {
+          return function taintedSplitMatch() { return makeTaintedArray() }
         }
-        if (
-          prop === 'slice' ||
-          prop === 'trim' ||
-          prop === 'toLowerCase' ||
-          prop === 'toUpperCase' ||
-          prop === 'replace' ||
-          prop === 'replaceAll' ||
-          prop === 'join' ||
-          prop === 'substring' ||
-          prop === 'substr' ||
-          prop === 'padStart' ||
-          prop === 'padEnd' ||
-          prop === 'repeat' ||
-          prop === 'concat'
-        ) {
-          return function taintedStringMethod() { return TAINT_SENTINEL }
+        if (TAINTED_STRING_METHODS.has(prop)) {
+          return function taintedStringMethod() { return makeTainted() }
         }
         if (prop === 'toJSON') {
           return function taintedToJSON() { return TAINT_SENTINEL }
@@ -1024,10 +1256,82 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     return proxy
   }
 
-  const origJsonParse = JSON.parse
   JSON.parse = function dryJsonParse(inputText, reviver) {
     if (isTaintedValue(inputText)) return makeTainted()
     return origJsonParse.call(JSON, inputText, reviver)
+  }
+
+  RegExp.prototype.exec = function dryRegExpExec(inputStr) {
+    if (isTaintedValue(inputStr)) {
+      if (this.global || this.sticky) {
+        if (this.lastIndex > 0) {
+          this.lastIndex = 0
+          return null
+        }
+        this.lastIndex = 1
+      }
+      return makeTaintedArray()
+    }
+    return origRegExpExec.call(this, inputStr)
+  }
+
+  String.prototype.split = function dryStrSplit(sep, limit) {
+    if (isTaintedString(this) || isTaintedValue(sep) || isTaintedValue(limit)) return makeTaintedArray()
+    return origStrSplit.call(this, sep, limit)
+  }
+
+  String.prototype.match = function dryStrMatch(re) {
+    if (isTaintedString(this) || isTaintedValue(re)) return makeTaintedArray()
+    return origStrMatch.call(this, re)
+  }
+
+  String.prototype.matchAll = function dryStrMatchAll(re) {
+    if (isTaintedString(this) || isTaintedValue(re)) return makeTaintedArray()
+    return origStrMatchAll.call(this, re)
+  }
+
+  const TAINTED_STRING_ARG_CHECK_METHODS = new Set([
+    'concat',
+    'replace',
+    'replaceAll',
+    'padStart',
+    'padEnd',
+    'slice',
+    'substring',
+    'substr',
+    'charAt',
+    'at',
+    'repeat',
+  ])
+  for (const methodName of TAINTED_STRING_METHODS) {
+    if (methodName === 'join') continue
+    const origFn = String.prototype[methodName]
+    if (typeof origFn !== 'function') continue
+    const checkArgs = TAINTED_STRING_ARG_CHECK_METHODS.has(methodName)
+    String.prototype[methodName] = function dryStrMethod() {
+      if (isTaintedString(this)) return makeTainted()
+      if (checkArgs) {
+        for (let i = 0; i < arguments.length; i++) {
+          if (isTaintedValue(arguments[i])) return makeTainted()
+        }
+      }
+      return origFn.apply(this, arguments)
+    }
+  }
+
+  Object.keys = function dryObjectKeys(obj) {
+    if (isTaintedValue(obj)) return makeTaintedArray()
+    return origObjectKeys(obj)
+  }
+
+  Object.values = function dryObjectValues(obj) {
+    if (isTaintedValue(obj)) return makeTaintedArray()
+    return origObjectValues(obj)
+  }
+
+  Object.entries = function dryObjectEntries(obj) {
+    if (isTaintedValue(obj)) return makeTaintedArray()
+    return origObjectEntries(obj)
   }
 
   function getRawArgType(arg, hasArg) {
@@ -1040,10 +1344,11 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
 
   function serializeWithTaint(rootValue) {
     if (isTaintedValue(rootValue)) {
-      return { value: TAINT_SENTINEL, tainted: true, taintedPaths: [] }
+      return { value: TAINT_SENTINEL, tainted: true, taintedPaths: [], undefinedPaths: [] }
     }
 
     const taintedPaths = []
+    const undefinedPaths = []
     const ancestors = new Set()
 
     function walk(node, pathPrefix, depth) {
@@ -1059,7 +1364,11 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       const t = typeof node
       if (t === 'boolean' || t === 'string') return node
       if (t === 'number') return Number.isFinite(node) ? node : null
-      if (t === 'undefined' || t === 'function' || t === 'symbol' || t === 'bigint') return undefined
+      if (t === 'undefined') {
+        if (pathPrefix) undefinedPaths.push(pathPrefix)
+        return undefined
+      }
+      if (t === 'function' || t === 'symbol' || t === 'bigint') return undefined
 
       if (ancestors.has(node)) {
         if (pathPrefix) taintedPaths.push(pathPrefix)
@@ -1078,7 +1387,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
         }
 
         const out = {}
-        const keys = Object.keys(node)
+        const keys = origObjectKeys(node)
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i]
           const childPath = pathPrefix ? (pathPrefix + '.' + k) : k
@@ -1106,6 +1415,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       value,
       tainted: false,
       taintedPaths,
+      undefinedPaths,
     }
   }
 
@@ -1116,8 +1426,18 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     const rawArgType = getRawArgType(arg0, hasArg)
     const serialized = hasArg
       ? serializeWithTaint(arg0)
-      : { value: undefined, tainted: false, taintedPaths: [] }
-    bridge.recordCall(toolName, path, JSON.stringify(serialized), rawArgType, argList.length, stack)
+      : { value: undefined, tainted: false, taintedPaths: [], undefinedPaths: [] }
+    const hadDynamicSource = hasDynamicSource
+    totalBridgeCalls += 1
+    hasDynamicSource = true
+    bridge.recordCall(
+      toolName,
+      path,
+      JSON.stringify({ ...serialized, hasDynamicSource: hadDynamicSource }),
+      rawArgType,
+      argList.length,
+      stack,
+    )
     return makeTainted()
   }
 
@@ -1137,6 +1457,8 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       },
       apply() {
         const stack = new Error().stack || ''
+        totalBridgeCalls += 1
+        hasDynamicSource = true
         bridge.recordUnbound(path, stack)
         return makeTainted()
       },
@@ -1224,6 +1546,8 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
         }
         if (path.length > 0) {
           const stack = new Error().stack || ''
+          totalBridgeCalls += 1
+          hasDynamicSource = true
           bridge.recordUnbound(path, stack)
         }
         return makeTainted()
@@ -1290,7 +1614,10 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
 
 ${SEARCH_TOOLS_SOURCE}
 ${DESCRIBE_TOOL_SOURCE}
-  function dryLoad() { return makeTainted() }
+  function dryLoad() {
+    hasDynamicSource = true
+    return makeTainted()
+  }
   const dryKnownStoreKeys = Array.isArray(config.storeKeysMeta) ? config.storeKeysMeta : null
   // The saved keys are known exactly until the script stores or removes one itself.
   let dryStoreChanged = false
@@ -1303,6 +1630,7 @@ ${DESCRIBE_TOOL_SOURCE}
         desc: typeof item?.desc === 'string' ? item.desc : '',
       }))
     }
+    hasDynamicSource = true
     return makeTainted()
   }
 
@@ -1631,7 +1959,7 @@ function runEvaluation(quickjs, frame, onDone) {
 
   function takeRoom(room, bytes) {
     room.left -= bytes
-    if (room.left < 0) throw new ValueTooLargeError(`Value is too large to leave the script: more than ${room.maxBytes} bytes`)
+    if (room.left < 0) throw new ValueTooLargeError(`Value is too large to leave the script (exceeds IPC frame limit of ${room.maxBytes} bytes)`)
   }
 
   function readGuestValue(handle, ancestors, room) {
@@ -1646,7 +1974,7 @@ function runEvaluation(quickjs, frame, onDone) {
     }
     if (t === 'string') {
       const value = ctx.getString(handle)
-      takeRoom(room, value.length)
+      takeRoom(room, Buffer.byteLength(value, 'utf8'))
       return value
     }
     if (t === 'bigint') throw new TypeError('Cannot serialize BigInt value')
@@ -1717,7 +2045,7 @@ function runEvaluation(quickjs, frame, onDone) {
         try {
           const val = readGuestValue(valH, ancestors, room)
           if (val !== undefined) {
-            takeRoom(room, k.length + 3)
+            takeRoom(room, Buffer.byteLength(k, 'utf8') + 3)
             Object.defineProperty(out, k, {
               value: val,
               writable: true,
@@ -1954,57 +2282,99 @@ function runEvaluation(quickjs, frame, onDone) {
       else finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
       return
     }
+
+    let { ops: storeOps, error: storeOpsError } = readStoreOps()
     if (readError) {
-      finishWithHostError('program', readError.message || String(readError))
-      return
+      if (readError instanceof ValueTooLargeError && storeOps.length > 0) {
+        returnValue = `[code-mode: return value omitted because it exceeded the ${MAX_VALUE_BYTES}-byte IPC frame limit]`
+      } else {
+        finishWithHostError('program', readError.message || String(readError))
+        return
+      }
     }
 
-    const { ops: storeOps, error: storeOpsError } = readStoreOps()
-    let parts
-    try {
-      if (storeOps.length > 0) {
-        const { skeleton, slots, buffers } = liftStringSlots({
-          hasReturn: returnValue !== undefined,
-          returnValue,
-          storeOps,
+    function buildDoneFrame(retVal, hasRet, ops, opsErr) {
+      let header
+      let buffers = []
+      if (ops.length > 0) {
+        const { skeleton, slots, buffers: liftedBufs } = liftStringSlots({
+          hasReturn: hasRet,
+          returnValue: retVal,
+          storeOps: ops,
         })
-        const header = {
+        header = {
           type: 'done',
-          hasReturn: returnValue !== undefined,
+          hasReturn: hasRet,
           slotTarget: 'payload',
           payload: skeleton,
         }
-        if (storeOpsError) header.storeOpsError = storeOpsError
-        if (lateErrors.length > 0) header.lateErrors = lateErrors
-        if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
         if (slots.length > 0) header.slots = slots
-        if (lastSettled) header.settled = lastSettled
-        parts = encodeCheckedFrame(header, buffers)
-      } else if (returnValue !== undefined) {
-        const { skeleton, slots, buffers } = liftStringSlots(returnValue)
-        const header = {
+        buffers = liftedBufs
+      } else if (hasRet) {
+        const { skeleton, slots, buffers: liftedBufs } = liftStringSlots(retVal)
+        header = {
           type: 'done',
           hasReturn: true,
           slotTarget: 'returnValue',
           returnValue: skeleton,
         }
-        if (storeOpsError) header.storeOpsError = storeOpsError
-        if (lateErrors.length > 0) header.lateErrors = lateErrors
-        if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
         if (slots.length > 0) header.slots = slots
-        if (lastSettled) header.settled = lastSettled
-        parts = encodeCheckedFrame(header, buffers)
+        buffers = liftedBufs
       } else {
-        const header = { type: 'done', hasReturn: false }
-        if (storeOpsError) header.storeOpsError = storeOpsError
-        if (lateErrors.length > 0) header.lateErrors = lateErrors
-        if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
-        if (lastSettled) header.settled = lastSettled
-        parts = encodeCheckedFrame(header)
+        header = { type: 'done', hasReturn: false }
       }
+      if (opsErr) header.storeOpsError = opsErr
+      if (lateErrors.length > 0) header.lateErrors = lateErrors
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
+      if (lastSettled) header.settled = lastSettled
+      return { header, buffers }
+    }
+
+    const hasReturn = returnValue !== undefined
+    let parts
+    try {
+      const built = buildDoneFrame(returnValue, hasReturn, storeOps, storeOpsError)
+      parts = encodeCheckedFrame(built.header, built.buffers)
     } catch (err) {
-      finishWithHostError('program', `Return value exceeds IPC frame limit: ${err instanceof Error ? err.message : String(err)}`)
-      return
+      if (storeOps.length === 0) {
+        finishWithHostError('program', `Return value exceeds IPC frame limit: ${err instanceof Error ? err.message : String(err)}`)
+        return
+      }
+      // Measure storeOps first so valid store() commits survive when returnValue pushes
+      // the combined done frame past MAX_HEADER_BYTES or MAX_SLOTS_BYTES (32 MiB).
+      try {
+        const storeOnly = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+        if (!frameFitsLimits(storeOnly.header, storeOnly.buffers).fits) {
+          storeOps = []
+          storeOpsError = storeOpsError || `Store operations exceed IPC frame size limit (${MAX_SLOTS_BYTES} bytes)`
+        }
+        if (hasReturn) {
+          const base = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+          const baseFit = frameFitsLimits(base.header, base.buffers)
+          const availHeader = MAX_HEADER_BYTES - baseFit.headerBytes - 4096
+          const availSlots = MAX_SLOTS_BYTES - baseFit.slotsBytes - 4096
+          const previewBudget = Math.max(0, Math.min(MAX_TRUNCATED_RETURN_PREVIEW_BYTES, availHeader, availSlots))
+          const suffix = '\n[code-mode: return value truncated to fit 32 MiB IPC frame limit]'
+          const omitNotice = '[code-mode: return value omitted to fit 32 MiB IPC frame limit]'
+          const truncatedReturn = typeof returnValue === 'string' && previewBudget >= 256
+            ? truncateUtf8ForFrame(returnValue, previewBudget, suffix)
+            : omitNotice
+          let fallbackBuilt = buildDoneFrame(truncatedReturn, true, storeOps, storeOpsError)
+          if (!frameFitsLimits(fallbackBuilt.header, fallbackBuilt.buffers).fits) {
+            fallbackBuilt = buildDoneFrame(omitNotice, true, storeOps, storeOpsError)
+          }
+          if (!frameFitsLimits(fallbackBuilt.header, fallbackBuilt.buffers).fits) {
+            fallbackBuilt = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+          }
+          parts = encodeCheckedFrame(fallbackBuilt.header, fallbackBuilt.buffers)
+        } else {
+          const fallbackBuilt = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+          parts = encodeCheckedFrame(fallbackBuilt.header, fallbackBuilt.buffers)
+        }
+      } catch (fallbackErr) {
+        finishWithHostError('program', `Return value exceeds IPC frame limit: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`)
+        return
+      }
     }
     writeEncodedParts(parts)
     disposeEval()
@@ -2139,7 +2509,7 @@ function runEvaluation(quickjs, frame, onDone) {
     try {
       val = valH === undefined ? undefined : fromGuestHandle(valH)
     } catch (err) {
-      return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
+      return makeBridgeErrorHandle(ctx, err instanceof RangeError ? 'RangeError' : 'TypeError', err.message || String(err))
     }
     let parts
     try {
@@ -2168,7 +2538,7 @@ function runEvaluation(quickjs, frame, onDone) {
     try {
       items = fromGuestHandle(itemsH)
     } catch (err) {
-      return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
+      return makeBridgeErrorHandle(ctx, err instanceof RangeError ? 'RangeError' : 'TypeError', err.message || String(err))
     }
     let parts
     try {
@@ -2197,7 +2567,7 @@ function runEvaluation(quickjs, frame, onDone) {
     try {
       val = valH === undefined ? undefined : fromGuestHandle(valH)
     } catch (err) {
-      return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
+      return makeBridgeErrorHandle(ctx, err instanceof RangeError ? 'RangeError' : 'TypeError', err.message || String(err))
     }
     const checked = validateAndNormalizeImage(val)
     if (checked.error) {
@@ -2786,19 +3156,22 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     const callSiteStack = stackH && ctx.typeof(stackH) === 'string' ? ctx.getString(stackH) : ''
     const pos = parsePositionFromStack(callSiteStack, scriptOrigin)
 
-    let input = { value: undefined, tainted: false, taintedPaths: [] }
+    let input = { value: undefined, tainted: false, taintedPaths: [], undefinedPaths: [] }
+    let hasDynamicSource = false
     if (inputJsonH && ctx.typeof(inputJsonH) === 'string') {
       try {
         const parsed = JSON.parse(ctx.getString(inputJsonH))
         if (parsed && typeof parsed === 'object') {
+          hasDynamicSource = Boolean(parsed.hasDynamicSource)
           input = {
             value: parsed.value,
             tainted: Boolean(parsed.tainted),
             taintedPaths: Array.isArray(parsed.taintedPaths) ? parsed.taintedPaths : [],
+            undefinedPaths: Array.isArray(parsed.undefinedPaths) ? parsed.undefinedPaths : [],
           }
         }
       } catch {
-        input = { value: TAINT_SENTINEL, tainted: true, taintedPaths: [] }
+        input = { value: TAINT_SENTINEL, tainted: true, taintedPaths: [], undefinedPaths: [] }
       }
     }
 
@@ -2809,6 +3182,7 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
       input,
       rawArgType,
       argCount,
+      hasDynamicSource,
     }
     if (pos) {
       entry.line = pos.line

@@ -64,10 +64,12 @@ export function frameDocument(html, vars = {}, nonce = '') {
     + `<script>${report}</script></head><body>${safeHtml}</body></html>`
 }
 
-function SrcDocHtmlFrame({ node, tr }) {
+function SrcDocHtmlFrame({ node, tr, initialHeight, onHeight }) {
   const frame = useRef(null)
   const loads = useRef(0)
-  const [height, setHeight] = useState(() => clampFrameHeight(node.height))
+  const onHeightRef = useRef(onHeight)
+  onHeightRef.current = onHeight
+  const [height, setHeight] = useState(initialHeight)
   const [stopped, setStopped] = useState(false)
   const frameNonce = useMemo(() => `dvf-${Math.random().toString(36).slice(2)}`, [])
   const doc = useMemo(() => {
@@ -90,7 +92,10 @@ function SrcDocHtmlFrame({ node, tr }) {
       if (event.data.type !== HEIGHT) return
       clearTimeout(leaving)
       const next = Number(event.data.height)
-      if (Number.isFinite(next)) setHeight(clampFrameHeight(next))
+      if (!Number.isFinite(next)) return
+      const clamped = clampFrameHeight(next)
+      setHeight(clamped)
+      onHeightRef.current?.(clamped)
     }
     window.addEventListener('message', onMessage)
     const observer = typeof MutationObserver === 'function' && typeof document !== 'undefined'
@@ -127,18 +132,28 @@ function SrcDocHtmlFrame({ node, tr }) {
 export function HtmlFrame({ node, t }) {
   const ui = useViewUi()
   const tr = t ?? ui.t
+  const html = String(node.html ?? '')
+  // A frame takes one page and runs its scripts once, so an updated page gets a new frame.
+  // It opens at the height the last one had.
+  const page = useRef({ html, count: 0, height: undefined })
+  if (page.current.html !== html) page.current = { ...page.current, html, count: page.current.count + 1 }
+  const size = {
+    initialHeight: page.current.height ?? clampFrameHeight(node.height),
+    onHeight: (height) => { page.current.height = height },
+  }
   if (canUseHostHtmlFrame()) {
     return (
       <InlineHtmlCard
-        html={String(node.html ?? '')}
+        key={page.current.count}
+        html={html}
         streaming={false}
-        initialHeight={clampFrameHeight(node.height)}
+        {...size}
         title={String(node.summary ?? '')}
         t={tr}
       />
     )
   }
-  return <SrcDocHtmlFrame node={node} tr={tr} />
+  return <SrcDocHtmlFrame key={page.current.count} node={node} tr={tr} {...size} />
 }
 
 export const HTML_CSS = `
