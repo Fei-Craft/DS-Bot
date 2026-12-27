@@ -6241,7 +6241,7 @@ export function install(rt) {
       return
     }
     const entry = liveOf(id)
-    if (groupOwner && ROOM_PROGRESS_EVENTS.has(event.type)) rt.touchRoomTurn?.(id)
+    if (ROOM_PROGRESS_EVENTS.has(event.type) && (groupOwner || rt.groupOwners.has(id))) rt.touchRoomTurn?.(id)
     if (event.type === 'turn/end') lastRoomStreamTouch.delete(id)
     const handler = sessionEventHandlers[event.type]
     if (handler !== undefined) handler({ session, event, id, entry, ownerComposer, groupOwner })
