@@ -2683,6 +2683,10 @@ test('online merge restore fences state.json merge+commit+reload under store.wit
       // Simulate a concurrent store.save() firing during the merge commit window.
       rt.state.bots['bot-mid-restore'] = { id: 'bot-mid-restore', name: 'Mid-restore Bot' }
       midRestoreSave = rt.save({ required: true })
+      // Attach a rejection handler immediately so if the fenced save settles with ELOCKLOST
+      // while restoreBackupArchive is still cleaning up its staging directory in `finally`,
+      // Node does not report an unhandled rejection before `assert.rejects()` runs below.
+      midRestoreSave.catch(() => {})
       // Yield a tick to verify the queued save stays fenced behind withStateWriteLock.
       await new Promise(r => setTimeout(r, 25))
     },

@@ -1367,6 +1367,9 @@ export function install(rt) {
     seen = next.seen
     stuck = next.stuck
     const { foldedOpenParts } = adopt(next.state)
+    // Detach any save queued before this reload (including saves queued while inside
+    // `withStateWriteLock`) so post-reload saves never coalesce onto a pre-adopt write.
+    queued = undefined
     notifyStoreSync()
     if (!stopped) queueMicrotask(() => { if (!stopped) void preloadSegmentNotes() })
     const storageMigrated = !stopped && stuck === undefined && readOnly() === undefined ? await runStorageMigrations() : false
