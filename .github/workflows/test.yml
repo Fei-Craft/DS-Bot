@@ -580,12 +580,6 @@ jobs:
         if: steps.harness-cache.outputs.cache-hit != 'true'
         working-directory: ds-bot
         run: npm run harness
-      - name: Save DSH test harness
-        if: needs.changes.outputs.ds_bot != 'true' && needs.changes.outputs.ds_bot_browser != 'true' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.ref == '')) && steps.harness-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ds-bot/dev/harness/node_modules
-          key: ${{ steps.harness-cache.outputs.cache-primary-key }}
       - name: Run repository-wide strict Oxlint
         run: node scripts/lint.mjs
 

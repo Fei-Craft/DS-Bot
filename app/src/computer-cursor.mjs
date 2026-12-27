@@ -29,7 +29,6 @@ const REPLAY_RIPPLE_JS = "document.body.classList.remove('fade');{const r=docume
 /**
  * @param {{
  *   BrowserWindow: new (options: object) => object,
- *   screen: object,
  *   platform: string,
  *   ownPid?: number,
  *   spawn?: typeof realSpawn,
