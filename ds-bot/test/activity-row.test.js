@@ -825,7 +825,7 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     assert.equal(textOf(findNode(tree, n => n.props?.className === 'bt-typing-label')), 'Preparing tools…')
     assert.equal(textOf(findNode(tree, n => n.props?.['data-bt-typing-live'] === '')), 'Preparing tools…', 'initial phrase announces immediately on pre-mounted live region')
 
-    const liveTurnStart = Date.now() - 12_000
+    const liveTurnStart = Date.now() - 12_500
     state = {
       running: true,
       live: { 'b1-part-2': { c1: { kind: 'tool', label: 'Running shell', at: liveTurnStart + 1000 } } },
