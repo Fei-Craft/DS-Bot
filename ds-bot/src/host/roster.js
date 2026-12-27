@@ -844,10 +844,16 @@ export function install(rt) {
   const releasing = new Set()
   async function releaseKickoff(bot) {
     const greeting = bot.kickoff
-    if (greeting === undefined || !bot.model) return false
+    if (greeting === undefined || !bot.model || releasing.has(bot.id)) return false
     if (bot.sessionMissing === rt.chatOf(bot.id)) return false
-    if ((bot.botTemplate?.requires?.length ?? 0) > 0) {
+    const template = bot.botTemplate
+    if ((template?.requires?.length ?? 0) > 0) {
       try { await assertBotTemplate(rt, bot) } catch { return false }
+      // Re-check synchronously after async verification so concurrent callers
+      // or intervening user/template edits cannot release the same greeting twice.
+      if (liveBot(bot.id) !== bot || bot.kickoff !== greeting || !bot.model ||
+        releasing.has(bot.id) || bot.sessionMissing === rt.chatOf(bot.id) ||
+        bot.botTemplate !== template) return false
     }
     delete bot.kickoff
     releasing.add(bot.id)
@@ -1237,9 +1243,9 @@ export function install(rt) {
     }
     if (engineChanged) void rt.followEngine(bot.id)
     if (moved) void rt.followFolder({ botId: bot.id })
-    // A new model lifted what blocked the Bot; a new thinking level alone fixes nothing.
-    // releaseKickoff itself leaves when the Bot still lacks a model or holds no greeting.
-    if (modelChanged && bot.blocked == null) await releaseKickoff(bot)
+    // A new model lifted what blocked the Bot, or a template update changed its
+    // prerequisites; releaseKickoff leaves when prerequisites are still unmet.
+    if ((modelChanged || template !== undefined) && bot.blocked == null) await releaseKickoff(bot)
     // A Session keeps the preset it was made with, so a new pick moves the Bot's own
     // chat and each of its group Sessions on to a fresh part at their next idle moment;
     // the earlier parts stay readable and input that arrives meanwhile moves along.

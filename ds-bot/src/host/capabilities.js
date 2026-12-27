@@ -1038,6 +1038,11 @@ export function install(rt) {
       await trackBotAgents(bot)
       void scheduleReconcile()
     }
+    // Attaching a capability can satisfy a template's deferred kickoff requirements;
+    // recheck without blocking the attachment commit on greeting delivery.
+    if (changed && attached && (bot.botTemplate?.requires?.length ?? 0) > 0 && bot.kickoff !== undefined && bot.blocked == null) {
+      void rt.releaseKickoff?.(bot)?.catch?.(error => rt.warn?.('ds-bot: greeting for %s not sent: %s', bot.name, error))
+    }
     return { capabilities, packs, changed, inheritedVia, inheritedViaCatalog }
   }
   const changeAttachment = async (endpoint, { name, bot: targetRef, mode }, callerId) => serializeMutation(async () => {

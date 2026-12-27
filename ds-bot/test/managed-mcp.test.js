@@ -401,15 +401,19 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
   assert.equal((await next.call('echo', {})).content[0].text, 'remote')
 })
 
-test('4-7 char bound credentials are caught including embedded substrings without tearing down handle, while >=8 char leaks release', async t => {
-  let detail = 'device ready'
+test('4-7 char bound credentials reject embedded leaks without blocking MCP protocol envelopes, while >=8 char leaks release', async t => {
+  let detail = 'unrelated output'
+  let schemaProp = 'query'
   const service = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(405).end()
     let body = ''
     for await (const chunk of req) body += chunk
     const rpc = JSON.parse(body)
     if (rpc.id === undefined) return res.writeHead(202).end()
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply(rpc, detail)))
+    const msg = rpc.method === 'tools/list'
+      ? { jsonrpc: '2.0', id: rpc.id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { [schemaProp]: { type: 'string' } } } }] } }
+      : reply(rpc, detail)
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(msg))
   })
   await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
   t.after(() => { service.closeAllConnections(); service.close() })
@@ -417,16 +421,40 @@ test('4-7 char bound credentials are caught including embedded substrings withou
   const f = await fixture(t, server)
   let fatals = 0
 
-  // 4-char secret (secrets.js MIN_VALUE): both standalone and embedded reflections reject without teardown.
+  // 4-char secret (secrets.js MIN_VALUE): embedded and base64 forms reject without teardown.
   const four = await f.open({ credential: () => 's3cr', onFatal: () => { fatals++ } })
-  detail = 'token=s3cr'
+  detail = 'unrelated output'
+  assert.equal((await four.call('echo', {})).content[0].text, 'unrelated output')
+  detail = 'prefixs3crsuffix'
   await assert.rejects(four.call('echo', {}), /Managed MCP unavailable/)
-  detail = 'xs3crx'
+  detail = Buffer.from('s3cr', 'utf8').toString('base64')
   await assert.rejects(four.call('echo', {}), /Managed MCP unavailable/)
   assert.equal(fatals, 0)
   detail = 'still ok'
   assert.equal((await four.call('echo', {})).content[0].text, 'still ok')
   await four.release()
+
+  // 4-char credentials overlapping MCP protocol envelopes or JSON Schema syntax
+  // ('name', 'tent' inside 'content', 'ring' inside 'string') must not block clean
+  // discovery or replies, while actual echoed payloads or schema property names still reject.
+  for (const secret of ['name', 'tent', 'ring']) {
+    schemaProp = 'query'
+    const keyHandle = await f.open({ credential: () => secret, onFatal: () => { fatals++ } })
+    assert.deepEqual((await keyHandle.listTools()).map(tool => tool.name), ['echo'])
+    detail = 'OK'
+    assert.equal((await keyHandle.call('echo', {})).content[0].text, 'OK')
+    detail = `prefix${secret}suffix`
+    await assert.rejects(keyHandle.call('echo', {}), /Managed MCP unavailable/)
+    assert.equal(fatals, 0)
+    detail = 'clean response'
+    assert.equal((await keyHandle.call('echo', {})).content[0].text, 'clean response')
+    await keyHandle.release()
+  }
+  schemaProp = 'keyring'
+  const leakPropHandle = await f.open({ credential: () => 'ring', onFatal: () => { fatals++ } })
+  await assert.rejects(leakPropHandle.listTools(), /Managed MCP unavailable/)
+  schemaProp = 'query'
+  await leakPropHandle.release()
 
   // >= 8-char secret reflection triggers fatal release.
   const full = await f.open({ credential: () => 'super-secret-value', onFatal: () => { fatals++ } })

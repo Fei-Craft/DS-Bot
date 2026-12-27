@@ -139,8 +139,14 @@ export async function confirmBotTemplate(rt, input, context) {
   const patch = Object.fromEntries(view.diff.filter(row => !row.keep || input.replace?.includes(row.field))
     .map(row => [row.field, row.candidate]))
   const text = Object.fromEntries(view.diff.map(row => [row.field, row.candidate]))
+  const configuredModel = (context.bot ? context.bot.model : context.form?.model) || undefined
+  // Always pin a required template model on the Bot even when its last applied model
+  // already matches, while only resetting effort/avatar when the effective route changes.
+  const pinModel = view.model !== undefined && view.model !== configuredModel
   const modelChanged = view.model !== undefined && view.model !== view.modelBefore
-  return { ...patch, ...(modelChanged ? { model: view.model, changeEngine: true, effort: null, ...avatarAfter(context.bot, view.model) } : {}),
+  return { ...patch,
+    ...(pinModel ? { model: view.model } : {}),
+    ...(modelChanged ? { changeEngine: true, effort: null, ...avatarAfter(context.bot, view.model) } : {}),
     ...(local || view.preset === undefined ? {} : { agentPreset: view.preset }),
     botTemplate: { key: view.key, title: view.title, text, model: view.model, agentPreset: view.preset,
       requires: view.recommendations.filter(item => item.required).map(({ id, key, name }) => ({ id, key, name })) } }

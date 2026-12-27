@@ -433,7 +433,9 @@ export function install(rt) {
   // scripts. Non-subagent sessions (including user forks) have live user-controlled
   // knobs; delegated subagents carry creation-time pinned knobs (`approval: 'never'`),
   // so they must resolve back to a live Full-access owner/root and fail closed if the
-  // parent chain is unresolvable or offline.
+  // parent chain is unresolvable or offline. Callers gating standing mount policy
+  // rather than an active execution pass `requireTurn: false` to keep all live
+  // permission/knob checks without the open-turn requirement.
   function isFullAccessSession(agent, { requireTurn = true, mountingSkill = false } = {}) {
     if (rt.inScheduledCheck?.()) return false
     const session = agent?.session

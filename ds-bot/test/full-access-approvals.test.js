@@ -2792,3 +2792,64 @@ test('Code Mode narrows directLocal approval pause to the initiating run and sub
   assert.equal(executor.activeSignalApprovalHooks.size, 0)
   if (danglingCard) rt.answerApproval(danglingCard.id, 'reject')
 })
+
+test('production isFullAccessSession honors requireTurn:false for idle Full-access plugin startup while keeping default turn and policy checks', async (t) => {
+  const stack = await createRealPermissionStack(t)
+  const idleSession = await stack.makeSession('b-idle-full', 'danger-full-access', undefined, { openTurn: false })
+  const idleAgent = { id: 'b-idle-full', session: idleSession, status: 'idle', followup() {}, steer() {}, cancel() {} }
+  const agents = new Map([['b-idle-full', idleAgent]])
+
+  let dshDefaultCalled = 0
+  const { rt } = makeRuntime(t, {
+    team: {
+      version: 1,
+      mainBotIds: ['b-idle-full'],
+      revision: 1,
+      bots: {
+        'b-idle-full': { id: 'b-idle-full', name: 'IdleFullBot', role: 'Ops', sessionId: 'b-idle-full', permission: 'danger-full-access', createdAt: 1 },
+      },
+      rooms: {},
+      exchanges: [],
+      exchangeTurns: {},
+    },
+    services: {
+      agents: stack.agentsOf(agents),
+      approval: {
+        overrideOf: session => stack.approval.overrideOf(session),
+        request: async () => { dshDefaultCalled += 1; return 'rejected' },
+      },
+      permissionPresets: stack.permissionPresets,
+      sandboxPolicy: stack.sandboxPolicy,
+    },
+  })
+  await rt.load()
+
+  // Default requires an open turn; requireTurn:false evaluates standing Full-access policy while idle.
+  assert.equal(rt.isFullAccessSession(idleAgent), false)
+  assert.equal(rt.isFullAccessSession(idleAgent, { requireTurn: false }), true)
+
+  // Mandatory plugin approval while idle must open a local human approval card instead of delegating to DSH approval:never auto-reject.
+  let openedCard = null
+  const off = rt.onApproval((kind, entry) => {
+    if (kind === 'open') {
+      openedCard = entry
+      rt.answerApproval(entry.id, 'allow')
+    }
+  })
+  try {
+    const outcome = await rt.requestActionApproval(
+      { agent: idleAgent, toolName: 'managed_mcp', reason: 'Connect managed MCP demo' },
+      { kind: 'plugin', action: 'connect', target: 'demo', localHumanOnly: true },
+      { requireTurn: false },
+    )
+    assert.equal(outcome, 'allowed-once')
+    assert.ok(openedCard, 'idle Full-access mandatory plugin approval must open a local card')
+    assert.equal(dshDefaultCalled, 0, 'must not fall through to DSH approval:never auto-reject')
+  } finally {
+    off()
+  }
+
+  // Downgrading the Bot permission revokes standing Full-access immediately even with requireTurn:false.
+  rt.state.bots['b-idle-full'].permission = 'workspace-write'
+  assert.equal(rt.isFullAccessSession(idleAgent, { requireTurn: false }), false)
+})

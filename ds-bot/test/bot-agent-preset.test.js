@@ -396,7 +396,7 @@ test('installed Bot template variants preview, preserve later edits and block ru
   await assert.rejects(host.step(host.chatOf(reviewer.id)), /required Bot template capability is unavailable: notes/)
 
   await t.test('appliedModel preserves effort, updateBot aligns template preset, kickoff defers on requires, avatar updates on switch, and broken preset keeps resume open', async () => {
-    // 1. Bot with model cleared running on appliedModel keeps effort when template pins that same model.
+    // 1. Bot with model cleared running on appliedModel pins the template model while keeping effort.
     const implicit = await ok('create-bot', { name: 'Implicit', model, effort: 'low', templateChoice: null })
     const implicitBot = host.rt.botOf(implicit.id)
     delete implicitBot.model
@@ -406,6 +406,8 @@ test('installed Bot template variants preview, preserve later edits and block ru
     assert.equal(sameModelView.model, model)
     assert.equal(sameModelView.modelBefore, model)
     await ok('update-bot', { id: implicit.id, templateChoice: choice(sameModelView) })
+    assert.equal(implicitBot.model, model, 'template required model must be pinned even when appliedModel already matched')
+    assert.equal(host.state().bots[implicit.id].model, model, 'pinned template model must persist to state.json')
     assert.equal(implicitBot.effort, 'low', 'effort must not be wiped when effective appliedModel matches template model')
 
     // 2. Local-agent Bot with preset-only template can align agentPreset to botTemplate.agentPreset, not conflicting stale preset.
@@ -426,11 +428,37 @@ test('installed Bot template variants preview, preserve later edits and block ru
     assert.equal(localRec.model, model)
     assert.equal(localRec.avatar?.image, undefined, 'worn CLI badge must clear when template switches to a model')
 
-    // 4. Bot created from template with required capabilities defers kickoff greeting instead of firing immediately.
+    // 4. Bot created from template with required capabilities defers kickoff until attached, then delivers it once.
     const deferred = await ok('create-bot', {
       name: 'DeferredKickoff', model, templateChoice: choice(await inspect('required', undefined, { model })),
     })
-    assert.ok(host.rt.botOf(deferred.id).kickoff, 'kickoff must remain deferred while required template capabilities are not enabled')
+    const deferredBot = host.rt.botOf(deferred.id)
+    const deliveredTo = botId => host.agentOf(host.chatOf(botId)).calls.filter(([kind]) => kind === 'followup' || kind === 'send')
+    assert.ok(deferredBot.kickoff, 'kickoff must remain deferred while required template capabilities are not enabled')
+    assert.equal(deliveredTo(deferred.id).length, 0)
+    const liveGeneration = () => host.rt.plugins.managed.records().find(r => r.sourceId === record.sourceId).generation
+    const deferredScope = { sourceId: record.sourceId, expectedGeneration: liveGeneration(), botId: deferred.id, component: skillComponent.key }
+    const { target: deferredTarget } = await ok('plugins-describe-managed', deferredScope)
+    await ok('plugins-grant-managed', { ...deferredScope, target: deferredTarget })
+    assert.ok(deferredBot.kickoff, 'granting without attaching must keep kickoff held')
+    await ok('bot-capability', { botId: deferred.id, name: skillComponent.shortName, attached: true })
+    await until(() => deferredBot.kickoff === undefined && deliveredTo(deferred.id).length === 1)
+    assert.equal(deliveredTo(deferred.id).length, 1, 'attaching required capability must release held kickoff once')
+
+    // Concurrent releaseKickoff calls across async template verification must never double-deliver.
+    const raced = await ok('create-bot', {
+      name: 'RacedKickoff', model, templateChoice: choice(await inspect('required', undefined, { model })),
+    })
+    const racedBot = host.rt.botOf(raced.id)
+    const racedScope = { sourceId: record.sourceId, expectedGeneration: liveGeneration(), botId: raced.id, component: skillComponent.key }
+    const { target: racedTarget } = await ok('plugins-describe-managed', racedScope)
+    await ok('plugins-grant-managed', { ...racedScope, target: racedTarget })
+    racedBot.capabilities = [skillComponent.shortName]
+    const results = await Promise.all([host.rt.releaseKickoff(racedBot), host.rt.releaseKickoff(racedBot)])
+    assert.equal(results.filter(Boolean).length, 1, 'only one concurrent releaseKickoff caller may claim the greeting')
+    await until(() => deliveredTo(raced.id).length === 1)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(deliveredTo(raced.id).length, 1, 'concurrent releaseKickoff must deliver only one greeting')
 
     // 5. routeRefused does not rewrite template-pinned bot.model.
     if (typeof host.rt.routeRefused === 'function') {

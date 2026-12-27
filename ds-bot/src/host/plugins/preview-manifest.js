@@ -92,6 +92,87 @@ function manifest(bytes, diagnostics) {
   return { name, version, schemaVersion, presets: root.extensions?.[presetExtension]?.presets }
 }
 
+// Validate a single-line YAML flow mapping for inline `metadata:` frontmatter.
+// Scans raw text directly so `#` inside quoted values is not stripped as a comment.
+function validFlowMapping(src) {
+  let i = 0
+  const skipWs = () => { while (i < src.length && (src[i] === ' ' || src[i] === '\t')) i++ }
+  const readQuoted = quote => {
+    i++
+    while (i < src.length) {
+      if (quote === '"' && src[i] === '\\') { i += 2; continue }
+      if (quote === "'" && src[i] === "'" && src[i + 1] === "'") { i += 2; continue }
+      if (src[i] === quote) { i++; return true }
+      i++
+    }
+    return false
+  }
+  const readPlain = () => {
+    const start = i
+    while (i < src.length && !',{}[]'.includes(src[i])) {
+      if (src[i] === '#' && i > start && (src[i - 1] === ' ' || src[i - 1] === '\t')) return false
+      if (src[i] === ':' && (i + 1 === src.length || src[i + 1] === ' ' || src[i + 1] === '\t' || ',{}[]'.includes(src[i + 1]))) break
+      i++
+    }
+    return src.slice(start, i).trim().length > 0
+  }
+  const readValue = () => {
+    skipWs()
+    if (i >= src.length) return false
+    if (src[i] === '{') return readMapping()
+    if (src[i] === '[') return readSequence()
+    if (src[i] === '"' || src[i] === "'") return readQuoted(src[i])
+    return readPlain()
+  }
+  const readSequence = () => {
+    if (src[i++] !== '[') return false
+    skipWs()
+    if (src[i] === ']') { i++; return true }
+    while (true) {
+      if (!readValue()) return false
+      skipWs()
+      if (src[i] === ',') {
+        i++
+        skipWs()
+        if (src[i] === ']') { i++; return true }
+        continue
+      }
+      if (src[i] === ']') { i++; return true }
+      return false
+    }
+  }
+  const readMapping = () => {
+    if (src[i++] !== '{') return false
+    skipWs()
+    if (src[i] === '}') { i++; return true }
+    while (true) {
+      skipWs()
+      if (src[i] === '"' || src[i] === "'") {
+        if (!readQuoted(src[i])) return false
+      } else if (!readPlain()) {
+        return false
+      }
+      skipWs()
+      if (src[i++] !== ':') return false
+      if (!readValue()) return false
+      skipWs()
+      if (src[i] === ',') {
+        i++
+        skipWs()
+        if (src[i] === '}') { i++; return true }
+        continue
+      }
+      if (src[i] === '}') { i++; return true }
+      return false
+    }
+  }
+  skipWs()
+  if (!readMapping()) return false
+  const afterClose = i
+  skipWs()
+  return i === src.length || (src[i] === '#' && i > afterClose)
+}
+
 // Read only top-level skill fields. Indented metadata cannot supply a missing name.
 export function parsePluginSkill(id, bytes) {
   if (id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return false
@@ -117,6 +198,11 @@ export function parsePluginSkill(id, bytes) {
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
     let value = raw.trim()
+    if (key === 'metadata') {
+      if (value && !value.startsWith('#') && !validFlowMapping(value)) return false
+      values.set(key, value.startsWith('#') ? '' : value)
+      continue
+    }
     if (/^['"]/u.test(value)) {
       const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(?:\s+#.*)?\s*$/u.exec(value)
       if (!quoted) return false
@@ -127,7 +213,7 @@ export function parsePluginSkill(id, bytes) {
         if (/^[|>][-+]?$/u.test(value)) {
           block = key
           blockLines = []
-        } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+        } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value)) return false
       }
     }
     if (['user-invocable', 'disable-model-invocation'].includes(key) && !['true', 'false'].includes(value)) {
