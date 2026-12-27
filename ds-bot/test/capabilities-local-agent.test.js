@@ -101,12 +101,12 @@ const baseState = () => ({
   revision: 1,
 })
 
-async function setup({ state = baseState(), beforeLoad } = {}) {
+async function setup({ state = baseState(), beforeLoad, loader: customLoader } = {}) {
   const home = makeHome(state)
   const mounts = []
   const skills = new Map()
   const mcpPlugin = { name: 'mcp-client', apply() {} }
-  const loader = { import: async () => ({ default: mcpPlugin }), unwrapExports: exports => exports.default }
+  const loader = customLoader?.(mcpPlugin) ?? { import: async () => ({ default: mcpPlugin }), unwrapExports: exports => exports.default }
   const ctx = fakeContext({ services: { loader } })
   const rt = createRuntime(ctx, { home, github: false, diagnosticsFile: false })
   ctx.sessionTitle = { rename: async () => {} }
@@ -544,4 +544,98 @@ test('capabilities.js is null-safe when isLocalAgentRef / isLocalAgentSession ar
       assert.deepEqual(rt.state.bots.bot1.capabilities, ['echo', 'guide'])
     })
   }
+})
+
+test('reconcile prunes preserved loaded packs for cold idle-unloaded sessions switched to local agent', async (t) => {
+  const state = baseState()
+  state.bots.worker.packs = ['verified-work']
+  let idleUnloading = false
+  const env = await setup({
+    state,
+    beforeLoad: ({ rt }) => {
+      rt.isIdleUnloading = id => id === 'worker' && idleUnloading
+    },
+  })
+  t.after(() => env.dispose())
+
+  const workerAgent = testAgent('worker', env.mounts, env.skills)
+  env.rt.resolveAgent = async () => workerAgent
+  await created(env)({ agent: workerAgent })
+  assert.match(await env.rt.usePack('worker', 'verified-work'), /prove-it-works: ready/)
+  assert.equal(env.rt.hasLoadedPacks('worker'), true)
+
+  // Idle-unload detaches the Agent while preserving loaded packs.
+  idleUnloading = true
+  workerAgent.ctx.dispose()
+  idleUnloading = false
+  assert.equal(env.rt.hasLoadedPacks('worker'), true)
+
+  // Switch the cold Bot to local agent and save -> reconcile must clear stale loaded packs.
+  env.rt.state.bots.worker.model = 'local-codex-cli/gpt-5'
+  await env.rt.save()
+  await env.rt.scheduleCapabilitiesReconcile()
+
+  assert.equal(env.rt.hasLoadedPacks('worker'), false)
+  assert.equal(env.rt.loadedPacksOf('worker').size, 0)
+  assert.equal(env.rt.capabilitiesReady('worker'), true)
+  assert.deepEqual(env.rt.state.bots.worker.packs, ['verified-work'])
+})
+
+test('switching to local agent while loadMcpPlugin is pending clears connecting status and capabilitiesReady reflects inflight work', async (t) => {
+  const state = baseState()
+  state.bots.worker.capabilities = ['echo']
+  const loaderEntered = Promise.withResolvers()
+  const releaseLoader = Promise.withResolvers()
+  const env = await setup({
+    state,
+    loader: (mcpPlugin) => ({
+      import: async () => {
+        loaderEntered.resolve()
+        await releaseLoader.promise
+        return { default: mcpPlugin }
+      },
+      unwrapExports: exports => exports.default,
+    }),
+    beforeLoad: ({ ctx }) => {
+      // Prevent startup prewarm from consuming loaderEntered before our controlled agent/created call.
+      ctx.agents = { get: () => undefined }
+    },
+  })
+  t.after(async () => { releaseLoader.resolve(); await env.dispose() })
+
+  const workerAgent = testAgent('worker', env.mounts, env.skills)
+  const creation = created(env)({ agent: workerAgent })
+  await loaderEntered.promise
+  assert.equal(env.rt.capabilityStatusesView().worker.echo?.state, 'connecting')
+
+  // Mutate run mode in memory before loadMcpPlugin resolves (no reconcile yet).
+  env.rt.state.bots.worker.model = 'local-codex-cli/gpt-5'
+  assert.equal(env.rt.capabilitiesReady('worker'), false, 'inflight mount / active prepare must keep capabilitiesReady false until cleared')
+
+  releaseLoader.resolve()
+  await creation
+
+  assert.equal(env.mounts.length, 0, 'MCP fiber must not mount after switching during loadMcpPlugin')
+  assert.deepEqual(env.rt.capabilityStatusesView().worker, {}, 'connecting status must be cleared on early return after loadMcpPlugin')
+  assert.equal(env.rt.capabilitiesReady('worker'), true)
+})
+
+test('usePack returns unavailable message when Bot switches to local agent while resolveAgent is pending', async (t) => {
+  const state = baseState()
+  state.bots.worker.packs = ['verified-work']
+  const env = await setup({ state })
+  t.after(() => env.dispose())
+
+  const workerAgent = testAgent('worker', env.mounts, env.skills)
+  env.rt.resolveAgent = async () => {
+    // Switch run mode while resolveAgent is in flight.
+    env.rt.state.bots.worker.model = 'local-codex-cli/gpt-5'
+    return workerAgent
+  }
+
+  const result = await env.rt.usePack('worker', 'verified-work')
+  assert.match(result, /unavailable on local-agent Bots/)
+  assert.equal(env.rt.hasLoadedPacks('worker'), false)
+  assert.equal(env.skills.get('worker').size, 0)
+  assert.deepEqual(env.rt.capabilityStatusesView().worker, {})
 })

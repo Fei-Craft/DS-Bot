@@ -1374,6 +1374,9 @@ export function install(rt) {
           }
           if (!desiredStillIncludes() || isUnapprovedStdio(own(library(), name))) {
             await drop(mounted)
+            if (!isStale() && !desiredStillIncludes() && sessionStatuses.get(bot.id)?.get(name)?.has(sessionId)) {
+              clearStatus(bot.id, name, sessionId)
+            }
             return
           }
           let mountContext = agent.ctx
@@ -1498,6 +1501,9 @@ export function install(rt) {
       }
     }
     if (hadActiveLocalWork) {
+      chains.delete(agent)
+      queued.delete(agent)
+      activeReconciles.delete(agent)
       reconcileStalled.delete(agent)
       notifyAgentReleased(agent)
     }
@@ -1655,6 +1661,13 @@ export function install(rt) {
           const live = agentsSvc.get(sessionId)
           if (live !== undefined) trackAgent(live)
         }
+      }
+    }
+    if (loaded.size > 0 || pendingDrops.size > 0) {
+      for (const sessionId of new Set([...loaded.keys(), ...pendingDrops.keys()])) {
+        if (agents.get(sessionId)?.deref() !== undefined) continue
+        const bot = botOfSession(sessionId)
+        if (isLocalAgentSession(sessionId, bot)) pruneLocalAgentSession(sessionId, bot)
       }
     }
     const readyAgents = []
@@ -2174,7 +2187,13 @@ export function install(rt) {
     if (!bot) return true
     const agent = agents.get(sessionId)?.deref()
     const agentMounts = mounts.get(agent)
-    if (isLocalAgentSession(sessionId, bot)) return !agentMounts?.size && !loaded.get(sessionId)?.size
+    if (isLocalAgentSession(sessionId, bot)) {
+      return !agentMounts?.size
+        && !loaded.get(sessionId)?.size
+        && !preparations.has(agent)
+        && !activeReconciles.has(agent)
+        && !(inflightMounts.get(agent)?.size > 0)
+    }
     if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !agentMounts?.size) return true
     if (!agent) return false
     if (preparations.get(agent) !== undefined || activeReconciles.has(agent)) return false
@@ -2957,6 +2976,11 @@ export function install(rt) {
     const agent = await raceWithStop(rt.resolveAgent(sessionId))
     if (stopped || !agent) return ''
     trackAgent(agent)
+    const liveBot = botOfSession(sessionId)
+    if (isLocalAgentSession(sessionId, liveBot)) {
+      safePruneAgent(agent)
+      return `${name} is unavailable on local-agent Bots: shared MCP servers and skills do not reach the local CLI.`
+    }
     let entries = loaded.get(sessionId)
     if (!entries) loaded.set(sessionId, entries = new Map())
     for (const child of entries.get(name) ?? []) leaves.add(child)
@@ -2964,6 +2988,10 @@ export function install(rt) {
     pendingDrops.get(sessionId)?.delete(name)
     const outcome = await raceWithTimeout(reconcileOne(agent), ensureTimeoutMs(), { agent })
     if (stopped || outcome === 'stopped') return ''
+    if (isLocalAgentSession(sessionId, botOfSession(sessionId))) {
+      safePruneAgent(agent)
+      return `${name} is unavailable on local-agent Bots: shared MCP servers and skills do not reach the local CLI.`
+    }
     const completed = outcome === 'completed'
     const summary = [...leaves].map(child => {
       const status = sessionStatuses.get(bot.id)?.get(child)?.get(sessionId)
