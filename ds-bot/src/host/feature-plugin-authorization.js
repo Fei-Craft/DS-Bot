@@ -49,6 +49,9 @@ export function decidePluginAuthorization(facts) {
     if (channel !== 'bot' || subject.kind !== 'bot' ||
         (actor.id !== subject.id && (!actor.main || session.privateBot))) return deny('forbidden-selection')
   }
+  if (intent === 'grant' && channel !== 'local') return deny('local-only')
+  if (privacy === 'blocked' || (privacy === 'share' && intent !== 'execute')) return deny('private')
+  if (privacy === 'share' && channel !== 'local') return deny('local-only')
 
   if (current?.terminated === true) return deny('terminated')
   if (current?.enabled === false) return deny('disabled')
@@ -64,14 +67,12 @@ export function decidePluginAuthorization(facts) {
     return deny('session-denied')
   }
   if (recipient !== null && (subject.kind !== 'bot' || recipient !== subject.id)) return deny('wrong-recipient')
-  if (privacy === 'blocked' || (privacy === 'share' && intent !== 'execute')) return deny('private')
   if (session.readOnly && (intent !== 'execute' || privacy === 'share')) return deny('read-only')
   if (intent !== 'grant') {
     if (!grant) return deny('ungranted')
     if (!sameScope(request, grant)) return deny('outside-grant')
   }
   if (intent === 'grant' || privacy === 'share') {
-    if (channel !== 'local') return deny('local-only')
     return { decision: 'manual', reasonCode: intent === 'grant' ? 'plugin-confirmation' : 'privacy-share' }
   }
   return { decision: 'continue', reasonCode: 'within-grant' }
