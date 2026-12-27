@@ -70,8 +70,11 @@ export const isSnapshotContextSource = source => !INCREMENTAL_CONTEXT_KINDS.has(
   || source?.kind === GROUP_MEMORY_SOURCE
 )
 
+export const isInternalCodeModeSource = source => source?.kind === 'code-mode' && source?.internal === true
+
 export const isContextOnlySource = source => CONTEXT_ONLY_SOURCE_FORMS.has(source?.form)
   || CONTEXT_ONLY_SOURCE_KINDS.has(source?.kind)
   || isSilentBotSource(source)
+  || isInternalCodeModeSource(source)
 
 export const isContextOnlyMessage = message => message?.role === 'user' && isContextOnlySource(message.source)

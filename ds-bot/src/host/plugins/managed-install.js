@@ -2,12 +2,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { CONNECTOR_IDS, validateCapabilityName } from '../capabilities.js'
-import { replaceFile, syncDirRequired } from '../files.js'
+import { nextPluginGeneration } from '../feature-plugin-authorization.js'
+import { replaceFile, syncDir } from '../files.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { stagePlugin } from './managed-snapshot.js'
 
 const writers = new Map()
 const snapshotName = /^snapshot-[a-z0-9]{6}$/iu
+const tempIndexName = /^index\.json\.[0-9a-f-]{36}$/iu
 const pathKey = path => process.platform === 'win32' ? path.toLowerCase() : path
 function serialize(root, operation) {
   const key = pathKey(root)
@@ -101,6 +103,7 @@ function validateRecords(records) {
     sources.add(sourceId)
     for (const item of [...components, ...tombstones]) {
       if (item.owner !== sourceId || item.key !== JSON.stringify([sourceId, packageId, item.type, item.id]) ||
+        (item.conflict !== null && typeof item.conflict !== 'string') ||
         keys.has(item.key) || names.has(item.shortName) || validateCapabilityName(item.shortName, reserved) !== item.shortName) {
         throw new Error('Invalid managed component ownership')
       }
@@ -114,7 +117,7 @@ function checkGeneration(record, expected) {
   if (!record || record.generation !== expected) throw new Error('Stale plugin generation')
 }
 
-export function createManagedInstallStore({ root, assertWritable, occupied = async () => [], syncIndexDirectory = syncDirRequired }) {
+export function createManagedInstallStore({ root, assertWritable, occupied = async () => [], syncIndexDirectory = syncDir }) {
   if (!isAbsolute(root)) throw new Error('Expected absolute managed plugin directory')
   const configuredRoot = resolve(root)
   const resolveRoot = async () => join(await canonicalParent(dirname(configuredRoot)), basename(configuredRoot))
@@ -157,11 +160,31 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   }
 
   async function cleanSnapshots(root, records) {
-    const referenced = new Set(records.map(record => pathKey(record.snapshot)))
+    const referenced = new Set(records.map(record => record.snapshot.toLowerCase()))
+    const referencedIds = new Set()
+    let allReferencedStatted = true
+    for (const record of records) {
+      try {
+        const stat = await lstat(join(root, record.snapshot))
+        referencedIds.add(`${stat.dev}:${stat.ino}`)
+      } catch {
+        allReferencedStatted = false
+      }
+    }
     const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
-      if (!entry.isDirectory() || !snapshotName.test(entry.name) || referenced.has(pathKey(entry.name))) continue
+      if (entry.isFile() && tempIndexName.test(entry.name)) {
+        try {
+          assertWritable()
+          await rm(join(root, entry.name), { force: true })
+        } catch {
+        }
+        continue
+      }
+      if (!allReferencedStatted || !entry.isDirectory() || !snapshotName.test(entry.name) || referenced.has(entry.name.toLowerCase())) continue
       try {
+        const stat = await lstat(join(root, entry.name))
+        if (referencedIds.has(`${stat.dev}:${stat.ino}`)) continue
         assertWritable()
         await rm(join(root, entry.name), { recursive: true, force: true })
       } catch {
@@ -201,12 +224,31 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     if (samePath && prior !== samePath) throw new Error('Plugin source already registered')
     if (expectedGeneration !== undefined) checkGeneration(prior, expectedGeneration)
     if (prior && samePath && prior.fingerprint === fingerprint) {
+      const repairing = sourceId !== undefined && expectedGeneration !== undefined
+      let verified = false
       try {
         await verify(root, prior, signal)
-        return finishInstall(root, records, prior)
+        verified = true
       } catch (error) {
         signal?.throwIfAborted()
-        if (!sourceId || expectedGeneration === undefined) throw error
+        if (!repairing) throw error
+      }
+      if (verified) {
+        if (repairing) {
+          const components = componentsFor(preview, sourceId, records, await occupied())
+          if (components.some((item, i) => item.conflict !== prior.components[i].conflict)) {
+            prior.components = components
+            // Revoke grants on newly conflicted components and bump generation to
+            // fence in-flight calls; unaffected components with the same verified
+            // fingerprint keep their user-approved grants at the new generation.
+            prior.generation = nextPluginGeneration(prior.generation)
+            const available = new Set(components.filter(item => !item.conflict).map(item => item.key))
+            prior.grants = prior.grants.filter(grant => available.has(grant.component))
+              .map(grant => ({ ...grant, generation: prior.generation }))
+            await commit(root, records, signal)
+          }
+        }
+        return finishInstall(root, records, prior)
       }
     }
     if (prior) {
@@ -218,6 +260,7 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     assertWritable()
     await mkdir(root, { recursive: true, mode: 0o700 })
     if (!(await lstat(root)).isDirectory() || relative(root, await realpath(root))) throw new Error('Unsafe managed plugin directory')
+    await syncDir(dirname(root)).catch(() => {})
     const dir = await mkdtemp(join(root, 'snapshot-'))
     let record
     try {
@@ -229,10 +272,12 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
       const tombstones = prior ? [...prior.tombstones, ...prior.components].filter(item => !live.has(item.key)) : []
       record = {
         sourceId, sourcePath, packageId: staged.name, version: staged.version, fingerprint,
-        generation: (prior?.generation ?? 0) + 1, snapshot: relative(root, dir), components, tombstones, grants: [],
+        generation: nextPluginGeneration(prior?.generation ?? 0), snapshot: relative(root, dir), components, tombstones, grants: [],
       }
       if (prior) records[records.indexOf(prior)] = record
       else records.push(record)
+      // Flush the root directory entry for the new snapshot before index.json references it.
+      await syncDir(root).catch(() => {})
       await commit(root, records, signal)
     } catch (error) {
       await rm(dir, { recursive: true, force: true })
@@ -241,6 +286,8 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     return finishInstall(root, records, record)
   }
 
+  // Callers bind every grant to the next published generation (expectedGeneration + 1)
+  // so stale-generation grants fail closed during validation.
   async function setGrants(root, { sourceId, expectedGeneration, grants }, signal) {
     signal?.throwIfAborted()
     assertWritable()
@@ -248,9 +295,21 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     const records = await list(root)
     const record = records.find(item => item.sourceId === sourceId)
     checkGeneration(record, expectedGeneration)
-    if (grants.length) await verify(root, record, signal)
+    const nextGeneration = nextPluginGeneration(record.generation)
+    if (grants.length) {
+      await verify(root, record, signal)
+      const currentOccupied = new Set((await occupied()).map(entry => entry.id.toLowerCase()))
+      for (const grant of grants) {
+        const component = record.components.find(item => !item.conflict && item.key === grant?.component)
+        if (!component) continue
+        const names = [component.id.toLowerCase(), component.shortName]
+        if (names.some(name => CONNECTOR_IDS.has(name) || currentOccupied.has(name))) {
+          throw Object.assign(new Error('Managed plugin component is conflicted'), { code: 'bot/refused' })
+        }
+      }
+    }
     record.grants = grants
-    record.generation++
+    record.generation = nextGeneration
     await commit(root, records, signal)
     return syncPublished(root, record)
   }
@@ -269,8 +328,10 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
   async function resolveComponent(root, key, signal) {
     for (const record of await list(root)) {
       const component = record.components.find(c => c.key === key)
-      if (!component || component.conflict || CONNECTOR_IDS.has(component.shortName)) continue
-      if ((await occupied()).some(entry => entry.id.toLowerCase() === component.shortName)) return null
+      if (!component || component.conflict) continue
+      const names = new Set([component.id.toLowerCase(), component.shortName])
+      if ([...names].some(name => CONNECTOR_IDS.has(name)) ||
+        (await occupied()).some(entry => names.has(entry.id.toLowerCase()))) return null
       const directory = await verify(root, record, signal)
       return { directory, component, revision: record.fingerprint, generation: record.generation }
     }

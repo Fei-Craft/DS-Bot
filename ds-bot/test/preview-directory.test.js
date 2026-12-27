@@ -78,6 +78,14 @@ test('rejects linked files, directory junctions and non-local inputs', async t =
   }
 })
 
+test('rejects DEL and C1 control characters in filenames during preview', async t => {
+  for (const character of ['\u007f', '\u0085']) {
+    const root = await fixture(t)
+    await writeFile(join(root, 'resource' + character), 'data')
+    await assert.rejects(previewPluginDirectory(root), { code: 'bot/invalid', message: 'Invalid plugin path' })
+  }
+})
+
 test('limits manifest size, attachment size, aggregate bytes and entry count', async t => {
   const root = await fixture(t)
   await truncate(join(root, 'plugin.json'), 1024 ** 2 + 1)

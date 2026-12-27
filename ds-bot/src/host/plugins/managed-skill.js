@@ -43,10 +43,13 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   const active = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
   let hasScripts = false
   let removeProvider
+  let stopEffect
   function dispose() {
     if (lifetime.signal.aborted) return
     lifetime.abort()
     signal?.removeEventListener('abort', dispose)
+    stopEffect?.()
+    stopEffect = null
     removeProvider?.()
   }
   function authorize() {
@@ -55,10 +58,15 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     if (session?.intent !== 'execute' || decidePluginAuthorization({ request, current, grant, session }).decision !== 'continue' ||
       (hasScripts && (restricted || session.readOnly) && scriptExecutionAllowed !== true)) unavailable()
   }
-  function lookup({ cwd: target = cwd, signal } = {}) {
-    return { cwd: target, signal: signal ? AbortSignal.any([active, signal]) : active }
+  function lookup(options) {
+    if (options !== undefined && (options === null || typeof options !== 'object')) {
+      throw new TypeError('Invalid managed skill lookup options')
+    }
+    const opts = options ?? {}
+    return { cwd: opts.cwd ?? cwd, signal: opts.signal ? AbortSignal.any([active, opts.signal]) : active }
   }
   async function resolve({ signal } = lookup()) {
+    signal.throwIfAborted()
     authorize()
     const entry = await store.resolveComponent(request.component, signal)
     signal.throwIfAborted()
@@ -103,13 +111,16 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   async function read(call = lookup()) {
     const { content } = parseSkill(component.id, await load('SKILL.md', call))
     authorize()
+    call.signal.throwIfAborted()
     return { ...summary, content }
   }
   async function readResource(path, options) {
     if (typeof path !== 'string' || /[\\:\p{Cc}]/u.test(path) || /^scripts(?:\/|$)/iu.test(path) ||
       path.split('/').some(part => !part || /[. ]$/u.test(part))) unavailable()
-    const bytes = await load(path, lookup(options))
+    const call = lookup(options)
+    const bytes = await load(path, call)
     authorize()
+    call.signal.throwIfAborted()
     return bytes
   }
   const view = { scope, cwd, signal: active }
@@ -148,8 +159,8 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     if (winner?.provider !== provider) unavailable()
     authorize()
     await checkWorkspace()
-    ctx.effect(() => dispose)
-    return { name, read: options => read(lookup(options)), readResource, dispose }
+    stopEffect = ctx.effect(() => dispose)
+    return { name, read: async options => read(lookup(options)), readResource, dispose }
   } catch (error) {
     dispose()
     throw error

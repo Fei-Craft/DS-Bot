@@ -266,3 +266,83 @@ for (const first of ['registry', 'body', 'resource']) {
     await assert.rejects(handle.readResource('references/guide.md'))
   })
 }
+
+test('handle.read(null) rejects asynchronously, cwd:null falls back, per-call aborts hold before store and before return, and dispose unsubscribes ctx.effect', async t => {
+  const { mount, store, facts } = await setup(t)
+  let resolveCalls = 0
+  let abortController = null
+  let abortAtFactCall = 0
+  let factCalls = 0
+  const handle = await mount({
+    store: {
+      ...store,
+      async resolveComponent(key, signal) {
+        resolveCalls += 1
+        return store.resolveComponent(key, signal)
+      },
+    },
+    facts: () => {
+      factCalls += 1
+      if (abortAtFactCall > 0 && factCalls === abortAtFactCall && abortController) {
+        abortController.abort()
+      }
+      return facts
+    },
+  })
+
+  // handle.read(null) must return a rejected Promise rather than throw synchronously.
+  let syncThrew = false
+  let nullReadPromise
+  try {
+    nullReadPromise = handle.read(null)
+  } catch {
+    syncThrew = true
+  }
+  assert.equal(syncThrew, false)
+  await assert.rejects(nullReadPromise, TypeError)
+  await assert.rejects(handle.readResource('references/guide.md', null), TypeError)
+
+  // cwd: null falls back to mount cwd cleanly and establishes baseline facts() call count.
+  factCalls = 0
+  assert.equal((await handle.read({ cwd: null })).name, handle.name)
+  const readFactCount = factCalls
+  factCalls = 0
+  assert.equal((await handle.readResource('references/guide.md', { cwd: null })).toString(), 'original')
+  const resourceFactCount = factCalls
+
+  // Pre-aborted per-call signal must not invoke store.resolveComponent.
+  const callsBeforeAbort = resolveCalls
+  const preAborted = new AbortController()
+  preAborted.abort()
+  await assert.rejects(handle.read({ signal: preAborted.signal }))
+  await assert.rejects(handle.readResource('references/guide.md', { signal: preAborted.signal }))
+  assert.equal(resolveCalls, callsBeforeAbort)
+
+  // Per-call signal aborted during the final facts() call right before return must still reject.
+  factCalls = 0
+  abortAtFactCall = readFactCount
+  abortController = new AbortController()
+  await assert.rejects(handle.read({ signal: abortController.signal }))
+  factCalls = 0
+  abortAtFactCall = resourceFactCount
+  abortController = new AbortController()
+  await assert.rejects(handle.readResource('references/guide.md', { signal: abortController.signal }))
+
+  // Manual dispose unsubscribes its ctx.effect callback.
+  const { mount: mount2, host: host2 } = await setup(t)
+  let registered = 0
+  let effectUnregistered = 0
+  let scopedCtx
+  await host2.inject({ skills: null }, ctx => { scopedCtx = createScope(ctx, {}).ctx }).await()
+  const baseEffect = scopedCtx.effect.bind(scopedCtx)
+  scopedCtx.effect = fn => {
+    registered += 1
+    const stop = baseEffect(fn)
+    return () => { effectUnregistered += 1; return stop?.() }
+  }
+  const h2 = await mount2({ ctx: scopedCtx })
+  assert.ok(registered >= 1)
+  h2.dispose()
+  assert.equal(effectUnregistered, registered)
+  handle.dispose()
+})
