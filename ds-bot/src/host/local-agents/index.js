@@ -500,8 +500,11 @@ export function install(rt, {
           if (signInCheckFingerprint(currentCheck) !== checkFingerprint) return
           entry.signedIn = result
           entry.signedInAt = now()
-          // A signed-out profile must not leave its previous account's quota cached.
-          if (result === false) quotaProbes.invalidate(route, { dropLastGood: true })
+          // A signed-out profile must not leave its previous account's quota cached,
+          // unless an active project-level official cooldown still owns the route.
+          if (result === false && !projectOfficialCooldownRoutes.has(route)) {
+            quotaProbes.invalidate(route, { dropLastGood: true })
+          }
         })
         .finally(() => {
           if (entry.signInProbe === probe) {
@@ -566,7 +569,9 @@ export function install(rt, {
           entry.signedIn = result
           entry.signedInAt = now()
           entry.signedInCheckFingerprint = checkFingerprint
-          if (result === false) quotaProbes.invalidate(entry.route, { dropLastGood: true })
+          if (result === false && !projectOfficialCooldownRoutes.has(entry.route)) {
+            quotaProbes.invalidate(entry.route, { dropLastGood: true })
+          }
         })
         .finally(() => {
           if (entry.signInProbe === probe) {
