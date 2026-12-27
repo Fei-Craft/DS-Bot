@@ -1882,3 +1882,99 @@ test('bridge set_bundle and set_plugin point at restarting/updating the desktop 
   assert.equal(profilePluginRes.parsed.application, 'failed')
   assert.match(profilePluginRes.parsed.error.diagnostic, /Remove and reinstall it instead\.$/)
 })
+
+test('cachedBaseMeta tracks pluginManager identity when pendingRestartRev matches across instances', async (t) => {
+  const env = startEnv({
+    bundles: [],
+    catalog: [],
+  })
+  t.after(env.stop)
+  await env.rt.load()
+  await env.rt.plugins.reconcileAll()
+
+  const pmA = env.pm
+  const pmB = makeFakePluginManager([])
+  const revByPm = globalThis[Symbol.for('ds-bot.plugins.pendingRestartRevByPm')]
+  const masksByPm = globalThis[Symbol.for('ds-bot.plugins.pendingRestartEntryMasksByPm')]
+  assert.ok(revByPm instanceof WeakMap)
+  assert.ok(masksByPm instanceof WeakMap)
+
+  revByPm.set(pmA, 1)
+  revByPm.set(pmB, 1)
+  masksByPm.set(pmB, new Map([
+    ['pkg-swap', new Map([['entry:swap', { prefixes: [], tools: ['swap_tool'] }]])],
+  ]))
+
+  assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'swap_tool'), false)
+
+  let activePm = pmA
+  const origGet = env.ctx.get.bind(env.ctx)
+  env.ctx.get = key => (key === 'pluginManager' ? activePm : origGet(key))
+
+  assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'swap_tool'), false)
+
+  activePm = pmB
+  assert.equal(
+    env.rt.isPluginToolBlockedForBot('chief', 'swap_tool'),
+    true,
+    'swapping pluginManager with identical pendingRestartRev must invalidate cachedBaseRules',
+  )
+})
+
+test('onPluginsStoreSync invalidates cached denial rules on in-place state.plugins mutations while read-only', async (t) => {
+  const env = startEnv({
+    readOnly: () => ({ reason: 'lock-held' }),
+    state: {
+      version: 1,
+      mainBotIds: ['chief'],
+      bots: {
+        chief: { id: 'chief', name: 'Chief', sessionId: 'sess-chief', createdAt: 1 },
+      },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        knownTools: {},
+        consent: {},
+      },
+    },
+  })
+  t.after(env.stop)
+  await env.rt.load()
+  await env.rt.plugins.reconcileAll()
+  assert.equal(env.rt.onPluginsStoreSync(), undefined)
+
+  const storeRef = env.rt.state.plugins
+  assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'ro_in_place_tool'), false)
+
+  // Mutate state.plugins in place without replacing the object reference while still read-only.
+  storeRef.knownTools['pkg-ro-inactive'] = ['ro_in_place_tool']
+  assert.equal(env.rt.state.plugins, storeRef)
+  assert.equal(env.rt.onPluginsStoreSync(), undefined)
+  assert.equal(
+    env.rt.isPluginToolBlockedForBot('chief', 'ro_in_place_tool'),
+    true,
+    'steady-state read-only onPluginsStoreSync must invalidate denial rules when state.plugins changes in place',
+  )
+
+  // Subsequent no-op read-only sync should keep the cached base rules warm.
+  let offForEntriesCalls = 0
+  const origEntries = Object.entries
+  Object.entries = (obj) => {
+    if (obj === storeRef.offFor) offForEntriesCalls += 1
+    return origEntries(obj)
+  }
+  try {
+    assert.equal(env.rt.onPluginsStoreSync(), undefined)
+    assert.equal(env.rt.isPluginToolBlockedForBot('chief', 'ro_in_place_tool'), true)
+    assert.equal(offForEntriesCalls, 0, 'unchanged read-only sync should not needlessly invalidate cached base rules')
+  } finally {
+    Object.entries = origEntries
+  }
+})
+

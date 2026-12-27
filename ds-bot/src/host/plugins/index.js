@@ -795,6 +795,7 @@ export function install(rt) {
   let suspendingSlots = false
   const slotsSuspended = () => suspendingSlots || rt.hasLoaded?.() === false || pluginStore().slotsSuspended === true
   let lastSyncSignature = null
+  let lastReadOnlyStoreSignature = null
   let lastAppliedMaskSignature = null
   let pendingSyncSignature = null
   let readOnlyAbortEpoch = 0
@@ -3546,6 +3547,7 @@ function oversizedConsentMessage(hashError) {
               }
             }
             if (syncSignature) syncSignatureAfterStoreWrite(curStore)
+            else invalidatePluginDeniedRules()
             return () => {
               if (hadSlot) curStore.slots[slot] = prevSlot
               else delete curStore.slots[slot]
@@ -3564,6 +3566,7 @@ function oversizedConsentMessage(hashError) {
                 else delete curStore.trustedOfficialBundles[rp]
               }
               if (hadLegacyActive && rt.state?.browser) rt.state.browser.active = prevLegacyActive
+              invalidatePluginDeniedRules()
             }
           }
           let healedSaved = true
@@ -5335,7 +5338,16 @@ function oversizedConsentMessage(hashError) {
   function onPluginsStoreSync() {
     if (stopped) return undefined
     const ro = isReadOnly()
-    const sig = ro ? 'readonly' : fingerprint(pluginStore())
+    const storeSig = fingerprint(pluginStore())
+    const sig = ro ? 'readonly' : storeSig
+    if (ro) {
+      if (storeSig !== lastReadOnlyStoreSignature) {
+        lastReadOnlyStoreSignature = storeSig
+        invalidatePluginDeniedRules()
+      }
+    } else {
+      lastReadOnlyStoreSignature = null
+    }
     if (pendingSyncSignature === null && sig === lastSyncSignature) return undefined
     if (sig === pendingSyncSignature && pendingAbortEpoch === readOnlyAbortEpoch) return undefined
     invalidatePluginDeniedRules()
@@ -5356,11 +5368,13 @@ function oversizedConsentMessage(hashError) {
     const store = pluginStore()
     const catalogSnapshot = peekCatalog()
     const teamToolsLength = Array.isArray(rt.teamTools) ? rt.teamTools.length : 0
-    const pendingRestartRev = getPendingRestartRevision()
+    const pm = pluginManager()
+    const pendingRestartRev = getPendingRestartRevision(pm)
     if (
       cachedBaseRules
       && cachedBaseMeta
       && cachedBaseMeta.revision === ruleRevision
+      && cachedBaseMeta.pm === pm
       && cachedBaseMeta.pendingRestartRev === pendingRestartRev
       && cachedBaseMeta.catalogSnapshot === catalogSnapshot
       && cachedBaseMeta.store === store
@@ -5609,7 +5623,7 @@ function oversizedConsentMessage(hashError) {
       }
     }
 
-    cachedBaseMeta = { revision: ruleRevision, pendingRestartRev, catalogSnapshot, store, teamToolsLength }
+    cachedBaseMeta = { revision: ruleRevision, pm, pendingRestartRev, catalogSnapshot, store, teamToolsLength }
     cachedBaseRules = {
       store,
       basePrefixes,
