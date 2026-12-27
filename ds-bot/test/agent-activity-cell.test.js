@@ -445,3 +445,40 @@ test('multi-step turn skips signature-only and [PASS] steps when picking summary
   assert.equal(rowOf(replyCell).length, 1)
   assert.equal(headOf(replyCell).length, 1)
 })
+
+test('carrier with both signature-only reasoning and filtered text renders summary and head on one seat only', () => {
+  for (const filteredText of ['[PASS]', '<｜DSML｜invoke name="read_file"></｜DSML｜invoke>']) {
+    const step = thinkStep({
+      step: 1,
+      blocks: [
+        { kind: 'reasoning', text: '<signature>opaque-token</signature>' },
+        { kind: 'text', text: filteredText },
+      ],
+    })
+    const base = {
+      useTurnSteps: () => [step],
+      useTurnTools: () => [{ root: tool('c1', 'read_file') }],
+    }
+    const reasoningCell = AssistantCell(propsFor(step, { layout: 'flat', thinking: true }, { ...base, groupPart: 'reasoning' }))
+    const responseCell = AssistantCell(propsFor(step, { layout: 'flat', thinking: true }, { ...base, groupPart: 'response' }))
+    assert.equal(rowOf(reasoningCell).length, 0, filteredText)
+    assert.equal(headOf(reasoningCell).length, 0, filteredText)
+    assert.equal(rowOf(responseCell).length, 1, filteredText)
+    assert.equal(headOf(responseCell).length, 1, filteredText)
+  }
+
+  const sigOnly = thinkStep({
+    step: 1,
+    blocks: [{ kind: 'reasoning', text: '<signature>opaque-token</signature>' }],
+  })
+  const sigBase = {
+    useTurnSteps: () => [sigOnly],
+    useTurnTools: () => [{ root: tool('c1', 'read_file') }],
+  }
+  const sigReasoning = AssistantCell(propsFor(sigOnly, { layout: 'flat', thinking: true }, { ...sigBase, groupPart: 'reasoning' }))
+  const sigResponse = AssistantCell(propsFor(sigOnly, { layout: 'flat', thinking: true }, { ...sigBase, groupPart: 'response' }))
+  assert.equal(rowOf(sigReasoning).length, 1)
+  assert.equal(headOf(sigReasoning).length, 1)
+  assert.equal(rowOf(sigResponse).length, 0)
+  assert.equal(headOf(sigResponse).length, 0)
+})

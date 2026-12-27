@@ -40,16 +40,26 @@ export function summaryCarrierStep(steps, current) {
   return members.find(step => hasReasoningPart(step) || hasReplyPart(step)) ?? members[0] ?? current
 }
 
-// Whether this cell is the summary's single seat. A carrier with visible reasoning
-// draws on its `reasoning` seat; a carrier without visible reasoning draws on its
-// `response` seat (or on `reasoning` only if it has no visible reply at all, so a
-// lone `<signature>`-only step still renders).
+// Whether this cell is the summary's single seat. Always picks one seat
+// (`'reasoning'` or `'response'`) so a carrier whose reasoning and text are
+// both filtered (e.g. `<signature>` + `[PASS]`) never renders twice across seats.
+const hasRawReasoningPart = step => (step?.blocks ?? []).some(block =>
+  block?.kind === 'reasoning' && String(block.text ?? '').trim() !== '')
+const hasRawReplyPart = step => (step?.blocks ?? []).some(block => {
+  if (block === undefined || block.kind === 'reasoning' || block.kind === 'tool-call') return false
+  return block.kind === 'text' ? String(block.text ?? '').trim() !== '' : true
+})
+function summarySeat(carrier) {
+  if (hasReasoningPart(carrier)) return 'reasoning'
+  if (hasReplyPart(carrier)) return 'response'
+  if (hasRawReplyPart(carrier)) return 'response'
+  return hasRawReasoningPart(carrier) ? 'reasoning' : 'response'
+}
 export function summaryShowsOn(steps, current, groupPart) {
   const carrier = summaryCarrierStep(steps, current)
   if (carrier === undefined || carrier.step !== current.step) return false
   if (groupPart === undefined) return true
-  if (hasReasoningPart(carrier)) return groupPart === 'reasoning'
-  return groupPart === 'response' || !hasReplyPart(carrier)
+  return groupPart === summarySeat(carrier)
 }
 
 // Flatten one Turn's native tool rows (`{ root }` from the chat snapshot's

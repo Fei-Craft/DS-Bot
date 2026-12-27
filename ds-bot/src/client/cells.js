@@ -28,6 +28,7 @@ import { turnReasoning, turnActivities, thinkingStep, opensReply, stepLiveActivi
 import { buildToolSummary, cliActivityCategory, toolSummaryTitle, TOOL_PHRASES } from './tool-summary.js'
 import { presentedFiles } from '../shared/presented-files.js'
 import { metaToolTextName } from '../shared/meta-tools.js'
+import { callOf, sameIdKey } from './repeated-calls.js'
 import { FOLD_AT, FOLD_HUGE, stripLongNote, useFold } from './fold.js'
 import { useSessionMentions } from './session-mentions.js'
 import { ReplyGuide } from './reading.js'
@@ -2425,11 +2426,10 @@ function renderCall(call, { sessionId, turn, roster, actions, useRoster, useUi, 
   }
 }
 
-export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions }) {
+export function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, useChatNodeOf, actions }) {
   const roster = useRosterPick(useRoster, TOOL_ROSTER_FIELDS)
   const heldCards = useHeldCards?.(state => state[sessionId])
-  const root = node?.data?.root
-  const safeRoot = root && typeof root === 'object' ? root : null
+  const safeRoot = useChatNodeOf?.(sameIdKey(node?.data?.root?.callId), sameId => callOf(node, sameId)) ?? callOf(node)
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn
   const hidden = isHiddenTurn(roster, sessionId, turn)
   const findBot = nameOrId => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots)
