@@ -509,13 +509,17 @@ test('waits until cancelled', async () => {
 test('ds-bot/package.json and app/package.json wire npm test through scripts/run-node-tests.mjs with exact preloads and globs', () => {
   const dsBotPkg = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'package.json'), 'utf8'))
   const appPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'app', 'package.json'), 'utf8'))
+  const appRunner = readFileSync(join(REPO_ROOT, 'app', 'scripts', 'run-tests.mjs'), 'utf8')
 
   assert.equal(
     dsBotPkg.scripts.test,
     'node ../scripts/run-node-tests.mjs --import ./test/harness-resolve.mjs --test --test-timeout=120000 --test-force-exit "test/*.test.js"',
   )
-  assert.equal(
-    appPkg.scripts.test,
-    'node ../scripts/run-node-tests.mjs --import ./test/reset-env.mjs --test --test-timeout=120000 --test-force-exit "test/*.test.mjs"',
-  )
+  assert.equal(appPkg.scripts.test, 'node scripts/run-tests.mjs')
+  assert.equal(appPkg.scripts['test:browser'], 'node scripts/run-tests.mjs --browser-only')
+  assert.match(appRunner, /from ['"]\.\.\/\.\.\/scripts\/run-node-tests\.mjs['"]/u)
+  assert.match(appRunner, /--import.*reset-env\.mjs/u)
+  assert.match(appRunner, /--test-timeout=120000/u)
+  assert.match(appRunner, /--test-force-exit/u)
+  assert.match(appRunner, /--test-concurrency=1/u)
 })
