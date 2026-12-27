@@ -341,6 +341,8 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
       const { x, y } = pointFor(pt)
       await page.mouse.move(x, y)
       await page.mouse.down()
+      // Wait past start.css --spring-tap-ms (290ms) so any regressed :active scale transition settles before mouseup.
+      await page.waitForTimeout(320)
       const activeScale = await page.evaluate(targetId => getComputedStyle(document.getElementById(targetId)).scale, id)
       await page.mouse.up()
       const clicked = await page.evaluate(() => window.__edgeClicked)
