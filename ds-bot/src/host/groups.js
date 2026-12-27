@@ -12550,6 +12550,8 @@ export function install(rt) {
           rememberStoppedRelay(post.exchangeId)
           rememberStoppedRelay(post.reportId)
           stoppedDequeuedPosts.add(post)
+          // Partial Stop skips stopRoomReports, but a withdrawn invite still owns its queued report.
+          if (post.reportId !== undefined) dropRoomReport(post.reportId, { queuedOnly: true })
           if (post.exchangeId !== undefined) clearPendingChildRelay(post.parentWorkId ?? post.parentBatchKey, post.exchangeId)
         }
       }

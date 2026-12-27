@@ -6687,7 +6687,7 @@ for (const mode of ['admitted', 'duplicate', 'collision']) test(`#3612 R5: a war
   }
 })
 
-for (const stop of ['room', 'round', 'others', 'warm']) test(`#3612 R5: stop during the external invite write releases the caller (${stop})`, async t => {
+for (const [stop, queued] of [['room'], ['round'], ['others'], ['warm'], ['others', true], ['warm', true]]) test(`#3612 ${queued ? 'R6' : 'R5'}: stop during the external invite write releases the caller (${stop})`, async t => {
   const { host, caller, relay, origin } = await queueCrossGroupChild(t)
   host.agentOf('r1').inbox.nextTurn.length = 0
   host.finish('gb2', '[PASS]')
@@ -6716,7 +6716,8 @@ for (const stop of ['room', 'round', 'others', 'warm']) test(`#3612 R5: stop dur
     const joining = relayOpening(host, 'pending-write')
     await settle(() => waiting)
     rt.ledger.written = written
-    rt.coordDb.settleWork({ workId: `room-report:${relay.source.reportId}`, outcome: 'stopped', summary: 'Stopped' })
+    // Partial Stop must release a real queued report as well as the relay itself.
+    if (!queued) rt.coordDb.settleWork({ workId: `room-report:${relay.source.reportId}`, outcome: 'stopped', summary: 'Stopped' })
     assert.equal(rt.hasPendingRoomChildWork(caller.workId), true)
     if (stop === 'room') {
       const stopping = host.call('stop-room-work', { roomId: 'r1' })
@@ -6745,6 +6746,7 @@ for (const stop of ['room', 'round', 'others', 'warm']) test(`#3612 R5: stop dur
     }
     await joining
     await Promise.all(rt.roomRounds('r1'))
+    if (queued) assert.equal(rt.coordDb.getWork(`room-report:${relay.source.reportId}`).status, 'stopped')
     assert.equal(rt.hasPendingRoomChildWork(caller.workId), false, 'aborted opening released its relay')
     assert.equal(host.agentOf('gc').calls.length, 0)
     await settle(() => rt.coordDb.getWork(caller.workId)?.status === 'stopped')
