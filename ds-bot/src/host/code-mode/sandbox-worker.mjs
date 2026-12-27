@@ -17,6 +17,7 @@ import {
   omitImageData,
 } from './protocol.js'
 import { readMemoryAfterGrowth } from './quickjs-memory.js'
+import { GUEST_WEB_API_NAMES, GUEST_WEB_APIS_SOURCE } from './guest-web-apis.js'
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/=\s]+$/
 const DATA_IMAGE_URI_PATTERN = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/
@@ -27,7 +28,8 @@ const DEFAULT_DRY_RUN_HEAP_BYTES = 32 * 1024 * 1024
 const DEFAULT_DRY_RUN_MAX_CALLS = 128
 const MEM_USED_RE = /^memory used\s+\d+\s+(\d+)/m
 const MEM_CHECK_INTERVAL_MS = 10
-const MAX_VALUE_BYTES = MAX_HEADER_BYTES + MAX_SLOTS_BYTES
+const MAX_VALUE_BYTES = Math.min(MAX_HEADER_BYTES, MAX_SLOTS_BYTES)
+const MAX_TRUNCATED_RETURN_PREVIEW_BYTES = 256 * 1024
 // Reading an error after the script failed: enough for any real error, and an end for one
 // whose getters never return or keep allocating.
 const ERROR_READ_MS = 1000
@@ -65,6 +67,24 @@ function writeEncodedParts(parts) {
   for (let i = 0; i < parts.length; i++) {
     process.stdout.write(parts[i])
   }
+}
+
+function frameFitsLimits(header, buffers = []) {
+  const slotsBytes = measureSlotBuffersBytes(buffers)
+  if (slotsBytes > MAX_SLOTS_BYTES) return { fits: false, headerBytes: 0, slotsBytes }
+  const headerBytes = Buffer.byteLength(JSON.stringify(header), 'utf8')
+  return { fits: headerBytes > 0 && headerBytes <= MAX_HEADER_BYTES, headerBytes, slotsBytes }
+}
+
+function truncateUtf8ForFrame(str, maxBytes, suffix) {
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8')
+  if (maxBytes <= suffixBytes) return suffix.slice(0, Math.max(0, maxBytes))
+  const buf = Buffer.from(str, 'utf8')
+  const keep = maxBytes - suffixBytes
+  if (buf.length <= keep) return str
+  let end = keep
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1
+  return buf.subarray(0, end).toString('utf8') + suffix
 }
 
 function writeFrame(header, buffers = []) {
@@ -193,6 +213,8 @@ function formatConsoleValue(item) {
     return String(item)
   }
 }
+
+const SAFE_TRACK_FN_NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 
 // searchTools() over ALL_TOOLS, for scripts and for their dry run: the dry run checks the
 // arguments of whichever tool a script picks from the matches, so both must rank alike.
@@ -429,6 +451,97 @@ const DESCRIBE_TOOL_SOURCE = `  const toolDocsExact = Object.create(null)
   }
 `
 
+const LAZY_WEB_APIS_HELPER_SOURCE = `
+  function installLazyWebApis(dryHooks) {
+    const _defineProp = Object.defineProperty
+    const _getOwnPropDesc = Object.getOwnPropertyDescriptor
+    const _TypedArrays = {
+      __proto__: null,
+      Int8Array,
+      Uint8Array,
+      Uint8ClampedArray,
+      Int16Array,
+      Uint16Array,
+      Int32Array,
+      Uint32Array,
+      Float32Array,
+      Float64Array,
+    }
+    if (typeof Float16Array === 'function') _TypedArrays.Float16Array = Float16Array
+    if (typeof BigInt64Array === 'function') _TypedArrays.BigInt64Array = BigInt64Array
+    if (typeof BigUint64Array === 'function') _TypedArrays.BigUint64Array = BigUint64Array
+    const intrinsics = {
+      __proto__: null,
+      skipDefine: true,
+      ObjectKeys: Object.keys,
+      ObjectGetPrototypeOf: Object.getPrototypeOf,
+      ObjectGetOwnPropertyDescriptor: _getOwnPropDesc,
+      ObjectCreate: Object.create,
+      ObjectDefineProperty: _defineProp,
+      ArrayIsArray: Array.isArray,
+      ArrayBufferIsView: ArrayBuffer.isView,
+      StringFromCharCode: String.fromCharCode,
+      StringFromCodePoint: String.fromCodePoint,
+      Map,
+      Set,
+      WeakMap,
+      Uint8Array,
+      DatePrototype: Date.prototype,
+      BigIntValueOf: typeof BigInt === 'function' ? BigInt.prototype.valueOf : null,
+      SymbolValueOf: Symbol.prototype.valueOf,
+      SymbolIterator: Symbol.iterator,
+      SymbolToStringTag: Symbol.toStringTag,
+      TypedArrays: _TypedArrays,
+    }
+    const webApiNames = ${JSON.stringify(GUEST_WEB_API_NAMES)}
+    const lazyGetters = { __proto__: null }
+    let loadedWebApis = null
+    function ensureWebApis() {
+      if (loadedWebApis !== null) return loadedWebApis
+      const installer = bridge.loadWebApis()
+      const globalsMap = installer(dryHooks, intrinsics)
+      loadedWebApis = globalsMap
+      for (let i = 0; i < webApiNames.length; i++) {
+        const key = webApiNames[i]
+        const current = _getOwnPropDesc(globalThis, key)
+        if (current && current.get === lazyGetters[key]) {
+          _defineProp(globalThis, key, {
+            __proto__: null,
+            value: globalsMap[key],
+            writable: true,
+            enumerable: false,
+            configurable: true,
+          })
+        }
+      }
+      return loadedWebApis
+    }
+    for (let i = 0; i < webApiNames.length; i++) {
+      const key = webApiNames[i]
+      const getter = function () {
+        const globalsMap = ensureWebApis()
+        return globalsMap[key]
+      }
+      lazyGetters[key] = getter
+      _defineProp(globalThis, key, {
+        __proto__: null,
+        get: getter,
+        set(val) {
+          _defineProp(globalThis, key, {
+            __proto__: null,
+            value: val,
+            writable: true,
+            enumerable: false,
+            configurable: true,
+          })
+        },
+        enumerable: false,
+        configurable: true,
+      })
+    }
+  }
+`
+
 const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   'use strict'
 
@@ -437,6 +550,261 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
   }
 
   const executeResults = new WeakSet()
+
+  const fnCall = Function.prototype.call
+  const reflectApply = Reflect.apply
+  const mapSet = fnCall.bind(Map.prototype.set)
+  const mapHas = fnCall.bind(Map.prototype.has)
+  const mapDelete = fnCall.bind(Map.prototype.delete)
+  const mapForEach = fnCall.bind(Map.prototype.forEach)
+  const getMapSize = fnCall.bind(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get)
+  const wmGet = fnCall.bind(WeakMap.prototype.get)
+  const wmSet = fnCall.bind(WeakMap.prototype.set)
+  const wmHas = fnCall.bind(WeakMap.prototype.has)
+  const wmDelete = fnCall.bind(WeakMap.prototype.delete)
+  const wsHas = fnCall.bind(WeakSet.prototype.has)
+  const wsAdd = fnCall.bind(WeakSet.prototype.add)
+  const strSlice = fnCall.bind(String.prototype.slice)
+  const getOwnPropDesc = Object.getOwnPropertyDescriptor
+  const defineProp = Object.defineProperty
+  const setProtoOf = Object.setPrototypeOf
+  const origString = String
+  const OrigPromise = Promise
+  const callPromiseThen = fnCall.bind(OrigPromise.prototype.then)
+  const callPromiseResolve = fnCall.bind(OrigPromise.resolve)
+  const callPromiseReject = fnCall.bind(OrigPromise.reject)
+  const callPromiseAll = fnCall.bind(OrigPromise.all)
+  const callPromiseRace = fnCall.bind(OrigPromise.race)
+  const callPromiseAny = fnCall.bind(OrigPromise.any)
+  const callPromiseAllSettled = fnCall.bind(OrigPromise.allSettled)
+  const callPromiseWithResolvers = typeof OrigPromise.withResolvers === 'function'
+    ? fnCall.bind(OrigPromise.withResolvers)
+    : null
+
+  // Track all guest Promises (tool calls, new Promise, .then chains, combinators, and
+  // instrumented async functions) so rejections handled via .catch() or try { await } catch {}
+  // never trigger false lateErrors after script return, while unhandled rejections (including
+  // adoption through Promise.resolve().then() / new Promise()) still surface accurately.
+  const MAX_LATE_ERRORS = 64
+  const MAX_LATE_ERROR_CHARS = 4096
+  const trackedPromises = new WeakMap()
+  const wrappedAsyncFns = new WeakSet()
+  const unhandledLateRejections = new Map()
+  let droppedLateRejections = 0
+  let scriptReturned = false
+  let internalObserverDepth = 0
+  const reflectConstruct = Reflect.construct
+  const speciesSymbol = Symbol.species
+
+  function clipLateReason(str) {
+    return str.length > MAX_LATE_ERROR_CHARS ? strSlice(str, 0, MAX_LATE_ERROR_CHARS) + '…' : str
+  }
+
+  function formatLateReason(reason) {
+    try {
+      if (typeof reason === 'string') return reason.length > 0 ? clipLateReason(reason) : 'Tool call failed'
+      if (reason !== null && typeof reason === 'object') {
+        const desc = getOwnPropDesc(reason, 'message')
+        if (desc && typeof desc.value === 'string' && desc.value.length > 0) return clipLateReason(desc.value)
+        const msg = reason.message
+        if (typeof msg === 'string' && msg.length > 0) return clipLateReason(msg)
+      }
+      if (reason === undefined) return 'Tool call failed'
+      const text = origString(reason)
+      return text.length > 0 ? clipLateReason(text) : 'Tool call failed'
+    } catch {
+      return 'Tool call failed'
+    }
+  }
+
+  function trackPromise(p) {
+    if (p === null || (typeof p !== 'object' && typeof p !== 'function')) return p
+    if (wmHas(trackedPromises, p)) return p
+    const node = { hasHandler: false, dropped: false }
+    wmSet(trackedPromises, p, node)
+    internalObserverDepth++
+    try {
+      callPromiseThen(p, undefined, function observeLateRejection(reason) {
+        if (!node.hasHandler && scriptReturned) {
+          if (mapHas(unhandledLateRejections, p) || getMapSize(unhandledLateRejections) < MAX_LATE_ERRORS) {
+            mapSet(unhandledLateRejections, p, formatLateReason(reason))
+          } else if (!node.dropped) {
+            node.dropped = true
+            droppedLateRejections += 1
+          }
+        }
+      })
+    } catch {
+      // Custom [Symbol.species] may return a non-native-Promise object from .then().
+      wmDelete(trackedPromises, p)
+    } finally {
+      internalObserverDepth--
+    }
+    return p
+  }
+
+  function trackAsyncFn(fn, methodArgs) {
+    if (arguments.length >= 2) {
+      return trackPromise(reflectApply(fn, undefined, methodArgs))
+    }
+    if (typeof fn !== 'function' || wsHas(wrappedAsyncFns, fn)) return fn
+    const wrapped = {
+      f() {
+        return trackPromise(reflectApply(fn, this, arguments))
+      },
+    }.f
+    try {
+      defineProp(wrapped, 'name', { value: fn.name, configurable: true })
+      defineProp(wrapped, 'length', { value: fn.length, configurable: true })
+    } catch {}
+    wsAdd(wrappedAsyncFns, wrapped)
+    return wrapped
+  }
+
+  function WrappedPromise(executor) {
+    if (!new.target) {
+      throw new TypeError("Constructor Promise requires 'new'")
+    }
+    const p = reflectConstruct(OrigPromise, [executor], new.target)
+    return internalObserverDepth > 0 ? p : trackPromise(p)
+  }
+  setProtoOf(WrappedPromise, OrigPromise)
+  defineProp(WrappedPromise, 'name', { value: 'Promise', configurable: true })
+  defineProp(WrappedPromise, 'length', { value: 1, configurable: true })
+  defineProp(WrappedPromise, 'prototype', {
+    value: OrigPromise.prototype,
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  })
+  defineProp(WrappedPromise, speciesSymbol, {
+    get() {
+      return internalObserverDepth > 0 ? OrigPromise : this
+    },
+    enumerable: false,
+    configurable: true,
+  })
+  // Setting constructor to WrappedPromise ensures 'await p' inside async functions invokes
+  // Promise.prototype.then (marking the awaited promise handled while the enclosing async
+  // function's tracked promise owns the final outcome), while Promise.resolve(p) === p holds.
+  // Trade-off (QuickJS-ng WASM does not export JS_SetHostPromiseRejectionTracker): each
+  // 'await' takes the foreign-constructor resolution tick and dynamic eval()/new Function()
+  // async wrappers bypass host-side AST instrumentation.
+  defineProp(OrigPromise.prototype, 'constructor', {
+    value: WrappedPromise,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  })
+
+  defineProp(OrigPromise.prototype, 'then', {
+    value: function then(onFulfilled, onRejected) {
+      const child = callPromiseThen(this, onFulfilled, onRejected)
+      if (this !== null && (typeof this === 'object' || typeof this === 'function')) {
+        const node = wmGet(trackedPromises, this)
+        if (node) {
+          node.hasHandler = true
+          if (node.dropped) {
+            node.dropped = false
+            if (droppedLateRejections > 0) droppedLateRejections -= 1
+          }
+          mapDelete(unhandledLateRejections, this)
+        }
+      }
+      return trackPromise(child)
+    },
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  })
+
+  function wrapStaticPromiseMethod(callOrigFn, name) {
+    const wrapped = function promiseStatic(arg) {
+      return trackPromise(callOrigFn(this, arg))
+    }
+    defineProp(wrapped, 'name', { value: name, configurable: true })
+    defineProp(wrapped, 'length', { value: 1, configurable: true })
+    return wrapped
+  }
+
+  defineProp(WrappedPromise, 'resolve', {
+    value: wrapStaticPromiseMethod(callPromiseResolve, 'resolve'),
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  })
+  defineProp(WrappedPromise, 'reject', {
+    value: wrapStaticPromiseMethod(callPromiseReject, 'reject'),
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  })
+  defineProp(WrappedPromise, 'all', {
+    value: wrapStaticPromiseMethod(callPromiseAll, 'all'),
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  })
+  defineProp(WrappedPromise, 'race', {
+    value: wrapStaticPromiseMethod(callPromiseRace, 'race'),
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  })
+  defineProp(WrappedPromise, 'any', {
+    value: wrapStaticPromiseMethod(callPromiseAny, 'any'),
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  })
+  defineProp(WrappedPromise, 'allSettled', {
+    value: wrapStaticPromiseMethod(callPromiseAllSettled, 'allSettled'),
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  })
+  if (callPromiseWithResolvers) {
+    const wrappedWithResolvers = function withResolvers() {
+      const out = callPromiseWithResolvers(this)
+      if (out && out.promise) trackPromise(out.promise)
+      return out
+    }
+    defineProp(wrappedWithResolvers, 'name', { value: 'withResolvers', configurable: true })
+    defineProp(WrappedPromise, 'withResolvers', {
+      value: wrappedWithResolvers,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    })
+  }
+  defineProp(globalThis, 'Promise', {
+    value: WrappedPromise,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  })
+
+  // Track Promises returned by async generators (.next/.return/.throw) so unawaited
+  // generator steps surface lateErrors even though 'await' inside them handles inner Promises.
+  const asyncGenProto = Object.getPrototypeOf((async function* () {}).prototype)
+  if (asyncGenProto) {
+    for (const methodName of ['next', 'return', 'throw']) {
+      const origMethod = asyncGenProto[methodName]
+      if (typeof origMethod === 'function') {
+        const wrappedMethod = function () {
+          return trackPromise(reflectApply(origMethod, this, arguments))
+        }
+        defineProp(wrappedMethod, 'name', { value: methodName, configurable: true })
+        defineProp(wrappedMethod, 'length', { value: origMethod.length, configurable: true })
+        defineProp(asyncGenProto, methodName, {
+          value: wrappedMethod,
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        })
+      }
+    }
+  }
 
   function throwBridgeError(res) {
     if (res && typeof res === 'object' && res.__dsbErr === true) {
@@ -486,7 +854,7 @@ const BOOTSTRAP_SOURCE = `(function bootstrapSandbox(bridge, config) {
     const label = 'tools.' + path.join('.')
     const fn = function toolCall(input) {
       const stack = new Error().stack || ''
-      return throwBridgeError(bridge.callTool(toolName, path, label, input, stack))
+      return trackPromise(throwBridgeError(bridge.callTool(toolName, path, label, input, stack)))
     }
     return Object.freeze(fn)
   }
@@ -702,11 +1070,7 @@ ${DESCRIBE_TOOL_SOURCE}
   const storeMap = new Map()
   const initialStoreKeys = new Set()
   const storeOpsByKey = new Map()
-  // The writes are read once the script is over and its limits no longer apply. These are the
-  // built-ins from before the script ran: it can replace the ones on Map.prototype.
-  const mapSet = Function.prototype.call.bind(Map.prototype.set)
-  const mapDelete = Function.prototype.call.bind(Map.prototype.delete)
-  const mapForEach = Function.prototype.call.bind(Map.prototype.forEach)
+  // The writes are read once the script is over and its limits no longer apply.
   const isArray = Array.isArray
 
   if (config.storeSnapshot && typeof config.storeSnapshot === 'object') {
@@ -824,6 +1188,9 @@ ${DESCRIBE_TOOL_SOURCE}
     })
   }
 
+  ${LAZY_WEB_APIS_HELPER_SOURCE}
+  installLazyWebApis(null)
+
   return {
     registerExecuteResult(obj) {
       if (obj !== null && typeof obj === 'object') executeResults.add(obj)
@@ -838,6 +1205,20 @@ ${DESCRIBE_TOOL_SOURCE}
       return false
     },
     keysOf: Object.keys,
+    markReturned() {
+      scriptReturned = true
+    },
+    trackAsyncFn,
+    getLateErrors() {
+      const fields = { __proto__: null }
+      let length = 0
+      mapForEach(unhandledLateRejections, (msg) => {
+        if (length < MAX_LATE_ERRORS) fields[length++] = msg
+      })
+      fields.length = length
+      fields.dropped = droppedLateRejections
+      return fields
+    },
     // Four fields per write, one after the other, on an object without a prototype: reading them
     // reaches no getter and no toJSON() of the script.
     getStoreOps() {
@@ -877,11 +1258,68 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     : String(config.taintSentinel || '')
   const TAINT_SENTINEL_LOWER = TAINT_SENTINEL.toLowerCase()
   const taintedProxies = new WeakSet()
+  const origObjectKeys = Object.keys
+  const origObjectValues = Object.values
+  const origObjectEntries = Object.entries
+  const origJsonParse = JSON.parse
+  const origRegExpExec = RegExp.prototype.exec
+  const origStrSplit = String.prototype.split
+  const origStrMatch = String.prototype.match
+  const origStrMatchAll = String.prototype.matchAll
+  const origStrToLowerCase = String.prototype.toLowerCase
+  const origStrIncludes = String.prototype.includes
+  const INDEX_RE = /^(?:0|[1-9]\\d*)$/
+  const TAINTED_STRING_METHODS = new Set([
+    'slice',
+    'trim',
+    'trimStart',
+    'trimEnd',
+    'trimLeft',
+    'trimRight',
+    'toLowerCase',
+    'toUpperCase',
+    'toLocaleLowerCase',
+    'toLocaleUpperCase',
+    'replace',
+    'replaceAll',
+    'join',
+    'substring',
+    'substr',
+    'padStart',
+    'padEnd',
+    'repeat',
+    'concat',
+    'normalize',
+    'charAt',
+    'at',
+  ])
+  const TAINTED_SPLIT_MATCH_METHODS = new Set([
+    'split',
+    'match',
+    'exec',
+    'matchAll',
+  ])
+  const TAINTED_ARRAY_SUB_METHODS = new Set([
+    'slice',
+    'splice',
+    'concat',
+    'flat',
+    'reverse',
+    'toReversed',
+    'sort',
+    'toSorted',
+    'with',
+  ])
+  const MAX_TAINTED_ITER = 8
+  const MAX_TOTAL_TAINTED_ITER_STEPS = 64
+  let hasDynamicSource = false
+  let totalBridgeCalls = 0
+  let totalTaintedIterSteps = 0
 
   function isTaintedString(str) {
     return typeof str === 'string' && TAINT_SENTINEL.length > 0 && (
-      str.includes(TAINT_SENTINEL) ||
-      str.toLowerCase().includes(TAINT_SENTINEL_LOWER)
+      origStrIncludes.call(str, TAINT_SENTINEL) ||
+      origStrIncludes.call(origStrToLowerCase.call(str), TAINT_SENTINEL_LOWER)
     )
   }
 
@@ -898,6 +1336,172 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     return false
   }
 
+  function createTaintedIterator(firstItem, hasFirst) {
+    const callsAtStart = totalBridgeCalls
+    let idx = 0
+    return {
+      next() {
+        if (idx >= MAX_TAINTED_ITER) return { value: undefined, done: true }
+        if (idx >= 1 && (totalBridgeCalls > callsAtStart || totalTaintedIterSteps >= MAX_TOTAL_TAINTED_ITER_STEPS)) {
+          return { value: undefined, done: true }
+        }
+        totalTaintedIterSteps += 1
+        const value = idx === 0 && hasFirst ? firstItem : makeTainted()
+        idx += 1
+        return { value, done: false }
+      },
+      [Symbol.iterator]() { return this },
+    }
+  }
+
+  function makeTaintedArray(seed, markWholeTainted = true) {
+    const target = Array.isArray(seed) && seed.length > 0 ? seed.slice() : [makeTainted()]
+    const proxy = new Proxy(target, {
+      get(t, prop, receiver) {
+        if (prop === 'then') return undefined
+        if (prop === 'toJSON') {
+          return markWholeTainted ? function taintedToJSON() { return TAINT_SENTINEL } : undefined
+        }
+        if (prop === Symbol.toPrimitive) {
+          return function toPrimitive(hint) {
+            return hint === 'number' ? NaN : TAINT_SENTINEL
+          }
+        }
+        if (prop === 'toString' || prop === 'valueOf') {
+          return function toTaintedString() { return TAINT_SENTINEL }
+        }
+        if (prop === Symbol.iterator || prop === 'values') {
+          return function taintedArrayIterator() {
+            return createTaintedIterator(t[0], true)
+          }
+        }
+        if (prop === 'entries') {
+          return function taintedArrayEntries() {
+            return createTaintedIterator([0, t[0]], true)
+          }
+        }
+        if (prop === 'length') return t.length
+        if (typeof prop === 'string' && INDEX_RE.test(prop)) {
+          const n = Number(prop)
+          return n < t.length ? t[n] : makeTainted()
+        }
+        if (prop === 'at') {
+          return function taintedAt(index) {
+            return index === 0 || index === -t.length ? t[0] : makeTainted()
+          }
+        }
+        if (prop === 'map' || prop === 'flatMap') {
+          return function taintedMap(cb) {
+            if (typeof cb !== 'function') return makeTaintedArray()
+            try {
+              const out = cb(t[0], 0, proxy)
+              if (prop === 'flatMap' && Array.isArray(out)) {
+                if (out.length === 0) return makeTaintedArray()
+                return makeTaintedArray(out, out.every(isTaintedValue))
+              }
+              return makeTaintedArray([out], isTaintedValue(out))
+            } catch {
+              return makeTaintedArray()
+            }
+          }
+        }
+        if (prop === 'filter') {
+          return function taintedFilter(cb) {
+            if (typeof cb !== 'function') return makeTaintedArray()
+            if (markWholeTainted) {
+              try { cb(t[0], 0, proxy) } catch {}
+              return makeTaintedArray()
+            }
+            const kept = []
+            for (let i = 0; i < t.length; i++) {
+              let match = false
+              try {
+                match = Boolean(cb(t[i], i, proxy))
+              } catch {
+                return makeTaintedArray()
+              }
+              if (match) kept.push(t[i])
+            }
+            if (kept.length === 0) return makeTaintedArray()
+            return makeTaintedArray(kept, kept.every(isTaintedValue))
+          }
+        }
+        if (prop === 'forEach') {
+          return function taintedForEach(cb) {
+            if (typeof cb !== 'function') return
+            try { cb(t[0], 0, proxy) } catch {}
+          }
+        }
+        if (prop === 'find' || prop === 'findLast') {
+          return function taintedFind(cb) {
+            if (typeof cb !== 'function') return makeTainted()
+            if (markWholeTainted) {
+              try { cb(t[0], 0, proxy) } catch {}
+              return makeTainted()
+            }
+            const start = prop === 'findLast' ? t.length - 1 : 0
+            const step = prop === 'findLast' ? -1 : 1
+            for (let i = start; i >= 0 && i < t.length; i += step) {
+              let matched = false
+              try {
+                matched = Boolean(cb(t[i], i, proxy))
+              } catch {
+                return makeTainted()
+              }
+              if (matched) return t[i]
+            }
+            return makeTainted()
+          }
+        }
+        if (prop === 'reduce' || prop === 'reduceRight') {
+          return function taintedReduce(cb, init) {
+            if (typeof cb !== 'function') return makeTainted()
+            try {
+              const acc = arguments.length >= 2 ? init : makeTainted()
+              return cb(acc, t[0], 0, proxy)
+            } catch {
+              return makeTainted()
+            }
+          }
+        }
+        if (prop === 'some' || prop === 'every') {
+          return function taintedSomeEvery(cb) {
+            if (typeof cb !== 'function') return true
+            try { return Boolean(cb(t[0], 0, proxy)) } catch { return true }
+          }
+        }
+        if (prop === 'includes') {
+          return function taintedIncludes() { return true }
+        }
+        if (prop === 'indexOf' || prop === 'lastIndexOf' || prop === 'findIndex' || prop === 'findLastIndex') {
+          return function taintedIndexOf(arg) {
+            if ((prop === 'findIndex' || prop === 'findLastIndex') && typeof arg === 'function') {
+              try { arg(t[0], 0, proxy) } catch {}
+            }
+            return 0
+          }
+        }
+        if (prop === 'pop' || prop === 'shift' || prop === 'join') {
+          return function taintedArrayScalar() { return makeTainted() }
+        }
+        if (TAINTED_ARRAY_SUB_METHODS.has(prop)) {
+          return function taintedArraySub() { return makeTaintedArray() }
+        }
+        if (typeof prop === 'symbol') return Reflect.get(t, prop, receiver)
+        if (prop in t) {
+          const val = Reflect.get(t, prop, receiver)
+          return typeof val === 'function' ? val.bind(t) : val
+        }
+        return makeTainted()
+      },
+      has() {
+        return true
+      },
+    })
+    if (markWholeTainted) taintedProxies.add(proxy)
+    return proxy
+  }
+
   function makeTainted() {
     const fn = function __tainted() {}
     const proxy = new Proxy(fn, {
@@ -912,19 +1516,23 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
           return function toTaintedString() { return TAINT_SENTINEL }
         }
         if (prop === Symbol.iterator) {
-          return function* taintedIterator() {
-            yield makeTainted()
+          return function taintedIterator() {
+            return createTaintedIterator(undefined, false)
           }
         }
         if (prop === 'length') return 1
         if (prop === 'map' || prop === 'flatMap') {
           return function taintedMap(cb) {
-            if (typeof cb !== 'function') return [makeTainted()]
+            if (typeof cb !== 'function') return makeTaintedArray()
             try {
-              const out = cb(makeTainted(), 0, [makeTainted()])
-              return prop === 'flatMap' && Array.isArray(out) ? out : [out]
+              const out = cb(makeTainted(), 0, makeTaintedArray())
+              if (prop === 'flatMap' && Array.isArray(out)) {
+                if (out.length === 0) return makeTaintedArray()
+                return makeTaintedArray(out, out.every(isTaintedValue))
+              }
+              return makeTaintedArray([out], isTaintedValue(out))
             } catch {
-              return [makeTainted()]
+              return makeTaintedArray()
             }
           }
         }
@@ -932,60 +1540,46 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
           return function taintedFilter(cb) {
             if (typeof cb === 'function') {
               try {
-                cb(makeTainted(), 0, [makeTainted()])
+                cb(makeTainted(), 0, makeTaintedArray())
               } catch {}
             }
-            return [makeTainted()]
+            return makeTaintedArray()
           }
         }
         if (prop === 'forEach') {
           return function taintedForEach(cb) {
             if (typeof cb !== 'function') return
             try {
-              cb(makeTainted(), 0, [makeTainted()])
+              cb(makeTainted(), 0, makeTaintedArray())
             } catch {}
           }
         }
-        if (prop === 'find') {
+        if (prop === 'find' || prop === 'findLast') {
           return function taintedFind(cb) {
             if (typeof cb === 'function') {
               try {
-                cb(makeTainted(), 0, [makeTainted()])
+                cb(makeTainted(), 0, makeTaintedArray())
               } catch {}
             }
             return makeTainted()
           }
         }
-        if (prop === 'reduce') {
+        if (prop === 'reduce' || prop === 'reduceRight') {
           return function taintedReduce(cb, init) {
             if (typeof cb !== 'function') return makeTainted()
             try {
               const acc = arguments.length >= 2 ? init : makeTainted()
-              return cb(acc, makeTainted(), 0, [makeTainted()])
+              return cb(acc, makeTainted(), 0, makeTaintedArray())
             } catch {
               return makeTainted()
             }
           }
         }
-        if (prop === 'split') {
-          return function taintedSplit() { return [TAINT_SENTINEL] }
+        if (TAINTED_SPLIT_MATCH_METHODS.has(prop)) {
+          return function taintedSplitMatch() { return makeTaintedArray() }
         }
-        if (
-          prop === 'slice' ||
-          prop === 'trim' ||
-          prop === 'toLowerCase' ||
-          prop === 'toUpperCase' ||
-          prop === 'replace' ||
-          prop === 'replaceAll' ||
-          prop === 'join' ||
-          prop === 'substring' ||
-          prop === 'substr' ||
-          prop === 'padStart' ||
-          prop === 'padEnd' ||
-          prop === 'repeat' ||
-          prop === 'concat'
-        ) {
-          return function taintedStringMethod() { return TAINT_SENTINEL }
+        if (TAINTED_STRING_METHODS.has(prop)) {
+          return function taintedStringMethod() { return makeTainted() }
         }
         if (prop === 'toJSON') {
           return function taintedToJSON() { return TAINT_SENTINEL }
@@ -1024,10 +1618,82 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     return proxy
   }
 
-  const origJsonParse = JSON.parse
   JSON.parse = function dryJsonParse(inputText, reviver) {
     if (isTaintedValue(inputText)) return makeTainted()
     return origJsonParse.call(JSON, inputText, reviver)
+  }
+
+  RegExp.prototype.exec = function dryRegExpExec(inputStr) {
+    if (isTaintedValue(inputStr)) {
+      if (this.global || this.sticky) {
+        if (this.lastIndex > 0) {
+          this.lastIndex = 0
+          return null
+        }
+        this.lastIndex = 1
+      }
+      return makeTaintedArray()
+    }
+    return origRegExpExec.call(this, inputStr)
+  }
+
+  String.prototype.split = function dryStrSplit(sep, limit) {
+    if (isTaintedString(this) || isTaintedValue(sep) || isTaintedValue(limit)) return makeTaintedArray()
+    return origStrSplit.call(this, sep, limit)
+  }
+
+  String.prototype.match = function dryStrMatch(re) {
+    if (isTaintedString(this) || isTaintedValue(re)) return makeTaintedArray()
+    return origStrMatch.call(this, re)
+  }
+
+  String.prototype.matchAll = function dryStrMatchAll(re) {
+    if (isTaintedString(this) || isTaintedValue(re)) return makeTaintedArray()
+    return origStrMatchAll.call(this, re)
+  }
+
+  const TAINTED_STRING_ARG_CHECK_METHODS = new Set([
+    'concat',
+    'replace',
+    'replaceAll',
+    'padStart',
+    'padEnd',
+    'slice',
+    'substring',
+    'substr',
+    'charAt',
+    'at',
+    'repeat',
+  ])
+  for (const methodName of TAINTED_STRING_METHODS) {
+    if (methodName === 'join') continue
+    const origFn = String.prototype[methodName]
+    if (typeof origFn !== 'function') continue
+    const checkArgs = TAINTED_STRING_ARG_CHECK_METHODS.has(methodName)
+    String.prototype[methodName] = function dryStrMethod() {
+      if (isTaintedString(this)) return makeTainted()
+      if (checkArgs) {
+        for (let i = 0; i < arguments.length; i++) {
+          if (isTaintedValue(arguments[i])) return makeTainted()
+        }
+      }
+      return origFn.apply(this, arguments)
+    }
+  }
+
+  Object.keys = function dryObjectKeys(obj) {
+    if (isTaintedValue(obj)) return makeTaintedArray()
+    return origObjectKeys(obj)
+  }
+
+  Object.values = function dryObjectValues(obj) {
+    if (isTaintedValue(obj)) return makeTaintedArray()
+    return origObjectValues(obj)
+  }
+
+  Object.entries = function dryObjectEntries(obj) {
+    if (isTaintedValue(obj)) return makeTaintedArray()
+    return origObjectEntries(obj)
   }
 
   function getRawArgType(arg, hasArg) {
@@ -1040,10 +1706,11 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
 
   function serializeWithTaint(rootValue) {
     if (isTaintedValue(rootValue)) {
-      return { value: TAINT_SENTINEL, tainted: true, taintedPaths: [] }
+      return { value: TAINT_SENTINEL, tainted: true, taintedPaths: [], undefinedPaths: [] }
     }
 
     const taintedPaths = []
+    const undefinedPaths = []
     const ancestors = new Set()
 
     function walk(node, pathPrefix, depth) {
@@ -1059,7 +1726,11 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       const t = typeof node
       if (t === 'boolean' || t === 'string') return node
       if (t === 'number') return Number.isFinite(node) ? node : null
-      if (t === 'undefined' || t === 'function' || t === 'symbol' || t === 'bigint') return undefined
+      if (t === 'undefined') {
+        if (pathPrefix) undefinedPaths.push(pathPrefix)
+        return undefined
+      }
+      if (t === 'function' || t === 'symbol' || t === 'bigint') return undefined
 
       if (ancestors.has(node)) {
         if (pathPrefix) taintedPaths.push(pathPrefix)
@@ -1067,6 +1738,26 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       }
       ancestors.add(node)
       try {
+        let toJsonFn
+        try {
+          toJsonFn = node.toJSON
+        } catch {
+          if (pathPrefix) taintedPaths.push(pathPrefix)
+          return TAINT_SENTINEL
+        }
+        if (typeof toJsonFn === 'function') {
+          let converted
+          try {
+            converted = toJsonFn.call(node, '')
+          } catch {
+            if (pathPrefix) taintedPaths.push(pathPrefix)
+            return TAINT_SENTINEL
+          }
+          if (converted !== node) {
+            return walk(converted, pathPrefix, depth + 1)
+          }
+        }
+
         if (Array.isArray(node)) {
           const out = []
           for (let i = 0; i < node.length; i++) {
@@ -1078,7 +1769,7 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
         }
 
         const out = {}
-        const keys = Object.keys(node)
+        const keys = origObjectKeys(node)
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i]
           const childPath = pathPrefix ? (pathPrefix + '.' + k) : k
@@ -1104,8 +1795,9 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     const value = walk(rootValue, '', 0)
     return {
       value,
-      tainted: false,
+      tainted: isTaintedValue(value),
       taintedPaths,
+      undefinedPaths,
     }
   }
 
@@ -1116,8 +1808,18 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
     const rawArgType = getRawArgType(arg0, hasArg)
     const serialized = hasArg
       ? serializeWithTaint(arg0)
-      : { value: undefined, tainted: false, taintedPaths: [] }
-    bridge.recordCall(toolName, path, JSON.stringify(serialized), rawArgType, argList.length, stack)
+      : { value: undefined, tainted: false, taintedPaths: [], undefinedPaths: [] }
+    const hadDynamicSource = hasDynamicSource
+    totalBridgeCalls += 1
+    hasDynamicSource = true
+    bridge.recordCall(
+      toolName,
+      path,
+      JSON.stringify({ ...serialized, hasDynamicSource: hadDynamicSource }),
+      rawArgType,
+      argList.length,
+      stack,
+    )
     return makeTainted()
   }
 
@@ -1137,6 +1839,8 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
       },
       apply() {
         const stack = new Error().stack || ''
+        totalBridgeCalls += 1
+        hasDynamicSource = true
         bridge.recordUnbound(path, stack)
         return makeTainted()
       },
@@ -1224,6 +1928,8 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
         }
         if (path.length > 0) {
           const stack = new Error().stack || ''
+          totalBridgeCalls += 1
+          hasDynamicSource = true
           bridge.recordUnbound(path, stack)
         }
         return makeTainted()
@@ -1290,7 +1996,10 @@ const DRY_RUN_BOOTSTRAP_SOURCE = `(function bootstrapDryRun(bridge, config) {
 
 ${SEARCH_TOOLS_SOURCE}
 ${DESCRIBE_TOOL_SOURCE}
-  function dryLoad() { return makeTainted() }
+  function dryLoad() {
+    hasDynamicSource = true
+    return makeTainted()
+  }
   const dryKnownStoreKeys = Array.isArray(config.storeKeysMeta) ? config.storeKeysMeta : null
   // The saved keys are known exactly until the script stores or removes one itself.
   let dryStoreChanged = false
@@ -1303,6 +2012,7 @@ ${DESCRIBE_TOOL_SOURCE}
         desc: typeof item?.desc === 'string' ? item.desc : '',
       }))
     }
+    hasDynamicSource = true
     return makeTainted()
   }
 
@@ -1344,6 +2054,9 @@ ${DESCRIBE_TOOL_SOURCE}
       configurable: false,
     })
   }
+
+  ${LAZY_WEB_APIS_HELPER_SOURCE}
+  installLazyWebApis({ isTaintedValue, makeTainted, taintSentinel: TAINT_SENTINEL })
 })`
 
 function toGuestHandle(ctx, value, budget = null) {
@@ -1518,7 +2231,6 @@ function runEvaluation(quickjs, frame, onDone) {
 
   const pendingCalls = new Map()
   let returned = false
-  const lateErrors = []
   const activeTimers = new Map()
   let mainPromiseHandle = null
   let helpers = null
@@ -1558,6 +2270,9 @@ function runEvaluation(quickjs, frame, onDone) {
       helpers.isOneOf.dispose()
       helpers.keysOf.dispose()
       helpers.getStoreOps?.dispose()
+      helpers.markReturned?.dispose()
+      helpers.trackAsyncFn?.dispose()
+      helpers.getLateErrors?.dispose()
       helpers = null
     }
 
@@ -1631,7 +2346,7 @@ function runEvaluation(quickjs, frame, onDone) {
 
   function takeRoom(room, bytes) {
     room.left -= bytes
-    if (room.left < 0) throw new ValueTooLargeError(`Value is too large to leave the script: more than ${room.maxBytes} bytes`)
+    if (room.left < 0) throw new ValueTooLargeError(`Value is too large to leave the script (exceeds IPC frame limit of ${room.maxBytes} bytes)`)
   }
 
   function readGuestValue(handle, ancestors, room) {
@@ -1646,7 +2361,7 @@ function runEvaluation(quickjs, frame, onDone) {
     }
     if (t === 'string') {
       const value = ctx.getString(handle)
-      takeRoom(room, value.length)
+      takeRoom(room, Buffer.byteLength(value, 'utf8'))
       return value
     }
     if (t === 'bigint') throw new TypeError('Cannot serialize BigInt value')
@@ -1717,7 +2432,7 @@ function runEvaluation(quickjs, frame, onDone) {
         try {
           const val = readGuestValue(valH, ancestors, room)
           if (val !== undefined) {
-            takeRoom(room, k.length + 3)
+            takeRoom(room, Buffer.byteLength(k, 'utf8') + 3)
             Object.defineProperty(out, k, {
               value: val,
               writable: true,
@@ -1903,6 +2618,67 @@ function runEvaluation(quickjs, frame, onDone) {
     }
   }
 
+  const MAX_LATE_ERRORS_READ = 65
+  const MAX_LATE_ERROR_CHARS = 4096
+  const MAX_LATE_ERRORS_TOTAL_BYTES = 256 * 1024
+
+  function readLateErrors() {
+    if (!helpers || !helpers.getLateErrors) return []
+    readingStoreOps = true
+    const readHeapLimit = heapBytes > 0 ? readMemoryUsedBytes(rt) + ERROR_READ_HEAP_BYTES : -1
+    try { rt.setMemoryLimit(readHeapLimit) } catch {}
+    try {
+      const res = ctx.callFunction(helpers.getLateErrors, ctx.undefined)
+      if (res.error) {
+        res.error.dispose()
+        return []
+      }
+      const fieldsH = res.value
+      try {
+        const lengthH = ctx.getProp(fieldsH, 'length')
+        const rawLength = ctx.typeof(lengthH) === 'number' ? ctx.getNumber(lengthH) : 0
+        lengthH.dispose()
+        const droppedH = ctx.getProp(fieldsH, 'dropped')
+        const rawDropped = ctx.typeof(droppedH) === 'number' ? ctx.getNumber(droppedH) : 0
+        droppedH.dispose()
+        const totalRecorded = Math.max(0, Math.floor(rawLength))
+        const count = Math.min(totalRecorded, MAX_LATE_ERRORS_READ)
+        let omitted = Math.max(0, Math.floor(rawDropped)) + (totalRecorded - count)
+        const out = []
+        let totalBytes = 0
+        for (let i = 0; i < count; i++) {
+          const itemH = ctx.getProp(fieldsH, i)
+          try {
+            if (ctx.typeof(itemH) === 'string') {
+              const raw = ctx.getString(itemH)
+              const clipped = raw.length > MAX_LATE_ERROR_CHARS ? `${raw.slice(0, MAX_LATE_ERROR_CHARS)}…` : raw
+              const bytes = Buffer.byteLength(clipped, 'utf8')
+              if (totalBytes + bytes > MAX_LATE_ERRORS_TOTAL_BYTES) {
+                omitted += count - i
+                break
+              }
+              totalBytes += bytes
+              out.push(clipped)
+            }
+          } finally {
+            itemH.dispose()
+          }
+        }
+        if (omitted > 0) {
+          out.push(`... and ${omitted} more unhandled rejection(s)`)
+        }
+        return out
+      } finally {
+        fieldsH.dispose()
+      }
+    } catch {
+      return []
+    } finally {
+      readingStoreOps = false
+      try { rt.setMemoryLimit(heapBytes) } catch {}
+    }
+  }
+
   function checkMainPromise() {
     if (ended || !mainPromiseHandle) return
     if (exited) {
@@ -1914,7 +2690,14 @@ function runEvaluation(quickjs, frame, onDone) {
     // Calls that were not awaited still belong to the script: ending here would cancel them.
     const waitsForCalls = state.type === 'fulfilled' && pendingCalls.size > 0
     if (waitsForCalls) {
-      returned = true
+      if (!returned) {
+        returned = true
+        if (helpers?.markReturned) {
+          const markRes = ctx.callFunction(helpers.markReturned, ctx.undefined)
+          if (markRes.error) markRes.error.dispose()
+          else markRes.value.dispose()
+        }
+      }
       state.value.dispose()
     }
     if (state.type === 'pending' || waitsForCalls) {
@@ -1954,57 +2737,123 @@ function runEvaluation(quickjs, frame, onDone) {
       else finishWithHostError('interrupted', `Script CPU step limit exceeded (${stepCpuMs} ms)`)
       return
     }
+
+    let { ops: storeOps, error: storeOpsError } = readStoreOps()
+    let lateErrors = readLateErrors()
     if (readError) {
-      finishWithHostError('program', readError.message || String(readError))
-      return
+      if (readError instanceof ValueTooLargeError && storeOps.length > 0) {
+        returnValue = `[code-mode: return value omitted because it exceeded the ${MAX_VALUE_BYTES}-byte IPC frame limit]`
+      } else {
+        finishWithHostError('program', readError.message || String(readError))
+        return
+      }
     }
 
-    const { ops: storeOps, error: storeOpsError } = readStoreOps()
-    let parts
-    try {
-      if (storeOps.length > 0) {
-        const { skeleton, slots, buffers } = liftStringSlots({
-          hasReturn: returnValue !== undefined,
-          returnValue,
-          storeOps,
+    function buildDoneFrame(retVal, hasRet, ops, opsErr, errs = lateErrors) {
+      let header
+      let buffers = []
+      if (ops.length > 0) {
+        const { skeleton, slots, buffers: liftedBufs } = liftStringSlots({
+          hasReturn: hasRet,
+          returnValue: retVal,
+          storeOps: ops,
         })
-        const header = {
+        header = {
           type: 'done',
-          hasReturn: returnValue !== undefined,
+          hasReturn: hasRet,
           slotTarget: 'payload',
           payload: skeleton,
         }
-        if (storeOpsError) header.storeOpsError = storeOpsError
-        if (lateErrors.length > 0) header.lateErrors = lateErrors
-        if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
         if (slots.length > 0) header.slots = slots
-        if (lastSettled) header.settled = lastSettled
-        parts = encodeCheckedFrame(header, buffers)
-      } else if (returnValue !== undefined) {
-        const { skeleton, slots, buffers } = liftStringSlots(returnValue)
-        const header = {
+        buffers = liftedBufs
+      } else if (hasRet) {
+        const { skeleton, slots, buffers: liftedBufs } = liftStringSlots(retVal)
+        header = {
           type: 'done',
           hasReturn: true,
           slotTarget: 'returnValue',
           returnValue: skeleton,
         }
-        if (storeOpsError) header.storeOpsError = storeOpsError
-        if (lateErrors.length > 0) header.lateErrors = lateErrors
-        if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
         if (slots.length > 0) header.slots = slots
-        if (lastSettled) header.settled = lastSettled
-        parts = encodeCheckedFrame(header, buffers)
+        buffers = liftedBufs
       } else {
-        const header = { type: 'done', hasReturn: false }
-        if (storeOpsError) header.storeOpsError = storeOpsError
-        if (lateErrors.length > 0) header.lateErrors = lateErrors
-        if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
-        if (lastSettled) header.settled = lastSettled
-        parts = encodeCheckedFrame(header)
+        header = { type: 'done', hasReturn: false }
       }
+      if (opsErr) header.storeOpsError = opsErr
+      if (errs.length > 0) header.lateErrors = errs
+      if (activeTimers.size > 0) header.droppedTimers = activeTimers.size
+      if (lastSettled) header.settled = lastSettled
+      return { header, buffers }
+    }
+
+    const hasReturn = returnValue !== undefined
+    let parts
+    try {
+      const built = buildDoneFrame(returnValue, hasReturn, storeOps, storeOpsError, lateErrors)
+      parts = encodeCheckedFrame(built.header, built.buffers)
     } catch (err) {
-      finishWithHostError('program', `Return value exceeds IPC frame limit: ${err instanceof Error ? err.message : String(err)}`)
-      return
+      if (storeOps.length === 0) {
+        if (lateErrors.length > 0) {
+          let retryParts = null
+          for (const trimmed of [[`${lateErrors.length} unhandled rejection(s) omitted to fit IPC frame limit`], []]) {
+            try {
+              const retryBuilt = buildDoneFrame(returnValue, hasReturn, storeOps, storeOpsError, trimmed)
+              retryParts = encodeCheckedFrame(retryBuilt.header, retryBuilt.buffers)
+              break
+            } catch {}
+          }
+          if (retryParts) {
+            writeEncodedParts(retryParts)
+            disposeEval()
+            return
+          }
+        }
+        finishWithHostError('program', `Return value exceeds IPC frame limit: ${err instanceof Error ? err.message : String(err)}`)
+        return
+      }
+      // Measure storeOps first so valid store() commits survive when returnValue or lateErrors
+      // pushes the combined done frame past MAX_HEADER_BYTES or MAX_SLOTS_BYTES (32 MiB).
+      try {
+        let storeOnly = buildDoneFrame(undefined, false, storeOps, storeOpsError, lateErrors)
+        if (!frameFitsLimits(storeOnly.header, storeOnly.buffers).fits && lateErrors.length > 0) {
+          lateErrors = [`${lateErrors.length} unhandled rejection(s) omitted to fit IPC frame limit`]
+          storeOnly = buildDoneFrame(undefined, false, storeOps, storeOpsError, lateErrors)
+          if (!frameFitsLimits(storeOnly.header, storeOnly.buffers).fits) {
+            lateErrors = []
+            storeOnly = buildDoneFrame(undefined, false, storeOps, storeOpsError, lateErrors)
+          }
+        }
+        if (!frameFitsLimits(storeOnly.header, storeOnly.buffers).fits) {
+          storeOps = []
+          storeOpsError = storeOpsError || `Store operations exceed IPC frame size limit (${MAX_SLOTS_BYTES} bytes)`
+        }
+        if (hasReturn) {
+          const base = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+          const baseFit = frameFitsLimits(base.header, base.buffers)
+          const availHeader = MAX_HEADER_BYTES - baseFit.headerBytes - 4096
+          const availSlots = MAX_SLOTS_BYTES - baseFit.slotsBytes - 4096
+          const previewBudget = Math.max(0, Math.min(MAX_TRUNCATED_RETURN_PREVIEW_BYTES, availHeader, availSlots))
+          const suffix = '\n[code-mode: return value truncated to fit 32 MiB IPC frame limit]'
+          const omitNotice = '[code-mode: return value omitted to fit 32 MiB IPC frame limit]'
+          const truncatedReturn = typeof returnValue === 'string' && previewBudget >= 256
+            ? truncateUtf8ForFrame(returnValue, previewBudget, suffix)
+            : omitNotice
+          let fallbackBuilt = buildDoneFrame(truncatedReturn, true, storeOps, storeOpsError)
+          if (!frameFitsLimits(fallbackBuilt.header, fallbackBuilt.buffers).fits) {
+            fallbackBuilt = buildDoneFrame(omitNotice, true, storeOps, storeOpsError)
+          }
+          if (!frameFitsLimits(fallbackBuilt.header, fallbackBuilt.buffers).fits) {
+            fallbackBuilt = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+          }
+          parts = encodeCheckedFrame(fallbackBuilt.header, fallbackBuilt.buffers)
+        } else {
+          const fallbackBuilt = buildDoneFrame(undefined, false, storeOps, storeOpsError)
+          parts = encodeCheckedFrame(fallbackBuilt.header, fallbackBuilt.buffers)
+        }
+      } catch (fallbackErr) {
+        finishWithHostError('program', `Return value exceeds IPC frame limit: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`)
+        return
+      }
     }
     writeEncodedParts(parts)
     disposeEval()
@@ -2139,7 +2988,7 @@ function runEvaluation(quickjs, frame, onDone) {
     try {
       val = valH === undefined ? undefined : fromGuestHandle(valH)
     } catch (err) {
-      return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
+      return makeBridgeErrorHandle(ctx, err instanceof RangeError ? 'RangeError' : 'TypeError', err.message || String(err))
     }
     let parts
     try {
@@ -2168,7 +3017,7 @@ function runEvaluation(quickjs, frame, onDone) {
     try {
       items = fromGuestHandle(itemsH)
     } catch (err) {
-      return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
+      return makeBridgeErrorHandle(ctx, err instanceof RangeError ? 'RangeError' : 'TypeError', err.message || String(err))
     }
     let parts
     try {
@@ -2197,7 +3046,7 @@ function runEvaluation(quickjs, frame, onDone) {
     try {
       val = valH === undefined ? undefined : fromGuestHandle(valH)
     } catch (err) {
-      return makeBridgeErrorHandle(ctx, 'TypeError', err.message || String(err))
+      return makeBridgeErrorHandle(ctx, err instanceof RangeError ? 'RangeError' : 'TypeError', err.message || String(err))
     }
     const checked = validateAndNormalizeImage(val)
     if (checked.error) {
@@ -2373,6 +3222,20 @@ function runEvaluation(quickjs, frame, onDone) {
   ctx.setProp(bridgeObj, 'readStored', readStoredFn)
   readStoredFn.dispose()
 
+  const loadWebApisFn = ctx.newFunction('loadWebApis', () => {
+    if (ended || exited) return ctx.undefined
+    const res = ctx.evalCode(GUEST_WEB_APIS_SOURCE, '<guest-web-apis>')
+    if (res.error) return res
+    if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
+      res.value.dispose()
+      oomTriggered = true
+      return { error: ctx.newError('out of memory') }
+    }
+    return res.value
+  })
+  ctx.setProp(bridgeObj, 'loadWebApis', loadWebApisFn)
+  loadWebApisFn.dispose()
+
   let configHandle
   try {
     const remaining = heapBytes > 0 ? Math.max(0, heapBytes - readMemoryUsedBytes(rt)) : Infinity
@@ -2457,6 +3320,9 @@ function runEvaluation(quickjs, frame, onDone) {
     isOneOf: ctx.getProp(helperObj, 'isOneOf'),
     keysOf: ctx.getProp(helperObj, 'keysOf'),
     getStoreOps: ctx.getProp(helperObj, 'getStoreOps'),
+    markReturned: ctx.getProp(helperObj, 'markReturned'),
+    trackAsyncFn: ctx.getProp(helperObj, 'trackAsyncFn'),
+    getLateErrors: ctx.getProp(helperObj, 'getLateErrors'),
   }
   helperObj.dispose()
 
@@ -2469,8 +3335,27 @@ function runEvaluation(quickjs, frame, onDone) {
       finishWithHostError('interrupted', 'Execution cancelled')
       return
     }
-    const wrapped = `(async () => {\n${String(frame.code ?? '')}\n})()`
-    const evalRes = withStepCpuBudget(() => ctx.evalCode(wrapped, scriptOrigin))
+    const codeText = String(frame.code ?? '')
+    const trackFnName = typeof frame.trackFnName === 'string' && SAFE_TRACK_FN_NAME_RE.test(frame.trackFnName)
+      ? frame.trackFnName
+      : null
+    let evalRes
+    if (trackFnName) {
+      const factorySource = `((${trackFnName}) => (async () => {\n${codeText}\n})())`
+      const factoryRes = withStepCpuBudget(() => ctx.evalCode(factorySource, scriptOrigin))
+      if (factoryRes.error) {
+        evalRes = factoryRes
+      } else {
+        try {
+          evalRes = withStepCpuBudget(() => ctx.callFunction(factoryRes.value, ctx.undefined, helpers.trackAsyncFn))
+        } finally {
+          factoryRes.value.dispose()
+        }
+      }
+    } else {
+      const wrapped = `(async () => {\n${codeText}\n})()`
+      evalRes = withStepCpuBudget(() => ctx.evalCode(wrapped, scriptOrigin))
+    }
     if (evalRes.error) {
       const errH = evalRes.error
       try {
@@ -2507,7 +3392,6 @@ function runEvaluation(quickjs, frame, onDone) {
           errText = msg.value !== undefined ? JSON.stringify(msg.value) : 'Tool call failed'
         }
         const fullMsg = `${entry.label}: ${errText}`
-        if (returned) lateErrors.push(fullMsg)
         let kindH
         let msgH
         let stackH
@@ -2786,19 +3670,22 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
     const callSiteStack = stackH && ctx.typeof(stackH) === 'string' ? ctx.getString(stackH) : ''
     const pos = parsePositionFromStack(callSiteStack, scriptOrigin)
 
-    let input = { value: undefined, tainted: false, taintedPaths: [] }
+    let input = { value: undefined, tainted: false, taintedPaths: [], undefinedPaths: [] }
+    let hasDynamicSource = false
     if (inputJsonH && ctx.typeof(inputJsonH) === 'string') {
       try {
         const parsed = JSON.parse(ctx.getString(inputJsonH))
         if (parsed && typeof parsed === 'object') {
+          hasDynamicSource = Boolean(parsed.hasDynamicSource)
           input = {
             value: parsed.value,
             tainted: Boolean(parsed.tainted),
             taintedPaths: Array.isArray(parsed.taintedPaths) ? parsed.taintedPaths : [],
+            undefinedPaths: Array.isArray(parsed.undefinedPaths) ? parsed.undefinedPaths : [],
           }
         }
       } catch {
-        input = { value: TAINT_SENTINEL, tainted: true, taintedPaths: [] }
+        input = { value: TAINT_SENTINEL, tainted: true, taintedPaths: [], undefinedPaths: [] }
       }
     }
 
@@ -2809,6 +3696,7 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
       input,
       rawArgType,
       argCount,
+      hasDynamicSource,
     }
     if (pos) {
       entry.line = pos.line
@@ -2848,6 +3736,20 @@ function runDryRunEvaluation(quickjs, frame, onDone) {
   })
   ctx.setProp(bridgeObj, 'emitExit', emitExitFn)
   emitExitFn.dispose()
+
+  const loadWebApisFn = ctx.newFunction('loadWebApis', () => {
+    if (ended || exited) return ctx.undefined
+    const res = ctx.evalCode(GUEST_WEB_APIS_SOURCE, '<guest-web-apis>')
+    if (res.error) return res
+    if (heapBytes > 0 && readMemoryUsedBytes(rt) > heapBytes) {
+      res.value.dispose()
+      oomTriggered = true
+      return { error: ctx.newError('out of memory') }
+    }
+    return res.value
+  })
+  ctx.setProp(bridgeObj, 'loadWebApis', loadWebApisFn)
+  loadWebApisFn.dispose()
 
   let configHandle
   try {
