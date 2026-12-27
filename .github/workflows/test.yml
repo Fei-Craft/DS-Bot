@@ -663,6 +663,7 @@ jobs:
             test/appearance-page.test.js \
             test/appearance.test.js \
             test/chatgpt.test.js \
+            test/check-dead-exports.test.js \
             test/deep-view-map.test.js \
             test/frontend-audit-regressions.test.js \
             test/host-primitives.test.js \
