@@ -8,7 +8,7 @@ import { probeDocumentStaging } from './document-staging.ts'
 import { ensureUnlock } from './gate'
 import { createNoticeCursor, type NoticeCursorAnswer } from './notices.ts'
 import { OPTIMISTIC, optimistic, withWrites, type Write } from './optimistic.ts'
-import { fillTeamPhotos } from './photos.ts'
+import { createPhotoCache, fillTeamPhotos } from './photos.ts'
 import { mergeTeamState } from './mark-state.ts'
 import { acquireTransferHold, hasActiveTransferHolds, onTransferHoldsIdle } from './transfer-hold.ts'
 import { clearAllImageCaches } from './image-cache.ts'
@@ -55,8 +55,21 @@ const PENDING_MUTATING = new Set([
 
 // Profile photos travel by reference and are fetched once per content hash
 // (`avatars: 'ref'` on `state`, then the `avatar` endpoint per new ref).
-const photoCache = new Map<string, string>()
+// Bounded LRU + cleared on host switch so switching computers or long-lived
+// sessions never leak unbounded base64 strings across hosts.
+const photoCache = createPhotoCache()
 const photoFetching = new Set<string>()
+let photoCacheHost: string | undefined
+let photoCacheEpoch = 0
+
+function syncPhotoCacheHost(hostDeviceId: string): void {
+  if (photoCacheHost !== undefined && photoCacheHost !== hostDeviceId) {
+    photoCache.clear()
+    photoFetching.clear()
+    photoCacheEpoch += 1
+  }
+  photoCacheHost = hostDeviceId
+}
 
 export interface Hello { api: number | null; capabilities: string[]; boot: string; seq: number; revision?: number }
 interface Asked { since: number; gen: number }
@@ -145,6 +158,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const switched = hostRef.current !== computer.hostDeviceId
   if (switched) {
     hostRef.current = computer.hostDeviceId
+    syncPhotoCacheHost(computer.hostDeviceId)
     void clientRef.current?.close()
     clientRef.current = undefined
     revision.current = -1
@@ -175,20 +189,37 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     if (photoFetching.has(ref)) return
     const client = clientRef.current
     if (client === undefined) return
+    const fetchHost = hostRef.current
+    const fetchEpoch = photoCacheEpoch
     photoFetching.add(ref)
     void callBot<{ ref?: string | null; image?: string | null }>(client, 'avatar', group ? { roomId: id } : { botId: id })
       .then(answer => {
-        if (typeof answer.image === 'string') photoCache.set(typeof answer.ref === 'string' ? answer.ref : ref, answer.image)
-        // Re-fill the current team now that this photo is cached.
-        setTeam(prev => (prev === null ? prev : fillPhotos(prev, prev)))
+        if (photoCacheEpoch !== fetchEpoch || hostRef.current !== fetchHost || clientRef.current !== client) return
+        if (typeof answer.image !== 'string') return
+        const resolvedRef = typeof answer.ref === 'string' ? answer.ref : ref
+        const image = answer.image
+        photoCache.set(resolvedRef, image)
+        // Read-through overlay delivers the fetched image directly into team state even
+        // when `photoCache` skipped an oversized entry or evicted `resolvedRef` in a
+        // concurrent batch, and passes a no-op fetch so hydrating one avatar can never
+        // trigger a self-sustaining refetch loop for other evicted refs.
+        const overlay = { get: (key: string) => (key === resolvedRef ? image : photoCache.get(key)) }
+        setTeam(prev => (prev === null ? prev : fillPhotos(prev, prev, overlay, () => {})))
       })
       .catch(() => {})
-      .finally(() => photoFetching.delete(ref))
+      .finally(() => {
+        if (photoCacheEpoch === fetchEpoch) photoFetching.delete(ref)
+      })
   }
 
-  function fillPhotos(team: TeamState, prev: TeamState | null): TeamState {
+  function fillPhotos(
+    team: TeamState,
+    prev: TeamState | null,
+    cache: Pick<Map<string, string>, 'get'> = photoCache,
+    fetch: (id: string, ref: string, group: boolean) => void = fetchPhoto,
+  ): TeamState {
     if (!Array.isArray(team.bots)) return team
-    return fillTeamPhotos(team, prev, photoCache, fetchPhoto)
+    return fillTeamPhotos(team, prev, cache, fetch)
   }
 
   // One place every state answer goes through. An older in-flight poll must
@@ -387,6 +418,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     readOnly.current = false
     liveKey.current = undefined
     modelsKey.current = undefined
+    syncPhotoCacheHost(computer.hostDeviceId)
     clearAllImageCaches()
     const noticeCursor = createNoticeCursor()
     setTeam(null)

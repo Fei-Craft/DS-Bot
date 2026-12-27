@@ -1,21 +1,42 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { extractImportSpecifiers } from '../scripts/test-changed.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = join(__dirname, '..')
 const REPO_ROOT = join(PLUGIN_ROOT, '..')
 const WORKFLOWS_DIR = join(REPO_ROOT, '.github', 'workflows')
-const harnessBase = process.env.DSH_HARNESS
-  ? join(process.env.DSH_HARNESS, 'package.json')
-  : join(PLUGIN_ROOT, 'dev', 'harness', 'package.json')
-const harnessRequire = createRequire(harnessBase)
-const { parse: parseYaml } = harnessRequire('yaml')
+function loadYaml() {
+  const harnessDir = process.env.DSH_HARNESS || join(PLUGIN_ROOT, 'dev', 'harness')
+  const anchors = [...new Set([
+    join(harnessDir, 'package.json'),
+    join(harnessDir, 'packages', 'bundle', 'base', 'package.json'),
+    join(PLUGIN_ROOT, 'dev', 'harness', 'package.json'),
+  ])]
+  for (const anchor of anchors) {
+    if (!existsSync(anchor)) continue
+    try {
+      return createRequire(anchor)('yaml')
+    } catch {
+      // pnpm DSH_HARNESS checkouts keep yaml scoped to direct consumers rather than hoisting it at the root.
+      for (const pkg of ['@deepseek-ai/dsh-settings/package.json', '@deepseek-ai/dsh-config-editor/package.json']) {
+        try {
+          const pkgPath = createRequire(anchor).resolve(pkg)
+          return createRequire(pkgPath)('yaml')
+        } catch {}
+      }
+    }
+  }
+  throw new Error(`Could not resolve 'yaml' from DSH_HARNESS (${harnessDir}) or dev/harness`)
+}
+
+const { parse: parseYaml } = loadYaml()
 
 function resolveBashExecutable() {
   if (process.platform !== 'win32') return 'bash'
@@ -221,6 +242,15 @@ describe('CI workflow separation and path classification', () => {
       docker() {
         if [[ "$1" == login ]]; then cat >/dev/null; fi
         if [[ "$1" == push ]]; then printf 'push %s\n' "$2"; fi
+        if [[ "$1" == inspect ]]; then
+          local target
+          for target in "$@"; do :; done
+          if [[ "$target" != "ghcr.io/fei-craft/ds-bot:sha-$GHCR_SHA" ]]; then
+            printf 'unexpected inspect target: %s\n' "$target" >&2
+            return 1
+          fi
+          printf '%s\n' "$REPO_DIGESTS"
+        fi
       }
       gh() {
         if [[ "$2" == *"...dev" ]]; then echo ahead; else echo "$COMPARE"; fi
@@ -242,12 +272,19 @@ describe('CI workflow separation and path classification', () => {
       }
     `
     const sha = 'a'.repeat(40)
+    const digest = `sha256:${'d'.repeat(64)}`
     const manifest = JSON.stringify({ config: { digest: `sha256:${'b'.repeat(64)}` } })
     const config = JSON.stringify({ config: { Labels: { 'org.opencontainers.image.revision': 'c'.repeat(40) } } })
+    const tmpDir = mkdtempSync(join(tmpdir(), 'ds-bot-docker-publish-'))
+    t.after(() => rmSync(tmpDir, { recursive: true, force: true }))
     for (const [scenario, overrides, succeeds, publishesDev] of [
       ['first publish', { HTTP_STATUS: '404', MANIFEST: '{"errors":[{"code":"MANIFEST_UNKNOWN"}]}' }, true, true],
       ['forward publish', {}, true, true],
       ['older rerun', { COMPARE: 'behind' }, true, false],
+      ['missing digest', { REPO_DIGESTS: '' }, false, false],
+      ['other repo digest only', { REPO_DIGESTS: `ghcr.io/other/ds-bot@${digest}` }, false, false],
+      ['malformed digest', { REPO_DIGESTS: 'ghcr.io/fei-craft/ds-bot@sha256:not-a-valid-digest' }, false, false],
+      ['multiline repo digests', { REPO_DIGESTS: `docker.io/library/ds-bot@sha256:${'e'.repeat(64)}\nghcr.io/other/ds-bot@sha256:${'f'.repeat(64)}\nghcr.io/fei-craft/ds-bot@${digest}\nghcr.io/fei-craft/ds-bot@sha256:${'0'.repeat(64)}` }, true, true],
       ['token-failure', {}, false, false],
       ['transport-failure', {}, false, false],
       ['blob-failure', {}, false, false],
@@ -256,15 +293,19 @@ describe('CI workflow separation and path classification', () => {
       ['unexpected manifest', { MANIFEST: '{"manifests":[]}' }, false, false],
       ['missing revision', { CONFIG: '{}' }, false, false],
     ]) {
+      const githubOutput = join(tmpDir, `output-${scenario.replace(/[^a-z0-9]+/gi, '-')}.txt`)
+      writeFileSync(githubOutput, '')
       const result = spawnSync(BASH_EXE, ['-c', `${mocks}\n${run}`], {
         encoding: 'utf8',
         env: {
           ...process.env,
+          GITHUB_OUTPUT: githubOutput,
           GH_TOKEN: 'test-token',
           GHCR_ACTOR: 'test',
           GHCR_REPOSITORY: 'Fei-Craft/DS-Bot',
           GHCR_BRANCH: 'dev',
           GHCR_SHA: sha,
+          REPO_DIGESTS: `ghcr.io/fei-craft/ds-bot@${digest}`,
           SCENARIO: scenario,
           HTTP_STATUS: '200',
           MANIFEST: manifest,
@@ -275,6 +316,11 @@ describe('CI workflow separation and path classification', () => {
       })
       assert.equal(result.status === 0, succeeds, `${scenario}: ${result.stdout}${result.stderr}`)
       assert.equal(result.stdout.includes('push ghcr.io/fei-craft/ds-bot:dev'), publishesDev, scenario)
+      if (succeeds) {
+        const out = readFileSync(githubOutput, 'utf8')
+        assert.match(out, /^image=ghcr\.io\/fei-craft\/ds-bot$/m, `${scenario}: must output image name`)
+        assert.match(out, new RegExp(`^digest=${digest}$`, 'm'), `${scenario}: must output pushed image digest`)
+      }
     }
   })
 
@@ -388,6 +434,55 @@ describe('CI workflow separation and path classification', () => {
     assert.match(macMatrixInclude, /macos-26-intel/u)
     assert.match(macMatrixInclude, /macos-latest/u)
 
+    // app/package.json keeps predist for standalone `npm run dist`; CI packaging jobs that already
+    // ran `npm run build` pass `--ignore-scripts` so vite never builds twice while staying
+    // backwards-compatible with older workflow_dispatch refs. Guard postdist so future hooks
+    // cannot be silently bypassed by `--ignore-scripts`.
+    const appPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'app', 'package.json'), 'utf8'))
+    assert.equal(appPkg.scripts.predist, 'npm run build')
+    assert.equal(appPkg.scripts.dist, 'node scripts/dist.mjs')
+    assert.equal(appPkg.scripts.postdist, undefined)
+    assert.equal(appPkg.scripts['dist:nobuild'], undefined)
+
+    // app-package (Windows) builds UI once, runs desktop unit tests unconditionally, and packages
+    // via `npm --ignore-scripts run dist` to skip predist.
+    const winSteps = pkgWf.jobs['app-package'].steps
+    const winBuildIdx = winSteps.findIndex((s) => s.name === 'Build desktop UI bundle (Windows)')
+    const winTestStep = winSteps.find((s) => s.name === 'Run desktop app unit tests (Windows)')
+    const winDistIdx = winSteps.findIndex((s) => String(s.run || '').trim() === 'npm --ignore-scripts run dist')
+    assert.ok(winBuildIdx >= 0 && winDistIdx > winBuildIdx, 'app-package must run npm run build before npm --ignore-scripts run dist')
+    assert.equal(winSteps[winBuildIdx].if, undefined, 'app-package must always build ui/dist before npm --ignore-scripts run dist')
+    assert.equal(String(winSteps[winBuildIdx].run || '').trim(), 'npm run build')
+    assert.equal(winSteps.some((s) => String(s.run || '').trim() === 'npm run dist'), false, 'app-package must not re-run vite build via npm run dist')
+    assert.equal(winSteps.some((s) => String(s.run || '').includes('dist:nobuild')), false, 'app-package must not depend on newer dist:nobuild script for older dispatch refs')
+    assert.ok(winTestStep, 'app-package must keep Run desktop app unit tests (Windows)')
+    assert.equal(winTestStep.if, undefined, 'app-package must run Windows desktop unit tests unconditionally')
+
+    // app-package-macos builds UI once for both arm64 and x64, packages via `npm --ignore-scripts run dist`,
+    // keeps full install + codesign + arch + check-packed verification on x64, and gates the second
+    // update build/test pass to arm64 so slow 10x-billed macos-26-intel stays well under 45m.
+    const macSteps = pkgWf.jobs['app-package-macos'].steps
+    const macBuildIdx = macSteps.findIndex((s) => s.name === 'Build desktop UI bundle (macOS)')
+    const macTestStep = macSteps.find((s) => s.name === 'Run desktop app unit tests (macOS)')
+    const macDistIdx = macSteps.findIndex((s) => String(s.run || '').trim() === 'npm --ignore-scripts run dist')
+    const macInstallStep = macSteps.find((s) => s.name === 'Install from the zip and check')
+    const macNextStep = macSteps.find((s) => s.name === 'Build the next version')
+    const macUpdateStep = macSteps.find((s) => s.name === 'The installed app takes the update')
+    assert.ok(macBuildIdx >= 0 && macDistIdx > macBuildIdx, 'app-package-macos must run npm run build before npm --ignore-scripts run dist')
+    assert.equal(macSteps[macBuildIdx].if, undefined, 'app-package-macos must build ui/dist once on both arm64 and x64 before npm --ignore-scripts run dist')
+    assert.equal(String(macSteps[macBuildIdx].run || '').trim(), 'npm run build')
+    assert.equal(macSteps.some((s) => String(s.run || '').trim() === 'npm run dist'), false, 'app-package-macos must not re-run vite build via npm run dist')
+    assert.equal(macSteps.some((s) => String(s.run || '').includes('dist:nobuild')), false, 'app-package-macos must not depend on newer dist:nobuild script for older dispatch refs')
+    assert.equal(macTestStep?.if, "matrix.arch == 'arm64'", 'app-package-macos unit tests stay gated to arm64')
+    assert.equal(macInstallStep?.if, undefined, 'app-package-macos must still verify ditto, codesign, arch, and check-packed on both arm64 and x64')
+    assert.equal(macNextStep?.if, "matrix.arch == 'arm64' && needs.changes.outputs.app_update == 'true'", 'app-package-macos must gate the 2nd update build to arm64')
+    assert.equal(macUpdateStep?.if, "matrix.arch == 'arm64' && needs.changes.outputs.app_update == 'true'", 'app-package-macos must gate the self-update check to arm64')
+
+    // app-package-linux has no separate npm run build step and keeps `npm run dist` (single predist build).
+    const linuxSteps = pkgWf.jobs['app-package-linux'].steps
+    assert.equal(linuxSteps.some((s) => String(s.run || '').trim() === 'npm run build'), false)
+    assert.equal(linuxSteps.some((s) => String(s.run || '').trim() === 'npm run dist'), true)
+
     // scan must depend on changes so schedule/dispatch runs pin every job to one immutable SHA.
     assert.equal(testWf.jobs.scan.needs, 'changes')
     for (const [name, wf] of [['test.yml', testWf], ['package.yml', pkgWf]]) {
@@ -466,6 +561,22 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(pubStep?.env?.GHCR_SHA, '${{ needs.test.outputs.image_sha }}')
     assert.match(String(pubStep?.run || ''), /compare\/\$GHCR_SHA\.\.\.dev/)
     assert.match(String(pubStep?.run || ''), /compare\/\$current_sha\.\.\.\$GHCR_SHA/)
+    assert.equal(testWf.permissions?.contents, 'read')
+    assert.equal(publishWf.permissions?.contents, 'read')
+    assert.equal(testWf.jobs.docker.permissions?.attestations, undefined)
+    assert.equal(testWf.jobs.docker.permissions?.['id-token'], undefined)
+    assert.equal(pub.permissions?.['id-token'], 'write')
+    assert.equal(pub.permissions?.attestations, 'write')
+    assert.equal(pubStep?.id, 'publish')
+    assert.match(String(pubStep?.run || ''), /docker inspect[\s\S]*RepoDigests[\s\S]*GITHUB_OUTPUT/u)
+    const dockerAttestStep = pub.steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    assert.ok(dockerAttestStep, 'publish-docker.yml publish-docker must attest pushed GHCR images with actions/attest-build-provenance')
+    assert.match(String(dockerAttestStep.if || ''), /github\.event_name == 'push'/u, 'publish-docker.yml must not attest scheduled :dev images under main OIDC subject')
+    assert.match(String(dockerAttestStep.if || ''), /needs\.test\.outputs\.image_sha == github\.sha/u, 'publish-docker.yml must verify image_sha matches github.sha before attesting')
+    assert.match(String(dockerAttestStep.if || ''), /steps\.publish\.outputs\.digest != ''/u, 'publish-docker.yml must require a resolved digest before attesting')
+    assert.equal(dockerAttestStep.with?.['subject-name'], '${{ steps.publish.outputs.image }}')
+    assert.equal(dockerAttestStep.with?.['subject-digest'], '${{ steps.publish.outputs.digest }}')
+    assert.equal(dockerAttestStep.with?.['push-to-registry'], true)
 
     // Every job in test.yml is checked by Test result.
     const testJobs = Object.keys(testWf.jobs).filter((k) => k !== 'result')
@@ -479,8 +590,36 @@ describe('CI workflow separation and path classification', () => {
     // pre-release only, never Latest, no inline ${{ }} in run:, alpha update metadata, and detached tag without pushing to dev/main.
     assert.equal(alphaWf.permissions.contents, 'read')
     assert.equal(alphaWf.jobs.publish.permissions?.contents, 'write')
+    assert.equal(alphaWf.jobs.publish.permissions?.['id-token'], 'write')
+    assert.equal(alphaWf.jobs.publish.permissions?.attestations, 'write')
     assert.equal(alphaWf.jobs['publish-npm'].permissions?.['id-token'], 'write')
     assert.equal(alphaWf.jobs['publish-macos-x64'].permissions?.contents, 'write')
+    assert.equal(alphaWf.jobs['publish-macos-x64'].permissions?.['id-token'], 'write')
+    assert.equal(alphaWf.jobs['publish-macos-x64'].permissions?.attestations, 'write')
+    for (const buildJob of ['pack-plugin', 'app-windows', 'app-macos-arm64', 'app-macos-x64', 'app-linux', 'app-android']) {
+      assert.equal(alphaWf.jobs[buildJob].permissions?.attestations, undefined, `alpha-release.yml ${buildJob} must not grant attestations: write`)
+      assert.equal(alphaWf.jobs[buildJob].permissions?.['id-token'], undefined, `alpha-release.yml ${buildJob} must not grant id-token: write`)
+    }
+    const alphaPubSteps = alphaWf.jobs.publish.steps
+    const alphaPubUploadIdx = alphaPubSteps.findIndex((s) => String(s.run || '').includes('release-upload.mjs'))
+    const alphaPubAttestIdx = alphaPubSteps.findIndex((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    assert.ok(alphaPubAttestIdx >= 0, 'alpha-release.yml publish must attest uploaded binaries')
+    assert.ok(alphaPubUploadIdx >= 0 && alphaPubUploadIdx < alphaPubAttestIdx, 'alpha-release.yml publish must attest after uploading assets')
+    const alphaPubAttest = alphaPubSteps[alphaPubAttestIdx]
+    assert.match(String(alphaPubAttest.if || ''), /github\.event_name != 'schedule'/u, 'alpha-release.yml publish must not attest scheduled dev_sha builds under main OIDC subject')
+    assert.match(String(alphaPubAttest.if || ''), /needs\.plan\.outputs\.dev_sha == github\.sha/u, 'alpha-release.yml publish must require dev_sha == github.sha before attesting')
+    assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /ds-bot-\*\.tgz/u)
+    assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /DS-Bot-\*\.exe/u)
+    assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /DS-Bot-\*\.apk/u)
+    const alphaX64Steps = alphaWf.jobs['publish-macos-x64'].steps
+    const alphaX64UploadIdx = alphaX64Steps.findIndex((s) => String(s.run || '').includes('release-upload.mjs'))
+    const alphaX64AttestIdx = alphaX64Steps.findIndex((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    const alphaX64EditIdx = alphaX64Steps.findIndex((s) => String(s.run || '').includes('gh release edit "$ALPHA_TAG" --notes-file'))
+    assert.ok(alphaX64AttestIdx >= 0, 'alpha-release.yml publish-macos-x64 must attest macOS x64 archive')
+    assert.ok(alphaX64UploadIdx >= 0 && alphaX64UploadIdx < alphaX64AttestIdx && alphaX64AttestIdx < alphaX64EditIdx, 'alpha-release.yml publish-macos-x64 must attest after upload and before gh release edit')
+    assert.match(String(alphaX64Steps[alphaX64AttestIdx].if || ''), /github\.event_name != 'schedule'/u, 'alpha-release.yml publish-macos-x64 must not attest scheduled dev_sha builds under main OIDC subject')
+    assert.match(String(alphaX64Steps[alphaX64AttestIdx].if || ''), /needs\.plan\.outputs\.dev_sha == github\.sha/u, 'alpha-release.yml publish-macos-x64 must require dev_sha == github.sha before attesting')
+    assert.match(String(alphaX64Steps[alphaX64AttestIdx].with?.['subject-path'] || ''), /DS-Bot-\*-mac-x64\.zip/u)
     assert.deepEqual(alphaWf.on.schedule, [{ cron: '0 2 * * *' }, { cron: '30 10 * * *' }])
     for (const [jobName, job] of Object.entries(alphaWf.jobs)) {
       for (const step of job.steps || []) {
@@ -1066,6 +1205,11 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(fast.ds_bot_win, 'false')
     assert.equal(fast.docker, 'false')
     assert.equal(fast.telemetry, 'false')
+
+    const sharedStage = runClassifier('test.yml', ['ds-bot/src/shared/oauth-stage.js'])
+    assert.equal(sharedStage.cloud_auth, 'true')
+    assert.equal(sharedStage.ds_bot, 'true')
+    assert.equal(sharedStage.ds_bot_win, 'false')
   })
 
   it('wires telemetry and host allowlist changes to telemetry without triggering unrelated runners', () => {
@@ -1096,8 +1240,21 @@ describe('CI workflow separation and path classification', () => {
     }
   })
 
-  it('runs workflow contract tests in test.yml when workflows or milestone script change', () => {
-    for (const file of [
+  it('runs workflow contract tests in test.yml when workflows or tested root scripts change', () => {
+    const testDir = join(PLUGIN_ROOT, 'test')
+    const testedRootScripts = new Set()
+    for (const entry of readdirSync(testDir)) {
+      if (!entry.endsWith('.test.js') || entry === 'ci-workflows.test.js') continue
+      const src = readFileSync(join(testDir, entry), 'utf8')
+      for (const match of src.matchAll(/\.\.\/\.\.\/scripts\/([a-z0-9-]+)\.mjs|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]scripts['"]\s*,\s*['"]([a-z0-9-]+)\.mjs['"]|join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]scripts\/([a-z0-9-]+)\.mjs['"]/gu)) {
+        const scriptName = match[1] || match[2] || match[3]
+        const scriptRel = `scripts/${scriptName}.mjs`
+        if (existsSync(join(REPO_ROOT, scriptRel))) testedRootScripts.add(scriptRel)
+      }
+    }
+    assert.ok(testedRootScripts.has('scripts/scan.mjs'), 'expected ds-bot/test to cover scripts/scan.mjs')
+
+    for (const file of new Set([
       '.github/workflows/package.yml',
       '.github/workflows/full-package.yml',
       '.github/workflows/pr-triage-labels.yml',
@@ -1110,16 +1267,158 @@ describe('CI workflow separation and path classification', () => {
       '.github/workflows/release-auto-fixes.yml',
       '.github/workflows/issue-housekeeping.yml',
       '.agents/skills/issue-triage/scripts/snapshot.mjs',
-      'scripts/alpha-version.mjs',
-      'scripts/check-docs.mjs',
-      'scripts/check-pr-hygiene.mjs',
-      'scripts/check-release-milestone.mjs',
-      'scripts/release-auto-fixes.mjs',
-      'scripts/issue-housekeeping.mjs',
-    ]) {
+      'app/package.json',
+      'scripts/scan.mjs',
+      'scripts/run-node-tests.mjs',
+      ...[...testedRootScripts].sort(),
+    ])) {
       const fast = runClassifier('test.yml', [file])
       assert.equal(fast.ds_bot, 'true', `${file} must run ds_bot tests in test.yml`)
     }
+
+    const runnerOnly = runClassifier('test.yml', ['scripts/run-node-tests.mjs'])
+    assert.equal(runnerOnly.ds_bot, 'true', 'scripts/run-node-tests.mjs must trigger ds_bot in test.yml')
+    assert.equal(runnerOnly.app_unit, 'true', 'scripts/run-node-tests.mjs must trigger app_unit in test.yml')
+  })
+
+  it('runs style-debt and all app-reading ds-bot tests in the app job cross-package guard step', () => {
+    const workflow = loadWorkflow('test.yml')
+    const guardStep = workflow.jobs.app.steps.find(
+      (step) => step.name === 'Run desktop hook lint and cross-package guards',
+    )
+    assert.ok(guardStep?.run, 'test.yml app job must define the cross-package guard step')
+    assert.ok(
+      guardStep.run.includes('--test-timeout=120000'),
+      'app cross-package guard step should align --test-timeout=120000 with the main ds-bot test job',
+    )
+
+    const listedTests = new Set([...guardStep.run.matchAll(/\b(test\/[a-z0-9-]+\.test\.js)\b/gu)].map((m) => m[1]))
+    assert.ok(listedTests.has('test/style-debt.test.js'), 'app cross-package guard must run test/style-debt.test.js')
+    for (const rel of listedTests) {
+      assert.ok(existsSync(join(PLUGIN_ROOT, rel)), `listed app cross-package guard test does not exist: ${rel}`)
+    }
+
+    // Both ui-architecture-guard.test.js and composer-slot-guard.test.js run directly in the
+    // app cross-package guard step so lowered-debt drift (`more < 0`) and composer-slot rules
+    // cannot be bypassed on app/-only PRs even if app/test/composer-slot-guard.test.mjs changes.
+    assert.ok(
+      listedTests.has('test/ui-architecture-guard.test.js'),
+      'app cross-package guard must run test/ui-architecture-guard.test.js for lowered-debt drift parity',
+    )
+    assert.ok(
+      listedTests.has('test/composer-slot-guard.test.js'),
+      'app cross-package guard must run test/composer-slot-guard.test.js directly',
+    )
+    // ci-workflows.test.js reads app/package.json, so app/package.json edits must trigger ds_bot=true.
+    assert.equal(
+      runClassifier('test.yml', ['app/package.json']).ds_bot,
+      'true',
+      'app/package.json must trigger ds_bot=true so ci-workflows.test.js runs pre-merge',
+    )
+
+    const coveredElsewhere = new Set([
+      'ci-workflows.test.js',
+    ])
+    // Tests (or their imported scripts) that only pass app/ path strings as synthetic fixtures or use
+    // app/package.json solely as a fallback createRequire anchor (into-transcript.test.js, host-cycles.mjs).
+    const fixtureOnlyAppMentions = new Set([
+      'host-cycles.test.js',
+      'into-transcript.test.js',
+      'release-milestone.test.js',
+      'start-script.test.js',
+      'test-changed.test.js',
+    ])
+    const resolveLocalModule = (fromFile, spec) => {
+      if (!spec.startsWith('.')) return null
+      const base = resolve(dirname(fromFile), spec)
+      for (const candidate of [
+        base,
+        `${base}.js`,
+        `${base}.mjs`,
+        `${base}.cjs`,
+        join(base, 'index.js'),
+        join(base, 'index.mjs'),
+      ]) {
+        try {
+          if (statSync(candidate).isFile()) return candidate
+        } catch {}
+      }
+      return null
+    }
+    const inspectionCache = new Map()
+    const inspectModuleForAppReads = (filePath) => {
+      const cached = inspectionCache.get(filePath)
+      if (cached) return cached
+      const src = readFileSync(filePath, 'utf8')
+      const hasExistingAppLiteral = [
+        ...src.matchAll(/['"]((?:\.\.\/)*app\/(?:(?:src|ui|engine|test|scripts)\/[^'"\s$]+|package\.json|electron-builder\.yml))['"]/gu),
+      ].some((match) => existsSync(join(REPO_ROOT, match[1].replace(/^(?:\.\.\/)+/u, ''))))
+      let readsApp =
+        hasExistingAppLiteral ||
+        /['"]\.\.\/(?:\.\.\/)?app\/(?!node_modules\/)/u.test(src) ||
+        /join\([^)]*?,\s*['"]app['"]\s*,\s*['"](?:src|ui|engine|test|scripts)['"]/u.test(src) ||
+        /join\([^)]*?(?:REPO_ROOT|REPO|repoRoot|ROOT)[^)]*?,\s*['"]app['"]\s*,\s*['"](?:package\.json|electron-builder\.yml)['"]/u.test(src) ||
+        /join\([^)]*?,\s*['"]app\/(?:(?:src|ui|engine|test|scripts)\/|package\.json|electron-builder\.yml)/u.test(src)
+      const localHelperDeps = []
+      for (const spec of extractImportSpecifiers(src)) {
+        const resolved = resolveLocalModule(filePath, spec)
+        if (!resolved) continue
+        const rel = relative(REPO_ROOT, resolved).split('\\').join('/')
+        if (rel.startsWith('app/') && !rel.startsWith('app/node_modules/')) {
+          readsApp = true
+        } else if (rel.startsWith('ds-bot/test/') || rel.startsWith('ds-bot/scripts/')) {
+          localHelperDeps.push(resolved)
+        }
+      }
+      const info = { readsApp, localHelperDeps }
+      inspectionCache.set(filePath, info)
+      return info
+    }
+    const testReadsAppSource = (startFile) => {
+      const visited = new Set()
+      const queue = [startFile]
+      while (queue.length > 0) {
+        const current = queue.shift()
+        if (visited.has(current)) continue
+        visited.add(current)
+        const info = inspectModuleForAppReads(current)
+        if (info.readsApp) return true
+        for (const dep of info.localHelperDeps) {
+          if (!visited.has(dep)) queue.push(dep)
+        }
+      }
+      return false
+    }
+
+    const testDir = join(PLUGIN_ROOT, 'test')
+    const expectedAppTests = new Set()
+    for (const entry of readdirSync(testDir).sort()) {
+      if (!entry.endsWith('.test.js') || coveredElsewhere.has(entry) || fixtureOnlyAppMentions.has(entry)) continue
+      if (testReadsAppSource(join(testDir, entry))) expectedAppTests.add(`test/${entry}`)
+    }
+    assert.ok(
+      expectedAppTests.has('test/style-debt.test.js'),
+      'contract detector must discover indirect app/ reads via ds-bot/scripts/style-debt.mjs',
+    )
+    assert.ok(
+      expectedAppTests.has('test/composer-slot-guard.test.js'),
+      'contract detector must discover indirect app/ reads via ds-bot/scripts/composer-slot-guard.mjs',
+    )
+    assert.ok(
+      expectedAppTests.has('test/overlay-attachment-overflow.test.js'),
+      'contract detector must recognize join(ROOT, \'app/...\') references',
+    )
+    assert.ok(
+      expectedAppTests.has('test/settings-search.test.js'),
+      'contract detector must recognize split join(REPO_ROOT, rel) app/ literals',
+    )
+
+    const missing = [...expectedAppTests].filter((rel) => !listedTests.has(rel)).sort()
+    assert.deepEqual(
+      missing,
+      [],
+      `app job cross-package guard in .github/workflows/test.yml is missing app-reading ds-bot tests: ${missing.join(', ')}`,
+    )
   })
 
   it('runs full matrix and pins checkout_ref on release PRs to main (without macos-26-intel), workflow edits, ci/full-package label, and daily dev Nightly', () => {
@@ -1265,6 +1564,31 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(depHotfix.app_package_full, 'true')
     assert.equal(depHotfix.mobile_ios, 'true')
     assert.equal(depHotfix.mobile_android, 'true')
+
+    // Hotfix PRs touching Electron main-process/host runtime or sandbox/code-mode/browser host
+    // modules must trigger full 4-OS desktop packaging, while everyday dev PRs keep it deferred.
+    for (const file of [
+      'app/src/main.mjs',
+      'app/src/host.mjs',
+      'app/src/host-process.mjs',
+      'app/src/bot-views.mjs',
+      'app/src/proxy-bridge.mjs',
+      'ds-bot/src/host/sandbox-permission.js',
+      'ds-bot/src/host/code-mode/index.js',
+      'ds-bot/src/host/browser/gate.js',
+    ]) {
+      const hotfixRes = runClassifier('package.yml', [file], {
+        BASE_REF: 'main',
+        HEAD_REF: 'hotfix/0.5.0-runtime',
+        IS_SAME_REPO: 'true',
+      })
+      assert.equal(hotfixRes.hotfix, 'true', `${file} hotfix classification`)
+      assert.equal(hotfixRes.app_package_full, 'true', `${file} must trigger app_package_full on hotfix to main`)
+      assert.equal(hotfixRes.app_package_macos_x64, 'false', `${file} hotfix must still skip macos-26-intel`)
+
+      const devRes = runClassifier('package.yml', [file])
+      assert.equal(devRes.app_package_full, 'false', `${file} must stay deferred on everyday dev PRs`)
+    }
   })
 
   it('keeps push to dev Linux-only and fast, falls back to full when BEFORE is missing or test.yml changes, and keeps push to main off Windows/macOS runners', () => {
@@ -1887,6 +2211,23 @@ describe('draft pull request light mode and manual draft full runs', () => {
     assert.match(String(steps.find((s) => s.name === 'Save Playwright Chromium').if), /playwright-cache\.outputs\.cache-hit != 'true'/)
   })
 
+  it('installs Chromium before every desktop unit test run, so its browser tests cannot be skipped', () => {
+    const runs = []
+    for (const file of readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/u.test(f))) {
+      for (const [jobId, job] of Object.entries(loadWorkflow(file).jobs)) {
+        const jobDir = job.defaults?.run?.['working-directory']
+        const steps = (job.steps ?? []).filter((s) => (s['working-directory'] ?? jobDir) === 'app')
+        const testAt = steps.findIndex((s) => /^npm (?:run )?test\b/mu.test(String(s.run)))
+        if (testAt < 0) continue
+        runs.push(`${file}:${jobId}`)
+        const install = steps.slice(0, testAt).find((s) => /npx playwright-core install --only-shell chromium/u.test(String(s.run)))
+        assert.ok(install, `${file} job ${jobId} must install Chromium before npm test`)
+        assert.equal(install.if, steps[testAt].if, `${file} job ${jobId} must install Chromium whenever it runs npm test`)
+      }
+    }
+    assert.deepEqual(runs.sort(), ['package.yml:app-package', 'package.yml:app-package-macos', 'test.yml:app', 'test.yml:app-windows'])
+  })
+
   it('classifies draft, ready, workflow-change, and forced-full pull request events', () => {
     const draft = runClassifier('test.yml', ['ds-bot/src/host/turns.js'], { PR_DRAFT: 'true' })
     assert.equal(draft.draft_light, 'true')
@@ -2024,5 +2365,512 @@ describe('draft pull request light mode and manual draft full runs', () => {
     const missing = runResultCheck({ outputs: { ds_bot: '' } })
     assert.notEqual(missing.status, 0)
     assert.match(missing.text, /unexpected requirement flag ''/)
+  })
+})
+
+function evalGithubExpression(rawExpr, ctx) {
+  const trimmed = String(rawExpr || '').trim()
+  const unwrapped = trimmed.startsWith('${{') && trimmed.endsWith('}}')
+    ? trimmed.slice(3, -2).trim()
+    : trimmed
+
+  const tokens = []
+  let i = 0
+  while (i < unwrapped.length) {
+    const ch = unwrapped[i]
+    if (/\s/u.test(ch)) {
+      i += 1
+      continue
+    }
+    const two = unwrapped.slice(i, i + 2)
+    if (two === '&&' || two === '||' || two === '==' || two === '!=') {
+      tokens.push({ type: 'op', value: two })
+      i += 2
+      continue
+    }
+    if (ch === '(' || ch === ')' || ch === ',' || ch === '!') {
+      tokens.push({ type: ch, value: ch })
+      i += 1
+      continue
+    }
+    if (ch === "'") {
+      let str = ''
+      i += 1
+      while (i < unwrapped.length) {
+        if (unwrapped[i] === "'" && unwrapped[i + 1] === "'") {
+          str += "'"
+          i += 2
+        } else if (unwrapped[i] === "'") {
+          i += 1
+          break
+        } else {
+          str += unwrapped[i]
+          i += 1
+        }
+      }
+      tokens.push({ type: 'string', value: str })
+      continue
+    }
+    const idMatch = /^[A-Za-z0-9_.*-]+/u.exec(unwrapped.slice(i))
+    if (idMatch) {
+      tokens.push({ type: 'ident', value: idMatch[0] })
+      i += idMatch[0].length
+      continue
+    }
+    throw new Error(`Unexpected character in GitHub expression at ${i}: ${unwrapped.slice(i, i + 20)}`)
+  }
+
+  let pos = 0
+  const peek = () => tokens[pos]
+  const consume = (expectedType) => {
+    const tok = tokens[pos]
+    if (!tok || (expectedType && tok.type !== expectedType)) {
+      throw new Error(`Expected ${expectedType} at token ${pos}, got ${tok ? `${tok.type}:${tok.value}` : 'EOF'}`)
+    }
+    pos += 1
+    return tok
+  }
+
+  const isTruthy = (v) => !(v === false || v === 0 || Number.isNaN(v) || v === '' || v === null || v === undefined)
+  const toNum = (v) => {
+    if (v === null || v === undefined) return 0
+    if (typeof v === 'boolean') return v ? 1 : 0
+    if (typeof v === 'number') return v
+    if (typeof v === 'string') return v.trim() === '' ? 0 : Number(v)
+    return Number.NaN
+  }
+  const ghaEq = (rawA, rawB) => {
+    const a = rawA === undefined ? null : rawA
+    const b = rawB === undefined ? null : rawB
+    if (typeof a === typeof b) {
+      if (typeof a === 'string') return a.toLowerCase() === b.toLowerCase()
+      return a === b
+    }
+    return toNum(a) === toNum(b)
+  }
+  const resolvePath = (path) => {
+    let cur = ctx
+    for (const seg of path.split('.')) {
+      if (cur === null || cur === undefined || typeof cur !== 'object') return null
+      cur = cur[seg]
+    }
+    return cur === undefined ? null : cur
+  }
+
+  const parseOr = () => {
+    let left = parseAnd()
+    while (peek()?.type === 'op' && peek().value === '||') {
+      consume('op')
+      const right = parseAnd()
+      left = isTruthy(left) ? left : right
+    }
+    return left
+  }
+
+  const parseAnd = () => {
+    let left = parseEq()
+    while (peek()?.type === 'op' && peek().value === '&&') {
+      consume('op')
+      const right = parseEq()
+      left = isTruthy(left) ? right : left
+    }
+    return left
+  }
+
+  const parseEq = () => {
+    let left = parseUnary()
+    while (peek()?.type === 'op' && (peek().value === '==' || peek().value === '!=')) {
+      const op = consume('op').value
+      const right = parseUnary()
+      left = op === '==' ? ghaEq(left, right) : !ghaEq(left, right)
+    }
+    return left
+  }
+
+  const parseUnary = () => {
+    if (peek()?.type === '!') {
+      consume('!')
+      return !isTruthy(parseUnary())
+    }
+    return parsePrimary()
+  }
+
+  const parsePrimary = () => {
+    const tok = peek()
+    if (!tok) throw new Error('Unexpected end of GitHub expression')
+    if (tok.type === '(') {
+      consume('(')
+      const val = parseOr()
+      consume(')')
+      return val
+    }
+    if (tok.type === 'string') {
+      consume('string')
+      return tok.value
+    }
+    if (tok.type === 'ident') {
+      consume('ident')
+      if (peek()?.type === '(') {
+        consume('(')
+        const args = []
+        if (peek()?.type !== ')') {
+          args.push(parseOr())
+          while (peek()?.type === ',') {
+            consume(',')
+            args.push(parseOr())
+          }
+        }
+        consume(')')
+        const fn = tok.value.toLowerCase()
+        if (fn === 'contains') {
+          const [search, item] = args
+          if (Array.isArray(search)) return search.some((el) => ghaEq(el, item))
+          return String(search ?? '').toLowerCase().includes(String(item ?? '').toLowerCase())
+        }
+        if (fn === 'format') {
+          const [fmt, ...rest] = args
+          return String(fmt ?? '').replace(/\{(\d+)\}/gu, (_, idx) => String(rest[Number(idx)] ?? ''))
+        }
+        throw new Error(`Unsupported GitHub expression function: ${tok.value}`)
+      }
+      if (tok.value === 'null') return null
+      if (tok.value === 'true') return true
+      if (tok.value === 'false') return false
+      if (/^-?\d+(?:\.\d+)?$/u.test(tok.value)) return Number(tok.value)
+      return resolvePath(tok.value)
+    }
+    throw new Error(`Unexpected token in GitHub expression: ${tok.type}:${tok.value}`)
+  }
+
+  const result = parseOr()
+  assert.equal(pos, tokens.length, `trailing unparsed tokens in GitHub expression: ${unwrapped}`)
+  return result
+}
+
+function normalizeGithubExpr(rawExpr) {
+  return String(rawExpr || '')
+    .trim()
+    .replace(/^\$\{\{\s*/u, '')
+    .replace(/\s*\}\}$/u, '')
+    .replace(/\s+/gu, ' ')
+    .replace(/\(\s+/gu, '(')
+    .replace(/\s+\)/gu, ')')
+    .trim()
+}
+
+describe('PR triage labels and PR merge guard event-storm filtering', () => {
+  it('filters pr-triage-labels.yml empty inline reviews, bot/untrusted comments, and non-verdict prose while preserving every valid verdict and lifecycle event', () => {
+    const wf = loadWorkflow('pr-triage-labels.yml')
+    const jobIf = wf.jobs['sync-labels'].if
+    const groupExpr = wf.concurrency.group
+    assert.ok(jobIf, 'pr-triage-labels.yml must define sync-labels.if')
+    assert.ok(groupExpr, 'pr-triage-labels.yml must define concurrency.group')
+
+    // Structural consistency: concurrency.group's active condition clause must stay identical to
+    // jobs.sync-labels.if after whitespace normalization so the two expressions never silently drift.
+    const normalizedTriageGroup = normalizeGithubExpr(groupExpr)
+    const triageGroupMatch = /^(.+?) && format\('pr-triage-retarget-\{0\}', github\.event\.pull_request\.number\) \|\| \((.+)\) && format\('pr-triage-labels-\{0\}', github\.event\.pull_request\.number \|\| github\.event\.issue\.number\) \|\| format\('pr-triage-noop-\{0\}', github\.run_id\)$/u.exec(normalizedTriageGroup)
+    assert.ok(triageGroupMatch, `pr-triage-labels.yml concurrency.group structure changed unexpectedly: ${normalizedTriageGroup}`)
+    assert.equal(
+      triageGroupMatch[1],
+      "(github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && github.event.action == 'edited' && github.event.changes.base != null)",
+      'pr-triage-labels.yml concurrency.group retarget clause must stay a strict subset of jobs.sync-labels.if',
+    )
+    assert.equal(
+      triageGroupMatch[2],
+      normalizeGithubExpr(jobIf),
+      'pr-triage-labels.yml concurrency.group active clause must match jobs.sync-labels.if after whitespace normalization',
+    )
+
+    const evalCase = (github) => ({
+      runs: Boolean(evalGithubExpression(jobIf, { github })),
+      group: evalGithubExpression(groupExpr, { github }),
+    })
+
+    // Empty inline-review wrappers, bot reviews, untrusted reviews, non-verdict prose, and closed PRs must skip AND land in the isolated noop concurrency lane.
+    for (const [label, github] of [
+      ['empty review body', {
+        run_id: '101',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: '', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['null review body (inline comment wrapper)', {
+        run_id: '102',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: null, user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['non-verdict review prose', {
+        run_id: '103',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: 'Left a few inline nits below.', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['bot pull_request_review even with Review: line', {
+        run_id: '104',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: 'Review: approved\nReviewer: Devin @ abc1234', user: { type: 'Bot' }, author_association: 'NONE' } },
+      }],
+      ['untrusted contributor pull_request_review', {
+        run_id: '105',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: 'Review: approved\nReviewer: Codex @ abc1234', user: { type: 'User' }, author_association: 'CONTRIBUTOR' } },
+      }],
+      ['closed PR pull_request_review', {
+        run_id: '106',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'closed' }, review: { body: 'Review: approved\nReviewer: Antigravity @ abc1234', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['non-PR issue_comment', {
+        run_id: '107',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: null }, comment: { body: 'Review: approved', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['bot issue_comment on PR', {
+        run_id: '108',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: 'Review: approved', user: { type: 'Bot' }, author_association: 'NONE' } },
+      }],
+      ['untrusted issue_comment on PR', {
+        run_id: '109',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: 'Review: approved', user: { type: 'User' }, author_association: 'FIRST_TIME_CONTRIBUTOR' } },
+      }],
+      ['empty issue_comment on PR', {
+        run_id: '110',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: '', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['casual discussion issue_comment on PR', {
+        run_id: '111',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: 'Pushed a fix, thanks!', user: { type: 'User' }, author_association: 'OWNER' } },
+      }],
+      ['title-only pull_request_target edited', {
+        run_id: '112',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { title: { from: 'old' } } },
+      }],
+      ['closed PR base retarget', {
+        run_id: '113',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'closed' }, changes: { base: { ref: { from: 'main' } } } },
+      }],
+      ['closed PR opened', {
+        run_id: '114',
+        event_name: 'pull_request_target',
+        event: { action: 'opened', pull_request: { number: 42, state: 'closed' } },
+      }],
+      ['closed PR body edit', {
+        run_id: '115',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'closed' }, changes: { body: { from: 'old' } } },
+      }],
+    ]) {
+      const res = evalCase(github)
+      assert.equal(res.runs, false, `pr-triage-labels must skip: ${label}`)
+      assert.equal(res.group, `pr-triage-noop-${github.run_id}`, `pr-triage-labels must isolate skipped event in noop lane: ${label}`)
+    }
+
+    // Valid verdicts across all supported Review:/Review： formats and trusted associations must run in pr-triage-labels-<num>.
+    for (const [label, github, expectedGroup] of [
+      ['OWNER pull_request_review with Review: approved', {
+        run_id: '201',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: 'Review: approved\nReviewer: Antigravity (Neon) @ abc1234', user: { type: 'User' }, author_association: 'OWNER' } },
+      }, 'pr-triage-labels-42'],
+      ['COLLABORATOR pull_request_review with bold Review**: changes-requested', {
+        run_id: '202',
+        event_name: 'pull_request_review',
+        event: { pull_request: { number: 42, state: 'open' }, review: { body: '**Review**: changes-requested\n**Reviewer**: Antigravity (Helium) @ abc1234', user: { type: 'User' }, author_association: 'COLLABORATOR' } },
+      }, 'pr-triage-labels-42'],
+      ['MEMBER issue_comment with full-width colon Review：待复审', {
+        run_id: '203',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: 'Review：待复审', user: { type: 'User' }, author_association: 'MEMBER' } },
+      }, 'pr-triage-labels-42'],
+      ['OWNER issue_comment with Independent Review:', {
+        run_id: '204',
+        event_name: 'issue_comment',
+        event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: '- **Independent Review:** needs-decision\n- **Reviewer:** Codex @ abc1234', user: { type: 'User' }, author_association: 'OWNER' } },
+      }, 'pr-triage-labels-42'],
+      ['open PR opened', {
+        run_id: '205',
+        event_name: 'pull_request_target',
+        event: { action: 'opened', pull_request: { number: 42, state: 'open' } },
+      }, 'pr-triage-labels-42'],
+      ['open PR synchronize', {
+        run_id: '206',
+        event_name: 'pull_request_target',
+        event: { action: 'synchronize', pull_request: { number: 42, state: 'open' } },
+      }, 'pr-triage-labels-42'],
+      ['open PR body edit', {
+        run_id: '207',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { body: { from: 'old' } } },
+      }, 'pr-triage-labels-42'],
+      ['open PR base retarget uses dedicated retarget lane', {
+        run_id: '208',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { base: { ref: { from: 'main' } } } },
+      }, 'pr-triage-retarget-42'],
+      ['open PR edited with both body and base changes routes to retarget lane', {
+        run_id: '209',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { body: { from: 'old' }, base: { ref: { from: 'main' } } } },
+      }, 'pr-triage-retarget-42'],
+    ]) {
+      const res = evalCase(github)
+      assert.equal(res.runs, true, `pr-triage-labels must run: ${label}`)
+      assert.equal(res.group, expectedGroup, `pr-triage-labels concurrency lane mismatch: ${label}`)
+    }
+  })
+
+  it('filters pr-merge-guard.yml non-base edits, unrelated labels, and closed PRs while keeping guard labels, milestones, synchronize, and base retargets', async () => {
+    const wf = loadWorkflow('pr-merge-guard.yml')
+    const guardJob = wf.jobs['evaluate-merge-guard']
+    const jobIf = guardJob.if
+    const groupExpr = wf.concurrency.group
+    assert.ok(jobIf, 'pr-merge-guard.yml must define evaluate-merge-guard.if')
+    assert.ok(groupExpr, 'pr-merge-guard.yml must define concurrency.group')
+
+    // Structural consistency: concurrency.group's active condition clauses must stay identical to
+    // jobs.evaluate-merge-guard.if after whitespace normalization so the two expressions never drift.
+    const normalizedGuardGroup = normalizeGithubExpr(groupExpr)
+    const guardGroupMatch = /^(.+?) && 'pr-merge-guard-milestone' \|\| (.+?) && format\('pr-merge-guard-pr-\{0\}', github\.event\.pull_request\.number\) \|\| format\('pr-merge-guard-noop-\{0\}', github\.run_id\)$/u.exec(normalizedGuardGroup)
+    assert.ok(guardGroupMatch, `pr-merge-guard.yml concurrency.group structure changed unexpectedly: ${normalizedGuardGroup}`)
+    assert.equal(
+      `${guardGroupMatch[1]} || ${guardGroupMatch[2]}`,
+      normalizeGithubExpr(jobIf),
+      'pr-merge-guard.yml concurrency.group active clauses must match jobs.evaluate-merge-guard.if after whitespace normalization',
+    )
+
+    const { PRODUCT_OK_LABEL, UI_SLOT_APPROVED_LABEL } = await import(
+      pathToFileURL(join(REPO_ROOT, 'scripts', 'check-release-milestone.mjs')).href
+    )
+
+    const evalCase = (github) => ({
+      runs: Boolean(evalGithubExpression(jobIf, { github })),
+      group: evalGithubExpression(groupExpr, { github }),
+    })
+
+    // Irrelevant edits, non-guard labels, and closed PR events must skip AND land in the isolated noop lane (leaving the HEAD commit status intact).
+    for (const [label, github] of [
+      ['title-only edit', {
+        run_id: '301',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 99, state: 'open' }, changes: { title: { from: 'old' } } },
+      }],
+      ['body-only edit', {
+        run_id: '302',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 99, state: 'open' }, changes: { body: { from: 'old' } } },
+      }],
+      ['unrelated label agent/antigravity', {
+        run_id: '303',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: 'agent/antigravity' } },
+      }],
+      ['unrelated label review/approved', {
+        run_id: '304',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: 'review/approved' } },
+      }],
+      ['unrelated unlabel reviewed-by/antigravity', {
+        run_id: '305',
+        event_name: 'pull_request_target',
+        event: { action: 'unlabeled', pull_request: { number: 99, state: 'open' }, label: { name: 'reviewed-by/antigravity' } },
+      }],
+      ['unrelated label ci/full-package', {
+        run_id: '306',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: 'ci/full-package' } },
+      }],
+      ['closed PR labeled with needs-product-ok', {
+        run_id: '307',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'closed' }, label: { name: PRODUCT_OK_LABEL } },
+      }],
+      ['closed PR milestoned', {
+        run_id: '308',
+        event_name: 'pull_request_target',
+        event: { action: 'milestoned', pull_request: { number: 99, state: 'closed' } },
+      }],
+    ]) {
+      const res = evalCase(github)
+      assert.equal(res.runs, false, `pr-merge-guard must skip: ${label}`)
+      assert.equal(res.group, `pr-merge-guard-noop-${github.run_id}`, `pr-merge-guard must isolate skipped event in noop lane: ${label}`)
+    }
+
+    // Every input that evaluatePrMergeGuard reads must still trigger the job in the active PR or milestone lane.
+    for (const [label, github, expectedGroup] of [
+      ['opened', {
+        run_id: '401',
+        event_name: 'pull_request_target',
+        event: { action: 'opened', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['reopened', {
+        run_id: '402',
+        event_name: 'pull_request_target',
+        event: { action: 'reopened', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['synchronize', {
+        run_id: '403',
+        event_name: 'pull_request_target',
+        event: { action: 'synchronize', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['milestoned', {
+        run_id: '404',
+        event_name: 'pull_request_target',
+        event: { action: 'milestoned', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['demilestoned', {
+        run_id: '405',
+        event_name: 'pull_request_target',
+        event: { action: 'demilestoned', pull_request: { number: 99, state: 'open' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['base retarget edit', {
+        run_id: '406',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 99, state: 'open' }, changes: { base: { ref: { from: 'main' } } } },
+      }, 'pr-merge-guard-pr-99'],
+      [`labeled ${PRODUCT_OK_LABEL}`, {
+        run_id: '407',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: PRODUCT_OK_LABEL } },
+      }, 'pr-merge-guard-pr-99'],
+      [`unlabeled ${PRODUCT_OK_LABEL} (case-insensitive)`, {
+        run_id: '408',
+        event_name: 'pull_request_target',
+        event: { action: 'unlabeled', pull_request: { number: 99, state: 'open' }, label: { name: PRODUCT_OK_LABEL.toUpperCase() } },
+      }, 'pr-merge-guard-pr-99'],
+      [`labeled ${UI_SLOT_APPROVED_LABEL}`, {
+        run_id: '409',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: UI_SLOT_APPROVED_LABEL } },
+      }, 'pr-merge-guard-pr-99'],
+      [`unlabeled ${UI_SLOT_APPROVED_LABEL}`, {
+        run_id: '410',
+        event_name: 'pull_request_target',
+        event: { action: 'unlabeled', pull_request: { number: 99, state: 'open' }, label: { name: UI_SLOT_APPROVED_LABEL } },
+      }, 'pr-merge-guard-pr-99'],
+      ['milestone event', {
+        run_id: '411',
+        event_name: 'milestone',
+        event: { action: 'closed', milestone: { title: 'v0.5.0' } },
+      }, 'pr-merge-guard-milestone'],
+      ['labeled Needs-Product-Ok (mixed-case)', {
+        run_id: '412',
+        event_name: 'pull_request_target',
+        event: { action: 'labeled', pull_request: { number: 99, state: 'open' }, label: { name: 'Needs-Product-Ok' } },
+      }, 'pr-merge-guard-pr-99'],
+      ['edited with empty changes.base object alongside changes.title', {
+        run_id: '413',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 99, state: 'open' }, changes: { title: { from: 'old' }, base: {} } },
+      }, 'pr-merge-guard-pr-99'],
+    ]) {
+      const res = evalCase(github)
+      assert.equal(res.runs, true, `pr-merge-guard must run: ${label}`)
+      assert.equal(res.group, expectedGroup, `pr-merge-guard concurrency lane mismatch: ${label}`)
+    }
   })
 })
