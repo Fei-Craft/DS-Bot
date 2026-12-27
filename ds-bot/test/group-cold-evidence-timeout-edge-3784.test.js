@@ -650,6 +650,21 @@ test('new persisted pending ledger work during a recovery triggers a tail rechec
   const h = makeHarness(t)
   await h.rt.load()
   const { admin, room, book } = installColdRoom(h)
+  // Make successful deliveries durable so that a tail retry can distinguish
+  // the already consumed prefix from the newly appended line.
+  const deliver = h.rt.deliver
+  h.rt.deliver = async args => {
+    const events = h.eventsBySession.get(args.sessionId) ?? []
+    events.push({
+      type: 'user/message', seq: events.length + 1, time: Date.now(),
+      data: {
+        content: [{ type: 'text', text: args.text }],
+        source: { kind: 'bot', role: 'room', roomId: args.roomId, ledgerDispatchSeqs: args.ledgerDispatchSeqs },
+      },
+    })
+    h.eventsBySession.set(args.sessionId, events)
+    return deliver(args)
+  }
   const firstText = '在途恢复的第一条消息'
   const secondText = '在途恢复期间追加的第二条消息'
   await queuePendingUserMessage(h.rt, book, {
@@ -659,11 +674,12 @@ test('new persisted pending ledger work during a recovery triggers a tail rechec
     messageId: 'msg-tail-1',
   })
   h.observationPlans.set(h.roomSid, { delayMs: 50, source: 'prepared' })
-  h.observationPlans.set('m-b1-3784', { delayMs: 400, source: 'prepared' })
+  const releaseMember = deferred()
+  h.observationPlans.set(room.sessions[admin.id], { wait: () => releaseMember.promise, source: 'prepared' })
 
   const first = h.rt.recoverPendingRoomLedgerDispatches(room.id)
   await waitFor(
-    () => (h.observationCounts.get('m-b1-3784') ?? 0) >= 1,
+    () => (h.observationCounts.get(room.sessions[admin.id]) ?? 0) >= 1,
     2000,
     'the first pass member receipt read to start',
   )
@@ -678,20 +694,30 @@ test('new persisted pending ledger work during a recovery triggers a tail rechec
   })
   await h.rt.ledger.written(book)
 
-  await first
+  releaseMember.resolve()
+  assert.equal(await first, 1, 'only the checked prefix can open on this pass')
   assert.equal(
     h.observationCounts.get(h.roomSid) ?? 0,
     1,
-    'a mid-pass row already evaluated in pass 1 must not trigger a redundant synchronous cold room re-read',
+    'the checked prefix must not require a second synchronous cold room read',
   )
-  // The first pass may have scheduled a delayed retry. A later retry must not be
-  // required to dispatch the line appended while that pass was in flight.
-  h.observationPlans.set(h.roomSid, { error: new Error('late recovery retry must not be needed') })
+  // The suffix arrived after the member snapshot. It must not leak into the
+  // first prompt, even if the next attempt to read room evidence fails.
+  h.observationPlans.set(h.roomSid, { error: new Error('transient room evidence failure') })
   await waitFor(
-    () => h.delivered.some(item => item.toId === admin.id && String(item.text ?? '').includes(secondText)),
-    1500,
-    'tail recheck dispatch of the newly appended pending line',
+    () => h.delivered.length > 0 && h.observationCounts.get(h.roomSid) >= 2,
+    2000,
+    'checked prefix delivery and a scheduled tail recheck',
   )
+  assert.deepEqual(h.delivered.map(item => item.ledgerDispatchSeqs), [[1]])
+  assert.ok(h.delivered[0].text.includes(firstText))
+  assert.ok(!h.delivered[0].text.includes(secondText))
+  h.observationPlans.set(h.roomSid, { source: 'prepared' })
+  await waitFor(() => h.delivered.length >= 2, 2500, 'automatic dispatch after evidence recovers')
+  await Promise.all(h.rt.roomRounds(room.id))
+  assert.deepEqual(h.delivered.map(item => [item.toId, item.ledgerDispatchSeqs]), [[admin.id, [1]], [admin.id, [2]]])
+  assert.ok(h.delivered[1].text.includes(secondText))
+  await h.rt.ledger.written(book)
 })
 
 test('cold member receipts are read with bounded concurrency under one recovery budget (#3784)', async (t) => {
