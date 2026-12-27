@@ -655,7 +655,8 @@ test('P1-1: adapter detects SQLITE_BUSY exposed via null openHandle + rt.coordDb
 
   // Allow initial restoreTransientRetries microtask to arm the transient retry timer
   // for `w-open-transient`, then block DB opens (matching openHandle() returning null + lastError).
-  await delay(5)
+  // Not a timer: on a slow disk the 35 ms retry is already due and would run before the block.
+  await new Promise(resolve => setImmediate(resolve))
   openBlocked = true
 
   // Lease-lost host must NOT treat readonly busy open as a writable scheduler busy retry.

@@ -9,9 +9,10 @@
 //   P2-8: Directory probe symlink non-following, TOCTOU protection, and hard visited/time traversal budgets
 //   P2-9: External API POST /v1/events idempotency dedup strictly isolated per principal.keyId
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -7893,3 +7894,1019 @@ test('R21-P2-1: GitHub watch apiBase rejects fragment, query, credentials, and u
   }, { isUser: true })
   assert.equal(ghesWatch.config.apiBase, 'http://127.0.0.1:18080/api/v3')
 })
+
+test('Windows path canonicalization: realOrResolve expands short-path ancestors, sameHostPath folds case on win32, and walkFolderSafe refuses symlinked roots and ancestors', async (t) => {
+  // 1) Cross-platform unit-level ancestor-climb check via injected fake native realpath
+  //    (real NTFS 8.3 end-to-end coverage lives in the Windows-only test R24-P2b below).
+  const fakeNative = (p) => {
+    if (p.endsWith('missing') || p.endsWith('deep')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return p.replace('RUNNER~1', 'runneradmin')
+  }
+  const shortExisting = join(tmpdir(), 'RUNNER~1', 'ws-b1')
+  assert.equal(routerMod.resolveRealOrAncestor(shortExisting, fakeNative), shortExisting.replace('RUNNER~1', 'runneradmin'))
+  const shortMissingChild = join(tmpdir(), 'RUNNER~1', 'ws-priv1', 'missing', 'deep')
+  assert.equal(routerMod.resolveRealOrAncestor(shortMissingChild, fakeNative), shortMissingChild.replace('RUNNER~1', 'runneradmin'))
+
+  // 2) Case-folding semantics: case-insensitive on win32, case-sensitive on POSIX.
+  assert.equal(routerMod.sameHostPath('C:\\Work\\RunnerAdmin\\ws', 'c:\\work\\runneradmin\\ws', 'win32'), true)
+  assert.equal(routerMod.sameHostPath('/srv/Workspace/ws', '/srv/workspace/ws', 'linux'), false)
+  assert.equal(routerMod.foldHostPath('C:\\Temp\\A', 'win32'), 'c:\\temp\\a')
+  assert.equal(routerMod.foldHostPath('/Tmp/A', 'darwin'), '/Tmp/A')
+
+  // 3) walkFolderSafe rejects both a symlink root and a real subdirectory beneath a symlinked ancestor.
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+  const privSub = join(privDir, 'nested')
+  mkdirSync(privSub, { recursive: true })
+  writeFileSync(join(privSub, 'vault.txt'), 'SECRET')
+  const escapeDir = join(realB1, 'escape-root-link')
+  symlinkSync(privDir, escapeDir)
+
+  const directLinkWalk = await h.rt.events.probes.walkFolderSafe(escapeDir, { maxDepth: 4, maxFiles: 50 })
+  assert.deepEqual(directLinkWalk.snapshot, {}, 'walkFolderSafe must refuse a symlink root')
+  const ancestorLinkWalk = await h.rt.events.probes.walkFolderSafe(join(escapeDir, 'nested'), { maxDepth: 4, maxFiles: 50 })
+  assert.deepEqual(ancestorLinkWalk.snapshot, {}, 'walkFolderSafe must refuse a directory under a symlinked ancestor')
+})
+
+
+// =============================================================================
+// R20-P1/P2: PR #4589 review follow-ups — resolveRealOrAncestor error-code narrowing,
+// walkFolderSafe root-identity consistency (strictRootReal + fail-closed snapshot),
+// and probeFolder canonical-root cross-check.
+// =============================================================================
+test('R20-P2: resolveRealOrAncestor stops climbing on ELOOP/EACCES/EPERM but still climbs past ENOENT/ENOTDIR', () => {
+  // ELOOP at the exact path must NOT resolve through any ancestor.
+  const eloopNative = (p) => {
+    if (p.endsWith('loopy')) throw Object.assign(new Error('ELOOP'), { code: 'ELOOP' })
+    return p.replace('RUNNER~1', 'runneradmin')
+  }
+  const loopPath = join(tmpdir(), 'RUNNER~1', 'ws-b1', 'loopy')
+  assert.equal(
+    routerMod.resolveRealOrAncestor(loopPath, eloopNative),
+    loopPath,
+    'ELOOP must fail closed to the unresolved input instead of silently masking a symlink loop',
+  )
+
+  // EACCES mid-climb must stop immediately, never continuing toward higher ancestors.
+  const seen = []
+  const eaccesNative = (p) => {
+    seen.push(p)
+    if (p.endsWith('blocked')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  const blockedPath = join(tmpdir(), 'RUNNER~1', 'blocked', 'child')
+  assert.equal(routerMod.resolveRealOrAncestor(blockedPath, eaccesNative), blockedPath, 'EACCES must return the unresolved input')
+  assert.equal(seen.some(p => p === join(tmpdir(), 'RUNNER~1', 'blocked')), true, 'the direct parent is still probed')
+  assert.equal(seen.some(p => p === tmpdir() || p.length <= tmpdir().length), false, 'must never climb above the permission error')
+
+  // ENOENT/ENOTDIR still climb to the nearest resolvable ancestor (prior contract preserved).
+  const enoentNative = (p) => {
+    if (p.endsWith('missing') || p.endsWith('deep')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return p.replace('RUNNER~1', 'runneradmin')
+  }
+  const missing = join(tmpdir(), 'RUNNER~1', 'ws-b1', 'missing', 'deep')
+  assert.equal(routerMod.resolveRealOrAncestor(missing, enoentNative), missing.replace('RUNNER~1', 'runneradmin'))
+  const enotdirNative = (p) => {
+    if (p.endsWith('deep')) throw Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' })
+    return p.replace('RUNNER~1', 'runneradmin')
+  }
+  assert.equal(routerMod.resolveRealOrAncestor(missing, enotdirNative), missing.replace('RUNNER~1', 'runneradmin'))
+})
+
+test('R20-P1a: walkFolderSafe returns the verified canonicalRoot for healthy roots and null when rejecting', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+  writeFileSync(join(b1Dir, 'note.txt'), 'hello')
+
+  const walk = await h.rt.events.probes.walkFolderSafe(realB1, { maxDepth: 4, maxFiles: 50, strictRootReal: true })
+  assert.equal(typeof walk.canonicalRoot, 'string', 'accepted walks must expose the canonical root they traversed')
+  assert.equal(routerMod.sameHostPath(walk.canonicalRoot, realB1), true, 'canonicalRoot must be the approved root itself')
+  assert.equal(walk.snapshot['note.txt'] !== undefined, true, 'healthy root files must still be walked')
+  assert.equal(walk.snapshot['note.txt'].size, 5)
+
+  // Rejections (symlink root / symlinked ancestor) must carry canonicalRoot: null so callers can fail closed.
+  mkdirSync(join(privDir, 'nested'), { recursive: true })
+  const escapeDir = join(realB1, 'escape-root-link-r20')
+  symlinkSync(privDir, escapeDir)
+  const refused = await h.rt.events.probes.walkFolderSafe(escapeDir, { maxDepth: 4, maxFiles: 50 })
+  assert.equal(refused.canonicalRoot, null, 'rejected walks must report canonicalRoot null')
+  assert.deepEqual(refused.snapshot, {})
+})
+
+test('R20-P1b: mid-poll root swap can never leak private file names — walk either rejects or walks only the approved tree', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const hotRoot = join(realB1, 'hot-root')
+  const realContent = join(realB1, 'hot-root-real')
+  mkdirSync(realContent, { recursive: true })
+  writeFileSync(join(realContent, 'public.txt'), 'public')
+  mkdirSync(privDir, { recursive: true })
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+  try { rmSync(hotRoot, { recursive: true, force: true }) } catch { /* absent */ }
+  renameSync(realContent, hotRoot)
+
+  // Race the swap across several rounds; every outcome must satisfy the invariant —
+  // no snapshot may ever contain the private file name, whatever the interleaving.
+  for (let round = 0; round < 20; round += 1) {
+    const walkPromise = h.rt.events.probes.walkFolderSafe(hotRoot, { maxDepth: 4, maxFiles: 100 })
+    if (round % 2 === 0) {
+      renameSync(hotRoot, join(realB1, `hot-root-away-${round}`))
+      symlinkSync(privDir, hotRoot)
+    }
+    const walk = await walkPromise
+    const names = Object.keys(walk.snapshot)
+    assert.equal(
+      names.some(n => n.includes('vault-secret')),
+      false,
+      `round ${round}: private file names must never appear in any snapshot`,
+    )
+    if (round % 2 === 0) {
+      rmSync(hotRoot, { force: true })
+      renameSync(join(realB1, `hot-root-away-${round}`), hotRoot)
+    }
+  }
+})
+
+test('R20-P1c: probeFolder fails closed (no events, no snapshot commit) when the walked root fails verification', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+
+  const watchDir = join(realB1, 'watched-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'TOCTOU guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDir, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  // Baseline poll on the healthy root.
+  await h.rt.events.probes.pollWatch(watchId)
+  const baselineFollowups = h.followups.length
+
+  // Replace the watched root with a symlink into the private tree before the next poll:
+  // assertSafeFolderPath throws for the now-symlinked path OR probeFolder fails closed —
+  // either way no private file name may be emitted or committed as a diff.
+  renameSync(watchDir, join(realB1, 'watched-root-away'))
+  symlinkSync(privDir, watchDir)
+  t.after(() => {
+    // Host teardown may already have removed the whole tree; restore only if still present.
+    try {
+      rmSync(watchDir, { force: true })
+      if (existsSync(join(realB1, 'watched-root-away'))) renameSync(join(realB1, 'watched-root-away'), watchDir)
+    } catch { /* tree already gone */ }
+  })
+
+  try {
+    await h.rt.events.probes.pollWatch(watchId)
+  } catch { /* a thrown policy rejection is an equally valid fail-closed outcome */ }
+
+  const emitted = h.followups.slice(baselineFollowups)
+  const leaked = emitted.some(f => JSON.stringify(f).includes('vault-secret'))
+  assert.equal(leaked, false, 'no private file name may ever reach delivery after a root swap')
+})
+
+// =============================================================================
+// R21: PR #4589 round-2 double-blind review follow-ups — real-directory rename-swap
+// (zero symlinks) must never defeat the folder-watch root identity pinning, and
+// depth-0 verification/read failures must fail closed (canonicalRoot null, no
+// baseline corruption, no spurious mass-deletion events).
+// =============================================================================
+test('R21-P0a: real-directory rename swap after root validation can never leak private file names (no symlinks anywhere)', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r21-watch-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+
+  const awayDir = join(realB1, 'r21-watch-away')
+  const foreignDir = join(realB1, 'r21-foreign-away')
+  let swapped = false
+  // Deterministic injection point: after the initial root validation, immediately before
+  // readdir. The swap uses ONLY real-directory renames — no symlink is ever created, so
+  // every symlink-oriented defense (lstat, O_NOFOLLOW, realpath fixpoint) stays silent and
+  // only device/inode object-identity comparison can catch it.
+  const swapHook = () => {
+    renameSync(watchDir, awayDir)
+    renameSync(privDir, watchDir)
+    swapped = true
+  }
+
+  const walk = await h.rt.events.probes.walkFolderSafe(watchDir, { maxDepth: 4, maxFiles: 50, _onBeforeRootReaddir: swapHook })
+  assert.equal(swapped, true, 'the hook must have executed the real-directory swap')
+  assert.equal(walk.canonicalRoot, null, 'a swapped root must never expose a trusted canonicalRoot')
+  assert.equal(walk.rootIdentity, null, 'a swapped root must never expose a trusted rootIdentity')
+  assert.deepEqual(walk.snapshot, {}, 'the private tree must never be walked into the snapshot')
+  assert.equal(Object.keys(walk.snapshot).some(n => n.includes('vault-secret')), false, 'no private file name may ever appear')
+
+  t.after(() => {
+    try {
+      if (existsSync(watchDir)) renameSync(watchDir, foreignDir)
+      if (existsSync(awayDir)) renameSync(awayDir, watchDir)
+      if (existsSync(foreignDir)) renameSync(foreignDir, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+})
+
+test('R21-P0b: probeFolder fails closed on mid-poll real-directory rename swap — no events, no snapshot commit, no leak', async (t) => {
+  let armed = false
+  let watchDirRef = null
+  let awayDirRef = null
+  let privDirRef = null
+  let foreignDirRef = null
+  const h = createHost(t, {
+    eventsConfig: {
+      _onBeforeRootReaddir: () => {
+        if (!armed || !watchDirRef || !privDirRef) return
+        // Mid-poll real-directory swap with zero symlinks: the approved root is renamed
+        // away and the private tree is renamed onto the exact same approved path string.
+        renameSync(watchDirRef, awayDirRef)
+        renameSync(privDirRef, watchDirRef)
+      },
+    },
+  })
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  watchDirRef = join(realB1, 'r21-poll-root')
+  awayDirRef = join(realB1, 'r21-poll-away')
+  foreignDirRef = join(realB1, 'r21-foreign-away')
+  privDirRef = privDir
+  mkdirSync(watchDirRef, { recursive: true })
+  writeFileSync(join(watchDirRef, 'public.txt'), 'public')
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+  t.after(() => {
+    try {
+      if (existsSync(watchDirRef) && armed) renameSync(watchDirRef, foreignDirRef)
+      if (existsSync(awayDirRef)) renameSync(awayDirRef, watchDirRef)
+      if (existsSync(foreignDirRef)) renameSync(foreignDirRef, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R21 rename-swap guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDirRef, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  // Baseline poll on the healthy root (hook disarmed): snapshot commits, no events.
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true, 'baseline poll must succeed')
+  const baselineRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(baselineRuntime.folderSnapshot?.['public.txt']?.size, 6, 'baseline snapshot must contain the public file')
+  const baselineFollowups = h.followups.length
+
+  // Arm the swap and poll again. If validation rejects the re-pointed path the poll error is
+  // an equally valid fail-closed outcome; what must NEVER happen is a committed private
+  // snapshot or any event carrying private file names.
+  armed = true
+  let swapPoll = null
+  try {
+    swapPoll = await h.rt.events.probes.pollWatch(watchId)
+  } catch { /* policy rejection is fail-closed */ }
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  const committedNames = Object.keys(afterRuntime.folderSnapshot ?? {})
+  assert.equal(
+    committedNames.some(n => n.includes('vault-secret')),
+    false,
+    'the private tree must never enter the committed runtime snapshot',
+  )
+  assert.equal(
+    afterRuntime.folderSnapshot?.['public.txt']?.size,
+    6,
+    'the baseline snapshot must survive — fail-closed polls must never overwrite it',
+  )
+  const emitted = h.followups.slice(baselineFollowups)
+  assert.equal(
+    emitted.some(f => JSON.stringify(f).includes('vault-secret')),
+    false,
+    'no private file name may ever reach delivery after a real-directory rename swap',
+  )
+  assert.equal(
+    emitted.some(f => JSON.stringify(f).includes('folder.changed')),
+    false,
+    'no spurious folder.changed event may be emitted from a swapped or unreadable root',
+  )
+  assert.notEqual(swapPoll?.ok === true && emitted.length > 0, true, 'a successful-looking poll must never emit swap-derived events')
+})
+
+test('R21-P0c: depth-0 root renamed away before readdir fails closed — canonicalRoot null, snapshot empty', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r21-vanish-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+  const awayDir = join(realB1, 'r21-vanish-away')
+  const vanishHook = () => {
+    renameSync(watchDir, awayDir)
+  }
+
+  // Root renamed away before readdir: the post-verify object-identity comparison must reject
+  // even though the path string is untouched and no symlink is involved.
+  const walk = await h.rt.events.probes.walkFolderSafe(watchDir, { maxDepth: 4, maxFiles: 50, _onBeforeRootReaddir: vanishHook })
+  assert.equal(walk.canonicalRoot, null, 'a vanished root must never expose a trusted canonicalRoot')
+  assert.equal(walk.rootIdentity, null)
+  assert.deepEqual(walk.snapshot, {}, 'nothing may be walked after the root disappears')
+})
+
+test('R21-P0d: probeFolder never emits spurious mass-deletion events when the root becomes unreadable mid-poll', async (t) => {
+  let armed = false
+  let watchDirRef = null
+  const h = createHost(t, {
+    eventsConfig: {
+      _onBeforeRootReaddir: () => {
+        if (!armed || !watchDirRef) return
+        // Rename the root away with NO replacement: readdir hits ENOENT — a transient
+        // unreadable-root window that must fail closed instead of committing an empty
+        // snapshot and broadcasting every baselined file as deleted.
+        renameSync(watchDirRef, join(watchDirRef, '..', 'r21-unreadable-away'))
+      },
+    },
+  })
+  await h.rt.load()
+  const { b1Dir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  watchDirRef = join(realB1, 'r21-unreadable-root')
+  mkdirSync(watchDirRef, { recursive: true })
+  writeFileSync(join(watchDirRef, 'public-a.txt'), 'aaaa')
+  writeFileSync(join(watchDirRef, 'public-b.txt'), 'bbbb')
+  t.after(() => {
+    try {
+      const away = join(realB1, 'r21-unreadable-away')
+      if (!existsSync(watchDirRef) && existsSync(away)) renameSync(away, watchDirRef)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R21 unreadable-root guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDirRef, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true)
+  const baselineRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(Object.keys(baselineRuntime.folderSnapshot ?? {}).length, 2, 'baseline must contain both public files')
+  const baselineFollowups = h.followups.length
+
+  armed = true
+  try {
+    await h.rt.events.probes.pollWatch(watchId)
+  } catch { /* policy rejection is fail-closed */ }
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(
+    Object.keys(afterRuntime.folderSnapshot ?? {}).length,
+    2,
+    'baseline snapshot must survive an unreadable-root poll — fail-closed must never overwrite it with {}',
+  )
+  const emitted = h.followups.slice(baselineFollowups)
+  assert.equal(emitted.length, 0, 'no event at all may be emitted — in particular no mass-deletion folder.changed')
+})
+
+// =============================================================================
+// R22: PR #4589 round-3 double-blind review follow-ups — continuous root-object
+// re-verification during and after traversal, plus permission/IO root failures
+// surfacing through consecutive-error circuit breaking instead of silent no-ops.
+// =============================================================================
+test('R22-P1a: real-directory swap before child descent is intercepted by continuous root verification (no symlinks anywhere)', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r22-watch-root')
+  mkdirSync(join(watchDir, 'src'), { recursive: true })
+  writeFileSync(join(watchDir, 'src', 'public.txt'), 'public')
+  writeFileSync(join(watchDir, 'top.txt'), 'top')
+  mkdirSync(join(privDir, 'src'), { recursive: true })
+  writeFileSync(join(privDir, 'src', 'vault-secret.txt'), 'TOPSECRET')
+
+  const awayDir = join(realB1, 'r22-watch-away')
+  const foreignDir = join(realB1, 'r22-foreign-away')
+  let swapped = false
+  // Deterministic injection point: after depth-0 readdir succeeded and the child directory
+  // passed verification, immediately before descending. The swap uses ONLY real-directory
+  // renames — the private tree lands on the exact same approved path string with zero
+  // symlinks, and only continuous object re-verification can catch it.
+  const descendHook = () => {
+    if (swapped) return
+    renameSync(watchDir, awayDir)
+    renameSync(privDir, watchDir)
+    swapped = true
+  }
+
+  const walk = await h.rt.events.probes.walkFolderSafe(watchDir, { maxDepth: 4, maxFiles: 50, _onBeforeChildDescend: descendHook })
+  assert.equal(swapped, true, 'the hook must have executed the real-directory swap')
+  assert.equal(walk.canonicalRoot, null, 'a mid-walk swapped root must never expose a trusted canonicalRoot')
+  assert.equal(walk.rootIdentity, null)
+  assert.deepEqual(walk.snapshot, {}, 'every byte collected before the swap detection must be discarded')
+  assert.equal(Object.keys(walk.snapshot).some(n => n.includes('vault-secret')), false)
+
+  t.after(() => {
+    try {
+      if (existsSync(watchDir)) renameSync(watchDir, foreignDir)
+      if (existsSync(awayDir)) renameSync(awayDir, watchDir)
+      if (existsSync(foreignDir)) renameSync(foreignDir, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+})
+
+test('R22-P1b: probeFolder fails closed on pre-descent real-directory swap — no events, no snapshot commit, no leak', async (t) => {
+  let armed = false
+  let watchDirRef = null
+  let awayDirRef = null
+  let privDirRef = null
+  let foreignDirRef = null
+  const h = createHost(t, {
+    eventsConfig: {
+      _onBeforeChildDescend: () => {
+        if (!armed || !watchDirRef || !privDirRef) return
+        armed = false // fire exactly once
+        renameSync(watchDirRef, awayDirRef)
+        renameSync(privDirRef, watchDirRef)
+      },
+    },
+  })
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  watchDirRef = join(realB1, 'r22-poll-root')
+  awayDirRef = join(realB1, 'r22-poll-away')
+  foreignDirRef = join(realB1, 'r22-foreign-away')
+  privDirRef = privDir
+  mkdirSync(join(watchDirRef, 'src'), { recursive: true })
+  writeFileSync(join(watchDirRef, 'src', 'public.txt'), 'public')
+  mkdirSync(join(privDir, 'src'), { recursive: true })
+  writeFileSync(join(privDir, 'src', 'vault-secret.txt'), 'TOPSECRET')
+  t.after(() => {
+    try {
+      if (existsSync(watchDirRef) && existsSync(awayDirRef)) renameSync(watchDirRef, foreignDirRef)
+      if (existsSync(awayDirRef)) renameSync(awayDirRef, watchDirRef)
+      if (existsSync(foreignDirRef)) renameSync(foreignDirRef, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R22 pre-descent swap guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDirRef, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true, 'baseline poll must succeed')
+  const baselineRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(baselineRuntime.folderSnapshot?.['src/public.txt']?.size, 6, 'baseline snapshot must contain the public file')
+  const baselineFollowups = h.followups.length
+
+  armed = true
+  try {
+    await h.rt.events.probes.pollWatch(watchId)
+  } catch { /* policy rejection is fail-closed */ }
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(
+    Object.keys(afterRuntime.folderSnapshot ?? {}).some(n => n.includes('vault-secret')),
+    false,
+    'the private tree must never enter the committed runtime snapshot',
+  )
+  assert.equal(
+    afterRuntime.folderSnapshot?.['src/public.txt']?.size,
+    6,
+    'the baseline snapshot must survive — fail-closed polls must never overwrite it',
+  )
+  const emitted = h.followups.slice(baselineFollowups)
+  assert.equal(
+    emitted.some(f => JSON.stringify(f).includes('vault-secret')),
+    false,
+    'no private file name may ever reach delivery after a pre-descent swap',
+  )
+  assert.equal(
+    emitted.some(f => JSON.stringify(f).includes('folder.changed')),
+    false,
+    'no spurious folder.changed event may be emitted from a swapped root',
+  )
+})
+
+test('R22-P1c: swap-and-restore between descent checkpoints is caught by pre-descent verification — the decisive window for continuous re-verification', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r22-flip-root')
+  mkdirSync(join(watchDir, 'aaa-src'), { recursive: true })
+  mkdirSync(join(watchDir, 'zzz-docs'), { recursive: true })
+  writeFileSync(join(watchDir, 'aaa-src', 'public.txt'), 'public')
+  writeFileSync(join(watchDir, 'zzz-docs', 'guide.txt'), 'guide')
+  mkdirSync(join(privDir, 'aaa-src'), { recursive: true })
+  mkdirSync(join(privDir, 'zzz-docs'), { recursive: true })
+  writeFileSync(join(privDir, 'aaa-src', 'vault-secret.txt'), 'TOPSECRET')
+  writeFileSync(join(privDir, 'zzz-docs', 'vault-notes.txt'), 'TOPSECRET')
+
+  // Cross-checkpoint flip-flop design: the FIRST descent hook swaps the approved root for
+  // the private tree, and if pre-descent verification were absent the SECOND descent hook
+  // would restore the original root so that the final post-walk check would pass on the
+  // restored object. With pre-descent verification enabled, the first checkpoint catches
+  // the swap immediately and fails closed.
+  const awayDir = join(realB1, 'r22-flip-away')
+  const foreignDir = join(realB1, 'r22-flip-foreign')
+  let hookCalls = 0
+  const flipHook = () => {
+    hookCalls += 1
+    if (hookCalls === 1) {
+      // First descent: foreign private tree moves onto the approved path string.
+      renameSync(watchDir, awayDir)
+      renameSync(privDir, watchDir)
+    } else if (hookCalls === 2) {
+      // Second descent: the original approved root is restored — the final post-walk check
+      // passes on the healthy object again, so ONLY continuous pre-descent verification can
+      // have caught the traversal of the foreign tree in between.
+      renameSync(watchDir, foreignDir)
+      renameSync(awayDir, watchDir)
+    }
+  }
+  const walk = await h.rt.events.probes.walkFolderSafe(watchDir, { maxDepth: 4, maxFiles: 50, _onBeforeChildDescend: flipHook })
+  assert.equal(hookCalls >= 1, true, 'the descent hook must have fired')
+  assert.equal(walk.canonicalRoot, null, 'a mid-walk swapped root must never expose a trusted canonicalRoot — even when later restored')
+  assert.equal(walk.rootIdentity, null)
+  assert.deepEqual(walk.snapshot, {}, 'every byte collected around the swap window must be discarded')
+  assert.equal(Object.keys(walk.snapshot).some(n => n.includes('vault')), false, 'no private file name may ever appear')
+
+  t.after(() => {
+    try {
+      if (existsSync(watchDir) && existsSync(awayDir)) renameSync(watchDir, foreignDir)
+      if (existsSync(awayDir)) renameSync(awayDir, watchDir)
+      if (existsSync(foreignDir)) renameSync(foreignDir, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+})
+
+test('R22-P2a: walkFolderSafe surfaces root permission failure as rootErrorCode instead of a silent rejection', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r22-eacces-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+
+  // Deterministic EACCES injection: Colab/CI containers run as root and chmod-based
+  // permission removal is silently bypassed by the kernel, so real chmod cannot reproduce
+  // this on Linux. The seam drives the exact post-failure state; everything downstream
+  // (error classification, rootErrorCode surfacing, fail-closed snapshot) is production code.
+  const walk = await h.rt.events.probes.walkFolderSafe(realpathSync(watchDir), {
+    maxDepth: 4,
+    maxFiles: 50,
+    _rootIoFault: () => 'EACCES',
+  })
+  assert.equal(walk.canonicalRoot, null, 'an unreadable root must never expose a trusted canonicalRoot')
+  assert.deepEqual(walk.snapshot, {})
+  assert.equal(walk.rootErrorCode, 'EACCES', 'permission failure must surface as rootErrorCode, not a silent rejection')
+})
+
+test('R22-P2b: probeFolder throws on unreadable root — snapshot preserved, errorCount incremented, never silently reset', async (t) => {
+  let armed = false
+  const h = createHost(t, {
+    eventsConfig: {
+      // Same determinism rationale as R22-P2a: injected once, only after baseline committed.
+      _rootIoFault: () => (armed ? 'EACCES' : null),
+    },
+  })
+  await h.rt.load()
+  const { b1Dir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r22-eacces-poll-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R22 unreadable-root circuit watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDir, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true, 'baseline poll must succeed')
+  const baselineRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(baselineRuntime.folderSnapshot?.['public.txt']?.size, 6)
+  assert.equal(baselineRuntime.errorCount, 0)
+  const baselineFollowups = h.followups.length
+
+  armed = true
+
+  const failedPoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(failedPoll.ok, false, 'an unreadable root must surface as a poll error, never as a healthy no-op')
+  assert.match(String(failedPoll.error ?? ''), /unreadable|EACCES/i)
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(
+    afterRuntime.folderSnapshot?.['public.txt']?.size,
+    6,
+    'the baseline snapshot must be preserved untouched across unreadable-root errors',
+  )
+  assert.equal(afterRuntime.errorCount, 1, 'consecutive-error counting must increment — never silently reset to zero')
+  const emitted = h.followups.slice(baselineFollowups)
+  assert.equal(emitted.length, 0, 'no event may be emitted from an unreadable root')
+
+  // Second consecutive failure keeps incrementing toward the circuit-breaking pause.
+  const failedPoll2 = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(failedPoll2.ok, false)
+  const afterRuntime2 = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(afterRuntime2.errorCount, 2)
+})
+
+// =============================================================================
+// R23: PR #4589 round-4 review follow-ups — pre/post-policy dual-lstat root
+// identity verification in assertSafeFolderPath (Devin P1 #1) and surfacing
+// root verification failures as errors instead of silent healthy no-ops (P2).
+// =============================================================================
+test('R23-P1: rename swap during async policy validation is rejected by dual lstat dev/ino verification', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r23-policy-swap-root')
+  const awayDir = join(realB1, 'r23-policy-swap-away')
+  const foreignDir = join(realB1, 'r23-policy-swap-foreign')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'public.txt'), 'public')
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+  t.after(() => {
+    try {
+      if (existsSync(watchDir) && existsSync(awayDir)) renameSync(watchDir, foreignDir)
+      if (existsSync(awayDir)) renameSync(awayDir, watchDir)
+      if (existsSync(foreignDir)) renameSync(foreignDir, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R23 policy-window swap guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDir, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true, 'baseline poll must succeed')
+  assert.equal(h.rt.events.probes.readRuntime(watchId).folderSnapshot?.['public.txt']?.size, 6)
+  const baselineFollowups = h.followups.length
+
+  // Hook the real async policy checkpoint (rt.guarded): assertSafeFolderPath invokes
+  // checkFolderPolicy twice (preStat=true on absPath, then preStat=false on realPath).
+  // Swapping on the second invocation simulates a real-directory rename swap landing
+  // inside async policy validation — AFTER stat/realpath/prePolicyLst captured the benign
+  // root identity, BEFORE postPolicyLst re-verifies it.
+  let armed = true
+  let guardedCalls = 0
+  const origGuarded = h.rt.guarded
+  h.rt.guarded = async (candidatePath) => {
+    const res = typeof origGuarded === 'function' ? await origGuarded(candidatePath) : false
+    if (armed) {
+      guardedCalls += 1
+      if (guardedCalls === 2) {
+        armed = false
+        renameSync(watchDir, awayDir)
+        renameSync(privDir, watchDir)
+      }
+    }
+    return res
+  }
+
+  const swapPoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(guardedCalls, 2, 'swap must have executed during the post-realpath policy check')
+  assert.equal(swapPoll.ok, false, 'policy-window swap must fail validation instead of blessing the foreign root')
+  assert.match(String(swapPoll.error ?? ''), /changed during validation|cannot be verified/i)
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(
+    Object.keys(afterRuntime.folderSnapshot ?? {}).some(n => n.includes('vault-secret')),
+    false,
+    'the foreign private tree must never enter folderSnapshot after a policy-window swap',
+  )
+  assert.equal(
+    afterRuntime.folderSnapshot?.['public.txt']?.size,
+    6,
+    'the prior baseline snapshot must remain intact',
+  )
+  assert.equal(afterRuntime.errorCount, 1, 'validation rejection must increment errorCount')
+  assert.equal(h.followups.slice(baselineFollowups).length, 0, 'no events may be emitted from a policy-window swap')
+})
+
+test('R23-P2: repeated root verification failure surfaces as poll error and increments errorCount instead of resetting it', async (t) => {
+  let armed = false
+  let watchDirRef = null
+  let awayDirRef = null
+  let privDirRef = null
+  let foreignDirRef = null
+  const h = createHost(t, {
+    eventsConfig: {
+      _onBeforeChildDescend: () => {
+        if (!armed || !watchDirRef || !privDirRef) return
+        armed = false
+        renameSync(watchDirRef, awayDirRef)
+        renameSync(privDirRef, watchDirRef)
+      },
+    },
+  })
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  watchDirRef = join(realB1, 'r23-unverified-root')
+  awayDirRef = join(realB1, 'r23-unverified-away')
+  foreignDirRef = join(realB1, 'r23-unverified-foreign')
+  privDirRef = privDir
+  mkdirSync(join(watchDirRef, 'src'), { recursive: true })
+  writeFileSync(join(watchDirRef, 'src', 'public.txt'), 'public')
+  mkdirSync(join(privDir, 'src'), { recursive: true })
+  writeFileSync(join(privDir, 'src', 'vault-secret.txt'), 'TOPSECRET')
+  t.after(() => {
+    try {
+      if (existsSync(watchDirRef) && existsSync(awayDirRef)) renameSync(watchDirRef, foreignDirRef)
+      if (existsSync(awayDirRef)) renameSync(awayDirRef, watchDirRef)
+      if (existsSync(foreignDirRef)) renameSync(foreignDirRef, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R23 unverified-root error tracking watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDirRef, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true)
+  assert.equal(h.rt.events.probes.readRuntime(watchId).errorCount, 0)
+
+  armed = true
+  const failedPoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(failedPoll.ok, false, 'mid-walk root verification failure must not report ok:true')
+  assert.match(String(failedPoll.error ?? ''), /root verification failed/i)
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(afterRuntime.errorCount, 1, 'root verification failure must increment errorCount instead of resetting it to 0')
+  assert.match(String(afterRuntime.lastError ?? ''), /root verification failed/i)
+  assert.equal(afterRuntime.folderSnapshot?.['src/public.txt']?.size, 6, 'baseline snapshot must survive untouched')
+})
+
+// =============================================================================
+// R24: PR #4589 round-5 review follow-ups — canonicalize path passed to rt.guarded,
+// pin child directory dev/ino across descent/readdir, decouple maxWalkMs from pre-visit
+// root verification I/O, and add a real Windows NTFS 8.3 short-path integration test.
+// =============================================================================
+test('R24-P1a: assertSafeFolderPath canonicalizes candidatePath before calling rt.guarded', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+
+  const workspaceDir = join(h.home, 'workspace')
+  const inboxDir = join(workspaceDir, 'inbox')
+  const internalDir = join(h.home, 'internal-secret')
+  mkdirSync(inboxDir, { recursive: true })
+  mkdirSync(internalDir, { recursive: true })
+  const aliasLink = join(h.home, 'worksp-alias')
+  symlinkSync(workspaceDir, aliasLink)
+
+  // Register `<rt.home>/workspace` as the active team workspace so the real folders.js
+  // `rt.guarded()` exercises the exact default-workspace-inside-data-root exception.
+  h.rt.state.workspaceId = 'w1'
+  h.ctx.workspaceRegistry.get = id => (id === 'w1' ? { id: 'w1', path: workspaceDir } : undefined)
+
+  const seenPaths = []
+  const origGuarded = h.rt.guarded
+  h.rt.guarded = async (candidatePath) => {
+    seenPaths.push(candidatePath)
+    return typeof origGuarded === 'function' ? await origGuarded(candidatePath) : false
+  }
+
+  // Passing an uncanonicalized alias under rt.home (analogous to Windows `<rt.home>\WORKSP~1\inbox`
+  // where folders.js:guarded expects an already-canonicalized path) must pass the canonicalized
+  // `<rt.home>/workspace/inbox` path to rt.guarded instead of the raw alias.
+  const saved = await h.rt.events.saveWatch({
+    name: 'R24 guarded canonicalization watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: join(aliasLink, 'inbox'), intervalSec: 3600 },
+  }, { isUser: true })
+  assert.ok(saved.id ?? saved.watch?.id, 'default team workspace path via alias must not be falsely rejected by rt.guarded')
+
+  const realInbox = (realpathSync.native ?? realpathSync)(inboxDir)
+  assert.ok(seenPaths.length >= 2, 'rt.guarded must be invoked on both pre-stat and post-realpath checks')
+  for (const p of seenPaths) {
+    assert.equal(routerMod.sameHostPath(p, realInbox), true, `rt.guarded must receive canonicalized path (got ${p})`)
+  }
+
+  // Non-workspace internal directories under rt.home must still be rejected.
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'R24 guarded internal data dir',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: internalDir, intervalSec: 3600 },
+    }, { isUser: true }),
+    /internal data directories/i,
+  )
+})
+
+test('R24-P1b: real-directory rename swap of a CHILD directory (root unchanged) is caught by child dev/ino pinning', async (t) => {
+  let armed = false
+  let childDirRef = null
+  let childAwayRef = null
+  let privDirRef = null
+  let foreignAwayRef = null
+  const h = createHost(t, {
+    eventsConfig: {
+      _onBeforeChildDescend: ({ childReal }) => {
+        if (!armed || !childDirRef || !privDirRef) return
+        if (!routerMod.sameHostPath(childReal, childDirRef)) return
+        armed = false
+        // Swap ONLY the child directory while leaving the watched root object untouched:
+        // verifyRootObject() still passes on the unchanged root, so only child dev/ino pinning
+        // inside visit() can intercept this real-directory swap.
+        renameSync(childDirRef, childAwayRef)
+        renameSync(privDirRef, childDirRef)
+      },
+    },
+  })
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r24-child-swap-root')
+  childDirRef = join(watchDir, 'src')
+  childAwayRef = join(realB1, 'r24-child-away')
+  foreignAwayRef = join(realB1, 'r24-foreign-away')
+  privDirRef = privDir
+  mkdirSync(childDirRef, { recursive: true })
+  writeFileSync(join(childDirRef, 'public.txt'), 'public')
+  writeFileSync(join(privDir, 'vault-secret.txt'), 'TOPSECRET')
+  t.after(() => {
+    try {
+      if (existsSync(childDirRef) && existsSync(childAwayRef)) renameSync(childDirRef, foreignAwayRef)
+      if (existsSync(childAwayRef)) renameSync(childAwayRef, childDirRef)
+      if (existsSync(foreignAwayRef)) renameSync(foreignAwayRef, privDir)
+    } catch { /* teardown removes the tree anyway */ }
+  })
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R24 child swap guard watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: watchDir, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+
+  const baselinePoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(baselinePoll.ok, true)
+  assert.equal(h.rt.events.probes.readRuntime(watchId).folderSnapshot?.['src/public.txt']?.size, 6)
+  const baselineFollowups = h.followups.length
+
+  armed = true
+  const swapPoll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(swapPoll.ok, false, 'child directory rename swap must fail closed as a verification error')
+  assert.match(String(swapPoll.error ?? ''), /root verification failed/i)
+
+  const afterRuntime = h.rt.events.probes.readRuntime(watchId)
+  assert.equal(
+    Object.keys(afterRuntime.folderSnapshot ?? {}).some(n => n.includes('vault-secret')),
+    false,
+    'swapped private child entries must never enter folderSnapshot',
+  )
+  assert.equal(
+    afterRuntime.folderSnapshot?.['src/public.txt']?.size,
+    6,
+    'prior baseline snapshot must survive untouched when a child swap aborts the walk',
+  )
+  assert.equal(afterRuntime.errorCount, 1)
+  assert.equal(h.followups.slice(baselineFollowups).length, 0)
+})
+
+test('R24-P2a: pre-visit root verification time does not exhaust maxWalkMs or cause false root-verification errors', async (t) => {
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir } = h.dirs
+  const realB1 = (realpathSync.native ?? realpathSync)(b1Dir)
+
+  const watchDir = join(realB1, 'r24-walk-budget-root')
+  mkdirSync(watchDir, { recursive: true })
+  writeFileSync(join(watchDir, 'a.txt'), 'hello')
+  writeFileSync(join(watchDir, 'b.txt'), 'world')
+
+  // Simulate slow pre-visit root verification I/O: the first call to now() (function entry)
+  // and the second call (right before visit(canonicalRoot, 0)) are separated by 200ms, far
+  // exceeding maxWalkMs=50, while the traversal itself takes 0ms. Because walkStartedAt begins
+  // after initial root verification, depth-0 must still complete cleanly with a verified root.
+  let clockCalls = 0
+  const baseMs = Date.now()
+  const slowPreFlightNow = () => {
+    clockCalls += 1
+    return clockCalls === 1 ? baseMs : baseMs + 200
+  }
+
+  const walk = await h.rt.events.probes.walkFolderSafe(watchDir, {
+    maxDepth: 4,
+    maxFiles: 50,
+    maxWalkMs: 50,
+    strictRootReal: true,
+    now: slowPreFlightNow,
+  })
+  assert.equal(typeof walk.canonicalRoot, 'string', 'pre-visit root verification time must not cause canonicalRoot: null')
+  assert.equal(routerMod.sameHostPath(walk.canonicalRoot, watchDir), true)
+  assert.equal(walk.snapshot['a.txt']?.size, 5)
+  assert.equal(walk.snapshot['b.txt']?.size, 5)
+})
+
+test('R24-P2b: real Windows NTFS 8.3 short-path integration covers canonicalization, strictRootReal, and private isolation', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows-only NTFS 8.3 short-path integration test')
+    return
+  }
+  const h = createHost(t)
+  await h.rt.load()
+  const { b1Dir, privDir } = h.dirs
+  const longPublic = join(b1Dir, 'long-public-folder-name')
+  const longPrivate = join(privDir, 'long-private-vault-name')
+  mkdirSync(longPublic, { recursive: true })
+  mkdirSync(longPrivate, { recursive: true })
+  writeFileSync(join(longPublic, 'note.txt'), 'public')
+  writeFileSync(join(longPrivate, 'secret.txt'), 'secret')
+
+  const getShortPath = (targetPath) => execFileSync(
+    'cmd.exe',
+    ['/d', '/c', `for %I in ("${targetPath}") do @echo %~sI`],
+    // Node would escape the inner quotes with a backslash, which cmd reads as part of the path.
+    { encoding: 'utf8', windowsVerbatimArguments: true },
+  ).trim()
+
+  const shortPublic = getShortPath(longPublic)
+  const shortPrivate = getShortPath(longPrivate)
+  if (!shortPublic.includes('~') || !shortPrivate.includes('~')) {
+    t.skip('8.3 short-name generation is disabled on this Windows volume')
+    return
+  }
+
+  const realPublic = (realpathSync.native ?? realpathSync)(longPublic)
+  const realPrivate = (realpathSync.native ?? realpathSync)(longPrivate)
+  assert.equal(routerMod.sameHostPath(routerMod.resolveRealOrAncestor(shortPublic), realPublic), true, `${shortPublic} vs ${realPublic}`)
+  assert.equal(routerMod.sameHostPath(routerMod.resolveRealOrAncestor(shortPrivate), realPrivate), true, `${shortPrivate} vs ${realPrivate}`)
+
+  const saved = await h.rt.events.saveWatch({
+    name: 'R24 real Windows 8.3 watch',
+    kind: 'folder',
+    target: { kind: 'bot', botId: 'b1' },
+    config: { path: shortPublic, intervalSec: 3600 },
+  }, { isUser: true })
+  const watchId = saved.id ?? saved.watch?.id
+  const poll = await h.rt.events.probes.pollWatch(watchId)
+  assert.equal(poll.ok, true, 'real Windows 8.3 folder watch must pass strictRootReal and baseline cleanly')
+  assert.equal(h.rt.events.probes.readRuntime(watchId).folderSnapshot?.['note.txt']?.size, 6)
+
+  await assert.rejects(
+    () => h.rt.events.saveWatch({
+      name: 'R24 real Windows 8.3 private escape',
+      kind: 'folder',
+      target: { kind: 'bot', botId: 'b1' },
+      config: { path: shortPrivate, intervalSec: 3600 },
+    }, { isUser: false, callerBotId: 'b1' }),
+    /private Bot directory/i,
+  )
+})
+

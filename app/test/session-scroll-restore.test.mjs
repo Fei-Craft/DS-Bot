@@ -21,7 +21,14 @@ const entry = `
 
   const root = createRoot(document.getElementById('root'))
   const scrollerRef = { current: null }
-  const makeFeed = () => ({ on: () => () => {} })
+  const makeFeed = () => {
+    const listeners = new Set()
+    return {
+      on: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      emit: (event, data) => { for (const fn of [...listeners]) fn(event, data) },
+    }
+  }
+  window.emitFeed = (event, data) => feed.emit(event, data)
   let feed = makeFeed()
   let jump = null
   let roster
@@ -83,9 +90,10 @@ const entry = `
       }
       if (req.endpoint === 'room-chat') {
         return new Promise(resolve => {
-          window.deliverRoom = items => {
+          window.roomRequest = req.payload ?? {}
+          window.deliverRoom = (items, extra = {}) => {
             window.deliverRoom = null
-            resolve(jsonReply({ items, tip: { sessionId: req.payload?.roomId } }))
+            resolve(jsonReply({ items, tip: { sessionId: req.payload?.roomId }, ...extra }))
           }
         })
       }
@@ -1767,4 +1775,395 @@ test('PR #3859 R14: ClassicGroupedRows caches module across remounts and defers 
   assert.equal(after.cached?.anchor?.key, before.cached.anchor.key, `Classic remount must preserve anchor key: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
   assert.ok(after.y !== null && Math.abs(after.y - before.y) <= 4,
     `Classic remount must restore mid-history anchor: before=${JSON.stringify(before)} after=${JSON.stringify(after)}`)
+})
+
+test('keyed remount restores mid-history position for short 1:1 DM without frame-1 pinTail flash', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  // 10 turns = 40 committed rows (<= VIRTUAL_THRESHOLD 48), so bubbles use content-visibility: auto.
+  const shortDm = historyOf(10, 'tall-code')
+  await openChat(page, 'SD', false, { remount: true })
+  await deliver(page, shortDm)
+  await position(page)
+  const before = await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    const target = Math.round((node.scrollHeight - node.clientHeight) * 0.72)
+    node.scrollTop = target
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    return { top: node.scrollTop, end: node.scrollHeight - node.clientHeight }
+  })
+  assert.ok(before.end > 1000 && before.top > 500, JSON.stringify(before))
+  await page.waitForTimeout(100)
+  const settledBefore = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const rows = [...node.querySelectorAll('[data-bt-message-id]')]
+    const box = node.getBoundingClientRect()
+    const vis = rows.find((el) => {
+      const r = el.getBoundingClientRect()
+      return r.height > 0 && r.bottom > box.top && r.top < box.bottom
+    })
+    return {
+      top: node.scrollTop,
+      end: node.scrollHeight - node.clientHeight,
+      msgId: vis?.dataset.btMessageId ?? null,
+      y: vis ? vis.getBoundingClientRect().top - box.top : null,
+    }
+  })
+  assert.ok(settledBefore.msgId, JSON.stringify(settledBefore))
+
+  await openChat(page, 'B', false, { remount: true })
+  await deliver(page, historyOf(4, 'text'))
+  const cached = await page.evaluate(() => window.cached('SD'))
+  assert.equal(cached?.atBottom, false, JSON.stringify(cached))
+
+  // Spy on scrollTop assignments across the keyed remount so we catch a frame-1 pinTail jump
+  // inside child SessionTranscript useLayoutEffect before parent Transcript useLayoutEffect runs.
+  await page.evaluate(() => {
+    window.__scrollWritesOnRemount = []
+    window.__followAttrWritesOnRemount = []
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')
+    window.__origScrollTopDesc = desc
+    Object.defineProperty(Element.prototype, 'scrollTop', {
+      configurable: true,
+      get() { return desc.get.call(this) },
+      set(value) {
+        if (this.classList?.contains('dsb-scroll')) {
+          const end = Math.max(0, this.scrollHeight - this.clientHeight)
+          window.__scrollWritesOnRemount.push({ value, end, following: this.dataset.btFollowingTail })
+        }
+        return desc.set.call(this, value)
+      },
+    })
+    const origSetAttr = Element.prototype.setAttribute
+    window.__origSetAttr = origSetAttr
+    Element.prototype.setAttribute = function (name, val) {
+      if (name === 'data-bt-following-tail' && this.classList?.contains('dsb-scroll')) {
+        window.__followAttrWritesOnRemount.push(val)
+      }
+      return origSetAttr.call(this, name, val)
+    }
+  })
+  await openChat(page, 'SD', false, { remount: true })
+  await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-umsg')
+  const restored = await position(page, settledBefore.msgId)
+  const spy = await page.evaluate(() => {
+    if (window.__origScrollTopDesc) Object.defineProperty(Element.prototype, 'scrollTop', window.__origScrollTopDesc)
+    if (window.__origSetAttr) Element.prototype.setAttribute = window.__origSetAttr
+    return { writes: window.__scrollWritesOnRemount, attrs: window.__followAttrWritesOnRemount }
+  })
+  assert.equal(
+    spy.attrs.includes('true'),
+    false,
+    `short DM keyed remount must initialize follow=false from cache on render 1 (got ${JSON.stringify(spy.attrs)})`,
+  )
+  assert.equal(
+    spy.writes.some(w => w.following === 'true' && w.end > 0 && Math.abs(w.value - w.end) <= 2),
+    false,
+    `short DM keyed remount must not call pinTail on frame 1 before restoring cache: ${JSON.stringify(spy)}`,
+  )
+  assert.ok(
+    !restored.following
+      && Math.abs(restored.top - settledBefore.top) <= 6
+      && restored.y !== null
+      && Math.abs(restored.y - settledBefore.y) <= 6,
+    `short DM keyed remount drifted: before=${JSON.stringify(settledBefore)} restored=${JSON.stringify(restored)}`,
+  )
+})
+
+test('keyed remount restores mid-history position for long virtualized 1:1 DM without follow-true flash', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const longDm = historyOf(70, 'tall-code')
+  await openChat(page, 'LD', false, { remount: true })
+  await deliver(page, longDm)
+  await page.waitForSelector('[data-bt-virtual]')
+  let initial = await position(page)
+  for (let s = 0; s <= 10; s += 1) {
+    await page.locator('.dsb-scroll').evaluate((node, pos) => { node.scrollTop = pos }, Math.round((initial.end * s) / 10))
+    initial = await position(page)
+  }
+  await page.locator('.dsb-scroll').evaluate((node, pos) => { node.scrollTop = pos }, Math.round(initial.end * 0.45))
+  await position(page)
+  const midId = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    const box = node.getBoundingClientRect()
+    const rows = [...node.querySelectorAll('[data-bt-message-id]')].filter((el) => {
+      const r = el.getBoundingClientRect()
+      return r.height > 0 && r.bottom > box.top && r.top < box.bottom
+    })
+    return rows[0]?.dataset.btMessageId ?? null
+  })
+  assert.ok(midId)
+  const before = await position(page, midId)
+  assert.ok(!before.following && before.y !== null)
+
+  await openChat(page, 'B', false, { remount: true })
+  await deliver(page, historyOf(4, 'text'))
+  const cached = await page.evaluate(() => window.cached('LD'))
+  assert.equal(cached?.atBottom, false, JSON.stringify(cached))
+
+  await page.evaluate(() => {
+    window.__followAttrWritesOnRemount = []
+    const origSetAttr = Element.prototype.setAttribute
+    window.__origSetAttr = origSetAttr
+    Element.prototype.setAttribute = function (name, val) {
+      if (name === 'data-bt-following-tail' && this.classList?.contains('dsb-scroll')) {
+        window.__followAttrWritesOnRemount.push(val)
+      }
+      return origSetAttr.call(this, name, val)
+    }
+  })
+  await openChat(page, 'LD', false, { remount: true })
+  await deliver(page, longDm)
+  await page.waitForSelector('[data-bt-virtual]')
+  const restored = await position(page, midId)
+  const attrs = await page.evaluate(() => {
+    if (window.__origSetAttr) Element.prototype.setAttribute = window.__origSetAttr
+    return window.__followAttrWritesOnRemount
+  })
+  assert.equal(attrs.includes('true'), false, `long DM keyed remount must initialize follow=false from cache on render 1 (got ${JSON.stringify(attrs)})`)
+  assert.ok(
+    !restored.following
+      && Math.abs(restored.top - before.top) <= 6
+      && restored.y !== null
+      && Math.abs(restored.y - before.y) <= 6,
+    `long DM keyed remount failed: before=${JSON.stringify(before)} restored=${JSON.stringify(restored)}`,
+  )
+})
+
+test('keyed remount restores mid-history position for short and long group chats without follow-true flash', async t => {
+  for (const [label, count] of [['short room (12)', 12], ['long room (40)', 40]]) {
+    const page = await fixture(t)
+    if (!page) return
+    const roomItems = Array.from({ length: count }, (_, idx) => ({
+      id: `rm-${idx + 1}`,
+      seq: idx + 1,
+      kind: idx % 2 === 0 ? 'user' : 'bot',
+      botId: 'b1',
+      name: 'Bot',
+      text: idx % 2 === 0
+        ? `Room prompt ${idx + 1}\n\n` + 'Detailed room context line with formatting. '.repeat(8)
+        : `Room reply ${idx + 1}\n\n` + Array.from({ length: 6 }, (_, p) => `Paragraph ${p + 1}: ` + 'Long room reply text for intrinsic height delta. '.repeat(4)).join('\n\n'),
+      time: 1700000000000 + (idx + 1) * 1000,
+    }))
+    await openChat(page, 'RM', false, { isRoom: true, remount: true })
+    await page.evaluate(items => window.deliverRoom(items), roomItems)
+    await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-urow')
+    const init = await position(page)
+    await page.locator('.dsb-scroll').evaluate((node, pos) => { node.scrollTop = pos }, Math.round(init.end * 0.4))
+    await position(page)
+    const midId = await page.evaluate(() => {
+      const node = document.querySelector('.dsb-scroll')
+      const box = node.getBoundingClientRect()
+      const rows = [...node.querySelectorAll('[data-bt-message-id]')].filter((el) => {
+        const r = el.getBoundingClientRect()
+        return r.height > 0 && r.bottom > box.top && r.top < box.bottom
+      })
+      return rows[0]?.dataset.btMessageId ?? null
+    })
+    assert.ok(midId, `${label}: expected visible anchor`)
+    const before = await position(page, midId)
+    assert.ok(!before.following && before.y !== null, `${label}: ${JSON.stringify(before)}`)
+
+    await openChat(page, 'B', false, { remount: true })
+    await deliver(page, historyOf(4, 'text'))
+    const cached = await page.evaluate(() => window.cached('RM'))
+    assert.equal(cached?.atBottom, false, `${label}: ${JSON.stringify(cached)}`)
+
+    await page.evaluate(() => {
+      window.__followAttrWritesOnRemount = []
+      const origSetAttr = Element.prototype.setAttribute
+      window.__origSetAttr = origSetAttr
+      Element.prototype.setAttribute = function (name, val) {
+        if (name === 'data-bt-following-tail' && this.classList?.contains('dsb-scroll')) {
+          window.__followAttrWritesOnRemount.push(val)
+        }
+        return origSetAttr.call(this, name, val)
+      }
+    })
+    await openChat(page, 'RM', false, { isRoom: true, remount: true })
+    await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-urow')
+    const restored = await position(page, midId)
+    const attrs = await page.evaluate(() => {
+      if (window.__origSetAttr) Element.prototype.setAttribute = window.__origSetAttr
+      return window.__followAttrWritesOnRemount
+    })
+    assert.equal(attrs.includes('true'), false, `${label}: keyed remount must initialize follow=false from cache on render 1 (got ${JSON.stringify(attrs)})`)
+    assert.ok(
+      !restored.following
+        && Math.abs(restored.top - before.top) <= 6
+        && restored.y !== null
+        && Math.abs(restored.y - before.y) <= 6,
+      `${label} keyed remount drifted: before=${JSON.stringify(before)} restored=${JSON.stringify(restored)}`,
+    )
+    await page.close()
+  }
+})
+
+test('steady live group messages during anchor paging do not abandon or starve the restore', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const items = Array.from({ length: 40 }, (_, idx) => ({
+    id: `rm-${idx + 1}`,
+    seq: idx + 1,
+    kind: idx % 2 === 0 ? 'user' : 'bot',
+    botId: 'b1',
+    name: 'Bot',
+    text: `Room message ${idx + 1}\n\n` + 'Detailed room context line with formatting. '.repeat(12),
+    time: 1700000000000 + (idx + 1) * 1000,
+  }))
+  const reply = async (slice, extra = {}) => {
+    await page.waitForFunction(() => typeof window.deliverRoom === 'function')
+    return page.evaluate(([data, opts]) => {
+      const request = window.roomRequest
+      window.deliverRoom(data, opts)
+      return request
+    }, [slice, extra])
+  }
+  const cursorAt = beforeSeq => ({ cursor: { part: 0, beforeSeq } })
+
+  await openChat(page, 'RL', false, { isRoom: true, remount: true })
+  await reply(items)
+  await page.waitForSelector('.dsb-flow[aria-busy="false"] .bt-urow')
+  const init = await position(page)
+  await page.locator('.dsb-scroll').evaluate((node, pos) => { node.scrollTop = pos }, Math.round(init.end * 0.2))
+  await position(page)
+  const anchorId = await visibleRowId(page)
+  const before = await position(page, anchorId)
+  assert.ok(!before.following && before.y !== null, JSON.stringify({ anchorId, before }))
+
+  await openChat(page, 'B', false, { remount: true })
+  await deliver(page, historyOf(4, 'text'))
+  // Come back with only the newest page loaded, so the restore has to page backward.
+  await openChat(page, 'RL', true, { isRoom: true, remount: true })
+  await reply(items.slice(30), cursorAt(31))
+  await page.waitForFunction(() => typeof window.deliverRoom === 'function')
+  await page.evaluate(() => window.emitFeed('room', { roomId: 'RL' }))
+  assert.equal((await reply(items.slice(20, 30), cursorAt(21))).cursor?.beforeSeq, 31)
+  // Messages keep arriving, so every refresh already has another one queued behind it.
+  // Older pages must still get their turn in between.
+  for (const [from, to] of [[10, 20], [0, 10]]) {
+    await page.waitForFunction(() => typeof window.deliverRoom === 'function')
+    await page.waitForTimeout(150)
+    await page.evaluate(() => window.emitFeed('room', { roomId: 'RL' }))
+    const refresh = await reply([], { incremental: true, ...cursorAt(to + 1) })
+    assert.equal(refresh.cursor, undefined, JSON.stringify(refresh))
+    const older = await reply(items.slice(from, to), from > 0 ? cursorAt(from + 1) : {})
+    assert.equal(older.cursor?.beforeSeq, to + 1, `live refreshes starved the restore: ${JSON.stringify(older)}`)
+  }
+  await page.waitForSelector(`[data-bt-message-id="${anchorId}"]`)
+  const restored = await position(page, anchorId)
+  assert.ok(
+    !restored.following && restored.y !== null && Math.abs(restored.y - before.y) <= 6,
+    `restore was abandoned: ${JSON.stringify({ anchorId, before, restored })}`,
+  )
+})
+
+test('evicted long DM whose missing anchor exhausts MAX_RESTORE_PAGES falls back to oldest loaded edge instead of bottom', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const full = historyOf(70, 'tall-code')
+  await openChat(page, 'EX', false, { remount: true })
+  await deliver(page, full)
+  await page.waitForSelector('[data-bt-virtual]')
+  await page.locator('.dsb-scroll').evaluate(() => { document.querySelector('.dsb-scroll').scrollTop = 2000 })
+  await position(page)
+  const saved = await page.evaluate(() => {
+    const node = document.querySelector('.dsb-scroll')
+    return { top: node.scrollTop, end: node.scrollHeight - node.clientHeight }
+  })
+  assert.ok(saved.top >= 1500 && saved.end > saved.top + 500, JSON.stringify(saved))
+
+  await openChat(page, 'B', false, { remount: true })
+  await deliver(page, historyOf(4, 'text'))
+  // Return with a shifted partial tail window (>20 pages remaining) whose saved anchor is missing
+  // so paging exhausts MAX_RESTORE_PAGES while hasMore is still true.
+  const shifted = historyOf(30, 'text').map(r => ({ ...r, event: { ...r.event, seq: r.event.seq + 5000 } }))
+  await openChat(page, 'EX', true, { remount: true })
+  await page.evaluate(data => window.deliverPaged(data, { tail: 4, pageSize: 1 }), shifted)
+  await page.waitForFunction(() => window.pageCalls.length >= window.MAX_RESTORE_PAGES, null, { timeout: 15000 })
+  await page.waitForTimeout(300)
+  const settled = await position(page)
+  assert.ok(
+    !settled.following && settled.top <= 1,
+    `partial-tail exhaustion must land at the oldest loaded edge (0) instead of bottom (end=${settled.end}): ${JSON.stringify(settled)}`,
+  )
+})
+
+test('a missing cross-part anchor lands at the oldest loaded edge when earlier parts still have pages', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const current = historyOf(8, 'text')
+  await page.evaluate(() => {
+    const items = from => Array.from({ length: 12 }, (_, idx) => ({
+      kind: 'user',
+      sessionId: 'part-0',
+      seq: from + idx,
+      turn: from + idx,
+      time: 1699990000000 + (from + idx) * 1000,
+      text: `Earlier message ${from + idx}: ` + 'Long context paragraph spanning several lines. '.repeat(8),
+    }))
+    // Every page has another one behind it, so the restore always runs out of budget first.
+    window.__earlierPageFrom = (_sessionId, cursor) => {
+      const from = (cursor?.beforeSeq ?? 9000) - 12
+      return { items: items(from), btw: [], cursor: { part: 0, beforeSeq: from }, startedAt: 1699990000000 }
+    }
+    window.__earlierLoader = window.__earlierPageFrom
+    window.openChat('A', false, { parts: ['part-0'], earlier: true })
+  })
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForSelector('.bt-earlier [data-bt-message-id="event:8994"]', { timeout: 10000 })
+  await position(page)
+  const cached = await page.evaluate(async () => {
+    const node = document.querySelector('.dsb-scroll')
+    const el = node.querySelector('.bt-earlier [data-bt-message-id="event:8994"]')
+    node.scrollTop += el.getBoundingClientRect().top - node.getBoundingClientRect().top + 12
+    node.dispatchEvent(new Event('scroll'))
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+    return window.cached('A')
+  })
+  assert.equal(cached?.anchor?.key, 'event:8994', JSON.stringify(cached))
+  assert.ok(cached.scrollTop > 200, JSON.stringify(cached))
+
+  await openChat(page, 'B')
+  await page.waitForTimeout(80)
+  await page.evaluate(() => {
+    window.earlierCalls = []
+    // The saved message is gone from the history that comes back.
+    // Landing at the top asks for one more page; hold it so the landing position itself is checked.
+    window.__earlierLoader = (id, cursor) => (window.earlierCalls.length > 21
+      ? new Promise(() => {})
+      : window.__earlierPageFrom(id, { beforeSeq: cursor?.beforeSeq ?? 5000 }))
+    window.openChat('A', true, { parts: ['part-0'], earlier: true })
+  })
+  await page.waitForFunction(() => typeof window.deliver === 'function')
+  await deliver(page, current)
+  await page.waitForFunction(() => window.earlierCalls.length >= 21, null, { timeout: 20000 })
+  await page.waitForTimeout(250)
+  const after = await position(page)
+  assert.ok(!after.following && after.top <= 4, `expected the oldest loaded edge: ${JSON.stringify({ cached, after })}`)
+})
+
+test('keyed remount preserves messageJump priority over cached scroll restore', async t => {
+  const page = await fixture(t)
+  if (!page) return
+  const longDm = historyOf(60, 'text')
+  await openChat(page, 'MJ', false, { remount: true })
+  await deliver(page, longDm)
+  await page.waitForSelector('[data-bt-virtual]')
+  await page.locator('.dsb-scroll').evaluate(() => { document.querySelector('.dsb-scroll').scrollTop = 2200 })
+  await position(page)
+  await openChat(page, 'B', false, { remount: true })
+  await deliver(page, historyOf(4, 'text'))
+
+  // In historyOf(60, 'text'), turn 6 user/message is event:21 (4 events per turn).
+  await openChat(page, 'MJ', true, { remount: true })
+  await page.evaluate(() => window.jumpTo('event:21'))
+  await deliver(page, longDm)
+  const row = page.locator('[data-bt-message-id="event:21"].bt-message-jump')
+  await row.waitFor()
+  const jumped = await position(page, 'event:21')
+  assert.ok(!jumped.following && jumped.y !== null, JSON.stringify(jumped))
 })
