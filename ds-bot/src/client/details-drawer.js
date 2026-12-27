@@ -1,5 +1,5 @@
 import { createElement as h, Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { isMainOf } from './sources.js'
+import { isMainOf, roomOfMemberSession } from './sources.js'
 import { formatTokens, runStatsOf, usageOf } from './bot-figures.js'
 import { currentPart, messageClock } from './text.js'
 import { PlusIcon, CheckIcon, ClockIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
@@ -272,11 +272,11 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
       : startTab === 'browser' && owner ? 'browser'
       : 'details',
   )
-  const room = roster.roomsById[sessionId]
+  const room = roster.roomsById[sessionId] ?? roomOfMemberSession(roster, sessionId)
   // The info pane swaps its overview for the Bot or group settings view in place.
   const [view, setView] = useState(startTab === 'settings' && (owner || room) ? 'settings' : 'overview')
-  const [editing, setEditing] = useState(Boolean(startRenaming && (roster.byId[sessionId] || roster.roomsById[sessionId])))
-  const [draftName, setDraftName] = useState(roster.byId[sessionId]?.name ?? (roster.roomsById[sessionId]?.named ? roster.roomsById[sessionId].name : ''))
+  const [editing, setEditing] = useState(Boolean(startRenaming && (owner || room)))
+  const [draftName, setDraftName] = useState(owner?.name ?? (room?.named ? room.name : ''))
   const cancellingRename = useRef(false)
   const cancelRename = () => { cancellingRename.current = true; setEditing(false) }
   useEscape(cancelRename, editing)
@@ -314,7 +314,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
     handoff,
     pending: botPendingOf(roster, bot),
   }) : 'idle'
-  const usage = useSessions(list => usageOf(list, [part, ...(bot?.parts ?? room?.parts ?? [])]))
+  const usage = useSessions(list => usageOf(list, [...new Set([part, ...(bot?.parts ?? room?.parts ?? [])])]))
   const run = promise => Promise.resolve(promise)
     .then(() => { setError(''); return true })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })

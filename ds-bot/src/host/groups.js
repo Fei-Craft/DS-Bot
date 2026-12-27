@@ -9274,12 +9274,32 @@ export function install(rt) {
     rt.clearGroupPresented?.(roomId, botId)
     if (sessionId !== undefined) rt.abortRoomWaiters?.(sessionId, { left: true })
   })
+  const offRefresh = rt.onRefresh?.(async ({ tookOver } = {}) => {
+    if (!tookOver || rt.readOnly?.() !== undefined) return
+    const agents = serviceOf(ctx, 'agents') ?? ctx.get?.('agents')
+    if (typeof agents?.get !== 'function') return
+    for (const room of Object.values(rt.state?.rooms ?? {})) {
+      for (const [botId, sid] of Object.entries(room.sessions ?? {})) {
+        const member = rt.botOf?.(botId)
+        const agent = typeof sid === 'string' && sid !== '' ? agents.get(sid) : undefined
+        if (member === undefined || agent?.session === undefined) continue
+        const expectedTitle = `${member.name} · ${room.name}`
+        if (typeof ctx.sessionTitle?.get === 'function' && ctx.sessionTitle.get(agent.session)?.title === expectedTitle) continue
+        try {
+          await ctx.sessionTitle?.rename?.(agent.session, expectedTitle)
+        } catch (error) {
+          rt.warn('ds-bot: group member title for %s not synced on takeover: %s', expectedTitle, error)
+        }
+      }
+    }
+  })
   const DISPOSE_ROUND_WAIT_MS = 2_000
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
     offAdoptMigration?.()
     offRoomMemberDropped?.()
+    offRefresh?.()
     roomReports.dispose?.()
     creatingGroupSessions.clear()
     presented.clear()
@@ -14150,6 +14170,18 @@ export function install(rt) {
         ? (rt.groupOwners.get(sid) ?? rt.pastOwners?.get?.(sid))
         : undefined
       if (owner?.roomId !== undefined && owner?.botId !== undefined) {
+        const room = rt.roomOf?.(owner.roomId)
+        const member = rt.botOf?.(owner.botId)
+        if (room !== undefined && member !== undefined && agent.session !== undefined && rt.readOnly?.() === undefined) {
+          const expectedTitle = `${member.name} · ${room.name}`
+          if (typeof ctx.sessionTitle?.get === 'function' && ctx.sessionTitle.get(agent.session)?.title !== expectedTitle) {
+            try {
+              await ctx.sessionTitle?.rename?.(agent.session, expectedTitle)
+            } catch (error) {
+              rt.warn('ds-bot: group member title for %s not synced on resume: %s', expectedTitle, error)
+            }
+          }
+        }
         if (pruneCancelledMemberRoomInbox(owner.roomId, owner.botId, agent) > 0) {
           try {
             await ctx.sessions?.flush?.(agent.session)

@@ -959,3 +959,53 @@ test('the row keeps the engine badge next to the name and puts the role tag afte
   const order = walk(name, node => ['bt-row-title', 'bt-agent-badge', 'bt-tag'].some(cls => classes(node).includes(cls))).map(node => node.props.className)
   assert.deepEqual(order, ['bt-row-title', 'bt-agent-badge', 'bt-tag'])
 })
+
+test('HeaderPill marks detailsOpen true when the drawer is open on a hidden group member Session (#4432)', () => {
+  const bot = { id: 'b1', name: 'Writer', sessionId: 'b1', parts: ['b1'] }
+  const room = {
+    id: 'room-1',
+    name: 'Launch',
+    sessionId: 'room-1',
+    ownParts: ['room-1'],
+    members: ['b1'],
+    memberSessions: { b1: 'g-member-a' },
+    parts: ['g-member-a'],
+  }
+  const roster = {
+    ready: true,
+    bots: [bot],
+    rooms: [room],
+    sections: [],
+    byId: { b1: bot },
+    roomsById: { 'room-1': room },
+    exchangeTurns: {},
+    questions: {},
+    views: {},
+    btwCards: {},
+    sideChats: {},
+    learning: {},
+    secretRequests: {},
+    connectorRequests: {},
+    mailRequests: {},
+  }
+  const header = expand(react.createElement(HeaderPill, {
+    sessionId: 'room-1',
+    actions: {},
+    useRoster: select => select(roster),
+    useSessions: select => select({ ids: [], byId: {} }),
+    useSessionStatus: select => select(new Map()),
+    useActivity: select => select({}),
+    useWork: select => select({ bots: {}, rooms: {}, activeRooms: [], approvals: [] }),
+    useMemoryNews: select => select({}),
+    useTurnClock: select => select({}),
+    useUi: select => select({ details: 'g-member-a', visits: {} }),
+    useLive: select => select({}),
+    useCards: select => select({}),
+    useBrowserHolds: select => select({}),
+    useBrowserTabs: select => select({}),
+    useBrowserPages: select => select({}),
+    useComputer: select => select({ asks: {}, holds: {} }),
+  }))
+  const [pill] = walk(header, node => classes(node).includes('bt-pill'))
+  assert.equal(pill?.props?.['aria-expanded'], true)
+})

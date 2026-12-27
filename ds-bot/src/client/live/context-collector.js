@@ -17,6 +17,7 @@ const baseName = (filePath) => {
   return sep >= 0 ? clean.slice(sep + 1) : clean
 }
 
+import { roomOfMemberSession } from '../sources.js'
 import { isSameLiveTarget, resolveRosterBot } from './target.js'
 
 export { isSameLiveTarget, resolveRosterBot }
@@ -64,8 +65,8 @@ export function collectWorkspaceContext({ ui, roster, sessionId, browserPages, p
       // DSH Web plugin side-app file tabs (stored on ui.fileTabs[subject]).
       // Mirror BotPanel: only attach a file tab when its app matches the current ui.view.
       const ownerId = ui.details
-        ? (resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? ui.details)
-        : (sessionId ? (resolveRosterBot(roster, sessionId)?.id ?? sessionId) : null)
+        ? (resolveRosterBot(roster, ui.details)?.id ?? roster?.roomsById?.[ui.details]?.id ?? roomOfMemberSession(roster, ui.details)?.id ?? ui.details)
+        : (sessionId ? (resolveRosterBot(roster, sessionId)?.id ?? roster?.roomsById?.[sessionId]?.id ?? roomOfMemberSession(roster, sessionId)?.id ?? sessionId) : null)
       const list = ownerId && Array.isArray(ui.fileTabs[ownerId]) ? ui.fileTabs[ownerId] : []
       const activeFile = list.find(item => item?.key === ui.fileTab && (!ui.view || item?.app === ui.view))
       if (activeFile) {

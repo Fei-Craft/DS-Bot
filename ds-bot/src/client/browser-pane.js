@@ -7,6 +7,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { BotMark } from './mark.js'
+import { roomOfMemberSession } from './sources.js'
 import { STORAGE } from './storage.js'
 import { chatRoom } from './chat-room.js'
 import { SPRING_LEAD, SPRING_POP, SPRING_SHAPE, SPRING_TAP, SPRING_TRAIL, reducedMotion, spring, stepMenuFocus, useMorph } from './motion.js'
@@ -1108,7 +1109,7 @@ export function BrowserView({ bot, ownerId, sessionId, tabId, leaving, landed, a
 export function BotPanel({ pane, leaving, covered, room, overlay, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer, workspace, fileTabs = [] }) {
   useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
   const bot = roster.byId[pane.id]
-  const roomSubject = roster.roomsById?.[pane.id]
+  const roomSubject = roster.roomsById?.[pane.id] ?? roomOfMemberSession(roster, pane.id)
   const subjectId = bot?.id ?? roomSubject?.id ?? pane.id
   const hasSubjectDetails = Boolean(bot || roomSubject)
   const wsTabs = workspace?.tabs ?? []

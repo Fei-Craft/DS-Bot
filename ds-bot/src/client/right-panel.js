@@ -47,3 +47,11 @@ export function createSwitchWindow(settle) {
     get pending() { return token !== null },
   }
 }
+
+// Closes the Bot drawer before switching into a member's hidden group Session for
+// DSH's right-column changes review, so the drawer neither follows into the hidden
+// Session nor folds the review column back shut inside the Session-switch window (#4432).
+export function navigateToChangesReview({ closePanel, openSession }, sessionId) {
+  closePanel?.()
+  openSession(sessionId)
+}
