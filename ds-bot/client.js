@@ -963,7 +963,7 @@ var init_zh = __esm({
       "Edit group avatar": "编辑群聊头像",
       Name: "名字",
       Instructions: "说明",
-      "What this Bot is responsible for…": "这个 Bot 负责什么…",
+      "What this Bot is for…": "这个 Bot 是做什么的…",
       "Pick the model this Bot runs on.": "选择这个 Bot 使用的模型。",
       "This model is not available now. Pick another one.": "这个模型现在不可用，请换一个。",
       "Every message of this Bot runs on it.": "这个 Bot 的每条消息都用它。",
@@ -1471,6 +1471,18 @@ var init_zh = __esm({
       "Cancelling delegated work": "正在取消派出的任务",
       "Leaving a note for {name}": "正在给 {name} 静默留言",
       "Leaving a note": "正在静默留言",
+      "Setting when to come back": "正在约定回来的时间",
+      "Finds its own work": "自己找活干",
+      "What it takes care of": "它负责的事",
+      "What should it take care of? Leave this empty and it asks you.": "让它负责什么？留空的话，它会来问你",
+      "Looks again": "再看一次",
+      "You stopped it": "已被你停下",
+      "{count} done today": "今天做完 {count} 件",
+      "{tokens} tokens": "{tokens} Token",
+      "Working on its own": "自己找活干",
+      "Working on its own: {text}": "自己找活干：{text}",
+      "Back to it: {text}": "回来接着做：{text}",
+      "Back to it": "回来接着做",
       "Couldn't delegate to {name}": "没能派活给 {name}",
       "Paused delegation to": "已暂停派活给",
       "Delegated to": "已派活给",
@@ -1506,6 +1518,7 @@ var init_zh = __esm({
       // Time and usage
       "Today {time}": "今天 {time}",
       "Yesterday {time}": "昨天 {time}",
+      "Tomorrow {time}": "明天 {time}",
       "Ran for {duration}": "本次用时 {duration}",
       "No background work detected": "未检测到后台任务",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot 未记录到这条回复的工具调用或正在运行的后台任务。",
@@ -1862,6 +1875,7 @@ var init_zh = __esm({
       "Search or enter address": "搜索或输入网址",
       "This page didn’t load": "页面没有加载出来",
       "Try again": "重试",
+      "Use Bot Browser": "使用 Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "在这里打开网页，{name} 就能和你一起读。登录状态和 cookie 只属于 {name}，其他 Bot 看不到。",
       "Only http and https addresses open here.": "这里只能打开 http 和 https 地址。",
       "The page crashed.": "页面崩溃了。",
@@ -3661,7 +3675,11 @@ var init_zh = __esm({
       [/^A theme needs a name and its light and dark colors$/, "这个主题缺少名称或浅色、深色的颜色"],
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
-      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "插件「$1」未安装在当前配置中。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "插件「$1」已在引擎插件中停用。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -5433,7 +5451,7 @@ var init_ja = __esm({
       "Edit group avatar": "グループのアバターを編集",
       "Name": "名前",
       "Instructions": "指示",
-      "What this Bot is responsible for…": "この Bot の担当・役割…",
+      "What this Bot is for…": "この Bot の役割…",
       "Pick the model this Bot runs on.": "この Bot が使用するモデルを選択します。",
       "This model is not available now. Pick another one.": "このモデルは現在利用できません。別のモデルを選択してください。",
       "Every message of this Bot runs on it.": "この Bot のすべてのメッセージでこのモデルが使用されます。",
@@ -5722,6 +5740,18 @@ var init_ja = __esm({
       "Cancelling delegated work": "依頼タスクをキャンセル中",
       "Leaving a note for {name}": "{name} にメモを残しています",
       "Leaving a note": "メモを残しています",
+      "Setting when to come back": "戻る時刻を決めています",
+      "Finds its own work": "自分で仕事を見つける",
+      "What it takes care of": "任せていること",
+      "What should it take care of? Leave this empty and it asks you.": "何を任せますか？空欄のままなら Bot から聞きます",
+      "Looks again": "次に確認",
+      "You stopped it": "あなたが停止しました",
+      "{count} done today": "今日 {count} 件完了",
+      "{tokens} tokens": "{tokens} トークン",
+      "Working on its own": "自分で見つけた仕事",
+      "Working on its own: {text}": "自分で見つけた仕事：{text}",
+      "Back to it: {text}": "続きに戻りました：{text}",
+      "Back to it": "続きに戻りました",
       "Couldn't delegate to {name}": "{name} に依頼できませんでした",
       "Paused delegation to": "依頼を一時停止：",
       "Delegated to": "依頼先：",
@@ -5756,6 +5786,7 @@ var init_ja = __esm({
       "Sections in this reply: {section}": "この返信の目次：{section}",
       "Today {time}": "今日 {time}",
       "Yesterday {time}": "昨日 {time}",
+      "Tomorrow {time}": "明日 {time}",
       "Ran for {duration}": "実行時間 {duration}",
       "No background work detected": "バックグラウンドの作業を検出できませんでした",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot には、この返信のツール呼び出しや実行中のバックグラウンドタスクの記録がありません。",
@@ -6105,6 +6136,7 @@ var init_ja = __esm({
       "Search or enter address": "検索またはアドレスを入力",
       "This page didn’t load": "このページを読み込めませんでした",
       "Try again": "再試行",
+      "Use Bot Browser": "Bot Browser を使用",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "ここでページを開くと、{name} と一緒に閲覧できます。ログイン状態や Cookie は {name} 専用で、他の Bot からは見えません。",
       "Only http and https addresses open here.": "ここでは http と https のアドレスのみ開けます。",
       "The page crashed.": "ページがクラッシュしました。",
@@ -8484,7 +8516,11 @@ var init_ja = __esm({
       [/^A theme needs a name and its light and dark colors$/, "テーマには名前とライト・ダークの色が必要です"],
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
-      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"]
+      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "プラグイン「$1」はこのプロファイルにインストールされていません。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "プラグイン「$1」はエンジンプラグインで無効になっています。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"]
     ];
     DSH_JA = {
       "common": {
@@ -10194,7 +10230,7 @@ var init_ko = __esm({
       "Edit group avatar": "그룹 아바타 편집",
       Name: "이름",
       Instructions: "지침",
-      "What this Bot is responsible for…": "이 Bot이 담당하는 역할…",
+      "What this Bot is for…": "이 Bot의 역할…",
       "Pick the model this Bot runs on.": "이 Bot이 사용할 모델을 선택하세요.",
       "This model is not available now. Pick another one.": "이 모델은 현재 사용할 수 없습니다. 다른 모델을 선택하세요.",
       "Every message of this Bot runs on it.": "이 Bot의 모든 메시지에 이 모델이 사용됩니다.",
@@ -10499,6 +10535,18 @@ var init_ko = __esm({
       "Cancelling delegated work": "위임된 작업 취소 중",
       "Leaving a note for {name}": "{name}에게 메모 남기는 중",
       "Leaving a note": "메모 남기는 중",
+      "Setting when to come back": "돌아올 시간 정하는 중",
+      "Finds its own work": "스스로 할 일 찾기",
+      "What it takes care of": "맡긴 일",
+      "What should it take care of? Leave this empty and it asks you.": "무엇을 맡길까요? 비워 두면 Bot이 물어봅니다",
+      "Looks again": "다시 확인",
+      "You stopped it": "직접 멈춤",
+      "{count} done today": "오늘 {count}건 완료",
+      "{tokens} tokens": "{tokens} 토큰",
+      "Working on its own": "스스로 찾은 일",
+      "Working on its own: {text}": "스스로 찾은 일: {text}",
+      "Back to it: {text}": "이어서 하러 돌아옴: {text}",
+      "Back to it": "이어서 하러 돌아옴",
       "Couldn't delegate to {name}": "{name}에게 위임하지 못했습니다",
       "Paused delegation to": "위임 일시 중지됨:",
       "Delegated to": "작업 위임함:",
@@ -10534,6 +10582,7 @@ var init_ko = __esm({
       // Time and usage
       "Today {time}": "오늘 {time}",
       "Yesterday {time}": "어제 {time}",
+      "Tomorrow {time}": "내일 {time}",
       "Ran for {duration}": "{duration} 동안 실행됨",
       "No background work detected": "백그라운드 작업이 감지되지 않음",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot에 이 답변의 도구 호출이나 실행 중인 백그라운드 작업이 기록되어 있지 않습니다.",
@@ -10890,6 +10939,7 @@ var init_ko = __esm({
       "Search or enter address": "검색 또는 주소 입력",
       "This page didn’t load": "페이지를 불러오지 못했습니다",
       "Try again": "재시도",
+      "Use Bot Browser": "Bot Browser 사용",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "여기서 웹페이지를 열면 {name}이(가) 함께 읽을 수 있습니다. 로그인 상태와 쿠키는 {name}에게만 유지되며 다른 Bot은 볼 수 없습니다.",
       "Only http and https addresses open here.": "여기서는 http 및 https 주소만 열 수 있습니다.",
       "The page crashed.": "페이지에 오류가 발생했습니다.",
@@ -13279,7 +13329,11 @@ var init_ko = __esm({
       [/^A theme needs a name and its light and dark colors$/, "테마에는 이름과 라이트·다크 색상이 필요합니다"],
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
-      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"]
+      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
+      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.']
     ];
     DSH_KO = {
       common: {
@@ -14989,7 +15043,7 @@ var init_es = __esm({
       "Edit group avatar": "Editar avatar del grupo",
       Name: "Nombre",
       Instructions: "Instrucciones",
-      "What this Bot is responsible for…": "De qué se encarga este Bot…",
+      "What this Bot is for…": "Para qué es este Bot…",
       "Pick the model this Bot runs on.": "Elige el modelo con el que funciona este Bot.",
       "This model is not available now. Pick another one.": "Este modelo no está disponible ahora. Elige otro.",
       "Every message of this Bot runs on it.": "Cada mensaje de este Bot se ejecuta con él.",
@@ -15294,6 +15348,18 @@ var init_es = __esm({
       "Cancelling delegated work": "Cancelando tarea delegada",
       "Leaving a note for {name}": "Dejando una nota a {name}",
       "Leaving a note": "Dejando una nota",
+      "Setting when to come back": "Fijando cuándo volver",
+      "Finds its own work": "Busca trabajo por su cuenta",
+      "What it takes care of": "De qué se ocupa",
+      "What should it take care of? Leave this empty and it asks you.": "¿De qué debe ocuparse? Si lo dejas vacío, te lo pregunta.",
+      "Looks again": "Vuelve a mirar",
+      "You stopped it": "Lo detuviste",
+      "{count} done today": "{count} hechos hoy",
+      "{tokens} tokens": "{tokens} tokens",
+      "Working on its own": "Trabajo por su cuenta",
+      "Working on its own: {text}": "Trabajo por su cuenta: {text}",
+      "Back to it: {text}": "De vuelta a: {text}",
+      "Back to it": "De vuelta al trabajo",
       "Couldn't delegate to {name}": "No se pudo delegar a {name}",
       "Paused delegation to": "Delegación pausada para",
       "Delegated to": "Delegado a",
@@ -15329,6 +15395,7 @@ var init_es = __esm({
       // Time and usage
       "Today {time}": "Hoy {time}",
       "Yesterday {time}": "Ayer {time}",
+      "Tomorrow {time}": "Mañana {time}",
       "Ran for {duration}": "Duración: {duration}",
       "No background work detected": "No se detectó trabajo en segundo plano",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot no ha registrado llamadas a herramientas ni tareas activas en segundo plano para esta respuesta.",
@@ -15685,6 +15752,7 @@ var init_es = __esm({
       "Search or enter address": "Buscar o introducir dirección",
       "This page didn’t load": "Esta página no se cargó",
       "Try again": "Intentar de nuevo",
+      "Use Bot Browser": "Usar Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Abre una página aquí y {name} podrá leerla contigo. Los inicios de sesión y las cookies se quedan en {name}; otros Bots nunca los ven.",
       "Only http and https addresses open here.": "Aquí solo se abren direcciones http y https.",
       "The page crashed.": "La página falló.",
@@ -18074,7 +18142,11 @@ var init_es = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un tema necesita un nombre y sus colores claros y oscuros"],
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"]
+      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "El plugin «$1» no está instalado en este perfil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "El plugin «$1» está desactivado en Plugins del motor."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."]
     ];
     DSH_ES = {
       common: {
@@ -19773,7 +19845,7 @@ var init_fr = __esm({
       "Edit group avatar": "Modifier l’avatar du groupe",
       "Name": "Nom",
       "Instructions": "Instructions",
-      "What this Bot is responsible for…": "Ce dont ce Bot est responsable…",
+      "What this Bot is for…": "À quoi sert ce Bot…",
       "Pick the model this Bot runs on.": "Choisissez le modèle utilisé par ce Bot.",
       "This model is not available now. Pick another one.": "Ce modèle n’est pas disponible actuellement. Choisissez-en un autre.",
       "Every message of this Bot runs on it.": "Chaque message de ce Bot utilise ce modèle.",
@@ -20062,6 +20134,18 @@ var init_fr = __esm({
       "Cancelling delegated work": "Annulation de la tâche déléguée",
       "Leaving a note for {name}": "Dépôt d’une note pour {name}",
       "Leaving a note": "Dépôt d’une note",
+      "Setting when to come back": "Choix du moment du retour",
+      "Finds its own work": "Trouve du travail de lui-même",
+      "What it takes care of": "Ce dont il s’occupe",
+      "What should it take care of? Leave this empty and it asks you.": "De quoi doit-il s’occuper ? Laissez vide et il vous le demandera.",
+      "Looks again": "Regarde à nouveau",
+      "You stopped it": "Arrêté par vous",
+      "{count} done today": "{count} terminés aujourd’hui",
+      "{tokens} tokens": "{tokens} jetons",
+      "Working on its own": "Travail de sa propre initiative",
+      "Working on its own: {text}": "Travail de sa propre initiative : {text}",
+      "Back to it: {text}": "De retour pour : {text}",
+      "Back to it": "De retour au travail",
       "Couldn't delegate to {name}": "Impossible de déléguer à {name}",
       "Paused delegation to": "Délégation en pause vers",
       "Delegated to": "Délégué à",
@@ -20096,6 +20180,7 @@ var init_fr = __esm({
       "Sections in this reply: {section}": "Sections de cette réponse : {section}",
       "Today {time}": "Aujourd’hui {time}",
       "Yesterday {time}": "Hier {time}",
+      "Tomorrow {time}": "Demain {time}",
       "Ran for {duration}": "Exécuté pendant {duration}",
       "No background work detected": "Aucune tâche en arrière-plan détectée",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot n’a enregistré aucun appel d’outil ni aucune tâche active en arrière-plan pour cette réponse.",
@@ -20445,6 +20530,7 @@ var init_fr = __esm({
       "Search or enter address": "Rechercher ou saisir une adresse",
       "This page didn’t load": "Cette page ne s’est pas chargée",
       "Try again": "Réessayer",
+      "Use Bot Browser": "Utiliser Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Ouvrez une page ici pour que {name} puisse la lire avec vous. Les identifiants et les cookies restent propres à {name} ; les autres Bots n’y ont jamais accès.",
       "Only http and https addresses open here.": "Seules les adresses http et https s’ouvrent ici.",
       "The page crashed.": "La page a planté.",
@@ -22824,7 +22910,11 @@ var init_fr = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un thème a besoin d'un nom et de ses couleurs claires et sombres"],
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"]
+      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "L’extension « $1 » n’est pas installée dans ce profil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "L’extension « $1 » est désactivée dans Extensions du moteur."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."]
     ];
     DSH_FR = {
       "common": {
@@ -24534,7 +24624,7 @@ var init_de = __esm({
       "Edit group avatar": "Gruppenavatar bearbeiten",
       Name: "Name",
       Instructions: "Anweisungen",
-      "What this Bot is responsible for…": "Wofür dieser Bot zuständig ist…",
+      "What this Bot is for…": "Wofür dieser Bot da ist…",
       "Pick the model this Bot runs on.": "Wähle das Modell aus, mit dem dieser Bot läuft.",
       "This model is not available now. Pick another one.": "Dieses Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
       "Every message of this Bot runs on it.": "Jede Nachricht dieses Bots wird damit ausgeführt.",
@@ -24839,6 +24929,18 @@ var init_de = __esm({
       "Cancelling delegated work": "Übergebene Aufgabe wird abgebrochen",
       "Leaving a note for {name}": "Notiz für {name} wird hinterlassen",
       "Leaving a note": "Notiz wird hinterlassen",
+      "Setting when to come back": "Zeitpunkt der Rückkehr wird festgelegt",
+      "Finds its own work": "Sucht sich selbst Arbeit",
+      "What it takes care of": "Worum er sich kümmert",
+      "What should it take care of? Leave this empty and it asks you.": "Worum soll er sich kümmern? Bleibt das leer, fragt er dich.",
+      "Looks again": "Sieht wieder nach",
+      "You stopped it": "Von dir angehalten",
+      "{count} done today": "{count} heute erledigt",
+      "{tokens} tokens": "{tokens} Tokens",
+      "Working on its own": "Arbeit aus eigenem Antrieb",
+      "Working on its own: {text}": "Arbeit aus eigenem Antrieb: {text}",
+      "Back to it: {text}": "Zurück an: {text}",
+      "Back to it": "Zurück an der Arbeit",
       "Couldn't delegate to {name}": "Konnte Aufgabe nicht an {name} übergeben",
       "Paused delegation to": "Aufgabe pausiert für",
       "Delegated to": "Übergeben an",
@@ -24874,6 +24976,7 @@ var init_de = __esm({
       // Time and usage
       "Today {time}": "Heute {time}",
       "Yesterday {time}": "Gestern {time}",
+      "Tomorrow {time}": "Morgen {time}",
       "Ran for {duration}": "Laufzeit {duration}",
       "No background work detected": "Keine Hintergrundarbeit erkannt",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot hat für diese Antwort keinen Werkzeugaufruf und keine aktive Hintergrundaufgabe aufgezeichnet.",
@@ -25230,6 +25333,7 @@ var init_de = __esm({
       "Search or enter address": "Suchen oder Adresse eingeben",
       "This page didn’t load": "Diese Seite konnte nicht geladen werden",
       "Try again": "Erneut versuchen",
+      "Use Bot Browser": "Bot Browser verwenden",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Öffne hier eine Webseite, damit {name} sie gemeinsam mit dir lesen kann. Anmeldungen und Cookies gehören nur {name}; andere Bots sehen sie nie.",
       "Only http and https addresses open here.": "Hier können nur http- und https-Adressen geöffnet werden.",
       "The page crashed.": "Die Seite ist abgestürzt.",
@@ -27619,7 +27723,11 @@ var init_de = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Ein Design braucht einen Namen und seine hellen und dunklen Farben"],
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
-      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"]
+      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "Das Plugin „$1“ ist in diesem Profil nicht installiert."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "Das Plugin „$1“ ist in den Engine-Plugins deaktiviert."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."]
     ];
     DSH_DE = {
       common: {
@@ -29361,6 +29469,7 @@ function clockLabel(time, now3 = Date.now()) {
   const stamp = clock(time);
   if (days === 0) return t("Today {time}", { time: stamp });
   if (days === 1) return t("Yesterday {time}", { time: stamp });
+  if (days === -1) return t("Tomorrow {time}", { time: stamp });
   const sameYear = date.getFullYear() === new Date(now3).getFullYear();
   const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   return `${day} ${stamp}`;
@@ -29516,55 +29625,10 @@ function previewOf(list, id, hiddenTurns = []) {
   for (let index = outline2.length - 1; index >= 0; index -= 1) {
     const entry = outline2[index];
     if (hiddenTurns.includes(entry.turn)) continue;
-    const text = entry.response || entry.prompt || "";
+    const text = entry.response || promptOf(entry);
     if (text !== "") return stripHeader(text).replace(/\s+/g, " ").trim();
   }
   return "";
-}
-function usageOf(list, ids) {
-  let input = 0;
-  let cacheRead = 0;
-  let output = 0;
-  for (const id of ids) {
-    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
-    if (!usage) continue;
-    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
-    cacheRead += usage.cacheReadTokens ?? 0;
-    output += usage.outputTokens ?? 0;
-  }
-  if (input + output === 0) return "";
-  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
-  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
-}
-function percentText(part, whole2) {
-  if (part >= whole2) return "100";
-  for (let places = 0; places < 3; places += 1) {
-    const text = (part / whole2 * 100).toFixed(places);
-    if (Number(text) < 100) return text;
-  }
-  return "99.99";
-}
-function runStatsOf(values) {
-  const stats = values?.sessionStats;
-  const usage = values?.tokenUsage;
-  const pressure = values?.contextPressure;
-  const shown = [];
-  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
-  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
-    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
-    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
-  }
-  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
-  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
-  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
-  if (Number.isFinite(used) && pressure.contextWindow > 0) {
-    shown.push({
-      key: "context",
-      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
-      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
-    });
-  }
-  return shown;
 }
 function mainViewSessionOf(list) {
   const byId = list?.byId;
@@ -29576,7 +29640,7 @@ function mainViewSessionOf(list) {
   }
   return void 0;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -29601,7 +29665,8 @@ var init_text = __esm({
     midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
     daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
     contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
     currentPart = (bot) => bot.sessionId ?? bot.id;
     SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
     isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
@@ -29609,6 +29674,12 @@ var init_text = __esm({
     stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
     stripHeader = (text) => text.replace(HEADER, "");
     toolName = (root) => root.name || root.call?.name;
+    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
+    selfStartLabel = (role, text) => {
+      const named = typeof text === "string" && text !== "";
+      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
+      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
+    };
     RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
     isRelayContext = (data) => {
       const source = data?.source;
@@ -29622,7 +29693,6 @@ var init_text = __esm({
     });
     stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
     relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
-    formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
   }
 });
 
@@ -34447,43 +34517,52 @@ function hasNonTailRosterDiff(changed, prevTails) {
   return false;
 }
 var LIVE_ROSTER_FIELDS = [
-  { key: "readOnly", mode: "nullable", fallback: null },
-  { key: "secretStore", mode: "json", fallback: {} },
-  { key: "secrets", mode: "json", fallback: [] },
-  { key: "connectors", mode: "json", fallback: [] },
-  { key: "capabilityStatuses", mode: "json", fallback: {} },
-  { key: "phone", mode: "json", fallback: null },
-  { key: "cloudAuth", mode: "json", fallback: null },
-  { key: "api", mode: "json", fallback: null },
-  { key: "learning", mode: "json", fallback: {} },
-  { key: "learningSettled", mode: "json", fallback: {} },
-  { key: "btwCards", mode: "json", fallback: {} },
-  { key: "sideChats", mode: "json", fallback: {} },
-  { key: "sideAppOpens", mode: "json", fallback: {} },
-  { key: "imStatus", mode: "json", fallback: {} },
-  { key: "imVia", mode: "json", fallback: {} },
-  { key: "apiVia", mode: "json", fallback: {} },
-  { key: "memoryReviews", mode: "json", fallback: {} },
-  { key: "plugins", mode: "json", fallback: null },
-  { key: "inbox", mode: "json", fallback: null },
-  { key: "botTails", mode: "json", fallback: {} },
-  { key: "speech", mode: "boolean", fallback: false },
-  { key: "telemetryPrompt", mode: "boolean", fallback: false },
-  { key: "releaseNotes", mode: "json", fallback: null },
-  { key: "corruptSessions", mode: "json", fallback: {} }
-];
+  ["readOnly", null, "nullable"],
+  "secretStore",
+  ["secrets", []],
+  ["connectors", []],
+  "capabilityStatuses",
+  ["phone", null],
+  ["cloudAuth", null],
+  ["api", null],
+  "learning",
+  "learningSettled",
+  "btwCards",
+  "sideChats",
+  "sideAppOpens",
+  "imStatus",
+  "imVia",
+  "apiVia",
+  "memoryReviews",
+  ["plugins", null],
+  ["inbox", null],
+  "botTails",
+  ["speech", false, "boolean"],
+  ["telemetryPrompt", false, "boolean"],
+  ["releaseNotes", null],
+  "corruptSessions"
+].map((entry) => typeof entry === "string" ? { key: entry, mode: "json", fallback: {} } : { key: entry[0], mode: entry[2] ?? "json", fallback: entry[1] });
+var LIVE_ROSTER_FIELD_MAP = new Map(LIVE_ROSTER_FIELDS.map((field) => [field.key, field]));
+function assignLiveField(next, field, incoming, current2) {
+  if (incoming === void 0) return;
+  if (field.mode === "nullable") {
+    if ((incoming ?? null) !== (current2 ?? null)) next[field.key] = incoming;
+  } else if (field.mode === "boolean") {
+    if (Boolean(incoming) !== Boolean(current2)) next[field.key] = Boolean(incoming);
+  } else if (!deepEqual(incoming, current2 ?? field.fallback)) {
+    next[field.key] = incoming;
+  }
+}
 function diffLiveRosterFields(value, base) {
   const next = {};
-  for (const field of LIVE_ROSTER_FIELDS) {
-    const incoming = value[field.key];
-    if (incoming === void 0) continue;
-    if (field.mode === "nullable") {
-      if ((incoming ?? null) !== (base[field.key] ?? null)) next[field.key] = incoming;
-    } else if (field.mode === "boolean") {
-      if (Boolean(incoming) !== Boolean(base[field.key])) next[field.key] = Boolean(incoming);
-    } else if (!deepEqual(incoming, base[field.key] ?? field.fallback)) {
-      next[field.key] = incoming;
-    }
+  for (const field of LIVE_ROSTER_FIELDS) assignLiveField(next, field, value[field.key], base[field.key]);
+  return next;
+}
+function mergeLiveRosterDelta(value, base) {
+  const next = {};
+  for (const key of Object.keys(value)) {
+    const field = LIVE_ROSTER_FIELD_MAP.get(key);
+    if (field !== void 0) assignLiveField(next, field, value[key], base[key]);
   }
   return next;
 }
@@ -34519,6 +34598,7 @@ function createTeamPull({
   let avatarIncomplete = false;
   let liveKey;
   let appliedRosterLiveKey;
+  let appliedLiveVersions = {};
   let lastSessionQueues;
   const pull = async () => {
     const order = ++pulls;
@@ -34528,13 +34608,16 @@ function createTeamPull({
       since,
       models: known.modelsKey ?? "",
       live: appliedRosterLiveKey,
+      liveVersions: known.ready ? appliedLiveVersions : {},
       locale: language(),
       avatars: "ref"
     });
     if (order < applied) return false;
     applied = order;
+    const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === "object" && !Array.isArray(value.liveVersions);
+    const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0;
     const applyLive = () => {
-      const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+      const liveSame = !isDelta && liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
       if (value.liveKey !== void 0) liveKey = value.liveKey;
       if (liveSame) return false;
       let changed = false;
@@ -34573,7 +34656,7 @@ function createTeamPull({
           changed = true;
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues };
-      } else {
+      } else if (!isDelta) {
         lastSessionQueues = void 0;
       }
       onLiveValue?.(nextLiveValue);
@@ -34581,17 +34664,18 @@ function createTeamPull({
     };
     const applyLiveOnly = (baseRoster) => {
       const prevLiveKey = appliedRosterLiveKey;
-      const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-      const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+      const liveChanged = deltaHasChanges || value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+      const rosterLiveSame = !isDelta && appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
       let nonTailLiveChanged = false;
       let rosterUrgent = false;
       batchSources(() => {
         if (!rosterLiveSame) {
-          const changed = diffLiveRosterFields(value, baseRoster);
+          const changed = isDelta ? mergeLiveRosterDelta(value, baseRoster) : diffLiveRosterFields(value, baseRoster);
           if (Object.keys(changed).length > 0 && baseRoster.ready) {
             rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails);
             roster.set({ ...baseRoster, ...changed });
           }
+          if (deltaHasChanges && baseRoster.ready) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
           if (value.liveKey !== void 0 && baseRoster.ready) appliedRosterLiveKey = value.liveKey;
         }
         nonTailLiveChanged = applyLive();
@@ -34615,11 +34699,23 @@ function createTeamPull({
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
     }
     const sections = foldWrites ? foldWrites.reconcile(hydrated.sections, hydrated.revision) : hydrated.sections;
-    const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
+    const nextState = { ...hydrated, sections };
+    if (nextState.models === void 0 && latest.ready && nextState.modelsKey === latest.modelsKey) {
+      nextState.models = latest.models;
+    }
+    if (isDelta && latest.ready) {
+      for (const field of LIVE_ROSTER_FIELDS) {
+        if (nextState[field.key] === void 0 && latest[field.key] !== void 0) {
+          nextState[field.key] = latest[field.key];
+        }
+      }
+    }
+    const indexed = indexRoster(nextState, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
     batchSources(() => {
       roster.set(indexed);
+      if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
       if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
       applyLive();
     });
@@ -34632,6 +34728,7 @@ function createTeamPull({
     avatarIncomplete = false;
     liveKey = void 0;
     appliedRosterLiveKey = void 0;
+    appliedLiveVersions = {};
     lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
@@ -41621,6 +41718,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at3) => after(call2("come-back-cancel", { botId, at: at3 })),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
@@ -41871,7 +41970,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     groupRelayReplies: (sessionId, preview) => call2("group-relay-replies", { sessionId, preview }).catch(() => null),
     earlier: (sessionId, cursor, deliverables = false) => call2("earlier", { sessionId, cursor: cursor ?? null, ...deliverables ? { deliverables: true } : {} }),
     // Hours come back in this browser's time zone, so days start at local midnight.
-    usage: () => call2("usage", { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    usage: (options) => call2("usage", {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...options && typeof options === "object" ? {
+        ...Number.isFinite(options.sinceMs) ? { sinceMs: options.sinceMs } : {},
+        ...Number.isFinite(options.untilMs) ? { untilMs: options.untilMs } : {},
+        ...typeof options.ownerKey === "string" && options.ownerKey !== "" ? { ownerKey: options.ownerKey } : {},
+        ...typeof options.focusKey === "string" && options.focusKey !== "" ? { focusKey: options.focusKey } : {},
+        ...options.includeMeta === true ? { includeMeta: true } : {}
+      } : {}
+    }),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: (botId) => call2("run-stats", { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
@@ -45956,6 +46064,11 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-drawer-model{display:flex;flex-direction:column}
 .bt-drawer-model .bt-note{margin-top:6px}
 .bt-drawer-permission{display:flex;flex-direction:column}
+.bt-own{display:flex;flex-direction:column;gap:6px}
+.bt-own-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bt-own-head .bt-section-title{margin-bottom:0}
+.bt-own-line{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
+.bt-own-line svg{flex:none;color:var(--bt-ink-3)}
 .bt-kv span.bt-perm-danger{color:var(--bt-danger)}
 
 /* Settings: the nav rail and the page, on the window's glass (settings-intent.js). On its
@@ -46375,10 +46488,10 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
 @container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-:is(.bt-plg-main,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+:is(.bt-plg-main,.bt-plg-back,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
 .bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
@@ -46408,20 +46521,24 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-tag[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-plg-note{margin:4px 2px 0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
 .bt-plg-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-plg-subview{display:flex;flex-direction:column;gap:14px}
-.bt-plg-sub-head{display:flex;align-items:center;gap:6px;margin-left:-6px}
+.bt-plg-subview{display:flex;flex-direction:column;gap:12px}
+.bt-plg-subview>.bt-set-section{margin-top:6px}
+.bt-plg-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-plg-sub-head h3{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:0;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-plg-back>svg{width:14px;height:14px}
 .bt-plg-sub-end{margin-left:auto;display:flex;align-items:center;gap:8px}
 .bt-plg-detail-hero{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
-.bt-plg-detail-top{display:flex;align-items:center;gap:12px}
+.bt-plg-detail-top{display:flex;align-items:center;gap:14px}
 .bt-plg-detail-top .bt-plg-icon svg{width:26px;height:26px}
 .bt-plg-detail-top .bt-plg-mono{width:26px;height:26px;font-size:14px}
 .bt-plg-detail-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-plg-detail-name{font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-detail-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-plg-detail-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-plg-detail-err{font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-plg-about{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
-.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:2px 6px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
+.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:3px 8px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
 .bt-plg-link{color:var(--bt-accent);text-decoration:none;font-size:13px;font-weight:500;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-link:hover{text-decoration:underline}
 .bt-plg-bot-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -78500,13 +78617,28 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       (0, import_react62.createElement)(
         Row,
         { label: t("What this Bot does"), stack: true },
-        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is responsible for…"), onSave: (instructions) => save({ instructions }) })
+        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is for…"), onSave: (instructions) => save({ instructions }) })
       )
     ),
     (0, import_react62.createElement)(BotCapabilitiesCard, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly }),
     (0, import_react62.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: SettingCard, Row, disabled: readOnly }),
     roster.memory === false ? null : (0, import_react62.createElement)(MemoryCard, { bot, actions }),
     (0, import_react62.createElement)(BotSchedules, { bot, roster, actions }),
+    (0, import_react62.createElement)(
+      SettingCard,
+      null,
+      (0, import_react62.createElement)(SwitchRow, {
+        label: t("Finds its own work"),
+        on: bot.duty?.on === true,
+        disabled: readOnly,
+        onChange: (on2) => save({ duty: { on: on2 } })
+      }),
+      bot.duty?.on === true ? (0, import_react62.createElement)(
+        Row,
+        { label: t("What it takes care of"), stack: true },
+        (0, import_react62.createElement)(InlineText, { label: t("What it takes care of"), value: bot.duty.text, multiline: true, disabled: readOnly, placeholder: t("What should it take care of? Leave this empty and it asks you."), onSave: (text) => save({ duty: { text } }) })
+      ) : null
+    ),
     (0, import_react62.createElement)(
       SettingCard,
       null,
@@ -86268,9 +86400,11 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react72.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
+      if (SELF_START_ROLES.has(source.role) && hiddenTurns?.includes(turn)) return null;
       if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return eventText(t("Went on after the failed turn"));
+      if (SELF_START_ROLES.has(source.role)) return eventText(selfStartLabel(source.role, source.note));
       const run2 = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null;
       if (run2 === "folded") return null;
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
@@ -86621,6 +86755,8 @@ function toolActivity(name, arg, findBot2, self) {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
     }
+    case "come_back":
+      return { label: t("Setting when to come back"), state: "working" };
     case "list_bots":
       return { label: t("Checking the team"), state: "searching" };
     case "read_group_chat":
@@ -88222,11 +88358,12 @@ function BootFailed({ actions }) {
     typeof actions.setSurface === "function" ? (0, import_react76.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to classic Agent mode")) : null
   );
 }
+var SIDEBAR_ROSTER_FIELDS = "ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth".split(" ");
 function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props;
   const listRef = (0, import_react76.useRef)(null);
   const onListScroll = useAutoHideScrollbar();
-  const roster = useRoster((value) => value);
+  const roster = useRosterPick(useRoster, SIDEBAR_ROSTER_FIELDS);
   const markedUnread = useUi((value) => value.unread);
   const leftDrawer = useUi((value) => value.leftDrawer === true);
   const details = useUi((value) => value.details ?? null);
@@ -94734,7 +94871,7 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
-.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
+.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-conn-detail{display:flex;flex-direction:column;gap:16px}
 .bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
@@ -94945,7 +95082,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         "label",
         { className: "bt-field" },
         (0, import_react89.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
-        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
+        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
       ),
       (0, import_react89.createElement)(
         "div",
@@ -100069,7 +100206,7 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react99.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
@@ -100129,12 +100266,22 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
       "div",
       { className: "bt-plg-stage-alert", role: "alert" },
       (0, import_react99.createElement)("span", { className: "bt-plg-stage-alert-text" }, slotError),
-      onRetry ? (0, import_react99.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled: retryDisabled,
-        onClick: onRetry
-      }, t("Try again")) : null
+      onUseBotBrowser || onRetry ? (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        onUseBotBrowser ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onUseBotBrowser
+        }, t("Use Bot Browser")) : null,
+        onRetry ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onRetry
+        }, t("Try again")) : null
+      ) : null
     ) : null
   );
 }
@@ -100147,15 +100294,15 @@ function RefreshGlyph({ spinning }) {
     (0, import_react99.createElement)("path", { d: "M16 3.5v4h-4" })
   );
 }
-function Subview3({ title, onBack, end = null, children }) {
+function Subview3({ title = null, backLabel = null, onBack, end = null, children }) {
   return (0, import_react99.createElement)(
     "div",
     { className: "bt-plg-subview" },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
-      (0, import_react99.createElement)("h3", null, title),
+      backLabel ? (0, import_react99.createElement)("button", { type: "button", className: "bt-plg-back", onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon), backLabel) : (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
+      title ? (0, import_react99.createElement)("h3", null, title) : null,
       end ? (0, import_react99.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),
     children
@@ -100245,7 +100392,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -100258,7 +100405,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge;
+  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge || hint || "";
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
   return (0, import_react99.createElement)(
@@ -100299,7 +100446,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
     (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
   );
 }
-function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react99.useState)(false);
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
@@ -100326,7 +100473,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   const detailErrText = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : "";
   return (0, import_react99.createElement)(
     Subview3,
-    { title: name, onBack },
+    { backLabel: t("Plugins"), onBack },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-set-card bt-plg-detail-hero" },
@@ -100342,7 +100489,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
         ),
         showConsentBanner ? null : (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
       ),
-      detailErrText && !showConsentBanner ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
+      detailErrText && !showConsentBanner && !suppressHeroError ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
     ),
     showConsentBanner ? (0, import_react99.createElement)(
       "div",
@@ -100943,8 +101090,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   );
   const singleBrowserMode = allVisibleBrowsers.length <= 1;
   const stagePlugin = activeBrowserPlugin && activeBrowserPlugin.id !== "builtin:readonly" ? activeBrowserPlugin : desiredBrowserPlugin && desiredBrowserPlugin.id !== "builtin:readonly" ? desiredBrowserPlugin : botBrowserPlugin ?? activeBrowserPlugin;
+  const stageIsFallbackForUnlistedDesired = Boolean(
+    !desiredBrowserPlugin && browserSlot?.desired && stagePlugin?.id === "builtin:bot-browser" && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
   const stageIsOff = Boolean(
-    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly")
+    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly" || stageIsFallbackForUnlistedDesired)
   );
   const stageSlotStatus = stageIsOff ? "ready" : browserSlot?.status;
   const installedAll = (0, import_react99.useMemo)(
@@ -101007,13 +101157,34 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => generalDiscover.filter((p) => !isRecommendedPlugin(p)),
     [generalDiscover]
   );
+  (0, import_react99.useEffect)(() => {
+    if (!view || loading || !subview?.plugin) return;
+    if (!plugins.some((p) => p.id === subview.plugin)) setSubview(null);
+  }, [view, loading, subview, plugins]);
+  const onlyPlugin = only !== null ? plugins.find((entry) => entry.id === only) ?? null : null;
   const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
+  const focusedPlugin = detailPlugin ?? onlyPlugin;
   const inMainView = only === null && !detailPlugin && subview !== "add" && subview !== "installed";
   const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
+  const canFallbackToBotBrowser = Boolean(
+    browserSlotError && botBrowserPlugin && botBrowserPlugin.available !== false && !botBrowserPlugin.killed && botBrowserPlugin.status !== "unverifiable" && browserSlot?.desired && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
+  const handleUseBotBrowser = canFallbackToBotBrowser ? () => handleActivateSlot("browser", "builtin:bot-browser") : null;
+  const focusedMatchesBrowserSlot = Boolean(
+    focusedPlugin?.slot === "browser" && (focusedPlugin.id === browserSlot?.desired || !desiredBrowserPlugin && focusedPlugin.id === stagePlugin?.id)
+  );
+  const showSlotErrorBanner = Boolean(
+    browserSlotError && !stageShownInMain && (focusedPlugin ? focusedMatchesBrowserSlot : only === null && subview !== "add" && (subview === "installed" || category === "all" || category === "browser"))
+  );
+  const showRestartBanner = Boolean(
+    only === null ? hasPendingRestart : focusedPlugin?.status === "restart-required" || focusedPlugin?.slot === "browser" && browserSlot?.status === "restart-required" && browserSlot?.desired === focusedPlugin.id
+  );
+  const showReadOnlyBanner = Boolean(readOnly && only === null);
+  const showCatalogErrorsBanner = Boolean(catalogErrors.length > 0 && only === null && !detailPlugin);
   const banners = [
-    readOnly ? (0, import_react99.createElement)(
+    showReadOnlyBanner ? (0, import_react99.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
       (0, import_react99.createElement)("span", null, hostText(roster.readOnly))
@@ -101035,18 +101206,23 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react99.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleApproveBuilds }, t("Approve & install"))
       )
     ) : null,
-    browserSlotError && !stageShownInMain ? (0, import_react99.createElement)(
+    showSlotErrorBanner ? (0, import_react99.createElement)(
       "div",
-      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error" },
+      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react99.createElement)("span", null, browserSlotError),
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        handleUseBotBrowser ? (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleUseBotBrowser }, t("Use Bot Browser")) : null,
+        (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      )
     ) : null,
-    hasPendingRestart ? (0, import_react99.createElement)(
+    showRestartBanner ? (0, import_react99.createElement)(
       "div",
       { key: "restart", className: "bt-plg-banner", "data-tone": "warn" },
-      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
+      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" && (only === null || focusedPlugin?.slot === "browser") ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
     ) : null,
-    catalogErrors.length > 0 ? (0, import_react99.createElement)(
+    showCatalogErrorsBanner ? (0, import_react99.createElement)(
       "div",
       { key: "cat-err", className: "bt-plg-banner", "data-tone": "warn" },
       (0, import_react99.createElement)("span", null, t("Catalog sync failed: {details}", { details: catalogErrors.map((e) => `${e.sourceId}: ${e.message}`).join("; ") }))
@@ -101062,6 +101238,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         plugin: detailPlugin,
         bots,
         singleBrowser: singleBrowserMode,
+        suppressHeroError: showSlotErrorBanner && focusedMatchesBrowserSlot,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -101165,19 +101342,25 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   }
   if (only !== null) {
     const plugin = plugins.find((entry) => entry.id === only);
-    return (0, import_react99.createElement)("div", { className: "bt-plugins-page" }, banners, plugin ? (0, import_react99.createElement)(PluginTile, {
-      plugin,
-      singleBrowser: singleBrowserMode,
-      managerAvailable: view?.managerAvailable === true,
-      busyId,
-      readOnly,
-      onOpen: (id) => setSubview({ plugin: id }),
-      onActivateSlot: handleActivateSlot,
-      onInstall: handleInstall,
-      onToggle: handleToggle,
-      onCopy: handleCopy,
-      onConsent: handleConsent
-    }) : null);
+    return (0, import_react99.createElement)(
+      "div",
+      { className: "bt-plugins-page" },
+      banners,
+      plugin ? (0, import_react99.createElement)("div", { className: "bt-plg-grid" }, (0, import_react99.createElement)(PluginTile, {
+        plugin,
+        singleBrowser: singleBrowserMode,
+        hint: plugin.slot === "browser" ? t("Browser plugin") : t("Plugin"),
+        managerAvailable: view?.managerAvailable === true,
+        busyId,
+        readOnly,
+        onOpen: (id) => setSubview({ plugin: id }),
+        onActivateSlot: handleActivateSlot,
+        onInstall: handleInstall,
+        onToggle: handleToggle,
+        onCopy: handleCopy,
+        onConsent: handleConsent
+      })) : null
+    );
   }
   const showCategories = availableCategories.length > 2 || category !== "all";
   const visibleCatalogCount = plugins.filter((p) => p.id !== "builtin:readonly").length;
@@ -101285,6 +101468,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
           toggleDisabled: readOnly || busyId !== null,
           onRetry: handleRetry,
+          onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
@@ -107232,7 +107416,7 @@ function useWeek(actions, wanted) {
     if (!wanted || typeof actions.usage !== "function") return void 0;
     let stopped = false;
     let timer3;
-    const load = () => Promise.resolve(actions.usage()).then((view) => {
+    const load = () => Promise.resolve(actions.usage({ sinceMs: Date.now() - 7 * DAY_MS })).then((view) => {
       if (stopped || !view?.rows) return;
       const range = RANGES.find((entry) => entry.id === "7d");
       const sum = summarize(view, range);
@@ -109140,7 +109324,7 @@ function SpanPicker({ span, today, oldest, active, near, onPick, onClose }) {
   );
 }
 var HEAT_LEVELS = [0.3, 0.52, 0.76, 1];
-var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
+var Heat = memo(function Heat2({ view, ownerAt, modelAt, focusId = null, paint, index }) {
   const [hover, setHover] = (0, import_react110.useState)(null);
   const activeCell = (0, import_react110.useRef)(null);
   const wrapRef = (0, import_react110.useRef)(null);
@@ -109150,10 +109334,17 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
     const first = mondayOf(day) - (HEAT_WEEKS - 1) * 7 * DAY_MS;
     const from = dayKey(first);
     const map = /* @__PURE__ */ new Map();
-    for (const row of view.rows) {
-      if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue;
-      const k = row[HOUR].slice(0, 10);
-      if (k >= from) map.set(k, (map.get(k) ?? 0) + tokensOf(row));
+    const useMetaDaily = view.dailyTotals && typeof view.dailyTotals === "object" && (view.metaFocus === void 0 || view.metaFocus === (focusId ?? null));
+    if (useMetaDaily) {
+      for (const [k, value] of Object.entries(view.dailyTotals)) {
+        if (k >= from && value > 0) map.set(k, value);
+      }
+    } else {
+      for (const row of view.rows) {
+        if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue;
+        const k = row[HOUR].slice(0, 10);
+        if (k >= from) map.set(k, (map.get(k) ?? 0) + tokensOf(row));
+      }
     }
     const peak = Math.max(0, ...map.values());
     const monthLabels = [];
@@ -109172,7 +109363,7 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
     }
     const count = [...map.values()].filter((value) => value > 0).length;
     return { today: day, daily: map, months: monthLabels, gridData: items, active: count };
-  }, [view.now, view.rows, ownerAt, modelAt]);
+  }, [view.now, view.rows, view.dailyTotals, view.metaFocus, ownerAt, modelAt, focusId]);
   (0, import_react110.useEffect)(() => {
     if (activeCell.current) {
       activeCell.current.removeAttribute("data-on");
@@ -109256,9 +109447,34 @@ function Skeleton3() {
   );
 }
 var focusOf = (id) => typeof id !== "string" ? null : id.startsWith("model:") ? { kind: "model", key: id.slice("model:".length) } : id.startsWith("owner:") ? { kind: "owner", key: id.slice("owner:".length) } : null;
-function UsagePage({ roster, actions, focusId }) {
-  const [view, setView] = (0, import_react110.useState)(null);
-  const [error, setError] = (0, import_react110.useState)("");
+function usageQuery(rangeId, span, focusId) {
+  const query = { includeMeta: true };
+  if (typeof focusId === "string" && focusId !== "") query.focusKey = focusId;
+  if (rangeId === "custom" && span) {
+    const fromMs = hourMs(span.from);
+    const toMs = hourMs(span.to);
+    const [low, high] = fromMs <= toMs ? [fromMs, toMs] : [toMs, fromMs];
+    const days = Math.round((high - low) / DAY_MS) + 1;
+    query.sinceMs = low - days * DAY_MS;
+    query.untilMs = high + DAY_MS;
+    return query;
+  }
+  const nowMs = Date.now();
+  if (rangeId === "24h") query.sinceMs = nowMs - 48 * HOUR_MS;
+  else if (rangeId === "7d") query.sinceMs = nowMs - 14 * DAY_MS;
+  else if (rangeId === "30d") query.sinceMs = nowMs - 60 * DAY_MS;
+  else if (rangeId === "12w") query.sinceMs = nowMs - (24 * 7 + 7) * DAY_MS;
+  else if (rangeId === "12m") {
+    const d = new Date(nowMs);
+    query.sinceMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 24, 1);
+  }
+  return query;
+}
+function UsagePage({ roster, actions, focusId, active = true }) {
+  const [loaded, setLoaded] = (0, import_react110.useState)(null);
+  const view = loaded?.view ?? null;
+  const [failed, setFailed] = (0, import_react110.useState)({ key: "", message: "" });
+  const [loading, setLoading] = (0, import_react110.useState)(false);
   const [rangeId, setRangeId] = (0, import_react110.useState)("7d");
   const [span, setSpan] = (0, import_react110.useState)(null);
   const [picking, setPicking] = (0, import_react110.useState)(false);
@@ -109273,7 +109489,13 @@ function UsagePage({ roster, actions, focusId }) {
   const actionsRef = (0, import_react110.useRef)(actions);
   actionsRef.current = actions;
   const tabs = (0, import_react110.useRef)(null);
-  const focus = focusOf(focusId);
+  const normalizedFocusId = typeof focusId === "string" && focusId !== "" ? focusId : null;
+  const queryKey = `${rangeId}
+${span?.from ?? ""}
+${span?.to ?? ""}
+${normalizedFocusId ?? ""}`;
+  const queryFailed = failed.key === queryKey && failed.message !== "";
+  const error = failed.key === null || failed.key === queryKey ? failed.message : "";
   const readOnly = Boolean(roster?.readOnly);
   const canEditColors = !readOnly && typeof actions?.setPrefs === "function";
   const showColorEditor = editingColors && canEditColors;
@@ -109309,7 +109531,7 @@ function UsagePage({ roster, actions, focusId }) {
       for (const [k, v] of job.patch) next.patch.set(k, v);
       colorConfirmed.current = next;
     }, (failure) => {
-      if (!unmounted.current) setError(failure?.message ?? String(failure));
+      if (!unmounted.current) setFailed({ key: null, message: failure?.message ?? String(failure) });
     }).finally(() => {
       colorInFlight.current = null;
       if (!unmounted.current) setColorRev((n) => n + 1);
@@ -109366,46 +109588,72 @@ function UsagePage({ roster, actions, focusId }) {
     flushModelColors();
   };
   (0, import_react110.useEffect)(() => {
+    if (!active) {
+      setLoading(false);
+      return void 0;
+    }
     let stopped = false;
     let timer3;
+    const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
     const schedule = (ms) => {
       clearTimeout(timer3);
-      if (stopped || typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (stopped || isHidden()) return;
       timer3 = setTimeout(load, ms);
     };
+    const queryRangeId = rangeId;
+    const querySpan = span ? { from: span.from, to: span.to } : null;
+    const queryFocusId = normalizedFocusId;
     const load = async () => {
+      setLoading(true);
       try {
-        const value = await actions.usage();
+        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId));
         if (stopped) return;
-        (0, import_react110.startTransition)(() => setView(value));
-        setError("");
+        (0, import_react110.startTransition)(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }));
+        setFailed({ key: "", message: "" });
+        setLoading(false);
         schedule(value.scanning ? 3e3 : 2e4);
       } catch (failure) {
         if (stopped) return;
-        setError(failure?.message ?? String(failure));
+        setFailed({ key: queryKey, message: failure?.message ?? String(failure) });
+        setLoading(false);
         schedule(1e4);
       }
     };
     const onVisibility3 = () => {
-      if (document.visibilityState === "hidden") clearTimeout(timer3);
+      if (isHidden()) clearTimeout(timer3);
       else if (!stopped) void load();
     };
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
-    void load();
+    if (!isHidden()) void load();
     return () => {
       stopped = true;
       clearTimeout(timer3);
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
     };
-  }, []);
+  }, [active, rangeId, span?.from, span?.to, normalizedFocusId]);
+  const loadedRangeId = loaded?.rangeId ?? rangeId;
+  const loadedSpan = loaded?.span ?? span;
+  const loadedFocusId = loaded ? loaded.focusId : normalizedFocusId;
+  const focus = focusOf(loadedFocusId);
+  const rangePending = loaded !== null && (loaded.rangeId !== rangeId || loaded.span?.from !== span?.from || loaded.span?.to !== span?.to || loaded.focusId !== normalizedFocusId);
   const today = view?.now.slice(0, 10);
-  const range = rangeId === "custom" && span ? { ...spanRange(span.from, span.to), ends: span.to >= today } : RANGES.find((item) => item.id === rangeId);
+  const range = loadedRangeId === "custom" && loadedSpan ? { ...spanRange(loadedSpan.from, loadedSpan.to), ends: loadedSpan.to >= today } : RANGES.find((item) => item.id === loadedRangeId);
   const shaped = (0, import_react110.useMemo)(() => {
     if (!view) return null;
     const faces2 = view.owners.map((owner) => ownerFace(owner, roster));
-    const lifetime = /* @__PURE__ */ new Map();
-    for (const row of view.rows) lifetime.set(row[MODEL], (lifetime.get(row[MODEL]) ?? 0) + tokensOf(row));
-    const autoInk = new Map([...lifetime].sort((a, b2) => b2[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]));
+    let autoInk;
+    if (view.modelTotals && typeof view.modelTotals === "object") {
+      const byKey = new Map(Object.entries(view.modelTotals).filter(([, total]) => total > 0).sort((a, b2) => b2[1] - a[1]).map(([key], rank) => [key, MODEL_INKS[rank % MODEL_INKS.length]]));
+      autoInk = /* @__PURE__ */ new Map();
+      view.models.forEach((model, at3) => {
+        const ink = byKey.get(model.key);
+        if (ink !== void 0) autoInk.set(at3, ink);
+      });
+    } else {
+      const lifetime = /* @__PURE__ */ new Map();
+      for (const row of view.rows) lifetime.set(row[MODEL], (lifetime.get(row[MODEL]) ?? 0) + tokensOf(row));
+      autoInk = new Map([...lifetime].sort((a, b2) => b2[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]));
+    }
     const models3 = view.models.map((model, at3) => {
       const name = model.name || model.model || t("Unknown model");
       const defaultInk = autoInk.get(at3) ?? MODEL_INKS[at3 % MODEL_INKS.length];
@@ -109429,11 +109677,19 @@ function UsagePage({ roster, actions, focusId }) {
     const keep = ownerAt2 >= 0 ? (row) => row[OWNER] === ownerAt2 : modelAt2 >= 0 ? (row) => row[MODEL] === modelAt2 : () => true;
     const face3 = ownerAt2 >= 0 ? faces2[ownerAt2] : modelAt2 >= 0 ? models3[modelAt2] : null;
     const part2 = face3 ? summarize(view, range, keep) : all2;
-    const activeDays2 = /* @__PURE__ */ new Set();
+    let activeDays2;
     let first = view.now;
-    for (const row of view.rows) {
-      if (row[HOUR] < first) first = row[HOUR];
-      if (keep(row) && tokensOf(row) > 0) activeDays2.add(row[HOUR].slice(0, 10));
+    const effectiveFocusId = face3 ? loadedFocusId : null;
+    if (Array.isArray(view.activeDays) && (view.metaFocus === void 0 || view.metaFocus === effectiveFocusId)) {
+      activeDays2 = new Set(view.activeDays);
+      if (typeof view.firstHour === "string" && view.firstHour < first) first = view.firstHour;
+    } else {
+      activeDays2 = /* @__PURE__ */ new Set();
+      for (const row of view.rows) {
+        if (row[HOUR] < first) first = row[HOUR];
+        if (keep(row) && tokensOf(row) > 0) activeDays2.add(row[HOUR].slice(0, 10));
+      }
+      if (typeof view.firstHour === "string" && view.firstHour < first) first = view.firstHour;
     }
     const oldest2 = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
     const ranked2 = (map) => [...map].filter(([, sum]) => sum.total > 0).sort((a, b2) => b2[1].total - a[1].total);
@@ -109467,7 +109723,7 @@ function UsagePage({ roster, actions, focusId }) {
       return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
     });
     return { faces: faces2, models: models3, ownerAt: ownerAt2, modelAt: modelAt2, face: face3, keep, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
-  }, [view, rangeId, span, by, focusId, roster, modelColors]);
+  }, [view, loadedRangeId, loadedSpan, by, loadedFocusId, roster, modelColors]);
   const root = (0, import_react110.useRef)(null);
   (0, import_react110.useEffect)(() => {
     root.current?.closest(".bt-settings-scroll")?.scrollTo?.({ top: 0 });
@@ -109475,7 +109731,8 @@ function UsagePage({ roster, actions, focusId }) {
   if (!view) {
     return error ? (0, import_react110.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : (0, import_react110.createElement)("div", { className: "bt-us", "aria-busy": true }, (0, import_react110.createElement)(Skeleton3));
   }
-  if (view.rows.length === 0) {
+  const hasUsage = view.firstHour !== void 0 ? view.firstHour !== null : view.rows.length > 0;
+  if (!hasUsage) {
     return (0, import_react110.createElement)(
       "div",
       { className: "bt-us", "data-tour": "usage-tabs" },
@@ -109576,7 +109833,7 @@ function UsagePage({ roster, actions, focusId }) {
             kinds.length > 0 ? kinds.map(([at3, sum], index) => (0, import_react110.createElement)(Row3, { key: at3, name: kindLabel(view.kinds[at3], ownerAt >= 0 && isBot(ownerAt)), sum, whole: whole2, index, fill: soften(face2.paint, 0.8) })) : nothing
           )
         ),
-        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt, modelAt, paint: face2.paint, index: 4 })
+        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt, modelAt, focusId: loadedFocusId, paint: face2.paint, index: 4 })
       )
     ];
   } else {
@@ -109603,14 +109860,14 @@ function UsagePage({ roster, actions, focusId }) {
           ),
           (0, import_react110.createElement)(ListCard, { title: t("Models"), count: usedModels.length, aside: modelCardAside(usedModels.length), index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)
         ),
-        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt: -1, modelAt: -1, paint: "var(--bt-accent)", index: 4 }),
+        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt: -1, modelAt: -1, focusId: null, paint: "var(--bt-accent)", index: 4 }),
         (0, import_react110.createElement)(UsageQuotasCard, { key: "quotas" })
       )
     ];
   }
   return (0, import_react110.createElement)(
     "div",
-    { ref: root, className: "bt-us", key: focusId ?? "all" },
+    { ref: root, className: "bt-us", key: loadedFocusId ?? "all", "aria-busy": active && rangePending && (loading || !queryFailed) || void 0 },
     (0, import_react110.createElement)(
       "div",
       { className: "bt-us-top", "data-tour": "usage-tabs" },
@@ -111174,7 +111431,7 @@ function LiveSettings({ hits, env }) {
   const alone = !live2.moved && found !== "";
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live", "data-live": scope, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
+    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
     alone ? (0, import_react113.createElement)("style", null, aloneStyle(scope, found)) : null,
     (0, import_react113.createElement)(Trail, { live: live2, title: first.title }),
     live2.error,
@@ -111187,7 +111444,7 @@ function LiveThing({ hit, env }) {
   const live2 = useLive2({ env, start });
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live" },
+    { className: "bt-live", "data-moved": live2.moved ? "" : void 0 },
     (0, import_react113.createElement)(Trail, { live: live2, title: hit.title }),
     live2.error,
     (0, import_react113.createElement)("div", { className: "bt-live-page" }, (0, import_react113.createElement)(PageBoundary, null, (0, import_react113.createElement)(LivePage, { live: live2, only: hit.only })))
@@ -111231,15 +111488,21 @@ var SETTINGS_LIVE_CSS = `
 .bt-live-page{display:flex;flex-direction:column;gap:24px;min-width:0;container-type:inline-size}
 .bt-live>.bt-live-page{padding:4px 16px}
 .bt-live>.bt-live-page:has(h3){padding-block:12px 4px}
+.bt-live[data-moved]>.bt-live-page{padding:6px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))>.bt-live-page{padding:10px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back,.bt-live-body:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back{display:none}
 .bt-live-page :is(.bt-app-grid,.bt-plg-grid):has(>:only-child){grid-template-columns:minmax(0,1fr)}
 .bt-live[data-wait]>.bt-live-page{position:absolute;visibility:hidden;pointer-events:none}
 .bt-live-wait{padding:14px 16px;font-size:13px;line-height:18px}
-.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:6px 0 6px 8px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer}
+.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:10px 0 2px 6px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-live-body>.bt-live-back{margin:0 0 8px -10px}
 .bt-live-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-live-back>svg{width:14px;height:14px}
 .bt-live-body{padding:8px 16px 20px;animation:bt-veil-in .2s ease-out}
 .bt-live .bt-error{margin:8px 16px}
 .bt-live-body .bt-error{margin:0 0 12px}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub)){margin-block:6px 10px;border-radius:12px;border-top:0;background:color-mix(in srgb,var(--bt-card) 72%,var(--bt-main));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))+.bt-intent-item{border-top:0}
 `;
 
 // src/client/settings.js
@@ -112110,7 +112373,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         "div",
         { key: "usage", className: "bt-settings-scroll bt-settings-usage", "data-off": shown === "usage" ? void 0 : "", "aria-hidden": shown === "usage" ? void 0 : true, inert: shown !== "usage" },
         shown === "usage" ? errorLine : null,
-        (0, import_react114.createElement)(PageBoundary, { reset: shown }, (0, import_react114.createElement)(UsagePage, { roster, actions, focusId: usageFocus }))
+        (0, import_react114.createElement)(PageBoundary, { reset: shown }, (0, import_react114.createElement)(UsagePage, { roster, actions, focusId: usageFocus, active: shown === "usage" }))
       ) : null
     ),
     searchSpot && !tour && !leaving ? (0, import_react114.createElement)("div", {
@@ -112798,7 +113061,7 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
 .bt-intent ${GROUP}{margin:0;padding:0;font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask,.bt-plg-sec-head){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
 .bt-intent .bt-set-part{gap:24px}
@@ -112816,12 +113079,16 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
 /* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
 .bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
 .bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+.bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
+.bt-intent .bt-plg-detail-hero>*+*{border-top:0}
+.bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
 .bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
 .bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
@@ -124989,7 +125256,7 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
         const entry = outline2[index2];
         if (hidden.includes(entry.turn)) continue;
         for (const role of ["response", "prompt"]) {
-          const text = stripHeader(entry[role] ?? "").replace(/\s+/g, " ").trim();
+          const text = stripHeader(role === "prompt" ? promptOf(entry) : entry.response ?? "").replace(/\s+/g, " ").trim();
           const at3 = text.toLowerCase().indexOf(wanted);
           if (at3 < 0) continue;
           const from = Math.max(0, at3 - 24);
@@ -127842,6 +128109,55 @@ function createFlight(env) {
   };
 }
 
+// src/client/bot-figures.js
+init_i18n();
+var formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
+function usageOf(list, ids) {
+  let input = 0;
+  let cacheRead = 0;
+  let output = 0;
+  for (const id of ids) {
+    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
+    if (!usage) continue;
+    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+    cacheRead += usage.cacheReadTokens ?? 0;
+    output += usage.outputTokens ?? 0;
+  }
+  if (input + output === 0) return "";
+  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
+  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
+}
+function percentText(part, whole2) {
+  if (part >= whole2) return "100";
+  for (let places = 0; places < 3; places += 1) {
+    const text = (part / whole2 * 100).toFixed(places);
+    if (Number(text) < 100) return text;
+  }
+  return "99.99";
+}
+function runStatsOf(values) {
+  const stats = values?.sessionStats;
+  const usage = values?.tokenUsage;
+  const pressure = values?.contextPressure;
+  const shown = [];
+  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
+  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
+    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
+    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
+  }
+  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
+  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
+  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
+  if (Number.isFinite(used) && pressure.contextWindow > 0) {
+    shown.push({
+      key: "context",
+      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
+      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
+    });
+  }
+  return shown;
+}
+
 // src/client/browser-menu.js
 var import_react144 = require("react");
 init_i18n();
@@ -128135,6 +128451,41 @@ function PermissionRow({ bot, roster, actions, run: run2 }) {
     (0, import_react146.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
   );
 }
+function DutyRow({ bot, roster, actions, run: run2 }) {
+  const { duty, nextLook: look, comeBack: back, ownToday: today } = bot;
+  const on2 = duty?.on === true;
+  const readOnly = roster.readOnly === true;
+  const save = (patch) => run2(actions.updateBot(bot.id, { duty: patch }));
+  const line = (Icon, text, side2, end) => (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own-line" },
+    (0, import_react146.createElement)(Icon),
+    (0, import_react146.createElement)("span", { className: "bt-task-line-title", title: text }, text),
+    side2 ? (0, import_react146.createElement)("span", { className: "bt-task-line-when" }, side2) : null,
+    end
+  );
+  return (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own" },
+    (0, import_react146.createElement)(
+      "div",
+      { className: "bt-own-head" },
+      (0, import_react146.createElement)("span", { className: "bt-section-title" }, t("Finds its own work")),
+      (0, import_react146.createElement)(Switch, { label: t("Finds its own work"), on: on2, disabled: readOnly, onChange: (next) => save({ on: next }) })
+    ),
+    on2 ? (0, import_react146.createElement)(About, {
+      title: null,
+      label: t("What it takes care of"),
+      text: duty.text,
+      placeholder: t("What should it take care of? Leave this empty and it asks you."),
+      onSave: readOnly ? void 0 : (text) => save({ text })
+    }) : null,
+    today ? line(CheckIcon, t("{count} done today", { count: today.done }), t("{tokens} tokens", { tokens: formatTokens(today.tokens) })) : null,
+    look?.at > Date.now() ? line(ClockIcon, look.for ?? t("Looks again"), messageClock(look.at)) : null,
+    look?.held ? line(ClockIcon, t("You stopped it"), null, readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => save({ on: true }) }, t("Continue"))) : null,
+    back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react146.createElement)(CloseIcon))) : null
+  );
+}
 function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ""}`;
   const [read, setRead] = (0, import_react146.useState)(null);
@@ -128261,7 +128612,7 @@ function About({ text, title = "About", label, placeholder, onSave }) {
   return (0, import_react146.createElement)(
     "div",
     null,
-    (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)),
+    title ? (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)) : null,
     field ? (0, import_react146.createElement)(InlineText, { label, value: shown, multiline: true, placeholder, autoFocus: editing, className: "bt-input bt-input-area", onSave: save, onDone: () => setEditing(false) }) : (0, import_react146.createElement)("div", {
       ref: body,
       className: "bt-about",
@@ -128565,6 +128916,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           modelOf(bot, roster) ? null : (0, import_react146.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react146.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),
+        (0, import_react146.createElement)(DutyRow, { key: "duty", bot, roster, actions, run: run2 }),
         (0, import_react146.createElement)(BotConnectors, { key: "connectors", bot, roster, actions, run: run2, disabled: Boolean(roster?.readOnly) }),
         (0, import_react146.createElement)(
           "div",
@@ -128586,7 +128938,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           key: `about:${bot.id}`,
           text: bot.instructions ?? "",
           label: t("Instructions"),
-          placeholder: t("What this Bot is responsible for…"),
+          placeholder: t("What this Bot is for…"),
           onSave: (instructions) => run2(actions.updateBot(bot.id, { instructions }))
         }),
         roster.memory === false ? null : (0, import_react146.createElement)(MemoryRow, { key: "memory", owner: { id: bot.id, name: bot.name }, actions }),
@@ -134983,7 +135335,9 @@ function apply(ctx) {
     call,
     store,
     foldWrites,
-    onLiveValue: (value) => sessionQueues.set(value.sessionQueues),
+    onLiveValue: (value) => {
+      if (value.sessionQueues !== void 0) sessionQueues.set(value.sessionQueues);
+    },
     onChatsRemoved: (gone) => {
       pruneRemovedChatDrafts(gone, questionDrafts);
     },

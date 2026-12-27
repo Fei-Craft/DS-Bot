@@ -666,6 +666,7 @@ export function diagnoseV4Log(header, events, { frameIssues = [] } = {}) {
   let protectedHead
   let compaction
   const tools = new Map()
+  const callTurnById = new Map()
   const dispatches = new Map()
   const retries = []
   const startedRetries = new Set()
@@ -870,6 +871,7 @@ export function diagnoseV4Log(header, events, { frameIssues = [] } = {}) {
             add('tool-call-repeat', event.seq, event.type, `assistant/message repeats advertised tool call ${block.id}`)
           }
           tools.set(block.id, { name: block.name, arguments: block.arguments, started: false })
+          if (turn !== null) callTurnById.set(block.id, turn)
         }
         break
       }
@@ -878,6 +880,9 @@ export function diagnoseV4Log(header, events, { frameIssues = [] } = {}) {
           add('step-mismatch', event.seq, event.type, 'tool/call does not match an open turn and step')
         }
         const id = data.callId
+        if (turn !== null && typeof id === 'string' && id.length > 0) {
+          callTurnById.set(id, turn)
+        }
         const pending = typeof id === 'string' ? tools.get(id) : undefined
         if (pending === undefined) {
           add('tool-lifecycle', event.seq, event.type, `tool/call ${String(id)} has no advertised tool lifecycle`)
@@ -932,10 +937,22 @@ export function diagnoseV4Log(header, events, { frameIssues = [] } = {}) {
         break
       case 'tool/ptc-dispatch-start':
       case 'tool/ptc-dispatch': {
-        if (turn === null) add('outside-turn', event.seq, event.type, `${event.type} is outside an open turn`)
         const id = data.subCallId
         const root = data.rootCallId
         const parent = data.parentCallId
+        const rootOwnerTurn = typeof root === 'string' ? callTurnById.get(root) : undefined
+        const parentOwnerTurn = typeof parent === 'string' ? callTurnById.get(parent) : undefined
+        const crossTurn = turn !== null && (
+          (rootOwnerTurn !== undefined && rootOwnerTurn !== turn)
+          || (parentOwnerTurn !== undefined && parentOwnerTurn !== turn)
+        )
+        if (turn === null) {
+          add('outside-turn', event.seq, event.type, `${event.type} is outside an open turn`)
+        } else if (step === null) {
+          add('ptc-dispatch-outside-step', event.seq, event.type, `${event.type} is outside an open step`)
+        } else if (crossTurn) {
+          add('ptc-dispatch-cross-turn', event.seq, event.type, `${event.type} belongs to turn ${String(rootOwnerTurn ?? parentOwnerTurn)}, not open turn ${String(turn)}`)
+        }
         const existing = typeof id === 'string' ? dispatches.get(id) : undefined
         if (existing !== undefined && existing.data.rootCallId !== root) {
           add('ptc-dispatch', event.seq, event.type, 'PTC dispatch changes its rootCallId')
@@ -945,7 +962,12 @@ export function diagnoseV4Log(header, events, { frameIssues = [] } = {}) {
         }
         if (event.type === 'tool/ptc-dispatch-start') {
           if (existing !== undefined) add('ptc-dispatch', event.seq, event.type, 'PTC dispatch repeats subCallId')
-          else if (typeof id === 'string') dispatches.set(id, { data, settled: false })
+          else if (typeof id === 'string') {
+            dispatches.set(id, { data, settled: false })
+            if (turn !== null && step !== null && !crossTurn && id.length > 0) {
+              callTurnById.set(id, turn)
+            }
+          }
         } else if (existing === undefined || existing.settled) {
           add('ptc-dispatch', event.seq, event.type, 'PTC dispatch has no unique start')
         } else {
@@ -1959,14 +1981,19 @@ function applyRehomeLateToolResults(events) {
 }
 
 /**
- * Class B repair (#2666): drop orphan out-of-turn / out-of-step / unadvertised `tool/result`
- * records (and any exclusively dependent `compaction/prune`, replacement `tool/result`, or
- * empty `image/offload`), strip dropped orphan seqs from later `image/offload` targets and
- * `compaction/summary` / `compact-checkpoint` spans, and fail closed if any other surviving
- * event structurally references a dropped seq.
+ * Class B repair (#2666 + bg PTC): drop orphan out-of-turn / out-of-step / unadvertised
+ * `tool/result` records and out-of-turn, post-`step/end`, or cross-turn
+ * `tool/ptc-dispatch-start` / `tool/ptc-dispatch` records (plus any exclusively dependent
+ * `compaction/prune`, replacement `tool/result`, empty `image/offload`, or orphaned child
+ * PTC dispatches whose start/`parentCallId`/`rootCallId` was dropped), strip dropped orphan
+ * seqs from later `image/offload` targets and `compaction/summary` / `compact-checkpoint`
+ * spans, and fail closed if any other surviving event structurally references a dropped seq.
  */
 function applyDropOrphanToolResults(events) {
   const dropIndices = new Set()
+  const droppedPtcSubCallIds = new Set()
+  const survivingPtcStartIndices = new Map()
+  const callTurnById = new Map()
   let turn = null
   let step = null
   const tools = new Map()
@@ -1990,9 +2017,14 @@ function applyDropOrphanToolResults(events) {
     } else if (ev.type === 'assistant/message') {
       const content = isPlainObject(data.message) && Array.isArray(data.message.content) ? data.message.content : []
       for (const block of content) {
-        if (isPlainObject(block) && block.type === 'tool-call' && typeof block.id === 'string') {
+        if (isPlainObject(block) && block.type === 'tool-call' && typeof block.id === 'string' && block.id.length > 0) {
           tools.set(block.id, true)
+          if (turn !== null) callTurnById.set(block.id, turn)
         }
+      }
+    } else if (ev.type === 'tool/call') {
+      if (turn !== null && typeof data.callId === 'string' && data.callId.length > 0) {
+        callTurnById.set(data.callId, turn)
       }
     } else if (ev.type === 'tool/result') {
       if (ev.surfaceOp !== 'append') {
@@ -2009,16 +2041,43 @@ function applyDropOrphanToolResults(events) {
           tools.delete(callId)
         }
       }
+    } else if (ev.type === 'tool/ptc-dispatch-start' || ev.type === 'tool/ptc-dispatch') {
+      const rootId = typeof data.rootCallId === 'string' && data.rootCallId !== '' ? data.rootCallId : undefined
+      const parentId = typeof data.parentCallId === 'string' && data.parentCallId !== '' ? data.parentCallId : undefined
+      const subId = typeof data.subCallId === 'string' && data.subCallId !== '' ? data.subCallId : undefined
+      const rootOwnerTurn = rootId !== undefined ? callTurnById.get(rootId) : undefined
+      const parentOwnerTurn = parentId !== undefined ? callTurnById.get(parentId) : undefined
+      const crossTurn = turn !== null && (
+        (rootOwnerTurn !== undefined && rootOwnerTurn !== turn)
+        || (parentOwnerTurn !== undefined && parentOwnerTurn !== turn)
+      )
+      const ancestorDropped = (rootId !== undefined && droppedPtcSubCallIds.has(rootId))
+        || (parentId !== undefined && droppedPtcSubCallIds.has(parentId))
+        || (ev.type === 'tool/ptc-dispatch' && subId !== undefined && droppedPtcSubCallIds.has(subId))
+      if (turn === null || step === null || crossTurn || ancestorDropped) {
+        dropIndices.add(i)
+        if (ev.type === 'tool/ptc-dispatch-start' && subId !== undefined && !survivingPtcStartIndices.has(subId)) {
+          droppedPtcSubCallIds.add(subId)
+        }
+      } else if (ev.type === 'tool/ptc-dispatch-start' && subId !== undefined) {
+        callTurnById.set(subId, turn)
+        let indices = survivingPtcStartIndices.get(subId)
+        if (indices === undefined) survivingPtcStartIndices.set(subId, indices = new Set())
+        indices.add(i)
+        droppedPtcSubCallIds.delete(subId)
+      }
     }
   }
 
-  if (dropIndices.size === 0) return { surviving: events, droppedCount: 0, droppedOrphanToolResults: 0 }
+  if (dropIndices.size === 0) {
+    return { surviving: events, droppedCount: 0, droppedOrphanToolResults: 0, droppedOrphanPtcDispatches: 0 }
+  }
 
-  const droppedOrphanToolResults = [...dropIndices].filter(idx => events[idx].type === 'tool/result').length
   const droppedSeqs = new Set([...dropIndices].map(idx => events[idx].seq))
 
   // Transitively drop replacements (and their paired compaction/prune) that only rewrite a
-  // dropped orphan tool/result.
+  // dropped orphan tool/result, plus any `tool/ptc-dispatch` / nested child whose
+  // `tool/ptc-dispatch-start`, `parentCallId`, or `rootCallId` was dropped.
   let expanded = true
   while (expanded) {
     expanded = false
@@ -2039,9 +2098,38 @@ function applyDropOrphanToolResults(events) {
         dropIndices.add(i)
         droppedSeqs.add(ev.seq)
         expanded = true
+      } else if (ev.type === 'tool/ptc-dispatch' && isPlainObject(ev.data)
+        && ((typeof ev.data.subCallId === 'string' && droppedPtcSubCallIds.has(ev.data.subCallId) && !survivingPtcStartIndices.has(ev.data.subCallId))
+          || (typeof ev.data.parentCallId === 'string' && droppedPtcSubCallIds.has(ev.data.parentCallId) && !survivingPtcStartIndices.has(ev.data.parentCallId))
+          || (typeof ev.data.rootCallId === 'string' && droppedPtcSubCallIds.has(ev.data.rootCallId) && !survivingPtcStartIndices.has(ev.data.rootCallId)))) {
+        dropIndices.add(i)
+        droppedSeqs.add(ev.seq)
+        expanded = true
+      } else if (ev.type === 'tool/ptc-dispatch-start' && isPlainObject(ev.data)
+        && ((typeof ev.data.parentCallId === 'string' && droppedPtcSubCallIds.has(ev.data.parentCallId) && !survivingPtcStartIndices.has(ev.data.parentCallId))
+          || (typeof ev.data.rootCallId === 'string' && droppedPtcSubCallIds.has(ev.data.rootCallId) && !survivingPtcStartIndices.has(ev.data.rootCallId)))) {
+        dropIndices.add(i)
+        droppedSeqs.add(ev.seq)
+        const subId = typeof ev.data.subCallId === 'string' && ev.data.subCallId !== '' ? ev.data.subCallId : undefined
+        if (subId !== undefined) {
+          const surviving = survivingPtcStartIndices.get(subId)
+          if (surviving !== undefined) {
+            surviving.delete(i)
+            if (surviving.size === 0) survivingPtcStartIndices.delete(subId)
+          }
+          if (!survivingPtcStartIndices.has(subId)) {
+            droppedPtcSubCallIds.add(subId)
+          }
+        }
+        expanded = true
       }
     }
   }
+
+  const droppedOrphanToolResults = [...dropIndices].filter(idx => events[idx].type === 'tool/result').length
+  const droppedOrphanPtcDispatches = [...dropIndices].filter(
+    idx => events[idx].type === 'tool/ptc-dispatch-start' || events[idx].type === 'tool/ptc-dispatch',
+  ).length
 
   // Track the original surface so compaction spans (`compaction/summary` and
   // `compact-checkpoint` replacements) that spanned across dropped orphans can be
@@ -2149,6 +2237,7 @@ function applyDropOrphanToolResults(events) {
     surviving: rewritten,
     droppedCount: dropIndices.size,
     droppedOrphanToolResults,
+    droppedOrphanPtcDispatches,
   }
 }
 
@@ -2415,6 +2504,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
       rehomedToolResults: 0,
       droppedCount: 0,
       droppedOrphanToolResults: 0,
+      droppedOrphanPtcDispatches: 0,
       repairedUnresolvedToolCalls: 0,
       seqGapFixed: false,
     }
@@ -2475,6 +2565,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
       rehomedToolResults: 0,
       droppedCount: 0,
       droppedOrphanToolResults: 0,
+      droppedOrphanPtcDispatches: 0,
       repairedUnresolvedToolCalls: 0,
       seqGapFixed,
       eventCountBefore: events.length,
@@ -2617,7 +2708,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
     }
   }
 
-  // Class B: drop remaining orphan out-of-turn / out-of-step tool/result rows (#2666).
+  // Class B: drop remaining orphan out-of-turn / out-of-step tool/result and PTC dispatch rows (#2666).
   const dropped = applyDropOrphanToolResults(candidate)
   let postDropEvents = candidate
   let postDropViolations = currentViolations
@@ -2639,7 +2730,9 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
         ? 'rehome-and-drop-orphans'
         : movedCount > 0
           ? 'move-replacements-and-drop-orphans'
-          : 'drop-orphan-tool-results'
+          : dropped.droppedOrphanToolResults === 0 && (dropped.droppedOrphanPtcDispatches ?? 0) > 0
+            ? 'drop-orphan-ptc-dispatches'
+            : 'drop-orphan-tool-results'
       return {
         status: 'repairable',
         repaired: true,
@@ -2651,6 +2744,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
         rehomedToolResults,
         droppedCount: dropped.droppedCount,
         droppedOrphanToolResults: dropped.droppedOrphanToolResults,
+        droppedOrphanPtcDispatches: dropped.droppedOrphanPtcDispatches ?? 0,
         repairedUnresolvedToolCalls: 0,
         seqGapFixed,
         eventCountBefore: events.length,
@@ -2716,6 +2810,7 @@ export function planSessionLogRepair(header, events, { frameIssues = [] } = {}) 
           rehomedToolResults,
           droppedCount: dropped.droppedCount,
           droppedOrphanToolResults: dropped.droppedOrphanToolResults,
+          droppedOrphanPtcDispatches: dropped.droppedOrphanPtcDispatches ?? 0,
           repairedUnresolvedToolCalls: closed.repairedUnresolvedToolCalls,
           seqGapFixed,
           eventCountBefore: events.length,
