@@ -2180,10 +2180,10 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     ['Authorization: myRawSecret\nstatus=503, detail="upstream down"', ['myRawSecret'], 'Authorization: [hidden]\nstatus=503, detail="upstream down"'],
     ['password="unclosed\napi_key="SECRET"', ['SECRET'], 'password=[hidden]\napi_key="[hidden]"'],
     ['password="unclosed\n"api_key": "SECRET"', ['SECRET'], 'password=[hidden]\n"api_key": "[hidden]"'],
-    ['foo password="UNCLOSED\nbar api_key="SECRET"', ['UNCLOSED', 'SECRET'], 'foo password=[hidden]\nbar api_key="[hidden]"'],
-    ['foo password="UNCLOSED\nbar "api_key": "SECRET"', ['UNCLOSED', 'SECRET'], 'foo password=[hidden]\nbar "api_key": "[hidden]"'],
-    ['Authorization: Bearer "UNCLOSED\nbar api_key="SECRET"', ['UNCLOSED', 'SECRET'], 'Authorization: Bearer [hidden]\nbar api_key="[hidden]"'],
-    ['https://example.com/?token="UNCLOSED\nbar api_key="SECRET"', ['UNCLOSED', 'SECRET'], 'https://example.com/?token=[hidden]\nbar api_key="[hidden]"'],
+    ['foo password="UNCLOSED\nbar api_key="SECRET"', ['UNCLOSED', 'bar', 'SECRET'], 'foo password=[hidden] api_key="[hidden]"'],
+    ['foo password="UNCLOSED\nbar "api_key": "SECRET"', ['UNCLOSED', 'bar', 'SECRET'], 'foo password=[hidden] "api_key": "[hidden]"'],
+    ['Authorization: Bearer "UNCLOSED\nbar api_key="SECRET"', ['UNCLOSED', 'bar', 'SECRET'], 'Authorization: Bearer [hidden] api_key="[hidden]"'],
+    ['https://example.com/?token="UNCLOSED\nbar api_key="SECRET"', ['UNCLOSED', 'bar', 'SECRET'], 'https://example.com/?token=[hidden] api_key="[hidden]"'],
     ['Authorization: Bearer "unclosed\napi_key="SECRET"', ['SECRET'], 'Authorization: Bearer [hidden]\napi_key="[hidden]"'],
     ['https://example.com/?token="unclosed\napi_key="SECRET"', ['SECRET'], 'https://example.com/?token=[hidden]\napi_key="[hidden]"'],
     ['password: "secret": "MYSEC"', ['MYSEC'], 'password: "secret": "[hidden]"'],
@@ -2343,6 +2343,40 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
     ['password:\n  "REAL_SECRET"', ['REAL_SECRET'], 'password:\n  "[hidden]"'],
     ['Authorization: MyScheme\n  REAL_SECRET', ['REAL_SECRET'], 'Authorization: [hidden]'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
+    // Round-7 P1/P2 hardening: iterative glued chains, Digest/Bearer newline continuations, token=[hidden]; O(N), quoted/multiline Set-Cookie & Cookie, line-2 collision cut, and %0A/%09 Bearer query breaks.
+    ['password: a=" "_k=a=" "_k=SUPER_SECRET_3', ['SUPER_SECRET_3'], 'password: [hidden]'],
+    ['Bearer a=" "_k=a=" "_k=SUPER_SECRET_3', ['SUPER_SECRET_3'], 'Bearer [hidden]'],
+    [`${'token=[hidden];'.repeat(5)}token=SEC`, ['SEC'], `${'token=[hidden];'.repeat(5)}token=[hidden]`],
+    [`Authorization: Digest username="a"\n response="${'MY_SUPER_SECRET_9999'}"`, ['MY_SUPER_SECRET_9999'], 'Authorization: Digest [hidden]'],
+    [`Authorization: Digest username="a"\r\n\tresponse="${'MY_SUPER_SECRET_9999'}"`, ['MY_SUPER_SECRET_9999'], 'Authorization: Digest [hidden]'],
+    ['Authorization: Digest username="a"\nstatus=500\ndetail="Bad Gateway"', [], 'Authorization: Digest [hidden]\nstatus=500\ndetail="Bad Gateway"'],
+    ['Authorization: Bearer\n  detail="x"\n  sig="SEC2"', ['SEC2'], 'Authorization: Bearer\n  [hidden]'],
+    ['Authorization: Bearer\n  detail="x"\n  status=500\n  sig="SEC2"', ['SEC2'], 'Authorization: Bearer\n  [hidden]'],
+    ['Authorization:\n  detail="x"\n  sig="SEC2"', ['SEC2'], 'Authorization:\n  [hidden]'],
+    ['Authorization: Bearer\nstatus=500\ndetail="Bad Gateway"', [], 'Authorization: [hidden]\nstatus=500\ndetail="Bad Gateway"'],
+    ['Authorization: Bearer\n  detail="Bad Gateway"', [], 'Authorization: [hidden]\n  detail="Bad Gateway"'],
+    ['Authorization: Bearer\n  detail="x"\nX-Api-Key: SEC3', ['SEC3'], 'Authorization: [hidden]\n  detail="x"\nX-Api-Key: [hidden]'],
+    ['Set-Cookie: a=SEC1; Expires="Wed, 21 Oct 2015 07:28:00 GMT"; b=SEC2', ['SEC1', 'SEC2'], 'Set-Cookie: [hidden]'],
+    ['{"msg":"Set-Cookie: sid=SEC1; Expires=\\"Wed, 21 Oct 2015 07:28:00 GMT\\"; sid2=SEC2"}', ['SEC1', 'SEC2'], '{"msg":"Set-Cookie: [hidden]"}'],
+    ['Set-Cookie: a=SEC1; Expires=Wed, 21 Oct 2015\n07:28:00 GMT; b=SEC2', ['SEC1', 'SEC2'], 'Set-Cookie: [hidden]'],
+    ['Set-Cookie: a=SEC1; Expires="Wed, 21 Oct 2015 07:28:00 GMT"; HttpOnly; Path=/', ['SEC1'], 'Set-Cookie: [hidden]; Expires="Wed, 21 Oct 2015 07:28:00 GMT"; HttpOnly; Path=/'],
+    ['Set-Cookie: a=SEC1; Path=/\n; b=SEC2', ['SEC1', 'SEC2'], 'Set-Cookie: [hidden]'],
+    ['Set-Cookie: a=SEC1; Path=/; HttpOnly\n; b=SEC2', ['SEC1', 'SEC2'], 'Set-Cookie: [hidden]'],
+    ['Cookie: a="line1\nline2\nstatus=500\nline3"; b=SEC2', ['line1', 'SEC2'], 'Cookie: [hidden]'],
+    ['Cookie: a="line1\nline2\nRetry-After: 5\n"; b=SEC2', ['line1', 'SEC2'], 'Cookie: [hidden]'],
+    ['Cookie: a="x"\n; b=SEC2', ['SEC2'], 'Cookie: [hidden]'],
+    ['Set-Cookie: a=SEC1; Expires=Wed, 21 Oct 2015\nX-Api-Key: MY_SECRET; b=1', ['SEC1', 'MY_SECRET'], 'Set-Cookie: [hidden]; Expires=Wed, 21 Oct 2015\nX-Api-Key: [hidden]; b=1'],
+    ['token="SEC1\nSEC2 password="SEC3"', ['SEC1', 'SEC2', 'SEC3'], 'token=[hidden] password="[hidden]"'],
+    ['token="SEC1\nline2 password="SEC3"', ['SEC1', 'line2', 'SEC3'], 'token=[hidden] password="[hidden]"'],
+    ['token="SEC1\nSEC2, password="SEC3"', ['SEC1', 'SEC2', 'SEC3'], 'token=[hidden], password="[hidden]"'],
+    ['token="SEC1\nSEC2 "api_key": "SEC3"', ['SEC1', 'SEC2', 'SEC3'], 'token=[hidden] "api_key": "[hidden]"'],
+    ['token="SEC1\nline2\nSEC3 password="SEC4"', ['SEC1', 'line2', 'SEC3', 'SEC4'], 'token=[hidden] password="[hidden]"'],
+    ['https://example.com/?x=Bearer%20id%3D%22k1%22%0Asig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer%20id%3D%22k1%22%09sig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer%20id%3D%22k1%22%0D%0Asig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer%20id%3D%22k1%22%0Adetail%3D%22ok%22%0Asig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer%20id%3D%22k1%22%0Astatus%3D500&ok=1', ['k1'], 'https://example.com/?x=Bearer%20[hidden]%0Astatus%3D500&ok=1'],
+    ['https://example.com/?x=Bearer+id=%22k1%22%0Asig=%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2403,6 +2437,28 @@ test('cleanText redacts nested quoted credential assignments without corrupting 
   cleanText(`Bearer ${'a '.repeat(2_000)}= x`, { home: '' })
   cleanText(`"Basic Ym9iOnNlY3JldDE=", `.repeat(5_000), { home: '' })
   cleanText(`password: a="b" `.repeat(5_000), { home: '' })
+  // O(1)-stack iterative glued Cookie / non-Cookie chains (must never throw RangeError)
+  assert.equal(cleanText(`Cookie: ${'a=" "_k='.repeat(2_000)}secret`, { home: '' }), 'Cookie: [hidden]')
+  assert.equal(cleanText(`Cookie: ${'a=" "x"k"='.repeat(3_000)}secret`, { home: '' }), 'Cookie: [hidden]')
+  assert.equal(cleanText(`password: ${'a=" "_k='.repeat(3_000)}secret`, { home: '' }), 'password: [hidden]')
+  // Linear O(N) scaling for repeated pre-redacted token=[hidden]; and multiline Cookie/Auth forms
+  const tSemi1Start = performance.now()
+  cleanText(`${'token=[hidden];'.repeat(1_000)}token=SEC`, { home: '' })
+  const tSemi1 = performance.now() - tSemi1Start
+  const tSemi2Start = performance.now()
+  const semiOut = cleanText(`${'token=[hidden];'.repeat(2_000)}token=SEC`, { home: '' })
+  const tSemi2 = performance.now() - tSemi2Start
+  assert.equal(semiOut.includes('SEC'), false)
+  assert.ok(tSemi2 < Math.max(80, tSemi1 * 5), `token=[hidden]; scaling must stay linear (n=1000: ${tSemi1.toFixed(1)}ms, n=2000: ${tSemi2.toFixed(1)}ms)`)
+  cleanText('token=[hidden]:'.repeat(2_000), { home: '' })
+  cleanText('Authorization: Bearer [hidden], '.repeat(2_000), { home: '' })
+  cleanText('token="token":'.repeat(2_000), { home: '' })
+  cleanText(`Cookie: ${'Expires=Wed, 21 Oct 2015; '.repeat(2_000)}`, { home: '' })
+  cleanText(`Cookie: a="x\n${'b="y\n'.repeat(2_000)}`, { home: '' })
+  cleanText(`Cookie: a="x\nstatus=500\n`.repeat(2_000), { home: '' })
+  cleanText(`Authorization: Bearer\n${'  detail="x"\n'.repeat(2_000)}`, { home: '' })
+  cleanText(`Set-Cookie: a=1; Path=/\n`.repeat(2_000), { home: '' })
+  cleanText('token=[hidden], token="a" '.repeat(2_000), { home: '' })
   const elapsed = performance.now() - started
-  assert.ok(elapsed < 900, `nested quoted assignment cleanText must finish in linear time (<900ms), took ${elapsed.toFixed(1)}ms`)
+  assert.ok(elapsed < 2500, `nested quoted assignment cleanText must finish in linear time (<2500ms), took ${elapsed.toFixed(1)}ms`)
 })

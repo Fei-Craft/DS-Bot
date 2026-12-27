@@ -94,7 +94,7 @@ const isSensitiveCredentialKey = (rawKey, mode) => {
 const KEY_VALUE_CANDIDATE_RE = /(?:(?<![A-Za-z0-9_?&#])(?<![A-Za-z0-9_]-)|(?<=%(?:20|09|0[AaDd]|3[FfBbAa]|2[63Cc27])-?))((?:(?<!\\)(?:\\{0,3}|\\{7}|\\{15}|\\{31}|\\{63}|\\{127}|\\{255}|\\{511}|\\{1023})["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \t\u00A0]*[:=][ \t\u00A0]*((?:\\{0,3}["'])?)/g
 const KEY_VALUE_BREAK = /[\s"',}]/
 const COOKIE_BARE_PAIR_START_RE = /^[A-Za-z0-9_!#$%&'*+.^`|~-]+=/
-const COOKIE_FLAG_RE = /^(?:httponly|secure|partitioned)(?=[ \t]*;)/i
+const COOKIE_FLAG_RE = /^(?:httponly|secure|partitioned)(?=\s*;)/i
 const COOKIE_ATTR_KEY_RE = /^(?:path|domain|expires|max-age|samesite|priority)=/i
 const COOKIE_EXPIRES_RE = /^expires=/i
 const matchCookieQuotedName = (text, pos) => {
@@ -117,11 +117,43 @@ const startsWithCookiePair = (text, pos) => (
   || COOKIE_BARE_PAIR_START_RE.test(text.slice(pos, pos + 128))
 )
 const indexOfSemiOnLine = (text, pos) => {
+  const isExpires = COOKIE_EXPIRES_RE.test(text.slice(pos, pos + 16))
   let j = pos
   while (j < text.length) {
     const ch = text[j]
     if (ch === ';') return j
-    if (ch === '\r' || ch === '\n' || ch === '"' || ch === "'" || ch === '\\' || ch === '}') return -1
+    if (ch === '=') {
+      const q = readQuoteDelimiter(text, j + 1)
+      if (q !== '') {
+        const qEnd = scanQuotedEnd(text, j + 1 + q.length, q, undefined, true)
+        if (qEnd !== undefined && !qEnd.partial) {
+          j = qEnd.closeEnd
+          continue
+        }
+        return -1
+      }
+      j += 1
+      continue
+    }
+    if (ch === '\r' || ch === '\n') {
+      let afterBreak = j + 1
+      while (afterBreak < text.length && (text[afterBreak] === '\r' || text[afterBreak] === '\n' || isHorizontalSpace(text[afterBreak]))) {
+        afterBreak += 1
+      }
+      if (text[afterBreak] === ';') return afterBreak
+      if (
+        isExpires
+        && afterBreak < text.length
+        && !isAuthListLineStop(text, afterBreak)
+        && !startsWithSensitiveKeyAssignment(text, afterBreak)
+        && !/^[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]*=/.test(text.slice(afterBreak, afterBreak + 48))
+      ) {
+        j = afterBreak
+        continue
+      }
+      return -1
+    }
+    if (ch === '"' || ch === "'" || ch === '\\' || ch === '}') return -1
     if (ch === ' ' && startsWithNextHeader(text.slice(j + 1, j + 49))) return -1
     j += 1
   }
@@ -454,14 +486,27 @@ const startsWithSensitiveKeyAssignment = (text, pos) => {
   afterKey += 1
   while (isHorizontalSpace(text[afterKey])) afterKey += 1
   const valCh = text[afterKey]
-  return valCh !== undefined && !/[\s,;})[\]]/.test(valCh)
+  return valCh !== undefined && !/[\s,;})\]]/.test(valCh)
 }
-const isMultilineQuoteCollision = (text, valueStart, valueEnd, openQuote) => {
+const multilineQuoteCollisionCut = (text, valueStart, valueEnd, openQuote, lastSafeEnd) => {
   const keyInnerStart = valueEnd + openQuote.length
   const keyEnd = scanQuotedEnd(text, keyInnerStart, openQuote)
-  if (keyEnd !== undefined && !keyEnd.partial && isQuotedJsonKey(text, keyInnerStart, keyEnd)) return true
-  const trail = TRAILING_ASSIGNMENT_RE.exec(text.slice(Math.max(valueStart, valueEnd - 48), valueEnd))
-  return trail !== null && isSensitiveCredentialKey(trail[2], 'keyValue')
+  if (keyEnd !== undefined && !keyEnd.partial && isQuotedJsonKey(text, keyInnerStart, keyEnd)) {
+    let cut = valueEnd
+    while (cut > valueStart && /[\s,;:{[(]/.test(text[cut - 1])) cut -= 1
+    return cut > lastSafeEnd ? cut : lastSafeEnd
+  }
+  const sliceStart = Math.max(valueStart, valueEnd - 48)
+  const slice = text.slice(sliceStart, valueEnd)
+  const trail = TRAILING_ASSIGNMENT_RE.exec(slice)
+  if (trail !== null && isSensitiveCredentialKey(trail[2], 'keyValue')) {
+    let cut = sliceStart + trail.index
+    while (cut > valueStart && (isHorizontalSpace(text[cut - 1]) || text[cut - 1] === ',' || text[cut - 1] === ';')) {
+      cut -= 1
+    }
+    return cut > lastSafeEnd ? cut : lastSafeEnd
+  }
+  return -1
 }
 const scanQuotedEnd = (text, valueStart, openQuote, queryDelim, allowMultiline = false) => {
   const bsLen = openQuote.length - 1
@@ -501,8 +546,9 @@ const scanQuotedEnd = (text, valueStart, openQuote, queryDelim, allowMultiline =
       }
       if (closesQuoteDepth(bs, bsLen)) {
         const valEnd = quotePos - bsLen
-        return crossedLineBreak && isMultilineQuoteCollision(text, valueStart, valEnd, openQuote)
-          ? partialAt(lastSafeEnd)
+        const cut = crossedLineBreak ? multilineQuoteCollisionCut(text, valueStart, valEnd, openQuote, lastSafeEnd) : -1
+        return cut !== -1
+          ? partialAt(cut)
           : { valueEnd: valEnd, closeEnd: quotePos + 1 }
       }
       if (isInnerEscapedQuoteDepth(bs, bsLen)) {
@@ -513,8 +559,9 @@ const scanQuotedEnd = (text, valueStart, openQuote, queryDelim, allowMultiline =
     }
     if (ch === quoteChar) {
       if (bsLen === 0) {
-        return crossedLineBreak && isMultilineQuoteCollision(text, valueStart, j, openQuote)
-          ? partialAt(lastSafeEnd)
+        const cut = crossedLineBreak ? multilineQuoteCollisionCut(text, valueStart, j, openQuote, lastSafeEnd) : -1
+        return cut !== -1
+          ? partialAt(cut)
           : { valueEnd: j, closeEnd: j + 1 }
       }
       return crossedLineBreak ? partialAt(j) : undefined
@@ -677,6 +724,29 @@ const scanSingleQueryAuthParam = (text, pos, encoded) => {
   const end = scanQueryAuthParamValueEnd(text, valStart, encoded)
   return end > valStart ? end : -1
 }
+const skipEncodedAuthBreak = (text, pos) => {
+  let next = pos
+  let sawBreak = false
+  while (next < text.length) {
+    if (text[next] === '%') {
+      const hex = hexPairAt(text, next + 1)
+      if (hex === '09' || hex === '0a' || hex === '0d') {
+        sawBreak = true
+        next += 3
+        continue
+      }
+      if (sawBreak && hex === '20') {
+        next += 3
+        continue
+      }
+    } else if (sawBreak && (text[next] === ' ' || text[next] === '+')) {
+      next += 1
+      continue
+    }
+    break
+  }
+  return sawBreak ? next : pos
+}
 const scanQueryAuthParamListEnd = (text, start, encoded) => {
   const firstEnd = scanSingleQueryAuthParam(text, start, encoded)
   if (firstEnd <= start) return -1
@@ -684,13 +754,14 @@ const scanQueryAuthParamListEnd = (text, start, encoded) => {
   while (cursor < text.length) {
     let next = skipQueryAuthSpaces(text, cursor)
     if (text[next] === ',') {
-      next += 1
+      next = skipQueryAuthSpaces(text, next + 1)
     } else if (text[next] === '%' && hexPairAt(text, next + 1) === '2c') {
-      next += 3
+      next = skipQueryAuthSpaces(text, next + 3)
     } else {
-      break
+      const encBreak = skipEncodedAuthBreak(text, cursor)
+      if (encBreak <= cursor) break
+      next = encBreak
     }
-    next = skipQueryAuthSpaces(text, next)
     const nextEnd = scanSingleQueryAuthParam(text, next, encoded)
     if (nextEnd <= next) break
     cursor = nextEnd
@@ -896,6 +967,33 @@ const redactQueryCredentials = (text) => {
   }
   return { text: copied === 0 ? text : out + text.slice(copied), keySpans }
 }
+const findCookieQuoteCloseAfterPartial = (text, startPos, openQuote, tracker) => {
+  let linePos = startPos
+  while (linePos < text.length) {
+    while (linePos < text.length && (text[linePos] === '\r' || text[linePos] === '\n')) linePos += 1
+    if (linePos >= text.length) return -1
+    let trimPos = linePos
+    while (isHorizontalSpace(text[trimPos])) trimPos += 1
+    const hdrMatch = HEADER_NAME_START_RE.exec(text.slice(trimPos, trimPos + 48))
+    if (hdrMatch !== null && isSensitiveCredentialKey(hdrMatch[1], 'keyValue')) return -1
+    const closeOnLine = scanQuotedEnd(text, linePos, openQuote, undefined, false)
+    if (closeOnLine !== undefined && !closeOnLine.partial) {
+      let afterClose = closeOnLine.closeEnd
+      while (isHorizontalSpace(text[afterClose])) afterClose += 1
+      if (text[afterClose] === ';') {
+        const nextPair = skipCookieSpaces(text, afterClose + 1)
+        const contPos = nextCookieContinuePos(text, nextPair, tracker)
+        if (contPos !== -1) return contPos
+      }
+      return -1
+    }
+    let nl = linePos
+    while (nl < text.length && text[nl] !== '\r' && text[nl] !== '\n') nl += 1
+    if (nl === linePos) break
+    linePos = nl
+  }
+  return -1
+}
 const scanUnquotedKeyValueEnd = (text, valueStart, isCookie, tracker) => {
   let valueEnd = valueStart
   let parenDepth = 0
@@ -918,7 +1016,7 @@ const scanUnquotedKeyValueEnd = (text, valueStart, isCookie, tracker) => {
       if (openQuote !== '') {
         const innerStart = valueEnd + openQuote.length
         if (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]))) {
-          const nestedEnd = tracker !== undefined ? scanNestedQuotedValueAt(text, valueEnd, tracker, true) : -1
+          const nestedEnd = tracker !== undefined ? scanNestedQuotedValueAt(text, valueEnd, tracker, true, false) : -1
           if (nestedEnd > valueEnd) {
             valueEnd = nestedEnd
             continue
@@ -928,19 +1026,10 @@ const scanUnquotedKeyValueEnd = (text, valueStart, isCookie, tracker) => {
         const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, undefined, true)
         if (quotedEnd !== undefined) {
           if (quotedEnd.partial) {
-            let linePos = quotedEnd.closeEnd
-            while (linePos < text.length && (text[linePos] === '\r' || text[linePos] === '\n')) linePos += 1
-            const nextLineClose = scanQuotedEnd(text, linePos, openQuote)
-            if (nextLineClose !== undefined && !nextLineClose.partial) {
-              let afterClose = nextLineClose.closeEnd
-              while (isHorizontalSpace(text[afterClose])) afterClose += 1
-              if (text[afterClose] === ';') {
-                const nextPair = skipCookieSpaces(text, afterClose + 1)
-                if (startsWithCookiePair(text, nextPair)) {
-                  valueEnd = nextPair
-                  continue
-                }
-              }
+            const nextPair = findCookieQuoteCloseAfterPartial(text, quotedEnd.closeEnd, openQuote, tracker)
+            if (nextPair !== -1) {
+              valueEnd = nextPair
+              continue
             }
             return quotedEnd.closeEnd
           }
@@ -957,6 +1046,21 @@ const scanUnquotedKeyValueEnd = (text, valueStart, isCookie, tracker) => {
         valueEnd += qNameLen
         continue
       }
+    }
+    if (isCookie && (ch === '\r' || ch === '\n')) {
+      let afterBreak = valueEnd + 1
+      while (afterBreak < text.length && (text[afterBreak] === '\r' || text[afterBreak] === '\n' || isHorizontalSpace(text[afterBreak]))) {
+        afterBreak += 1
+      }
+      if (text[afterBreak] === ';') {
+        const next = skipCookieSpaces(text, afterBreak + 1)
+        const contPos = nextCookieContinuePos(text, next, tracker)
+        if (contPos !== -1) {
+          valueEnd = contPos
+          continue
+        }
+      }
+      break
     }
     if (!isCookie && valueEnd > valueStart && !/[A-Za-z0-9_?&#\-\\()[\]'"\s]/.test(ch) && startsWithSensitiveKeyAssignment(text, valueEnd + 1)) {
       break
@@ -1048,12 +1152,24 @@ const scanAuthParamListEnd = (text, start, allowFirstMeta = true) => {
   while (cursor < text.length) {
     let next = cursor
     while (text[next] === ' ' || text[next] === '\t') next += 1
-    if (text[next] !== ',') break
-    next = skipAuthListSpaces(text, next + 1)
+    let crossedNewlineWithoutComma = false
+    if (text[next] === ',') {
+      next = skipAuthListSpaces(text, next + 1)
+    } else if (text[next] === '\r' || text[next] === '\n') {
+      const folded = skipAuthListSpaces(text, next)
+      if (folded === next) break
+      next = folded
+      crossedNewlineWithoutComma = true
+    } else {
+      break
+    }
     const nextParam = scanSingleAuthParamWithKey(text, next)
     if (nextParam === undefined || nextParam.end <= next) break
     cursor = nextParam.end
-    if (!OUTER_META_KEYS.has(nextParam.key.toLowerCase())) committed = nextParam.end
+    const keyLower = nextParam.key.toLowerCase()
+    if (!OUTER_META_KEYS.has(keyLower) && !(crossedNewlineWithoutComma && isSensitiveCredentialKey(nextParam.key, 'keyValue'))) {
+      committed = nextParam.end
+    }
   }
   return committed > start ? committed : -1
 }
@@ -1124,7 +1240,10 @@ const scanAuthPayloadEnd = (text, start, tracker, allowFirstMeta = true) => {
     cursor += nestedScheme[0].length
   }
   const paramEnd = scanAuthParamListEnd(text, cursor, allowFirstMeta)
-  if (paramEnd > cursor) return { end: paramEnd, maskedParamCount: 0 }
+  if (paramEnd > cursor) {
+    const cont = scanAuthParamContinuationFrom(text, paramEnd, tracker)
+    return { end: cont.end > paramEnd ? cont.end : paramEnd, maskedParamCount: 0 }
+  }
   const isPlainHidden = text.startsWith('[hidden]', cursor)
   let firstEnd = cursor
   let allowContinuation = true
@@ -1417,6 +1536,16 @@ const isJsonLiteralGap = (inner, openQuote) => {
   return stripped !== '' && JSON_LITERAL_GAP_RE.test(stripped)
 }
 const extendGluedQuotedAssignment = (text, startPos, tracker, isCookie, consumePlainChars = false) => {
+  const scanGluedValueEnd = (valStart) => {
+    const gluedQuote = readQuoteDelimiter(text, valStart)
+    if (gluedQuote !== '') return scanNestedQuotedValueAt(text, valStart, tracker, isCookie, false)
+    let gluedEnd = scanUnquotedKeyValueEnd(text, valStart, isCookie, tracker)
+    if (gluedEnd > valStart && text[gluedEnd - 1] === '=' && readQuoteDelimiter(text, gluedEnd) !== '') {
+      const nestedAfterEq = scanNestedQuotedValueAt(text, gluedEnd, tracker, isCookie, false)
+      if (nestedAfterEq > gluedEnd) gluedEnd = nestedAfterEq
+    }
+    return gluedEnd
+  }
   let endPos = startPos
   while (endPos < text.length && GLUED_TOKEN_CHAR_RE.test(text[endPos])) {
     const ch = text[endPos]
@@ -1424,10 +1553,7 @@ const extendGluedQuotedAssignment = (text, startPos, tracker, isCookie, consumeP
       const gluedQuoted = matchQuotedKeyPrefixAt(text, endPos + 1, true)
       if (gluedQuoted !== undefined) {
         const gluedValStart = gluedQuoted.valStart
-        const gluedQuote = readQuoteDelimiter(text, gluedValStart)
-        const gluedEnd = gluedQuote !== ''
-          ? scanNestedQuotedValueAt(text, gluedValStart, tracker, isCookie, false)
-          : scanUnquotedKeyValueEnd(text, gluedValStart, isCookie, tracker)
+        const gluedEnd = scanGluedValueEnd(gluedValStart)
         if (gluedEnd > gluedValStart) {
           endPos = gluedEnd
           continue
@@ -1442,10 +1568,7 @@ const extendGluedQuotedAssignment = (text, startPos, tracker, isCookie, consumeP
       if (gluedAssign !== null) {
         if (ch === '_') {
           const gluedValStart = endPos + 1 + gluedAssign[0].length
-          const gluedQuote = readQuoteDelimiter(text, gluedValStart)
-          const gluedEnd = gluedQuote !== ''
-            ? scanNestedQuotedValueAt(text, gluedValStart, tracker, isCookie, false)
-            : scanUnquotedKeyValueEnd(text, gluedValStart, isCookie, tracker)
+          const gluedEnd = scanGluedValueEnd(gluedValStart)
           if (gluedEnd > gluedValStart) {
             endPos = gluedEnd
             continue
@@ -1752,7 +1875,11 @@ const redactBearerNestedAssignments = (text) => {
         else next = skipAuthListSpaces(text, next)
       } else if (useQuerySpaces && text[next] === '%' && hexPairAt(text, next + 1) === '2c') {
         next = skipQueryAuthSpaces(text, next + 3)
-      } else if (!useQuerySpaces && pendingMetaPositions.length > 0 && (text[next] === '\r' || text[next] === '\n')) {
+      } else if (useQuerySpaces) {
+        const encBreak = skipEncodedAuthBreak(text, cursor)
+        if (encBreak <= cursor) break
+        next = encBreak
+      } else if (pendingMetaPositions.length > 0 && (text[next] === '\r' || text[next] === '\n')) {
         const folded = skipAuthListSpaces(text, next)
         if (folded === next) break
         next = folded
@@ -2114,7 +2241,7 @@ const redactKeyValueCredentials = (text, keySpans) => {
             }
           }
           let semi = valueEnd
-          while (isHorizontalSpace(text[semi])) semi += 1
+          while (isHorizontalSpace(text[semi]) || text[semi] === '\r' || text[semi] === '\n') semi += 1
           if (
             (text[semi] === '"' && !cookieEnclosedDouble)
             || (text[semi] === "'" && !cookieEnclosedSingle)
