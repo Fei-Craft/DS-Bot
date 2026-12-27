@@ -933,6 +933,8 @@ export function install(rt) {
     })
   }
 
+  const modelCommits = new Map()
+  const applyingModels = new WeakMap()
   const switchingModes = new Map()
   rt.isSwitchingWorkMode = id => switchingModes.has(id)
   rt.workModeTransition = id => switchingModes.get(id)
@@ -942,7 +944,25 @@ export function install(rt) {
     // mode commit, including concurrent follow-ups from another window.
     if (switchingModes.has(id)) throw new Error('Work mode change already in progress')
     if (patch.workMode === undefined || patch.workMode === (rt.botOf(id)?.workMode ?? 'direct')) {
-      return applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
+      if (patch.model === undefined && patch.effort === undefined) {
+        return applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess)
+      }
+      // Resolve effort against the preceding commit and give each save sole
+      // ownership of its pending route. Never take this turn inside store.save.
+      const previous = modelCommits.get(id)
+      const { promise, resolve } = Promise.withResolvers()
+      modelCommits.set(id, promise)
+      const release = () => {
+        if (modelCommits.get(id) === promise) modelCommits.delete(id)
+        resolve()
+      }
+      try {
+        if (previous) await previous
+        if (switchingModes.has(id)) throw new Error('Work mode change already in progress')
+        return await applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess, release)
+      } finally {
+        release()
+      }
     }
     // Part moves publish independently. Hold incoming messages until all
     // conversations agree on the mode and the installed tool scopes.
@@ -956,7 +976,7 @@ export function install(rt) {
     }
   }
 
-  async function applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess) {
+  async function applyBotUpdate(id, patch, actorId, fromSessionId, assertApiAccess, releaseModelCommit) {
     const currentBot = () => {
       const current = liveBot(id)
       if (current === undefined) throw new Error('Unknown Bot')
@@ -1105,27 +1125,37 @@ export function install(rt) {
     }
     let permission
     let permissionRestarts
+    async function refreshBot() {
+      await rt.refresh?.()
+      const current = currentBot()
+      if (current === bot) return true
+      bot = current
+      checkAccess()
+      modelEdit = await prepareModelEdit()
+      return false
+    }
     let saved
     try {
       for (;;) {
         if (nextName !== undefined && (!renamedSession || renamedSession.id !== rt.chatOf(id))) {
+          if (!await refreshBot()) continue
+          checkAccess()
+          checkName()
+          const lease = rt.teamWriteLease?.()
+          rt.assertTeamWriteLease?.(lease, 'Bot settings')
           await restoreTitle()
           const agent = await rt.resolveAgent(rt.chatOf(id))
-          if (agent.session.id !== rt.chatOf(id)) continue
-          originalTitle = currentBot().name
+          if (currentBot() !== bot || agent.session.id !== rt.chatOf(id)) continue
+          checkAccess()
+          checkName()
+          rt.assertTeamWriteLease?.(lease, 'Bot settings')
+          originalTitle = bot.name
           await ctx.sessionTitle.rename(agent.session, nextName)
           renamedSession = agent.session
         }
         if (patch.permission !== undefined) permission ??= await rt.prepareBotPermission(bot, patch.permission)
         if (permission) await permission.refresh()
-        await rt.refresh?.()
-        const current = currentBot()
-        if (current !== bot) {
-          bot = current
-          checkAccess()
-          modelEdit = await prepareModelEdit()
-          continue
-        }
+        if (!await refreshBot()) continue
         const verifyPrivacy = moving || extraDirs !== undefined || flag !== undefined ? await checkPrivacy(true) : undefined
         if (currentBot() !== bot || (renamedSession && renamedSession.id !== rt.chatOf(id))) continue
         const plan = permission?.transaction?.()
@@ -1176,6 +1206,7 @@ export function install(rt) {
       const modelChanged = patch.model !== undefined || patch.effort !== undefined
       const modelRouteChanged = patch.model !== undefined && (modelRef ?? undefined) !== bot.model
       const editsEffort = patch.effort !== undefined && effortRef !== undefined
+      const interrupted = modelChanged && applyingModels.has(bot)
       let finishRetries
       function armRetries() {
         const route = {
@@ -1406,9 +1437,14 @@ export function install(rt) {
         for (const rollback of undo ?? []) rollback()
         const attempted = finishRetries?.()
         if (!committed && rt.botOf(id) === bot) {
-          for (const sessionId of attempted ?? []) await rt.retryModel(id, sessionId).catch(retryError => {
-            rt.warn('ds-bot: model for %s not restored: %s', bot.name, retryError)
-          })
+          const warn = retryError => rt.warn('ds-bot: model for %s not restored: %s', bot.name, retryError)
+          if (attempted && interrupted) {
+            // A failed superseding edit owes the entire interrupted pass,
+            // including group sync even if no Session retried during the save.
+            await rt.applyModel(bot, { force: true }).catch(warn)
+          } else {
+            for (const sessionId of attempted ?? []) await rt.retryModel(id, sessionId).catch(warn)
+          }
         }
         if (restoreDisk) {
           try {
@@ -1457,7 +1493,16 @@ export function install(rt) {
           rt.clearSessionQuotaFailover(sessionId)
         }
       }
-      await rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
+      // Once applyModel has registered its epoch a newer edit can supersede
+      // slow Session selections without waiting for the whole pass.
+      const applying = rt.applyModel(bot, { force: true, modelScope, movingFolder: moved })
+      applyingModels.set(bot, applying)
+      releaseModelCommit()
+      try {
+        await applying
+      } finally {
+        if (applyingModels.get(bot) === applying) applyingModels.delete(bot)
+      }
     }
     if (engineChanged) void rt.followEngine(bot.id)
     if (moved) void rt.followFolder({ botId: bot.id })

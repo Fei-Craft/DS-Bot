@@ -99,6 +99,7 @@ test('a cold Worker reuses its session but not a revoked group preset', async ()
 test('revoking a room override immediately resets resident Workers only in that room', async () => {
   const { rt, bots, writes } = runtime()
   const room = { id: 'r', members: ['b1'], permission: 'review' }
+  rt.roomOf = id => id === room.id ? room : undefined
   bots.b1 = { id: 'b1', name: 'Writer' }
   const get = rt.ctx.get
   rt.ctx.get = name => name === 'agents' ? { get: () => ({ status: 'idle' }) } : get(name)
@@ -228,7 +229,8 @@ test('the last preset asked for wins when two group changes overlap', async () =
   const { rt, writes, releases, bots, settle } = runtime({ hold: true })
   bots.b1 = { id: 'b1', name: 'Ada' }
   bots.b2 = { id: 'b2', name: 'Ben' }
-  const room = { name: 'Ops', sessions: { b1: 's1', b2: 's2' } }
+  const room = { id: 'r', name: 'Ops', sessions: { b1: 's1', b2: 's2' } }
+  rt.roomOf = id => id === room.id ? room : undefined
   const first = rt.setRoomPermission(room, 'workspace-write')
   const second = rt.setRoomPermission(room, 'danger-full-access')
   assert.equal(releases.length, 2)
@@ -324,4 +326,17 @@ test('issue #3496 an inherited group preset follows the same room across adoptio
   await settle(0)
   await edit
   assert.deepEqual(writes, ['b1-chat=danger-full-access', 'b1-group=danger-full-access'])
+})
+
+test('issue #3496 R4 a pending Worker preset stops when the room is replaced', async () => {
+  const { rt, bots, writes, settle } = runtime({ hold: true })
+  bots.b1 = { id: 'b1', name: 'Ada' }
+  let room = { id: 'r', members: ['b1'] }
+  rt.roomOf = id => id === room.id ? room : undefined
+  rt.workerOwners = new Map([['w', { botId: 'b1', roomId: 'r', sessionId: 'w', status: 'running' }]])
+  const pending = rt.setRoomPermission(room, 'danger-full-access')
+  room = { ...room, permission: 'workspace-write' }
+  await settle(0)
+  await pending
+  assert.deepEqual(writes, [])
 })

@@ -47,8 +47,15 @@ export function install(rt) {
     if (wanted) {
       if (wanted === 'review') {
         if (!reviewAvailable()) throw new Error('Approval review is unavailable in this DeepSeek Harness')
+        const previous = ctx.get('sandboxPolicy').resolve({ session: agent.session }).mode
         setSandboxMode(agent.session, 'workspace-write')
-        ctx.get('approval').setPolicy(agent, 'ask')
+        try {
+          ctx.get('approval').setPolicy(agent, 'ask')
+        } catch (error) {
+          // A skipped group write won't participate in the profile's undo.
+          if (previous !== 'workspace-write') setSandboxMode(agent.session, previous)
+          throw error
+        }
       } else presets().set(agent.session, wanted)
       if (clearPolicy && rt.state?.approvalPolicies) delete rt.state.approvalPolicies[sessionId]
     }
@@ -322,7 +329,7 @@ export function install(rt) {
   // group's preset when its first turn there makes one. Returns whether it changed.
   async function setRoomPermission(room, name) {
     const wanted = cleanRoomPermission(name) ?? undefined
-    if (wanted === room.permission) return false
+    if (rt.roomOf(room.id) !== room || wanted === room.permission) return false
     const request = {}
     roomRequests.set(room.id, request)
     rt.cancelApprovalReviews?.({ roomId: room.id })
@@ -330,24 +337,30 @@ export function install(rt) {
     else room.permission = wanted
     const service = presets()
     if (service === undefined) return true
+    // Adoption can replace a room without changing its id or issuing a
+    // permission request. Check again after each asynchronous Session lookup.
+    const current = () => roomRequests.get(room.id) === request && rt.roomOf(room.id) === room
+    const requestedFor = (botId, seq) => {
+      if (!current() || (room.permission === undefined && requests.get(botId)?.seq !== seq)) return
+      const bot = rt.botOf(botId)
+      if (bot) return room.permission ?? bot.permission ?? service.catalog().defaultPreset
+    }
     const members = Object.entries(room.sessions ?? {}).map(([id, sessionId]) => ({ id, sessionId, seq: requests.get(id)?.seq }))
     for (const { id: botId, sessionId, seq } of members) {
-      if (roomRequests.get(room.id) !== request) break
+      if (!current()) break
       const bot = rt.botOf(botId)
       if (bot === undefined) continue
       // A member without a preset of its own goes back to the default its Session started on.
-      await setPreset(sessionId, () => roomRequests.get(room.id) === request
-        && (room.permission !== undefined || requests.get(botId)?.seq === seq)
-        ? room.permission ?? bot.permission ?? service.catalog().defaultPreset : undefined, true)
+      await setPreset(sessionId, () => requestedFor(botId, seq), true)
         .catch(error => rt.warn('ds-bot: permission for %s in %s not applied: %s', bot.name, room.name, error))
     }
     for (const botId of room.members ?? []) {
-      if (roomRequests.get(room.id) !== request) break
+      if (!current()) break
       const bot = rt.botOf(botId)
       if (bot === undefined) continue
       const seq = requests.get(botId)?.seq
       for (const task of [...activeTasksOf(bot), ...workersOf(bot)]) {
-        if (roomRequests.get(room.id) !== request) break
+        if (!current()) break
         if (task.roomId !== room.id) continue
         const requested = wanted ?? bot.permission ?? service.catalog().defaultPreset
         const requestedPreset = requested === 'review' ? 'workspace-write' : requested
@@ -355,9 +368,7 @@ export function install(rt) {
         // The adapter records the mode the live CLI actually opened with, including
         // the profile default and opens that raced with an earlier settings request.
         const restart = launchPreset === undefined || launchPreset !== requestedPreset
-        await setPreset(task.sessionId, () => roomRequests.get(room.id) === request
-          && (room.permission !== undefined || requests.get(botId)?.seq === seq)
-          ? room.permission ?? bot.permission ?? service.catalog().defaultPreset : undefined, restart)
+        await setPreset(task.sessionId, () => requestedFor(botId, seq), restart)
           .catch(error => rt.warn('ds-bot: permission for task %s of %s in %s not applied: %s', task.id, bot.name, room.name, error))
       }
     }

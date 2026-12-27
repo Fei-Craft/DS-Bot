@@ -4034,3 +4034,197 @@ test('issue #3496 R3 a retry during a rejected save returns to the committed mod
   assert.equal(selected.at(-1)?.model, 'v4-flash')
   assert.equal(savedBot().model, old)
 })
+
+for (const second of ['rejected model', 'effort only']) {
+  test(`issue #3496 R4 concurrent edits preserve the first model commit before a second ${second} edit`, async t => {
+    const { rt, ctx, selected, savedBot } = await permissionEditHost(t)
+    const next = 'deepseek/v4-pro'
+    rt.botOf('b').model = 'deepseek/v4-flash'
+    ctx.llm.listProviders = () => [{ id: 'deepseek' }]
+    ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }, { id: 'v4-max' }]
+    rt.dropCatalog()
+    rt.state.rooms.r = { id: 'r', name: 'Pair', members: ['a', 'b'], sessions: { b: 'g' } }
+    await rt.save({ required: true })
+    const effortModels = []
+    rt.resolveEffort = async (ref, level) => { effortModels.push(ref); return level }
+    const routes = []
+    const note = rt.noteSessionModelRetry
+    rt.noteSessionModelRetry = (id, sid, force, pending) => {
+      if (sid === 'b' && pending) routes.push(pending.route.model)
+      return note(id, sid, force, pending)
+    }
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const save = rt.save
+    let commits = 0
+    rt.save = async options => {
+      if (options?.stage) {
+        const index = ++commits
+        entered.resolve()
+        await release.promise
+        if (index === 2 && second === 'rejected model') {
+          await first
+          throw new Error('second save refused')
+        }
+      }
+      return save(options)
+    }
+    const first = rt.updateBot('b', { model: next })
+    await Promise.race([entered.promise, first])
+    const later = rt.updateBot('b', second === 'effort only' ? { effort: 'high' } : { model: 'deepseek/v4-max' })
+    const done = Promise.all([first, second === 'effort only' ? later : assert.rejects(later, /second save refused/)])
+    await new Promise(resolve => setImmediate(resolve))
+    const beforeCommit = [...routes]
+    release.resolve()
+    await done
+    assert.equal(savedBot().model, next)
+    if (second === 'effort only') {
+      assert.equal(savedBot().effort, 'high')
+      assert.deepEqual(effortModels, [next])
+      assert.deepEqual(routes, [next, next])
+    }
+    for (const sid of ['b', 'g']) assert.equal(selected.findLast(s => s.sessionId === sid)?.model, 'v4-pro', sid)
+    assert.equal(rt.botOf('b').appliedModel, next)
+    assert.deepEqual(beforeCommit, [next])
+  })
+}
+
+test('issue #3496 R4 a rejected write lease emits no Session title events', async t => {
+  const { rt, ctx } = await permissionEditHost(t)
+  const writes = []
+  ctx.sessionTitle.rename = async (session, name) => writes.push([session.id, name])
+  rt.assertTeamWriteLease = () => { throw new Error('lease lost') }
+  await assert.rejects(rt.updateBot('b', { name: 'Editor' }), /lease lost/)
+  assert.deepEqual(writes, [])
+})
+
+test('issue #3496 R4 refresh before renaming leaves the already archived part untouched', async t => {
+  const { rt, ctx, home } = await permissionEditHost(t)
+  const file = join(home, 'state.json')
+  const disk = JSON.parse(readFileSync(file, 'utf8'))
+  disk.bots.b.sessionId = 'b-next'
+  disk.bots.b.segments = [{ sessionId: 'b' }]
+  rmSync(join(home, 'state.lock'))
+  writeFileSync(file, JSON.stringify(disk))
+  const writes = []
+  ctx.sessionTitle.rename = async (session, name) => writes.push([session.id, name])
+  await rt.updateBot('b', { name: 'Editor' })
+  assert.deepEqual(writes, [['b-next', 'Editor']])
+})
+
+for (const removed of [false, true]) {
+  test(`issue #3496 R4 adoption stops an in-flight permission upgrade in a ${removed ? 'deleted' : 'reloaded'} room`, async t => {
+    const { rt, modes, reload, home } = await permissionEditHost(t)
+    const room = { id: 'r', members: ['a', 'b'], name: 'Pair', sessions: { a: 'g1', b: 'g2' }, permission: 'read-only' }
+    rt.state.rooms.r = room
+    await rt.save({ required: true })
+    const resolve = rt.resolveAgent
+    const entered = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    rt.resolveAgent = async id => {
+      if (id === 'g1') {
+        entered.resolve()
+        await release.promise
+      }
+      return resolve(id)
+    }
+    const pending = rt.setRoomPermission(room, 'danger-full-access')
+    await entered.promise
+    if (removed) {
+      const file = join(home, 'state.json')
+      const disk = JSON.parse(readFileSync(file, 'utf8'))
+      delete disk.rooms.r
+      writeFileSync(file, JSON.stringify(disk))
+    }
+    await reload()
+    assert.equal(rt.roomOf('r')?.permission, removed ? undefined : 'read-only')
+    release.resolve()
+    await pending
+    assert.deepEqual([modes.get('g1'), modes.get('g2')], [undefined, undefined])
+  })
+}
+
+for (const outcome of ['commit', 'rollback']) {
+  test(`issue #3496 R4 a failed group review policy restores the sandbox on ${outcome}`, async t => {
+    const { rt, ctx, modes, savedBot, home } = await permissionEditHost(t)
+    rt.state.rooms.r = { id: 'r', name: 'Pair', members: ['a', 'b'], sessions: { b: 'g' } }
+    rt.state.approvalPolicies = { g: 'ask' }
+    modes.set('g', 'read-only')
+    await rt.save({ required: true })
+    const get = ctx.get
+    ctx.get = name => {
+      if (name === 'sandboxPolicy') return { resolve: ({ session }) => ({ mode: modes.get(session.id) }) }
+      if (name === 'approval') return { setPolicy(agent) {
+        if (agent.session.id === 'g') throw new Error('policy refused')
+      } }
+      return get(name)
+    }
+    const writes = []
+    const resolve = rt.resolveAgent
+    rt.resolveAgent = async id => {
+      const agent = await resolve(id)
+      agent.session.append = (type, { mode }) => {
+        if (type === 'sandbox/mode') {
+          modes.set(id, mode)
+          if (id === 'g') writes.push(mode)
+        }
+      }
+      return agent
+    }
+    if (outcome === 'commit') {
+      await rt.updateBot('b', { permission: 'review' })
+      assert.equal(savedBot().permission, 'review')
+    } else {
+      const rename = fs.renameSync
+      fs.renameSync = (from, to) => {
+        if (to === join(home, 'state.json')) throw Object.assign(new Error('rename refused'), { code: 'EIO' })
+        return rename(from, to)
+      }
+      syncBuiltinESMExports()
+      try {
+        await assert.rejects(rt.updateBot('b', { permission: 'review' }), /rename refused/)
+      } finally {
+        fs.renameSync = rename
+        syncBuiltinESMExports()
+      }
+      assert.equal(savedBot().permission, 'workspace-write')
+    }
+    assert.equal(JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).approvalPolicies.g, 'ask')
+    assert.equal(modes.get('g'), 'read-only')
+    assert.deepEqual(writes, ['workspace-write', 'read-only'])
+  })
+}
+
+test('issue #3496 R4 rejecting a later model while saving the first selection still syncs the room', async t => {
+  const { rt, ctx, savedBot } = await permissionEditHost(t)
+  rt.botOf('b').model = 'deepseek/v4-flash'
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }]
+  ctx.llm.listModels = async () => [{ id: 'v4-flash' }, { id: 'v4-pro' }, { id: 'v4-max' }]
+  rt.dropCatalog()
+  rt.state.rooms.r = { id: 'r', name: 'Pair', members: ['a', 'b'], sessions: { b: 'g' } }
+  await rt.save({ required: true })
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const rooms = []
+  rt.sessionOfRoom = room => { rooms.push(room.id); return room.id }
+  const save = rt.save
+  let paused = false
+  rt.save = async options => {
+    if (!paused && !options && rt.botOf('b').appliedModel === 'deepseek/v4-pro') {
+      paused = true
+      entered.resolve()
+      await release.promise
+    } else if (paused && options?.stage) {
+      release.resolve()
+      await first
+      throw new Error('second save refused')
+    }
+    return save(options)
+  }
+  const first = rt.updateBot('b', { model: 'deepseek/v4-pro' })
+  await Promise.race([entered.promise, first])
+  await assert.rejects(rt.updateBot('b', { model: 'deepseek/v4-max' }).finally(release.resolve), /second save refused/)
+  await first
+  assert.equal(savedBot().model, 'deepseek/v4-pro')
+  assert.ok(rooms.includes('r'))
+})
