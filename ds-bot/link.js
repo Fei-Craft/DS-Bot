@@ -4374,8 +4374,7 @@ function resolveOrderedChannels(source) {
       if (ai !== void 0 && bi !== void 0) return ai - bi;
       if (ai !== void 0) return -1;
       if (bi !== void 0) return 1;
-      if (a.priority !== b.priority) return a.priority - b.priority;
-      return compareAsciiId(a.id, b.id);
+      return compareDefaultChannelOrder(a, b);
     });
   }
   return [...enabled].sort(compareDefaultChannelOrder);
@@ -13038,6 +13037,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
   }
   let authFailure;
   let configBlockedCount = 0;
+  let rateLimitedFailedCount = 0;
   let rateLimitedSkippedCount = 0;
   let lastFailureCode;
   for (let i = 0; i < queue.length; i += 1) {
@@ -13181,6 +13181,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
       }
     };
     let invalidatedAuthForError;
+    let expiredAuthBeforeRetry;
     try {
       emitAttempt({ phase: "dialing", channel: ch, index: i, total: queue.length });
       let connectedClient;
@@ -13191,6 +13192,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
           ctx.platform.invalidateRelayAuthInfo?.(ch);
           invalidatedAuthForError = firstErr;
           if (firstErr?.code === "ACCOUNT_AUTH_EXPIRED") {
+            expiredAuthBeforeRetry = firstErr;
             connectedClient = await dialOnce(true);
           } else {
             throw firstErr;
@@ -13266,17 +13268,28 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
           code: classification.code,
           error: effectiveError
         };
-      } else if (CONFIG_BLOCKED_CODES.has(classification.code)) {
-        configBlockedCount += 1;
+      } else {
+        if (expiredAuthBeforeRetry !== void 0) {
+          authFailure ??= {
+            channelId: ch.id,
+            url: isWsLinkDial(ch.dial) ? ch.dial.url : void 0,
+            code: "ACCOUNT_AUTH_EXPIRED",
+            error: expiredAuthBeforeRetry
+          };
+        }
+        if (classification.action === "RateLimitedChannel") {
+          rateLimitedFailedCount += 1;
+        } else if (CONFIG_BLOCKED_CODES.has(classification.code)) {
+          configBlockedCount += 1;
+        }
       }
     } finally {
       clearTimeout(timer);
       ctx.signal?.removeEventListener("abort", onParentAbort);
     }
   }
-  const failedAttempts = attempts.filter((a) => a.outcome === "failed");
   const allConfigBlocked = configBlockedCount === queue.length;
-  const allRateLimited = authFailure === void 0 && (failedAttempts.length > 0 && failedAttempts.every((a) => a.code !== void 0 && RATE_LIMITED_CHANNEL_CODES.has(a.code)) || failedAttempts.length === 0 && rateLimitedSkippedCount > 0);
+  const allRateLimited = authFailure === void 0 && rateLimitedFailedCount + rateLimitedSkippedCount === queue.length;
   throw buildAggregateFailure(attempts, {
     authFailure,
     allConfigBlocked,
@@ -16992,6 +17005,7 @@ function constantTimeEqual2(a, b) {
 }
 
 // src/relay-transport.ts
+var EMPTY_ERROR_CLOSE_GRACE_MS2 = 50;
 function relayAbortedError(reason) {
   return Object.assign(
     new Error("Relay connection aborted", reason === void 0 ? void 0 : { cause: reason }),
@@ -17098,6 +17112,13 @@ var RelayTransport = class extends BaseTransport {
         let ended = false;
         let suspendGraceUsed = false;
         let watchdog;
+        let emptyErrorTimer;
+        const clearEmptyErrorTimer = () => {
+          if (emptyErrorTimer !== void 0) {
+            clearTimeout(emptyErrorTimer);
+            emptyErrorTimer = void 0;
+          }
+        };
         const detachHandlers = () => {
           socket.onopen = null;
           socket.onmessage = null;
@@ -17107,6 +17128,7 @@ var RelayTransport = class extends BaseTransport {
         const endSocket = (reason, emit = true) => {
           if (ended) return;
           ended = true;
+          clearEmptyErrorTimer();
           detachHandlers();
           if (reason !== void 0) this.closeReason = reason;
           socket.close();
@@ -17132,6 +17154,7 @@ var RelayTransport = class extends BaseTransport {
         this.clearProbe();
         socket.onmessage = (event) => {
           if (!stale()) {
+            clearEmptyErrorTimer();
             this.lastHeard = Date.now();
             suspendGraceUsed = false;
             this.clearProbe();
@@ -17159,16 +17182,24 @@ var RelayTransport = class extends BaseTransport {
           if (stale()) return;
           const httpCode = extractHttpCapacityCode(event);
           if (httpCode !== void 0) {
+            clearEmptyErrorTimer();
             this.failConnection(Object.assign(new Error(relayErrorMessage(httpCode)), { code: httpCode }));
             return;
           }
           if (!opened) upgradeError = true;
-          this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: "SERVER_UNREACHABLE" }));
+          if (emptyErrorTimer !== void 0) return;
+          emptyErrorTimer = setTimeout(() => {
+            emptyErrorTimer = void 0;
+            if (stale() || ended) return;
+            this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: "SERVER_UNREACHABLE" }));
+          }, EMPTY_ERROR_CLOSE_GRACE_MS2);
+          emptyErrorTimer.unref?.();
         };
         socket.onclose = (event) => {
           if (ended) return;
           if (this.socket !== void 0 && stale()) return;
           ended = true;
+          clearEmptyErrorTimer();
           detachHandlers();
           if (watchdog !== void 0) clearInterval(watchdog);
           this.clearProbe();
@@ -17537,9 +17568,14 @@ async function probeRelayEndpoint(url, options) {
   return await new Promise((resolve) => {
     let settled = false;
     let socket;
+    let emptyErrorTimer;
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (emptyErrorTimer !== void 0) {
+        clearTimeout(emptyErrorTimer);
+        emptyErrorTimer = void 0;
+      }
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
       if (socket !== void 0) {
@@ -17625,13 +17661,28 @@ async function probeRelayEndpoint(url, options) {
       }
     };
     socket.onerror = (event) => {
+      if (settled) return;
       const httpCode = extractHttpCapacityCode(event);
-      finish({
-        reachable: false,
-        kind: "relay-server",
-        rttMs: elapsed(),
-        code: httpCode ?? "SERVER_UNREACHABLE"
-      });
+      if (httpCode !== void 0) {
+        finish({
+          reachable: false,
+          kind: "relay-server",
+          rttMs: elapsed(),
+          code: httpCode
+        });
+        return;
+      }
+      if (emptyErrorTimer !== void 0) return;
+      emptyErrorTimer = setTimeout(() => {
+        emptyErrorTimer = void 0;
+        finish({
+          reachable: false,
+          kind: "relay-server",
+          rttMs: elapsed(),
+          code: "SERVER_UNREACHABLE"
+        });
+      }, EMPTY_ERROR_CLOSE_GRACE_MS2);
+      emptyErrorTimer.unref?.();
     };
     socket.onclose = (event) => {
       const reasonCode = relayErrorCodeFromText(event?.reason);

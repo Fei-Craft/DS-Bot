@@ -1053,3 +1053,125 @@ test('dialWithFallback wraps WebIDL DOMException aborts safely, skips internal p
   assert.equal(controlRes.channel.id, 'healthy')
   assert.deepEqual(controlRes.attempts.slice(0, 3).map(a => a.code), ['UNSUPPORTED_VERSION', 'UNSUPPORTED_PROTOCOL', 'AUTH_INVALID'])
 })
+
+test('RelayTransport.connect and probeRelayEndpoint preserve close reason codes after empty onerror, and dialWithFallback preserves authFailure on retry timeout and scopes allRateLimited strictly', async () => {
+  const host = makeIdentity()
+  const phone = makeIdentity()
+
+  // 1. Node 24 undici empty ErrorEvent immediately preceding CloseEvent preserves close reason in RelayTransport.connect() and probeRelayEndpoint().
+  const makeUndiciCloseSocket = (reason: string) => () => {
+    const fake = {
+      readyState: 0,
+      binaryType: 'arraybuffer',
+      onopen: null as null | (() => void),
+      onmessage: null as null | ((event: { data: unknown }) => void),
+      onerror: null as null | ((event: unknown) => void),
+      onclose: null as null | ((event: { code: number; reason: string }) => void),
+      send() {},
+      close() { fake.readyState = 3 },
+    }
+    setTimeout(() => {
+      fake.onerror?.({})
+      setTimeout(() => {
+        fake.readyState = 3
+        fake.onclose?.({ code: 4002, reason })
+      }, 5)
+    }, 5)
+    return fake as unknown as WebSocket
+  }
+
+  const rtAuth = new RelayTransport('wss://relay.example/v1/link', {
+    deviceId: phone.deviceId,
+    identityKey: phone.publicKey,
+    accessToken: phone.accessToken,
+    targetDeviceId: host.deviceId,
+    probeCapacity: false,
+    createSocket: makeUndiciCloseSocket('ACCOUNT_AUTH_EXPIRED'),
+  })
+  await assert.rejects(rtAuth.connect(), (err: unknown) => (err as { code?: unknown })?.code === 'ACCOUNT_AUTH_EXPIRED')
+
+  const rtBusy = new RelayTransport('wss://relay.example/v1/link', {
+    deviceId: phone.deviceId,
+    identityKey: phone.publicKey,
+    accessToken: phone.accessToken,
+    targetDeviceId: host.deviceId,
+    probeCapacity: false,
+    createSocket: makeUndiciCloseSocket('HOST_BUSY'),
+  })
+  await assert.rejects(rtBusy.connect(), (err: unknown) => (err as { code?: unknown })?.code === 'HOST_BUSY')
+
+  const probeAuth = await probeRelayEndpoint('wss://relay.example/v1/link', {
+    deviceId: phone.deviceId,
+    identityKey: phone.publicKey,
+    accessToken: phone.accessToken,
+    createSocket: makeUndiciCloseSocket('ACCOUNT_AUTH_REQUIRED'),
+  })
+  assert.equal(probeAuth.reachable, true)
+  assert.equal(probeAuth.authRequired, true)
+  assert.equal(probeAuth.code, 'ACCOUNT_AUTH_REQUIRED')
+
+  // 2. If ACCOUNT_AUTH_EXPIRED retry with forceRefreshAuth=true times out, AggregateDialError still surfaces ACCOUNT_AUTH_EXPIRED.
+  const retryTimeoutRegistry = new ClientChannelRegistry()
+  retryTimeoutRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: (_ch, ctx) => {
+      if (!ctx.forceRefreshAuth) {
+        return makeWorkingLoopbackTransport(host, phone, {
+          failConnectWith: Object.assign(new Error('expired'), { code: 'ACCOUNT_AUTH_EXPIRED' }),
+        })
+      }
+      return makeWorkingLoopbackTransport(host, phone, { delayConnectMs: 400 })
+    },
+  })
+  await assert.rejects(
+    dialWithFallback(
+      [makeChannel({ id: 'cloud-ch', priority: 10, timeoutMs: 80, dial: { driver: 'ws-link', url: 'wss://relay.dsbot.app/v1/link' } })],
+      retryTimeoutRegistry,
+      {
+        hostDeviceId: host.deviceId,
+        hostKey: host.publicKey,
+        identity: phone,
+        profile: 'foreground',
+        network: WIFI_ONLINE,
+        platform: ANDROID_PLATFORM,
+      },
+    ),
+    (err: unknown) => err instanceof AggregateDialError
+      && err.code === 'ACCOUNT_AUTH_EXPIRED'
+      && err.authFailure?.channelId === 'cloud-ch'
+      && err.authFailure?.code === 'ACCOUNT_AUTH_EXPIRED',
+  )
+
+  // 3. allRateLimited must stay false when a later channel was skipped due to NETWORK_OFFLINE (not rate-limited).
+  const partialRateRegistry = new ClientChannelRegistry()
+  partialRateRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: () => makeWorkingLoopbackTransport(host, phone, {
+      failConnectWith: Object.assign(new Error('busy'), { code: 'RATE_LIMITED' }),
+    }),
+  })
+  await assert.rejects(
+    dialWithFallback(
+      [
+        makeChannel({ id: 'loopback', scope: 'loopback', priority: 10, dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' } }),
+        makeChannel({ id: 'wan-offline', scope: 'wan', priority: 20, dial: { driver: 'ws-link', url: 'wss://relay.dsbot.app/v1/link' } }),
+      ],
+      partialRateRegistry,
+      {
+        hostDeviceId: host.deviceId,
+        hostKey: host.publicKey,
+        identity: phone,
+        profile: 'foreground',
+        network: OFFLINE_NET,
+        platform: ANDROID_PLATFORM,
+      },
+    ),
+    (err: unknown) => err instanceof AggregateDialError
+      && err.code === 'ALL_CHANNELS_FAILED'
+      && err.allRateLimited === false,
+  )
+})

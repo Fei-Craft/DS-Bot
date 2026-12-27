@@ -431,6 +431,7 @@ export async function dialWithFallback(
 
   let authFailure: AuthFailureInfo | undefined
   let configBlockedCount = 0
+  let rateLimitedFailedCount = 0
   let rateLimitedSkippedCount = 0
   let lastFailureCode: string | undefined
 
@@ -584,6 +585,7 @@ export async function dialWithFallback(
     }
 
     let invalidatedAuthForError: unknown
+    let expiredAuthBeforeRetry: unknown
     try {
       emitAttempt({ phase: 'dialing', channel: ch, index: i, total: queue.length })
       let connectedClient: RpcClient
@@ -594,6 +596,7 @@ export async function dialWithFallback(
           ctx.platform.invalidateRelayAuthInfo?.(ch)
           invalidatedAuthForError = firstErr
           if ((firstErr as { code?: unknown })?.code === 'ACCOUNT_AUTH_EXPIRED') {
+            expiredAuthBeforeRetry = firstErr
             connectedClient = await dialOnce(true)
           } else {
             throw firstErr
@@ -677,8 +680,22 @@ export async function dialWithFallback(
           code: classification.code,
           error: effectiveError,
         }
-      } else if (CONFIG_BLOCKED_CODES.has(classification.code)) {
-        configBlockedCount += 1
+      } else {
+        // Preserve ACCOUNT_AUTH_EXPIRED when the forced-refresh retry times out or hits
+        // a transient network failure so callers still receive the actionable re-auth signal.
+        if (expiredAuthBeforeRetry !== undefined) {
+          authFailure ??= {
+            channelId: ch.id,
+            url: isWsLinkDial(ch.dial) ? ch.dial.url : undefined,
+            code: 'ACCOUNT_AUTH_EXPIRED',
+            error: expiredAuthBeforeRetry,
+          }
+        }
+        if (classification.action === 'RateLimitedChannel') {
+          rateLimitedFailedCount += 1
+        } else if (CONFIG_BLOCKED_CODES.has(classification.code)) {
+          configBlockedCount += 1
+        }
       }
     } finally {
       clearTimeout(timer)
@@ -686,14 +703,12 @@ export async function dialWithFallback(
     }
   }
 
-  const failedAttempts = attempts.filter(a => a.outcome === 'failed')
-  // Only report allConfigBlocked when every enabled channel in queue is config-blocked;
-  // channels skipped for network scope, offline, cooldown, or deadline stay valid once conditions change.
+  // Only report allConfigBlocked / allRateLimited when every enabled channel in queue
+  // fell into that category; channels skipped for network scope, offline, or deadline
+  // remain valid once conditions change.
   const allConfigBlocked = configBlockedCount === queue.length
-  const allRateLimited = authFailure === undefined && (
-    (failedAttempts.length > 0 && failedAttempts.every(a => a.code !== undefined && RATE_LIMITED_CHANNEL_CODES.has(a.code)))
-    || (failedAttempts.length === 0 && rateLimitedSkippedCount > 0)
-  )
+  const allRateLimited = authFailure === undefined
+    && (rateLimitedFailedCount + rateLimitedSkippedCount === queue.length)
   throw buildAggregateFailure(attempts, {
     authFailure,
     allConfigBlocked,

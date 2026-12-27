@@ -315,12 +315,12 @@ test('resolveOrderedChannels sorts deterministically with and without localChann
   })
   assert.deepEqual(defaultOrder.map(c => c.id), ['z-local', 'a-host', 'b-host'])
 
-  // Explicit localChannelOrder puts listed IDs first, new host entries afterwards by priority ASC / id ASC.
+  // Explicit localChannelOrder puts listed IDs first, unlisted entries follow default tie-breaker (priority, local before host, id).
   const customOrder = resolveOrderedChannels({
     channels: [hostA, hostB, localTie],
     localChannelOrder: ['b-host'],
   })
-  assert.deepEqual(customOrder.map(c => c.id), ['b-host', 'a-host', 'z-local'])
+  assert.deepEqual(customOrder.map(c => c.id), ['b-host', 'z-local', 'a-host'])
 
   // Legacy fallback when channels is absent.
   const legacy = resolveOrderedChannels({ server: 'wss://relay.dsbot.app/v1/link' })

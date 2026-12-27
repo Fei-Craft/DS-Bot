@@ -70,6 +70,10 @@ export interface ProbeRelayEndpointOptions {
   now?: () => number
 }
 
+// Bounded grace window matching HostLink's Node 24 undici fix so an empty ErrorEvent
+// emitted immediately before CloseEvent never discards server close reason codes.
+const EMPTY_ERROR_CLOSE_GRACE_MS = 50
+
 function relayAbortedError(reason?: unknown): Error & { code: 'LINK_ABORTED' } {
   return Object.assign(
     new Error('Relay connection aborted', reason === undefined ? undefined : { cause: reason }),
@@ -188,6 +192,13 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         let ended = false
         let suspendGraceUsed = false
         let watchdog: ReturnType<typeof setInterval> | undefined
+        let emptyErrorTimer: ReturnType<typeof setTimeout> | undefined
+        const clearEmptyErrorTimer = () => {
+          if (emptyErrorTimer !== undefined) {
+            clearTimeout(emptyErrorTimer)
+            emptyErrorTimer = undefined
+          }
+        }
         const detachHandlers = () => {
           socket.onopen = null
           socket.onmessage = null
@@ -197,6 +208,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         const endSocket = (reason?: Error, emit = true) => {
           if (ended) return
           ended = true
+          clearEmptyErrorTimer()
           detachHandlers()
           if (reason !== undefined) this.closeReason = reason
           socket.close()
@@ -222,6 +234,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
         this.clearProbe()
         socket.onmessage = event => {
           if (!stale()) {
+            clearEmptyErrorTimer()
             this.lastHeard = Date.now()
             suspendGraceUsed = false
             this.clearProbe()
@@ -249,11 +262,18 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
           if (stale()) return
           const httpCode = extractHttpCapacityCode(event)
           if (httpCode !== undefined) {
+            clearEmptyErrorTimer()
             this.failConnection(Object.assign(new Error(relayErrorMessage(httpCode)), { code: httpCode }))
             return
           }
           if (!opened) upgradeError = true
-          this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: 'SERVER_UNREACHABLE' }))
+          if (emptyErrorTimer !== undefined) return
+          emptyErrorTimer = setTimeout(() => {
+            emptyErrorTimer = undefined
+            if (stale() || ended) return
+            this.failConnection(Object.assign(new Error(`RelayTransport failed to connect to ${this.url}`), { code: 'SERVER_UNREACHABLE' }))
+          }, EMPTY_ERROR_CLOSE_GRACE_MS)
+          ;(emptyErrorTimer as { unref?: () => void }).unref?.()
         }
         socket.onclose = event => {
           if (ended) return
@@ -261,6 +281,7 @@ export class RelayTransport extends BaseTransport implements SecureHandshakeTran
           // failConnection or close() cleared still has to report the close.
           if (this.socket !== undefined && stale()) return
           ended = true
+          clearEmptyErrorTimer()
           detachHandlers()
           if (watchdog !== undefined) clearInterval(watchdog)
           this.clearProbe()
@@ -675,9 +696,14 @@ export async function probeRelayEndpoint(
   return await new Promise<ProbeReachableResult>(resolve => {
     let settled = false
     let socket: WebSocket | undefined
+    let emptyErrorTimer: ReturnType<typeof setTimeout> | undefined
     const finish = (result: ProbeReachableResult) => {
       if (settled) return
       settled = true
+      if (emptyErrorTimer !== undefined) {
+        clearTimeout(emptyErrorTimer)
+        emptyErrorTimer = undefined
+      }
       clearTimeout(timer)
       options.signal?.removeEventListener('abort', onAbort)
       if (socket !== undefined) {
@@ -769,13 +795,28 @@ export async function probeRelayEndpoint(
     }
 
     socket.onerror = event => {
+      if (settled) return
       const httpCode = extractHttpCapacityCode(event)
-      finish({
-        reachable: false,
-        kind: 'relay-server',
-        rttMs: elapsed(),
-        code: httpCode ?? 'SERVER_UNREACHABLE',
-      })
+      if (httpCode !== undefined) {
+        finish({
+          reachable: false,
+          kind: 'relay-server',
+          rttMs: elapsed(),
+          code: httpCode,
+        })
+        return
+      }
+      if (emptyErrorTimer !== undefined) return
+      emptyErrorTimer = setTimeout(() => {
+        emptyErrorTimer = undefined
+        finish({
+          reachable: false,
+          kind: 'relay-server',
+          rttMs: elapsed(),
+          code: 'SERVER_UNREACHABLE',
+        })
+      }, EMPTY_ERROR_CLOSE_GRACE_MS)
+      ;(emptyErrorTimer as { unref?: () => void }).unref?.()
     }
 
     socket.onclose = event => {
