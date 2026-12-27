@@ -1,7 +1,8 @@
 import { createElement as h, Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { isMainOf } from './sources.js'
-import { currentPart, runStatsOf, usageOf } from './text.js'
-import { PlusIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
+import { formatTokens, runStatsOf, usageOf } from './bot-figures.js'
+import { currentPart, messageClock } from './text.js'
+import { PlusIcon, CheckIcon, ClockIcon, CloseIcon, ChevronLeftIcon, GearIcon } from './icons.js'
 import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApprovals, useBotHandoff, useBotPreparing, BotMark, BotAvatar } from './mark.js'
 import { GlobeIcon, Favicon, PanelMenu, menuItemFor, sideAppMenuItems } from './browser-menu.js'
 import { sideAppsVersion, subscribeSideApps } from './side-apps.js'
@@ -22,6 +23,7 @@ import { GroupDelegations } from './group-delegations.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
 import { useEscape } from './overlay-hooks.js'
+import { Switch } from './ui/controls.js'
 import { t } from './i18n.js'
 
 const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
@@ -38,6 +40,33 @@ function PermissionRow({ bot, roster, actions, run }) {
     h('div', { className: 'bt-section-title' }, t('Permissions')),
     // A Bot without its own preset may run on another one set in DSH, so its first pick always applies.
     h(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === undefined, wide: true, onPick: permission => run(actions.updateBot(bot.id, { permission })) }))
+}
+
+// What the Bot takes care of by itself: the text, when it looks next, and what today came to.
+// Below that the return it set for something the user asked for, which they can call off.
+function DutyRow({ bot, roster, actions, run }) {
+  const { duty, nextLook: look, comeBack: back, ownToday: today } = bot
+  const on = duty?.on === true
+  const readOnly = roster.readOnly === true
+  const save = patch => run(actions.updateBot(bot.id, { duty: patch }))
+  const line = (Icon, text, side, end) => h('div', { className: 'bt-own-line' },
+    h(Icon),
+    h('span', { className: 'bt-task-line-title', title: text }, text),
+    side ? h('span', { className: 'bt-task-line-when' }, side) : null,
+    end)
+  return h('div', { className: 'bt-own' },
+    h('div', { className: 'bt-own-head' },
+      h('span', { className: 'bt-section-title' }, t('Finds its own work')),
+      h(Switch, { label: t('Finds its own work'), on, disabled: readOnly, onChange: next => save({ on: next }) })),
+    on ? h(About, {
+      title: null, label: t('What it takes care of'), text: duty.text,
+      placeholder: t('What should it take care of? Leave this empty and it asks you.'),
+      onSave: readOnly ? undefined : text => save({ text }),
+    }) : null,
+    today ? line(CheckIcon, t('{count} done today', { count: today.done }), t('{tokens} tokens', { tokens: formatTokens(today.tokens) })) : null,
+    look?.at > Date.now() ? line(ClockIcon, look.for ?? t('Looks again'), messageClock(look.at)) : null,
+    look?.held ? line(ClockIcon, t('You stopped it'), null, readOnly ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => save({ on: true }) }, t('Continue'))) : null,
+    back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Cancel'), onClick: () => run(actions.cancelComeBack(bot.id, back.at)) }, h(CloseIcon))) : null)
 }
 
 // The current part's turns, speed, cache hits and context, refreshed when a turn starts or ends.
@@ -143,7 +172,7 @@ function About({ text, title = 'About', label, placeholder, onSave }) {
   // A click that ends a text selection is a copy, not an edit.
   const edit = () => { if (!window.getSelection?.()?.toString()) setEditing(true) }
   return h('div', null,
-    h('div', { className: 'bt-section-title' }, t(title)),
+    title ? h('div', { className: 'bt-section-title' }, t(title)) : null,
     field
       ? h(InlineText, { label, value: shown, multiline: true, placeholder, autoFocus: editing, className: 'bt-input bt-input-area', onSave: save, onDone: () => setEditing(false) })
       : h('div', {
@@ -376,6 +405,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
           modelOf(bot, roster) ? null : h('div', { className: 'bt-note' }, t('Pick a model and {name} can start.', { name: bot.name })),
         ),
         h(PermissionRow, { key: 'permission', bot, roster, actions, run }),
+        h(DutyRow, { key: 'duty', bot, roster, actions, run }),
         h(BotConnectors, { key: 'connectors', bot, roster, actions, run, disabled: Boolean(roster?.readOnly) }),
         h('div', { key: 'folder', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Working folder')),
@@ -393,7 +423,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
         roster.readOnly
           ? (bot.instructions ? h(About, { key: `about:${bot.id}`, text: bot.instructions }) : null)
           : h(About, {
-              key: `about:${bot.id}`, text: bot.instructions ?? '', label: t('Instructions'), placeholder: t('What this Bot is responsible for…'),
+              key: `about:${bot.id}`, text: bot.instructions ?? '', label: t('Instructions'), placeholder: t('What this Bot is for…'),
               onSave: instructions => run(actions.updateBot(bot.id, { instructions })),
             }),
         roster.memory === false ? null : h(MemoryRow, { key: 'memory', owner: { id: bot.id, name: bot.name }, actions }),
