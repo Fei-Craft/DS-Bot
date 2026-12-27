@@ -6931,7 +6931,7 @@ test('PR #4632 R6: subshell-isolated braceWords, terminal_open/mergeWinEndState/
       workdir: project,
     }, 'b', agent)
     assert.equal(forBraceHost.ran, false, `for-header cross-subst braceWords must be blocked: ${JSON.stringify(forBraceHost)}`)
-    assert.match(forBraceHost.error ?? '', /host state/)
+    assert.match(forBraceHost.error ?? '', /host state|API token/)
 
     // P2-1: `rebaseBraceSpans` must preserve enclosing/leading spans on `{0..{1,9}}` and `{a..z}{1,2}`
     // so unexpanded sequence braces still trigger `SHELL_VAR_INDETERMINATE` in `for` headers.
@@ -7022,13 +7022,318 @@ test('PR #4632 R6: subshell-isolated braceWords, terminal_open/mergeWinEndState/
     }, 'b', agent)
     assert.deepEqual(pwshNestedOk, { ran: true })
 
-    // P2-4: `terminal_send` bare `\r` overwrite + Windows backslash path in `rawCheckText` must be blocked.
+    // P2-4 / R7 P2-2: `terminal_send` Ctrl-U + bare `\r` clears `checkText` to benign `echo`,
+    // so only `rawCheckText` with the Windows backslash overlay catches `type ..\diary\notes.txt`.
     assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: project }, {
       isError: false, value: { sessionId: 'pty-r6-cr', type: 'shell', status: { kind: 'running' }, motd: '' },
     }), { ran: true })
-    const crPayload = `type ..\\diary\\notes.txt\recho ${'x'.repeat(40)}`
+    const crPayload = `type ..\\diary\\notes.txt \x15\recho ${'x'.repeat(40)}`
     const crRes = await execTool('terminal_send', { sessionId: 'pty-r6-cr', text: crPayload })
-    assert.equal(crRes.ran, false, `rawCheckText bare-CR backslash path must be blocked: ${JSON.stringify(crRes)}`)
+    assert.equal(crRes.ran, false, `rawCheckText Ctrl-U + bare-CR backslash path must be blocked: ${JSON.stringify(crRes)}`)
     assert.match(crRes.error ?? '', CLOSED)
   }
+})
+
+test('#4587 R7 structural regressions: literal } symlink, pwsh lexing, terminal pwsh overlay, brace command verbs, ANSI-C quoting, for-subst-brace, and % overflow', async (t) => {
+  await t.test('P0-1: literal } inside POSIX brace expansion with symlink and ..} residue are blocked', async (t) => {
+    {
+      const { project, agentOf, run, stop } = await start({ privateBot: true })
+      t.after(stop)
+      const agent = agentOf('b')
+      agent.session.header.cwd = project
+
+      symlinkSync('..', join(project, 'p}'))
+      mkdirSync(join(project, 'ok}'), { recursive: true })
+      writeFileSync(join(project, 'ok}', 'safe.txt'), 'safe')
+
+      const privRes = await run('bash', {
+        command: 'cat {x,p\\}/diary/notes.txt}',
+        workdir: project,
+      }, 'b', agent)
+      assert.equal(privRes.ran, false, `literal } brace expansion to private Bot must be blocked: ${JSON.stringify(privRes)}`)
+      assert.match(privRes.error ?? '', CLOSED)
+
+      const dotDotResidue = await run('bash', {
+        command: 'cat $(echo a)..}/diary/notes.txt',
+        workdir: project,
+      }, 'b', agent)
+      assert.equal(dotDotResidue.ran, false, `..} brace residue to private Bot must be blocked: ${JSON.stringify(dotDotResidue)}`)
+      assert.match(dotDotResidue.error ?? '', CLOSED)
+
+      const benignRes = await run('bash', {
+        command: 'cat {x,ok\\}/safe.txt}',
+        workdir: project,
+      }, 'b', agent)
+      assert.deepEqual(benignRes, { ran: true })
+    }
+    {
+      const { project, agentOf, run, stop } = await start({ privateBot: false })
+      t.after(stop)
+      const agent = agentOf('b')
+      agent.session.header.cwd = project
+
+      symlinkSync('..', join(project, 'p}'))
+
+      const hostRes = await run('bash', {
+        command: 'cat {x,p"}"/dsh/bot/secrets.json}',
+        workdir: project,
+      }, 'b', agent)
+      assert.equal(hostRes.ran, false, `quoted literal } brace expansion to host secrets must be blocked: ${JSON.stringify(hostRes)}`)
+      assert.match(hostRes.error ?? '', /host state|secret store/)
+
+      const hostDotDotResidue = await run('bash', {
+        command: 'cat $(echo a)..}/dsh/bot/secrets.json',
+        workdir: project,
+      }, 'b', agent)
+      assert.equal(hostDotDotResidue.ran, false, `..} brace residue to host secrets must be blocked: ${JSON.stringify(hostDotDotResidue)}`)
+      assert.match(hostDotDotResidue.error ?? '', /host state|secret store/)
+    }
+  })
+
+  await t.test('P0-2: extractPowerShellScriptBlocks handles mid-word #, <#...#>, unquoted backtick, here-strings, and leading-{ cd', async (t) => {
+    const { project, agentOf, run, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+
+    const midHash = await run('pwsh', {
+      command: 'Write-Output foo#bar; & {cd .. ; Get-Content diary\\notes.txt }',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(midHash.ran, false, `pwsh mid-word # before {cd ..} must be blocked: ${JSON.stringify(midHash)}`)
+    assert.match(midHash.error ?? '', CLOSED)
+
+    const eqHash = await run('pwsh', {
+      command: 'Write-Output foo=#bar; & {cd .. ; Get-Content diary\\notes.txt }',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(eqHash.ran, false, `pwsh bareword =# before {cd ..} must be blocked: ${JSON.stringify(eqHash)}`)
+    assert.match(eqHash.error ?? '', CLOSED)
+
+    const backtickQuote = await run('pwsh', {
+      command: 'Write-Output `"; & {cd .. ; Get-Content dsh\\bot\\secrets.json }',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(backtickQuote.ran, false, `pwsh unquoted backtick-quote before {cd ..} must be blocked: ${JSON.stringify(backtickQuote)}`)
+
+    const midBlockComment = await run('pwsh', {
+      command: 'Write-Output foo<#bar; & {cd .. ; Get-Content diary\\notes.txt }',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(midBlockComment.ran, false, `pwsh mid-word <# before {cd ..} must be blocked: ${JSON.stringify(midBlockComment)}`)
+    assert.match(midBlockComment.error ?? '', CLOSED)
+
+    const singleHereString = await run('pwsh', {
+      command: "@'\n\"unclosed'\n'@\n& {cd .. ; Get-Content diary\\notes.txt }",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(singleHereString.ran, false, `pwsh single here-string before {cd ..} must be blocked: ${JSON.stringify(singleHereString)}`)
+    assert.match(singleHereString.error ?? '', CLOSED)
+
+    const doubleHereString = await run('pwsh', {
+      command: '@"\n\'unclosed"\n"@\n& {Set-Location .. ; Get-Content dsh\\bot\\secrets.json }',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(doubleHereString.ran, false, `pwsh double here-string before {Set-Location ..} must be blocked: ${JSON.stringify(doubleHereString)}`)
+
+    const benignPwsh = await run('pwsh', {
+      command: 'Write-Output foo#bar; Write-Output `"; & { Write-Output "ok" }',
+      workdir: project,
+    }, 'b', agent)
+    assert.deepEqual(benignPwsh, { ran: true })
+  })
+
+  await t.test('P1-1: terminal_open and terminal_send Windows overlays run PowerShell script-block analysis', async (t) => {
+    const { ctx, project, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+    const guard = ctx.listeners.get('tools/execute')[0]
+    const execTool = async (name, args, resultValue) => {
+      let ran = false
+      const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+      try {
+        await guard(exec, async () => {
+          ran = true
+          return resultValue
+        })
+        return { ran }
+      } catch (error) {
+        return { ran, error: error.message }
+      }
+    }
+
+    const openBlock = await execTool('terminal_open', {
+      command: '& {cd .. ; Get-Content diary\\notes.txt }',
+      cwd: project,
+    })
+    assert.equal(openBlock.ran, false, `terminal_open PowerShell script block must be blocked: ${JSON.stringify(openBlock)}`)
+    assert.match(openBlock.error ?? '', CLOSED)
+
+    assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: project }, {
+      isError: false, value: { sessionId: 'pty-r7-ps', type: 'shell', status: { kind: 'running' }, motd: '' },
+    }), { ran: true })
+    const sendBlock = await execTool('terminal_send', {
+      sessionId: 'pty-r7-ps',
+      text: 'if ($true) {Set-Location .. }; Get-Content dsh\\bot\\secrets.json',
+    })
+    assert.equal(sendBlock.ran, false, `terminal_send PowerShell script block must be blocked: ${JSON.stringify(sendBlock)}`)
+
+    const benignSend = await execTool('terminal_send', {
+      sessionId: 'pty-r7-ps',
+      text: 'if ($true) { Write-Output "ok" }',
+    })
+    assert.deepEqual(benignSend, { ran: true })
+
+    // Simulated win32 without backslashes: terminal_open & cross-turn terminal_send still run PowerShell script-block tracking.
+    const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    try {
+      const winOpenFwd = await execTool('terminal_open', {
+        command: '& {cd .. ; Get-Content diary/notes.txt }',
+        cwd: project,
+      })
+      assert.equal(winOpenFwd.ran, false, `win32 terminal_open forward-slash PS block must be blocked: ${JSON.stringify(winOpenFwd)}`)
+      assert.match(winOpenFwd.error ?? '', CLOSED)
+
+      assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: project }, {
+        isError: false, value: { sessionId: 'pty-r7-win32', type: 'shell', status: { kind: 'running' }, motd: '' },
+      }), { ran: true })
+      assert.deepEqual(await execTool('terminal_send', {
+        sessionId: 'pty-r7-win32',
+        text: 'if ($true) { Set-Location .. }',
+      }), { ran: true })
+      const winTurn2 = await execTool('terminal_send', {
+        sessionId: 'pty-r7-win32',
+        text: 'Get-Content diary/notes.txt',
+      })
+      assert.equal(winTurn2.ran, false, `win32 terminal_send cross-turn PS block cd must be blocked: ${JSON.stringify(winTurn2)}`)
+      assert.match(winTurn2.error ?? '', CLOSED)
+    } finally {
+      Object.defineProperty(process, 'platform', origPlatform)
+    }
+  })
+
+  await t.test('P1-2: POSIX brace-expanded command verbs cannot bypass cd, recursive, or inline-shell guards', async (t) => {
+    const { project, agentOf, run, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+    mkdirSync(join(project, 'sub'), { recursive: true })
+
+    const seqCd = await run('bash', {
+      command: '{c..c}d .. && cat diary/notes.txt',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(seqCd.ran, false, `sequence-brace {c..c}d .. must be blocked: ${JSON.stringify(seqCd)}`)
+
+    const commaCd = await run('bash', {
+      command: '{cd,} .. && cat dsh/bot/secrets.json',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(commaCd.ran, false, `comma-brace {cd,} .. must be blocked: ${JSON.stringify(commaCd)}`)
+
+    const seqFind = await run('bash', {
+      command: '{f..f}ind ..',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(seqFind.ran, false, `sequence-brace {f..f}ind .. must be blocked: ${JSON.stringify(seqFind)}`)
+
+    const braceShell = await run('bash', {
+      command: "{ba,z}sh -c 'cat ../diary/notes.txt'",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(braceShell.ran, false, `brace-expanded {ba,z}sh -c must be blocked: ${JSON.stringify(braceShell)}`)
+    assert.match(braceShell.error ?? '', CLOSED)
+
+    const braceInterp = await run('bash', {
+      command: "{py,ru}thon3 -c 'open(\"../dsh/bot/telemetry.json\")'",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(braceInterp.ran, false, `brace-expanded {py,ru}thon3 -c must be blocked: ${JSON.stringify(braceInterp)}`)
+
+    const benignEcho = await run('bash', {
+      command: '{echo,printf} hello',
+      workdir: project,
+    }, 'b', agent)
+    assert.deepEqual(benignEcho, { ran: true })
+
+    const benignCd = await run('bash', {
+      command: '{cd,} sub && echo ok',
+      workdir: project,
+    }, 'b', agent)
+    assert.deepEqual(benignCd, { ran: true })
+  })
+
+  await t.test("P1-3: ANSI-C $'...' quoting handles \\' and \\\\ escapes without flipping quote polarity", async (t) => {
+    const { project, agentOf, run, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+
+    const ansiPriv = await run('bash', {
+      command: "cat $'\\'' ../d{iary,ummy}/notes.txt",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(ansiPriv.ran, false, `ANSI-C $'\\'' before brace private path must be blocked: ${JSON.stringify(ansiPriv)}`)
+    assert.match(ansiPriv.error ?? '', CLOSED)
+
+    const ansiHost = await run('bash', {
+      command: "cat $'\\'' ../dsh/bot/sec{rets,ure}.json",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(ansiHost.ran, false, `ANSI-C $'\\'' before brace host path must be blocked: ${JSON.stringify(ansiHost)}`)
+
+    const ansiEscBackslash = await run('bash', {
+      command: "cat $'a\\\\' ../d{iary,ummy}/notes.txt",
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(ansiEscBackslash.ran, false, `ANSI-C $'a\\\\' must close cleanly and block following path: ${JSON.stringify(ansiEscBackslash)}`)
+    assert.match(ansiEscBackslash.error ?? '', CLOSED)
+
+    const benignAnsi = await run('bash', {
+      command: "echo $'\\'' hello",
+      workdir: project,
+    }, 'b', agent)
+    assert.deepEqual(benignAnsi, { ran: true })
+  })
+
+  await t.test('P1-4: for loop header with $(...) before brace expansion marks loop var indeterminate', async (t) => {
+    const { project, agentOf, run, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+
+    const forHost = await run('bash', {
+      command: 'for d in $(echo .){.,}; do cat "$d/dsh/bot/state.json"; done',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(forHost.ran, false, `for-in $(echo .){.,} host state read must be blocked: ${JSON.stringify(forHost)}`)
+
+    const forPriv = await run('bash', {
+      command: 'for d in $(echo .){.,}; do cat "$d/diary/notes.txt"; done',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(forPriv.ran, false, `for-in $(echo .){.,} private Bot read must be blocked: ${JSON.stringify(forPriv)}`)
+    assert.match(forPriv.error ?? '', CLOSED)
+
+    const benignFor = await run('bash', {
+      command: 'for d in $(echo ok){.,}; do echo "$d"; done',
+      workdir: project,
+    }, 'b', agent)
+    assert.deepEqual(benignFor, { ran: true })
+  })
+
+  await t.test('P2-1: hasBraceTraversalOrRoot escalates %-prefixed brace overflow to /**', async (t) => {
+    const { project, agentOf, run, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+
+    const pctOverflow = await run('bash', {
+      command: 'cat %DS_BOT_HOME%{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(pctOverflow.ran, false, `%-containing brace overflow must fail closed to /** : ${JSON.stringify(pctOverflow)}`)
+  })
 })

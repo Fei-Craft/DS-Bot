@@ -738,7 +738,7 @@ function globSegmentCouldMatch(pattern, value, { allowFileSuffix = false, allowF
   return false
 }
 
-const isDotDotSegment = seg => seg === '..' || /(?:^|[{,$])\.\.(?:$|[},])/.test(seg)
+const isDotDotSegment = seg => seg === '..' || /(?:^|[\s{,$])\.\.(?:$|[\s},])/.test(seg)
 const segCanMatchDot = seg => seg === '.' || globSegmentCouldMatch(seg, '.')
 const segCanExplicitlyMatchDot = seg => seg === '.' || ((seg.startsWith('.') || seg.startsWith('[')) && seg !== '..' && globSegmentCouldMatch(seg, '.'))
 const segCanExplicitlyMatchDotDot = seg => isDotDotSegment(seg)
@@ -1813,7 +1813,7 @@ function buildSearchContext(target, base, cache) {
         const expandedPat = resolvedPatMeta.values[0] ?? normalizedPat
         const isGlob = SHELL_GLOB_RE.test(expandedPat)
         const prefix = expandedPat.replace(/[*?[{`$].*$/, '')
-        const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalizedPat)
+        const hasTraversal = /(?:^|[\s/{,$])\.\.(?:$|[\s/},])/.test(normalizedPat)
           || normalizedPat.toLowerCase().split('/').filter(Boolean).some(segCanExplicitlyMatchDotDot)
         const isRooted = /^([a-z]:|\/|~)/i.test(normalizedPat)
         patterns.push({ raw, searchBase, normalizedPat, patMeta: resolvedPatMeta, expandedPat, isGlob, prefix, hasTraversal, isRooted })
@@ -1857,23 +1857,24 @@ async function prepareShellCommand(exec, target, shellDirs, cache, termCtx, { un
     ].filter(Boolean))]
     : candidateBases
   const initialLocalVars = isTerminalSend ? termCtx.localVars : undefined
-  const { termPosix, usePosix } = shellDialectFlags(exec.name, isTerminalSend)
+  const { isPs, termPosix, usePosix } = shellDialectFlags(exec.name, isTerminalSend)
   const flatOptions = {
     initialBases,
     initialLocalVars,
     isCode: target.isCode,
+    powerShell: isPs,
     braceExpansion: usePosix,
     posixEscape: usePosix,
   }
   const rawFlats = needsTerminalBackslashOverlay(termPosix, rawText)
     ? [
-      ...await cache.getExpandedShellTexts(rawText, effectiveBase, { ...flatOptions, braceExpansion: true, posixEscape: true }),
-      ...await cache.getExpandedShellTexts(rawText, effectiveBase, { ...flatOptions, braceExpansion: false, posixEscape: false }),
+      ...await cache.getExpandedShellTexts(rawText, effectiveBase, { ...flatOptions, powerShell: false, braceExpansion: true, posixEscape: true }),
+      ...await cache.getExpandedShellTexts(rawText, effectiveBase, { ...flatOptions, powerShell: true, braceExpansion: false, posixEscape: false }),
     ]
     : await cache.getExpandedShellTexts(rawText, effectiveBase, flatOptions)
   const flats = [
     ...rawFlats,
-    ...(plainText === null ? [] : await cache.getExpandedShellTexts(plainText, effectiveBase, { ...flatOptions, braceExpansion: false, posixEscape: false })),
+    ...(plainText === null ? [] : await cache.getExpandedShellTexts(plainText, effectiveBase, { ...flatOptions, powerShell: false, braceExpansion: false, posixEscape: false })),
   ]
   return { rawText, plainText, initialBases, initialLocalVars, flats }
 }
@@ -1929,13 +1930,13 @@ async function checkShellPathCandidates(cmd, shellDirs, cache, termCtx, { onGlob
   const cands = [
     ...cache.getShellCandidates(srcCandText, effectiveBase, candOpts),
     ...(needsTerminalBackslashOverlay(termPosix, srcCandText)
-      ? cache.getShellCandidates(srcCandText, effectiveBase, { ...candOpts, braceExpansion: false, posixEscape: false })
+      ? cache.getShellCandidates(srcCandText, effectiveBase, { ...candOpts, powerShell: true, braceExpansion: false, posixEscape: false })
       : []),
     ...(isTerminalSend && termPosix && termCtx.rawCheckText !== ''
       ? [
         ...cache.getShellCandidates(termCtx.rawCheckText, effectiveBase, candOpts),
         ...(needsTerminalBackslashOverlay(termPosix, termCtx.rawCheckText)
-          ? cache.getShellCandidates(termCtx.rawCheckText, effectiveBase, { ...candOpts, braceExpansion: false, posixEscape: false })
+          ? cache.getShellCandidates(termCtx.rawCheckText, effectiveBase, { ...candOpts, powerShell: true, braceExpansion: false, posixEscape: false })
           : []),
       ]
       : []),
@@ -3506,6 +3507,26 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       }
       continue
     }
+    if (quote === "$'") {
+      if (ch === "'") {
+        quote = null
+      } else if (ch === '\\' && i + 1 < text.length) {
+        const nextCh = text[i + 1]
+        startToken(i)
+        const decoded = nextCh === 'n' ? '\n'
+          : nextCh === 'r' ? '\r'
+            : nextCh === 't' ? '\t'
+              : nextCh
+        markBraceLiteral(decoded)
+        buf += decoded
+        i += 1
+      } else {
+        startToken(i)
+        markBraceLiteral(ch)
+        buf += ch
+      }
+      continue
+    }
     if (quote === '"') {
       if (ch === '"') {
         quote = null
@@ -3551,6 +3572,15 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       buf += nextCh
       prevUnquotedDollar = false
       prevUnquotedDotLen = -1
+      i += 1
+      continue
+    }
+    if (posixEscape && ch === '$' && text[i + 1] === "'") {
+      startToken(i)
+      tokenQuoted = true
+      prevUnquotedDollar = false
+      prevUnquotedDotLen = -1
+      quote = "$'"
       i += 1
       continue
     }
@@ -4254,10 +4284,21 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
   let depth = branchDepth
   let loops = loopDepth
   let openedLoop = false
+  let work = tokens
   let start = 0
-  while (start < tokens.length) {
-    const tok = tokens[start]
+  while (start < work.length) {
+    const tok = work[start]
     if (tok.redir || tok.quoted) break
+    if (!tok.braceSpans && tok.value.length > 1 && tok.value.startsWith('{')) {
+      const strippedHead = tok.value.replace(/^\{+/, '')
+      if (strippedHead === '') {
+        start += 1
+        continue
+      }
+      if (work === tokens) work = tokens.slice()
+      work[start] = { ...tok, value: strippedHead }
+      continue
+    }
     const lower = tok.value.toLowerCase()
     if (SHELL_BRANCH_OPEN_KEYWORDS.has(lower)) {
       depth += 1
@@ -4280,7 +4321,7 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
     }
     break
   }
-  return { tokens: tokens.slice(start), branchDepth: depth, loopDepth: loops, openedLoop }
+  return { tokens: work.slice(start), branchDepth: depth, loopDepth: loops, openedLoop }
 }
 
 function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false } = {}) {
@@ -4483,7 +4524,8 @@ function extractInlineShellScripts(tokens) {
 function extractPowerShellScriptBlocks(rawText) {
   const blocks = []
   let quote = null
-  const subExprStack = [] // { parenDepth: number } for `$(...)` inside double-quoted strings
+  let hereQuote = null // "'" for @'...'@ or '"' for @"..."@
+  const subExprStack = [] // { parenDepth: number, outerQuote: '"' | 'here"' }
   let blockComment = false
   let lineComment = false
   let depth = 0
@@ -4499,6 +4541,32 @@ function extractPowerShellScriptBlocks(rawText) {
       if (ch === '#' && next === '>') { blockComment = false; i += 1 }
       continue
     }
+    if (hereQuote === "'") {
+      if (ch === "'" && next === '@' && (i === 0 || rawText[i - 1] === '\n' || rawText[i - 1] === '\r')) {
+        hereQuote = null
+        i += 1
+      }
+      continue
+    }
+    if (hereQuote === '"') {
+      if (ch === '"' && next === '@' && (i === 0 || rawText[i - 1] === '\n' || rawText[i - 1] === '\r')) {
+        hereQuote = null
+        i += 1
+        continue
+      }
+      if (ch === '`' && i + 1 < rawText.length) {
+        if (next === '\r' && rawText[i + 2] === '\n') i += 2
+        else i += 1
+        continue
+      }
+      if (ch === '$' && next === '(') {
+        subExprStack.push({ parenDepth: 0, outerQuote: 'here"' })
+        hereQuote = null
+        i += 1
+        continue
+      }
+      continue
+    }
     if (quote === "'") {
       if (ch === "'") {
         if (next === "'") i += 1
@@ -4507,9 +4575,13 @@ function extractPowerShellScriptBlocks(rawText) {
       continue
     }
     if (quote === '"') {
-      if (ch === '`' && i + 1 < rawText.length) { i += 1; continue }
+      if (ch === '`' && i + 1 < rawText.length) {
+        if (next === '\r' && rawText[i + 2] === '\n') i += 2
+        else i += 1
+        continue
+      }
       if (ch === '$' && next === '(') {
-        subExprStack.push({ parenDepth: 0 })
+        subExprStack.push({ parenDepth: 0, outerQuote: '"' })
         quote = null
         i += 1
         continue
@@ -4520,8 +4592,23 @@ function extractPowerShellScriptBlocks(rawText) {
       }
       continue
     }
-    if (ch === '<' && next === '#') { blockComment = true; i += 1; continue }
-    if (ch === '#') { lineComment = true; continue }
+    if (ch === '`' && i + 1 < rawText.length) {
+      if (next === '\r' && rawText[i + 2] === '\n') i += 2
+      else i += 1
+      continue
+    }
+    if (ch === '@' && (next === "'" || next === '"')) {
+      let j = i + 2
+      while (j < rawText.length && (rawText[j] === ' ' || rawText[j] === '\t')) j += 1
+      if (rawText[j] === '\n' || rawText[j] === '\r') {
+        hereQuote = next
+        i = rawText[j] === '\r' && rawText[j + 1] === '\n' ? j + 1 : j
+        continue
+      }
+    }
+    const atTokenStart = i === 0 || /[\s;|&(){}]/.test(rawText[i - 1])
+    if (atTokenStart && ch === '<' && next === '#') { blockComment = true; i += 1; continue }
+    if (atTokenStart && ch === '#') { lineComment = true; continue }
     if (ch === "'" || ch === '"') { quote = ch; continue }
     if (subExprStack.length > 0) {
       if (ch === '(') {
@@ -4534,7 +4621,8 @@ function extractPowerShellScriptBlocks(rawText) {
           top.parenDepth -= 1
         } else {
           subExprStack.pop()
-          quote = '"'
+          if (top.outerQuote === 'here"') hereQuote = '"'
+          else quote = top.outerQuote
         }
         continue
       }
@@ -4964,6 +5052,11 @@ function getShellContinuationState(text) {
       if (ch === "'") quote = null
       continue
     }
+    if (quote === "$'") {
+      if (ch === "'") quote = null
+      else if (ch === '\\' && i + 1 < text.length) i += 1
+      continue
+    }
     if (escaped) {
       escaped = false
       continue
@@ -4985,6 +5078,11 @@ function getShellContinuationState(text) {
     }
     if (ch === '\\') {
       escaped = true
+      continue
+    }
+    if (ch === '$' && text[i + 1] === "'") {
+      quote = "$'"
+      i += 1
       continue
     }
     if (ch === "'" || ch === '"') {
@@ -5160,6 +5258,68 @@ function findMatchingLoopEnd(events, startIdx) {
 }
 
 const BRACE_SEQ_RE = /\{[^{},]*\.\.[^{},]*\}/
+const isCommandSubstSep = sep => sep === '$(' || sep === '`' || sep === '<(' || sep === '>('
+
+function isForLoopHeader(event, rawTokens, { braceExpansion = false } = {}) {
+  if (rawTokens.length < 3 || rawTokens[0].quoted || rawTokens[0].redir) return false
+  if (rawTokens[0].value.toLowerCase() !== 'for') return false
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawTokens[1].value)) return false
+  if (rawTokens[2].quoted || rawTokens[2].value.toLowerCase() !== 'in') return false
+  return rawTokens.length >= 4
+    || (braceExpansion && Array.isArray(event?.braceWords) && event.braceWords.length > 0)
+    || isCommandSubstSep(event?.nextSep)
+}
+
+function expandBraceCommandVerbs(tokens, event, { braceExpansion = false } = {}) {
+  const cmdIdx = skipCommandWrappers(tokens)
+  if (!braceExpansion || cmdIdx === -1) return { cmdIdx, variants: [tokens], opaque: false, expanded: false }
+  const cmdTok = tokens[cmdIdx]
+  const matchingBw = Array.isArray(event?.braceWords)
+    ? event.braceWords.filter(bw => bw.tokenRefs?.includes(cmdTok))
+    : []
+  if (!cmdTok.braceSpans && matchingBw.length === 0) {
+    return { cmdIdx, variants: [tokens], opaque: false, expanded: false }
+  }
+  const verbNames = new Set()
+  let opaque = false
+  const collectFrom = (text, spans, literals, overflow = false, hasGap = false) => {
+    if (overflow || hasGap) {
+      opaque = true
+      return
+    }
+    const budget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null }
+    const res = expandBraceTokenPieces(text, spans, budget, literals ?? null)
+    if (res.truncated) {
+      opaque = true
+      return
+    }
+    const pieces = res.pieces.length > 0 ? res.pieces : [{ text, hasBraceGlob: true }]
+    for (const p of pieces) {
+      if (BRACE_SEQ_RE.test(p.text) || p.hasBraceGlob) opaque = true
+      if (p.text !== '') verbNames.add(p.text)
+    }
+  }
+  if (cmdTok.braceSpans) {
+    collectFrom(cmdTok.value, cmdTok.braceSpans, cmdTok.braceLiterals ?? null)
+  }
+  for (const bw of matchingBw) {
+    collectFrom(bw.value, bw.braceSpans, bw.braceLiterals ?? null, bw.overflow === true, bw.hasGap === true)
+  }
+  const variants = []
+  for (const verb of verbNames) {
+    const copy = tokens.slice()
+    copy[cmdIdx] = { ...cmdTok, value: verb, braceSpans: undefined, braceLiterals: undefined }
+    variants.push(copy)
+  }
+  if (variants.length === 0) variants.push(tokens)
+  return { cmdIdx, variants, opaque, expanded: true }
+}
+
+function withSyntheticCommandVerb(tokens, cmdIdx, verb) {
+  const copy = tokens.slice()
+  copy[cmdIdx] = { ...tokens[cmdIdx], value: verb, braceSpans: undefined, braceLiterals: undefined }
+  return copy
+}
 
 function expandForHeaderWordVariants(tok, vars, baseDir, activeVars, { braceExpansion = false } = {}) {
   const out = []
@@ -5216,6 +5376,9 @@ function collectForHeaderWords(event, rawTokens, bases, vars, activeVars, { brac
       }
     }
   }
+  if (isCommandSubstSep(event?.nextSep)) {
+    expandedWords.push(SHELL_VAR_INDETERMINATE)
+  }
   return expandedWords
 }
 
@@ -5251,16 +5414,24 @@ function widenLoopBody(events, startIdx, endIdx, vars, localVars, cwdSet, cwdSta
       const stripped = stripShellCompoundKeywords(rawTokens, 1, 1)
       const tokens = stripped.tokens
       const bases = curCwds.size > 0 ? [...curCwds] : [undefined]
-      if (rawTokens.length >= 4 && !rawTokens[0].quoted && !rawTokens[0].redir
-        && rawTokens[0].value.toLowerCase() === 'for'
-        && /^[A-Za-z_][A-Za-z0-9_]*$/.test(rawTokens[1].value)
-        && !rawTokens[2].quoted && rawTokens[2].value.toLowerCase() === 'in') {
+      if (isForLoopHeader(ev, rawTokens, { braceExpansion })) {
         const loopVar = rawTokens[1].value
         const expandedWords = collectForHeaderWords(ev, rawTokens, bases, vars, curVars, { braceExpansion })
         recordLocalVar(curVars, loopVar, expandedWords, { conditional: true })
       }
       const { cmdVars } = applyShellAssignments(tokens, vars, bases, curVars, { conditional: true })
-      const cdInfo = extractCdTarget(tokens)
+      const verbInfo = expandBraceCommandVerbs(tokens, ev, { braceExpansion })
+      let cdInfo = extractCdTarget(tokens)
+      if (cdInfo === null && verbInfo.expanded) {
+        for (const variant of verbInfo.variants) {
+          const vCd = extractCdTarget(variant)
+          if (vCd !== null) { cdInfo = vCd; break }
+        }
+        if (cdInfo === null && verbInfo.opaque && verbInfo.cmdIdx !== -1) {
+          cdInfo = extractCdTarget(tokens.slice(verbInfo.cmdIdx + 1))
+            ?? extractCdTarget(withSyntheticCommandVerb(tokens, verbInfo.cmdIdx, 'cd'))
+        }
+      }
       if (cdInfo !== null && !cdInfo.isDash && ev.nextSep !== '|') {
         for (const baseDir of bases) {
           const targetRaw = cdInfo.target === undefined ? '$HOME' : cdInfo.target
@@ -5466,7 +5637,7 @@ const MAX_BRACE_QUEUE = 128
 const MAX_BRACE_TOTAL_CHARS = 16384
 const MAX_CMD_CANDIDATES = 512
 const MAX_CMD_CANDIDATE_CHARS = 32768
-const hasBraceTraversalOrRoot = text => /(?:\.\.|[.,{}]\.|\.[{},]|[\\/~$:])/.test(text)
+const hasBraceTraversalOrRoot = text => /(?:\.\.|[.,{}]\.|\.[{},]|[\\/~$:%])/.test(text)
 
 function analyzeShellFlow(rawText, initialBase, vars, {
   initialBases,
@@ -5610,10 +5781,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     const conditional = prevSep === '&&' || prevSep === '||' || inPipeline || branchDepth > 0
 
     // Handle `for VAR in W1 W2 ...` iteration bindings across all candidate words.
-    const isForHeader = rawTokens.length >= 4 && !rawTokens[0].quoted && !rawTokens[0].redir
-      && rawTokens[0].value.toLowerCase() === 'for'
-      && /^[A-Za-z_][A-Za-z0-9_]*$/.test(rawTokens[1].value)
-      && !rawTokens[2].quoted && rawTokens[2].value.toLowerCase() === 'in'
+    const isForHeader = isForLoopHeader(event, rawTokens, { braceExpansion })
     if (isForHeader) {
       const loopVar = rawTokens[1].value
       const expandedWords = collectForHeaderWords(event, rawTokens, bases, vars, localVars, { braceExpansion })
@@ -5621,9 +5789,62 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
 
     const { cmdVars } = applyShellAssignments(tokens, vars, bases, localVars, { conditional })
-    const exempt = searchPatternTokenIndices(tokens)
-    const recursiveInfo = analyzeRecursiveCommand(tokens, exempt)
-    const cdInfo = extractCdTarget(tokens)
+    const verbInfo = expandBraceCommandVerbs(tokens, event, { braceExpansion })
+    const cmdIdx = verbInfo.cmdIdx
+    const exempt = verbInfo.expanded ? new Set() : searchPatternTokenIndices(tokens)
+    let recursiveInfo = analyzeRecursiveCommand(tokens, exempt)
+    let cdInfo = extractCdTarget(tokens)
+    let braceVerbAmbiguous = false
+    if (verbInfo.expanded) {
+      const mergedTargets = new Set(recursiveInfo.targetIndices)
+      let mergedRecursive = recursiveInfo.recursive
+      let mergedImplicitDot = recursiveInfo.implicitDot
+      for (const variant of verbInfo.variants) {
+        const vRec = analyzeRecursiveCommand(variant, new Set())
+        if (vRec.recursive) {
+          mergedRecursive = true
+          for (const idx of vRec.targetIndices) mergedTargets.add(idx)
+          if (vRec.implicitDot) mergedImplicitDot = true
+        }
+        if (cdInfo === null) {
+          const vCd = extractCdTarget(variant)
+          if (vCd !== null) {
+            cdInfo = { ...vCd, ambiguous: true }
+            braceVerbAmbiguous = true
+          }
+        }
+      }
+      if (verbInfo.opaque && cmdIdx !== -1) {
+        const afterWrapper = tokens.slice(cmdIdx + 1)
+        const afterRec = analyzeRecursiveCommand(afterWrapper, new Set())
+        if (afterRec.recursive) {
+          mergedRecursive = true
+          for (const idx of afterRec.targetIndices) mergedTargets.add(idx + cmdIdx + 1)
+          if (afterRec.implicitDot) mergedImplicitDot = true
+        }
+        mergedRecursive = true
+        let sawDoubleDash = false
+        let addedPositional = false
+        for (let ti = cmdIdx + 1; ti < tokens.length; ti += 1) {
+          const t = tokens[ti]
+          if (t.redir) continue
+          if (!sawDoubleDash && t.value === '--') { sawDoubleDash = true; continue }
+          if (!sawDoubleDash && t.value.startsWith('-') && t.value.length > 1) continue
+          mergedTargets.add(ti)
+          addedPositional = true
+        }
+        if (!addedPositional) mergedImplicitDot = true
+        if (cdInfo === null) {
+          const synthCd = extractCdTarget(afterWrapper)
+            ?? extractCdTarget(withSyntheticCommandVerb(tokens, cmdIdx, 'cd'))
+          if (synthCd !== null) {
+            cdInfo = { ...synthCd, ambiguous: true }
+            braceVerbAmbiguous = true
+          }
+        }
+      }
+      recursiveInfo = { recursive: mergedRecursive, targetIndices: mergedTargets, implicitDot: mergedImplicitDot }
+    }
 
     if (checkUncertainCwd && cwdUncertain && !isForHeader) {
       if (!isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, vars, cmdVars)) {
@@ -5632,14 +5853,30 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
 
     // Detect commands that can mutate the persistent shell's cwd opaquely.
-    const cmdIdx = skipCommandWrappers(tokens)
     const cmdName = cmdIdx !== -1 ? normalizeCommandName(tokens[cmdIdx].value) : ''
     // A segment following a command substitution without a separator continues the outer
     // command's arguments (e.g. `cat $(echo /dev/null) echo $(printf ...)/{secret,x}`),
     // so its first token is not a standalone non-file command head.
-    const isNonFileCmd = !event.afterSubst && cmdName !== '' && NON_FILE_SHELL_COMMANDS.has(cmdName)
+    const isNonFileCmd = !event.afterSubst && (
+      verbInfo.expanded
+        ? (!verbInfo.opaque && verbInfo.variants.length > 0 && verbInfo.variants.every((v) => {
+          const vIdx = skipCommandWrappers(v)
+          return vIdx !== -1 && NON_FILE_SHELL_COMMANDS.has(normalizeCommandName(v[vIdx].value))
+        }))
+        : (cmdName !== '' && NON_FILE_SHELL_COMMANDS.has(cmdName))
+    )
     if (cmdIdx !== -1 && cwdStack.length === 0 && !inPipeline) {
-      if (OPAQUE_CWD_COMMANDS.has(cmdName)) cwdUncertain = true
+      if (OPAQUE_CWD_COMMANDS.has(cmdName) || verbInfo.opaque) {
+        cwdUncertain = true
+      } else if (verbInfo.expanded) {
+        for (const variant of verbInfo.variants) {
+          const vIdx = skipCommandWrappers(variant)
+          if (vIdx !== -1 && OPAQUE_CWD_COMMANDS.has(normalizeCommandName(variant[vIdx].value))) {
+            cwdUncertain = true
+            break
+          }
+        }
+      }
     }
 
     let openedAndChainCd = false
@@ -5763,7 +6000,25 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
 
     if (depth < 3) {
-      for (const nestedEntry of extractInlineShellScripts(tokens)) {
+      const inlineShellEntries = [...extractInlineShellScripts(tokens)]
+      if (verbInfo.expanded) {
+        const seenInline = new Set(inlineShellEntries.map(e => `${e.powerShell ? 1 : 0}\0${e.braceExpansion ? 1 : 0}\0${e.script}`))
+        const pushInline = (entries) => {
+          for (const e of entries) {
+            const k = `${e.powerShell ? 1 : 0}\0${e.braceExpansion ? 1 : 0}\0${e.script}`
+            if (seenInline.has(k)) continue
+            seenInline.add(k)
+            inlineShellEntries.push(e)
+          }
+        }
+        for (const variant of verbInfo.variants) pushInline(extractInlineShellScripts(variant))
+        if (verbInfo.opaque && cmdIdx !== -1) {
+          pushInline(extractInlineShellScripts(tokens.slice(cmdIdx + 1)))
+          pushInline(extractInlineShellScripts(withSyntheticCommandVerb(tokens, cmdIdx, 'sh')))
+          pushInline(extractInlineShellScripts(withSyntheticCommandVerb(tokens, cmdIdx, 'pwsh')))
+        }
+      }
+      for (const nestedEntry of inlineShellEntries) {
         for (const baseDir of bases) {
           for (const nested of collectShellPathCandidates(nestedEntry.script, baseDir, vars, {
             initialLocalVars: cmdVars,
@@ -5808,7 +6063,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
 
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i]
-      if (cdInfo !== null && !tok.redir) continue
+      if (cdInfo !== null && !braceVerbAmbiguous && !tok.redir) continue
       const val = tok.value
       if (!val || val.length > 4096) continue
       const isCmdVerb = i === 0 && !tok.redir && !tok.continuedWord
@@ -6079,7 +6334,14 @@ function findBraceExpansionCut(text, spans, literals = null) {
   return null
 }
 
-function rebaseBraceSpans(spans, cutStart, cutEnd, prefixLen, altText, totalDelta) {
+function hasUnescapedBrace(text, literals = null) {
+  for (let i = 0; i < text.length; i += 1) {
+    if ((text[i] === '{' || text[i] === '}') && !(literals !== null && literals.has(i))) return true
+  }
+  return false
+}
+
+function rebaseBraceSpans(spans, cutStart, cutEnd, prefixLen, altText, totalDelta, altLiterals = null) {
   const out = []
   const pushSpan = (start, end) => {
     if (end <= start) return
@@ -6089,7 +6351,7 @@ function rebaseBraceSpans(spans, cutStart, cutEnd, prefixLen, altText, totalDelt
       out.push([start, end])
     }
   }
-  const altHasBrace = /[{}]/.test(altText)
+  const altHasBrace = hasUnescapedBrace(altText, altLiterals)
   for (const [lo, hi] of spans) {
     if (hi <= cutStart) {
       pushSpan(lo, hi)
@@ -6157,7 +6419,8 @@ function expandBraceTokenPieces(
           }
           seen.add(partText)
           const partSpans = sliceBraceSpans(cur.spans, part.start, part.end)
-          if (!recordOut(partText, partSpans !== null && /[{}]/.test(partText))) break
+          const partLiterals = sliceBraceLiterals(cur.literals, part.start, part.end)
+          if (!recordOut(partText, partSpans !== null && hasUnescapedBrace(partText, partLiterals))) break
         }
       }
       continue
@@ -6186,14 +6449,14 @@ function expandBraceTokenPieces(
         queue.push({ text: nextText, spans: nextSpans, literals: nextLiterals })
         return recordOut(nextText, true)
       }
-      return recordOut(nextText, nextSpans !== null)
+      return recordOut(nextText, nextSpans !== null && hasUnescapedBrace(nextText, nextLiterals))
     }
     if (alts.length === 0) {
       const nextText = prefix + suffix
       const delta = nextText.length - cur.text.length
       emit(
         nextText,
-        rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, '', delta),
+        rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, '', delta, null),
         rebaseBraceLiterals(cur.literals, cut.cutStart, cut.cutEnd, prefix.length, null, delta),
       )
     } else {
@@ -6202,7 +6465,7 @@ function expandBraceTokenPieces(
         const altLiterals = sliceBraceLiterals(innerLiterals, alt.start, alt.end)
         const nextText = prefix + altText + suffix
         const delta = nextText.length - cur.text.length
-        const nextSpans = rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, altText, delta)
+        const nextSpans = rebaseBraceSpans(cur.spans, cut.cutStart, cut.cutEnd, prefix.length, altText, delta, altLiterals)
         const nextLiterals = rebaseBraceLiterals(cur.literals, cut.cutStart, cut.cutEnd, prefix.length, altLiterals, delta)
         if (!emit(nextText, nextSpans, nextLiterals)) break
       }
@@ -6549,6 +6812,7 @@ export function install(rt) {
             initialLocalVars: localVars,
             initialUncertain: cwdUncertain,
             checkUncertainCwd: true,
+            powerShell: true,
             braceExpansion: false,
             posixEscape: false,
           })
@@ -6576,12 +6840,13 @@ export function install(rt) {
           posixEscape: termPosix,
         }).endState
       }
-      if (termPosix && submittedText !== '' && (process.platform === 'win32' || submittedText.includes('\\'))) {
+      if (needsTerminalBackslashOverlay(termPosix, submittedText) && submittedText !== '') {
         const winFlow = analyzeShellFlow(submittedText, undefined, vars, {
           initialBases: activeCwds,
           initialPrevBases: prevCwds,
           initialLocalVars: localVars,
           initialUncertain: cwdUncertain,
+          powerShell: true,
           braceExpansion: false,
           posixEscape: false,
         }).endState
@@ -6684,7 +6949,7 @@ export function install(rt) {
     }
   }
 
-  const expandedShellTexts = async (rawText, effectiveBase, vars, _memo, { initialBases, initialLocalVars, isCode = false, braceExpansion = false, posixEscape = braceExpansion } = {}) => {
+  const expandedShellTexts = async (rawText, effectiveBase, vars, _memo, { initialBases, initialLocalVars, isCode = false, powerShell = false, braceExpansion = false, posixEscape = braceExpansion } = {}) => {
     const forms = new Set()
     const add = (text) => {
       if (!text) return
@@ -6696,18 +6961,20 @@ export function install(rt) {
     const baseList = initialBases !== undefined && initialBases.length > 0
       ? initialBases
       : [effectiveBase]
-    const expandWithVars = (activeVars) => {
+    const expandSegmentWithVars = (segmentText, activeVars, seedLocalVars, depth = 0) => {
       for (const baseDir of baseList) {
-        add(expandShellText(rawText, activeVars, baseDir, initialLocalVars))
+        add(expandShellText(segmentText, activeVars, baseDir, seedLocalVars))
       }
-      if (isCode) return
-      let localVars = createLocalVarOverlay(initialLocalVars)
+      if (isCode) return seedLocalVars
+      let localVars = createLocalVarOverlay(seedLocalVars)
       const varStack = []
       let branchDepth = 0
       let loopDepth = 0
       const branchStack = []
       let prevSep = ''
-      const events = parseShellFlow(rawText, { braceExpansion, posixEscape })
+      const events = parseShellFlow(segmentText, { braceExpansion, posixEscape })
+      const psBlocks = powerShell && depth < 3 ? extractPowerShellScriptBlocks(segmentText) : []
+      let psBlockIdx = 0
       for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
         const event = events[evIdx]
         if (event.kind === 'push') {
@@ -6738,15 +7005,22 @@ export function install(rt) {
           widenLoopBody(events, evIdx, loopEndIdx, activeVars, localVars, new Set(baseList.filter(Boolean)), varStack.length, { braceExpansion })
         }
         const conditional = prevSep === '&&' || prevSep === '||' || prevSep === '|' || branchDepth > 0
-        if (rawTokens.length >= 4 && !rawTokens[0].quoted && !rawTokens[0].redir
-          && rawTokens[0].value.toLowerCase() === 'for'
-          && /^[A-Za-z_][A-Za-z0-9_]*$/.test(rawTokens[1].value)
-          && !rawTokens[2].quoted && rawTokens[2].value.toLowerCase() === 'in') {
+        if (isForLoopHeader(event, rawTokens, { braceExpansion })) {
           const loopVar = rawTokens[1].value
           const expandedWords = collectForHeaderWords(event, rawTokens, baseList, activeVars, localVars, { braceExpansion })
           recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
         }
         const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional })
+        while (psBlockIdx < psBlocks.length && psBlocks[psBlockIdx].start < event.endOffset) {
+          const block = psBlocks[psBlockIdx]
+          psBlockIdx += 1
+          const blockVars = expandSegmentWithVars(block.text, activeVars, cmdVars, depth + 1)
+          if (blockVars) {
+            for (const [k, vals] of cloneLocalVars(blockVars)) {
+              recordLocalVar(localVars, k, vals, { conditional: true })
+            }
+          }
+        }
         for (const baseDir of baseList) {
           const expandedLine = []
           for (const tok of tokens) {
@@ -6761,6 +7035,10 @@ export function install(rt) {
         }
         prevSep = nextSep
       }
+      return localVars
+    }
+    const expandWithVars = (activeVars) => {
+      expandSegmentWithVars(rawText, activeVars, initialLocalVars, 0)
     }
     add(rawText)
     expandWithVars(vars)
@@ -6811,12 +7089,13 @@ export function install(rt) {
       return res
     }
     const getExpandedShellTexts = (rawText, effectiveBase, opts = {}) => {
+      const powerShell = opts.powerShell === true
       const braceExpansion = opts.braceExpansion === true
       const posixEscape = opts.posixEscape ?? braceExpansion
-      const key = `${opts.isCode ? 1 : 0}\0${braceExpansion ? 1 : 0}\0${posixEscape ? 1 : 0}\0${effectiveBase ?? ''}\0${keyBases(opts.initialBases)}\0${opts.initialLocalVars ? 1 : 0}\0${rawText}`
+      const key = `${opts.isCode ? 1 : 0}\0${powerShell ? 1 : 0}\0${braceExpansion ? 1 : 0}\0${posixEscape ? 1 : 0}\0${effectiveBase ?? ''}\0${keyBases(opts.initialBases)}\0${opts.initialLocalVars ? 1 : 0}\0${rawText}`
       let pending = expandedTextsMap.get(key)
       if (pending === undefined) {
-        pending = expandedShellTexts(rawText, effectiveBase, getVars(), memo, { ...opts, braceExpansion, posixEscape })
+        pending = expandedShellTexts(rawText, effectiveBase, getVars(), memo, { ...opts, powerShell, braceExpansion, posixEscape })
         expandedTextsMap.set(key, pending)
       }
       return pending
@@ -6871,15 +7150,37 @@ export function install(rt) {
   const collectInlineInterpreterScripts = (rawText, { depth = 0, braceExpansion = false, posixEscape = braceExpansion } = {}) => {
     if (depth > 3 || typeof rawText !== 'string' || rawText === '') return []
     const scripts = []
-    for (const seg of splitShellCommands(rawText, { braceExpansion, posixEscape })) {
-      scripts.push(...extractInlineInterpreterScripts(seg))
-      if (depth < 3) {
-        for (const nestedShell of extractInlineShellScripts(seg)) {
-          scripts.push(...collectInlineInterpreterScripts(nestedShell.script, {
-            depth: depth + 1,
-            braceExpansion: nestedShell.braceExpansion,
-            posixEscape: nestedShell.braceExpansion,
-          }))
+    const seen = new Set()
+    const pushScripts = (list) => {
+      for (const s of list) {
+        const k = `${s.powerShell ? 1 : 0}\0${s.comments ?? ''}\0${s.text}`
+        if (seen.has(k)) continue
+        seen.add(k)
+        scripts.push(s)
+      }
+    }
+    const events = parseShellFlow(rawText, { braceExpansion, posixEscape })
+    for (const event of events) {
+      if (event.kind !== 'cmd') continue
+      const seg = stripShellCompoundKeywords(event.tokens, 0, 0).tokens
+      const verbInfo = expandBraceCommandVerbs(seg, event, { braceExpansion })
+      const segVariants = verbInfo.expanded ? [...verbInfo.variants] : [seg]
+      if (verbInfo.expanded && verbInfo.opaque && verbInfo.cmdIdx !== -1) {
+        segVariants.push(seg.slice(verbInfo.cmdIdx + 1))
+        for (const synthVerb of ['sh', 'pwsh', 'python3', 'node', 'ruby', 'perl', 'php']) {
+          segVariants.push(withSyntheticCommandVerb(seg, verbInfo.cmdIdx, synthVerb))
+        }
+      }
+      for (const variant of segVariants) {
+        pushScripts(extractInlineInterpreterScripts(variant))
+        if (depth < 3) {
+          for (const nestedShell of extractInlineShellScripts(variant)) {
+            pushScripts(collectInlineInterpreterScripts(nestedShell.script, {
+              depth: depth + 1,
+              braceExpansion: nestedShell.braceExpansion,
+              posixEscape: nestedShell.braceExpansion,
+            }))
+          }
         }
       }
     }
@@ -7226,8 +7527,14 @@ export function install(rt) {
 
   async function ownerOfSingleShellGlob(normalized, { self, base, search = false, memo = new Map(), bots } = {}) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
-    if (metaAt === -1) return undefined
-    const prefix = normalized.slice(0, metaAt)
+    let effectiveMetaAt = metaAt
+    if (metaAt === -1) {
+      const directBot = await ownerOfPath(normalized, { self, search, base, memo })
+      if (directBot) return directBot
+      effectiveMetaAt = normalized.indexOf('}')
+      if (effectiveMetaAt === -1) return undefined
+    }
+    const prefix = normalized.slice(0, effectiveMetaAt)
     let dirPart = '.'
     let patternTail = normalized
     if (prefix.endsWith('/')) {
@@ -7275,8 +7582,9 @@ export function install(rt) {
     }
     const allSegs = fold(normalized).split('/').filter(Boolean)
     const hasDotDotGlob = allSegs.some(isExplicitDotDotGlob)
-    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
-    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
+    const hasBraceDotDot = /(?:^|[\s/,])\.\.\}(?:$|[\s/])/.test(normalized)
+    const hasTraversal = /(?:^|[\s/{,$])\.\.(?:$|[\s/},])/.test(normalized) || hasDotDotGlob
+    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasBraceDotDot || hasDotDotGlob)) {
       const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
       if (collapseOverflow && other !== undefined) return other
       const parentPrefix = dirPart === '.' ? '' : dirPart
@@ -7373,7 +7681,7 @@ export function install(rt) {
         if (overflowBot) return overflowBot
       }
       for (const branch of brace.values) {
-        const hit = branch !== normalized && !SHELL_GLOB_RE.test(branch)
+        const hit = branch !== normalized && !SHELL_GLOB_RE.test(branch) && !branch.includes('}')
           ? await ownerOfPath(branch, { self, search, base, memo })
           : await ownerOfSingleShellGlob(branch, { self, base, search, memo, bots })
         if (hit) return hit
@@ -8013,8 +8321,17 @@ export function install(rt) {
 
   async function matchesProtectedSingleGlob(normalized, baseDir, protectedSet, memo, { search = false } = {}) {
     const metaAt = normalized.search(SHELL_GLOB_RE)
-    if (metaAt === -1) return false
-    const prefix = normalized.slice(0, metaAt)
+    let effectiveMetaAt = metaAt
+    if (metaAt === -1) {
+      for (const resolved of resolvePathVariants(normalized, baseDir)) {
+        const keys = await spellings(resolved, memo)
+        if (matchesProtectedSet(keys, protectedSet, { search })) return true
+        if (protectedSet.containers?.length > 0 && keys.some(key => protectedSet.containers.some(c => key === c))) return true
+      }
+      effectiveMetaAt = normalized.indexOf('}')
+      if (effectiveMetaAt === -1) return false
+    }
+    const prefix = normalized.slice(0, effectiveMetaAt)
     let dirPart = '.'
     let patternTail = normalized
     if (prefix.endsWith('/')) {
@@ -8029,8 +8346,9 @@ export function install(rt) {
     }
     const allSegs = fold(normalized).split('/').filter(Boolean)
     const hasDotDotGlob = allSegs.some(isExplicitDotDotGlob)
-    const hasTraversal = /(?:^|[/{,$])\.\.(?:$|[/},])/.test(normalized) || hasDotDotGlob
-    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasDotDotGlob)) {
+    const hasBraceDotDot = /(?:^|[\s/,])\.\.\}(?:$|[\s/])/.test(normalized)
+    const hasTraversal = /(?:^|[\s/{,$])\.\.(?:$|[\s/},])/.test(normalized) || hasDotDotGlob
+    if (hasTraversal && (prefix === '' || /[*?[{`$].*\.\./.test(normalized) || hasBraceDotDot || hasDotDotGlob)) {
       const { variants, dotDotCount, hasEmptyTail, collapseOverflow } = extractTraversalTailVariants(allSegs)
       if (collapseOverflow) return true
       const parentPrefix = dirPart === '.' ? '' : dirPart
@@ -8135,7 +8453,7 @@ export function install(rt) {
         if (await matchesProtectedSingleGlob(searchPatternCanEscapeBase(normalized) ? '/**' : '**', baseDir, protectedSet, memo, { search })) return true
       }
       for (const branch of brace.values) {
-        if (branch !== normalized && !SHELL_GLOB_RE.test(branch)) {
+        if (branch !== normalized && !SHELL_GLOB_RE.test(branch) && !branch.includes('}')) {
           const expandedBranch = expandHome(branch)
           const patKeys = await spellings(expandedBranch, memo, isAbsolute(expandedBranch) ? undefined : baseDir)
           if (matchesProtectedSet(patKeys, protectedSet, { search })) return true
