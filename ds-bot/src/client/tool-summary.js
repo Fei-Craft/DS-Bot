@@ -32,15 +32,17 @@ const NAMED_PHRASES = {
 const FAILED_SUFFIX = /\s+[—-]\s+failed$/i
 const SECRET_RES = [
   [/\b(Authorization)\s*:\s*(?:Bearer|Basic)\s+\S+/gi, '$1: [hidden]'],
-  [/\b(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|client[-_]?secret|password|passwd|password|secret|private[-_]?key)\b(\s*[=:]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1$2[hidden]'],
+  [/\b(api[-_]?key|apikey|access[-_]?token|auth[-_]?token|token|client[-_]?secret|password|passwd|secret|private[-_]?key)\b(\s*[=:]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1$2[hidden]'],
 ]
 
 export function isToolSummaryExcluded(name) {
   const raw = typeof name === 'string' ? name.trim() : ''
   if (raw === '') return true
   const bare = bareToolName(raw)
-  if (EVENT_TOOLS.has(raw) || EVENT_TOOLS.has(bare)) return true
-  if (CARD_TOOLS.has(raw) || CARD_TOOLS.has(bare)) return true
+  const rawLower = raw.toLowerCase()
+  const bareLower = bare.toLowerCase()
+  if (EVENT_TOOLS.has(rawLower) || EVENT_TOOLS.has(bareLower)) return true
+  if (CARD_TOOLS.has(rawLower) || CARD_TOOLS.has(bareLower)) return true
   if (/^(?:cua|computer_)/i.test(raw) || /^(?:cua|computer_)/i.test(bare)) return true
   if (metaToolName(raw) !== undefined || metaToolTextName(raw) !== undefined) return true
   return false
@@ -56,7 +58,7 @@ function nativeCategory(name) {
 }
 
 function isExcludedHeadToken(text) {
-  const head = /^([A-Za-z_][A-Za-z0-9_.:-]*)/.exec(text)?.[1]
+  const head = /^([A-Za-z_][A-Za-z0-9_.:/-]*)/.exec(text)?.[1]
   return head !== undefined && isToolSummaryExcluded(head)
 }
 

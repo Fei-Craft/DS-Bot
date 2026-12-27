@@ -1,3 +1,4 @@
+import { stripToolCallTags } from '../shared/assistant-text.js'
 import { walkCalls } from './transcript-compaction.js'
 
 // Settled and live reasoning of every loaded step in a Turn, shown once on the last
@@ -24,29 +25,31 @@ export function turnActivities(steps, current) {
   return members.flatMap(stepActivity)
 }
 
-// DSH's process grouping splits a step into a `reasoning` seat and a `response`
-// seat only when it has a non-empty reasoning block; a text-only step has just the
-// response seat. The summary follows that split exactly.
+// A step has a visible reasoning seat when its reasoning survives `<signature>`
+// stripping (matching Desktop's `splitReasoning`).
 const hasReasoningPart = step => (step?.blocks ?? []).some(block =>
-  block?.kind === 'reasoning' && String(block.text ?? '').trim() !== '')
+  block?.kind === 'reasoning' && visibleReasoning(block.text).trim() !== '')
 export const stepHasReasoningPart = hasReasoningPart
 
 // The one step of a Turn that carries the merged tool summary: the first loaded
-// step with visible prose or reasoning, so a native-tool Turn that answers with
-// plain text still draws the summary on that reply's own step. Falls back to the
-// current cell when no step has loaded content yet.
+// step with visible reasoning or reply content (after stripping tool-call tags and
+// `[PASS]` sentinels), falling back deterministically to `members[0]` so every step
+// in a multi-step tool-only Turn agrees on one carrier.
 export function summaryCarrierStep(steps, current) {
   const members = steps.length ? steps : [current]
-  return members.find(step => hasReasoningPart(step) || texts(step).length > 0) ?? current ?? members[0]
+  return members.find(step => hasReasoningPart(step) || hasReplyPart(step)) ?? members[0] ?? current
 }
 
-// Whether this cell is the summary's single seat. A carrier with a reasoning part
-// draws the row on that seat, so its `response` seat must not draw a duplicate; a
-// text-only carrier has no reasoning seat, so its response seat must draw it.
+// Whether this cell is the summary's single seat. A carrier with visible reasoning
+// draws on its `reasoning` seat; a carrier without visible reasoning draws on its
+// `response` seat (or on `reasoning` only if it has no visible reply at all, so a
+// lone `<signature>`-only step still renders).
 export function summaryShowsOn(steps, current, groupPart) {
   const carrier = summaryCarrierStep(steps, current)
   if (carrier === undefined || carrier.step !== current.step) return false
-  return groupPart !== 'response' || !hasReasoningPart(carrier)
+  if (groupPart === undefined) return true
+  if (hasReasoningPart(carrier)) return groupPart === 'reasoning'
+  return groupPart === 'response' || !hasReplyPart(carrier)
 }
 
 // Flatten one Turn's native tool rows (`{ root }` from the chat snapshot's
@@ -100,17 +103,27 @@ export const thinkingStep = steps => steps.find(thinkingLive)
 
 const thinkingLive = step => step.status === 'running' && texts(step).length === 0 && step.blocks.some(block => block.kind === 'reasoning')
 
-const texts = step => step.blocks.filter(block => block.kind === 'text' && block.text.trim() !== '')
+const PASS_SENTINEL = /^\s*[[【]\s*pass\s*[\]】]\s*$/i
+export const isVisibleAssistantText = text => {
+  const stripped = stripToolCallTags(text).trim()
+  return stripped !== '' && !PASS_SENTINEL.test(stripped)
+}
+const texts = step => (step?.blocks ?? []).filter(block => block?.kind === 'text' && isVisibleAssistantText(block.text))
+const hasReplyPart = step => (step?.blocks ?? []).some(block => {
+  if (block === undefined || block.kind === 'reasoning' || block.kind === 'tool-call') return false
+  return block.kind === 'text' ? isVisibleAssistantText(block.text) : true
+})
 
 // Reasoning can open with a `<signature>` block meant for the model, not the
 // reader; DSH's chat hides it since 0.2.1-rc.5 and the Bot chat strips it the
 // same way, keeping the raw record in the session.
-const visibleReasoning = text => {
-  if (text[0] !== '<') return text
-  if ('<signature>'.startsWith(text)) return ''
-  if (!text.startsWith('<signature>')) return text
-  const end = text.indexOf('</signature>')
-  return end === -1 ? '' : text.slice(end + '</signature>'.length).replace(/^(\r?\n)+/, '')
+export const visibleReasoning = text => {
+  const value = String(text ?? '')
+  if (value[0] !== '<') return value
+  if ('<signature>'.startsWith(value)) return ''
+  if (!value.startsWith('<signature>')) return value
+  const end = value.indexOf('</signature>')
+  return end === -1 ? '' : value.slice(end + '</signature>'.length).replace(/^(\r?\n)+/, '')
 }
 
 // A local agent's own tool calls ride its reasoning as lines that start with

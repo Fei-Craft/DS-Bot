@@ -395,3 +395,53 @@ test('a running subagent step updates text live-note length in place without fla
   const afterUnmount = notes.filter(note => note.id.startsWith('text:'))
   assert.equal(afterUnmount.at(-1)?.entry, null)
 })
+
+test('multi-step tool-only turn renders one summary row and one flat speaker head on step 1 only', () => {
+  const s1 = toolStep({ step: 1, seq: 10, blocks: [{ kind: 'tool-call', name: 'read_file', callId: 'c1' }] })
+  const s2 = toolStep({ step: 2, seq: 12, blocks: [{ kind: 'tool-call', name: 'bash', callId: 'c2' }] })
+  const base = {
+    useTurnSteps: () => [s1, s2],
+    useTurnTools: () => [{ root: tool('c1', 'read_file') }, { root: tool('c2', 'bash') }],
+  }
+  const firstCell = AssistantCell(propsFor(s1, { layout: 'flat', thinking: false }, { ...base, groupPart: 'response' }))
+  const secondCell = AssistantCell(propsFor(s2, { layout: 'flat', thinking: false }, { ...base, groupPart: 'response' }))
+  assert.equal(rowOf(firstCell).length, 1)
+  assert.equal(headOf(firstCell).length, 1)
+  assert.equal(rowOf(secondCell).length, 0)
+  assert.equal(headOf(secondCell).length, 0)
+})
+
+test('signature-only reasoning with reply renders summary and speaker head once on response seat, skipping reasoning seat', () => {
+  const step = thinkStep({
+    step: 1,
+    blocks: [
+      { kind: 'reasoning', text: '<signature>opaque-token</signature>' },
+      { kind: 'text', text: 'Done.' },
+    ],
+  })
+  const base = {
+    useTurnSteps: () => [step],
+    useTurnTools: () => [{ root: tool('c1', 'read_file') }],
+  }
+  const reasoningCell = AssistantCell(propsFor(step, { layout: 'flat', thinking: true }, { ...base, groupPart: 'reasoning' }))
+  const responseCell = AssistantCell(propsFor(step, { layout: 'flat', thinking: true }, { ...base, groupPart: 'response' }))
+  assert.equal(rowOf(reasoningCell).length, 0)
+  assert.equal(headOf(reasoningCell).length, 0)
+  assert.equal(rowOf(responseCell).length, 1)
+  assert.equal(headOf(responseCell).length, 1)
+})
+
+test('multi-step turn skips signature-only and [PASS] steps when picking summary carrier', () => {
+  const sigStep = thinkStep({ step: 1, seq: 10, blocks: [{ kind: 'reasoning', text: '<signature>abc</signature>' }] })
+  const passStep = toolStep({ step: 2, seq: 11, blocks: [{ kind: 'text', text: '[PASS]' }] })
+  const replyStep = toolStep({ step: 3, seq: 12, blocks: [{ kind: 'text', text: 'Done.' }] })
+  const base = {
+    useTurnSteps: () => [sigStep, passStep, replyStep],
+    useTurnTools: () => [{ root: tool('c1', 'read_file') }],
+  }
+  assert.equal(rowOf(AssistantCell(propsFor(sigStep, { layout: 'flat', thinking: true }, { ...base, groupPart: 'reasoning' }))).length, 0)
+  assert.equal(rowOf(AssistantCell(propsFor(passStep, { layout: 'flat', thinking: true }, { ...base, groupPart: 'response' }))).length, 0)
+  const replyCell = AssistantCell(propsFor(replyStep, { layout: 'flat', thinking: true }, { ...base, groupPart: 'response' }))
+  assert.equal(rowOf(replyCell).length, 1)
+  assert.equal(headOf(replyCell).length, 1)
+})

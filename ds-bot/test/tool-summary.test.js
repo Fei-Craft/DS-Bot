@@ -355,3 +355,29 @@ test('ACP failure after partial input update folds onto the bare first descripti
   assert.equal(summary.failed, 1)
   assert.equal(summary.items[0].failed, true)
 })
+
+test('slash-namespaced and mixed-case ACP card/event/cua tools are excluded from summary', () => {
+  const excludedLines = [
+    '▸ dsbot/ask_user(questions: q)',
+    '▸ dsbot/show_view(title: chart)',
+    '▸ dsbot/message_bot(to: helper)',
+    '▸ srv/cua_click(x: 10)',
+    '▸ Ask_User(questions: q)',
+    '▸ Show_View(title: chart)',
+    '▸ Message_Bot(to: helper)',
+  ]
+  for (const name of ['dsbot/ask_user', 'dsbot/message_bot', 'Ask_User', 'Show_View']) {
+    assert.equal(isToolSummaryExcluded(name), true, name)
+  }
+  const summary = buildToolSummary({
+    tools: [
+      tool({ callId: 'c1', name: 'Ask_User' }),
+      tool({ callId: 'c2', name: 'dsbot/show_view' }),
+      tool({ callId: 'c3', name: 'read_file' }),
+    ],
+    activities: [...excludedLines, '▸ Read src/real.js'],
+    running: false,
+  })
+  assert.equal(summary.total, 2)
+  assert.deepEqual(summary.items.map(i => i.labelKey), ['Opening a file', 'Opening a file'])
+})

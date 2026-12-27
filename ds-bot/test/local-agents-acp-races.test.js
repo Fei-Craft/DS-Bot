@@ -1079,7 +1079,7 @@ test('a thinking-only reply from an older session never reverts newly discovered
 })
 
 test('ACP failure reuses the first reported activity description when input arrives later', async t => {
-  const { engine, worker, cwd } = sharedWorker()
+  const { engine, worker } = sharedWorker()
   t.after(() => engine.close())
   const session = worker.createSession('desc-test')
   session.acpSessionId = 'acp-desc'

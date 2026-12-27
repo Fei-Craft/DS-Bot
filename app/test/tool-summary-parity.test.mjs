@@ -655,3 +655,117 @@ test('paginated orphan tool/result is counted and active writing without turn/st
   assert.equal(liveSummaries.length, 1)
   assert.equal(liveSummaries[0].toolSummary.live, true, 'active writing keeps summary live even without turn/start in window')
 })
+
+test('desktop DM keeps unified tool summary on tool-only turns during execution, after error/abort, and before card tools', () => {
+  // 1. Mid-execution between steps (`writing === null`), non-thinking model with tool-call only.
+  const midTurnEvents = [
+    { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 1001, data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'check' }] } },
+    { type: 'assistant/message', seq: 3, time: 1002, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'read_file', arguments: {} }] } } },
+    { type: 'tool/call', seq: 4, time: 1003, data: { turn: 1, step: 1, callId: 'c1', name: 'read_file', arguments: {} } },
+    { type: 'tool/result', seq: 5, time: 1004, data: { turn: 1, step: 1, callId: 'c1', message: { source: { callId: 'c1' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } },
+  ]
+  const baseLog = { kind: 'ds-bot/session-log', version: 1, sessionId: SESSION, segment: 0, closed: false, writing: null }
+  const midParts = buildSessionRowParts({ ...baseLog, events: midTurnEvents }, { roster, sessionId: SESSION, classic: false })
+  const midSummaryIdx = midParts.committed.findIndex(r => r.kind === 'assistant' && r.toolSummary)
+  const firstToolIdx = midParts.committed.findIndex(r => r.kind === 'tool')
+  assert.ok(midSummaryIdx >= 0 && midSummaryIdx < firstToolIdx, 'synthetic summary mounts before the first tool row')
+  assert.equal(midParts.committed[midSummaryIdx].syntheticSummary, true)
+  assert.equal(midParts.committed[midSummaryIdx].toolSummary.total, 1)
+  assert.equal(midParts.committed[midSummaryIdx].toolSummary.live, true)
+
+  // 2. Subsequent streaming step patches synthetic carrier in place (no duplicate).
+  let streamingLog = applyFrame(emptyLog(), {
+    type: 'snapshot',
+    header: { id: SESSION },
+    cursor: 5,
+    hasMore: false,
+    records: midTurnEvents.map(event => ({ event })),
+    assistantStream: { revision: 0, activeAttempt: { attemptId: 'a2', turn: 1, step: 2, startedAfterSeq: 5, nextIndex: 0, stream: [] } },
+  }).log
+  streamingLog = applyFrame(streamingLog, {
+    type: 'assistant-stream',
+    frame: { revision: 1, type: 'chunk', attemptId: 'a2', index: 0, time: 1005, chunk: { type: 'text-delta', index: 0, text: 'Almost done' } },
+  }).log
+  const streamParts = buildSessionRowParts(streamingLog, { roster, sessionId: SESSION, classic: false })
+  const streamSummaries = [...streamParts.committed, ...streamParts.live].filter(r => r.kind === 'assistant' && r.toolSummary)
+  assert.equal(streamSummaries.length, 1, 'streaming step patches synthetic carrier without duplicating')
+  assert.equal(streamSummaries[0].streaming, false)
+
+  // 3. Settled errored pure-tool turn retains failure count above turn-error row.
+  const erroredEvents = [
+    ...midTurnEvents,
+    { type: 'tool/call', seq: 6, time: 1005, data: { turn: 1, step: 2, callId: 'c2', name: 'bash', arguments: {} } },
+    { type: 'turn/end', seq: 7, time: 1006, data: { turn: 1, reason: { kind: 'error', error: { message: 'boom' } } } },
+  ]
+  const erroredParts = buildSessionRowParts({ ...baseLog, closed: true, events: erroredEvents }, { roster, sessionId: SESSION, classic: false })
+  const errSummaryIdx = erroredParts.committed.findIndex(r => r.kind === 'assistant' && r.toolSummary)
+  const errRowIdx = erroredParts.committed.findIndex(r => r.kind === 'turn-error')
+  assert.ok(errSummaryIdx >= 0 && errSummaryIdx < errRowIdx, 'errored pure-tool summary renders above turn-error')
+  assert.equal(erroredParts.committed[errSummaryIdx].toolSummary.total, 2)
+  assert.equal(erroredParts.committed[errSummaryIdx].toolSummary.failed, 1)
+  assert.equal(erroredParts.committed[errSummaryIdx].toolSummary.live, false)
+  assert.equal(toolSummaryTitle(erroredParts.committed[errSummaryIdx].toolSummary), '2 tools used · 1 failed')
+
+  // 4. Card-only turn (read_file + ask_user) mounts summary before ask_user card.
+  const cardEvents = [
+    ...midTurnEvents,
+    { type: 'tool/call', seq: 6, time: 1005, data: { turn: 1, step: 2, callId: 'c-ask', name: 'ask_user', arguments: { questions: [] } } },
+    { type: 'tool/result', seq: 7, time: 1006, data: { turn: 1, step: 2, callId: 'c-ask', message: { source: { callId: 'c-ask' }, isError: false, content: [{ type: 'text', text: '{}' }] } } },
+    { type: 'turn/end', seq: 8, time: 1007, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const cardParts = buildSessionRowParts({ ...baseLog, closed: true, events: cardEvents }, { roster, sessionId: SESSION, classic: false })
+  const cardSummaryIdx = cardParts.committed.findIndex(r => r.kind === 'assistant' && r.toolSummary)
+  const askIdx = cardParts.committed.findIndex(r => r.kind === 'tool' && r.toolName === 'ask_user')
+  assert.ok(cardSummaryIdx >= 0 && cardSummaryIdx < askIdx, 'card-only turn summary sits above ask_user card')
+  assert.equal(cardParts.committed[cardSummaryIdx].toolSummary.total, 1)
+  assert.equal(cardParts.committed[cardSummaryIdx].toolSummary.live, false)
+
+  // 5. Hidden exchange turn still never gets a synthetic summary.
+  const hiddenParts = buildSessionRowParts({ ...baseLog, closed: true, events: erroredEvents }, {
+    roster: { ...roster, exchangeTurns: { [SESSION]: [1] } },
+    sessionId: SESSION,
+    classic: false,
+  })
+  assert.equal(hiddenParts.committed.some(r => r.kind === 'assistant' && r.toolSummary), false)
+})
+
+test('Web and Desktop choose the same carrier step on signature-only reasoning and [PASS] steps, and keep reused short callIds', () => {
+  const sigStep = { turn: 1, step: 1, seq: 10, status: 'settled', time: 1000, blocks: [{ kind: 'reasoning', text: '<signature>opaque</signature>' }] }
+  const passStep = { turn: 1, step: 2, seq: 11, status: 'settled', time: 1001, blocks: [{ kind: 'text', text: '[PASS]' }] }
+  const replyStep = { turn: 1, step: 3, seq: 12, status: 'settled', time: 1002, blocks: [{ kind: 'text', text: 'Done.' }], finalNode: { seq: 12, messageId: 'm1' } }
+  const webCell = AssistantCell({
+    node: { key: 'n12', location: { kind: 'step', turn: { turn: 1, status: 'closed' } }, data: replyStep },
+    groupPart: 'response',
+    sessionId: SESSION,
+    useRoster: select => select({ ...roster, prefs: { thinking: true } }),
+    useUi: () => null,
+    useTurnSteps: () => [sigStep, passStep, replyStep],
+    useTurnTools: () => [
+      { root: { callId: 'call_1@1.1', name: 'read_file', phase: 'result', isError: false } },
+      { root: { callId: 'call_1', name: 'bash', phase: 'result', isError: false } },
+    ],
+    useTurnContext: () => [],
+    actions: { noteLive() {} },
+  })
+  assert.equal(rowOf(webCell).length, 1)
+  assert.equal(rowOf(webCell)[0].props.summary.total, 2)
+
+  const events = [
+    { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, time: 1001, data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] } },
+    { type: 'tool/call', seq: 3, time: 1002, data: { turn: 1, step: 1, callId: 'call_1', name: 'read_file', arguments: {} } },
+    { type: 'tool/result', seq: 4, time: 1003, data: { turn: 1, step: 1, callId: 'call_1', message: { source: { callId: 'call_1' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } },
+    { type: 'assistant/message', seq: 5, time: 1004, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'reasoning', text: '<signature>opaque</signature>' }] } } },
+    { type: 'tool/call', seq: 6, time: 1005, data: { turn: 1, step: 2, callId: 'call_1', name: 'bash', arguments: {} } },
+    { type: 'tool/result', seq: 7, time: 1006, data: { turn: 1, step: 2, callId: 'call_1', message: { source: { callId: 'call_1' }, isError: false, content: [{ type: 'text', text: 'ok' }] } } },
+    { type: 'assistant/message', seq: 8, time: 1007, data: { turn: 1, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '[PASS]' }] } } },
+    { type: 'assistant/message', seq: 9, time: 1008, data: { turn: 1, step: 3, final: true, message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } } },
+    { type: 'turn/end', seq: 10, time: 1009, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const { committed } = buildSessionRowParts({ kind: 'ds-bot/session-log', version: 1, sessionId: SESSION, segment: 0, closed: true, events, writing: null }, { roster, sessionId: SESSION, classic: false })
+  const summaryRows = committed.filter(r => r.kind === 'assistant' && r.toolSummary)
+  assert.equal(summaryRows.length, 1)
+  assert.equal(summaryRows[0].texts.join(''), 'Done.')
+  assert.equal(summaryRows[0].toolSummary.total, 2, 'reused short callId across settled steps must not drop earlier call')
+})
