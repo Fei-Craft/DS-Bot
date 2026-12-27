@@ -50,7 +50,7 @@
 
 | 维度 | 标签 |
 |---|---|
-| 类型 | `bug` · `enhancement` · `documentation` |
+| 类型 | `bug`（缺陷与 `fix:` PR）· `enhancement`（功能与 `feat:` PR）· `documentation`（`docs:`）· `perf` · `refactor` · `test` · `ci`（`ci:`/`build:`）· `chore` |
 | 优先级 | `P0` 崩溃、丢数据或无法使用 · `P1` 影响日常使用 · `P2` 一般缺陷或功能 · `P3` 建议或窄场景 |
 | 领域 | `area/host` 服务端（`index.js`、`src/host/`）· `area/client` 界面（`src/client/`）· `area/group` 群聊、@ 提及、Bot 之间的消息 · `area/memory` 记忆、对话分段、上下文 · `area/browser` Bot 浏览器、读网页、网页搜索 · `area/build` CI、发版、脚本、测试台 · `area/docs` |
 | 流程 | `maintainer` 等维护者 · `needs-info` 等报告人 · `upstream` 原因在 DSH 或其他插件 · `duplicate` · `auto-found` 自动测试发现 · `good first issue` · `do-not-close` 免自动关闭 |
@@ -58,11 +58,11 @@
 | PR 制作 Agent | `agent/antigravity` · `agent/claude-code` · `agent/codex` · `agent/devin` · `agent/dsbot` · `agent/other`（哪个 AI Agent 开的 PR） |
 | PR 审查状态 | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review`（互斥）· `reviewed-by/<agent>`（哪个 AI Agent 做的独立审查） |
 
-跨多个领域或不属于任何领域的 Issue，不打领域标签。
+跨三个及以上领域或不属于任何领域的 Issue / PR，不打领域标签。
 
 ### Pull Request
 
-1. 向 `dev` 提 Pull Request，按模板填写。用 `Fixes #<号>` 关联 Issue；修 bug 的 PR 一定要写明修的是哪个 bug。从 fork 提 Pull Request 时，请保持勾选 **Allow edits from maintainers**，方便维护者在合并前解决冲突或做小调整。
+1. 向 `dev` 提 Pull Request，按模板填写。用 `Fixes #<号>` 关联 Issue；修 bug 的 PR 一定要写明修的是哪个 bug。开 PR 时请打齐类型标签（`fix:` 用 `bug`、`feat:` 用 `enhancement`，以及 `documentation`、`perf`、`refactor`、`test`、`ci`、`chore`）、聚焦的 `area/*` 标签（1–2 个）、对应的 `agent/*` 标签（由 AI Agent 开 PR 时）及目标 Milestone；`.github/workflows/pr-triage-labels.yml` 也会按标题/分支前缀、改动文件与 `Agent:` 行自动补齐缺失标签，且不覆盖人工已打标签。从 fork 提 Pull Request 时，请保持勾选 **Allow edits from maintainers**，方便维护者在合并前解决冲突或做小调整。
 2. 凡涉及用户可见的界面改动，须保持改动尽量小且聚焦，在描述中写明影响的区域、组件与交互变化，并附真实的 **改前 / 改后（Before / After）** 对比截图（覆盖明暗双主题）。如果改动涉及较大布局重构、新增顶层入口或调整既定视觉方向，动工前先在 Issue 或 Discussions 与维护者达成一致。
 3. 在模板的 **Changelog** 一栏写一句用户能看到的变化，没有就写「无」。不要改 `CHANGELOG.md`：维护者发版时根据这些句子统一写。
 4. CI 通过且独立审查通过（带有 `review/approved` 标签）后，用 **Create a merge commit** 合并到 `dev`，然后删除分支。

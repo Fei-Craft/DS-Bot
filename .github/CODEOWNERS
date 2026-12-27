@@ -9,6 +9,7 @@
 /scripts/check-desktop-selectors.mjs @Fei2411
 /scripts/check-docs.mjs @Fei2411
 /scripts/check-pr-hygiene.mjs @Fei2411
+/scripts/pr-triage-labels.mjs @Fei2411
 /ds-bot/scripts/ @Fei2411
 
 /ds-bot/test/composer-slot-allowlist.json @Fei2411

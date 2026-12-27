@@ -1232,6 +1232,7 @@ describe('CI workflow separation and path classification', () => {
       'scripts/check-docs.mjs',
       'scripts/check-pr-hygiene.mjs',
       'scripts/check-release-milestone.mjs',
+      'scripts/pr-triage-labels.mjs',
       'scripts/release-auto-fixes.mjs',
       'scripts/issue-housekeeping.mjs',
       'scripts/run-node-tests.mjs',
@@ -2451,10 +2452,15 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
         event_name: 'issue_comment',
         event: { issue: { number: 42, state: 'open', pull_request: {} }, comment: { body: 'Pushed a fix, thanks!', user: { type: 'User' }, author_association: 'OWNER' } },
       }],
-      ['title-only pull_request_target edited', {
+      ['empty pull_request_target edited changes', {
         run_id: '112',
         event_name: 'pull_request_target',
-        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { title: { from: 'old' } } },
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: {} },
+      }],
+      ['closed PR title edit', {
+        run_id: '112b',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'closed' }, changes: { title: { from: 'old' } } },
       }],
       ['closed PR base retarget', {
         run_id: '113',
@@ -2513,6 +2519,11 @@ describe('PR triage labels and PR merge guard event-storm filtering', () => {
         run_id: '207',
         event_name: 'pull_request_target',
         event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { body: { from: 'old' } } },
+      }, 'pr-triage-labels-42'],
+      ['open PR title edit', {
+        run_id: '207b',
+        event_name: 'pull_request_target',
+        event: { action: 'edited', pull_request: { number: 42, state: 'open' }, changes: { title: { from: 'old' } } },
       }, 'pr-triage-labels-42'],
       ['open PR base retarget uses dedicated retarget lane', {
         run_id: '208',

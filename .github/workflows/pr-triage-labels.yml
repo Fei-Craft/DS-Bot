@@ -11,10 +11,10 @@ on:
 permissions:
   contents: read
 
-# Base-retarget events use a dedicated concurrency lane so comments, body edits, or
+# Base-retarget events use a dedicated concurrency lane so comments, body/title edits, or
 # synchronize pushes can never evict a pending base-retarget invalidation run.
 # Skipped noop events (bot comments/reviews, untrusted authors, empty inline-review
-# wrappers, non-verdict comments, closed PRs, title-only edits) land in a unique
+# wrappers, non-verdict comments, closed PRs, empty edits) land in a unique
 # per-run noop lane so they never queue behind or evict a pending real sync run.
 concurrency:
   group: >-
@@ -22,7 +22,7 @@ concurrency:
       (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && github.event.action == 'edited' && github.event.changes.base != null)
         && format('pr-triage-retarget-{0}', github.event.pull_request.number)
       || (
-        (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null))
+        (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null || github.event.changes.title != null))
         || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot' && (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR') && github.event.comment.body != '' && contains(github.event.comment.body, 'review') && (contains(github.event.comment.body, ':') || contains(github.event.comment.body, '：')))
         || (github.event_name == 'pull_request_review' && github.event.pull_request.state == 'open' && github.event.review.user.type != 'Bot' && (github.event.review.author_association == 'OWNER' || github.event.review.author_association == 'MEMBER' || github.event.review.author_association == 'COLLABORATOR') && github.event.review.body != '' && contains(github.event.review.body, 'review') && (contains(github.event.review.body, ':') || contains(github.event.review.body, '：')))
       )
@@ -33,19 +33,19 @@ concurrency:
 
 jobs:
   sync-labels:
-    name: Sync agent and review labels
+    name: Sync PR triage, agent, and review labels
     runs-on: ubuntu-latest
     permissions:
       contents: read
       issues: write
       pull-requests: write
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null)) ||
+      (github.event_name == 'pull_request_target' && github.event.pull_request.state == 'open' && (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null || github.event.changes.title != null)) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot' && (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' || github.event.comment.author_association == 'COLLABORATOR') && github.event.comment.body != '' && contains(github.event.comment.body, 'review') && (contains(github.event.comment.body, ':') || contains(github.event.comment.body, '：'))) ||
       (github.event_name == 'pull_request_review' && github.event.pull_request.state == 'open' && github.event.review.user.type != 'Bot' && (github.event.review.author_association == 'OWNER' || github.event.review.author_association == 'MEMBER' || github.event.review.author_association == 'COLLABORATOR') && github.event.review.body != '' && contains(github.event.review.body, 'review') && (contains(github.event.review.body, ':') || contains(github.event.review.body, '：')))
     steps:
-      - name: Checkout pure-sync verifier from trusted base
-        if: github.event_name == 'pull_request_target' && github.event.action == 'synchronize'
+      - name: Checkout trusted triage helpers from base
+        if: github.event_name == 'pull_request_target'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -53,6 +53,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/check-pure-base-sync.mjs
+            scripts/pr-triage-labels.mjs
           sparse-checkout-cone-mode: false
       - name: Sync labels from PR metadata and review comments
         uses: actions/github-script@v7
@@ -136,7 +137,7 @@ jobs:
             function mapAgentSlug(raw) {
               const cleaned = unwrapInline(raw);
               if (!cleaned) return null;
-              const primary = unwrapInline(cleaned.split(/[（(@]/)[0]);
+              const primary = unwrapInline(cleaned.split(/[（(@·|]/)[0]);
               if (!primary) return null;
               if (/^<[^>]+>/.test(primary) || /^<[^>]+>/.test(cleaned)) return null;
               if (/^(?:none|n\/a|human|manual|无)$/i.test(primary)) return null;
@@ -146,7 +147,7 @@ jobs:
 
             function parseAgentLine(text) {
               const prose = stripNonProse(text);
-              const re = /^[ ]{0,3}(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim;
+              const re = /^[ ]{0,3}(?:[-*][ \t]+)?(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim;
               for (const m of prose.matchAll(re)) {
                 const slug = mapAgentSlug(m[1]);
                 if (slug) return slug;
@@ -260,6 +261,7 @@ jobs:
                     issue_number: issueNumber,
                     labels: addList,
                   });
+                  for (const name of addList) current.add(name);
                 } catch (err) {
                   if (err?.status === 403) {
                     core.warning(`PR #${issueNumber}: insufficient permissions to add labels ${addList.join(', ')}; skipping.`);
@@ -281,6 +283,16 @@ jobs:
               const current = await getCurrentLabels(owner, repo, issueNumber);
 
               if (action === 'opened' || action === 'edited') {
+                const fs = require('node:fs');
+                const path = require('node:path');
+                const { pathToFileURL } = require('node:url');
+                const helperPath = path.resolve('scripts/pr-triage-labels.mjs');
+                const helper = fs.existsSync(helperPath)
+                  ? await import(pathToFileURL(helperPath).href)
+                  : null;
+                const parseAgent = helper?.parseAgentLine || parseAgentLine;
+                const isTrustedAuthor = TRUSTED_ASSOCIATIONS.has(pr.author_association);
+
                 if (action === 'edited' && context.payload.changes?.base) {
                   const staleOnRetarget =
                     current.has('review/approved') || current.has('review/changes-requested');
@@ -294,25 +306,73 @@ jobs:
                     core.info(`PR #${issueNumber}: marked review/re-review after base branch retarget.`);
                   }
                 }
-                if (action === 'edited' && !context.payload.changes?.body) {
-                  core.info(`PR #${issueNumber}: body unchanged; skipping agent/* sync.`);
-                  return;
+
+                const pendingRemove = [];
+                const pendingAdd = [];
+                const syncNotes = [];
+
+                if (action === 'opened' || context.payload.changes?.body) {
+                  const slug = parseAgent(pr.body);
+                  if (!slug) {
+                    core.info(`PR #${issueNumber}: no Agent line found; leaving agent/* labels untouched.`);
+                  } else {
+                    const targetLabel = `agent/${slug}`;
+                    const hasExistingAgent = AGENT_LABELS.some((l) => current.has(l));
+                    if (hasExistingAgent && !isTrustedAuthor) {
+                      core.info(`PR #${issueNumber}: preserving existing agent/* label for non-collaborator edit.`);
+                    } else {
+                      pendingRemove.push(...AGENT_LABELS.filter((l) => l !== targetLabel));
+                      pendingAdd.push(targetLabel);
+                      syncNotes.push(targetLabel);
+                    }
+                  }
                 }
-                const slug = parseAgentLine(pr.body);
-                if (!slug) {
-                  core.info(`PR #${issueNumber}: no Agent line found; leaving agent/* labels untouched.`);
-                  return;
+
+                if (helper && (action === 'opened' || context.payload.changes?.title)) {
+                  const typeDiff = helper.planPrTypeLabelDiff({
+                    currentLabels: [...current],
+                    title: pr.title || '',
+                    prevTitle: context.payload.changes?.title?.from ?? null,
+                    headRef: pr.head?.ref || '',
+                    action,
+                    isTrustedAuthor,
+                  });
+                  if (typeDiff.toRemove.length > 0 || typeDiff.toAdd.length > 0) {
+                    pendingRemove.push(...typeDiff.toRemove);
+                    pendingAdd.push(...typeDiff.toAdd);
+                    syncNotes.push(...typeDiff.toAdd);
+                  }
                 }
-                const targetLabel = `agent/${slug}`;
-                const hasExistingAgent = AGENT_LABELS.some((l) => current.has(l));
-                const isTrustedAuthor = TRUSTED_ASSOCIATIONS.has(pr.author_association);
-                if (hasExistingAgent && !isTrustedAuthor) {
-                  core.info(`PR #${issueNumber}: preserving existing agent/* label for non-collaborator edit.`);
-                  return;
+
+                if (helper && action === 'opened') {
+                  const hasExistingArea = helper.PR_AREA_LABELS.some((l) => current.has(l));
+                  if (!hasExistingArea) {
+                    try {
+                      const prFiles = await github.paginate(github.rest.pulls.listFiles, {
+                        owner,
+                        repo,
+                        pull_number: issueNumber,
+                        per_page: 100,
+                      });
+                      const areaDiff = helper.planPrAreaLabelDiff({
+                        currentLabels: [...current],
+                        changedFiles: prFiles,
+                        action,
+                      });
+                      if (areaDiff.toAdd.length > 0) {
+                        pendingAdd.push(...areaDiff.toAdd);
+                        syncNotes.push(...areaDiff.toAdd);
+                      }
+                    } catch (err) {
+                      core.warning(`PR #${issueNumber}: failed to inspect changed files for area/* labels (${err?.message || err}); skipping area sync.`);
+                    }
+                  }
                 }
-                const toRemove = AGENT_LABELS.filter((l) => l !== targetLabel);
-                await applyLabelDiff(owner, repo, issueNumber, current, toRemove, [targetLabel]);
-                core.info(`PR #${issueNumber}: synced ${targetLabel}.`);
+
+                if (pendingRemove.length > 0 || pendingAdd.length > 0) {
+                  await applyLabelDiff(owner, repo, issueNumber, current, pendingRemove, pendingAdd);
+                  core.info(`PR #${issueNumber}: synced ${[...new Set(syncNotes)].join(', ')}.`);
+                }
                 return;
               }
 

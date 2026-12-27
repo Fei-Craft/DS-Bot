@@ -21,7 +21,7 @@ node .agents/skills/issue-triage/scripts/snapshot.mjs --verify
 
 - **类型**（`bug` · `enhancement` · `documentation`）：行为与 [docs/vision.zh.md](../../../docs/vision.zh.md) 或 [docs/plans/](../../../docs/plans/) 不一致才是 `bug`，否则 `enhancement`。
 - **优先级**（`P0`–`P3`，每条唯一）：默认保留已有 P 标签（改判须在评论写理由）；`gh issue edit` 改优先级须同时 `--add-label` 与 `--remove-label`（严格区分大小写）。
-- **领域**（`area/*`）：仅单一明确领域挂标；PR 不打类型与领域。
+- **领域**（`area/*`）：Issue 仅单一明确领域挂标；PR 聚焦 1–2 个领域挂标，并与类型标签、`agent/*` 一并保持齐全（`pr-triage-labels.yml` 会自动兜底补齐）。
 - **动作原则**：证据不够就留着做。
   - `dev` 已修未发版：不关，评论写明 PR 号（`Fixes #N` 仅在合入默认分支 `main` 时自动关闭）。
   - `main` 已发版 / 有守卫测试：`--reason "completed"` 关并附 PR/提交/测试证据。

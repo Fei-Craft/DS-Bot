@@ -1,0 +1,351 @@
+// Pure PR metadata/comment parser and label diff planner for .github/workflows/pr-triage-labels.yml.
+
+export const AGENT_LABELS = Object.freeze([
+  'agent/antigravity',
+  'agent/claude-code',
+  'agent/codex',
+  'agent/devin',
+  'agent/dsbot',
+  'agent/other',
+])
+
+export const REVIEW_STATUS_LABELS = Object.freeze([
+  'review/approved',
+  'review/changes-requested',
+  'review/needs-decision',
+  'review/re-review',
+])
+
+export const REVIEWED_BY_LABELS = Object.freeze([
+  'reviewed-by/antigravity',
+  'reviewed-by/claude-code',
+  'reviewed-by/codex',
+  'reviewed-by/devin',
+  'reviewed-by/dsbot',
+  'reviewed-by/other',
+])
+
+export const PR_TYPE_LABELS = Object.freeze([
+  'bug',
+  'enhancement',
+  'documentation',
+  'perf',
+  'refactor',
+  'test',
+  'ci',
+  'chore',
+])
+
+export const PR_AREA_LABELS = Object.freeze([
+  'area/host',
+  'area/client',
+  'area/group',
+  'area/memory',
+  'area/browser',
+  'area/build',
+  'area/docs',
+])
+
+const TYPE_PREFIX_MAP = Object.freeze({
+  fix: 'bug',
+  bug: 'bug',
+  bugfix: 'bug',
+  hotfix: 'bug',
+  feat: 'enhancement',
+  feature: 'enhancement',
+  docs: 'documentation',
+  doc: 'documentation',
+  perf: 'perf',
+  refactor: 'refactor',
+  style: 'refactor',
+  test: 'test',
+  tests: 'test',
+  ci: 'ci',
+  build: 'ci',
+  chore: 'chore',
+})
+
+const GENERATED_OR_LOCK_RE =
+  /^(?:ds-bot\/(?:client\.js|link\.js|office\.js|assets\/deep-view-rich\.js|src\/shared\/release-notes-generated\.js)|(?:.*\/)?(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock))$/u
+const TEST_FILE_RE = /(?:^|\/)(?:test|tests|__tests__|fixtures)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/u
+
+const STATUS_BOUNDARY = '(?=$|[\\s*_`·–.,;:!/()（），。：；！、—-])'
+const STATUS_RULES = Object.freeze([
+  [new RegExp(`^(?:approved|approve|lgtm|可合)${STATUS_BOUNDARY}`, 'i'), 'review/approved'],
+  [new RegExp(`^(?:changes[- ]requested|request[- ]changes|needs[- ]changes|需改)${STATUS_BOUNDARY}`, 'i'), 'review/changes-requested'],
+  [new RegExp(`^(?:needs[- ]decision|需拍板|需你拍板|需用户拍板)${STATUS_BOUNDARY}`, 'i'), 'review/needs-decision'],
+  [new RegExp(`^(?:re[- ]?review|待复审)${STATUS_BOUNDARY}`, 'i'), 'review/re-review'],
+])
+const STANDALONE_REREVIEW_RE = /^(?:re[- ]?review|待复审)[.!。！]?$/i
+
+export function stripNonProse(text) {
+  const normalized = String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/<!--[\s\S]*?-->/g, '')
+  const out = []
+  let fenceChar = null
+  let fenceLen = 0
+  for (const line of normalized.split('\n')) {
+    if (!fenceChar) {
+      const open = line.match(/^[ ]{0,3}(`{3,}|~{3,})/)
+      if (open && !(open[1][0] === '`' && line.slice(open[0].length).includes('`'))) {
+        fenceChar = open[1][0]
+        fenceLen = open[1].length
+        continue
+      }
+      out.push(line)
+    } else {
+      const closeRe = new RegExp(`^[ ]{0,3}\\${fenceChar}{${fenceLen},}[ \\t]*$`)
+      if (closeRe.test(line)) {
+        fenceChar = null
+        fenceLen = 0
+      }
+    }
+  }
+  return out.join('\n')
+}
+
+export function unwrapInline(raw) {
+  let s = String(raw || '').trim()
+  for (let i = 0; i < 4; i += 1) {
+    const next = s
+      .replace(/^(?:\*\*|__|[*_`])/, '')
+      .replace(/(?:\*\*|__|[*_`])$/, '')
+      .trim()
+    if (next === s) break
+    s = next
+  }
+  return s
+}
+
+export function matchKnownAgent(text) {
+  if (/\bantigravity\b|\bagy\b/i.test(text)) return 'antigravity'
+  if (/\bclaude[\s_-]*code\b/i.test(text)) return 'claude-code'
+  if (/\bcodex\b/i.test(text)) return 'codex'
+  if (/\bdevin\b/i.test(text)) return 'devin'
+  if (/\bds[\s_-]*bot\b/i.test(text)) return 'dsbot'
+  return null
+}
+
+export function mapAgentSlug(raw) {
+  const cleaned = unwrapInline(raw)
+  if (!cleaned) return null
+  const primary = unwrapInline(cleaned.split(/[（(@·|]/)[0])
+  if (!primary) return null
+  if (/^<[^>]+>/.test(primary) || /^<[^>]+>/.test(cleaned)) return null
+  if (/^(?:none|n\/a|human|manual|无)$/i.test(primary)) return null
+  if (/^(?:none|n\/a|human|manual|无)$/i.test(cleaned)) return null
+  return matchKnownAgent(primary) || 'other'
+}
+
+export function parseAgentLine(text) {
+  const prose = stripNonProse(text)
+  const re = /^[ ]{0,3}(?:[-*][ \t]+)?(?:\*\*)?Agent(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim
+  for (const m of prose.matchAll(re)) {
+    const slug = mapAgentSlug(m[1])
+    if (slug) return slug
+  }
+  return null
+}
+
+export function extractReviewedSha(raw) {
+  const cleaned = unwrapInline(raw)
+  let last = null
+  for (const m of cleaned.matchAll(/@[ \t]*[`*_]*([0-9a-f]{7,40})[`*_]*(?=$|[\s.,;:)/）\]—–-])/gi)) {
+    last = m[1].toLowerCase()
+  }
+  return last
+}
+
+export function parseReviewComment(text) {
+  const prose = stripNonProse(text)
+  const statusRe = /^[ ]{0,3}(?:[-*][ \t]+)?(?:\*\*)?(?:Independent[ \t]+)?Review(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim
+  let status = null
+  let statusCandidate = null
+  for (const m of prose.matchAll(statusRe)) {
+    const candidate = unwrapInline(m[1])
+    if (!candidate || candidate.includes('|') || /[?？]/.test(candidate)) continue
+    for (const [pattern, label] of STATUS_RULES) {
+      if (pattern.test(candidate)) {
+        status = label
+        statusCandidate = candidate
+        break
+      }
+    }
+    if (status) break
+  }
+  if (!status) return null
+
+  const reviewerRe = /^[ ]{0,3}(?:[-*][ \t]+)?(?:\*\*)?Reviewer(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\n]+)$/gim
+  let hasReviewerLine = false
+  let reviewerSlug = null
+  let reviewedSha = null
+  for (const m of prose.matchAll(reviewerRe)) {
+    const cleaned = unwrapInline(m[1])
+    if (!cleaned || /^<[^>]+>/.test(cleaned)) continue
+    const primary = unwrapInline(cleaned.split(/[（(@]/)[0])
+    if (!primary || /^<[^>]+>/.test(primary)) continue
+    hasReviewerLine = true
+    reviewerSlug = mapAgentSlug(cleaned)
+    reviewedSha = extractReviewedSha(cleaned)
+    break
+  }
+
+  if (status === 'review/re-review') {
+    if (!hasReviewerLine && !STANDALONE_REREVIEW_RE.test(statusCandidate)) {
+      return null
+    }
+  } else if (!hasReviewerLine) {
+    return null
+  }
+
+  return {
+    status,
+    reviewedBy: reviewerSlug ? `reviewed-by/${reviewerSlug}` : null,
+    reviewedSha,
+  }
+}
+
+export function inferPrTypeLabel({ title = '', headRef = '' } = {}) {
+  const cleanTitle = String(title || '').trim()
+  if (/^(?:release|revert)(?:[\s:(]|$)/i.test(cleanTitle)) {
+    return null
+  }
+  const titleMatch = /^(?:\[[^\]]+\]\s*)?([a-z][a-z0-9-]*)(?:\([^)]*\))?!?\s*[:：]\s+\S/i.exec(cleanTitle)
+  if (titleMatch) {
+    const mapped = TYPE_PREFIX_MAP[titleMatch[1].toLowerCase()]
+    if (mapped) return mapped
+  }
+
+  const cleanRef = String(headRef || '').trim()
+  if (/^(?:chore\/)?release(?:[/-]|$)/i.test(cleanRef) || /^revert(?:[/-]|$)/i.test(cleanRef)) {
+    return null
+  }
+  const refMatch = /^([a-z][a-z0-9-]*)\//i.exec(cleanRef)
+  if (refMatch) {
+    return TYPE_PREFIX_MAP[refMatch[1].toLowerCase()] || null
+  }
+  return null
+}
+
+export function planPrTypeLabelDiff({
+  currentLabels = [],
+  title = '',
+  prevTitle = null,
+  headRef = '',
+  action = 'opened',
+  isTrustedAuthor = false,
+} = {}) {
+  const currentSet = new Set(currentLabels)
+  const existingTypes = PR_TYPE_LABELS.filter((label) => currentSet.has(label))
+  const nextLabel = inferPrTypeLabel({ title, headRef })
+
+  if (action === 'opened') {
+    if (existingTypes.length > 0 || !nextLabel) return { toAdd: [], toRemove: [] }
+    return { toAdd: [nextLabel], toRemove: [] }
+  }
+
+  if (action === 'edited') {
+    if (existingTypes.length === 0) {
+      return nextLabel ? { toAdd: [nextLabel], toRemove: [] } : { toAdd: [], toRemove: [] }
+    }
+    if (!isTrustedAuthor || existingTypes.length !== 1 || prevTitle == null || !nextLabel) {
+      return { toAdd: [], toRemove: [] }
+    }
+    const prevInferred = inferPrTypeLabel({ title: prevTitle, headRef })
+    // Only replace an existing type label on title edit when it matches what the previous
+    // title would have inferred, so manual maintainer overrides are never overwritten.
+    if (prevInferred === existingTypes[0] && nextLabel !== existingTypes[0]) {
+      return { toAdd: [nextLabel], toRemove: [existingTypes[0]] }
+    }
+  }
+
+  return { toAdd: [], toRemove: [] }
+}
+
+function normalizePath(entry) {
+  const raw = typeof entry === 'string' ? entry : entry?.filename || ''
+  return String(raw).replace(/\\/gu, '/').trim().replace(/^\.\//u, '')
+}
+
+function classifySourcePath(p) {
+  if (/^(?:ds-bot\/src\/host\/(?:browser\/|browser\.js$|browser-plugins\.js$)|ds-bot\/web-search\.js$|browser-plugins\/)/u.test(p)) {
+    return 'area/browser'
+  }
+  if (/^ds-bot\/src\/host\/(?:groups|group-search|mentions|room-message|room-reports)\.js$/u.test(p)) {
+    return 'area/group'
+  }
+  if (/^ds-bot\/src\/host\/(?:memory(?:-[^/]+)?|parts|chat-index|context-(?:messages|pack|runtime)|cold-cache-compactor|search-text)\.js$/u.test(p)) {
+    return 'area/memory'
+  }
+  if (/^(?:\.github\/|scripts\/|ds-bot\/scripts\/|ds-bot\/dev\/|docker\/|docker-compose.*\.ya?ml$|\.dockerignore$|\.oxlintrc|\.editorconfig$|start\.|app\/(?:scripts\/|electron-builder))/u.test(p)) {
+    return 'area/build'
+  }
+  if (/^(?:docs\/|(?:README|CONTRIBUTING)(?:\.[a-zA-Z_-]+)?\.md$|(?:AGENTS|SECURITY_MODEL|CHANGELOG)\.md$|(?:NOTICE|LICENSE)$|\.agents\/skills\/.*\.md$)/u.test(p)) {
+    return 'area/docs'
+  }
+  if (/^(?:ds-bot\/src\/(?:client|deep-view|office)\/|mobile\/|link\/|app\/)/u.test(p)) {
+    return 'area/client'
+  }
+  if (/^(?:ds-bot\/index\.js$|ds-bot\/src\/(?:host|shared)\/|cloud-auth\/|telemetry\/)/u.test(p)) {
+    return 'area/host'
+  }
+  return null
+}
+
+function classifyTestPath(p) {
+  if (/^(?:mobile|link|app)\//u.test(p)) return 'area/client'
+  if (/^(?:cloud-auth|telemetry)\//u.test(p)) return 'area/host'
+  if (/^ds-bot\/test\/(?:browser\/|[^/]*(?:browser|web-search))/u.test(p)) return 'area/browser'
+  if (/^ds-bot\/test\/[^/]*(?:group|mention|room-)/u.test(p)) return 'area/group'
+  if (/^ds-bot\/test\/[^/]*(?:memory|parts|chat-index|context-|compactor)/u.test(p)) return 'area/memory'
+  if (/^ds-bot\/test\/(?:ci-workflows|release-milestone|pr-triage-labels|build-|package|scan|pr-hygiene|repo-invariants|alpha-version)/u.test(p)) {
+    return 'area/build'
+  }
+  if (/^ds-bot\/test\/docs-hygiene/u.test(p)) return 'area/docs'
+  if (/^ds-bot\/test\/(?:ui-|composer-slot|style-debt|client-|deep-view|office-|i18n|avatar-motion|markdown|fold|theme)/u.test(p)) {
+    return 'area/client'
+  }
+  if (/^ds-bot\/test\//u.test(p)) return 'area/host'
+  return null
+}
+
+export function inferPrAreaLabels(changedFiles = []) {
+  const paths = [...new Set((changedFiles || []).map(normalizePath).filter(Boolean))]
+    .filter((p) => !GENERATED_OR_LOCK_RE.test(p))
+  if (paths.length === 0) return []
+
+  const nonTestPaths = paths.filter((p) => !TEST_FILE_RE.test(p))
+  const testPaths = paths.filter((p) => TEST_FILE_RE.test(p))
+
+  const areas = new Set()
+  for (const p of nonTestPaths) {
+    const area = classifySourcePath(p)
+    if (area) areas.add(area)
+  }
+  if (areas.size === 0) {
+    for (const p of testPaths) {
+      const area = classifyTestPath(p)
+      if (area) areas.add(area)
+    }
+  }
+
+  // Companion doc updates alongside focused code changes shouldn't dilute the PR's code area.
+  const codeAreas = [...areas].filter((a) => a !== 'area/docs')
+  const selected = codeAreas.length > 0 ? codeAreas : [...areas]
+  if (selected.length === 0 || selected.length > 2) return []
+  return selected.sort()
+}
+
+export function planPrAreaLabelDiff({
+  currentLabels = [],
+  changedFiles = [],
+  action = 'opened',
+} = {}) {
+  if (action !== 'opened') return { toAdd: [], toRemove: [] }
+  const currentSet = new Set(currentLabels)
+  if (PR_AREA_LABELS.some((label) => currentSet.has(label))) {
+    return { toAdd: [], toRemove: [] }
+  }
+  return { toAdd: inferPrAreaLabels(changedFiles), toRemove: [] }
+}

@@ -2045,6 +2045,7 @@ describe('PR merge guard baselines, enforcement files, workflow parity, and CODE
       'ds-bot/test/host-cycles.test.js',
       'app/test/ui-cycles.test.mjs',
       'scripts/check-desktop-selectors.mjs',
+      'scripts/pr-triage-labels.mjs',
       'mobile/src/ui/architecture-guard.test.ts',
       '.github/workflows/pr-triage-labels.yml',
       '.github/CODEOWNERS',

@@ -50,7 +50,7 @@ Anyone on the team can do any kind of work: triage, bug fixes, features, the int
 
 | Kind | Labels |
 |---|---|
-| Type | `bug` · `enhancement` · `documentation` |
+| Type | `bug` (bug reports & `fix:` PRs) · `enhancement` (features & `feat:` PRs) · `documentation` (`docs:`) · `perf` · `refactor` · `test` · `ci` (`ci:`/`build:`) · `chore` |
 | Priority | `P0` crash, data loss or cannot use · `P1` hurts daily use · `P2` ordinary bug or feature · `P3` suggestion or narrow case |
 | Area | `area/host` server side (`index.js`, `src/host/`) · `area/client` interface (`src/client/`) · `area/group` group chats, mentions, Bot-to-Bot messages · `area/memory` memory, conversation parts, context · `area/browser` Bot browser, page reading, web search · `area/build` CI, release, scripts, test bench · `area/docs` |
 | Flow | `maintainer` waits for the maintainer · `needs-info` waits for the reporter · `upstream` the cause is in DSH or another plugin · `duplicate` · `auto-found` found by automated testing · `good first issue` · `do-not-close` exempt from auto-close |
@@ -58,11 +58,11 @@ Anyone on the team can do any kind of work: triage, bug fixes, features, the int
 | PR Agent | `agent/antigravity` · `agent/claude-code` · `agent/codex` · `agent/devin` · `agent/dsbot` · `agent/other` (which AI agent opened the PR) |
 | PR Review | `review/approved` · `review/changes-requested` · `review/needs-decision` · `review/re-review` (mutually exclusive) · `reviewed-by/<agent>` (which AI agent reviewed the PR) |
 
-An issue that spans several areas, or none, gets no area label.
+An issue or PR that spans three or more areas, or none, gets no area label.
 
 ### Pull requests
 
-1. Open the pull request into `dev` and fill in the template. Link the issue with `Fixes #<number>`; a bug fix always names the bug it fixes. When opening a pull request from a fork, keep **Allow edits from maintainers** turned on so that the maintainer can resolve conflicts or make small adjustments before merging.
+1. Open the pull request into `dev` and fill in the template. Link the issue with `Fixes #<number>`; a bug fix always names the bug it fixes. Add a type label (`bug` for `fix:`, `enhancement` for `feat:`, `documentation`, `perf`, `refactor`, `test`, `ci`, or `chore`), up to two focused `area/*` labels, the matching `agent/*` label (when opened by an AI agent), and the target Milestone when decided; `.github/workflows/pr-triage-labels.yml` automatically fills missing type, `area/*`, and `agent/*` labels from the PR title/branch, changed files, and `Agent:` line without overwriting manual maintainer labels. When opening a pull request from a fork, keep **Allow edits from maintainers** turned on so that the maintainer can resolve conflicts or make small adjustments before merging.
 2. For any user-visible UI change, keep the diff minimal and focused, state the affected surface, components, and behavior in the description, and attach genuine **Before / After** comparison screenshots (covering light and dark themes). If a change needs a major layout rework, a new top-level entry point, or a shift in visual direction, align with the maintainer in an issue or Discussion before coding.
 3. Write one sentence about what users will notice in the **Changelog** field of the template, or "none". Do not edit `CHANGELOG.md`: the maintainer writes it from these sentences at release time.
 4. When CI passes and independent review is approved (`review/approved`), merge into `dev` with **Create a merge commit**, then delete the branch.

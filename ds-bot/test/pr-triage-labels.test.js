@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import {
+  inferPrAreaLabels,
+  inferPrTypeLabel,
+  parseAgentLine,
+  parseReviewComment,
+  planPrAreaLabelDiff,
+  planPrTypeLabelDiff,
+} from '../../scripts/pr-triage-labels.mjs'
+
+describe('parseAgentLine', () => {
+  it('recognizes standard, bold, full-width colon, and bulleted Agent lines', () => {
+    assert.equal(parseAgentLine('Agent: Antigravity (Gemini 4 Neon)'), 'antigravity')
+    assert.equal(parseAgentLine('- Agent: Antigravity\n- Model: Gemini 4 Neon'), 'antigravity')
+    assert.equal(parseAgentLine('* **Agent:** Claude Code (Claude Opus 5.6)'), 'claude-code')
+    assert.equal(parseAgentLine('Agent: Claude Code · Model: claude-sonnet-5-6'), 'claude-code')
+    assert.equal(parseAgentLine('Agent：DS Bot (DeepSeek Flash)'), 'dsbot')
+    assert.equal(parseAgentLine('Agent: Codex (GPT-6.1)'), 'codex')
+    assert.equal(parseAgentLine('Agent: Devin (SWE-2.1)'), 'devin')
+    assert.equal(parseAgentLine('Agent: CustomBot · Model: Claude Code'), 'other')
+  })
+
+  it('ignores template placeholders, human markers, HTML comments, and fenced code', () => {
+    assert.equal(parseAgentLine('<!-- Agent: Antigravity -->\nAgent: <Agent> (<Model>)'), null)
+    assert.equal(parseAgentLine('Agent: human'), null)
+    assert.equal(parseAgentLine('Agent: N/A'), null)
+    assert.equal(parseAgentLine('```md\nAgent: Antigravity\n```'), null)
+  })
+})
+
+describe('parseReviewComment', () => {
+  it('parses structured review verdicts and reviewed commit SHA', () => {
+    assert.deepEqual(
+      parseReviewComment('Review: approved\nReviewer: Auto-Review (Antigravity) @ 397c69d2'),
+      { status: 'review/approved', reviewedBy: 'reviewed-by/other', reviewedSha: '397c69d2' },
+    )
+    assert.deepEqual(
+      parseReviewComment('- **Independent Review:** changes-requested\n- **Reviewer:** Antigravity (Neon) @ deadbeef'),
+      { status: 'review/changes-requested', reviewedBy: 'reviewed-by/antigravity', reviewedSha: 'deadbeef' },
+    )
+    assert.deepEqual(
+      parseReviewComment('Review：待复审'),
+      { status: 'review/re-review', reviewedBy: null, reviewedSha: null },
+    )
+  })
+})
+
+describe('inferPrTypeLabel', () => {
+  it('maps Conventional Commit PR titles to canonical repo type labels', () => {
+    assert.equal(inferPrTypeLabel({ title: 'fix(events): keep watch running', headRef: 'chore/misc' }), 'bug')
+    assert.equal(inferPrTypeLabel({ title: 'fix!: drop stale lock', headRef: '' }), 'bug')
+    assert.equal(inferPrTypeLabel({ title: 'feat(mobile): add offline queue', headRef: '' }), 'enhancement')
+    assert.equal(inferPrTypeLabel({ title: 'docs(readme): clarify setup', headRef: '' }), 'documentation')
+    assert.equal(inferPrTypeLabel({ title: 'perf(host): bound noteCache LRU', headRef: '' }), 'perf')
+    assert.equal(inferPrTypeLabel({ title: 'refactor(settings): trim redundant hints', headRef: 'fix/settings-less-text' }), 'refactor')
+    assert.equal(inferPrTypeLabel({ title: 'style(ui): normalize spacing tokens', headRef: '' }), 'refactor')
+    assert.equal(inferPrTypeLabel({ title: 'test(learning): canonicalize Windows temp paths', headRef: 'fix/aux-learning' }), 'test')
+    assert.equal(inferPrTypeLabel({ title: 'ci(app): install Chromium for browser tests', headRef: '' }), 'ci')
+    assert.equal(inferPrTypeLabel({ title: 'build(docker): pin node base image', headRef: '' }), 'ci')
+    assert.equal(inferPrTypeLabel({ title: 'chore(deps): bump esbuild', headRef: '' }), 'chore')
+  })
+
+  it('falls back to branch prefix when the PR title is plain prose', () => {
+    assert.equal(inferPrTypeLabel({ title: 'Give Deep View cards their quiet look back', headRef: 'fix/deep-view-look' }), 'bug')
+    assert.equal(inferPrTypeLabel({ title: 'Bots carry work to a result', headRef: 'feat/bot-initiative' }), 'enhancement')
+    assert.equal(inferPrTypeLabel({ title: 'Keep docs in sync', headRef: 'docs/pr-labels' }), 'documentation')
+    assert.equal(inferPrTypeLabel({ title: 'Stabilize slow disk test', headRef: 'test/release-scheduler' }), 'test')
+    assert.equal(inferPrTypeLabel({ title: 'Trim CI event storms', headRef: 'ci/triage-filter' }), 'ci')
+    assert.equal(inferPrTypeLabel({ title: 'Speed up event ledger', headRef: 'perf/events-ledger' }), 'perf')
+  })
+
+  it('skips release and revert PRs instead of mislabeling them', () => {
+    assert.equal(inferPrTypeLabel({ title: 'release: v0.5.0', headRef: 'chore/release-0.5.0' }), null)
+    assert.equal(inferPrTypeLabel({ title: 'Revert "fix(events): keep watch running"', headRef: 'fix/revert-watch' }), null)
+    assert.equal(inferPrTypeLabel({ title: 'Prepare v0.5.0 release', headRef: 'chore/release-v0.5.0' }), null)
+  })
+})
+
+describe('planPrTypeLabelDiff', () => {
+  it('adds inferred type label on opened PRs without overwriting manual type labels', () => {
+    assert.deepEqual(
+      planPrTypeLabelDiff({
+        currentLabels: ['agent/claude-code', 'area/host'],
+        title: 'fix(events): keep watch running',
+        headRef: 'fix/initiative-followup',
+        action: 'opened',
+      }),
+      { toAdd: ['bug'], toRemove: [] },
+    )
+    assert.deepEqual(
+      planPrTypeLabelDiff({
+        currentLabels: ['enhancement', 'agent/claude-code'],
+        title: 'fix(events): keep watch running',
+        headRef: 'fix/initiative-followup',
+        action: 'opened',
+      }),
+      { toAdd: [], toRemove: [] },
+    )
+  })
+
+  it('adds missing type label on title edit and only replaces auto-matched labels for trusted authors', () => {
+    assert.deepEqual(
+      planPrTypeLabelDiff({
+        currentLabels: ['agent/claude-code'],
+        title: 'fix(host): guard shutdown',
+        prevTitle: 'Guard shutdown',
+        headRef: 'my-branch',
+        action: 'edited',
+        isTrustedAuthor: false,
+      }),
+      { toAdd: ['bug'], toRemove: [] },
+    )
+    // Trusted author changing title from fix: -> refactor: updates auto-matched bug -> refactor.
+    assert.deepEqual(
+      planPrTypeLabelDiff({
+        currentLabels: ['bug'],
+        title: 'refactor(settings): simplify copy',
+        prevTitle: 'fix(settings): simplify copy',
+        headRef: 'fix/settings-less-text',
+        action: 'edited',
+        isTrustedAuthor: true,
+      }),
+      { toAdd: ['refactor'], toRemove: ['bug'] },
+    )
+    // Manual override (enhancement on a fix: title) is preserved when title is edited.
+    assert.deepEqual(
+      planPrTypeLabelDiff({
+        currentLabels: ['enhancement'],
+        title: 'refactor(settings): simplify copy',
+        prevTitle: 'fix(settings): simplify copy',
+        headRef: 'fix/settings-less-text',
+        action: 'edited',
+        isTrustedAuthor: true,
+      }),
+      { toAdd: [], toRemove: [] },
+    )
+    // Non-collaborator cannot swap an existing type label via title edit.
+    assert.deepEqual(
+      planPrTypeLabelDiff({
+        currentLabels: ['bug'],
+        title: 'refactor(settings): simplify copy',
+        prevTitle: 'fix(settings): simplify copy',
+        headRef: 'fix/settings-less-text',
+        action: 'edited',
+        isTrustedAuthor: false,
+      }),
+      { toAdd: [], toRemove: [] },
+    )
+  })
+})
+
+describe('inferPrAreaLabels and planPrAreaLabelDiff', () => {
+  it('classifies focused code, specialized host domains, build, and pure-doc PRs', () => {
+    assert.deepEqual(
+      inferPrAreaLabels(['ds-bot/src/host/events/router.js', 'ds-bot/test/initiative.test.js']),
+      ['area/host'],
+    )
+    assert.deepEqual(
+      inferPrAreaLabels(['ds-bot/src/host/browser/page.js', 'ds-bot/web-search.js']),
+      ['area/browser'],
+    )
+    assert.deepEqual(
+      inferPrAreaLabels(['ds-bot/src/host/groups.js', 'ds-bot/src/host/mentions.js']),
+      ['area/group'],
+    )
+    assert.deepEqual(
+      inferPrAreaLabels(['ds-bot/src/host/memory-tidy.js', 'ds-bot/src/host/parts.js']),
+      ['area/memory'],
+    )
+    assert.deepEqual(
+      inferPrAreaLabels(['ds-bot/src/client/settings.js', 'ds-bot/client.js', 'app/ui/src/main.js']),
+      ['area/client'],
+    )
+    assert.deepEqual(
+      inferPrAreaLabels(['.github/workflows/pr-triage-labels.yml', 'scripts/pr-triage-labels.mjs', 'CONTRIBUTING.md', 'AGENTS.md']),
+      ['area/build'],
+    )
+    assert.deepEqual(
+      inferPrAreaLabels(['README.md', 'README.zh.md', 'docs/vision.md']),
+      ['area/docs'],
+    )
+  })
+
+  it('infers area for test-only PRs and omits area labels when spanning 3+ areas', () => {
+    assert.deepEqual(
+      inferPrAreaLabels(['ds-bot/test/auxiliary-model-tidy-learning.test.js']),
+      ['area/host'],
+    )
+    assert.deepEqual(
+      inferPrAreaLabels(['ds-bot/test/ci-workflows.test.js']),
+      ['area/build'],
+    )
+    assert.deepEqual(
+      inferPrAreaLabels(['ds-bot/test/ui-architecture-guard.test.js']),
+      ['area/client'],
+    )
+    assert.deepEqual(
+      inferPrAreaLabels([
+        'ds-bot/src/host/roster.js',
+        'ds-bot/src/client/chat.js',
+        'ds-bot/src/host/browser/bridge.js',
+      ]),
+      [],
+    )
+  })
+
+  it('only adds area labels on opened PRs when no area/* label is already set', () => {
+    assert.deepEqual(
+      planPrAreaLabelDiff({
+        currentLabels: ['agent/claude-code'],
+        changedFiles: [{ filename: 'ds-bot/src/host/events/router.js' }],
+        action: 'opened',
+      }),
+      { toAdd: ['area/host'], toRemove: [] },
+    )
+    assert.deepEqual(
+      planPrAreaLabelDiff({
+        currentLabels: ['area/group'],
+        changedFiles: [{ filename: 'ds-bot/src/host/events/router.js' }],
+        action: 'opened',
+      }),
+      { toAdd: [], toRemove: [] },
+    )
+    assert.deepEqual(
+      planPrAreaLabelDiff({
+        currentLabels: [],
+        changedFiles: [{ filename: 'ds-bot/src/host/events/router.js' }],
+        action: 'edited',
+      }),
+      { toAdd: [], toRemove: [] },
+    )
+  })
+})
