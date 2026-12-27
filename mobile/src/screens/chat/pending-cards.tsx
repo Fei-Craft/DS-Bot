@@ -36,6 +36,13 @@ export function QuestionBody({ question, sessionId, call, p }: { question: Quest
   const options = question.options ?? []
   const canDismiss = canCallEndpoint('dismiss-question', Platform.OS)
 
+  const errorMessage = (failure: unknown) => {
+    const message = typeof failure === 'object' && failure !== null && typeof (failure as { message?: unknown }).message === 'string'
+      ? (failure as { message: string }).message
+      : ''
+    return message !== '' ? message : t('This question is no longer open.')
+  }
+
   const send = async (selected: string[]) => {
     if (busyRef.current) return
     busyRef.current = true
@@ -45,8 +52,8 @@ export function QuestionBody({ question, sessionId, call, p }: { question: Quest
       await call('answer-question', { sessionId, questionId: question.id, answer: { selected, custom: custom.trim() } })
       clearDrafts(drafts, draftKey)
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
-    } catch {
-      setError(t('This question is no longer open.'))
+    } catch (failure) {
+      setError(errorMessage(failure))
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -62,7 +69,7 @@ export function QuestionBody({ question, sessionId, call, p }: { question: Quest
       clearDrafts(drafts, draftKey)
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
     } catch (failure) {
-      setError(failure instanceof Error && failure.message !== '' ? failure.message : t('This question is no longer open.'))
+      setError(errorMessage(failure))
     } finally {
       busyRef.current = false
       setBusy(false)

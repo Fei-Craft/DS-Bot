@@ -152,8 +152,7 @@ export function hasOwnAction(item: PendingItem, bot: Bot | undefined, team: Team
       if (!item.roomId || !canCallEndpoint('goal-control', Platform.OS)) return false
       const room = (team.rooms ?? []).find(entry => entry.id === item.roomId)
       const goalId = room?.goal?.id ?? item.ref
-      const status = room?.goal?.status
-      return Boolean(goalId && (status === 'active' || status === 'paused'))
+      return Boolean(goalId && room?.goal?.status === 'active')
     }
     case 'model':
       return Boolean(item.botId && hasOpenBotDetails)
@@ -188,7 +187,7 @@ function dismissedIdsOf(res: unknown): string[] | null {
 }
 
 function batchKeyOf(list: PendingItem[]): string {
-  return list.map(item => item.key).join('\0')
+  return list.map(item => item.key).sort().join('\0')
 }
 
 function CompactAction({ text, label, onPress, disabled = false, secondary, error, p }: {
@@ -245,7 +244,7 @@ function GoalBody({ row, goalId, goal, busy, readOnly, error, onControl, p }: {
   busy: boolean
   readOnly: boolean
   error: string | null
-  onControl: (action: 'pause' | 'resume' | 'stop') => void
+  onControl: (action: 'stop') => void
   p: Palette
 }) {
   const [armed, setArmed] = useState(false)
@@ -260,9 +259,7 @@ function GoalBody({ row, goalId, goal, busy, readOnly, error, onControl, p }: {
 
   const stage = typeof goal.current === 'number' ? goal.stages?.[goal.current] : undefined
   const title = goal.title || row.summary
-  const stageText = stage?.title
-    ? (goal.status === 'paused' ? t('Paused · {title}', { title: stage.title }) : t('Waiting for you · {title}', { title: stage.title }))
-    : (goal.status === 'paused' ? t('Paused') : row.summary)
+  const stageText = stage?.title ? t('Waiting for you · {title}', { title: stage.title }) : row.summary
   const locked = busy || readOnly
 
   return (
@@ -272,32 +269,6 @@ function GoalBody({ row, goalId, goal, busy, readOnly, error, onControl, p }: {
         <Text style={[typeScale.small, { color: p.ink2 }]}>{stageText}</Text>
       ) : null}
       <View style={styles.goalActions}>
-        {goal.status === 'active' ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={locked}
-            onPress={() => onControl('pause')}
-            style={({ pressed }) => [
-              styles.compactBtn,
-              { backgroundColor: p.hover, opacity: locked ? 0.35 : pressed ? 0.7 : 1 },
-            ]}
-          >
-            <Text style={[typeScale.small, { color: p.ink, fontWeight: '500' }]}>{t('Pause')}</Text>
-          </Pressable>
-        ) : null}
-        {goal.status === 'paused' ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={locked}
-            onPress={() => onControl('resume')}
-            style={({ pressed }) => [
-              styles.compactBtn,
-              { backgroundColor: p.accent, opacity: locked ? 0.35 : pressed ? 0.85 : 1 },
-            ]}
-          >
-            <Text style={[typeScale.small, { color: p.accentInk, fontWeight: '600' }]}>{t('Resume')}</Text>
-          </Pressable>
-        ) : null}
         <Pressable
           accessibilityRole="button"
           disabled={locked}
@@ -324,12 +295,15 @@ function GoalBody({ row, goalId, goal, busy, readOnly, error, onControl, p }: {
   )
 }
 
-function ItemBody({ row, bot, room, team, call, onOpen, onOpenConnector, onViewBrowser, onOpenBotDetails, onSettled, p }: {
+function ItemBody({ row, bot, room, team, call, dismissingAll = false, isBatchDismissing, onBlockedBusyChange, onOpen, onOpenConnector, onViewBrowser, onOpenBotDetails, onSettled, p }: {
   row: PendingItem
   bot: Bot | undefined
   room: Room | undefined
   team: TeamState | null
   call: Call
+  dismissingAll?: boolean
+  isBatchDismissing?: () => boolean
+  onBlockedBusyChange?: (key: string, active: boolean) => void
   onOpen: (target: ChatTarget) => void
   onOpenConnector?: (connectorId: string) => void
   onViewBrowser?: (bot: Bot) => void
@@ -340,14 +314,19 @@ function ItemBody({ row, bot, room, team, call, onOpen, onOpenConnector, onViewB
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const busyRef = useRef(false)
+  const isBlocked = row.kind === 'blocked'
+  useEffect(() => () => {
+    if (isBlocked) onBlockedBusyChange?.(row.key, false)
+  }, [isBlocked, row.key])
   const target = chatTargetOf(row)
   const openInChat = () => {
     if (target !== null) onOpen(target)
   }
   const runAction = (fn: () => Promise<unknown>, check?: (res: unknown) => string | null) => {
-    if (busyRef.current) return
+    if (busyRef.current || (isBlocked && isBatchDismissing?.())) return
     busyRef.current = true
     setBusy(true)
+    if (isBlocked) onBlockedBusyChange?.(row.key, true)
     setError(null)
     void Promise.resolve()
       .then(fn)
@@ -367,6 +346,7 @@ function ItemBody({ row, bot, room, team, call, onOpen, onOpenConnector, onViewB
       .finally(() => {
         busyRef.current = false
         setBusy(false)
+        if (isBlocked) onBlockedBusyChange?.(row.key, false)
       })
   }
   const fallback = target !== null
@@ -499,7 +479,7 @@ function ItemBody({ row, bot, room, team, call, onOpen, onOpenConnector, onViewB
       const canDismiss = canCallEndpoint('dismiss-blocked', Platform.OS)
       if (!row.botId || (!canRetry && !canDismiss)) return fallback
       const botId = row.botId
-      const locked = busy || Boolean(team.readOnly)
+      const locked = busy || dismissingAll || Boolean(team.readOnly)
       return (
         <CompactAction
           text={row.summary}
@@ -532,7 +512,7 @@ function ItemBody({ row, bot, room, team, call, onOpen, onOpenConnector, onViewB
       if (!row.roomId || !canCallEndpoint('goal-control', Platform.OS)) return fallback
       const goal = room?.goal
       const goalId = goal?.id ?? row.ref
-      if (!goal || !goalId || (goal.status !== 'active' && goal.status !== 'paused')) return fallback
+      if (!goal || !goalId || goal.status !== 'active') return fallback
       const roomId = row.roomId
       return (
         <GoalBody
@@ -601,8 +581,18 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
   const [tab, setTab] = useState<Tab>('wait')
   const [who, setWho] = useState<string>('all')
   const [dismissingAll, setDismissingAll] = useState(false)
+  const [anyBlockedBusy, setAnyBlockedBusy] = useState(false)
   const [dismissAllError, setDismissAllError] = useState<{ message: string; batchKey: string } | null>(null)
   const dismissingAllRef = useRef(false)
+  const blockedBusyKeysRef = useRef(new Set<string>())
+  const onBlockedBusyChange = (key: string, active: boolean) => {
+    const keys = blockedBusyKeysRef.current
+    const before = keys.size > 0
+    if (active) keys.add(key)
+    else keys.delete(key)
+    const after = keys.size > 0
+    if (before !== after) setAnyBlockedBusy(after)
+  }
   const seenVer = useSyncExternalStore(subscribeSeen, seenVersion)
   useEffect(() => { refresh?.() }, [refresh])
 
@@ -688,7 +678,6 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
     return room ? roomTitle(room) : ''
   }
   const onSettled = () => {
-    setDismissAllError(null)
     refresh?.()
   }
   const count = items.length
@@ -705,7 +694,7 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
     }
   }, [dismissAllError, fixDismissBatchKey])
   const dismissAllBlocked = (targets: PendingItem[]) => {
-    if (dismissingAllRef.current || Boolean(team?.readOnly) || !canDismissBlocked || targets.length === 0) return
+    if (dismissingAllRef.current || blockedBusyKeysRef.current.size > 0 || Boolean(team?.readOnly) || !canDismissBlocked || targets.length === 0) return
     const batchKey = batchKeyOf(targets)
     const expectedIds = [...new Set(targets.map(item => item.botId).filter((id): id is string => typeof id === 'string' && id !== ''))]
     dismissingAllRef.current = true
@@ -837,12 +826,12 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
                   {showDismissAll ? (
                     <Pressable
                       accessibilityRole="button"
-                      disabled={dismissingAll || Boolean(team?.readOnly)}
+                      disabled={dismissingAll || anyBlockedBusy || Boolean(team?.readOnly)}
                       hitSlop={6}
                       onPress={() => dismissAllBlocked(dismissible)}
                       style={({ pressed }) => [
                         styles.sectionAction,
-                        { opacity: dismissingAll || Boolean(team?.readOnly) ? 0.35 : pressed ? 0.7 : 1 },
+                        { opacity: dismissingAll || anyBlockedBusy || Boolean(team?.readOnly) ? 0.35 : pressed ? 0.7 : 1 },
                         pressed && { backgroundColor: p.hover },
                       ]}
                     >
@@ -919,6 +908,9 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser, onOpenBotDeta
                       room={room}
                       team={team}
                       call={call}
+                      dismissingAll={dismissingAll}
+                      isBatchDismissing={() => dismissingAllRef.current}
+                      onBlockedBusyChange={onBlockedBusyChange}
                       onOpen={onOpen}
                       onOpenConnector={onOpenConnector}
                       onViewBrowser={onViewBrowser}

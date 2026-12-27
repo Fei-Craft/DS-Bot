@@ -117,11 +117,15 @@ function flatten(node: unknown): Node[] {
   return [el, ...flatten(children)]
 }
 
-function findButton(nodes: Node[], label: string): Node | undefined {
-  return nodes.find(node => (
+function findButtons(nodes: Node[], label: string): Node[] {
+  return nodes.filter(node => (
     (node.props?.accessibilityRole === 'button' && textOf(node).trim() === label)
     || (node.type === 'DeepViewButton' && node.props?.label === label)
   ))
+}
+
+function findButton(nodes: Node[], label: string): Node | undefined {
+  return findButtons(nodes, label)[0]
 }
 
 function findAlerts(nodes: Node[]): string[] {
@@ -559,6 +563,127 @@ test('batch Dismiss all surfaces skipped notice without success haptics and clea
   assert.deepEqual(findAlerts(afterModelOnly), [], 'dismissAllError clears when fix blocked batch changes')
 })
 
+test('skipped Dismiss all notice survives at-timestamp reorder and unrelated card onSettled', async (t) => {
+  const twoBlockedAndRoomPaused: TeamState = {
+    revision: 1,
+    bots: [
+      { id: 'b1', name: 'Chief', sessionId: 's1' },
+      { id: 'b2', name: 'Coder', sessionId: 's2' },
+    ],
+    rooms: [{ id: 'r1', name: 'Ops', members: ['b1'], admin: 'b1' }],
+    inbox: {
+      count: 3,
+      counts: { decide: 0, fix: 3, suggest: 0 },
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', ref: 'b1', at: 100, botId: 'b1', text: 'auth' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', ref: 'b2', at: 200, botId: 'b2', text: 'rate_limit' },
+        { id: 'room-paused:r1', kind: 'room-paused', group: 'fix', ref: 'r1', at: 300, roomId: 'r1', text: 'Paused room' },
+      ],
+    },
+  }
+  const app = mountNeedsYou({
+    team: twoBlockedAndRoomPaused,
+    platform: 'ios',
+    call: async (endpoint) => (endpoint === 'dismiss-blocked' ? { dismissed: [] } : {}),
+  })
+  t.after(app.cleanup)
+
+  findButton(app.render().tree, 'Dismiss all')!.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(
+    findAlerts(app.render().tree).some(msg => msg.includes('Some items updated. Review them and try again.')),
+    'skipped batch notice appears before reorder',
+  )
+
+  // Refresh returns updated `at` timestamps that flip the sort order of the same two blocked bots.
+  app.setTeam({
+    ...twoBlockedAndRoomPaused,
+    revision: 2,
+    inbox: {
+      count: 3,
+      counts: { decide: 0, fix: 3, suggest: 0 },
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', ref: 'b1', at: 350, botId: 'b1', text: 'auth' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', ref: 'b2', at: 250, botId: 'b2', text: 'rate_limit' },
+        { id: 'room-paused:r1', kind: 'room-paused', group: 'fix', ref: 'r1', at: 300, roomId: 'r1', text: 'Paused room' },
+      ],
+    },
+  })
+  const afterReorder = app.render().tree
+  assert.ok(
+    findAlerts(afterReorder).some(msg => msg.includes('Some items updated. Review them and try again.')),
+    'skipped batch notice persists when same batch reorders by at',
+  )
+
+  // Settling an unrelated card action (Continue on room-paused) must not clear the batch notice.
+  const continueBtn = findButton(afterReorder, 'Continue')
+  assert.ok(continueBtn)
+  continueBtn.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(
+    findAlerts(app.render().tree).some(msg => msg.includes('Some items updated. Review them and try again.')),
+    'unrelated card onSettled does not clear dismissAllError',
+  )
+})
+
+test('Dismiss all and single-card blocked actions mutually exclude overlapping requests', async (t) => {
+  const calls: { endpoint: string; payload: unknown }[] = []
+  let resolveCurrent!: (value: unknown) => void
+  const team: TeamState = {
+    revision: 1,
+    bots: [
+      { id: 'b1', name: 'Chief', sessionId: 's1' },
+      { id: 'b2', name: 'Coder', sessionId: 's2' },
+    ],
+    inbox: {
+      count: 2,
+      counts: { decide: 0, fix: 2, suggest: 0 },
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', ref: 'b1', at: 100, botId: 'b1', text: 'auth' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', ref: 'b2', at: 200, botId: 'b2', text: 'rate_limit' },
+      ],
+    },
+  }
+  const app = mountNeedsYou({
+    team,
+    platform: 'ios',
+    call: (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      return new Promise(resolve => { resolveCurrent = resolve })
+    },
+  })
+  t.after(app.cleanup)
+
+  // 1) Start Dismiss all -> single-card Dismiss/Retry are disabled and ignored while batch is in flight.
+  const initialTree = app.render().tree
+  const dismissAll = findButton(initialTree, 'Dismiss all')!
+  const singleDismiss = findButtons(initialTree, 'Dismiss')[0]!
+  dismissAll.props.onPress()
+  singleDismiss.props.onPress()
+  await Promise.resolve()
+  assert.equal(calls.length, 1, 'single-card Dismiss ignored while Dismiss all is in flight')
+  const duringBatch = app.render().tree
+  assert.equal(findButtons(duringBatch, 'Dismiss')[0]!.props.disabled, true, 'single-card Dismiss button disabled during Dismiss all')
+  assert.equal(findButtons(duringBatch, 'Retry')[0]!.props.disabled, true, 'single-card Retry button disabled during Dismiss all')
+
+  resolveCurrent({ dismissed: ['b1', 'b2'] })
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  // 2) Start single-card Dismiss -> Dismiss all is disabled and ignored while single card is in flight.
+  const afterBatchTree = app.render().tree
+  const singleDismiss2 = findButtons(afterBatchTree, 'Dismiss')[0]!
+  const dismissAll2 = findButton(afterBatchTree, 'Dismiss all')!
+  singleDismiss2.props.onPress()
+  dismissAll2.props.onPress()
+  await Promise.resolve()
+  assert.equal(calls.length, 2, 'Dismiss all ignored while single-card Dismiss is in flight')
+  const duringSingle = app.render().tree
+  assert.equal(findButton(duringSingle, 'Dismiss all')!.props.disabled, true, 'Dismiss all button disabled during single-card Dismiss')
+
+  resolveCurrent({ dismissed: ['b1'] })
+  await new Promise(resolve => setTimeout(resolve, 10))
+})
+
 test('browser handoff card wires onViewBrowser to HandoffBody onView', (t) => {
   const viewed: Bot[] = []
   const bot: Bot = { id: 'b1', name: 'Chief', sessionId: 's1' }
@@ -582,7 +707,7 @@ test('browser handoff card wires onViewBrowser to HandoffBody onView', (t) => {
   assert.deepEqual(viewed, [bot])
 })
 
-test('goal card renders pause, resume, and two-tap stop on native and falls back to Open in chat on web', async (t) => {
+test('goal card renders two-tap stop for active waiting goals on native and falls back to Open in chat on web', async (t) => {
   const calls: { endpoint: string; payload: unknown }[] = []
   const activeTeam: TeamState = {
     revision: 1,
@@ -612,28 +737,23 @@ test('goal card renders pause, resume, and two-tap stop on native and falls back
   assert.equal(nativeApp.hasOwnAction(goalItem, activeTeam.bots[0], activeTeam), true)
 
   const activeTree = nativeApp.render().tree
-  const pauseBtn = findButton(activeTree, 'Pause')
   const stopBtn = findButton(activeTree, 'Stop')
-  assert.ok(pauseBtn, 'active goal renders Pause')
   assert.ok(stopBtn, 'active goal renders Stop')
+  assert.equal(findButton(activeTree, 'Pause'), undefined, 'active goal does not offer one-way Pause without mobile Resume')
   assert.equal(findButton(activeTree, 'Resume'), undefined)
-
-  pauseBtn.props.onPress()
-  await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(calls.length, 1)
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { endpoint: 'goal-control', payload: { roomId: 'r1', goalId: 'g1', action: 'pause' } })
 
   // First tap arms Stop without calling goal-control yet; second tap confirms stop.
   stopBtn.props.onPress()
-  assert.equal(calls.length, 1, 'first Stop tap only arms confirmation')
+  assert.equal(calls.length, 0, 'first Stop tap only arms confirmation')
   const armedTree = nativeApp.render().tree
   const confirmStop = findButton(armedTree, 'Stop the goal?')
   assert.ok(confirmStop, 'armed Stop changes label to Stop the goal?')
   confirmStop.props.onPress()
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { endpoint: 'goal-control', payload: { roomId: 'r1', goalId: 'g1', action: 'stop' } })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { endpoint: 'goal-control', payload: { roomId: 'r1', goalId: 'g1', action: 'stop' } })
 
-  // Paused goal renders Resume.
+  // Paused goal is not emitted by host inbox and falls back to Open in chat if present.
   const pausedTeam: TeamState = {
     ...activeTeam,
     rooms: [{
@@ -641,24 +761,13 @@ test('goal card renders pause, resume, and two-tap stop on native and falls back
       goal: { id: 'g1', title: 'Ship v2', status: 'paused', current: 0, stages: [{ title: 'QA pass' }] },
     }],
   }
-  const pausedApp = mountNeedsYou({
-    team: pausedTeam,
-    platform: 'android',
-    call: async (endpoint, payload) => { calls.push({ endpoint, payload }) },
-  })
-  t.after(pausedApp.cleanup)
-  const resumeBtn = findButton(pausedApp.render().tree, 'Resume')
-  assert.ok(resumeBtn, 'paused goal renders Resume')
-  resumeBtn.props.onPress()
-  await new Promise(resolve => setTimeout(resolve, 10))
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[2])), { endpoint: 'goal-control', payload: { roomId: 'r1', goalId: 'g1', action: 'resume' } })
+  assert.equal(nativeApp.hasOwnAction(goalItem, pausedTeam.bots[0], pausedTeam), false)
 
   // Web falls back cleanly to Open in chat without dead goal-control buttons.
   const webApp = mountNeedsYou({ team: activeTeam, platform: 'web' })
   t.after(webApp.cleanup)
   assert.equal(webApp.hasOwnAction(goalItem, activeTeam.bots[0], activeTeam), false)
   const webTree = webApp.render().tree
-  assert.equal(findButton(webTree, 'Pause'), undefined)
   assert.equal(findButton(webTree, 'Stop'), undefined)
   assert.ok(findButton(webTree, 'Open in chat'))
 })
@@ -729,6 +838,27 @@ test('QuestionBody Dismiss calls dismiss-question, clears drafts, guards busyRef
     call: async () => {},
   })
   assert.equal(findButton(hiddenTree, 'Dismiss'), undefined, 'Dismiss button hides when dismiss-question is not allowed')
+})
+
+test('QuestionBody.send surfaces failure.message before falling back to closed-question copy', async (t) => {
+  const cards = mountPendingCards({ platform: 'ios' })
+  t.after(cards.cleanup)
+  let nextError: unknown = new Error('Host offline')
+  const props = {
+    sessionId: 's1',
+    question: { id: 'q1', question: 'Proceed?', options: [{ label: 'Yes' }] },
+    call: async () => { throw nextError },
+  }
+
+  const firstTree = cards.renderQuestion(props)
+  findButton(firstTree, 'Yes')!.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(findAlerts(cards.renderQuestion(props)), ['Host offline'])
+
+  nextError = new Error('')
+  findButton(cards.renderQuestion(props), 'Yes')!.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(findAlerts(cards.renderQuestion(props)), ['This question is no longer open.'])
 })
 
 test('ApprovalBody remains limited to Reject and Allow once (no Always allow)', (t) => {
