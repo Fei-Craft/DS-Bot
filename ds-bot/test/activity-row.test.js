@@ -806,7 +806,7 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     tree = render(React.createElement(ActivityIndicator, makeProps()))
     assert.equal(textOf(findNode(tree, n => n.props?.className === 'bt-typing-label')), 'Preparing tools…')
 
-    const liveTurnStart = Date.now() - 12_000
+    const liveTurnStart = Date.now() - 12_500
     state = {
       running: true,
       live: { 'b1-part-2': { c1: { kind: 'tool', label: 'Running shell', at: liveTurnStart + 1000 } } },
