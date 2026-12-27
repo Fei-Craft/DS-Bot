@@ -2016,7 +2016,7 @@ test('#3821 Codex old completion cannot steal a new turn item or duplicate an ol
 
 test('#3821 Codex drains final stdout between exit and close', async t => {
   const rows = []
-  const { engine, send } = nativeCodex((_, rec) => rows.push(rec))
+  const { engine, send, thread } = nativeCodex((_, rec) => rows.push(rec))
   engine.engine.args = ['-e', 'process.stdin.once("data", buf => console.log(JSON.stringify({jsonrpc:"2.0",id:JSON.parse(buf).id,result:{}})))']
   t.after(() => engine.close())
   await engine.startPeer({ bin: process.execPath })
@@ -2024,6 +2024,10 @@ test('#3821 Codex drains final stdout between exit and close', async t => {
   const child = engine.child
   try {
     child.emit('exit', 0, null)
+    assert.equal(thread.dead, true)
+    assert.equal(thread.turnId, undefined)
+    assert.equal(engine.peer, undefined)
+    assert.equal(engine.canSteer(thread), false)
     child.stdout.emit('data', Buffer.from(JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { turnId: 'one', threadId: 'thr', item: { id: 'i1', type: 'commandExecution', exitCode: 0, aggregatedOutput: 'success' } } }) + '\n'))
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(rows[0]?.ok, true)

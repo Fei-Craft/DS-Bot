@@ -222,6 +222,7 @@ export class CodexEngine {
     child.stdout?.on?.('error', () => {})
     child.stderr?.on?.('error', () => {})
     let exitDrainTimer
+    let draining
     let settledExit = false
     const gone = (error) => {
       if (settledExit) return
@@ -230,10 +231,11 @@ export class CodexEngine {
       peer.close(error)
       destroyChildStreams(child)
       // A process close() let go of must not take the one that replaced it along.
-      if (this.child !== child) return
-      this.child = undefined
-      this.peer = undefined
-      for (const thread of this.threads.values()) {
+      if (this.child === child) {
+        this.child = undefined
+        this.peer = undefined
+      } else if (!draining) return
+      for (const thread of draining ?? this.threads.values()) {
         this.releaseCompaction(thread)
         this.clearActiveTools(thread, undefined, { reason: error?.message || `${this.engine.name} exited` })
         thread.turnId = undefined
@@ -255,12 +257,28 @@ export class CodexEngine {
     const onClosed = () => gone(new Error(`${this.engine.name} exited`))
     child.on('close', onClosed)
     child.on('exit', () => {
-      if (!settledExit) exitDrainTimer = setTimeout(onClosed, 250).unref()
+      if (settledExit) return
+      if (this.child !== child || ![...this.threads.values()].some(t => t.nativeToolItems.size)) return onClosed()
+      // Stop dispatch immediately. Only these old threads may receive the
+      // buffered results, even if a replacement process starts meanwhile.
+      draining = [...this.threads.values()]
+      this.child = undefined
+      this.peer = undefined
+      for (const thread of draining) {
+        thread.dead = true
+        thread.turnId = undefined
+      }
+      exitDrainTimer = setTimeout(onClosed, 250).unref()
     })
     // A CLI that cannot start at all (a broken install, a missing interpreter)
     // raises 'error', never 'exit'; unheard it takes the host down.
     child.on('error', error => gone(Object.assign(new Error(`${this.engine.name} could not start: ${error.message}`), { code: 'LOCAL_AGENT_EXIT' })))
     peer.notificationHandler = (method, params) => {
+      if (draining && !settledExit && method === 'item/completed') {
+        const old = draining.find(t => t.threadId === params?.threadId)
+        if (old?.nativeToolItems.has(toolItemId(params?.item))) this.onNotice(method, params, draining)
+        return
+      }
       if (this.peer !== peer) return
       this.onNotice(method, params)
     }
@@ -286,10 +304,10 @@ export class CodexEngine {
     }
   }
 
-  onNotice(method, params) {
+  onNotice(method, params, threads = this.threads.values()) {
     const thread = params?.threadId === undefined
       ? undefined
-      : [...this.threads.values()].find(entry => entry.threadId === params.threadId)
+      : [...threads].find(entry => entry.threadId === params.threadId)
     switch (method) {
       case 'turn/started':
         if (thread !== undefined) this.activateTurn(thread, params?.turn?.id)
