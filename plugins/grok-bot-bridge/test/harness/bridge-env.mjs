@@ -25,6 +25,7 @@ export function buildServerEnv({ harnessUrl, stateDir, extra = {} }) {
     "GROKBOT_BRIDGE_TEST_HARNESS_URL",
     "GROKBOT_BRIDGE_TEST_KEY",
     "GROKBOT_BRIDGE_STATE_DIR",
+    "GROKBOT_BRIDGE_OWNER_ID",
     "GROKBOT_REPLY_TOKEN",
   ]) {
     delete env[name];
@@ -92,6 +93,7 @@ export function runAnswerCli({ jobId, token, body, stateDir, failure = false, ti
     "GROKBOT_BRIDGE_TEST_MODE",
     "GROKBOT_BRIDGE_TEST_HARNESS_URL",
     "GROKBOT_BRIDGE_TEST_KEY",
+    "GROKBOT_BRIDGE_OWNER_ID",
     "GROKBOT_REPLY_TOKEN",
   ]) {
     delete env[name];

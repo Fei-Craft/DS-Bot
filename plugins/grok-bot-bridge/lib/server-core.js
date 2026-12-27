@@ -124,21 +124,30 @@ function sleepWithSignal(ms, signal) {
   })
 }
 
-// Hash the configured webhook identity so jobs and idempotency records stay
-// scoped to their owning Bot/credential even if two instances mistakenly point
-// at the same state directory. Raw credentials are never written to disk.
+// Hash the stable, operator-configured Bot ownership identity so jobs and
+// idempotency records stay isolated per Bot even if two instances mistakenly
+// point at the same state directory, without binding ownership to the rotatable
+// webhook bearer key (`webhookKey`). When GROKBOT_BRIDGE_OWNER_ID is set, that
+// stable Bot identity is used (surviving both bearer-key and URL rotations);
+// otherwise ownership falls back to the normalized webhook endpoint URL so
+// rotating webhookKey never strands existing jobs or breaks requestId replays.
 function ownerScopeOf(config) {
-  if (!config?.webhookUrl || !config?.webhookKey) return null
+  if (!config || config.testModeConflict === true || config.ownerIdInvalid === true) return null
+  const mode = config.testMode || config.testHarness ? 'test' : 'prod'
+  if (typeof config.ownerId === 'string' && config.ownerId !== '') {
+    return sha256hex(`${mode}\0owner\0${config.ownerId}`)
+  }
+  if (!config.webhookUrl) return null
   let endpoint
   if (config.testHarness) {
     // Ephemeral loopback ports can change across test-harness restarts; bind
-    // scope to scheme + hostname + path + query + fake key.
+    // scope to scheme + hostname + path + query (never the rotatable key).
     const url = config.webhookUrl instanceof URL ? config.webhookUrl : new URL(String(config.webhookUrl))
-    endpoint = `test\0${url.protocol}//${url.hostname}${url.pathname}${url.search}`
+    endpoint = `${url.protocol}//${url.hostname}${url.pathname}${url.search}`
   } else {
-    endpoint = `prod\0${String(config.webhookUrl)}`
+    endpoint = String(config.webhookUrl)
   }
-  return sha256hex(`${endpoint}\0${config.webhookKey}`)
+  return sha256hex(`${mode}\0url\0${endpoint}`)
 }
 
 function isOwnedByCaller(recordOwnerScope, callerOwnerScope) {
@@ -402,8 +411,13 @@ export function createBridge({ config, ledger, notify = () => {}, fetchImpl }) {
   }
 
   async function callTool(name, args, options = {}) {
-    if (['delegate', 'status', 'wait', 'result'].includes(name) && !config.stateDirConfigured) {
-      throw toolError('config_invalid', 'GROKBOT_BRIDGE_STATE_DIR must be set to a directory dedicated to this Bot')
+    if (['delegate', 'status', 'wait', 'result'].includes(name)) {
+      if (!config.stateDirConfigured) {
+        throw toolError('config_invalid', 'GROKBOT_BRIDGE_STATE_DIR must be set to a directory dedicated to this Bot')
+      }
+      if (config.ownerIdInvalid === true) {
+        throw toolError('config_invalid', `owner configuration rejected: ${config.problems.join('; ')}`)
+      }
     }
     switch (name) {
       case 'delegate': return delegate(args, options)

@@ -122,9 +122,12 @@ on-disk copy is always the full, untruncated body.
 Set `GROKBOT_BRIDGE_STATE_DIR` to a private directory dedicated to this Bot
 and its routine. Never share a state directory across Bots or webhook
 credentials: the directory is the ownership boundary for every job and
-answer (as defense-in-depth, each job and idempotency record also binds a
-SHA-256 scope hash of its webhook identity so mismatched callers receive
-`conflict` / `not_found`). The MCP tools require this setting. Relative paths are resolved from
+answer. As defense-in-depth, each job and idempotency record also binds a
+SHA-256 ownership scope derived from the stable operator-configured
+`GROKBOT_BRIDGE_OWNER_ID` (when set, surviving both webhook bearer-key and
+URL rotations) or, by default, the normalized webhook endpoint URL (excluding
+the rotatable bearer key so key rotation never strands existing jobs or breaks
+idempotent replays); mismatched callers receive `conflict` / `not_found`. The MCP tools require `GROKBOT_BRIDGE_STATE_DIR`. Relative paths are resolved from
 the MCP server's working directory; provide the same absolute path to the
 routine setup command. Use a filesystem that supports hard links for atomic
 publication. Layout:

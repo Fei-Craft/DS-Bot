@@ -1665,6 +1665,163 @@ test("ownerScope isolates jobs and requestIds across different webhook configs s
   }
 });
 
+test("ownerScope survives webhook bearer key rotation and supports stable GROKBOT_BRIDGE_OWNER_ID without exposing jobs to other Bots", async () => {
+  // 1. Default scope (no GROKBOT_BRIDGE_OWNER_ID): rotating webhookKey preserves access
+  // to saved answers and idempotent requestId replays while keeping other Bots isolated.
+  {
+    const stateDir = mkStateDir();
+    const ledger = createLedger({ stateDir });
+    await ledger.ensureDirs();
+    try {
+      const seenAuth = [];
+      let capturedToken = null;
+      const fetchImpl = async (_url, init) => {
+        seenAuth.push(init?.headers?.authorization ?? init?.headers?.Authorization);
+        const parsed = await new Response(init.body).json();
+        capturedToken = parsed.replyToken;
+        return new Response('{"success":true}', { status: 200 });
+      };
+      const keyV1 = "prod-key-v1-original-001";
+      const keyV2 = "prod-key-v2-rotated-999";
+      const cfgV1 = loadConfig({
+        DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/bot-a",
+        DSH_SECRET_GROKBOT_WEBHOOK_KEY: keyV1,
+        GROKBOT_BRIDGE_STATE_DIR: stateDir,
+      });
+      const bridgeV1 = createBridge({ config: cfgV1, ledger, fetchImpl });
+      const args1 = { requestId: "req-rotate-key-01", target: "research", prompt: "analyze before rotation" };
+      const created = await bridgeV1.callTool("delegate", args1);
+      assert.equal(created.status, "waiting");
+      assert.equal(seenAuth.length, 1);
+      assert.equal(seenAuth[0], `Bearer ${keyV1}`);
+
+      // Routine saves the answer via the answer CLI.
+      const ans = await runAnswerCli({ jobId: created.jobId, token: capturedToken, body: "answer survived key rotation", stateDir });
+      assert.equal(ans.code, 0, ans.stderr);
+
+      // Same Bot restarts with a rotated webhook key and the same stateDir.
+      const cfgV2 = loadConfig({
+        DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/bot-a",
+        DSH_SECRET_GROKBOT_WEBHOOK_KEY: keyV2,
+        GROKBOT_BRIDGE_STATE_DIR: stateDir,
+      });
+      const bridgeV2 = createBridge({ config: cfgV2, ledger, fetchImpl });
+
+      const st = await bridgeV2.callTool("status", { jobId: created.jobId });
+      assert.equal(st.status, "completed");
+      const waited = await bridgeV2.callTool("wait", { jobId: created.jobId, timeoutMs: 2000 });
+      assert.equal(waited.status, "completed");
+      const res = await bridgeV2.callTool("result", { jobId: created.jobId });
+      assert.equal(res.status, "completed");
+      assert.equal(res.content, "answer survived key rotation");
+
+      // Replaying the original requestId succeeds with zero new POSTs; different content still conflicts.
+      const replay = await bridgeV2.callTool("delegate", args1);
+      assert.equal(replay.jobId, created.jobId);
+      assert.equal(replay.deduplicated, true);
+      assert.equal(seenAuth.length, 1);
+      await assert.rejects(
+        bridgeV2.callTool("delegate", { ...args1, prompt: "mutated prompt" }),
+        { code: "conflict" },
+      );
+
+      // A new delegation uses the rotated bearer key.
+      const next = await bridgeV2.callTool("delegate", { requestId: "req-rotate-key-02", target: "research", prompt: "after rotation" });
+      assert.equal(next.status, "waiting");
+      assert.equal(seenAuth.length, 2);
+      assert.equal(seenAuth[1], `Bearer ${keyV2}`);
+
+      // A different Bot pointing at a different routine URL still cannot access Bot A's jobs or requestIds.
+      const cfgOther = loadConfig({
+        DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/bot-b",
+        DSH_SECRET_GROKBOT_WEBHOOK_KEY: keyV2,
+        GROKBOT_BRIDGE_STATE_DIR: stateDir,
+      });
+      const bridgeOther = createBridge({ config: cfgOther, ledger, fetchImpl });
+      await assert.rejects(bridgeOther.callTool("delegate", args1), { code: "conflict" });
+      for (const tool of ["status", "wait", "result"]) {
+        await assert.rejects(bridgeOther.callTool(tool, { jobId: created.jobId }), { code: "not_found" });
+      }
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }
+
+  // 2. Stable GROKBOT_BRIDGE_OWNER_ID survives rotating BOTH webhookKey AND webhookUrl,
+  // while isolating a different Bot even when sharing the same webhook URL and stateDir.
+  {
+    const stateDir = mkStateDir();
+    const ledger = createLedger({ stateDir });
+    await ledger.ensureDirs();
+    try {
+      let posts = 0;
+      let capturedToken = null;
+      const fetchImpl = async (_url, init) => {
+        posts += 1;
+        const parsed = await new Response(init.body).json();
+        capturedToken = parsed.replyToken;
+        return new Response('{"success":true}', { status: 200 });
+      };
+      const cfgAlpha1 = loadConfig({
+        DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/shared-gateway/v1",
+        DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-alpha-v1-001",
+        GROKBOT_BRIDGE_OWNER_ID: "bot-alpha",
+        GROKBOT_BRIDGE_STATE_DIR: stateDir,
+      });
+      const bridgeAlpha1 = createBridge({ config: cfgAlpha1, ledger, fetchImpl });
+      const args = { requestId: "req-owner-id-rot-01", target: "research", prompt: "owned by alpha" };
+      const created = await bridgeAlpha1.callTool("delegate", args);
+      assert.equal(posts, 1);
+
+      const ans = await runAnswerCli({ jobId: created.jobId, token: capturedToken, body: "alpha secret answer", stateDir });
+      assert.equal(ans.code, 0, ans.stderr);
+
+      // Alpha rotates BOTH its webhook URL and bearer key while keeping its stable ownerId.
+      const cfgAlpha2 = loadConfig({
+        DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/shared-gateway/v2",
+        DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-alpha-v2-999",
+        GROKBOT_BRIDGE_OWNER_ID: "bot-alpha",
+        GROKBOT_BRIDGE_STATE_DIR: stateDir,
+      });
+      const bridgeAlpha2 = createBridge({ config: cfgAlpha2, ledger, fetchImpl });
+      const res = await bridgeAlpha2.callTool("result", { jobId: created.jobId });
+      assert.equal(res.content, "alpha secret answer");
+      const replay = await bridgeAlpha2.callTool("delegate", args);
+      assert.equal(replay.jobId, created.jobId);
+      assert.equal(replay.deduplicated, true);
+      assert.equal(posts, 1);
+
+      // Bot Beta with a different ownerId (or no ownerId) on the exact same URL/key/stateDir stays isolated.
+      for (const extraEnv of [{ GROKBOT_BRIDGE_OWNER_ID: "bot-beta" }, {}]) {
+        const cfgOther = loadConfig({
+          DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/shared-gateway/v2",
+          DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-alpha-v2-999",
+          GROKBOT_BRIDGE_STATE_DIR: stateDir,
+          ...extraEnv,
+        });
+        const bridgeOther = createBridge({ config: cfgOther, ledger, fetchImpl });
+        await assert.rejects(bridgeOther.callTool("delegate", args), { code: "conflict" });
+        for (const tool of ["status", "wait", "result"]) {
+          await assert.rejects(bridgeOther.callTool(tool, { jobId: created.jobId }), { code: "not_found" });
+        }
+      }
+
+      // Invalid GROKBOT_BRIDGE_OWNER_ID fails closed on all tools.
+      const cfgBadOwner = loadConfig({
+        DSH_SECRET_GROKBOT_WEBHOOK_URL: "https://hooks.example.com/shared-gateway/v2",
+        DSH_SECRET_GROKBOT_WEBHOOK_KEY: "prod-key-alpha-v2-999",
+        GROKBOT_BRIDGE_OWNER_ID: "bad\nowner",
+        GROKBOT_BRIDGE_STATE_DIR: stateDir,
+      });
+      const bridgeBadOwner = createBridge({ config: cfgBadOwner, ledger, fetchImpl });
+      await assert.rejects(bridgeBadOwner.callTool("status", { jobId: created.jobId }), { code: "config_invalid" });
+      await assert.rejects(bridgeBadOwner.callTool("delegate", args), { code: "config_invalid" });
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }
+});
+
 test("mcp-stdio: handles >256 bytes leading whitespace without wedging and caps whitespace preamble at 64 KiB", async () => {
   const runCase = async (chunks) => {
     const input = new PassThrough();

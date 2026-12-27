@@ -12,12 +12,14 @@ export const TEST_MODE_ENV = 'GROKBOT_BRIDGE_TEST_MODE'
 export const TEST_HARNESS_URL_ENV = 'GROKBOT_BRIDGE_TEST_HARNESS_URL'
 export const TEST_KEY_ENV = 'GROKBOT_BRIDGE_TEST_KEY'
 export const STATE_DIR_ENV = 'GROKBOT_BRIDGE_STATE_DIR'
+export const OWNER_ID_ENV = 'GROKBOT_BRIDGE_OWNER_ID'
 
 export const DEFAULT_STATE_DIR = join(os.homedir(), '.grokbot-bridge-mcp')
 // Bound webhook URL and key lengths well below http.js's 16 KiB response read
 // cap so complete secrets can never straddle the preview buffer boundary.
 export const MAX_WEBHOOK_URL_LEN = 4096
 export const MAX_WEBHOOK_KEY_LEN = 4096
+const OWNER_ID_PATTERN = /^[\w .:/@-]{1,128}$/
 
 // ---------------------------------------------------------------------------
 // IP literal parsing (string form only, no resolution)
@@ -314,6 +316,18 @@ export function loadConfig(env = process.env) {
   const configuredStateDir = typeof env[STATE_DIR_ENV] === 'string' ? env[STATE_DIR_ENV].trim() : ''
   const stateDir = resolve(configuredStateDir || DEFAULT_STATE_DIR)
 
+  const rawOwnerId = typeof env[OWNER_ID_ENV] === 'string' ? env[OWNER_ID_ENV].trim() : ''
+  let ownerId = null
+  let ownerIdInvalid = false
+  if (rawOwnerId !== '') {
+    if (OWNER_ID_PATTERN.test(rawOwnerId)) {
+      ownerId = rawOwnerId
+    } else {
+      ownerIdInvalid = true
+      problems.push(`${OWNER_ID_ENV} must be 1–128 chars of letters, digits, space and _ . : / @ -`)
+    }
+  }
+
   const redactValues = [rawSecretKey, rawSecretUrl, rawTestKey, rawTestUrl].filter(v => v.length > 0)
 
   return {
@@ -325,6 +339,8 @@ export function loadConfig(env = process.env) {
     testModeConflict,
     stateDir,
     stateDirConfigured: configuredStateDir !== '',
+    ownerId,
+    ownerIdInvalid,
     problems,
     warnings,
     redactValues,
