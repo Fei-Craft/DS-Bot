@@ -288,7 +288,7 @@ before(async () => {
         return {
           format: 'module',
           shortCircuit: true,
-          source: `export const DEMO_HELLO = {}; export const demoLink = () => ({ team: null, call: async () => ({}) })`,
+          source: `export const DEMO_HELLO = {}; export const useDemoLink = () => ({ team: null, call: async () => ({}) })`,
         }
       }
       if (url.endsWith('.tsx')) {
