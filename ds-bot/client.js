@@ -3558,7 +3558,60 @@ var init_zh = __esm({
       "The interface could not be shown": "无法显示界面",
       "Preparing card…": "正在准备卡片…",
       "Loading card…": "正在加载卡片…",
-      "Search plugins": "搜索插件"
+      "Search plugins": "搜索插件",
+      "Local network (LAN)": "局域网直连（LAN）",
+      "Address mode": "地址模式",
+      "Automatic (private LAN IP)": "自动（局域网私网 IP）",
+      "Manual private IP": "手动私网 IP",
+      "Private IP address": "私网 IP 地址",
+      "Tailscale HTTPS (Serve)": "Tailscale HTTPS（Serve）",
+      "Public address override": "公网地址覆盖",
+      "Managed reverse tunnel": "托管反向隧道",
+      "Loopback (127.0.0.1)": "本机回环（127.0.0.1）",
+      "All interfaces (0.0.0.0)": "全部网卡（0.0.0.0）",
+      "Relay Server URL": "中继服务器地址",
+      "RFC1918 IPv4 or IPv6 ULA address; never 0.0.0.0 or ::": "RFC1918 IPv4 或 IPv6 ULA 地址；不可填 0.0.0.0 或 ::",
+      "0 chooses an automatic free loopback port for Tailscale Serve": "填 0 表示为 Tailscale Serve 自动分配空闲回环端口",
+      "LAN": "局域网",
+      "VPN": "VPN",
+      "Loopback": "本机回环",
+      "WAN": "公网",
+      "Local radio": "近场无线",
+      "Online": "在线",
+      "Connecting": "连接中",
+      "Offline": "离线",
+      "Vault locked": "密钥库已锁定",
+      "Plugin unavailable": "插件不可用",
+      "Reachable": "可连通",
+      "Secrets vault is locked": "密钥库已锁定",
+      "Saved — enter a new value to replace": "已保存 — 输入新值以替换",
+      "Enter value": "输入值",
+      "Saved in Secrets vault": "已保存在密钥库中",
+      "Unlock Secrets vault to edit": "请先解锁密钥库再编辑",
+      "Unlock Secrets vault": "请先解锁密钥库",
+      "Plugin disabled or uninstalled": "插件已停用或未安装",
+      "Unlock Secrets vault to start this channel": "请先解锁密钥库以启动此通道",
+      "The plugin providing this channel is disabled or uninstalled.": "提供此通道的插件已停用或未安装。",
+      "Move {name} up": "上移 {name}",
+      "Move up": "上移",
+      "Move {name} down": "下移 {name}",
+      "Move down": "下移",
+      "Open Secrets": "打开密钥",
+      "{primary} · +1 backup": "{primary} · +1 条备用",
+      "{primary} · +{count} backups": "{primary} · +{count} 条备用",
+      "Channels": "通道",
+      "No channels configured": "尚未配置通道",
+      "Add channel": "添加通道",
+      "Browse channel plugins…": "浏览通道插件…",
+      "Remove {name}?": "移除 {name}？",
+      "This removes the channel configuration and deletes its stored secrets from the Secrets vault.": "这将移除该通道配置，并从密钥库删除它保存的密钥。",
+      "Remove this connection channel from this computer?": "要从此电脑移除该连接通道吗？",
+      "Channel preset": "通道预设",
+      "Data preset": "数据预设",
+      "Trusted worker": "受信任进程",
+      "Declarative": "声明式",
+      "Sandboxed worker": "沙箱进程",
+      "Channel type": "通道类型"
     };
     HOST_ERRORS = [
       [/^No model is available yet\. Add one in Settings\.$/, "还没有可用的模型，请在设置里添加。"],
@@ -8400,7 +8453,60 @@ var init_ja = __esm({
       "The interface could not be shown": "インターフェースを表示できませんでした",
       "Preparing card…": "カードを準備中…",
       "Loading card…": "カードを読み込み中…",
-      "Search plugins": "プラグインを検索"
+      "Search plugins": "プラグインを検索",
+      "Local network (LAN)": "ローカルネットワーク (LAN)",
+      "Address mode": "アドレスモード",
+      "Automatic (private LAN IP)": "自動（プライベート LAN IP）",
+      "Manual private IP": "手動プライベート IP",
+      "Private IP address": "プライベート IP アドレス",
+      "Tailscale HTTPS (Serve)": "Tailscale HTTPS (Serve)",
+      "Public address override": "公開アドレスの上書き",
+      "Managed reverse tunnel": "マネージド逆方向トンネル",
+      "Loopback (127.0.0.1)": "ループバック (127.0.0.1)",
+      "All interfaces (0.0.0.0)": "すべてのインターフェース (0.0.0.0)",
+      "Relay Server URL": "リレーサーバー URL",
+      "RFC1918 IPv4 or IPv6 ULA address; never 0.0.0.0 or ::": "RFC1918 IPv4 または IPv6 ULA アドレス（0.0.0.0 と :: は不可）",
+      "0 chooses an automatic free loopback port for Tailscale Serve": "0 を指定すると Tailscale Serve 用の空きループバックポートを自動選択します",
+      "LAN": "LAN",
+      "VPN": "VPN",
+      "Loopback": "ループバック",
+      "WAN": "WAN",
+      "Local radio": "ローカル無線",
+      "Online": "オンライン",
+      "Connecting": "接続中",
+      "Offline": "オフライン",
+      "Vault locked": "保管庫ロック中",
+      "Plugin unavailable": "プラグイン利用不可",
+      "Reachable": "到達可能",
+      "Secrets vault is locked": "シークレット保管庫がロックされています",
+      "Saved — enter a new value to replace": "保存済み — 新しい値を入力して置換",
+      "Enter value": "値を入力",
+      "Saved in Secrets vault": "シークレット保管庫に保存済み",
+      "Unlock Secrets vault to edit": "編集するにはシークレット保管庫のロックを解除してください",
+      "Unlock Secrets vault": "シークレット保管庫をロック解除",
+      "Plugin disabled or uninstalled": "プラグインが無効または未インストールです",
+      "Unlock Secrets vault to start this channel": "このチャネルを開始するにはシークレット保管庫のロックを解除してください",
+      "The plugin providing this channel is disabled or uninstalled.": "このチャネルを提供するプラグインが無効またはアンインストールされています。",
+      "Move {name} up": "{name} を上へ移動",
+      "Move up": "上へ移動",
+      "Move {name} down": "{name} を下へ移動",
+      "Move down": "下へ移動",
+      "Open Secrets": "シークレットを開く",
+      "{primary} · +1 backup": "{primary} · +1 件の予備",
+      "{primary} · +{count} backups": "{primary} · +{count} 件の予備",
+      "Channels": "チャネル",
+      "No channels configured": "チャネルが設定されていません",
+      "Add channel": "チャネルを追加",
+      "Browse channel plugins…": "チャネルプラグインを探す…",
+      "Remove {name}?": "{name} を削除しますか？",
+      "This removes the channel configuration and deletes its stored secrets from the Secrets vault.": "チャネル設定を削除し、シークレット保管庫に保存されたシークレットも削除します。",
+      "Remove this connection channel from this computer?": "この接続チャネルをこのコンピューターから削除しますか？",
+      "Channel preset": "チャネルプリセット",
+      "Data preset": "データプリセット",
+      "Trusted worker": "信頼済みワーカー",
+      "Declarative": "宣言型",
+      "Sandboxed worker": "サンドボックスワーカー",
+      "Channel type": "チャネル種別"
     };
     HOST_ERRORS_JA = [
       [/^No model is available yet\. Add one in Settings\.$/, "使えるモデルがまだありません。設定で追加してください。"],
@@ -13212,7 +13318,60 @@ var init_ko = __esm({
       "The interface could not be shown": "인터페이스를 표시할 수 없습니다",
       "Preparing card…": "카드 준비 중…",
       "Loading card…": "카드 불러오는 중…",
-      "Search plugins": "플러그인 검색"
+      "Search plugins": "플러그인 검색",
+      "Local network (LAN)": "로컬 네트워크 (LAN)",
+      "Address mode": "주소 모드",
+      "Automatic (private LAN IP)": "자동 (사설 LAN IP)",
+      "Manual private IP": "수동 사설 IP",
+      "Private IP address": "사설 IP 주소",
+      "Tailscale HTTPS (Serve)": "Tailscale HTTPS (Serve)",
+      "Public address override": "공개 주소 재정의",
+      "Managed reverse tunnel": "관리형 리버스 터널",
+      "Loopback (127.0.0.1)": "루프백 (127.0.0.1)",
+      "All interfaces (0.0.0.0)": "모든 인터페이스 (0.0.0.0)",
+      "Relay Server URL": "릴레이 서버 URL",
+      "RFC1918 IPv4 or IPv6 ULA address; never 0.0.0.0 or ::": "RFC1918 IPv4 또는 IPv6 ULA 주소 (0.0.0.0 및 :: 불가)",
+      "0 chooses an automatic free loopback port for Tailscale Serve": "0을 입력하면 Tailscale Serve용 빈 루프백 포트를 자동으로 선택합니다",
+      "LAN": "LAN",
+      "VPN": "VPN",
+      "Loopback": "루프백",
+      "WAN": "WAN",
+      "Local radio": "근거리 무선",
+      "Online": "온라인",
+      "Connecting": "연결 중",
+      "Offline": "오프라인",
+      "Vault locked": "보관함 잠김",
+      "Plugin unavailable": "플러그인 사용 불가",
+      "Reachable": "연결 가능",
+      "Secrets vault is locked": "시크릿 보관함이 잠겨 있습니다",
+      "Saved — enter a new value to replace": "저장됨 — 새 값을 입력해 교체",
+      "Enter value": "값 입력",
+      "Saved in Secrets vault": "시크릿 보관함에 저장됨",
+      "Unlock Secrets vault to edit": "편집하려면 시크릿 보관함 잠금을 해제하세요",
+      "Unlock Secrets vault": "시크릿 보관함 잠금 해제",
+      "Plugin disabled or uninstalled": "플러그인이 비활성화되었거나 제거되었습니다",
+      "Unlock Secrets vault to start this channel": "이 채널을 시작하려면 시크릿 보관함 잠금을 해제하세요",
+      "The plugin providing this channel is disabled or uninstalled.": "이 채널을 제공하는 플러그인이 비활성화되었거나 제거되었습니다.",
+      "Move {name} up": "{name} 위로 이동",
+      "Move up": "위로 이동",
+      "Move {name} down": "{name} 아래로 이동",
+      "Move down": "아래로 이동",
+      "Open Secrets": "시크릿 열기",
+      "{primary} · +1 backup": "{primary} · +1개 예비",
+      "{primary} · +{count} backups": "{primary} · +{count}개 예비",
+      "Channels": "채널",
+      "No channels configured": "구성된 채널이 없습니다",
+      "Add channel": "채널 추가",
+      "Browse channel plugins…": "채널 플러그인 둘러보기…",
+      "Remove {name}?": "{name}을(를) 제거할까요?",
+      "This removes the channel configuration and deletes its stored secrets from the Secrets vault.": "채널 구성을 제거하고 시크릿 보관함에 저장된 시크릿도 삭제합니다.",
+      "Remove this connection channel from this computer?": "이 컴퓨터에서 이 연결 채널을 제거할까요?",
+      "Channel preset": "채널 프리셋",
+      "Data preset": "데이터 프리셋",
+      "Trusted worker": "신뢰된 워커",
+      "Declarative": "선언형",
+      "Sandboxed worker": "샌드박스 워커",
+      "Channel type": "채널 유형"
     };
     HOST_ERRORS_KO = [
       [/^No model is available yet\. Add one in Settings\.$/, "아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요."],
@@ -18025,7 +18184,60 @@ var init_es = __esm({
       "The interface could not be shown": "No se pudo mostrar la interfaz",
       "Preparing card…": "Preparando tarjeta…",
       "Loading card…": "Cargando tarjeta…",
-      "Search plugins": "Buscar plugins"
+      "Search plugins": "Buscar plugins",
+      "Local network (LAN)": "Red local (LAN)",
+      "Address mode": "Modo de dirección",
+      "Automatic (private LAN IP)": "Automático (IP LAN privada)",
+      "Manual private IP": "IP privada manual",
+      "Private IP address": "Dirección IP privada",
+      "Tailscale HTTPS (Serve)": "Tailscale HTTPS (Serve)",
+      "Public address override": "Dirección pública personalizada",
+      "Managed reverse tunnel": "Túnel inverso gestionado",
+      "Loopback (127.0.0.1)": "Loopback (127.0.0.1)",
+      "All interfaces (0.0.0.0)": "Todas las interfaces (0.0.0.0)",
+      "Relay Server URL": "URL del servidor de retransmisión",
+      "RFC1918 IPv4 or IPv6 ULA address; never 0.0.0.0 or ::": "Dirección RFC1918 IPv4 o IPv6 ULA; nunca 0.0.0.0 ni ::",
+      "0 chooses an automatic free loopback port for Tailscale Serve": "0 elige automáticamente un puerto loopback libre para Tailscale Serve",
+      "LAN": "LAN",
+      "VPN": "VPN",
+      "Loopback": "Loopback",
+      "WAN": "WAN",
+      "Local radio": "Radio local",
+      "Online": "En línea",
+      "Connecting": "Conectando",
+      "Offline": "Sin conexión",
+      "Vault locked": "Bóveda bloqueada",
+      "Plugin unavailable": "Plugin no disponible",
+      "Reachable": "Accesible",
+      "Secrets vault is locked": "La bóveda de secretos está bloqueada",
+      "Saved — enter a new value to replace": "Guardado — introduce un valor nuevo para reemplazarlo",
+      "Enter value": "Introduce un valor",
+      "Saved in Secrets vault": "Guardado en la bóveda de secretos",
+      "Unlock Secrets vault to edit": "Desbloquea la bóveda de secretos para editar",
+      "Unlock Secrets vault": "Desbloquea la bóveda de secretos",
+      "Plugin disabled or uninstalled": "Plugin desactivado o desinstalado",
+      "Unlock Secrets vault to start this channel": "Desbloquea la bóveda de secretos para iniciar este canal",
+      "The plugin providing this channel is disabled or uninstalled.": "El plugin que proporciona este canal está desactivado o desinstalado.",
+      "Move {name} up": "Subir {name}",
+      "Move up": "Subir",
+      "Move {name} down": "Bajar {name}",
+      "Move down": "Bajar",
+      "Open Secrets": "Abrir Secretos",
+      "{primary} · +1 backup": "{primary} · +1 de respaldo",
+      "{primary} · +{count} backups": "{primary} · +{count} de respaldo",
+      "Channels": "Canales",
+      "No channels configured": "No hay canales configurados",
+      "Add channel": "Añadir canal",
+      "Browse channel plugins…": "Explorar plugins de canal…",
+      "Remove {name}?": "¿Eliminar {name}?",
+      "This removes the channel configuration and deletes its stored secrets from the Secrets vault.": "Esto elimina la configuración del canal y borra sus secretos almacenados en la bóveda de secretos.",
+      "Remove this connection channel from this computer?": "¿Eliminar este canal de conexión de este equipo?",
+      "Channel preset": "Preajuste de canal",
+      "Data preset": "Preajuste de datos",
+      "Trusted worker": "Worker de confianza",
+      "Declarative": "Declarativo",
+      "Sandboxed worker": "Worker aislado",
+      "Channel type": "Tipo de canal"
     };
     HOST_ERRORS_ES = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aún no hay ningún modelo disponible. Añade uno en Ajustes."],
@@ -22794,7 +23006,60 @@ var init_fr = __esm({
       "The interface could not be shown": "Impossible d’afficher l’interface",
       "Preparing card…": "Préparation de la carte…",
       "Loading card…": "Chargement de la carte…",
-      "Search plugins": "Rechercher des extensions"
+      "Search plugins": "Rechercher des extensions",
+      "Local network (LAN)": "Réseau local (LAN)",
+      "Address mode": "Mode d’adresse",
+      "Automatic (private LAN IP)": "Automatique (IP LAN privée)",
+      "Manual private IP": "IP privée manuelle",
+      "Private IP address": "Adresse IP privée",
+      "Tailscale HTTPS (Serve)": "Tailscale HTTPS (Serve)",
+      "Public address override": "Adresse publique personnalisée",
+      "Managed reverse tunnel": "Tunnel inversé géré",
+      "Loopback (127.0.0.1)": "Bouclage (127.0.0.1)",
+      "All interfaces (0.0.0.0)": "Toutes les interfaces (0.0.0.0)",
+      "Relay Server URL": "URL du serveur relais",
+      "RFC1918 IPv4 or IPv6 ULA address; never 0.0.0.0 or ::": "Adresse RFC1918 IPv4 ou IPv6 ULA ; jamais 0.0.0.0 ni ::",
+      "0 chooses an automatic free loopback port for Tailscale Serve": "0 choisit automatiquement un port de bouclage libre pour Tailscale Serve",
+      "LAN": "LAN",
+      "VPN": "VPN",
+      "Loopback": "Bouclage",
+      "WAN": "WAN",
+      "Local radio": "Radio locale",
+      "Online": "En ligne",
+      "Connecting": "Connexion",
+      "Offline": "Hors ligne",
+      "Vault locked": "Coffre verrouillé",
+      "Plugin unavailable": "Extension indisponible",
+      "Reachable": "Accessible",
+      "Secrets vault is locked": "Le coffre de secrets est verrouillé",
+      "Saved — enter a new value to replace": "Enregistré — saisissez une nouvelle valeur pour remplacer",
+      "Enter value": "Saisir une valeur",
+      "Saved in Secrets vault": "Enregistré dans le coffre de secrets",
+      "Unlock Secrets vault to edit": "Déverrouillez le coffre de secrets pour modifier",
+      "Unlock Secrets vault": "Déverrouillez le coffre de secrets",
+      "Plugin disabled or uninstalled": "Extension désactivée ou désinstallée",
+      "Unlock Secrets vault to start this channel": "Déverrouillez le coffre de secrets pour démarrer ce canal",
+      "The plugin providing this channel is disabled or uninstalled.": "L’extension qui fournit ce canal est désactivée ou désinstallée.",
+      "Move {name} up": "Monter {name}",
+      "Move up": "Monter",
+      "Move {name} down": "Descendre {name}",
+      "Move down": "Descendre",
+      "Open Secrets": "Ouvrir Secrets",
+      "{primary} · +1 backup": "{primary} · +1 secours",
+      "{primary} · +{count} backups": "{primary} · +{count} secours",
+      "Channels": "Canaux",
+      "No channels configured": "Aucun canal configuré",
+      "Add channel": "Ajouter un canal",
+      "Browse channel plugins…": "Parcourir les extensions de canal…",
+      "Remove {name}?": "Supprimer {name} ?",
+      "This removes the channel configuration and deletes its stored secrets from the Secrets vault.": "Cela supprime la configuration du canal et efface ses secrets stockés dans le coffre.",
+      "Remove this connection channel from this computer?": "Supprimer ce canal de connexion de cet ordinateur ?",
+      "Channel preset": "Préréglage de canal",
+      "Data preset": "Préréglage de données",
+      "Trusted worker": "Worker de confiance",
+      "Declarative": "Déclaratif",
+      "Sandboxed worker": "Worker isolé",
+      "Channel type": "Type de canal"
     };
     HOST_ERRORS_FR = [
       [/^No model is available yet\. Add one in Settings\.$/, "Aucun modèle n’est encore disponible. Ajoutez-en un dans les réglages."],
@@ -27606,7 +27871,60 @@ var init_de = __esm({
       "The interface could not be shown": "Die Oberfläche konnte nicht angezeigt werden",
       "Preparing card…": "Karte wird vorbereitet…",
       "Loading card…": "Karte wird geladen…",
-      "Search plugins": "Plugins durchsuchen"
+      "Search plugins": "Plugins durchsuchen",
+      "Local network (LAN)": "Lokales Netzwerk (LAN)",
+      "Address mode": "Adressmodus",
+      "Automatic (private LAN IP)": "Automatisch (private LAN-IP)",
+      "Manual private IP": "Manuelle private IP",
+      "Private IP address": "Private IP-Adresse",
+      "Tailscale HTTPS (Serve)": "Tailscale HTTPS (Serve)",
+      "Public address override": "Öffentliche Adresse überschreiben",
+      "Managed reverse tunnel": "Verwalteter Reverse-Tunnel",
+      "Loopback (127.0.0.1)": "Loopback (127.0.0.1)",
+      "All interfaces (0.0.0.0)": "Alle Schnittstellen (0.0.0.0)",
+      "Relay Server URL": "Relay-Server-URL",
+      "RFC1918 IPv4 or IPv6 ULA address; never 0.0.0.0 or ::": "RFC1918-IPv4- oder IPv6-ULA-Adresse; niemals 0.0.0.0 oder ::",
+      "0 chooses an automatic free loopback port for Tailscale Serve": "0 wählt automatisch einen freien Loopback-Port für Tailscale Serve",
+      "LAN": "LAN",
+      "VPN": "VPN",
+      "Loopback": "Loopback",
+      "WAN": "WAN",
+      "Local radio": "Nahfunk",
+      "Online": "Online",
+      "Connecting": "Verbindet",
+      "Offline": "Offline",
+      "Vault locked": "Tresor gesperrt",
+      "Plugin unavailable": "Plugin nicht verfügbar",
+      "Reachable": "Erreichbar",
+      "Secrets vault is locked": "Der Geheimnis-Tresor ist gesperrt",
+      "Saved — enter a new value to replace": "Gespeichert — neuen Wert zum Ersetzen eingeben",
+      "Enter value": "Wert eingeben",
+      "Saved in Secrets vault": "Im Geheimnis-Tresor gespeichert",
+      "Unlock Secrets vault to edit": "Geheimnis-Tresor zum Bearbeiten entsperren",
+      "Unlock Secrets vault": "Geheimnis-Tresor entsperren",
+      "Plugin disabled or uninstalled": "Plugin deaktiviert oder deinstalliert",
+      "Unlock Secrets vault to start this channel": "Geheimnis-Tresor entsperren, um diesen Kanal zu starten",
+      "The plugin providing this channel is disabled or uninstalled.": "Das Plugin für diesen Kanal ist deaktiviert oder deinstalliert.",
+      "Move {name} up": "{name} nach oben verschieben",
+      "Move up": "Nach oben",
+      "Move {name} down": "{name} nach unten verschieben",
+      "Move down": "Nach unten",
+      "Open Secrets": "Geheimnisse öffnen",
+      "{primary} · +1 backup": "{primary} · +1 Ausweichkanal",
+      "{primary} · +{count} backups": "{primary} · +{count} Ausweichkanäle",
+      "Channels": "Kanäle",
+      "No channels configured": "Keine Kanäle konfiguriert",
+      "Add channel": "Kanal hinzufügen",
+      "Browse channel plugins…": "Kanal-Plugins durchsuchen…",
+      "Remove {name}?": "{name} entfernen?",
+      "This removes the channel configuration and deletes its stored secrets from the Secrets vault.": "Entfernt die Kanalkonfiguration und löscht gespeicherte Geheimnisse aus dem Tresor.",
+      "Remove this connection channel from this computer?": "Diesen Verbindungskanal von diesem Computer entfernen?",
+      "Channel preset": "Kanal-Vorlage",
+      "Data preset": "Daten-Vorlage",
+      "Trusted worker": "Vertrauenswürdiger Worker",
+      "Declarative": "Deklarativ",
+      "Sandboxed worker": "Isolierter Worker",
+      "Channel type": "Kanaltyp"
     };
     HOST_ERRORS_DE = [
       [/^No model is available yet\. Add one in Settings\.$/, "Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu."],
@@ -41914,6 +42232,11 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     phoneRemove: (id) => after(call2("phone-remove", { id })),
     phoneProbe: () => after(call2("phone-probe")),
     phoneTest: (server) => call2("phone-test", server === void 0 ? {} : { server }),
+    phoneChannelAdd: (payload) => after(call2("phone-channel-add", payload)),
+    phoneChannelUpdate: (id, patch) => after(call2("phone-channel-update", { id, ...patch })),
+    phoneChannelRemove: (id) => after(call2("phone-channel-remove", { id })),
+    phoneChannelReorder: (ids) => after(call2("phone-channel-reorder", { ids })),
+    phoneChannelTest: (payload) => call2("phone-channel-test", typeof payload === "string" ? { id: payload } : payload ?? {}),
     cloudAuthStatus: (refresh = false) => call2("cloud-auth-status", { refresh }),
     cloudAuthStart: (provider, opts) => after(call2("cloud-auth-start", {
       provider,
@@ -46518,6 +46841,8 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-btn-done{background:none;color:var(--bt-ink-2);box-shadow:inset 0 0 0 1px var(--bt-line);cursor:default}
 .bt-plg-btn-approve{background:var(--bt-accent-soft);color:var(--bt-accent)}
 .bt-plg-btn-approve:hover:not(:disabled){background:color-mix(in srgb,var(--bt-accent) 22%,transparent)}
+.bt-plg-actions{flex:none;display:inline-flex;align-items:center;gap:8px}
+.bt-tag[data-tone=ok]{background:color-mix(in srgb,var(--bt-green) 13%,transparent);color:color-mix(in srgb,var(--bt-green) 70%,var(--bt-ink))}
 .bt-tag[data-tone=error]{background:color-mix(in srgb,var(--bt-danger) 12%,transparent);color:var(--bt-danger)}
 .bt-tag[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-plg-note{margin:4px 2px 0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
@@ -46683,7 +47008,32 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-phone-qr path{fill:var(--bt-qr-ink)}
 .bt-phone-pair-copy{display:flex;flex-direction:column;gap:8px;font-size:14px;line-height:20px}
 .bt-phone-pair-actions{display:flex;flex-wrap:wrap;gap:8px}
-@media(max-width:700px){.bt-phone-pair{flex-direction:column;align-items:flex-start}}
+.bt-phone-ch{display:flex;flex-direction:column}
+.bt-phone-ch-row{gap:10px}
+.bt-phone-ch-order{flex:none;display:inline-flex;align-items:center;gap:2px}
+.bt-phone-move{width:28px;height:28px;min-width:28px;min-height:28px}
+.bt-phone-ch-main{flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.bt-phone-ch-main:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px;border-radius:6px}
+.bt-phone-ch-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-phone-ch-head{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.bt-phone-ch-title{font-size:13px;line-height:18px;font-weight:500;color:var(--bt-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-phone-ch-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-phone-ch-end{flex:none;display:inline-flex;align-items:center;gap:8px}
+.bt-phone-ch-detail{display:flex;flex-direction:column;border-top:.5px solid var(--bt-line)}
+.bt-phone-ch-detail>.bt-set-row+.bt-set-row,.bt-phone-ch-form>.bt-set-row+.bt-set-row{border-top:.5px solid var(--bt-line)}
+.bt-phone-ch-form>.bt-set-row>.bt-set-control{flex:0 1 62%;min-width:0;justify-content:flex-end}
+.bt-phone-field-input{width:min(280px,100%);min-width:0;background:var(--bt-main)}
+.bt-phone-secret{width:100%;background:var(--bt-main)}
+.bt-phone-ch-alert{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px}
+.bt-phone-ch-alert>.bt-error,.bt-phone-ch-alert>.bt-set-hint{padding:0;flex:1;min-width:0}
+.bt-phone-ch-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px;border-top:.5px solid var(--bt-line)}
+.bt-phone-ch-foot-start,.bt-phone-ch-foot-end{display:inline-flex;align-items:center;gap:8px}
+.bt-phone-add-row{justify-content:flex-start}
+.bt-phone-draft{display:flex;flex-direction:column}
+.bt-phone-draft-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px;border-bottom:.5px solid var(--bt-line)}
+.bt-phone-confirm-copy{margin:0;padding:10px 16px 4px;font-size:13px;line-height:19px;color:var(--bt-ink-2)}
+.bt-phone-device-label{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+@media(max-width:700px){.bt-phone-pair{flex-direction:column;align-items:flex-start}.bt-phone-ch-foot{flex-wrap:wrap}}
 .bt-cloud-account{display:flex;flex-direction:column;gap:20px;margin-bottom:20px}
 .bt-cloud-profile{justify-content:space-between;gap:12px}
 .bt-cloud-identity{display:flex;align-items:center;gap:12px;min-width:0}
@@ -99092,7 +99442,7 @@ function browserPairingUrl(server, browserUri) {
 var import_react96 = require("react");
 init_i18n();
 var OFFICIAL_RELAY = "wss://relay.dsbot.app/v1/link";
-var DEFAULT_TS = { useServe: true, servePort: 8443, localPort: 8789, publicUrl: "" };
+var DEFAULT_TS = { useServe: true, servePort: 8443, localPort: 0, publicUrl: "" };
 var DEFAULT_SSH = {
   managed: false,
   target: "",
@@ -99116,45 +99466,90 @@ var OFF2 = {
   webSupported: true,
   tailscale: DEFAULT_TS,
   ssh: DEFAULT_SSH,
+  channels: [],
+  availableProviders: [],
   phones: [],
   pairing: null
 };
 var QUIET2 = 4;
-var MODES4 = [
-  ["official", "Official relay"],
-  ["custom-relay", "Custom relay"],
-  ["tailscale", "Tailscale"],
-  ["ssh", "SSH tunnel"]
-];
-function effectiveMode(phone) {
-  if (phone.mode === "official" || phone.mode === "custom-relay" || phone.mode === "tailscale" || phone.mode === "ssh") {
-    return phone.mode;
-  }
-  return phone.server && phone.server !== OFFICIAL_RELAY ? "custom-relay" : "official";
-}
+var APP_DOWNLOAD = "https://github.com/Fei-Craft/DS-Bot/releases/latest";
 var CAPACITY_ERROR_COPY = {
   RATE_LIMITED: "The relay server is busy right now due to high traffic. Please try again later.",
   SERVER_FULL: "The relay server is currently at capacity. Please try again later.",
   HOST_BUSY: "The computer has too many remote connections right now. Please try again shortly.",
   SLOW_CONSUMER: "The relay connection was interrupted by heavy traffic. Please try again shortly."
 };
-function phoneErrorText(phone) {
-  const raw = typeof phone.error === "string" ? phone.error : "";
-  const code = typeof phone.errorCode === "string" && phone.errorCode !== "" ? phone.errorCode : raw.trim();
+var BUILTIN_COPY = {
+  "Local network (LAN)": () => t("Local network (LAN)"),
+  Tailscale: () => t("Tailscale"),
+  "SSH tunnel": () => t("SSH tunnel"),
+  "Custom relay": () => t("Custom relay"),
+  "Official relay": () => t("Official relay"),
+  "Address mode": () => t("Address mode"),
+  "Automatic (private LAN IP)": () => t("Automatic (private LAN IP)"),
+  "Manual private IP": () => t("Manual private IP"),
+  "Private IP address": () => t("Private IP address"),
+  Port: () => t("Port"),
+  "Tailscale HTTPS (Serve)": () => t("Tailscale HTTPS (Serve)"),
+  "HTTPS port": () => t("HTTPS port"),
+  "Local port": () => t("Local port"),
+  "Public address override": () => t("Public address override"),
+  "Managed reverse tunnel": () => t("Managed reverse tunnel"),
+  "SSH target": () => t("SSH target"),
+  "SSH port": () => t("SSH port"),
+  "Identity file": () => t("Identity file"),
+  "Remote bind": () => t("Remote bind"),
+  "Loopback (127.0.0.1)": () => t("Loopback (127.0.0.1)"),
+  "All interfaces (0.0.0.0)": () => t("All interfaces (0.0.0.0)"),
+  "Remote port": () => t("Remote port"),
+  "Public address": () => t("Public address"),
+  "Relay Server URL": () => t("Relay Server URL"),
+  "RFC1918 IPv4 or IPv6 ULA address; never 0.0.0.0 or ::": () => t("RFC1918 IPv4 or IPv6 ULA address; never 0.0.0.0 or ::"),
+  "0 chooses an automatic free loopback port for Tailscale Serve": () => t("0 chooses an automatic free loopback port for Tailscale Serve")
+};
+function translateKnown(text) {
+  if (typeof text !== "string" || text === "") return "";
+  return Object.hasOwn(BUILTIN_COPY, text) ? BUILTIN_COPY[text]() : text;
+}
+function scopeLabel2(scope) {
+  if (scope === "lan") return t("LAN");
+  if (scope === "vpn") return t("VPN");
+  if (scope === "loopback") return t("Loopback");
+  if (scope === "wan") return t("WAN");
+  if (scope === "local-radio") return t("Local radio");
+  return "";
+}
+function channelStatusMeta(status) {
+  switch (status) {
+    case "online":
+      return { label: t("Online"), tone: "ok" };
+    case "connecting":
+      return { label: t("Connecting"), tone: void 0 };
+    case "offline":
+      return { label: t("Offline"), tone: "warn" };
+    case "vault-locked":
+      return { label: t("Vault locked"), tone: "warn" };
+    case "unavailable":
+      return { label: t("Plugin unavailable"), tone: "error" };
+    case "error":
+      return { label: t("Error"), tone: "error" };
+    default:
+      return { label: t("Off"), tone: void 0 };
+  }
+}
+function phoneErrorText(source) {
+  const raw = typeof source?.error === "string" ? source.error : "";
+  const code = typeof source?.errorCode === "string" && source.errorCode !== "" ? source.errorCode : raw.trim();
   if (Object.hasOwn(CAPACITY_ERROR_COPY, code)) return t(CAPACITY_ERROR_COPY[code]);
   return hostText(raw);
 }
-function statusText3(phone, mode) {
+function globalStatusText(phone) {
   if (phone.error) return phoneErrorText(phone);
   if (!phone.on) return t("Off");
   if (phone.status === "online") {
     return (phone.phones ?? []).some((entry) => entry.connected) ? t("Phone online") : t("Ready");
   }
-  if (phone.status === "offline") {
-    if (mode === "tailscale") return t("Tailscale is not ready");
-    if (mode === "ssh") return phone.ssh?.managed ? t("SSH tunnel offline. Trying again…") : t("Local listener offline. Trying again…");
-    return t("Cannot reach the Server. Trying again…");
-  }
+  if (phone.status === "offline") return t("Offline");
   return t("Connecting…");
 }
 function serverHost(value) {
@@ -99204,56 +99599,641 @@ function tailscaleHint(probe, probing) {
   if (info.dnsName) parts.push(info.dnsName);
   return parts.join(" · ") || t("Connected");
 }
-var APP_DOWNLOAD = "https://github.com/Fei-Craft/DS-Bot/releases/latest";
-function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
-  const readOnly = Boolean(roster?.readOnly);
-  const phone = roster.phone ?? OFF2;
-  const mode = effectiveMode(phone);
-  const ts = { ...DEFAULT_TS, ...phone.tailscale ?? {} };
-  const ssh = { ...DEFAULT_SSH, ...phone.ssh ?? {}, commands: { ...DEFAULT_SSH.commands, ...phone.ssh?.commands ?? {} } };
-  const cloudAuth = roster.cloudAuth ?? null;
+function isSecretField(field) {
+  return field?.secret === true || field?.type === "secret";
+}
+function buildInitialDraft(provider, config = {}) {
+  const out = {};
+  for (const field of provider?.fields ?? []) {
+    if (isSecretField(field)) continue;
+    const raw = config && Object.hasOwn(config, field.key) ? config[field.key] : field.default;
+    if (field.type === "boolean") out[field.key] = Boolean(raw);
+    else if (field.type === "number") out[field.key] = raw === void 0 || raw === null ? "" : String(raw);
+    else out[field.key] = raw === void 0 || raw === null ? "" : String(raw);
+  }
+  return out;
+}
+function serializeDraftConfig(provider, draft) {
+  const out = {};
+  for (const field of visibleFieldsFor(provider, draft)) {
+    if (isSecretField(field)) continue;
+    const raw = draft[field.key];
+    if (field.type === "boolean") {
+      out[field.key] = Boolean(raw);
+    } else if (field.type === "number") {
+      const text = String(raw ?? "").trim();
+      if (text === "") {
+        if (field.default !== void 0) out[field.key] = field.default;
+      } else {
+        const num2 = Number(text);
+        out[field.key] = Number.isFinite(num2) ? num2 : text;
+      }
+    } else {
+      out[field.key] = String(raw ?? "").trim();
+    }
+  }
+  return out;
+}
+function isDraftDirty(provider, savedConfig, draft, secretDrafts) {
+  const visible = visibleFieldsFor(provider, draft);
+  const visibleSecretKeys = new Set(visible.filter(isSecretField).map((f) => f.key));
+  for (const [k, v] of Object.entries(secretDrafts)) {
+    if (visibleSecretKeys.has(k) && typeof v === "string" && v.trim() !== "") return true;
+  }
+  const base = buildInitialDraft(provider, savedConfig);
+  for (const field of visible) {
+    if (isSecretField(field)) continue;
+    const cur = draft[field.key];
+    const prev = base[field.key];
+    if (field.type === "boolean") {
+      if (Boolean(cur) !== Boolean(prev)) return true;
+    } else if (String(cur ?? "").trim() !== String(prev ?? "").trim()) {
+      return true;
+    }
+  }
+  return false;
+}
+function draftMissingRequired(provider, draft, secretDrafts) {
+  for (const field of visibleFieldsFor(provider, draft)) {
+    if (field.required !== true || field.type === "boolean") continue;
+    const raw = isSecretField(field) ? secretDrafts[field.key] : draft[field.key];
+    if (String(raw ?? "").trim() === "") return true;
+  }
+  return false;
+}
+function providerNeedsSetup(provider) {
+  return (provider?.fields ?? []).some((field) => field.required === true && (isSecretField(field) || field.default === void 0 || field.default === ""));
+}
+function visibleFieldsFor(provider, draft) {
+  const fields = provider?.fields ?? [];
+  if (provider?.type === "builtin:direct-lan") {
+    return fields.filter((f) => f.key !== "bindIp" || draft.bindMode === "manual");
+  }
+  if (provider?.type === "builtin:tailscale") {
+    return fields.filter((f) => f.key !== "servePort" || draft.useServe !== false);
+  }
+  if (provider?.type === "builtin:ssh") {
+    const managedOnly = /* @__PURE__ */ new Set(["target", "sshPort", "identityFile", "remoteBind", "remotePort"]);
+    return fields.filter((f) => !managedOnly.has(f.key) || draft.managed === true);
+  }
+  return fields;
+}
+function channelDisplayName(channel3, provider) {
+  const raw = channel3?.label || provider?.name || channel3?.id || "";
+  return translateKnown(raw);
+}
+function fallbackScopeForType(type) {
+  if (type === "builtin:direct-lan") return "lan";
+  if (type === "builtin:tailscale") return "vpn";
+  if (type === "builtin:ssh") return "loopback";
+  return "wan";
+}
+function testResultText(res) {
+  if (!res) return "";
+  if (res.ok) {
+    if (typeof res.latencyMs === "number" && Number.isFinite(res.latencyMs)) {
+      return t("Reachable ({ms} ms)", { ms: res.latencyMs });
+    }
+    return res.message ? hostText(res.message) : t("Reachable");
+  }
+  return res.error ? hostText(res.error) : res.message ? hostText(res.message) : t("Could not reach the Server");
+}
+function ChannelFieldList({
+  provider,
+  channel: channel3 = null,
+  draft,
+  secretDrafts,
+  disabled,
+  showAdvanced,
+  onToggleAdvanced,
+  onFieldChange,
+  onSecretChange,
+  onSubmit,
+  tsNoHttps = false,
+  Row: Row4
+}) {
+  const fields = visibleFieldsFor(provider, draft);
+  if (fields.length === 0) return null;
+  const primaryFields = fields.filter((f) => f.advanced !== true);
+  const advancedFields = fields.filter((f) => f.advanced === true);
+  const splitAdvanced = primaryFields.length > 0 && advancedFields.length > 0;
+  const topFields = splitAdvanced ? primaryFields : fields;
+  const renderField = (field) => {
+    const label = translateKnown(field.label || field.key);
+    const baseHint = field.hint ? translateKnown(field.hint) : null;
+    if (field.type === "boolean") {
+      let hint = baseHint;
+      let className = "";
+      if (provider?.type === "builtin:tailscale" && field.key === "useServe") {
+        if (tsNoHttps) {
+          hint = t("HTTPS Certificates not enabled in Tailscale DNS");
+          className = "bt-phone-warn";
+        } else {
+          hint = draft[field.key] ? "tailscale serve" : t("Direct IP");
+        }
+      } else if (provider?.type === "builtin:ssh" && field.key === "managed") {
+        hint = draft[field.key] ? "ssh -N -R" : "127.0.0.1";
+      }
+      return (0, import_react96.createElement)(SwitchRow, {
+        key: field.key,
+        label,
+        hint,
+        className,
+        on: Boolean(draft[field.key]),
+        disabled,
+        onChange: (next) => onFieldChange(field.key, next)
+      });
+    }
+    if (field.type === "select") {
+      const options = (field.options ?? []).map(([val, optLabel]) => ({
+        value: val,
+        label: translateKnown(optLabel)
+      }));
+      const warnBind = provider?.type === "builtin:ssh" && field.key === "remoteBind" && draft[field.key] === "0.0.0.0";
+      return (0, import_react96.createElement)(
+        Row4,
+        {
+          key: field.key,
+          label,
+          hint: warnBind ? t("Exposes port on all interfaces; use a wss:// proxy") : baseHint,
+          className: warnBind ? "bt-phone-warn" : ""
+        },
+        (0, import_react96.createElement)(SelectMenu, {
+          "aria-label": label,
+          value: String(draft[field.key] ?? field.default ?? ""),
+          options,
+          disabled,
+          onChange: (next) => onFieldChange(field.key, next)
+        })
+      );
+    }
+    if (isSecretField(field)) {
+      const secretState = channel3?.secretStatus?.[field.key];
+      const locked = secretState === "vault-locked";
+      const placeholder2 = locked ? t("Secrets vault is locked") : secretState === "ok" ? t("Saved — enter a new value to replace") : field.placeholder || t("Enter value");
+      const hint = secretState === "ok" ? t("Saved in Secrets vault") : locked ? t("Unlock Secrets vault to edit") : baseHint;
+      return (0, import_react96.createElement)(
+        Row4,
+        {
+          key: field.key,
+          label,
+          hint,
+          stack: true,
+          className: locked ? "bt-phone-warn" : ""
+        },
+        (0, import_react96.createElement)(
+          "label",
+          { className: "bt-q-field bt-secret-field bt-phone-secret" },
+          (0, import_react96.createElement)(MaskedInput, {
+            value: secretDrafts[field.key] ?? "",
+            onChange: (next) => onSecretChange(field.key, next),
+            onEnter: onSubmit,
+            label,
+            placeholder: placeholder2,
+            disabled: disabled || locked
+          })
+        )
+      );
+    }
+    const inputType = field.type === "number" ? "number" : field.type === "url" ? "url" : "text";
+    const placeholder = field.placeholder ?? (field.default !== void 0 && field.default !== "" ? String(field.default) : "");
+    return (0, import_react96.createElement)(
+      Row4,
+      { key: field.key, label, hint: baseHint },
+      (0, import_react96.createElement)("input", {
+        type: inputType,
+        className: "bt-input bt-la-code-input bt-phone-field-input",
+        value: draft[field.key] ?? "",
+        placeholder,
+        spellCheck: false,
+        autoComplete: "off",
+        disabled,
+        "aria-label": label,
+        onChange: (event) => onFieldChange(field.key, event.target.value),
+        onKeyDown: (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            onSubmit?.();
+          }
+        }
+      })
+    );
+  };
+  return [
+    ...topFields.map(renderField),
+    splitAdvanced ? (0, import_react96.createElement)(
+      "button",
+      {
+        key: "adv-toggle",
+        type: "button",
+        className: "bt-set-row bt-set-collapse",
+        "aria-expanded": showAdvanced,
+        onClick: onToggleAdvanced
+      },
+      (0, import_react96.createElement)(
+        "span",
+        { className: "bt-set-copy" },
+        (0, import_react96.createElement)("span", { className: "bt-set-collapse-title" }, t("Advanced"))
+      ),
+      (0, import_react96.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": showAdvanced || void 0 }, (0, import_react96.createElement)(ChevronDownIcon))
+    ) : null,
+    splitAdvanced ? (0, import_react96.createElement)(Collapse, { key: "adv-body", open: showAdvanced }, showAdvanced ? advancedFields.map(renderField) : null) : null
+  ];
+}
+function ChannelItem({
+  channel: channel3,
+  provider,
+  index,
+  total,
+  expanded,
+  phone,
+  cloudAuth,
+  readOnly,
+  busy,
+  probing,
+  copiedKey,
+  actions,
+  onToggleExpand,
+  onMove,
+  onToggleEnabled,
+  onSave,
+  onTest,
+  onRequestRemove,
+  onProbe,
+  onCopy,
+  Row: Row4
+}) {
+  const [draft, setDraft] = (0, import_react96.useState)(() => buildInitialDraft(provider, channel3.config));
+  const [secretDrafts, setSecretDrafts] = (0, import_react96.useState)({});
+  const [showAdvanced, setShowAdvanced] = (0, import_react96.useState)(false);
+  const [testing, setTesting] = (0, import_react96.useState)(false);
+  const [testResult, setTestResult] = (0, import_react96.useState)(null);
+  const testGen = (0, import_react96.useRef)(0);
+  const testStable = useStableBusyWidth(testing);
+  const configSig = JSON.stringify(channel3.config ?? {});
+  (0, import_react96.useEffect)(() => {
+    setDraft(buildInitialDraft(provider, channel3.config));
+  }, [provider?.type, configSig]);
+  const displayName = channelDisplayName(channel3, provider);
+  const statusMeta = channelStatusMeta(channel3.status);
+  const endpointUrl = channel3.endpoints?.[0]?.dial?.url || "";
+  const scope = channel3.endpoints?.[0]?.scope ?? provider?.defaultScope ?? fallbackScopeForType(channel3.type);
+  const scopeText = scopeLabel2(scope);
+  const subtitleParts = [];
+  if (scopeText) subtitleParts.push(scopeText);
+  if (endpointUrl) {
+    subtitleParts.push(serverHost(endpointUrl));
+  } else if (channel3.status === "vault-locked") {
+    subtitleParts.push(t("Unlock Secrets vault"));
+  } else if (channel3.status === "unavailable") {
+    subtitleParts.push(t("Plugin disabled or uninstalled"));
+  } else if (channel3.error && channel3.status !== "off") {
+    subtitleParts.push(phoneErrorText(channel3));
+  }
+  const subtitle = subtitleParts.join(" · ");
+  const dirty = provider ? isDraftDirty(provider, channel3.config, draft, secretDrafts) : false;
   const cloudSignedIn = Boolean(cloudAuth?.signedIn && cloudAuth?.user);
-  const showCloudRow = Boolean(actions.openSettings) && (mode === "official" || mode === "custom-relay" && (cloudSignedIn || phone.authRequired));
-  const savedCustomServer = phone.customServer ?? (phone.server && phone.server !== OFFICIAL_RELAY ? phone.server : "");
-  const [server, setServer] = (0, import_react96.useState)(savedCustomServer);
-  const [tsServePort, setTsServePort] = (0, import_react96.useState)(String(ts.servePort));
-  const [tsLocalPort, setTsLocalPort] = (0, import_react96.useState)(String(ts.localPort));
-  const [tsPublicUrl, setTsPublicUrl] = (0, import_react96.useState)(ts.publicUrl);
-  const [sshTarget, setSshTarget] = (0, import_react96.useState)(ssh.target);
-  const [sshPort, setSshPort] = (0, import_react96.useState)(String(ssh.sshPort));
-  const [sshIdentityFile, setSshIdentityFile] = (0, import_react96.useState)(ssh.identityFile);
-  const [sshRemotePort, setSshRemotePort] = (0, import_react96.useState)(String(ssh.remotePort));
-  const [sshLocalPort, setSshLocalPort] = (0, import_react96.useState)(String(ssh.localPort));
-  const [sshPublicUrl, setSshPublicUrl] = (0, import_react96.useState)(ssh.publicUrl);
+  const showCloudRow = Boolean(actions.openSettings) && (channel3.type === "builtin:official-relay" || channel3.type === "builtin:custom-relay" && (cloudSignedIn || channel3.usesCloudAuth || channel3.authError) || channel3.usesCloudAuth === true);
+  const tsProbe = phone.probe?.tailscale;
+  const tsWarn = Boolean(tsProbe && !tsProbe.running);
+  const tsNoHttps = Boolean(
+    channel3.type === "builtin:tailscale" && draft.useServe !== false && tsProbe?.running && tsProbe.cliPath !== null && Boolean(tsProbe.dnsName) && tsProbe.httpsEnabled === false
+  );
+  const sshCommands = phone.ssh?.commands ?? DEFAULT_SSH.commands;
+  const sshCommand = draft.managed === true ? sshCommands.reverseForward : sshCommands.localForward;
+  const handleFieldChange = (key, value) => {
+    testGen.current += 1;
+    setTesting(false);
+    setTestResult(null);
+    setDraft((prev) => ({ ...prev, [key]: value }));
+  };
+  const handleSecretChange = (key, value) => {
+    setSecretDrafts((prev) => ({ ...prev, [key]: value }));
+  };
+  const handleSave = (event) => {
+    event?.preventDefault();
+    if (readOnly || busy || !provider || !dirty) return;
+    const nextConfig = serializeDraftConfig(provider, draft);
+    const nextSecrets = {};
+    let hasSecrets = false;
+    for (const [k, v] of Object.entries(secretDrafts)) {
+      if (typeof v === "string" && v.trim() !== "") {
+        nextSecrets[k] = v.trim();
+        hasSecrets = true;
+      }
+    }
+    testGen.current += 1;
+    setTestResult(null);
+    void Promise.resolve(onSave(channel3.id, {
+      config: nextConfig,
+      ...hasSecrets ? { secrets: nextSecrets } : {}
+    })).then((ok) => {
+      if (ok) setSecretDrafts({});
+    });
+  };
+  const handleTest = () => {
+    if (testing || !onTest || channel3.status === "unavailable") return;
+    testStable.capture();
+    const myGen = ++testGen.current;
+    setTesting(true);
+    setTestResult(null);
+    void Promise.resolve(onTest(channel3.id, draft)).then((res) => {
+      if (testGen.current !== myGen) return;
+      setTestResult(res ?? { ok: false, error: t("Could not reach the Server") });
+    }).catch((failure) => {
+      if (testGen.current !== myGen) return;
+      setTestResult({ ok: false, error: failure?.message ?? String(failure) });
+    }).finally(() => {
+      if (testGen.current === myGen) setTesting(false);
+    });
+  };
+  const alertError = channel3.status === "vault-locked" ? t("Unlock Secrets vault to start this channel") : channel3.status === "unavailable" ? channel3.error ? hostText(channel3.error) : t("The plugin providing this channel is disabled or uninstalled.") : channel3.error && channel3.status !== "off" ? phoneErrorText(channel3) : "";
+  return (0, import_react96.createElement)(
+    "div",
+    { className: "bt-phone-ch", "data-channel-id": channel3.id, "data-channel-status": channel3.status },
+    (0, import_react96.createElement)(
+      "div",
+      { className: "bt-set-row bt-phone-ch-row" },
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-phone-ch-order" },
+        (0, import_react96.createElement)("button", {
+          type: "button",
+          className: "bt-icon-btn bt-phone-move",
+          "aria-label": t("Move {name} up", { name: displayName }),
+          title: t("Move up"),
+          disabled: index === 0 || busy || readOnly,
+          onClick: () => onMove(index, index - 1)
+        }, (0, import_react96.createElement)(ChevronUpIcon)),
+        (0, import_react96.createElement)("button", {
+          type: "button",
+          className: "bt-icon-btn bt-phone-move",
+          "aria-label": t("Move {name} down", { name: displayName }),
+          title: t("Move down"),
+          disabled: index === total - 1 || busy || readOnly,
+          onClick: () => onMove(index, index + 1)
+        }, (0, import_react96.createElement)(ChevronDownIcon))
+      ),
+      (0, import_react96.createElement)(
+        "button",
+        {
+          type: "button",
+          className: "bt-phone-ch-main",
+          "aria-expanded": expanded,
+          onClick: () => onToggleExpand(channel3.id)
+        },
+        (0, import_react96.createElement)(
+          "span",
+          { className: "bt-phone-ch-copy" },
+          (0, import_react96.createElement)(
+            "span",
+            { className: "bt-phone-ch-head" },
+            (0, import_react96.createElement)("span", { className: "bt-phone-ch-title" }, displayName),
+            (0, import_react96.createElement)("span", { className: "bt-tag bt-phone-status", "data-tone": statusMeta.tone }, statusMeta.label)
+          ),
+          subtitle ? (0, import_react96.createElement)("span", { className: "bt-set-hint bt-phone-ch-sub" }, subtitle) : null
+        ),
+        (0, import_react96.createElement)("span", { className: "bt-chevron bt-collapse-chevron", "data-open": expanded || void 0 }, (0, import_react96.createElement)(ChevronDownIcon))
+      ),
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-phone-ch-end" },
+        (0, import_react96.createElement)(Switch, {
+          on: Boolean(channel3.enabled),
+          label: displayName,
+          disabled: busy || readOnly,
+          onChange: (enabled) => onToggleEnabled(channel3.id, enabled)
+        })
+      )
+    ),
+    (0, import_react96.createElement)(Collapse, { open: expanded }, expanded ? (0, import_react96.createElement)(
+      "div",
+      { className: "bt-phone-ch-detail" },
+      alertError ? (0, import_react96.createElement)(
+        "div",
+        { className: "bt-phone-ch-alert" },
+        (0, import_react96.createElement)(StatusAlert, { error: alertError }),
+        channel3.status === "vault-locked" && actions.openSettings ? (0, import_react96.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          onClick: () => actions.openSettings("secrets")
+        }, t("Open Secrets")) : null,
+        channel3.status === "unavailable" && actions.openSettings ? (0, import_react96.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          onClick: () => actions.openSettings("plugins", "connect")
+        }, t("Open Plugins")) : null
+      ) : null,
+      // Specialized built-in helper cues
+      showCloudRow ? (0, import_react96.createElement)(
+        Row4,
+        {
+          label: t("DS Bot"),
+          hint: cloudSignedIn ? cloudAuth.user.displayName || cloudAuth.user.email || t("Signed in") : channel3.authError || phone.authRequired ? t("Sign in required for this Relay Server") : t("Not signed in"),
+          className: !cloudSignedIn && (channel3.authError || phone.authRequired) ? "bt-phone-warn" : ""
+        },
+        (0, import_react96.createElement)("button", {
+          type: "button",
+          className: !cloudSignedIn && (channel3.authError || phone.authRequired) ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm",
+          onClick: () => actions.openSettings("account")
+        }, cloudSignedIn ? t("Manage") : t("Sign in"))
+      ) : null,
+      channel3.type === "builtin:official-relay" ? (0, import_react96.createElement)(Row4, { label: t("Server"), hint: serverHost(endpointUrl || OFFICIAL_RELAY) }) : null,
+      channel3.type === "builtin:tailscale" ? (0, import_react96.createElement)(
+        Row4,
+        {
+          label: t("Tailscale"),
+          hint: tailscaleHint(phone.probe, probing),
+          className: tsWarn ? "bt-phone-warn" : ""
+        },
+        (0, import_react96.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: probing || !actions.phoneProbe,
+          onClick: onProbe
+        }, probing ? t("Checking…") : t("Refresh"))
+      ) : null,
+      channel3.type === "builtin:ssh" && phone.probe?.ssh?.available === false ? (0, import_react96.createElement)(
+        Row4,
+        {
+          label: "SSH",
+          hint: t("OpenSSH not found"),
+          className: "bt-phone-warn"
+        },
+        (0, import_react96.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: probing || !actions.phoneProbe,
+          onClick: onProbe
+        }, probing ? t("Checking…") : t("Refresh"))
+      ) : null,
+      // Declarative provider fields
+      provider && provider.fields.length > 0 ? (0, import_react96.createElement)(
+        "form",
+        { className: "bt-phone-ch-form", onSubmit: handleSave },
+        (0, import_react96.createElement)(ChannelFieldList, {
+          provider,
+          channel: channel3,
+          draft,
+          secretDrafts,
+          disabled: busy || readOnly,
+          showAdvanced,
+          onToggleAdvanced: () => setShowAdvanced((open) => !open),
+          onFieldChange: handleFieldChange,
+          onSecretChange: handleSecretChange,
+          onSubmit: handleSave,
+          tsNoHttps,
+          Row: Row4
+        })
+      ) : null,
+      // Copyable SSH command cue
+      channel3.type === "builtin:ssh" ? (0, import_react96.createElement)(
+        "div",
+        { className: "bt-set-row bt-phone-cmd" },
+        (0, import_react96.createElement)("code", { className: "bt-phone-code" }, sshCommand),
+        (0, import_react96.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: busy,
+          onClick: () => onCopy(`ssh-${channel3.id}`, sshCommand)
+        }, copiedKey === `ssh-${channel3.id}` ? t("Copied") : t("Copy"))
+      ) : null,
+      endpointUrl && channel3.type !== "builtin:official-relay" ? (0, import_react96.createElement)(Row4, { label: t("Endpoint"), hint: endpointUrl }) : null,
+      testResult ? (0, import_react96.createElement)("div", {
+        className: `bt-phone-ch-alert ${testResult.ok ? "bt-phone-ok" : "bt-phone-warn"}`
+      }, (0, import_react96.createElement)(StatusAlert, {
+        notice: testResult.ok ? testResultText(testResult) : "",
+        error: testResult.ok ? "" : testResultText(testResult)
+      })) : null,
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-phone-ch-foot" },
+        (0, import_react96.createElement)(
+          "div",
+          { className: "bt-phone-ch-foot-start" },
+          onTest ? (0, import_react96.createElement)("button", {
+            ref: testStable.ref,
+            style: testStable.style,
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: testing || channel3.status === "unavailable",
+            onClick: handleTest
+          }, testing ? t("Testing…") : t("Test")) : null,
+          (0, import_react96.createElement)("button", {
+            type: "button",
+            className: "bt-soft bt-soft-sm bt-danger-btn",
+            disabled: busy || readOnly,
+            onClick: () => onRequestRemove(channel3)
+          }, t("Remove"))
+        ),
+        (0, import_react96.createElement)(
+          "div",
+          { className: "bt-phone-ch-foot-end" },
+          provider && provider.fields.length > 0 && !readOnly ? (0, import_react96.createElement)("button", {
+            type: "button",
+            className: "bt-send bt-soft-sm",
+            disabled: busy || !dirty,
+            onClick: handleSave
+          }, t("Save")) : null
+        )
+      )
+    ) : null)
+  );
+}
+function AddChannelDraft({ provider, busy, readOnly, onCancel, onSubmit, Row: Row4 }) {
+  const [draft, setDraft] = (0, import_react96.useState)(() => buildInitialDraft(provider, {}));
+  const [secretDrafts, setSecretDrafts] = (0, import_react96.useState)({});
+  const [showAdvanced, setShowAdvanced] = (0, import_react96.useState)(false);
+  (0, import_react96.useEffect)(() => {
+    setDraft(buildInitialDraft(provider, {}));
+    setSecretDrafts({});
+    setShowAdvanced(false);
+  }, [provider.type]);
+  const missingRequired = draftMissingRequired(provider, draft, secretDrafts);
+  const submit = (event) => {
+    event?.preventDefault();
+    if (busy || readOnly || missingRequired) return;
+    const config = serializeDraftConfig(provider, draft);
+    const secrets = {};
+    let hasSecrets = false;
+    for (const [k, v] of Object.entries(secretDrafts)) {
+      if (typeof v === "string" && v.trim() !== "") {
+        secrets[k] = v.trim();
+        hasSecrets = true;
+      }
+    }
+    onSubmit({
+      type: provider.type,
+      config,
+      ...hasSecrets ? { secrets } : {}
+    });
+  };
+  return (0, import_react96.createElement)(
+    "form",
+    { className: "bt-phone-draft", onSubmit: submit },
+    (0, import_react96.createElement)(
+      "div",
+      { className: "bt-phone-draft-head" },
+      (0, import_react96.createElement)("span", { className: "bt-phone-ch-title" }, translateKnown(provider.name)),
+      (0, import_react96.createElement)("span", { className: "bt-tag" }, scopeLabel2(provider.defaultScope))
+    ),
+    (0, import_react96.createElement)(
+      "div",
+      { className: "bt-phone-ch-form" },
+      (0, import_react96.createElement)(ChannelFieldList, {
+        provider,
+        draft,
+        secretDrafts,
+        disabled: busy || readOnly,
+        showAdvanced,
+        onToggleAdvanced: () => setShowAdvanced((open) => !open),
+        onFieldChange: (k, v) => setDraft((prev) => ({ ...prev, [k]: v })),
+        onSecretChange: (k, v) => setSecretDrafts((prev) => ({ ...prev, [k]: v })),
+        onSubmit: submit,
+        Row: Row4
+      })
+    ),
+    (0, import_react96.createElement)(
+      "div",
+      { className: "bt-phone-ch-foot" },
+      (0, import_react96.createElement)("span", null),
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-phone-ch-foot-end" },
+        (0, import_react96.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: onCancel }, t("Cancel")),
+        (0, import_react96.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: busy || readOnly || missingRequired }, t("Add"))
+      )
+    )
+  );
+}
+function PhonePage({ roster, actions, Section: Section2 = SettingSection, Row: Row4 = SettingRow }) {
+  const readOnly = Boolean(roster?.readOnly);
+  const phone = roster?.phone ?? OFF2;
+  const cloudAuth = roster?.cloudAuth ?? null;
+  const channels2 = (0, import_react96.useMemo)(() => Array.isArray(phone.channels) ? phone.channels : [], [phone.channels]);
+  const availableProviders = (0, import_react96.useMemo)(
+    () => Array.isArray(phone.availableProviders) ? phone.availableProviders : [],
+    [phone.availableProviders]
+  );
+  const providerMap = (0, import_react96.useMemo)(
+    () => new Map(availableProviders.map((p) => [p.type, p])),
+    [availableProviders]
+  );
+  const [expandedId, setExpandedId] = (0, import_react96.useState)(null);
+  const [draftProvider, setDraftProvider] = (0, import_react96.useState)(null);
+  const [removeTarget, setRemoveTarget] = (0, import_react96.useState)(null);
+  const [shownRemove, removeLeaving] = useLinger(removeTarget, 160);
   const [wantPair, setWantPair] = (0, import_react96.useState)(false);
   const wantPairRef = (0, import_react96.useRef)(false);
   const [busy, setBusy] = (0, import_react96.useState)(false);
   const [probing, setProbing] = (0, import_react96.useState)(false);
-  const [testing, setTesting] = (0, import_react96.useState)(false);
-  const [testResult, setTestResult] = (0, import_react96.useState)(null);
-  const testGen = (0, import_react96.useRef)(0);
   const [error, setError] = (0, import_react96.useState)(null);
   const [copiedKey, setCopiedKey] = (0, import_react96.useState)(null);
   const copyTimer = (0, import_react96.useRef)(null);
   const probedOnce = (0, import_react96.useRef)(false);
   const prevState = (0, import_react96.useRef)({ on: phone.on, status: phone.status, error: phone.error });
   const [, tick2] = (0, import_react96.useState)(0);
-  (0, import_react96.useEffect)(() => {
-    setServer(savedCustomServer);
-  }, [savedCustomServer]);
-  (0, import_react96.useEffect)(() => {
-    setTsServePort(String(ts.servePort));
-    setTsLocalPort(String(ts.localPort));
-    setTsPublicUrl(ts.publicUrl);
-  }, [ts.servePort, ts.localPort, ts.publicUrl]);
-  (0, import_react96.useEffect)(() => {
-    setSshTarget(ssh.target);
-    setSshPort(String(ssh.sshPort));
-    setSshIdentityFile(ssh.identityFile);
-    setSshRemotePort(String(ssh.remotePort));
-    setSshLocalPort(String(ssh.localPort));
-    setSshPublicUrl(ssh.publicUrl);
-  }, [ssh.target, ssh.sshPort, ssh.identityFile, ssh.remotePort, ssh.localPort, ssh.publicUrl]);
+  const addMenu = useAnchoredMenu(260, "left");
   (0, import_react96.useEffect)(() => () => clearTimeout(copyTimer.current), []);
   (0, import_react96.useEffect)(() => {
     setCopiedKey(null);
@@ -99262,6 +100242,11 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     const timer3 = setInterval(() => tick2((count) => count + 1), 15e3);
     return () => clearInterval(timer3);
   }, [phone.pairing]);
+  (0, import_react96.useEffect)(() => {
+    if (expandedId !== null && !channels2.some((ch) => ch.id === expandedId)) {
+      setExpandedId(null);
+    }
+  }, [expandedId, channels2]);
   const triggerProbe = () => {
     if (!actions.phoneProbe || probing) return;
     setProbing(true);
@@ -99270,12 +100255,16 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       setError(failure?.message ?? String(failure));
     }).finally(() => setProbing(false));
   };
+  const hasProbeChannel = (0, import_react96.useMemo)(
+    () => channels2.some((ch) => ch.enabled && (ch.type === "builtin:tailscale" || ch.type === "builtin:ssh")),
+    [channels2]
+  );
   (0, import_react96.useEffect)(() => {
-    if ((mode === "tailscale" || mode === "ssh") && !phone.probe && !probedOnce.current && actions.phoneProbe) {
+    if (hasProbeChannel && !phone.probe && !probedOnce.current && actions.phoneProbe) {
       probedOnce.current = true;
       triggerProbe();
     }
-  }, [mode, phone.probe]);
+  }, [hasProbeChannel, phone.probe]);
   const run2 = (task) => {
     setBusy(true);
     setError(null);
@@ -99307,63 +100296,56 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       void run2(actions.phonePair());
     }
   }, [wantPair, phone.on, phone.status, phone.pairing, phone.error]);
-  const switchMode = (nextMode) => {
-    if (readOnly || busy || nextMode === mode) return;
-    testGen.current += 1;
-    setTesting(false);
-    setTestResult(null);
-    void run2(actions.phoneSet({ mode: nextMode }));
+  const reorderChannel = (fromIndex, toIndex) => {
+    if (readOnly || busy || !actions.phoneChannelReorder) return;
+    if (toIndex < 0 || toIndex >= channels2.length || fromIndex === toIndex) return;
+    const nextIds = channels2.map((ch) => ch.id);
+    const [moved] = nextIds.splice(fromIndex, 1);
+    nextIds.splice(toIndex, 0, moved);
+    void run2(actions.phoneChannelReorder(nextIds));
   };
-  const saveCustomServer = () => {
-    if (readOnly || busy || server.trim() === savedCustomServer) return;
-    testGen.current += 1;
-    setTestResult(null);
-    void run2(actions.phoneSet({ mode: "custom-relay", server: server.trim() }));
+  const toggleChannelEnabled = (id, enabled) => {
+    if (readOnly || busy || !actions.phoneChannelUpdate) return;
+    void run2(actions.phoneChannelUpdate(id, { enabled }));
   };
-  const runRelayTest = () => {
-    if (!actions.phoneTest || testing) return;
-    const target = server.trim();
-    const myGen = ++testGen.current;
-    setTesting(true);
-    setTestResult(null);
-    setError(null);
-    void Promise.resolve(actions.phoneTest(target)).then((res) => {
-      if (testGen.current !== myGen) return;
-      setTestResult(res ?? { ok: false, error: t("Could not reach the Server") });
-    }).catch((failure) => {
-      if (testGen.current !== myGen) return;
-      setTestResult({ ok: false, error: failure?.message ?? String(failure) });
-    }).finally(() => {
-      if (testGen.current === myGen) setTesting(false);
+  const saveChannel = (id, patch) => {
+    if (readOnly || busy || !actions.phoneChannelUpdate) return Promise.resolve(false);
+    return run2(actions.phoneChannelUpdate(id, patch));
+  };
+  const testChannel = actions.phoneChannelTest ? ((id) => actions.phoneChannelTest(id)) : actions.phoneTest ? ((_id, draft) => actions.phoneTest(draft?.server)) : null;
+  const confirmRemoveChannel = () => {
+    if (readOnly || busy || !removeTarget || !actions.phoneChannelRemove) return;
+    const targetId = removeTarget.id;
+    void run2(actions.phoneChannelRemove(targetId)).then((ok) => {
+      setRemoveTarget(null);
+      if (ok && expandedId === targetId) setExpandedId(null);
     });
   };
-  const tsDirty = ts.useServe && tsServePort.trim() !== String(ts.servePort) || tsLocalPort.trim() !== String(ts.localPort) || tsPublicUrl.trim() !== ts.publicUrl;
-  const saveTailscale = () => {
-    if (readOnly || busy || !tsDirty) return;
-    void run2(actions.phoneSet({
-      mode: "tailscale",
-      tailscale: {
-        ...ts.useServe ? { servePort: tsServePort.trim() } : {},
-        localPort: tsLocalPort.trim(),
-        publicUrl: tsPublicUrl.trim()
-      }
+  const addableProviders = (0, import_react96.useMemo)(() => {
+    const existingTypes = new Set(channels2.map((ch) => ch.type));
+    const list = availableProviders.filter((p) => p.multiInstance === true || !existingTypes.has(p.type));
+    return [...list.filter((p) => p.builtin !== false), ...list.filter((p) => p.builtin === false)];
+  }, [availableProviders, channels2]);
+  const pickProviderToAdd = (provider) => {
+    addMenu.close();
+    if (readOnly || busy || !actions.phoneChannelAdd) return;
+    if (providerNeedsSetup(provider)) {
+      setDraftProvider(provider);
+      return;
+    }
+    const existingIds = new Set(channels2.map((ch) => ch.id));
+    void run2(Promise.resolve(actions.phoneChannelAdd({ type: provider.type })).then((res) => {
+      const added = res?.channels?.find((ch) => !existingIds.has(ch.id));
+      if (added) setExpandedId(added.id);
     }));
   };
-  const sshDirty = ssh.managed && (sshTarget.trim() !== ssh.target || sshPort.trim() !== String(ssh.sshPort) || sshIdentityFile.trim() !== ssh.identityFile || sshRemotePort.trim() !== String(ssh.remotePort)) || sshLocalPort.trim() !== String(ssh.localPort) || sshPublicUrl.trim() !== ssh.publicUrl;
-  const saveSsh = () => {
-    if (readOnly || busy || !sshDirty) return;
-    void run2(actions.phoneSet({
-      mode: "ssh",
-      ssh: {
-        ...ssh.managed ? {
-          target: sshTarget.trim(),
-          sshPort: sshPort.trim(),
-          identityFile: sshIdentityFile.trim(),
-          remotePort: sshRemotePort.trim()
-        } : {},
-        localPort: sshLocalPort.trim(),
-        publicUrl: sshPublicUrl.trim()
-      }
+  const submitAddDraft = (payload) => {
+    if (readOnly || busy || !actions.phoneChannelAdd) return;
+    const existingIds = new Set(channels2.map((ch) => ch.id));
+    void run2(Promise.resolve(actions.phoneChannelAdd(payload)).then((res) => {
+      setDraftProvider(null);
+      const added = res?.channels?.find((ch) => !existingIds.has(ch.id));
+      if (added) setExpandedId(added.id);
     }));
   };
   const startPair = () => {
@@ -99397,21 +100379,60 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     }));
   };
   const online = phone.on && phone.status === "online";
-  let browserUrl = null;
-  if (phone.pairing?.browserUri && phone.webSupported !== false) {
+  const onlineChannels = (0, import_react96.useMemo)(
+    () => channels2.filter((ch) => ch.status === "online" && Array.isArray(ch.endpoints) && ch.endpoints.length > 0),
+    [channels2]
+  );
+  const hasAnyOnlineEndpoint = onlineChannels.length > 0 || channels2.length === 0 && Boolean(phone.server);
+  let primaryUrl = "";
+  if (phone.pairing?.uri) {
     try {
-      browserUrl = browserPairingUrl(phone.server, phone.pairing.browserUri);
+      primaryUrl = new URL(phone.pairing.uri).searchParams.get("server") ?? "";
     } catch {
     }
   }
-  const sshCommand = ssh.managed ? ssh.commands.reverseForward : ssh.commands.localForward;
+  if (!primaryUrl) primaryUrl = onlineChannels[0]?.endpoints?.[0]?.dial?.url || phone.server || "";
+  const onlineEndpointUrls = /* @__PURE__ */ new Set();
+  for (const ch of onlineChannels) {
+    for (const ep of ch.endpoints) {
+      if (ep?.dial?.url) onlineEndpointUrls.add(ep.dial.url);
+    }
+  }
+  const backupCount = primaryUrl ? Math.max(0, onlineEndpointUrls.size - (onlineEndpointUrls.has(primaryUrl) ? 1 : 0)) : Math.max(0, onlineChannels.length - 1);
+  const pairingEndpointLine = primaryUrl ? backupCount === 1 ? t("{primary} · +1 backup", { primary: serverHost(primaryUrl) }) : backupCount > 1 ? t("{primary} · +{count} backups", { primary: serverHost(primaryUrl), count: backupCount }) : serverHost(primaryUrl) : "";
+  let browserUrl = null;
+  if (phone.pairing?.browserUri) {
+    let browserServer = "";
+    try {
+      browserServer = new URL(phone.pairing.browserUri).searchParams.get("server") ?? "";
+    } catch {
+    }
+    if (!browserServer) {
+      const webCh = onlineChannels.find((ch) => ch.supportsWebRemote === true);
+      browserServer = webCh?.endpoints?.[0]?.dial?.url || (phone.webSupported !== false ? phone.server || "" : "");
+    }
+    if (browserServer) {
+      try {
+        browserUrl = browserPairingUrl(browserServer, phone.pairing.browserUri);
+      } catch {
+      }
+    }
+  }
+  const tsChannel = channels2.find((ch) => ch.enabled && ch.type === "builtin:tailscale");
   const tsProbe = phone.probe?.tailscale;
-  const tsWarn = Boolean(tsProbe && !tsProbe.running);
   const tsNoHttps = Boolean(
-    mode === "tailscale" && ts.useServe && tsProbe?.running && tsProbe.cliPath !== null && Boolean(tsProbe.dnsName) && tsProbe.httpsEnabled === false
+    tsChannel && tsChannel.config?.useServe !== false && tsProbe?.running && tsProbe.cliPath !== null && Boolean(tsProbe.dnsName) && tsProbe.httpsEnabled === false
   );
-  const sshNeedsPublicUrl = mode === "ssh" && ssh.managed && ssh.remoteBind === "127.0.0.1" && !phone.server;
+  const sshChannel = channels2.find((ch) => ch.enabled && ch.type === "builtin:ssh");
+  const sshNeedsPublicUrl = Boolean(
+    sshChannel && sshChannel.config?.managed === true && (sshChannel.config?.remoteBind ?? "127.0.0.1") === "127.0.0.1" && !sshChannel.config?.publicUrl && !hasAnyOnlineEndpoint
+  );
   const qrHint = sshNeedsPublicUrl ? t("Set a wss:// Public address first") : tsNoHttps && !online ? t("Enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS") : null;
+  const channelById = (0, import_react96.useMemo)(() => new Map(channels2.map((ch) => [ch.id, ch])), [channels2]);
+  const shownRemoveName = shownRemove ? channelDisplayName(shownRemove, providerMap.get(shownRemove.type)) : "";
+  const shownRemoveHasSecrets = Boolean(
+    shownRemove && Object.values(shownRemove.secretStatus ?? {}).includes("ok")
+  );
   return (0, import_react96.createElement)(
     "div",
     { className: "bt-phone" },
@@ -99420,9 +100441,14 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
       { title: t("Connection") },
       (0, import_react96.createElement)(
         Row4,
-        { label: t("Phone access"), settingId: "phone-access", hint: statusText3(phone, mode), className: phone.error || phone.status === "offline" ? "bt-phone-warn" : "" },
+        {
+          label: t("Phone access"),
+          settingId: "phone-access",
+          hint: globalStatusText(phone),
+          className: phone.error || phone.status === "offline" ? "bt-phone-warn" : ""
+        },
         (0, import_react96.createElement)(Switch, {
-          on: phone.on,
+          on: Boolean(phone.on),
           label: t("Phone access"),
           disabled: busy || readOnly,
           onChange: (on2) => {
@@ -99434,412 +100460,87 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
             void run2(actions.phoneSet({ on: on2 }));
           }
         })
-      ),
-      (0, import_react96.createElement)(
-        Row4,
-        { label: t("Connection mode"), stack: true, tour: "phone-server", settingId: "phone-mode" },
-        (0, import_react96.createElement)(
-          Segmented,
-          { label: t("Connection mode"), value: mode },
-          MODES4.map(([id, label]) => (0, import_react96.createElement)("button", {
-            key: id,
-            type: "button",
-            "aria-pressed": mode === id,
-            disabled: busy || readOnly,
-            onClick: () => switchMode(id)
-          }, t(label)))
-        )
-      ),
-      // Official relay details
-      showCloudRow ? (0, import_react96.createElement)(
-        Row4,
-        {
-          label: t("DS Bot"),
-          hint: cloudSignedIn ? cloudAuth.user.displayName || cloudAuth.user.email || t("Signed in") : phone.authRequired ? t("Sign in required for this Relay Server") : t("Not signed in"),
-          className: !cloudSignedIn && phone.authRequired ? "bt-phone-warn" : ""
-        },
-        (0, import_react96.createElement)("button", {
-          type: "button",
-          className: !cloudSignedIn && phone.authRequired ? "bt-send bt-soft-sm" : "bt-soft bt-soft-sm",
-          onClick: () => actions.openSettings("account")
-        }, cloudSignedIn ? t("Manage") : t("Sign in"))
-      ) : null,
-      mode === "official" ? (0, import_react96.createElement)(Row4, { label: t("Server"), hint: serverHost(OFFICIAL_RELAY) }) : null,
-      // Custom relay details
-      mode === "custom-relay" ? (0, import_react96.createElement)(
-        "div",
-        { className: "bt-set-row bt-phone-server" },
-        (0, import_react96.createElement)("input", {
-          className: "bt-input bt-la-code-input",
-          value: server,
-          placeholder: "wss://relay.example.com/v1/link",
-          spellCheck: false,
-          disabled: busy || readOnly,
-          "aria-label": t("Server"),
-          onChange: (event) => {
-            testGen.current += 1;
-            setTesting(false);
-            setServer(event.target.value);
-            setTestResult(null);
-          },
-          onKeyDown: (event) => {
-            if (event.key === "Enter") saveCustomServer();
-          }
-        }),
-        actions.phoneTest ? (0, import_react96.createElement)("button", {
-          type: "button",
-          className: "bt-soft bt-soft-sm",
-          disabled: testing || !server.trim(),
-          onClick: runRelayTest
-        }, testing ? t("Testing…") : t("Test")) : null,
-        (0, import_react96.createElement)("button", {
-          type: "button",
-          className: "bt-send bt-soft-sm",
-          disabled: busy || readOnly || server.trim() === savedCustomServer,
-          onClick: saveCustomServer
-        }, t("Save"))
-      ) : null,
-      mode === "custom-relay" && testResult ? (0, import_react96.createElement)("div", {
-        className: `bt-set-row bt-phone-test ${testResult.ok ? "bt-phone-ok" : "bt-phone-warn"}`,
-        role: "status",
-        "aria-live": "polite"
-      }, (0, import_react96.createElement)("span", { className: "bt-set-hint" }, testResult.ok ? t("Reachable ({ms} ms)", { ms: testResult.latencyMs }) : testResult.error ? hostText(testResult.error) : t("Could not reach the Server"))) : null,
-      // Tailscale mesh details
-      mode === "tailscale" ? [
-        (0, import_react96.createElement)(
-          Row4,
-          {
-            key: "ts-status",
-            label: t("Tailscale"),
-            hint: tailscaleHint(phone.probe, probing),
-            className: tsWarn ? "bt-phone-warn" : ""
-          },
-          (0, import_react96.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm",
-            disabled: probing || !actions.phoneProbe,
-            onClick: triggerProbe
-          }, probing ? t("Checking…") : t("Refresh"))
-        ),
-        (0, import_react96.createElement)(
-          Row4,
-          {
-            key: "ts-serve",
-            label: t("Tailscale HTTPS"),
-            hint: tsNoHttps ? t("HTTPS Certificates not enabled in Tailscale DNS") : ts.useServe ? "tailscale serve" : t("Direct IP"),
-            className: tsNoHttps ? "bt-phone-warn" : ""
-          },
-          (0, import_react96.createElement)(Switch, {
-            on: ts.useServe,
-            label: t("Tailscale HTTPS"),
-            disabled: busy || readOnly,
-            onChange: (useServe) => {
-              if (readOnly) return;
-              void run2(actions.phoneSet({ mode: "tailscale", tailscale: { useServe } }));
-            }
-          })
-        ),
-        (0, import_react96.createElement)(
-          "form",
-          { key: "ts-fields", className: "bt-phone-fields", onSubmit: (e) => {
-            e.preventDefault();
-            saveTailscale();
-          } },
-          ts.useServe ? [
-            (0, import_react96.createElement)(
-              "div",
-              { key: "ts-ports", className: "bt-set-form-row" },
-              (0, import_react96.createElement)(
-                "label",
-                { className: "bt-set-field" },
-                (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("HTTPS port")),
-                (0, import_react96.createElement)("input", {
-                  className: "bt-input bt-la-code-input",
-                  value: tsServePort,
-                  placeholder: "8443",
-                  spellCheck: false,
-                  disabled: busy || readOnly,
-                  "aria-label": t("HTTPS port"),
-                  onChange: (e) => setTsServePort(e.target.value)
-                })
-              ),
-              (0, import_react96.createElement)(
-                "label",
-                { className: "bt-set-field" },
-                (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Local port")),
-                (0, import_react96.createElement)("input", {
-                  className: "bt-input bt-la-code-input",
-                  value: tsLocalPort,
-                  placeholder: "8789",
-                  spellCheck: false,
-                  disabled: busy || readOnly,
-                  "aria-label": t("Local port"),
-                  onChange: (e) => setTsLocalPort(e.target.value)
-                })
-              )
-            ),
-            (0, import_react96.createElement)(
-              "label",
-              { key: "ts-pub", className: "bt-set-field" },
-              (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Public address")),
-              (0, import_react96.createElement)("input", {
-                className: "bt-input bt-la-code-input",
-                value: tsPublicUrl,
-                placeholder: phone.server || "wss://your-node.ts.net:8443/v1/link",
-                spellCheck: false,
-                disabled: busy || readOnly,
-                "aria-label": t("Public address"),
-                onChange: (e) => setTsPublicUrl(e.target.value)
-              })
-            )
-          ] : (0, import_react96.createElement)(
-            "div",
-            { className: "bt-phone-port-url" },
-            (0, import_react96.createElement)(
-              "label",
-              { className: "bt-set-field" },
-              (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Local port")),
-              (0, import_react96.createElement)("input", {
-                className: "bt-input bt-la-code-input",
-                value: tsLocalPort,
-                placeholder: "8789",
-                spellCheck: false,
-                disabled: busy || readOnly,
-                "aria-label": t("Local port"),
-                onChange: (e) => setTsLocalPort(e.target.value)
-              })
-            ),
-            (0, import_react96.createElement)(
-              "label",
-              { className: "bt-set-field" },
-              (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Public address")),
-              (0, import_react96.createElement)("input", {
-                className: "bt-input bt-la-code-input",
-                value: tsPublicUrl,
-                placeholder: phone.server || `ws://100.x.y.z:${ts.localPort}/v1/link`,
-                spellCheck: false,
-                disabled: busy || readOnly,
-                "aria-label": t("Public address"),
-                onChange: (e) => setTsPublicUrl(e.target.value)
-              })
-            )
-          ),
-          tsDirty && !readOnly ? (0, import_react96.createElement)(
-            "div",
-            { className: "bt-phone-form-foot" },
-            (0, import_react96.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: busy }, t("Save"))
-          ) : null
-        ),
-        phone.server ? (0, import_react96.createElement)(Row4, { key: "ts-addr", label: t("Endpoint"), hint: phone.server }) : null
-      ] : null,
-      // SSH tunnel details
-      mode === "ssh" ? [
-        phone.probe?.ssh?.available === false ? (0, import_react96.createElement)(
-          Row4,
-          {
-            key: "ssh-missing",
-            label: "SSH",
-            hint: t("OpenSSH not found"),
-            className: "bt-phone-warn"
-          },
-          (0, import_react96.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm",
-            disabled: probing || !actions.phoneProbe,
-            onClick: triggerProbe
-          }, probing ? t("Checking…") : t("Refresh"))
-        ) : null,
-        (0, import_react96.createElement)(
-          Row4,
-          {
-            key: "ssh-managed",
-            label: t("Reverse tunnel"),
-            hint: ssh.managed ? "ssh -N -R" : "127.0.0.1"
-          },
-          (0, import_react96.createElement)(Switch, {
-            on: ssh.managed,
-            label: t("Reverse tunnel"),
-            disabled: busy || readOnly,
-            onChange: (managed) => {
-              if (readOnly) return;
-              void run2(actions.phoneSet({ mode: "ssh", ssh: { managed } }));
-            }
-          })
-        ),
-        ssh.managed ? (0, import_react96.createElement)(
-          Row4,
-          {
-            key: "ssh-bind",
-            label: t("Remote bind"),
-            hint: ssh.remoteBind === "0.0.0.0" ? t("Exposes port on all interfaces; use a wss:// proxy") : null,
-            className: ssh.remoteBind === "0.0.0.0" ? "bt-phone-warn" : ""
-          },
-          (0, import_react96.createElement)(
-            Segmented,
-            { label: t("Remote bind"), value: ssh.remoteBind },
-            ["127.0.0.1", "0.0.0.0"].map((bind) => (0, import_react96.createElement)("button", {
-              key: bind,
-              type: "button",
-              "aria-pressed": ssh.remoteBind === bind,
-              disabled: busy || readOnly,
-              onClick: () => {
-                if (readOnly || busy || ssh.remoteBind === bind) return;
-                void run2(actions.phoneSet({ mode: "ssh", ssh: { remoteBind: bind } }));
-              }
-            }, bind))
-          )
-        ) : null,
-        (0, import_react96.createElement)(
-          "form",
-          { key: "ssh-fields", className: "bt-phone-fields", onSubmit: (e) => {
-            e.preventDefault();
-            saveSsh();
-          } },
-          ssh.managed ? [
-            (0, import_react96.createElement)(
-              "div",
-              { key: "ssh-row-1", className: "bt-set-form-row" },
-              (0, import_react96.createElement)(
-                "label",
-                { className: "bt-set-field" },
-                (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("SSH target")),
-                (0, import_react96.createElement)("input", {
-                  className: "bt-input bt-la-code-input",
-                  value: sshTarget,
-                  placeholder: "user@your-server",
-                  spellCheck: false,
-                  disabled: busy || readOnly,
-                  "aria-label": t("SSH target"),
-                  onChange: (e) => setSshTarget(e.target.value)
-                })
-              ),
-              (0, import_react96.createElement)(
-                "label",
-                { className: "bt-set-field" },
-                (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Remote port")),
-                (0, import_react96.createElement)("input", {
-                  className: "bt-input bt-la-code-input",
-                  value: sshRemotePort,
-                  placeholder: "8787",
-                  spellCheck: false,
-                  disabled: busy || readOnly,
-                  "aria-label": t("Remote port"),
-                  onChange: (e) => setSshRemotePort(e.target.value)
-                })
-              )
-            ),
-            (0, import_react96.createElement)(
-              "div",
-              { key: "ssh-row-2", className: "bt-set-form-row" },
-              (0, import_react96.createElement)(
-                "label",
-                { className: "bt-set-field" },
-                (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("SSH port")),
-                (0, import_react96.createElement)("input", {
-                  className: "bt-input bt-la-code-input",
-                  value: sshPort,
-                  placeholder: "22",
-                  spellCheck: false,
-                  disabled: busy || readOnly,
-                  "aria-label": t("SSH port"),
-                  onChange: (e) => setSshPort(e.target.value)
-                })
-              ),
-              (0, import_react96.createElement)(
-                "label",
-                { className: "bt-set-field" },
-                (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Local port")),
-                (0, import_react96.createElement)("input", {
-                  className: "bt-input bt-la-code-input",
-                  value: sshLocalPort,
-                  placeholder: "8789",
-                  spellCheck: false,
-                  disabled: busy || readOnly,
-                  "aria-label": t("Local port"),
-                  onChange: (e) => setSshLocalPort(e.target.value)
-                })
-              )
-            ),
-            (0, import_react96.createElement)(
-              "label",
-              { key: "ssh-key", className: "bt-set-field" },
-              (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Identity file")),
-              (0, import_react96.createElement)("input", {
-                className: "bt-input bt-la-code-input",
-                value: sshIdentityFile,
-                placeholder: "~/.ssh/id_ed25519",
-                spellCheck: false,
-                disabled: busy || readOnly,
-                "aria-label": t("Identity file"),
-                onChange: (e) => setSshIdentityFile(e.target.value)
-              })
-            ),
-            (0, import_react96.createElement)(
-              "label",
-              { key: "ssh-pub", className: "bt-set-field" },
-              (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Public address")),
-              (0, import_react96.createElement)("input", {
-                className: "bt-input bt-la-code-input",
-                value: sshPublicUrl,
-                placeholder: "wss://bot.example.com/v1/link",
-                spellCheck: false,
-                disabled: busy || readOnly,
-                "aria-label": t("Public address"),
-                onChange: (e) => setSshPublicUrl(e.target.value)
-              })
-            )
-          ] : (0, import_react96.createElement)(
-            "div",
-            { className: "bt-phone-port-url" },
-            (0, import_react96.createElement)(
-              "label",
-              { className: "bt-set-field" },
-              (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Local port")),
-              (0, import_react96.createElement)("input", {
-                className: "bt-input bt-la-code-input",
-                value: sshLocalPort,
-                placeholder: "8789",
-                spellCheck: false,
-                disabled: busy || readOnly,
-                "aria-label": t("Local port"),
-                onChange: (e) => setSshLocalPort(e.target.value)
-              })
-            ),
-            (0, import_react96.createElement)(
-              "label",
-              { className: "bt-set-field" },
-              (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("Public address")),
-              (0, import_react96.createElement)("input", {
-                className: "bt-input bt-la-code-input",
-                value: sshPublicUrl,
-                placeholder: `ws://127.0.0.1:${ssh.localPort}/v1/link`,
-                spellCheck: false,
-                disabled: busy || readOnly,
-                "aria-label": t("Public address"),
-                onChange: (e) => setSshPublicUrl(e.target.value)
-              })
-            )
-          ),
-          sshDirty && !readOnly ? (0, import_react96.createElement)(
-            "div",
-            { className: "bt-phone-form-foot" },
-            (0, import_react96.createElement)("button", { type: "submit", className: "bt-send bt-soft-sm", disabled: busy }, t("Save"))
-          ) : null
-        ),
-        (0, import_react96.createElement)(
-          "div",
-          { key: "ssh-cmd", className: "bt-set-row bt-phone-cmd" },
-          (0, import_react96.createElement)("code", { className: "bt-phone-code" }, sshCommand),
-          (0, import_react96.createElement)("button", {
-            type: "button",
-            className: "bt-soft bt-soft-sm",
-            disabled: busy,
-            onClick: () => copyText("ssh-cmd", sshCommand)
-          }, copiedKey === "ssh-cmd" ? t("Copied") : t("Copy"))
-        )
-      ] : null
+      )
     ),
-    error ? (0, import_react96.createElement)("div", { className: "bt-connector-error bt-phone-error", role: "alert" }, hostText(error)) : null,
+    (0, import_react96.createElement)(
+      Section2,
+      { title: t("Channels"), tour: "phone-server", settingId: "phone-mode" },
+      channels2.length === 0 ? (0, import_react96.createElement)("div", { className: "bt-set-row" }, (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("No channels configured"))) : channels2.map((channel3, index) => (0, import_react96.createElement)(ChannelItem, {
+        key: channel3.id,
+        channel: channel3,
+        provider: providerMap.get(channel3.type),
+        index,
+        total: channels2.length,
+        expanded: expandedId === channel3.id,
+        phone,
+        cloudAuth,
+        readOnly,
+        busy,
+        probing,
+        copiedKey,
+        actions,
+        onToggleExpand: (id) => setExpandedId((cur) => cur === id ? null : id),
+        onMove: reorderChannel,
+        onToggleEnabled: toggleChannelEnabled,
+        onSave: saveChannel,
+        onTest: testChannel,
+        onRequestRemove: (ch) => setRemoveTarget(ch),
+        onProbe: triggerProbe,
+        onCopy: copyText,
+        Row: Row4
+      })),
+      draftProvider ? (0, import_react96.createElement)(AddChannelDraft, {
+        provider: draftProvider,
+        busy,
+        readOnly,
+        onCancel: () => setDraftProvider(null),
+        onSubmit: submitAddDraft,
+        Row: Row4
+      }) : null,
+      (0, import_react96.createElement)(
+        "div",
+        { className: "bt-set-row bt-phone-add-row" },
+        (0, import_react96.createElement)("button", {
+          ref: addMenu.button,
+          type: "button",
+          className: "bt-soft bt-soft-sm bt-with-icon",
+          "aria-haspopup": "menu",
+          "aria-expanded": addMenu.isOpen,
+          disabled: busy || readOnly || addableProviders.length === 0 && !actions.openSettings,
+          onClick: () => addMenu.isOpen ? addMenu.close() : addMenu.open()
+        }, (0, import_react96.createElement)(PlusIcon), t("Add channel")),
+        (0, import_react96.createElement)(
+          PopoverMenu,
+          {
+            menuRef: addMenu.menu,
+            place: addMenu.shownPlace,
+            leaving: addMenu.leaving,
+            label: t("Add channel")
+          },
+          addableProviders.map((provider) => (0, import_react96.createElement)(
+            "button",
+            {
+              key: provider.type,
+              type: "button",
+              role: "menuitem",
+              onClick: () => pickProviderToAdd(provider)
+            },
+            (0, import_react96.createElement)("span", { className: "bt-menu-label" }, translateKnown(provider.name)),
+            (0, import_react96.createElement)("span", { className: "bt-menu-hint" }, scopeLabel2(provider.defaultScope))
+          )),
+          addableProviders.length > 0 && actions.openSettings ? (0, import_react96.createElement)("div", { className: "bt-menu-sep", role: "separator" }) : null,
+          actions.openSettings ? (0, import_react96.createElement)("button", {
+            type: "button",
+            role: "menuitem",
+            onClick: () => {
+              addMenu.close();
+              actions.openSettings("plugins", "connect");
+            }
+          }, (0, import_react96.createElement)("span", { className: "bt-menu-label" }, t("Browse channel plugins…"))) : null
+        )
+      )
+    ),
+    error ? (0, import_react96.createElement)(StatusAlert, { error: hostText(error), className: "bt-phone-error" }) : null,
     (0, import_react96.createElement)(
       Section2,
       { title: t("Pair a phone"), tour: "phone-pair", settingId: "phone-pair" },
@@ -99852,7 +100553,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
           { className: "bt-phone-pair-copy" },
           (0, import_react96.createElement)("span", null, t("Scan this code with the DS Bot app on your phone.")),
           (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("The code works once. It stops working in {count} min.", { count: minutesLeft(phone.pairing.expiresAt) })),
-          phone.server ? (0, import_react96.createElement)("span", { className: "bt-set-hint bt-phone-via" }, serverHost(phone.server)) : null,
+          pairingEndpointLine ? (0, import_react96.createElement)("span", { className: "bt-set-hint bt-phone-via" }, pairingEndpointLine) : null,
           browserUrl !== null ? (0, import_react96.createElement)(
             "div",
             { className: "bt-phone-pair-actions" },
@@ -99879,7 +100580,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         ] : (0, import_react96.createElement)("button", {
           type: "button",
           className: "bt-send bt-soft-sm",
-          disabled: busy || readOnly || phone.on && phone.status === "offline" || online && !phone.server,
+          disabled: busy || readOnly || phone.on && phone.status === "offline" || online && !hasAnyOnlineEndpoint,
           onClick: startPair
         }, online ? t("Show QR code") : phone.on ? t("Connecting…") : t("Turn on & pair"))
       ),
@@ -99889,13 +100590,43 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
         (0, import_react96.createElement)("a", { className: "bt-soft bt-soft-sm", href: APP_DOWNLOAD, target: "_blank", rel: "noopener noreferrer" }, t("Download"))
       )
     ),
-    (0, import_react96.createElement)(Section2, { title: t("Paired devices"), settingId: "phone-devices" }, phone.phones.length === 0 ? (0, import_react96.createElement)("div", { className: "bt-set-row" }, (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => (0, import_react96.createElement)(Row4, {
-      key: entry.id,
-      label: entry.kind === "browser" ? t("Web browser") : entry.name || t("Phone"),
-      hint: entry.connected ? t("Connected") : t("Paired on {date}", { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) })
-    }, (0, import_react96.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: busy || readOnly, onClick: () => {
-      if (!readOnly) void run2(actions.phoneRemove(entry.id));
-    } }, t("Remove")))))
+    (0, import_react96.createElement)(Section2, { title: t("Paired devices"), settingId: "phone-devices" }, (phone.phones ?? []).length === 0 ? (0, import_react96.createElement)("div", { className: "bt-set-row" }, (0, import_react96.createElement)("span", { className: "bt-set-hint" }, t("No phones yet"))) : phone.phones.map((entry) => {
+      const baseName2 = entry.kind === "browser" ? t("Web browser") : entry.name || t("Phone");
+      const activeCh = entry.connected && entry.channelId ? channelById.get(entry.channelId) : null;
+      const activeChannelLabel = activeCh ? channelDisplayName(activeCh, providerMap.get(activeCh.type)) : entry.connected && entry.channelId ? entry.channelId : null;
+      const deviceLabel = activeChannelLabel ? (0, import_react96.createElement)(
+        "span",
+        { className: "bt-phone-device-label" },
+        (0, import_react96.createElement)("span", null, baseName2),
+        (0, import_react96.createElement)("span", { className: "bt-tag", "data-tone": "ok" }, activeChannelLabel)
+      ) : baseName2;
+      return (0, import_react96.createElement)(Row4, {
+        key: entry.id,
+        label: deviceLabel,
+        hint: entry.connected ? t("Connected") : t("Paired on {date}", { date: new Date(entry.pairedAt).toLocaleDateString(dateLocale(), { dateStyle: "medium" }) })
+      }, (0, import_react96.createElement)("button", {
+        type: "button",
+        className: "bt-soft bt-soft-sm",
+        disabled: busy || readOnly,
+        onClick: () => {
+          if (!readOnly) void run2(actions.phoneRemove(entry.id));
+        }
+      }, t("Remove")));
+    })),
+    (0, import_react96.createElement)(Dialog, {
+      open: Boolean(removeTarget),
+      leaving: removeLeaving,
+      variant: "confirm",
+      portal: true,
+      title: t("Remove {name}?", { name: shownRemoveName }),
+      onClose: () => {
+        if (!busy) setRemoveTarget(null);
+      },
+      footer: [
+        (0, import_react96.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: busy, onClick: () => setRemoveTarget(null) }, t("Cancel")),
+        (0, import_react96.createElement)("button", { key: "remove", type: "button", className: "bt-soft bt-soft-sm bt-danger-btn", disabled: busy || readOnly, onClick: confirmRemoveChannel }, t("Remove"))
+      ]
+    }, (0, import_react96.createElement)("p", { className: "bt-phone-confirm-copy" }, shownRemoveHasSecrets ? t("This removes the channel configuration and deletes its stored secrets from the Secrets vault.") : t("Remove this connection channel from this computer?")))
   );
 }
 
@@ -100222,6 +100953,7 @@ var DISCOVER_PAGE_SIZE = 24;
 var CATEGORIES2 = [
   ["all", "All"],
   ["browser", "Browser"],
+  ["connect", "Connect"],
   ["tools", "Tools"],
   ["productivity", "Productivity"],
   ["dev", "Developer"],
@@ -100302,8 +101034,19 @@ function pluginMatchesQuery(plugin, needle) {
 function pluginKindLabel(kind) {
   if (kind === "builtin") return t("Built-in");
   if (kind === "mcp") return "MCP";
+  if (kind === "channel-preset") return t("Channel preset");
   if (kind === "provider") return t("Native");
   return "DSH";
+}
+function isConnectChannelPlugin(plugin) {
+  return Boolean(plugin && !plugin.slot && plugin.category === "connect");
+}
+function executionTierLabel(execution) {
+  if (execution === "data") return t("Data preset");
+  if (execution === "trusted-worker") return t("Trusted worker");
+  if (execution === "declarative") return t("Declarative");
+  if (execution === "sandboxed-worker") return t("Sandboxed worker");
+  return execution ? String(execution) : "";
 }
 function parseKeyValueLines(text) {
   const out = {};
@@ -100465,7 +101208,7 @@ function Subview3({ title = null, backLabel = null, onBack, end = null, children
     children
   );
 }
-function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent, onConfigureConnect = null }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const isBusy = busyId === plugin.id;
   const disabled = readOnly || busyId !== null;
@@ -100534,7 +101277,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
       onClick: () => onInstall(plugin)
     }, isBusy ? t("Installing…") : t("Install"));
   }
-  if (!plugin.installed && plugin.kind === "mcp") {
+  if (!plugin.installed && (plugin.kind === "mcp" || plugin.kind === "channel-preset")) {
     return (0, import_react99.createElement)("button", {
       type: "button",
       className: "bt-plg-btn",
@@ -100542,18 +101285,34 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
       onClick: () => onInstall(plugin)
     }, isBusy ? t("Enabling…") : t("Add"));
   }
-  return (0, import_react99.createElement)(Switch, {
-    on: plugin.kind === "mcp" ? plugin.desired ?? plugin.enabled : plugin.enabled,
+  const isOn = plugin.kind === "mcp" || plugin.kind === "channel-preset" ? Boolean(plugin.desired ?? plugin.enabled) : Boolean(plugin.enabled);
+  const showConfigure = isConnectChannelPlugin(plugin) && plugin.enabled && typeof onConfigureConnect === "function";
+  const toggleSwitch = (0, import_react99.createElement)(Switch, {
+    on: isOn,
     label: name,
     disabled,
     onChange: (next) => onToggle(plugin.id, next)
   });
+  if (!showConfigure) return toggleSwitch;
+  return (0, import_react99.createElement)(
+    "div",
+    { className: "bt-plg-actions" },
+    (0, import_react99.createElement)("button", {
+      type: "button",
+      className: "bt-soft bt-soft-sm",
+      disabled: busyId !== null,
+      onClick: onConfigureConnect
+    }, t("Configure")),
+    toggleSwitch
+  );
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent, onConfigureConnect = null }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
   const externalBrowser = isExternalBrowserPlugin(plugin);
+  const connectChannel = isConnectChannelPlugin(plugin);
+  const tierLabel = connectChannel && plugin.execution ? executionTierLabel(plugin.execution) : "";
   const unsupportedPlatform = isUnsupportedPlatform(plugin);
   const unsupportedBlocked = unsupportedPlatform && !plugin.enabled && !plugin.active;
   const reservedCua = isReservedCuaPlugin(plugin);
@@ -100590,6 +101349,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hin
           "span",
           { className: "bt-plg-name" },
           (0, import_react99.createElement)("span", { className: "bt-plg-label" }, name),
+          tierLabel ? (0, import_react99.createElement)("span", { className: "bt-tag", title: plugin.execution }, tierLabel) : null,
           externalBrowser && !blockedTag ? (0, import_react99.createElement)("span", { className: "bt-tag" }, t("External window")) : null,
           plugin.custom && !blockedTag ? (0, import_react99.createElement)("span", { className: "bt-tag" }, t("Added")) : null,
           plugin.killed ? (0, import_react99.createElement)("span", { className: "bt-tag", "data-tone": "error" }, t("Stopped")) : null,
@@ -100600,10 +101360,10 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hin
         subtitle ? (0, import_react99.createElement)("span", { className: "bt-plg-sub" }, subtitle) : null
       )
     ),
-    (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+    (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent, onConfigureConnect })
   );
 }
-function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, onConfigureConnect = null, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react99.useState)(false);
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
@@ -100621,7 +101381,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
     sourceLabel
   ].filter(Boolean).join(" · ");
   const hasDetailRows = Boolean(
-    plugin.slot === "browser" || plugin.packageName || plugin.installSpec && plugin.installSpec !== plugin.packageName || plugin.mcp?.url || plugin.mcp?.command || plugin.toolPrefixes?.length || homepageUrl || repoUrl || plugin.updatable && plugin.installed || plugin.removable
+    plugin.slot === "browser" || plugin.packageName || plugin.installSpec && plugin.installSpec !== plugin.packageName || plugin.mcp?.url || plugin.mcp?.command || plugin.preset?.type || plugin.toolPrefixes?.length || plugin.execution || homepageUrl || repoUrl || plugin.updatable && plugin.installed || plugin.removable
   );
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
   const unsupportedPlatform = isUnsupportedPlatform(plugin);
@@ -100644,7 +101404,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
           (0, import_react99.createElement)("span", { className: "bt-plg-detail-name" }, name),
           metaParts ? (0, import_react99.createElement)("span", { className: "bt-plg-detail-meta" }, metaParts) : null
         ),
-        showConsentBanner ? null : (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
+        showConsentBanner ? null : (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent, onConfigureConnect })
       ),
       detailErrText && !showConsentBanner && !suppressHeroError ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
     ),
@@ -100699,6 +101459,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroErr
       plugin.installSpec && plugin.installSpec !== plugin.packageName ? (0, import_react99.createElement)(Row4, { label: t("Source") }, (0, import_react99.createElement)("code", { className: "bt-plg-code" }, plugin.installSpec)) : null,
       plugin.mcp?.url ? (0, import_react99.createElement)(Row4, { label: t("URL") }, (0, import_react99.createElement)("code", { className: "bt-plg-code" }, plugin.mcp.url)) : null,
       plugin.mcp?.command ? (0, import_react99.createElement)(Row4, { label: t("Command") }, (0, import_react99.createElement)("code", { className: "bt-plg-code" }, [plugin.mcp.command, ...plugin.mcp.args ?? []].join(" "))) : null,
+      plugin.preset?.type ? (0, import_react99.createElement)(Row4, { label: t("Channel type") }, (0, import_react99.createElement)("code", { className: "bt-plg-code" }, plugin.preset.type)) : null,
       plugin.toolPrefixes?.length ? (0, import_react99.createElement)(Row4, { label: t("Tools") }, (0, import_react99.createElement)("code", { className: "bt-plg-code" }, plugin.toolPrefixes.join(", "))) : null,
       plugin.execution ? (0, import_react99.createElement)(Row4, { label: t("Execution tier") }, (0, import_react99.createElement)("span", { className: "bt-chip" }, plugin.execution)) : null,
       homepageUrl ? (0, import_react99.createElement)(Row4, { label: t("Homepage") }, (0, import_react99.createElement)("a", { className: "bt-plg-link", href: homepageUrl, target: "_blank", rel: "noopener noreferrer" }, homepageUrl)) : null,
@@ -101051,7 +101812,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   const [error, setError] = (0, import_react99.useState)("");
   const [pendingApproval, setPendingApproval] = (0, import_react99.useState)(null);
   const [subview, setSubview] = (0, import_react99.useState)(null);
-  const [category, setCategory] = (0, import_react99.useState)(initialFilter === "browser" ? "browser" : "all");
+  const [category, setCategory] = (0, import_react99.useState)(initialFilter === "browser" || initialFilter === "connect" ? initialFilter : "all");
   const [sourceFilter, setSourceFilter] = (0, import_react99.useState)("all");
   const [query, setQuery] = (0, import_react99.useState)("");
   const [discoverLimit, setDiscoverLimit] = (0, import_react99.useState)(DISCOVER_PAGE_SIZE);
@@ -101078,8 +101839,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     };
   }, []);
   (0, import_react99.useEffect)(() => {
-    if (initialFilter === "browser") {
-      setCategory("browser");
+    if (initialFilter === "browser" || initialFilter === "connect") {
+      setCategory(initialFilter);
       setSubview(null);
     }
   }, [initialFilter]);
@@ -101226,15 +101987,17 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     browserSlot?.status === "restart-required" || roster?.plugins?.pendingRestart || plugins.some((p) => p.status === "restart-required")
   );
   const catalogErrors = (view?.catalog?.errors ?? []).filter((e) => e.sourceId !== "official" || !view?.catalog?.offline);
+  const handleConfigureConnect = typeof actions.openSettings === "function" ? () => actions.openSettings("phone") : null;
   const availableCategories = (0, import_react99.useMemo)(() => {
     const present = /* @__PURE__ */ new Set(["all", "browser"]);
+    if (initialFilter === "connect") present.add("connect");
     for (const p of plugins) {
       if (p.id === "builtin:readonly") continue;
       if (p.slot) present.add(p.slot);
       if (p.category) present.add(p.category);
     }
     return CATEGORIES2.filter(([id]) => present.has(id));
-  }, [plugins]);
+  }, [plugins, initialFilter]);
   (0, import_react99.useEffect)(() => {
     if (!view || loading) return;
     if (category !== "all" && !availableCategories.some(([id]) => id === category)) {
@@ -101408,6 +102171,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         onBotToggle: handleBotToggle,
         onCopy: handleCopy,
         onConsent: handleConsent,
+        onConfigureConnect: handleConfigureConnect,
         Section: Section2,
         Row: Row4
       })
@@ -101490,7 +102254,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
               onInstall: handleInstall,
               onToggle: handleToggle,
               onCopy: handleCopy,
-              onConsent: handleConsent
+              onConsent: handleConsent,
+              onConfigureConnect: handleConfigureConnect
             }))
           )
         ) : null
@@ -101515,7 +102280,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         onInstall: handleInstall,
         onToggle: handleToggle,
         onCopy: handleCopy,
-        onConsent: handleConsent
+        onConsent: handleConsent,
+        onConfigureConnect: handleConfigureConnect
       })) : null
     );
   }
@@ -101670,7 +102436,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             onInstall: handleInstall,
             onToggle: handleToggle,
             onCopy: handleCopy,
-            onConsent: handleConsent
+            onConsent: handleConsent,
+            onConfigureConnect: handleConfigureConnect
           }))
         )
       ) : null,
@@ -101696,7 +102463,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             onInstall: handleInstall,
             onToggle: handleToggle,
             onCopy: handleCopy,
-            onConsent: handleConsent
+            onConsent: handleConsent,
+            onConfigureConnect: handleConfigureConnect
           }))
         )
       ) : null,
@@ -101723,7 +102491,8 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
             onInstall: handleInstall,
             onToggle: handleToggle,
             onCopy: handleCopy,
-            onConsent: handleConsent
+            onConsent: handleConsent,
+            onConfigureConnect: handleConfigureConnect
           }))
         ),
         remainingCommunity > 0 ? (0, import_react99.createElement)(
@@ -111426,7 +112195,7 @@ function settingsPage(page, id, env) {
         viewCache: env.pluginsView,
         only: env.only,
         ...parts,
-        initialFilter: id === "browser" ? "browser" : null,
+        initialFilter: id === "browser" || id === "connect" ? id : null,
         ownWindow: dsh?.ownWindow,
         openEnginePlugins: enginePlugins,
         windowPlugins: dsh?.ownWindow === true && hasSection(dsh, "plugins") ? dsh.renderSlot("settings.section", { close, onlyWindowPlugins: true }, { only: "plugins" }) : null,
@@ -128526,7 +129295,7 @@ function GroupDelegations({ room: room2, roster, actions, useWork }) {
       const bot = roster.byId[entry.botId] ?? { id: entry.botId ?? "", name: t("a Bot"), color: "gray" };
       const terminal = TERMINAL_STATUSES.has(entry.status);
       const duration = terminal ? delegationDurationText(entry) : null;
-      const statusText4 = t(STATUS_KEY2[entry.status] ?? entry.status);
+      const statusText3 = t(STATUS_KEY2[entry.status] ?? entry.status);
       return (0, import_react145.createElement)(
         "div",
         {
@@ -128540,7 +129309,7 @@ function GroupDelegations({ room: room2, roster, actions, useWork }) {
           { className: "bt-delegation-main" },
           (0, import_react145.createElement)(BotMark, { bot, size: 22, state: avatarStateOf(entry.status) }),
           (0, import_react145.createElement)("span", { className: "bt-delegation-who" }, bot.name),
-          (0, import_react145.createElement)("span", { className: "bt-delegation-status" }, statusText4)
+          (0, import_react145.createElement)("span", { className: "bt-delegation-status" }, statusText3)
         ),
         (0, import_react145.createElement)(
           "div",

@@ -614,6 +614,11 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     phoneRemove: id => after(call('phone-remove', { id })),
     phoneProbe: () => after(call('phone-probe')),
     phoneTest: server => call('phone-test', server === undefined ? {} : { server }),
+    phoneChannelAdd: payload => after(call('phone-channel-add', payload)),
+    phoneChannelUpdate: (id, patch) => after(call('phone-channel-update', { id, ...patch })),
+    phoneChannelRemove: id => after(call('phone-channel-remove', { id })),
+    phoneChannelReorder: ids => after(call('phone-channel-reorder', { ids })),
+    phoneChannelTest: payload => call('phone-channel-test', typeof payload === 'string' ? { id: payload } : (payload ?? {})),
     cloudAuthStatus: (refresh = false) => call('cloud-auth-status', { refresh }),
     cloudAuthStart: (provider, opts) => after(call('cloud-auth-start', {
       provider,

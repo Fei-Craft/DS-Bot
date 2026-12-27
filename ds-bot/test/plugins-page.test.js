@@ -1740,3 +1740,172 @@ test('PluginsPage clears yellow approval banner on failed Approve & install and 
   assert.equal(findAll(tree, n => n.props?.className === 'bt-plg-banner' && n.props['data-tone'] === 'error').length, 0)
   assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, 'pkg-b')
 })
+
+test('PluginsPage renders connect category channel plugins with execution tier, additive switches, Consent/Kill-List states, and Configure navigation', async () => {
+  const connectView = {
+    ...SAMPLE_VIEW,
+    plugins: [
+      ...SAMPLE_VIEW.plugins,
+      {
+        id: 'preset:corp-relay',
+        name: 'Corp Relay',
+        description: 'Zero-code enterprise relay preset',
+        category: 'connect',
+        slot: null,
+        kind: 'channel-preset',
+        execution: 'data',
+        installed: true,
+        enabled: true,
+        active: true,
+        desired: true,
+        status: 'ready',
+        builtin: false,
+        removable: true,
+        supportsPerBot: false,
+        preset: { type: 'preset:corp-relay', defaultScope: 'wan' },
+      },
+      {
+        id: 'dsh:ds-bot-channel-cloudflared',
+        name: 'Cloudflare Tunnel',
+        description: 'Run cloudflared tunnel for phone access',
+        category: 'connect',
+        slot: null,
+        kind: 'provider',
+        execution: 'trusted-worker',
+        installed: true,
+        enabled: false,
+        active: false,
+        desired: false,
+        status: 'inactive',
+        builtin: false,
+        removable: true,
+        supportsPerBot: false,
+      },
+      {
+        id: 'preset:discover-relay',
+        name: 'Partner Relay',
+        description: 'Discoverable data preset',
+        category: 'connect',
+        slot: null,
+        kind: 'channel-preset',
+        execution: 'data',
+        installed: false,
+        enabled: false,
+        active: false,
+        desired: false,
+        status: 'inactive',
+        builtin: false,
+        sourceId: 'official',
+        supportsPerBot: false,
+      },
+      {
+        id: 'preset:consent-relay',
+        name: 'Drifted Preset',
+        description: 'Changed preset awaiting consent',
+        category: 'connect',
+        slot: null,
+        kind: 'channel-preset',
+        execution: 'data',
+        installed: true,
+        enabled: false,
+        active: false,
+        desired: true,
+        status: 'consent-required',
+        consentRequired: true,
+        builtin: false,
+        supportsPerBot: false,
+      },
+      {
+        id: 'dsh:killed-tunnel',
+        name: 'Revoked Tunnel',
+        description: 'Stopped by kill list',
+        category: 'connect',
+        slot: null,
+        kind: 'provider',
+        execution: 'trusted-worker',
+        installed: true,
+        enabled: false,
+        active: false,
+        desired: false,
+        status: 'killed',
+        killed: true,
+        builtin: false,
+        supportsPerBot: false,
+      },
+    ],
+  }
+  const navigated = []
+  const { draw, calls } = mountPluginsPage({
+    view: connectView,
+    initialFilter: 'connect',
+    actions: {
+      openSettings: (page, id) => { navigated.push([page, id ?? null]) },
+    },
+  })
+  draw()
+  await flush()
+  let tree = draw()
+
+  // Category bar includes Connect and starts selected when initialFilter === 'connect'.
+  const connectCatBtn = findAll(tree, n => n.type === 'button' && textOf(n) === 'Connect')[0]
+  assert.ok(connectCatBtn, 'Connect category pill must be present')
+  assert.equal(connectCatBtn.props['aria-pressed'], true)
+  assert.doesNotMatch(textOf(tree), /Notes MCP/, 'Connect filter hides non-connect plugins')
+
+  // Enabled data preset shows execution tier tag ("Data preset"), additive Switch, and Configure button.
+  const corpTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Corp Relay'))[0]
+  assert.ok(corpTile)
+  assert.ok(findAll(corpTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Data preset').length === 1)
+  const corpSwitch = findAll(corpTile, n => n.type === 'button' && n.props?.role === 'switch')[0]
+  assert.ok(corpSwitch, 'connect channel plugin uses additive Switch (never exclusive slot Use)')
+  assert.equal(corpSwitch.props['aria-checked'], true)
+  const configureBtn = findAll(corpTile, n => n.type === 'button' && textOf(n) === 'Configure')[0]
+  assert.ok(configureBtn, 'enabled connect channel plugin shows Configure button')
+  configureBtn.props.onClick()
+  assert.deepEqual(navigated, [['phone', null]])
+
+  // Disabled trusted-worker channel plugin shows "Trusted worker" tag, additive Switch (off), and NO Configure button.
+  const cfTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Cloudflare Tunnel'))[0]
+  assert.ok(cfTile)
+  assert.ok(findAll(cfTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Trusted worker').length === 1)
+  const cfSwitch = findAll(cfTile, n => n.type === 'button' && n.props?.role === 'switch')[0]
+  assert.equal(cfSwitch.props['aria-checked'], false)
+  assert.equal(findAll(cfTile, n => n.type === 'button' && textOf(n) === 'Configure').length, 0)
+  cfSwitch.props.onClick()
+  await flush()
+  assert.deepEqual(calls[0], ['toggle', 'dsh:ds-bot-channel-cloudflared', true])
+
+  // Uninstalled channel-preset shows Add button invoking pluginsInstall.
+  const discoverTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Partner Relay'))[0]
+  assert.ok(discoverTile)
+  const addBtn = findAll(discoverTile, n => n.type === 'button' && textOf(n) === 'Add')[0]
+  assert.ok(addBtn)
+  addBtn.props.onClick()
+  await flush()
+  assert.equal(calls[1][0], 'install')
+  assert.equal(calls[1][1].id, 'preset:discover-relay')
+
+  // Consent-required and killed channel plugins suppress Switch and Configure.
+  const driftTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Drifted Preset'))[0]
+  assert.ok(driftTile)
+  assert.ok(findAll(driftTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Approval needed').length === 1)
+  assert.equal(findAll(driftTile, n => n.type === 'button' && textOf(n) === 'Configure').length, 0)
+  assert.equal(findAll(driftTile, n => n.type === 'button' && n.props?.role === 'switch').length, 0)
+
+  const killedTile = findAll(tree, n => n.props?.className === 'bt-plg-tile' && textOf(n).includes('Revoked Tunnel'))[0]
+  assert.ok(killedTile)
+  assert.ok(findAll(killedTile, n => n.type === 'span' && n.props?.className === 'bt-tag' && textOf(n) === 'Stopped').length === 1)
+  assert.equal(findAll(killedTile, n => n.type === 'button' && textOf(n) === 'Configure').length, 0)
+  assert.equal(findAll(killedTile, n => n.type === 'button' && n.props?.role === 'switch').length, 0)
+
+  // Opening detail view on Corp Relay shows Execution tier ('data'), Channel type, and Configure CTA.
+  findAll(corpTile, n => n.type === 'button' && n.props?.className === 'bt-plg-main')[0].props.onClick()
+  tree = draw()
+  assert.match(textOf(tree), /Execution tier/)
+  assert.match(textOf(tree), /Channel type/)
+  assert.match(textOf(tree), /preset:corp-relay/)
+  const detailConfigure = findAll(tree, n => n.type === 'button' && textOf(n) === 'Configure')[0]
+  assert.ok(detailConfigure)
+  detailConfigure.props.onClick()
+  assert.deepEqual(navigated, [['phone', null], ['phone', null]])
+})
