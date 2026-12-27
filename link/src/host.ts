@@ -3,13 +3,13 @@ import {
   PROTOCOL_VERSION,
   RELAY_BINARY_CAPABILITY,
   RELAY_CAPABILITY,
-  SecureMessageCodec,
   acceptNegotiatedCapabilities,
   createControlFrame,
   decodeBinaryRelayFrame,
   decodeControlFrame,
-  decodeMessageWithBinary,
+  encodeBinaryRelayFrame,
   encodeControlFrame,
+  utf8ByteLength,
   uuidBytesToHex,
   uuidToBytes,
   type ConnectIncomingPayload,
@@ -22,16 +22,18 @@ import {
   type SecureHandshakePayload,
 } from './frames.ts'
 import {
-  HostTunnelController,
+  HostLinkHub,
+  type HostLinkHubAcceptor,
+  type HostSessionIntake,
+} from './host-hub.ts'
+import {
   transitionHostStatus,
+  type HostCarrierSession,
   type HostLinkStatus,
   type HostRequest,
-  type HostTunnel,
 } from './host-tunnels.ts'
-import { deviceIdFor, fromBase64Url, toBase64Url } from './keys.ts'
-import { NoiseIkSession, createNoisePrologue } from './noise.ts'
-import { BINARY_RPC_FEATURE, decodeHandshakeHello, encodeHandshakeHello, type HandshakeHello } from './pairing.ts'
-import type { DeviceIdentity } from './secure-transport.ts'
+import { deviceIdFor, fromBase64Url, toBase64Url, type DeviceIdentity } from './keys.ts'
+import type { HandshakeHello } from './pairing.ts'
 import { closeSocketWithHardDeadline } from './socket-close.ts'
 import {
   extractSocketCloseDetails,
@@ -43,7 +45,9 @@ import {
   sanitizeSocketDiagnosticText,
   type HostLinkDiagnostic,
 } from './socket-diagnostics.ts'
+import { waitForRelayCapacity } from './transport.ts'
 
+export type { HostLinkHubAcceptor } from './host-hub.ts'
 export type { HostLinkStatus, HostRequest } from './host-tunnels.ts'
 export type { HostLinkDiagnostic } from './socket-diagnostics.ts'
 
@@ -56,11 +60,16 @@ export interface HostLinkOptions {
   getAccountToken?: (options?: { forceRefresh?: boolean }) => string | undefined | Promise<string | undefined>
   onAuthError?: (code: string, message: string) => void
   name?: string
-  /** Whether a device may start a handshake. */
-  admits(deviceId: string, identityKey: string): boolean
-  /** The final check, with what the phone sent inside the encrypted handshake. */
-  authorize(deviceId: string, identityKey: string, hello: HandshakeHello): boolean | Promise<boolean>
-  handle(method: string, params: unknown, request: HostRequest): Promise<unknown>
+  /** Shared multi-channel hub; when omitted, an internal private HostLinkHub is created. */
+  hub?: HostLinkHubAcceptor
+  /** Channel identifier used to isolate connection IDs inside a shared HostLinkHub. */
+  channelId?: string
+  /** Whether a device may start a handshake (required when `hub` is omitted). */
+  admits?: (deviceId: string, identityKey: string) => boolean
+  /** The final check, with what the phone sent inside the encrypted handshake (required when `hub` is omitted). */
+  authorize?: (deviceId: string, identityKey: string, hello: HandshakeHello) => boolean | Promise<boolean>
+  /** RPC handler (required when `hub` is omitted). */
+  handle?: (method: string, params: unknown, request: HostRequest) => Promise<unknown>
   createSocket?: (url: string) => WebSocket
   /** Optional fetch implementation for throttled capacity probing after pre-open upgrade failures. */
   fetch?: typeof fetch
@@ -90,11 +99,24 @@ const SERVER_SILENCE_MS = 75_000
 const HOST_WATCHDOG_INTERVAL_MS = 10_000
 const HOST_PROBE_SILENCE_MS = 35_000
 const HOST_PROBE_TIMEOUT_MS = 15_000
-const HANDSHAKE_TIMEOUT_MS = 15_000
 const SOCKET_CLOSE_DEADLINE_MS = 1_000
 // Bounded grace window to capture the immediate CloseEvent (e.g. code 1006 on Node 24 undici)
 // that follows an empty ErrorEvent without hanging on Node 22 sockets that never fire close.
 const EMPTY_ERROR_CLOSE_GRACE_MS = 50
+
+interface RelaySession {
+  readonly connectionId: string
+  readonly connectionIdBytes?: Uint8Array
+  readonly connectionIdHex?: string
+  readonly binaryRelay: boolean
+  readonly deviceId: string
+  readonly socket: WebSocket
+  stage: 'pending' | 'ready'
+  counter: number
+  lastCounter: number
+  closed: boolean
+  intake?: HostSessionIntake
+}
 
 class TunnelError extends Error {
   readonly code: string
@@ -111,8 +133,11 @@ class TunnelError extends Error {
  */
 export class HostLink {
   private readonly options: HostLinkOptions
-  private readonly tunnels: HostTunnelController<HostTunnel, WebSocket>
-  private readonly tunnelsByHex = new Map<string, HostTunnel>()
+  private readonly channelId: string
+  private readonly hub: HostLinkHubAcceptor
+  private readonly ownedHub?: HostLinkHub
+  private readonly sessions = new Map<string, RelaySession>()
+  private readonly sessionsByHex = new Map<string, RelaySession>()
   private socket?: WebSocket
   private limits: ControlFrameByteLimits = {}
   private serverBinaryRelay = false
@@ -134,18 +159,31 @@ export class HostLink {
       throw new Error('The computer\'s device id does not match its identity key.')
     }
     this.options = options
-    this.tunnels = new HostTunnelController({
-      maxTunnels: options.maxTunnels,
-      maxPendingTunnels: options.maxPendingTunnels,
-      maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
-      dropTunnel: (tunnel, code) => this.dropTunnel(tunnel, code),
-      getSocket: () => this.socket,
-      sendBinary: (socket, frame) => socket.send(frame),
-      sendText: (socket, frame) => socket.send(frame),
-      getLimits: () => this.limits,
-      handle: (method, params, request) => this.options.handle(method, params, request),
-      onReadyCount: options.onReadyCount,
-    })
+    this.channelId = options.channelId ?? 'relay'
+    if (options.hub !== undefined) {
+      if (options.hub.hostDeviceId !== options.identity.deviceId || options.hub.hostPublicKey !== options.identity.publicKey) {
+        throw new Error('The shared HostLinkHub identity does not match HostLinkOptions.identity.')
+      }
+      this.hub = options.hub
+    } else {
+      if (options.admits === undefined || options.authorize === undefined || options.handle === undefined) {
+        throw new Error('HostLink requires either a shared hub or admits/authorize/handle callbacks.')
+      }
+      const owned = new HostLinkHub({
+        identity: options.identity,
+        name: options.name,
+        admits: options.admits,
+        authorize: options.authorize,
+        handle: options.handle,
+        maxTunnels: options.maxTunnels,
+        maxPendingTunnels: options.maxPendingTunnels,
+        maxPendingTunnelsPerDevice: options.maxPendingTunnelsPerDevice,
+        handshakeTimeoutMs: options.handshakeTimeoutMs,
+        onReadyCount: options.onReadyCount,
+      })
+      this.ownedHub = owned
+      this.hub = owned
+    }
   }
 
   get status(): HostLinkStatus { return this.currentStatus }
@@ -216,17 +254,26 @@ export class HostLink {
 
   /** Phones with a finished handshake. */
   connectedDevices(): string[] {
-    return this.tunnels.connectedDevices()
+    if (this.ownedHub !== undefined) return this.ownedHub.connectedDevices()
+    return this.hub instanceof HostLinkHub ? this.hub.connectedDevices() : []
   }
 
   /** Ends every link of a device, for example when the user removes it. */
   disconnect(deviceId: string): void {
-    this.tunnels.disconnect(deviceId)
+    if (this.ownedHub !== undefined) {
+      this.ownedHub.disconnect(deviceId)
+      return
+    }
+    if (this.hub instanceof HostLinkHub) this.hub.disconnect(deviceId)
   }
 
   /** Tells every connected phone that something changed. */
   emit(event: string, data: unknown, forDevice?: (deviceId: string) => unknown): void {
-    this.tunnels.emit(event, data, forDevice)
+    if (this.ownedHub !== undefined) {
+      this.ownedHub.emit(event, data, forDevice)
+      return
+    }
+    if (this.hub instanceof HostLinkHub) this.hub.emit(event, data, forDevice)
   }
 
   private setStatus(status: HostLinkStatus): void {
@@ -932,19 +979,16 @@ export class HostLink {
 
   private handleBinaryRelay(bytes: Uint8Array): void {
     const decoded = decodeBinaryRelayFrame(bytes, this.limits)
-    const tunnel = this.tunnelsByHex.get(decoded.connectionIdHex)
-    if (tunnel === undefined) return
+    const session = this.sessionsByHex.get(decoded.connectionIdHex)
+    if (session === undefined) return
     try {
-      if (!tunnel.binaryRelay || tunnel.stage !== 'ready' || decoded.counter <= tunnel.lastCounter) {
+      if (!session.binaryRelay || session.stage !== 'ready' || decoded.counter <= session.lastCounter) {
         throw new TunnelError('INVALID_MESSAGE', 'Relay frame out of order.')
       }
-      tunnel.lastCounter = decoded.counter
-      const plain = tunnel.incoming.decode(tunnel.noise.decrypt(decoded.ciphertext))
-      if (plain === undefined) return
-      const { message, binary } = decodeMessageWithBinary(plain)
-      void this.tunnels.serve(tunnel, message, binary)
+      session.lastCounter = decoded.counter
+      session.intake?.onCiphertext(decoded.ciphertext)
     } catch (error) {
-      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : 'INVALID_MESSAGE')
+      this.dropSession(session, error instanceof TunnelError ? error.code : 'INVALID_MESSAGE')
     }
   }
 
@@ -1027,8 +1071,8 @@ export class HostLink {
     if (frame.type === 'connect.incoming') { this.incoming(payload as Partial<ConnectIncomingPayload>); return false }
     if (frame.type === 'error') {
       if (typeof payload.connectionId === 'string') {
-        const tunnel = this.tunnels.tunnelFor(payload.connectionId)
-        if (tunnel !== undefined) this.dropTunnel(tunnel, undefined)
+        const session = this.sessions.get(payload.connectionId)
+        if (session !== undefined) this.dropSession(session, undefined)
         return false
       }
       const code = typeof payload.code === 'string' && payload.code !== '' ? payload.code : 'ERROR'
@@ -1041,153 +1085,137 @@ export class HostLink {
       return true
     }
     if (frame.type !== 'secure.handshake' && frame.type !== 'relay') return false
-    const tunnel = typeof payload.connectionId === 'string' ? this.tunnels.tunnelFor(payload.connectionId) : undefined
-    if (tunnel === undefined) return false
+    const session = typeof payload.connectionId === 'string' ? this.sessions.get(payload.connectionId) : undefined
+    if (session === undefined) return false
     try {
       if (payload.targetDeviceId !== this.options.identity.deviceId) throw new TunnelError('INVALID_MESSAGE', 'Frame for another device.')
-      if (frame.type === 'secure.handshake') void this.handshake(tunnel, payload as Partial<SecureHandshakePayload>)
-      else this.relay(tunnel, payload as Partial<RelayPayload>)
+      if (frame.type === 'secure.handshake') {
+        const hs = payload as Partial<SecureHandshakePayload>
+        if (!Number.isSafeInteger(hs.step) || typeof hs.data !== 'string') {
+          throw new TunnelError('INVALID_MESSAGE', 'Handshake out of order.')
+        }
+        session.intake?.onHandshake(hs.step!, fromBase64Url(hs.data))
+      } else {
+        const relay = payload as Partial<RelayPayload>
+        if (session.stage !== 'ready' || !Number.isSafeInteger(relay.counter) || relay.counter! <= session.lastCounter
+          || typeof relay.ciphertext !== 'string') {
+          throw new TunnelError('INVALID_MESSAGE', 'Relay frame out of order.')
+        }
+        session.lastCounter = relay.counter!
+        session.intake?.onCiphertext(fromBase64Url(relay.ciphertext))
+      }
     } catch (error) {
-      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : 'INVALID_MESSAGE')
+      this.dropSession(session, error instanceof TunnelError ? error.code : 'INVALID_MESSAGE')
     }
     return false
   }
 
   private incoming(payload: Partial<ConnectIncomingPayload>): void {
     const { connectionId, clientDeviceId, clientIdentityKey } = payload
-    if (typeof connectionId !== 'string' || connectionId.length === 0) return
+    const socket = this.socket
+    if (typeof connectionId !== 'string' || connectionId.length === 0 || socket === undefined) return
     const reject = (code: string) => this.sendControl('connect.rejected', { connectionId, code, message: code })
-    let validKey = false
-    try { validKey = typeof clientIdentityKey === 'string' && deviceIdFor(clientIdentityKey) === clientDeviceId } catch {}
-    if (!validKey || this.tunnels.tunnelFor(connectionId) !== undefined) { reject('INVALID_MESSAGE'); return }
-    let admitted = false
-    try { admitted = this.options.admits(clientDeviceId!, clientIdentityKey!) === true } catch {}
-    if (!admitted) { reject('NOT_PAIRED'); return }
-    this.tunnels.makePendingRoom(clientDeviceId!)
-    const { identity } = this.options
+    if (typeof clientDeviceId !== 'string' || typeof clientIdentityKey !== 'string' || this.sessions.has(connectionId)) {
+      reject('INVALID_MESSAGE')
+      return
+    }
     const idBytes = this.serverBinaryRelay && payload.binary === true ? uuidToBytes(connectionId) : undefined
     const idHex = idBytes === undefined ? undefined : uuidBytesToHex(idBytes)
-    const tunnel: HostTunnel = {
+    const session: RelaySession = {
       connectionId,
       connectionIdBytes: idBytes,
       connectionIdHex: idHex,
       binaryRelay: idBytes !== undefined,
-      binaryRpc: false,
-      deviceId: clientDeviceId!,
-      identityKey: clientIdentityKey!,
-      noise: new NoiseIkSession({
-        role: 'responder',
-        localPrivateKey: identity.privateKey,
-        localPublicKey: identity.publicKey,
-        remotePublicKey: clientIdentityKey!,
-        prologue: createNoisePrologue(connectionId, identity.deviceId, clientDeviceId!),
-      }),
-      stage: 'accepted',
-      incoming: new SecureMessageCodec(),
-      outgoing: new SecureMessageCodec(),
+      deviceId: clientDeviceId,
+      socket,
+      stage: 'pending',
       counter: 0,
       lastCounter: -1,
-      sendTail: Promise.resolve(),
-      calls: new Map(),
+      closed: false,
     }
-    const handshakeTimeoutMs = this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS
-    if (Number.isFinite(handshakeTimeoutMs) && handshakeTimeoutMs > 0) {
-      tunnel.handshakeTimer = setTimeout(() => {
-        tunnel.handshakeTimer = undefined
-        if (tunnel.stage !== 'ready') this.dropTunnel(tunnel, 'HANDSHAKE_TIMEOUT')
-      }, handshakeTimeoutMs)
-      ;(tunnel.handshakeTimer as { unref?: () => void }).unref?.()
+    const carrier: HostCarrierSession = {
+      channelId: this.channelId,
+      connectionId,
+      clientDeviceId,
+      clientIdentityKey,
+      sendHandshake: async (step, data) => {
+        if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
+          throw new Error('The Server connection is not open.')
+        }
+        session.stage = 'ready'
+        this.sendControl('secure.handshake', {
+          connectionId: session.connectionId,
+          targetDeviceId: session.deviceId,
+          step,
+          data: toBase64Url(data),
+        } satisfies SecureHandshakePayload)
+      },
+      sendCiphertext: async (ciphertext) => {
+        if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
+          throw new Error('The tunnel closed.')
+        }
+        if (session.binaryRelay && session.connectionIdBytes !== undefined) {
+          const frame = encodeBinaryRelayFrame(session.connectionIdBytes, session.counter, ciphertext, this.limits)
+          await waitForRelayCapacity(session.socket, frame.byteLength)
+          if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
+            throw new Error('The tunnel closed.')
+          }
+          session.socket.send(frame)
+        } else {
+          const frame = encodeControlFrame(createControlFrame('relay', {
+            connectionId: session.connectionId,
+            targetDeviceId: session.deviceId,
+            counter: session.counter,
+            ciphertext: toBase64Url(ciphertext),
+          } satisfies RelayPayload), this.limits)
+          await waitForRelayCapacity(session.socket, utf8ByteLength(frame))
+          if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
+            throw new Error('The tunnel closed.')
+          }
+          session.socket.send(frame)
+        }
+        session.counter += 1
+      },
+      close: (code) => {
+        this.closeSession(session, code)
+      },
     }
-    this.tunnels.pendingTunnels.set(connectionId, tunnel)
-    if (idHex !== undefined) this.tunnelsByHex.set(idHex, tunnel)
-    this.sendControl('connect.accepted', { connectionId, ...(tunnel.binaryRelay ? { binary: true } : {}) })
-  }
-
-  private async handshake(tunnel: HostTunnel, payload: Partial<SecureHandshakePayload>): Promise<void> {
+    const admitted = this.hub.acceptCarrierSession(carrier)
+    if (!admitted.accepted) {
+      reject(admitted.code)
+      return
+    }
+    session.intake = admitted.intake
+    this.sessions.set(connectionId, session)
+    if (idHex !== undefined) this.sessionsByHex.set(idHex, session)
     try {
-      if (payload.step !== 1 || tunnel.stage !== 'accepted' || typeof payload.data !== 'string') {
-        throw new TunnelError('INVALID_MESSAGE', 'Handshake out of order.')
-      }
-      tunnel.stage = 'handshake'
-      const hello = decodeHandshakeHello(tunnel.noise.readHandshake(fromBase64Url(payload.data)))
-      if (!this.tunnels.reserveReadySlot(tunnel)) throw new TunnelError('HOST_BUSY', 'The computer has no free phone slot.')
-      let allowed: boolean
-      try {
-        if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return
-        allowed = await this.options.authorize(tunnel.deviceId, tunnel.identityKey, hello)
-      } catch (error) {
-        this.dropTunnel(tunnel, 'HANDSHAKE_FAILED')
-        throw error
-      }
-      if (this.tunnels.pendingTunnels.get(tunnel.connectionId) !== tunnel) return
-      if (!allowed) throw new TunnelError('NOT_PAIRED', 'The phone is not paired.')
-      tunnel.binaryRpc = hello.features?.includes(BINARY_RPC_FEATURE) === true
-      const replyHello: HandshakeHello = {
-        ...(this.options.name === undefined ? {} : { name: this.options.name }),
-        ...(tunnel.binaryRpc ? { features: [BINARY_RPC_FEATURE] } : {}),
-      }
-      const reply = tunnel.noise.writeHandshake(encodeHandshakeHello(replyHello))
-      if (tunnel.handshakeTimer !== undefined) {
-        clearTimeout(tunnel.handshakeTimer)
-        tunnel.handshakeTimer = undefined
-      }
-      // Only a device that proved its private key may occupy a ready slot. Put the
-      // replacement into the ready map first so observers never see a vanished device.
-      const replacing = [...this.tunnels.readyTunnels.values()].filter(existing => existing.deviceId === tunnel.deviceId)
-      this.tunnels.pendingTunnels.delete(tunnel.connectionId)
-      this.tunnels.releaseReadySlot(tunnel)
-      tunnel.stage = 'ready'
-      this.tunnels.readyTunnels.set(tunnel.connectionId, tunnel)
-      this.tunnels.notifyReadyCount()
-      this.sendControl('secure.handshake', {
-        connectionId: tunnel.connectionId,
-        targetDeviceId: tunnel.deviceId,
-        step: 2,
-        data: toBase64Url(reply),
-      } satisfies SecureHandshakePayload)
-      for (const existing of replacing) this.dropTunnel(existing, 'CONNECTION_REPLACED')
+      this.sendControl('connect.accepted', { connectionId, ...(session.binaryRelay ? { binary: true } : {}) })
     } catch (error) {
-      this.dropTunnel(tunnel, error instanceof TunnelError ? error.code : 'HANDSHAKE_FAILED')
+      this.dropSession(session, undefined)
+      throw error
     }
   }
 
-  private relay(tunnel: HostTunnel, payload: Partial<RelayPayload>): void {
-    if (tunnel.stage !== 'ready' || !Number.isSafeInteger(payload.counter) || payload.counter! <= tunnel.lastCounter
-      || typeof payload.ciphertext !== 'string') {
-      throw new TunnelError('INVALID_MESSAGE', 'Relay frame out of order.')
+  private closeSession(session: RelaySession, code: string | undefined): void {
+    if (session.closed) return
+    session.closed = true
+    if (this.sessions.get(session.connectionId) === session) this.sessions.delete(session.connectionId)
+    if (session.connectionIdHex !== undefined && this.sessionsByHex.get(session.connectionIdHex) === session) {
+      this.sessionsByHex.delete(session.connectionIdHex)
     }
-    tunnel.lastCounter = payload.counter!
-    const plain = tunnel.incoming.decode(tunnel.noise.decrypt(fromBase64Url(payload.ciphertext)))
-    if (plain === undefined) return
-    const { message, binary } = decodeMessageWithBinary(plain)
-    void this.tunnels.serve(tunnel, message, binary)
+    if (code !== undefined && this.socket === session.socket && session.socket.readyState === 1) {
+      try { this.sendControl('connect.rejected', { connectionId: session.connectionId, code, message: code }) } catch {}
+    }
   }
 
-  private dropTunnel(tunnel: HostTunnel, code: string | undefined): void {
-    const wasPending = this.tunnels.pendingTunnels.get(tunnel.connectionId) === tunnel
-    const wasReady = this.tunnels.readyTunnels.get(tunnel.connectionId) === tunnel
-    if (!wasPending && !wasReady) return
-    if (tunnel.handshakeTimer !== undefined) {
-      clearTimeout(tunnel.handshakeTimer)
-      tunnel.handshakeTimer = undefined
-    }
-    this.tunnels.releaseReadySlot(tunnel)
-    if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.connectionId)
-    if (wasReady) this.tunnels.readyTunnels.delete(tunnel.connectionId)
-    if (tunnel.connectionIdHex !== undefined) this.tunnelsByHex.delete(tunnel.connectionIdHex)
-    if (wasReady) this.tunnels.notifyReadyCount()
-    for (const controller of tunnel.calls.values()) controller.abort(new Error('The phone link closed.'))
-    tunnel.calls.clear()
-    tunnel.noise.destroy()
-    tunnel.incoming.reset()
-    tunnel.outgoing.reset()
-    if (code !== undefined) {
-      try { this.sendControl('connect.rejected', { connectionId: tunnel.connectionId, code, message: code }) } catch {}
-    }
+  private dropSession(session: RelaySession, code: string | undefined): void {
+    const intake = session.intake
+    this.closeSession(session, code)
+    intake?.onClosed(code)
   }
 
   private dropAll(): void {
-    for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) this.dropTunnel(tunnel, undefined)
+    for (const session of [...this.sessions.values()]) this.dropSession(session, undefined)
   }
 
   private sendControl(type: ControlFrameType, payload: unknown): void {

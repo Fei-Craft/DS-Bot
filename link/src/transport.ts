@@ -1,7 +1,7 @@
 import { MAX_RELAY_FRAME_BYTES, MAX_RELAY_BYTES_PER_SECOND, MAX_RELAY_FRAMES_PER_SECOND, type TransportStats } from './frames.ts'
 
 export interface RemoteTransport {
-  connect(): Promise<void>
+  connect(signal?: AbortSignal): Promise<void>
   send(data: Uint8Array): Promise<void>
   onMessage(cb: (data: Uint8Array) => void): () => void
   onClose?(cb: () => void): () => void
@@ -46,7 +46,7 @@ export abstract class BaseTransport implements RemoteTransport {
     for (const handler of this.closeHandlers) handler()
   }
 
-  abstract connect(): Promise<void>
+  abstract connect(signal?: AbortSignal): Promise<void>
   abstract send(data: Uint8Array): Promise<void>
   abstract close(): Promise<void>
   abstract getStats(): TransportStats

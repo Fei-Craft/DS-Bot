@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { DirectHostLink } from '../src/direct-host.ts'
+import { HostLinkHub } from '../src/host-hub.ts'
+import type { HostCarrierSession } from '../src/host-tunnels.ts'
+import { HostLink } from '../src/host.ts'
+import { DeviceRegistry } from '../src/pairing.ts'
+import { RelayTransport } from '../src/relay-transport.ts'
+import { RpcClient } from '../src/rpc-client.ts'
+import { SecureTransport } from '../src/secure-transport.ts'
+import { deviceIdFor, generateKeyPair, randomToken } from '../src/keys.ts'
+import type { SecureHandshakeTransport } from '../src/transport.ts'
+import type { TransportStats } from '../src/frames.ts'
+import { startRelayServer } from '../server/server.ts'
+
+function identity() {
+  const keys = generateKeyPair()
+  return { deviceId: deviceIdFor(keys.publicKey), ...keys }
+}
+
+function paired(device: ReturnType<typeof identity>) {
+  return { deviceId: device.deviceId, identityKey: device.publicKey, name: 'Phone', pairedAt: Date.now(), kind: 'phone' as const }
+}
+
+function connectWsPhone(
+  url: string,
+  host: ReturnType<typeof identity>,
+  phone: ReturnType<typeof identity>,
+  token = randomToken(),
+) {
+  const relay = new RelayTransport(url, {
+    deviceId: phone.deviceId,
+    identityKey: phone.publicKey,
+    accessToken: token,
+    targetDeviceId: host.deviceId,
+  })
+  const secure = new SecureTransport(relay, phone, { deviceId: host.deviceId, identityKey: host.publicKey }, {
+    handshakeTimeoutMs: 3_000,
+  })
+  return new RpcClient(secure, 5_000)
+}
+
+/** In-memory non-WS plugin carrier proving HostLinkHub is genuinely transport-neutral. */
+function connectCustomCarrierPhone(
+  hub: HostLinkHub,
+  channelId: string,
+  connectionId: string,
+  host: ReturnType<typeof identity>,
+  phone: ReturnType<typeof identity>,
+) {
+  const toPhoneMsg = new Set<(data: Uint8Array) => void>()
+  const toPhoneHs = new Set<(step: number, data: Uint8Array) => void>()
+  const toPhoneClose = new Set<() => void>()
+  let closeReason: Error | undefined
+  let intake: { onHandshake(step: number, data: Uint8Array): void; onCiphertext(data: Uint8Array): void; onClosed(code?: string): void } | undefined
+  let closed = false
+
+  const carrier: HostCarrierSession = {
+    channelId,
+    connectionId,
+    clientDeviceId: phone.deviceId,
+    clientIdentityKey: phone.publicKey,
+    async sendHandshake(step, data) {
+      queueMicrotask(() => {
+        if (!closed) for (const cb of toPhoneHs) cb(step, data)
+      })
+    },
+    async sendCiphertext(ciphertext) {
+      queueMicrotask(() => {
+        if (!closed) for (const cb of toPhoneMsg) cb(ciphertext)
+      })
+    },
+    close(code) {
+      if (closed) return
+      closed = true
+      if (code !== undefined) closeReason = Object.assign(new Error(code), { code })
+      for (const cb of toPhoneClose) cb()
+    },
+  }
+
+  const clientCarrier: SecureHandshakeTransport = {
+    async connect() {
+      const admitted = hub.acceptCarrierSession(carrier)
+      if (!admitted.accepted) {
+        throw Object.assign(new Error(admitted.message), { code: admitted.code })
+      }
+      intake = admitted.intake
+    },
+    connectionInfo: () => ({ connectionId, localDeviceId: phone.deviceId, remoteDeviceId: host.deviceId }),
+    async sendHandshake(step, data) { intake?.onHandshake(step, data) },
+    async send(data) { intake?.onCiphertext(data) },
+    onMessage(cb) { toPhoneMsg.add(cb); return () => toPhoneMsg.delete(cb) },
+    onHandshake(cb) { toPhoneHs.add(cb); return () => toPhoneHs.delete(cb) },
+    onClose(cb) { toPhoneClose.add(cb); return () => toPhoneClose.delete(cb) },
+    get closeReason() { return closeReason },
+    async close() {
+      if (closed) return
+      closed = true
+      intake?.onClosed()
+      for (const cb of toPhoneClose) cb()
+    },
+    getStats(): TransportStats {
+      return { mode: closed ? 'Disconnected' : 'Plugin', connected: !closed, bytesSent: 0, bytesReceived: 0, channelId }
+    },
+  }
+
+  const secure = new SecureTransport(clientCarrier, phone, { deviceId: host.deviceId, identityKey: host.publicKey }, {
+    handshakeTimeoutMs: 3_000,
+  })
+  return { client: new RpcClient(secure, 5_000), closeReason: () => closeReason }
+}
+
+test('HostLinkHub validates channelId/connectionId and enforces deviceIdFor(clientIdentityKey) === clientDeviceId', () => {
+  const host = identity()
+  const phone = identity()
+  const other = identity()
+  const hub = new HostLinkHub({
+    identity: host,
+    admits: () => true,
+    authorize: () => true,
+    handle: async () => null,
+  })
+
+  const make = (overrides: Partial<HostCarrierSession>): HostCarrierSession => ({
+    channelId: 'ch-1',
+    connectionId: 'conn-1',
+    clientDeviceId: phone.deviceId,
+    clientIdentityKey: phone.publicKey,
+    sendHandshake: async () => {},
+    sendCiphertext: async () => {},
+    close: () => {},
+    ...overrides,
+  })
+
+  for (const badId of ['', 'a\0b', 'a\nb', 'x'.repeat(129)]) {
+    const badCh = hub.acceptCarrierSession(make({ channelId: badId }))
+    assert.equal(badCh.accepted, false)
+    assert.equal(badCh.code, 'INVALID_MESSAGE')
+
+    const badConn = hub.acceptCarrierSession(make({ connectionId: badId }))
+    assert.equal(badConn.accepted, false)
+    assert.equal(badConn.code, 'INVALID_MESSAGE')
+  }
+
+  const badIdentity = hub.acceptCarrierSession(make({ clientDeviceId: other.deviceId, clientIdentityKey: phone.publicKey }))
+  assert.equal(badIdentity.accepted, false)
+  assert.equal(badIdentity.code, 'INVALID_IDENTITY')
+
+  const badKey = hub.acceptCarrierSession(make({ clientIdentityKey: 'not-a-valid-key' }))
+  assert.equal(badKey.accepted, false)
+  assert.equal(badKey.code, 'INVALID_IDENTITY')
+})
+
+test('HostLinkHub isolates identical connectionIds across channels, enforces cross-channel CONNECTION_REPLACED, shared quotas, emit, disconnect, and dropChannelTunnels', async (t) => {
+  const host = identity()
+  const phoneA = identity()
+  const phoneB = identity()
+  const phoneC = identity()
+  const registry = new DeviceRegistry([phoneA, phoneB, phoneC].map(paired))
+  const connectedEvents: Array<{ deviceId: string; channelId: string; replacedChannelId?: string }> = []
+  const readyCounts: number[] = []
+
+  const hub = new HostLinkHub({
+    identity: host,
+    name: 'Multi-Channel Host',
+    admits: (id, key) => registry.admits(id, key),
+    authorize: (id, key, hello) => registry.authorize(id, key, hello),
+    handle: async (method, params, req) => ({ method, params, deviceId: req.deviceId }),
+    maxTunnels: 2,
+    onReadyCount: count => readyCounts.push(count),
+    onDeviceConnected: info => connectedEvents.push(info),
+  })
+  t.after(() => hub.stopAll())
+
+  const relayServer = await startRelayServer()
+  t.after(() => relayServer.close())
+
+  const direct = new DirectHostLink({
+    host: '127.0.0.1',
+    port: 0,
+    identity: host,
+    hub,
+    channelId: 'direct-lan',
+  })
+  const relay = new HostLink({
+    url: relayServer.url,
+    identity: host,
+    accessToken: randomToken(),
+    hub,
+    channelId: 'official-relay',
+    retryMs: [50, 100],
+  })
+  t.after(() => direct.stop())
+  t.after(() => relay.stop())
+
+  direct.start()
+  relay.start()
+  await Promise.all([direct.waitOnline(), relay.waitOnline()])
+
+  // 1. Phone A connects on direct-lan, Phone B connects on official-relay (concurrent multi-channel!).
+  const clientADirect = connectWsPhone(direct.url!, host, phoneA)
+  t.after(() => clientADirect.close())
+  await clientADirect.connect()
+
+  const clientBRelay = connectWsPhone(relayServer.url, host, phoneB)
+  t.after(() => clientBRelay.close())
+  await clientBRelay.connect()
+
+  assert.deepEqual(hub.connectedDevices().sort(), [phoneA.deviceId, phoneB.deviceId].sort())
+  assert.equal(hub.connectedDeviceChannels().get(phoneA.deviceId), 'direct-lan')
+  assert.equal(hub.connectedDeviceChannels().get(phoneB.deviceId), 'official-relay')
+  assert.deepEqual(await clientADirect.rpc('ping', { via: 'direct' }), { method: 'ping', params: { via: 'direct' }, deviceId: phoneA.deviceId })
+  assert.deepEqual(await clientBRelay.rpc('ping', { via: 'relay' }), { method: 'ping', params: { via: 'relay' }, deviceId: phoneB.deviceId })
+
+  // 2. Shared global maxTunnels=2 rejects Phone C even on a third custom plugin channel.
+  const customC = connectCustomCarrierPhone(hub, 'plugin:ble', 'shared-conn-id', host, phoneC)
+  t.after(() => customC.client.close())
+  await assert.rejects(customC.client.connect(), (err: unknown) => (err as { code?: unknown })?.code === 'HOST_BUSY')
+
+  // 3. Cross-channel CONNECTION_REPLACED: Phone A reconnects on custom plugin channel -> evicts its direct-lan tunnel!
+  const directAClosed = new Promise<void>(resolve => clientADirect.onClose(resolve))
+  const customA = connectCustomCarrierPhone(hub, 'plugin:ble', 'shared-conn-id', host, phoneA)
+  t.after(() => customA.client.close())
+  await customA.client.connect()
+  await directAClosed
+
+  assert.equal(clientADirect.closeReason?.message.includes('CONNECTION_REPLACED') || (clientADirect.closeReason as { code?: string } | undefined)?.code === 'CONNECTION_REPLACED', true)
+  assert.equal(hub.connectedDeviceChannels().get(phoneA.deviceId), 'plugin:ble')
+  assert.equal(hub.connectedDevices().length, 2)
+  assert.deepEqual(connectedEvents.at(-1), {
+    deviceId: phoneA.deviceId,
+    channelId: 'plugin:ble',
+    replacedChannelId: 'direct-lan',
+  })
+
+  // 4. Composite key isolation: another channel using the EXACT same connectionId 'shared-conn-id' does not collide!
+  const customA2 = connectCustomCarrierPhone(hub, 'plugin:quic', 'shared-conn-id', host, phoneA)
+  t.after(() => customA2.client.close())
+  const bleAClosed = new Promise<void>(resolve => customA.client.onClose(resolve))
+  await customA2.client.connect()
+  await bleAClosed
+  assert.equal((customA.closeReason() as { code?: string } | undefined)?.code, 'CONNECTION_REPLACED')
+  assert.equal(hub.connectedDeviceChannels().get(phoneA.deviceId), 'plugin:quic')
+
+  // 5. Unified hub.emit() delivers across channels and respects forDevice suppression.
+  const eventsA: unknown[] = []
+  const eventsB: unknown[] = []
+  customA2.client.onEvent(e => eventsA.push(e))
+  clientBRelay.onEvent(e => eventsB.push(e))
+  hub.emit('link-channels', undefined, deviceId => (deviceId === phoneA.deviceId ? { version: 3 } : undefined))
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(eventsA.length, 1)
+  assert.equal(eventsB.length, 0)
+
+  // 6. dropChannelTunnels drops only target channel without touching other channels.
+  const quicClosed = new Promise<void>(resolve => customA2.client.onClose(resolve))
+  hub.dropChannelTunnels('plugin:quic', 'CHANNEL_STOPPED')
+  await quicClosed
+  assert.equal((customA2.closeReason() as { code?: string } | undefined)?.code, 'CHANNEL_STOPPED')
+  assert.deepEqual(hub.connectedDevices(), [phoneB.deviceId])
+  assert.deepEqual(await clientBRelay.rpc('still-up', null), { method: 'still-up', params: null, deviceId: phoneB.deviceId })
+
+  // 7. Atomic disconnect(deviceId) drops Phone B across channels.
+  const relayBClosed = new Promise<void>(resolve => clientBRelay.onClose(resolve))
+  hub.disconnect(phoneB.deviceId)
+  await relayBClosed
+  assert.deepEqual(hub.connectedDevices(), [])
+  assert.equal(readyCounts.at(-1), 0)
+})
+
+test('HostLinkHub serializes emit() behind async sendHandshake(2) and evicts replaced tunnels before onDeviceConnected', async () => {
+  const host = identity()
+  const phone = identity()
+  const registry = new DeviceRegistry([paired(phone)])
+  const wireOrder: string[] = []
+  let oldClosedBeforeOnConnected = false
+  let oldReceivedPostConnectedEmit = false
+  let releaseAsyncHandshake!: () => void
+  const asyncHandshakeGate = new Promise<void>(resolve => { releaseAsyncHandshake = resolve })
+
+  const hub = new HostLinkHub({
+    identity: host,
+    admits: (id, key) => registry.admits(id, key),
+    authorize: (id, key, hello) => registry.authorize(id, key, hello),
+    handle: async () => null,
+    onDeviceConnected: info => {
+      if (info.channelId === 'ch-async') {
+        oldClosedBeforeOnConnected = oldClosed
+        // Emitting inside onDeviceConnected must reach only the new tunnel, never the evicted old tunnel.
+        hub.emit('link-channels', { version: 9 })
+      }
+    },
+  })
+
+  // Connect initial tunnel on ch-old.
+  let oldClosed = false
+  const old = connectCustomCarrierPhone(hub, 'ch-old', 'conn-old', host, phone)
+  old.client.onClose(() => { oldClosed = true })
+  old.client.onEvent(e => { if (e.event === 'link-channels') oldReceivedPostConnectedEmit = true })
+  await old.client.connect()
+
+  // Connect replacement tunnel on ch-async whose sendHandshake(2) completes asynchronously.
+  const toPhoneHs = new Set<(step: number, data: Uint8Array) => void>()
+  const toPhoneMsg = new Set<(data: Uint8Array) => void>()
+  const toPhoneClose = new Set<() => void>()
+  let intake: { onHandshake(step: number, data: Uint8Array): void; onCiphertext(data: Uint8Array): void; onClosed(code?: string): void } | undefined
+  let asyncClosed = false
+
+  const asyncCarrier: HostCarrierSession = {
+    channelId: 'ch-async',
+    connectionId: 'conn-async',
+    clientDeviceId: phone.deviceId,
+    clientIdentityKey: phone.publicKey,
+    async sendHandshake(step, data) {
+      wireOrder.push('hs:start')
+      await asyncHandshakeGate
+      wireOrder.push('hs:done')
+      for (const cb of toPhoneHs) cb(step, data)
+    },
+    async sendCiphertext(ciphertext) {
+      wireOrder.push('ciphertext')
+      for (const cb of toPhoneMsg) cb(ciphertext)
+    },
+    close() {
+      asyncClosed = true
+      for (const cb of toPhoneClose) cb()
+    },
+  }
+  const clientCarrier: SecureHandshakeTransport = {
+    async connect() {
+      const res = hub.acceptCarrierSession(asyncCarrier)
+      if (!res.accepted) throw new Error(res.code)
+      intake = res.intake
+    },
+    connectionInfo: () => ({ connectionId: 'conn-async', localDeviceId: phone.deviceId, remoteDeviceId: host.deviceId }),
+    async sendHandshake(step, data) { intake?.onHandshake(step, data) },
+    async send(data) { intake?.onCiphertext(data) },
+    onMessage(cb) { toPhoneMsg.add(cb); return () => toPhoneMsg.delete(cb) },
+    onHandshake(cb) { toPhoneHs.add(cb); return () => toPhoneHs.delete(cb) },
+    onClose(cb) { toPhoneClose.add(cb); return () => toPhoneClose.delete(cb) },
+    async close() { asyncClosed = true; intake?.onClosed() },
+    getStats: () => ({ mode: asyncClosed ? 'Disconnected' : 'Plugin', connected: !asyncClosed, bytesSent: 0, bytesReceived: 0 }),
+  }
+  const replacementClient = new RpcClient(new SecureTransport(clientCarrier, phone, { deviceId: host.deviceId, identityKey: host.publicKey }))
+  const replacementEvents: unknown[] = []
+  replacementClient.onEvent(e => replacementEvents.push(e))
+
+  const connectPromise = replacementClient.connect()
+  // Wait until sendHandshake(2) has started and is awaiting asyncHandshakeGate.
+  for (let i = 0; i < 40 && !wireOrder.includes('hs:start'); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.deepEqual(wireOrder, ['hs:start'])
+
+  // Trigger concurrent hub.emit() while async sendHandshake(2) is still in flight!
+  hub.emit('concurrent-tick', { n: 1 })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.deepEqual(wireOrder, ['hs:start'], 'ciphertext must not be sent before async sendHandshake(2) resolves')
+
+  releaseAsyncHandshake()
+  await connectPromise
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  assert.equal(wireOrder[0], 'hs:start')
+  assert.equal(wireOrder[1], 'hs:done')
+  assert.ok(wireOrder.slice(2).every(step => step === 'ciphertext') && wireOrder.length >= 4)
+  assert.equal(oldClosedBeforeOnConnected, true, 'replaced tunnel must be evicted before onDeviceConnected fires')
+  assert.equal(oldReceivedPostConnectedEmit, false, 'evicted old tunnel must not receive emit() triggered in onDeviceConnected')
+  assert.equal(replacementEvents.length, 2, 'replacement tunnel must receive both queued concurrent-tick and onDeviceConnected link-channels events')
+
+  await replacementClient.close()
+  await old.client.close()
+  hub.stopAll()
+})

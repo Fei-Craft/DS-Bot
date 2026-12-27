@@ -1,4 +1,13 @@
-import { deviceIdFor, randomToken } from './keys.ts'
+import {
+  CHANNEL_DRIVER_RE,
+  CHANNEL_ID_RE,
+  isChannelNetworkScope,
+  sanitizeChannelDialSpec,
+  validateWsChannelUrl,
+  type ChannelDialSpec,
+  type ChannelNetworkScope,
+} from './channels.ts'
+import { deviceIdFor, fromBase64Url, randomToken, toBase64Url } from './keys.ts'
 
 export const BINARY_RPC_FEATURE = 'binary-rpc'
 
@@ -24,10 +33,25 @@ export interface PairedDevice {
   push?: PushSubscription
 }
 
+/** Compact channel entry carried in `v=2` pairing URIs (`ch=<base64url>`). */
+export interface PairingChannelHint {
+  id: string
+  type?: string
+  label?: string
+  driver: string
+  scope: ChannelNetworkScope
+  dial: ChannelDialSpec
+  priority?: number
+}
+
 /** What the computer's pairing QR code carries to the phone. */
 export interface PairingOffer {
   device?: 'browser'
   server: string
+  /** Up to 2 optional compact fallback `ws:`/`wss:` URLs (`v=1` extension; never emitted for browser offers). */
+  alt?: string[]
+  /** Compact channel descriptors for `v=2` offers (e.g. non-WS channels). */
+  channels?: PairingChannelHint[]
   hostDeviceId: string
   hostKey: string
   code: string
@@ -36,6 +60,11 @@ export interface PairingOffer {
 
 const MAX_NAME = 64
 const MAX_CODE = 128
+const MAX_PAIRING_URI_CHARS = 420
+const MAX_PAIRING_ALT_URLS = 2
+const MAX_V2_CHANNELS = 6
+const MAX_V2_CH_JSON_BYTES = 2048
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/
 const PAIRING_SCHEME = 'dsbot:'
 
 export function encodeHandshakeHello(hello: HandshakeHello): Uint8Array {
@@ -70,7 +99,77 @@ function checkHello(value: unknown): HandshakeHello {
   return hello
 }
 
+function sanitizePairingChannelHint(raw: unknown): PairingChannelHint | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.id !== 'string' || !CHANNEL_ID_RE.test(obj.id)) return null
+  if (typeof obj.driver !== 'string' || !CHANNEL_DRIVER_RE.test(obj.driver)) return null
+  if (!isChannelNetworkScope(obj.scope)) return null
+  const isPlugin = typeof obj.type === 'string' && obj.type.startsWith('plugin:')
+  if (isPlugin && obj.scope === 'loopback') return null
+  const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin })
+  if (dial === null) return null
+
+  let type: string | undefined
+  if (obj.type !== undefined) {
+    if (typeof obj.type !== 'string' || obj.type.length === 0 || obj.type.length > 64 || CONTROL_CHARS_RE.test(obj.type)) {
+      return null
+    }
+    type = obj.type
+  }
+  let label: string | undefined
+  if (obj.label !== undefined) {
+    if (typeof obj.label !== 'string' || CONTROL_CHARS_RE.test(obj.label)) return null
+    const trimmed = obj.label.trim()
+    if (trimmed.length === 0 || trimmed.length > 80) return null
+    label = trimmed
+  }
+  let priority: number | undefined
+  if (obj.priority !== undefined) {
+    if (typeof obj.priority !== 'number' || !Number.isFinite(obj.priority)) return null
+    priority = Math.trunc(obj.priority)
+  }
+  return {
+    id: obj.id,
+    ...(type !== undefined ? { type } : {}),
+    ...(label !== undefined ? { label } : {}),
+    driver: obj.driver,
+    scope: obj.scope,
+    dial,
+    ...(priority !== undefined ? { priority } : {}),
+  }
+}
+
 export function pairingUri(offer: PairingOffer): string {
+  if (offer.device !== 'browser' && offer.channels !== undefined && offer.channels.length > 0) {
+    const cleanChannels: PairingChannelHint[] = []
+    const seenIds = new Set<string>()
+    for (const ch of offer.channels) {
+      if (cleanChannels.length >= MAX_V2_CHANNELS) break
+      const clean = sanitizePairingChannelHint(ch)
+      if (clean === null || seenIds.has(clean.id)) {
+        throw new Error('The pairing channel descriptor is invalid.')
+      }
+      seenIds.add(clean.id)
+      cleanChannels.push(clean)
+    }
+    const encoded = new TextEncoder().encode(JSON.stringify(cleanChannels))
+    if (encoded.byteLength > MAX_V2_CH_JSON_BYTES) {
+      throw new Error('The pairing channel descriptors exceed the size limit.')
+    }
+    const query = new URLSearchParams({ v: '2' })
+    if (offer.server.length > 0) {
+      if (validateWsChannelUrl(offer.server) !== null) throw new Error('The pairing code names an invalid Server.')
+      query.set('server', offer.server)
+    }
+    query.set('ch', toBase64Url(encoded))
+    query.set('host', offer.hostDeviceId)
+    query.set('key', offer.hostKey)
+    query.set('code', offer.code)
+    query.set('name', offer.name)
+    return `${PAIRING_SCHEME}//pair?${query}`
+  }
+
   const query = new URLSearchParams({
     v: '1',
     server: offer.server,
@@ -80,12 +179,29 @@ export function pairingUri(offer: PairingOffer): string {
     name: offer.name,
   })
   if (offer.device !== undefined) query.set('device', offer.device)
+  // Browser offers stay single-origin and never include fallback `alt` URLs.
+  if (offer.device !== 'browser' && offer.alt !== undefined && offer.alt.length > 0) {
+    const seen = new Set<string>([offer.server])
+    let added = 0
+    for (const altUrl of offer.alt) {
+      if (added >= MAX_PAIRING_ALT_URLS) break
+      if (typeof altUrl !== 'string' || seen.has(altUrl)) continue
+      if (validateWsChannelUrl(altUrl) !== null) continue
+      const candidate = new URLSearchParams(query)
+      candidate.append('alt', altUrl)
+      if (`${PAIRING_SCHEME}//pair?${candidate}`.length > MAX_PAIRING_URI_CHARS) continue
+      query.append('alt', altUrl)
+      seen.add(altUrl)
+      added += 1
+    }
+  }
   return `${PAIRING_SCHEME}//pair?${query}`
 }
 
 export function parsePairingUri(uri: string): PairingOffer {
   const url = new URL(uri)
-  if (url.protocol !== PAIRING_SCHEME || url.host !== 'pair' || url.searchParams.get('v') !== '1') {
+  const version = url.searchParams.get('v')
+  if (url.protocol !== PAIRING_SCHEME || url.host !== 'pair' || (version !== '1' && version !== '2')) {
     throw new Error('This is not a DS Bot pairing code.')
   }
   const field = (name: string): string => {
@@ -93,19 +209,88 @@ export function parsePairingUri(uri: string): PairingOffer {
     if (value === null || value.length === 0) throw new Error(`The pairing code has no ${name}.`)
     return value
   }
-  const server = field('server')
-  if (!/^wss?:$/.test(new URL(server).protocol)) throw new Error('The pairing code names an invalid Server.')
-  const offer: PairingOffer = {
-    server,
-    hostDeviceId: field('host'),
-    hostKey: field('key'),
-    code: field('code'),
-    name: (url.searchParams.get('name') ?? '').slice(0, MAX_NAME),
-  }
   const device = url.searchParams.get('device')
   if (device !== null && device !== 'browser') throw new Error('The pairing device is invalid.')
-  if (device === 'browser') offer.device = device
-  if (deviceIdFor(offer.hostKey) !== offer.hostDeviceId) throw new Error('The pairing code does not match its computer.')
+  const hostDeviceId = field('host')
+  const hostKey = field('key')
+  const code = field('code')
+  const name = (url.searchParams.get('name') ?? '').slice(0, MAX_NAME)
+  if (deviceIdFor(hostKey) !== hostDeviceId) throw new Error('The pairing code does not match its computer.')
+
+  if (version === '2') {
+    if (device === 'browser') throw new Error('The pairing device is invalid.')
+    const chRaw = field('ch')
+    let decodedBytes: Uint8Array
+    try {
+      decodedBytes = fromBase64Url(chRaw)
+    } catch {
+      throw new Error('The pairing code has invalid channel descriptors.')
+    }
+    if (decodedBytes.byteLength === 0 || decodedBytes.byteLength > MAX_V2_CH_JSON_BYTES) {
+      throw new Error('The pairing code has invalid channel descriptors.')
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodedBytes))
+    } catch {
+      throw new Error('The pairing code has invalid channel descriptors.')
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_V2_CHANNELS) {
+      throw new Error('The pairing code has invalid channel descriptors.')
+    }
+    const channels: PairingChannelHint[] = []
+    const seenIds = new Set<string>()
+    for (const item of parsed) {
+      const clean = sanitizePairingChannelHint(item)
+      if (clean === null || seenIds.has(clean.id)) {
+        throw new Error('The pairing code has invalid channel descriptors.')
+      }
+      seenIds.add(clean.id)
+      channels.push(clean)
+    }
+    const rawServer = url.searchParams.get('server') ?? ''
+    if (rawServer.length > 0 && validateWsChannelUrl(rawServer) !== null) {
+      throw new Error('The pairing code names an invalid Server.')
+    }
+    const firstWs = channels.find(
+      (entry): entry is PairingChannelHint & { dial: { driver: 'ws-link'; url: string } } => entry.dial.driver === 'ws-link',
+    )
+    return {
+      server: rawServer.length > 0 ? rawServer : (firstWs?.dial.url ?? ''),
+      channels,
+      hostDeviceId,
+      hostKey,
+      code,
+      name,
+    }
+  }
+
+  const server = field('server')
+  if (validateWsChannelUrl(server) !== null) throw new Error('The pairing code names an invalid Server.')
+  const offer: PairingOffer = {
+    server,
+    hostDeviceId,
+    hostKey,
+    code,
+    name,
+  }
+  if (device === 'browser') {
+    offer.device = device
+  } else {
+    const rawAlts = url.searchParams.getAll('alt')
+    if (rawAlts.length > 0) {
+      const seen = new Set<string>([server])
+      const alts: string[] = []
+      for (const altUrl of rawAlts) {
+        if (validateWsChannelUrl(altUrl) !== null) throw new Error('The pairing code names an invalid Server.')
+        if (seen.has(altUrl)) continue
+        seen.add(altUrl)
+        alts.push(altUrl)
+        if (alts.length >= MAX_PAIRING_ALT_URLS) break
+      }
+      if (alts.length > 0) offer.alt = alts
+    }
+  }
   return offer
 }
 

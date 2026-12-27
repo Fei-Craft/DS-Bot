@@ -7,6 +7,12 @@ export interface KeyPair {
   privateKey: string
 }
 
+export interface DeviceIdentity {
+  deviceId: string
+  publicKey: string
+  privateKey: string
+}
+
 export function generateKeyPair(privateKeyBytes?: Uint8Array): KeyPair {
   const privateKey = privateKeyBytes ?? x25519.utils.randomPrivateKey()
   if (privateKey.byteLength !== 32) throw new Error('X25519 private keys must be 32 bytes')

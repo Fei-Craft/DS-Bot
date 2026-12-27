@@ -49,13 +49,19 @@ export class RpcClient {
     this.timeoutMs = timeoutMs
   }
 
-  async connect(): Promise<void> {
+  async connect(signal?: AbortSignal): Promise<void> {
     if (this.unsubscribeTransport !== undefined) return
+    if (signal?.aborted) {
+      throw Object.assign(
+        new Error('Link dial aborted', signal.reason === undefined ? undefined : { cause: signal.reason }),
+        { code: 'LINK_ABORTED' },
+      )
+    }
     this.closeNotified = false
     this.unsubscribeTransport = this.transport.onMessage(data => this.handleMessage(data))
     this.unsubscribeClose = this.transport.onClose?.(() => this.handleTransportClose())
     try {
-      await this.transport.connect()
+      await this.transport.connect(signal)
     } catch (error) {
       this.unsubscribeTransport()
       this.unsubscribeTransport = undefined
