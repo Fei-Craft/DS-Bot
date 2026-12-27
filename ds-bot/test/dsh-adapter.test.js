@@ -14,6 +14,7 @@ import { install as installDelivery } from '../src/host/delivery.js'
 import { install as installTurns } from '../src/host/turns.js'
 import { SOURCE_KIND } from '../src/host/constants.js'
 import { install as installHandoffs } from '../src/host/handoffs.js'
+import { install as installComputer } from '../src/host/computer/index.js'
 import { install as installApprovals } from '../src/host/approvals.js'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 
@@ -5983,6 +5984,133 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
       assert.equal(rt.coordDb.getWork(healthyId).status, 'queued')
     })
   }
+
+  function approvalRig(t) {
+    const rig = continuableSubagentRig(t)
+    const { rt, ctx } = rig
+    rt.hasLoaded = () => true
+    installApprovals(rt)
+    const ask = async agent => {
+      const ac = new AbortController()
+      const pending = ctx.listeners.get('approval/request')[0]({
+        agent, callId: 'approval', toolName: 'bash', reason: 'run command', signal: ac.signal,
+      }, () => new Promise(resolve => ac.signal.addEventListener('abort', () => resolve('cancelled'), { once: true })))
+      t.after(async () => { ac.abort(); await pending })
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(rt.approvalsView().length, 1)
+      return rt.coordDb.listWaits({ status: 'open', kind: 'approval' })
+    }
+    return { ...rig, ask }
+  }
+
+  it('#3532 R8: a foreground subagent approval persists against the parent chat, not a parked delegation', async (t) => {
+    const { rt, callee, childAgent, emitCatalog, ask } = approvalRig(t)
+    const db = rt.coordDb
+    const parked = db.createWork({ botId: 'callee', kind: 'task', sessionId: callee.id }).work
+    db.parkWaiting(parked.workId)
+    Object.assign(rt.liveOf(callee.id), { turn: 1, userInput: true })
+    emitCatalog(childAgent.id)
+    const [wait] = await ask(childAgent)
+    assert.equal(wait?.workId, 'fg:callee')
+    assert.equal(wait.required, true)
+    assert.equal(wait.meta.sessionId, childAgent.id)
+    assert.equal(wait.meta.ownerSessionId, callee.id)
+    assert.equal(db.getForegroundWork('callee').sessionId, callee.id)
+    assert.equal(db.listWaits({ workId: parked.workId, status: 'open' }).length, 0)
+  })
+
+  for (const flag of ['opened', 'hadUserMessage']) {
+    it('#3532 R8: a foreground turn without a work ID skips the parked delegation via ' + flag, async (t) => {
+      const { rt, callee, ask } = approvalRig(t)
+      const db = rt.coordDb
+      const parked = db.createWork({ botId: 'callee', kind: 'task', sessionId: callee.id }).work
+      db.parkWaiting(parked.workId)
+      assert.equal(db.getWorkBySessionId(callee.id).workId, parked.workId)
+      Object.assign(rt.liveOf(callee.id), { turn: 1, [flag]: true, info: { role: flag === 'opened' ? 'schedule' : 'continue' } })
+      const [wait] = await ask(callee)
+      assert.equal(wait?.workId, 'fg:callee')
+    })
+  }
+
+  it('#3532 R8: an archived session cannot borrow a live work ID when no wait can be recorded', async (t) => {
+    const { rt, callee, switchPart, ask } = approvalRig(t)
+    const { workId } = rt.coordDb.createWork({ botId: 'callee', kind: 'task', sessionId: callee.id }).work
+    rt.coordDb.parkWaiting(workId)
+    switchPart()
+    rt.chatOwners.delete(callee.id)
+    Object.assign(rt.liveOf(callee.id), { turn: 1, info: { coordWorkId: workId } })
+    assert.deepEqual(await ask(callee), [])
+    assert.equal(rt.hasPendingApproval(callee.id), true)
+    assert.equal(rt.hasPendingApproval(callee.id, { workId }), false)
+  })
+
+  async function computerApprovalRig(t) {
+    const rig = approvalRig(t)
+    const { rt, ctx, callee } = rig
+    ctx.systemPrompt = { section: () => () => {} }
+    installComputer(rt)
+    const { workId } = await rig.start()
+    rig.begin(1)
+    rt.state.computer = { enabled: true }
+    const consent = ctx.listeners.get('user-questions/request').find(fn => fn.name === 'computerConsent')
+    const requestAccess = async (agent = callee) => {
+      const pending = consent({
+        agent, questions: [{ id: 'cua-app-access', intent: { subject: { name: 'Notes' } } }],
+      }, async () => ({ answers: [] }))
+      await new Promise(resolve => setImmediate(resolve))
+      const [card] = Object.values(rt.computerLive().asks)
+      assert.ok(card)
+      assert.equal(rt.waitsForApproval(agent.id), true)
+      return async () => {
+        await rt.computerEndpoint('app-answer', { id: card.id, answer: 'deny' })
+        await pending
+        assert.equal(rt.waitsForApproval(agent.id), false)
+      }
+    }
+    return { ...rig, workId, requestAccess }
+  }
+
+  it('#3532 R8: a subagent computer card belongs to its original work even as the parent switches', async (t) => {
+    const { rt, callee, childAgent, emitCatalog, workId, requestAccess } = await computerApprovalRig(t)
+    emitCatalog(childAgent.id)
+    rt.liveOf(callee.id).info = { coordWorkId: 'sibling' }
+    // Route the child through the same consent hook as a directly owned Bot session.
+    rt.isBotSession = id => id === callee.id || id === childAgent.id
+    rt.selfOf = () => 'callee'
+    const close = await requestAccess(childAgent)
+    assert.equal(rt.hasPendingApproval(callee.id, { workId }), true)
+    assert.equal(rt.hasPendingApproval(callee.id, { workId: 'sibling' }), false)
+    await close()
+    assert.equal(rt.hasPendingApproval(callee.id, { workId }), false)
+  })
+
+  it('#3532 R8: a computer access card holds only the requesting delegation until answered', async (t) => {
+    const { rt, callee, start, begin, end, workId, requestAccess } = await computerApprovalRig(t)
+    const close = await requestAccess()
+    end(1, 'Pending approval')
+    const status = () => rt.coordDb.getWork(workId).status
+    assert.equal(status(), 'waiting')
+    rt.reconcileScheduler({ kick: false })
+    assert.equal(status(), 'waiting')
+    const sibling = await start()
+    assert.equal(begin(2).coordWorkId, sibling.workId)
+    end(2, 'Unrelated answer')
+    assert.equal(rt.coordDb.getWork(sibling.workId).status, 'done')
+    assert.equal(status(), 'waiting')
+    await close()
+    rt.reconcileScheduler({ kick: false })
+    assert.equal(status(), 'queued')
+    // Neither an ordinary chat nor a retired part with stale live info owns this work.
+    Object.assign(rt.liveOf(callee.id), { turn: 3, userInput: true })
+    const closeUser = await requestAccess()
+    assert.equal(rt.hasPendingApproval(callee.id, { workId }), false)
+    await closeUser()
+    rt.pastOwners.set(callee.id, { botId: 'callee' })
+    rt.liveOf(callee.id).info = { coordWorkId: workId }
+    const closeOld = await requestAccess()
+    assert.equal(rt.hasPendingApproval(callee.id, { workId }), false)
+    await closeOld()
+  })
 
   it('#3532 R6 #5: a failed approval wait insert still protects only the requesting work through sweep', async (t) => {
     const { rt, ctx, callee, start, begin, end, caller } = continuableSubagentRig(t)

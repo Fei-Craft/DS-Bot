@@ -211,7 +211,7 @@ export function install(rt) {
   const leases = createLeases({ onChange: bumpComputerLive })
   /** @type {Map<string, {state:string, app?:string, waitingFor?:string, steps:any[], lastShot?:any, allowForegroundUntil:number}>} */
   const control = createTrackedMap(bumpComputerLive)
-  /** @type {Map<string, {id:string, botId:string, sessionId:string, callId?:string, appName:string, icon?:string, resolve:(a:string)=>void}>} */
+  /** @type {Map<string, {id:string, botId:string, sessionId:string, workId?:string, callId?:string, appName:string, icon?:string, resolve:(a:string)=>void}>} */
   const pendingAsks = createTrackedMap(bumpComputerLive)
   /** @type {Map<string, Map<string, any>>} sessionId -> appHandle/pid -> app record */
   const sessionApps = new Map()
@@ -2437,6 +2437,14 @@ export function install(rt) {
     }
     return result.bot !== undefined
   }
+  // Capture ownership before turn/end clears the live turn. A later turn can reuse
+  // the same session, and a subagent can outlive its parent's current work.
+  const approvalWorkId = sessionId => {
+    if (rt.pastOwners?.has(sessionId) || state.switching?.[sessionId] !== undefined) return undefined
+    const subWorkId = rt.subagentOwnerWorkId?.(sessionId)
+    if (subWorkId !== undefined) return subWorkId ?? undefined
+    return rt.live?.get(sessionId)?.info?.coordWorkId
+  }
   // App-access prompt card. Group-session asks carry `roomId` so the group header
   // island and details panel can answer them in place instead of sending the user to
   // the Bot's own chat (#1623). Resolves 'full' | 'always' | 'once' | 'deny'.
@@ -2452,6 +2460,7 @@ export function install(rt) {
     const entry = {
       id, botId, sessionId, appName: app.name, app: revokeApp, revokeEpochs: openRevokeEpochs, globalOffEpoch: openGlobalOffEpoch, offEpoch: openOffEpoch, takeoverEpoch: openTakeoverEpoch, at: Date.now(),
       activityTurn: rt.live?.get(sessionId)?.turn,
+      workId: approvalWorkId(sessionId),
       ...(roomId !== undefined ? { roomId } : {}),
       ...(app.icon !== undefined ? { icon: app.icon } : {}),
       ...(callId !== undefined ? { callId } : {}),
@@ -4062,6 +4071,7 @@ export function install(rt) {
   // its pending asks so removed members or retired group Sessions never leave stale cards.
   const offApprovalSource = rt.registerApprovalSource?.({
     waitsForApproval: (sessionId) => [...pendingAsks.values()].some(ask => ask.sessionId === sessionId),
+    waitsForWorkApproval: workId => [...pendingAsks.values()].some(ask => ask.workId === workId),
     cancelApprovals: (sessionId, turnOrOptions) => {
       const turn = Number.isInteger(turnOrOptions) ? turnOrOptions : undefined
       const scopedIds = turnOrOptions?.approvalIds instanceof Set ? turnOrOptions.approvalIds : undefined
