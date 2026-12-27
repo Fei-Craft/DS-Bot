@@ -222,7 +222,7 @@ test('silent ACP compactions clear stale memory and re-inject team instructions 
   assert.doesNotMatch((await turn(adapter, 's1', history)).text, /Updated team instructions/)
 })
 
-test('a delayed ACP completion arriving before the next prompt confirms deduplicates, while non-completed notices preserve the slot and confirmed next-turn completions count anew', async t => {
+test('a delayed ACP completion arriving after the next reply begins deduplicates until usage grows, started fires, permission resumes, or compactionId differs', async t => {
   const records = {}
   const adapter = makeAdapter({ records })
   t.after(() => adapter.dispose())
@@ -244,31 +244,29 @@ test('a delayed ACP completion arriving before the next prompt confirms deduplic
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 1)
 
-  // Next prompt dispatches; a delayed completion arriving right after dispatch
-  // (before the new prompt produces wire output) is consumed once without clearing promptHash.
-  const origPrompt = live.engine.prompt.bind(live.engine)
-  let deliveredDelayed = false
-  live.engine.prompt = (target, blocks, opts) => origPrompt(target, blocks, {
-    ...opts,
-    onDispatch: () => {
-      opts.onDispatch?.()
-      if (!deliveredDelayed) {
-        deliveredDelayed = true
-        live.engine.onNotice('session/update', {
-          sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
-        })
-      }
-    },
-  })
+  // Next reply begins streaming ordinary text output without usage exceeding 30_000:
+  // a delayed session-scoped completion notice arriving AFTER text starts must still
+  // deduplicate once without double-counting or clearing promptHash.
+  const origPush = live.push
+  let deliveredAfterText = false
+  live.push = (event) => {
+    origPush(event)
+    if (!deliveredAfterText && event?.type === 'text') {
+      deliveredAfterText = true
+      live.engine.onNotice('session/update', {
+        sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
+      })
+    }
+  }
   history.push(user('m2', 'again'))
   assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
-  live.engine.prompt = origPrompt
-  assert.equal(deliveredDelayed, true)
+  live.push = origPush
+  assert.equal(deliveredAfterText, true)
   const hashAfterPrompt2 = records.s1.promptHash
   assert.ok(hashAfterPrompt2)
   assert.equal(records.s1.compactions, 1)
 
-  // A subsequent completion after Prompt 2 confirmed counts as a new compaction.
+  // A subsequent completion after the single dedupe slot was consumed counts anew.
   live.engine.onNotice('session/update', {
     sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' },
   })
@@ -276,16 +274,22 @@ test('a delayed ACP completion arriving before the next prompt confirms deduplic
   assert.equal(records.s1.compactions, 2)
   assert.equal(records.s1.promptHash, undefined)
 
-  // After another silent drop, once a new prompt confirms activity (e.g. a post-permission
-  // continuation before usage grows past the floor), a completion-only compaction counts anew.
+  // After another silent drop, a low-usage reply alone keeps the dedupe slot, while
+  // usage growing above the post-compaction floor clears it so a completion counts anew.
   for (const used of [220_000, 30_000]) live.engine.onNotice('session/update', {
     sessionId, update: { sessionUpdate: 'usage_update', used, size: 262_000 },
   })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 3)
-  history.push(user('m3', 'confirm next turn'))
+  history.push(user('m3', 'still low usage'))
   assert.match((await turn(adapter, 's1', history)).text, /Updated team instructions/)
   assert.ok(records.s1.promptHash)
+  assert.notEqual(live.pendingInferredCompaction, undefined)
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 45_000, size: 262_000 },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(live.pendingInferredCompaction, undefined)
   live.engine.onNotice('_cognition.ai/compaction', { sessionId, status: 'completed' })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 4)
@@ -305,6 +309,34 @@ test('a delayed ACP completion arriving before the next prompt confirms deduplic
   })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.s1.compactions, 6)
+
+  // When CLI notices carry explicit compactionId/operationId correlation, matching IDs
+  // deduplicate while differing IDs count as distinct compactions.
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 220_000, size: 262_000 },
+  })
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000, compactionId: 'cmp-1' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 7)
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed', compactionId: 'cmp-1' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 7)
+
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 220_000, size: 262_000 },
+  })
+  live.engine.onNotice('session/update', {
+    sessionId, update: { sessionUpdate: 'usage_update', used: 30_000, size: 262_000, operationId: 'op-a' },
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 8)
+  live.engine.onNotice('_cognition.ai/compaction', { sessionId, status: 'completed', operationId: 'op-b' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(records.s1.compactions, 9)
 
   // Malformed native compaction notice with undefined params while opening must not throw.
   live.engine.sessions.set('opening', { acpSessionId: undefined, push() {} })

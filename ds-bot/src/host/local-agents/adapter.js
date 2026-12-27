@@ -342,15 +342,16 @@ function sameAcpUsageBaseline(sample, baseline) {
     && sample.selected === baseline.selected && sample.size === baseline.size
 }
 
-function trackAcpUsage(live, used, size, { acpModel, acpPrompt, acpBeforePrompt }) {
+function trackAcpUsage(live, used, size, { acpModel, acpPrompt, acpBeforePrompt, compactionId }) {
   const baseline = acpUsageBaseline(live, size, acpModel)
   const previous = live.acpUsage
   const comparable = !acpBeforePrompt && sameAcpUsageBaseline(previous, baseline) && live.context?.stale !== true
     && previous.acpPrompt?.cancelled !== true && previous.acpBeforePrompt !== true
   if (!comparable) live.acpUsage = undefined
   if (live.pendingInferredCompaction !== undefined && !acpBeforePrompt) {
-    // Keep the pending completion slot across prompt dispatch until session/model/window
-    // changes, usage grows past the post-compaction floor, or a newer prompt confirms work.
+    // Keep the pending completion slot across ordinary next-turn output until
+    // session/model/window changes, usage grows past the post-compaction floor,
+    // an explicit compaction starts, or a newer prompt resumes from permission/tool work.
     if (!sameAcpUsageBaseline(live.pendingInferredCompaction, baseline)
       || (used > 0 && used > live.pendingInferredCompaction.used)) {
       live.pendingInferredCompaction = undefined
@@ -359,9 +360,27 @@ function trackAcpUsage(live, used, size, { acpModel, acpPrompt, acpBeforePrompt 
   if (baseline === undefined || live.compacting !== undefined || !(used > 0)) return false
   const drop = comparable ? previous.used - used : 0
   const inferred = drop >= 100_000 && drop >= previous.used / 2
-  if (inferred) live.pendingInferredCompaction = { ...baseline, used, acpPrompt }
+  if (inferred) {
+    live.pendingInferredCompaction = {
+      ...baseline,
+      used,
+      acpPrompt,
+      ...(typeof compactionId === 'string' && compactionId !== '' ? { compactionId } : {}),
+    }
+  }
   live.acpUsage = { ...baseline, used, acpPrompt, ...(acpBeforePrompt ? { acpBeforePrompt: true } : {}) }
   return inferred
+}
+
+// Clears an unconfirmed silent-drop dedupe marker once a newer prompt completes
+// a permission or bridged tool round-trip so a genuinely new completion-only
+// compaction after that work counts anew, while ordinary reply output alone
+// never expires the marker before usage grows.
+function clearPendingInferredOnNewPrompt(live) {
+  if (live.pendingInferredCompaction !== undefined
+    && live.engineSession?.promptTurn !== live.pendingInferredCompaction.acpPrompt) {
+    live.pendingInferredCompaction = undefined
+  }
 }
 
 // Clears in-flight ACP compaction / active-turn usage tracking before sending
@@ -1278,14 +1297,9 @@ export class LocalAgentAdapter extends LlmAdapter {
         if (event.type === 'compaction' && event.status === 'completed') this.observe(live, event)
         return
       }
-      if (live.pendingInferredCompaction !== undefined
-        && TURN_CONFIRMING_EVENTS.has(event?.type)
-        && live.engineSession?.promptTurn !== live.pendingInferredCompaction.acpPrompt) {
-        // Once a newer prompt produces its own wire activity/output/permission,
-        // any later completion-only compaction belongs to that prompt rather than
-        // being a delayed tail notice for an earlier prompt's silent drop.
-        live.pendingInferredCompaction = undefined
-      }
+      // Do not clear live.pendingInferredCompaction on ordinary reply output alone:
+      // ACP compaction notices are session-scoped, so a delayed completion for the
+      // prior drop can arrive after the next reply starts streaming before usage grows.
       const canConfirm = hasWireAttempt(live)
       if (canConfirm && TURN_CONFIRMING_EVENTS.has(event?.type)) {
         live.preDispatchAbort = undefined
@@ -1721,7 +1735,10 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const pendingInferred = live.pendingInferredCompaction
     live.pendingInferredCompaction = undefined
-    if (during === undefined && pendingInferred !== undefined
+    const idMismatch = pendingInferred?.compactionId !== undefined
+      && typeof event.compactionId === 'string' && event.compactionId !== ''
+      && pendingInferred.compactionId !== event.compactionId
+    if (during === undefined && pendingInferred !== undefined && !idMismatch
       && sameAcpUsageBaseline(pendingInferred, acpUsageBaseline(live, live.context?.size, event.acpModel))) return
     if (during === undefined) live.context = { ...live.context, stale: true }
     this.recordCompletedCompaction(live)
@@ -3160,6 +3177,7 @@ export class LocalAgentAdapter extends LlmAdapter {
           if (live.drainOwner === undefined) live.drainOwner = streamOwner
         }
         const answer = textOf(message.content)
+        clearPendingInferredOnNewPrompt(live)
         pending.resolve({ text: answer })
         // The CLI may have finished while this call waited; the answer is then a
         // settled result the turn below has to carry, like a tool result (#1513).
@@ -3188,6 +3206,7 @@ export class LocalAgentAdapter extends LlmAdapter {
         // early lets the child resume and emit stale output before session/cancel.
         deferredInterruptPending.push(entry)
       } else {
+        clearPendingInferredOnNewPrompt(live)
         entry.pending.resolve({ text: entry.text, isError: entry.isError })
       }
     }
@@ -5104,12 +5123,14 @@ export class LocalAgentAdapter extends LlmAdapter {
               if (!live.autoRefused.includes(action)) live.autoRefused.push(action)
               live.textAfterAutoRefusal = false
             }
+            clearPendingInferredOnNewPrompt(live)
             event.reply(answer)
             break
           }
           // Without a single-use grant, Allow once would be reported to the user but
           // cancelled at the CLI. Fail closed instead of converting it to a saved grant.
           if (!event.options?.some(option => option.kind === 'allow_once')) {
+            clearPendingInferredOnNewPrompt(live)
             event.reply(optionOf(event.options, 'reject') ?? null)
             break
           }
@@ -5126,6 +5147,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             resolve: (result) => {
               const refusal = presetAnswer(this.deps.presetFor(live.sessionId) === 'read-only' ? 'read-only' : undefined, event)
               const decision = this.consumeApprovalDecision(live.sessionId, event.id)
+              clearPendingInferredOnNewPrompt(live)
               event.reply(refusal !== undefined ? refusal : pickAllowOption(event.options, result, decision))
             },
           })
@@ -5715,6 +5737,7 @@ export class LocalAgentAdapter extends LlmAdapter {
       }
       const onDispatch = () => {
         if (live.preDispatchAbort === preDispatch) live.preDispatchAbort = undefined
+        live.pendingInferredCompaction = undefined
         live.dispatched = true
       }
       try {

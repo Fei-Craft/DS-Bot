@@ -910,13 +910,21 @@ export class AcpEngine {
     const update = params?.update ?? {}
     const nativeCompaction = method === '_cognition.ai/compaction'
     if (nativeCompaction || (method === 'session/update' && update.sessionUpdate === 'compaction_update')) {
-      const status = compactionStatus(nativeCompaction ? params?.status : update.status)
+      const payload = nativeCompaction ? params : update
+      const status = compactionStatus(payload?.status)
+      const rawCompactionId = payload?.compactionId ?? payload?.operationId ?? payload?.id
+      const compactionId = typeof rawCompactionId === 'string' && rawCompactionId !== '' ? rawCompactionId : undefined
       if (session.promptTurn?.cancelled) {
         if (status !== 'completed') return
       } else if (session.running) {
         session.promptTurn?.onProgress?.()
       }
-      session.push({ type: 'compaction', status, ...contextEventScope(session) })
+      session.push({
+        type: 'compaction',
+        status,
+        ...(compactionId === undefined ? {} : { compactionId }),
+        ...contextEventScope(session),
+      })
       return
     }
     if (session.promptTurn?.cancelled) return
@@ -1036,10 +1044,13 @@ export class AcpEngine {
         // subagent's context is not the session's.
         if (update._meta?.['cognition.ai/subagent_context'] !== undefined) break
         if (typeof update.used === 'number') {
+          const rawCompactionId = update.compactionId ?? update.operationId
+          const compactionId = typeof rawCompactionId === 'string' && rawCompactionId !== '' ? rawCompactionId : undefined
           session.push({
             type: 'context',
             used: update.used,
             ...(typeof update.size === 'number' ? { size: update.size } : {}),
+            ...(compactionId === undefined ? {} : { compactionId }),
             ...contextEventScope(session),
             acpBeforePrompt: session.promptTurn === undefined,
           })
