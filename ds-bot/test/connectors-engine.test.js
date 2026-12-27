@@ -496,9 +496,13 @@ test('refresh is single-flight, rotates the refresh token, and invalid_grant mea
   assert.equal(JSON.stringify(logs).includes('RT-2'), false)
   // A connector that needs sign-in again can still be asked for with a card.
   const ask = rt.teamTools.find(d => d.name === 'request_connector')
-  const asked = String(await ask.execute({ id: 'notion', purpose: 'Search pages' }, { agent: { id: 'm1' }, concludeTurn: () => {} }))
+  rt.callSeq = (id, callId) => (id === 'm1' && callId === 'call_0' ? 9 : undefined)
+  rt.callTime = (id, callId) => (id === 'm1' && callId === 'call_0' ? 2000 : undefined)
+  const asked = String(await ask.execute({ id: 'notion', purpose: 'Search pages' }, { agent: { id: 'm1' }, callId: 'call_0', concludeTurn: () => {} }))
   assert.doesNotMatch(asked, /already connected/)
-  assert.equal(rt.state.connectorRequests.m1.at(-1).name, 'Notion', 'the card names the service, not its id')
+  const card = rt.state.connectorRequests.m1.at(-1)
+  assert.equal(card.name, 'Notion', 'the card names the service, not its id')
+  assert.deepEqual([card.callId, card.callSeq, card.callTime], ['call_0', 9, 2000])
 })
 
 // An already-connected row's refresh re-discovers metadata on the stored
@@ -2197,11 +2201,14 @@ test('mail account add verifies before saving; a bad code fails cleanly; send ne
   assert.ok(send && draft)
   let concluded = false
   const exec = { agent: { id: 'm1' }, callId: 'call-1', concludeTurn: () => { concluded = true } }
+  rt.callSeq = (id, callId) => (id === 'm1' && callId === 'call-1' ? 9 : undefined)
+  rt.callTime = (id, callId) => (id === 'm1' && callId === 'call-1' ? 2000 : undefined)
   const answer = await send.execute({ to: 'you@test.dev', subject: 'Hi', body: 'Body text' }, exec)
   assert.match(String(answer), /send card|on screen/i)
   assert.equal(concluded, true)
   const request = rt.state.mailRequests.m1.at(-1)
   assert.equal(request.status, 'pending')
+  assert.deepEqual([request.callSeq, request.callTime], [9, 2000])
   assert.equal(sessions.get(addressAt('163.com')).calls.some(c => c[0] === 'send'), false)
   // Cancel: nothing is sent; a new card, then Send, sends once.
   assert.equal(await rt.connectorEndpoint('mail-send-answer', { requestId: request.id, choice: 'cancel' }), true)
