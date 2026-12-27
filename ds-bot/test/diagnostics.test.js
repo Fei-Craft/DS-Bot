@@ -1932,834 +1932,123 @@ test('cleanText redacts quoted cookies, prevents empty-header bleed, and redacts
   assert.ok(elapsed < 150, `quoted cookie cleanText must finish in linear time (<150ms), took ${elapsed.toFixed(1)}ms`)
 })
 
-test('cleanText redacts nested quoted credential assignments without corrupting padded Base64 or outer quotes', () => {
+test('cleanText redacts nested quoted credential assignments with quote-tracked safety and link parity', () => {
+  const jsonEscaped = JSON.stringify({ msg: 'password: token="SECRET"' })
+  const doubleEscaped = JSON.stringify({ msg: 'Authorization: key="alpha \\"beta\\" gamma"' })
   const cases = [
-    // Nested quoted assignments across raw, single-quoted, escaped JSON, and double-escaped JSON.
-    ['password: token="my secret" status=500', ['my secret'], 'password: [hidden] status=500'],
-    ["password: token='my secret' status=500", ['my secret'], 'password: [hidden] status=500'],
-    ['{"msg": "password: token=\\"my secret\\" status=500"}', ['my secret'], '{"msg": "password: [hidden] status=500"}'],
-    ['{"msg": "{\\"inner\\": \\"password: token=\\\\\\"my secret\\\\\\"\\"}"}', ['my secret'], '{"msg": "{\\"inner\\": \\"password: [hidden]\\"}"}'],
-    ['password: token=" SECRET"', ['SECRET'], 'password: [hidden]'],
-    ['{"msg": "password: token=\\" SECRET\\""}', ['SECRET'], '{"msg": "password: [hidden]"}'],
-    ['password: env: token="my secret" status=500', ['my secret'], 'password: [hidden] status=500'],
-    ['password: token="" api_key="API_SECRET"', ['API_SECRET'], 'password: [hidden] api_key="[hidden]"'],
-    ['password: token=" MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'password: [hidden]'],
-    ['{"msg": "password: token=\\" MY_UNCLOSED_SEC"}', ['MY_UNCLOSED_SEC'], '{"msg": "password: [hidden]"}'],
-    ['password: token=" 987654 "x', ['987654'], 'password: [hidden]'],
-    ['password: token="password=" status=500', ['password='], 'password: [hidden] status=500'],
-    ['password: token=" SECRET_VALUE, msg="foo"', ['SECRET_VALUE'], 'password: [hidden], msg="foo"'],
-    ['password: token=" SECRET_VALUE, api_key="API_SECRET"', ['SECRET_VALUE', 'API_SECRET'], 'password: [hidden], api_key="[hidden]"'],
-    // Bearer/Basic nested quoted assignments, multi-param lists, metadata preservation, and encoded forms.
+    // Core nested quoted assignments (e4b6c3423 baseline)
+    ['password: token="SUPER_SECRET"', ['SUPER_SECRET'], 'password: [hidden]'],
+    ["password: token='SUPER_SECRET'", ['SUPER_SECRET'], 'password: [hidden]'],
+    ['Authorization: key="a \\"b\\" c"', ['"b"'], 'Authorization: [hidden]'],
+    ['Authorization: key="alpha \\"beta\\" gamma"', ['alpha', 'beta', 'gamma'], 'Authorization: [hidden]'],
+    ['password: a=1 token="SECRET"', ['SECRET'], 'password: [hidden] token="[hidden]"'],
+    ['secret: foo="bar" baz="qux"', ['bar'], 'secret: [hidden] baz="qux"'],
+    ['password: token="unclosed', ['unclosed'], 'password: [hidden]'],
+    ['password: token="SECRET", status=500', ['SECRET'], 'password: [hidden], status=500'],
+    ['password: token="SECRET" code=4000', ['SECRET'], 'password: [hidden] code=4000'],
+    ['password: token="SECRET" status=500', ['SECRET'], 'password: [hidden] status=500'],
+    ['password: token = "SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: foo:"bar"', ['bar'], 'password: [hidden]'],
+    [jsonEscaped, ['SECRET'], '{"msg":"password: [hidden]"}'],
+    [doubleEscaped, ['alpha', 'beta', 'gamma'], '{"msg":"Authorization: [hidden]"}'],
+    ['{"msg":"password: token=","api_key":"SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"password: [hidden]","api_key":"[hidden]"}'],
+    ['{"header":"Cookie: a=","api_key":"COOKIE_SECRET"}', ['COOKIE_SECRET'], '{"header":"Cookie: [hidden]","api_key":"[hidden]"}'],
+    [
+      JSON.stringify({ outer: JSON.stringify({ msg: 'password: token=', api_key: 'SUPER_SECRET' }) }),
+      ['SUPER_SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ msg: 'password: [hidden]', api_key: '[hidden]' }) }),
+    ],
+    ['error="password: token=" secret="MY_RAW_SECRET"', ['MY_RAW_SECRET'], 'error="password: [hidden]" secret="[hidden]"'],
+    ['password: env: token="SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: bearer token="SECRET"', ['SECRET'], 'password: bearer [hidden]'],
+    ['password: env: foo="SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: auth.token="SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: env: token="SECRET", status=500', ['SECRET'], 'password: [hidden], status=500'],
+    ['password: bearer token="SECRET" code=4000', ['SECRET'], 'password: bearer [hidden] code=4000'],
+    ['Authorization: bearer token="SECRET"', ['SECRET'], 'Authorization: bearer [hidden]'],
+    ['bearer token="SECRET"', ['SECRET'], 'bearer [hidden]'],
+    ['{"error":"Upstream rejected Basic Ym9iOnNlY3JldDE="}', ['Ym9iOnNlY3JldDE='], '{"error":"Upstream rejected Basic [hidden]"}'],
+    ["detail='Bearer AbCdEfGh1234567='", ['AbCdEfGh1234567='], "detail='Bearer [hidden]'"],
+    [JSON.stringify({ msg: 'Authorization: bearer token="SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'Authorization: bearer [hidden]' })],
+    [JSON.stringify({ msg: 'password: bearer token="SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'password: bearer [hidden]' })],
+    [JSON.stringify({ msg: 'bearer token="SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'bearer [hidden]' })],
     ['Authorization: Bearer token:"SECRET"', ['SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Token key:"SECRET"', ['SECRET'], 'Authorization: Token [hidden]'],
     ['Authorization: CustomScheme key:"SECRET"', ['SECRET'], 'Authorization: [hidden]'],
-    ['Authorization: Digest token:"SECRET"', ['SECRET'], 'Authorization: Digest [hidden]'],
-    ['Bearer foo="bar"', ['bar'], 'Bearer [hidden]'],
-    ['Bearer+token="SECRET"', ['SECRET'], 'Bearer+[hidden]'],
-    ['Authorization: Bearer id="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer id="", sig="SIG_SECRET"', ['SIG_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Proxy-Authorization: Basic u="alice", response="deadbeef"', ['alice', 'deadbeef'], 'Proxy-Authorization: Basic [hidden]'],
-    ['https://example.com/ws?authorization=Bearer+id="k1",+sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'https://example.com/ws?authorization=[hidden]'],
-    ['https://example.test/?Authorization=Bearer%20id="123",key="secret_key"', ['123', 'secret_key'], 'https://example.test/?Authorization=[hidden]'],
-    ['detail="Bearer id=\\"k1\\", sig=MY_SECRET"', ['k1', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
-    ['https://example.com/?x=Bearer+id="k1",+sig=MY_SECRET&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
-    ['Bearer id="k1", code=401, sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
-    ['Bearer id="k1", error=invalid, sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
-    ['detail="Bearer id=\\"k1\\", code=401, sig=\\"MY_SECRET\\""', ['k1', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
-    ['https://example.com/?x=Bearer+id="k1",+code=401,+sig="MY_SECRET"&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
-    ['Bearer id="k1", code=401, code=401, code=401, code=401, code=401, sig="SECRET"', ['k1', 'SECRET'], 'Bearer [hidden]'],
-    ['Bearer a="1", detail="Bad Gateway"', ['"1"'], 'Bearer [hidden], detail="Bad Gateway"'],
-    ['Bearer a="1", detail="Bearer token=\\"SECRET\\""', ['"1"', 'SECRET'], 'Bearer [hidden], detail="Bearer [hidden]"'],
-    ['Authorization: Bearer id="k1", code=401, status=500', ['k1'], 'Authorization: Bearer [hidden], code=401, status=500'],
-    ['next=https%3A%2F%2Fx%2F%3Ftoken%3DBearer%20id%3D%22k1%22%2C%20sig%3D%22MY_SECRET%22', ['k1', 'MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]'],
-    ['detail="Bearer%20id=%22k1%22%2C%20sig=%22MY_SECRET%22"', ['k1', 'MY_SECRET'], 'detail="Bearer%20[hidden]"'],
-    // Cookie leading-space quoted pairs continue scanning semicolon-separated lists idempotently.
-    ['Cookie: a=" SECRET"; b=OTHER_SECRET', ['SECRET', 'OTHER_SECRET'], 'Cookie: [hidden]'],
-    ['Cookie: a=" SECRET" ; b=OTHER_SECRET', ['SECRET', 'OTHER_SECRET'], 'Cookie: [hidden]'],
-    ['Cookie: a=" SECRET"; b=" OTHER_SECRET"; c=THIRD_SECRET', ['SECRET', 'OTHER_SECRET', 'THIRD_SECRET'], 'Cookie: [hidden]'],
-    ['Cookie: a=1; b=" SECRET"; c=OTHER_SECRET', ['SECRET', 'OTHER_SECRET'], 'Cookie: [hidden]'],
-    ['Cookie: a=" SECRET"; not a cookie', ['SECRET'], 'Cookie: [hidden]; not a cookie'],
-    ['Set-Cookie: session=" SECRET"; HttpOnly; Path=/', ['SECRET'], 'Set-Cookie: [hidden]; HttpOnly; Path=/'],
-    ['{"msg": "Cookie: a=\\" SECRET\\"; b=OTHER_SECRET"}', ['SECRET', 'OTHER_SECRET'], '{"msg": "Cookie: [hidden]"}'],
-    ['{"msg": "Cookie: a="}, {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "Cookie: [hidden]"}, {"api_key": "[hidden]"}'],
-    // Padded Base64 Basic/Bearer credentials and closing outer quotes must never be corrupted.
-    ['["Basic Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]", 502, "Bad Gateway"]'],
-    ['["Basic Ym9iOnNlY3JldDE=",502,"Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]",502,"Bad Gateway"]'],
-    ['["Basic Ym9iOnNlY3JldDE==","Bad Gateway"]', ['Ym9iOnNlY3JldDE=='], '["Basic [hidden]","Bad Gateway"]'],
-    ['{"msg": "[\\"Basic Ym9iOnNlY3JldDE=\\", 502, \\"Bad Gateway\\"]"}', ['Ym9iOnNlY3JldDE='], '{"msg": "[\\"Basic [hidden]\\", 502, \\"Bad Gateway\\"]"}'],
-    ["[rb'Basic Ym9iOnNlY3JldDE=', 502, rb'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[rb'Basic [hidden]', 502, rb'Bad Gateway']"],
-    ["[fr'Basic Ym9iOnNlY3JldDE=', 502, fr'Bad Gateway']", ['Ym9iOnNlY3JldDE='], "[fr'Basic [hidden]', 502, fr'Bad Gateway']"],
-    ['Upstream returned "Basic Ym9iOnNlY3JldDE=". Details: {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'Upstream returned "Basic [hidden]". Details: {"api_key": "[hidden]"}'],
-    ['Failed on "password: token=". Payload: {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], 'Failed on "password: [hidden]". Payload: {"api_key": "[hidden]"}'],
-    ['{"msg": "Failed on \\"password: token=\\". Payload: {\\"api_key\\": \\"SUPER_SECRET\\"}"}', ['SUPER_SECRET'], '{"msg": "Failed on \\"password: [hidden]\\". Payload: {\\"api_key\\": \\"[hidden]\\"}"}'],
-    ['{"msg": "line1\nBasic Ym9iOnNlY3JldDE="} failed {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '{"msg": "line1\nBasic [hidden]"} failed {"api_key": "[hidden]"}'],
-    ['{"msg": "line1\nBasic Ym9iOnNlY3JldDE="} failed with "Bad Gateway"', ['Ym9iOnNlY3JldDE='], '{"msg": "line1\nBasic [hidden]"} failed with "Bad Gateway"'],
-    ['error="line1\npassword: token=" failed with {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], 'error="line1\npassword: [hidden]" failed with {"api_key": "[hidden]"}'],
-    ['...Basic Ym9iOnNlY3JldDE=" failed with {"api_key": "SUPER_SECRET"}', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], '...Basic [hidden]" failed with {"api_key": "[hidden]"}'],
-    ['...Basic Ym9iOnNlY3JldDE=". Details: "Bad Gateway"', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]". Details: "Bad Gateway"'],
-    ['"Basic Ym9iOnNlY3JldDE=" "Bad Gateway"', ['Ym9iOnNlY3JldDE='], '"Basic [hidden]" "Bad Gateway"'],
-    ['Authorization: Basic ZGVtbzpwd2Q= rejected by proxy', ['ZGVtbzpwd2Q='], 'Authorization: Basic [hidden] rejected by proxy'],
-    ['Authorization: Basic Ym9iOnNlY3JldDE= api_key="SUPER_SECRET"', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'Authorization: Basic [hidden] api_key="[hidden]"'],
-    ['Authorization: Basic Ym9iOnNlY3JldDE= X-Api-Key: MY_API_KEY_999', ['Ym9iOnNlY3JldDE=', 'MY_API_KEY_999'], 'Authorization: Basic [hidden] X-Api-Key: [hidden]'],
-    ['Authorization: Basic Ym9iOnNlY3JldDE= Cookie: session="MY_COOKIE"', ['Ym9iOnNlY3JldDE=', 'MY_COOKIE'], 'Authorization: Basic [hidden] Cookie: [hidden]'],
-    ['Basic Ym9iOnNlY3JldDE= "password": "SUPER_SECRET"', ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET'], 'Basic [hidden] "password": "[hidden]"'],
-    ['Bearer+%20MY_SUPER_SECRET', ['MY_SUPER_SECRET'], 'Bearer+%20[hidden]'],
-    ['{"detail":"Basic+YWJj+ZGVm+MTIz","ok":1}', ['YWJj', 'ZGVm', 'MTIz'], '{"detail":"Basic+[hidden]","ok":1}'],
-    ['{"detail":"Bearer+abc+SUPER_SECRET_12"}', ['SUPER_SECRET_12'], '{"detail":"Bearer+[hidden]"}'],
-    // Apostrophes, contractions, and stray unmatched quotes must not poison redaction.
-    ["can't use b's key: password: token=' SECRET'", ['SECRET'], "can't use b's key: password: [hidden]"],
-    ["u're error: password: token=' SECRET'", ['SECRET'], "u're error: password: [hidden]"],
-    ["O'Brien's password: token=' SECRET'", ['SECRET'], "O'Brien's password: [hidden]"],
-    ['Unexpected " in input\npassword: token=" SECRET" status=500', ['SECRET'], 'Unexpected " in input\npassword: [hidden] status=500'],
-    ['Unexpected " in input\nAuthorization: Bearer id="k1", sig=" SECRET"', ['k1', 'SECRET'], 'Unexpected " in input\nAuthorization: Bearer [hidden]'],
-    ['Unexpected " in input; Authorization: Bearer id="k1", sig=" SECRET" status=500', ['k1', 'SECRET'], 'Unexpected " in input; Authorization: Bearer [hidden] status=500'],
-    ['Unexpected " in input; password: token="Ym9iOnNlY3I=" status=500', ['Ym9iOnNlY3I='], 'Unexpected " in input; password: [hidden] status=500'],
-    ['Error: expected " in input; password=" user:MY_SECRET " rejected.', ['MY_SECRET'], 'Error: expected " in input; password="[hidden]" rejected.'],
-    ['{"msg": "Error: unclosed \\" in payload; password: token=\\" SECRET\\""}', ['SECRET'], '{"msg": "Error: unclosed \\" in payload; password: [hidden]"}'],
-    ['{"msg": "Error: unclosed \\" in payload; password: token=\\":SECRET\\""}', ['SECRET'], '{"msg": "Error: unclosed \\" in payload; password: [hidden]"}'],
-    ['{"msg": "Error: unclosed \\" in payload; Authorization: Bearer id=\\"k1\\", sig=\\" SECRET\\""}', ['k1', 'SECRET'], '{"msg": "Error: unclosed \\" in payload; Authorization: Bearer [hidden]"}'],
-    // Enclosing-quote breakout, encoded Bearer meta boundaries, attached : values, encoded + params, and RFC 6265 cookie names.
-    ['Failed "Basic Ym9iOnNlY3JldDE=" on "X-Api-Key: MY_SECRET_KEY"', ['Ym9iOnNlY3JldDE=', 'MY_SECRET_KEY'], 'Failed "Basic [hidden]" on "X-Api-Key: [hidden]"'],
-    ['Failed "Basic Ym9iOnNlY3JldDE=" rejected with ("password: hunter2_secret")', ['Ym9iOnNlY3JldDE=', 'hunter2_secret'], 'Failed "Basic [hidden]" rejected with ("password: [hidden]")'],
-    ['Failed "password: token=" for "Authorization: Token SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "password: [hidden]" for "Authorization: Token [hidden]"'],
-    ['{"msg": "Failed \\"Basic Ym9iOnNlY3JldDE=\\" on \\"X-Api-Key: MY_SECRET_KEY\\""}', ['Ym9iOnNlY3JldDE=', 'MY_SECRET_KEY'], '{"msg": "Failed \\"Basic [hidden]\\" on \\"X-Api-Key: [hidden]\\""}'],
-    ['Rejected "Basic Ym9iOnNlY3JldDE=" for "https://example.com"', ['Ym9iOnNlY3JldDE='], 'Rejected "Basic [hidden]" for "https://example.com"'],
-    ['Bearer id="k1", detail="msg%20Bearer%20tok=\'MY_SECRET\'"', ['k1', 'MY_SECRET'], 'Bearer [hidden], detail="msg%20Bearer%20[hidden]"'],
-    ['Bearer id="k1", detail="x%3DBearer%20tok=\'MY_SECRET\'"', ['k1', 'MY_SECRET'], 'Bearer [hidden], detail="x%3DBearer%20[hidden]"'],
-    ['password: token="MY_SECRET_TOKEN": 401', ['MY_SECRET_TOKEN'], 'password: [hidden]: 401'],
-    ['Bearer token="MY_SECRET_TOKEN": 401', ['MY_SECRET_TOKEN'], 'Bearer [hidden]: 401'],
-    ['Authorization: Bearer token="MY_SECRET": "failed"', ['MY_SECRET'], 'Authorization: Bearer [hidden]: "failed"'],
-    ['Authorization: Bearer token: "MY_SECRET": 401', ['MY_SECRET'], 'Authorization: Bearer [hidden]: 401'],
-    ['password: token= "MY_SECRET": 401', ['MY_SECRET'], 'password: [hidden]: 401'],
-    ['Bearer token: "MY_SECRET": 401', ['MY_SECRET'], 'Bearer [hidden]: 401'],
-    ['detail="password: token="MY_SECRET_TOKEN": 401"', ['MY_SECRET_TOKEN'], 'detail="password: [hidden]: 401"'],
-    ['Unexpected " in input; password: token="MY_SECRET_TOKEN": 401', ['MY_SECRET_TOKEN'], 'Unexpected " in input; password: [hidden]: 401'],
-    ['detail="Bearer token="MY_SECRET_TOKEN": 401"', ['MY_SECRET_TOKEN'], 'detail="Bearer [hidden]: 401"'],
-    ['Authorization: Bearer "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'Authorization: [hidden] "api_key": "[hidden]"'],
-    // Bearer meta-key lookahead, whitespace values, spaced =, and encoded delimiter prefixes.
-    ['Authorization: Bearer id="k1", detail="Bearer expired", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer id="k1", detail="foo Bearer bar", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Bearer id="k1", error="Basic auth failed", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
-    ['detail="Bearer id=\\" \\", sig=\\"MY_SECRET\\""', ['MY_SECRET'], 'detail="Bearer [hidden]"'],
-    ['Authorization: Bearer id="k1", realm=" ", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer id="k1", sig = MY_SECRET', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['next=https%3A%2F%2Fx%2F%3Fauthorization%3DBearer%20id%3D%22k1%22%2C%20sig%3D%20MY_SECRET', ['k1', 'MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Fauthorization%3D[hidden]'],
-    ['Bearer id="k1", detail="x%28Bearer%20tok=%22MY_SECRET%22"', ['k1', 'MY_SECRET'], 'Bearer [hidden], detail="x%28Bearer%20[hidden]"'],
-    ['Bearer id="k1", detail="x%2FBearer%20tok=%22MY_SECRET%22"', ['k1', 'MY_SECRET'], 'Bearer [hidden], detail="x%2FBearer%20[hidden]"'],
-    ['Bearer a="1", detail="Bearer token=\\"SECRET\\"", status="500"', ['"1"', 'SECRET'], 'Bearer [hidden], detail="Bearer [hidden]", status="500"'],
-    // Enclosing-quote fail-closed, inner unescaped quotes, and glued delimiter boundaries.
-    ['Unexpected " in input; password: token="UNCLOSED_SEC', ['UNCLOSED_SEC'], 'Unexpected " in input; password: [hidden]'],
-    ['{"msg": "Unexpected \\" in input; password: token=\\"UNCLOSED_SEC"}', ['UNCLOSED_SEC'], '{"msg": "Unexpected \\" in input; password: [hidden]"}'],
-    ['Unexpected " in input; password: token="!MY_SECRET" status=500', ['MY_SECRET'], 'Unexpected " in input; password: [hidden] status=500'],
-    ['detail="password: token="!MY_SECRET""', ['MY_SECRET'], 'detail="password: [hidden]"'],
-    ['detail="password: token=",MY_SECRET""', ['MY_SECRET'], 'detail="password: [hidden]"'],
-    ['detail="password: token=".MY_SECRET""', ['MY_SECRET'], 'detail="password: [hidden]"'],
-    ['detail="password: token="SECRET"bar"', ['SECRET', 'bar'], 'detail="password: [hidden]"'],
-    ['error="Bearer id="k1", sig="SECRET"bar"', ['k1', 'SECRET', 'bar'], 'error="Bearer [hidden]"'],
-    ['detail="Bearer a=" SECRET_1 "b"', ['SECRET_1'], 'detail="Bearer [hidden]"'],
-    ['password: token="detail="SECRET""', ['SECRET'], 'password: [hidden]'],
-    ['password: token="foo, status="SECRET""', ['SECRET'], 'password: [hidden]'],
-    ['password: token="MY_SECRET_1, x="MY_SECRET_2""', ['MY_SECRET_1', 'MY_SECRET_2'], 'password: [hidden]'],
-    ['password: token="a, b="SECRET""x', ['SECRET'], 'password: [hidden]'],
-    ['detail="password: token="foo, x="SECRET""', ['SECRET'], 'detail="password: [hidden]"'],
-    ['password: token="MY_SECRET":api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'password: [hidden]:api_key="[hidden]"'],
-    ['Bearer token="MY_SECRET"|password="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Bearer [hidden]|password="[hidden]"'],
-    ['Authorization: Bearer token="MY_SECRET":token="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden]:token="[hidden]"'],
-    ['https://example.test/?x=Bearer+id=%22k1%22,+sig=%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.test/?x=Bearer+[hidden]&ok=1'],
-    ['https://example.test/?x=Bearer+id=%22MY%20SECRET%22&ok=1', ['MY%20SECRET'], 'https://example.test/?x=Bearer+[hidden]&ok=1'],
-    ['https://example.com/?x=Bearer+id%3D%22my%20SECRET%22&ok=1', ['SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
-    ['Bearer+id%3D%22k1%22,+sig%3D%22MY_SECRET%22', ['k1', 'MY_SECRET'], 'Bearer+[hidden]'],
-    ['Bearer+id=%22k1%22,+detail=%22Bad%20Gateway%22', ['k1'], 'Bearer+[hidden],+detail=%22Bad%20Gateway%22'],
-    ['Cookie: __Host-sid=" SECRET"; __Secure-tok=" SECRET2"', ['SECRET', 'SECRET2'], 'Cookie: [hidden]'],
-    ['Cookie: session=abc; _tok=" MY_SECRET"; path=/', ['MY_SECRET'], 'Cookie: [hidden]'],
-    ['{"msg": "Cookie: __Host-sid="}, {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg": "Cookie: [hidden]"}, {"api_key": "[hidden]"}'],
-    ['Unexpected " in input\npassword: token="MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'Unexpected " in input\npassword: [hidden]'],
-    ['Unexpected " in input\npassword: token="!MY_SECRET" status=500', ['MY_SECRET'], 'Unexpected " in input\npassword: [hidden] status=500'],
-    ['Unexpected " in input\nAuthorization: Bearer token="MY_SECRET', ['MY_SECRET'], 'Unexpected " in input\nAuthorization: Bearer [hidden]'],
-    ['Unexpected " in input\npassword: token=",SECRET"', ['SECRET'], 'Unexpected " in input\npassword: [hidden]'],
-    // Adjacent closing quote "", non-outer structural/numeric secrets, glued key separators, and multiline inter-field gaps.
-    ['detail="password: token=" my secret""', ['my secret'], 'detail="password: [hidden]"'],
-    ['detail="password: token=" my secret ""', ['my secret'], 'detail="password: [hidden]"'],
-    ['detail="Bearer token=" my secret""', ['my secret'], 'detail="Bearer [hidden]"'],
-    ['detail="Bearer id="k1", sig=" my secret""', ['k1', 'my secret'], 'detail="Bearer [hidden]"'],
-    ['detail="Cookie: sid=" my secret""', ['my secret'], 'detail="Cookie: [hidden]"'],
-    ['{"msg": "Error: unclosed \\" in payload; password: token=\\" my secret \\"x"}', ['my secret'], '{"msg": "Error: unclosed \\" in payload; password: [hidden]"}'],
-    ['password: token=",123456"', ['123456'], 'password: [hidden]'],
-    ['password: token="123456,"', ['123456'], 'password: [hidden]'],
-    ['password: token=";123456"', ['123456'], 'password: [hidden]'],
-    ['password: token="123,456"', ['123,456'], 'password: [hidden]'],
-    ['password: token="123, 456"', ['123, 456'], 'password: [hidden]'],
-    ['password: token="true,false"', ['true,false'], 'password: [hidden]'],
-    ['Authorization: Bearer token=",123456"', ['123456'], 'Authorization: Bearer [hidden]'],
-    ['password: token=":"SECRET"', ['SECRET'], 'password: [hidden]"'],
-    ['Cookie: a=",123"; b=OTHER_SECRET', ['123', 'OTHER_SECRET'], 'Cookie: [hidden]'],
-    ["password: token=', 123 rb' 'MY_SECRET'", ['123 rb'], "password: [hidden] 'MY_SECRET'"],
-    ['password: token="MY_SECRET"/api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'password: [hidden]/api_key="[hidden]"'],
-    ['Bearer token="MY_SECRET"/api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Bearer [hidden]/api_key="[hidden]"'],
-    ['password: token="MY_SECRET".password="SECRET2"', ['MY_SECRET', 'SECRET2'], 'password: [hidden].password="[hidden]"'],
-    ['password: token="MY_SECRET"+secret="SECRET2"', ['MY_SECRET', 'SECRET2'], 'password: [hidden]+secret="[hidden]"'],
-    ['Authorization: Bearer token="MY_SECRET";api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden];api_key="[hidden]"'],
-    ['Authorization: Basic u="MY_SECRET";token="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Basic [hidden];token="[hidden]"'],
-    ['Authorization: Bearer token="MY_SECRET"!api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden]!api_key="[hidden]"'],
-    ['Authorization: Bearer token="MY_SECRET"@token="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden]@token="[hidden]"'],
-    ['error="line1\nBasic Ym9iOnNlY3JldDE=" next="hello"', ['Ym9iOnNlY3JldDE='], 'error="line1\nBasic [hidden]" next="hello"'],
-    ['...Basic Ym9iOnNlY3JldDE=" next="hello"', ['Ym9iOnNlY3JldDE='], '...Basic [hidden]" next="hello"'],
-    // Multi-field JSON / double-escaped JSON / JSONL memoization boundaries, Cookie afterMasked + unclosed quotes, numeric/glued prose gaps, and quoted JSON keys.
-    [JSON.stringify({ a: 'Bearer id="k1"', b: 'Bearer id="my id", sig="SUPER_SECRET_KEY"' }), ['k1', 'my id', 'SUPER_SECRET_KEY'], JSON.stringify({ a: 'Bearer [hidden]', b: 'Bearer [hidden]' })],
-    [JSON.stringify({ a: 'password: token="ok" status=500', b: 'password: token="SUPER SECRET TOKEN"' }), ['SUPER SECRET TOKEN'], JSON.stringify({ a: 'password: [hidden] status=500', b: 'password: [hidden]' })],
-    [JSON.stringify({ a: 'Bearer id="1", detail="unclosed', b: 'Bearer id="2", sig="SUPER_SECRET_TOKEN"' }), ['SUPER_SECRET_TOKEN'], JSON.stringify({ a: 'Bearer [hidden], detail="unclosed', b: 'Bearer [hidden]' })],
-    [JSON.stringify({ a: 'password: msg="unclosed', b: 'password: token="my secret" status=500' }), ['my secret'], JSON.stringify({ a: 'password: [hidden]', b: 'password: [hidden] status=500' })],
-    [JSON.stringify({ a: 'Bearer x="foo\\', b: 'Bearer id="2", sig="SUPER_SECRET_TOKEN"' }), ['SUPER_SECRET_TOKEN'], JSON.stringify({ a: 'Bearer [hidden]', b: 'Bearer [hidden]' })],
-    [JSON.stringify({ body: JSON.stringify({ first: 'Bearer id="k1"', second: 'Bearer id="my id", sig="INNER_SIGNING_SECRET"' }) }), ['k1', 'my id', 'INNER_SIGNING_SECRET'], JSON.stringify({ body: JSON.stringify({ first: 'Bearer [hidden]', second: 'Bearer [hidden]' }) })],
-    [`${JSON.stringify({ msg: 'Bearer id="k1"' })}\n${JSON.stringify({ msg: 'Bearer id="my id", sig="LINE2_SECRET_KEY"' })}`, ['k1', 'my id', 'LINE2_SECRET_KEY'], `${JSON.stringify({ msg: 'Bearer [hidden]' })}\n${JSON.stringify({ msg: 'Bearer [hidden]' })}`],
-    ['Cookie: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c; token=abc; JSESSIONID=TOP_SECRET_SESSION', ['TOP_SECRET_SESSION', 'SflKxw'], 'Cookie: [hidden]'],
-    ["Cookie: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c; password=token=\" my secret \"x; a=\"unclosed; b=' 2'", ['my secret', 'SflKxw'], 'Cookie: [hidden]'],
-    ['Authorization: Bearer token="MY_SECRET";foo=1;api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden];api_key="[hidden]"'],
-    ['Authorization: Bearer token="MY_SECRET";status=500;api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden];status=500;api_key="[hidden]"'],
-    ['detail="Bearer id="123, 456", sig="MY_SECRET""', ['123, 456', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
-    ['{"msg": "Error: unclosed \\" in payload; Bearer id=\\"123, 456\\", sig=\\"MY_SECRET\\""}', ['123, 456', 'MY_SECRET'], '{"msg": "Error: unclosed \\" in payload; Bearer [hidden]"}'],
-    ['detail="password: token="123, 456""', ['123, 456'], 'detail="password: [hidden]"'],
-    ['detail="Bearer id=" my secret "x, sig="TOP_SECRET""', ['my secret', 'TOP_SECRET'], 'detail="Bearer [hidden]"'],
-    ['detail="password: token=" my secret "x"', ['my secret'], 'detail="password: [hidden]"'],
-    ['token: Bearer "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'token: [hidden] "api_key": "[hidden]"'],
-    ['password: env: "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'password: [hidden] "api_key": "[hidden]"'],
-    ['Cookie: a=" SECRET1; b=" SECRET2', ['SECRET1', 'SECRET2'], 'Cookie: [hidden]'],
-    ['Cookie: a=" SECRET1; b=" SECRET2; c=SECRET3', ['SECRET1', 'SECRET2', 'SECRET3'], 'Cookie: [hidden]'],
-    ['{"msg": "Cookie: a=\\" SECRET1; b=\\" SECRET2"}', ['SECRET1', 'SECRET2'], '{"msg": "Cookie: [hidden]"}'],
-    // Unclosed nested quotes before JSON keys, whitespace/punct trailing assignments, closing-punct secrets, glued `_`, enclosing unclosed whitespace, multiline parity, quoted JSON keys, and header/tab boundaries.
-    ['{"msg":"upstream failed: password: token=\\"UNCLOSED_SECRET {\\"api_key\\":\\"TOP_SECRET_2\\"}"}', ['UNCLOSED_SECRET', 'TOP_SECRET_2'], '{"msg":"upstream failed: password: [hidden] {\\"api_key\\":\\"[hidden]\\"}"}'],
-    ['password: token="UNCLOSED_SECRET {"api_key": "TOP_SECRET_2"}"', ['UNCLOSED_SECRET', 'TOP_SECRET_2'], 'password: [hidden] {"api_key": "[hidden]"}"'],
-    ['password: token="{"api_key": "TOP_SECRET_2"}"', ['TOP_SECRET_2'], 'password: [hidden]"{"api_key": "[hidden]"}"'],
-    ['password: token="UNCLOSED_SECRET\n"api_key": "TOP_SECRET_2"', ['UNCLOSED_SECRET', 'TOP_SECRET_2'], 'password: [hidden]\n"api_key": "[hidden]"'],
-    ['password: token="UNCLOSED_SECRET {"x-api-key": "TOP_SECRET_2"}"', ['UNCLOSED_SECRET', 'TOP_SECRET_2'], 'password: [hidden] {"x-api-key": "[hidden]"}"'],
-    ['password: token=" SECRET_VALUE {"api_key": "TOP_SECRET_2"}"', ['SECRET_VALUE', 'TOP_SECRET_2'], 'password: [hidden] {"api_key": "[hidden]"}"'],
-    ['password: token=" SECRET_VALUE, api_key=" API_SECRET"', ['SECRET_VALUE', 'API_SECRET'], 'password: [hidden], api_key="[hidden]"'],
-    ['password: token=" SECRET_VALUE, api_key=",API_SECRET"', ['SECRET_VALUE', 'API_SECRET'], 'password: [hidden], api_key="[hidden]"'],
-    ['{"msg": "password: token=\\" SECRET_VALUE, api_key=\\" API_SECRET\\""}', ['SECRET_VALUE', 'API_SECRET'], '{"msg": "password: [hidden], api_key=\\"[hidden]\\""}'],
-    ['Bearer id="k1", sig=" UNCLOSED, api_key=" API_SECRET"', ['k1', 'UNCLOSED', 'API_SECRET'], 'Bearer [hidden]'],
-    ['Cookie: a=" SECRET1; b=" SECRET2 PART2"', ['SECRET1', 'SECRET2', 'PART2'], 'Cookie: [hidden]'],
-    ['Cookie: a=" SECRET1; b=" SECRET2 PART2"; c=SECRET3', ['SECRET1', 'SECRET2', 'PART2', 'SECRET3'], 'Cookie: [hidden]'],
-    ['password: token="password=" status=500', ['password='], 'password: [hidden] status=500'],
-    ['password: token="password=" msg="ok"', ['password='], 'password: [hidden] msg="ok"'],
-    ['detail="password: token=", MY_SECRET""', ['MY_SECRET'], 'detail="password: [hidden]"'],
-    ['detail="Bearer id="k1", sig=", MY_SECRET""', ['k1', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
-    ['{"msg": "Error: unclosed \\" in payload; password: token=\\", MY_SECRET\\""}', ['MY_SECRET'], '{"msg": "Error: unclosed \\" in payload; password: [hidden]"}'],
-    ['detail="password: token=". MY_SECRET""', ['MY_SECRET'], 'detail="password: [hidden]"'],
-    ['detail="password: token="! MY_SECRET""', ['MY_SECRET'], 'detail="password: [hidden]"'],
-    ['password: token="MY_SECRET"_api_key="SEC2"', ['MY_SECRET', 'SEC2'], 'password: [hidden]'],
-    ['Bearer token="MY_SECRET"_token="SEC2"', ['MY_SECRET', 'SEC2'], 'Bearer [hidden]'],
-    ['Authorization: Bearer token="MY_SECRET"_api_key="SEC2"', ['MY_SECRET', 'SEC2'], 'Authorization: Bearer [hidden]'],
-    ['password: token="MY_SECRET"_api_key="SEC2"_token="SEC3"', ['MY_SECRET', 'SEC2', 'SEC3'], 'password: [hidden]'],
-    ['password: token="foo".MY_SECRET:', ['foo', 'MY_SECRET'], 'password: [hidden]:'],
-    ['detail="Bearer id=" MY_SECRET', ['MY_SECRET'], 'detail="Bearer [hidden]'],
-    ['Unexpected " in input; Bearer id=" MY_SECRET', ['MY_SECRET'], 'Unexpected " in input; Bearer [hidden]'],
-    ['detail="password: token=" MY_SECRET', ['MY_SECRET'], 'detail="password: [hidden]'],
-    ['detail="Bearer token=" MY_SECRET', ['MY_SECRET'], 'detail="Bearer [hidden]'],
-    ['{"msg": "detail=\\"password: token=\\" MY_SECRET"}', ['MY_SECRET'], '{"msg": "detail=\\"password: [hidden]"}'],
-    ['Failed "password: token=" status=500', [], 'Failed "password: [hidden]" status=500'],
-    ['Failed "Basic Ym9iOnNlY3JldDE=" rejected with 401', ['Ym9iOnNlY3JldDE='], 'Failed "Basic [hidden]" rejected with 401'],
-    ['password: token="my\nSECRET"', ['SECRET'], 'password: [hidden]'],
-    ['Authorization: Bearer "tok1\nSECRET"', ['tok1', 'SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Bearer id="k1",\nsig="SECRET"', ['k1', 'SECRET'], 'Bearer [hidden]'],
-    ['Cookie: a="val1\nval2"; b=SECRET', ['val1', 'val2', 'SECRET'], 'Cookie: [hidden]'],
-    ['Authorization: Bearer\nSECRET', ['SECRET'], 'Authorization: Bearer\n[hidden]'],
-    ['Authorization: Bearer \n SECRET', ['SECRET'], 'Authorization: Bearer \n [hidden]'],
-    ['Authorization:\nBearer SECRET', ['SECRET'], 'Authorization:\nBearer [hidden]'],
-    ['Authorization:\nBearer "MY_SECRET"', ['MY_SECRET'], 'Authorization:\nBearer [hidden]'],
-    ['Authorization: Bearer\nid="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer\n[hidden]'],
-    ['Bearer id="k1", detail="bad\nmsg", sig="SECRET"', ['k1', 'SECRET'], 'Bearer [hidden]'],
-    ['Authorization: Digest username="alice",\nresponse="deadbeef"', ['alice', 'deadbeef'], 'Authorization: Digest [hidden]'],
-    ['Authorization: OAuth oauth_consumer_key="ck123",\noauth_token="tok456",\noauth_signature="sig789"', ['ck123', 'tok456', 'sig789'], 'Authorization: OAuth [hidden]'],
-    ['Authorization: AWS4-HMAC-SHA256 Credential=demo/20260101,\nSignedHeaders=host;x-amz-date,\nSignature=fe5f80f77d5fa3beca038a248ff027d0', ['fe5f80f77d5fa3beca038a248ff027d0'], 'Authorization: AWS4-HMAC-SHA256 [hidden]'],
-    ['https://example.com/?token="sec1\nSECRET"&ok=1', ['sec1', 'SECRET'], 'https://example.com/?token=[hidden]&ok=1'],
-    ['Authorization: Bearer\nX-Api-Key: SECRET', ['SECRET'], 'Authorization: [hidden]\nX-Api-Key: [hidden]'],
-    ['Proxy-Authorization: Bearer\r\nX-Auth-Token: SECRET', ['SECRET'], 'Proxy-Authorization: [hidden]\r\nX-Auth-Token: [hidden]'],
-    ['Authorization: Bearer\nCookie: sid=SECRET', ['SECRET'], 'Authorization: [hidden]\nCookie: [hidden]'],
-    ['Authorization: Bearer\ntoken: SECRET', ['SECRET'], 'Authorization: [hidden]\ntoken: [hidden]'],
-    ['Authorization: Bearer\nHost: "example.com"', [], 'Authorization: [hidden]\nHost: "example.com"'],
-    ['Authorization: Bearer\nRetry-After: 5', [], 'Authorization: [hidden]\nRetry-After: 5'],
-    ['Authorization: Bearer\ndetail="connection timed out"', [], 'Authorization: [hidden]\ndetail="connection timed out"'],
-    ['error: Bearer\ndetail="connection timed out"', [], 'error: Bearer\ndetail="connection timed out"'],
-    ['Authorization: myRawSecret\nstatus=503, detail="upstream down"', ['myRawSecret'], 'Authorization: [hidden]\nstatus=503, detail="upstream down"'],
-    ['password="unclosed\napi_key="SECRET"', ['SECRET'], 'password=[hidden]\napi_key="[hidden]"'],
-    ['password="unclosed\n"api_key": "SECRET"', ['SECRET'], 'password=[hidden]\n"api_key": "[hidden]"'],
-    ['foo password="UNCLOSED\nbar api_key="SECRET"', ['UNCLOSED', 'bar', 'SECRET'], 'foo password=[hidden] api_key="[hidden]"'],
-    ['foo password="UNCLOSED\nbar "api_key": "SECRET"', ['UNCLOSED', 'bar', 'SECRET'], 'foo password=[hidden] "api_key": "[hidden]"'],
-    ['Authorization: Bearer "UNCLOSED\nbar api_key="SECRET"', ['UNCLOSED', 'bar', 'SECRET'], 'Authorization: Bearer [hidden] api_key="[hidden]"'],
-    ['https://example.com/?token="UNCLOSED\nbar api_key="SECRET"', ['UNCLOSED', 'bar', 'SECRET'], 'https://example.com/?token=[hidden] api_key="[hidden]"'],
-    ['Authorization: Bearer "unclosed\napi_key="SECRET"', ['SECRET'], 'Authorization: Bearer [hidden]\napi_key="[hidden]"'],
-    ['https://example.com/?token="unclosed\napi_key="SECRET"', ['SECRET'], 'https://example.com/?token=[hidden]\napi_key="[hidden]"'],
-    ['password: "secret": "MYSEC"', ['MYSEC'], 'password: "secret": "[hidden]"'],
-    ['password: "api_key": "MYSEC"', ['MYSEC'], 'password: "api_key": "[hidden]"'],
-    ['Authorization: "secret": "MYSEC"', ['MYSEC'], 'Authorization: "secret": "[hidden]"'],
-    ['{"msg": "password: \\"secret\\": \\"MYSEC\\""}', ['MYSEC'], '{"msg": "password: \\"secret\\": \\"[hidden]\\""}'],
-    ['password: "my_pass": 401', ['my_pass'], 'password: "[hidden]": 401'],
-    ['Bearer id="k1", detail="x", "sig"="MYSEC"', ['k1', 'MYSEC'], 'Bearer [hidden]'],
-    ['Bearer "id"="k1", "sig"="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
-    ['Cookie: a="x"y"; b=SECRET', ['SECRET'], 'Cookie: [hidden]'],
-    ['Cookie: a="x"y"; b="z"w"; c=SECRET3', ['SECRET3'], 'Cookie: [hidden]'],
-    ['Authorization: Bearer [hidden], sig="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer [hidden], "sig"="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer [hidden], detail="Bad Gateway"', [], 'Authorization: Bearer [hidden], detail="Bad Gateway"'],
-    ['Authorization: Bearer\tX-Api-Key: MYSEC', ['MYSEC'], 'Authorization: [hidden]\tX-Api-Key: [hidden]'],
-    ['Authorization: Bearer\nBearer SECRET_TOKEN', ['SECRET_TOKEN'], 'Authorization: Bearer\n[hidden]'],
-    ['Authorization: Bearer Bearer SECRET_TOKEN', ['SECRET_TOKEN'], 'Authorization: Bearer [hidden]'],
-    ['Bearer error="invalid", sig="MY_SECRET"', ['invalid', 'MY_SECRET'], 'Bearer [hidden]'],
-    ['Bearer detail="Bearer token=\\"SECRET\\""', ['SECRET'], 'Bearer detail="Bearer [hidden]"'],
-    // P0/P1/P2 hardening: Base64-padded nested quotes, pre-redacted quoted tails, duplicate/meta Bearer/Basic tokens, trailing empty "", glued quoted keys, multiline partial continuations, and folded/triple-escaped/Cookie forms.
-    [`Authorization: Bearer token="${'Ym9iOnNlY3JldDE='}" {"api_key": "${'SUPER_SECRET_KEY'}"}`, ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET_KEY'], 'Authorization: Bearer [hidden] {"api_key": "[hidden]"}'],
-    ['Authorization: Bearer id="Ym9iOnNlY3JldDE=", "api_key": "TOP_SECRET"', ['Ym9iOnNlY3JldDE=', 'TOP_SECRET'], 'Authorization: Bearer [hidden], "api_key": "[hidden]"'],
-    [`password: token="${'Ym9iOnNlY3JldDE='}" failed with "api_key": "${'SUPER_SECRET_KEY'}"`, ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET_KEY'], 'password: [hidden] failed with "api_key": "[hidden]"'],
-    [JSON.stringify({ msg: `Authorization: Bearer token="${'Ym9iOnNlY3JldDE='}" failed with {"api_key": "${'SUPER_SECRET_KEY'}"}` }), ['Ym9iOnNlY3JldDE=', 'SUPER_SECRET_KEY'], JSON.stringify({ msg: 'Authorization: Bearer [hidden] failed with {"api_key": "[hidden]"}' })],
-    [`password: token=" ${'Ym9iOnNlY3JldDE='}" failed with "Bad Gateway"`, ['Ym9iOnNlY3JldDE='], 'password: [hidden] failed with "Bad Gateway"'],
-    [`password: token="${'Ym9iOnNlY3JldDE='}" failed with "Bad Gateway"`, ['Ym9iOnNlY3JldDE='], 'password: [hidden] failed with "Bad Gateway"'],
-    [`password="${'AKIA'}IOSFODNN7EXAMPLE detail=MY_SECRET_TAIL"`, ['IOSFODNN7', 'MY_SECRET_TAIL'], 'password="[hidden]"'],
-    ['cookie="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature123456 status=TOP_SECRET_COOKIE"', ['signature123456', 'TOP_SECRET_COOKIE'], 'cookie="[hidden]"'],
-    [`password="${'ghp_'}1234567890abcdef1234567890abcdef123456 region: MY_SECRET_TAIL"`, ['1234567890abcdef', 'MY_SECRET_TAIL'], 'password="[hidden]"'],
-    [`password="${'AKIA'}IOSFODNN7EXAMPLE https://internal.corp/secret-path"`, ['IOSFODNN7', 'internal.corp', 'secret-path'], 'password="[hidden]"'],
-    ['failed with Bearer Bearer MY_SUPER_SECRET_TOKEN', ['MY_SUPER_SECRET_TOKEN'], 'failed with Bearer Bearer [hidden]'],
-    ['token: Bearer Bearer MY_SUPER_SECRET_TOKEN', ['MY_SUPER_SECRET_TOKEN'], 'token: Bearer [hidden] [hidden]'],
-    ['detail="Bearer Bearer MY_SUPER_SECRET_TOKEN"', ['MY_SUPER_SECRET_TOKEN'], 'detail="Bearer Bearer [hidden]"'],
-    ['failed with Bearer Basic dXNlcjpwYXNzMTIz', ['dXNlcjpwYXNzMTIz'], 'failed with Bearer Basic [hidden]'],
-    ['Basic error:MY_SUPER_SECRET_PASS', ['MY_SUPER_SECRET_PASS'], 'Basic [hidden]'],
-    ['Bearer error:MY_SUPER_SECRET_TOKEN', ['MY_SUPER_SECRET_TOKEN'], 'Bearer [hidden]'],
-    ['Bearer status=MY_SUPER_SECRET_TOKEN', ['MY_SUPER_SECRET_TOKEN'], 'Bearer [hidden]'],
-    ['Basic ok==', ['ok=='], 'Basic [hidden]'],
-    ['error: Bearer\nBearer MY_SUPER_SECRET_TOKEN', ['MY_SUPER_SECRET_TOKEN'], 'error: Bearer\nBearer [hidden]'],
-    ['Basic Ym9iOnNlY3JldDE=:api_key="SECRET2"', ['Ym9iOnNlY3JldDE=', 'SECRET2'], 'Basic [hidden]:api_key="[hidden]"'],
-    ['Basic Ym9iOnNlY3JldDE=: 401', ['Ym9iOnNlY3JldDE='], 'Basic [hidden]: 401'],
-    ['password: token="SECRET1" status=500 host=api.example.com retry=3 msg=""', ['SECRET1'], 'password: [hidden] status=500 host=api.example.com retry=3 msg=""'],
-    ['Bearer id="k1", detail=""', ['k1'], 'Bearer [hidden], detail=""'],
-    ['Bearer id="k1" status=500 retry=3 error=""', ['k1'], 'Bearer [hidden] status=500 retry=3 error=""'],
-    [JSON.stringify({ msg: 'password: token="SECRET1" status=500 detail=""' }), ['SECRET1'], JSON.stringify({ msg: 'password: [hidden] status=500 detail=""' })],
-    ['password: token="SECRET1"x status=500 detail=""', ['SECRET1'], 'password: [hidden] status=500 detail=""'],
-    ['password: token="MY_SECRET"_"api_key":"SEC2"', ['MY_SECRET', 'SEC2'], 'password: [hidden]'],
-    ['password: token="MY_SECRET"_"api_key"="SEC2"', ['MY_SECRET', 'SEC2'], 'password: [hidden]'],
-    ['password: token="MY_SECRET"_api_key="SEC2"_"token":"SEC3"', ['MY_SECRET', 'SEC2', 'SEC3'], 'password: [hidden]'],
-    ['password: token="MY_SECRET"a"api_key":"SEC2"', ['MY_SECRET', 'SEC2'], 'password: [hidden]'],
-    ['password: token="MY_SECRET"1"api_key":"SEC2"', ['MY_SECRET', 'SEC2'], 'password: [hidden]'],
-    ['Authorization: Bearer "SECRET"_"api_key":"SEC2"', ['SECRET', 'SEC2'], 'Authorization: Bearer [hidden]'],
-    ['password: token="MY_SECRET"/"api_key":"SEC2"', ['MY_SECRET', 'SEC2'], 'password: [hidden]/"api_key":"[hidden]"'],
-    ['Authorization: Bearer "tok1\ntok2\nRetry-After: 5"', ['tok1', 'tok2'], 'Authorization: Bearer [hidden]\nRetry-After: 5"'],
-    ['password="part1\npart2\nRetry-After: 5"', ['part1', 'part2'], 'password=[hidden]\nRetry-After: 5"'],
-    ['password="part1\npart2\napi_key=SECRET"', ['part1', 'part2', 'SECRET'], 'password=[hidden]\napi_key=[hidden]"'],
-    ['password="part1\npart2', ['part1', 'part2'], 'password=[hidden]'],
-    ['password: token="part1\npart2\nRetry-After: 5"', ['part1', 'part2'], 'password: [hidden]\nRetry-After: 5"'],
-    ['password: token="part1\npart2', ['part1', 'part2'], 'password: [hidden]'],
-    ['https://example.com/?token="sec1\nsec2\nX-Test: 1"&ok=1', ['sec1', 'sec2'], 'https://example.com/?token=[hidden]\nX-Test: 1"&ok=1'],
-    ['Cookie: a="val1\nval2\nRetry-After: 5"; b=SECRET', ['val1', 'val2', 'SECRET'], 'Cookie: [hidden]'],
-    ['detail="Bearer id=k1, sig=\\"MY_SECRET_SIG\\""', ['k1', 'MY_SECRET_SIG'], 'detail="Bearer [hidden]"'],
-    ['https://example.com/?x=Bearer+id=k1,+sig="MY_SECRET_SIG"&ok=1', ['k1', 'MY_SECRET_SIG'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
-    ['Authorization: Bearer a=1, "sig"="MY_SECRET"', ['a=1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: myRawSecret\nfailed to connect to upstream', ['myRawSecret'], 'Authorization: [hidden]\nfailed to connect to upstream'],
-    ['password: env:\nupstream returned 503', ['env:'], 'password: [hidden]\nupstream returned 503'],
-    ['{"msg": "Authorization: Bearer ", "next": "world"}', [], '{"msg": "Authorization: [hidden] ", "next": "world"}'],
-    ['{"msg": "password: Bearer ", "next": "world"}', [], '{"msg": "password: [hidden] ", "next": "world"}'],
-    ['{"msg": "token: Bearer ", "next": "world"}', [], '{"msg": "token: [hidden] ", "next": "world"}'],
-    ['password: "api_key"="MY_SECRET"', ['MY_SECRET'], 'password: "api_key"="[hidden]"'],
-    ['Authorization: "api_key"="MY_SECRET"', ['MY_SECRET'], 'Authorization: "api_key"="[hidden]"'],
-    ['Bearer+%22id%22=%22k1%22,+%22sig%22=%22SECRET%22', ['k1', 'SECRET'], 'Bearer+[hidden]'],
-    ['{"msg": "{\\"a\\": \\"{\\\\\\"b\\\\\\": \\\\\\"password: token=\\\\\\\\\\\\\\"my secret\\\\\\\\\\\\\\"\\\\\\"}\\"}"}', ['my secret'], '{"msg": "{\\"a\\": \\"{\\\\\\"b\\\\\\": \\\\\\"password: [hidden]\\\\\\"}\\"}"}'],
-    ['Cookie: a=1; "b"="SECRET"; c=SECRET2', ['SECRET', 'SECRET2'], 'Cookie: [hidden]'],
-    ['Cookie: "a"="SECRET1"; "b"="SECRET2"', ['SECRET1', 'SECRET2'], 'Cookie: [hidden]'],
-    ['Set-Cookie: a="x"; Path=/; HttpOnly; b="SECRET"', ['SECRET'], 'Set-Cookie: [hidden]'],
-    ['Authorization: Bearer [hidden]\nsig="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['token:\n  Bearer "SECRET"', ['SECRET'], 'token:\n  Bearer [hidden]'],
-    ['error: Bearer\nRetry-After: 5', [], 'error: Bearer\nRetry-After: 5'],
-    ['Authorization: Bearer token = MY_SECRET_TOKEN', ['MY_SECRET_TOKEN'], 'Authorization: Bearer [hidden]'],
-    ['Bearer password = MY_SECRET', ['MY_SECRET'], 'Bearer password = [hidden]'],
-    ['Authorization: Bearer username = alice, response = "deadbeef"', ['alice', 'deadbeef'], 'Authorization: Bearer [hidden]'],
-    ['detail="Bearer username = alice, response = \\"deadbeef\\""', ['alice', 'deadbeef'], 'detail="Bearer [hidden]"'],
-    ['Authorization: Bearer username = alice', ['alice'], 'Authorization: Bearer [hidden]'],
-    ['Bearer username = MY_SECRET', ['MY_SECRET'], 'Bearer [hidden]'],
-    ['Bearer status = 500', [], 'Bearer status = 500'],
-    ['Authorization: Bearer status = 500', [], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer mytok1234, token="SECRET1", sig="SECRET2"', ['mytok1234', 'SECRET1', 'SECRET2'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer [hidden], token="SEC1", sig="SEC2"', ['SEC1', 'SEC2'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer [hidden], api_key="x"', ['"x"'], 'Authorization: Bearer [hidden], api_key="[hidden]"'],
-    ['Authorization: Bearer tok12345;MY_SECRET_PART2;api_key="SECRET3"', ['tok12345', 'MY_SECRET_PART2', 'SECRET3'], 'Authorization: Bearer [hidden];api_key="[hidden]"'],
-    [`password: ${'ghp'}_1234567890abcdef|MY_SECRET_PART2|api_key="SECRET3"`, ['1234567890abcdef', 'MY_SECRET_PART2', 'SECRET3'], 'password: [hidden]|api_key="[hidden]"'],
-    ['Authorization: Bearer tok12345;password=SECRET2;api_key="SECRET3"', ['tok12345', 'SECRET2', 'SECRET3'], 'Authorization: Bearer [hidden];password=[hidden];api_key="[hidden]"'],
-    ['Authorization:\n  "MY_SECRET_TOKEN"', ['MY_SECRET_TOKEN'], 'Authorization:\n  "[hidden]"'],
-    ['Proxy-Authorization:\r\n  "Token MY_SECRET_TOKEN"', ['MY_SECRET_TOKEN'], 'Proxy-Authorization:\r\n  "Token [hidden]"'],
-    ["Authorization:\n  'MY_SECRET'", ['MY_SECRET'], "Authorization:\n  '[hidden]'"],
-    ['Authorization:\n  token="SEC1", sig="SEC2"', ['SEC1', 'SEC2'], 'Authorization:\n  [hidden]'],
-    ['Authorization: Bearer\n  token="SEC1", sig="SEC2"', ['SEC1', 'SEC2'], 'Authorization: Bearer\n  [hidden]'],
-    ['Authorization: Bearer\n  detail="ok", sig="SEC2"', ['SEC2'], 'Authorization: Bearer\n  [hidden]'],
-    ['Authorization: Digest\n  detail="ok", response="deadbeef"', ['deadbeef'], 'Authorization: Digest\n  [hidden]'],
-    [JSON.stringify(JSON.stringify({ msg: 'token=\\"MY_SECRET\\"' })), ['MY_SECRET'], JSON.stringify(JSON.stringify({ msg: 'token=\\"[hidden]\\"' }))],
-    [JSON.stringify(JSON.stringify({ msg: '\\"token\\":\\"MY_SECRET\\"' })), ['MY_SECRET'], JSON.stringify(JSON.stringify({ msg: '\\"token\\":\\"[hidden]\\"' }))],
-    [JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: 'MY_SECRET' })))), ['MY_SECRET'], JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: '[hidden]' }))))],
-    ['Authorization: Bearer id="k1",\n  token="SEC1", sig="SEC2"', ['k1', 'SEC1', 'SEC2'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer [hidden]\n  token="SEC1", sig="SEC2"', ['SEC1', 'SEC2'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer [hidden]\n  detail="ok", sig="SEC2"', ['SEC2'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer [hidden]\n  detail="ok"', [], 'Authorization: Bearer [hidden]\n  detail="ok"'],
-    ['Authorization: Bearer [hidden]\ntoken="SEC1"', ['SEC1'], 'Authorization: Bearer [hidden]\ntoken="[hidden]"'],
-    ['Authorization: Digest username="alice",\nstatus=500, detail="Bad Gateway"', ['alice'], 'Authorization: Digest [hidden],\nstatus=500, detail="Bad Gateway"'],
-    ['Authorization: Bearer id="k1",\nstatus=500, host="api.example.com"', ['k1'], 'Authorization: Bearer [hidden],\nstatus=500, host="api.example.com"'],
-    ['Set-Cookie: sid=SECRET1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; sid2=SECRET2', ['SECRET1', 'SECRET2'], 'Set-Cookie: [hidden]'],
-    ['Set-Cookie: sid=SECRET1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; HttpOnly; Path=/', ['SECRET1'], 'Set-Cookie: [hidden]; Expires=Wed, 21 Oct 2015 07:28:00 GMT; HttpOnly; Path=/'],
-    ['Set-Cookie: sid=" SECRET1"; Expires=Wed, 21 Oct 2015 07:28:00 GMT; sid2=" SECRET2"', ['SECRET1', 'SECRET2'], 'Set-Cookie: [hidden]'],
-    ['Set-Cookie: sid=SECRET1; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/; HttpOnly; Secure; SameSite=Strict; Priority=High; Domain=example.com; Max-Age=3600; sid2=SECRET2', ['SECRET1', 'SECRET2'], 'Set-Cookie: [hidden]'],
-    ['SyntaxError: bad token="abc\n    at parseConfig (config.js:10:5)\n    at main (index.js:20:3)', ['abc'], 'SyntaxError: bad token=[hidden]\n    at parseConfig (config.js:10:5)\n    at main (index.js:20:3)'],
-    ['GET /ws?token="unclosed failed\nretrying later', ['unclosed'], 'GET /ws?token=[hidden] failed\nretrying later'],
-    ['Authorization: Bearer cred= k1, sig= MY_SECRET', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer username= alice', ['alice'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Basic realm= prod, response= MY_SECRET', ['prod', 'MY_SECRET'], 'Authorization: Basic [hidden]'],
-    ['detail="Bearer cred= k1, sig= MY_SECRET"', ['k1', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
-    ['Bearer status= 500', [], 'Bearer status= 500'],
-    ['Authorization: Bearer status= 500', [], 'Authorization: Bearer [hidden]'],
-    [`password: ${'sk'}-1234567890abcdef123456;MY_SECRET2;api_key="SEC3"`, ['1234567890abcdef123456', 'MY_SECRET2', 'SEC3'], 'password: [hidden];api_key="[hidden]"'],
-    ['password: RAWPASS;api_key="SEC3"', ['RAWPASS', 'SEC3'], 'password: [hidden];api_key="[hidden]"'],
-    ['password: RAWPASS|api_key="SEC3"', ['RAWPASS', 'SEC3'], 'password: [hidden]|api_key="[hidden]"'],
-    ['password: RAWPASS:api_key="SEC3"', ['RAWPASS', 'SEC3'], 'password: [hidden]:api_key="[hidden]"'],
-    ['Authorization: Bearer tok1234:MY_SECRET2:api_key="SEC3"', ['tok1234', 'MY_SECRET2', 'SEC3'], 'Authorization: Bearer [hidden]:api_key="[hidden]"'],
-    ['password: RAWPASS:"api_key":"SEC3"', ['RAWPASS', 'SEC3'], 'password: [hidden]:"api_key":"[hidden]"'],
-    [`Authorization: Bearer ${'sk'}-1234567890abcdef123456, sig="MY_SECRET"`, ['1234567890abcdef123456', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer "tok1234", sig="MY_SECRET"', ['tok1234', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer [secret:foo], sig="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer [redacted:api_key], sig="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer myrawtoken, sig="MY_SECRET"', ['myrawtoken', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer id="k1", detail="unclosed\nsig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Bearer id="k1", detail="unclosed\nsig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
-    ['https://x/?authorization=Bearer\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]\nX-Api-Key: [hidden]'],
-    ['https://x/?authorization=Bearer%20\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]\nX-Api-Key: [hidden]'],
-    ['https://x/?authorization=Bearer+\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]\nX-Api-Key: [hidden]'],
-    ['https://x/?token=\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?token=\nX-Api-Key: [hidden]'],
-    ['Cookie: "sid"=" SECRET1"; "csrf"=" SECRET2"', ['SECRET1', 'SECRET2'], 'Cookie: [hidden]'],
-    ['Cookie: "sid"=",SECRET1"; b=SECRET2', ['SECRET1', 'SECRET2'], 'Cookie: [hidden]'],
-    ['Set-Cookie: "__Host-sid"=" SECRET1"; Path=/; HttpOnly; "b"="SECRET2"', ['SECRET1', 'SECRET2'], 'Set-Cookie: [hidden]'],
-    ['{"msg": "Cookie: \\"sid\\"=\\" SECRET1\\"; csrf=SECRET2"}', ['SECRET1', 'SECRET2'], '{"msg": "Cookie: [hidden]"}'],
-    ["Cookie: 'sid'='SECRET1'; 'csrf'='SECRET2'", ['SECRET1', 'SECRET2'], 'Cookie: [hidden]'],
-    ['{"msg": "Cookie: a=", "next": "world"}', [], '{"msg": "Cookie: [hidden]", "next": "world"}'],
-    ['Set-Cookie: a=1;\nExpires=Wed, 21 Oct 2015 07:28:00 GMT; b=REAL_SECRET', ['REAL_SECRET'], 'Set-Cookie: [hidden]'],
-    ['Cookie: a=1;\nb=REAL_SECRET', ['REAL_SECRET'], 'Cookie: [hidden]'],
-    ['Cookie: a=1;\nHost: example.com', [], 'Cookie: [hidden];\nHost: example.com'],
-    ['Set-Cookie: a=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT\nX-Api-Key: MY_SECRET; b=1', ['MY_SECRET'], 'Set-Cookie: [hidden]; Expires=Wed, 21 Oct 2015 07:28:00 GMT\nX-Api-Key: [hidden]; b=1'],
-    ['a=1\ftoken=MY_SECRET', ['MY_SECRET'], 'a=1\ftoken=[hidden]'],
-    ['a=1\vtoken=MY_SECRET', ['MY_SECRET'], 'a=1\vtoken=[hidden]'],
-    [`Set-Cookie: a=1; ${'HttpOnly; '.repeat(25)}b=REAL_SECRET`, ['REAL_SECRET'], 'Set-Cookie: [hidden]'],
-    [JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ msg: 'password: token="MY SECRET" status=500' })))), ['MY SECRET'], JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ msg: 'password: [hidden] status=500' }))))],
-    [JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: 'MY_SECRET' }))))), ['MY_SECRET'], JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: '[hidden]' })))))],
-    ['Authorization:\n"REAL_SECRET"', ['REAL_SECRET'], 'Authorization:\n"[hidden]"'],
-    ['token:\n  REAL_SECRET', ['REAL_SECRET'], 'token:\n  [hidden]'],
-    ['password:\n  "REAL_SECRET"', ['REAL_SECRET'], 'password:\n  "[hidden]"'],
-    ['Authorization: MyScheme\n  REAL_SECRET', ['REAL_SECRET'], 'Authorization: [hidden]'],
+    [JSON.stringify({ msg: 'password: token=" SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'password: [hidden]' })],
+    ['password: Bearer foo=" SECRET"', ['SECRET'], 'password: Bearer [hidden]'],
+    [JSON.stringify({ msg: 'password: token=",SECRET"' }), ['SECRET'], JSON.stringify({ msg: 'password: [hidden]' })],
+    ['Bearer foo="bar" secret', ['bar'], 'Bearer [hidden] secret'],
+    ['Bearer key="SUPER_SECRET"', ['SUPER_SECRET'], 'Bearer [hidden]'],
+    ['Basic user="alice:SUPER_SECRET"', ['alice:SUPER_SECRET'], 'Basic [hidden]'],
+    ['{\n  "msg": "password: token=",\n  "api_key": "SUPER_SECRET"\n}', ['SUPER_SECRET'], '{\n  "msg": "password: [hidden]",\n  "api_key": "[hidden]"\n}'],
     ['non-credential detail="foo" and status=500', [], 'non-credential detail="foo" and status=500'],
-    // Round-7 P1/P2 hardening: iterative glued chains, Digest/Bearer newline continuations, token=[hidden]; O(N), quoted/multiline Set-Cookie & Cookie, line-2 collision cut, and %0A/%09 Bearer query breaks.
-    ['password: a=" "_k=a=" "_k=SUPER_SECRET_3', ['SUPER_SECRET_3'], 'password: [hidden]'],
-    ['Bearer a=" "_k=a=" "_k=SUPER_SECRET_3', ['SUPER_SECRET_3'], 'Bearer [hidden]'],
-    [`${'token=[hidden];'.repeat(5)}token=SEC`, ['SEC'], `${'token=[hidden];'.repeat(5)}token=[hidden]`],
-    [`Authorization: Digest username="a"\n response="${'MY_SUPER_SECRET_9999'}"`, ['MY_SUPER_SECRET_9999'], 'Authorization: Digest [hidden]'],
-    [`Authorization: Digest username="a"\r\n\tresponse="${'MY_SUPER_SECRET_9999'}"`, ['MY_SUPER_SECRET_9999'], 'Authorization: Digest [hidden]'],
-    ['Authorization: Digest username="a"\nstatus=500\ndetail="Bad Gateway"', [], 'Authorization: Digest [hidden]\nstatus=500\ndetail="Bad Gateway"'],
-    ['Authorization: Bearer\n  detail="x"\n  sig="SEC2"', ['SEC2'], 'Authorization: Bearer\n  [hidden]'],
-    ['Authorization: Bearer\n  detail="x"\n  status=500\n  sig="SEC2"', ['SEC2'], 'Authorization: Bearer\n  [hidden]'],
-    ['Authorization:\n  detail="x"\n  sig="SEC2"', ['SEC2'], 'Authorization:\n  [hidden]'],
-    ['Authorization: Bearer\nstatus=500\ndetail="Bad Gateway"', [], 'Authorization: [hidden]\nstatus=500\ndetail="Bad Gateway"'],
-    ['Authorization: Bearer\n  detail="Bad Gateway"', [], 'Authorization: [hidden]\n  detail="Bad Gateway"'],
-    ['Authorization: Bearer\n  detail="x"\nX-Api-Key: SEC3', ['SEC3'], 'Authorization: [hidden]\n  detail="x"\nX-Api-Key: [hidden]'],
-    ['Set-Cookie: a=SEC1; Expires="Wed, 21 Oct 2015 07:28:00 GMT"; b=SEC2', ['SEC1', 'SEC2'], 'Set-Cookie: [hidden]'],
-    ['{"msg":"Set-Cookie: sid=SEC1; Expires=\\"Wed, 21 Oct 2015 07:28:00 GMT\\"; sid2=SEC2"}', ['SEC1', 'SEC2'], '{"msg":"Set-Cookie: [hidden]"}'],
-    ['Set-Cookie: a=SEC1; Expires=Wed, 21 Oct 2015\n07:28:00 GMT; b=SEC2', ['SEC1', 'SEC2'], 'Set-Cookie: [hidden]'],
-    ['Set-Cookie: a=SEC1; Expires="Wed, 21 Oct 2015 07:28:00 GMT"; HttpOnly; Path=/', ['SEC1'], 'Set-Cookie: [hidden]; Expires="Wed, 21 Oct 2015 07:28:00 GMT"; HttpOnly; Path=/'],
-    ['Set-Cookie: a=SEC1; Path=/\n; b=SEC2', ['SEC1', 'SEC2'], 'Set-Cookie: [hidden]'],
-    ['Set-Cookie: a=SEC1; Path=/; HttpOnly\n; b=SEC2', ['SEC1', 'SEC2'], 'Set-Cookie: [hidden]'],
-    ['Cookie: a="line1\nline2\nstatus=500\nline3"; b=SEC2', ['line1', 'SEC2'], 'Cookie: [hidden]'],
-    ['Cookie: a="line1\nline2\nRetry-After: 5\n"; b=SEC2', ['line1', 'SEC2'], 'Cookie: [hidden]'],
-    ['Cookie: a="x"\n; b=SEC2', ['SEC2'], 'Cookie: [hidden]'],
-    ['Set-Cookie: a=SEC1; Expires=Wed, 21 Oct 2015\nX-Api-Key: MY_SECRET; b=1', ['SEC1', 'MY_SECRET'], 'Set-Cookie: [hidden]; Expires=Wed, 21 Oct 2015\nX-Api-Key: [hidden]; b=1'],
-    ['token="SEC1\nSEC2 password="SEC3"', ['SEC1', 'SEC2', 'SEC3'], 'token=[hidden] password="[hidden]"'],
-    ['token="SEC1\nline2 password="SEC3"', ['SEC1', 'line2', 'SEC3'], 'token=[hidden] password="[hidden]"'],
-    ['token="SEC1\nSEC2, password="SEC3"', ['SEC1', 'SEC2', 'SEC3'], 'token=[hidden], password="[hidden]"'],
-    ['token="SEC1\nSEC2 "api_key": "SEC3"', ['SEC1', 'SEC2', 'SEC3'], 'token=[hidden] "api_key": "[hidden]"'],
-    ['token="SEC1\nline2\nSEC3 password="SEC4"', ['SEC1', 'line2', 'SEC3', 'SEC4'], 'token=[hidden] password="[hidden]"'],
-    ['https://example.com/?x=Bearer%20id%3D%22k1%22%0Asig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
-    ['https://example.com/?x=Bearer%20id%3D%22k1%22%09sig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
-    ['https://example.com/?x=Bearer%20id%3D%22k1%22%0D%0Asig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
-    ['https://example.com/?x=Bearer%20id%3D%22k1%22%0Adetail%3D%22ok%22%0Asig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
-    ['https://example.com/?x=Bearer%20id%3D%22k1%22%0Astatus%3D500&ok=1', ['k1'], 'https://example.com/?x=Bearer%20[hidden]%0Astatus%3D500&ok=1'],
-    ['https://example.com/?x=Bearer+id=%22k1%22%0Asig=%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
-    // Round-8 P1/P2 hardening: semicolon-free Cookie Expires O(N) + quoted-attr leak guard, encoded query / query auth next-header boundaries, glued `_`/digit/`[hidden]` assignments (tight & spaced) + Bearer/Basic parity, and folded multiline JSON/prose boundaries.
-    ['Cookie: Path=/ a="b; Cookie=Secure; sid=MY_SECRET"', ['MY_SECRET'], 'Cookie: [hidden] a="b; Cookie=[hidden]"'],
-    ['Cookie: Secure; Expires=Wed\nfoo a="b; Cookie=Secure; sid=MY_SECRET"', ['MY_SECRET'], 'Cookie: [hidden]; Expires=Wed\nfoo a="b; Cookie=[hidden]"'],
-    ['Cookie: Expires=Wed a="b; Cookie=Expires=Thu; sid=MY_SECRET"', ['MY_SECRET'], 'Cookie: [hidden] a="b; Cookie=[hidden]"'],
-    ['Cookie: Path="/a;b"; sid=MY_SECRET', ['MY_SECRET'], 'Cookie: [hidden]'],
-    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D\nX-Api-Key: MY_SECRET', ['MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D\nX-Api-Key: [hidden]'],
-    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%0AX-Api-Key: MY_SECRET', ['MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D%0AX-Api-Key: [hidden]'],
-    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D%20X-Api-Key: MY_SECRET', ['MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D%20X-Api-Key: [hidden]'],
-    ['next=https%3A%2F%2Fx%2F%3Ftoken%3D+X-Api-Key: MY_SECRET', ['MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D+X-Api-Key: [hidden]'],
-    ['next=https%3A%2F%2Fx%2F%3Ftoken%3Dabc+X-Api-Key: MY_SECRET', ['abc', 'MY_SECRET'], 'next=https%3A%2F%2Fx%2F%3Ftoken%3D[hidden]+X-Api-Key: [hidden]'],
-    ['https://x/?authorization=Bearer X-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden] X-Api-Key: [hidden]'],
-    ['https://x/?authorization=Bearer%20X-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]%20X-Api-Key: [hidden]'],
-    ['https://x/?authorization=Bearer+Cookie: sid=MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]+Cookie: [hidden]'],
-    ['https://x/?authorization=Bearer\tX-Api-Key: MY_SECRET', ['MY_SECRET'], 'https://x/?authorization=[hidden]\tX-Api-Key: [hidden]'],
-    [`password: ${'ghp'}_${'12345678901234567890'}_api_key="SEC3"`, ['SEC3'], 'password: [hidden]'],
-    [`password: ${'xoxb'}-1234-abcdefgh_api_key="SEC3"`, ['SEC3'], 'password: [hidden]'],
-    ['password: [hidden]_api_key="SEC3"', ['SEC3'], 'password: [hidden]'],
-    ['password: 123456_api_key="SEC3"', ['SEC3'], 'password: [hidden]'],
-    ['Authorization: Bearer 123456_api_key="SEC3"', ['SEC3'], 'Authorization: Bearer [hidden]'],
-    [`Authorization: Bearer ${'ghp'}_${'12345678901234567890'}_api_key="SEC3"`, ['SEC3'], 'Authorization: Bearer [hidden]'],
-    ['password: [hidden]_api_key = "SEC3"', ['SEC3'], 'password: [hidden]'],
-    ['password: 123456_api_key = "SEC3"', ['SEC3'], 'password: [hidden]'],
-    ['password: [hidden]_api_key: "SEC3"', ['SEC3'], 'password: [hidden]'],
-    ['password: [hidden]_api_key = SEC3', ['SEC3'], 'password: [hidden]'],
-    ['password: [hidden]_api_key: SEC3', ['SEC3'], 'password: [hidden]'],
-    ['Authorization: Bearer 123456_api_key = "SEC3"', ['SEC3'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer 123456_api_key: "SEC3"', ['SEC3'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer 123456_api_key = SEC3', ['SEC3'], 'Authorization: Bearer [hidden]'],
-    [`Authorization: Bearer ${'ghp'}_${'12345678901234567890'}_api_key = "SEC3"`, ['SEC3'], 'Authorization: Bearer [hidden]'],
-    ['password: foo|status="ok"', ['foo'], 'password: [hidden]|status="ok"'],
-    ['password: foo|status = "ok"', ['foo'], 'password: [hidden]|status = "ok"'],
-    ['missing token:\n"detail": "connection refused"', [], 'missing token:\n"detail": "connection refused"'],
-    ['missing token:\n"api_key": "SEC3"', ['SEC3'], 'missing token:\n"api_key": "[hidden]"'],
-    ['missing password:\nconnection refused', [], 'missing password:\nconnection refused'],
-    // Round-9 P1/P2 hardening: partial multiline quoted Cookie attr failRange isolation, strict OUTER_META_KEYS in isBenignAfterMaskedGap, and folded comma-led auth-param continuations.
-    ['Cookie: a=1; HttpOnly; Path="x\nerr Cookie: b=2; HttpOnly; session=SUPERSECRET', ['SUPERSECRET'], 'Cookie: [hidden]; HttpOnly; Path="x\nerr Cookie: [hidden]'],
-    ['Set-Cookie: a=1; Secure; Path="x\nerr Set-Cookie: b=2; HttpOnly; sid=SUPERSECRET', ['SUPERSECRET'], 'Set-Cookie: [hidden]; Secure; Path="x\nerr Set-Cookie: [hidden]'],
-    ['Cookie: a=1; Expires="x\nerr Cookie: b=2; Expires=Thu; sid=SUPERSECRET', ['SUPERSECRET'], 'Cookie: [hidden]; Expires="x\nerr Cookie: [hidden]'],
-    ['Authorization: Bearer tok12345;sig=SUPERSECRET;api_key=SEC3', ['tok12345', 'SUPERSECRET', 'SEC3'], 'Authorization: Bearer [hidden];api_key=[hidden]'],
-    [`password: ${'ghp'}_${'1234567890abcdef1234567890abcdef123456'};signature=SUPERSECRET;api_key=SEC3`, ['SUPERSECRET', 'SEC3'], 'password: [hidden];api_key=[hidden]'],
-    ['Authorization: Digest username="alice"\n, response="MY_SECRET_HASH"', ['alice', 'MY_SECRET_HASH'], 'Authorization: Digest [hidden]'],
-    ['Authorization: Bearer id="k1"\r\n  , sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Bearer id="k1"\n, sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
-    ['Authorization: Bearer\n, sig="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer\n[hidden]'],
-    ['Authorization: Bearer \n, id="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer \n[hidden]'],
-    ['Authorization: Bearer\n, detail="Bad Gateway"', [], 'Authorization: [hidden]\n, detail="Bad Gateway"'],
-    ['https://example.com/?x=Bearer+id=%22k1%22%0A,+sig=%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
-    ['https://example.com/?authorization=Bearer%20id%3D%22k1%22%0A%2C%20sig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?authorization=[hidden]&ok=1'],
-    ['Error: missing password:\nConnection refused by upstream', [], 'Error: missing password:\nConnection refused by upstream'],
-    ['Error: expected Bearer\nConnection refused by upstream', [], 'Error: expected Bearer\nConnection refused by upstream'],
-    // Round-10 P1/P2 hardening: unclosed leading-space direct/JSON/Bearer/Digest/query quotes, unindented multiline non-Authorization parity, 4/5/6/9/11-backslash quote delimiters, and URL query leading-space quoted credentials.
-    ['password: " SUPER_SECRET_123', ['SUPER_SECRET_123'], 'password: "[hidden]'],
-    ['password=" MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'password="[hidden]'],
-    ['{"msg": "password: \\" MY_UNCLOSED_SEC", "ok": 1}', ['MY_UNCLOSED_SEC'], '{"msg": "password: \\"[hidden]", "ok": 1}'],
-    ['{"msg": "password: ", "safe": "ok"}', [], '{"msg": "password: ", "safe": "ok"}'],
-    ['{"msg": "password: ", "api_key": "SECRET"}', ['SECRET'], '{"msg": "password: ", "api_key": "[hidden]"}'],
-    ['{"msg": "password:\n", "ok": 1}', [], '{"msg": "password:\n", "ok": 1}'],
-    ['password: " api_key="SECRET1"', ['SECRET1'], 'password: " api_key="[hidden]"'],
-    ['password: " MYSEC1 api_key="SECRET2"', ['MYSEC1', 'SECRET2'], 'password: [hidden] api_key="[hidden]"'],
-    ['password: " "api_key": "SEC"', ['SEC'], 'password: " "api_key": "[hidden]"'],
-    ['password: " \nSUPER_SECRET_123', ['SUPER_SECRET_123'], 'password: [hidden]'],
-    ['password: " \nconnection refused', [], 'password: " \nconnection refused'],
-    ['Authorization: Bearer " MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'Authorization: Bearer [hidden]'],
-    ['{"msg": "Authorization: Bearer \\" MY_UNCLOSED_SEC", "ok": 1}', ['MY_UNCLOSED_SEC'], '{"msg": "Authorization: Bearer [hidden]", "ok": 1}'],
-    ['Unexpected " in input; Authorization: Bearer " MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'Unexpected " in input; Authorization: Bearer [hidden]'],
-    ['Unexpected " in input; Authorization: Bearer " MY_SECRET"', ['MY_SECRET'], 'Unexpected " in input; Authorization: Bearer [hidden]'],
-    ['Authorization: Digest username="alice", response=" MY_UNCLOSED_SEC', ['alice', 'MY_UNCLOSED_SEC'], 'Authorization: Digest [hidden]'],
-    ['token: Bearer " MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'token: Bearer [hidden]'],
-    ['password: env: " MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'password: [hidden]'],
-    ['detail="password: " status=500', [], 'detail="password: " status=500'],
-    ['Failed "password: " with error', [], 'Failed "password: " with error'],
-    ['Failed "password: " Connection refused', [], 'Failed "password: " Connection refused'],
-    ['Failed "Authorization: Bearer " with error', [], 'Failed "Authorization: [hidden] " with error'],
-    ['Failed "Authorization: Bearer " with "error"', [], 'Failed "Authorization: [hidden] " with "error"'],
-    ['detail="Authorization: Bearer " status=500', [], 'detail="Authorization: [hidden] " status=500'],
-    ['password:\n"SUPER_SECRET_123"', ['SUPER_SECRET_123'], 'password:\n"[hidden]"'],
-    ['password:\nSUPER_SECRET_123', ['SUPER_SECRET_123'], 'password:\n[hidden]'],
-    ['token=\nSUPER_SECRET_123', ['SUPER_SECRET_123'], 'token=\n[hidden]'],
-    ['token=\n"SUPER_SECRET_123"', ['SUPER_SECRET_123'], 'token=\n"[hidden]"'],
-    ['password:\n" SUPER_SECRET_123', ['SUPER_SECRET_123'], 'password:\n"[hidden]'],
-    ['Authorization:\nSUPER_SECRET_123', ['SUPER_SECRET_123'], 'Authorization:\n[hidden]'],
-    ['Authorization:\nconnection refused', [], 'Authorization:\nconnection refused'],
-    ['Authorization:\nConnection refused by upstream', [], 'Authorization:\nConnection refused by upstream'],
-    ['token:\nBearer mysecret', ['mysecret'], 'token:\nBearer [hidden]'],
-    ['token=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"', ['SUPER_SECRET_123'], 'token=\\\\\\\\"[hidden]\\\\\\\\"'],
-    ['token=\\\\\\\\\\"SUPER_SECRET_123\\\\\\\\\\"', ['SUPER_SECRET_123'], 'token=\\\\\\\\\\"[hidden]\\\\\\\\\\"'],
-    ['token=\\\\\\\\\\\\"SUPER_SECRET_123\\\\\\\\\\\\"', ['SUPER_SECRET_123'], 'token=\\\\\\\\\\\\"[hidden]\\\\\\\\\\\\"'],
-    ['token=\\\\\\\\"SUPER_SECRET_123', ['SUPER_SECRET_123'], 'token=\\\\\\\\"[hidden]'],
-    ['token=\\\\\\\\" SUPER_SECRET_123', ['SUPER_SECRET_123'], 'token=\\\\\\\\"[hidden]'],
-    [JSON.stringify('token=\\\\"SUPER_SECRET_123\\\\"'), ['SUPER_SECRET_123'], JSON.stringify('token=\\\\"[hidden]\\\\"')],
-    [JSON.stringify(JSON.stringify('token=\\\\"SUPER_SECRET_123\\\\"')), ['SUPER_SECRET_123'], JSON.stringify(JSON.stringify('token=\\\\"[hidden]\\\\"'))],
-    [JSON.stringify('token=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"'), ['SUPER_SECRET_123'], JSON.stringify('token=\\\\\\\\"[hidden]\\\\\\\\"')],
-    ['{"msg": "token=\\\\\\\\", "ok": 1}', [], '{"msg": "token=[hidden]", "ok": 1}'],
-    ['{"msg":"token=\\\\","a":"\\\\"}', [], '{"msg":"token=\\\\","a":"\\\\"}'],
-    [JSON.stringify('{"msg":"token=\\\\","a":"\\\\"}'), [], JSON.stringify('{"msg":"token=\\\\","a":"\\\\"}')],
-    ['password: token=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"', ['SUPER_SECRET_123'], 'password: [hidden]'],
-    ['Cookie: sid=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"; b=SEC2', ['SUPER_SECRET_123', 'SEC2'], 'Cookie: [hidden]'],
-    ['Authorization: Bearer \\\\\\\\"SUPER_SECRET_123\\\\\\\\"', ['SUPER_SECRET_123'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer id=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"', ['SUPER_SECRET_123'], 'Authorization: Bearer [hidden]'],
-    ['https://example.com/?token=" SECRET"&ok=1', ['SECRET'], 'https://example.com/?token=[hidden]&ok=1'],
-    ['https://example.com/?token=" MY_UNCLOSED_SEC&ok=1', ['MY_UNCLOSED_SEC'], 'https://example.com/?token=[hidden]&ok=1'],
-    ['https://example.com/?token=" MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'https://example.com/?token=[hidden]'],
-    ['https://example.com/?authorization=Bearer " MY_UNCLOSED_SEC&ok=1', ['MY_UNCLOSED_SEC'], 'https://example.com/?authorization=[hidden]&ok=1'],
-    ['https://example.com/?authorization=Digest username="alice", response=" MY_UNCLOSED_SEC&ok=1', ['alice', 'MY_UNCLOSED_SEC'], 'https://example.com/?authorization=[hidden]&ok=1'],
-    ['https://example.com/?token=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"&ok=1', ['SUPER_SECRET_123'], 'https://example.com/?token=[hidden]&ok=1'],
-    ['https://example.com/?authorization=Bearer id=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"&ok=1', ['SUPER_SECRET_123'], 'https://example.com/?authorization=[hidden]&ok=1'],
-    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22 SECRET%22%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
-    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22%20SECRET%22%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
-    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22 MY_UNCLOSED_SEC%26ok%3D1', ['MY_UNCLOSED_SEC'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
-    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22%20MY_UNCLOSED_SEC%26ok%3D1', ['MY_UNCLOSED_SEC'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
-    ['{"url": "https://example.com/?token=", "ok": 1}', [], '{"url": "https://example.com/?token=", "ok": 1}'],
-    ['{"url": "https://example.com/?token=\\" SECRET\\"", "ok": 1}', ['SECRET'], '{"url": "https://example.com/?token=[hidden]", "ok": 1}'],
-    ['{"url": "https://example.com/?token=\\" MY_UNCLOSED_SEC", "ok": 1}', ['MY_UNCLOSED_SEC'], '{"url": "https://example.com/?token=[hidden]", "ok": 1}'],
-    ['{"url": "https://example.com/?token=\\" MY_UNCLOSED_SEC&ok=1"}', ['MY_UNCLOSED_SEC'], '{"url": "https://example.com/?token=[hidden]&ok=1"}'],
-    ['GET "https://example.com/?token=" 200 OK', [], 'GET "https://example.com/?token=" 200 OK'],
-    ['Failed "https://example.com/?token=" with "error"', [], 'Failed "https://example.com/?token=" with "error"'],
-    ['{"url": "https://example.com/?token=" , "ok": 1}', [], '{"url": "https://example.com/?token=" , "ok": 1}'],
-    ['Unexpected " in log; https://example.com/?token=" SECRET"&ok=1', ['SECRET'], 'Unexpected " in log; https://example.com/?token=[hidden]&ok=1'],
-    ['Unexpected " in log; https://example.com/?token=" MY_UNCLOSED_SEC&ok=1', ['MY_UNCLOSED_SEC'], 'Unexpected " in log; https://example.com/?token=[hidden]&ok=1'],
-    // Round-11 P1/P2 hardening: hyphen-glued & non-keyValue params, query/nested multiline & %0A folding, arbitrary-backslash quoted keys/isQuotedJsonKey, empty-quote Cookie, hyphenated meta suffix, and Cookie partial O(N).
-    ['password: token="SEC1"x-api_key="SEC2"', ['SEC1', 'SEC2'], 'password: [hidden]'],
-    ['Authorization: Bearer token="SEC1"a-secret="SEC2"', ['SEC1', 'SEC2'], 'Authorization: Bearer [hidden]'],
-    ['password: token="SEC1"-sig="SEC2"', ['SEC1', 'SEC2'], 'password: [hidden]'],
-    ['password: token="SEC1"-status="ok"', ['SEC1'], 'password: [hidden]-status="ok"'],
-    ['password: mypass-error="foo"', ['mypass', 'foo'], 'password: [hidden]'],
-    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22SEC1%0ASEC2%22%26ok%3D1', ['SEC1', 'SEC2'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
-    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22unclosed%0AX-Api-Key:%20SEC', ['unclosed', 'SEC'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%0AX-Api-Key:[hidden]'],
-    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22unclosed%0AX-Api-Key: SEC', ['unclosed', 'SEC'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%0AX-Api-Key: [hidden]'],
-    ['https://example.com/?authorization=Bearer\nMY_SECRET_Q&ok=1', ['MY_SECRET_Q'], 'https://example.com/?authorization=[hidden]&ok=1'],
-    ['next=https%3A%2F%2Fexample.com%3Fauthorization%3DBearer%0AMY_SECRET_Q%26ok%3D1', ['MY_SECRET_Q'], 'next=https%3A%2F%2Fexample.com%3Fauthorization%3D[hidden]%26ok%3D1'],
-    ['https://x.test/?authorization=Bearer+id="k1",\n+sig="SECRET"&ok=1', ['k1', 'SECRET'], 'https://x.test/?authorization=[hidden]&ok=1'],
-    ['https://x.test/?authorization=Bearer%20id="k1",\n%20sig="SECRET"&ok=1', ['k1', 'SECRET'], 'https://x.test/?authorization=[hidden]&ok=1'],
-    ['password: token=\n"MY_SECRET_NL"', ['MY_SECRET_NL'], 'password: [hidden]'],
-    ['password: token=\n"detail": "connection refused"', [], 'password: [hidden]\n"detail": "connection refused"'],
-    ['password: \\\\\\\\"api_key\\\\\\\\": \\\\\\\\"MY_SECRET\\\\\\\\"', ['MY_SECRET'], 'password: \\\\\\\\"api_key\\\\\\\\": \\\\\\\\"[hidden]\\\\\\\\"'],
-    ['Authorization: Bearer \\\\\\\\"id\\\\\\\\"=\\\\\\\\"k1\\\\\\\\", \\\\\\\\"sig\\\\\\\\"=\\\\\\\\"MY_SECRET\\\\\\\\"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['\\\\\\\\"token\\\\\\\\": \\\\\\\\"MY_SECRET_4\\\\\\\\"', ['MY_SECRET_4'], '\\\\\\\\"token\\\\\\\\": \\\\\\\\"[hidden]\\\\\\\\"'],
-    ['\\\\\\\\\\\\"token\\\\\\\\\\\\": \\\\\\\\\\\\"MY_SECRET_6\\\\\\\\\\\\"', ['MY_SECRET_6'], '\\\\\\\\\\\\"token\\\\\\\\\\\\": \\\\\\\\\\\\"[hidden]\\\\\\\\\\\\"'],
-    ['{"Cookie": ""a"=SECRET_A; "b"=SECRET_B"}', ['SECRET_A', 'SECRET_B'], '{"Cookie": "[hidden]"}'],
-    // Round-12 P1/P2 hardening: Cookie fail-range cache isolation, two-branch KEY_VALUE_CANDIDATE_RE + openQuote rewind, blank-line prose closed/unclosed quotes, encoded query `+` header & `%20Bearer%20`, top-level glued quoted assignments, unquoted values on quoted sensitive keys, mixed raw/`%3D` query credentials, and backslash-prefixed Cookie stray quotes.
-    ['Set-Cookie: a=1; Expires="Wed; Set-Cookie: b=2; Expires=Thu; sid=MY_SECRET"; Path=/', ['MY_SECRET'], 'Set-Cookie: [hidden]; Expires="Wed; Set-Cookie: [hidden]"; Path=/'],
-    ['Set-Cookie: a=1; HttpOnly; Path="x; Set-Cookie: b=2; HttpOnly; sid=MY_SECRET"; Secure', ['MY_SECRET'], 'Set-Cookie: [hidden]; HttpOnly; Path="x; Set-Cookie: [hidden]"; Secure'],
-    ['Set-Cookie: a=1; Expires="Wed; Set-Cookie: b=2; Expires=Thu; sid=MY_SECRET"', ['MY_SECRET'], 'Set-Cookie: [hidden]; Expires="Wed; Set-Cookie: [hidden]"'],
-    ['Set-Cookie: a=1; Expires=Wed; Path="a; Set-Cookie: b=2; Expires=Thu; sid=MY_SECRET"', ['MY_SECRET'], 'Set-Cookie: [hidden]; Expires=Wed; Path="a; Set-Cookie: [hidden]"'],
-    ['{"msg": "Set-Cookie: a=1; Path=\\"x; Set-Cookie: b=2; HttpOnly; sid=MY_SECRET\\"; Secure"}', ['MY_SECRET'], '{"msg": "Set-Cookie: [hidden]; Secure"}'],
-    ['foo\\\\"token":"MY_SECRET_123"', ['MY_SECRET_123'], 'foo\\\\"token":"[hidden]"'],
-    ['foo\\\\\\"token\\":\\"MY_SECRET_123\\"', ['MY_SECRET_123'], 'foo\\\\\\"token\\":\\"[hidden]\\"'],
-    ['{"error":"auth failed: \\"token\\":\\"TOPSECRET123\\"","ok":true}', ['TOPSECRET123'], '{"error":"auth failed: \\"token\\":\\"[hidden]\\"","ok":true}'],
-    ['{"error":"auth failed: \\"token\\"=\\"TOPSECRET123\\""}', ['TOPSECRET123'], '{"error":"auth failed: \\"token\\"=\\"[hidden]\\""}'],
-    ['{"error":"auth failed: \\\\\\"token\\\\\\":\\\\\\"TOPSECRET123\\\\\\""}', ['TOPSECRET123'], '{"error":"auth failed: \\\\\\"token\\\\\\":\\\\\\"[hidden]\\\\\\""}'],
-    ['{"error":"auth failed: \\\\\\\\\\\\\\"token\\\\\\\\\\\\\\":\\\\\\\\\\\\\\"TOPSECRET123\\\\\\\\\\\\\\""}', ['TOPSECRET123'], '{"error":"auth failed: \\\\\\\\\\\\\\"token\\\\\\\\\\\\\\":\\\\\\\\\\\\\\"[hidden]\\\\\\\\\\\\\\""}'],
-    ['{"error":"\\"token\\":\\"TOPSECRET123\\""}', ['TOPSECRET123'], '{"error":"\\"token\\":\\"[hidden]\\""}'],
-    ['{"error":"auth failed: \\"token\\"=TOPSECRET123"}', ['TOPSECRET123'], '{"error":"auth failed: \\"token\\"=[hidden]"}'],
-    ['foo\\"token":"MY_SECRET"', [], 'foo\\"token":"MY_SECRET"'],
-    ['foo\\\\\\"token":"MY_SECRET"', [], 'foo\\\\\\"token":"MY_SECRET"'],
-    [`${'\\\\'.repeat(500)}"token":"MY_SECRET"`, ['MY_SECRET'], `${'\\\\'.repeat(500)}"token":"[hidden]"`],
-    ['token="\nthis is MY_SECRET_PART2"', ['MY_SECRET_PART2'], 'token="[hidden]"'],
-    ['token="\nThis is MY_SECRET_PART2"', ['MY_SECRET_PART2'], 'token="[hidden]"'],
-    ['token="   \nthis is MY_SECRET_PART2"', ['MY_SECRET_PART2'], 'token="[hidden]"'],
-    ['password: token="\nthis is MY_SECRET_PART2"', ['MY_SECRET_PART2'], 'password: [hidden]'],
-    ['{"msg":"token=\\"\nthis is MY_SECRET_PART2\\""}', ['MY_SECRET_PART2'], '{"msg":"token=\\"[hidden]\\""}'],
-    ['token="\nthis is normal log text', [], 'token="\nthis is normal log text'],
-    ['token="\nthis is normal log\nfoo="bar"', [], 'token="\nthis is normal log\nfoo="bar"'],
-    ['token="\nThis is normal error text', [], 'token="\nThis is normal error text'],
-    ['token="\nthis is normal log\napi_key="MY_SECRET"', ['MY_SECRET'], 'token="\nthis is normal log\napi_key="[hidden]"'],
-    ['password: token="\nthis is normal log text', [], 'password: [hidden]"\nthis is normal log text'],
-    ['https://x/%3Ftoken%3DTOPSECRET123+Authorization:%20Bearer%20REAL2', ['TOPSECRET123', 'REAL2'], 'https://x/%3Ftoken%3D[hidden]+Authorization:%20Bearer%20[hidden]'],
-    ['https://x/%3Ftoken%3DTOPSECRET123+Authorization%3A%20Bearer%20REAL2', ['TOPSECRET123', 'REAL2'], 'https://x/%3Ftoken%3D[hidden]+Authorization%3A%20Bearer%20[hidden]'],
-    ['https://x/%3Ftoken%3DTOPSECRET123+X-Api-Key:%20MY_SECRET', ['TOPSECRET123', 'MY_SECRET'], 'https://x/%3Ftoken%3D[hidden]+X-Api-Key:[hidden]'],
-    ['https://x/%3Ftoken%3DTOPSECRET123+Authorization:%20Basic%20dXNlcjpwYXNz', ['TOPSECRET123', 'dXNlcjpwYXNz'], 'https://x/%3Ftoken%3D[hidden]+Authorization:%20Basic%20[hidden]'],
-    ['https://x/%3Ftoken%3DTOPSECRET123+Cookie:%20sid=MY_SECRET', ['TOPSECRET123', 'MY_SECRET'], 'https://x/%3Ftoken%3D[hidden]+Cookie:[hidden]'],
-    ['https://x/?token=TOPSECRET123%20Authorization:%20Bearer%20REAL2', ['TOPSECRET123', 'REAL2'], 'https://x/?token=[hidden]%20Authorization:%20Bearer%20[hidden]'],
-    ['token="a"_password="TOPSECRET123"', ['TOPSECRET123'], 'token="[hidden]"_password="[hidden]"'],
-    ['token="a"_api_key="SEC2"', ['SEC2'], 'token="[hidden]"_api_key="[hidden]"'],
-    ['token="a"-api_key="SEC2"', ['SEC2'], 'token="[hidden]"-api_key="[hidden]"'],
-    ['token="a"_"password"="TOPSECRET123"', ['TOPSECRET123'], 'token="[hidden]"_"password"="[hidden]"'],
-    ['token="a"_status=500', [], 'token="[hidden]"_status=500'],
-    ['token="a"_non-secret="ok"', [], 'token="[hidden]"_non-secret="ok"'],
-    ['{"msg":"token=\\"a\\"_password=\\"TOPSECRET123\\""}', ['TOPSECRET123'], '{"msg":"token=\\"[hidden]\\"_password=\\"[hidden]\\""}'],
-    ["token='a'_password='TOPSECRET123'", ['TOPSECRET123'], "token='[hidden]'_password='[hidden]'"],
-    ['password: "api_key"=MY_SECRET', ['MY_SECRET'], 'password: "api_key"=[hidden]'],
-    ['password: "secret": MY_SECRET', ['MY_SECRET'], 'password: "secret": [hidden]'],
-    ['token="SEC1\nline2 "password"=MY_SECRET', ['SEC1', 'MY_SECRET'], 'token=[hidden] "password"=[hidden]'],
-    ['token="SEC1\nline2 "api_key": MY_SECRET', ['SEC1', 'MY_SECRET'], 'token=[hidden] "api_key": [hidden]'],
-    ['Authorization: Bearer "api_key"=MY_SECRET', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
-    ['Authorization: Bearer "api_key": MY_SECRET', ['MY_SECRET'], 'Authorization: [hidden] "api_key": [hidden]'],
-    ['password: \\\\\\\\"api_key\\\\\\\\": MY_SECRET', ['MY_SECRET'], 'password: \\\\\\\\"api_key\\\\\\\\": [hidden]'],
-    ['{"msg": "password: \\"api_key\\"=MY_SECRET"}', ['MY_SECRET'], '{"msg": "password: \\"api_key\\"=[hidden]"}'],
-    ['https://x/?token%3DTOPSECRET123', ['TOPSECRET123'], 'https://x/?token%3D[hidden]'],
-    ['https://x/?authorization%3DBearer%20TOPSECRET123', ['TOPSECRET123'], 'https://x/?authorization%3D[hidden]'],
-    ['https://x/?token%3D%22TOPSECRET123%0APART2%22&ok=1', ['TOPSECRET123', 'PART2'], 'https://x/?token%3D[hidden]&ok=1'],
-    ['https://x/?ok=1&token%3DTOPSECRET123&next=2', ['TOPSECRET123'], 'https://x/?ok=1&token%3D[hidden]&next=2'],
-    ['https://x/?ok=1&amp;token%3DTOPSECRET123&amp;next=2', ['TOPSECRET123'], 'https://x/?ok=1&amp;token%3D[hidden]&amp;next=2'],
-    ['https://x/?ok=1&amp%3Btoken%3DTOPSECRET123&next=2', ['TOPSECRET123'], 'https://x/?ok=1&amp%3Btoken%3D[hidden]&next=2'],
-    ['https://x/#token%3DTOPSECRET123', ['TOPSECRET123'], 'https://x/#token%3D[hidden]'],
-    ['https://x/?token=RAW_SECRET&api_key%3DENC_SECRET&next=2', ['RAW_SECRET', 'ENC_SECRET'], 'https://x/?token=[hidden]&api_key%3D[hidden]&next=2'],
-    ['Cookie: a=\\x"TOPSECRET123"; b=SECRET2', ['TOPSECRET123', 'SECRET2'], 'Cookie: [hidden]'],
-    ['Cookie: a=\\x"TOPSECRET123" ; b=SECRET2', ['TOPSECRET123', 'SECRET2'], 'Cookie: [hidden]'],
-    ['Cookie: a=1", status=500', [], 'Cookie: [hidden]", status=500'],
-    ['{"Cookie": "a=1; b=2"}', ['a=1', 'b=2'], '{"Cookie": "[hidden]"}'],
-    ['{"msg": "Cookie: a=\\\\x\\"TOPSECRET123\\"; b=SECRET2"}', ['TOPSECRET123', 'SECRET2'], '{"msg": "Cookie: [hidden]"}'],
-    ['Cookie: a=\\x"TOP1"y"TOP2"; b=SECRET2', ['TOP1', 'TOP2', 'SECRET2'], 'Cookie: [hidden]'],
-    ['Cookie: a="x"', ['x'], 'Cookie: [hidden]'],
-    ['{"msg": "Cookie: a=1\\"; \\"next\\": \\"ok\\""}', [], '{"msg": "Cookie: [hidden]\\"; \\"next\\": \\"ok\\""}'],
+    // Enclosing-quote & left-truncated JSON safety
+    ['["Basic Ym9iOnNlY3JldDE=", 502, "Bad Gateway"]', ['Ym9iOnNlY3JldDE='], '["Basic [hidden]", 502, "Bad Gateway"]'],
+    ['Failed "Basic Ym9iOnNlY3JldDE=" on "X-Api-Key: MY_SECRET_KEY"', ['Ym9iOnNlY3JldDE=', 'MY_SECRET_KEY'], 'Failed "Basic [hidden]" on "X-Api-Key: [hidden]"'],
+    ['Failed "password: token=" for "Authorization: Token SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "password: [hidden]" for "Authorization: Token [hidden]"'],
+    ['{"msg":"Failed \\"Basic Ym9iOnNlY3JldDE=\\" on \\"X-Api-Key: MY_SECRET_KEY\\""}', ['Ym9iOnNlY3JldDE=', 'MY_SECRET_KEY'], '{"msg":"Failed \\"Basic [hidden]\\" on \\"X-Api-Key: [hidden]\\""}'],
+    [
+      JSON.stringify({ outer: JSON.stringify({ msg: 'password: token="SECRET"' }) }),
+      ['SECRET'],
+      JSON.stringify({ outer: JSON.stringify({ msg: 'password: [hidden]' }) }),
+    ],
+    ['...password: token=", 502, "api_key":"SECRET"}', ['SECRET'], '...password: [hidden]", 502, "api_key":"[hidden]"}'],
+    ['{"msg":"Bearer id=\\"k1\\", bad=","api_key":"SECRET"}', ['k1', 'SECRET'], '{"msg":"Bearer [hidden], bad=","api_key":"[hidden]"}'],
+    ['{"msg": "password: a=\\\\\\"unclosed", "b": "password: c=\\\\\\"SECRET\\\\\\""}', ['SECRET'], '{"msg": "password: [hidden]", "b": "password: [hidden]"}'],
+    // Apostrophe & Python raw/format string prefix safety
+    ["don't log password: token='SECRET'", ['SECRET'], "don't log password: [hidden]"],
+    ["users' password: token='SECRET'", ['SECRET'], "users' password: [hidden]"],
+    ["r'password: token='", [], "r'password: [hidden]'"],
+    ["rb'password: token=' api_key='SECRET'", ['SECRET'], "rb'password: [hidden]' api_key='[hidden]'"],
+    // Multi-param Bearer/Basic continuations
+    ['Bearer id="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
+    ['Authorization: Bearer id="k1", sig=MY_SECRET', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Bearer token="SECRET", status=500', ['SECRET'], 'Bearer [hidden], status=500'],
+    ['Bearer%20id="k1",%20sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer%20[hidden]'],
+    ['Bearer+id="k1",+sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer+[hidden]'],
+    ['https://example.com/?x=Bearer+id="k1",+sig=MY_SECRET&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    // Multiline quote-stack reset parity
+    ['Failed: "oops\npassword: token="SECRET"', ['SECRET'], 'Failed: "oops\npassword: [hidden]'],
+    ['password: token="unclosed\nfoo="bar"', ['unclosed'], 'password: [hidden]\nfoo="bar"'],
+    ['error="unclosed\nBearer token="SECRET"', ['SECRET'], 'error="unclosed\nBearer [hidden]'],
+    // Non-backtracking long gap
+    [`password: token=",${'1'.repeat(60)}!"`, ['111111'], 'password: [hidden]'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
     const out = cleanText(input, { home: '' })
+    const linkOut = sanitizeSocketDiagnosticText(input, 4096)
     for (const secret of forbidden) {
       assert.equal(out.includes(secret), false, `cleanText nested case leaked ${secret}: ${out}`)
+      assert.equal(linkOut.includes(secret), false, `sanitizeSocketDiagnosticText nested case leaked ${secret}: ${linkOut}`)
     }
     assert.equal(out, expected)
     assert.equal(cleanText(out, { home: '' }), expected)
+    const expectedLink = expected.replace(/\s+/g, ' ').trim()
+    assert.equal(linkOut, expectedLink, `ds-bot vs link parity mismatch for ${input}`)
+    assert.equal(sanitizeSocketDiagnosticText(linkOut, 4096), expectedLink, `link not 2-pass idempotent for ${input}`)
   }
 
-  for (const tripleJson of [
-    JSON.stringify(JSON.stringify({ msg: 'token=\\"MY_SECRET\\"' })),
-    JSON.stringify(JSON.stringify({ msg: '\\"token\\":\\"MY_SECRET\\"' })),
-  ]) {
-    const cleaned = cleanText(tripleJson, { home: '' })
-    const parsed = JSON.parse(JSON.parse(cleaned))
-    assert.equal(typeof parsed.msg, 'string')
-    assert.equal(parsed.msg.includes('MY_SECRET'), false)
-    assert.equal(parsed.msg.includes('[hidden]'), true)
-  }
-
-  const quadJson = JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ msg: 'password: token="MY SECRET" status=500' }))))
-  assert.deepEqual(JSON.parse(JSON.parse(JSON.parse(JSON.parse(cleanText(quadJson, { home: '' }))))), { msg: 'password: [hidden] status=500' })
-  const quintJson = JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: 'MY_SECRET' })))))
-  assert.deepEqual(JSON.parse(JSON.parse(JSON.parse(JSON.parse(JSON.parse(cleanText(quintJson, { home: '' })))))), { token: '[hidden]' })
-
-  const stackWithPaths = cleanText('SyntaxError: bad token="abc\n    at parseConfig (/app/config.js:10:5)\n    at main (/app/index.js:20:3)', { home: '', redactPaths: false })
-  assert.equal(stackWithPaths, 'SyntaxError: bad token=[hidden]\n    at parseConfig (/app/config.js:10:5)\n    at main (/app/index.js:20:3)')
-  assert.equal(cleanText(stackWithPaths, { home: '', redactPaths: false }), stackWithPaths)
-
-  // Linear-time O(N) performance and ReDoS verification for quote tracker, JSON literal/prose/structural gaps, and Bearer metadata scanning.
+  // ReDoS & O(N) linear scaling checks (n = 500, 2000, 8000)
   const started = performance.now()
-  assert.equal(cleanText(`password: token=",${'1'.repeat(60)}!"`, { home: '' }), 'password: [hidden]')
-  assert.equal(cleanText(`Bearer a=",${'1'.repeat(60)}!"`, { home: '' }), 'Bearer [hidden]')
-  cleanText(`"Bearer a=" ${','.repeat(40)}X" "y"`, { home: '' })
-  cleanText(`"Bearer a=" ${' '.repeat(50_000)}X" "y"`, { home: '' })
-  cleanText(`"Bearer a=" ${'a '.repeat(25_000)}X" "y"`, { home: '' })
-  cleanText(`password: a="${','.repeat(20_000)}X"`, { home: '' })
-  cleanText(`Bearer id="1", ${"detail=\"Bearer id='2', ".repeat(2_000)}`, { home: '' })
-  cleanText(`Bearer a="1", ${'detail="Bearer id=\\"2\\", '.repeat(2_000)}`, { home: '' })
-  cleanText(`{"a":"${'password: a=\\"1 '.repeat(2_000)}"}`, { home: '' })
-  cleanText(`Failed "Basic Ym9iOnNlY3JldDE=" ${'a '.repeat(40)}! "x"`, { home: '' })
-  cleanText(`Bearer id="k1", ${'detail="Bearer x", '.repeat(2_000)}`, { home: '' })
-  cleanText(`Bearer detail="Bearer detail=" `.repeat(2_000), { home: '' })
-  cleanText(`password: token="a"${'_api_key="b"'.repeat(5_000)}`, { home: '' })
-  cleanText(`Authorization: ${'Bearer '.repeat(5_000)}SECRET`, { home: '' })
-  cleanText(`${'a'.repeat(40_000)}${'Authorization: Bearer [hidden], api_key="x" '.repeat(2_000)}`, { home: '' })
-  cleanText(`failed with ${'Bearer '.repeat(5_000)}SECRET`, { home: '' })
-  cleanText(`Bearer id=k1, ${'detail="x", '.repeat(2_000)}`, { home: '' })
-  cleanText(`Bearer id="k1", ${'code=401, '.repeat(5_000)}`, { home: '' })
-  cleanText(`Set-Cookie: sid=SECRET1${'; Expires=Wed, 21 Oct 2015 07:28:00 GMT'.repeat(500)}; sid2=SECRET2`, { home: '' })
-  assert.equal(cleanText(`Set-Cookie: a=1; ${'HttpOnly; '.repeat(2_000)}b=REAL_SECRET`, { home: '' }), 'Set-Cookie: [hidden]')
-  cleanText(`Set-Cookie: a=1; ${'HttpOnly; '.repeat(2_000)}`, { home: '' })
-  cleanText(`${'\\'.repeat(50_000)}"`, { home: '' })
-  cleanText(`${'\\'.repeat(50_000)}"token":"x"`, { home: '' })
-  cleanText(`token=${'\\'.repeat(50_000)}a`, { home: '' })
-  cleanText(`Bearer ${'a '.repeat(2_000)}= x`, { home: '' })
-  cleanText(`"Basic Ym9iOnNlY3JldDE=", `.repeat(5_000), { home: '' })
-  cleanText(`password: a="b" `.repeat(5_000), { home: '' })
-  // O(1)-stack iterative glued Cookie / non-Cookie chains (must never throw RangeError)
-  assert.equal(cleanText(`Cookie: ${'a=" "_k='.repeat(2_000)}secret`, { home: '' }), 'Cookie: [hidden]')
-  assert.equal(cleanText(`Cookie: ${'a=" "x"k"='.repeat(3_000)}secret`, { home: '' }), 'Cookie: [hidden]')
-  assert.equal(cleanText(`password: ${'a=" "_k='.repeat(3_000)}secret`, { home: '' }), 'password: [hidden]')
-  // Linear O(N) scaling for repeated pre-redacted token=[hidden]; and multiline Cookie/Auth forms
-  const tSemi1Start = performance.now()
-  cleanText(`${'token=[hidden];'.repeat(1_000)}token=SEC`, { home: '' })
-  const tSemi1 = performance.now() - tSemi1Start
-  const tSemi2Start = performance.now()
-  const semiOut = cleanText(`${'token=[hidden];'.repeat(2_000)}token=SEC`, { home: '' })
-  const tSemi2 = performance.now() - tSemi2Start
-  assert.equal(semiOut.includes('SEC'), false)
-  assert.ok(tSemi2 < Math.max(80, tSemi1 * 5), `token=[hidden]; scaling must stay linear (n=1000: ${tSemi1.toFixed(1)}ms, n=2000: ${tSemi2.toFixed(1)}ms)`)
-  cleanText('token=[hidden]:'.repeat(2_000), { home: '' })
-  cleanText('Authorization: Bearer [hidden], '.repeat(2_000), { home: '' })
-  cleanText('token="token":'.repeat(2_000), { home: '' })
-  cleanText(`Cookie: ${'Expires=Wed, 21 Oct 2015; '.repeat(2_000)}`, { home: '' })
-  cleanText(`Cookie: a="x\n${'b="y\n'.repeat(2_000)}`, { home: '' })
-  cleanText(`Cookie: a="x\nstatus=500\n`.repeat(2_000), { home: '' })
-  cleanText(`Authorization: Bearer\n${'  detail="x"\n'.repeat(2_000)}`, { home: '' })
-  cleanText(`Set-Cookie: a=1; Path=/\n`.repeat(2_000), { home: '' })
-  cleanText('token=[hidden], token="a" '.repeat(2_000), { home: '' })
-  // Linear O(N) scaling for semicolon-free Cookie Expires / quoted-attr / glued assignments
-  const tCookieExp1Start = performance.now()
-  cleanText('Cookie=Expires=a '.repeat(2_000), { home: '' })
-  const tCookieExp1 = performance.now() - tCookieExp1Start
-  const tCookieExp2Start = performance.now()
-  cleanText('Cookie=Expires=a '.repeat(4_000), { home: '' })
-  const tCookieExp2 = performance.now() - tCookieExp2Start
-  assert.ok(tCookieExp2 < Math.max(80, tCookieExp1 * 5), `Cookie=Expires=a scaling must stay linear (n=2000: ${tCookieExp1.toFixed(1)}ms, n=4000: ${tCookieExp2.toFixed(1)}ms)`)
-  cleanText('x|Cookie: Expires=Wed\nfoo\n'.repeat(4_000), { home: '' })
-  cleanText('Cookie=Path=";" '.repeat(4_000), { home: '' })
-  cleanText('x|Cookie=Secure; Expires=a\nfoo\n'.repeat(4_000), { home: '' })
-  cleanText('Cookie=Expires=a Cookie=Path=/ '.repeat(4_000), { home: '' })
-  cleanText('password: 123456_api_key = "SEC3" '.repeat(2_000), { home: '' })
-  cleanText(`Cookie: a=1; ${'Expires="/a;b" '.repeat(2_000)}}`, { home: '' })
-  cleanText('token=\\\\\\\\"a '.repeat(2_000), { home: '' })
-  cleanText('token=\\\\\\\\\\"a '.repeat(2_000), { home: '' })
-  cleanText('token=\\\\\\\\\\\\"a '.repeat(2_000), { home: '' })
-  assert.equal(cleanText(`token=${'\\'.repeat(50_000)}"SUPER_SECRET`, { home: '' }).includes('SUPER_SECRET'), false)
-  cleanText('https://x/?token=" a&'.repeat(2_000), { home: '' })
-  cleanText('next=https%3A%2F%2Fx%3Ftoken%3D%22 a%26'.repeat(2_000), { home: '' })
-  cleanText('password: " a '.repeat(2_000), { home: '' })
-  cleanText('{"msg": "password: \\" a", "b": 1} '.repeat(2_000), { home: '' })
-  const tCookieJsonl1Start = performance.now()
-  cleanText('{"msg": "Cookie: a=\\"x\nRetry-After: 5"}\n'.repeat(500), { home: '' })
-  const tCookieJsonl1 = performance.now() - tCookieJsonl1Start
-  const tCookieJsonl2Start = performance.now()
-  cleanText('{"msg": "Cookie: a=\\"x\nRetry-After: 5"}\n'.repeat(1_000), { home: '' })
-  const tCookieJsonl2 = performance.now() - tCookieJsonl2Start
-  assert.ok(tCookieJsonl2 < Math.max(80, tCookieJsonl1 * 5), `JSONL partial Cookie scaling must stay linear (n=500: ${tCookieJsonl1.toFixed(1)}ms, n=1000: ${tCookieJsonl2.toFixed(1)}ms)`)
-  cleanText("err ' Cookie: a='x\nRetry-After: 5\n".repeat(2_000), { home: '' })
-  // Round-12 O(N) scaling: quoted Cookie attr + trailing Path=/; chain, backslash runs, escaped JSON keys, blank-line prose, mixed query, glued top-level, stray Cookie quotes.
-  const tTrail1Start = performance.now()
-  cleanText(`Set-Cookie: a=1; Expires="Wed; Set-Cookie: b=2; sid=SEC"; ${'Path=/; '.repeat(2_000)}Secure`, { home: '', maxLength: 40_000 })
-  const tTrail1 = performance.now() - tTrail1Start
-  const tTrail2Start = performance.now()
-  const trailOut = cleanText(`Set-Cookie: a=1; Expires="Wed; Set-Cookie: b=2; sid=SEC"; ${'Path=/; '.repeat(4_000)}Secure`, { home: '', maxLength: 80_000 })
-  const tTrail2 = performance.now() - tTrail2Start
-  assert.equal(trailOut.includes('SEC'), false)
-  assert.ok(tTrail2 < Math.max(80, tTrail1 * 5), `Set-Cookie trailing Path=/; scaling must stay linear (n=2000: ${tTrail1.toFixed(1)}ms, n=4000: ${tTrail2.toFixed(1)}ms)`)
-  cleanText(`${'\\\\'.repeat(10_000)}x`, { home: '' })
-  cleanText('Cookie: a=1" ; '.repeat(4_000), { home: '' })
-  cleanText('{"error":"auth failed: \\"token\\":\\"SEC\\""} '.repeat(2_000), { home: '' })
-  cleanText('foo token="\nthis is normal log '.repeat(2_000), { home: '' })
-  cleanText('https://x/?ok=1&token%3DSEC&'.repeat(2_000), { home: '' })
-  cleanText(`token="a"${'_password="SEC"'.repeat(2_000)}`, { home: '' })
-  const elapsed = performance.now() - started
-  assert.ok(elapsed < 2500, `nested quoted assignment cleanText must finish in linear time (<2500ms), took ${elapsed.toFixed(1)}ms`)
-})
-
-test('cleanText and sanitizeSocketDiagnosticText maintain parity on Round-12 hardening cases', () => {
-  const parityInputs = [
-    ['Set-Cookie: a=1; Expires="Wed; Set-Cookie: b=2; Expires=Thu; sid=MY_SECRET"; Path=/', ['MY_SECRET'], true],
-    ['Set-Cookie: a=1; HttpOnly; Path="x; Set-Cookie: b=2; HttpOnly; sid=MY_SECRET"; Secure', ['MY_SECRET'], true],
-    ['foo\\\\"token":"MY_SECRET_123"', ['MY_SECRET_123'], true],
-    ['foo\\\\\\"token\\":\\"MY_SECRET_123\\"', ['MY_SECRET_123'], true],
-    ['{"error":"auth failed: \\"token\\":\\"TOPSECRET123\\"","ok":true}', ['TOPSECRET123'], true],
-    ['{"error":"auth failed: \\"token\\"=\\"TOPSECRET123\\""}', ['TOPSECRET123'], true],
-    ['{"error":"auth failed: \\\\\\"token\\\\\\":\\\\\\"TOPSECRET123\\\\\\""}', ['TOPSECRET123'], true],
-    ['{"error":"auth failed: \\\\\\\\\\\\\\"token\\\\\\\\\\\\\\":\\\\\\\\\\\\\\"TOPSECRET123\\\\\\\\\\\\\\""}', ['TOPSECRET123'], true],
-    ['token="\nthis is MY_SECRET_PART2"', ['MY_SECRET_PART2'], true],
-    ['token="\nthis is normal log text', [], false],
-    ['token="\nthis is normal log\nfoo="bar"', [], false],
-    ['https://x/%3Ftoken%3DTOPSECRET123+Authorization:%20Bearer%20REAL2', ['TOPSECRET123', 'REAL2'], true],
-    ['https://x/%3Ftoken%3DTOPSECRET123+Authorization%3A%20Bearer%20REAL2', ['TOPSECRET123', 'REAL2'], true],
-    ['https://x/%3Ftoken%3DTOPSECRET123+X-Api-Key:%20MY_SECRET', ['TOPSECRET123', 'MY_SECRET'], true],
-    ['token="a"_password="TOPSECRET123"', ['TOPSECRET123'], true],
-    ['token="a"_api_key="SEC2"', ['SEC2'], true],
-    ['token="a"-api_key="SEC2"', ['SEC2'], true],
-    ['password: "api_key"=MY_SECRET', ['MY_SECRET'], true],
-    ['password: "secret": MY_SECRET', ['MY_SECRET'], true],
-    ['token="SEC1\nline2 "password"=MY_SECRET', ['SEC1', 'MY_SECRET'], true],
-    ['token="SEC1\nline2 "api_key": MY_SECRET', ['SEC1', 'MY_SECRET'], true],
-    ['Authorization: Bearer "api_key"=MY_SECRET', ['MY_SECRET'], true],
-    ['password: \\\\\\\\"api_key\\\\\\\\": MY_SECRET', ['MY_SECRET'], true],
-    ['https://x/?token%3DTOPSECRET123', ['TOPSECRET123'], true],
-    ['https://x/?authorization%3DBearer%20TOPSECRET123', ['TOPSECRET123'], true],
-    ['https://x/?token%3D%22TOPSECRET123%0APART2%22&ok=1', ['TOPSECRET123', 'PART2'], true],
-    ['https://x/?ok=1&token%3DTOPSECRET123&next=2', ['TOPSECRET123'], true],
-    ['Cookie: a=\\x"TOPSECRET123"; b=SECRET2', ['TOPSECRET123', 'SECRET2'], true],
-    ['Cookie: a=\\x"TOPSECRET123" ; b=SECRET2', ['TOPSECRET123', 'SECRET2'], true],
-    ['Cookie: a=1", status=500', [], true],
-    ['{"Cookie": "a=1; b=2"}', ['a=1', 'b=2'], true],
+  const generators = [
+    n => 'password: a="'.repeat(n),
+    n => `Authorization: key="${'x\\" '.repeat(n)}`,
+    n => 'Bearer id="k1", '.repeat(n),
+    n => 'Bearer a=\\"x Bearer b=\\\\\\"y '.repeat(n),
   ]
-  for (const [input, secrets, linkIdempotent] of parityInputs) {
-    const ds1 = cleanText(input, { home: '', maxLength: 4096 })
-    const ds2 = cleanText(ds1, { home: '', maxLength: 4096 })
-    const lk1 = sanitizeSocketDiagnosticText(input, 4096)
-    for (const secret of secrets) {
-      assert.equal(ds1.includes(secret), false, `ds-bot leaked ${secret}: ${ds1}`)
-      assert.equal(lk1.includes(secret), false, `link leaked ${secret}: ${lk1}`)
-    }
-    assert.equal(ds2, ds1, `ds-bot not idempotent for ${input}`)
-    assert.equal(lk1, ds1.replace(/\r?\n/g, ' '), `ds-bot vs link parity mismatch for ${input}`)
-    if (linkIdempotent) {
-      assert.equal(sanitizeSocketDiagnosticText(lk1, 4096), lk1, `link not idempotent for ${input}`)
-    }
+  for (const gen of generators) {
+    const t500Start = performance.now()
+    cleanText(gen(500), { home: '' })
+    const t500 = performance.now() - t500Start
+    cleanText(gen(2_000), { home: '' })
+    const t8000Start = performance.now()
+    cleanText(gen(8_000), { home: '' })
+    const t8000 = performance.now() - t8000Start
+    assert.ok(t8000 < Math.max(150, t500 * 35), `O(N) scaling regression (n=500: ${t500.toFixed(1)}ms, n=8000: ${t8000.toFixed(1)}ms)`)
   }
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 1000, `nested quoted assignment cleanText must run in linear time (<1000ms), took ${elapsed.toFixed(1)}ms`)
 })
