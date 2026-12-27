@@ -684,3 +684,42 @@ test('policy-ineligible hidden group session does not poison Bot-level capabilit
     { state: 'error', error: 'Managed capability unavailable for this session' },
   )
 })
+
+test('concurrent refresh across epoch++ and ESTALE during install upgrade does not strand pending denial', async t => {
+  const original = {
+    sourceId: 'kit', generation: 1, fingerprint: 'rev-1',
+    components: [{ key: 'notes', type: 'skill', id: 'notes', shortName: 'notes' }],
+    grants: [{ component: 'notes', subject: { kind: 'bot', id: 'reader' }, operation: 'skill.read', generation: 1 }],
+  }
+  let disk = structuredClone(original)
+  let listCall = 0
+  const staleList = Promise.withResolvers()
+  const writeStarted = Promise.withResolvers()
+  const writeHold = Promise.withResolvers()
+  const store = {
+    async list() {
+      listCall += 1
+      if (listCall === 2) return staleList.promise
+      return [disk]
+    },
+    async setGrants() {
+      writeStarted.resolve()
+      return writeHold.promise
+    },
+  }
+  const rt = { readOnly() {}, botOf: id => ({ id }), teamWriteLease: () => ({}), assertTeamWriteLease() {} }
+  const grants = createManagedGrants(rt, () => store, { load() {}, evaluate() {} })
+  t.after(grants.dispose)
+  await grants.managed.refresh()
+
+  // Start a slow refresh at epoch 0, then revoke + concurrent upgrade to rev-2 with empty grants.
+  const slowRefresh = grants.managed.refresh()
+  const revoke = assert.rejects(grants.endpoint('revoke-managed', { sourceId: 'kit', expectedGeneration: 1, component: 'notes', botId: 'reader' }))
+  await writeStarted.promise
+  disk = { ...structuredClone(original), generation: 2, fingerprint: 'rev-2', grants: [] }
+  await grants.installed([disk], original)
+  writeHold.reject(Object.assign(new Error('stale'), { code: 'ESTALE' }))
+  staleList.resolve([structuredClone(original)])
+  await Promise.all([slowRefresh, revoke])
+  assert.equal(grants.managed.pending('kit'), false, 'superseded denial must clear from pending immediately')
+})

@@ -48,19 +48,29 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
   // Teams without managed installs need no extra disk wait during Agent startup.
   let initialized = !!rt.home && !existsSync(resolve(rt.home, 'managed-plugins'))
   let loading
+  let loadingEpoch = -1
   let epoch = 0
   let stopped = false
 
   function refresh() {
-    if (!loading) loading = readRecords().finally(() => { loading = undefined })
-    return loading
+    if (loading && loadingEpoch === epoch) return loading
+    const prior = loading
+    const targetEpoch = epoch
+    const run = (prior ? prior.catch(() => {}) : Promise.resolve())
+      .then(() => readRecords())
+      .finally(() => { if (loading === run) loading = undefined })
+    loadingEpoch = targetEpoch
+    loading = run
+    return run
   }
 
   async function readRecords() {
-    const before = epoch
-    try {
-      const [next] = await Promise.all([store.list(), kills.load()])
-      if (before === epoch) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = epoch
+      try {
+        const [next] = await Promise.all([store.list(), kills.load()])
+        if (before !== epoch) continue
+        const firstLoad = !initialized
         records = next
         initialized = true
         for (const [sourceId, denial] of pending) {
@@ -75,15 +85,19 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
           pending.delete(sourceId)
           void notify(sourceId).catch(() => {})
         }
+        if (firstLoad && next.length > 0) {
+          for (const item of next) void notify(item.sourceId).catch(() => {})
+        }
+        return records
+      } catch (error) {
+        if (before === epoch) {
+          records = []
+          initialized = false
+        }
+        throw error
       }
-      return records
-    } catch (error) {
-      if (before === epoch) {
-        records = []
-        initialized = false
-      }
-      throw error
     }
+    return records
   }
 
   function terminated({ sourceId, packageId, version, fingerprint }) {
@@ -113,7 +127,10 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
     initialized = true
     if (!prior) return
     const denial = pending.get(prior.sourceId)
-    if (denial?.retry) {
+    const live = next.find(item => item.sourceId === prior.sourceId)
+    const superseded = denial && (!live || live.fingerprint !== denial.revision ||
+      !live.grants.some(grant => denial.blocks(grant.component, grant.subject.id)))
+    if (denial && (denial.retry || superseded)) {
       clearTimeout(denial.timer)
       pending.delete(prior.sourceId)
     }
@@ -219,8 +236,8 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
       // Keep blocking while waiting for a new lease. Only one caller can claim
       // the failed write, and it must still match the original disk generation.
       denial.retry = input
-      if (error.code === 'ESTALE') await refresh().catch(() => {})
-      else if (!stopped && pending.get(sourceId) === denial && error.code !== 'ELOCKLOST') {
+      const scheduleRetry = () => {
+        if (stopped || pending.get(sourceId) !== denial || denial.retry !== input) return
         denial.timer = setTimeout(() => {
           if (stopped || pending.get(sourceId) !== denial || denial.retry !== input) return
           denial.retry = undefined
@@ -228,6 +245,12 @@ export function createManagedGrants(rt, managedStore, kills, runtimeOccupied) {
           void commit(input, nextLease, denial).catch(() => {})
         }, 1000)
         denial.timer.unref?.()
+      }
+      if (error.code === 'ESTALE') {
+        const refreshed = await refresh().then(() => true, () => false)
+        if (!refreshed && pending.get(sourceId) === denial) scheduleRetry()
+      } else if (error.code !== 'ELOCKLOST') {
+        scheduleRetry()
       }
       refuse('Managed plugin denial is active but has not been saved')
     }

@@ -638,7 +638,7 @@ function ManagedAccess({ bot, component, source, actions, busy, update, readOnly
     grant && { label: t('Revoke'), disabled: busy, onClick: () => update(actions.pluginsRevokeManaged(scope)) },
     !disabled && !grant && actions.pluginsDescribeManaged && { label: t('Grant'), disabled: busy, onClick: () => setDraft({}) },
   ] })
-  const field = (key, label, extra) => ({ key, label, value: draft[key] ?? '', onChange: value => setDraft({ ...draft, [key]: value }), ...extra })
+  const field = (key, label, extra) => ({ id: key, key, label, value: draft[key] ?? '', onChange: value => setDraft({ ...draft, [key]: value }), ...extra })
   const id = draft.id?.trim(), name = draft.field?.trim(), purpose = draft.purpose?.trim()
   const binding = id || name || purpose ? { kind: 'secret', id, field: name, purpose } : null
   const operations = (draft.operations ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)

@@ -652,3 +652,39 @@ test('scripted managed Skill mounts on idle Full-access Bot and follows live sta
   await rt.scheduleCapabilitiesReconcile()
   assert.equal(await alice.lookup(), undefined, 'downgrading Bot permission blocks script-enabled skill')
 })
+
+test('cold-start catalog-only Bot awaits managed.ready, resolver errors fail closed, and pack edits keep existing unavailable children', async t => {
+  const { rt, alice, bots, notes, demo, invalidate } = await setup(t)
+  rt.save = async () => {}
+  const catalog = () => rt.ctx.sections.get('feature-packs').text({ agent: alice })
+  // 1. Cold-start catalog-only Bot (bot.packs non-empty, bot.capabilities empty) must await managed.ready().
+  let readyCalls = 0
+  rt.plugins.managed.ready = async () => { readyCalls += 1 }
+  bots.alice.capabilities = []
+  bots.alice.packs = [notes]
+  await rt.ensureCapabilities('alice')
+  assert.ok(readyCalls >= 1, 'ensureCapabilities must await managed.ready() for catalog-only Bots')
+  assert.match(catalog(), new RegExp(`- ${notes}:`))
+
+  // 2. Unrecognized permission preset throw in managedSession fails closed instead of crashing reconcile.
+  bots.alice.capabilities = [demo]
+  bots.alice.permission = 'removed-preset'
+  const origGet = rt.ctx.get
+  rt.ctx.get = key => (key === 'permissionPresets' ? { resolve: () => { throw new Error('unknown preset') } } : origGet?.call(rt.ctx, key))
+  await rt.scheduleCapabilitiesReconcile()
+  assert.equal(rt.capabilityStatusesView().alice?.[demo]?.state, 'error')
+  assert.equal(alice.tools.size, 0)
+  rt.ctx.get = origGet
+  bots.alice.permission = undefined
+
+  // 3. Editing a pack that already contains an unavailable managed child may retain it, but cannot add a new unavailable child.
+  await rt.capabilityEndpoint('capability-save', { kind: 'pack', name: 'kept', description: 'v1', items: [notes] })
+  await invalidate(true)
+  const saved = await rt.capabilityEndpoint('capability-save', { kind: 'pack', name: 'kept', description: 'v2', items: [notes] })
+  assert.equal(saved.description, 'v2')
+  assert.deepEqual(saved.items, [notes])
+  await assert.rejects(
+    rt.capabilityEndpoint('capability-save', { kind: 'pack', name: 'fresh-bad', description: 'bad', items: [notes] }),
+    /Packs can include only saved MCP servers and skills/,
+  )
+})

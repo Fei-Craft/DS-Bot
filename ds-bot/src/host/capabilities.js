@@ -626,9 +626,13 @@ export function install(rt) {
       item.content = String(body.content ?? '').trim()
     } else {
       const names = [...new Set(strings(body.items))]
+      const previousItems = new Set(previous?.kind === 'pack' ? previous.items ?? [] : [])
       for (const childName of names) {
         const child = own(library(), childName)
-        if (!child || child.managed?.unavailable || !['mcp', 'skill'].includes(child.kind)) throw new Error(`Packs can include only saved MCP servers and skills. ${childName} is not one.`)
+        const retainedUnavailable = Boolean(child?.managed?.unavailable && previousItems.has(childName))
+        if (!child || (child.managed?.unavailable && !retainedUnavailable) || !['mcp', 'skill'].includes(child.kind)) {
+          throw new Error(`Packs can include only saved MCP servers and skills. ${childName} is not one.`)
+        }
       }
       const builtins = catalogOnlyIn(names)
       const alwaysOn = Object.values(state.bots ?? {}).find(bot => bot.capabilities?.includes(name))
@@ -2313,6 +2317,10 @@ export function install(rt) {
     if (stopped) return
     const bot = botOfSession(sessionId)
     if (!bot) return
+    if ((bot.packs ?? []).length > 0) {
+      await rt.plugins?.managed?.ready?.().catch(() => {})
+      if (stopped) return
+    }
     if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !mounts.get(agents.get(sessionId)?.deref())?.size) return
     const { visible, ...resolveOpts } = options ?? {}
     const endVisible = visible === true ? beginVisibleCapabilities(sessionId) : undefined
