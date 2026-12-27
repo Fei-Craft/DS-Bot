@@ -346,3 +346,62 @@ test('handle.read(null) rejects asynchronously, cwd:null falls back, per-call ab
   assert.equal(effectUnregistered, registered)
   handle.dispose()
 })
+
+test('provider.list propagates caller AbortSignal and provider.get fails closed on non-shadow errors', async t => {
+  const { mount, host, home, shortName, scope, session, store } = await setup(t)
+  const captured = []
+  const origRegister = host.skills.registerProvider.bind(host.skills)
+  host.skills.registerProvider = factory => origRegister((...args) => {
+    const provider = factory(...args)
+    if (provider.name?.startsWith('managed-')) captured.push(provider)
+    return provider
+  })
+
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  let pause = false
+  const handle = await mount({
+    store: {
+      ...store,
+      async resolveComponent(key, signal) {
+        if (pause) { entered.resolve(); await resume.promise }
+        return store.resolveComponent(key, signal)
+      },
+    },
+  })
+  assert.equal(captured.length, 1)
+  const provider = captured[0]
+
+  // 1. Caller AbortSignal during provider.list() must reject instead of returning an empty incomplete observation.
+  pause = true
+  const controller = new AbortController()
+  const listPending = provider.list({ scope, cwd: home, signal: controller.signal })
+  await entered.promise
+  controller.abort()
+  pause = false
+  resume.resolve()
+  await assert.rejects(listPending)
+
+  // 2. Register an unscoped fallback skill in another cwd so we can test direct provider.get() fallback policy.
+  const otherCwd = join(home, 'other-workspace')
+  host.skills.registerProvider(() => ({
+    name: 'workspace-other',
+    list: async options => options.cwd === otherCwd
+      ? [{ name: shortName, description: 'Other', source: 'project-dsh', provider: 'workspace-other', rank: 1, locator: shortName, invocation: { modelInvocable: true, userInvocable: true } }]
+      : [],
+    get: async () => ({ name: shortName, description: 'Other', content: 'other-workspace-body', source: 'project-dsh', provider: 'workspace-other', invocation: { modelInvocable: true, userInvocable: true } }),
+  }))
+
+  // When authorized and shadowed by a workspace skill in otherCwd, provider.get() falls back to unscoped skills.get().
+  const shadowed = await provider.get(null, { scope, cwd: otherCwd })
+  assert.equal(shadowed?.content, 'other-workspace-body')
+
+  // When authorization fails (e.g. session denied), provider.get() must fail closed (undefined) instead of returning the unscoped skill.
+  session.group = 'deny'
+  assert.equal(await provider.get(null, { scope, cwd: otherCwd }), undefined)
+
+  // When disposed, provider.get() must also fail closed (undefined) even if session is allowed again.
+  session.group = 'inherit'
+  handle.dispose()
+  assert.equal(await provider.get(null, { scope, cwd: otherCwd }), undefined)
+})

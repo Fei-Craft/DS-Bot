@@ -321,6 +321,47 @@ test('a migration candidate permits a fresh installation or an explicitly confir
   ])
 })
 
+test('managed install falling back to managed: null triggers pluginsList refresh without clobbering existing managed plugins', async () => {
+  const existing = { sourceId: 'existing-a', packageId: 'pkg-a', version: '1.0', components: [] }
+  const added = { sourceId: 'added-b', packageId: 'pkg-b', version: '1.0', components: [] }
+  let currentManaged = [existing]
+  let listCalls = 0
+  const cache = { current: null }
+  const { draw } = mountPluginsPage({
+    viewCache: cache,
+    actions: {
+      pluginsList: async () => {
+        listCalls += 1
+        return { ...SAMPLE_VIEW, managed: currentManaged }
+      },
+      pluginsPreview: async () => ({
+        preview: {
+          sourceCandidate: '/pkg-b', fingerprint: 'fp-b', name: 'pkg-b', schemaVersion: '1.0.0',
+          components: [{ type: 'skill', id: 'notes', dependencies: [] }], diagnostics: [],
+        },
+      }),
+      pluginsInstallManaged: async () => {
+        currentManaged = [existing, added]
+        return { managed: null, installation: { sourceId: 'added-b', generation: 1, durabilityPending: true } }
+      },
+    },
+  })
+  const button = label => findAll(draw(), n => n.type === 'button' && textOf(n) === label)[0]
+  draw()
+  await flush()
+  assert.equal(listCalls, 1)
+  button('Custom').props.onClick()
+  await button('Choose a folder…').props.onClick()
+  await button('Confirm installation').props.onClick()
+  await flush()
+  assert.equal(listCalls, 2)
+  assert.deepEqual(cache.current.managed, [existing, added])
+  const out = textOf(draw())
+  assert.match(out, /pkg-a/)
+  assert.match(out, /pkg-b/)
+  assert.ok(out.includes('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
+})
+
 test('Plugins displays its previous list immediately on return while refreshing it (#2618)', async () => {
   const viewCache = { current: null }
   const first = mountPluginsPage({ viewCache })

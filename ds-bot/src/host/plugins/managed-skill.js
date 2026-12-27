@@ -6,8 +6,14 @@ import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { parsePluginSkill } from './preview-manifest.js'
 import { decidePluginAuthorization } from '../feature-plugin-authorization.js'
 
+const WORKSPACE_SHADOW = Symbol('workspace-shadow')
+
 function unavailable() {
   throw new Error('Managed skill unavailable')
+}
+
+function workspaceShadow() {
+  return Object.assign(new Error('Workspace Skill already exists'), { [WORKSPACE_SHADOW]: true })
 }
 
 function parseSkill(id, bytes) {
@@ -91,7 +97,7 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
     if (!catalog.complete) unavailable()
     if (catalog.skills.some(skill => skill.name === name)) {
       // The same scope can still use this mount from other workspaces.
-      throw new Error('Workspace Skill already exists')
+      throw workspaceShadow()
     }
   }
   async function load(path, call = lookup()) {
@@ -141,16 +147,23 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
           if ((await resolve(call)).directory === directory) {
             observation.candidates.push({ ...summary, rank: 250, locator: provider })
           }
-        } catch {}
+        } catch {
+          options.signal?.throwIfAborted()
+        }
         return observation
       },
       async get(_candidate, options) {
         if (options.scope !== scope) return undefined
         try {
           return await read(lookup(options))
-        } catch {
+        } catch (error) {
           options.signal?.throwIfAborted()
-          return skills.get(name, { cwd: options.cwd ?? cwd, signal: options.signal })
+          // Only fall back to an unscoped workspace Skill when a same-name
+          // workspace Skill shadowed this mount; revocation/disposal fails closed.
+          if (error?.[WORKSPACE_SHADOW] && !lifetime.signal.aborted) {
+            return skills.get(name, { cwd: options.cwd ?? cwd, signal: options.signal })
+          }
+          return undefined
         }
       },
     }))

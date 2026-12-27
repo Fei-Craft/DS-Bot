@@ -2041,6 +2041,25 @@ var init_zh = __esm({
       "Update channel": "更新通道",
       Stable: "稳定版",
       Alpha: "Alpha",
+      "Roll back version": "回退版本",
+      "Choose…": "选择…",
+      "Roll back": "回退",
+      "Restart to roll back": "重启回退",
+      "Downloading {version}… {percent}%": "正在下载 {version}… {percent}%",
+      "Could not roll back to {version}.": "未能回退到 {version}。",
+      "Could not roll back.": "未能回退版本。",
+      "Rolling back DS Bot…": "正在回退 DS Bot…",
+      "Rolling back…": "正在回退…",
+      "The rollback did not finish: {reason}": "回退未完成：{reason}",
+      "Current: v{version}": "当前：v{version}",
+      "Loading versions…": "正在加载历史版本…",
+      "Could not load previous versions.": "无法加载历史版本。",
+      "No older versions available.": "没有可回退的旧版本。",
+      "Version rollback is not available for this update source.": "当前更新源不支持版本回退。",
+      "Roll back to v{version}?": "回退到 v{version}？",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "将下载 v{version} 并关闭自动更新，避免自动升回当前版本。",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot 将安装 v{version}，完成后重启 DSH 生效。",
+      "Open release notes for v{version}": "查看 v{version} 更新日志",
       "Automatic updates are off.": "自动更新已关闭。",
       "Checking for updates…": "正在检查更新…",
       "Downloading {version}…": "正在下载 {version}…",
@@ -6355,6 +6374,25 @@ var init_ja = __esm({
       "Update channel": "アップデートチャンネル",
       "Stable": "安定版",
       "Alpha": "Alpha",
+      "Roll back version": "バージョンを戻す",
+      "Choose…": "選択…",
+      "Roll back": "戻す",
+      "Restart to roll back": "再起動して戻す",
+      "Downloading {version}… {percent}%": "{version} をダウンロード中… {percent}%",
+      "Could not roll back to {version}.": "{version} に戻せませんでした。",
+      "Could not roll back.": "バージョンを戻せませんでした。",
+      "Rolling back DS Bot…": "DS Bot を戻しています…",
+      "Rolling back…": "戻しています…",
+      "The rollback did not finish: {reason}": "ロールバックが完了しませんでした：{reason}",
+      "Current: v{version}": "現在：v{version}",
+      "Loading versions…": "バージョンを読み込み中…",
+      "Could not load previous versions.": "以前のバージョンを読み込めませんでした。",
+      "No older versions available.": "戻せる旧バージョンはありません。",
+      "Version rollback is not available for this update source.": "この更新元ではバージョンを戻せません。",
+      "Roll back to v{version}?": "v{version} に戻しますか？",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot は v{version} をダウンロードし、すぐに元に戻らないよう自動更新をオフにします。",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot は v{version} をインストールします。完了後に DSH を再起動すると切り替わります。",
+      "Open release notes for v{version}": "v{version} のリリースノートを開く",
       "Automatic updates are off.": "自動アップデートはオフです。",
       "Checking for updates…": "アップデートを確認中…",
       "Downloading {version}…": "{version} をダウンロード中…",
@@ -11220,6 +11258,25 @@ var init_ko = __esm({
       "Update channel": "업데이트 채널",
       Stable: "안정판",
       Alpha: "Alpha",
+      "Roll back version": "버전 되돌리기",
+      "Choose…": "선택…",
+      "Roll back": "되돌리기",
+      "Restart to roll back": "다시 시작하여 되돌리기",
+      "Downloading {version}… {percent}%": "{version} 다운로드 중… {percent}%",
+      "Could not roll back to {version}.": "{version}(으)로 되돌리지 못했습니다.",
+      "Could not roll back.": "버전을 되돌리지 못했습니다.",
+      "Rolling back DS Bot…": "DS Bot 되돌리는 중…",
+      "Rolling back…": "되돌리는 중…",
+      "The rollback did not finish: {reason}": "되돌리기를 완료하지 못했습니다: {reason}",
+      "Current: v{version}": "현재: v{version}",
+      "Loading versions…": "버전 불러오는 중…",
+      "Could not load previous versions.": "이전 버전을 불러오지 못했습니다.",
+      "No older versions available.": "되돌릴 수 있는 이전 버전이 없습니다.",
+      "Version rollback is not available for this update source.": "이 업데이트 소스에서는 버전 되돌리기를 지원하지 않습니다.",
+      "Roll back to v{version}?": "v{version}(으)로 되돌릴까요?",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot이 v{version}을(를) 다운로드하고 바로 다시 업데이트되지 않도록 자동 업데이트를 끕니다.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot이 v{version}을(를) 설치합니다. 완료 후 DSH를 다시 시작하면 적용됩니다.",
+      "Open release notes for v{version}": "v{version} 릴리스 노트 열기",
       "Automatic updates are off.": "자동 업데이트가 꺼져 있습니다.",
       "Checking for updates…": "업데이트 확인 중…",
       "Downloading {version}…": "{version} 다운로드 중…",
@@ -16092,6 +16149,25 @@ var init_es = __esm({
       "Update channel": "Canal de actualización",
       Stable: "Estable",
       Alpha: "Alpha",
+      "Roll back version": "Revertir versión",
+      "Choose…": "Elegir…",
+      "Roll back": "Revertir",
+      "Restart to roll back": "Reiniciar para revertir",
+      "Downloading {version}… {percent}%": "Descargando {version}… {percent}%",
+      "Could not roll back to {version}.": "No se pudo revertir a {version}.",
+      "Could not roll back.": "No se pudo revertir la versión.",
+      "Rolling back DS Bot…": "Revirtiendo DS Bot…",
+      "Rolling back…": "Revirtiendo…",
+      "The rollback did not finish: {reason}": "No se completó la reversión: {reason}",
+      "Current: v{version}": "Actual: v{version}",
+      "Loading versions…": "Cargando versiones…",
+      "Could not load previous versions.": "No se pudieron cargar las versiones anteriores.",
+      "No older versions available.": "No hay versiones anteriores disponibles.",
+      "Version rollback is not available for this update source.": "Esta fuente de actualización no admite revertir versiones.",
+      "Roll back to v{version}?": "¿Revertir a v{version}?",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot descargará v{version} y desactivará las actualizaciones automáticas para no volver a actualizar.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot instalará v{version}. Reinicia DSH al terminar para cambiar.",
+      "Open release notes for v{version}": "Abrir notas de la versión v{version}",
       "Automatic updates are off.": "Las actualizaciones automáticas están desactivadas.",
       "Checking for updates…": "Buscando actualizaciones…",
       "Downloading {version}…": "Descargando {version}…",
@@ -20926,6 +21002,25 @@ var init_fr = __esm({
       "Update channel": "Canal de mise à jour",
       "Stable": "Stable",
       "Alpha": "Alpha",
+      "Roll back version": "Revenir à une version",
+      "Choose…": "Choisir…",
+      "Roll back": "Revenir",
+      "Restart to roll back": "Redémarrer pour revenir",
+      "Downloading {version}… {percent}%": "Téléchargement de {version}… {percent}%",
+      "Could not roll back to {version}.": "Impossible de revenir à {version}.",
+      "Could not roll back.": "Impossible de revenir à une version antérieure.",
+      "Rolling back DS Bot…": "Retour de DS Bot…",
+      "Rolling back…": "Retour…",
+      "The rollback did not finish: {reason}": "Le retour n’a pas abouti : {reason}",
+      "Current: v{version}": "Actuelle : v{version}",
+      "Loading versions…": "Chargement des versions…",
+      "Could not load previous versions.": "Impossible de charger les versions antérieures.",
+      "No older versions available.": "Aucune version antérieure disponible.",
+      "Version rollback is not available for this update source.": "Cette source de mise à jour ne permet pas de revenir en arrière.",
+      "Roll back to v{version}?": "Revenir à v{version} ?",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot téléchargera v{version} et désactivera les mises à jour automatiques pour éviter une mise à niveau immédiate.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot installera v{version}. Redémarrez DSH une fois terminé pour basculer.",
+      "Open release notes for v{version}": "Ouvrir les notes de version v{version}",
       "Automatic updates are off.": "Les mises à jour automatiques sont désactivées.",
       "Checking for updates…": "Recherche de mises à jour…",
       "Downloading {version}…": "Téléchargement de {version}…",
@@ -25791,6 +25886,25 @@ var init_de = __esm({
       "Update channel": "Update-Kanal",
       Stable: "Stabil",
       Alpha: "Alpha",
+      "Roll back version": "Version zurücksetzen",
+      "Choose…": "Auswählen…",
+      "Roll back": "Zurücksetzen",
+      "Restart to roll back": "Zum Zurücksetzen neu starten",
+      "Downloading {version}… {percent}%": "{version} wird heruntergeladen… {percent}%",
+      "Could not roll back to {version}.": "Zurücksetzen auf {version} fehlgeschlagen.",
+      "Could not roll back.": "Version konnte nicht zurückgesetzt werden.",
+      "Rolling back DS Bot…": "DS Bot wird zurückgesetzt…",
+      "Rolling back…": "Wird zurückgesetzt…",
+      "The rollback did not finish: {reason}": "Zurücksetzen nicht abgeschlossen: {reason}",
+      "Current: v{version}": "Aktuell: v{version}",
+      "Loading versions…": "Versionen werden geladen…",
+      "Could not load previous versions.": "Frühere Versionen konnten nicht geladen werden.",
+      "No older versions available.": "Keine älteren Versionen verfügbar.",
+      "Version rollback is not available for this update source.": "Diese Update-Quelle unterstützt kein Zurücksetzen.",
+      "Roll back to v{version}?": "Auf v{version} zurücksetzen?",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot lädt v{version} herunter und deaktiviert automatische Updates, damit es nicht sofort wieder aktualisiert.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot installiert v{version}. Starte DSH danach neu, um zu wechseln.",
+      "Open release notes for v{version}": "Versionshinweise für v{version} öffnen",
       "Automatic updates are off.": "Automatische Updates sind deaktiviert.",
       "Checking for updates…": "Suche nach Updates…",
       "Downloading {version}…": "{version} wird heruntergeladen…",
@@ -42554,7 +42668,10 @@ function createUpdateController({
 }) {
   const mergeUpdate = (value) => {
     if (!value || typeof value !== "object") return;
-    update.set((previous) => ({ ...previous, ...value, app: previous.app, ownApp: previous.ownApp }));
+    update.set((previous) => {
+      const { action: _action, targetVersion: _targetVersion, ...rest } = previous;
+      return { ...rest, ...value, app: previous.app, ownApp: previous.ownApp };
+    });
   };
   let wakeUpdate = () => {
   };
@@ -42600,8 +42717,10 @@ function createUpdateController({
     let unsubscribeOwn = null;
     const ownAppUpdates = getOwnAppUpdates();
     if (ownAppUpdates?.state && ownAppUpdates.subscribe) {
+      const hasRollback = typeof ownAppUpdates.listVersions === "function" && typeof ownAppUpdates.rollback === "function";
       const takeOwn = (ownApp) => {
-        if (!stopped && ownApp) update.set((previous) => ({ ...previous, ownApp }));
+        if (stopped || !ownApp) return;
+        update.set((previous) => ({ ...previous, ownApp, ownAppCanRollback: hasRollback }));
       };
       void Promise.resolve(ownAppUpdates.state()).then(takeOwn, () => {
       });
@@ -42635,6 +42754,13 @@ function createUpdateController({
       mergeUpdate(value);
       wakeUpdate();
     },
+    listUpdateVersions: async (options) => await call2("update-versions", { fresh: options?.fresh === true }),
+    rollbackUpdate: async (version2) => {
+      const value = await call2("update-rollback", { version: version2 });
+      mergeUpdate(value);
+      wakeUpdate();
+      return value;
+    },
     installDshUpdate: async () => {
       const dsh = await call2("dsh-update-install");
       update.set((previous) => ({ ...previous, dsh }));
@@ -42650,9 +42776,7 @@ function createUpdateController({
     checkOwnApp: async () => {
       await getOwnAppUpdates()?.check?.();
     },
-    installOwnApp: async () => {
-      await getOwnAppUpdates()?.install?.();
-    },
+    installOwnApp: async () => await getOwnAppUpdates()?.install?.(),
     openOwnApp: async () => {
       await getOwnAppUpdates()?.open?.();
     },
@@ -42664,7 +42788,10 @@ function createUpdateController({
     },
     setOwnAppUpdateChannel: async (channel3) => {
       await getOwnAppUpdates()?.setChannel?.(channel3);
-    }
+    },
+    listOwnAppVersions: async (options) => await getOwnAppUpdates()?.listVersions?.({ fresh: options?.fresh === true }) ?? { supported: false, canInstall: false, versions: [] },
+    rollbackOwnApp: async (version2) => await getOwnAppUpdates()?.rollback?.(version2),
+    cancelOwnAppRollback: async () => await getOwnAppUpdates()?.cancelRollback?.()
   };
   return { actions, start };
 }
@@ -89760,13 +89887,20 @@ function UpdateButton({ useUpdate, actions }) {
     setError("");
     void actions.installUpdate().catch((failure) => setError(hostText(failure?.message ?? String(failure))));
   };
+  const startRollback = () => {
+    if (!update?.targetVersion || typeof actions.rollbackUpdate !== "function") return;
+    setError("");
+    void actions.rollbackUpdate(update.targetVersion).catch((failure) => setError(hostText(failure?.message ?? String(failure))));
+  };
   const startDsh = () => {
     setDshError("");
     void actions.installDshUpdate().catch((failure) => setDshError(hostText(failure?.message ?? String(failure))));
   };
-  const label = phase === "installing" ? t("Updating DS Bot…") : dshPhase === "installing" ? t("Updating DSH…") : phase === "installed" ? t("DS Bot {version} is installed. Restart DSH to use it.", { version: update.installed ?? update.latest }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : t("DSH {version} is available", { version: dsh?.verified });
+  const isRollback = phase !== "idle" && update?.action === "rollback";
+  const botTargetVersion = phase === "idle" ? update?.latest : update?.installed ?? update?.targetVersion ?? update?.latest;
   const message = error || (phase === "failed" ? update.error : "");
   const dshMessage = dshError || (dshPhase === "failed" ? dsh?.error : "");
+  const label = phase === "installing" ? isRollback ? t("Rolling back DS Bot…") : t("Updating DS Bot…") : dshPhase === "installing" ? t("Updating DSH…") : phase === "installed" ? t("DS Bot {version} is installed. Restart DSH to use it.", { version: botTargetVersion }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : phase === "failed" ? isRollback ? botTargetVersion ? t("Could not roll back to {version}.", { version: botTargetVersion }) : t("Could not roll back.") : message ? t("The update did not finish: {reason}", { reason: hostText(message) }) : t("DS Bot update") : dshPhase === "failed" ? dshMessage ? t("The update did not finish: {reason}", { reason: hostText(dshMessage) }) : t("DSH update") : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : dsh?.verified ? t("DSH {version} is available", { version: dsh.verified }) : t("DS Bot update");
   const dshText = dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : dsh?.available === false && dsh?.blockedBy ? t("Update DS Bot {version} first.", { version: dsh.blockedBy }) : t("You have {version}.", { version: dsh?.current });
   return (0, import_react76.createElement)(
     import_react76.Fragment,
@@ -89788,19 +89922,30 @@ function UpdateButton({ useUpdate, actions }) {
       update?.available || phase !== "idle" ? (0, import_react76.createElement)(
         import_react76.Fragment,
         null,
-        (0, import_react76.createElement)("div", { className: "bt-update-title" }, phase === "installed" || phase === "updated" ? t("Update installed") : t("DS Bot {version}", { version: update.latest })),
-        (0, import_react76.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? t("Restart DSH to start using DS Bot {version}.", { version: update.installed ?? update.latest }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : t("You have {version}.", { version: update.current })),
-        message ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: message })) : null,
+        (0, import_react76.createElement)("div", { className: "bt-update-title" }, (phase === "installed" || phase === "updated") && !isRollback ? t("Update installed") : t("DS Bot {version}", { version: botTargetVersion })),
+        (0, import_react76.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? t("Restart DSH to start using DS Bot {version}.", { version: botTargetVersion }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : t("You have {version}.", { version: update.current })),
+        message ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, isRollback ? t("The rollback did not finish: {reason}", { reason: hostText(message) }) : t("The update did not finish: {reason}", { reason: hostText(message) })) : null,
         (0, import_react76.createElement)(
           "div",
           { className: "bt-update-actions" },
           update.notesUrl ? (0, import_react76.createElement)("a", { className: "bt-update-notes", href: update.notesUrl, target: "_blank", rel: "noopener noreferrer" }, t("What's new")) : null,
-          phase === "installed" || phase === "updated" ? null : (0, import_react76.createElement)("button", {
+          phase === "installed" || phase === "updated" ? null : isRollback && phase === "failed" ? update.targetVersion && typeof actions.rollbackUpdate === "function" ? (0, import_react76.createElement)("button", { type: "button", className: "bt-update-go", onClick: startRollback }, t("Try again")) : null : (0, import_react76.createElement)("button", {
             type: "button",
             className: "bt-update-go",
             disabled: phase === "installing",
             onClick: start
-          }, phase === "installing" ? t("Updating…") : phase === "failed" ? t("Try again") : t("Update"))
+          }, phase === "installing" ? isRollback ? t("Rolling back…") : t("Updating…") : phase === "failed" ? t("Try again") : t("Update"))
+        )
+      ) : null,
+      isRollback && phase === "failed" && update?.available && update?.latest ? (0, import_react76.createElement)(
+        "div",
+        { className: "bt-update-dsh" },
+        (0, import_react76.createElement)("div", { className: "bt-update-title" }, t("DS Bot {version}", { version: update.latest })),
+        (0, import_react76.createElement)("div", { className: "bt-update-text" }, t("You have {version}.", { version: update.current })),
+        (0, import_react76.createElement)(
+          "div",
+          { className: "bt-update-actions" },
+          (0, import_react76.createElement)("button", { type: "button", className: "bt-update-go", onClick: start }, t("Update"))
         )
       ) : null,
       dshRow ? (0, import_react76.createElement)(
@@ -89808,7 +89953,7 @@ function UpdateButton({ useUpdate, actions }) {
         { className: "bt-update-dsh" },
         (0, import_react76.createElement)("div", { className: "bt-update-title" }, t("DSH {version}", { version: dsh.verified })),
         (0, import_react76.createElement)("div", { className: "bt-update-text" }, dshText),
-        dshMessage ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: dshMessage })) : null,
+        dshMessage ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: hostText(dshMessage) })) : null,
         (0, import_react76.createElement)(
           "div",
           { className: "bt-update-actions" },
@@ -92013,11 +92158,33 @@ var import_react81 = require("react");
 init_i18n();
 var CHEER_MS = 1800;
 var starCount = (count) => new Intl.NumberFormat(dateLocale(), { notation: "compact", maximumFractionDigits: 1 }).format(count);
+function formatReleaseDate(iso) {
+  if (typeof iso !== "string" || iso.trim() === "") return "";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  try {
+    return new Intl.DateTimeFormat(dateLocale(), { year: "numeric", month: "short", day: "numeric" }).format(new Date(ts));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+function isSafeHttpsUrl(url) {
+  if (typeof url !== "string" || url.trim() === "") return false;
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 function botHint(update) {
-  if (update.phase === "installing") return t("Updating DS Bot…");
-  if (update.phase === "installed") return t("Restart DSH to start using DS Bot {version}.", { version: update.installed ?? update.latest });
-  if (update.phase === "updated") return t("DS Bot {version} is installed.", { version: update.installed ?? update.latest });
-  if (update.phase === "failed") return t("The update did not finish: {reason}", { reason: hostText(update.error ?? "") });
+  const isRollback = update.action === "rollback";
+  const version2 = update.installed ?? update.targetVersion ?? update.latest;
+  if (update.phase === "installing") return isRollback ? t("Rolling back DS Bot…") : t("Updating DS Bot…");
+  if (update.phase === "installed") return t("Restart DSH to start using DS Bot {version}.", { version: version2 });
+  if (update.phase === "updated") return t("DS Bot {version} is installed.", { version: version2 });
+  if (update.phase === "failed") {
+    return isRollback ? t("The rollback did not finish: {reason}", { reason: hostText(update.error ?? "") }) : t("The update did not finish: {reason}", { reason: hostText(update.error ?? "") });
+  }
   if (update.available) return t("DS Bot {version} is available", { version: update.latest });
   if (update.source === "app") return t("Updates come with the DS Bot app.");
   if (update.enabled === false) return t("Update checks are off.");
@@ -92030,6 +92197,8 @@ function botHint(update) {
 function ownAppRow(ownApp) {
   if (ownApp === null || typeof ownApp !== "object") return null;
   const version2 = typeof ownApp.version === "string" ? ownApp.version : "";
+  const isRollback = ownApp.action === "rollback";
+  const pct = typeof ownApp.percent === "number" && Number.isFinite(ownApp.percent) && ownApp.percent > 0 ? Math.min(100, Math.floor(ownApp.percent)) : 0;
   switch (ownApp.phase) {
     case "idle":
       return { hint: ownApp.autoUpdate === false ? t("Automatic updates are off.") : null, button: "check" };
@@ -92038,16 +92207,22 @@ function ownAppRow(ownApp) {
     case "current":
       return { hint: t("Up to date"), button: "check" };
     case "downloading":
-      return { hint: t("Downloading {version}…", { version: version2 }), button: null };
+      return {
+        hint: pct > 0 ? t("Downloading {version}… {percent}%", { version: version2, percent: pct }) : t("Downloading {version}…", { version: version2 }),
+        button: isRollback ? "cancel-rollback" : null
+      };
     case "downloaded":
       return {
-        hint: ownApp.autoInstall === false ? t("{version} is ready", { version: version2 }) : t("{version} is ready; it installs when you restart", { version: version2 }),
-        button: "restart"
+        hint: isRollback || ownApp.autoInstall === false ? t("{version} is ready", { version: version2 }) : t("{version} is ready; it installs when you restart", { version: version2 }),
+        button: isRollback ? "restart-rollback" : "restart"
       };
     case "available":
       return { hint: t("{version} is available", { version: version2 }), button: ownApp.canDownload === true ? "download" : "open" };
     case "failed":
-      return { hint: t("Could not check for updates."), button: "check" };
+      return {
+        hint: isRollback ? version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.") : t("Could not check for updates."),
+        button: "check"
+      };
     default:
       return null;
   }
@@ -92061,10 +92236,229 @@ function dshHint(dsh, shown) {
   return t("Version {version}", { version: dsh.current });
 }
 var linkProps = (href) => ({ className: "bt-soft bt-soft-sm bt-about-link", href, target: "_blank", rel: "noopener noreferrer" });
+function VersionRollbackDialog({
+  open,
+  leaving = false,
+  current: current2 = "",
+  isDesktop = false,
+  loadVersions,
+  onSelectVersion,
+  onClose
+}) {
+  const [loading, setLoading] = (0, import_react81.useState)(false);
+  const [error, setError] = (0, import_react81.useState)("");
+  const [supported, setSupported] = (0, import_react81.useState)(true);
+  const [versions, setVersions] = (0, import_react81.useState)([]);
+  const [tab, setTab] = (0, import_react81.useState)("stable");
+  const [confirmItem, setConfirmItem] = (0, import_react81.useState)(null);
+  const [submitting, setSubmitting] = (0, import_react81.useState)(false);
+  const [confirmShown, confirmLeaving] = useLinger(confirmItem !== null, 160);
+  const heldConfirmRef = (0, import_react81.useRef)(null);
+  if (confirmItem !== null) heldConfirmRef.current = confirmItem;
+  const activeConfirm = confirmItem ?? (confirmShown ? heldConfirmRef.current : null);
+  const listRef = (0, import_react81.useRef)(null);
+  const reqSeqRef = (0, import_react81.useRef)(0);
+  const fetchList = (fresh = false) => {
+    const seq = ++reqSeqRef.current;
+    setLoading(true);
+    setError("");
+    void Promise.resolve().then(() => loadVersions({ fresh })).then(
+      (res) => {
+        if (seq !== reqSeqRef.current) return;
+        const list = Array.isArray(res?.versions) ? res.versions : [];
+        setSupported(res?.supported !== false);
+        setVersions(list);
+        const hasStable2 = list.some((item) => item.prerelease !== true);
+        const hasAlpha2 = list.some((item) => item.prerelease === true);
+        if (!hasStable2 && hasAlpha2) setTab("alpha");
+        else if (hasStable2) setTab("stable");
+        setLoading(false);
+      },
+      () => {
+        if (seq !== reqSeqRef.current) return;
+        setError(t("Could not load previous versions."));
+        setLoading(false);
+      }
+    );
+  };
+  (0, import_react81.useEffect)(() => {
+    if (!open) {
+      setConfirmItem(null);
+      setSubmitting(false);
+      return;
+    }
+    fetchList(false);
+  }, [open]);
+  const { hasStable, hasAlpha, visible } = (0, import_react81.useMemo)(() => {
+    let stableCount = 0;
+    let alphaCount = 0;
+    for (const item of versions) {
+      if (item.prerelease === true) alphaCount += 1;
+      else stableCount += 1;
+    }
+    const list = stableCount > 0 && alphaCount > 0 ? versions.filter((item) => tab === "alpha" ? item.prerelease === true : item.prerelease !== true) : versions;
+    return { hasStable: stableCount > 0, hasAlpha: alphaCount > 0, visible: list };
+  }, [versions, tab]);
+  useScrollFade(listRef, { axis: "y", active: open && !loading && visible.length > 0, syncKey: `${tab}:${visible.length}` });
+  const handlePick = (item) => {
+    if (submitting || confirmItem !== null) return;
+    if (item.canInstall === false) {
+      setSubmitting(true);
+      void Promise.resolve().then(() => onSelectVersion(item)).then(
+        () => {
+          setSubmitting(false);
+          onClose();
+        },
+        (failure) => {
+          setSubmitting(false);
+          setError(hostText(failure?.message ?? String(failure)));
+        }
+      );
+      return;
+    }
+    setConfirmItem(item);
+  };
+  const handleConfirm = () => {
+    if (!confirmItem || submitting) return;
+    const target = confirmItem;
+    setSubmitting(true);
+    void Promise.resolve().then(() => onSelectVersion(target)).then(
+      () => {
+        setSubmitting(false);
+        setConfirmItem(null);
+        onClose();
+      },
+      (failure) => {
+        setSubmitting(false);
+        setConfirmItem(null);
+        setError(hostText(failure?.message ?? String(failure)));
+      }
+    );
+  };
+  return [
+    (0, import_react81.createElement)(
+      Dialog,
+      {
+        key: "picker",
+        variant: "modal",
+        portal: true,
+        open,
+        leaving,
+        title: t("Roll back version"),
+        className: "bt-rb-dialog",
+        onClose: () => {
+          if (!submitting && confirmItem === null) onClose();
+        }
+      },
+      (0, import_react81.createElement)(
+        "div",
+        { className: "bt-rb-bar" },
+        current2 ? (0, import_react81.createElement)("span", { className: "bt-rb-current" }, t("Current: v{version}", { version: current2 })) : (0, import_react81.createElement)("span", null),
+        hasStable && hasAlpha ? (0, import_react81.createElement)(Choice, {
+          label: t("Update channel"),
+          value: tab,
+          options: [["stable", t("Stable")], ["alpha", t("Alpha")]],
+          translate: false,
+          pick: setTab,
+          className: "bt-rb-seg"
+        }) : null
+      ),
+      error ? (0, import_react81.createElement)(
+        "div",
+        { className: "bt-rb-state" },
+        (0, import_react81.createElement)(StatusAlert, { error }),
+        (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => fetchList(true) }, t("Try again"))
+      ) : loading ? (0, import_react81.createElement)("div", { className: "bt-rb-state bt-rb-muted" }, t("Loading versions…")) : !supported ? (0, import_react81.createElement)("div", { className: "bt-rb-state bt-rb-muted" }, t("Version rollback is not available for this update source.")) : visible.length === 0 ? (0, import_react81.createElement)("div", { className: "bt-rb-state bt-rb-muted" }, t("No older versions available.")) : (0, import_react81.createElement)(
+        "div",
+        { ref: listRef, className: "bt-rb-list" },
+        visible.map((item) => {
+          const dateText = formatReleaseDate(item.publishedAt);
+          const safePage = isSafeHttpsUrl(item.page) ? item.page : null;
+          return (0, import_react81.createElement)(
+            "div",
+            { key: item.version, className: "bt-rb-row" },
+            (0, import_react81.createElement)(
+              "div",
+              { className: "bt-rb-info" },
+              (0, import_react81.createElement)(
+                "div",
+                { className: "bt-rb-top" },
+                (0, import_react81.createElement)("span", { className: "bt-rb-ver" }, `v${item.version}`),
+                item.prerelease ? (0, import_react81.createElement)("span", { className: "bt-rb-tag" }, t("Alpha")) : null,
+                dateText ? (0, import_react81.createElement)("span", { className: "bt-rb-date" }, dateText) : null
+              ),
+              item.summary ? (0, import_react81.createElement)("div", { className: "bt-rb-summary" }, item.summary) : null
+            ),
+            (0, import_react81.createElement)(
+              "div",
+              { className: "bt-rb-actions" },
+              safePage ? (0, import_react81.createElement)("a", {
+                className: "bt-icon-btn bt-rb-notes",
+                href: safePage,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                "aria-label": t("Open release notes for v{version}", { version: item.version }),
+                title: t("Open release notes for v{version}", { version: item.version })
+              }, (0, import_react81.createElement)(ArrowUpRightIcon)) : null,
+              (0, import_react81.createElement)("button", {
+                type: "button",
+                className: "bt-soft bt-soft-sm",
+                disabled: submitting,
+                onClick: () => handlePick(item)
+              }, item.canInstall === false ? t("Download") : t("Roll back"))
+            )
+          );
+        })
+      )
+    ),
+    confirmShown && activeConfirm ? (0, import_react81.createElement)(
+      Dialog,
+      {
+        key: "confirm",
+        variant: "confirm",
+        portal: true,
+        open: confirmItem !== null,
+        leaving: confirmLeaving,
+        title: t("Roll back to v{version}?", { version: activeConfirm.version }),
+        onClose: () => {
+          if (!submitting) setConfirmItem(null);
+        },
+        footer: [
+          (0, import_react81.createElement)("button", {
+            key: "cancel",
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: submitting || confirmItem === null,
+            onClick: () => setConfirmItem(null)
+          }, t("Cancel")),
+          (0, import_react81.createElement)("button", {
+            key: "go",
+            type: "button",
+            className: "bt-fb-primary",
+            disabled: submitting || confirmItem === null,
+            "aria-busy": submitting || void 0,
+            onClick: handleConfirm
+          }, t("Roll back"))
+        ]
+      },
+      (0, import_react81.createElement)(
+        "p",
+        { className: "bt-rb-confirm-body" },
+        isDesktop ? t("DS Bot will download v{version} and turn off automatic updates so it won’t update back.", { version: activeConfirm.version }) : t("DS Bot will install v{version}. Restart DSH after it finishes to switch.", { version: activeConfirm.version })
+      )
+    ) : null
+  ];
+}
 function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4, Switch: Switch2 = null, onStartTour = null, inlineFeedback = false }) {
   const update = useUpdate((value) => value) ?? {};
   const [checking, setChecking] = (0, import_react81.useState)(false);
+  const [installingOwn, setInstallingOwn] = (0, import_react81.useState)(false);
   const [stars, setStars] = (0, import_react81.useState)(null);
+  const [rollbackOpen, setRollbackOpen] = (0, import_react81.useState)(false);
+  const [rollbackShown, rollbackLeaving] = useLinger(rollbackOpen, 160);
+  (0, import_react81.useEffect)(() => {
+    if (update.ownApp?.phase !== "downloaded") setInstallingOwn(false);
+  }, [update.ownApp?.phase]);
   (0, import_react81.useEffect)(() => {
     let live2 = true;
     actions.repoStars().then((count) => {
@@ -92100,19 +92494,74 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
   const markState = checking ? "searching" : phase === "installing" || dshPhase === "installing" ? "working" : cheer ? "done" : "idle";
   const dshNew = showsDshRow(dsh, update.app);
   const dshShown = dshNew && dsh.available;
+  const installOwn = () => {
+    if (installingOwn) return;
+    setInstallingOwn(true);
+    let started = false;
+    let pending;
+    try {
+      pending = actions.installOwnApp();
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    void run2(Promise.resolve(pending).then((ok) => {
+      started = ok !== false;
+      return ok;
+    })).then((done) => {
+      if (!done || !started) setInstallingOwn(false);
+    });
+  };
   const ownRow = update.source === "app" ? ownAppRow(update.ownApp) : null;
-  const ownControl = ownRow?.button === "restart" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-fb-primary", onClick: () => run2(actions.installOwnApp()) }, t("Restart to update")) : ownRow?.button === "check" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t("Download")) : null;
-  const botControl = ownRow !== null ? ownControl : phase === "installed" || phase === "updated" || update.source === "app" ? null : update.available || phase === "installing" ? (0, import_react81.createElement)(
+  const ownControl = ownRow?.button === "restart" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to update")) : ownRow?.button === "restart-rollback" ? [
+    typeof actions.cancelOwnAppRollback === "function" ? (0, import_react81.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: installingOwn, onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null,
+    (0, import_react81.createElement)("button", { key: "restart", type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to roll back"))
+  ] : ownRow?.button === "cancel-rollback" ? typeof actions.cancelOwnAppRollback === "function" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null : ownRow?.button === "check" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t("Download")) : null;
+  const isPluginRollback = phase !== "idle" && update.action === "rollback";
+  const canRetryPluginRollback = isPluginRollback && phase === "failed" && typeof update.targetVersion === "string" && update.targetVersion !== "" && typeof actions.rollbackUpdate === "function";
+  const botControl = ownRow !== null ? ownControl : phase === "installed" || phase === "updated" || update.source === "app" ? null : canRetryPluginRollback ? [
+    (0, import_react81.createElement)("button", {
+      key: "retry-rollback",
+      ref: update.available ? void 0 : botBtnStable.ref,
+      type: "button",
+      className: update.available ? "bt-soft bt-soft-sm" : "bt-fb-primary",
+      style: update.available ? void 0 : botBtnStable.style,
+      onClick: () => {
+        if (!update.available) botBtnStable.capture();
+        void run2(actions.rollbackUpdate(update.targetVersion));
+      }
+    }, t("Try again")),
+    update.available ? (0, import_react81.createElement)("button", {
+      key: "forward-update",
+      ref: botBtnStable.ref,
+      type: "button",
+      className: "bt-fb-primary",
+      style: botBtnStable.style,
+      onClick: () => {
+        botBtnStable.capture();
+        void run2(actions.installUpdate());
+      }
+    }, t("Update")) : null
+  ] : isPluginRollback && phase === "failed" ? update.available ? (0, import_react81.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, onClick: () => {
+    botBtnStable.capture();
+    void run2(actions.installUpdate());
+  } }, t("Update")) : (0, import_react81.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
+    botBtnStable.capture();
+    check();
+  } }, checking ? t("Checking…") : t("Check for updates")) : update.available || phase === "installing" ? (0, import_react81.createElement)(
     "button",
     { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, disabled: phase === "installing", "aria-busy": phase === "installing" || void 0, onClick: () => {
       botBtnStable.capture();
       void run2(actions.installUpdate());
     } },
-    phase === "installing" ? t("Updating…") : phase === "failed" ? t("Try again") : t("Update")
+    phase === "installing" ? isPluginRollback ? t("Rolling back…") : t("Updating…") : phase === "failed" ? t("Try again") : t("Update")
   ) : (0, import_react81.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
     botBtnStable.capture();
     check();
   } }, checking ? t("Checking…") : t("Check for updates"));
+  const canRollbackDesktop = ownRow !== null && update.ownAppCanRollback !== false && update.ownApp?.canRollback !== false && typeof actions.listOwnAppVersions === "function" && typeof actions.rollbackOwnApp === "function";
+  const canRollbackPlugin = ownRow === null && update.rollbackSupported !== false && (update.source === "registry" || update.source === "git") && typeof actions.listUpdateVersions === "function" && typeof actions.rollbackUpdate === "function";
+  const showRollbackRow = canRollbackDesktop || canRollbackPlugin;
+  const rollbackBusy = ownRow !== null ? update.ownApp?.phase === "downloading" || update.ownApp?.phase === "checking" || installingOwn : phase === "installing" || checking;
   const dshControl = !dshNew || dshPhase === "installed" ? null : dsh.kind === "app" ? dsh.available ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openAppUpdates(dsh.verified)) }, t("Open updates")) : null : dsh.available || dshPhase !== "idle" ? (0, import_react81.createElement)(
     "button",
     { ref: dshBtnStable.ref, type: "button", className: "bt-fb-primary", style: dshBtnStable.style, disabled: dshPhase === "installing", "aria-busy": dshPhase === "installing" || void 0, onClick: () => {
@@ -92155,13 +92604,14 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react81.createElement)(
         Row4,
         { label: t("Automatic updates"), settingId: "auto-update" },
-        (0, import_react81.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
+        (0, import_react81.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
       ) : null,
       ownRow !== null && typeof update.ownApp?.channel === "string" && typeof actions.setOwnAppUpdateChannel === "function" ? (0, import_react81.createElement)(
         Row4,
         { label: t("Update channel"), settingId: "update-channel" },
         (0, import_react81.createElement)(SelectMenu, {
           "aria-label": t("Update channel"),
+          disabled: installingOwn,
           value: update.ownApp.channel === "alpha" ? "alpha" : "stable",
           options: [
             { value: "stable", label: t("Stable") },
@@ -92173,6 +92623,16 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
           }
         })
       ) : null,
+      showRollbackRow ? (0, import_react81.createElement)(
+        Row4,
+        { label: t("Roll back version"), settingId: "version-rollback" },
+        (0, import_react81.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: rollbackBusy,
+          onClick: () => setRollbackOpen(true)
+        }, t("Choose…"))
+      ) : null,
       dsh?.current ? (0, import_react81.createElement)(Row4, { label: "DeepSeek Harness", hint: dshHint(dsh, dshShown) }, dshControl) : null
     ),
     (0, import_react81.createElement)(
@@ -92182,7 +92642,17 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       repo ? (0, import_react81.createElement)(Row4, { label: t("Source code"), hint: repo.replace(/^https:\/\//, "") }, (0, import_react81.createElement)("a", linkProps(repo), (0, import_react81.createElement)(GitHubMark), t("Open"))) : null,
       typeof actions.openReleaseNotes === "function" ? (0, import_react81.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t("Open"))) : update.notesUrl ? (0, import_react81.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react81.createElement)("a", linkProps(update.notesUrl), t("Open"))) : null,
       inlineFeedback ? null : (0, import_react81.createElement)(Row4, { label: t("Report a problem") }, (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("feedback") }, t("Open")))
-    )
+    ),
+    showRollbackRow && rollbackShown ? (0, import_react81.createElement)(VersionRollbackDialog, {
+      key: "rollback-dialog",
+      open: rollbackOpen,
+      leaving: rollbackLeaving,
+      current: update.current ?? "",
+      isDesktop: canRollbackDesktop,
+      loadVersions: (opts) => canRollbackDesktop ? actions.listOwnAppVersions(opts) : actions.listUpdateVersions(opts),
+      onSelectVersion: (item) => canRollbackDesktop ? actions.rollbackOwnApp(item.version) : actions.rollbackUpdate(item.version),
+      onClose: () => setRollbackOpen(false)
+    }) : null
   ];
 }
 var ABOUT_CSS = `
@@ -92206,6 +92676,29 @@ var ABOUT_CSS = `
 .bt-about-link{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
 .bt-about-link svg{width:14px;height:14px}
 .bt-fb-primary:disabled{opacity:.6;cursor:default;filter:none}
+.bt-rb-dialog{width:min(460px,100%)}
+.bt-rb-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 16px 12px;border-bottom:1px solid var(--bt-line)}
+.bt-rb-current{font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
+.bt-rb-seg{flex:none}
+.bt-rb-list{max-height:360px;overflow-y:auto;padding:4px 8px 12px}
+.bt-rb-list[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+.bt-rb-list[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+.bt-rb-list[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+.bt-rb-row{display:flex;align-items:center;gap:12px;min-height:48px;padding:10px 8px;border-radius:8px;transition:background-color .12s ease}
+.bt-rb-row+.bt-rb-row{border-top:1px solid var(--bt-line);border-top-left-radius:0;border-top-right-radius:0}
+.bt-rb-row:hover{background:var(--bt-hover)}
+.bt-rb-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-rb-top{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.bt-rb-ver{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);font-variant-numeric:tabular-nums}
+.bt-rb-tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;background:var(--bt-hover);border:1px solid var(--bt-line);font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
+.bt-rb-date{font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-rb-summary{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-rb-actions{flex:none;display:flex;align-items:center;gap:6px}
+.bt-rb-notes{text-decoration:none}
+.bt-rb-notes svg{width:14px;height:14px}
+.bt-rb-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:140px;padding:20px 16px;text-align:center}
+.bt-rb-muted{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-rb-confirm-body{margin:12px 16px 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
 @media (prefers-reduced-motion:reduce){.bt-star:hover .bt-star-icon,.bt-star-count{animation:none}}
 `;
 
@@ -101630,7 +102123,9 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           return next;
         });
       } else {
-        return load(false).then(() => res);
+        const keepError = id === "managed" && res?.installation?.durabilityPending === true;
+        if (keepError) setError(t("Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry."));
+        return load(false, { keepError }).then(() => res);
       }
       return res;
     }).catch((failure) => {
@@ -113900,6 +114395,7 @@ var SEARCH_ENTRIES = [
   { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },
   { id: "auto-update", label: "Automatic updates", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "auto-update", requiresOwnWindow: true, keywords: "auto update automatic download install background 自动更新 自动检查更新" },
   { id: "update-channel", label: "Update channel", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "update-channel", requiresOwnWindow: true, keywords: "update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版" },
+  { id: "version-rollback", label: "Roll back version", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "version-rollback", keywords: "rollback downgrade previous older version history revert 回退版本 降级 旧版本 历史版本 退回" },
   { id: "settings-guide", label: "Settings guide", group: "About DS Bot", page: "about", icon: "about", settingId: "settings-guide", keywords: "guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程" },
   { id: "release-notes", label: "Release notes", group: "About DS Bot", page: "about", icon: "about", settingId: "release-notes", keywords: "release notes changelog what is new version history 更新日志 变更记录 新版本" },
   { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", isPage: true, keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },

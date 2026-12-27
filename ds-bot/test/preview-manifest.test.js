@@ -93,6 +93,9 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
       ['Skipped invalid skill (demo)', 'No usable components'], description)
   }
+  const inlineMeta = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: {author: Example}\n---\n')
+  assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': inlineMeta }).components,
+    [{ type: 'skill', id: 'demo', dependencies: [] }])
 })
 
 test('quoted skill descriptions and boolean invocation flags share one parser', () => {

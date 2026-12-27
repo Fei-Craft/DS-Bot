@@ -998,7 +998,9 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
             return next
           })
         } else {
-          return load(false).then(() => res)
+          const keepError = id === 'managed' && res?.installation?.durabilityPending === true
+          if (keepError) setError(t('Installed, but disk sync is unconfirmed. Preview the same folder and confirm repair to retry.'))
+          return load(false, { keepError }).then(() => res)
         }
         return res
       })

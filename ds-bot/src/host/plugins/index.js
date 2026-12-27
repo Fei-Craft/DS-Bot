@@ -8639,7 +8639,7 @@ function oversizedConsentMessage(hashError) {
         const installed = await store.install({ path, fingerprint, sourceId, expectedGeneration, confirmMigration: confirmMigration === true }, signal)
         const managed = await managedView().catch(() => {
           rt.warn?.('ds-bot: could not read the managed plugin registry after install')
-          return projectManagedRecords([installed])
+          return null
         })
         return {
           managed,
