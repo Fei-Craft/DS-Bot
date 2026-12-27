@@ -22,6 +22,7 @@ function assertValidLlmHistory(messages) {
         assert.notEqual(block.name, 'run_code', 'projected history must not contain run_code')
         assert.notEqual(block.name, 'wait_for_script', 'projected history must not contain wait_for_script')
         assert.ok(typeof block.id === 'string' && block.id.length > 0)
+        assert.match(block.id, /^[a-zA-Z0-9_-]{1,64}$/, `projected tool call id must be provider-safe: ${block.id}`)
         seenToolCallIds.add(block.id)
       }
       if (calls.length > 0) {
@@ -251,25 +252,25 @@ test('multi-tool run_code projects cleanly into 3 direct tool-call blocks and 3 
     assert.equal(rewrittenAssistant.content[0].text, 'Let me inspect and update the file.')
     const calls = rewrittenAssistant.content.filter(b => b.type === 'tool-call')
     assert.deepEqual(calls, [
-      { type: 'tool-call', id: 'rc-1:ptc:1', name: 'read', arguments: '{"path":"src/app.js"}' },
-      { type: 'tool-call', id: 'rc-1:ptc:2', name: 'grep', arguments: '{"pattern":"TODO"}' },
-      { type: 'tool-call', id: 'rc-1:ptc:3', name: 'edit', arguments: '{"path":"src/app.js","old":"false","next":"true"}' },
+      { type: 'tool-call', id: 'rc-1_ptc_1', name: 'read', arguments: '{"path":"src/app.js"}' },
+      { type: 'tool-call', id: 'rc-1_ptc_2', name: 'grep', arguments: '{"pattern":"TODO"}' },
+      { type: 'tool-call', id: 'rc-1_ptc_3', name: 'edit', arguments: '{"path":"src/app.js","old":"false","next":"true"}' },
     ])
     // What the script made of the results stays, whole.
     assert.equal(rewrittenAssistant.content.at(-1).text, `[Script output] Updated 1 line\n\n${'row\n'.repeat(400)}last row`)
 
     assert.equal(projected[2].role, 'tool')
-    assert.equal(projected[2].toolCallId, 'rc-1:ptc:1')
+    assert.equal(projected[2].toolCallId, 'rc-1_ptc_1')
     assert.equal(projected[2].isError, false)
     assert.deepEqual(projected[2].content, [{ type: 'text', text: 'const ok = false' }])
 
     assert.equal(projected[3].role, 'tool')
-    assert.equal(projected[3].toolCallId, 'rc-1:ptc:2')
+    assert.equal(projected[3].toolCallId, 'rc-1_ptc_2')
     assert.equal(projected[3].isError, false)
     assert.deepEqual(projected[3].content, [{ type: 'text', text: 'src/app.js:4: // TODO' }])
 
     assert.equal(projected[4].role, 'tool')
-    assert.equal(projected[4].toolCallId, 'rc-1:ptc:3')
+    assert.equal(projected[4].toolCallId, 'rc-1_ptc_3')
     assert.equal(projected[4].isError, true)
     assert.deepEqual(projected[4].content, [{ type: 'text', text: 'conflict on line 1' }])
   }
@@ -298,14 +299,14 @@ test('mixed batch keeps direct message_bot intact and expands run_code inline wi
   const calls = projected[1].content.filter(b => b.type === 'tool-call')
   assert.deepEqual(calls.map(c => [c.id, c.name]), [
     ['mb-1', 'message_bot'],
-    ['rc-2:ptc:1', 'read'],
-    ['rc-2:ptc:2', 'read'],
+    ['rc-2_ptc_1', 'read'],
+    ['rc-2_ptc_2', 'read'],
   ])
   // Direct tool result is preserved verbatim as the first tool result.
   assert.equal(projected[2], directResult)
-  assert.equal(projected[3].toolCallId, 'rc-2:ptc:1')
+  assert.equal(projected[3].toolCallId, 'rc-2_ptc_1')
   assert.deepEqual(projected[3].content, [{ type: 'text', text: 'alpha' }])
-  assert.equal(projected[4].toolCallId, 'rc-2:ptc:2')
+  assert.equal(projected[4].toolCallId, 'rc-2_ptc_2')
   assert.deepEqual(projected[4].content, [{ type: 'text', text: 'beta' }])
   assert.equal(projected[5], finalAssistant)
 
@@ -434,10 +435,10 @@ test('wait_for_script calls and results are cleanly elided without empty turns o
   assert.equal(projected.length, 5)
   assert.equal(projected[0], userMsg)
   assert.deepEqual(projected[1].content, [
-    { type: 'tool-call', id: 'rc-bg:ptc:1', name: 'bash', arguments: '{"command":"npm test"}' },
+    { type: 'tool-call', id: 'rc-bg_ptc_1', name: 'bash', arguments: '{"command":"npm test"}' },
   ])
   assert.equal(projected[2].role, 'tool')
-  assert.equal(projected[2].toolCallId, 'rc-bg:ptc:1')
+  assert.equal(projected[2].toolCallId, 'rc-bg_ptc_1')
   assert.equal(projected[3].role, 'assistant')
   assert.equal(projected[3].content.length, 1)
   assert.equal(projected[3].content[0].type, 'text')
@@ -509,7 +510,7 @@ test('unsettled ptc-dispatch-start synthesizes an error tool result to preserve 
   assertValidLlmHistory(projected)
   assert.equal(projected.length, 3)
   assert.equal(projected[2].role, 'tool')
-  assert.equal(projected[2].toolCallId, 'rc-abort:ptc:1')
+  assert.equal(projected[2].toolCallId, 'rc-abort_ptc_1')
   assert.equal(projected[2].isError, true)
   assert.match(projected[2].content[0].text, /did not complete/)
 })
@@ -623,9 +624,9 @@ test('installBotCodeMode wires rt.projectCodeModeHistory into llm/stream when a 
   assert.notStrictEqual(projected, history)
   assertValidLlmHistory(projected)
   const readCall = projected[1].content.find(b => b.type === 'tool-call')
-  assert.deepEqual(readCall, { type: 'tool-call', id: 'rc-off-1:ptc:1', name: 'read', arguments: '{"path":"README.md"}' })
+  assert.deepEqual(readCall, { type: 'tool-call', id: 'rc-off-1_ptc_1', name: 'read', arguments: '{"path":"README.md"}' })
   assert.equal(projected[2].role, 'tool')
-  assert.equal(projected[2].toolCallId, 'rc-off-1:ptc:1')
+  assert.equal(projected[2].toolCallId, 'rc-off-1_ptc_1')
   assert.equal(projected[2].content[0].text, '# DS Bot')
 
   // 3. Plain non-script history in `off` mode passes through untouched with zero copy.
@@ -635,4 +636,200 @@ test('installBotCodeMode wires rt.projectCodeModeHistory into llm/stream when a 
   assert.strictEqual(seenRequests[2].messages, plainHistory)
 
   await fiber.dispose()
+})
+
+test('projection strips stale source.replayState, normalizes Anthropic/OpenAI Responses/Gemini sub-call IDs, and honors surfaceOp.op replace', () => {
+  const userMsg = makeUser('Inspect files')
+
+  // 1. Single sub-call with no scriptNote: stale replayState must be stripped so dsh-llm-pi-ai
+  //    never replays old Anthropic/Gemini signatures or skips toolCallId normalization.
+  const anthropicReplay = {
+    response: { kind: 'pi-ai', version: 2, api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'toolUse' },
+    blocks: [{ type: 'tool-call', thoughtSignature: 'stale-gemini-sig' }],
+  }
+  const untouchedReplay = {
+    response: { kind: 'pi-ai', version: 2, api: 'anthropic-messages', provider: 'anthropic', model: 'claude-sonnet-4-5', stopReason: 'stop' },
+    blocks: [{ type: 'text' }],
+  }
+  const anthropicCallId = 'toolu_01ABC123DEF456GHI789JKL012'
+  const anthropicRun = createAssistantMessage({
+    content: [{ type: 'tool-call', id: anthropicCallId, name: 'run_code', arguments: '{"code":"await tools.read({path:\\"a\\"})"}' }],
+    source: { provider: 'anthropic', model: 'claude-sonnet-4-5', replayState: anthropicReplay },
+  })
+  const anthropicResult = makeToolResult(anthropicCallId, '[Script completed · 0.1 s · 1 call · no log]')
+  const finalAssistant = createAssistantMessage({
+    content: [{ type: 'text', text: 'All done.' }],
+    source: { provider: 'anthropic', model: 'claude-sonnet-4-5', replayState: untouchedReplay },
+  })
+
+  const anthropicEvents = [
+    {
+      seq: 1,
+      type: 'tool/ptc-dispatch',
+      data: {
+        rootCallId: anthropicCallId,
+        parentCallId: anthropicCallId,
+        subCallId: `${anthropicCallId}:ptc:1`,
+        name: 'read',
+        arguments: { path: 'a' },
+        isError: false,
+        content: [{ type: 'text', text: 'content-a' }],
+      },
+    },
+  ]
+
+  const projAnthropic = projectMessagesFromScriptRuns([userMsg, anthropicRun, anthropicResult, finalAssistant], anthropicEvents)
+  assertValidLlmHistory(projAnthropic)
+  assert.equal(projAnthropic[1].source.provider, 'anthropic')
+  assert.equal(projAnthropic[1].source.model, 'claude-sonnet-4-5')
+  assert.equal(Object.hasOwn(projAnthropic[1].source, 'replayState'), false, 'rewritten assistant must strip stale replayState')
+  // Unmodified assistant turns retain their valid replayState untouched.
+  assert.strictEqual(projAnthropic[3], finalAssistant)
+  assert.deepEqual(projAnthropic[3].source.replayState, untouchedReplay)
+  const anthProjectedId = projAnthropic[1].content[0].id
+  assert.match(anthProjectedId, /^[a-zA-Z0-9_-]{1,40}$/)
+  assert.equal(anthProjectedId.includes(':'), false)
+  assert.equal(projAnthropic[2].toolCallId, anthProjectedId)
+  // Deterministic across repeated projections (preserves prompt cache prefix).
+  const projAnthropicAgain = projectMessagesFromScriptRuns([userMsg, anthropicRun, anthropicResult, finalAssistant], anthropicEvents)
+  assert.equal(projAnthropicAgain[1].content[0].id, anthProjectedId)
+
+  // 2. OpenAI Responses pipe-separated IDs (1 sub-call and 2+ sub-calls, both short and >64 chars)
+  //    must project to distinct IDs without `|`, `:`, or trailing `_`, and <= 40 chars.
+  const shortResponsesId = 'call_abc|fc_xyz'
+  const longResponsesId = 'call_0123456789abcdef012345|fc_0123456789abcdef0123456789abcdef012345'
+  const responsesRun = createAssistantMessage({
+    content: [
+      { type: 'tool-call', id: shortResponsesId, name: 'run_code', arguments: '{}' },
+      { type: 'tool-call', id: longResponsesId, name: 'run_code', arguments: '{}' },
+    ],
+    source: { provider: 'openai', model: 'gpt-5', replayState: anthropicReplay },
+  })
+  const responsesEvents = [
+    { seq: 1, type: 'tool/ptc-dispatch', data: { parentCallId: shortResponsesId, subCallId: `${shortResponsesId}:ptc:1`, name: 'read', arguments: { path: '1' }, isError: false, content: [{ type: 'text', text: 'r1' }] } },
+    { seq: 2, type: 'tool/ptc-dispatch', data: { parentCallId: shortResponsesId, subCallId: `${shortResponsesId}:ptc:2`, name: 'read', arguments: { path: '2' }, isError: false, content: [{ type: 'text', text: 'r2' }] } },
+    { seq: 3, type: 'tool/ptc-dispatch', data: { parentCallId: longResponsesId, subCallId: `${longResponsesId}:ptc:1`, name: 'read', arguments: { path: '3' }, isError: false, content: [{ type: 'text', text: 'r3' }] } },
+    { seq: 4, type: 'tool/ptc-dispatch', data: { parentCallId: longResponsesId, subCallId: `${longResponsesId}:ptc:2`, name: 'read', arguments: { path: '4' }, isError: false, content: [{ type: 'text', text: 'r4' }] } },
+  ]
+  const projResponses = projectMessagesFromScriptRuns([
+    userMsg,
+    responsesRun,
+    makeToolResult(shortResponsesId, '[Script completed · 0.1 s · 2 calls]'),
+    makeToolResult(longResponsesId, '[Script completed · 0.1 s · 2 calls]'),
+  ], responsesEvents)
+  assertValidLlmHistory(projResponses)
+  assert.equal(Object.hasOwn(projResponses[1].source, 'replayState'), false)
+  const projectedIds = projResponses[1].content.filter(b => b.type === 'tool-call').map(b => b.id)
+  assert.equal(projectedIds.length, 4)
+  assert.equal(new Set(projectedIds).size, 4, 'all projected OpenAI Responses sub-call IDs must be unique')
+  for (const id of projectedIds) {
+    assert.match(id, /^[a-zA-Z0-9_-]{1,40}$/)
+    assert.equal(id.includes('|'), false)
+    assert.equal(id.includes(':'), false)
+    assert.equal(id.endsWith('_'), false)
+  }
+  assert.deepEqual(
+    projResponses.slice(2, 6).map(m => m.toolCallId),
+    projectedIds,
+  )
+
+  // 3. Direct tool-call ID collision avoidance: if a direct call already uses `rc-c_ptc_1`,
+  //    projected sub-call `rc-c:ptc:1` must pick a distinct provider-safe ID.
+  const collisionAssistant = makeAssistant([
+    { type: 'tool-call', id: 'rc-c_ptc_1', name: 'read', arguments: '{"path":"direct"}' },
+    { type: 'tool-call', id: 'rc-c', name: 'run_code', arguments: '{}' },
+  ])
+  const projCollision = projectMessagesFromScriptRuns([
+    userMsg,
+    collisionAssistant,
+    makeToolResult('rc-c_ptc_1', 'direct-ok'),
+    makeToolResult('rc-c', '[Script completed · 0.1 s · 1 call]'),
+  ], [
+    { seq: 1, type: 'tool/ptc-dispatch', data: { parentCallId: 'rc-c', subCallId: 'rc-c:ptc:1', name: 'read', arguments: { path: 'nested' }, isError: false, content: [{ type: 'text', text: 'nested-ok' }] } },
+  ])
+  assertValidLlmHistory(projCollision)
+  const colIds = projCollision[1].content.filter(b => b.type === 'tool-call').map(b => b.id)
+  assert.equal(colIds[0], 'rc-c_ptc_1')
+  assert.notEqual(colIds[1], 'rc-c_ptc_1')
+  assert.match(colIds[1], /^[a-zA-Z0-9_-]{1,40}$/)
+
+  // 4. extractMessagesFromEvents honors real DSH `surfaceOp: { op: 'replace', startSeq, endSeq }`
+  //    as well as legacy `surfaceOp: { kind: 'replace', startSeq, endSeq }` without leaving stale messages.
+  const oldMsg1 = makeUser('old turn 1')
+  const oldMsg2 = makeAssistant([{ type: 'text', text: 'old reply 1' }])
+  const compactedSummary = makeUser('[Compacted summary of turn 1]')
+  const oldMsg3 = makeUser('old turn 2')
+  const legacyReplacement = makeUser('[Legacy replaced turn 2]')
+  const liveRun = makeAssistant([{ type: 'tool-call', id: 'rc-live', name: 'run_code', arguments: '{}' }])
+  const liveResult = makeToolResult('rc-live', '[Script completed · 0.1 s · 1 call]')
+
+  const replacedEvents = [
+    { seq: 1, type: 'user/message', data: oldMsg1 },
+    { seq: 2, type: 'assistant/message', data: { message: oldMsg2 } },
+    { seq: 3, type: 'user/message', data: compactedSummary, surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 } },
+    { seq: 4, type: 'user/message', data: oldMsg3 },
+    { seq: 5, type: 'user/message', data: legacyReplacement, surfaceOp: { kind: 'replace', startSeq: 4, endSeq: 4 } },
+    { seq: 6, type: 'assistant/message', data: { message: liveRun } },
+    { seq: 7, type: 'tool/ptc-dispatch', data: { parentCallId: 'rc-live', subCallId: 'rc-live:ptc:1', name: 'read', arguments: { path: 'x' }, isError: false, content: [{ type: 'text', text: 'ok' }] } },
+    { seq: 8, type: 'tool/result', data: { message: liveResult } },
+  ]
+  const fromReplaced = projectScriptRunsAsDirectToolCalls(replacedEvents)
+  assertValidLlmHistory(fromReplaced)
+  assert.equal(fromReplaced.length, 4)
+  assert.deepEqual(fromReplaced[0], compactedSummary)
+  assert.deepEqual(fromReplaced[1], legacyReplacement)
+  assert.equal(fromReplaced[2].content[0].id, 'rc-live_ptc_1')
+  assert.equal(fromReplaced[3].toolCallId, 'rc-live_ptc_1')
+})
+
+test('duplicate local subCallId across separate run_code turns projects to globally unique deterministic tool-call IDs', () => {
+  const user1 = makeUser('First run')
+  const run1 = makeAssistant([{ type: 'tool-call', id: 'rc-turn-1', name: 'run_code', arguments: '{"code":"await tools.read({path:\\"a\\"})"}' }])
+  const res1 = makeToolResult('rc-turn-1', '[Script completed · 0.1 s · 1 call · no log]')
+  const reply1 = makeAssistant([{ type: 'text', text: 'Read a.' }])
+
+  const user2 = makeUser('Second run')
+  const run2 = makeAssistant([{ type: 'tool-call', id: 'rc-turn-2', name: 'run_code', arguments: '{"code":"await tools.read({path:\\"b\\"})"}' }])
+  const res2 = makeToolResult('rc-turn-2', '[Script completed · 0.1 s · 1 call · no log]')
+  const reply2 = makeAssistant([{ type: 'text', text: 'Read b.' }])
+
+  const user3 = makeUser('Third run')
+  const run3 = makeAssistant([{ type: 'tool-call', id: 'rc-turn-3', name: 'run_code', arguments: '{"code":"await tools.read({path:\\"c\\"})"}' }])
+  const res3 = makeToolResult('rc-turn-3', '[Script completed · 0.1 s · 1 call · no log]')
+  const reply3 = makeAssistant([{ type: 'text', text: 'Read c.' }])
+
+  // All three run_code turns emit the exact same local subCallId ("ptc-1").
+  const events = [
+    { seq: 1, type: 'tool/ptc-dispatch', data: { rootCallId: 'rc-turn-1', parentCallId: 'rc-turn-1', subCallId: 'ptc-1', name: 'read', arguments: { path: 'a' }, isError: false, content: [{ type: 'text', text: 'alpha' }] } },
+    { seq: 2, type: 'tool/ptc-dispatch', data: { rootCallId: 'rc-turn-2', parentCallId: 'rc-turn-2', subCallId: 'ptc-1', name: 'read', arguments: { path: 'b' }, isError: false, content: [{ type: 'text', text: 'beta' }] } },
+    { seq: 3, type: 'tool/ptc-dispatch', data: { rootCallId: 'rc-turn-3', parentCallId: 'rc-turn-3', subCallId: 'ptc-1', name: 'read', arguments: { path: 'c' }, isError: false, content: [{ type: 'text', text: 'gamma' }] } },
+  ]
+  const history = [user1, run1, res1, reply1, user2, run2, res2, reply2, user3, run3, res3, reply3]
+
+  const projected = projectMessagesFromScriptRuns(history, events)
+  assertValidLlmHistory(projected)
+
+  const assistantCalls = projected
+    .filter(m => m.role === 'assistant')
+    .flatMap(m => m.content.filter(b => b.type === 'tool-call'))
+  const toolResults = projected.filter(m => m.role === 'tool')
+  assert.equal(assistantCalls.length, 3)
+  assert.equal(toolResults.length, 3)
+
+  const callIds = assistantCalls.map(c => c.id)
+  assert.equal(new Set(callIds).size, 3, 'duplicate subCallId across turns must never emit duplicate tool-call IDs')
+  for (const id of callIds) {
+    assert.match(id, /^[a-zA-Z0-9_-]{1,40}$/)
+    assert.equal(id.endsWith('_'), false)
+  }
+  assert.deepEqual(toolResults.map(m => m.toolCallId), callIds)
+  assert.deepEqual(toolResults.map(m => m.content[0].text), ['alpha', 'beta', 'gamma'])
+
+  // Deterministic across repeated projections (prompt cache stability).
+  const projectedAgain = projectMessagesFromScriptRuns(history, events)
+  const callIdsAgain = projectedAgain
+    .filter(m => m.role === 'assistant')
+    .flatMap(m => m.content.filter(b => b.type === 'tool-call'))
+    .map(c => c.id)
+  assert.deepEqual(callIdsAgain, callIds)
 })
