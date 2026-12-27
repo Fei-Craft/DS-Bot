@@ -1338,6 +1338,46 @@ test('forget() records unconfirmedCloses on timeout/failure without premature re
   }
 })
 
+test('await forget() after a timed-out hung closeSession() returns immediately without deadlocking', async () => {
+  const logFile = join(tempDir('dsb-wb-rec-'), 'wire.jsonl')
+  const engine = makeEngine({
+    fixtureArgs: ['--no-session-close', '--record', logFile],
+    deps: { closeTimeoutMs: 80 },
+  })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const s1 = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const s2 = await engine.open('s2', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+
+    // 1. closeSession() times out on a hung session/close, leaving the timeout:0 wire RPC in inFlightCloses.
+    assert.equal(await engine.closeSession(s1), false)
+    assert.equal(engine.unconfirmedCloses.get(s1.acpSessionId), engine.peer)
+    assert.equal(engine.inFlightCloses.get(s1.acpSessionId)?.peer, engine.peer)
+
+    // Immediately awaiting forget() (as closeLive() does) must not block on the unbounded wire promise.
+    const forgetResult = engine.forget('s1')
+    assert.equal(forgetResult, undefined, 'forget() on an already-unconfirmed close must return synchronously without blocking')
+    assert.equal(engine.sessions.has('s1'), false)
+    assert.notEqual(s1.remoteClosed, true)
+
+    // 2. Concurrent forget() while another close is still in-flight must stay bounded by closeTimeoutMs.
+    const pendingClose = engine.closeSession(s2)
+    const startedAt = Date.now()
+    await Promise.race([
+      engine.forget('s2'),
+      delay(500).then(() => { throw new Error('concurrent forget() hung beyond closeTimeoutMs') }),
+    ])
+    assert.ok(Date.now() - startedAt < 450, 'concurrent forget() must settle within bounded closeTimeoutMs')
+    assert.equal(await pendingClose, false)
+
+    const frames = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.equal(frames.filter(frame => frame.method === 'session/close' && frame.params.sessionId === s1.acpSessionId).length, 1)
+    assert.equal(frames.filter(frame => frame.method === 'session/close' && frame.params.sessionId === s2.acpSessionId).length, 1)
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
 test('slow session/close clears unconfirmedCloses once confirmed so session/resume succeeds afterward', async () => {
   const engine = makeEngine({
     fixtureArgs: ['--delay-session-close=220'],

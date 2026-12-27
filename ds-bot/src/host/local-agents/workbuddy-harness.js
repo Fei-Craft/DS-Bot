@@ -1502,12 +1502,12 @@ export class WorkbuddyHarnessEngine {
       if (!skipRemoteClose && !session.remoteClosed && session.acpSessionId !== undefined) {
         if (peer === undefined || peer.closeError !== undefined) {
           session.remoteClosed = true
-        } else if (this.unconfirmedCloses.get(session.acpSessionId) === peer || this.inFlightCloses.get(session.acpSessionId)?.peer === peer) {
+        } else if (this.unconfirmedCloses.get(session.acpSessionId) === peer) {
+          // A prior close already timed out or failed on this live peer; attach
+          // this session so any late confirmation updates remoteClosed without
+          // blocking closeLive() on an unbounded in-flight wire promise.
           const inflight = this.inFlightCloses.get(session.acpSessionId)
-          if (inflight?.peer === peer) {
-            inflight.sessions.add(session)
-            return inflight.promise.then(() => {})
-          }
+          if (inflight?.peer === peer) inflight.sessions.add(session)
         } else {
           return this.requestRemoteClose(peer, session.acpSessionId, { session }).then(() => {})
         }
