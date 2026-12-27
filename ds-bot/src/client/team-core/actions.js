@@ -1763,6 +1763,7 @@ export function assembleTeamActions({
     voiceSetup: providerId => host.voiceSetup?.(providerId) ?? null,
     closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
     turnFacts: sessionId => host.turnFacts?.(sessionId),
+    refreshCards: () => after(Promise.resolve()),
     watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {}),
     watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {}),
 
