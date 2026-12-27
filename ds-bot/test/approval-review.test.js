@@ -1208,3 +1208,43 @@ test('recycle-bin apply_patch extra-folder approval stays manual when secret red
   s.rt.answerApproval(unboundEntry.id, 'reject')
   assert.equal(await unboundReq, 'rejected')
 })
+
+test('recycle-bin shell approval checks cwd parity and forwards resolved targets to Auto-review', async t => {
+  const s = setupV2(t, { reply: review({ risk: 'low', auth: 'high', evidence: ['1'], outcome: 'allow' }) })
+  const extraDir = join(s.scratch, 'extra-shell-dir')
+  mkdirSync(extraDir, { recursive: true })
+  const extraFile = join(extraDir, 'notes.txt')
+  writeFileSync(extraFile, 'keep')
+
+  // When args.cwd diverges from the native shell workdir (session cwd), escalate to manual.
+  await s.listeners.get('tools/pre-execute')(
+    { agent: s.agents.b, name: 'bash', callId: 'rb-shell-mismatch', arguments: { command: 'rm notes.txt', cwd: extraDir } },
+    async () => {},
+  )
+  const mismatchReq = s.rt.requestActionApproval(
+    { agent: s.agents.b, toolName: 'bash', callId: 'rb-shell-mismatch', reason: `Delete ${extraFile} outside the working folder into the recycle bin?` },
+    { kind: 'recycle-bin-delete', cwd: extraDir, paths: [extraFile], arguments: { command: 'rm notes.txt', cwd: extraDir } },
+    { allowFullAccess: true },
+  )
+  const mismatchEntry = await s.waitManual()
+  assert.equal(mismatchEntry.review.reasonCode, 'target-unknown')
+  assert.equal(s.calls.length, 0)
+  s.rt.answerApproval(mismatchEntry.id, 'reject')
+  assert.equal(await mismatchReq, 'rejected')
+
+  // When native workdir matches recycle-bin cwd, Auto-review runs and sees resolved targets.
+  await s.listeners.get('tools/pre-execute')(
+    { agent: s.agents.b, name: 'bash', callId: 'rb-shell-match', arguments: { command: 'rm notes.txt', workdir: extraDir } },
+    async () => {},
+  )
+  const matched = await s.rt.requestActionApproval(
+    { agent: s.agents.b, toolName: 'bash', callId: 'rb-shell-match', reason: `Delete ${extraFile} outside the working folder into the recycle bin?` },
+    { kind: 'recycle-bin-delete', cwd: extraDir, paths: [extraFile], arguments: { command: 'rm notes.txt', workdir: extraDir } },
+    { allowFullAccess: true },
+  )
+  assert.equal(matched, 'allowed-once')
+  assert.equal(s.calls.length, 1)
+  const payload = payloadOf(s.calls[0])
+  assert.equal(payload.action.kind, 'shell')
+  assert.deepEqual(payload.action.targets, [extraFile])
+})

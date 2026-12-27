@@ -31,10 +31,35 @@ const PS_VERBS = new Set(['remove-item', 'ri'])
 const CMD_VERBS = new Set(['del', 'erase', 'rd'])
 const NESTED_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'pwsh', 'powershell', 'cmd'])
 const INTERPRETERS = new Set(['python', 'python2', 'python3', 'node', 'nodejs', 'perl', 'ruby', 'php', 'osascript', 'deno', 'bun'])
+const JS_INTERPRETERS = new Set(['node', 'nodejs', 'deno', 'bun'])
 const DELETE_SNIPPET = /\b(unlinkSync|rmSync|rmdirSync|removeSync|os\.remove|os\.unlink|shutil\.rmtree|fs\.rm|fs\.unlink|fs\.rmdir|File\.Delete|Directory\.Delete|\.unlink\(|Remove-Item|unlink|rmdir)\b/
-// PowerShell .NET static calls spell the separator `::` inside a type literal, e.g.
-// [System.IO.File]::Delete(...) or [IO.Directory]::Delete(...).
-const PS_NET_DELETE = /\b(?:File|Directory)\s*\]?\s*(?:::|\.)\s*Delete\b/i
+// PowerShell .NET static calls spell the separator `::` on a File/Directory type
+// literal (e.g. [System.IO.File]::Delete(...)), and instance calls invoke
+// `.Delete()` on a variable or parenthesized expression (`$f.Delete()`, `(Get-Item x).Delete()`).
+const PS_NET_STATIC_DELETE = /\b(?:File|Directory)\s*\]?\s*::\s*Delete\b/i
+const PS_NET_VAR_DELETE = /^\$[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*\.Delete$/i
+const PS_NET_CHAIN_DELETE = /^\.Delete$/i
+// Known JavaScript RegExp .exec() calls on regex literals or `new RegExp(...)`
+// read stdin without executing code or spawning processes.
+const JS_REGEX_EXEC_RE = /\/(?:\\.|[^/\\\r\n])+\/[dgimsuvy]*\s*\.exec\s*\(|\bnew\s+RegExp\s*\([^()\r\n]*\)\s*\.exec\s*\(/g
+
+function hasPowerShellNetDelete(tokens) {
+  return tokens.some((token, index) => {
+    if (token.singleQuoted === true && index > 0) return false
+    if (PS_NET_STATIC_DELETE.test(token.text)) return true
+    if (token.quoted) return false
+    if (PS_NET_VAR_DELETE.test(token.text)) return true
+    return index === 0 && PS_NET_CHAIN_DELETE.test(token.text)
+  })
+}
+
+function interpreterExecutesStdin(name, scriptArgs) {
+  if (JS_INTERPRETERS.has(name)) {
+    const scrubbed = scriptArgs.replace(JS_REGEX_EXEC_RE, '.match(')
+    return /\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|eval)\s*\(|\bchild_process\b|\bnew\s+Function\s*\(/.test(scrubbed)
+  }
+  return /\b(?:exec|eval)\s*\(/.test(scriptArgs)
+}
 // Same prefixes parsePatch matches. The space after the colon is part of the
 // prefix, so a hunk line that merely mentions the words does not qualify.
 const PATCH_ADD = '*** Add File: '
@@ -84,6 +109,8 @@ function parseUnix(verb, rest) {
   let recursive = false
   let force = false
   const dirOnly = verb === 'rmdir'
+  const unlinkOnly = verb === 'unlink'
+  let ignoreNonEmpty = false
   let allowEmptyDir = false
   const paths = []
   let ended = false
@@ -91,6 +118,7 @@ function parseUnix(verb, rest) {
     const value = token.text
     if (!ended && value === '--') { ended = true; continue }
     if (!ended && value.startsWith('-') && value !== '-') {
+      if (unlinkOnly) return refuse(`unsupported unlink option ${value}`)
       if (dirOnly && !['--verbose', '--ignore-fail-on-non-empty'].includes(value) && !/^-v+$/.test(value)) {
         return refuse(`unsupported rmdir option ${value}`)
       }
@@ -101,7 +129,7 @@ function parseUnix(verb, rest) {
         else if (value === '--dir' && verb === 'rm') allowEmptyDir = true
         else if (flag === '--interactive') return refuse(`unsupported interactive option ${flag}`)
         else if (flag === '--verbose' || flag === '--ignore-fail-on-non-empty') {
-          if (flag === '--ignore-fail-on-non-empty') force = true
+          if (flag === '--ignore-fail-on-non-empty') ignoreNonEmpty = true
         } else return refuse(`unsupported option ${flag}`)
         continue
       }
@@ -116,7 +144,18 @@ function parseUnix(verb, rest) {
     const problem = takePath(paths, value, { posix: true, activeGlob: token.activeGlob === true })
     if (problem) return refuse(problem)
   }
-  return { action: 'trash', ops: [{ paths, recursive: verb === 'unlink' ? false : recursive, force, dirOnly, ...(allowEmptyDir ? { allowEmptyDir } : {}) }] }
+  if (unlinkOnly && paths.length > 1) return refuse('unlink accepts only one path')
+  return {
+    action: 'trash',
+    ops: [{
+      paths,
+      recursive: unlinkOnly ? false : recursive,
+      force,
+      dirOnly,
+      ...(ignoreNonEmpty ? { ignoreNonEmpty } : {}),
+      ...(allowEmptyDir ? { allowEmptyDir } : {}),
+    }],
+  }
 }
 
 function parseCmd(verb, rest) {
@@ -467,6 +506,7 @@ function scanCommand(command, tool = 'bash') {
     if (tokenAssignment) built.assignment = true
     if (tokenWhitespaceEscape && !tokenOpaque && !tokenOpen && !tokenCommands.length && !/[$`]/.test(token)) built.literalWhitespace = true
     if (tokenEscaped) built.escaped = true
+    if (tokenSingleQuoted) built.singleQuoted = true
     if (tokenQuoteAt !== undefined) built.quoteAt = tokenQuoteAt
     if (tokenProcess) built.process = true
     if (!windows && token.startsWith('~')) built.homePrefix = tokenBraceText.startsWith('~/') || (token === '~' && tokenBraceText === '~')
@@ -740,7 +780,14 @@ function scanCommand(command, tool = 'bash') {
       continue
     }
     if (char === ';' || char === '(' || char === ')') { pushSegment(char); continue }
-    if ((char === '{' || char === '}') && token === '' && !tokenQuoted && wordEdge(command[i + 1])) { pushSegment(char); continue }
+    // PowerShell script blocks do not require whitespace around `{` or `}`
+    // (e.g. `& {Remove-Item foo.txt}`, `ForEach-Object {Remove-Item $_.FullName}`),
+    // so split unquoted braces unconditionally except `${...}` braced variables.
+    if ((char === '{' || char === '}')
+      && (powershell ? !(char === '{' && token.endsWith('$')) : (token === '' && !tokenQuoted && wordEdge(command[i + 1])))) {
+      pushSegment(char)
+      continue
+    }
     // a[sub]= and a[sub]+= evaluate sub as arithmetic. echo foo[bar does not.
     if (!windows && char === '[' && !tokenQuoted && tokenCommands.length === 0 && !tokenOpen && !tokenOpaque
       && /^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) {
@@ -964,7 +1011,7 @@ const BASH_SHOPT = new Set(['extglob', 'globstar', 'nullglob', 'failglob', 'dotg
 function nestedScriptSource(name, rest, outerTool) {
   if (name === 'cmd') {
     const at = rest.findIndex(token => /^\/[ck]/i.test(token.text))
-    if (at === -1) return {}
+    if (at === -1) return { stdin: true }
     if (rest.slice(at).some(token => token.substitution || token.opaque || token.open)) {
       return { problem: 'cmd arguments must be literal' }
     }
@@ -1954,7 +2001,7 @@ function classifySegment(segment, tool, depth) {
   if (tool === 'cmd' && /^(?:del|erase|rd|rmdir)\//i.test(peeled.token?.text ?? '')) return refuse('attached cmd delete switches are ambiguous')
   if (peeled.problem) return refuse(peeled.problem)
   if ((tool === 'pwsh' || tool === 'powershell')
-    && tokens.some(token => PS_NET_DELETE.test(token.text))) {
+    && hasPowerShellNetDelete(tokens)) {
     return refuse('a .NET file or directory deletion was not run')
   }
   if (peeled.wrap === 'split') {
@@ -2036,7 +2083,7 @@ function classifySegment(segment, tool, depth) {
     const scriptArgs = rest.map(token => token.text).join('\n')
     const blob = [name, scriptArgs, code].join('\n')
     if (DELETE_SNIPPET.test(blob)) return refuse('an interpreter command that deletes files was not run')
-    if (stdin && /\b(?:exec|eval)\s*\(/.test(scriptArgs)) {
+    if (stdin && interpreterExecutesStdin(name, scriptArgs)) {
       return refuse('an interpreter command that may execute input from standard input could not be checked, so it was not run')
     }
     return passthroughOrSubstitution(segment, tool, depth)
@@ -2435,9 +2482,25 @@ async function rootsFor(rt, exec) {
   return { roots, primary }
 }
 
+const LINUX_GENERIC_O_PATH_ARCHES = new Set(['x64', 'arm64', 'ia32', 'arm', 'riscv64', 'ppc64', 's390x'])
 const DIR_NO_FOLLOW = fsConstants.O_NOFOLLOW ?? 0
 const DIR_ONLY = fsConstants.O_DIRECTORY ?? 0
-const PIN_DIR_FLAGS = fsConstants.O_RDONLY | DIR_ONLY | DIR_NO_FOLLOW
+const PIN_DIR_READ_FLAGS = fsConstants.O_RDONLY | DIR_ONLY | DIR_NO_FOLLOW
+const PIN_DIR_ACCESS = fsConstants.O_PATH
+  ?? fsConstants.O_SEARCH
+  ?? (process.platform === 'linux' && LINUX_GENERIC_O_PATH_ARCHES.has(process.arch) ? 0o10000000 : undefined)
+const PIN_DIR_FLAGS = (PIN_DIR_ACCESS ?? fsConstants.O_RDONLY) | DIR_ONLY | DIR_NO_FOLLOW
+
+async function openPinnedDir(path) {
+  try {
+    return await open(path, PIN_DIR_FLAGS)
+  } catch (error) {
+    if (PIN_DIR_FLAGS !== PIN_DIR_READ_FLAGS && (error?.code === 'EINVAL' || error?.code === 'ENOTSUP')) {
+      return open(path, PIN_DIR_READ_FLAGS)
+    }
+    throw error
+  }
+}
 
 function matchingRoot(entry, roots) {
   const path = resolve(entry)
@@ -2560,10 +2623,10 @@ async function moveIntoTrash(source, dest, dir, { isDir = false } = {}) {
         throw removeError
       }
       const detail = removeError instanceof Error ? removeError.message : String(removeError)
-      throw Object.assign(new Error(`${detail}; preserved recycle bin copy at ${dest}`), {
-        ...(removeError?.code !== undefined ? { code: removeError.code } : {}),
-        cause: removeError,
-      })
+      // Do not expose removeError.code (e.g. ENOENT) at top level, or `rm -f`
+      // in commitTargets would treat it as a missing source and hide the
+      // preserved recycle bin copy path.
+      throw new Error(`${detail}; preserved recycle bin copy at ${dest}`, { cause: removeError })
     }
   }
 }
@@ -2589,7 +2652,7 @@ async function placeLinux(target, context, { rootPath, dirSegments, leafName, re
   try {
     let rootHandle
     try {
-      rootHandle = await open(rootPath, PIN_DIR_FLAGS)
+      rootHandle = await openPinnedDir(rootPath)
     } catch (error) {
       if (error?.code === 'ENOENT') throw error
       throw raceError(from)
@@ -2609,7 +2672,7 @@ async function placeLinux(target, context, { rootPath, dirSegments, leafName, re
       const segment = dirSegments[index]
       let handle
       try {
-        handle = await open(`/proc/self/fd/${parentHandle.fd}/${segment}`, PIN_DIR_FLAGS)
+        handle = await openPinnedDir(`/proc/self/fd/${parentHandle.fd}/${segment}`)
       } catch (error) {
         if (error?.code === 'ENOENT') throw error
         throw raceError(from)
@@ -2642,25 +2705,34 @@ async function placeLinux(target, context, { rootPath, dirSegments, leafName, re
     // Re-check every pinned ancestor after the move: an unlinked/renamed parent
     // or a swapped on-disk path means the payload must stay in trash, never
     // written back through the swapped directory or silently reported moved.
-    let drifted = false
+    let parentDrifted = false
     for (let i = 0; i < pinned.length; i += 1) {
       const itemPath = i === 0 ? rootPath : join(rootPath, ...dirSegments.slice(0, i))
       const nowInfo = await lstat(itemPath).catch(() => undefined)
-      if (!nowInfo?.isDirectory?.() || nowInfo.isSymbolicLink?.() === true) { drifted = true; break }
+      if (!nowInfo?.isDirectory?.() || nowInfo.isSymbolicLink?.() === true) { parentDrifted = true; break }
       const handleStat = await pinned[i].stat().catch(() => undefined)
-      if (!handleStat || (chainStats[i].ino !== 0 && !sameInode(handleStat, chainStats[i]))) { drifted = true; break }
+      if (!handleStat || (chainStats[i].ino !== 0 && !sameInode(handleStat, chainStats[i]))) { parentDrifted = true; break }
       const fdPath = await readlink(`/proc/self/fd/${pinned[i].fd}`).catch(() => undefined)
-      if (fdPath === undefined || fdPath.endsWith(' (deleted)') || fdPath !== chainKernelPaths[i]) { drifted = true; break }
+      if (fdPath === undefined || fdPath.endsWith(' (deleted)') || fdPath !== chainKernelPaths[i]) { parentDrifted = true; break }
       const disk = await realpath(itemPath).catch(() => undefined)
-      if (disk === undefined || !await sameRealEntry(itemPath, disk, { platform })) { drifted = true; break }
+      if (disk === undefined || !await sameRealEntry(itemPath, disk, { platform })) { parentDrifted = true; break }
       if (i === 0 ? disk !== canonicalRoot && !(await sameRealEntry(disk, canonicalRoot, { platform }))
-        : disk === canonicalRoot || !within(disk, canonicalRoot)) { drifted = true; break }
+        : disk === canonicalRoot || !within(disk, canonicalRoot)) { parentDrifted = true; break }
     }
-    if (!drifted && mode === 'rename' && leafInfo.ino !== 0) {
+    let leafChanged = false
+    if (!parentDrifted && mode === 'rename' && leafInfo.ino !== 0) {
       const destStat = await lstat(dest).catch(() => undefined)
-      if (!destStat || !sameInode(destStat, leafInfo)) drifted = true
+      if (!destStat || !sameInode(destStat, leafInfo)) leafChanged = true
     }
-    if (drifted) {
+    if (parentDrifted) {
+      throw raceError(from, `a parent directory or target changed during the move; preserved payload at ${dest}`)
+    }
+    if (leafChanged) {
+      // Parent chain stayed intact while the leaf itself was atomically replaced
+      // (e.g. an editor save); restore through the verified parent with no-clobber
+      // semantics, or keep the recovery copy in trash if safe restoration fails.
+      const restored = await restoreFile({ entry: join(rootPath, ...dirSegments, leafName), to: dest, root: rootPath }, context)
+      if (restored) throw raceError(from, 'the target changed during the move and was restored')
       throw raceError(from, `a parent directory or target changed during the move; preserved payload at ${dest}`)
     }
     return dest
@@ -2683,7 +2755,7 @@ async function placePinnedChain(target, context, { rootPath, entryPath, dirSegme
       if (posixPin) {
         let handle
         try {
-          handle = await open(at, PIN_DIR_FLAGS)
+          handle = await openPinnedDir(at)
         } catch (error) {
           if (error?.code === 'ENOENT') throw error
           throw raceError(from)
@@ -2712,29 +2784,38 @@ async function placePinnedChain(target, context, { rootPath, entryPath, dirSegme
     const isDir = beforeLeaf?.isDirectory?.() === true && beforeLeaf?.isSymbolicLink?.() !== true
     const { dir, dest } = await createTrashDir({ ...context, from, leafName })
     const mode = await moveIntoTrash(entryPath, dest, dir, { isDir })
-    let drifted = false
+    let parentDrifted = false
     for (let i = 0; i < chain.length; i += 1) {
       const item = chain[i]
       const nowInfo = await lstat(item.path).catch(() => undefined)
       if (!nowInfo?.isDirectory?.() || nowInfo.isSymbolicLink?.() === true || await isWindowsReparsePoint(item.path, nowInfo, platform)) {
-        drifted = true
+        parentDrifted = true
         break
       }
-      if (item.stat.ino !== 0 && !sameInode(nowInfo, item.stat)) { drifted = true; break }
+      if (item.stat.ino !== 0 && !sameInode(nowInfo, item.stat)) { parentDrifted = true; break }
       if (posixPin) {
         const handleStat = await pinned[i].stat().catch(() => undefined)
-        if (!handleStat || (item.stat.ino !== 0 && !sameInode(handleStat, item.stat))) { drifted = true; break }
+        if (!handleStat || (item.stat.ino !== 0 && !sameInode(handleStat, item.stat))) { parentDrifted = true; break }
       }
       const disk = await realpath(item.path).catch(() => undefined)
-      if (disk === undefined || !await sameRealEntry(item.path, disk, { platform })) { drifted = true; break }
+      if (disk === undefined || !await sameRealEntry(item.path, disk, { platform })) { parentDrifted = true; break }
     }
-    if (!drifted && mode === 'rename' && beforeLeaf.ino !== 0) {
+    let leafChanged = false
+    if (!parentDrifted && mode === 'rename' && beforeLeaf.ino !== 0) {
       const destStat = await lstat(dest).catch(() => undefined)
-      if (!destStat || !sameInode(destStat, beforeLeaf)) drifted = true
+      if (!destStat || !sameInode(destStat, beforeLeaf)) leafChanged = true
     }
-    if (drifted) {
+    if (parentDrifted) {
       // Never rename back through an unverified/swapped parent or delete the
       // only copy in trash; preserve the payload and surface its location.
+      throw raceError(from, `a parent directory or target changed during the move; preserved payload at ${dest}`)
+    }
+    if (leafChanged) {
+      // Parent chain stayed intact while the leaf itself was atomically replaced
+      // (e.g. an editor save); restore through the verified parent with no-clobber
+      // semantics, or keep the recovery copy in trash if safe restoration fails.
+      const restored = await restoreFile({ entry: entryPath, to: dest, root: rootPath }, context)
+      if (restored) throw raceError(from, 'the target changed during the move and was restored')
       throw raceError(from, `a parent directory or target changed during the move; preserved payload at ${dest}`)
     }
     return dest
@@ -2822,7 +2903,7 @@ async function validatePath(token, op, { cwd, roots, trashRoot, rt }) {
     if ((op.dirOnly || op.allowEmptyDir) && !op.recursive) {
       const names = await readdir(entry)
       if (names.length > 0) {
-        if (op.dirOnly && op.force) return { skipped: true, from: absPath, force: true }
+        if (op.dirOnly && op.ignoreNonEmpty) return { skipped: true, from: absPath, force: op.force === true }
         throw new Error(`cannot remove ${token}: Directory not empty`)
       }
     }
@@ -2906,8 +2987,12 @@ async function restoreFile(item, context) {
     ? await realpath(context.trashRoot).catch(() => resolve(context.trashRoot))
     : undefined
   const from = resolve(item.entry)
-  const to = resolve(item.to)
-  if (realTrash === undefined || !within(to, realTrash)) return false
+  const rawTo = resolve(item.to)
+  // Resolve only the payload's containing directory (never following a symlink
+  // payload itself) so rollback works when the configured Bot home is symlinked.
+  const toParentReal = await realpath(dirname(rawTo)).catch(() => undefined)
+  const to = toParentReal === undefined ? undefined : join(toParentReal, basename(rawTo))
+  if (realTrash === undefined || to === undefined || !within(to, realTrash)) return false
   const rootPath = resolve(item.root)
   const parentPath = dirname(from)
   const relParent = relative(rootPath, parentPath)
@@ -2925,7 +3010,7 @@ async function restoreFile(item, context) {
       if (posixPin) {
         let handle
         try {
-          handle = await open(at, PIN_DIR_FLAGS)
+          handle = await openPinnedDir(at)
         } catch {
           return false
         }
@@ -2973,7 +3058,6 @@ async function restoreFile(item, context) {
       } catch {
         return false
       }
-      return true
     }
     const trashDir = dirname(dirname(to))
     if (resolve(dirname(trashDir)) === resolve(realTrash)) {
@@ -3035,7 +3119,7 @@ function outsidePrimary(targets, primaryRoot) {
   })
 }
 
-async function askApproval(rt, exec, targets, primaryRoot) {
+async function askApproval(rt, exec, targets, primaryRoot, cwd) {
   const approval = rt.ctx?.get?.('approval')
   const agent = exec.agent
   const list = outsidePrimary(targets, primaryRoot).map(target => target.from)
@@ -3051,7 +3135,12 @@ async function askApproval(rt, exec, targets, primaryRoot) {
     displayReason: { en: reason, zh: `把工作文件夹外的 ${list.length === 1 ? list[0] : `${list.length} 个路径`} 删除并移入回收站吗？` },
     ...(exec.signal ? { signal: exec.signal } : {}),
   }
-  const evidence = { kind: 'recycle-bin-delete', paths: list, arguments: exec.arguments }
+  const evidence = {
+    kind: 'recycle-bin-delete',
+    ...(typeof cwd === 'string' && cwd !== '' ? { cwd } : {}),
+    paths: list,
+    arguments: exec.arguments,
+  }
   // Full access otherwise pins this on a local approval card. The same option
   // is what a shell delete outside the workspace uses when the recycle bin is off.
   const outcome = await (rt.requestActionApproval ?? (item => approval.request(item)))(request, evidence, { allowFullAccess: true })
@@ -3074,7 +3163,7 @@ async function commitDelete(rt, exec, ops, trashRoot, platform = process.platfor
   let targets = await validateOps(ops, context)
   const approved = new Set(outsidePrimary(targets, context.primary).map(target => target.entry))
   if (approved.size > 0) {
-    await askApproval(rt, exec, targets, context.primary)
+    await askApproval(rt, exec, targets, context.primary, context.cwd)
     if (!writableNow(rt, exec)) throw new Error('The session is no longer writable, so nothing was moved.')
     context = await getContext()
     const latest = await validateOps(ops, context)

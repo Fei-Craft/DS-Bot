@@ -1688,7 +1688,7 @@ test('group list_secrets issues opaque refs usable in vault_shell while keeping 
   }
 
   const execute = bench.listeners['tools/execute']
-    .filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack' && listener.name !== 'bridgeBotPluginManager')
+    .filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack' && listener.name !== 'bridgeBotPluginManager' && listener.name !== 'recycleBinExecute')
     .at(-1)
   const listTool = rt.teamTools.find(d => d.name === 'list_secrets')
   const vaultShellTool = rt.teamTools.find(d => d.name === 'vault_shell')
@@ -1849,7 +1849,7 @@ test('group opaque refs support file mode, groupPrivate request_secret, and shor
     },
   }
   const execute = bench.listeners['tools/execute']
-    .filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack' && listener.name !== 'bridgeBotPluginManager')
+    .filter(listener => listener.name !== 'listOwnSchedules' && listener.name !== 'computerTrack' && listener.name !== 'bridgeBotPluginManager' && listener.name !== 'recycleBinExecute')
     .at(-1)
   const listTool = rt.teamTools.find(d => d.name === 'list_secrets')
   const reqTool = rt.teamTools.find(d => d.name === 'request_secret')

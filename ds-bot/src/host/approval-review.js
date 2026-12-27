@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { isAbsolute, relative, sep } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { BlockAssembler, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { stableCacheKey } from './cache-key.js'
 import { splitRef, textOf } from './text.js'
@@ -1131,6 +1132,22 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
       if (!execution || typeof execution.cwd !== 'string' || !isAbsolute(execution.cwd) || !validateEvidence) {
         throw reviewError('target-unknown', 'The native action execution scope is unavailable; review it manually')
       }
+      if (evidence.kind === 'recycle-bin-delete') {
+        if (typeof evidence.cwd !== 'string' || !isAbsolute(evidence.cwd)
+          || !Array.isArray(evidence.paths) || evidence.paths.length === 0) {
+          throw reviewError('target-unknown', 'The recycle bin delete targets are unavailable; review it manually')
+        }
+        const [nativeCwdReal, recycleCwdReal] = await Promise.all([
+          realpath(execution.cwd).catch(() => resolve(execution.cwd)),
+          realpath(evidence.cwd).catch(() => resolve(evidence.cwd)),
+        ])
+        const sameCwd = process.platform === 'win32'
+          ? nativeCwdReal.toLowerCase() === recycleCwdReal.toLowerCase()
+          : nativeCwdReal === recycleCwdReal
+        if (!sameCwd) {
+          throw reviewError('target-unknown', 'The recycle bin delete directory does not match the native execution directory; review it manually')
+        }
+      }
     } else if (isFileTool(execution?.tool ?? request.toolName)) {
       // A native file tool needs every target bound to a real path; without them the
       // target is unknown and guessing is not an option.
@@ -1179,6 +1196,7 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
         command: execution.arguments?.command,
         ...(typeof execution.arguments?.sandbox_permissions === 'string' ? { escalation: execution.arguments.sandbox_permissions } : {}),
         cwd: execution.cwd,
+        ...(evidence.kind === 'recycle-bin-delete' && Array.isArray(evidence.paths) ? { targets: evidence.paths } : {}),
         analysis: {
           composite: shellAnalysis.composite,
           opaque: shellAnalysis.opaque,

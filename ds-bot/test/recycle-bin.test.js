@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -2524,4 +2524,190 @@ test('interpreter -c payloads that exec/eval stdin and dangling symlink .. paren
   const result = await env.run(execOf('bash', env.workspace, { command: 'rm link/notes.txt' }), async () => assert.fail('delegated'))
   assert.equal(result.isError, true)
   assert.equal(readFileSync(kept, 'utf8'), 'keep')
+})
+
+test('PowerShell compact script blocks, piped/redirected cmd, .NET Delete edge cases, and piped JS regex .exec()', async t => {
+  // Compact PowerShell script blocks without space after `{` must never passthrough.
+  for (const command of [
+    '& {Remove-Item foo.txt}',
+    'if (Test-Path foo.txt) {Remove-Item foo.txt}',
+    'try {Remove-Item foo.txt} catch {}',
+    'Get-ChildItem *.txt | ForEach-Object {Remove-Item $_.FullName}',
+  ]) {
+    assert.notEqual(classifyCommand(command, { tool: 'pwsh' }).action, 'passthrough', command)
+  }
+
+  // Piped or redirected cmd without /c or /k must fail closed; bare cmd still passes through.
+  for (const [command, tool] of [
+    ['"del foo.txt" | cmd', 'pwsh'],
+    ['echo del foo.txt | cmd /q', 'bash'],
+    ['cmd < delete.cmd', 'bash'],
+    ['cmd < delete.cmd', 'pwsh'],
+  ]) {
+    assert.equal(classifyCommand(command, { tool }).action, 'refuse', command)
+  }
+  assert.equal(classifyCommand('cmd', { tool: 'pwsh' }).action, 'passthrough')
+
+  // Ordinary filenames and literal search terms containing File.Delete must not be blocked,
+  // while actual .NET static and instance Delete() calls are refused.
+  assert.equal(classifyCommand("Select-String -Path app.cs -SimpleMatch 'File.Delete'", { tool: 'pwsh' }).action, 'passthrough')
+  assert.equal(classifyCommand('Get-Content File.Delete.md', { tool: 'pwsh' }).action, 'passthrough')
+  assert.equal(classifyCommand('Remove-Item File.Delete.md', { tool: 'pwsh' }).action, 'trash')
+  assert.equal(classifyCommand('(Get-Item a.txt).Delete()', { tool: 'pwsh' }).action, 'refuse')
+  assert.equal(classifyCommand('$item.Delete()', { tool: 'pwsh' }).action, 'refuse')
+
+  // Piped Node regex .exec() passes through while child_process/eval stay refused.
+  assert.equal(
+    classifyCommand(`printf 'hello 42' | node -e 'console.log(/\\d+/.exec(require("fs").readFileSync(0, "utf8"))[0])'`).action,
+    'passthrough',
+  )
+  assert.equal(
+    classifyCommand(`printf 'hello 42' | node -e 'console.log(new RegExp("\\\\d+").exec(require("fs").readFileSync(0, "utf8"))[0])'`).action,
+    'passthrough',
+  )
+  assert.equal(
+    classifyCommand(`printf 'rm a' | node -e 'require("child_process").exec(require("fs").readFileSync(0, "utf8"))'`).action,
+    'refuse',
+  )
+  assert.equal(
+    classifyCommand(`printf '1+1' | node -e 'eval(require("fs").readFileSync(0, "utf8"))'`).action,
+    'refuse',
+  )
+
+  // rmdir --ignore-fail-on-non-empty preserves ENOENT failure; unlink rejects flags and multiple paths.
+  const env = harness()
+  t.after(env.stop)
+  const missingDir = await env.run(execOf('bash', env.workspace, { command: 'rmdir --ignore-fail-on-non-empty nonexistent_dir' }), async () => assert.fail('delegated'))
+  assert.equal(missingDir.isError, true)
+  assert.match(missingDir.error.message, /No such file or directory/)
+
+  const nonEmpty = join(env.workspace, 'nonempty')
+  mkdirSync(nonEmpty)
+  writeFileSync(join(nonEmpty, 'keep.txt'), 'stay')
+  const ignoredNonEmpty = await env.run(execOf('bash', env.workspace, { command: 'rmdir --ignore-fail-on-non-empty nonempty' }), async () => assert.fail('delegated'))
+  assert.equal(ignoredNonEmpty.isError, false)
+  assert.equal(existsSync(join(nonEmpty, 'keep.txt')), true)
+
+  for (const badUnlink of ['unlink -f a.txt', 'unlink -r dir', 'unlink --ignore-fail-on-non-empty a.txt', 'unlink a.txt b.txt']) {
+    assert.equal(classifyCommand(badUnlink).action, 'refuse', badUnlink)
+  }
+})
+
+test('EXDEV apply_patch rollback cleans up trash dir and succeeds under a symlinked Bot home', async t => {
+  const realBase = mkdtempSync(join(tmpdir(), 'ds-bot-rb-symhome-'))
+  const realHome = join(realBase, 'real-home')
+  const linkHome = join(realBase, 'link-home')
+  mkdirSync(realHome)
+  symlinkSync(realHome, linkHome, 'junction')
+  const env = harness({ home: linkHome })
+  t.after(() => {
+    env.stop()
+    rmSync(realBase, { recursive: true, force: true })
+  })
+  writeFileSync(join(env.workspace, 'a.txt'), 'alpha')
+  // Duplicate Delete File causes the second move to fail with ENOENT and roll back the first move.
+  const input = '*** Begin Patch\n*** Delete File: a.txt\n*** Delete File: a.txt\n*** End Patch'
+
+  // 1) Normal rename rollback under symlinked home restores a.txt and leaves trash empty.
+  const res1 = await env.run(execOf('apply_patch', env.workspace, { input }), async () => assert.fail('delegated'))
+  assert.equal(res1.isError, true)
+  assert.equal(readFileSync(join(env.workspace, 'a.txt'), 'utf8'), 'alpha')
+  assert.deepEqual(trashPayloads(realHome), [])
+  assert.deepEqual(existsSync(join(realHome, 'trash')) ? readdirSync(join(realHome, 'trash')) : [], [])
+
+  // 2) Cross-device (EXDEV) rollback restores a.txt and removes the trash entry directory.
+  const renameMock = t.mock.method(fs, 'rename', async () => {
+    throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' })
+  })
+  syncBuiltinESMExports()
+  try {
+    const res2 = await env.run(execOf('apply_patch', env.workspace, { input }), async () => assert.fail('delegated'))
+    assert.equal(res2.isError, true)
+    assert.equal(readFileSync(join(env.workspace, 'a.txt'), 'utf8'), 'alpha')
+    assert.deepEqual(trashPayloads(realHome), [])
+    assert.deepEqual(readdirSync(join(realHome, 'trash')), [], 'EXDEV rollback must clean up trashDir')
+  } finally {
+    renameMock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('EXDEV post-copy ENOENT under rm -f still surfaces the preserved recycle bin copy', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const file = join(env.workspace, 'vanishing.txt')
+  writeFileSync(file, 'important')
+  const realRm = fs.rm
+  const renameMock = t.mock.method(fs, 'rename', async () => {
+    throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' })
+  })
+  const rmMock = t.mock.method(fs, 'rm', async (path, opts) => {
+    if (String(path).endsWith('vanishing.txt')) {
+      await realRm(path, { force: true })
+      throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
+    }
+    return realRm(path, opts)
+  })
+  syncBuiltinESMExports()
+  try {
+    const res = await env.run(execOf('bash', env.workspace, { command: 'rm -f vanishing.txt' }), async () => assert.fail('delegated'))
+    assert.equal(res.isError, true)
+    assert.match(res.error.message, /preserved recycle bin copy at/)
+    const payloads = trashPayloads(env.home)
+    assert.equal(payloads.length, 1)
+    assert.ok(res.error.message.includes(payloads[0].path))
+  } finally {
+    rmMock.mock.restore()
+    renameMock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('leaf-only atomic replacement during move restores the replacement file instead of stranding it in trash', async t => {
+  const env = harness()
+  t.after(env.stop)
+  const file = join(env.workspace, 'notes.txt')
+  writeFileSync(file, 'old version')
+  const realRename = fs.rename
+  let replaced = false
+  const renameMock = t.mock.method(fs, 'rename', async (src, dest) => {
+    if (!replaced && String(src).endsWith('notes.txt')) {
+      replaced = true
+      // Simulate an editor atomically replacing notes.txt with a new inode right before rename.
+      const tmp = join(env.workspace, 'notes.txt.tmp')
+      writeFileSync(tmp, 'new editor save')
+      await realRename(tmp, file)
+    }
+    return realRename(src, dest)
+  })
+  syncBuiltinESMExports()
+  try {
+    const res = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt' }), async () => assert.fail('delegated'))
+    assert.equal(res.isError, true)
+    assert.match(res.error.message, /changed during the move and was restored/)
+    assert.equal(readFileSync(file, 'utf8'), 'new editor save')
+    assert.deepEqual(trashPayloads(env.home), [])
+  } finally {
+    renameMock.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('named file delete works in a write+execute-only (0300) directory on Linux', async t => {
+  if (process.platform !== 'linux' || process.getuid?.() === 0) return
+  const env = harness()
+  t.after(env.stop)
+  const drop = join(env.workspace, 'drop')
+  const target = join(drop, 'report.txt')
+  mkdirSync(drop)
+  writeFileSync(target, 'drop-content')
+  chmodSync(drop, 0o300)
+  t.after(() => { try { chmodSync(drop, 0o700) } catch {} })
+  const res = await env.run(execOf('bash', env.workspace, { command: 'rm drop/report.txt' }), async () => assert.fail('delegated'))
+  assert.equal(res.isError, false, res.error?.message)
+  chmodSync(drop, 0o700)
+  assert.equal(existsSync(target), false)
+  const payloads = trashPayloads(env.home)
+  assert.equal(payloads.length, 1)
+  assert.equal(readFileSync(payloads[0].path, 'utf8'), 'drop-content')
 })

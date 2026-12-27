@@ -1100,7 +1100,7 @@ test('group vault_shell resolves uncached external secrets referenced via opaque
   await rt.load()
   await rt.loadSecrets()
 
-  const execute = listeners['tools/execute'].filter(l => l.name !== 'listOwnSchedules' && l.name !== 'computerTrack' && l.name !== 'bridgeBotPluginManager').at(-1)
+  const execute = listeners['tools/execute'].filter(l => l.name !== 'listOwnSchedules' && l.name !== 'computerTrack' && l.name !== 'bridgeBotPluginManager' && l.name !== 'recycleBinExecute').at(-1)
   const listTool = rt.teamTools.find(d => d.name === 'list_secrets')
   const vaultShellTool = rt.teamTools.find(d => d.name === 'vault_shell')
   const runViaPipeline = async (toolDef, args) => {
