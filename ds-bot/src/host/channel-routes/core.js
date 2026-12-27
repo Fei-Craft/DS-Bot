@@ -1,5 +1,4 @@
 // Core channel routes: team state polling, model catalog/presets/thinking, preferences, and ChatGPT OAuth.
-import { sanitizeSessionQueues } from '../../shared/queue.js'
 
 export function stateRoutes(rt, ch) {
   const { state } = rt
@@ -11,30 +10,28 @@ export function stateRoutes(rt, ch) {
         if (readOnly === undefined) await rt.bootstrap()
         await rt.prepareStateCatalog()
         await rt.loadSecrets()
-        const answer = ch.liveAnswer()
-        const { api: _, telemetryPrompt: _tp, releaseNotes: _rn, userQuestions: _uq, sideAppOpens: _sao, corruptSessions: _cs, ...remoteLive } = answer.value
-        const liveValue = remote
-          ? {
-            ...remoteLive,
-            ...(Object.hasOwn(remoteLive, 'sessionQueues')
-              ? { sessionQueues: sanitizeSessionQueues(remoteLive.sessionQueues) }
-              : {}),
-            ...(Array.isArray(remoteLive.work?.approvals)
-              ? {
-                work: {
-                  ...remoteLive.work,
-                  approvals: remoteLive.work.approvals.map(({ alwaysAllow: _aa, ...entry }) => entry),
-                },
-              }
-              : {}),
+        const clientVersions = body.liveVersions !== null && typeof body.liveVersions === 'object' && !Array.isArray(body.liveVersions)
+          ? body.liveVersions
+          : null
+        const currentModelsKey = ch.modelsKey()
+        const sameModels = body.models === undefined || body.models === currentModelsKey
+        const answer = ch.liveAnswer({ remote, clientVersions })
+        if (body.since === state.revision && sameModels) {
+          if (clientVersions !== null) {
+            if (answer.changedCount === 0) return { revision: state.revision, unchanged: true, liveKey: answer.key }
+            return { revision: state.revision, unchanged: true, liveKey: answer.key, liveDelta: true, liveVersions: answer.changedVersions, ...answer.delta }
           }
-          : answer.value
-        if (body.since === state.revision && (body.models === undefined || body.models === ch.modelsKey())) {
           if (body.live === answer.key) return { revision: state.revision, unchanged: true, liveKey: answer.key }
-          return { revision: state.revision, unchanged: true, liveKey: answer.key, ...liveValue }
+          return { revision: state.revision, unchanged: true, liveKey: answer.key, ...answer.buildAll() }
         }
+        const omitModels = clientVersions !== null && body.since !== undefined && body.since >= 0 && typeof body.models === 'string' && body.models === currentModelsKey
         // A phone asks for photos by reference and fetches each once (`avatar`).
-        const out = { ...ch.view(), liveKey: answer.key, ...liveValue }
+        const livePayload = clientVersions !== null
+          ? { liveDelta: true, liveVersions: answer.changedVersions, ...answer.delta }
+          : answer.buildAll({ fresh: body.since === undefined })
+        const out = omitModels
+          ? { ...ch.view({ omitModels: true }), liveKey: answer.key, ...livePayload }
+          : { ...ch.view(), liveKey: answer.key, ...livePayload }
         return body.avatars === 'ref' ? rt.slimAvatars(out) : out
       },
     },
