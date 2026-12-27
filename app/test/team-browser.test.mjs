@@ -1551,15 +1551,14 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
 })
 
 test('markdown-image-lazy renders inline span fallbacks and suppresses Retry button inside links', async () => {
-  const { build } = await import('esbuild')
-  const { runInNewContext } = await import('node:vm')
   const lazyPath = fileURLToPath(new URL('../ui/src/lazy-client/markdown-image-lazy.js', import.meta.url))
   const bundled = await build({
     entryPoints: [lazyPath],
     bundle: true,
     format: 'cjs',
     platform: 'browser',
-    external: ['react'],
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    external: ['react', 'react-dom'],
     write: false,
     logLevel: 'silent',
   })
