@@ -1328,11 +1328,13 @@ describe('CI workflow separation and path classification', () => {
       'ci-workflows.test.js',
     ])
     // Tests (or their imported scripts) that only pass app/ path strings as synthetic fixtures or use
-    // app/package.json solely as a fallback createRequire anchor (into-transcript.test.js, host-cycles.mjs).
+    // app/package.json solely as a fallback createRequire anchor (into-transcript.test.js, host-cycles.mjs,
+    // scripts/lib/acorn.mjs).
     const fixtureOnlyAppMentions = new Set([
       'host-cycles.test.js',
       'into-transcript.test.js',
       'release-milestone.test.js',
+      'shared-purity.test.js',
       'start-script.test.js',
       'test-changed.test.js',
     ])
