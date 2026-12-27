@@ -2239,6 +2239,19 @@ describe('CI workflow separation and path classification', () => {
     const head5 = '5555555555555555555555555555555555555555'
     const head6 = '6666666666666666666666666666666666666666'
 
+    const baseShaDefault = '0101010101010101010101010101010101010101'
+    const paginateMock = async (fn, params) => {
+      const all = []
+      const perPage = params?.per_page || 100
+      for (let page = 1; ; page += 1) {
+        const res = await fn({ ...params, page })
+        const chunk = Array.isArray(res?.data) ? res.data : []
+        all.push(...chunk)
+        if (chunk.length < perPage) break
+      }
+      return all
+    }
+
     const createFixture = () => {
       const labelsByPr = new Map([
         [101, new Set(['review/re-review'])],
@@ -2249,12 +2262,12 @@ describe('CI workflow separation and path classification', () => {
         [106, new Set()],
       ])
       const prs = [
-        { number: 101, state: 'open', updated_at: recentIso, head: { sha: head1 }, labels: [{ name: 'review/re-review' }] },
-        { number: 102, state: 'open', updated_at: recentIso, head: { sha: head2 }, labels: [{ name: 'review/re-review' }] },
-        { number: 103, state: 'open', updated_at: recentIso, head: { sha: head3 }, labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }] },
-        { number: 104, state: 'open', updated_at: recentIso, head: { sha: head4 }, labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }] },
-        { number: 105, state: 'open', updated_at: recentIso, head: { sha: head5 }, labels: [] },
-        { number: 106, state: 'open', updated_at: staleIso, head: { sha: head6 }, labels: [] },
+        { number: 101, state: 'open', updated_at: recentIso, head: { sha: head1 }, base: { ref: 'dev', sha: baseShaDefault }, labels: [{ name: 'review/re-review' }] },
+        { number: 102, state: 'open', updated_at: recentIso, head: { sha: head2 }, base: { ref: 'dev', sha: baseShaDefault }, labels: [{ name: 'review/re-review' }] },
+        { number: 103, state: 'open', updated_at: recentIso, head: { sha: head3 }, base: { ref: 'dev', sha: baseShaDefault }, labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }] },
+        { number: 104, state: 'open', updated_at: recentIso, head: { sha: head4 }, base: { ref: 'dev', sha: baseShaDefault }, labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }] },
+        { number: 105, state: 'open', updated_at: recentIso, head: { sha: head5 }, base: { ref: 'dev', sha: baseShaDefault }, labels: [] },
+        { number: 106, state: 'open', updated_at: staleIso, head: { sha: head6 }, base: { ref: 'dev', sha: baseShaDefault }, labels: [] },
       ]
       const reviewsByPr = new Map([
         // PR #101: fork formal review by trusted collaborator matching head1 -> should apply review/approved + reviewed-by/codex
@@ -2334,11 +2347,9 @@ describe('CI workflow separation and path classification', () => {
       ])
 
       const writeCalls = []
+      const timelineCalls = []
       const github = {
-        paginate: async (fn, params) => {
-          const res = await fn(params)
-          return res.data
-        },
+        paginate: paginateMock,
         rest: {
           pulls: {
             list: async ({ page = 1 }) => ({ data: page === 1 ? prs : [] }),
@@ -2346,11 +2357,14 @@ describe('CI workflow separation and path classification', () => {
               const pr = prs.find((p) => p.number === pull_number)
               return { data: pr }
             },
-            listReviews: async ({ pull_number }) => ({ data: reviewsByPr.get(pull_number) || [] }),
+            listReviews: async ({ pull_number, page = 1 }) => ({ data: page === 1 ? (reviewsByPr.get(pull_number) || []) : [] }),
           },
           issues: {
             listComments: async () => ({ data: [] }),
-            listEventsForTimeline: async ({ issue_number }) => ({ data: timelineByPr.get(issue_number) || [] }),
+            listEventsForTimeline: async ({ issue_number, page = 1 }) => {
+              if (page === 1) timelineCalls.push(issue_number)
+              return { data: page === 1 ? (timelineByPr.get(issue_number) || []) : [] }
+            },
             listLabelsOnIssue: async ({ issue_number }) => ({
               data: [...(labelsByPr.get(issue_number) || [])].map((name) => ({ name })),
             }),
@@ -2372,7 +2386,7 @@ describe('CI workflow separation and path classification', () => {
         info: (msg) => logs.info.push(msg),
         warning: (msg) => logs.warning.push(msg),
       }
-      return { github, core, labelsByPr, writeCalls, logs }
+      return { github, core, labelsByPr, writeCalls, timelineCalls, logs }
     }
 
     // 1. Scheduled sweep: reconciles #101, ignores #102/#103/#104/#105, and stops before stale #106.
@@ -2387,6 +2401,11 @@ describe('CI workflow separation and path classification', () => {
     assert.ok(
       sched.writeCalls.every((c) => c.issue_number === 101),
       `expected label writes only on PR #101, got: ${JSON.stringify(sched.writeCalls)}`,
+    )
+    assert.deepEqual(
+      sched.timelineCalls.sort((a, b) => a - b),
+      [101, 102],
+      'listEventsForTimeline must be deferred and skipped for unchanged/unmatched PRs (#103/#104/#105)',
     )
 
     // 2. Manual workflow_dispatch sweep: reconciles both #101 and older open PR #106.
@@ -2487,13 +2506,16 @@ describe('CI workflow separation and path classification', () => {
     )
     assert.deepEqual([...fallbackLabels.get(201)].sort(), ['review/approved', 'reviewed-by/codex'])
 
-    // 5. Concurrent base retarget and concurrent issue_comment label/marker updates landing
-    // between collect and write must NOT be overwritten by stale reconciliation state.
+    // 5. Concurrent base retarget, issue_comment, and synchronize races landing between
+    // collect/refresh and write — or during applyLabelDiff — must NOT leave stale approvals
+    // or duplicate review/* labels.
     const createRaceFixture = (mode) => {
       const headSha = 'cccccccccccccccccccccccccccccccccccccccc'
+      const headMovedSha = 'dddddddddddddddddddddddddddddddddddddddd'
       const labels = new Map([[301, new Set()]])
       const writeCalls = []
       const comments = []
+      let listCommentsCalls = 0
       const listPr = {
         number: 301,
         state: 'open',
@@ -2504,28 +2526,21 @@ describe('CI workflow separation and path classification', () => {
       }
       const livePr = {
         ...listPr,
+        head: { ...listPr.head },
         base: { ...listPr.base },
       }
       const github = {
-        paginate: async (fn, params) => (await fn(params)).data,
+        paginate: paginateMock,
         rest: {
           pulls: {
             list: async ({ page = 1 }) => ({ data: page === 1 ? [listPr] : [] }),
             get: async () => {
-              // Simulate concurrent event landing after initial collection, before pre-write checks.
+              // Simulate concurrent event landing right before pre-write checks.
               if (mode === 'retarget') {
                 livePr.base = { ref: 'dev', sha: baseSha2 }
                 labels.set(301, new Set(['review/re-review']))
               } else if (mode === 'issue_comment_labels') {
                 labels.set(301, new Set(['review/changes-requested', 'reviewed-by/claude-code']))
-              } else if (mode === 'issue_comment_marker' && comments.length === 0) {
-                comments.push({
-                  id: 99,
-                  created_at: new Date(nowMs - 1000).toISOString(),
-                  author_association: 'OWNER',
-                  user: { login: 'owner', type: 'User' },
-                  body: `Review: changes-requested\nReviewer: claude-code @ ${headSha.slice(0, 7)}`,
-                })
               }
               return { data: livePr }
             },
@@ -2542,8 +2557,26 @@ describe('CI workflow separation and path classification', () => {
             }),
           },
           issues: {
-            listComments: async () => ({ data: [...comments] }),
-            listEventsForTimeline: async () => ({ data: [] }),
+            listComments: async () => {
+              listCommentsCalls += 1
+              if (mode === 'issue_comment_marker' && listCommentsCalls === 2 && comments.length === 0) {
+                comments.push({
+                  id: 99,
+                  created_at: new Date(nowMs - 1000).toISOString(),
+                  author_association: 'OWNER',
+                  user: { login: 'owner', type: 'User' },
+                  body: `Review: changes-requested\nReviewer: claude-code @ ${headSha.slice(0, 7)}`,
+                })
+              }
+              return { data: [...comments] }
+            },
+            listEventsForTimeline: async () => {
+              if (mode === 'issue_comment_after_refresh') {
+                // Concurrent issue_comment writes labels right after refreshedCollected finishes.
+                labels.set(301, new Set(['review/changes-requested', 'reviewed-by/claude-code']))
+              }
+              return { data: [] }
+            },
             listLabelsOnIssue: async ({ issue_number }) => ({
               data: [...(labels.get(issue_number) || [])].map((name) => ({ name })),
             }),
@@ -2552,6 +2585,12 @@ describe('CI workflow separation and path classification', () => {
               const set = labels.get(issue_number) || new Set()
               for (const l of added) set.add(l)
               labels.set(issue_number, set)
+              // Simulate a concurrent synchronize push or base retarget during the write window.
+              if (mode === 'synchronize_mid_write' && livePr.head.sha === headSha) {
+                livePr.head = { sha: headMovedSha }
+              } else if (mode === 'retarget_mid_write' && livePr.base.ref === 'main') {
+                livePr.base = { ref: 'dev', sha: baseSha2 }
+              }
             },
             removeLabel: async ({ issue_number, name }) => {
               writeCalls.push({ op: 'remove', issue_number, name })
@@ -2589,6 +2628,43 @@ describe('CI workflow separation and path classification', () => {
     )
     assert.deepEqual([...commentMarkerRace.labels.get(301)], [])
     assert.deepEqual(commentMarkerRace.writeCalls, [], 'concurrent issue_comment marker landing before label write must skip stale reconciliation writes')
+
+    const commentAfterRefreshRace = createRaceFixture('issue_comment_after_refresh')
+    await runTriageScript(
+      commentAfterRefreshRace.github,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual(
+      [...commentAfterRefreshRace.labels.get(301)].sort(),
+      ['review/changes-requested', 'reviewed-by/claude-code'],
+      'concurrent issue_comment after refreshedCollected must not be overwritten or leave duplicate review/* labels',
+    )
+    assert.deepEqual(commentAfterRefreshRace.writeCalls, [])
+
+    const syncMidWriteRace = createRaceFixture('synchronize_mid_write')
+    await runTriageScript(
+      syncMidWriteRace.github,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual(
+      [...syncMidWriteRace.labels.get(301)],
+      ['review/re-review'],
+      'concurrent synchronize push during applyLabelDiff must roll back review/approved to review/re-review',
+    )
+
+    const retargetMidWriteRace = createRaceFixture('retarget_mid_write')
+    await runTriageScript(
+      retargetMidWriteRace.github,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual(
+      [...retargetMidWriteRace.labels.get(301)],
+      ['review/re-review'],
+      'concurrent base retarget during applyLabelDiff must roll back review/approved to review/re-review',
+    )
 
     // 6. Pure base sync after historical Review: re-review + old-SHA Review: approved must NOT
     // revert existing review/approved back to review/re-review when head advances.
@@ -2762,6 +2838,254 @@ describe('CI workflow separation and path classification', () => {
     assert.ok(
       reReviewWrites.every((w) => w.issue_number === 402),
       `expected label writes only on PR #402, got: ${JSON.stringify(reReviewWrites)}`,
+    )
+
+    // 8. DISMISSED formal reviews must be ignored by collectTrustedReviewMarkers and never
+    // resurrected as review/approved during scheduled reconciliation.
+    const dismissedLabels = new Map([[501, new Set(['review/re-review'])]])
+    const dismissedWrites = []
+    const dismissedPr = {
+      number: 501,
+      state: 'open',
+      updated_at: recentIso,
+      head: { sha: headNew },
+      base: { ref: 'dev', sha: baseSha1 },
+      labels: [{ name: 'review/re-review' }],
+    }
+    const dismissedGithub = {
+      paginate: paginateMock,
+      rest: {
+        pulls: {
+          list: async ({ page = 1 }) => ({ data: page === 1 ? [dismissedPr] : [] }),
+          get: async () => ({ data: dismissedPr }),
+          listReviews: async () => ({
+            data: [{
+              id: 51,
+              state: 'DISMISSED',
+              submitted_at: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+              commit_id: headNew,
+              author_association: 'COLLABORATOR',
+              user: { login: 'maintainer', type: 'User' },
+              body: `Review: approved\nReviewer: codex @ ${headNew.slice(0, 7)}`,
+            }],
+          }),
+        },
+        issues: {
+          listComments: async () => ({ data: [] }),
+          listEventsForTimeline: async () => ({ data: [] }),
+          listLabelsOnIssue: async ({ issue_number }) => ({
+            data: [...(dismissedLabels.get(issue_number) || [])].map((name) => ({ name })),
+          }),
+          addLabels: async ({ issue_number, labels: added }) => {
+            dismissedWrites.push({ op: 'add', issue_number, labels: added })
+            const set = dismissedLabels.get(issue_number) || new Set()
+            for (const l of added) set.add(l)
+            dismissedLabels.set(issue_number, set)
+          },
+          removeLabel: async ({ issue_number, name }) => {
+            dismissedWrites.push({ op: 'remove', issue_number, name })
+            dismissedLabels.get(issue_number)?.delete(name)
+          },
+        },
+      },
+    }
+    await runTriageScript(
+      dismissedGithub,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: () => {} },
+    )
+    assert.deepEqual([...dismissedLabels.get(501)], ['review/re-review'])
+    assert.deepEqual(dismissedWrites, [], 'DISMISSED formal approval must never be resurrected')
+
+    // 9. Formal Review: re-review anchored to the live head followed by a late older-commit review
+    // must still apply review/re-review and clear reviewed-by/*; pure-base-sync preserved
+    // reviewed-by/* labels must not be stripped when a second reviewer approves the new head;
+    // multi-page pagination and maxPrs truncation warning must work as expected.
+    const extraLabels = new Map([
+      [601, new Set(['review/approved', 'reviewed-by/codex'])],
+      [602, new Set(['review/approved', 'reviewed-by/codex', 'reviewed-by/claude-code'])],
+      [603, new Set()],
+    ])
+    const extraWrites = []
+    const extraPrs = [
+      {
+        number: 601,
+        state: 'open',
+        updated_at: recentIso,
+        head: { sha: headNew },
+        base: { ref: 'dev', sha: baseSha1 },
+        labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }],
+      },
+      {
+        number: 602,
+        state: 'open',
+        updated_at: recentIso,
+        head: { sha: headNew },
+        base: { ref: 'dev', sha: baseSha2 },
+        labels: [{ name: 'review/approved' }, { name: 'reviewed-by/codex' }, { name: 'reviewed-by/claude-code' }],
+      },
+      {
+        number: 603,
+        state: 'open',
+        updated_at: recentIso,
+        head: { sha: headNew },
+        base: { ref: 'dev', sha: baseSha1 },
+        labels: [],
+      },
+      ...Array.from({ length: 49 }, (_, idx) => ({
+        number: 700 + idx,
+        state: 'open',
+        updated_at: recentIso,
+        head: { sha: headOld },
+        base: { ref: 'dev', sha: baseSha1 },
+        labels: [],
+      })),
+    ]
+    const extraWarnings = []
+    const extraGithub = {
+      paginate: paginateMock,
+      rest: {
+        pulls: {
+          list: async ({ page = 1 }) => ({ data: page === 1 ? extraPrs : [] }),
+          get: async ({ pull_number }) => ({ data: extraPrs.find((p) => p.number === pull_number) }),
+          listReviews: async ({ pull_number, page = 1 }) => {
+            if (pull_number === 601 && page === 1) {
+              return {
+                data: [
+                  {
+                    id: 61,
+                    state: 'APPROVED',
+                    submitted_at: new Date(nowMs - 20 * 60 * 1000).toISOString(),
+                    commit_id: headNew,
+                    author_association: 'COLLABORATOR',
+                    user: { login: 'maintainer', type: 'User' },
+                    body: `Review: approved\nReviewer: codex @ ${headNew.slice(0, 7)}`,
+                  },
+                  {
+                    id: 62,
+                    state: 'COMMENTED',
+                    submitted_at: new Date(nowMs - 10 * 60 * 1000).toISOString(),
+                    commit_id: headNew,
+                    author_association: 'OWNER',
+                    user: { login: 'owner', type: 'User' },
+                    body: 'Review: re-review',
+                  },
+                  {
+                    id: 63,
+                    state: 'CHANGES_REQUESTED',
+                    submitted_at: new Date(nowMs - 2 * 60 * 1000).toISOString(),
+                    commit_id: headOld,
+                    author_association: 'COLLABORATOR',
+                    user: { login: 'other', type: 'User' },
+                    body: `Review: changes-requested\nReviewer: claude-code @ ${headOld.slice(0, 7)}`,
+                  },
+                ],
+              }
+            }
+            if (pull_number === 602 && page === 1) {
+              return {
+                data: [{
+                  id: 64,
+                  state: 'APPROVED',
+                  submitted_at: new Date(nowMs - 20 * 60 * 1000).toISOString(),
+                  commit_id: headOld,
+                  author_association: 'COLLABORATOR',
+                  user: { login: 'maintainer', type: 'User' },
+                  body: `Review: approved\nReviewer: codex @ ${headOld.slice(0, 7)}`,
+                }],
+              }
+            }
+            if (pull_number === 603) {
+              // Multi-page response: page 1 has 100 non-marker entries, page 2 has the valid approval.
+              if (page === 1) {
+                return {
+                  data: Array.from({ length: 100 }, (_, i) => ({
+                    id: 1000 + i,
+                    state: 'COMMENTED',
+                    submitted_at: new Date(nowMs - 60 * 60 * 1000).toISOString(),
+                    commit_id: headOld,
+                    author_association: 'COLLABORATOR',
+                    user: { login: 'maintainer', type: 'User' },
+                    body: 'nit: minor wording',
+                  })),
+                }
+              }
+              if (page === 2) {
+                return {
+                  data: [{
+                    id: 2000,
+                    state: 'APPROVED',
+                    submitted_at: new Date(nowMs - 4 * 60 * 1000).toISOString(),
+                    commit_id: headNew,
+                    author_association: 'COLLABORATOR',
+                    user: { login: 'maintainer', type: 'User' },
+                    body: `Review: approved\nReviewer: codex @ ${headNew.slice(0, 7)}`,
+                  }],
+                }
+              }
+            }
+            return { data: [] }
+          },
+        },
+        issues: {
+          listComments: async ({ issue_number, page = 1 }) => {
+            if (issue_number === 602 && page === 1) {
+              return {
+                data: [{
+                  id: 65,
+                  created_at: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+                  author_association: 'OWNER',
+                  user: { login: 'owner', type: 'User' },
+                  body: `Review: approved\nReviewer: claude-code @ ${headNew.slice(0, 7)}`,
+                }],
+              }
+            }
+            return { data: [] }
+          },
+          listEventsForTimeline: async () => ({ data: [] }),
+          listLabelsOnIssue: async ({ issue_number }) => ({
+            data: [...(extraLabels.get(issue_number) || [])].map((name) => ({ name })),
+          }),
+          addLabels: async ({ issue_number, labels: added }) => {
+            extraWrites.push({ op: 'add', issue_number, labels: added })
+            const set = extraLabels.get(issue_number) || new Set()
+            for (const l of added) set.add(l)
+            extraLabels.set(issue_number, set)
+          },
+          removeLabel: async ({ issue_number, name }) => {
+            extraWrites.push({ op: 'remove', issue_number, name })
+            extraLabels.get(issue_number)?.delete(name)
+          },
+        },
+      },
+    }
+    await runTriageScript(
+      extraGithub,
+      { repo: { owner: 'Fei-Craft', repo: 'DS-Bot' }, eventName: 'schedule', payload: {} },
+      { info: () => {}, warning: (msg) => extraWarnings.push(msg) },
+    )
+    assert.deepEqual(
+      [...extraLabels.get(601)],
+      ['review/re-review'],
+      'formal Review: re-review on live head followed by stale old-commit review must still apply review/re-review',
+    )
+    assert.deepEqual(
+      [...extraLabels.get(602)].sort(),
+      ['review/approved', 'reviewed-by/claude-code', 'reviewed-by/codex'],
+      'pure-base-sync preserved reviewed-by/codex must remain when another reviewer approves the new head',
+    )
+    assert.deepEqual(
+      [...extraLabels.get(603)].sort(),
+      ['review/approved', 'reviewed-by/codex'],
+      'multi-page listReviews pagination must find approvals beyond page 1',
+    )
+    assert.ok(
+      extraWrites.every((w) => w.issue_number === 601 || w.issue_number === 603),
+      `expected label writes only on PR #601 and #603, got: ${JSON.stringify(extraWrites)}`,
+    )
+    assert.ok(
+      extraWarnings.some((w) => /Reconciliation cap \(50 open PRs\) reached on schedule/u.test(w)),
+      `expected truncation warning when >50 open PRs are in the 24h window, got: ${JSON.stringify(extraWarnings)}`,
     )
   })
 })

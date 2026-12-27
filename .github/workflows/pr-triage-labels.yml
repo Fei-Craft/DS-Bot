@@ -274,7 +274,12 @@ jobs:
               }
             }
 
-            async function collectTrustedReviewMarkers(owner, repo, issueNumber, { fetchTimelineIfEmpty = true } = {}) {
+            async function collectTrustedReviewMarkers(
+              owner,
+              repo,
+              issueNumber,
+              { fetchTimeline = true, fetchTimelineIfEmpty = true } = {},
+            ) {
               const [comments, reviews] = await Promise.all([
                 github.paginate(github.rest.issues.listComments, {
                   owner,
@@ -313,7 +318,7 @@ jobs:
               for (const review of reviews) {
                 if (review?.user?.type === 'Bot') continue;
                 if (!TRUSTED_ASSOCIATIONS.has(review?.author_association)) continue;
-                if (review?.state === 'PENDING' || !review?.submitted_at) continue;
+                if (review?.state === 'PENDING' || review?.state === 'DISMISSED' || !review?.submitted_at) continue;
                 const ts = Date.parse(review.submitted_at);
                 if (Number.isNaN(ts)) continue;
                 const parsed = parseReviewComment(review.body);
@@ -348,7 +353,7 @@ jobs:
               });
 
               let latestRetargetTs = -1;
-              if (trustedMarkers.length > 0 || fetchTimelineIfEmpty) {
+              if (fetchTimeline && (trustedMarkers.length > 0 || fetchTimelineIfEmpty)) {
                 const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
                   owner,
                   repo,
@@ -684,6 +689,7 @@ jobs:
               const maxPrs = isSchedule ? 50 : 200;
 
               const openPrs = [];
+              let truncatedByCap = false;
               for (let page = 1; openPrs.length < maxPrs; page += 1) {
                 const { data: batch } = await github.rest.pulls.list({
                   owner,
@@ -697,7 +703,6 @@ jobs:
                 if (!Array.isArray(batch) || batch.length === 0) break;
                 let hitCutoff = false;
                 for (const pr of batch) {
-                  if (openPrs.length >= maxPrs) break;
                   if (isSchedule) {
                     const updatedTs = Date.parse(pr.updated_at || '');
                     if (!Number.isNaN(updatedTs) && updatedTs < cutoffMs) {
@@ -705,9 +710,23 @@ jobs:
                       break;
                     }
                   }
+                  if (openPrs.length >= maxPrs) {
+                    truncatedByCap = true;
+                    break;
+                  }
                   openPrs.push(pr);
                 }
-                if (hitCutoff || batch.length < 100) break;
+                if (hitCutoff || truncatedByCap || batch.length < 100) break;
+                if (openPrs.length >= maxPrs) {
+                  truncatedByCap = true;
+                  break;
+                }
+              }
+
+              if (truncatedByCap) {
+                core.warning(
+                  `Reconciliation cap (${maxPrs} open PRs) reached on ${eventName}; older open PRs in the window were skipped.`,
+                );
               }
 
               core.info(
@@ -722,7 +741,12 @@ jobs:
                 return true;
               }
 
-              function computeReconcileTarget(trustedMarkers, latestRetargetTs, liveHeadSha) {
+              function computeReconcileTarget(
+                trustedMarkers,
+                latestRetargetTs,
+                liveHeadSha,
+                snapshotLabels = new Set(),
+              ) {
                 const postRetargetMarkers = trustedMarkers.filter(
                   (m) => latestRetargetTs < 0 || m.ts > latestRetargetTs,
                 );
@@ -738,6 +762,9 @@ jobs:
                 for (let i = postRetargetMarkers.length - 1; i >= 0; i -= 1) {
                   const m = postRetargetMarkers[i];
                   if (m.status === 'review/re-review') {
+                    if (markerMatchesHeadSha(m, liveHeadSha)) {
+                      return { targetStatus: 'review/re-review', targetReviewedBy: new Set() };
+                    }
                     // Never resurrect a historical re-review superseded by newer markers,
                     // and do not cross a re-review reset boundary to an older verdict.
                     break;
@@ -760,9 +787,17 @@ jobs:
                     break;
                   }
                 }
+                const preservePureSyncApprovedReviewers =
+                  targetStatus === 'review/approved' && snapshotLabels.has('review/approved');
                 for (let i = startIdx; i <= latestIdx; i += 1) {
                   const m = postRetargetMarkers[i];
-                  if (m.reviewedBy && markerMatchesHeadSha(m, liveHeadSha)) {
+                  if (!m.reviewedBy) continue;
+                  if (
+                    markerMatchesHeadSha(m, liveHeadSha) ||
+                    (preservePureSyncApprovedReviewers &&
+                      m.status === 'review/approved' &&
+                      snapshotLabels.has(m.reviewedBy))
+                  ) {
                     targetReviewedBy.add(m.reviewedBy);
                   }
                 }
@@ -778,37 +813,85 @@ jobs:
                 if (!issueNumber || !liveHeadSha) continue;
 
                 try {
-                  const { trustedMarkers, latestRetargetTs } = await collectTrustedReviewMarkers(
+                  const snapshotLabels = new Set((pr.labels || []).map((l) => l.name));
+                  // Defer listEventsForTimeline until a candidate marker matches liveHeadSha and
+                  // snapshot labels actually differ from target, conserving shared GITHUB_TOKEN quota.
+                  const { trustedMarkers } = await collectTrustedReviewMarkers(
                     owner,
                     repo,
                     issueNumber,
-                    { fetchTimelineIfEmpty: false },
+                    { fetchTimeline: false },
                   );
-                  const target = computeReconcileTarget(trustedMarkers, latestRetargetTs, liveHeadSha);
-                  if (!target) continue;
-
-                  const { targetStatus, targetReviewedBy } = target;
-                  const snapshotLabels = new Set((pr.labels || []).map((l) => l.name));
-                  const plannedRemove = [
-                    ...REVIEW_STATUS_LABELS.filter(
-                      (l) => l !== targetStatus && snapshotLabels.has(l),
-                    ),
-                    ...REVIEWED_BY_LABELS.filter(
-                      (l) => !targetReviewedBy.has(l) && snapshotLabels.has(l),
-                    ),
-                  ];
-                  const plannedAdd = [targetStatus, ...targetReviewedBy].filter(
-                    (l) => !snapshotLabels.has(l),
+                  const preliminaryTarget = computeReconcileTarget(
+                    trustedMarkers,
+                    -1,
+                    liveHeadSha,
+                    snapshotLabels,
                   );
-                  if (plannedRemove.length === 0 && plannedAdd.length === 0) continue;
+                  if (!preliminaryTarget) continue;
 
-                  // Re-verify live PR state, head/base SHAs, labels, and markers before writing
-                  // so concurrent retarget or issue_comment updates are never overwritten.
-                  const { data: livePr } = await github.rest.pulls.get({
+                  const hasLabelDiff = (target) => {
+                    const plannedRemove = [
+                      ...REVIEW_STATUS_LABELS.filter(
+                        (l) => l !== target.targetStatus && snapshotLabels.has(l),
+                      ),
+                      ...REVIEWED_BY_LABELS.filter(
+                        (l) => !target.targetReviewedBy.has(l) && snapshotLabels.has(l),
+                      ),
+                    ];
+                    const plannedAdd = [target.targetStatus, ...target.targetReviewedBy].filter(
+                      (l) => !snapshotLabels.has(l),
+                    );
+                    return plannedRemove.length > 0 || plannedAdd.length > 0;
+                  };
+
+                  if (!hasLabelDiff(preliminaryTarget)) continue;
+
+                  // Re-collect markers with timeline (base_ref_changed) first, then verify live PR
+                  // state and labels immediately before applyLabelDiff so concurrent retarget,
+                  // issue_comment, or synchronize updates are not overwritten.
+                  const refreshedCollected = await collectTrustedReviewMarkers(
                     owner,
                     repo,
-                    pull_number: issueNumber,
-                  });
+                    issueNumber,
+                    { fetchTimeline: true, fetchTimelineIfEmpty: false },
+                  );
+                  const expectedTarget = computeReconcileTarget(
+                    trustedMarkers,
+                    refreshedCollected.latestRetargetTs,
+                    liveHeadSha,
+                    snapshotLabels,
+                  );
+                  if (!expectedTarget) continue;
+
+                  const refreshedTarget = computeReconcileTarget(
+                    refreshedCollected.trustedMarkers,
+                    refreshedCollected.latestRetargetTs,
+                    liveHeadSha,
+                    snapshotLabels,
+                  );
+                  if (
+                    !refreshedTarget ||
+                    refreshedTarget.targetStatus !== expectedTarget.targetStatus ||
+                    !setsEqual(refreshedTarget.targetReviewedBy, expectedTarget.targetReviewedBy)
+                  ) {
+                    core.info(
+                      `PR #${issueNumber}: review markers changed concurrently during reconcile; skipping.`,
+                    );
+                    continue;
+                  }
+                  if (!hasLabelDiff(refreshedTarget)) continue;
+
+                  const { targetStatus, targetReviewedBy } = refreshedTarget;
+
+                  const [{ data: livePr }, current] = await Promise.all([
+                    github.rest.pulls.get({
+                      owner,
+                      repo,
+                      pull_number: issueNumber,
+                    }),
+                    getCurrentLabels(owner, repo, issueNumber),
+                  ]);
                   if (!livePr || livePr.state !== 'open') continue;
                   const refreshedHeadSha = String(livePr.head?.sha || '').trim().toLowerCase();
                   const refreshedBaseRef = String(livePr.base?.ref || '');
@@ -823,33 +906,9 @@ jobs:
                     );
                     continue;
                   }
-
-                  const current = await getCurrentLabels(owner, repo, issueNumber);
                   if (!setsEqual(current, snapshotLabels)) {
                     core.info(
                       `PR #${issueNumber}: labels changed concurrently during reconcile; skipping.`,
-                    );
-                    continue;
-                  }
-
-                  const refreshedCollected = await collectTrustedReviewMarkers(
-                    owner,
-                    repo,
-                    issueNumber,
-                    { fetchTimelineIfEmpty: false },
-                  );
-                  const refreshedTarget = computeReconcileTarget(
-                    refreshedCollected.trustedMarkers,
-                    refreshedCollected.latestRetargetTs,
-                    refreshedHeadSha,
-                  );
-                  if (
-                    !refreshedTarget ||
-                    refreshedTarget.targetStatus !== targetStatus ||
-                    !setsEqual(refreshedTarget.targetReviewedBy, targetReviewedBy)
-                  ) {
-                    core.info(
-                      `PR #${issueNumber}: review markers changed concurrently during reconcile; skipping.`,
                     );
                     continue;
                   }
@@ -860,6 +919,43 @@ jobs:
                   ];
                   const toAdd = [targetStatus, ...targetReviewedBy];
                   await applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd);
+
+                  // Post-write verification: if head/base moved during the applyLabelDiff window
+                  // (e.g. a concurrent synchronize push or base retarget), roll back any non-re-review
+                  // verdict to review/re-review so stale approvals cannot stick on unreviewed commits.
+                  if (targetStatus !== 'review/re-review') {
+                    const { data: postWritePr } = await github.rest.pulls.get({
+                      owner,
+                      repo,
+                      pull_number: issueNumber,
+                    });
+                    if (postWritePr && postWritePr.state === 'open') {
+                      const postHeadSha = String(postWritePr.head?.sha || '').trim().toLowerCase();
+                      const postBaseRef = String(postWritePr.base?.ref || '');
+                      const postBaseSha = String(postWritePr.base?.sha || '').trim().toLowerCase();
+                      if (
+                        postHeadSha !== liveHeadSha ||
+                        postBaseRef !== snapshotBaseRef ||
+                        postBaseSha !== snapshotBaseSha
+                      ) {
+                        const postLabels = await getCurrentLabels(owner, repo, issueNumber);
+                        const rollbackRemove = [targetStatus, ...targetReviewedBy];
+                        await applyLabelDiff(
+                          owner,
+                          repo,
+                          issueNumber,
+                          postLabels,
+                          rollbackRemove,
+                          ['review/re-review'],
+                        );
+                        core.info(
+                          `PR #${issueNumber}: head/base moved during label write (head ${liveHeadSha.slice(0, 8)} -> ${postHeadSha.slice(0, 8)}, base ${snapshotBaseRef}@${snapshotBaseSha.slice(0, 8)} -> ${postBaseRef}@${postBaseSha.slice(0, 8)}); rolled back ${targetStatus} to review/re-review.`,
+                        );
+                        continue;
+                      }
+                    }
+                  }
+
                   updatedCount += 1;
                   core.info(
                     `PR #${issueNumber}: reconciled ${targetStatus}${targetReviewedBy.size > 0 ? ` + ${[...targetReviewedBy].join(', ')}` : ''}.`,
