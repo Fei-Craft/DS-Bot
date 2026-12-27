@@ -10,7 +10,12 @@ export const brandNameOf = brand => typeof brand?.name === 'string' && brand.nam
 // replaced file is a new address, so an open window loads it and a failed load is tried again.
 export function brandLook(look, brand, base = globalThis.document?.baseURI) {
   if (typeof brand?.icon !== 'string' || !/^[0-9a-f]{12}$/.test(brand.icon) || !base) return look
-  return { ...look, image: new URL(`./ds-bot/brand-${brand.icon}.png`, base).href }
+  try {
+    return { ...look, image: new URL(`./ds-bot/brand-${brand.icon}.png`, base).href }
+  } catch {
+    // A page with no address of its own (about:blank, a data: frame) has nothing to resolve against.
+    return look
+  }
 }
 
 // The name a branded page was served with: the host writes it into the page (`brandHtml`), so

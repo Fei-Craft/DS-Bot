@@ -52791,7 +52791,11 @@ var DEFAULT_NAME = "DS Bot";
 var brandNameOf = (brand) => typeof brand?.name === "string" && brand.name !== "" ? brand.name : DEFAULT_NAME;
 function brandLook(look, brand, base = globalThis.document?.baseURI) {
   if (typeof brand?.icon !== "string" || !/^[0-9a-f]{12}$/.test(brand.icon) || !base) return look;
-  return { ...look, image: new URL(`./ds-bot/brand-${brand.icon}.png`, base).href };
+  try {
+    return { ...look, image: new URL(`./ds-bot/brand-${brand.icon}.png`, base).href };
+  } catch {
+    return look;
+  }
 }
 var servedName = (document2 = globalThis.document) => {
   const meta = document2?.head?.querySelector?.('meta[name="ds-bot-brand"]');

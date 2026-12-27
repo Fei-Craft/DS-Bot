@@ -48,14 +48,16 @@ function scanlineGroups(width, height, bitsPerPixel, interlaced) {
 }
 
 // Walks the chunks of a PNG: the first is a 13-byte IHDR with a colour type and bit depth that
-// exist, each chunk has its checksum right, at least one holds image data, and IEND is the last
-// byte. Then it inflates the image data (never more than the size the header promises) and
-// checks that it is exactly the scanlines of that image, each with a filter byte from 0 to 4.
+// exist, each chunk has its checksum right, the image data is in one run of chunks, and an empty
+// IEND is the last chunk. Then it inflates the image data (never more than the size the header
+// promises) and checks that it is one stream holding exactly the scanlines of that image, each
+// with a filter byte from 0 to 4.
 // Returns why a file is not whole, or null.
 function pngProblem(bytes) {
   let at = 8
   let first = true
   const data = []
+  let previous = null
   let palette = null
   while (at + 12 <= bytes.length) {
     const length = bytes.readUInt32BE(at)
@@ -70,12 +72,17 @@ function pngProblem(bytes) {
       if (palette !== null) return 'has two palettes'
       palette = length
     }
-    if (type === 'IDAT') data.push(bytes.subarray(at + 8, end - 4))
+    if (type === 'IDAT') {
+      if (data.length > 0 && previous !== 'IDAT') return 'has image data split by another chunk'
+      data.push(bytes.subarray(at + 8, end - 4))
+    }
     if (type === 'IEND') {
+      if (length !== 0) return 'has an end chunk that is not empty'
       if (data.length === 0) return 'has no image data'
       if (end !== bytes.length) return 'has data after its end'
       return pictureProblem(bytes, Buffer.concat(data), palette)
     }
+    previous = type
     at = end
   }
   return 'is cut short'
@@ -103,7 +110,10 @@ function pictureProblem(bytes, compressed, palette) {
   const expected = groups.reduce((sum, group) => sum + group.rows * group.rowBytes, 0)
   let raw
   try {
-    raw = inflateSync(compressed, { maxOutputLength: expected + 1 })
+    const { buffer, engine } = inflateSync(compressed, { maxOutputLength: expected + 1, info: true })
+    // Inflating stops where the stream ends, so anything after it would pass unseen.
+    if (engine.bytesWritten !== compressed.length) return 'has data after its image data'
+    raw = buffer
   } catch {
     return 'has image data that cannot be decoded'
   }

@@ -342,6 +342,8 @@ test('the client names the product from the roster brand and keeps DS Bot withou
   assert.equal(brandLook(look, { name: 'Acme Desk', icon: false }, 'http://host/'), look)
   assert.deepEqual(brandLook(look, { name: 'Acme', icon: 'a1b2c3d4e5f6' }, 'http://host/app/'), { ...look, image: 'http://host/app/ds-bot/brand-a1b2c3d4e5f6.png' })
   assert.equal(brandLook(look, { name: 'Acme', icon: 'a1b2c3d4e5f6' }, undefined), look)
+  // A page with no address of its own has nothing to resolve the icon against.
+  for (const base of ['about:blank', 'about:srcdoc', 'data:text/html,x']) assert.equal(brandLook(look, { name: 'Acme', icon: 'a1b2c3d4e5f6' }, base), look, base)
   for (const icon of [true, '', '../x', 'A1B2C3D4E5F6', 'a1b2c3d4e5f', 'a1b2c3d4e5f67']) assert.equal(brandLook(look, { name: 'Acme', icon }, 'http://host/'), look, String(icon))
   assert.equal(noticeText({ title: ' ', kind: 'reply', product: 'Acme Desk' }).title, 'Acme Desk')
   assert.equal(noticeText({ title: 'Ops', kind: 'reply', product: 'Acme Desk' }).title, 'Ops')
@@ -378,9 +380,15 @@ test('a PNG that is not whole is refused: no image data, a damaged chunk, no end
   const { signature, ihdr, idat, iend } = pngParts(512)
   const damaged = Buffer.from(idat)
   damaged[10] ^= 0xff
+  // One compressed stream cut in two, as PNG writers do with large pictures.
+  const stream = idat.subarray(8, -4)
+  const [head, tail] = [chunk('IDAT', stream.subarray(0, 10)), chunk('IDAT', stream.subarray(10))]
   const files = {
     'whole.png': Buffer.concat([signature, ihdr, idat, iend]),
-    'two-idat.png': Buffer.concat([signature, ihdr, idat, idat, iend]),
+    'two-idat.png': Buffer.concat([signature, ihdr, head, tail, iend]),
+    'stream-twice.png': Buffer.concat([signature, ihdr, idat, idat, iend]),
+    'split-run.png': Buffer.concat([signature, ihdr, head, chunk('tEXt', Buffer.from('a\0b')), tail, iend]),
+    'full-end.png': Buffer.concat([signature, ihdr, idat, chunk('IEND', Buffer.from('tail'))]),
     'header-only.png': Buffer.concat([signature, ihdr]),
     'no-data.png': Buffer.concat([signature, ihdr, iend]),
     'bad-crc.png': Buffer.concat([signature, ihdr, damaged, iend]),
@@ -393,13 +401,16 @@ test('a PNG that is not whole is refused: no image data, a damaged chunk, no end
     assert.equal(readIcon(join(dir, 'two-idat.png'), log.warn).sizes, '512x512')
     assert.deepEqual(log.lines, [])
     const why = {}
-    for (const name of ['header-only.png', 'no-data.png', 'bad-crc.png', 'no-end.png', 'after-end.png']) {
+    for (const name of ['header-only.png', 'no-data.png', 'bad-crc.png', 'no-end.png', 'after-end.png', 'stream-twice.png', 'split-run.png', 'full-end.png']) {
       const before = log.lines.length
       assert.equal(readIcon(join(dir, name), log.warn), null, name)
       why[name] = log.lines[before]
     }
     assert.match(why['header-only.png'], /cut short/)
     assert.match(why['no-data.png'], /no image data/)
+    assert.match(why['stream-twice.png'], /data after its image data/)
+    assert.match(why['split-run.png'], /split by another chunk/)
+    assert.match(why['full-end.png'], /end chunk that is not empty/)
     assert.match(why['bad-crc.png'], /damaged IDAT chunk/)
     assert.match(why['no-end.png'], /cut short/)
     assert.match(why['after-end.png'], /data after its end/)
