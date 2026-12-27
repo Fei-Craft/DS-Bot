@@ -91974,7 +91974,10 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   const openIssue = () => {
     const target = issueWindow();
     run2(fetchReport().then(async (next) => {
-      if (!next) return;
+      if (!next) {
+        target.close();
+        return;
+      }
       const copied = await copy(next.markdown);
       const { url, inline } = issueUrl(next.issuesUrl, { what, diagnostics: next.markdown });
       if (target.go(url)) {
@@ -91985,6 +91988,9 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
         setNote(t("The browser blocked the new window."));
       }
       if (!inline && !copied) setPreview(true);
+    }, (failure) => {
+      target.close();
+      throw failure;
     }));
   };
   const downloadLog = () => run2(actions.diagnosticsLog().then((text) => {
@@ -103624,10 +103630,16 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     );
   }
   if (subview === "add") {
+    const subviewLoading = (loading || refreshing) && !view;
     return (0, import_react103.createElement)(
       "div",
-      { className: "bt-plugins-page" },
+      { className: "bt-plugins-page", "aria-busy": subviewLoading || void 0 },
       banners,
+      subviewLoading ? (0, import_react103.createElement)(DelayedLoading, null, (0, import_react103.createElement)(
+        "div",
+        { className: "bt-plg-banner", role: "status", "aria-busy": true },
+        (0, import_react103.createElement)("span", null, t("Loading…"))
+      )) : null,
       (0, import_react103.createElement)(AddCustomSection, {
         key: "add-custom",
         view,

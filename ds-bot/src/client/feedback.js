@@ -117,7 +117,10 @@ export function FeedbackPage({ actions, run, Section, Row }) {
   const openIssue = () => {
     const target = issueWindow()
     run(fetchReport().then(async (next) => {
-      if (!next) return
+      if (!next) {
+        target.close()
+        return
+      }
       const copied = await copy(next.markdown)
       const { url, inline } = issueUrl(next.issuesUrl, { what, diagnostics: next.markdown })
       if (target.go(url)) {
@@ -132,6 +135,9 @@ export function FeedbackPage({ actions, run, Section, Row }) {
         setNote(t('The browser blocked the new window.'))
       }
       if (!inline && !copied) setPreview(true)
+    }, (failure) => {
+      target.close()
+      throw failure
     }))
   }
   const downloadLog = () => run(actions.diagnosticsLog().then((text) => {

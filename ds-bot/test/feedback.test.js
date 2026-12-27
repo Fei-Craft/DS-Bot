@@ -106,7 +106,7 @@ test('in an embedded host that denies about:blank on reserve, go() still calls w
   assert.ok(opened[1].startsWith(`${ISSUES}?template=bug.yml`))
 })
 
-function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initialClientError = null }) {
+function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initialClientError = null, windowOpen = () => null }) {
   const states = new Map()
   const effects = new Map()
   let path = ''
@@ -165,7 +165,7 @@ function mountFeedbackPage({ diagnostics, diagnosticsLog = async () => '', initi
   }
 
   const module = { exports: {} }
-  const window = { open: () => null, addEventListener: () => {}, removeEventListener: () => {} }
+  const window = { open: windowOpen, addEventListener: () => {}, removeEventListener: () => {} }
   runInNewContext(bundle.outputFiles[0].text, {
     module, exports: module.exports, window, URL, URLSearchParams, setTimeout, clearTimeout,
     navigator: { clipboard: { writeText: () => Promise.resolve() } },
@@ -433,4 +433,64 @@ test('FeedbackPage ignores late diagnostics settlement after unmount', async () 
   await new Promise(r => setTimeout(r, 0))
   assert.equal(mounted.getOuterError(), '')
   assert.equal(mounted.runErrors.length, 0)
+})
+
+test('FeedbackPage Report on GitHub closes reserved window when diagnostics fail before load, are superseded, or reject after load', async () => {
+  const deferred = []
+  const reservedWindows = []
+  const mounted = mountFeedbackPage({
+    diagnostics: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+    windowOpen: () => {
+      const win = { opener: 'initial', location: { href: '' }, closed: false, close() { this.closed = true } }
+      reservedWindows.push(win)
+      return win
+    },
+  })
+  try {
+    mounted.draw()
+    assert.equal(deferred.length, 1)
+
+    // 1. Initial load fails, then user clicks "Report on GitHub" and that fetch fails while report is still null.
+    deferred[0].reject(new Error('Initial diagnostics offline'))
+    await new Promise(r => setTimeout(r, 0))
+    const failedTree = mounted.draw()
+    const reportBtn = findNodes(failedTree, n => n.type === 'button' && nodeText(n) === 'Report on GitHub')[0]
+    assert.ok(reportBtn)
+    reportBtn.props.onClick()
+    assert.equal(reservedWindows.length, 1)
+    assert.equal(deferred.length, 2)
+    deferred[1].reject(new Error('Issue diagnostics failed'))
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows[0].closed, true, 'reserved window must close when fetchReport returns null on initial failure')
+    assert.equal(reservedWindows[0].location.href, '')
+    assert.equal(mounted.getOuterError(), '', 'initial failure must remain inline without duplicating outer run error')
+    assert.match(nodeText(mounted.draw()), /Issue diagnostics failed/)
+
+    // 2. Two overlapping "Report on GitHub" clicks: the superseded one rejects (returns null) and closes its reserved window;
+    //    the newer one succeeds and navigates its reserved window.
+    reportBtn.props.onClick()
+    reportBtn.props.onClick()
+    assert.equal(reservedWindows.length, 3)
+    assert.equal(deferred.length, 4)
+    deferred[3].resolve({ markdown: '| DS Bot | 0.1.6 |', issuesUrl: ISSUES, entries: [], total: 0 })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows[2].closed, false)
+    assert.ok(reservedWindows[2].location.href.startsWith(`${ISSUES}?template=bug.yml`))
+    deferred[2].reject(new Error('Superseded issue fetch'))
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows[1].closed, true, 'superseded openIssue request must close its reserved window')
+    assert.equal(mounted.getOuterError(), '')
+
+    // 3. Once report is loaded, a subsequent "Report on GitHub" rejection must close its reserved window AND report via outer run.
+    reportBtn.props.onClick()
+    assert.equal(reservedWindows.length, 4)
+    assert.equal(deferred.length, 5)
+    deferred[4].reject(new Error('Post-load diagnostics timeout'))
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(reservedWindows[3].closed, true, 'reserved window must close when fetchReport rejects after report is loaded')
+    assert.equal(reservedWindows[3].location.href, '')
+    assert.equal(mounted.getOuterError(), 'Post-load diagnostics timeout')
+  } finally {
+    mounted.unmount()
+  }
 })

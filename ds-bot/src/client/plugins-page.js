@@ -1210,8 +1210,13 @@ export function PluginsPage({ roster, actions, Section, Row, only = null, initia
 
   // Subview: Add custom plugin & registries
   if (subview === 'add') {
-    return h('div', { className: 'bt-plugins-page' },
+    const subviewLoading = (loading || refreshing) && !view
+    return h('div', { className: 'bt-plugins-page', 'aria-busy': subviewLoading || undefined },
       banners,
+      subviewLoading
+        ? h(DelayedLoading, null, h('div', { className: 'bt-plg-banner', role: 'status', 'aria-busy': true },
+            h('span', null, t('Loading…'))))
+        : null,
       h(AddCustomSection, {
         key: 'add-custom',
         view,

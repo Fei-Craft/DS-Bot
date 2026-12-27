@@ -1084,6 +1084,49 @@ test('PluginsPage keeps non-dismissible Retry when initial load fails inside Cus
   }
 })
 
+test('PluginsPage shows delayed loading status in Custom subview while retrying initial load', async () => {
+  const deferred = []
+  const run = mountPluginsPage({
+    actions: {
+      pluginsList: () => new Promise((resolve, reject) => { deferred.push({ resolve, reject }) }),
+    },
+  })
+  try {
+    const pendingTree = run.draw()
+    const customBtn = findAll(pendingTree, n => n.type === 'button' && textOf(n) === 'Custom')[0]
+    assert.ok(customBtn)
+    customBtn.props.onClick()
+
+    deferred[0].reject(new Error('Catalog offline'))
+    await flush()
+    const customFailedTree = run.draw()
+    const subviewRetryBtn = findAll(customFailedTree, n => n.type === 'button' && textOf(n) === 'Retry')[0]
+    assert.ok(subviewRetryBtn)
+
+    // Clicking Retry inside Custom subview clears the error and marks aria-busy immediately,
+    // then surfaces a DelayedLoading status banner after 150ms while view is still null.
+    subviewRetryBtn.props.onClick()
+    assert.equal(deferred.length, 2)
+    const retryImmediate = run.draw()
+    assert.equal(retryImmediate.props['aria-busy'], true)
+    assert.equal(findAll(retryImmediate, n => n.props?.role === 'status' && n.props?.['aria-busy'] === true).length, 0, 'loading status stays hidden before 150ms')
+
+    await new Promise(r => setTimeout(r, 180))
+    const retryDelayed = run.draw()
+    const statusBanner = findAll(retryDelayed, n => n.props?.role === 'status' && n.props?.['aria-busy'] === true)[0]
+    assert.ok(statusBanner, 'Custom subview must render a DelayedLoading status indicator while retrying with view === null')
+    assert.match(textOf(statusBanner), /Loading…/)
+
+    deferred[1].resolve(SAMPLE_VIEW)
+    await flush()
+    const recoveredCustom = run.draw()
+    assert.equal(recoveredCustom.props['aria-busy'], undefined)
+    assert.equal(findAll(recoveredCustom, n => n.props?.role === 'status' && n.props?.['aria-busy'] === true).length, 0)
+  } finally {
+    run.unmount()
+  }
+})
+
 test('PluginsPage renders DelayedLoading skeleton when footer Refresh is clicked after initial load failure', async () => {
   let resolveRefresh
   const run = mountPluginsPage({
