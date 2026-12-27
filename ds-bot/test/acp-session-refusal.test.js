@@ -450,3 +450,191 @@ test('retireRefusedCliBinding clears stored handedId/promptHash and closes live 
   assert.equal(closed.length, 1, 'must close dead live session matching engineSession.acpSessionId')
   assert.deepEqual(closed[0].opts, { releaseMcp: true })
 })
+
+test('cancelled turn followed by late ACP refusal clears saved binding and lets writable Bot open a fresh CLI session in place without lost-session rollover', async (t) => {
+  const cwd = process.cwd()
+  const calls = { newSession: 0, prompts: [], loads: [] }
+  const firstPromptDeferred = Promise.withResolvers()
+  const firstPromptSent = Promise.withResolvers()
+  const peer = {
+    request: async (method, params) => {
+      if (method === 'session/new') {
+        calls.newSession += 1
+        return { sessionId: `acp-${calls.newSession}`, configOptions: [] }
+      }
+      if (method === 'session/load') {
+        calls.loads.push(params?.sessionId)
+        return { sessionId: params?.sessionId, configOptions: [] }
+      }
+      if (method === 'session/prompt') {
+        calls.prompts.push(params?.sessionId)
+        if (calls.prompts.length === 1) {
+          firstPromptSent.resolve()
+          return firstPromptDeferred.promise
+        }
+        return { stopReason: 'end_turn' }
+      }
+      return {}
+    },
+    notify: async () => {},
+  }
+  const engine = new AcpEngine('local-test', {
+    name: 'Test ACP', kind: 'acp', command: process.execPath,
+  }, { findExecutable: path => path })
+  engine.caps = { close: true, mcpMode: 'none' }
+  engine.ensure = async () => peer
+  t.after(() => engine.close())
+
+  const records = new Map()
+  const saved = []
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    findExecutable: path => path,
+    spawnEngine: () => engine,
+    customAgents: () => [{ id: 'test', name: 'Test ACP', command: 'x', args: [] }],
+    record: id => records.get(id),
+    saveRecord: (id, record) => {
+      records.set(id, record)
+      saved.push({ id, record: { ...record } })
+    },
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => cwd,
+    probeCwd: () => cwd,
+    toolsFor: () => [],
+    // Writable Bot: resumeOnly would be true if a stale cliSessionId remained.
+    switchOnResumeLost: () => true,
+  })
+  t.after(() => adapter.dispose())
+
+  const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }] })
+  const makeOptions = (messages, signal = AbortSignal.timeout(15_000)) => ({
+    provider: 'local-acp-test',
+    model: 'default',
+    sessionId: 's-stopped',
+    messages,
+    tools: [],
+    signal,
+  })
+
+  // Start Turn 1, wait for session/prompt to dispatch on acp-1, then Stop (abort).
+  const turn1Abort = new AbortController()
+  const turn1Promise = collectStream(adapter.stream(makeOptions([user('m1', 'first')], turn1Abort.signal)))
+  await firstPromptSent.promise
+  assert.equal(records.get('s-stopped')?.cliSessionId, 'acp-1')
+
+  turn1Abort.abort(new Error('stopped by user'))
+  await turn1Promise
+
+  // Late refusal arrives AFTER Stop: engine tombstones acp-1 and clears the saved binding.
+  firstPromptDeferred.reject(Object.assign(new Error('Session already has an active Turn'), { code: -32603 }))
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(engine.isRefusedSession('acp-1'), true)
+  assert.equal(records.get('s-stopped')?.cliSessionId, undefined, 'late refusal after Stop must clear saved cliSessionId')
+
+  // Next Bot request opens a fresh acp-2 in place — no session/load for acp-1 and no LOCAL_AGENT_SESSION_LOST.
+  const turn2 = await collectStream(adapter.stream(makeOptions([user('m1', 'first'), user('m2', 'second')])))
+  assert.equal(turn2.error, undefined, `writable Bot must recover in place, got: ${turn2.error?.message}`)
+  assert.deepEqual(calls.loads, [], 'must never attempt session/load with tombstoned acp-1')
+  assert.equal(calls.newSession, 2)
+  assert.deepEqual(calls.prompts, ['acp-1', 'acp-2'])
+  assert.equal(records.get('s-stopped')?.cliSessionId, 'acp-2')
+
+  // Defense in depth: even if a stale record still held tombstoned acp-1 before
+  // open, a writable Bot discards the tombstoned id before computing resumeOnly.
+  records.set('s-stopped-stale', {
+    route: 'local-acp-test',
+    cliSessionId: 'acp-1',
+    handedId: 'm1',
+    promptHash: 'old-hash',
+    cwd,
+    model: 'default',
+  })
+  const turnStale = await collectStream(adapter.stream({
+    provider: 'local-acp-test',
+    model: 'default',
+    sessionId: 's-stopped-stale',
+    messages: [user('m1', 'first'), user('m2', 'second')],
+    tools: [],
+    signal: AbortSignal.timeout(15_000),
+  }))
+  assert.equal(turnStale.error, undefined, `tombstoned stale record must not trigger LOCAL_AGENT_SESSION_LOST: ${turnStale.error?.message}`)
+  assert.deepEqual(calls.loads, [])
+  assert.equal(calls.newSession, 3)
+  assert.equal(records.get('s-stopped-stale')?.cliSessionId, 'acp-3')
+})
+
+test('late cancelled refusal for an old ACP session does not erase a replacement binding', async (t) => {
+  const cwd = process.cwd()
+  const calls = { newSession: 0, prompts: [] }
+  const firstPromptDeferred = Promise.withResolvers()
+  const firstPromptSent = Promise.withResolvers()
+  const peer = {
+    request: async (method, params) => {
+      if (method === 'session/new') {
+        calls.newSession += 1
+        return { sessionId: `acp-${calls.newSession}`, configOptions: [] }
+      }
+      if (method === 'session/prompt') {
+        calls.prompts.push(params?.sessionId)
+        if (calls.prompts.length === 1) {
+          firstPromptSent.resolve()
+          return firstPromptDeferred.promise
+        }
+        return { stopReason: 'end_turn' }
+      }
+      return {}
+    },
+    notify: async () => {},
+  }
+  const engine = new AcpEngine('local-test', {
+    name: 'Test ACP', kind: 'acp', command: process.execPath,
+  }, { findExecutable: path => path })
+  engine.caps = { close: true, mcpMode: 'none' }
+  engine.ensure = async () => peer
+  t.after(() => engine.close())
+
+  const records = new Map()
+  const adapter = new LocalAgentAdapter({
+    rt: { warn: () => {} },
+    findExecutable: path => path,
+    spawnEngine: () => engine,
+    customAgents: () => [{ id: 'test', name: 'Test ACP', command: 'x', args: [] }],
+    record: id => records.get(id),
+    saveRecord: (id, record) => records.set(id, record),
+    presetFor: () => 'workspace-write',
+    cwdFor: async () => cwd,
+    probeCwd: () => cwd,
+    toolsFor: () => [],
+    switchOnResumeLost: () => true,
+  })
+  t.after(() => adapter.dispose())
+
+  const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }] })
+  const turn1Abort = new AbortController()
+  const turn1Promise = collectStream(adapter.stream({
+    provider: 'local-acp-test',
+    model: 'default',
+    sessionId: 's-late-replace',
+    messages: [user('m1', 'first')],
+    tools: [],
+    signal: turn1Abort.signal,
+  }))
+  await firstPromptSent.promise
+  turn1Abort.abort(new Error('stopped by user'))
+  await turn1Promise
+
+  // Simulate a replacement binding already saved before the late refusal arrives.
+  records.set('s-late-replace', { ...records.get('s-late-replace'), cliSessionId: 'acp-replacement', handedId: 'm2' })
+  const live = adapter.live.get('s-late-replace')
+  if (live !== undefined) live.cliSessionId = 'acp-replacement'
+
+  firstPromptDeferred.reject(Object.assign(new Error('Session already has an active Turn'), { code: -32603 }))
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(engine.isRefusedSession('acp-1'), true)
+  assert.equal(records.get('s-late-replace')?.cliSessionId, 'acp-replacement', 'late refusal for acp-1 must not erase replacement binding')
+  assert.equal(records.get('s-late-replace')?.handedId, 'm2')
+})

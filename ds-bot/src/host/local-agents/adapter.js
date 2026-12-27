@@ -1612,12 +1612,12 @@ export class LocalAgentAdapter extends LlmAdapter {
     }
     const stored = this.deps.record?.(live.sessionId)
     if (stored?.cliSessionId === refusedId) {
-      const next = liveMatches
+      const next = !live.dead && liveMatches
         ? this.recordOf(live)
         : { ...stored, cliSessionId: undefined, handedId: undefined, promptHash: undefined }
       this.deps.saveRecord?.(live.sessionId, next)
     }
-    if (liveMatches || engineMatches) await this.closeLive(live, { releaseMcp: true }).catch(() => {})
+    if (!live.dead && (liveMatches || engineMatches)) await this.closeLive(live, { releaseMcp: true }).catch(() => {})
   }
 
   // The CLI's own word on its context. A size it reports replaces the default
@@ -3961,7 +3961,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     } catch (error) {
       const llmError = live !== undefined ? toLlmError(error, live) : error
       if (llmError?.sessionRefused === true && live !== undefined && live.closeFailure === undefined) {
-        await this.retireRefusedCliBinding(live, live.cliSessionId ?? live.engineSession?.acpSessionId)
+        await this.retireRefusedCliBinding(live, llmError.refusedSessionId ?? live.cliSessionId ?? live.engineSession?.acpSessionId)
       }
       if (llmError?.code === 'LOCAL_AGENT_QUOTA') {
         const failedRoute = live?.route ?? effectiveRoute
@@ -6152,6 +6152,23 @@ export class LocalAgentAdapter extends LlmAdapter {
       live.contextDirty = false
       this.deps.saveRecord(sessionId, this.recordOf(live))
     }
+    if (live.engineSession === undefined
+      && typeof live.cliSessionId === 'string' && live.cliSessionId !== ''
+      && live.engine.isRefusedSession?.(live.cliSessionId) === true) {
+      // A late refusal on a stopped turn tombstones the ACP session id without
+      // pushing a turn error; discard the refused binding before computing
+      // `resumeOnly` so writable Bots open a fresh CLI session in place instead
+      // of entering lost-session part rollover.
+      const refusedId = live.cliSessionId
+      live.cliSessionId = undefined
+      live.handed = undefined
+      live.promptHash = undefined
+      live.contextDirty = false
+      const stored = this.deps.record?.(sessionId)
+      if (stored?.cliSessionId === refusedId) {
+        this.deps.saveRecord?.(sessionId, this.recordOf(live))
+      }
+    }
     const priorCliId = live.cliSessionId
     const freshCli = priorCliId === undefined
     let freshMemory
@@ -6453,6 +6470,11 @@ export class LocalAgentAdapter extends LlmAdapter {
         throw signal.reason ?? new Error('aborted')
       }
       live.engineSession = opened
+      if (live.spec.kind === 'acp' && opened !== undefined) {
+        opened.onCancelledRefusal = (refusedId) => {
+          void this.retireRefusedCliBinding(live, refusedId)
+        }
+      }
       if (live.mcpGate !== undefined && live.mcpGate.session !== opened) {
         this.openLoopbackCalls(live)
       }
@@ -6609,7 +6631,7 @@ export class LocalAgentAdapter extends LlmAdapter {
             live.scheduleIdle?.()
             const llmError = toLlmError(event.error, live)
             if (llmError.sessionRefused === true && live.closeFailure === undefined) {
-              await this.retireRefusedCliBinding(live, live.cliSessionId ?? live.engineSession?.acpSessionId)
+              await this.retireRefusedCliBinding(live, llmError.refusedSessionId ?? live.cliSessionId ?? live.engineSession?.acpSessionId)
             }
             if (llmError.code === 'LOCAL_AGENT_QUOTA' && llmError[QUOTA_REPORTED] !== true) {
               llmError[QUOTA_REPORTED] = true

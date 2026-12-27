@@ -1958,7 +1958,12 @@ export class AcpEngine {
         // error events on cancelled turns.
         const retires = sessionRefusalRetiresSession(error)
         if (retires) this.retireRefusedSession(session)
-        if (!turn.cancelled) {
+        if (turn.cancelled) {
+          // Suppress duplicate error events on a cancelled turn, while still
+          // notifying the adapter so it can clear any saved binding matching
+          // this refused session id immediately.
+          if (retires) session.onCancelledRefusal?.(session.acpSessionId)
+        } else {
           const rawMsg = String(error?.message ?? error ?? '')
           const detail = (this.peer !== peer || /^(?:internal error|request failed)$/i.test(rawMsg.trim()))
             ? (this.lastStderr?.() ?? '')
@@ -1970,7 +1975,10 @@ export class AcpEngine {
                 ...(error?.status === undefined ? {} : { status: error.status }),
               })
             : error
-          if (retires) enriched.sessionRefused = true
+          if (retires) {
+            enriched.sessionRefused = true
+            enriched.refusedSessionId = session.acpSessionId
+          }
           session.push({ type: 'error', error: enriched })
         }
       },
