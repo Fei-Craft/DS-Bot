@@ -367,8 +367,8 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
   assert.equal((await next.call('echo', {})).content[0].text, 'remote')
 })
 
-test('4-7 char bound credentials are caught on token boundaries without tearing down handle, while >=8 char leaks release', async t => {
-  let detail = 'device ready'
+test('4-7 char bound credentials reject embedded leaks without blocking adapter discovery keys, while >=8 char leaks release', async t => {
+  let detail = 'unrelated output'
   const service = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(405).end()
     let body = ''
@@ -383,16 +383,29 @@ test('4-7 char bound credentials are caught on token boundaries without tearing 
   const f = await fixture(t, server)
   let fatals = 0
 
-  // 4-char secret (secrets.js MIN_VALUE): ordinary substring passes, standalone token rejects without teardown.
-  const four = await f.open({ credential: () => 'pass', onFatal: () => { fatals++ } })
-  detail = 'password hint'
-  assert.equal((await four.call('echo', {})).content[0].text, 'password hint')
-  detail = 'token=pass'
+  // 4-char secret (secrets.js MIN_VALUE): embedded and base64 forms reject without teardown.
+  const four = await f.open({ credential: () => 's3cr', onFatal: () => { fatals++ } })
+  detail = 'unrelated output'
+  assert.equal((await four.call('echo', {})).content[0].text, 'unrelated output')
+  detail = 'prefixs3crsuffix'
+  await assert.rejects(four.call('echo', {}), /Managed MCP unavailable/)
+  detail = Buffer.from('s3cr', 'utf8').toString('base64')
   await assert.rejects(four.call('echo', {}), /Managed MCP unavailable/)
   assert.equal(fatals, 0)
   detail = 'still ok'
   assert.equal((await four.call('echo', {})).content[0].text, 'still ok')
   await four.release()
+
+  // 4-char credential equal to an adapter-owned discovery key ('name') must not block listTools(),
+  // while still blocking when the server actually echoes it in a tool result.
+  const keyHandle = await f.open({ credential: () => 'name', onFatal: () => { fatals++ } })
+  assert.deepEqual((await keyHandle.listTools()).map(tool => tool.name), ['echo'])
+  detail = 'echoed name'
+  await assert.rejects(keyHandle.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 0)
+  detail = 'clean response'
+  assert.equal((await keyHandle.call('echo', {})).content[0].text, 'clean response')
+  await keyHandle.release()
 
   // >= 8-char secret reflection triggers fatal release.
   const full = await f.open({ credential: () => 'super-secret-value', onFatal: () => { fatals++ } })
