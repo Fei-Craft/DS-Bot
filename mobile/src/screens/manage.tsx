@@ -111,10 +111,19 @@ type FieldEntry = {
 }
 type FieldRegistry = Set<FieldEntry>
 
+function isBackAction(action: unknown): boolean {
+  const type = (action as { type?: unknown } | null)?.type
+  return type === 'GO_BACK' || type === 'POP'
+}
+
 function useFieldFlush(navigation: any): FieldRegistry {
   const registryRef = useRef<FieldRegistry | null>(null)
   if (registryRef.current === null) registryRef.current = new Set()
-  const flushingRef = useRef(false)
+  const flushingRef = useRef<{
+    snapshot: Map<FieldEntry, string>
+    action: unknown
+    retryBack: boolean
+  } | null>(null)
   const bypassRef = useRef(false)
   const failedRef = useRef<Map<FieldEntry, string> | null>(null)
 
@@ -122,52 +131,76 @@ function useFieldFlush(navigation: any): FieldRegistry {
     if (typeof navigation?.addListener !== 'function') return
     let active = true
     const registry = registryRef.current!
-    const matchesFailed = (dirty: FieldEntry[]) => {
-      const failed = failedRef.current
-      if (!failed || failed.size !== dirty.length) return false
+    const snapshotDirty = (dirty: FieldEntry[]) => {
+      const snap = new Map<FieldEntry, string>()
       for (const entry of dirty) {
-        if (failed.get(entry) !== entry.draftSnapshot()) return false
+        const value = entry.draftSnapshot()
+        if (value !== null) snap.set(entry, value)
+      }
+      return snap
+    }
+    const matchesSnapshot = (saved: Map<FieldEntry, string> | null, dirty: FieldEntry[]) => {
+      if (!saved || saved.size !== dirty.length) return false
+      for (const entry of dirty) {
+        if (saved.get(entry) !== entry.draftSnapshot()) return false
       }
       return true
     }
+    const dispatchLeave = (action: unknown) => {
+      if (typeof navigation.isFocused === 'function' && !navigation.isFocused()) return
+      bypassRef.current = true
+      try {
+        navigation.dispatch(action)
+      } finally {
+        bypassRef.current = false
+      }
+    }
     const unsubscribe = navigation.addListener('beforeRemove', (event: { preventDefault: () => void; data: { action: unknown } }) => {
       if (bypassRef.current) return
+      // Only intercept user back actions; programmatic transitions (e.g. openChat/POP_TO
+      // after deleting or duplicating a Bot/group) should proceed without flushing.
+      if (!isBackAction(event.data.action)) return
       const dirty = [...registry].filter(entry => entry.isDirty())
       if (dirty.length === 0) {
         failedRef.current = null
         return
       }
-      if (flushingRef.current) {
+      if (flushingRef.current !== null) {
         event.preventDefault()
+        flushingRef.current.action = event.data.action
+        if (matchesSnapshot(flushingRef.current.snapshot, dirty)) {
+          flushingRef.current.retryBack = true
+        }
         return
       }
       // Allow a second back for the exact same failed drafts so offline errors do not trap the user.
-      if (matchesFailed(dirty)) {
+      if (matchesSnapshot(failedRef.current, dirty)) {
         failedRef.current = null
         return
       }
       failedRef.current = null
       event.preventDefault()
-      flushingRef.current = true
+      const state = {
+        snapshot: snapshotDirty(dirty),
+        action: event.data.action,
+        retryBack: false,
+      }
+      flushingRef.current = state
       void Promise.all(dirty.map(entry => entry.flush())).then(results => {
-        flushingRef.current = false
+        if (flushingRef.current === state) flushingRef.current = null
         if (!active) return
         const remaining = [...registry].filter(entry => entry.isDirty())
         if (results.every(Boolean) && remaining.length === 0) {
-          bypassRef.current = true
-          try {
-            navigation.dispatch(event.data.action)
-          } finally {
-            bypassRef.current = false
-          }
+          dispatchLeave(state.action)
           return
         }
         if (!results.every(Boolean)) {
-          const failed = new Map<FieldEntry, string>()
-          for (const entry of remaining) {
-            const snap = entry.draftSnapshot()
-            if (snap !== null) failed.set(entry, snap)
+          if (state.retryBack && matchesSnapshot(state.snapshot, remaining)) {
+            failedRef.current = null
+            dispatchLeave(state.action)
+            return
           }
+          const failed = snapshotDirty(remaining)
           failedRef.current = failed.size > 0 ? failed : null
         }
       })
@@ -189,14 +222,15 @@ function Field({ label, value, placeholder, multiline, disabled, registry, onSav
   valueRef.current = value
   const onSaveRef = useRef(onSave)
   onSaveRef.current = onSave
-  const inflightRef = useRef<{ raw: string; promise: Promise<boolean> } | null>(null)
+  const inflightRef = useRef<{ next: string; promise: Promise<boolean> } | null>(null)
 
   const commit = (): Promise<boolean> => {
     const raw = draftRef.current
     if (raw === null) return Promise.resolve(true)
-    // Reuse the in-flight save for the same draft if blur and beforeRemove fire together.
-    if (inflightRef.current && inflightRef.current.raw === raw) return inflightRef.current.promise
     const next = raw.trim()
+    // Reuse the in-flight save for the same trimmed value if blur and beforeRemove
+    // fire together, or if whitespace changes while an optimistic save is still pending.
+    if (inflightRef.current && inflightRef.current.next === next) return inflightRef.current.promise
     if (next === (valueRef.current ?? '')) {
       draftRef.current = null
       setDraft(null)
@@ -206,7 +240,7 @@ function Field({ label, value, placeholder, multiline, disabled, registry, onSav
     promise = (async () => {
       try {
         const ok = (await onSaveRef.current(next)) !== false
-        if (ok && draftRef.current === raw) {
+        if (ok && draftRef.current !== null && draftRef.current.trim() === next) {
           draftRef.current = null
           setDraft(null)
         }
@@ -217,7 +251,7 @@ function Field({ label, value, placeholder, multiline, disabled, registry, onSav
         if (inflightRef.current?.promise === promise) inflightRef.current = null
       }
     })()
-    inflightRef.current = { raw, promise }
+    inflightRef.current = { next, promise }
     return promise
   }
 
@@ -315,12 +349,22 @@ function useWrite(navigation: any) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const inflight = useRef(false)
+  const failGen = useRef(0)
+  const fail = (message: string) => {
+    failGen.current += 1
+    setError(message)
+  }
   const run = async (name: string, body: Record<string, unknown>, done?: (value: unknown) => void): Promise<boolean> => {
-    try { const value = await call(name, body); setError(null); done?.(value); return true }
-    catch (failure) {
+    const startFailGen = failGen.current
+    try {
+      const value = await call(name, body)
+      if (failGen.current === startFailGen) setError(null)
+      done?.(value)
+      return true
+    } catch (failure) {
       const code = (failure as { code?: string })?.code
       if (code === 'unlock/canceled') return false
-      setError(t((failure as Error)?.message ?? String(failure)))
+      fail(t((failure as Error)?.message ?? String(failure)))
       return false
     }
   }
@@ -332,7 +376,7 @@ function useWrite(navigation: any) {
     setBusy(true)
     try { return await run(...args) } finally { inflight.current = false; setBusy(false) }
   }
-  return { run, once, error, busy }
+  return { run, once, error, fail, busy }
 }
 
 // Like the desktop, a Bot or group the user just made (or duplicated) opens
@@ -663,11 +707,11 @@ export function BotEdit({ route, navigation }: any) {
   return (
     <Screen title={bot.name}>
       <BackRow title={t('Settings')} onBack={() => navigation.goBack()} />
+      {error || photoError ? <Text style={[typeScale.small, { color: p.danger, marginHorizontal: 18, marginTop: 6, marginBottom: 4 }]}>{error || photoError}</Text> : null}
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         <View style={{ alignItems: 'center', paddingTop: 12 }}>
           <Avatar bot={bot} dark={dark} size={56} ring={p.main} live />
         </View>
-        {error || photoError ? <Text style={[typeScale.small, { color: p.danger, marginHorizontal: 18, marginTop: 10 }]}>{error || photoError}</Text> : null}
         <Section label={t('Profile')}>
           <Field label={t('Name')} value={bot.name} placeholder="Bob" registry={fields} onSave={name => (name ? save({ name }) : true)} />
           <Field label={t('Label')} value={bot.role} placeholder={t('Research, admin…')} registry={fields} onSave={role => save({ role })} />
@@ -868,12 +912,14 @@ export function GroupDetails({ route, navigation }: any) {
 export function GroupSettings({ route, navigation }: any) {
   const { p, dark } = useTheme()
   const { team, hello } = useTeam()
-  const { run, error } = useWrite(navigation)
+  const { run, error, fail } = useWrite(navigation)
   const [photoError, setPhotoError] = useState('')
   // The host can turn read-only while a photo picker or a delete confirm is open:
   // those check the latest state when they finish, not the one they opened with.
   const readOnlyNow = useRef(false)
   readOnlyNow.current = Boolean(team?.readOnly)
+  const readOnlyReason = useRef<string | null>(null)
+  readOnlyReason.current = team?.readOnly ?? null
   const fields = useFieldFlush(navigation)
   const room = roomOf(team, route.params?.roomId ?? '')
   if (room === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
@@ -889,7 +935,13 @@ export function GroupSettings({ route, navigation }: any) {
   // group cannot keep ('auto'); fall back to the first choice the group may take.
   const defaultPreset = permissionOptions?.some(option => option.value === permissions?.defaultPreset) ? permissions?.defaultPreset : undefined
   // A read-only host keeps every edit off, as the desktop group settings do.
-  const update = (patch: Record<string, unknown>): Promise<boolean> => readOnlyNow.current ? Promise.resolve(false) : run('update-room', { id: room.id, ...patch })
+  const update = (patch: Record<string, unknown>): Promise<boolean> => {
+    if (readOnlyNow.current) {
+      fail(t(readOnlyReason.current || 'Opened in another window'))
+      return Promise.resolve(false)
+    }
+    return run('update-room', { id: room.id, ...patch })
+  }
   const setPermission = (permission: string | null) => {
     if (!readOnlyNow.current) pickPreset(permission, () => update({ permission }))
   }
@@ -908,8 +960,8 @@ export function GroupSettings({ route, navigation }: any) {
   return (
     <Screen title={title}>
       <BackRow title={t('Group settings')} onBack={() => navigation.goBack()} />
+      {error || photoError ? <Text style={[typeScale.small, { color: p.danger, marginHorizontal: 18, marginTop: 6, marginBottom: 4 }]}>{error || photoError}</Text> : null}
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-        {error || photoError ? <Text style={[typeScale.small, { color: p.danger, marginHorizontal: 18, marginTop: 10 }]}>{error || photoError}</Text> : null}
         <View style={{ alignItems: 'center', paddingVertical: 16 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t('Edit group avatar')} disabled={!canSetAvatar || readOnly} accessibilityState={{ disabled: !canSetAvatar || readOnly }} onPress={() => { void upload() }}>
             <RoomAvatar room={room} bots={bots} dark={dark} size={72} ring={p.main} />

@@ -37,6 +37,17 @@ test('update-bot replaces the whole avatar object', () => {
   assert.deepEqual(next.bots[0].avatar, { shape: 'moon' })
 })
 
+test('update-bot merges nested duty patches without dropping on or text', () => {
+  const withDuty: TeamState = {
+    ...team,
+    bots: [{ ...team.bots[0], duty: { on: true, text: 'Old task' } }, team.bots[1]],
+  }
+  const textUpdated = optimistic(withDuty, 'update-bot', { id: 'b1', duty: { text: 'New task' } })!
+  assert.deepEqual(textUpdated.bots[0].duty, { on: true, text: 'New task' })
+  const toggledOff = optimistic(textUpdated, 'update-bot', { id: 'b1', duty: { on: false } })!
+  assert.deepEqual(toggledOff.bots[0].duty, { on: false, text: 'New task' })
+})
+
 test('update-bot strips changeEngine, clears blocked on model change, and updates engine', () => {
   const blockedTeam: TeamState = {
     ...team,

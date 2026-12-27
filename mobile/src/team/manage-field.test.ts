@@ -4,6 +4,8 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { roomTitle } from '../ui/phrases.ts'
+import { optimistic } from './optimistic.ts'
+import type { TeamState } from '../connection.ts'
 
 type ElementNode = { type: unknown; props: Record<string, any> }
 type RenderedNode = { type: unknown; props: Record<string, any>; children: unknown[] }
@@ -30,6 +32,7 @@ function createNavigation() {
   const listeners = new Set<BeforeRemoveListener>()
   const dispatched: unknown[] = []
   let removed = false
+  let focused = true
 
   const emitBeforeRemove = (action: unknown) => {
     let prevented = false
@@ -44,12 +47,14 @@ function createNavigation() {
 
   const navigation = {
     navigate: () => {},
+    isFocused: () => focused,
     addListener: (name: string, listener: BeforeRemoveListener) => {
       if (name === 'beforeRemove') listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
     goBack: () => emitBeforeRemove({ type: 'GO_BACK', source: 'back-row' }),
     hardwareBack: () => emitBeforeRemove({ type: 'GO_BACK', source: 'hardware' }),
+    popToChat: () => emitBeforeRemove({ type: 'POP_TO', payload: { name: 'Chat' } }),
     dispatch: (action: unknown) => {
       dispatched.push(action)
       return emitBeforeRemove(action)
@@ -61,13 +66,15 @@ function createNavigation() {
     dispatched,
     isRemoved: () => removed,
     resetRemoved: () => { removed = false },
+    setFocused: (next: boolean) => { focused = next },
   }
 }
 
 function createHarness(
-  team: Record<string, unknown>,
+  initialTeam: Record<string, unknown>,
   call: (name: string, body: Record<string, unknown>) => Promise<unknown> = async () => ({}),
 ) {
+  let currentTeam: Record<string, unknown> = initialTeam
   type HookSlot = {
     states: unknown[]
     effects: { deps: unknown[] | undefined; cleanup?: () => void }[]
@@ -150,7 +157,8 @@ function createHarness(
     },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) },
     '../nav/sheet.tsx': { confirmDanger: () => {}, Sheet: 'Sheet', SheetHeader: 'SheetHeader', useInSheet: () => false },
-    '../team/context.tsx': { useTeam: () => ({ team, call }) },
+    '../nav/open-chat.ts': { openChat: (nav: { dispatch: (action: unknown) => void }, target?: unknown) => nav.dispatch({ type: 'POP_TO', payload: { name: 'Chat', params: target } }) },
+    '../team/context.tsx': { useTeam: () => ({ team: currentTeam, call }) },
     '../ui/tokens.ts': { useTheme: () => ({ p: {}, dark: false }), type: {}, radius: {}, shadow: () => ({}), inkColor: () => '#000' },
     '../ui/avatar/LiveMark.tsx': { MarksShown: { Provider: 'marks-provider' } },
     '../team/mark-state.ts': { botMarkState: () => undefined, isTopBlockInView: () => true },
@@ -211,7 +219,12 @@ function createHarness(
     slots.clear()
   }
 
-  return { render, unmount }
+  return {
+    render,
+    unmount,
+    getTeam: () => currentTeam,
+    setTeam: (next: Record<string, unknown>) => { currentTeam = next },
+  }
 }
 
 function collectNodes(node: unknown): RenderedNode[] {
@@ -495,7 +508,7 @@ test('blur and beforeRemove firing together reuse the in-flight save without dup
   harness.unmount()
 })
 
-test('GroupSettings read-only host returns false from update without writing and does not trap back', async () => {
+test('GroupSettings read-only host shows visible error without writing and allows second back', async () => {
   const writes: unknown[] = []
   const team: Record<string, unknown> = groupTeam()
   const nav = createNavigation()
@@ -510,12 +523,194 @@ test('GroupSettings read-only host returns false from update without writing and
 
   findBackButton(tree).props.onPress()
   await flushMicrotasks()
+  tree = harness.render('GroupSettings', props)
   assert.deepEqual(writes, [])
   assert.equal(nav.isRemoved(), false)
+  assert.ok(textContents(tree).includes('Opened in another window'), 'read-only reason is shown to the user')
+
+  // Error banner is pinned outside ScrollView so it remains visible regardless of scroll offset.
+  const scrollView = collectNodes(tree).find(n => n.type === 'ScrollView')
+  assert.ok(scrollView)
+  assert.equal(textContents(scrollView).includes('Opened in another window'), false, 'error is pinned outside ScrollView')
 
   // Second back leaves cleanly.
   findBackButton(tree).props.onPress()
   await flushMicrotasks()
   assert.equal(nav.isRemoved(), true)
+  harness.unmount()
+})
+
+test('programmatic POP_TO (openChat) is not blocked by dirty drafts', async () => {
+  const writes: unknown[] = []
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (name, body) => {
+    writes.push([name, body])
+    throw new Error('Name is not available')
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  const tree = harness.render('BotEdit', props)
+
+  // Leave a dirty draft on Name, then trigger programmatic POP_TO (as Delete Bot / Duplicate does).
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('TakenName')
+  nav.navigation.popToChat()
+  await flushMicrotasks()
+
+  assert.equal(nav.isRemoved(), true, 'POP_TO proceeds immediately without interception')
+  assert.deepEqual(writes, [], 'POP_TO does not flush dirty drafts to a deleted/replaced entity')
+  harness.unmount()
+})
+
+test('second back while flush is in flight leaves on failure without requiring a third back', async () => {
+  const saveGate = deferred<unknown>()
+  const writes: unknown[] = []
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (name, body) => {
+    writes.push([name, body])
+    return saveGate.promise
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  const tree = harness.render('BotEdit', props)
+
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Slow edit')
+  // First back starts the flush.
+  findBackButton(tree).props.onPress()
+  assert.equal(nav.isRemoved(), false)
+  assert.equal(writes.length, 1)
+
+  // Second back arrives while the flush is still in flight.
+  nav.navigation.hardwareBack()
+  assert.equal(nav.isRemoved(), false)
+
+  // Flush fails: the in-flight second back is honored immediately without needing a third back.
+  saveGate.reject(new Error('Request timed out'))
+  await flushMicrotasks()
+  assert.equal(nav.isRemoved(), true, 'in-flight second back leaves cleanly when flush fails')
+  assert.equal(nav.dispatched.length, 1)
+  harness.unmount()
+})
+
+test('stale GO_BACK is not dispatched onto a modal pushed while flush was in flight', async () => {
+  const saveGate = deferred<unknown>()
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async () => saveGate.promise)
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  const tree = harness.render('BotEdit', props)
+
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Saved while away')
+  findBackButton(tree).props.onPress()
+  assert.equal(nav.isRemoved(), false)
+
+  // User opens Settings modal on top of BotEdit before the flush settles.
+  nav.setFocused(false)
+  saveGate.resolve({})
+  await flushMicrotasks()
+
+  assert.equal(nav.dispatched.length, 0, 'does not replay stale GO_BACK while unfocused')
+  assert.equal(nav.isRemoved(), false)
+  harness.unmount()
+})
+
+test('optimistic write rollback with trimmed whitespace edit retains the draft', async () => {
+  const saveGate = deferred<unknown>()
+  const writes: unknown[] = []
+  const initial = botTeam()
+  const nav = createNavigation()
+  let harness!: ReturnType<typeof createHarness>
+  harness = createHarness(initial, async (name, body) => {
+    writes.push([name, body])
+    const prev = harness.getTeam()
+    const next = optimistic(prev as unknown as TeamState, name, body)
+    if (next) harness.setTeam(next as unknown as Record<string, unknown>)
+    try {
+      return await saveGate.promise
+    } catch (err) {
+      harness.setTeam(prev)
+      throw err
+    }
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  // Type with trailing space and blur: optimistic update immediately sets bot.role = 'Ops'.
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops ')
+  findInputByPlaceholder(tree, 'Research, admin…').props.onBlur()
+  tree = harness.render('BotEdit', props)
+  assert.equal(((harness.getTeam().bots as any[])[0]).role, 'Ops', 'optimistic team updated')
+
+  // Remove trailing space and blur again while first save is still in flight.
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+  findInputByPlaceholder(tree, 'Research, admin…').props.onBlur()
+  assert.equal(writes.length, 1, 'reuses in-flight save for same trimmed value')
+
+  // First save fails and rolls back bot.role to 'Research lead'; draft 'Ops' must survive.
+  saveGate.reject(new Error('Host rejected'))
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.equal(((harness.getTeam().bots as any[])[0]).role, 'Research lead', 'team rolled back')
+  assert.equal(findInputByPlaceholder(tree, 'Research, admin…').props.value, 'Ops', 'draft retained after rollback')
+  harness.unmount()
+})
+
+test('What it takes care of stays mounted during optimistic save and retains draft on rollback', async () => {
+  const saveGate = deferred<unknown>()
+  const initial = botTeam({ duty: { on: true, text: 'Old task' } })
+  const nav = createNavigation()
+  let harness!: ReturnType<typeof createHarness>
+  harness = createHarness(initial, async (name, body) => {
+    const prev = harness.getTeam()
+    const next = optimistic(prev as unknown as TeamState, name, body)
+    if (next) harness.setTeam(next as unknown as Record<string, unknown>)
+    try {
+      return await saveGate.promise
+    } catch (err) {
+      harness.setTeam(prev)
+      throw err
+    }
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  const dutyPlaceholder = 'What should it take care of? Leave this empty and it asks you.'
+  let tree = harness.render('BotEdit', props)
+
+  findInputByPlaceholder(tree, dutyPlaceholder).props.onChangeText('Check CI daily')
+  findInputByPlaceholder(tree, dutyPlaceholder).props.onBlur()
+  tree = harness.render('BotEdit', props)
+  // Optimistic merge keeps duty.on === true so the field stays mounted.
+  assert.equal(findInputByPlaceholder(tree, dutyPlaceholder).props.value, 'Check CI daily')
+
+  // Write fails and rolls back to 'Old task'; draft stays intact.
+  saveGate.reject(new Error('Network unreachable'))
+  await flushMicrotasks()
+  tree = harness.render('BotEdit', props)
+  assert.equal(findInputByPlaceholder(tree, dutyPlaceholder).props.value, 'Check CI daily')
+  harness.unmount()
+})
+
+test('multi-field beforeRemove flush keeps error visible when first field fails and second succeeds', async () => {
+  const nameGate = deferred<unknown>()
+  const roleGate = deferred<unknown>()
+  const nav = createNavigation()
+  const harness = createHarness(botTeam(), async (_name, body) => {
+    if ('name' in body) return nameGate.promise
+    return roleGate.promise
+  })
+  const props = { route: { params: { botId: 'b1' } }, navigation: nav.navigation }
+  let tree = harness.render('BotEdit', props)
+
+  findInputByPlaceholder(tree, 'Bob').props.onChangeText('Taken')
+  findInputByPlaceholder(tree, 'Research, admin…').props.onChangeText('Ops')
+  findBackButton(tree).props.onPress()
+
+  // First write fails, then second write succeeds shortly after.
+  nameGate.reject(new Error('Name Taken is not available'))
+  await flushMicrotasks()
+  roleGate.resolve({})
+  await flushMicrotasks()
+
+  tree = harness.render('BotEdit', props)
+  assert.equal(nav.isRemoved(), false, 'stays on screen when one field failed')
+  assert.ok(textContents(tree).includes('Name Taken is not available'), 'error is not wiped by sibling success')
+  const scrollView = collectNodes(tree).find(n => n.type === 'ScrollView')
+  assert.ok(scrollView)
+  assert.equal(textContents(scrollView).includes('Name Taken is not available'), false, 'error is pinned outside ScrollView')
   harness.unmount()
 })
