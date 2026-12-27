@@ -1,14 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 
 const PLUGIN = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
-const ROOT = dirname(PLUGIN)
 
 async function loadClientCss() {
   const { outputFiles } = await build({
@@ -20,6 +18,7 @@ async function loadClientCss() {
         "export { BOT_SETTINGS_CSS } from './src/client/bot-settings.js'",
         "export { FOLDER_CSS } from './src/client/folder-menu.js'",
         "export { SIDEBAR_CSS } from './src/client/sidebar.js'",
+        "export { THEME_CARD_CSS } from './src/client/theme-card.js'",
         "export { USAGE_CSS } from './src/client/usage-page.js'",
       ].join('\n'),
       resolveDir: PLUGIN,
@@ -62,8 +61,6 @@ async function loadClientCss() {
 }
 
 const css = await loadClientCss()
-const appCss = readFileSync(join(ROOT, 'app', 'ui', 'src', 'app.css'), 'utf8')
-const startCss = readFileSync(join(ROOT, 'app', 'src', 'start', 'start.css'), 'utf8')
 
 async function launchBrowser() {
   const options = {
@@ -89,15 +86,18 @@ const mainHtml = `<!doctype html>
 <style>${css.BOT_SETTINGS_CSS}</style>
 <style>${css.FOLDER_CSS}</style>
 <style>${css.SIDEBAR_CSS}</style>
+<style>${css.THEME_CARD_CSS}</style>
 <style>${css.USAGE_CSS}</style>
-<style>${appCss}</style>
 <style>
   body { margin: 0; padding: 24px; background: var(--bt-main); color: var(--bt-ink); font-family: var(--bt-font); }
   .grid { display: grid; grid-template-columns: repeat(2, minmax(300px, 1fr)); gap: 20px; max-width: 960px; }
   .card { padding: 14px; border-radius: 12px; border: 1px solid var(--bt-line); background: var(--bt-card); display: flex; flex-direction: column; gap: 12px; }
   .card h3 { margin: 0; font-size: 12px; color: var(--bt-ink-2); }
   .card .bt-menu { position: relative; left: auto; top: auto; width: 200px; animation: none; }
-  .card .dsb-attach-rail { align-items: flex-start; }
+  /* Simulate a 17px classic Windows/Linux vertical scrollbar inside a 200px menu. */
+  #sec-menu-scroll { max-height: 110px; overflow-y: scroll; scrollbar-width: auto; }
+  #sec-menu-scroll::-webkit-scrollbar { width: 17px; height: 17px; }
+  #sec-menu-scroll::-webkit-scrollbar-thumb { background: var(--bt-line-2); }
 </style>
 </head>
 <body>
@@ -155,7 +155,19 @@ const mainHtml = `<!doctype html>
   </section>
 
   <section class="card">
-    <h3>DynamicIsland Compact Dots &amp; Terminal Tab Close</h3>
+    <h3>200px Menu with Classic 17px Vertical Scrollbar &amp; DynamicIsland Dots</h3>
+    <div class="bt-menu" id="sec-menu-scroll" role="menu">
+      <div class="bt-menu-sub-head">Section color</div>
+      <div class="bt-menu-colors" id="menu-colors-scroll">
+        <button type="button" class="bt-menu-color-dot" id="mcs0" aria-checked="true" style="background:var(--bt-hover)"></button>
+        <button type="button" class="bt-menu-color-dot" id="mcs1" style="background:#4d6bfe"></button>
+        <button type="button" class="bt-menu-color-dot" id="mcs2" style="background:#ff9800"></button>
+        <button type="button" class="bt-menu-color-dot" id="mcs3" style="background:#00c972"></button>
+        <button type="button" class="bt-menu-color-dot" id="mcs4" style="background:#a97efe"></button>
+        <button type="button" class="bt-menu-color-dot" id="mcs5" style="background:#ff5eb1"></button>
+      </div>
+      <div style="height:120px"></div>
+    </div>
     <div class="bt-island-pager" id="island-pager">
       <button type="button" class="bt-island-page-btn" id="island-prev" aria-label="Previous">&lsaquo;</button>
       <span class="bt-island-page-dots" id="island-dots" aria-hidden="true">
@@ -168,65 +180,12 @@ const mainHtml = `<!doctype html>
       <span class="bt-island-page-num">1/5</span>
       <button type="button" class="bt-island-page-btn" id="island-next" aria-label="Next">&rsaquo;</button>
     </div>
-    <div class="dsb-term-tabs" style="padding:4px 0">
-      <div class="dsb-term-tab" data-active>
-        <button type="button" class="dsb-term-tab-btn" id="term-btn">bash</button>
-        <button type="button" class="dsb-term-tab-x" id="term-x" aria-label="Close">&times;</button>
-      </div>
-    </div>
-  </section>
-
-  <section class="card">
-    <h3>Attachment Thumbnails (Ready &amp; Error) &amp; File Chip</h3>
-    <div class="dsb-attach-rail">
-      <div class="dsb-attach-thumb" id="thumb-ready" data-status="ready">
-        <button type="button" class="dsb-attach-thumb-btn" id="thumb-ready-btn" aria-label="photo.png">
-          <img alt="photo.png" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Crect width='56' height='56' fill='%234d6bfe'/%3E%3C/svg%3E">
-        </button>
-        <button type="button" class="dsb-attach-x" id="thumb-ready-x" aria-label="Remove">&times;</button>
-      </div>
-      <div class="dsb-attach-thumb" id="thumb-err" data-status="error">
-        <button type="button" class="dsb-attach-thumb-btn" id="thumb-err-btn" aria-label="broken.png">
-          <img alt="broken.png" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Crect width='56' height='56' fill='%23999'/%3E%3C/svg%3E">
-        </button>
-        <button type="button" class="dsb-attach-retry" id="thumb-err-retry" aria-label="Retry upload">Retry</button>
-        <button type="button" class="dsb-attach-x" id="thumb-err-x" aria-label="Remove">&times;</button>
-      </div>
-      <div class="dsb-attach-chip" data-status="error">
-        <span class="dsb-attach-text"><span class="dsb-attach-name">report.pdf</span><span class="dsb-attach-meta">Upload failed</span></span>
-        <button type="button" class="dsb-attach-retry-btn" id="chip-retry">Retry</button>
-        <button type="button" class="dsb-attach-x" id="chip-x" aria-label="Remove">&times;</button>
-      </div>
-    </div>
   </section>
 </div>
 </body>
 </html>`
 
-const startHtml = `<!doctype html>
-<html data-start="">
-<head>
-<meta charset="utf-8">
-<style>${startCss}</style>
-<style>body { margin: 0; padding: 24px; }</style>
-</head>
-<body>
-<div class="card" data-kind="import" style="max-width:480px">
-  <div class="more">
-    <div class="model-row">
-      <span>Model:</span>
-      <button type="button" class="btn" data-look="link" id="start-link">Pick model</button>
-    </div>
-    <div class="opts">
-      <label id="start-opt1"><input type="checkbox" id="start-cb1"> Auto-start</label>
-      <label id="start-opt2"><input type="checkbox" id="start-cb2"> Keep tray icon</label>
-    </div>
-  </div>
-</div>
-</body>
-</html>`
-
-test('compact UI hit targets reach 28x28px without neighbor overlap or clipping', async (t) => {
+test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clipping, or active-press shrink', async (t) => {
   let browser
   try {
     browser = await launchBrowser()
@@ -240,6 +199,7 @@ test('compact UI hit targets reach 28x28px without neighbor overlap or clipping'
   try {
     const page = await browser.newPage({ viewport: { width: 1020, height: 780 } })
     await page.setContent(mainHtml, { waitUntil: 'load' })
+    await page.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)))
 
     const mainResult = await page.evaluate(() => {
       const failures = []
@@ -275,113 +235,60 @@ test('compact UI hit targets reach 28x28px without neighbor overlap or clipping'
         'avtab1', 'avtab2',
         'mini-btn', 'switch-btn', 'search-clear',
         'mc0', 'mc1', 'mc2', 'mc3', 'mc4', 'mc5',
+        'mcs0', 'mcs1', 'mcs2', 'mcs3', 'mcs4', 'mcs5',
         'fm-switch', 'fm-done',
-        'term-x',
       ]) {
         check28(id)
       }
       // Custom swatch input covers 28x28 centered on #sw-custom.
       check28('sw-custom', { expectId: 'sw-custom-input' })
 
-      // Terminal tab button & close button must not overlap at the seam.
-      const termBtnR = document.getElementById('term-btn').getBoundingClientRect()
-      const termBtnEdge = hitAt(termBtnR.right - 1, termBtnR.top + termBtnR.height / 2)
-      if (!termBtnEdge || !termBtnEdge.closest('#term-btn')) {
-        failures.push(`#term-btn right edge stolen by ${termBtnEdge?.id || termBtnEdge?.className}`)
-      }
-
       // DynamicIsland aria-hidden pagination dots must remain compact (5 dots <= 60px wide).
       const dotsR = document.getElementById('island-dots').getBoundingClientRect()
       if (dotsR.width > 60) failures.push(`#island-dots too wide: ${dotsR.width.toFixed(1)}px (expected <= 60px)`)
 
-      // Sidebar 200px menu color dots must not overflow horizontally.
-      const menuEl = document.getElementById('sec-menu')
-      if (menuEl.scrollWidth > menuEl.clientWidth) {
-        failures.push(`#sec-menu horizontal overflow: scrollWidth=${menuEl.scrollWidth} > clientWidth=${menuEl.clientWidth}`)
-      }
-
-      // Attachment thumbnail (ready): overflow:hidden preserved, .dsb-attach-x hits full 28x28 top-right quadrant.
-      const thumbReady = document.getElementById('thumb-ready')
-      if (getComputedStyle(thumbReady).overflow !== 'hidden') {
-        failures.push(`#thumb-ready overflow is ${getComputedStyle(thumbReady).overflow}, expected hidden`)
-      }
-      const tr = thumbReady.getBoundingClientRect()
-      const readyXPoints = [
-        [tr.right - 14, tr.top + 2],
-        [tr.right - 2, tr.top + 14],
-        [tr.right - 27, tr.top + 2],
-        [tr.right - 2, tr.top + 27],
-        [tr.right - 27, tr.top + 27],
-      ]
-      for (const [x, y] of readyXPoints) {
-        const hit = hitAt(x, y)
-        if (!hit || !hit.closest('#thumb-ready-x')) {
-          failures.push(`#thumb-ready-x clipped/missed at (${x.toFixed(1)},${y.toFixed(1)}) -> ${hit?.id || hit?.className}`)
+      // Sidebar 200px menu color dots must not overflow horizontally, even with a 17px classic vertical scrollbar.
+      for (const menuId of ['sec-menu', 'sec-menu-scroll']) {
+        const menuEl = document.getElementById(menuId)
+        if (menuEl.scrollWidth > menuEl.clientWidth) {
+          failures.push(`#${menuId} horizontal overflow: scrollWidth=${menuEl.scrollWidth} > clientWidth=${menuEl.clientWidth}`)
         }
-      }
-      // Ready thumbnail bottom-left still zooms cleanly.
-      const readyZoomHit = hitAt(tr.left + 10, tr.bottom - 10)
-      if (!readyZoomHit || !readyZoomHit.closest('#thumb-ready-btn')) {
-        failures.push(`#thumb-ready-btn zoom blocked at bottom-left by ${readyZoomHit?.id || readyZoomHit?.className}`)
-      }
-
-      // Attachment thumbnail (error): whole-tile retry covers tile while top-right 28x28 still hits remove.
-      const te = document.getElementById('thumb-err').getBoundingClientRect()
-      const errRetryHit = hitAt(te.left + 12, te.bottom - 12)
-      if (!errRetryHit || !errRetryHit.closest('#thumb-err-retry')) {
-        failures.push(`#thumb-err-retry missed at bottom-left -> ${errRetryHit?.id || errRetryHit?.className}`)
-      }
-      const errRetryTopLeft = hitAt(te.left + 12, te.top + 12)
-      if (!errRetryTopLeft || !errRetryTopLeft.closest('#thumb-err-retry')) {
-        failures.push(`#thumb-err-retry missed at top-left -> ${errRetryTopLeft?.id || errRetryTopLeft?.className}`)
-      }
-      const errXHit = hitAt(te.right - 4, te.top + 4)
-      if (!errXHit || !errXHit.closest('#thumb-err-x')) {
-        failures.push(`#thumb-err-x blocked by retry overlay -> ${errXHit?.id || errXHit?.className}`)
-      }
-
-      // File chip retry button height >= 28px.
-      const chipRetryR = document.getElementById('chip-retry').getBoundingClientRect()
-      if (chipRetryR.height < 28) {
-        failures.push(`#chip-retry height ${chipRetryR.height.toFixed(1)}px < 28px`)
       }
 
       return { failures, dotsWidth: dotsR.width }
     })
 
+    // Verify outer-edge pointer press (mousedown + mouseup) delivers click without :active shrinking the 28px box.
+    const edgeClickFailures = []
+    for (const id of ['sw2', 'mini-btn', 'avtab2']) {
+      const point = await page.evaluate((elId) => {
+        const el = document.getElementById(elId)
+        window.__clicked = false
+        el.addEventListener('click', () => { window.__clicked = true }, { once: true })
+        const r = el.getBoundingClientRect()
+        const cx = r.left + r.width / 2
+        const cy = r.top + r.height / 2
+        // Probe near the outer edge of the 28px hit target (13.4px from center on the expanded axis).
+        const x = r.width < 28 ? cx - 13.2 : cx
+        const y = r.height < 28 ? cy - 13.2 : cy
+        return { x, y }
+      }, id)
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.down()
+      await page.mouse.up()
+      const clicked = await page.evaluate(() => window.__clicked)
+      if (!clicked) edgeClickFailures.push(`#${id} dropped outer-edge click at (${point.x.toFixed(1)},${point.y.toFixed(1)}) during :active press`)
+    }
+
     if (process.env.HIT_TARGET_SCREENSHOT) {
       await page.screenshot({ path: process.env.HIT_TARGET_SCREENSHOT, fullPage: true })
     }
 
-    assert.deepEqual(mainResult.failures, [], `Main UI hit-target failures:\n${mainResult.failures.join('\n')}`)
-
-    // Verify standalone start wizard CSS (.btn[data-look=link] and .opts label at 28x28 with zero vertical overlap).
-    await page.setContent(startHtml, { waitUntil: 'load' })
-    const startFailures = await page.evaluate(() => {
-      const failures = []
-      const hitAt = (x, y) => document.elementFromPoint(x, y)
-      for (const id of ['start-link', 'start-opt1', 'start-opt2']) {
-        const el = document.getElementById(id)
-        const r = el.getBoundingClientRect()
-        const cx = r.left + r.width / 2
-        const cy = r.top + r.height / 2
-        const halfW = Math.max(r.width / 2, 14) - 0.6
-        const halfH = Math.max(r.height / 2, 14) - 0.6
-        for (const [side, x, y] of [
-          ['left', cx - halfW, cy],
-          ['right', cx + halfW, cy],
-          ['top', cx, cy - halfH],
-          ['bottom', cx, cy + halfH],
-        ]) {
-          const hit = hitAt(x, y)
-          if (!hit || !hit.closest(`#${id}`)) {
-            failures.push(`#${id} ${side} (${x.toFixed(1)},${y.toFixed(1)}) hit ${hit ? `${hit.tagName}#${hit.id}` : 'null'}`)
-          }
-        }
-      }
-      return failures
-    })
-    assert.deepEqual(startFailures, [], `Start wizard hit-target failures:\n${startFailures.join('\n')}`)
+    assert.deepEqual(
+      [...mainResult.failures, ...edgeClickFailures],
+      [],
+      `ds-bot UI hit-target failures:\n${[...mainResult.failures, ...edgeClickFailures].join('\n')}`,
+    )
   } finally {
     await browser.close()
   }

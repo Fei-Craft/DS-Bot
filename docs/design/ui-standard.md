@@ -36,5 +36,5 @@
 
 ## 5. 可访问性
 
-- 可点击区域不小于 `28 × 28`；图标按钮必具 `aria-label`；菜单 `role="menu"`、对话框 `role="dialog"` + `aria-modal`、开关 `role="switch"` + `aria-checked`、分段控件 `role="group"` + `aria-pressed`。
+- 可点击区域不小于 `28 × 28`（`aria-hidden` 装饰性指示点由旁侧 `28 × 28` 主控件承担可访问操作除外）；图标按钮必具 `aria-label`；菜单 `role="menu"`、对话框 `role="dialog"` + `aria-modal`、开关 `role="switch"` + `aria-checked`、分段控件 `role="group"` + `aria-pressed`。
 - `Esc` 只关闭最上层浮层（遵循 `ESCAPE_PRIORITY`），`Tab` 顺序与视觉一致，`:focus-visible` 显示 `2px solid var(--bt-accent)` 焦点环，强调色上的文字和图标一律用 `--bt-accent-ink`。

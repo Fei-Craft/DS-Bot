@@ -189,8 +189,8 @@ html[data-sheet=none] .sheet{pointer-events:none}
 .card{position:absolute;inset:0 0 auto;max-height:100%;box-sizing:border-box;padding:14px 16px;display:flex;flex-direction:column;transition:opacity .22s ease-out .07s,filter .22s ease-out .07s}
 @starting-style{.card{opacity:0;filter:var(--bt-fx-blur-6,blur(6px))}}
 .card-scroll,.log{scrollbar-width:thin;scrollbar-color:var(--bt-line-2) transparent}
-/* The padding keeps the 2px + 2px focus rings inside the scroll clip; the negative margin keeps the layout where it was. */
-.card-scroll{position:relative;min-height:0;flex:0 1 auto;overflow:auto;padding:4px;margin:-4px}
+/* The padding keeps the 2px + 2px focus rings and 5px link hit-target expansion inside the scroll clip; the negative margin keeps the layout where it was. */
+.card-scroll{position:relative;min-height:0;flex:0 1 auto;overflow:auto;padding:6px 4px;margin:-6px -4px}
 .card-scroll>*+*{margin-top:6px}
 .card-scroll>.card-actions{margin-top:12px}
 .card-title{font-size:15px;line-height:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -210,6 +210,7 @@ html[data-sheet=none] .sheet{pointer-events:none}
 .extra-row{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
 .model-row{display:flex;gap:8px;align-items:baseline}
 .models{list-style:none}
+.more>.models{margin-top:6px}
 .models .btn{width:100%;justify-content:flex-start;border-radius:8px;background:none;height:30px;font-size:13px}
 .models .btn:hover{background:var(--bt-hover)}
 .opts{display:flex;gap:20px;font-size:13px;line-height:18px}
@@ -235,7 +236,7 @@ html[data-sheet=none] .sheet{pointer-events:none}
 /* buttons: .bt-send (primary), .bt-soft, .bt-soft-sm and a text link, ui-standard 10.1 */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;height:36px;padding:0 16px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:14px;line-height:20px;white-space:nowrap;cursor:pointer;transition:background-color .12s,color .12s,scale var(--spring-tap-ms) var(--spring-tap)}
 .btn:hover{background:color-mix(in srgb,var(--bt-hover),var(--bt-ink) 6%)}
-.btn:active{scale:.96}
+.btn:not([data-look=link]):active{scale:.96}
 .btn[data-look=primary]{height:40px;background:var(--bt-accent);color:var(--bt-accent-ink)}
 .btn[data-look=primary]:hover{background:color-mix(in srgb,var(--bt-accent),var(--bt-ink) 10%)}
 .btn[data-look=small]{height:28px;padding:0 12px;font-size:13px;line-height:18px}

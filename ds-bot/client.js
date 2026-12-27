@@ -51270,8 +51270,8 @@ body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:no
 .bt-drawer-name-input{animation:bt-veil-in .16s ease-out}
 .bt-pop-in{display:inline-flex;animation:bt-check-pop ${SPRING_POP.duration}ms ${SPRING_POP.easing}}
 :is(.bt-soft,.bt-send,.bt-icon-btn,.bt-settings-close,.bt-mini,.bt-tab,.bt-nc-send,.bt-avedit-tab,.bt-shape,.bt-swatch,.bt-palette-clear){transition:background-color .12s ease,color .12s ease,border-color .12s ease,opacity .12s ease,var(--bt-tap-scale-transition)}
-:is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-swatch,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear):active:not(:disabled){scale:.9}
-:is(.bt-soft,.bt-send,.bt-mini,.bt-tab,.bt-avedit-tab,.bt-q-submit,.bt-q-btn):active:not(:disabled){scale:.96}
+:is(.bt-icon-btn,.bt-settings-close,.bt-nc-send,.bt-shape,.bt-color,.bt-x,.bt-q-x,.bt-palette-clear):active:not(:disabled){scale:.9}
+:is(.bt-soft,.bt-send,.bt-tab,.bt-q-submit,.bt-q-btn):active:not(:disabled){scale:.96}
 @media (prefers-reduced-motion:reduce){.bt-thumb,.bt-tour-spot,.bt-tour-card{transition:none}.bt-panel-view>[data-move],.bt-drawer-name-input,.bt-veil,.bt-pop-in,.bt-token,.bt-drop,.bt-newchat,.bt-option-hint,.bt-connector-form,.bt-settings-head>*,.bt-tour-spot,.bt-tour-card,.bt-main-pill[data-confirm],.bt-main-pill[aria-pressed=true] .bt-main-pill-mark{animation:none}}
 /* Safe-area padding where full-screen layers and bottom regions meet the device's own bars. */
 .bt-ui-dialog-mask{padding-left:max(24px,env(safe-area-inset-left,0px));padding-right:max(24px,env(safe-area-inset-right,0px))}
@@ -78828,7 +78828,6 @@ button.bt-look-theme:active,.bt-look-theme-pick:active{transform:scale(.98)}
 .bt-look-tname{display:flex;flex-direction:column;gap:2px;padding:6px 8px;font-size:12px;line-height:16px;color:var(--bt-ink)}
 .bt-swatch{transition:transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},box-shadow .18s ease,border-color .18s ease}
 .bt-swatch:hover{transform:scale(1.12)}
-.bt-swatch:active{transform:scale(.92)}
 @keyframes bt-swatch-pop{0%{transform:scale(.84)}60%{transform:scale(1.14)}100%{transform:scale(1)}}
 .bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop .24s ease-out}
 .bt-look-well{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:8px;background:none;cursor:pointer}
@@ -91650,7 +91649,7 @@ var SIDEBAR_CSS = `
 .bt-menu-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:left}
 .bt-menu-hint{margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);flex:none}
 .bt-menu-check{margin-left:auto;color:var(--bt-accent);display:inline-flex;flex:none}
-.bt-menu-colors{display:flex;align-items:center;gap:14px;padding:6px 8px}
+.bt-menu-colors{display:flex;align-items:center;gap:13px;padding:6px 3px}
 .bt-menu .bt-menu-color-dot,.bt-menu-color-dot{flex:none;width:16px;min-width:16px;height:16px;min-height:16px;border-radius:50%;corner-shape:round;border:0;padding:0;cursor:pointer;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 .bt-menu .bt-menu-color-dot:is([aria-pressed=true],[aria-checked=true]),.bt-menu-color-dot:is([aria-pressed=true],[aria-checked=true]){outline:2px solid var(--bt-ink);outline-offset:1.5px}
 .bt-menu .bt-menu-color-dot:focus-visible,.bt-menu-color-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}

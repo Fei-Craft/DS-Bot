@@ -132,7 +132,6 @@ button.bt-look-theme:active,.bt-look-theme-pick:active{transform:scale(.98)}
 .bt-look-tname{display:flex;flex-direction:column;gap:2px;padding:6px 8px;font-size:12px;line-height:16px;color:var(--bt-ink)}
 .bt-swatch{transition:transform ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},box-shadow .18s ease,border-color .18s ease}
 .bt-swatch:hover{transform:scale(1.12)}
-.bt-swatch:active{transform:scale(.92)}
 @keyframes bt-swatch-pop{0%{transform:scale(.84)}60%{transform:scale(1.14)}100%{transform:scale(1)}}
 .bt-swatch[aria-pressed=true],.bt-swatch[data-on=true]{animation:bt-swatch-pop .24s ease-out}
 .bt-look-well{width:28px;height:28px;padding:0;border:.5px solid var(--bt-line-2);border-radius:8px;background:none;cursor:pointer}

@@ -136,12 +136,14 @@ export function ComposerAttachments({ items, onRemove, onRetry, onZoom, onPutBac
         'aria-busy': status === 'uploading' || undefined,
         title: item.uploadError || item.name,
       },
-      h('button', {
-        type: 'button',
-        className: 'dsb-attach-thumb-btn',
-        'aria-label': item.name,
-        onClick: () => onZoom?.(item),
-      }, h('img', { src: item.previewUrl, alt: item.name })),
+      status === 'error'
+        ? h('img', { src: item.previewUrl, alt: item.name })
+        : h('button', {
+            type: 'button',
+            className: 'dsb-attach-thumb-btn',
+            'aria-label': item.name,
+            onClick: () => onZoom?.(item),
+          }, h('img', { src: item.previewUrl, alt: item.name })),
       status === 'uploading' ? h('span', { className: 'dsb-attach-prog', role: 'progressbar', 'aria-valuenow': progress, 'aria-valuemin': 0, 'aria-valuemax': 100 },
         h('span', { className: 'dsb-attach-prog-bar', style: { width: `${progress}%` } })) : null,
       status === 'error' ? h('button', {

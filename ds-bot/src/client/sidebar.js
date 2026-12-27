@@ -2361,7 +2361,7 @@ export const SIDEBAR_CSS = `
 .bt-menu-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:left}
 .bt-menu-hint{margin-left:auto;font-size:11px;line-height:16px;color:var(--bt-ink-3);flex:none}
 .bt-menu-check{margin-left:auto;color:var(--bt-accent);display:inline-flex;flex:none}
-.bt-menu-colors{display:flex;align-items:center;gap:14px;padding:6px 8px}
+.bt-menu-colors{display:flex;align-items:center;gap:13px;padding:6px 3px}
 .bt-menu .bt-menu-color-dot,.bt-menu-color-dot{flex:none;width:16px;min-width:16px;height:16px;min-height:16px;border-radius:50%;corner-shape:round;border:0;padding:0;cursor:pointer;box-shadow:inset 0 0 0 1px var(--bt-line-2)}
 .bt-menu .bt-menu-color-dot:is([aria-pressed=true],[aria-checked=true]),.bt-menu-color-dot:is([aria-pressed=true],[aria-checked=true]){outline:2px solid var(--bt-ink);outline-offset:1.5px}
 .bt-menu .bt-menu-color-dot:focus-visible,.bt-menu-color-dot:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}

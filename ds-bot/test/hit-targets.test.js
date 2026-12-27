@@ -17,6 +17,7 @@ async function loadClientCss() {
         "export { BOT_SETTINGS_CSS } from './src/client/bot-settings.js'",
         "export { FOLDER_CSS } from './src/client/folder-menu.js'",
         "export { SIDEBAR_CSS } from './src/client/sidebar.js'",
+        "export { THEME_CARD_CSS } from './src/client/theme-card.js'",
         "export { USAGE_CSS } from './src/client/usage-page.js'",
       ].join('\n'),
       resolveDir: PLUGIN,
@@ -98,8 +99,19 @@ test('DynamicIsland keeps aria-hidden pagination dots compact without stretching
   assert.doesNotMatch(css.ISLAND_CSS, /\.bt-island-page-dot:focus-visible/)
 })
 
-test('Sidebar color dots use 14px gap for 30px pitch (>28px) and support both aria-pressed and aria-checked', () => {
-  assert.match(css.SIDEBAR_CSS, /\.bt-menu-colors\{display:flex;align-items:center;gap:14px;padding:6px 8px\}/)
+test('Compact 28px ::after controls do not shrink on :active press', () => {
+  const scale90 = css.SHELL_CSS.match(/:is\(([^)]+)\):active:not\(:disabled\)\{scale:\.9\}/)
+  const scale96 = css.SHELL_CSS.match(/:is\(([^)]+)\):active:not\(:disabled\)\{scale:\.96\}/)
+  assert.ok(scale90 && scale96, 'SHELL_CSS active scale rules should be present')
+  for (const cls of ['.bt-swatch', '.bt-mini', '.bt-avedit-tab']) {
+    assert.ok(!scale90[1].split(',').includes(cls), `${cls} must not apply active scale:.9`)
+    assert.ok(!scale96[1].split(',').includes(cls), `${cls} must not apply active scale:.96`)
+  }
+  assert.doesNotMatch(css.THEME_CARD_CSS, /\.bt-swatch:active\{[^}]*scale\(/, 'THEME_CARD_CSS must not shrink .bt-swatch on :active')
+})
+
+test('Sidebar color dots fit 200px menu with classic vertical scrollbar and support both aria-pressed and aria-checked', () => {
+  assert.match(css.SIDEBAR_CSS, /\.bt-menu-colors\{display:flex;align-items:center;gap:13px;padding:6px 3px\}/)
   assert.match(css.SIDEBAR_CSS, /\.bt-menu-color-dot:is\(\[aria-pressed=true\],\[aria-checked=true\]\)/)
 })
 
