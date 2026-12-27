@@ -1048,3 +1048,107 @@ test('SidebarQuotaBridge unmount resets quotaView via onView(QUOTA_VIEW_EMPTY)',
   const sidebarSrc = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
   assert.match(sidebarSrc, /useEffect\(\(\) => \(\) => \{\s*apiRef\.current = QUOTA_API_EMPTY\s*onView\(QUOTA_VIEW_EMPTY\)\s*\}, \[apiRef, onView\]\)/)
 })
+
+test('toggling prefs.localAgentAutoQuota on the same mounted TeamSidebar restarts quota sync even when all other roster fields stay identical', async () => {
+  const code = await loadClientBundle(`
+    export { TeamSidebar } from './src/client/sidebar.js'
+    export { resetSidebarQuotaStore } from './src/client/quota-store.js'
+  `)
+  const slots = []
+  let cursor = 0
+  const quotaSyncTransitions = []
+  const statefulReact = {
+    createContext: (initial) => { const ctx = { value: initial }; ctx.Provider = ({ value, children }) => { ctx.value = value; return children }; return ctx },
+    useContext: ctx => ctx.value,
+    useCallback: fn => fn,
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+    Fragment: Symbol('Fragment'),
+    useLayoutEffect() {},
+    useState(initial) {
+      const idx = cursor++
+      if (!(idx in slots)) slots[idx] = typeof initial === 'function' ? initial() : initial
+      return [slots[idx], (next) => { slots[idx] = typeof next === 'function' ? next(slots[idx]) : next }]
+    },
+    useRef(initial) {
+      const idx = cursor++
+      if (!(idx in slots)) slots[idx] = { current: initial }
+      return slots[idx]
+    },
+    useMemo(make, deps) {
+      const idx = cursor++
+      const prev = slots[idx]
+      if (!prev || !deps || deps.some((v, i) => !Object.is(v, prev.deps[i]))) {
+        slots[idx] = { value: make(), deps }
+      }
+      return slots[idx].value
+    },
+    useEffect(_fn, deps) {
+      const idx = cursor++
+      const prev = slots[idx]
+      const changed = !prev || !deps || deps.some((v, i) => !Object.is(v, prev[i]))
+      if (changed) {
+        slots[idx] = deps
+        if (Array.isArray(deps) && deps.length === 3 && typeof deps[1] === 'string' && deps[1].startsWith('["local-')) {
+          quotaSyncTransitions.push([...deps])
+        }
+      }
+    },
+    useId: () => 'id',
+  }
+  const module = { exports: {} }
+  runInNewContext(code, {
+    module,
+    exports: module.exports,
+    window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {} },
+    require: name => (name === 'react' ? statefulReact : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const api = module.exports
+  api.resetSidebarQuotaStore()
+  const bot = { id: 'writer', name: 'Writer', model: 'local-codex-cli/default', createdAt: 1 }
+  const sharedFields = {
+    bots: [bot],
+    rooms: [],
+    agents: [],
+    sections: [],
+    byId: { writer: bot },
+    roomsById: {},
+    agentsById: {},
+    agentOf: {},
+    mainBotId: null,
+    mainBotIds: [],
+    ready: true,
+    readOnly: false,
+    exchangeTurns: {},
+    secretRequests: {},
+    inbox: {},
+    botTails: {},
+    cloudAuth: null,
+  }
+  let snapshot = { ...sharedFields, prefs: { localAgentAutoQuota: false } }
+  const props = {
+    ...sidebarBotProps('open'),
+    useRoster: pick => pick(snapshot),
+  }
+  const rerender = () => { cursor = 0; api.TeamSidebar(props) }
+
+  rerender()
+  assert.deepEqual(quotaSyncTransitions, [[true, '["local-codex-cli"]', false]])
+
+  // Toggle prefs.localAgentAutoQuota on with every other roster field strictly identical.
+  snapshot = { ...sharedFields, prefs: { localAgentAutoQuota: true } }
+  rerender()
+  assert.deepEqual(quotaSyncTransitions, [
+    [true, '["local-codex-cli"]', false],
+    [true, '["local-codex-cli"]', true],
+  ], 'enabling localAgentAutoQuota must restart quota sync without other roster changes')
+
+  // Toggle prefs.localAgentAutoQuota back off with every other roster field strictly identical.
+  snapshot = { ...sharedFields, prefs: { localAgentAutoQuota: false } }
+  rerender()
+  assert.deepEqual(quotaSyncTransitions, [
+    [true, '["local-codex-cli"]', false],
+    [true, '["local-codex-cli"]', true],
+    [true, '["local-codex-cli"]', false],
+  ], 'disabling localAgentAutoQuota must restart quota sync without other roster changes')
+})

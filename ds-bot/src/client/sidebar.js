@@ -939,7 +939,7 @@ export function TeamSidebar(props) {
   // Warming a route spawns its CLI and asks the provider for account usage, so it
   // stays off until the user turns automatic quota checks on. The passive
   // cachedOnly reconcile and the live session events run either way.
-  const quotaAutoWarm = roster?.prefs?.localAgentAutoQuota === true
+  const quotaAutoWarm = useRoster(value => value?.prefs?.localAgentAutoQuota === true)
   useEffect(() => {
     const list = JSON.parse(quotaRoutesKey)
     if (!quotaSyncOn || list.length === 0) return undefined

@@ -90781,7 +90781,7 @@ function TeamSidebar(props) {
     [roster.bots]
   );
   const quotaSyncOn = mode !== "hidden";
-  const quotaAutoWarm = roster?.prefs?.localAgentAutoQuota === true;
+  const quotaAutoWarm = useRoster((value) => value?.prefs?.localAgentAutoQuota === true);
   (0, import_react81.useEffect)(() => {
     const list = JSON.parse(quotaRoutesKey);
     if (!quotaSyncOn || list.length === 0) return void 0;
