@@ -167,7 +167,7 @@ test('shouldExclude skips generated bundles, lockfiles, fixtures, and binaries',
   assert.equal(shouldExclude('ds-bot/link.js'), true)
   assert.equal(shouldExclude('ds-bot/src/shared/release-notes-generated.js'), true)
   assert.equal(shouldExclude('ds-bot/package-lock.json'), true)
-  assert.equal(shouldExclude('app/test/fixtures/cookies/cookies.crlf-bom.txt'), true)
+  assert.equal(shouldExclude('pkg/test/fixtures/cookies/cookies.crlf-bom.txt'), true)
   assert.equal(shouldExclude('ds-bot/assets/fonts/OFL-source-serif-4.txt'), true)
   assert.equal(shouldExclude('ds-bot/assets/pwa/icon-192.png'), true)
   assert.equal(shouldExclude('ds-bot\\client.js'), true)
