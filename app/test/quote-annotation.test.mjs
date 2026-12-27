@@ -18,6 +18,7 @@ const entryCode = `
   export { Composer } from './ui/src/composer-area.js'
   export { TextSelectionOverlay } from './ui/src/chat.js'
   export { TextSelectionOverlay as LazyTextSelectionOverlay, createLazyTextSelectionOverlay } from './ui/src/lazy-client/text-selection-overlay-lazy.js'
+  export { createChunkLoader, createRetryableLazy } from './ui/src/retryable-lazy.js'
   export { ChatRows } from '../ds-bot/src/client/cells.js'
 `
 
@@ -108,7 +109,7 @@ sandbox.self = sandbox
 sandbox.module.exports = sandbox.exports
 runInNewContext(outputFiles[0].text, sandbox)
 
-const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay, LazyTextSelectionOverlay, createLazyTextSelectionOverlay, ChatRows } = sandbox.module.exports
+const { UserMessageText, splitUserMessageBlocks, copyableUserText, Composer, TextSelectionOverlay, LazyTextSelectionOverlay, createLazyTextSelectionOverlay, createChunkLoader, createRetryableLazy, ChatRows } = sandbox.module.exports
 
 function createFreshBundleExports() {
   const fresh = { ...sandbox, module: { exports: {} }, exports: {} }
@@ -1131,6 +1132,81 @@ test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control release
       console.error = origConsoleError
       isoView.unmount()
     }
+
+    // 4. Consecutive preload failures with real createRetryableLazy + createChunkLoader keep
+    //    bumping the retry query parameter (?retry=1, ?retry=2, ...) instead of sticking at ?retry=1.
+    const loadAttempts = []
+    let multiRenderCount = 0
+    function RecoveredOverlay({ onMount }) {
+      multiRenderCount += 1
+      React.useEffect(() => { onMount?.() }, [onMount])
+      return React.createElement('div', { className: 'recovered-selection-overlay' })
+    }
+    const multiLoader = createChunkLoader(({ attempt, bustedUrl }) => {
+      loadAttempts.push({ attempt, bustedUrl })
+      if (attempt < 2) {
+        return Promise.reject(new Error('Failed to fetch dynamically imported module: http://127.0.0.1:4123/assets/text-selection-overlay-abc.js'))
+      }
+      return Promise.resolve({ TextSelectionOverlay: RecoveredOverlay })
+    }, /\/text-selection-overlay(?:-[^/?#]+)?\.js(?:$|[?#])/i)
+    const MultiFailLazy = createRetryableLazy(multiLoader, mod => mod.TextSelectionOverlay)
+    const MultiFailWrapper = createLazyTextSelectionOverlay(MultiFailLazy)
+    const multiView = mountDom(React.createElement(MultiFailWrapper, {
+      sessionId: 's-multi-fail',
+      containerRef: { current: container },
+    }))
+    try {
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(MultiFailLazy.attempt(), 1)
+      // Calling reset() a second time without an intervening load remains idempotent.
+      MultiFailLazy.reset()
+      assert.equal(MultiFailLazy.attempt(), 1)
+
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(MultiFailLazy.attempt(), 2, 'second consecutive preload failure must bump attempt to 2')
+
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.deepEqual(loadAttempts, [
+        { attempt: 0, bustedUrl: null },
+        { attempt: 1, bustedUrl: 'http://127.0.0.1:4123/assets/text-selection-overlay-abc.js?retry=1' },
+        { attempt: 2, bustedUrl: 'http://127.0.0.1:4123/assets/text-selection-overlay-abc.js?retry=2' },
+      ])
+      assert.equal(multiRenderCount, 1, 'third attempt with ?retry=2 must mount recovered overlay')
+    } finally {
+      multiView.unmount()
+    }
+
+    // 5. Unmounting while preload() is in flight and later rejects must NOT call reset() on shared LazyOverlay.
+    let rejectPendingPreload = null
+    let unmountResetCalls = 0
+    function PendingOverlay() { return null }
+    PendingOverlay.isLoaded = () => false
+    PendingOverlay.preload = () => new Promise((_, reject) => { rejectPendingPreload = reject })
+    PendingOverlay.reset = () => { unmountResetCalls += 1 }
+    const UnmountWrapper = createLazyTextSelectionOverlay(PendingOverlay)
+    const unmountView = mountDom(React.createElement(UnmountWrapper, {
+      sessionId: 's-unmount-reject',
+      containerRef: { current: container },
+    }))
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.equal(typeof rejectPendingPreload, 'function')
+    unmountView.unmount()
+    await React.act(async () => {
+      rejectPendingPreload(new Error('network abort after unmount'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(unmountResetCalls, 0, 'rejected preload after unmount must not reset shared LazyOverlay state')
   } finally {
     globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct
     window.requestIdleCallback = origRIC

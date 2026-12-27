@@ -30828,6 +30828,8 @@ function PendingFrame({
   onBlur = void 0,
   onFocusCapture = void 0,
   onPointerDownCapture = void 0,
+  onPointerUpCapture = void 0,
+  onPointerCancelCapture = void 0,
   onKeyDown = void 0,
   onKeyDownCapture = void 0,
   onKeyUpCapture = void 0,
@@ -30862,6 +30864,8 @@ function PendingFrame({
       onBlur,
       onFocusCapture,
       onPointerDownCapture,
+      onPointerUpCapture,
+      onPointerCancelCapture,
       onKeyDown,
       onKeyDownCapture,
       onKeyUpCapture,
@@ -74019,10 +74023,17 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       },
       onPointerDownCapture: (event) => {
         hold();
+        const isPrimary = (typeof event?.button !== "number" || event.button === 0) && event?.isPrimary !== false;
         const target = event?.target;
         cardControlPointerRef.current = Boolean(
-          target && typeof target.closest === "function" && target.closest('button, [role="button"], summary, a')
+          isPrimary && target && typeof target.closest === "function" && target.closest('button, [role="button"], summary, a')
         );
+      },
+      onPointerUpCapture: () => {
+        cardControlPointerRef.current = false;
+      },
+      onPointerCancelCapture: () => {
+        cardControlPointerRef.current = false;
       },
       icon: (0, import_react52.createElement)("span", { className: "bt-secret-who" }, (0, import_react52.createElement)(BotMark, { bot, size: 28 }), (0, import_react52.createElement)("span", { className: "bt-secret-lock" }, (0, import_react52.createElement)(LockIcon))),
       title: request2.kind === "allow" ? t("Let {bot} use {name}?", { bot: bot.name, name: request2.name }) : t("{name} needs a key", { name: bot.name }),
@@ -74673,11 +74684,11 @@ init_i18n();
 var STANDALONE_BUILD2 = typeof __DS_BOT_STANDALONE__ === "boolean" && __DS_BOT_STANDALONE__;
 var defaultScope2 = () => typeof window === "undefined" ? globalThis : window;
 function isDshPluginDesktop(scope) {
+  if (STANDALONE_BUILD2) return false;
   if (scope !== void 0) {
     if (!scope || typeof scope !== "object") return false;
     return !scope.dsBotApp && Boolean(scope.dshDesktop);
   }
-  if (STANDALONE_BUILD2) return false;
   const win = defaultScope2();
   return !isStandaloneDesktop() && Boolean(win?.dshDesktop ?? globalThis.dshDesktop);
 }

@@ -250,6 +250,7 @@ test('brand helper respects explicit __DS_BOT_STANDALONE__ false vs true build f
   assert.equal(standalone.isDshPluginDesktop(), false)
   // All brand-copy helpers stay consistent in a STANDALONE_BUILD=true bundle even when an explicit DSH scope is passed.
   const pluginScope = { dshDesktop: {} }
+  assert.equal(standalone.isDshPluginDesktop(pluginScope), false)
   assert.equal(standalone.hostName(pluginScope), 'DS Bot')
   assert.equal(standalone.emptyModelsHint(pluginScope), "Add a provider and a model in Settings first, or pick one in the Bot's chat later.")
   assert.equal(standalone.noModelsSetUpHint(pluginScope), 'No models are set up in DS Bot yet.')
@@ -488,6 +489,38 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
     true,
     'clicking Technical details after in-card blur must open cleanly on first click',
   )
+  // 3) Right-click (button: 2), non-primary pointer, pointercancel, or non-blurring pointerup
+  //    on a card button MUST NOT leave stale state that suppresses a later outside blur.
+  for (const scenario of ['right-click', 'non-primary', 'pointercancel', 'pointerup']) {
+    reset()
+    tree = render(SecretCard, regularProps)
+    allNodes(tree, n => n.type === 'button' && textOf(n) === '1Password')[0].props.onClick()
+    opTree = render(SecretCard, regularProps)
+    allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'op://Private' } })
+    opTree = render(SecretCard, regularProps)
+    const outsideEl = { tagName: 'DIV' }
+    const scCard = allNodes(opTree, n => n.props?.className?.includes('bt-secret'))[0]
+    scCard.props.ref.current = { contains: node => node === insideControl }
+    if (scenario === 'right-click') {
+      scCard.props.onPointerDownCapture({ target: insideControl, button: 2, isPrimary: true })
+    } else if (scenario === 'non-primary') {
+      scCard.props.onPointerDownCapture({ target: insideControl, button: 0, isPrimary: false })
+    } else if (scenario === 'pointercancel') {
+      scCard.props.onPointerDownCapture({ target: insideControl, button: 0, isPrimary: true })
+      scCard.props.onPointerCancelCapture({ target: insideControl })
+    } else {
+      scCard.props.onPointerDownCapture({ target: insideControl, button: 0, isPrimary: true })
+      scCard.props.onPointerUpCapture({ target: insideControl })
+    }
+    allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onBlur({ relatedTarget: outsideEl })
+    opTree = render(SecretCard, regularProps)
+    assert.equal(
+      allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'],
+      true,
+      `${scenario} on card control must not swallow subsequent outside-blur auto-expand`,
+    )
+  }
+
   // Blurring outside the card still auto-expands Technical details when not dismissed.
   reset()
   tree = render(SecretCard, regularProps)

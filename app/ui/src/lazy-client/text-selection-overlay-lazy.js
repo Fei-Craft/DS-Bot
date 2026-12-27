@@ -120,6 +120,7 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
           setArmed(true)
         }, () => {
           loading = false
+          if (!active) return
           OverlayComponent.reset?.()
         })
       }

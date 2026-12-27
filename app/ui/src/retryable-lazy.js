@@ -134,10 +134,12 @@ export function createRetryableLazy(loadModule, pickExport) {
   let resolved = null
   let inflight = null
   let inflightAttempt = -1
+  let lastLoadedAttempt = -1
   let hadRendered = false
 
   const startLoad = (currentAttempt) => {
     if (inflight !== null && inflightAttempt === currentAttempt) return inflight
+    lastLoadedAttempt = currentAttempt
     const promise = Promise.resolve()
       .then(() => loadModule(currentAttempt))
       .then((mod) => {
@@ -183,7 +185,7 @@ export function createRetryableLazy(loadModule, pickExport) {
   }
   RetryableLazy.isLoaded = () => resolved !== null
   RetryableLazy.reset = () => {
-    if (Inner === null && resolved === null && inflight === null && hadRendered) return
+    if (Inner === null && resolved === null && inflight === null && lastLoadedAttempt !== attempt && hadRendered) return
     attempt += 1
     Inner = null
     resolved = null

@@ -11,11 +11,11 @@ const defaultScope = () => (typeof window === 'undefined' ? globalThis : window)
  * Returns true when running inside the DSH Desktop host (`window.dshDesktop`) without `dsBotApp`.
  */
 export function isDshPluginDesktop(scope) {
+  if (STANDALONE_BUILD) return false
   if (scope !== undefined) {
     if (!scope || typeof scope !== 'object') return false
     return !scope.dsBotApp && Boolean(scope.dshDesktop)
   }
-  if (STANDALONE_BUILD) return false
   const win = defaultScope()
   return !isStandaloneDesktop() && Boolean(win?.dshDesktop ?? globalThis.dshDesktop)
 }

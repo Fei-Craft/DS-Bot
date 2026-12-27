@@ -286,12 +286,20 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
     },
     onPointerDownCapture: (event) => {
       hold()
+      const isPrimary = (typeof event?.button !== 'number' || event.button === 0) && event?.isPrimary !== false
       const target = event?.target
       cardControlPointerRef.current = Boolean(
-        target
+        isPrimary
+        && target
         && typeof target.closest === 'function'
         && target.closest('button, [role="button"], summary, a'),
       )
+    },
+    onPointerUpCapture: () => {
+      cardControlPointerRef.current = false
+    },
+    onPointerCancelCapture: () => {
+      cardControlPointerRef.current = false
     },
     icon: h('span', { className: 'bt-secret-who' }, h(BotMark, { bot, size: 28 }), h('span', { className: 'bt-secret-lock' }, h(LockIcon))),
     title: request.kind === 'allow' ? t('Let {bot} use {name}?', { bot: bot.name, name: request.name }) : t('{name} needs a key', { name: bot.name }),
