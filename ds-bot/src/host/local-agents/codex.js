@@ -266,9 +266,10 @@ export class CodexEngine {
     let chunk = delta
     if (key !== undefined) {
       const state = thread.streamedReasonings.get(key) ?? emptyReasoningStream()
-      const summaryBreak = channel === 'summary' && state.summaryEmitted !== '' && (
+      const sameSummaryIndex = index !== undefined && state.lastSummaryIndex !== undefined && index === state.lastSummaryIndex
+      const summaryBreak = channel === 'summary' && state.summaryEmitted !== '' && !sameSummaryIndex && (
         state.pendingSummaryBreak
-        || (index !== undefined && state.lastSummaryIndex !== undefined && index !== state.lastSummaryIndex)
+        || (index !== undefined && state.lastSummaryIndex !== undefined)
       )
       const contentBreak = channel === 'content' && state.contentEmitted !== ''
         && index !== undefined && state.lastContentIndex !== undefined && index !== state.lastContentIndex
@@ -278,7 +279,7 @@ export class CodexEngine {
       if (channel === 'summary') {
         state.summaryEmitted += (summaryBreak ? paragraphSeparator(state.summaryEmitted, delta) : '') + delta
         if (index !== undefined) state.lastSummaryIndex = index
-        state.pendingSummaryBreak = false
+        if (summaryBreak) state.pendingSummaryBreak = false
         state.hasSummary = true
       } else {
         state.contentEmitted += (contentBreak ? paragraphSeparator(state.contentEmitted, delta) : '') + delta

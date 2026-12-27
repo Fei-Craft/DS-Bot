@@ -1372,6 +1372,24 @@ test('CodexEngine streams reasoning summary and raw content deltas with clean pa
     item: { id: 'r6', type: 'reasoning', summary: ['Sum 0', 'Sum 1'], content: ['Raw cont'] },
   })
   assert.equal(pushed.map(ev => ev.text).join(''), 'Sum 0\n\nRaw cont\n\nSum 1')
+
+  // 7. A late delta for the previous summaryIndex after summaryPartAdded(next) stays attached to its own part
+  // without consuming the pending break before the new part starts.
+  pushed.length = 0
+  engine.onNotice('item/reasoning/summaryTextDelta', { threadId: 'thr-r', turnId: 'u1', itemId: 'r7', summaryIndex: 0, delta: 'Part 0' })
+  engine.onNotice('item/reasoning/summaryPartAdded', { threadId: 'thr-r', turnId: 'u1', itemId: 'r7', summaryIndex: 1 })
+  engine.onNotice('item/reasoning/summaryTextDelta', { threadId: 'thr-r', turnId: 'u1', itemId: 'r7', summaryIndex: 0, delta: ' tail' })
+  engine.onNotice('item/reasoning/summaryTextDelta', { threadId: 'thr-r', turnId: 'u1', itemId: 'r7', summaryIndex: 1, delta: 'Part 1' })
+  engine.onNotice('item/completed', {
+    threadId: 'thr-r',
+    turnId: 'u1',
+    item: { id: 'r7', type: 'reasoning', summary: ['Part 0 tail', 'Part 1'], content: [] },
+  })
+  assert.deepEqual(pushed, [
+    { type: 'thought', text: 'Part 0', turnId: 'u1' },
+    { type: 'thought', text: ' tail', turnId: 'u1' },
+    { type: 'thought', text: '\n\nPart 1', turnId: 'u1' },
+  ])
 })
 
 test('CodexEngine falls back cleanly when item/completed arrives with no prior deltas', () => {
