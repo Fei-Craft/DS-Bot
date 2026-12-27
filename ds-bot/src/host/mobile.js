@@ -9,7 +9,7 @@ import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, resolve } from 'node:path'
 import { openTurnAt } from './btw.js'
-import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, shouldHideSilentText, SOURCE_KIND } from './constants.js'
+import { HANDOFF_ACK, HISTORY_TIMEOUT_MS, isPassSentinelText, isTakenBack, shouldHideSilentText, SOURCE_KIND } from './constants.js'
 import { within } from './folders.js'
 import { cleanLocalTarget } from './local-targets.js'
 import { approvedRealDirectory, readFileWithinRoot, rootedAccessPath } from './safe-file.js'
@@ -19,7 +19,7 @@ import { isRelayToolCall } from './room-message.js'
 import { addressOf } from './session-follow.js'
 import { serviceOf } from './services.js'
 import { presentedFileName, presentedFiles, relayRange, stripRelayPrefix } from '../shared/group-replies.js'
-import { textOf } from './text.js'
+import { stripReasoning, textOf } from './text.js'
 import { hourKeys } from './usage.js'
 
 const PKG = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -647,9 +647,33 @@ export function install(rt) {
     else if (room !== undefined) addNotice({ name: room.name, ...entry })
   })
 
+  // What a Bot said last in a turn it started by itself. One that comes to nothing is hidden as a
+  // whole when it ends (turns.js), and one that is tried again says it then, so it is no news before.
+  const heldNotices = new Map()
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
+    if (event.type === 'turn/end') {
+      const held = heldNotices.get(id)
+      heldNotices.delete(id)
+      const tracked = chatTurns.get(id)
+      chatTurns.delete(id)
+      const { turn, reason } = event.data ?? {}
+      const reasonKind = reason?.kind
+      const retrying = rt.live?.get(id)?.retrying === true
+      const isExchange = t => t !== undefined && (state.exchangeTurns[id] ?? []).includes(t)
+      if (held !== undefined && !['error', 'aborted'].includes(reasonKind) && !retrying && !isExchange(turn)) botNotice(...held)
+      if (
+        tracked !== undefined
+        && !retrying
+        && (turn === undefined || tracked.turn === undefined || turn === tracked.turn)
+        && !isExchange(turn ?? tracked.turn)
+        && reasonKind !== 'aborted' && reasonKind !== 'error' && reasonKind !== 'yielded'
+      ) {
+        botNotice(tracked.botId, { kind: 'done', sessionId: id, text: tracked.lastText })
+      }
+      return
+    }
     const room = rt.roomOf(id)
     if (room !== undefined) {
       // A round starts or ends, or a user message enters/leaves the room's pending inbox.
@@ -666,25 +690,20 @@ export function install(rt) {
     }
     const botId = rt.chatOwners.get(id)
     if (botId === undefined || rt.taskOwners?.has(id)) return
-    if (event.type === 'turn/end') {
-      const tracked = chatTurns.get(id)
-      chatTurns.delete(id)
-      if (tracked === undefined) return
-      if (event.data?.turn !== undefined && tracked.turn !== undefined && event.data.turn !== tracked.turn) return
-      const turn = event.data?.turn ?? tracked.turn
-      if (turn !== undefined && (state.exchangeTurns[id] ?? []).includes(turn)) return
-      const reasonKind = event.data?.reason?.kind
-      if (reasonKind === 'aborted' || reasonKind === 'error' || reasonKind === 'yielded') return
-      botNotice(botId, { kind: 'done', sessionId: id, text: tracked.lastText })
-      return
-    }
     if (event.type !== 'assistant/message') return
     if ((state.exchangeTurns[id] ?? []).includes(event.data?.turn)) return
     const liveEntry = rt.live?.get(id)
     const info = liveEntry?.info
     const botTriggered = info?.kind === SOURCE_KIND && info.audience !== 'user' && liveEntry?.userInput !== true
-      && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'kickoff'].includes(info.role)
+      && ['reply', 'report', 'task-report', 'ask_back', 'answer', 'request', 'kickoff', 'own-time', 'come-back'].includes(info.role)
     const content = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
+    const said = stripReasoning(textOf(content))
+    // Nothing for the user after all, also not what it said on the way.
+    if (botTriggered && info.role === 'own-time' && (isPassSentinelText(said) || isTakenBack(said, info.role))) {
+      heldNotices.delete(id)
+      chatTurns.delete(id)
+      return
+    }
     const text = content
       .filter(block => block?.type === 'text' && typeof block.text === 'string')
       .map(block => block.text)
@@ -692,10 +711,14 @@ export function install(rt) {
       .join('\n')
       .trim()
     // The fixed reply that opens a fresh part is not the Bot speaking.
-    if (text !== '' && text !== HANDOFF_ACK) {
-      botNotice(botId, { kind: 'message', sessionId: id, text })
-      chatTurns.set(id, { turn: event.data?.turn, lastText: text })
+    if (text === '' || text === HANDOFF_ACK) return
+    const notice = [botId, { kind: 'message', sessionId: id, text }]
+    if (botTriggered && (info.role === 'own-time' || info.role === 'come-back')) heldNotices.set(id, notice)
+    else {
+      heldNotices.delete(id)
+      botNotice(...notice)
     }
+    chatTurns.set(id, { botId, turn: event.data?.turn, lastText: text })
   })
 
   let liveTimer
@@ -1132,11 +1155,12 @@ export function install(rt) {
     const bot = rt.botOf(String(body.botId ?? ''))
     if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
     const timeZone = typeof body.timeZone === 'string' ? body.timeZone.slice(0, 64) : undefined
-    const view = await rt.usageView({ timeZone })
+    const now = Date.now()
+    const view = await rt.usageView({ timeZone, sinceMs: now - 30 * 86_400_000, ownerKey: bot.id })
     const owner = view.owners.findIndex(entry => entry.kind === 'bot' && entry.id === bot.id)
     const rows = owner < 0 ? [] : view.rows.filter(row => row[1] === owner)
     const hourOf = hourKeys(timeZone)
-    const since = hours => hourOf(Date.now() - (hours - 1) * 3_600_000)
+    const since = hours => hourOf(now - (hours - 1) * 3_600_000)
     const within = hours => rows.filter(row => row[0] >= since(hours))
     const month = within(24 * 30)
     const models = view.models.map((model, index) => ({ key: model.key, name: model.name, ...totals(month.filter(row => row[2] === index)) }))
@@ -1360,7 +1384,7 @@ export function install(rt) {
   }
 
   async function image(body, options = {}) {
-    const sessionId = String(body.sessionId ?? '')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const parent = typeof body.parent === 'string' && body.parent.trim() !== '' ? body.parent.trim() : undefined
     const mode = typeof body.mode === 'string' && body.mode.trim() !== '' ? body.mode.trim() : undefined
     const wantBinary = options?.supportsBinary === true && body.binary === true
@@ -1499,7 +1523,7 @@ export function install(rt) {
     const presentedSeq = Number.isInteger(body.seq) ? body.seq : undefined
     const presentedIndex = Number.isInteger(body.index) ? body.index : 0
     if (attachmentId === undefined && presentedSeq === undefined) throw Object.assign(new Error('No file named'), { code: 'bot/invalid' })
-    const sessionId = String(body.sessionId ?? '')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const groupOwner = rt.groupOwners?.get(sessionId)
     const pastOwner = rt.pastOwners.get(sessionId)
     const memberBotId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
@@ -1693,7 +1717,7 @@ export function install(rt) {
   }
 
   async function markdownImage(body, { allowAgentArtifacts = false, trustedAuthorId, supportsBinary = false, remote = false } = {}) {
-    const sessionId = String(body.sessionId ?? '')
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     const raw = typeof body.path === 'string' ? body.path.trim() : ''
     if (raw === '') throw Object.assign(new Error('No image named'), { code: 'bot/invalid' })
     let cleanPath
@@ -1933,6 +1957,229 @@ export function install(rt) {
     })
   }
 
+  const FILE_TEXT_FALLBACK_MAX_PAGES = 24
+  const FILE_TEXT_FALLBACK_DEADLINE_MS = 3_000
+  const FILE_TEXT_MISS_CACHE_TTL_MS = 10_000
+  const FILE_TEXT_MISS_CACHE_MAX = 256
+  const fileTextMissCache = new Map()
+
+  async function scanSessionsForFileAttachment(sessions, attachmentId, budget) {
+    const seen = new Set()
+    const liveAgents = serviceOf(ctx, 'agents')
+    const projections = serviceOf(ctx, 'sessionProjections')
+    const liveSessions = serviceOf(ctx, 'sessions')
+    let pagesScanned = 0
+    const deadlineAt = budget?.deadlineMs !== undefined ? Date.now() + budget.deadlineMs : undefined
+    const maxPages = budget?.maxPages
+    for (const targetId of sessions) {
+      if (typeof targetId !== 'string' || targetId === '' || seen.has(targetId)) continue
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) break
+      if (maxPages !== undefined && pagesScanned >= maxPages) break
+      seen.add(targetId)
+      // Check live/retained inbox first so newly queued text files resolve before commit.
+      const liveAgent = liveAgents?.get?.(targetId)
+      const queuedMsgs = liveAgent
+        ? [...(liveAgent.inbox?.nextTurn ?? []), ...(liveAgent.inbox?.nextStep ?? [])]
+        : (() => {
+            const retained = liveSessions?.list?.()?.find?.(item => item?.id === targetId)
+            if (!retained || typeof projections?.snapshot !== 'function') return []
+            try {
+              const inbox = projections.snapshot(retained, ['inbox']).values?.inbox
+              return [...(inbox?.['next-turn'] ?? []), ...(inbox?.['next-step'] ?? [])]
+            } catch {
+              return []
+            }
+          })()
+      for (const msg of queuedMsgs) {
+        const content = Array.isArray(msg?.content) ? msg.content : []
+        for (const block of content) {
+          if (block?.type === 'file' && String(block.attachment?.attachmentId) === attachmentId) {
+            return block.attachment
+          }
+        }
+      }
+      if (typeof ctx.sessionController?.page !== 'function') continue
+      const throughSeq = await throughSeqOf(targetId)
+      if (throughSeq !== undefined && throughSeq < 0) continue
+      let beforeSeq
+      for (;;) {
+        if (deadlineAt !== undefined && Date.now() >= deadlineAt) break
+        if (maxPages !== undefined && pagesScanned >= maxPages) break
+        pagesScanned += 1
+        const remainingMs = deadlineAt !== undefined ? Math.max(50, deadlineAt - Date.now()) : HISTORY_TIMEOUT_MS
+        const signal = AbortSignal.timeout(Math.min(HISTORY_TIMEOUT_MS, remainingMs))
+        let page
+        try {
+          page = await ctx.sessionController.page({
+            address: { kind: 'session', sessionId: targetId },
+            ...(throughSeq !== undefined ? { throughSeq } : {}),
+            ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+            maxMessages: 500,
+          }, signal)
+        } catch (error) {
+          if (deadlineAt !== undefined && signal.aborted) return undefined
+          if (isUnreadableHistoryPartError(error, signal, targetId)) {
+            rt.warn?.('ds-bot: skipping unreadable history part %s while resolving file-text: %s', targetId, error?.message ?? error)
+            break
+          }
+          throw error
+        }
+        for (const record of page?.records ?? []) {
+          for (const block of eventContentBlocks(record?.event)) {
+            if (block?.type === 'file' && String(block.attachment?.attachmentId) === attachmentId) {
+              return block.attachment
+            }
+          }
+        }
+        if (page?.hasMore !== true) break
+        beforeSeq = page.records?.[0]?.event?.seq
+        if (beforeSeq === undefined) break
+      }
+    }
+    return undefined
+  }
+
+  function findTeamExchangeAttachment(attachmentId, scopedBotId) {
+    const matchesScope = (entry) => scopedBotId === undefined || entry?.from === scopedBotId || entry?.to === scopedBotId
+    for (const entry of state.exchanges ?? []) {
+      if (!matchesScope(entry)) continue
+      for (const file of entry?.files ?? []) {
+        if (String(file?.attachmentId) === attachmentId) return file
+      }
+    }
+    if (typeof rt.exchangesOf === 'function') {
+      const botIds = Object.keys(state.bots ?? {})
+      for (let i = 0; i < botIds.length; i += 1) {
+        for (let j = i + 1; j < botIds.length; j += 1) {
+          if (scopedBotId !== undefined && botIds[i] !== scopedBotId && botIds[j] !== scopedBotId) continue
+          for (const entry of rt.exchangesOf(botIds[i], botIds[j]) ?? []) {
+            for (const file of entry?.files ?? []) {
+              if (String(file?.attachmentId) === attachmentId) return file
+            }
+          }
+        }
+      }
+    }
+    return undefined
+  }
+
+  function collectOwnedSessionsForHint(sessionId, allowAgents) {
+    const groupOwner = rt.groupOwners?.get(sessionId)
+    const pastOwner = rt.pastOwners?.get(sessionId)
+    const taskOwner = rt.taskOwners?.get(sessionId)
+    const memberBotId = groupOwner?.botId ?? (pastOwner?.roomId !== undefined ? pastOwner.botId : undefined)
+    const room = rt.roomOf?.(sessionId) ?? rt.roomOf?.(groupOwner?.roomId ?? pastOwner?.roomId ?? taskOwner?.roomId)
+    const botId = memberBotId ?? taskOwner?.botId ?? (room === undefined
+      ? rt.chatOwners?.get(sessionId) ?? pastOwner?.botId ?? rt.botOf?.(sessionId)?.id
+      : undefined)
+    const dshAgent = allowAgents && botId === undefined && room === undefined ? rt.agentOf?.(sessionId) : undefined
+    if (botId === undefined && room === undefined && dshAgent === undefined) return undefined
+    const currentSessions = [
+      ...(dshAgent !== undefined ? [sessionId] : []),
+      ...(room !== undefined && memberBotId === undefined ? [rt.sessionOfRoom?.(room)] : []),
+      ...(room !== undefined && memberBotId !== undefined && room.sessions?.[memberBotId] ? [room.sessions[memberBotId]] : []),
+      ...(room === undefined && botId !== undefined ? [rt.chatOf?.(botId)] : []),
+      ...(taskOwner !== undefined ? [sessionId] : []),
+    ]
+    const archivedSessions = (rt.partsOf?.(botId, room?.id) ?? []).map(part => part.sessionId).reverse()
+    const sessions = [...currentSessions, ...archivedSessions].filter(id => typeof id === 'string' && id !== '')
+    return { room, botId, dshAgent, sessions: [...new Set(sessions)] }
+  }
+
+  async function resolveFileTextAttachment(body, { allowAgents = true } = {}) {
+    const attachmentId = typeof body?.file?.attachmentId === 'string' ? body.file.attachmentId.trim() : ''
+    if (attachmentId === '') return undefined
+
+    const rawHints = [body?.sessionId, body?.file?.sessionId, body?.file?.ownerSessionId]
+      .filter(value => typeof value === 'string' && value.trim() !== '')
+      .map(value => value.trim())
+    const uniqueHints = [...new Set(rawHints)]
+
+    if (uniqueHints.length > 0) {
+      // Validate every client-supplied session hint against authorized owners first,
+      // then search ONLY the first claimed session's owned transcript/overflow so a
+      // spoofed team sessionId can never read another session's attachment.
+      const resolvedHints = []
+      for (const hint of uniqueHints) {
+        const owned = collectOwnedSessionsForHint(hint, allowAgents)
+        if (owned === undefined) return undefined
+        resolvedHints.push(owned)
+      }
+      const primary = resolvedHints[0]
+      if (primary.room !== undefined) {
+        const overflow = rt.roomOverflow?.(primary.room, attachmentId)
+        if (overflow !== undefined) return overflow
+      }
+      const found = await scanSessionsForFileAttachment(primary.sessions, attachmentId)
+      if (found !== undefined) return found
+      if (primary.room === undefined && primary.botId !== undefined) {
+        return findTeamExchangeAttachment(attachmentId, primary.botId)
+      }
+      return undefined
+    }
+
+    // Backwards-compatible path when an older remote client omits sessionId (e.g. "Show all"
+    // on a group post or opening a text file in Chat): check only team rooms, team exchanges,
+    // and sessions within the caller's authorized scope (never unadopted sessions, and never
+    // Classic DSH Agents when allowAgents is false).
+    for (const room of Object.values(state.rooms ?? {})) {
+      const overflow = rt.roomOverflow?.(room, attachmentId)
+      if (overflow !== undefined) return overflow
+    }
+    const exchangeFile = findTeamExchangeAttachment(attachmentId)
+    if (exchangeFile !== undefined) return exchangeFile
+
+    const allowedSessions = []
+    for (const room of Object.values(state.rooms ?? {})) {
+      if (!room || typeof room !== 'object') continue
+      const head = rt.sessionOfRoom?.(room)
+      if (head) allowedSessions.push(head)
+      for (const part of rt.partsOf?.(undefined, room.id) ?? []) {
+        if (part?.sessionId) allowedSessions.push(part.sessionId)
+      }
+      for (const sid of Object.values(room.sessions ?? {})) {
+        if (typeof sid === 'string' && sid !== '') allowedSessions.push(sid)
+      }
+    }
+    for (const bot of Object.values(state.bots ?? {})) {
+      if (!bot || typeof bot !== 'object') continue
+      const chat = rt.chatOf?.(bot.id)
+      if (chat) allowedSessions.push(chat)
+      for (const part of rt.partsOf?.(bot.id, undefined) ?? []) {
+        if (part?.sessionId) allowedSessions.push(part.sessionId)
+      }
+      for (const task of bot.tasks ?? []) {
+        if (typeof task?.sessionId === 'string' && task.sessionId !== '') allowedSessions.push(task.sessionId)
+      }
+    }
+    if (allowAgents) {
+      for (const agent of Object.values(state.agents ?? {})) {
+        if (!agent || typeof agent !== 'object') continue
+        for (const sid of agent.sessions ?? []) {
+          if (typeof sid === 'string' && sid !== '') allowedSessions.push(sid)
+        }
+      }
+    }
+    const missKey = `${allowAgents ? '1' : '0'}\0${state.revision ?? 0}\0${attachmentId}`
+    const cachedMissUntil = fileTextMissCache.get(missKey)
+    if (cachedMissUntil !== undefined) {
+      if (cachedMissUntil > Date.now()) return undefined
+      fileTextMissCache.delete(missKey)
+    }
+
+    const found = await scanSessionsForFileAttachment(allowedSessions.reverse(), attachmentId, {
+      maxPages: FILE_TEXT_FALLBACK_MAX_PAGES,
+      deadlineMs: FILE_TEXT_FALLBACK_DEADLINE_MS,
+    })
+    if (found === undefined) {
+      fileTextMissCache.set(missKey, Date.now() + FILE_TEXT_MISS_CACHE_TTL_MS)
+      if (fileTextMissCache.size > FILE_TEXT_MISS_CACHE_MAX) {
+        fileTextMissCache.delete(fileTextMissCache.keys().next().value)
+      }
+    }
+    return found
+  }
+
   async function mobileEndpoint(endpoint, body, options) {
     switch (endpoint) {
       case 'hello': return hello(body)
@@ -1941,6 +2188,7 @@ export function install(rt) {
       case 'room-chat': return roomChat(body)
       case 'image': return image(body, options)
       case 'file-download': return fileDownload(body, options)
+      case 'file-text-resolve': return resolveFileTextAttachment(body, options)
       case 'markdown-image': return markdownImage(body, options)
       case 'usage-summary': return usageSummary(body)
       case 'memory-edit': return rt.memoryEdit({ ...memoryTarget(body), scope: body.scope, topic: body.topic, text: body.text, next: body.next })
