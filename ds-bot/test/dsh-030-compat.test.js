@@ -1274,5 +1274,29 @@ test('ds_bot_connector_scope filters DSH 0.3.0 toolStep / getAll assemblies whil
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(nullStepCtx.toolSet, origToolSet, 'restores original toolSet cleanly after null toolStep assembly')
   assert.equal(nullStepCtx.toolStep, null, 'restores original null toolStep cleanly')
+
+  // With eager connectors and no connector denies, the work role alone
+  // still has to filter both DSH generations before schema assembly.
+  rt.connectorOffFor = () => []
+  rt.botOf('w1').workMode = 'router'
+  const workerAgent = { id: 'ws', session: { id: 'ws' } }
+  rt.workerOwners.set('ws', { id: 'job', botId: 'w1', sessionId: 'ws', status: 'running' })
+  for (const [agent, allowed, denied] of [
+    [botAgent, 'worker_start', 'bash'],
+    [workerAgent, 'bash', 'worker_start'],
+  ]) {
+    const declarations = [{ name: allowed }, { name: denied }]
+    ctx.tools.definitions = () => declarations
+    const step = { agent, declarations, declares: def => declarations.includes(def) }
+    const set = { dispose() {}, view: () => new Map(declarations.map(d => [d.name, d])) }
+    const assembly = { agent, scope: agent, toolStep: step, toolSet: set }
+    connectorVar(assembly)
+    assert.deepEqual([...assembly.toolSet.view(agent).keys()], [allowed])
+    assert.deepEqual(assembly.toolStep.declarations.map(d => d.name), [allowed])
+    assert.equal(assembly.toolStep.declares(declarations[1]), false)
+    await Promise.resolve()
+    assert.equal(assembly.toolStep, step)
+    assert.equal(assembly.toolSet, set)
+  }
   delete ctx.tools.definitions
 })
