@@ -14,4 +14,5 @@ export {
 export { createDirectLanProvider } from './direct-lan.js'
 export { createTailscaleProvider } from './tailscale.js'
 export { createSshProvider } from './ssh.js'
-export { createCustomRelayProvider, createOfficialRelayProvider } from './relay.js'
+export { createCustomRelayProvider, createOfficialRelayProvider, createRelayInstance } from './relay.js'
+export { createPresetChannelProvider, renderPresetUrl } from './preset-provider.js'

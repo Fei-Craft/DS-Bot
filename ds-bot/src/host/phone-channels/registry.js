@@ -48,7 +48,7 @@ function cloneField(field) {
   return out
 }
 
-export function describeProvider(provider, { builtin } = {}) {
+export function describeProvider(provider, { builtin, pluginId } = {}) {
   return {
     type: provider.type,
     name: provider.name.trim(),
@@ -60,6 +60,7 @@ export function describeProvider(provider, { builtin } = {}) {
     usesCloudAuth: provider.usesCloudAuth === true,
     multiInstance: provider.multiInstance === true,
     builtin: typeof builtin === 'boolean' ? builtin : provider.type.startsWith('builtin:'),
+    ...(typeof pluginId === 'string' && pluginId.trim() !== '' ? { pluginId: pluginId.trim() } : {}),
   }
 }
 
@@ -67,6 +68,7 @@ export class HostChannelRegistry {
   constructor() {
     this.providers = new Map()
     this.builtinTypes = new Set()
+    this.pluginIds = new Map()
     this.listeners = new Set()
   }
 
@@ -86,7 +88,11 @@ export class HostChannelRegistry {
     return typeof type === 'string' && this.builtinTypes.has(type)
   }
 
-  registerProvider(provider, { builtin = false } = {}) {
+  pluginIdOf(type) {
+    return typeof type === 'string' ? (this.pluginIds.get(type) ?? null) : null
+  }
+
+  registerProvider(provider, { builtin = false, pluginId = null } = {}) {
     if (!isValidProvider(provider)) {
       throw new TypeError(`Invalid HostChannelProvider: ${String(provider?.type ?? 'unknown')}`)
     }
@@ -102,11 +108,15 @@ export class HostChannelRegistry {
     }
     this.providers.set(provider.type, provider)
     if (builtin === true) this.builtinTypes.add(provider.type)
+    if (typeof pluginId === 'string' && pluginId.trim() !== '') {
+      this.pluginIds.set(provider.type, pluginId.trim())
+    }
     this.notify()
     return () => {
       if (this.providers.get(provider.type) === provider) {
         this.providers.delete(provider.type)
         this.builtinTypes.delete(provider.type)
+        this.pluginIds.delete(provider.type)
         this.notify()
       }
     }
@@ -119,6 +129,7 @@ export class HostChannelRegistry {
     const removed = this.providers.delete(type)
     if (removed) {
       this.builtinTypes.delete(type)
+      this.pluginIds.delete(type)
       this.notify()
     }
     return removed

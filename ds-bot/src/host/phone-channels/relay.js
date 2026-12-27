@@ -5,10 +5,15 @@ import { HostLink, classifyHostScope } from '../../../link.js'
 import { canSendCloudTokenToRelay, isOfficialRelayUrl } from '../../shared/cloud-auth-issuer.js'
 import { normalizeWsServerUrl, testRelayServer } from '../phone-transports.js'
 
-function createRelayInstance({
+export function createRelayInstance({
   ctx,
   targetServer,
   official,
+  allowCloudAuth = true,
+  endpointLabel,
+  endpointScope,
+  requiresVpnInterface = false,
+  timeoutMs,
   getHostIdentity,
   getAccessToken,
   getHostName,
@@ -94,7 +99,7 @@ function createRelayInstance({
       }
       if (signal?.aborted) return
 
-      const allowCloudToken = canSendCloudTokenToRelay(targetServer)
+      const allowCloudToken = allowCloudAuth !== false && canSendCloudTokenToRelay(targetServer)
       const isOfficial = official || isOfficialRelayUrl(targetServer)
       const hostIdentity = getHostIdentity()
       const created = new HostLink({
@@ -199,10 +204,15 @@ function createRelayInstance({
     endpoints() {
       if (!targetServer) return []
       return [{
-        label: official ? 'Official relay' : 'Custom relay',
+        label: endpointLabel || (official ? 'Official relay' : 'Custom relay'),
         driver: 'ws-link',
-        scope: official ? 'wan' : classifyHostScope(targetServer),
-        dial: { driver: 'ws-link', url: targetServer },
+        scope: endpointScope ?? (official ? 'wan' : classifyHostScope(targetServer)),
+        dial: {
+          driver: 'ws-link',
+          url: targetServer,
+          ...(requiresVpnInterface === true ? { requiresVpnInterface: true } : {}),
+        },
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         capabilities: { binary: true },
       }]
     },

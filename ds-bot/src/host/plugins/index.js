@@ -32,7 +32,8 @@ import { refreshUserPathDirs, transportPathEnv, userPathDirs } from './user-path
 import { createKillListStore } from './kill-list.js'
 import { normalizeExecutionWithImplied, tryNormalizeExecution } from './tiers.js'
 import { defaultRegistryUrl } from './registry-url.js'
-import { defineBotPlugin, defineBrowserProvider, PLUGIN_CATEGORIES } from './sdk.js'
+import { defineBotPlugin, defineBrowserProvider, defineChannelPreset, defineLinkChannelPlugin, PLUGIN_CATEGORIES } from './sdk.js'
+import { canonicalPresetJson, extractPresetSecretRefs, validateChannelPreset } from './channel-sdk.js'
 import { installPluginManagerBridge } from './bridge.js'
 import { createMcpClientLoader } from '../mcp-client-loader.js'
 
@@ -609,6 +610,8 @@ export function install(rt) {
   const nativePackageByTarget = new Map()
   /** @type {Map<string, (rt: any, plugin: any, host: any) => object>} */
   const slotContextFactories = new Map()
+  /** @type {Map<string, (rt: any, plugin: any, host: any) => object>} */
+  const categoryContextFactories = new Map()
   /** @type {Map<string, string>} */
   const configuredBrowserReadonly = rt.config.browserPlugin === false
     || (typeof rt.config.browserPlugin === 'string' && rt.config.browserPlugin.trim() === 'readonly')
@@ -1661,6 +1664,10 @@ export function install(rt) {
         throw Object.assign(new Error(`Session "${sessionId}" is not owned by this Bot team.`), { code: 'bot/not-found' })
       },
     }
+    const categoryName = descriptor.category
+    if (categoryName && categoryContextFactories.has(categoryName)) {
+      Object.assign(host, categoryContextFactories.get(categoryName)?.(rt, descriptor, host) ?? {})
+    }
     const slotName = slotOverride ?? descriptor.slot
     if (slotName) {
       Object.assign(host, slotContextFactories.get(slotName)?.(rt, descriptor, host) ?? {})
@@ -1747,6 +1754,44 @@ export function install(rt) {
       }
       try { await fiber?.dispose?.() } catch { /* ignore */ }
       throw error
+    }
+  }
+
+  function mountChannelPresetEntry(entry) {
+    if (stopped || isReadOnly()) {
+      if (!stopped && isReadOnly()) markReadOnlyAbort()
+      return null
+    }
+    if (typeof rt.phoneChannels?.createPresetProvider !== 'function' || typeof rt.phoneChannels?.registerProvider !== 'function') {
+      throw new Error('Phone channel host registry is unavailable.')
+    }
+    const rawPreset = entry.install?.preset ?? entry.preset
+    const validated = validateChannelPreset(rawPreset)
+    const configHash = fingerprint({
+      preset: canonicalPresetJson(validated),
+      name: entry.name ?? '',
+      description: entry.description ?? '',
+      version: entry.version ?? null,
+    })
+    const provider = rt.phoneChannels.createPresetProvider(validated, {
+      pluginId: entry.id,
+      name: validated.name ?? entry.name,
+      description: validated.description ?? entry.description,
+    })
+    const rawUnregister = rt.phoneChannels.registerProvider(provider, { pluginId: entry.id })
+    let disposed = false
+    return {
+      id: entry.id,
+      kind: 'channel-preset',
+      configHash,
+      providerType: provider.type,
+      ownedTools: new Set(),
+      handle: { providerType: provider.type },
+      async dispose() {
+        if (disposed) return
+        disposed = true
+        rawUnregister()
+      },
     }
   }
 
@@ -1951,6 +1996,42 @@ export function install(rt) {
         secretRefs: extractSecretRefs(rawMcp.env, 'env'),
       }
     }
+    if (activationKind === 'channel-preset' && entry) {
+      const rawPreset = entry.install?.preset ?? entry.preset
+      const tier = normalizeExecutionWithImplied(
+        { execution: entry.execution ?? 'data', capabilities: entry.capabilities ?? [] },
+        [],
+      )
+      if (!tier || tier.execution !== 'data' || tier.capabilities.length > 0) {
+        return {
+          kind: 'invalid',
+          error: `Channel preset "${entry.id}" must declare execution tier "data" with no executable capabilities.`,
+        }
+      }
+      let validatedPreset
+      try {
+        validatedPreset = validateChannelPreset(rawPreset)
+      } catch (error) {
+        return {
+          kind: 'invalid',
+          error: error?.message ?? 'Channel preset definition is invalid.',
+        }
+      }
+      return {
+        kind: 'channel-preset',
+        execution: tier.execution,
+        capabilities: tier.capabilities,
+        entry: canonicalPresetJson(validatedPreset),
+        entryArgs: [],
+        envKeys: [],
+        headerKeys: [],
+        secretRefs: extractPresetSecretRefs(validatedPreset),
+        contentHash: null,
+        version: entry.version ?? null,
+        slot: null,
+        replaces: entry.replaces ?? [],
+      }
+    }
     return null
   }
 
@@ -1992,6 +2073,7 @@ export function install(rt) {
     const nativeDesc = resolveBoundNativeDescriptor(targetId, entry)
     if (nativeDesc) return { activationKind: 'provider', descriptor: nativeDesc, entry, ...(slot ? { slot } : {}) }
     if (entry?.kind === 'mcp') return { activationKind: 'mcp', entry, ...(slot ? { slot } : {}) }
+    if (entry?.kind === 'channel-preset') return { activationKind: 'channel-preset', entry }
     if (targetId.startsWith('dsh:') || entry?.kind === 'dsh') {
       const pkgName = boundPkg ?? entry?.install?.packageName ?? entry?.packageName ?? targetId.slice('dsh:'.length)
       const bundle = boundPkg
@@ -3817,6 +3899,64 @@ function oversizedConsentMessage(hashError) {
             setGeneralStatus(mountKey, { status: 'error', error: redactError(rt, error) })
           }
         }
+      } else if (entry && !entry.slot && entry.kind === 'channel-preset') {
+        desiredActive.add(id)
+        const mountKey = `plugin:${id}`
+        const existing = activeMounts.get(mountKey)
+        const gate = await activationSecurityCheck(id, { activationKind: 'channel-preset', entry })
+        if (await abortGeneralIfStoppedOrReadOnly()) return
+        if (gate?.blocked) {
+          await unmountGeneralKey(mountKey)
+          setGeneralStatus(mountKey, { status: gate.blocked.status, error: gate.blocked.error })
+          continue
+        }
+        let needRemount = !existing || existing.kind !== 'channel-preset'
+        if (!needRemount && existing) {
+          try {
+            const validated = validateChannelPreset(entry.install?.preset ?? entry.preset)
+            const nextHash = fingerprint({
+              preset: canonicalPresetJson(validated),
+              name: entry.name ?? '',
+              description: entry.description ?? '',
+              version: entry.version ?? null,
+            })
+            needRemount = nextHash !== existing.configHash
+          } catch {
+            needRemount = true
+          }
+          if (!needRemount && gate) {
+            existing.securityInputs = gate.inputs
+            existing.securityFingerprint = gate.fingerprint ?? null
+            recordConsentBaseline(id, gate.fingerprint, gate.consentState)
+          }
+        }
+        if (needRemount) {
+          await unmountGeneralKey(mountKey)
+          if (await abortGeneralIfStoppedOrReadOnly()) return
+          try {
+            const mount = mountChannelPresetEntry(entry)
+            if (mount) {
+              if (stopped || isReadOnly()) {
+                try { await mount.dispose?.() } catch { /* ignore */ }
+                await abortGeneralIfStoppedOrReadOnly()
+                return
+              }
+              if (gate) {
+                mount.securityInputs = gate.inputs
+                mount.securityFingerprint = gate.fingerprint ?? null
+                recordConsentBaseline(id, gate.fingerprint, gate.consentState)
+              }
+              activeMounts.set(mountKey, mount)
+              changed = true
+              setGeneralStatus(mountKey, { status: 'ready' })
+            } else if (await abortGeneralIfStoppedOrReadOnly()) {
+              return
+            }
+          } catch (error) {
+            if (await abortGeneralIfStoppedOrReadOnly()) return
+            setGeneralStatus(mountKey, { status: 'error', error: redactError(rt, error) })
+          }
+        }
       }
     }
 
@@ -4084,6 +4224,7 @@ function oversizedConsentMessage(hashError) {
         packageName: entry.packageName ?? null,
         install: entry.install ?? null,
         mcp: entry.mcp ?? null,
+        preset: entry.preset ?? null,
       }]
     })
     return fingerprint(items)
@@ -4268,7 +4409,7 @@ function oversizedConsentMessage(hashError) {
   }
 
   function specPackageOf(key, spec) {
-    if (!spec || spec.activationKind === 'builtin' || spec.activationKind === 'mcp') return null
+    if (!spec || spec.activationKind === 'builtin' || spec.activationKind === 'mcp' || spec.activationKind === 'channel-preset') return null
     if (spec.activationKind === 'provider') return spec.descriptor?.packageName ?? null
     return boundInstalledPackageOf(key, spec.entry)
       ?? spec.bundle?.name
@@ -4292,7 +4433,7 @@ function oversizedConsentMessage(hashError) {
     }
     const bareSpec = securitySpecForTarget(bareKey)
     if (bareSpec) {
-      if (bareSpec.activationKind === 'builtin' || bareSpec.activationKind === 'mcp') return `dsh-pkg:${pkgName}`
+      if (bareSpec.activationKind === 'builtin' || bareSpec.activationKind === 'mcp' || bareSpec.activationKind === 'channel-preset') return `dsh-pkg:${pkgName}`
       const specPkg = specPackageOf(bareKey, bareSpec)
       if (specPkg && specPkg !== pkgName) return `dsh-pkg:${pkgName}`
     }
@@ -4309,7 +4450,7 @@ function oversizedConsentMessage(hashError) {
     for (const key of keys) {
       const prevBlockedSlot = runtimeStatus.get(`plugin:${key}`)?.slot ?? null
       const spec = securitySpecForTarget(key, prevBlockedSlot ? { slot: prevBlockedSlot } : {})
-      if (!spec || spec.activationKind === 'builtin' || spec.activationKind === 'mcp') continue
+      if (!spec || spec.activationKind === 'builtin' || spec.activationKind === 'mcp' || spec.activationKind === 'channel-preset') continue
       const specPkg = specPackageOf(key, spec)
       if (specPkg && specPkg !== pkgName) continue
       resolvedSpecs.push({ key, spec })
@@ -4319,7 +4460,7 @@ function oversizedConsentMessage(hashError) {
       const candidateSpec = securitySpecForTarget(fallbackKey)
       const candidatePkg = specPackageOf(fallbackKey, candidateSpec)
       const retired = findRetiredSlotBundle(pkgName)
-      const fallbackSpec = candidateSpec && candidateSpec.activationKind !== 'builtin' && candidateSpec.activationKind !== 'mcp'
+      const fallbackSpec = candidateSpec && candidateSpec.activationKind !== 'builtin' && candidateSpec.activationKind !== 'mcp' && candidateSpec.activationKind !== 'channel-preset'
         && (!candidatePkg || candidatePkg === pkgName)
         ? candidateSpec
         : { activationKind: 'dsh', entry: null, bundle, ...(retired?.slot ? { slot: retired.slot } : {}) }
@@ -5989,6 +6130,56 @@ function oversizedConsentMessage(hashError) {
         continue
       }
 
+      if (entry.kind === 'channel-preset') {
+        const installed = entry.custom
+          || own(store.enabled, entry.id) !== undefined
+          || Boolean(own(store.snapshots, entry.id))
+        const active = activeMounts.has(mountKey)
+        const desired = own(store.enabled, entry.id) === true
+        const desiredFailed = desired && (stat?.status === 'error' || stat?.status === 'unavailable')
+        items.push({
+          id: entry.id,
+          name: entry.name,
+          description: entry.description ?? '',
+          author: entry.author ?? null,
+          version: entry.version ?? null,
+          category: 'connect',
+          slot: null,
+          kind: 'channel-preset',
+          installed: Boolean(installed),
+          enabled: active,
+          active,
+          desired: Boolean(desired),
+          status: active ? 'ready' : desiredFailed ? stat.status : 'inactive',
+          error: desiredFailed ? (stat.error ?? null) : null,
+          restartReason: null,
+          builtin: false,
+          custom: Boolean(entry.custom),
+          official: false,
+          verified: !entry.custom && (entry.sourceId === 'official' || entry.sourceId === 'bundled') && entry.verified === true,
+          featured: !entry.custom && (entry.sourceId === 'official' || entry.sourceId === 'bundled') && entry.featured === true,
+          removable: Boolean(entry.custom) || own(store.enabled, entry.id) !== undefined || Boolean(own(store.snapshots, entry.id)),
+          updatable: false,
+          supportsPerBot: false,
+          supportsGrants: false,
+          offFor: [],
+          toolPrefixes: [],
+          packageName: null,
+          installSpec: null,
+          mcp: null,
+          preset: entry.install?.preset ?? entry.preset ?? null,
+          homepage: entry.homepage ?? null,
+          repository: entry.repository ?? null,
+          sourceId: entry.sourceId ?? (entry.custom ? 'custom' : 'official'),
+          sourceName: entry.sourceName ?? (entry.custom ? 'Custom' : 'Official'),
+          locales: entry.locales ?? null,
+          tags: Array.isArray(entry.tags) ? entry.tags : [],
+          execution: 'data',
+          ...securityViewFields(stat),
+        })
+        continue
+      }
+
       const bundle = resolveDshBundleForEntry(entry, bundles)
       const pkgName = bundle?.name ?? entry.install?.packageName ?? entry.packageName ?? entry.id.replace(/^dsh:/, '')
       if (bundle?.name) matchedBundles.add(bundle.name)
@@ -6238,7 +6429,10 @@ function oversizedConsentMessage(hashError) {
       }
     }
     for (const entry of Object.values(store.custom)) {
-      if (entry?.kind === 'mcp') installedCount += 1
+      if (entry?.kind === 'mcp' || entry?.kind === 'channel-preset') installedCount += 1
+    }
+    for (const entry of Object.values(store.snapshots)) {
+      if (entry?.kind === 'channel-preset' && !own(store.custom, entry.id)) installedCount += 1
     }
     return {
       managerAvailable: pluginManager() !== null,
@@ -6887,6 +7081,41 @@ function oversizedConsentMessage(hashError) {
     const customEntry = targetIdParam ? findCustomEntry(targetIdParam) : null
     const existingEntry = customEntry ?? (targetIdParam ? (findCatalogEntry(targetIdParam, catalogEntries) ?? findSnapshotEntry(targetIdParam)) : null)
 
+    if (existingEntry?.kind === 'channel-preset') {
+      let validatedPreset
+      try {
+        validatedPreset = validateChannelPreset(existingEntry.install?.preset ?? existingEntry.preset)
+      } catch (error) {
+        throw Object.assign(new Error(error?.message ?? 'Invalid channel preset.'), { code: 'bot/invalid' })
+      }
+      const tier = normalizeExecutionWithImplied(
+        { execution: existingEntry.execution ?? 'data', capabilities: existingEntry.capabilities ?? [] },
+        [],
+      )
+      if (!tier || tier.execution !== 'data' || tier.capabilities.length > 0) {
+        throw Object.assign(new Error('Channel preset must declare execution tier "data" with no capabilities.'), { code: 'bot/invalid' })
+      }
+      await assertNotKilled({
+        ids: [existingEntry.id],
+        version: existingEntry.version ?? null,
+      })
+      const normalizedEntry = {
+        ...existingEntry,
+        category: 'connect',
+        slot: null,
+        kind: 'channel-preset',
+        execution: 'data',
+        capabilities: [],
+        install: { preset: validatedPreset },
+      }
+      if (!customEntry) savePluginSnapshot(store, normalizedEntry)
+      store.enabled[existingEntry.id] = enableAfterInstall !== false
+      syncSignatureAfterStoreWrite(store)
+      await rt.save()
+      await reconcileAll()
+      return { result: { application: 'applied', target: existingEntry.id }, view: await buildPluginsView() }
+    }
+
     if (existingEntry?.kind === 'mcp') {
       const rawMcp = existingEntry.install?.mcp ?? null
       const mcpPkg = rawMcp?.packageSpec ? (registrySpecPackageName(rawMcp.packageSpec) ?? null) : null
@@ -7406,7 +7635,7 @@ function oversizedConsentMessage(hashError) {
         return { view: await buildPluginsView(), result: { changed: true, application: 'applied' } }
       }
 
-      if (entry?.kind === 'mcp' || isolatedNative || resolveBoundNativeDescriptor(targetId, entry)) {
+      if (entry?.kind === 'mcp' || entry?.kind === 'channel-preset' || isolatedNative || resolveBoundNativeDescriptor(targetId, entry)) {
         const changed = Boolean(store.enabled[targetId]) !== Boolean(enabled)
         store.enabled[targetId] = Boolean(enabled)
         syncSignatureAfterStoreWrite(store)
@@ -8048,7 +8277,7 @@ function oversizedConsentMessage(hashError) {
     ensureWritable()
     await rt.load()
     const store = pluginStore()
-    const kind = body.kind === 'mcp' ? 'mcp' : 'dsh'
+    const kind = body.kind === 'mcp' ? 'mcp' : (body.kind === 'channel-preset' ? 'channel-preset' : 'dsh')
     const name = String(body.name ?? '').trim().slice(0, 120)
     if (!name) throw Object.assign(new Error('Enter a plugin name.'), { code: 'bot/invalid' })
     const rawSlot = body.slot == null || body.slot === '' ? null : String(body.slot).trim().toLowerCase()
@@ -8116,6 +8345,64 @@ function oversizedConsentMessage(hashError) {
       publicEntry = { ...entry, install: { mcp: sanitizeMcpConfig(mcp) } }
       store.custom[id] = entry
       if (!rawSlot) store.enabled[id] = true
+    } else if (kind === 'channel-preset') {
+      if (rawSlot !== null) {
+        throw Object.assign(new Error('Channel presets cannot occupy an exclusive slot.'), { code: 'bot/invalid' })
+      }
+      const rawExec = body.execution === undefined || body.execution === null || body.execution === ''
+        ? 'data'
+        : String(body.execution).trim().toLowerCase()
+      const presetTier = normalizeExecutionWithImplied(
+        { execution: rawExec, capabilities: body.capabilities ?? [] },
+        [],
+      )
+      if (!presetTier || presetTier.execution !== 'data' || presetTier.capabilities.length > 0) {
+        throw Object.assign(new Error('Channel presets must declare execution tier "data" with no executable capabilities.'), { code: 'bot/invalid' })
+      }
+      let preset
+      try {
+        preset = validateChannelPreset(body.preset ?? body.install?.preset)
+      } catch (error) {
+        throw Object.assign(new Error(error?.message ?? 'Invalid channel preset.'), { code: 'bot/invalid' })
+      }
+      const explicitEdit = typeof body.id === 'string' && body.id.trim() !== ''
+      const explicitSlug = typeof body.slug === 'string' && body.slug.trim() !== ''
+      const rawSlugSource = explicitSlug ? body.slug : (explicitEdit ? body.id : name)
+      let baseSlug = String(rawSlugSource).replace(/^preset:/, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+      if (!baseSlug || !CUSTOM_ID_RE.test(baseSlug)) {
+        if (explicitEdit || explicitSlug) {
+          throw Object.assign(new Error('Enter a valid plugin identifier.'), { code: 'bot/invalid' })
+        }
+        baseSlug = `preset-${randomUUID().slice(0, 8)}`
+      }
+      await hydrateCatalog()
+      const catalogEntries = peekCatalog().entries
+      const isTaken = candidate => own(store.custom, candidate) !== undefined
+        || own(store.snapshots, candidate) !== undefined
+        || catalogEntries.some(e => e.id === candidate)
+      let id = explicitEdit && body.id.trim().includes(':') ? body.id.trim() : `preset:${baseSlug}`
+      if (!explicitEdit && isTaken(id)) {
+        do {
+          id = `preset:${baseSlug}-${randomUUID().slice(0, 6)}`
+        } while (isTaken(id))
+      }
+      const version = body.version ? String(body.version).trim().slice(0, 40) : undefined
+      entry = {
+        id,
+        name,
+        description,
+        ...(version ? { version } : {}),
+        category: 'connect',
+        slot: null,
+        kind: 'channel-preset',
+        execution: 'data',
+        capabilities: [],
+        toolPrefixes: [],
+        install: { preset },
+      }
+      publicEntry = { ...entry }
+      store.custom[id] = entry
+      store.enabled[id] = true
     } else {
       const spec = String(body.spec ?? body.packageName ?? '').trim()
       if (!spec) throw Object.assign(new Error('Enter an npm package, GitHub repo, or local path.'), { code: 'bot/invalid' })
@@ -8371,6 +8658,9 @@ function oversizedConsentMessage(hashError) {
           }
         }
       }
+      if (spec.activationKind === 'channel-preset' && spec.entry && !findCustomEntry(targetId)) {
+        savePluginSnapshot(store, spec.entry)
+      }
       syncSignatureAfterStoreWrite(store)
       await rt.save()
       clearBlockedStatusForKeys(clearedKeys)
@@ -8506,6 +8796,9 @@ function oversizedConsentMessage(hashError) {
         }
       } else {
         void enqueueReconcile(async () => {
+          if (rt.hasLoaded?.() === false && typeof rt.load === 'function') {
+            await rt.load().catch(() => {})
+          }
           if (desc.packageName && !cachedBundles.has(desc.packageName)) await refreshBundles()
           await reconcileGeneralPluginsInner()
         })
@@ -8543,6 +8836,18 @@ function oversizedConsentMessage(hashError) {
 
   function registerSlotContext(slot, factory) {
     slotContextFactories.set(slot, factory)
+  }
+
+  function registerCategoryContext(category, factory) {
+    const key = String(category ?? '').trim().toLowerCase()
+    if (!key || typeof factory !== 'function') {
+      throw new TypeError('Category context requires a category name and factory function.')
+    }
+    categoryContextFactories.set(key, factory)
+    lastSyncSignature = null
+    if (!stopped && !isReadOnly() && rt.installed && rt.hasLoaded?.() !== false) {
+      void enqueueReconcile(() => reconcileGeneralPluginsInner())
+    }
   }
 
   async function pluginEndpoint(action, body = {}, signal) {
@@ -8603,10 +8908,11 @@ function oversizedConsentMessage(hashError) {
     }
   }
 
-  // Provide real Cordis services so third-party DSH plugins can inject `dsBotPlugins` / `dsBotBrowser`.
+  // Provide real Cordis services so third-party DSH plugins can inject
+  // `dsBotPlugins` / `dsBotBrowser` / `dsBotChannels`.
   // Project browser-slot descriptors through `browserSurfaceFor` so runtime surface metadata
   // (`controlsPane`, `windowMode`) stays single-source across built-in and native providers.
-  const serializePluginMeta = ({ mount, ...meta }) => (
+  const serializePluginMeta = ({ mount, provider, ...meta }) => (
     meta.slot === 'browser' ? { ...meta, ...browserSurfaceFor(meta.id, meta.controlsPane) } : meta
   )
   const dsBotPluginsService = {
@@ -8625,9 +8931,17 @@ function oversizedConsentMessage(hashError) {
     getActive: () => displayedSlotTarget('browser') ?? 'builtin:readonly',
     defineBrowserProvider,
   }
+  const dsBotChannelsService = {
+    registerChannelPlugin: spec => registerNativePlugin(defineLinkChannelPlugin(spec)),
+    unregisterChannelPlugin: unregisterNativePlugin,
+    listProviders: () => rt.phoneChannels?.listProviders?.() ?? [],
+    defineLinkChannelPlugin,
+    defineChannelPreset,
+  }
   if (typeof ctx.provide === 'function') {
     ctx.provide('dsBotPlugins', dsBotPluginsService)
     ctx.provide('dsBotBrowser', dsBotBrowserService)
+    ctx.provide('dsBotChannels', dsBotChannelsService)
   }
 
   let pmChangedTimer = null
@@ -9012,7 +9326,7 @@ function oversizedConsentMessage(hashError) {
         const entry = findKnownEntry(targetId, catalogEntries) ?? findCatalogDshByPackage(cleanPkg, catalogEntries)
         const rawSpec = securitySpecForTarget(targetId)
         const rawSpecPkg = rawSpec ? specPackageOf(targetId, rawSpec) : null
-        let spec = rawSpec && rawSpec.activationKind !== 'builtin' && rawSpec.activationKind !== 'mcp'
+        let spec = rawSpec && rawSpec.activationKind !== 'builtin' && rawSpec.activationKind !== 'mcp' && rawSpec.activationKind !== 'channel-preset'
           && (!rawSpecPkg || rawSpecPkg === cleanPkg)
           ? (rawSpec.activationKind === 'dsh' && !rawSpec.bundle && bundle ? { ...rawSpec, bundle } : rawSpec)
           : { activationKind: 'dsh', entry, bundle }
@@ -9983,6 +10297,7 @@ function oversizedConsentMessage(hashError) {
     registerNative: registerNativePlugin,
     unregisterNative: unregisterNativePlugin,
     registerSlotContext,
+    registerCategoryContext,
     mountBuiltinSlotSync,
     reconcileSlot,
     reconcileAll,

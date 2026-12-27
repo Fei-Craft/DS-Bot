@@ -16,6 +16,7 @@ import { readBoundedText } from '../../shared/http-bounded-text.js'
 import { childPathEntry, transportPathEnv, userPathDirs } from './user-path.js'
 import { BUNDLED_PLUGIN_CATALOG, defaultRegistryUrl } from './registry-url.js'
 import { PLUGIN_CATEGORIES } from './sdk.js'
+import { validateChannelPreset } from './channel-sdk.js'
 import { normalizeExecutionWithImplied } from './tiers.js'
 import { validateKillListDocument } from './kill-list.js'
 
@@ -807,12 +808,15 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
     const id = String(raw.id ?? '').trim()
     const name = String(raw.name ?? '').trim()
     const kind = raw.kind
-    if (!ENTRY_ID_RE.test(id) || !name || !['dsh', 'mcp'].includes(kind)) continue
+    if (!ENTRY_ID_RE.test(id) || !name || !['dsh', 'mcp', 'channel-preset'].includes(kind)) continue
     if (seen.has(id)) continue
     const slot = raw.slot == null || raw.slot === '' ? null : String(raw.slot).trim().toLowerCase()
     if (slot !== null && !SLOT_RE.test(slot)) continue
-    const rawCat = String(raw.category ?? (slot === 'browser' ? 'browser' : 'tools')).trim().toLowerCase()
-    const category = PLUGIN_CATEGORIES.includes(rawCat) ? rawCat : 'other'
+    if (kind === 'channel-preset' && slot !== null) continue
+    const rawCat = String(raw.category ?? (kind === 'channel-preset' ? 'connect' : (slot === 'browser' ? 'browser' : 'tools'))).trim().toLowerCase()
+    const category = kind === 'channel-preset'
+      ? 'connect'
+      : (PLUGIN_CATEGORIES.includes(rawCat) ? rawCat : 'other')
     const install = {}
     if (kind === 'dsh') {
       const spec = String(raw.install?.spec ?? raw.install?.packageName ?? '').trim()
@@ -829,6 +833,14 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       }
       const aliases = cleanStringList(raw.install?.aliases, 10)
       if (aliases.length > 0) install.aliases = aliases
+    } else if (kind === 'channel-preset') {
+      let preset
+      try {
+        preset = validateChannelPreset(raw.install?.preset ?? raw.preset)
+      } catch {
+        continue
+      }
+      install.preset = preset
     } else {
       let mcp
       try {
@@ -838,17 +850,24 @@ export function parsePluginRegistry(doc, { sourceId = 'official', sourceName = '
       }
       install.mcp = mcp
     }
-    seen.add(id)
     // Execution tier normalization is fail-closed: entries declaring an invalid tier
     // or an impossible tier/capability combination are dropped like any other malformed
     // entry, so a registry cannot smuggle executable powers past the boundary. DSH
     // bundles and stdio MCP servers always execute trusted host/subprocess code, which
-    // no confined tier may claim; streamable HTTP entries declare no implied execution.
-    const impliedExecution = kind === 'dsh' || install.mcp?.transport !== 'streamable-http'
+    // no confined tier may claim; streamable HTTP entries declare no implied execution;
+    // `channel-preset` entries are strictly pure data (`execution: 'data'`, `capabilities: []`).
+    const impliedExecution = kind === 'dsh' || (kind === 'mcp' && install.mcp?.transport !== 'streamable-http')
       ? ['entry', 'process', 'worker']
       : []
-    const normalizedExecution = normalizeExecutionWithImplied({ execution: raw.execution, capabilities: raw.capabilities }, impliedExecution)
+    const effectiveExecutionInput = kind === 'channel-preset'
+      ? { execution: raw.execution ?? 'data', capabilities: raw.capabilities ?? [] }
+      : { execution: raw.execution, capabilities: raw.capabilities }
+    const normalizedExecution = normalizeExecutionWithImplied(effectiveExecutionInput, impliedExecution)
     if (!normalizedExecution) continue
+    if (kind === 'channel-preset' && (normalizedExecution.execution !== 'data' || normalizedExecution.capabilities.length > 0)) {
+      continue
+    }
+    seen.add(id)
     plugins.push({
       id,
       name: name.slice(0, 120),

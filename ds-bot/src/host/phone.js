@@ -51,6 +51,7 @@ import {
   createCustomRelayProvider,
   createDirectLanProvider,
   createOfficialRelayProvider,
+  createPresetChannelProvider,
   createSshProvider,
   createTailscaleProvider,
   declaredSecretFieldKeys,
@@ -60,6 +61,7 @@ import {
   readChannelSecret,
   writeChannelSecret,
 } from './phone-channels/index.js'
+import { validateChannelProvider } from './plugins/channel-sdk.js'
 import { sanitizePluginEnv } from './plugins/env.js'
 import { replaceFileSync, syncDirRequiredSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
@@ -839,7 +841,7 @@ export function install(rt, {
   execFileFn,
   spawnFn,
   sshReadyGraceMs,
-  createSocketFn,
+  createSocketFn = rt.config?.phoneCreateSocket,
   relayRetryMs,
   relayDiagCooldownMs = RELAY_DIAG_COOLDOWN_MS,
   relayDiagStableOnlineMs = 30_000,
@@ -2380,6 +2382,9 @@ export function install(rt, {
     runtime.rawEndpoints = []
     try { prevUnsub?.() } catch {}
     try { prevAbort?.abort() } catch {}
+    // Drop active tunnels immediately so disabling/killing/uninstalling a channel plugin
+    // does not leave live sessions open while async instance teardown settles.
+    if (dropTunnels) hub?.dropChannelTunnels(id, 'CHANNEL_STOPPED')
     const next = runtime.stopTail.then(async () => {
       try { await prevInstance?.stop?.() } catch {}
       for (const fn of prevDisposers.reverse()) {
@@ -2456,21 +2461,40 @@ export function install(rt, {
       return
     }
 
-    const createContext = () => ({
-      channelId: entry.id,
-      hub: hubAcceptor,
-      createLocalDirectListener: (opts) => createLocalDirectListener({ ...opts, channelId: entry.id }),
-      getSecret: (fieldKey) => readChannelSecret(secretStore, entry.id, fieldKey),
-      sanitizeChildEnv: (declaredEnv) => sanitizePluginEnv(process.env, declaredEnv),
-      pluginDataDir: () => join(rt.home, 'channel-data', entry.id),
-      onDispose: (fn) => {
-        if (typeof fn === 'function') runtime.disposers.push(fn)
-      },
-      log: {
-        info: (msg, ...args) => rt.ctx?.logger?.info?.(msg, ...args),
-        warn: (msg, ...args) => rt.warn?.(msg, ...args),
-      },
-    })
+    const createContext = () => {
+      const activeListeners = new Set()
+      runtime.disposers.push(async () => {
+        const stops = [...activeListeners]
+        activeListeners.clear()
+        await Promise.allSettled(stops.map(fn => fn()))
+      })
+      return {
+        channelId: entry.id,
+        hub: hubAcceptor,
+        async createLocalDirectListener(opts) {
+          const listener = await createLocalDirectListener({ ...opts, channelId: entry.id })
+          let listenerStopped = false
+          const stop = async () => {
+            if (listenerStopped) return
+            listenerStopped = true
+            activeListeners.delete(stop)
+            await listener.stop()
+          }
+          activeListeners.add(stop)
+          return { host: listener.host, port: listener.port, stop }
+        },
+        getSecret: (fieldKey) => readChannelSecret(secretStore, entry.id, fieldKey),
+        sanitizeChildEnv: (declaredEnv) => sanitizePluginEnv(process.env, declaredEnv),
+        pluginDataDir: () => join(rt.home, 'channel-data', entry.id),
+        onDispose: (fn) => {
+          if (typeof fn === 'function') runtime.disposers.push(fn)
+        },
+        log: {
+          info: (msg, ...args) => rt.ctx?.logger?.info?.(msg, ...args),
+          warn: (msg, ...args) => rt.warn?.(msg, ...args),
+        },
+      }
+    }
 
     const launchInstance = () => {
       if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
@@ -2869,7 +2893,10 @@ export function install(rt, {
         }),
       },
       channels: channelsView,
-      availableProviders: channelRegistry.listProviders().map(provider => describeProvider(provider, { builtin: channelRegistry.isBuiltin(provider.type) })),
+      availableProviders: channelRegistry.listProviders().map(provider => describeProvider(provider, {
+        builtin: channelRegistry.isBuiltin(provider.type),
+        pluginId: channelRegistry.pluginIdOf(provider.type),
+      })),
       ...(probeSnapshot !== null ? { probe: probeSnapshot } : {}),
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
@@ -3126,10 +3153,13 @@ export function install(rt, {
         const priority = Number.isInteger(body.priority)
           ? body.priority
           : (Number.isInteger(provider.defaultPriority) ? provider.defaultPriority : maxPriority + 10)
+        const effectivePluginId = typeof body.pluginId === 'string' && body.pluginId.trim() !== ''
+          ? body.pluginId.trim()
+          : (channelRegistry.pluginIdOf(type) ?? '')
         const entry = {
           id,
           type,
-          ...(typeof body.pluginId === 'string' && body.pluginId.trim() !== '' ? { pluginId: body.pluginId.trim() } : {}),
+          ...(effectivePluginId !== '' ? { pluginId: effectivePluginId } : {}),
           label: rawLabel,
           enabled: body.enabled !== false,
           priority,
@@ -3561,13 +3591,75 @@ export function install(rt, {
   // Minimal multi-channel control surface for host plugins & tests.
   // Never exposes `identity.privateKey` or `DeviceRegistry`.
   rt.phoneChannels = Object.freeze({
-    registerProvider: (provider) => channelRegistry.registerProvider(provider),
+    registerProvider: (provider, opts = {}) => channelRegistry.registerProvider(provider, {
+      builtin: false,
+      ...(typeof opts?.pluginId === 'string' && opts.pluginId.trim() !== '' ? { pluginId: opts.pluginId.trim() } : {}),
+    }),
     unregisterProvider: (type) => channelRegistry.unregisterProvider(type),
     getProvider: (type) => channelRegistry.getProvider(type),
     listProviders: () => channelRegistry.listProviders(),
     projectEndpoints: (channelEntry, rawTargets, hostOnline) => channelRegistry.projectEndpoints(channelEntry, rawTargets, hostOnline),
     createLocalDirectListener: (opts) => createLocalDirectListener(opts),
+    createPresetProvider: (preset, meta = {}) => createPresetChannelProvider(preset, { ...relayProviderDeps, ...meta }),
     getHubAcceptor: () => hubAcceptor,
+  })
+
+  // Provide the `connect` category plugin host context (mirroring browser-plugins.js's
+  // `registerSlotContext('browser', ...)`) so Tier-2 channel plugins can register providers,
+  // bind loopback listeners onto the shared HostLinkHub, and sanitize child process env
+  // strictly via `sanitizePluginEnv` (never mixing `envNullificationOverlay`).
+  rt.plugins?.registerCategoryContext?.('connect', (_rt, descriptor, host) => {
+    const activeListeners = new Set()
+    host.onDispose?.(async () => {
+      const stops = [...activeListeners]
+      activeListeners.clear()
+      await Promise.allSettled(stops.map(fn => fn()))
+    })
+    return {
+      registerChannelProvider(provider) {
+        validateChannelProvider(provider)
+        const rawUnregister = channelRegistry.registerProvider(provider, {
+          builtin: false,
+          pluginId: descriptor?.id ?? null,
+        })
+        let unregistered = false
+        const dispose = () => {
+          if (unregistered) return
+          unregistered = true
+          rawUnregister()
+        }
+        host.onDispose?.(dispose)
+        return dispose
+      },
+      async createLocalDirectListener(opts = {}) {
+        const rawHost = String(opts?.host ?? '127.0.0.1').trim()
+        const bareHost = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
+        if (bareHost !== '127.0.0.1' && bareHost !== '::1') {
+          throw new Error('Plugin local direct listener must bind to a loopback address (127.0.0.1 or ::1)')
+        }
+        const normalizedPort = normalizePort(opts?.port, 0, { min: 1, max: 65535, allowZero: true })
+        const listener = await createLocalDirectListener({
+          ...opts,
+          host: bareHost,
+          port: normalizedPort,
+          channelId: typeof opts?.channelId === 'string' && opts.channelId.trim() !== ''
+            ? opts.channelId.trim()
+            : `plugin:${descriptor?.id ?? 'connect'}`,
+        })
+        let stopped = false
+        const stop = async () => {
+          if (stopped) return
+          stopped = true
+          activeListeners.delete(stop)
+          await listener.stop()
+        }
+        activeListeners.add(stop)
+        return { host: listener.host, port: listener.port, stop }
+      },
+      sanitizeChildEnv(declaredEnv) {
+        return sanitizePluginEnv(process.env, declaredEnv)
+      },
+    }
   })
 
   // channel.js hands over its endpoint handler once it has one.
