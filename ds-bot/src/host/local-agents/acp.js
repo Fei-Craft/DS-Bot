@@ -1237,9 +1237,11 @@ export class AcpEngine {
         const reply = (optionId) => {
           const allowed = options.some(option => option.optionId === optionId && option.kind?.startsWith('allow'))
           if (!allowed && !team && toolCallId !== undefined) {
-            session.toolCalls.delete(toolCallId)
-            session.overflowTools?.delete(toolCallId)
-            this.reportNativeToolRecord(session, { ...call, error: 'Permission denied' }, { status: 'failed' })
+            // The terminal notice still needs the original identity for subagent
+            // status. Preserve it even when the CLI never sends that notice.
+            const pending = session.toolCalls.get(toolCallId) ?? session.overflowTools?.get(toolCallId)
+            if (pending) pending.error = 'Permission denied'
+            else this.reportNativeToolRecord(session, { ...call, error: 'Permission denied' }, { status: 'failed' })
           }
           if (optionId === null) resolve({ outcome: { outcome: 'cancelled' } })
           else {
@@ -3968,6 +3970,7 @@ function nativeToolNameOf(call) {
 function nativeIdentity(call, opts) {
   return {
     toolCallId: call.toolCallId, name: nativeToolNameOf(call), status: call.status,
+    ...(call.error === 'Permission denied' ? { error: call.error } : {}),
     [NATIVE_TEAM]: call[NATIVE_TEAM] || ownToolCall(call, opts) || isAnonymousMcpPlaceholder(call, opts),
     [NATIVE_EXTERNAL]: call[NATIVE_EXTERNAL] || hasExplicitExternalServer(call, opts),
   }
