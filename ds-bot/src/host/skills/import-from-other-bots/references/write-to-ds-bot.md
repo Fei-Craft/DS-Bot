@@ -39,7 +39,7 @@ UI: **Settings → Tools → Capabilities**, or a Bot's **Capabilities**.
 - `save_capability` with `kind: 'skill'`, an unused (or explicitly approved for replacement) kebab-case `name` (lowercase letters, digits, single hyphens, max 32 characters; ids such as `github` and `mail` are reserved), `description`, and `content` (the skill instructions). Changes apply from the next message.
 - Always pass `mode` on every `attach_capability` call—never omit it: omitting `mode` defaults to `'always'` (always-on every turn) instead of catalog loading. Call `attach_capability` with explicit `mode: 'catalog'` by default (`use_pack` / `drop_pack` later). Use `mode: 'always'` only if the user separately opts into always-on attachment for that approved skill. Only a Main Bot may pass `bot` to attach to someone else.
 - Keep credentials out of skill text. Shared capability edits can affect other Bots: say so before saving.
-- Do not import MCP servers or hooks from the export beyond a name and purpose. Do not enable them unless the user asks. A local-command MCP needs `save_capability` with `kind: 'mcp'`, `transport: 'stdio'`, and `$DSH_SECRET_<NAME>` in `env` (or `args`, not `headers`); it starts unapproved until the user **Allow**s it in **Settings → Tools → Capabilities**. HTTP MCP uses `transport: 'streamable-http'` and places `$DSH_SECRET_<NAME>` in `headers`. Prefer reconnecting a catalog connector (next section) over inventing an MCP.
+- Do not import MCP servers or hooks from the export beyond a name and purpose. Do not enable them unless the user asks. A local-command MCP needs `save_capability` with `kind: 'mcp'`, `transport: 'stdio'`, and `$DSH_SECRET_<NAME>` in `env` only (never in `args`, where expanded values appear in process command lines, and not in `headers`); it starts unapproved until the user **Allow**s it in **Settings → Tools → Capabilities**. HTTP MCP uses `transport: 'streamable-http'` and places `$DSH_SECRET_<NAME>` in `headers`. Prefer reconnecting a catalog connector (next section) over inventing an MCP.
 
 ## Recurring tasks and reminders
 
@@ -70,7 +70,7 @@ UI: **Settings → Extensions → Connectors**, **Settings → Tools → Secrets
 Give a counted receipt, then a check prompt:
 
 - Written: resident `MEMORY.md` N, topic N (name the topics), Bots created or updated (names), skills saved and attached (names), schedules created (titles) vs left pending.
-- Skipped: duplicates already in memory or capabilities (count).
+- Skipped: duplicates already in memory, capabilities, or schedules (count).
 - Conflicts still open: same-name Bots or skills not overwritten (names).
 - Still the user's: connector and secret names to reconnect in your own chat only. In a group receipt, give only reconnect counts, never names or purposes.
 

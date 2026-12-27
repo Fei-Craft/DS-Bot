@@ -367,14 +367,16 @@ test('import skill docs name only real tools and never the old memory names', ()
   }
 })
 
-test('security and contract hardening: non-extracting unzip -p, group privacy, required scope/mode, upsert warning, and stdio vs http MCP secrets', () => {
+test('security and contract hardening: literal in-memory ZIP reading, group privacy, required scope/mode, upsert warning, and stdio vs http MCP secrets', () => {
   const skill = readFileSync(join(SKILL_DIR, 'SKILL.md'), 'utf8')
   const review = readFileSync(join(SKILL_DIR, 'references', 'review-plan.md'), 'utf8')
   const write = readFileSync(join(SKILL_DIR, 'references', 'write-to-ds-bot.md'), 'utf8')
 
-  // Non-extracting ZIP stream read (unzip -p) and never extracting to disk.
+  // Non-extracting literal in-memory ZIP read (no extracting unzip, no unzip -p pattern matching).
   assert.match(review, /never run extracting `unzip`/i)
-  assert.match(review, /unzip -p -- <archive> <exact-member>/)
+  assert.match(review, /do not pass member names to `unzip -p`/i)
+  assert.match(review, /in-memory ZIP reader/i)
+  assert.match(review, /literal filename match/i)
   assert.match(skill, /never extract a ZIP to disk/i)
 
   // Group privacy: never print personal memory lines or unstored secret names in group chat.
@@ -390,7 +392,8 @@ test('security and contract hardening: non-extracting unzip -p, group privacy, r
   assert.match(write, /`save_capability` is an upsert: calling it with an existing name immediately overwrites that shared capability/)
   assert.match(write, /Always pass `mode` on every `attach_capability` call—never omit it: omitting `mode` defaults to `'always'`/)
 
-  // stdio MCP uses env (not headers); streamable-http uses headers.
-  assert.match(write, /`transport: 'stdio'`, and `\$DSH_SECRET_<NAME>` in `env` \(or `args`, not `headers`\)/)
+  // stdio MCP restricts secrets to env only (never args or headers); streamable-http uses headers.
+  assert.match(write, /`transport: 'stdio'`, and `\$DSH_SECRET_<NAME>` in `env` only \(never in `args`/)
+  assert.doesNotMatch(write, /in `env` \(or `args`/i)
   assert.match(write, /`transport: 'streamable-http'` and places `\$DSH_SECRET_<NAME>` in `headers`/)
 })
