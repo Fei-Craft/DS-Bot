@@ -338,13 +338,17 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
 
 test('short bound credentials reject embedded and encoded leaks without tearing down shared handles, while full leaks release', async t => {
   let detail = 'unrelated output'
+  let schemaProp = 'query'
   const service = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(405).end()
     let body = ''
     for await (const chunk of req) body += chunk
     const rpc = JSON.parse(body)
     if (rpc.id === undefined) return res.writeHead(202).end()
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply(rpc, detail)))
+    const msg = rpc.method === 'tools/list'
+      ? { jsonrpc: '2.0', id: rpc.id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { [schemaProp]: { type: 'string' } } } }] } }
+      : reply(rpc, detail)
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(msg))
   })
   await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
   t.after(() => { service.closeAllConnections(); service.close() })
@@ -374,16 +378,28 @@ test('short bound credentials reject embedded and encoded leaks without tearing 
   assert.equal((await fourHandle.call('echo', {})).content[0].text, 'ok after short reject')
   await fourHandle.release()
 
-  // 4-char credential equal to an adapter-owned discovery key ('name') must not block listTools(),
-  // while still blocking when the server actually echoes it in a tool result.
-  const keyHandle = await f.open({ credential: () => 'name', onFatal: () => { fatals++ } })
-  assert.deepEqual((await keyHandle.listTools()).map(tool => tool.name), ['echo'])
-  detail = 'server echoed name'
-  await assert.rejects(keyHandle.call('echo', {}), /Managed MCP unavailable/)
-  assert.equal(fatals, 0)
-  detail = 'clean output'
-  assert.equal((await keyHandle.call('echo', {})).content[0].text, 'clean output')
-  await keyHandle.release()
+  // 4-char credentials overlapping MCP protocol envelopes or JSON Schema syntax
+  // ('name', 'tent' inside 'content', 'ring' inside 'string') must not block clean
+  // discovery or replies, while actual echoed payloads or schema property names still reject.
+  for (const secret of ['name', 'tent', 'ring']) {
+    schemaProp = 'query'
+    const keyHandle = await f.open({ credential: () => secret, onFatal: () => { fatals++ } })
+    assert.deepEqual((await keyHandle.listTools()).map(tool => tool.name), ['echo'])
+    detail = 'OK'
+    assert.equal((await keyHandle.call('echo', {})).content[0].text, 'OK')
+    detail = `prefix${secret}suffix`
+    await assert.rejects(keyHandle.call('echo', {}), /Managed MCP unavailable/)
+    assert.equal(fatals, 0)
+    detail = 'clean output'
+    assert.equal((await keyHandle.call('echo', {})).content[0].text, 'clean output')
+    await keyHandle.release()
+  }
+  // A server-controlled JSON Schema property name containing the credential IS caught.
+  schemaProp = 'keyring'
+  const leakPropHandle = await f.open({ credential: () => 'ring', onFatal: () => { fatals++ } })
+  await assert.rejects(leakPropHandle.listTools(), /Managed MCP unavailable/)
+  schemaProp = 'query'
+  await leakPropHandle.release()
 
   // >= 8-char credential reflection tears down the shared handle via onFatal.
   const fullHandle = await f.open({ credential: () => 'super-secret-value', onFatal: () => { fatals++ } })
