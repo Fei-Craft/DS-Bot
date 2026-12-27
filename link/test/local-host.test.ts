@@ -135,6 +135,11 @@ test('normalizeHost, isLoopbackHost, isLoopbackOrUnspecifiedHost, isTailscaleCgn
 
   assert.equal(classifyHostScope('ws://127.0.0.1:8789/v1/link'), 'loopback')
   assert.equal(classifyHostScope('ws://[::1]:8789/v1/link'), 'loopback')
+  assert.equal(classifyHostScope('ws://foo.localhost:8789/v1/link'), 'loopback')
+  assert.equal(classifyHostScope('ws://localhost.:8789/v1/link'), 'loopback')
+  assert.equal(classifyHostScope('ws://0.0.0.0:8789/v1/link'), 'loopback')
+  assert.equal(classifyHostScope('ws://[::]:8789/v1/link'), 'loopback')
+  assert.equal(classifyHostScope('ws://[::ffff:127.0.0.1]:8789/v1/link'), 'loopback')
   assert.equal(classifyHostScope('ws://100.77.1.2:8789/v1/link'), 'vpn')
   assert.equal(classifyHostScope('ws://192.168.1.42:8789/v1/link'), 'lan')
   assert.equal(classifyHostScope('ws://[fd00::1]:8789/v1/link'), 'lan')

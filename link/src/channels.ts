@@ -440,7 +440,6 @@ export function mergeHostChannels(
     : undefined
 
   const orderedEnabled = resolveOrderedChannels({
-    server: saved.server,
     channels,
     ...(localChannelOrder !== undefined ? { localChannelOrder } : {}),
   })
@@ -452,7 +451,9 @@ export function mergeHostChannels(
     const anyWs = [...channels]
       .sort(compareDefaultChannelOrder)
       .find((entry): entry is StoredChannelEntry & { dial: { driver: 'ws-link'; url: string } } => entry.dial.driver === 'ws-link')
-    nextServer = anyWs?.dial.url ?? saved.server
+    // Never retain a stale pre-sync `saved.server` once the host explicitly synced an empty
+    // or non-WS channel set, otherwise resolveOrderedChannels() would resurrect it as legacy-primary.
+    nextServer = anyWs?.dial.url ?? ''
   }
 
   const nextVersion = options.version ?? saved.channelSyncVersion

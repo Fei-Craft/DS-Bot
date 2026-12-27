@@ -14,7 +14,7 @@ import {
 } from './channels.ts'
 import { isAccountAuthError, relayErrorMessage } from './errors.ts'
 import type { DeviceIdentity } from './keys.ts'
-import { isLoopbackHost } from './local-host.ts'
+import { isLoopbackHost, isLoopbackOrUnspecifiedHost } from './local-host.ts'
 import { RpcClient } from './rpc-client.ts'
 import { SecureTransport } from './secure-transport.ts'
 import type { SecureHandshakeTransport } from './transport.ts'
@@ -237,18 +237,20 @@ export function prefilterChannel(
     if (ch.scope === 'local-radio') {
       return { eligible: false, reasonCode: 'DRIVER_UNAVAILABLE' }
     }
-    if (ch.scope === 'loopback') {
+    if (ch.capabilities?.webRemote !== true) {
+      return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
+    }
+    const wsLoopbackTarget = isWsLinkDial(ch.dial) && isLoopbackOrUnspecifiedHost(ch.dial.url)
+    if (ch.scope === 'loopback' || wsLoopbackTarget) {
       const loopbackPage = platform.pageProtocol === 'http:'
         && typeof platform.pageHostname === 'string'
         && isLoopbackHost(platform.pageHostname)
       if (!loopbackPage) return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
-    } else {
-      if (ch.capabilities?.webRemote !== true) {
+      if (isWsLinkDial(ch.dial) && !isLoopbackHost(ch.dial.url)) {
         return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
       }
-      if (platform.pageProtocol === 'https:' && isCleartextWsChannel(ch)) {
-        return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
-      }
+    } else if (platform.pageProtocol === 'https:' && isCleartextWsChannel(ch)) {
+      return { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' }
     }
   }
 
@@ -524,7 +526,9 @@ export async function dialWithFallback(
     }, perChannelMs)
     ;(timer as { unref?: () => void }).unref?.()
 
-    ctx.onAttempt?.({ phase: 'dialing', channel: ch, index: i, total: queue.length })
+    const emitAttempt = (event: DialAttemptEvent): void => {
+      try { ctx.onAttempt?.(event) } catch {}
+    }
 
     const dialOnce = async (forceRefreshAuth: boolean): Promise<RpcClient> => {
       let inner: SecureHandshakeTransport | undefined
@@ -579,6 +583,7 @@ export async function dialWithFallback(
 
     let invalidatedAuthForError: unknown
     try {
+      emitAttempt({ phase: 'dialing', channel: ch, index: i, total: queue.length })
       let connectedClient: RpcClient
       try {
         connectedClient = await dialOnce(false)
@@ -603,7 +608,7 @@ export async function dialWithFallback(
         outcome: 'connected',
         durationMs,
       })
-      ctx.onAttempt?.({ phase: 'connected', channel: ch, index: i, total: queue.length, durationMs })
+      emitAttempt({ phase: 'connected', channel: ch, index: i, total: queue.length, durationMs })
       return {
         client: connectedClient,
         channel: ch,
@@ -611,18 +616,28 @@ export async function dialWithFallback(
         elapsedMs: Math.max(0, now() - startedAt),
       }
     } catch (rawError) {
-      if (!ctx.signal?.aborted && isAccountAuthError(rawError) && rawError !== invalidatedAuthForError) {
+      const parentAborted = ctx.signal?.aborted === true
+      if (!parentAborted && isAccountAuthError(rawError) && rawError !== invalidatedAuthForError) {
         ctx.platform.invalidateRelayAuthInfo?.(ch)
       }
       // Classify rawError before checking timedOut so a timer firing during transport
       // close() teardown never overwrites TerminalAll (e.g. MITM) or auth failures.
-      const rawClassification = classifyDialError(rawError, ctx.signal?.aborted === true)
-      const effectiveError = timedOut && !ctx.signal?.aborted && rawClassification.action === 'Aborted'
-        ? Object.assign(new Error(`Channel ${ch.label || ch.id} timed out`), { code: 'CONNECT_TIMEOUT' })
-        : rawError
-      const classification = effectiveError === rawError
-        ? rawClassification
-        : classifyDialError(effectiveError, ctx.signal?.aborted === true)
+      // When parent signal is NOT aborted, an internal per-channel AbortError stays per-channel
+      // (SkipChannel) rather than aborting the remaining fallback candidates.
+      const rawClassification = classifyDialError(rawError, parentAborted)
+      let effectiveError: unknown = rawError
+      let classification: DialErrorClassification = rawClassification
+      if (!parentAborted && rawClassification.action === 'Aborted') {
+        const code = timedOut ? 'CONNECT_TIMEOUT' : 'SERVER_UNREACHABLE'
+        effectiveError = Object.assign(
+          new Error(
+            timedOut ? `Channel ${ch.label || ch.id} timed out` : `Channel ${ch.label || ch.id} aborted`,
+            { cause: rawError },
+          ),
+          { code },
+        )
+        classification = { action: 'SkipChannel', code }
+      }
       const durationMs = Math.max(0, now() - attemptStart)
       attempts.push({
         channelId: ch.id,
@@ -633,7 +648,7 @@ export async function dialWithFallback(
         message: effectiveError instanceof Error ? effectiveError.message : String(effectiveError),
         durationMs,
       })
-      ctx.onAttempt?.({
+      emitAttempt({
         phase: 'failed',
         channel: ch,
         index: i,
@@ -643,8 +658,11 @@ export async function dialWithFallback(
       })
 
       if (classification.action === 'Aborted' || classification.action === 'TerminalAll') {
+        // Wrap in a fresh Error instead of mutating caught instances via Object.assign,
+        // because WebIDL DOMException.code (from aborted fetch()) is a getter-only property.
+        const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError)
         throw Object.assign(
-          effectiveError instanceof Error ? effectiveError : new Error(String(effectiveError)),
+          new Error(message, { cause: effectiveError }),
           { code: classification.code, attempts },
         )
       }

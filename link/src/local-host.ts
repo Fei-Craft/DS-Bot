@@ -137,7 +137,7 @@ export function isLocalRelayHost(hostOrUrl: string): boolean {
 
 /** Infers the fallback network scope of a host or URL for legacy single-server entries. */
 export function classifyHostScope(hostOrUrl: string): 'loopback' | 'lan' | 'vpn' | 'wan' {
-  if (isLoopbackHost(hostOrUrl)) return 'loopback'
+  if (isLoopbackOrUnspecifiedHost(hostOrUrl)) return 'loopback'
   if (isTailscaleCgnatHost(hostOrUrl)) return 'vpn'
   if (isLocalRelayHost(hostOrUrl)) return 'lan'
   return 'wan'

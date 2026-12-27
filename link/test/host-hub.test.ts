@@ -463,3 +463,112 @@ test('HostLinkHub default dropChannelTunnels() and stopAll() close DirectHostLin
     new Promise((_, reject) => setTimeout(() => reject(new Error('HostLink relay client was black-holed after default stopAll()')), 1_500)),
   ])
 })
+
+test('HostLinkHub keeps onReadyCount and connectedDevices accurate when an existing tunnel drops during async replacement sendHandshake(2)', async () => {
+  const host = identity()
+  const phone = identity()
+  const registry = new DeviceRegistry([paired(phone)])
+  const readyCounts: number[] = []
+  const hub = new HostLinkHub({
+    identity: host,
+    admits: (id, key) => registry.admits(id, key),
+    authorize: (id, key, hello) => registry.authorize(id, key, hello),
+    handle: async () => ({ ok: true }),
+    onReadyCount: count => readyCounts.push(count),
+  })
+
+  const startGatedReplacement = (channelId: string, connectionId: string) => {
+    let hsStarted!: () => void
+    const hsStartedPromise = new Promise<void>(resolve => { hsStarted = resolve })
+    let finishHs!: (err?: Error) => void
+    const hsGate = new Promise<void>((resolve, reject) => {
+      finishHs = err => (err ? reject(err) : resolve())
+    })
+    const toPhoneHs = new Set<(step: number, data: Uint8Array) => void>()
+    const toPhoneMsg = new Set<(data: Uint8Array) => void>()
+    const toPhoneClose = new Set<() => void>()
+    let intake: { onHandshake(step: number, data: Uint8Array): void; onCiphertext(data: Uint8Array): void; onClosed(code?: string): void } | undefined
+    let closed = false
+
+    const carrier: HostCarrierSession = {
+      channelId,
+      connectionId,
+      clientDeviceId: phone.deviceId,
+      clientIdentityKey: phone.publicKey,
+      async sendHandshake(step, data) {
+        hsStarted()
+        await hsGate
+        for (const cb of toPhoneHs) cb(step, data)
+      },
+      async sendCiphertext(ciphertext) {
+        for (const cb of toPhoneMsg) cb(ciphertext)
+      },
+      close() {
+        closed = true
+        for (const cb of toPhoneClose) cb()
+      },
+    }
+    const clientCarrier: SecureHandshakeTransport = {
+      async connect() {
+        const res = hub.acceptCarrierSession(carrier)
+        if (!res.accepted) throw new Error(res.code)
+        intake = res.intake
+      },
+      connectionInfo: () => ({ connectionId, localDeviceId: phone.deviceId, remoteDeviceId: host.deviceId }),
+      async sendHandshake(step, data) { intake?.onHandshake(step, data) },
+      async send(data) { intake?.onCiphertext(data) },
+      onMessage(cb) { toPhoneMsg.add(cb); return () => toPhoneMsg.delete(cb) },
+      onHandshake(cb) { toPhoneHs.add(cb); return () => toPhoneHs.delete(cb) },
+      onClose(cb) { toPhoneClose.add(cb); return () => toPhoneClose.delete(cb) },
+      async close() { closed = true; intake?.onClosed() },
+      getStats: () => ({ mode: closed ? 'Disconnected' : 'Plugin', connected: !closed, bytesSent: 0, bytesReceived: 0 }),
+    }
+    const client = new RpcClient(new SecureTransport(clientCarrier, phone, { deviceId: host.deviceId, identityKey: host.publicKey }, { handshakeTimeoutMs: 2_000 }))
+    return { client, hsStartedPromise, finishHs }
+  }
+
+  // Case 1: T1 is connected, T2 stalls in sendHandshake(2), T1 disconnects, then T2's sendHandshake(2) FAILS.
+  const t1 = connectCustomCarrierPhone(hub, 'ch-1', 'conn-1', host, phone)
+  await t1.client.connect()
+  assert.deepEqual(readyCounts, [1])
+  assert.equal(hub.connectedDeviceChannels().get(phone.deviceId), 'ch-1')
+
+  const t2 = startGatedReplacement('ch-2', 'conn-2')
+  const t2Connect = t2.client.connect().catch(() => {})
+  await t2.hsStartedPromise
+
+  // While T2 has not finished step-2 delivery, ch-1 remains the reported active channel.
+  assert.equal(hub.connectedDeviceChannels().get(phone.deviceId), 'ch-1')
+  assert.deepEqual(hub.connectedDevices(), [phone.deviceId])
+
+  // T1 disconnects while T2 is still awaiting sendHandshake(2) -> readyCount must drop to 0 immediately.
+  await t1.client.close()
+  assert.deepEqual(readyCounts, [1, 0])
+  assert.deepEqual(hub.connectedDevices(), [])
+  assert.equal(hub.connectedDeviceChannels().size, 0)
+
+  // T2's sendHandshake(2) now fails -> count stays 0 (no desync or duplicate emit).
+  t2.finishHs(new Error('write EPIPE'))
+  await t2Connect
+  assert.deepEqual(readyCounts, [1, 0])
+  assert.deepEqual(hub.connectedDevices(), [])
+
+  // Case 2: T3 connects, T4 stalls in sendHandshake(2), T3 disconnects (count -> 0), then T4 SUCCEEDS (count -> 1).
+  const t3 = connectCustomCarrierPhone(hub, 'ch-3', 'conn-3', host, phone)
+  await t3.client.connect()
+  assert.deepEqual(readyCounts, [1, 0, 1])
+
+  const t4 = startGatedReplacement('ch-4', 'conn-4')
+  const t4Connect = t4.client.connect()
+  await t4.hsStartedPromise
+  await t3.client.close()
+  assert.deepEqual(readyCounts, [1, 0, 1, 0])
+
+  t4.finishHs()
+  await t4Connect
+  assert.deepEqual(readyCounts, [1, 0, 1, 0, 1])
+  assert.equal(hub.connectedDeviceChannels().get(phone.deviceId), 'ch-4')
+
+  await t4.client.close()
+  hub.stopAll()
+})

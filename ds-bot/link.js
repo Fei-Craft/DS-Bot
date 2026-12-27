@@ -4101,7 +4101,7 @@ function isLocalRelayHost(hostOrUrl) {
   return a === 10 || a === 127 || a === 192 && b === 168 || a === 172 && b >= 16 && b <= 31 || a === 169 && b === 254 || a === 100 && b >= 64 && b <= 127;
 }
 function classifyHostScope(hostOrUrl) {
-  if (isLoopbackHost(hostOrUrl)) return "loopback";
+  if (isLoopbackOrUnspecifiedHost(hostOrUrl)) return "loopback";
   if (isTailscaleCgnatHost(hostOrUrl)) return "vpn";
   if (isLocalRelayHost(hostOrUrl)) return "lan";
   return "wan";
@@ -4326,7 +4326,6 @@ function mergeHostChannels(saved, incoming, options = {}) {
   const liveIds = new Set(channels.map((entry) => entry.id));
   const localChannelOrder = saved.localChannelOrder !== void 0 ? saved.localChannelOrder.filter((id) => liveIds.has(id)) : void 0;
   const orderedEnabled = resolveOrderedChannels({
-    server: saved.server,
     channels,
     ...localChannelOrder !== void 0 ? { localChannelOrder } : {}
   });
@@ -4336,7 +4335,7 @@ function mergeHostChannels(saved, incoming, options = {}) {
   let nextServer = firstEnabledWs?.dial.url;
   if (nextServer === void 0) {
     const anyWs = [...channels].sort(compareDefaultChannelOrder).find((entry) => entry.dial.driver === "ws-link");
-    nextServer = anyWs?.dial.url ?? saved.server;
+    nextServer = anyWs?.dial.url ?? "";
   }
   const nextVersion = options.version ?? saved.channelSyncVersion;
   return {
@@ -12899,16 +12898,18 @@ function prefilterChannel(ch, driver, network, platform) {
     if (ch.scope === "local-radio") {
       return { eligible: false, reasonCode: "DRIVER_UNAVAILABLE" };
     }
-    if (ch.scope === "loopback") {
+    if (ch.capabilities?.webRemote !== true) {
+      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
+    }
+    const wsLoopbackTarget = isWsLinkDial(ch.dial) && isLoopbackOrUnspecifiedHost(ch.dial.url);
+    if (ch.scope === "loopback" || wsLoopbackTarget) {
       const loopbackPage = platform.pageProtocol === "http:" && typeof platform.pageHostname === "string" && isLoopbackHost(platform.pageHostname);
       if (!loopbackPage) return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
-    } else {
-      if (ch.capabilities?.webRemote !== true) {
+      if (isWsLinkDial(ch.dial) && !isLoopbackHost(ch.dial.url)) {
         return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
       }
-      if (platform.pageProtocol === "https:" && isCleartextWsChannel(ch)) {
-        return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
-      }
+    } else if (platform.pageProtocol === "https:" && isCleartextWsChannel(ch)) {
+      return { eligible: false, reasonCode: "WEB_REMOTE_UNSUPPORTED" };
     }
   }
   if (ch.scope === "loopback" || ch.scope === "local-radio") {
@@ -13124,7 +13125,12 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
       attemptController.abort(Object.assign(new Error(`Channel ${ch.id} timed out`), { code: "CONNECT_TIMEOUT" }));
     }, perChannelMs);
     timer.unref?.();
-    ctx.onAttempt?.({ phase: "dialing", channel: ch, index: i, total: queue.length });
+    const emitAttempt = (event) => {
+      try {
+        ctx.onAttempt?.(event);
+      } catch {
+      }
+    };
     const dialOnce = async (forceRefreshAuth) => {
       let inner;
       let client;
@@ -13177,6 +13183,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
     };
     let invalidatedAuthForError;
     try {
+      emitAttempt({ phase: "dialing", channel: ch, index: i, total: queue.length });
       let connectedClient;
       try {
         connectedClient = await dialOnce(false);
@@ -13201,7 +13208,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
         outcome: "connected",
         durationMs
       });
-      ctx.onAttempt?.({ phase: "connected", channel: ch, index: i, total: queue.length, durationMs });
+      emitAttempt({ phase: "connected", channel: ch, index: i, total: queue.length, durationMs });
       return {
         client: connectedClient,
         channel: ch,
@@ -13209,12 +13216,24 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
         elapsedMs: Math.max(0, now() - startedAt)
       };
     } catch (rawError) {
-      if (!ctx.signal?.aborted && isAccountAuthError(rawError) && rawError !== invalidatedAuthForError) {
+      const parentAborted = ctx.signal?.aborted === true;
+      if (!parentAborted && isAccountAuthError(rawError) && rawError !== invalidatedAuthForError) {
         ctx.platform.invalidateRelayAuthInfo?.(ch);
       }
-      const rawClassification = classifyDialError(rawError, ctx.signal?.aborted === true);
-      const effectiveError = timedOut && !ctx.signal?.aborted && rawClassification.action === "Aborted" ? Object.assign(new Error(`Channel ${ch.label || ch.id} timed out`), { code: "CONNECT_TIMEOUT" }) : rawError;
-      const classification = effectiveError === rawError ? rawClassification : classifyDialError(effectiveError, ctx.signal?.aborted === true);
+      const rawClassification = classifyDialError(rawError, parentAborted);
+      let effectiveError = rawError;
+      let classification = rawClassification;
+      if (!parentAborted && rawClassification.action === "Aborted") {
+        const code = timedOut ? "CONNECT_TIMEOUT" : "SERVER_UNREACHABLE";
+        effectiveError = Object.assign(
+          new Error(
+            timedOut ? `Channel ${ch.label || ch.id} timed out` : `Channel ${ch.label || ch.id} aborted`,
+            { cause: rawError }
+          ),
+          { code }
+        );
+        classification = { action: "SkipChannel", code };
+      }
       const durationMs = Math.max(0, now() - attemptStart);
       attempts.push({
         channelId: ch.id,
@@ -13225,7 +13244,7 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
         message: effectiveError instanceof Error ? effectiveError.message : String(effectiveError),
         durationMs
       });
-      ctx.onAttempt?.({
+      emitAttempt({
         phase: "failed",
         channel: ch,
         index: i,
@@ -13234,8 +13253,9 @@ async function dialWithFallback(orderedChannels, registry, ctx) {
         durationMs
       });
       if (classification.action === "Aborted" || classification.action === "TerminalAll") {
+        const message = effectiveError instanceof Error ? effectiveError.message : String(effectiveError);
         throw Object.assign(
-          effectiveError instanceof Error ? effectiveError : new Error(String(effectiveError)),
+          new Error(message, { cause: effectiveError }),
           { code: classification.code, attempts }
         );
       }
@@ -13291,14 +13311,20 @@ var HostTunnelController = class {
   constructor(options) {
     this.options = options;
   }
-  /** Phones with a finished handshake across all channels. */
+  /** Phones with a finished handshake across all channels (excludes tunnels awaiting step-2 delivery). */
   connectedDevices() {
-    return [...new Set([...this.readyTunnels.values()].map((tunnel) => tunnel.deviceId))];
+    const devices = /* @__PURE__ */ new Set();
+    for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue;
+      devices.add(tunnel.deviceId);
+    }
+    return [...devices];
   }
-  /** Active channel ID for each connected device. */
+  /** Active channel ID for each connected device (excludes tunnels awaiting step-2 delivery). */
   connectedDeviceChannels() {
     const result = /* @__PURE__ */ new Map();
     for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue;
       result.set(tunnel.deviceId, tunnel.channelId);
     }
     return result;
@@ -13514,6 +13540,7 @@ var HostLinkHub = class {
         prologue: createNoisePrologue(carrier.connectionId, identity.deviceId, carrier.clientDeviceId)
       }),
       stage: "accepted",
+      readyNotified: false,
       incoming: new SecureMessageCodec(),
       outgoing: new SecureMessageCodec(),
       sendTail: Promise.resolve(),

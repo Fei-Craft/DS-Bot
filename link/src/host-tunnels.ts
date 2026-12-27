@@ -105,15 +105,21 @@ export class HostTunnelController<T extends HostTunnel = HostTunnel> {
     this.options = options
   }
 
-  /** Phones with a finished handshake across all channels. */
+  /** Phones with a finished handshake across all channels (excludes tunnels awaiting step-2 delivery). */
   connectedDevices(): string[] {
-    return [...new Set([...this.readyTunnels.values()].map(tunnel => tunnel.deviceId))]
+    const devices = new Set<string>()
+    for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue
+      devices.add(tunnel.deviceId)
+    }
+    return [...devices]
   }
 
-  /** Active channel ID for each connected device. */
+  /** Active channel ID for each connected device (excludes tunnels awaiting step-2 delivery). */
   connectedDeviceChannels(): Map<string, string> {
     const result = new Map<string, string>()
     for (const tunnel of this.readyTunnels.values()) {
+      if (tunnel.readyNotified === false) continue
       result.set(tunnel.deviceId, tunnel.channelId)
     }
     return result

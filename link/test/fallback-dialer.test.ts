@@ -203,14 +203,35 @@ test('prefilterChannel enforces loopback never-skipped, cellular LAN skip, VPN s
     { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' },
   )
   assert.deepEqual(prefilterChannel(loopback, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
-  assert.deepEqual(prefilterChannel(loopback, driver, WIFI_ONLINE, webHttpLocal), { eligible: true })
+  assert.deepEqual(prefilterChannel(loopback, driver, WIFI_ONLINE, webHttpLocal), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
 
-  // Synthesized legacy single-server entries remain dialable on Web Remote (with mixed-content still enforced).
+  const loopbackWeb = makeChannel({
+    id: 'adb-web',
+    scope: 'loopback',
+    capabilities: { webRemote: true },
+    dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' },
+  })
+  assert.deepEqual(prefilterChannel(loopbackWeb, driver, WIFI_ONLINE, webHttpLocal), { eligible: true })
+  assert.deepEqual(prefilterChannel(loopbackWeb, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+  assert.deepEqual(prefilterChannel(loopbackWeb, driver, WIFI_ONLINE, webHttpLan), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+
+  // Unspecified / localhost-variant WS targets cannot bypass the Web loopback gate under scope 'lan'/'wan'.
+  for (const sneakyUrl of ['ws://0.0.0.0:8080/v1/link', 'ws://foo.localhost:8080/v1/link', 'ws://[::ffff:127.0.0.1]:8080/v1/link']) {
+    const sneaky = makeChannel({ scope: 'lan', capabilities: { webRemote: true }, dial: { driver: 'ws-link', url: sneakyUrl } })
+    assert.deepEqual(prefilterChannel(sneaky, driver, WIFI_ONLINE, webHttpLan), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+    assert.deepEqual(prefilterChannel(sneaky, driver, WIFI_ONLINE, webHttpLocal), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+  }
+
+  // Synthesized legacy single-server entries remain dialable on Web Remote (with loopback & mixed-content enforced).
   const legacyWss = resolveOrderedChannels({ server: 'wss://relay.dsbot.app/v1/link' })[0]!
   const legacyLanWs = resolveOrderedChannels({ server: 'ws://192.168.1.10:8787/v1/link' })[0]!
+  const legacyLoopbackWs = resolveOrderedChannels({ server: 'ws://127.0.0.1:8787/v1/link' })[0]!
   assert.deepEqual(prefilterChannel(legacyWss, driver, WIFI_ONLINE, webHttps), { eligible: true })
   assert.deepEqual(prefilterChannel(legacyLanWs, driver, WIFI_ONLINE, webHttpLan), { eligible: true })
   assert.deepEqual(prefilterChannel(legacyLanWs, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+  assert.deepEqual(prefilterChannel(legacyLoopbackWs, driver, WIFI_ONLINE, webHttpLocal), { eligible: true })
+  assert.deepEqual(prefilterChannel(legacyLoopbackWs, driver, WIFI_ONLINE, webHttpLan), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+  assert.deepEqual(prefilterChannel(legacyLoopbackWs, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
 })
 
 test('dialWithFallback skips LAN on cellular, skips HANDSHAKE_FAILED and ANDROID_RELAY_TLS_REQUIRED, and falls back sequentially', async () => {
@@ -840,4 +861,124 @@ test('dialWithFallback does not set allConfigBlocked when valid LAN channel was 
         && (capacityCode !== 'HOST_BUSY' || /computer has too many/i.test(err.message)),
     )
   }
+})
+
+test('dialWithFallback wraps WebIDL DOMException aborts safely, skips internal per-channel AbortError, and isolates throwing onAttempt observers', async () => {
+  const host = makeIdentity()
+  const phone = makeIdentity()
+
+  // 1. Parent abort causing a real WebIDL DOMException (getter-only `.code`) must reject cleanly with LINK_ABORTED + attempts.
+  const domAbortCtrl = new AbortController()
+  const domRegistry = new ClientChannelRegistry()
+  domRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: async (_ch, ctx) => {
+      await new Promise<void>((_, reject) => {
+        ctx.signal.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'))
+        }, { once: true })
+      })
+      return makeWorkingLoopbackTransport(host, phone)
+    },
+  })
+  const pendingDomAbort = dialWithFallback([makeChannel({ id: 'ch-dom', priority: 10 })], domRegistry, {
+    hostDeviceId: host.deviceId,
+    hostKey: host.publicKey,
+    identity: phone,
+    profile: 'foreground',
+    network: WIFI_ONLINE,
+    platform: ANDROID_PLATFORM,
+    signal: domAbortCtrl.signal,
+  })
+  setTimeout(() => domAbortCtrl.abort(), 15)
+  await assert.rejects(
+    pendingDomAbort,
+    (err: unknown) => err instanceof Error
+      && !(err instanceof TypeError)
+      && (err as { code?: unknown }).code === 'LINK_ABORTED'
+      && Array.isArray((err as { attempts?: unknown }).attempts)
+      && (err as { cause?: unknown }).cause instanceof DOMException,
+  )
+
+  // 2. Internal per-channel AbortError (without parent abort or timeout) must fall back to the next channel instead of aborting the whole dial.
+  const dialed: string[] = []
+  const internalAbortRegistry = new ClientChannelRegistry()
+  internalAbortRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: (ch) => {
+      dialed.push(ch.id)
+      if (ch.id === 'ch-internal-abort') {
+        return Promise.reject(new DOMException('Preflight fetch aborted internally', 'AbortError'))
+      }
+      return makeWorkingLoopbackTransport(host, phone)
+    },
+  })
+  const fallbackRes = await dialWithFallback(
+    [
+      makeChannel({ id: 'ch-internal-abort', priority: 10 }),
+      makeChannel({ id: 'ch-healthy', priority: 20 }),
+    ],
+    internalAbortRegistry,
+    {
+      hostDeviceId: host.deviceId,
+      hostKey: host.publicKey,
+      identity: phone,
+      profile: 'foreground',
+      network: WIFI_ONLINE,
+      platform: ANDROID_PLATFORM,
+    },
+  )
+  await fallbackRes.client.close()
+  assert.deepEqual(dialed, ['ch-internal-abort', 'ch-healthy'])
+  assert.equal(fallbackRes.channel.id, 'ch-healthy')
+  assert.equal(fallbackRes.attempts[0]!.outcome, 'failed')
+  assert.equal(fallbackRes.attempts[0]!.code, 'SERVER_UNREACHABLE')
+
+  // 3. Throwing onAttempt callbacks across dialing/failed/connected never leak timers or live RpcClients.
+  const observedPhases: string[] = []
+  let closedLive = false
+  const observerRegistry = new ClientChannelRegistry()
+  observerRegistry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: (ch) => {
+      if (ch.id === 'ch-fail') {
+        return makeWorkingLoopbackTransport(host, phone, {
+          failConnectWith: Object.assign(new Error('offline'), { code: 'HOST_OFFLINE' }),
+        })
+      }
+      return makeWorkingLoopbackTransport(host, phone, {
+        closeTracker: () => { closedLive = true },
+      })
+    },
+  })
+  const observerRes = await dialWithFallback(
+    [
+      makeChannel({ id: 'ch-fail', priority: 10 }),
+      makeChannel({ id: 'ch-ok', priority: 20 }),
+    ],
+    observerRegistry,
+    {
+      hostDeviceId: host.deviceId,
+      hostKey: host.publicKey,
+      identity: phone,
+      profile: 'foreground',
+      network: WIFI_ONLINE,
+      platform: ANDROID_PLATFORM,
+      onAttempt: (event) => {
+        observedPhases.push(`${event.channel.id}:${event.phase}`)
+        throw new Error(`observer boom on ${event.phase}`)
+      },
+    },
+  )
+  assert.equal(observerRes.channel.id, 'ch-ok')
+  assert.equal(closedLive, false, 'throwing connected observer must not drop or lose the connected RpcClient')
+  assert.deepEqual(observedPhases, ['ch-fail:dialing', 'ch-fail:failed', 'ch-ok:dialing', 'ch-ok:connected'])
+  await observerRes.client.close()
+  assert.equal(closedLive, true)
 })

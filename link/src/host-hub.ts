@@ -145,6 +145,7 @@ export class HostLinkHub implements HostLinkHubAcceptor {
         prologue: createNoisePrologue(carrier.connectionId, identity.deviceId, carrier.clientDeviceId),
       }),
       stage: 'accepted',
+      readyNotified: false,
       incoming: new SecureMessageCodec(),
       outgoing: new SecureMessageCodec(),
       sendTail: Promise.resolve(),

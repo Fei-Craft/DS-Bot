@@ -256,6 +256,33 @@ test('mergeHostChannels preserves local entries, localEnabled, lastAttempt, prun
 
   // direct-lan is locally disabled, so local-adb is first enabled ws-link channel -> projected to server.
   assert.equal(merged.server, 'ws://127.0.0.1:9999/v1/link')
+
+  // Syncing an explicit empty (or all-rejected / non-WS-only) host snapshot must clear stale
+  // saved.server instead of resurrecting it as a synthesized legacy-primary channel.
+  const cleared = mergeHostChannels(
+    {
+      server: 'wss://stale.example/v1/link',
+      channels: [removedHost],
+      channelSyncVersion: 2,
+    },
+    [],
+    { version: 3 },
+  )
+  assert.equal(cleared.server, '')
+  assert.deepEqual(cleared.channels, [])
+  assert.deepEqual(resolveOrderedChannels(cleared), [])
+
+  const nonWsOnly = mergeHostChannels(
+    {
+      server: 'wss://stale.example/v1/link',
+      channels: [removedHost],
+      channelSyncVersion: 3,
+    },
+    [sampleChannel({ id: 'ble-1', driver: 'ble-gatt', scope: 'local-radio', dial: { driver: 'ble-gatt', params: { mac: 'AA:BB' } } })],
+    { version: 4 },
+  )
+  assert.equal(nonWsOnly.server, '')
+  assert.deepEqual(resolveOrderedChannels(nonWsOnly).map(c => c.id), ['ble-1'])
 })
 
 test('resolveOrderedChannels sorts deterministically with and without localChannelOrder', () => {
