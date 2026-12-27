@@ -23,7 +23,7 @@ import { install as installResume } from '../src/host/resume.js'
 import { geminiLevelsOf } from '../src/host/provider-schema.js'
 import { DEFAULT_PROGRAM_TOOLS, isProgramTool } from '../src/host/code-mode/sdk-gen.js'
 import { preparationStep, selectedSpeechProvider, speechCatalog, transcribeWave } from '../src/client/speech.js'
-import { DSH_CONVERSATION_CSS, DSH_SHELL_CSS } from '../src/client/styles-dsh.js'
+import { DSH_CONVERSATION_CSS, DSH_RETURN_CSS, DSH_SHELL_CSS } from '../src/client/styles-dsh.js'
 import { createSessionStatusSource } from '../src/client/host-service.js'
 import { makeTailContext } from '../src/client/request-registry.js'
 import { fakeContext } from './fake-ctx.js'
@@ -480,7 +480,7 @@ test('host channel speech-transcribe fails closed on empty/whitespace/null/auto/
 // --- 3. Plugin-mode CSS & pendingInteractions bridge ---
 
 test('styles-dsh selectors match BOTH DSH 0.2.2 flat DOM and DSH 0.3.0 [data-slot-item] DOM without nested :has', () => {
-  const css = `${DSH_SHELL_CSS}\n${DSH_CONVERSATION_CSS}`
+  const css = `${DSH_SHELL_CSS}\n${DSH_CONVERSATION_CSS}\n${DSH_RETURN_CSS}`
   assert.doesNotMatch(css, /:has\([^)]*:has\(/, 'CSS Level 4 forbids nested :has()')
   assert.doesNotMatch(css, />:is\([^)]*\[data-slot-item\]>/, 'must not combine child combinator with :is([data-slot-item]>...)')
 

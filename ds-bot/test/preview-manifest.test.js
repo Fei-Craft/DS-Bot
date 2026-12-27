@@ -62,6 +62,9 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     '"Format C# and #1 headings"',
     "'Format ''C#'' and #1 headings' # outside the value",
     '"Format \\"C#\\" and #1 headings" # outside the value',
+    '"Generate reports: daily"',
+    "'Generate reports: daily'",
+    'Read https://example.org/docs for help',
     'Format C# # outside the value',
     "'|' # a quoted indicator is text",
     '|-  \n  Format C#',
@@ -71,7 +74,12 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).components,
       [{ type: 'skill', id: 'demo', dependencies: [] }], description)
   }
-  for (const description of ['"" # empty', '"unclosed # heading', '"first" "second"', '| # empty', "''"]) {
+  for (const description of [
+    '"" # empty', '"unclosed # heading', '"first" "second"', '| # empty', "''",
+    'Generate reports: daily',
+    'Generate reports:',
+    'Generate reports: # trailing colon before comment',
+  ]) {
     const bytes = Buffer.from('---\nname: demo\ndescription: ' + description + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
       ['Skipped invalid skill (demo)', 'No usable components'], description)
