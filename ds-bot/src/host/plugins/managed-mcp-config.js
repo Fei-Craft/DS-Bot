@@ -51,19 +51,24 @@ async function executable(root, command) {
   throw new Error('MCP executable unavailable')
 }
 
-export async function resolveManagedMcp({ component, directory, revision }, dataDirectory) {
+export async function resolveManagedMcp({ component, directory, revision, canonicalSourcePath, mcpServer }, dataDirectory) {
   if (component.type !== 'mcp') throw new Error('Expected MCP component')
-  let server
-  const preview = await previewPluginDirectory(directory, undefined, (id, entry) => {
-    if (id === component.id) server = entry
-  })
-  if (preview.fingerprint !== revision || !server) throw new Error('MCP component changed or unavailable')
+  // Reuse the verified preview/MCP entry from store.resolveComponent() to avoid
+  // walking and hashing the snapshot directory twice per authorization check.
+  let server = mcpServer
+  let root = canonicalSourcePath
+  if (!server || !root) {
+    const preview = await previewPluginDirectory(directory, undefined, (id, entry) => {
+      if (id === component.id) server = entry
+    })
+    if (preview.fingerprint !== revision || !server) throw new Error('MCP component changed or unavailable')
+    root = preview.canonicalSourcePath
+  }
   const { type: transport, headers = {} } = server
   if (transport === 'streamable-http') {
     return { transport, url: server.url, headers }
   }
   if (!isAbsolute(dataDirectory)) throw new Error('Expected absolute MCP data directory')
-  const root = preview.canonicalSourcePath
   const data = await checkedDataDirectory(dataDirectory)
   const expand = value => value.replace(/\$\{PLUGIN_(ROOT|DATA)\}/gu, (_, name) => name === 'ROOT' ? root : data)
   const cwd = server.cwd ?? './'

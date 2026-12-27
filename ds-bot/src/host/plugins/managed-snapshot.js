@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, realpath, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
+import { syncDir } from '../files.js'
 import { validatePluginEntry } from './preview-directory.js'
 
 export async function stagePlugin(source, destination, signal) {
@@ -46,6 +47,7 @@ export async function stagePlugin(source, destination, signal) {
         await file.close()
       }
     }
+    await syncDir(target)
   }
   await copy(source, destination, 0)
 }

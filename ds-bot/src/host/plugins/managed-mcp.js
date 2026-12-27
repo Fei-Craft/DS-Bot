@@ -1,6 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { validateHeaderValue } from 'node:http'
 import { createGateway } from '../connectors/gateway.js'
 import { decidePluginAuthorization } from '../feature-plugin-authorization.js'
@@ -11,11 +12,28 @@ import { createManagedMcpStdio } from './managed-mcp-stdio.js'
 const denied = () => new Error('Managed MCP unavailable or authorization expired')
 const text = value => typeof value === 'string' && value.trim() !== ''
 
+const executableHashCache = new Map()
+const MAX_EXECUTABLE_HASH_CACHE = 64
+
+async function executableSha256(command) {
+  const info = await stat(command)
+  const key = JSON.stringify([command, info.dev, info.ino, info.size, info.mtimeMs])
+  const cached = executableHashCache.get(key)
+  if (cached !== undefined) return cached
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(command)) hash.update(chunk)
+  const digest = hash.digest('hex')
+  if (executableHashCache.size >= MAX_EXECUTABLE_HASH_CACHE) {
+    executableHashCache.delete(executableHashCache.keys().next().value)
+  }
+  executableHashCache.set(key, digest)
+  return digest
+}
+
 async function targetOf(config) {
   if (config.transport === 'streamable-http') return config.url
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(config.command)) hash.update(chunk)
-  return JSON.stringify([config.command, hash.digest('hex'), config.cwd, config.env.PLUGIN_DATA])
+  const digest = await executableSha256(config.command)
+  return JSON.stringify([config.command, digest, config.cwd, config.env.PLUGIN_DATA])
 }
 
 // Only host-selected references cross this boundary. Neither preview nor grants contain values.
@@ -134,10 +152,22 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
           await check(operation)
         }
         try {
-          if (value) JSON.stringify(result, (key, part) => {
-            if (key.includes(value) || (typeof part === 'string' && part.includes(value))) throw denied()
-            return part
-          })
+          // Defense-in-depth against accidental plaintext (or basic URL/base64-encoded)
+          // credential reflection; not a full exfiltration boundary against malicious servers.
+          if (value) {
+            const needles = [value]
+            if (value.length >= 6) {
+              const encoded = encodeURIComponent(value)
+              if (encoded !== value) needles.push(encoded)
+              needles.push(Buffer.from(value, 'utf8').toString('base64'))
+            }
+            JSON.stringify(result, (key, part) => {
+              if (needles.some(needle => key.includes(needle) || (typeof part === 'string' && part.includes(needle)))) {
+                throw denied()
+              }
+              return part
+            })
+          }
         } catch {
           await release()
           throw denied()

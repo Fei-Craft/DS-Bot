@@ -1,4 +1,5 @@
 import { validateHeaderValue } from 'node:http'
+import { isIP } from 'node:net'
 import { SENSITIVE_ENV_PATTERN } from './env.js'
 import { checkField } from './managed-mcp-fields.js'
 
@@ -54,52 +55,105 @@ function manifest(bytes, diagnostics) {
   return { name, version, schemaVersion }
 }
 
+const yamlEscapes = new Map(Object.entries({
+  '0': '\0', a: '\x07', v: '\v', e: '\x1b', ' ': ' ', N: '\u0085', _: '\u00a0', L: '\u2028', P: '\u2029',
+}))
+
+function decodeDoubleQuotedScalar(scalar) {
+  const json = scalar.replace(/\\(x[\da-fA-F]{2}|U[\da-fA-F]{8}|.)/gu, (raw, code) => {
+    if (code.length > 2) return JSON.stringify(String.fromCodePoint(Number.parseInt(code.slice(1), 16))).slice(1, -1)
+    return yamlEscapes.has(code) ? JSON.stringify(yamlEscapes.get(code)).slice(1, -1) : raw
+  })
+  return JSON.parse(json)
+}
+
+function parseQuotedScalar(raw) {
+  const quoted = /^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?:\s+#.*)?$/u.exec(raw)
+  if (!quoted) return null
+  const scalar = quoted[1]
+  if (scalar.startsWith("'")) return scalar.slice(1, -1).replaceAll("''", "'")
+  try {
+    return decodeDoubleQuotedScalar(scalar)
+  } catch {
+    return null
+  }
+}
+
 // Read only top-level skill fields. Indented metadata cannot supply a missing name.
 function validSkill(id, bytes) {
   if (id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return false
   const front = decode(bytes).replaceAll('\r\n', '\n').match(/^---\n([\s\S]*?)\n---(?:\n|$)/u)
-  if (!front) return false
+  if (!front || front[1].length > 65536) return false
   const values = new Map()
-  let block
-  let blockMode
+  let block = null
+  let blockMode = null
+  let blockLines = []
+  let blockQuoted = false
+  function flushBlock() {
+    if (!block) return true
+    const joined = blockMode === 'plain' ? blockLines.join(' ') : blockLines.join('\n')
+    if (blockMode === 'plain' && !blockQuoted && /^(?:null|~|true|false)$/iu.test(joined)) return false
+    values.set(block, joined)
+    block = null
+    blockMode = null
+    blockLines = []
+    blockQuoted = false
+    return true
+  }
   for (const line of front[1].split('\n')) {
     if (!line.trim() || line.startsWith('#')) continue
     if (line.startsWith(' ')) {
       if (block) {
         const trimmed = line.trim()
         if (blockMode === 'plain') {
-          if (trimmed.startsWith('#') || /^-(?:\s|$)/u.test(trimmed) || /^[\w-]+:(?:\s|$)/u.test(trimmed) || /^[\[\]{}]/u.test(trimmed)) return false
+          if (trimmed.startsWith('#')) continue
+          if (blockQuoted) return false
+          if (blockLines.length === 0) {
+            if (/^['"]/u.test(trimmed)) {
+              const decoded = parseQuotedScalar(trimmed)
+              if (decoded === null) return false
+              blockQuoted = true
+              blockLines.push(decoded)
+              continue
+            }
+            if (/^(?:-|\?)(?:\s|$)/u.test(trimmed) || /^[\[\]{}&*!%]/u.test(trimmed)) return false
+          }
           const cleaned = trimmed.replace(/\s+#.*$/u, '').trim()
-          if (!cleaned) return false
-          values.set(block, (values.get(block) ? values.get(block) + ' ' : '') + cleaned)
+          if (!cleaned || /:(?:\s|$)/u.test(cleaned)) return false
+          blockLines.push(cleaned)
         } else {
-          values.set(block, (values.get(block) ? values.get(block) + '\n' : '') + trimmed)
+          blockLines.push(trimmed)
         }
       }
       continue
     }
+    if (!flushBlock()) return false
     const match = /^([\w-]+):(?:\s+(.*))?$/u.exec(line)
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
-    block = null
-    blockMode = null
     let value = raw.trim()
     if (/^['"]/u.test(value)) {
-      const quoted = /^('(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?:\s+#.*)?$/u.exec(value)
-      if (!quoted) return false
-      value = quoted[1].slice(1, -1)
+      const decoded = parseQuotedScalar(value)
+      if (decoded === null) return false
+      value = decoded
     } else {
       value = value.replace(/\s+#.*$/u, '').trim()
       if (!value && (key === 'description' || key === 'compatibility')) {
         block = key
         blockMode = 'plain'
+        blockLines = []
+        blockQuoted = false
       } else if (/^[|>][-+]?$/u.test(value)) {
         block = key
         blockMode = 'block'
-      } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+        blockLines = []
+        blockQuoted = false
+      } else if (/:(?:\s|$)/u.test(value)) return false
+      else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
     }
     values.set(key, block ? '' : value)
   }
+  if (!flushBlock()) return false
   const description = values.get('description')?.trim()
   return values.get('name') === id && description && description.length <= 1024 && (values.get('compatibility') ?? '').length <= 500
 }
@@ -150,7 +204,7 @@ function httpTarget({ url, headers = {} }) {
   try {
     const { hostname, protocol, searchParams } = new URL(url)
     for (const key of searchParams.keys()) if (credentialKey(key)) return null
-    if (protocol === 'http:' && hostname !== 'localhost' && hostname !== '[::1]' && !/^127(?:\.\d+){3}$/u.test(hostname)) return null
+    if (protocol === 'http:' && hostname !== 'localhost' && hostname !== '[::1]' && !(isIP(hostname) === 4 && hostname.startsWith('127.'))) return null
     const names = new Set()
     for (const [key, value] of Object.entries(headers)) {
       if (credentialKey(key) || !string(value) || names.has(key.toLowerCase())) return null
@@ -199,10 +253,15 @@ export function parsePluginPreview(files, directories, onMcp) {
     } else {
       for (const [id, server] of Object.entries(config.mcpServers)) {
         const summary = serverPreview(server, root.schemaVersion, files, directories)
-        if (summary && id.trim() && !/\p{Cc}/u.test(id)) {
+        const trimmedId = id.trim()
+        if (summary && id && id === trimmedId && !/\p{Cc}/u.test(id)) {
           components.push({ type: 'mcp', id, transport: server.type, ...summary })
           onMcp?.(id, server)
-        } else diagnostics.push((server?.type === 'sse' ? 'Skipped unsupported SSE server' : 'Skipped invalid MCP server') + label(id))
+        } else if (summary && trimmedId && id !== trimmedId && !/\p{Cc}/u.test(trimmedId)) {
+          diagnostics.push('Skipped MCP server with surrounding whitespace' + label(trimmedId))
+        } else {
+          diagnostics.push((server?.type === 'sse' ? 'Skipped unsupported SSE server' : 'Skipped invalid MCP server') + label(trimmedId || id))
+        }
       }
     }
   }

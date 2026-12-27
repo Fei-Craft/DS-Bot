@@ -672,12 +672,15 @@ export function createGateway({ credential, readOnly, beforeForward, onTransport
     const closing = server
     server = null
     port = 0
+    // Invalidate any in-flight bind and clear per-listen state synchronously so
+    // an immediate follow-up listen() starts a fresh server without races.
+    listenPromise = null
+    annotations.clear()
+    sessions.clear()
     if (closing !== null) {
       closing.closeAllConnections?.()
       await new Promise(resolve => closing.close(resolve))
     }
-    annotations.clear()
-    sessions.clear()
   }
 
   async function startListen(signal) {

@@ -2,6 +2,32 @@
 // Small observable sources and roster indexing primitives (kept dependency-free
 // so mobile/ and lightweight consumers can import directly without browser helpers).
 
+let batchDepth = 0
+const batchedListeners = new Map()
+
+// Coalesce synchronous updates across multiple sources (e.g. `roster` + `work` from a
+// single pull snapshot) so subscribers observe all new snapshots together without torn
+// intermediate states, and shared listeners run once per batch.
+export function batchSources(fn) {
+  batchDepth += 1
+  try {
+    return fn()
+  } finally {
+    batchDepth -= 1
+    if (batchDepth === 0 && batchedListeners.size > 0) {
+      const pending = Array.from(batchedListeners)
+      batchedListeners.clear()
+      for (const [listener, buckets] of pending) {
+        let active = false
+        for (const bucket of buckets) {
+          if (bucket.has(listener)) { active = true; break }
+        }
+        if (active) listener()
+      }
+    }
+  }
+}
+
 export function createSource(initial) {
   let value = initial
   const listeners = new Set()
@@ -21,6 +47,17 @@ export function createSource(initial) {
       value = resolved
       notifyScheduled = false
       notifyGen += 1
+      if (batchDepth > 0) {
+        for (const listener of listeners) {
+          let buckets = batchedListeners.get(listener)
+          if (buckets === undefined) {
+            buckets = new Set()
+            batchedListeners.set(listener, buckets)
+          }
+          buckets.add(listeners)
+        }
+        return
+      }
       for (const listener of Array.from(listeners)) listener()
     },
     // Synchronously updates the snapshot while coalescing listener broadcasts within the
@@ -138,7 +175,7 @@ const SHARED_ROSTER_FIELDS = [
   'btwCards', 'sideChats', 'learning', 'learningSettled', 'secrets', 'secretStore',
   'connectors', 'capabilities', 'capabilityStatuses', 'phone', 'api', 'secretRequests',
   'connectorRequests', 'mailRequests', 'imStatus', 'imVia', 'apiVia', 'memoryReviews',
-  'plugins', 'inbox', 'botTails', 'releaseNotes', 'closedCards', 'resolvedViews', 'imageLimits',
+  'plugins', 'inbox', 'botTails', 'releaseNotes', 'closedCards', 'closedCardSeqs', 'resolvedViews', 'imageLimits',
 ]
 
 // A Bot's chat is a chain of Sessions ("parts"): the Bot id is its first part's id

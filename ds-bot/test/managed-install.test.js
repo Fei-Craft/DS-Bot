@@ -104,6 +104,35 @@ test('a connector registered later blocks runtime resolution without renaming th
   assert.equal(await store.resolveComponent(original.key), null)
 })
 
+test('mixed packages keep both components when a skill and server share an ID', async t => {
+  const { candidate, store } = await fixture(t)
+  const { path } = await candidate('mixed')
+  const dir = join(path, 'skills', 'review')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'SKILL.md'), '---\nname: review\ndescription: Review\n---\n')
+  const { components } = await store.install(await preview(path))
+  const skill = components.find(c => c.type === 'skill')
+  const server = components.find(c => c.type === 'mcp')
+  assert.equal(skill.shortName, 'review')
+  assert.notEqual(server.shortName, skill.shortName)
+  assert.equal(server.conflict, skill.key)
+  assert.equal(await store.resolveComponent(server.key), null)
+})
+
+test('a hashed short name cannot hide a later connector or manual ID collision', async t => {
+  const { open, candidate } = await fixture(t)
+  const occupied = []
+  const store = open({ occupied: () => occupied })
+  const { components: [component] } = await store.install(await candidate('kit', ['ExampleTool']))
+  assert.ok(await store.resolveComponent(component.key))
+  occupied.push({ id: 'exampletool', owner: 'manual' })
+  assert.equal(await store.resolveComponent(component.key), null)
+  occupied.pop()
+  CONNECTOR_IDS.add('exampletool')
+  t.after(() => CONNECTOR_IDS.delete('exampletool'))
+  assert.equal(await store.resolveComponent(component.key), null)
+})
+
 test('case-insensitive IDs are owned even when the first ID needs a hashed short name', async t => {
   const { store, candidate } = await fixture(t)
   const first = await store.install(await candidate('a', ['Review']))
@@ -214,8 +243,13 @@ test('grants bind a live component and revision and concurrent decisions cannot 
   }
   const request = { ...current(first), grants: [scope] }
   const results = await Promise.allSettled([store.setGrants(request), open().setGrants(request)])
+<<<<<<< HEAD
   const won = results.filter(r => r.status === 'fulfilled')
   const lost = results.filter(r => r.status === 'rejected')
+=======
+  const won = results.filter(result => result.status === 'fulfilled')
+  const lost = results.filter(result => result.status === 'rejected')
+>>>>>>> origin/feat/4370-managed-install
   assert.equal(won.length, 1)
   assert.equal(lost.length, 1)
   assert.match(lost[0].reason.message, /Stale/)
@@ -267,6 +301,69 @@ test('recovery keeps mixed-case mkdtemp snapshots and ignores Unicode lookalikes
   }
 })
 
+test('grant publication returns the visible generation when directory sync fails, including revocation', async t => {
+  const { store, open, candidate } = await fixture(t)
+  const first = await store.install(await candidate('a'))
+  const failing = open({ syncIndexDirectory: async () => { throw new Error('directory sync failed') } })
+  let previous = first
+  for (const grants of [[grant(first)], []]) {
+    const request = { ...current(previous), grants }
+    const result = await failing.setGrants(request)
+    assert.equal(result.durabilityPending, true)
+    assert.equal(result.generation, previous.generation + 1)
+    const [visible] = await store.list()
+    assert.deepEqual(result, { ...visible, durabilityPending: true })
+    assert.deepEqual(visible.grants, grants)
+    await assert.rejects(store.setGrants(request), /Stale/)
+    previous = visible
+  }
+  assert.deepEqual(await store.recover(), [previous])
+})
+
+test('explicit unchanged repair refreshes conflicts without reviving grants or replacing the snapshot', async t => {
+  const { open, candidate } = await fixture(t)
+  const occupied = []
+  const store = open({ occupied: () => occupied })
+  const input = await candidate('a', ['review', 'notes'])
+  const first = await store.install(input)
+  const approved = await store.setGrants({ ...current(first), grants: [grant(first), { ...grant(first), component: item(first, 'notes').key }] })
+  occupied.push({ id: 'review', owner: 'manual' })
+  assert.deepEqual(await store.install(input), approved)
+  const blocked = await store.install({ ...input, ...current(approved) })
+  assert.equal(item(blocked, 'review').conflict, 'manual')
+  assert.equal(blocked.generation, approved.generation + 1)
+  assert.equal(blocked.snapshot, approved.snapshot)
+  assert.deepEqual(blocked.grants, [{ ...approved.grants[1], generation: blocked.generation }])
+  assert.deepEqual(await open().list(), [blocked])
+  assert.deepEqual(await store.install({ ...input, ...current(blocked) }), blocked)
+  occupied.pop()
+  const available = await store.install({ ...input, ...current(blocked) })
+  assert.deepEqual(available.components, first.components)
+  assert.equal(available.grants.length, 1)
+  assert.equal(available.grants[0].component, item(first, 'notes').key)
+  assert.deepEqual(await store.recover(), [available])
+})
+
+test('directory flush failure after publication reports the current generation and keeps both snapshots', async t => {
+  const { root, candidate, store, open } = await fixture(t)
+  const first = await store.install(await candidate('a'))
+  const input = { ...await candidate('a', ['next'], '2'), ...current(first) }
+  const failing = open({ syncIndexDirectory: async () => { throw new Error('directory flush failed') } })
+  const published = await failing.install(input)
+  assert.equal(published.durabilityPending, true)
+  assert.equal(published.generation, first.generation + 1)
+  const [visible] = await open().list()
+  assert.equal(visible.generation, published.generation)
+  assert.equal(visible.fingerprint, input.fingerprint)
+  await assert.rejects(failing.install(input), /Stale plugin generation/)
+  const retry = { ...input, ...current(visible) }
+  assert.deepEqual(await failing.install(retry), published)
+  await assert.rejects(failing.recover(), /directory flush failed/)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', first.snapshot, visible.snapshot].sort())
+  assert.deepEqual(await store.install(retry), visible)
+  assert.deepEqual((await readdir(root)).sort(), ['index.json', visible.snapshot].sort())
+})
+
 test('updates retire snapshots and recovery removes only unreferenced snapshot directories', async t => {
   const { store, candidate, root, home } = await fixture(t)
   assert.deepEqual(await store.recover(), [])
@@ -295,4 +392,37 @@ test('snapshot verification rejects executable-bit changes and permits explicit 
   const repaired = await store.install({ ...input, ...current(first) })
   assert.equal(repaired.components[0].key, first.components[0].key)
   assert.deepEqual(await store.recover(), [repaired])
+})
+
+test('generation overflow is rejected via nextPluginGeneration with bot/refused code', async t => {
+  const { store, candidate, root } = await fixture(t)
+  const input = await candidate('a')
+  const first = await store.install(input)
+  const index = join(root, 'index.json')
+  const parsed = JSON.parse(await readFile(index, 'utf8'))
+  parsed.records[0].generation = Number.MAX_SAFE_INTEGER
+  await writeFile(index, JSON.stringify(parsed))
+  await assert.rejects(
+    store.setGrants({ sourceId: first.sourceId, expectedGeneration: Number.MAX_SAFE_INTEGER, grants: [] }),
+    error => error instanceof RangeError && error.code === 'bot/refused' && /Invalid or exhausted plugin generation/.test(error.message),
+  )
+})
+
+test('setGrants rechecks occupied names and connector IDs before persisting grants', async t => {
+  const { open, candidate } = await fixture(t)
+  const occupied = []
+  const store = open({ occupied: () => occupied })
+  const first = await store.install(await candidate('a', ['review']))
+  occupied.push({ id: 'review', owner: 'manual' })
+  await assert.rejects(
+    store.setGrants({ ...current(first), grants: [grant(first)] }),
+    { code: 'bot/refused', message: /conflicted/ },
+  )
+  occupied.pop()
+  CONNECTOR_IDS.add('review')
+  t.after(() => CONNECTOR_IDS.delete('review'))
+  await assert.rejects(
+    store.setGrants({ ...current(first), grants: [grant(first)] }),
+    { code: 'bot/refused', message: /conflicted/ },
+  )
 })

@@ -28,8 +28,19 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
   const expected = Buffer.from(nonce)
   const sockets = new Set()
   let child, active, onDisconnect, exited, starting = false, stopping = false
-  function killChild(process) {
-    if (process?.pid !== undefined && process.exitCode === null && process.signalCode === null) process.kill('SIGKILL')
+  function killChild(proc) {
+    if (proc?.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) return
+    if (process.platform !== 'win32') {
+      try {
+        process.kill(-proc.pid, 'SIGKILL')
+        return
+      } catch { /* fall through to direct kill */ }
+    } else {
+      try {
+        spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).unref()
+      } catch { /* best-effort tree kill */ }
+    }
+    try { proc.kill('SIGKILL') } catch { /* already exited */ }
   }
 
   async function start(socket) {
@@ -40,7 +51,10 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
       if (stopping || socket.destroyed) return socket.destroy()
       const childEnv = Object.fromEntries(Object.entries(env).filter(([key, value]) =>
         key.toUpperCase() !== electronMode && (value !== '' || declared.includes(key))))
-      const process = child = spawn(command, args, { cwd, env: childEnv, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+      const childProc = child = spawn(command, args, {
+        cwd, env: childEnv, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
+        detached: process.platform !== 'win32',
+      })
       active = socket
       function disconnected() {
         if (!stopping && active === socket) {
@@ -49,25 +63,25 @@ export function createManagedMcpStdio({ command, args, cwd, env, declared }, bin
         }
       }
       exited = new Promise(resolve => {
-        process.once('exit', () => {
+        childProc.once('exit', () => {
           resolve()
           disconnected()
         })
-        process.on('error', () => {
-          if (process.pid === undefined) resolve()
+        childProc.on('error', () => {
+          if (childProc.pid === undefined) resolve()
           socket.destroy()
         })
       })
-      process.stdin.on('error', () => socket.destroy())
-      process.stdout.on('error', () => socket.destroy())
+      childProc.stdin.on('error', () => socket.destroy())
+      childProc.stdout.on('error', () => socket.destroy())
       socket.once('close', () => {
         disconnected()
-        killChild(process)
-        process.stdin.destroy()
-        process.stdout.destroy()
+        killChild(childProc)
+        childProc.stdin.destroy()
+        childProc.stdout.destroy()
       })
-      socket.pipe(process.stdin)
-      process.stdout.pipe(socket)
+      socket.pipe(childProc.stdin)
+      childProc.stdout.pipe(socket)
     } catch {
       socket.destroy()
     } finally {
