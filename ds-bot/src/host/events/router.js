@@ -23,6 +23,7 @@ import {
   formatEventEnvelope,
 } from './envelope.js'
 import { TERMINAL_DECISION_OUTCOMES, monthKey, prevMonthKey } from './ledger.js'
+import { ASIDE_KEPT, asideCount, asideLines, cleanAside, comesWith, getsThrough, putAside, sinceTold, toTell, withoutEvent, wordsOf } from './only.js'
 
 const nativeRealpathSync = realpathSync.native ?? realpathSync
 
@@ -222,6 +223,8 @@ function normalizeWatchRecord(raw) {
   }
   if (enabled && status !== 'active') status = 'active'
   if (!enabled && status === 'active') status = raw.pauseReason ? 'paused' : 'disabled'
+  const only = wordsOf(raw.only)
+  const aside = cleanAside(raw.aside)
   return {
     id: String(raw.id || newWatchId()),
     name: String(raw.name ?? '').trim().slice(0, 100) || `${kind} watch`,
@@ -233,6 +236,9 @@ function normalizeWatchRecord(raw) {
     config: raw.config && typeof raw.config === 'object' ? raw.config : {},
     intervalSec: Number.isFinite(Number(raw.intervalSec)) ? Number(raw.intervalSec) : null,
     createdBy: String(raw.createdBy ?? 'user'),
+    ...(typeof raw.duty === 'string' && raw.duty !== '' ? { duty: raw.duty } : {}),
+    ...(only.length > 0 ? { only } : {}),
+    ...(aside === undefined ? {} : { aside }),
     status,
     ...(status === 'claimed' && claimedDeliveryKey ? { claimedDeliveryKey } : {}),
     pauseReason: typeof raw.pauseReason === 'string' && raw.pauseReason !== '' ? raw.pauseReason : null,
@@ -482,6 +488,7 @@ export function createEventRouter(rt, eventLedger, {
   const maxCoalesceGlobal = () => clampBound(rt.config?.events?.maxCoalesceGlobal, DEFAULT_MAX_COALESCE_GLOBAL, 1, 2048)
   const maxDeferredPerWatch = () => clampBound(rt.config?.events?.maxDeferredPerWatch, DEFAULT_MAX_DEFERRED_PER_WATCH, 1, 500)
   const maxDeferredGlobal = () => clampBound(rt.config?.events?.maxDeferredGlobal, DEFAULT_MAX_DEFERRED_GLOBAL, 1, 2000)
+  const maxAsidePerWatch = () => clampBound(rt.config?.events?.maxAsidePerWatch, ASIDE_KEPT, 1, 1000)
   const maxContextPerTarget = () => clampBound(rt.config?.events?.maxContextQueuePerTarget, CONTEXT_QUEUE_MAX_PER_TARGET, 1, 500)
   const maxContextTotal = () => clampBound(rt.config?.events?.maxContextQueueTotal, CONTEXT_QUEUE_TOTAL_MAX, 1, 5000)
   const quietDrainMs = () => clampBound(rt.config?.events?.quietDrainMs, QUIET_DRAIN_MS, 10, 300_000)
@@ -1036,9 +1043,15 @@ export function createEventRouter(rt, eventLedger, {
     }
   }
 
+  // What a watch set aside, as far as whom it wakes may have it now: mail can be switched off for a
+  // Bot, a teammate become private, or a member leave the group since it came in.
+  const asideFor = watch => toTell(watch?.aside, from => canWatchReceiveEvent(rt, watch, from).allowed)
+
   function sanitizeWatchForCaller(watch, { isUser = true } = {}) {
     if (isUser) return { ...watch }
     const clone = { ...watch }
+    // Titles others wrote come in the frame that says so, with what wakes the Bot.
+    if (watch.aside !== undefined) clone.aside = asideCount(asideFor(watch))
     if (watch.config && typeof watch.config === 'object' && !Array.isArray(watch.config)) {
       const cfg = { ...watch.config }
       if (cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)) {
@@ -1305,6 +1318,7 @@ export function createEventRouter(rt, eventLedger, {
       : (existing?.createdBy ?? (isUser ? 'user' : (callerBotId ?? 'system')))
 
     const name = String(input.name ?? existing?.name ?? '').trim().slice(0, 100) || `${kind} watch (${targetKey(target)})`
+    const only = wordsOf(input.only ?? existing?.only)
     const record = {
       id: existing?.id ?? (typeof input.id === 'string' && input.id.trim() !== '' ? input.id.trim() : newWatchId()),
       name,
@@ -1316,6 +1330,12 @@ export function createEventRouter(rt, eventLedger, {
       config,
       intervalSec,
       createdBy,
+      // The Bot that set it for what it takes care of by itself: it stops when that does
+      // (initiative.js), also once it is the user's because they gave it a secret.
+      ...(existing?.duty !== undefined ? { duty: existing.duty } : !isUser && input.duty === true && callerBotId ? { duty: callerBotId } : {}),
+      ...(only.length > 0 ? { only } : {}),
+      // The titles were for whom it woke then, and may be nobody else's business.
+      ...(existing?.aside === undefined || targetKey(existing.target) !== targetKey(target) ? {} : { aside: existing.aside }),
       status,
       pauseReason,
       lastCheckedAt: existing?.lastCheckedAt ?? null,
@@ -1350,7 +1370,8 @@ export function createEventRouter(rt, eventLedger, {
     return { ...record }
   }
 
-  function toggleWatch(id, enabled, { isUser = true, callerBotId, token: explicitToken } = {}) {
+  // `release`: from now on it no longer belongs to what the Bot takes care of.
+  function toggleWatch(id, enabled, { isUser = true, callerBotId, release = false, token: explicitToken } = {}) {
     const token = captureToken(explicitToken)
     const watch = watches.find(w => w.id === id)
     if (!watch) throw invalid(`Unknown watch "${id}"`)
@@ -1370,6 +1391,7 @@ export function createEventRouter(rt, eventLedger, {
         verifyWatchEnable(watch, { isUser, callerBotId })
       }
     }
+    if (release) delete watch.duty
     const wasEnabled = watch.enabled
     watch.enabled = nextEnabled
     watch.version = (watch.version ?? 1) + 1
@@ -1758,6 +1780,53 @@ export function createEventRouter(rt, eventLedger, {
     watch.updatedAt = nowMs
     saveWatches(token)
     return { ...watch }
+  }
+
+  function changeAsides(change, { token: explicitToken } = {}) {
+    const token = tryCaptureToken(explicitToken)
+    if (token === undefined || (leaseFence && !token)) return
+    let changed = false
+    for (const watch of watches) {
+      const aside = change(watch)
+      if (aside === watch.aside) continue
+      if (aside === undefined) delete watch.aside
+      else watch.aside = aside
+      changed = true
+    }
+    if (changed) saveWatches(token)
+  }
+
+  // Which watches hold back the event of a plan. They list it once the event is in the ledger. What
+  // they list about something that reaches the same target in another way goes when it is there
+  // (`asideTold`).
+  const quietFor = new WeakMap()
+  function setAside(event, plan, { token } = {}) {
+    const quiet = quietFor.get(plan)
+    if (quiet === undefined) return
+    quietFor.delete(plan)
+    const reached = new Set(plan.filter(entry => entry.mode !== 'notify').map(entry => entry.targetKey))
+    try {
+      changeAsides((watch) => {
+        if (quiet.has(watch.id)) return putAside(watch.aside, event, maxAsidePerWatch())
+        return reached.has(targetKey(watch.target)) ? comesWith(watch.aside, event) : watch.aside
+      }, { token })
+    } catch (error) {
+      rt.warn?.('ds-bot: what the watches of %s set aside was not saved: %s', event.source?.name || event.source?.id, error?.message ?? error)
+    }
+  }
+
+  // `shown`: what the watch had set aside when the message that told of it was written. `event`: what
+  // that message was about, and `key` whom it went to. It is out by now, so a failure here is no
+  // failure of it: at worst the titles are told once more.
+  function asideTold(id, shown, { event, key, token } = {}) {
+    try {
+      changeAsides((watch) => {
+        const aside = watch.id === id && shown !== undefined ? sinceTold(watch.aside, shown) : watch.aside
+        return event !== undefined && targetKey(watch.target) === key ? withoutEvent(aside, event) : aside
+      }, { token })
+    } catch (error) {
+      rt.warn?.('ds-bot: what the watch %s set aside was told, but that was not saved: %s', id, error?.message ?? error)
+    }
   }
 
   function clearPendingForWatch(id, { keepDeliveryKey, keepDeliveryKeys, promoteKeptToImmediate = false, nowMs = Date.now(), token } = {}) {
@@ -2816,7 +2885,10 @@ export function createEventRouter(rt, eventLedger, {
     const idemKey = (typeof deliveryKey === 'string' && deliveryKey !== '')
       ? deliveryKey
       : deliveryKeyOf(event.id, watch.id, tKey)
-    const envelope = await formatEventEnvelope(rt, event, watch, { coalescedCount })
+    const aside = asideFor(watches.find(w => w.id === watch.id))
+    const also = withoutEvent(aside, event)
+    const told = () => asideTold(watch.id, aside, { event, key: tKey, token })
+    const envelope = await formatEventEnvelope(rt, event, watch, { coalescedCount, ...(also === undefined ? {} : { also: asideLines(also) }) })
     assertLeaseCurrent(token, 'events:deliverToTarget')
     const sourceMeta = eventSourceMeta(event, watch, { causalChain, deliveryKey: idemKey })
     const mode = watch.mode === 'drive' ? 'wake' : (watch.mode ?? 'wake')
@@ -2833,6 +2905,7 @@ export function createEventRouter(rt, eventLedger, {
         deliveryKey: idemKey,
         token,
       })
+      if (!enq.overflow && !enq.deduplicated) told()
       if (enq.overflow) {
         return {
           outcome: 'paused_context_queue_full',
@@ -2871,6 +2944,7 @@ export function createEventRouter(rt, eventLedger, {
       // can never invoke `agent.followup` after losing ownership during async awaits.
       assertLeaseCurrent(token, 'events:room-followup')
       agent.followup(message, { idempotencyKey: idemKey })
+      told()
       await rt.ctx.sessions.flush(agent.session)
       return { outcome: 'delivered', sessionId, deduplicated: false }
     }
@@ -2894,6 +2968,7 @@ export function createEventRouter(rt, eventLedger, {
       recordExchange: false,
       wake: true,
       eventMeta: sourceMeta,
+      ...(watch.duty === bot.id ? { duty: true, imOrigin: bot.pace?.imOrigin } : {}),
       shouldEnqueue: () => {
         try {
           assertLeaseCurrent(token, 'events:bot-enqueue')
@@ -2907,6 +2982,7 @@ export function createEventRouter(rt, eventLedger, {
     if (leaseAbortedBeforeEnqueue) {
       throw Object.assign(new Error('ds-bot lost the state lock (events:bot-enqueue)'), { code: 'ELOCKLOST' })
     }
+    told()
     return { outcome: 'delivered', sessionId, deduplicated: false }
   }
 
@@ -4201,6 +4277,7 @@ export function createEventRouter(rt, eventLedger, {
 
   // Synchronously resolve the complete authorized target delivery plan for an event
   // BEFORE appending to the ledger or dispatching Target A (fixes P1-1 & P1-2).
+  // A watch that could get the event but has none of its `only` words in it holds it back.
   function planEventDeliveries(eventPreview, {
     watch,
     directTarget,
@@ -4210,6 +4287,7 @@ export function createEventRouter(rt, eventLedger, {
     mode,
   } = {}) {
     const plan = []
+    const quiet = new Set()
     const seenKeys = new Set()
     const primaryHandledTargets = new Set()
     const pushHandledTargets = new Set()
@@ -4226,29 +4304,29 @@ export function createEventRouter(rt, eventLedger, {
       const targetPrivate = isTargetPrivate(watch.target)
       const decPriv = privateBotId ?? (targetPrivate ? watch.target.botId : undefined)
       const versionToUse = expectedVersion ?? watch.version ?? null
-      pushEntry({
-        deliveryKey: dKey,
-        watchId: watch.id,
-        watchVersion: versionToUse,
-        target: watch.target ?? null,
-        targetKey: tKey,
-        mode: watch.mode === 'context' || watch.mode === 'notify' ? watch.mode : 'wake',
-        isVirtual: false,
-        privateBotId: decPriv ?? null,
-        isPrimaryWatch: true,
-      })
       const live = watches.find(w => w.id === watch.id)
       const versionOk = versionToUse === null || live?.version === versionToUse
-      if (
-        watch.target
-        && live
+      const receives = Boolean(live
         && live.enabled
         && live.status === 'active'
         && versionOk
         && !claimedOneShot.has(live.id)
-        && canWatchReceiveEvent(rt, live, eventPreview).allowed
-      ) {
-        primaryHandledTargets.add(tKey)
+        && canWatchReceiveEvent(rt, live, eventPreview).allowed)
+      if (receives && !getsThrough(live.only, eventPreview)) {
+        quiet.add(live.id)
+      } else {
+        pushEntry({
+          deliveryKey: dKey,
+          watchId: watch.id,
+          watchVersion: versionToUse,
+          target: watch.target ?? null,
+          targetKey: tKey,
+          mode: watch.mode === 'context' || watch.mode === 'notify' ? watch.mode : 'wake',
+          isVirtual: false,
+          privateBotId: decPriv ?? null,
+          isPrimaryWatch: true,
+        })
+        if (watch.target && receives) primaryHandledTargets.add(tKey)
       }
     }
 
@@ -4261,6 +4339,10 @@ export function createEventRouter(rt, eventLedger, {
       if (typeof canAccessTarget === 'function' && w.target && !canAccessTarget(w.target)) continue
       if (!matchesPushFilter(w.config?.match, eventPreview)) continue
       if (!canWatchReceiveEvent(rt, w, eventPreview).allowed) continue
+      if (!getsThrough(w.only, eventPreview)) {
+        quiet.add(w.id)
+        continue
+      }
 
       const dKey = deliveryKeyOf(eventPreview.id, w.id, tKey)
       const targetPrivate = isTargetPrivate(w.target)
@@ -4302,6 +4384,7 @@ export function createEventRouter(rt, eventLedger, {
       }
     }
 
+    quietFor.set(plan, quiet)
     return plan
   }
 
@@ -4651,6 +4734,7 @@ export function createEventRouter(rt, eventLedger, {
     recordNoMatchIfEmpty = true,
   } = {}) {
     const activeToken = captureToken(explicitToken)
+    setAside(event, plan, { token: activeToken })
     const entries = Array.isArray(plan) ? plan : []
     if (entries.length === 0) {
       if (recordNoMatchIfEmpty && !eventLedger.hasAnyTerminalDecision?.(event.id, {
@@ -4870,6 +4954,7 @@ export function createEventRouter(rt, eventLedger, {
           privateBotId: evPrivateBotId,
           expectedVersion: legacyEligibleWatch?.version,
         })
+        setAside(ev, legacyPlan, { token: activeToken })
         if (legacyPlan.length > 0) {
           const results = await executeDeliveryPlan(ev, legacyPlan, {
             nowMs,
@@ -5279,6 +5364,8 @@ export function createEventRouter(rt, eventLedger, {
     completeWatch,
     recordWatchCheck,
     recordWatchHit,
+    asideFor,
+    asideTold,
     deleteWatch,
     handleTargetRemoved,
     listSubscriptions,

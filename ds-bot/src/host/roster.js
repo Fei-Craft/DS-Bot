@@ -195,6 +195,19 @@ export function install(rt) {
     const id = value.trim()
     return id === '' ? null : id
   }
+  // What a Bot takes care of by itself (initiative.js), from `value` over what it had. Text
+  // alone switches it on. Without text it is over, except where the switch is on, as with a
+  // field the user cleared: then the Bot asks them what it should be.
+  const dutyFrom = (value, before) => {
+    if (value === undefined) return before
+    const given = typeof value === 'string' ? { text: value } : value
+    if (given === null || typeof given !== 'object' || !['string', 'undefined'].includes(typeof given.text) || !['boolean', 'undefined'].includes(typeof given.on)) {
+      throw new Error('What a Bot takes care of is a text that is on or off')
+    }
+    const text = (given.text ?? before?.text ?? '').trim()
+    const on = given.on ?? ((given.text !== undefined && text !== '') || (typeof value !== 'string' && before?.on === true))
+    return text === '' && !on ? undefined : { text, on }
+  }
   const standardPreset = { id: 'standard', name: 'Standard' }
   async function agentPresetRows({ fit = false } = {}) {
     const presets = ctx.get?.('agentPresets')
@@ -645,11 +658,12 @@ export function install(rt) {
     return holdName('bot', cleanName, () => buildBot(cleanName, options))
   }
 
-  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, pickModel = false, section, sectionId, fallbackModels }) {
+  async function buildBot(cleanName, { role = '', instructions = '', color, brief = '', createdBy, main = false, avatar, model, effort, workDir, agentPreset, extraDirs, copyOf, duty, forDuty, pickModel = false, section, sectionId, fallbackModels }) {
     // A chosen preset is checked before the Session is made, so an unknown or broken
     // one leaves no half-made Bot behind. A create that names none (not even the
     // default, null) takes the user's preset for new Bots.
     const inherited = agentPreset === undefined
+    const givenDuty = dutyFrom(duty)
     let presetId = inherited ? await newBotPreset() : cleanPreset(agentPreset) ?? undefined
     async function cleanFolders() {
       const dir = workDir === undefined || workDir === null ? undefined : await rt.cleanWorkDir(workDir)
@@ -710,12 +724,14 @@ export function install(rt) {
         ...(dir ? { workDir: dir } : {}),
         ...(extras.length > 0 ? { extraDirs: extras } : {}),
         ...(resolvedSecId ? { sectionId: resolvedSecId } : {}),
+        ...(givenDuty ? { duty: givenDuty } : {}),
         instructions: String(instructions).trim(),
         createdAt: Date.now(),
         createdBy: createdBy ?? null,
         capabilities: [],
         packs: [],
       }
+      if (givenDuty) rt.dutyChanged?.(state.bots[id], { resumed: givenDuty.on })
       if (main) state.mainBotIds.push(id)
       const creator = createdBy === 'api:external' ? { name: 'The external API' } : rt.botOf(createdBy)
       const original = rt.botOf(copyOf)
@@ -734,7 +750,7 @@ export function install(rt) {
       const opener = `${kickoff}\n${OWN_RULES}`
       const text = !main && language ? `${opener}\nWrite in ${language}.` : opener
       const bot = state.bots[id]
-      const greeting = { text, from: createdBy ?? null, ...(main ? { main: true } : {}) }
+      const greeting = { text, from: createdBy ?? null, ...(main ? { main: true } : {}), ...(forDuty === true ? { forDuty: true } : {}) }
       // The Bot is saved by now; a failure here must not archive it in the catch below.
       const scopeTools = () => (rt.resolveLiveAgent !== undefined
         ? rt.resolveLiveAgent(id).then(agent => { if (agent !== undefined) rt.hideBotUnusedTools?.(agent) })
@@ -747,6 +763,7 @@ export function install(rt) {
         await scopeTools()
         return bot
       }
+      releasing.add(id)
       await rt.save()
       await scopeTools()
       // The greeting runs on the Bot's own model, once its provider is registered.
@@ -760,6 +777,7 @@ export function install(rt) {
         )
         .then(() => sendKickoff(bot, greeting))
         .catch(error => rt.warn('ds-bot: greeting for %s not sent: %s', cleanName, error))
+        .finally(() => releasing.delete(id))
       return bot
     } catch (error) {
       if (id === undefined) {
@@ -768,6 +786,7 @@ export function install(rt) {
         throw error
       }
       // The Bot's Session was already made: archive it instead of leaving an orphan.
+      releasing.delete(id)
       delete state.bots[id]
       state.mainBotIds = state.mainBotIds.filter(other => other !== id)
       rt.chatOwners.delete(id)
@@ -793,7 +812,7 @@ export function install(rt) {
     }
     sentKickoffs.set(bot.id, greeting)
     const text = greeting.afterUser ? `${AFTER_USER} ${writeIn(rt.uiLanguage?.())}\n${OWN_RULES}` : greeting.text
-    void rt.deliver({ fromId: greeting.from ?? undefined, ...(greeting.from === 'api:external' ? { fromName: 'External API' } : {}), toId: bot.id, text, role: 'kickoff' })
+    void rt.deliver({ fromId: greeting.from ?? undefined, ...(greeting.from === 'api:external' ? { fromName: 'External API' } : {}), toId: bot.id, text, role: 'kickoff', ...(greeting.forDuty === true ? { forDuty: true } : {}) })
       .catch((error) => {
         if (isMissingSessionError(error)) {
           const missingId = rt.chatOf(bot.id)
@@ -894,6 +913,8 @@ export function install(rt) {
       // rather than starting the copy on some other composition. A copy of a Bot on
       // the default stays on it, not on the preset for new Bots.
       agentPreset: bot.agentPreset ?? null,
+      // Two Bots would do the same work, so the copy starts with it switched off.
+      duty: bot.duty?.text ? { text: bot.duty.text, on: false } : undefined,
       workDir,
       extraDirs,
       sectionId: bot.sectionId,
@@ -924,6 +945,7 @@ export function install(rt) {
     if (patch.codeMode !== undefined && actorId !== undefined) {
       throw new Error(`Only the user can change code mode for ${bot.name}`)
     }
+    dutyFrom(patch.duty, bot.duty)
     const codeModePick = patch.codeMode === undefined ? undefined
       : patch.codeMode === null || patch.codeMode === '' ? null
       : ['off', 'layered', 'hybrid', 'script', 'code-only'].includes(patch.codeMode) ? patch.codeMode
@@ -1124,6 +1146,14 @@ export function install(rt) {
     if (codeModePick !== undefined) {
       if (codeModePick === null) delete bot.codeMode
       else bot.codeMode = codeModePick
+    }
+    if (patch.duty !== undefined) {
+      // Over what it is by now, not what it was before the waits above.
+      const duty = dutyFrom(patch.duty, bot.duty)
+      const resumed = duty?.on === true && (bot.duty?.on !== true || typeof patch.duty === 'string' || patch.duty.on === true || duty.text !== bot.duty?.text)
+      if (duty === undefined) delete bot.duty
+      else bot.duty = duty
+      rt.dutyChanged?.(bot, { resumed, sessionId: fromSessionId })
     }
     const renamedRooms = nextName === undefined ? [] : [...updateMemberNames(Object.values(state.rooms).filter(room => room.members.includes(id)))]
     // Synchronously arm session-scoped retryModel() barriers and drop stale failover
