@@ -141,7 +141,7 @@ const indexOfSemiOnLine = (text, pos) => {
             j = qEnd.closeEnd
             continue
           }
-          return failAt(qEnd !== undefined ? qEnd.closeEnd : j)
+          return failAt(j)
         }
       }
       j += 1
@@ -822,6 +822,7 @@ const scanSingleQueryAuthParam = (text, pos, encoded) => {
 const skipEncodedAuthBreak = (text, pos) => {
   let next = pos
   let sawBreak = false
+  let sawComma = false
   while (next < text.length) {
     if (text[next] === '%') {
       const hex = hexPairAt(text, next + 1)
@@ -830,10 +831,19 @@ const skipEncodedAuthBreak = (text, pos) => {
         next += 3
         continue
       }
+      if (sawBreak && !sawComma && hex === '2c') {
+        sawComma = true
+        next += 3
+        continue
+      }
       if (sawBreak && hex === '20') {
         next += 3
         continue
       }
+    } else if (sawBreak && !sawComma && text[next] === ',') {
+      sawComma = true
+      next += 1
+      continue
     } else if (sawBreak && (text[next] === ' ' || text[next] === '+')) {
       next += 1
       continue
@@ -1271,8 +1281,12 @@ const scanAuthParamListEnd = (text, start, allowFirstMeta = true) => {
     } else if (text[next] === '\r' || text[next] === '\n') {
       const folded = skipAuthListSpaces(text, next)
       if (folded === next) break
-      next = folded
-      crossedNewlineWithoutComma = true
+      if (text[folded] === ',') {
+        next = skipAuthListSpaces(text, folded + 1)
+      } else {
+        next = folded
+        crossedNewlineWithoutComma = true
+      }
     } else {
       break
     }
@@ -1300,8 +1314,12 @@ const scanAuthParamContinuationFrom = (text, cursorStart, tracker) => {
     } else if (text[next] === '\r' || text[next] === '\n') {
       const folded = skipAuthListSpaces(text, next)
       if (folded === next) break
-      next = folded
-      crossedNewlineWithoutComma = true
+      if (text[folded] === ',') {
+        next = skipAuthListSpaces(text, folded + 1)
+      } else {
+        next = folded
+        crossedNewlineWithoutComma = true
+      }
     } else {
       break
     }
@@ -1356,6 +1374,14 @@ const scanAuthPayloadEnd = (text, start, tracker, allowFirstMeta = true) => {
   if (paramEnd > cursor) {
     const cont = scanAuthParamContinuationFrom(text, paramEnd, tracker)
     return { end: cont.end > paramEnd ? cont.end : paramEnd, maskedParamCount: 0 }
+  }
+  if (text[cursor] === ',') {
+    const afterComma = skipAuthListSpaces(text, cursor + 1)
+    const commaParamEnd = scanAuthParamListEnd(text, afterComma, false)
+    if (commaParamEnd > afterComma) {
+      const cont = scanAuthParamContinuationFrom(text, commaParamEnd, tracker)
+      return { end: cont.end > commaParamEnd ? cont.end : commaParamEnd, maskedParamCount: 0 }
+    }
   }
   const isPlainHidden = text.startsWith('[hidden]', cursor)
   let firstEnd = cursor
@@ -1992,10 +2018,16 @@ const redactBearerNestedAssignments = (text) => {
         const encBreak = skipEncodedAuthBreak(text, cursor)
         if (encBreak <= cursor) break
         next = encBreak
-      } else if (pendingMetaPositions.length > 0 && (text[next] === '\r' || text[next] === '\n')) {
+      } else if (text[next] === '\r' || text[next] === '\n') {
         const folded = skipAuthListSpaces(text, next)
         if (folded === next) break
-        next = folded
+        if (text[folded] === ',') {
+          next = skipAuthListSpaces(text, folded + 1)
+        } else if (pendingMetaPositions.length > 0) {
+          next = folded
+        } else {
+          break
+        }
       } else {
         break
       }
@@ -2181,7 +2213,7 @@ const isBenignAfterMaskedGap = (gap) => {
     while (isHorizontalSpace(gap[pos])) pos += 1
     if (pos >= gap.length) return true
     const kv = /^([A-Za-z][A-Za-z0-9_-]{0,40})=[A-Za-z0-9._~+-]{0,40}/.exec(gap.slice(pos, pos + 96))
-    if (kv === null || isSensitiveCredentialKey(kv[1], 'keyValue')) return false
+    if (kv === null || !OUTER_META_KEYS.has(kv[1].toLowerCase())) return false
     pos += kv[0].length
   }
   return true

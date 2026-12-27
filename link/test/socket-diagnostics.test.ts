@@ -2234,7 +2234,8 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     [`${JSON.stringify({ msg: 'Bearer id="k1"' })}\n${JSON.stringify({ msg: 'Bearer id="my id", sig="LINE2_SECRET_KEY"' })}`, ['k1', 'my id', 'LINE2_SECRET_KEY'], `${JSON.stringify({ msg: 'Bearer [hidden]' })} ${JSON.stringify({ msg: 'Bearer [hidden]' })}`],
     ['Cookie: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c; token=abc; JSESSIONID=TOP_SECRET_SESSION', ['TOP_SECRET_SESSION', 'SflKxw'], 'Cookie: [hidden]'],
     ["Cookie: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c; password=token=\" my secret \"x; a=\"unclosed; b=' 2'", ['my secret', 'SflKxw'], 'Cookie: [hidden]'],
-    ['Authorization: Bearer token="MY_SECRET";foo=1;api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden];foo=1;api_key="[hidden]"'],
+    ['Authorization: Bearer token="MY_SECRET";foo=1;api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden];api_key="[hidden]"'],
+    ['Authorization: Bearer token="MY_SECRET";status=500;api_key="SECRET2"', ['MY_SECRET', 'SECRET2'], 'Authorization: Bearer [hidden];status=500;api_key="[hidden]"'],
     ['detail="Bearer id="123, 456", sig="MY_SECRET""', ['123, 456', 'MY_SECRET'], 'detail="Bearer [hidden]"'],
     ['{"msg": "Error: unclosed \\" in payload; Bearer id=\\"123, 456\\", sig=\\"MY_SECRET\\""}', ['123, 456', 'MY_SECRET'], '{"msg": "Error: unclosed \\" in payload; Bearer [hidden]"}'],
     ['detail="password: token="123, 456""', ['123, 456'], 'detail="password: [hidden]"'],
@@ -2518,6 +2519,20 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['password: foo|status = "ok"', ['foo'], 'password: [hidden]|status = "ok"'],
     ['missing token:\n"detail": "connection refused"', [], 'missing token: "detail": "connection refused"'],
     ['missing token:\n"api_key": "SEC3"', ['SEC3'], 'missing token: "api_key": "[hidden]"'],
+    // Round-9 P1/P2 hardening: partial multiline quoted Cookie attr failRange isolation, strict OUTER_META_KEYS in isBenignAfterMaskedGap, and folded comma-led auth-param continuations.
+    ['Cookie: a=1; HttpOnly; Path="x\nerr Cookie: b=2; HttpOnly; session=SUPERSECRET', ['SUPERSECRET'], 'Cookie: [hidden]; HttpOnly; Path="x err Cookie: [hidden]'],
+    ['Set-Cookie: a=1; Secure; Path="x\nerr Set-Cookie: b=2; HttpOnly; sid=SUPERSECRET', ['SUPERSECRET'], 'Set-Cookie: [hidden]; Secure; Path="x err Set-Cookie: [hidden]'],
+    ['Cookie: a=1; Expires="x\nerr Cookie: b=2; Expires=Thu; sid=SUPERSECRET', ['SUPERSECRET'], 'Cookie: [hidden]; Expires="x err Cookie: [hidden]'],
+    ['Authorization: Bearer tok12345;sig=SUPERSECRET;api_key=SEC3', ['tok12345', 'SUPERSECRET', 'SEC3'], 'Authorization: Bearer [hidden];api_key=[hidden]'],
+    [`password: ${'ghp'}_${'1234567890abcdef1234567890abcdef123456'};signature=SUPERSECRET;api_key=SEC3`, ['SUPERSECRET', 'SEC3'], 'password: [hidden];api_key=[hidden]'],
+    ['Authorization: Digest username="alice"\n, response="MY_SECRET_HASH"', ['alice', 'MY_SECRET_HASH'], 'Authorization: Digest [hidden]'],
+    ['Authorization: Bearer id="k1"\r\n  , sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Bearer id="k1"\n, sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Bearer [hidden]'],
+    ['Authorization: Bearer\n, sig="MY_SECRET"', ['MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer \n, id="k1", sig="MY_SECRET"', ['k1', 'MY_SECRET'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer\n, detail="Bad Gateway"', [], 'Authorization: [hidden] , detail="Bad Gateway"'],
+    ['https://example.com/?x=Bearer+id=%22k1%22%0A,+sig=%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    ['https://example.com/?authorization=Bearer%20id%3D%22k1%22%0A%2C%20sig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?authorization=[hidden]&ok=1'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2530,6 +2545,8 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   }
   assert.equal(sanitizeSocketDiagnosticText('missing password:\nconnection refused', 1024), 'missing password: connection refused')
   assert.equal(sanitizeSocketDiagnosticText('missing token:\n"my_field": "connection refused"', 1024), 'missing token: "my_field": "connection refused"')
+  assert.equal(sanitizeSocketDiagnosticText('Error: missing password:\nConnection refused by upstream', 1024), 'Error: missing password: Connection refused by upstream')
+  assert.equal(sanitizeSocketDiagnosticText('Error: expected Bearer\nConnection refused by upstream', 1024), 'Error: expected Bearer Connection refused by upstream')
 
   for (const tripleJson of [
     JSON.stringify(JSON.stringify({ msg: 'token=\\"MY_SECRET\\"' })),
@@ -2611,6 +2628,7 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   sanitizeSocketDiagnosticText('x|Cookie=Secure; Expires=a\nfoo\n'.repeat(4_000), 1024)
   sanitizeSocketDiagnosticText('Cookie=Expires=a Cookie=Path=/ '.repeat(4_000), 1024)
   sanitizeSocketDiagnosticText('password: 123456_api_key = "SEC3" '.repeat(2_000), 1024)
+  sanitizeSocketDiagnosticText(`Cookie: a=1; ${'Expires="/a;b" '.repeat(2_000)}}`, 1024)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 2500, `nested quoted assignment sanitizeSocketDiagnosticText must finish in linear time (<2500ms), took ${elapsed.toFixed(1)}ms`)
 })
