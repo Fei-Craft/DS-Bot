@@ -2042,6 +2042,7 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   const jk = (k: string, v: string) => `"${k}":"${v}"`
 
   const skFake = ['sk', '1234567890abcdef123456'].join('-')
+  const aizaFake = ['AIza', '1234567890abcdefghij'].join('')
   const cases: Array<[string, string[], string]> = [
     [`password: ${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
     [`password: ${kv('token', "'", sec)}`, [sec], 'password: [hidden]'],
@@ -2206,6 +2207,44 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     [`Bearer my-custom-key: "${sec}"`, [sec], 'Bearer [hidden]'],
     [`Bearer x.y.z: "${sec}"`, [sec], 'Bearer [hidden]'],
     [`password: foo:${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    ['Authorization: Hawk id="dh37fgj492je", ts="1353832234", mac="+AbCdEfGhIjKlMnOpQrStUvWxYz=" (HTTP 401)', ['dh37fgj492je', '+AbCdEfGhIjKlMnOpQrStUvWxYz='], 'Authorization: Hawk [hidden] (HTTP 401)'],
+    ['Authorization: OAuth oauth_consumer_key="ck", oauth_signature="+AbCdEfGhIjKlMnOpQrStUvWxYz=" (HTTP 401)', ['ck', '+AbCdEfGhIjKlMnOpQrStUvWxYz='], 'Authorization: OAuth [hidden] (HTTP 401)'],
+    ['Authorization: Digest realm="corp", response="+AbCdEfGhIjKlMnOpQrStUvWxYz=" (HTTP 401)', ['+AbCdEfGhIjKlMnOpQrStUvWxYz='], 'Authorization: Digest [hidden] (HTTP 401)'],
+    [`Authorization: Bearer ${kv('token', '"', '+AbCdEfGhIjKlMnOpQrStUvWxYz=')} status=401`, ['+AbCdEfGhIjKlMnOpQrStUvWxYz='], 'Authorization: Bearer [hidden] status=401'],
+    ['https://example.com/?authorization=Digest realm="corp", response="+AbCdEfGh=" foo&ok=1', ['+AbCdEfGh='], 'https://example.com/?authorization=[hidden] foo&ok=1'],
+    ['Authorization: Digest realm="corp", response=" my secret passphrase "x', ['my secret passphrase'], 'Authorization: Digest [hidden]'],
+    ['password: token=" correct horse battery staple "x', ['correct horse battery staple'], 'password: [hidden]'],
+    [`{"msg": "Authorization: Bearer ", "api_key": "${sec}"}`, [sec], '{"msg": "Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    [`{"msg": "Authorization: Digest ", "api_key": "${sec}"}`, [sec], '{"msg": "Authorization: [hidden] ", "api_key": "[hidden]"}'],
+    [`{"msg": "Authorization: Basic ", "token": "${sec}"}`, [sec], '{"msg": "Authorization: [hidden] ", "token": "[hidden]"}'],
+    [`{"msg": "password: env: ", "api_key": "${sec}"}`, [sec], '{"msg": "password: [hidden] ", "api_key": "[hidden]"}'],
+    [`{"outer": "{\\"msg\\": \\"Authorization: Bearer \\", \\"api_key\\": \\"${sec}\\"}"}`, [sec], '{"outer": "{\\"msg\\": \\"Authorization: [hidden] \\", \\"api_key\\": \\"[hidden]\\"}"}'],
+    [`{"outer": "{\\"msg\\": \\"password: env: \\", \\"api_key\\": \\"${sec}\\"}"}`, [sec], '{"outer": "{\\"msg\\": \\"password: [hidden] \\", \\"api_key\\": \\"[hidden]\\"}"}'],
+    [`{'msg': 'Authorization: Bearer ', 'api_key': '${sec}'}`, [sec], "{'msg': 'Authorization: [hidden] ', 'api_key': '[hidden]'}"],
+    [`{'msg': 'password: env: ', 'api_key': '${sec}'}`, [sec], "{'msg': 'password: [hidden] ', 'api_key': '[hidden]'}"],
+    ['{"msg": "Authorization: Bearer ", "safe": "visible"}', [], '{"msg": "Authorization: [hidden] ", "safe": "visible"}'],
+    [`{"url": "https://example.com/?token=\\"", "api_key": "${sec}"}`, [sec], '{"url": "https://example.com/?token=\\"", "api_key": "[hidden]"}'],
+    [`{"outer": "{\\"url\\": \\"https://example.com/?token=\\\\\\"\\", \\"api_key\\": \\"${sec}\\"}"}`, [sec], '{"outer": "{\\"url\\": \\"https://example.com/?token=\\\\\\"\\", \\"api_key\\": \\"[hidden]\\"}"}'],
+    [`{"outer": "{\\"url\\": \\"https://example.com/?token=\\", \\"api_key\\": \\"${sec}\\"}"}`, [sec], '{"outer": "{\\"url\\": \\"https://example.com/?token=\\", \\"api_key\\": \\"[hidden]\\"}"}'],
+    [`{"msg":"password: hello token=", "api_key":"${sec}"}`, [sec], '{"msg":"password: [hidden] token=", "api_key":"[hidden]"}'],
+    [`{"msg":"hello token=", "api_key":"${sec}"}`, [sec], '{"msg":"hello token=", "api_key":"[hidden]"}'],
+    [`password: ghp_1234567890abcdef&token: "${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef?api_key: "${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef#secret: "${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef&foo?token: "${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: [hidden]&api_key: "${sec}"`, [sec], 'password: [hidden]'],
+    [`password: [hidden]?password: "${sec}"`, [sec], 'password: [hidden]'],
+    [`password: [hidden]__${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: token="1"__${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: [hidden]+foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: token="1"+foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: [hidden].foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: [hidden]/foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: ghp_1234567890abcdef+foo="${sec}"`, ['ghp_1234567890abcdef', sec], 'password: [hidden]'],
+    [`password: [hidden]foo_${kv('token', '"', sec)}`, [sec], 'password: [hidden]'],
+    [`password: token="1":foo="${sec}"`, [sec], 'password: [hidden]'],
+    [`password: ${skFake}_${kv('api_key', '"', sec)}`, [skFake, sec], 'password: [hidden]'],
+    [`password: ${aizaFake}_${kv('token', '"', sec)}`, [aizaFake, sec], 'password: [hidden]'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2224,6 +2263,12 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   sanitizeSocketDiagnosticText(`${'x'.repeat(40_000)}${'Cookie: a="1"; b="2" '.repeat(2_000)}`, 300_000)
   sanitizeSocketDiagnosticText(`{"url":"https://x/?${"authorization=Bearer 'a&".repeat(4_000)}ok=1"}`, 300_000)
   sanitizeSocketDiagnosticText(`password: a=",${' '.repeat(100_000)}x "`, 200_000)
+  sanitizeSocketDiagnosticText('a=Bearer%20ab=12%20'.repeat(4_000), 200_000)
+  sanitizeSocketDiagnosticText('a=Bearer+ab=12%20'.repeat(4_000), 200_000)
+  sanitizeSocketDiagnosticText('a=Bearer%20x=%22%22%20'.repeat(4_000), 200_000)
+  sanitizeSocketDiagnosticText('a=Bearer%20a=%22,%22%20'.repeat(4_000), 200_000)
+  sanitizeSocketDiagnosticText('a=Bearer%20ab%3d12%20'.repeat(4_000), 200_000)
+  sanitizeSocketDiagnosticText(`?${'a=Bearer ab=12, '.repeat(4_000)}`, 200_000)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 500, `nested-quote sanitizeSocketDiagnosticText stress suite must finish in linear time (<500ms), took ${elapsed.toFixed(1)}ms`)
 })
