@@ -81,9 +81,61 @@ class DsBotNetworkModule(reactContext: ReactApplicationContext) : ReactContextBa
   private fun connectivityManager(): ConnectivityManager? =
     reactApplicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
+  private data class SnapshotFields(
+    val online: Boolean,
+    val hasWifi: Boolean,
+    val hasEthernet: Boolean,
+    val hasCellular: Boolean,
+    val hasVpn: Boolean,
+    val metered: Boolean,
+  )
+
+  private fun extractSnapshotFields(caps: NetworkCapabilities?, known: Boolean): SnapshotFields {
+    val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    val hasEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+    val hasCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+    val hasVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    // Require only NET_CAPABILITY_INTERNET or an active transport (not NET_CAPABILITY_VALIDATED)
+    // so isolated LANs and networks blocking captive-portal probes stay dialable.
+    val online = if (!known) true else (caps != null && (hasInternet || hasWifi || hasEthernet || hasCellular || hasVpn))
+    val metered = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    return SnapshotFields(
+      online = online,
+      hasWifi = hasWifi,
+      hasEthernet = hasEthernet,
+      hasCellular = hasCellular,
+      hasVpn = hasVpn,
+      metered = metered,
+    )
+  }
+
+  private fun stateKeyFor(networkKey: String, fields: SnapshotFields): String =
+    "$networkKey|${fields.online}|${fields.hasWifi}|${fields.hasEthernet}|${fields.hasCellular}|${fields.hasVpn}|${fields.metered}"
+
   private fun registerCallbackLocked() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
     val cm = connectivityManager() ?: return
+    // Seed lastStateKey from the current default network before registering so Android's
+    // immediate sticky onAvailable/onCapabilitiesChanged callback for the already-active
+    // network does not fire a spurious DsBotNetworkChanged event and defeat retry backoffs.
+    val initialActive = try {
+      cm.activeNetwork
+    } catch (_: Exception) {
+      null
+    }
+    val initialCaps = if (initialActive != null) {
+      try {
+        cm.getNetworkCapabilities(initialActive)
+      } catch (_: Exception) {
+        null
+      }
+    } else {
+      null
+    }
+    val initialKey = initialActive?.toString() ?: "lost"
+    lastStateKey = stateKeyFor(initialKey, extractSnapshotFields(initialCaps, known = true))
+
     val callback = object : ConnectivityManager.NetworkCallback() {
       override fun onAvailable(network: Network) {
         val caps = try {
@@ -121,6 +173,7 @@ class DsBotNetworkModule(reactContext: ReactApplicationContext) : ReactContextBa
       registeredCallback = callback
     } catch (_: Exception) {
       registeredCallback = null
+      lastStateKey = null
     }
   }
 
@@ -141,14 +194,8 @@ class DsBotNetworkModule(reactContext: ReactApplicationContext) : ReactContextBa
     networkKey: String,
     caps: NetworkCapabilities?,
   ) {
-    val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-    val hasEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
-    val hasCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-    val hasVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-    val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-    val online = caps != null && (hasInternet || hasWifi || hasEthernet || hasCellular || hasVpn)
-    val metered = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-    val stateKey = "$networkKey|$online|$hasWifi|$hasEthernet|$hasCellular|$hasVpn|$metered"
+    val fields = extractSnapshotFields(caps, known = true)
+    val stateKey = stateKeyFor(networkKey, fields)
     val gen: Int
     synchronized(lock) {
       if (registeredCallback !== source || stateKey == lastStateKey) return
@@ -159,12 +206,12 @@ class DsBotNetworkModule(reactContext: ReactApplicationContext) : ReactContextBa
     if (!ctx.hasActiveReactInstance()) return
     val map = Arguments.createMap().apply {
       putBoolean("known", true)
-      putBoolean("online", online)
-      putBoolean("hasWifi", hasWifi)
-      putBoolean("hasEthernet", hasEthernet)
-      putBoolean("hasCellular", hasCellular)
-      putBoolean("hasVpn", hasVpn)
-      putBoolean("metered", metered)
+      putBoolean("online", fields.online)
+      putBoolean("hasWifi", fields.hasWifi)
+      putBoolean("hasEthernet", fields.hasEthernet)
+      putBoolean("hasCellular", fields.hasCellular)
+      putBoolean("hasVpn", fields.hasVpn)
+      putBoolean("metered", fields.metered)
       putInt("generation", gen)
     }
     try {
@@ -176,23 +223,15 @@ class DsBotNetworkModule(reactContext: ReactApplicationContext) : ReactContextBa
   }
 
   private fun buildSnapshotMap(caps: NetworkCapabilities?, known: Boolean, gen: Int): WritableMap {
-    val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-    val hasEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
-    val hasCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-    val hasVpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-    val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-    // Require only NET_CAPABILITY_INTERNET or an active transport (not NET_CAPABILITY_VALIDATED)
-    // so isolated LANs and networks blocking captive-portal probes stay dialable.
-    val online = if (!known) true else (caps != null && (hasInternet || hasWifi || hasEthernet || hasCellular || hasVpn))
-    val metered = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    val fields = extractSnapshotFields(caps, known = known)
     return Arguments.createMap().apply {
       putBoolean("known", known)
-      putBoolean("online", online)
-      putBoolean("hasWifi", hasWifi)
-      putBoolean("hasEthernet", hasEthernet)
-      putBoolean("hasCellular", hasCellular)
-      putBoolean("hasVpn", hasVpn)
-      putBoolean("metered", metered)
+      putBoolean("online", fields.online)
+      putBoolean("hasWifi", fields.hasWifi)
+      putBoolean("hasEthernet", fields.hasEthernet)
+      putBoolean("hasCellular", fields.hasCellular)
+      putBoolean("hasVpn", fields.hasVpn)
+      putBoolean("metered", fields.metered)
       putInt("generation", gen)
     }
   }

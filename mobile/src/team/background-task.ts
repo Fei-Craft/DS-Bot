@@ -279,6 +279,25 @@ async function handleKeepalive(): Promise<void> {
   let bgLiveQueue: Promise<unknown> = Promise.resolve()
   const cooldowns = new Map<string, number>()
   let backoffStep = 0
+  let liveClient: RpcClient | undefined
+  let liveChannel: ChannelEndpointDescriptor | null = null
+  let wakeBackoff: (() => void) | undefined
+  // Keep one persistent ConnectivityManager subscription across the entire keepalive loop
+  // so retry cycles never churn native NetworkCallbacks or receive sticky initial events.
+  const offKeepaliveNetwork = onNetworkChange(snapshot => {
+    if (signal.aborted) return
+    if (snapshot.online) {
+      if (wakeBackoff !== undefined) {
+        backoffStep = 0
+        wakeBackoff()
+      }
+      return
+    }
+    if (liveClient !== undefined) {
+      const networkBound = liveChannel === null || (liveChannel.scope !== 'loopback' && liveChannel.scope !== 'local-radio')
+      if (networkBound) liveClient.probe?.(NETWORK_OFFLINE_PROBE_MS)
+    }
+  })
   const enqueueBgLive = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = bgLiveQueue.then(fn, fn)
     bgLiveQueue = next.then(() => {}, () => {})
@@ -312,7 +331,6 @@ async function handleKeepalive(): Promise<void> {
       let activeChannel: ChannelEndpointDescriptor | null = null
       let offClose: (() => void) | undefined
       let offEvent: (() => void) | undefined
-      let offNetwork: (() => void) | undefined
       let onAbort: (() => void) | undefined
       let livePollTimer: ReturnType<typeof setTimeout> | null = null
       let liveSettleTimer: ReturnType<typeof setTimeout> | null = null
@@ -337,6 +355,8 @@ async function handleKeepalive(): Promise<void> {
         }))
         client = dialed.client
         activeChannel = dialed.channel
+        liveClient = client
+        liveChannel = activeChannel
         if (dialed.attempts.length > 0) recordBgAttempts(computer.hostDeviceId, dialed.attempts, cooldowns)
         if (dialed.channel !== null) {
           void recordLastGoodChannel(computer.hostDeviceId, dialed.channel.id).catch(() => {})
@@ -350,6 +370,10 @@ async function handleKeepalive(): Promise<void> {
         const markClosed = () => {
           if (socketClosed) return
           socketClosed = true
+          if (liveClient === client) {
+            liveClient = undefined
+            liveChannel = null
+          }
           resolveClosed()
         }
         onAbort = () => {
@@ -357,11 +381,6 @@ async function handleKeepalive(): Promise<void> {
           void client?.close().catch(() => {})
         }
         offClose = client.onClose(markClosed)
-        offNetwork = onNetworkChange(snapshot => {
-          if (signal.aborted || socketClosed || snapshot.online || client === undefined) return
-          const networkBound = activeChannel === null || (activeChannel.scope !== 'loopback' && activeChannel.scope !== 'local-radio')
-          if (networkBound) client.probe?.(NETWORK_OFFLINE_PROBE_MS)
-        })
         if (signal.aborted) {
           onAbort()
           break
@@ -598,8 +617,17 @@ async function handleKeepalive(): Promise<void> {
           ? failure.allConfigBlocked
           : (failure as { code?: unknown })?.code === 'ANDROID_RELAY_TLS_REQUIRED'
         if (classification.action === 'Aborted' || classification.action === 'TerminalAll' || allConfigBlocked) {
-          if (classification.action === 'TerminalAll' && !signal.aborted) {
-            await updateBackgroundStatusText(terminalBackgroundStatusText(classification.code)).catch(() => {})
+          if (!signal.aborted) {
+            if (classification.action === 'TerminalAll') {
+              await updateBackgroundStatusText(terminalBackgroundStatusText(classification.code)).catch(() => {})
+            } else if (allConfigBlocked) {
+              const code = (failure as { code?: unknown })?.code
+              await updateBackgroundStatusText(
+                code === 'ANDROID_RELAY_TLS_REQUIRED'
+                  ? t('Use wss:// for the Server. On Android, ws:// is only for private, IPv4 link-local, or loopback addresses on trusted networks.')
+                  : t('Not connected'),
+              ).catch(() => {})
+            }
           }
           break
         }
@@ -609,10 +637,13 @@ async function handleKeepalive(): Promise<void> {
         /* backoff before retry */
       } finally {
         clearLiveTimers()
+        if (liveClient === client) {
+          liveClient = undefined
+          liveChannel = null
+        }
         if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
         offClose?.()
         offEvent?.()
-        offNetwork?.()
         await client?.close().catch(() => {})
         await bgLiveQueue
       }
@@ -629,22 +660,21 @@ async function handleKeepalive(): Promise<void> {
         const done = () => {
           if (settled) return
           settled = true
+          if (wakeBackoff === done) wakeBackoff = undefined
           clearTimeout(timer)
           signal.removeEventListener('abort', done)
-          offWakeNetwork()
           resolve()
         }
-        const offWakeNetwork = onNetworkChange(snapshot => {
-          if (snapshot.online) {
-            backoffStep = 0
-            done()
-          }
-        })
+        wakeBackoff = done
         const timer = setTimeout(done, waitMs)
         signal.addEventListener('abort', done, { once: true })
       })
     }
   } finally {
+    wakeBackoff = undefined
+    liveClient = undefined
+    liveChannel = null
+    offKeepaliveNetwork()
     // Clear live island if keepalive exited permanently (e.g. disabled or unpaired),
     // but leave it intact when handing off to the foreground UI.
     await enqueueBgLive(async () => {

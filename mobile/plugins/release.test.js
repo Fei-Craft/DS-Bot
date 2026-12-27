@@ -184,7 +184,7 @@ test('android-native plugin copies and wires DsBotNetworkModule with invalidate(
   const netMod = readFileSync(netModPath, 'utf8')
   assert.match(netMod, /const val NAME = "DsBotNetwork"/)
   assert.match(netMod, /const val EVENT_NETWORK_CHANGED = "DsBotNetworkChanged"/)
-  assert.match(netMod, /registerDefaultNetworkCallback\(/)
+  assert.match(netMod, /lastStateKey = stateKeyFor\([\s\S]*registerDefaultNetworkCallback\(/)
   assert.match(netMod, /override fun invalidate\(\)[\s\S]*unregisterCallbackLocked\(\)/)
   assert.match(netMod, /unregisterNetworkCallback\(/)
   assert.match(netMod, /putInt\("generation", gen\)/)

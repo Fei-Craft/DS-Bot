@@ -2459,3 +2459,85 @@ test('useTeamLink reacts to onNetworkChange, syncs link-channels without disrupt
   h.emitNetwork({ known: true, online: false, hasWifi: false, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 3 })
   assert.deepEqual(probes, [3_000], 'offline event must not probe loopback channel')
 })
+
+test('useTeamLink preserves synced link-channels and onChannelsMutated updates across re-renders with the same prop reference and stops on mid-session DEVICE_REVOKED', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const initialComputer = {
+    server: 'wss://old-relay.example/v1/link',
+    hostDeviceId: 'h1',
+    hostKey: 'k1',
+    name: 'PC',
+  }
+  const syncedChannel: ChannelEndpointDescriptor = {
+    id: 'direct-lan',
+    type: 'builtin:direct-lan',
+    label: 'LAN',
+    priority: 10,
+    enabled: true,
+    driver: 'ws-link',
+    scope: 'lan',
+    dial: { driver: 'ws-link', url: 'ws://192.168.1.55:8789/v1/link' },
+  }
+  const syncedComputer = {
+    ...initialComputer,
+    server: 'ws://192.168.1.55:8789/v1/link',
+    channels: [{ ...syncedChannel, source: 'host' as const }],
+    channelSyncVersion: 7,
+  }
+  const mutatedComputer = {
+    ...syncedComputer,
+    server: 'ws://127.0.0.1:8789/v1/link',
+    channelSyncVersion: 8,
+  }
+
+  let opens = 0
+  const h = mountUseTeamLink({
+    platform: 'android',
+    openChannel: syncedChannel,
+    async onOpen(n) { opens = n },
+    async onHelloCall() {
+      return { api: 1, capabilities: ['link-channels'], boot: 'boot-1', seq: 0 }
+    },
+    async onRawCallBot(endpoint) {
+      if (endpoint === 'link-channels') return { version: 7, channels: [syncedChannel] }
+      return {}
+    },
+    async onMergeChannels() {
+      return syncedComputer
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }] } as TeamState
+    },
+  })
+  t.after(h.cleanup)
+
+  // Mount with stable `initialComputer` prop reference.
+  h.render(initialComputer)
+  await flushAsync()
+  assert.equal(opens, 1)
+
+  // Re-render multiple times with the SAME `initialComputer` prop reference (e.g. setTeam / parent renders).
+  const afterSyncRender1 = h.render(initialComputer)
+  const afterSyncRender2 = h.render(initialComputer)
+  assert.equal(afterSyncRender1.computer.server, 'ws://192.168.1.55:8789/v1/link')
+  assert.equal(afterSyncRender2.computer.channelSyncVersion, 7)
+
+  // Drop the link: the automatic reconnect must dial using the synced computer, NOT the stale initial prop.
+  h.dropLink()
+  t.mock.timers.tick(0)
+  await flushAsync()
+  assert.equal(opens, 2)
+  assert.equal((h.openArgs[1]?.[0] as { server: string }).server, 'ws://192.168.1.55:8789/v1/link')
+
+  // Mutate channels via onChannelsMutated() and re-render with the SAME stale prop reference: mutation survives.
+  h.render(initialComputer).onChannelsMutated(mutatedComputer)
+  assert.equal(h.render(initialComputer).computer.server, 'ws://127.0.0.1:8789/v1/link')
+
+  // Mid-session DEVICE_REVOKED in client.onClose must stop reconnecting immediately and wipe team state.
+  h.dropLink(Object.assign(new Error('Device revoked'), { code: 'DEVICE_REVOKED' }))
+  await flushAsync()
+  t.mock.timers.tick(60_000)
+  await flushAsync()
+  assert.equal(opens, 2, 'mid-session DEVICE_REVOKED must not trigger a redundant reconnect round trip')
+  assert.equal(h.render(initialComputer).team, null)
+})

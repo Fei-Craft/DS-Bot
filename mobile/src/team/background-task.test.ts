@@ -25,6 +25,7 @@ interface BgMocks {
   openCalls: { computer: any; options: any }[]
   lastGoodRecorded: { hostId: string; channelId: string }[]
   networkListeners: Set<(snapshot: any) => void>
+  networkSubCount: number
   openImpl: (computer?: any, identity?: any, pairingCode?: any, options?: any) => Promise<any>
   callBotImpl: (client: any, endpoint: string, payload: any) => Promise<any>
   deliverImpl?: (notice: any, options: any) => Promise<boolean>
@@ -46,6 +47,7 @@ const mocks: BgMocks = {
   openCalls: [],
   lastGoodRecorded: [],
   networkListeners: new Set(),
+  networkSubCount: 0,
   openImpl: async () => ({
     onClose: () => () => {},
     onEvent: () => () => {},
@@ -136,6 +138,7 @@ before(async () => {
           source: `
             export const getNetworkSnapshot = async () => ({ known: false, online: true, hasWifi: false, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 0 })
             export const onNetworkChange = (fn) => {
+              globalThis.__bgMocks.networkSubCount += 1
               globalThis.__bgMocks.networkListeners.add(fn)
               return () => globalThis.__bgMocks.networkListeners.delete(fn)
             }
@@ -249,6 +252,7 @@ function resetMocks() {
   mocks.openCalls = []
   mocks.lastGoodRecorded = []
   mocks.networkListeners.clear()
+  mocks.networkSubCount = 0
   mocks.deliverImpl = undefined
   mocks.statusTextImpl = undefined
   mocks.readPrefsImpl = undefined
@@ -830,10 +834,11 @@ test('keepalive exits cleanly on NOT_PAIRED / TerminalAll and allConfigBlocked w
     await bgMod.runBackgroundTask({ kind: 'keepalive' })
     assert.equal(openCount, 1, `keepalive must exit cleanly on ${(terminalFailure as { code?: string }).code}`)
     assert.ok(!mocks.statusTexts.includes('Reconnecting…'), 'must not cycle back to Reconnecting…')
+    assert.notEqual(mocks.statusTexts.at(-1), 'Connecting…', 'notification must not stay stuck on Connecting…')
   }
 })
 
-test('keepalive uses exponential backoff with jitter and wakes immediately on network online event', async (t) => {
+test('keepalive holds one persistent network subscription across retries, respects backoff, and wakes on online transition', async (t) => {
   resetMocks()
   mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
   mocks.savedCursor = { boot: 'boot-1', seq: 1 }
@@ -849,7 +854,7 @@ test('keepalive uses exponential backoff with jitter and wakes immediately on ne
   let openCount = 0
   mocks.openImpl = async () => {
     openCount += 1
-    if (openCount === 1) {
+    if (openCount <= 2) {
       // Partial config block (one channel TLS-blocked, another offline) must NOT abort keepalive.
       throw new AggregateDialError('ALL_CHANNELS_FAILED', 'offline', [], { allConfigBlocked: false })
     }
@@ -866,13 +871,26 @@ test('keepalive uses exponential backoff with jitter and wakes immediately on ne
   await flushAsync()
   assert.equal(openCount, 1)
   assert.equal(mocks.openCalls[0]?.options?.profile, 'keepalive')
+  assert.equal(mocks.networkSubCount, 1, 'keepalive must register exactly one persistent network subscription')
 
-  // Network returns online during backoff sleep: wakes keepalive immediately without waiting for timer.
+  // Without a network transition, backoff holds (< 2s does not fire attempt 2).
+  t.mock.timers.tick(1_500)
+  await flushAsync()
+  assert.equal(openCount, 1, 'backoff must not hot-loop before delay expires')
+
+  // Timer expires (<= 2.4s) -> attempt 2 fails and enters step-1 backoff (4s..4.8s) without re-subscribing.
+  t.mock.timers.tick(1_000)
+  await flushAsync()
+  assert.equal(openCount, 2)
+  assert.equal(mocks.networkSubCount, 1, 'retry loop must reuse the single persistent network subscription')
+
+  // Network returns online during step-1 backoff sleep: wakes keepalive immediately without waiting 4s.
   for (const listener of [...mocks.networkListeners]) {
     listener({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 2 })
   }
   await runPromise
-  assert.equal(openCount, 2, 'online network change must wake keepalive backoff immediately')
+  assert.equal(openCount, 3, 'online network change must wake keepalive backoff immediately')
+  assert.equal(mocks.networkListeners.size, 0, 'keepalive exit must unsubscribe network listener')
 })
 
 test('periodic sync gates on hasDialableChannel (including non-WS drivers), passes fresh fastPathHintChannelId, and skips link-channels', async () => {

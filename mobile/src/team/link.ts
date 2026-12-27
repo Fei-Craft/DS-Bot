@@ -180,8 +180,16 @@ const TRANSFER_ENDPOINTS = new Set([
 export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, hooks?: TeamLinkHooks) {
   const hooksRef = useRef(hooks)
   hooksRef.current = hooks
+  const lastPropComputerRef = useRef(computer)
+  const [currentComputer, setCurrentComputer] = useState(computer)
   const computerRef = useRef(computer)
-  computerRef.current = computer
+  // Sync from prop only when the caller passes a new SavedComputer reference (host switch,
+  // re-pair, or store reload); otherwise keep live link-channels syncs and local mutations intact.
+  if (computer !== lastPropComputerRef.current) {
+    lastPropComputerRef.current = computer
+    computerRef.current = computer
+    setCurrentComputer(computer)
+  }
   const identityRef = useRef(identity)
   identityRef.current = identity
   const [team, setTeam] = useState<TeamState | null>(null)
@@ -608,6 +616,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         .then(updated => {
           if (!stopped && updated !== undefined && computerRef.current.hostDeviceId === hostId) {
             computerRef.current = updated
+            setCurrentComputer(updated)
           }
         })
         .catch(() => {})
@@ -702,6 +711,8 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           const reason = client!.closeReason
           const reasonAuth = isAccountAuthError(reason)
           const reasonCapacity = isCapacityError(reason)
+          const reasonRejected = rejected(reason)
+          const reasonTerminal = isTerminalDialError(reason)
           activeClient = undefined
           activeChannelRef.current = null
           setActiveChannel(null)
@@ -709,13 +720,25 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
-          if (reasonAuth || reasonCapacity) {
+          if (reasonAuth || reasonCapacity || reasonRejected || reasonTerminal) {
             setError(errorText(reason))
             const code = (reason as { code?: unknown } | undefined)?.code
             if (reasonAuth && typeof code === 'string') setAuthError(code)
           }
           hooksRef.current?.onDisconnected?.()
           clearTimeout(timer)
+          if (reasonRejected) {
+            pendingReconnect = false
+            reconnectAfterConnect = false
+            setTeam(null)
+            return
+          }
+          if (reasonTerminal) {
+            configBlocked = true
+            pendingReconnect = false
+            reconnectAfterConnect = false
+            return
+          }
           if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
             scheduleReconnect(reasonAuth, reasonCapacity)
           }
@@ -890,7 +913,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
             setAuthFailureUrl(failedUrl ?? null)
           }
         }
-        if (rejected(failure)) {
+        if (rejected(effectiveFailure)) {
           // Terminal pairing errors are final: unpairing must stop every form of automatic
           // reconnect, including one armed while this dial was still in flight (cloud account
           // state change) or already waiting on a timer. Otherwise the finally block below
@@ -899,7 +922,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           reconnectAfterConnect = false
           clearTimeout(timer)
           setTeam(null)
-        } else if (isTerminalDialError(failure) || nonRetryableConfigError(failure)) {
+        } else if (isTerminalDialError(effectiveFailure) || nonRetryableConfigError(effectiveFailure)) {
           // Deterministic config errors (when ALL channels are config-blocked) or terminal
           // security/protocol errors (e.g. PEER_IDENTITY_MISMATCH) cannot succeed until the
           // user updates channels or re-pairs; stop retrying without wiping saved team state.
@@ -995,6 +1018,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (stopped) return
       if (updatedComputer !== undefined && updatedComputer.hostDeviceId === computerRef.current.hostDeviceId) {
         computerRef.current = updatedComputer
+        setCurrentComputer(updatedComputer)
       }
       const wasBlocked = configBlocked
       configBlocked = false
@@ -1146,6 +1170,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   )
 
   return {
+    computer: switched ? computer : currentComputer,
     team: switched ? null : team,
     online: switched ? false : online,
     linked: switched ? false : linked,

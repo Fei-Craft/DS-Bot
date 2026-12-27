@@ -105,7 +105,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     refresh: link.refresh,
     reconnectNow: link.reconnectNow,
     onChannelsMutated: link.onChannelsMutated,
-    computer,
+    computer: link.computer,
     hello: link.hello,
     onFeed: link.onFeed,
   }), [
@@ -124,7 +124,7 @@ export function TeamProvider({ computer, identity, children }: { computer: Saved
     link.onChannelsMutated,
     link.hello,
     link.onFeed,
-    computer,
+    link.computer,
   ])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
