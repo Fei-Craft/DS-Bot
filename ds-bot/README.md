@@ -74,6 +74,8 @@ All options are optional and live under the `bot` entry in the profile's `cordis
       mode: layered                   # layered (default) | hybrid | script | code-only
     memory: true                      # false disables memory tools, sections, and panel
     memoryReview: true                # false disables post-turn automatic memory review
+    # initiativeTimes:                # pace of the work Bots do by themselves, in ms (defaults shown)
+    #   { quietMs: 300000, minWaitMs: 60000, waitShare: 0.1, restMs: 3600000, longestRestMs: 86400000 }
     diagnosticsFile: false            # keep diagnostics in memory only (default <home>/logs/diagnostics.jsonl)
     updateCheck: true                 # check npm/GitHub for newer ds-bot on window open
     # updateRegistry: https://...     # restrict npm update checks to one registry
