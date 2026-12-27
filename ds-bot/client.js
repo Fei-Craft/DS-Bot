@@ -40674,6 +40674,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   let disposed = false;
   let serial2 = 0;
   const localActiveClosed = /* @__PURE__ */ new Map();
+  const usesAppViews = guestFactory === void 0 && Boolean(bridge3.views);
   const makeGuest = guestFactory ?? (bridge3.views ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge3, botId, tabId), appView: true }) : ({ document: document2 }) => ({ element: document2.createElement("webview"), appView: false }));
   const appViewEvents = bridge3.views?.subscribe?.((change) => {
     const { botId, tabId } = change ?? {};
@@ -40863,7 +40864,23 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
     const rawUrl = element.getURL();
     const blankContent = extra?.blankHasContent === true || entry.blankHasContent === true && extra?.blankHasContent !== false;
     const isBlank = rawUrl === "about:blank" || rawUrl.startsWith("about:blank#");
-    if (isBlank && !blankContent) return;
+    if (isBlank && !blankContent) {
+      if (pages.getSnapshot()[entry.tabId]?.blankHasContent === true) {
+        const safeExtra2 = extra && "url" in extra ? { ...extra, url: "" } : extra;
+        publish2(entry.tabId, {
+          ...safeExtra2,
+          url: "",
+          title: element.getTitle(),
+          loading: element.isLoading(),
+          canGoBack: element.canGoBack(),
+          canGoForward: element.canGoForward(),
+          live: extra?.live ?? true,
+          blankHasContent: false
+        });
+        persist(entry.botId);
+      }
+      return;
+    }
     const url = isBlank ? "about:blank" : normalizeGuestUrl(rawUrl);
     if (entry.fresh && !isBlank) {
       element.clearHistory();
@@ -41061,7 +41078,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       });
       const wasShown = shown === tabId;
       if (wasShown) await show2(null);
-      if (views.get(tabId)?.appView) {
+      if (views.get(tabId)?.appView || !views.has(tabId) && usesAppViews) {
         if (!await closeNativeView(botId, tabId)) {
           if (wasShown && owner.get(tabId) === botId) await show2(tabId, rect);
           return false;
@@ -41191,7 +41208,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       await opening.get(tabId)?.catch(() => {
       });
       if (shown === tabId) await show2(null);
-      if (views.get(tabId)?.appView) {
+      if (views.get(tabId)?.appView || !views.has(tabId) && usesAppViews) {
         if (!await closeNativeView(botId, tabId)) {
           unclosed.push(tabId);
           continue;

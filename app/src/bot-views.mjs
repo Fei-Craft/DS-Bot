@@ -461,10 +461,13 @@ export class BotViews {
       else if (Buffer.isBuffer(rawData)) loadOptions.postData = [{ type: 'rawData', bytes: rawData }]
       else if (rawData === undefined || rawData === null) loadOptions.postData = []
       else return null
-      const baseType = typeof postBody.contentType === 'string' && postBody.contentType !== '' ? postBody.contentType : 'application/x-www-form-urlencoded'
-      const contentType = typeof postBody.boundary === 'string' && postBody.boundary !== '' && !/boundary=/i.test(baseType)
-        ? `${baseType}; boundary=${postBody.boundary}`
-        : baseType
+      const rawType = typeof postBody.contentType === 'string' && postBody.contentType !== '' ? postBody.contentType : 'application/x-www-form-urlencoded'
+      if (/[\r\n]/.test(rawType)) return null
+      const rawBoundary = typeof postBody.boundary === 'string' ? postBody.boundary : ''
+      if (/[\r\n]/.test(rawBoundary)) return null
+      const contentType = rawBoundary !== '' && !/boundary=/i.test(rawType)
+        ? `${rawType}; boundary=${rawBoundary}`
+        : rawType
       loadOptions.extraHeaders = `Content-Type: ${contentType}\n`
     } else if (String(details?.method ?? '').toUpperCase() === 'POST') {
       loadOptions.postData = []
@@ -497,8 +500,21 @@ export class BotViews {
     // CDP opener identity mirrors native window.opener (only present on an Electron
     // precreated webContents without noopener/noreferrer or a detached opener),
     // while entry.openerId stays the UI source tab used to return focus on close.
-    const features = String(details?.features ?? '').toLowerCase().split(',').map(part => part.trim().split('=')[0])
-    const noopenerRequested = features.includes('noopener') || features.includes('noreferrer')
+    const featureEnabled = (key) => {
+      let enabled = false
+      for (const token of String(details?.features ?? '').toLowerCase().replace(/\s*=\s*/g, '=').split(/[\s,]+/)) {
+        if (token === '') continue
+        const eq = token.indexOf('=')
+        const name = eq === -1 ? token : token.slice(0, eq)
+        if (name !== key) continue
+        if (eq === -1) { enabled = true; continue }
+        const value = token.slice(eq + 1)
+        const parsed = Number.parseInt(value, 10)
+        enabled = value === '' || value === 'yes' || value === 'true' || (!Number.isNaN(parsed) && parsed !== 0)
+      }
+      return enabled
+    }
+    const noopenerRequested = featureEnabled('noopener') || featureEnabled('noreferrer')
     const nativeOpenerDetached = precreated !== null && 'opener' in precreated && precreated.opener === null
     const hasNativeOpener = precreated !== null && !noopenerRequested && !nativeOpenerDetached
     try {
@@ -725,12 +741,38 @@ export class BotViews {
     }
   }
 
+  #resolveNextActiveOnClose(botId, wasActive, openerId) {
+    let restoredOpenerId = null
+    if (wasActive && openerId) {
+      const candidate = openerId
+      const liveOpener = this.#views.get(candidate)
+      const dormantOpener = this.#dormant.get(candidate)
+      if (liveOpener && liveOpener.botId !== botId) {
+        // An opener owned by another Bot is never a return target.
+      } else if ((liveOpener || (dormantOpener && dormantOpener.botId === botId))
+        || this.#saved[botId]?.tabs?.some(tab => tab.tabId === candidate)) {
+        restoredOpenerId = candidate
+        this.#active.set(botId, candidate)
+        if (this.#saved[botId]) this.#saved[botId] = { ...this.#saved[botId], active: candidate }
+      }
+    }
+    const nextActiveId = wasActive ? (this.#active.get(botId) ?? null) : null
+    return { nextActiveId, restoredOpenerId }
+  }
+
   async close(botId, tabId) {
     const dormant = this.#dormant.get(tabId)
     if (!this.#views.has(tabId) && dormant && dormant.botId === botId) {
+      const wasActive = this.#active.get(botId) === tabId
       this.#dormant.delete(tabId)
       this.#dropSaved(botId, tabId)
-      this.#onChange({ type: 'closed', botId, tabId })
+      const { nextActiveId, restoredOpenerId } = this.#resolveNextActiveOnClose(botId, wasActive, dormant.openerId)
+      this.#onChange({
+        type: 'closed', botId, tabId,
+        ...(wasActive && nextActiveId && nextActiveId !== tabId ? { activeTabId: nextActiveId } : {}),
+        ...(restoredOpenerId ? { openerId: restoredOpenerId } : {}),
+      })
+      this.#persist()
       return true
     }
     const entry = this.#owned(botId, tabId)
@@ -758,21 +800,7 @@ export class BotViews {
     this.#waiting.delete(tabId)
     this.#dormant.delete(tabId)
     this.#dropSaved(botId, tabId)
-    let restoredOpenerId = null
-    if (wasActive && entry.openerId) {
-      const candidate = entry.openerId
-      const liveOpener = this.#views.get(candidate)
-      const dormantOpener = this.#dormant.get(candidate)
-      if (liveOpener && liveOpener.botId !== botId) {
-        // An opener owned by another Bot is never a return target.
-      } else if ((liveOpener || (dormantOpener && dormantOpener.botId === botId))
-        || this.#saved[botId]?.tabs?.some(tab => tab.tabId === candidate)) {
-        restoredOpenerId = candidate
-        this.#active.set(botId, candidate)
-        if (this.#saved[botId]) this.#saved[botId] = { ...this.#saved[botId], active: candidate }
-      }
-    }
-    const nextActiveId = wasActive ? (this.#active.get(botId) ?? null) : null
+    const { nextActiveId, restoredOpenerId } = this.#resolveNextActiveOnClose(botId, wasActive, entry.openerId)
     // The view leaves the window too: only closing its contents would keep the child view.
     try { this.#window()?.contentView.removeChildView(entry.view) } catch {}
     if (entry.consolePublishTimer !== null) {
@@ -1152,10 +1180,12 @@ export class BotViews {
     for (const client of this.#clients.get(entry.botId) ?? []) {
       if (client.discover) this.#send(client.socket, { method: 'Target.targetDestroyed', params: { targetId: entry.tabId } })
     }
+    // Once evicted, the native WebContents is gone so a resurrected view has no live
+    // window.opener; clear CDP opener fields while keeping openerId for UI focus return.
     this.#dormant.set(entry.tabId, {
       botId: entry.botId, tabId: entry.tabId, url: state.url, title: state.title,
       createdByBot: entry.createdByBot, favicon: state.favicon,
-      openerId: entry.openerId, cdpOpenerId: entry.cdpOpenerId, canAccessOpener: entry.canAccessOpener,
+      openerId: entry.openerId, cdpOpenerId: null, canAccessOpener: false,
       previewAppearance: entry.previewAppearance, previewZoom: entry.previewZoom,
     })
     if (entry.consolePublishTimer !== null) {
@@ -1247,8 +1277,9 @@ export class BotViews {
   #checkBlankContent(entry) {
     const contents = this.#liveContents(entry)
     if (!contents || this.#views.get(entry.tabId) !== entry) return
-    const url = contents.getURL?.() || ''
+    const url = this.#urlOf(entry)
     if (url !== 'about:blank' && !url.startsWith('about:blank#')) {
+      entry.blankCheckGen += 1
       if (entry.blankHasContent) {
         entry.blankHasContent = false
         this.#publish(entry)

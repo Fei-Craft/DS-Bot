@@ -2809,3 +2809,115 @@ test('background close omits activeTabId, windowless self-close runs full teardo
   prePlain.emit('dom-ready')
   await waitUntil(() => pt.manager.sync('a').find(s => s.tabId === plainId)?.blankHasContent === true, 'plain-text about:blank sets blankHasContent')
 })
+
+test('uncommitted window.open empty getURL detects blank content, non-blank invalidates blankCheckGen, features & CR/LF & dormant close & dormant CDP clear', async t => {
+  // 1. Precreated window.open('') with uncommitted getURL() === '' still runs #checkBlankContent via #urlOf(entry).
+  const blank = fixture({ maxLiveViews: 10 })
+  t.after(() => blank.manager.dispose())
+  blank.manager.create('a', { tabId: 'O' })
+  const preEmpty = new blank.WebContents()
+  preEmpty.url = ''
+  preEmpty.executeJavaScript = async () => true
+  blank.views[0].webContents.windowOpenHandler({ url: '' }).createWindow({ webContents: preEmpty })
+  const emptyId = blank.manager.sync('a').find(s => s.tabId !== 'O').tabId
+  preEmpty.emit('dom-ready')
+  await waitUntil(() => blank.manager.sync('a').find(s => s.tabId === emptyId)?.blankHasContent === true, 'uncommitted window.open("") with empty getURL() must set blankHasContent')
+
+  // 2. Navigating away from about:blank invalidates blankCheckGen so an in-flight probe cannot set blankHasContent=true.
+  const stale = fixture({ maxLiveViews: 10 })
+  t.after(() => stale.manager.dispose())
+  stale.manager.create('a', { tabId: 'O' })
+  const preStale = new stale.WebContents()
+  let resolveProbe
+  preStale.executeJavaScript = () => new Promise(resolve => { resolveProbe = resolve })
+  stale.views[0].webContents.windowOpenHandler({ url: 'about:blank' }).createWindow({ webContents: preStale })
+  const staleId = stale.manager.sync('a').find(s => s.tabId !== 'O').tabId
+  preStale.emit('dom-ready')
+  await waitUntil(() => typeof resolveProbe === 'function', 'blank content probe did not start')
+  preStale.url = 'https://example.com/real'
+  preStale.emit('did-navigate')
+  stale.changes.length = 0
+  resolveProbe(true)
+  await flushMicrotasks(4)
+  assert.equal(stale.manager.sync('a').find(s => s.tabId === staleId)?.blankHasContent, false, 'stale probe must not set blankHasContent on a real URL')
+  assert.equal(stale.changes.some(c => c.tabId === staleId && c.blankHasContent === true), false)
+
+  // 3. window.open features: noopener=0 / noopener=no keep native opener; whitespace-separated 'noopener noreferrer' drops it.
+  const feat = fixture({ maxLiveViews: 20 })
+  t.after(() => feat.manager.dispose())
+  feat.manager.create('a', { tabId: 'O' })
+  const featOpener = feat.views[0].webContents
+  const featSocket = await openSocket(await feat.manager.endpoint('a'))
+  t.after(() => featSocket.close())
+  const targetOf = async (tabId) => (await request(featSocket, 100 + Math.floor(Math.random() * 100000), 'Target.getTargets')).result.targetInfos.find(x => x.targetId === tabId)
+
+  featOpener.windowOpenHandler({ url: 'https://example.com/keep0', features: 'popup,noopener=0' }).createWindow({ webContents: new feat.WebContents() })
+  const keep0Id = feat.manager.sync('a').find(s => s.tabId !== 'O').tabId
+  assert.equal((await targetOf(keep0Id)).openerId, 'O', 'noopener=0 keeps CDP openerId')
+  assert.equal((await targetOf(keep0Id)).canAccessOpener, true)
+
+  featOpener.windowOpenHandler({ url: 'https://example.com/keepNo', features: 'noopener = no' }).createWindow({ webContents: new feat.WebContents() })
+  const keepNoId = feat.manager.sync('a').map(s => s.tabId).find(id => id !== 'O' && id !== keep0Id)
+  assert.equal((await targetOf(keepNoId)).openerId, 'O', 'noopener = no keeps CDP openerId')
+  assert.equal((await targetOf(keepNoId)).canAccessOpener, true)
+
+  featOpener.windowOpenHandler({ url: 'https://example.com/ws', features: 'noopener noreferrer' }).createWindow({ webContents: new feat.WebContents() })
+  const wsId = feat.manager.sync('a').map(s => s.tabId).find(id => !['O', keep0Id, keepNoId].includes(id))
+  assert.equal((await targetOf(wsId)).openerId, undefined, 'whitespace-separated noopener noreferrer drops CDP openerId')
+  assert.equal((await targetOf(wsId)).canAccessOpener, false)
+
+  // 4. Closing an active dormant popup restores openerId and broadcasts activeTabId/openerId.
+  const dorm = fixture({ maxLiveViews: 2 })
+  t.after(() => dorm.manager.dispose())
+  dorm.manager.create('a', { tabId: 'O', url: 'https://o.example/' })
+  dorm.manager.place('O', { left: 0, top: 0, width: 800, height: 600 }, true)
+  dorm.manager.create('a', { tabId: 'C', url: 'https://c.example/' })
+  const preDorm = new dorm.WebContents()
+  dorm.views[0].webContents.windowOpenHandler({ url: 'https://p.example/', features: 'noopener' }).createWindow({ webContents: preDorm })
+  const dormPopId = dorm.manager.sync('a').map(s => s.tabId).find(id => id !== 'O' && id !== 'C')
+  // P is active (not shown), O is shown -> creating D overflows and evicts P to #dormant while active stays P if activate:false.
+  dorm.manager.create('a', { tabId: 'D', url: 'https://d.example/', activate: false })
+  dorm.manager.create('a', { tabId: 'E', url: 'https://e.example/', activate: false })
+  assert.equal(dorm.manager.sync('a').some(s => s.tabId === dormPopId), false, 'noopener popup evicted to dormant')
+  dorm.changes.length = 0
+  await dorm.manager.close('a', dormPopId)
+  const dormClosed = dorm.changes.find(c => c.type === 'closed' && c.tabId === dormPopId)
+  assert.equal(dormClosed?.activeTabId, 'O', 'closing active dormant popup restores opener activeTabId')
+  assert.equal(dormClosed?.openerId, 'O', 'closing active dormant popup broadcasts openerId')
+
+  // 5. #popupLoadOptions rejects CR/LF in contentType or boundary on fallback POST popup.
+  const crlf = fixture({ maxLiveViews: 10 })
+  t.after(() => crlf.manager.dispose())
+  const crlfOpener = crlf.manager.create('a', { tabId: 'O' })
+  const badType = crlfOpener.view.webContents.windowOpenHandler({
+    url: 'https://accounts.example.com/post',
+    method: 'POST',
+    postBody: { data: [], contentType: 'text/plain\r\nX-Injected: 1' },
+  })
+  assert.equal(badType.createWindow(), null, 'CR/LF in contentType refuses fallback load')
+  const badBoundary = crlfOpener.view.webContents.windowOpenHandler({
+    url: 'https://accounts.example.com/post2',
+    method: 'POST',
+    postBody: { data: [], contentType: 'multipart/form-data', boundary: 'abc\nX-Injected: 1' },
+  })
+  assert.equal(badBoundary.createWindow(), null, 'CR/LF in boundary refuses fallback load')
+  assert.equal(crlf.manager.sync('a').length, 1)
+
+  // 6. Evicting a popup after its opener closes clears dormant cdpOpenerId/canAccessOpener so resurrection does not advertise a stale native opener.
+  const res = fixture({ maxLiveViews: 1 })
+  t.after(() => res.manager.dispose())
+  res.manager.create('a', { tabId: 'O', url: 'https://o.example/' })
+  const preRes = new res.WebContents()
+  res.views[0].webContents.windowOpenHandler({ url: 'https://p.example/' }).createWindow({ webContents: preRes })
+  const resPopId = res.manager.sync('a').find(s => s.tabId !== 'O').tabId
+  await res.manager.close('a', 'O')
+  // Opener closed -> popup is now evictable when another tab arrives.
+  res.manager.create('a', { tabId: 'X', url: 'https://x.example/' })
+  assert.equal(res.manager.sync('a').some(s => s.tabId === resPopId), false, 'popup evicted to dormant after opener closed')
+  res.manager.place(resPopId, { left: 0, top: 0, width: 800, height: 600 }, true)
+  const resSocket = await openSocket(await res.manager.endpoint('a'))
+  t.after(() => resSocket.close())
+  const resInfo = (await request(resSocket, 1, 'Target.getTargets')).result.targetInfos.find(x => x.targetId === resPopId)
+  assert.equal(resInfo.openerId, undefined, 'resurrected dormant popup omits stale CDP openerId')
+  assert.equal(resInfo.canAccessOpener, false, 'resurrected dormant popup has canAccessOpener=false')
+})

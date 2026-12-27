@@ -1336,3 +1336,61 @@ test('background closed never hijacks active blank tab, normal closeTab preserve
   assert.equal(browsers.pages.getSnapshot()['blank-written']?.url, 'about:blank')
   browsers.dispose()
 })
+
+test('closeTab closes native view even when renderer views lacks tab after reload, and observe clears blankHasContent when about:blank empties', async () => {
+  // 1. After renderer reload, restored background popup is absent from renderer `views` map
+  //    but still live in main's BotViews.#views; closeTab must still invoke bridge.views.close().
+  const env = fakeAppViewDesktop()
+  env.storage.setItem(STORAGE.browsers, JSON.stringify({
+    a: {
+      tabs: [
+        { id: 'O', url: 'https://opener.example/', title: 'Opener' },
+        { id: 'P-bg', url: 'https://popup.example/', title: 'Popup' },
+      ],
+      active: 'O',
+    },
+  }))
+  env.seedMain('O', 'a', 'https://opener.example/')
+  env.seedMain('P-bg', 'a', 'https://popup.example/')
+  const browsers = createBotBrowsers({ bridge: env.bridge, createSource, storage: env.storage, document: env.doc })
+  browsers.ensureTabs('a')
+  await browsers.show('O', BOX)
+  // P-bg was never opened in renderer `views`, yet lives in main's liveNative.
+  assert.equal(await browsers.closeTab('a', 'P-bg'), true)
+  assert.equal(env.calls.some(c => c.type === 'close' && c.tabId === 'P-bg'), true, 'closeTab must close native view even when absent from renderer views map')
+  assert.equal(env.liveNative.has('P-bg'), false, 'native popup must not be orphaned in main')
+  assert.deepEqual(browsers.tabs.getSnapshot().a, { ids: ['O'], active: 'O' })
+
+  // Placeholder tab that does NOT exist in main still closes cleanly via closeNativeView sync reconciliation.
+  const placeholder = browsers.openTab('a')
+  assert.equal(await browsers.closeTab('a', placeholder), true)
+  assert.deepEqual(browsers.tabs.getSnapshot().a, { ids: ['O'], active: 'O' })
+
+  // 2. When an about:blank popup with blankHasContent: true becomes empty again (both with url:'about:blank'
+  //    and with a partial change omitting url), observe() must clear blankHasContent to false and url to ''.
+  const baseSync = env.bridge.views.sync
+  env.bridge.views.sync = async (botId) => (await baseSync(botId)).map(v => (
+    v.tabId === 'blank-clear' ? { ...v, blankHasContent: true } : v
+  ))
+  env.seedMain('blank-clear', 'a', 'about:blank', false)
+  env.emit({ type: 'created', botId: 'a', tabId: 'blank-clear', url: 'about:blank', title: 'Receipt', loading: false, live: true, blankHasContent: true })
+  await tick(); await tick(); await tick()
+  assert.equal(browsers.pages.getSnapshot()['blank-clear']?.blankHasContent, true)
+  assert.equal(browsers.pages.getSnapshot()['blank-clear']?.url, 'about:blank')
+
+  // Partial update omitting url (element.getURL() is still 'about:blank') with blankHasContent: false:
+  env.emit({ type: 'changed', botId: 'a', tabId: 'blank-clear', title: '', loading: false, live: true, blankHasContent: false })
+  await tick()
+  assert.equal(browsers.pages.getSnapshot()['blank-clear']?.blankHasContent, false, 'partial change clearing blankHasContent must update pages')
+  assert.equal(browsers.pages.getSnapshot()['blank-clear']?.url, '', 'cleared about:blank popup normalizes url back to empty string')
+
+  // Re-mark blankHasContent: true, then clear via full main changed event with url: 'about:blank', blankHasContent: false:
+  env.emit({ type: 'changed', botId: 'a', tabId: 'blank-clear', url: 'about:blank', title: 'Again', loading: false, live: true, blankHasContent: true })
+  await tick()
+  assert.equal(browsers.pages.getSnapshot()['blank-clear']?.blankHasContent, true)
+  env.emit({ type: 'changed', botId: 'a', tabId: 'blank-clear', url: 'about:blank', title: '', loading: false, live: true, blankHasContent: false })
+  await tick()
+  assert.equal(browsers.pages.getSnapshot()['blank-clear']?.blankHasContent, false, 'full changed event clearing blankHasContent must update pages')
+  assert.equal(browsers.pages.getSnapshot()['blank-clear']?.url, '')
+  browsers.dispose()
+})

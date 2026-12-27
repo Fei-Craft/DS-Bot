@@ -179,6 +179,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   // Tracks locally initiated closeTab() calls that removed the active tab before main's
   // `closed` broadcast arrived, so only that close can converge onto a popup's openerId.
   const localActiveClosed = new Map()
+  const usesAppViews = guestFactory === undefined && Boolean(bridge.views)
   const makeGuest = guestFactory ?? (bridge.views
     ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge, botId, tabId), appView: true })
     : ({ document }) => ({ element: document.createElement('webview'), appView: false }))
@@ -375,7 +376,23 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     const rawUrl = element.getURL()
     const blankContent = extra?.blankHasContent === true || (entry.blankHasContent === true && extra?.blankHasContent !== false)
     const isBlank = rawUrl === 'about:blank' || rawUrl.startsWith('about:blank#')
-    if (isBlank && !blankContent) return
+    if (isBlank && !blankContent) {
+      if (pages.getSnapshot()[entry.tabId]?.blankHasContent === true) {
+        const safeExtra = extra && 'url' in extra ? { ...extra, url: '' } : extra
+        publish(entry.tabId, {
+          ...safeExtra,
+          url: '',
+          title: element.getTitle(),
+          loading: element.isLoading(),
+          canGoBack: element.canGoBack(),
+          canGoForward: element.canGoForward(),
+          live: extra?.live ?? true,
+          blankHasContent: false,
+        })
+        persist(entry.botId)
+      }
+      return
+    }
     const url = isBlank ? 'about:blank' : normalizeGuestUrl(rawUrl)
     if (entry.fresh && !isBlank) {
       // The lease-bearing bootstrap document is not a history entry.
@@ -601,7 +618,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       await opening.get(tabId)?.catch(() => {})
       const wasShown = shown === tabId
       if (wasShown) await show(null)
-      if (views.get(tabId)?.appView) {
+      if (views.get(tabId)?.appView || (!views.has(tabId) && usesAppViews)) {
         if (!(await closeNativeView(botId, tabId))) {
           if (wasShown && owner.get(tabId) === botId) await show(tabId, rect)
           return false
@@ -756,7 +773,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     for (const tabId of previous?.ids ?? []) {
       await opening.get(tabId)?.catch(() => {})
       if (shown === tabId) await show(null)
-      if (views.get(tabId)?.appView) {
+      if (views.get(tabId)?.appView || (!views.has(tabId) && usesAppViews)) {
         if (!(await closeNativeView(botId, tabId))) {
           // Main still holds this native view and bridge.forget may also fail; keep tracking it.
           unclosed.push(tabId)
