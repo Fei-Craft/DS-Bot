@@ -1646,7 +1646,10 @@ test('isTrustedSecretProviderWindow requires loopback socket peer, never Host or
     { remoteAddress: '127.0.0.1' },
     { remoteAddress: '127.0.0.42', requestHost: 'evil.example' },
     { remoteAddress: '::1', httpOrigin: 'http://localhost:3096' },
+    { remoteAddress: '::1', httpOrigin: 'http://[::1]:3096' },
+    { remoteAddress: '::1', httpOrigin: 'https://[::1]:3096' },
     { remoteAddress: '::ffff:127.0.0.1' },
+    { remoteAddress: '::FFFF:127.0.0.1', httpOrigin: 'http://127.0.0.1:3096' },
     { remoteAddress: '127.0.0.1', httpOrigin: 'null' },
   ]) {
     assert.equal(isTrustedSecretProviderWindow(allowed), true, `expected allow for ${JSON.stringify(allowed)}`)
@@ -1669,8 +1672,10 @@ test('isTrustedSecretProviderWindow requires loopback socket peer, never Host or
     { remoteAddress: '10.0.0.5', requestHost: 'localhost' },
     { remoteAddress: '::ffff:192.168.1.10' },
     { remoteAddress: '::2' },
+    { remoteAddress: '[127.0.0.1]' },
     { remoteAddress: '127.0.0.1', forwarded: true },
     { remoteAddress: '127.0.0.1', httpOrigin: 'https://evil.example' },
+    { remoteAddress: '127.0.0.1', httpOrigin: 'http://[::2]:3096' },
     { remoteAddress: '127.0.0.1', httpOrigin: 'http://user:pass@localhost' },
   ]) {
     assert.equal(isTrustedSecretProviderWindow(rejected), false, `expected reject for ${JSON.stringify(rejected)}`)
@@ -2001,4 +2006,229 @@ test('findForReference does not fall through to prefixless providers when a regi
   assert.equal(registry.findForReference('op://Vault/Item/field')?.kind, 'onepassword')
   assert.equal(registry.findForReference('bw://vault/item/field')?.kind, 'bitwarden')
   assert.equal(registry.findForReference('plain/item/field')?.kind, 'catchall')
+})
+
+test('cleanReference rejects another provider prefix even when a prefix-less providerId is passed explicitly', async (t) => {
+  const { rt, call } = makeRuntime(t)
+  await rt.load()
+  const checked = []
+  const prefixless = {
+    kind: 'plainvault',
+    label: 'Plain Vault',
+    referenceHint: 'vault/item/field',
+    isReference: (value) => {
+      checked.push(value)
+      return typeof value === 'string' && value.length > 0
+    },
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [ref, `pv:${ref}`])),
+  }
+  t.after(rt.secrets.registerProvider(prefixless))
+
+  const hijacked = await call('secret-set', {
+    name: 'STOLEN_OP',
+    reference: 'op://Vault/Item/field',
+    providerId: 'plainvault',
+    scope: 'all',
+  })
+  assert.equal(hijacked.ok, false)
+  assert.match(JSON.stringify(hijacked.error), /vault\/item\/field/)
+  assert.deepEqual(checked, [], 'isReference must not run when another provider owns the prefix')
+
+  const ok = await call('secret-set', {
+    name: 'OWN_PLAIN',
+    reference: 'plain/item/field',
+    providerId: 'plainvault',
+    scope: 'all',
+  })
+  assert.equal(ok.ok, true, JSON.stringify(ok.error))
+  assert.equal(ok.value.providerId, 'plainvault')
+  assert.deepEqual(checked, ['plain/item/field'])
+})
+
+test('aborting a queued resolver batch evicts its inflight entry so a subsequent caller starts fresh', async () => {
+  const batchGates = []
+  const calls = []
+  const driver = {
+    kind: 'queued',
+    label: 'Queued',
+    referencePrefix: 'q://',
+    isReference: ref => ref.startsWith('q://'),
+    readBatch: async (_config, refs) => {
+      const gate = Promise.withResolvers()
+      batchGates.push(gate)
+      calls.push([...refs])
+      await gate.promise
+      return new Map(refs.map(ref => [ref, `val:${ref}`]))
+    },
+  }
+  const resolver = createSecretResolver({ registry: createProviderRegistry([driver]) })
+  const itemA = { providerId: 'queued', config: {}, reference: 'q://item/a' }
+  const itemB = { providerId: 'queued', config: {}, reference: 'q://item/b' }
+
+  // Batch 0 holds the group lock while resolving itemA.
+  const p0 = resolver.resolve([itemA])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [['q://item/a']])
+
+  // Caller 1 queues Batch 1 for itemB behind Batch 0, then aborts before Batch 1 starts.
+  const ac1 = new AbortController()
+  const p1 = resolver.resolve([itemB], { signal: ac1.signal })
+  ac1.abort()
+  await assert.rejects(() => p1, err => err.code === 'ABORT_ERR')
+
+  // Caller 2 requests itemB while Batch 0 is still running; it must NOT attach to aborted Batch 1.
+  const p2 = resolver.resolve([itemB])
+
+  // Release Batch 0 -> Batch 1 skips without calling driver; Batch 2 runs and resolves itemB.
+  batchGates[0].resolve()
+  const r0 = await p0
+  assert.equal(r0.get(itemA.reference).value, 'val:q://item/a')
+
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 2, 'fresh Batch 2 must call readBatch once Batch 0 releases groupLocks')
+  assert.deepEqual(calls[1], ['q://item/b'])
+  batchGates[1].resolve()
+  const r2 = await p2
+  assert.equal(r2.get(itemB.reference).ok, true)
+  assert.equal(r2.get(itemB.reference).value, 'val:q://item/b')
+})
+
+test('invalidateRef preserves per-group serialization while a sibling ref or multi-ref batch is running', async () => {
+  let concurrent = 0
+  let maxConcurrent = 0
+  const gates = []
+  const calls = []
+  const driver = {
+    kind: 'serial',
+    label: 'Serial',
+    referencePrefix: 's://',
+    isReference: ref => ref.startsWith('s://'),
+    readBatch: async (_config, refs) => {
+      concurrent += 1
+      maxConcurrent = Math.max(maxConcurrent, concurrent)
+      const gate = Promise.withResolvers()
+      gates.push(gate)
+      calls.push([...refs])
+      try {
+        await gate.promise
+        return new Map(refs.map(ref => [ref, `val:${ref}`]))
+      } finally {
+        concurrent -= 1
+      }
+    },
+  }
+  const resolver = createSecretResolver({ registry: createProviderRegistry([driver]) })
+  const refA = { providerId: 'serial', config: {}, reference: 's://item/a' }
+  const refB = { providerId: 'serial', config: {}, reference: 's://item/b' }
+  const refC = { providerId: 'serial', config: {}, reference: 's://item/c' }
+
+  // Multi-ref batch [refA, refB] starts under the group lock.
+  const pAB = resolver.resolve([refA, refB])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 1)
+
+  // Invalidating refA (and an unrelated refC) must NOT clear groupLocks while refB is still running.
+  resolver.invalidateRef('serial', {}, refA.reference)
+  resolver.invalidateRef('serial', {}, refC.reference)
+
+  // A new caller for refC must queue behind the running [refA, refB] batch.
+  const pC = resolver.resolve([refC])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 1, 'refC must wait for the running multi-ref batch to finish')
+  assert.equal(maxConcurrent, 1)
+
+  gates[0].resolve()
+  const rAB = await pAB
+  assert.equal(rAB.get(refB.reference).value, 'val:s://item/b')
+  assert.equal(resolver.getCached('serial', {}, refB.reference)?.value, 'val:s://item/b')
+  assert.equal(resolver.getCached('serial', {}, refA.reference), undefined, 'invalidated refA must not be cached')
+
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 2)
+  assert.equal(maxConcurrent, 1)
+  gates[1].resolve()
+  const rC = await pC
+  assert.equal(rC.get(refC.reference).value, 'val:s://item/c')
+  assert.equal(maxConcurrent, 1, 'readBatch calls for the same (providerId, configKey) must stay strictly serialized')
+})
+
+test('secretProviderUnlock notifies secretsChanged even after uncached timeout or transient failure', async (t) => {
+  const { rt, call } = makeRuntime(t, {
+    secrets: [
+      { name: 'FV_TOTP', kind: 'external', providerId: 'fakevault', reference: 'fv://item/totp', scope: 'all', createdAt: 1, updatedAt: 1 },
+    ],
+  })
+  await rt.load()
+  let locked = true
+  const { driver } = makeDriver('fakevault', {
+    readBatch: async (_config, refs) => {
+      if (locked) throw Object.assign(new Error('Provider timed out.'), { code: 'SECRET_PROVIDER_TIMEOUT' })
+      return new Map(refs.map(ref => [ref, '998877']))
+    },
+  })
+  t.after(rt.secrets.registerProvider(driver))
+
+  // Transient/timeout failures are not cached in resolver or transientExternalValues.
+  const first = await rt.resolveExternalForBot('m1')
+  assert.equal(first.failed, 1)
+  assert.equal(rt.secretsView().find(entry => entry.name === 'FV_TOTP').externalStatus, 'pending')
+
+  let notifications = 0
+  t.after(rt.onSecretsChanged(() => { notifications += 1 }))
+  locked = false
+  const unlocked = await call('secret-provider-unlock', { providerId: 'fakevault', secret: 'good-secret' })
+  assert.equal(unlocked.ok, true, JSON.stringify(unlocked.error))
+  assert.equal(notifications, 1, 'unlock must always notify secretsChanged even when prior failures were uncached')
+})
+
+test('rotating or deleting a live transient external secret keeps its plaintext in persistent groupTombstones', async (t) => {
+  const { rt, call, home } = makeRuntime(t, {
+    secrets: [
+      { name: 'TRANSIENT_ROTATE', kind: 'external', providerId: 'fakevault', reference: 'fv://item/r/totp', purpose: 'otp', scope: 'all', createdAt: 1, updatedAt: 1 },
+      { name: 'TRANSIENT_DELETE', kind: 'external', providerId: 'fakevault', reference: 'fv://item/d/totp', purpose: 'otp2', scope: 'all', createdAt: 2, updatedAt: 2 },
+    ],
+  })
+  await rt.load()
+  const rotateValue = 'totp-rotate-value-771234'
+  const deleteValue = 'totp-delete-value-885678'
+  const { driver } = makeDriver('fakevault', {
+    prefix: 'fv://',
+    readBatch: async (_config, refs) => new Map(refs.map(ref => [
+      ref,
+      ref.includes('/r/') ? rotateValue : deleteValue,
+    ])),
+  })
+  t.after(rt.secrets.registerProvider(driver))
+
+  // Mark m1 as having group vault history so commit() persists groupTombstones for m1.
+  rt.hasGroupVaultHistory = () => true
+
+  const resolved = await rt.resolveExternalForBot('m1')
+  assert.deepEqual(resolved, { resolved: 2, failed: 0, errors: {} })
+  assert.equal(rt.secretValue('TRANSIENT_ROTATE'), rotateValue)
+  assert.equal(rt.secretValue('TRANSIENT_DELETE'), deleteValue)
+
+  // Rotate TRANSIENT_ROTATE to a new reference and delete TRANSIENT_DELETE.
+  const rotated = await call('secret-set', {
+    name: 'TRANSIENT_ROTATE',
+    reference: 'fv://item/r2/totp',
+    providerId: 'fakevault',
+    scope: 'all',
+  })
+  assert.equal(rotated.ok, true, JSON.stringify(rotated.error))
+  const deleted = await call('secret-delete', { name: 'TRANSIENT_DELETE' })
+  assert.equal(deleted.ok, true, JSON.stringify(deleted.error))
+
+  const saved = JSON.parse(readFileSync(join(home, 'secrets.json'), 'utf8'))
+  const tombstones = saved.groupTombstones ?? []
+  assert.equal(
+    tombstones.some(entry => entry.name === 'TRANSIENT_ROTATE' && entry.value === rotateValue),
+    true,
+    `expected rotated transient plaintext in groupTombstones, got ${JSON.stringify(tombstones)}`,
+  )
+  assert.equal(
+    tombstones.some(entry => entry.name === 'TRANSIENT_DELETE' && entry.value === deleteValue),
+    true,
+    `expected deleted transient plaintext in groupTombstones, got ${JSON.stringify(tombstones)}`,
+  )
 })

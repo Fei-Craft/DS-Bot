@@ -15,11 +15,14 @@ const httpPeerStorage = new AsyncLocalStorage()
 function isLoopbackAddress(raw) {
   if (typeof raw !== 'string') return false
   let address = raw.trim()
+  const bracketed = address.startsWith('[') && address.endsWith(']')
+  if (bracketed) address = address.slice(1, -1)
+  address = address.toLowerCase()
   const zoneAt = address.indexOf('%')
   if (zoneAt !== -1) address = address.slice(0, zoneAt)
   if (address.startsWith('::ffff:')) address = address.slice('::ffff:'.length)
-  if (isIP(address) === 4) return address.split('.')[0] === '127'
-  if (isIP(address) === 6) return address === '::1'
+  if (isIP(address) === 4) return !bracketed && address.split('.')[0] === '127'
+  if (isIP(address) === 6) return address === '::1' || address === '0:0:0:0:0:0:0:1'
   return false
 }
 

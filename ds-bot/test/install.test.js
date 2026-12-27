@@ -314,6 +314,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on agent/inbox/discarded',
     'on agent/disposed',
     'effect ds-bot: api route',
+    'on connection/request',
     'route POST /api/bot/upload',
     'route GET,HEAD /api/bot/workspace-media',
     'route POST /api/bot',

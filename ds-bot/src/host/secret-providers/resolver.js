@@ -55,7 +55,7 @@ class SecretResolutionMap extends Map {
 export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVIDER_DRIVER_TIMEOUT_MS }) {
   /** @type {Map<string, { ok: true, value: string } | { ok: false, error: Error }>} */
   const cache = new Map()
-  /** @type {Map<string, { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean } }>} */
+  /** @type {Map<string, { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: any }> } }>} */
   const inflight = new Map()
   /** @type {Map<string, Promise<void>>} */
   const groupLocks = new Map()
@@ -74,6 +74,12 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
   )
   const clearInflight = (item) => {
     if (inflight.get(item.key) === item.entry) inflight.delete(item.key)
+  }
+  const clearBatchInflight = (batch) => {
+    if (!Array.isArray(batch?.entries)) return
+    for (const { key, entry } of batch.entries) {
+      if (inflight.get(key) === entry) inflight.delete(key)
+    }
   }
   const isTransient = (providerId, reference, item) => {
     if (item?.transient === true) return true
@@ -133,9 +139,17 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
     const configKey = configKeyOf(config)
     const key = entryKey(providerId, configKey, reference)
     cache.delete(key)
+    const existing = inflight.get(key)
     inflight.delete(key)
-    groupLocks.delete(`${providerId}\0${configKey}`)
     keyGenerations.set(key, (keyGenerations.get(key) ?? 0) + 1)
+    // Never delete `groupLocks` directly: a sibling ref or multi-ref batch may still be
+    // running `driver.readBatch` under the same lock. If invalidating this ref leaves its
+    // batch with no remaining active entries, abort the batch so `withDriverTimeout` settles
+    // it and `settled.finally` releases the lock without breaking serialization.
+    if (existing?.batch && existing.batch.settled !== true) {
+      const hasRemaining = existing.batch.entries.some(({ key: entryK, entry }) => inflight.get(entryK) === entry)
+      if (!hasRemaining) existing.batch.controller.abort()
+    }
   }
 
   function allCachedValues() {
@@ -175,7 +189,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
     const waits = []
     const attachedBatches = new Set()
     const waiterToken = {}
-    /** @type {Map<string, { providerId: string, config: any, configKey: string, globalGen: number, providerGen: number, batch: { controller: AbortController, waiters: Set<object>, settled: boolean }, items: Map<string, { reference: string, key: string, keyGen: number, entry: { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean } }, resolve: Function }> }>} */
+    /** @type {Map<string, { providerId: string, config: any, configKey: string, globalGen: number, providerGen: number, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: any }> }, items: Map<string, { reference: string, key: string, keyGen: number, entry: { promise: Promise<{ ok: true, value: string } | { ok: false, error: Error }>, batch: { controller: AbortController, waiters: Set<object>, settled: boolean, entries: Array<{ key: string, entry: any }> } }, resolve: Function }> }>} */
     const freshGroups = new Map()
 
     const attachBatch = (batch) => {
@@ -186,7 +200,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
 
     for (const item of missed) {
       const existing = inflight.get(item.key)
-      if (existing !== undefined) {
+      if (existing !== undefined && !existing.batch.controller.signal.aborted) {
         attachBatch(existing.batch)
         waits.push(existing.promise.then(res => results.setResult(item.providerId, item.reference, res)))
         continue
@@ -194,7 +208,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
       const groupKey = `${item.providerId}\0${item.configKey}`
       let group = freshGroups.get(groupKey)
       if (group === undefined) {
-        const batch = { controller: new AbortController(), waiters: new Set(), settled: false }
+        const batch = { controller: new AbortController(), waiters: new Set(), settled: false, entries: [] }
         group = {
           providerId: item.providerId,
           config: item.config,
@@ -212,6 +226,7 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
       const promise = new Promise(resolveItem => { done = resolveItem })
       const entry = { promise, batch: group.batch }
       inflight.set(item.key, entry)
+      group.batch.entries.push({ key: item.key, entry })
       group.items.set(item.key, {
         reference: item.reference,
         key: item.key,
@@ -335,6 +350,9 @@ export function createSecretResolver({ registry, driverTimeoutMs = SECRET_PROVID
       for (const batch of attachedBatches) {
         batch.waiters.delete(waiterToken)
         if (propagateAbort && !batch.settled && batch.waiters.size === 0) {
+          // Evict aborted entries immediately so a later caller never coalesces onto
+          // a queued batch that was already canceled behind `groupLocks`.
+          clearBatchInflight(batch)
           batch.controller.abort()
         }
       }
