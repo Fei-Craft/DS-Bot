@@ -51,10 +51,10 @@ export function findOffScaleFontWeights(file, source) {
   return counts
 }
 
-test('icons.js keeps canonical 20x20 viewBox and zero hardcoded hex/rgb colors', () => {
-  const iconsSource = readFileSync(join(PLUGIN, 'src', 'client', 'icons.js'), 'utf8')
+test('the icon files keep the canonical 20x20 viewBox and zero hardcoded hex/rgb colors', () => {
+  const iconsSource = ['icons.js', 'icons-more.js', 'line-icon.js'].map(name => readFileSync(join(PLUGIN, 'src', 'client', name), 'utf8')).join('\n')
   const viewBoxes = [...iconsSource.matchAll(/viewBox\s*[:=]\s*['"]([^'"]+)['"]/g)].map(m => m[1])
-  assert.ok(viewBoxes.length > 0, 'expected SVG viewBox definitions in icons.js')
+  assert.ok(viewBoxes.length > 0, 'expected SVG viewBox definitions in the icon files')
   assert.deepEqual([...new Set(viewBoxes)], ['0 0 20 20'])
   assert.deepEqual([...iconsSource.matchAll(/#[0-9a-f]{3,8}\b|\brgba?\(/gi)].map(m => m[0]), [])
 })
@@ -406,4 +406,20 @@ test('Dialog callers use named ESCAPE_PRIORITY constants and layer modal alertdi
   assert.equal(findUnlayeredAlertDialogs('x.js', "h(Dialog, { variant: 'confirm', title: 'Reset?' })").length, 0)
   assert.equal(findUnlayeredAlertDialogs('x.js', "h(Dialog, { variant: 'inline', role: 'alertdialog' })").length, 0)
   assert.equal(findUnlayeredAlertDialogs('x.js', 'const x = <Dialog role="alertdialog" layer="ALERT" />').length, 0)
+})
+
+// Text is set in whole pixels (docs/design/ui-standard.md). Sizes under 10px are count badges.
+test('font sizes are whole pixels', () => {
+  const hits = []
+  for (const { prefix, dir, exts } of UI_SCAN_ROOTS) {
+    if (!existsSync(dir)) continue
+    for (const name of readdirSync(dir, { recursive: true })) {
+      if (!exts.some(ext => name.endsWith(ext))) continue
+      const lines = readFileSync(join(dir, name), 'utf8').split(/\r?\n/)
+      lines.forEach((line, i) => {
+        if (/\bfont(?:-size)?\s*:[^;{}'"`]*?(?<![\d./])[1-9]\d+\.\d+px/.test(line)) hits.push(`${prefix}/${name.replaceAll('\\', '/')}:${i + 1}`)
+      })
+    }
+  }
+  assert.deepEqual(hits, [])
 })
