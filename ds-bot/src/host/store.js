@@ -9,9 +9,11 @@ import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_
 import { warnPersistenceError } from './errors.js'
 import { replaceFile, syncDir, syncDirRequired } from './files.js'
 import { homeLock } from './home-lock.js'
+import { cleanDuty, cleanPace } from './pace.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
 import { isActiveTask } from './threads.js'
 import { AMBIGUOUS_OLD_ROUTES, legacyRoute } from './local-agents/engines.js'
+import { closedCardKeys } from '../shared/closed-cards.js'
 import { cleanSemver } from '../shared/semver.js'
 
 // A table read that sees only the keys the table holds itself. Ids that come from
@@ -827,6 +829,20 @@ export function install(rt) {
           }
         }
         if (Object.keys(bot.computer.apps).length === 0) delete bot.computer.apps
+      }
+      if (bot.duty !== undefined) {
+        const duty = cleanDuty(bot.duty)
+        if (duty === undefined) {
+          delete bot.duty
+          migrated = true
+        } else bot.duty = duty
+      }
+      if (bot.pace !== undefined) {
+        const pace = cleanPace(bot.pace)
+        if (pace === undefined) {
+          delete bot.pace
+          migrated = true
+        } else bot.pace = pace
       }
       if (bot.codeMode !== undefined && !['off', 'layered', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
         delete bot.codeMode
@@ -2090,9 +2106,10 @@ export function install(rt) {
     if (typeof card?.callId !== 'string') return
     const target = typeof card.callSessionId === 'string' ? card.callSessionId : sessionId
     state.closedCards[target] = { ...own(state.closedCards, target), [card.callId]: outcome }
-    if (typeof card.callSeq === 'number' && Number.isInteger(card.callSeq)) {
+    const exact = closedCardKeys(card)
+    if (exact.length > 0) {
       state.closedCardSeqs ??= {}
-      state.closedCardSeqs[target] = { ...own(state.closedCardSeqs, target), [`${card.callId}@${card.callSeq}`]: outcome }
+      state.closedCardSeqs[target] = { ...own(state.closedCardSeqs, target), ...Object.fromEntries(exact.map(key => [key, outcome])) }
     }
   }
 

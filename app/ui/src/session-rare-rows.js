@@ -10,7 +10,7 @@ import { SaveFileAction } from '../../../ds-bot/src/client/file-save.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
 import { ChevronDownIcon, ChevronRightIcon, FolderIcon, LayersIcon } from '../../../ds-bot/src/client/icons.js'
 import { BotMark, RoomAvatar } from '../../../ds-bot/src/client/mark.js'
-import { clockLabel, clockTitle, elapsedLabel, messageClock } from '../../../ds-bot/src/client/text.js'
+import { clockLabel, clockTitle, elapsedLabel, messageClock, selfStartLabel } from '../../../ds-bot/src/client/text.js'
 import { EventGroup } from '../../../ds-bot/src/client/transcript-grouping.js'
 import { FailureCell, failureText } from '../../../ds-bot/src/client/turn-error.js'
 import { DeepView, DeepViewFileRows } from '../../../ds-bot/src/client/ui/deep-view.js'
@@ -48,6 +48,8 @@ export const SessionEventRow = memo(function SessionEventRow({ row, selfId, rost
     case 'resume': return h('div', { className: 'bt-event' }, t('Picked up its work after a restart'))
     case 'retry': return h('div', { className: 'bt-event' }, t('Asked to make the tool call it wrote as text'))
     case 'continue': return h('div', { className: 'bt-event' }, t('Went on after the failed turn'))
+    case 'own-time':
+    case 'come-back': return h('div', { className: 'bt-event' }, selfStartLabel(row.eventKind, row.text))
     case 'schedule': {
       const label = row.text ? t('Scheduled task: {text}', { text: row.text }) : t('Routine started')
       const body = typeof row.fullText === 'string' ? row.fullText.trim() : ''
@@ -185,16 +187,39 @@ export const ModelRetryRow = memo(function ModelRetryRow({ row }) {
   useEffect(() => {
     setRemainingSeconds(retrySeconds(deadline - Date.now()))
     if (!active) return undefined
+    let timer = 0
+    const doc = typeof document === 'undefined' ? null : document
+    const stop = () => {
+      if (timer) {
+        clearInterval(timer)
+        timer = 0
+      }
+    }
     const tickCountdown = () => {
       const next = retrySeconds(deadline - Date.now())
       setRemainingSeconds(prev => (prev === next ? prev : next))
       return next
     }
-    if (tickCountdown() <= 1) return undefined
-    const timer = setInterval(() => {
-      if (tickCountdown() <= 1) clearInterval(timer)
-    }, 250)
-    return () => clearInterval(timer)
+    const start = () => {
+      if (timer) return
+      if (tickCountdown() <= 1) return
+      timer = setInterval(() => {
+        if (doc?.hidden === true || tickCountdown() <= 1) stop()
+      }, 250)
+    }
+    const onVisibility = () => {
+      if (doc?.hidden === true) {
+        stop()
+      } else {
+        start()
+      }
+    }
+    if (doc?.hidden !== true) start()
+    doc?.addEventListener?.('visibilitychange', onVisibility)
+    return () => {
+      doc?.removeEventListener?.('visibilitychange', onVisibility)
+      stop()
+    }
   }, [active, deadline])
 
   if (!current) return null

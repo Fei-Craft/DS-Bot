@@ -51,6 +51,8 @@ import { isRelayToolCall } from './room-message.js'
 import { onAgentRequestFailure, serviceOf } from './services.js'
 import { clip, createClock, escapeRegExp, estimateTokens, reminderPrompts, splitRef, stripReasoning, textOf } from './text.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+import { isViewRefusal, savedView } from '../shared/view-in-place.js'
+import { closedCardKeys, closedOutcome, untimedCards } from '../shared/closed-cards.js'
 import { pageThinkingMs } from './thinking.js'
 import { viaOf } from '../shared/im-platforms.js'
 import { foregroundAddress, isMissingSessionError, ownChatSessions, pushThreadPart, roomMemberAddress, successorOfMovedPart, taskAddress, threadCurrent, threadCurrentOfPart, threadOf, threadOfPart } from './threads.js'
@@ -196,6 +198,8 @@ export function historyEntry(event, group) {
   if (event.type !== 'user/message' || (source?.kind !== 'user' && source?.kind !== SOURCE_KIND)) return undefined
   const text = textOf(event.data.content)
   const ours = source.kind === SOURCE_KIND
+  // What wakes a Bot on its own time is DS Bot's text, not a line of the chat; what it answers is.
+  if (ours && (source.role === 'own-time' || source.role === 'come-back')) return { answer: false, who: 'bot', text: source.role === 'come-back' && typeof source.note === 'string' ? `[Came back] ${source.note}` : '', keepAnswers: true }
   const skipped = (ours && (source.handoff === true || source.role === 'kickoff' || source.role === 'goal' || source.role === 'task-handoff')) || (!group && text.startsWith('[Group chat'))
   // A turn that went on after a handoff did real work, so its answers stay.
   const via = ours ? undefined : imChannelNameOfSource(source)
@@ -461,6 +465,18 @@ export function resolveHeldBackStartupDelayMs(raw) {
     return Math.min(raw, MAX_SET_TIMEOUT_MS) || 0
   }
   return RESUME_DELAY_MS
+}
+
+// Whether the result that follows a show_view call in the log is a refusal.
+function isRefusedView(events, index) {
+  const { callId } = events[index].data
+  for (const event of events.slice(index + 1)) {
+    if (event.type === 'tool/call' && event.data?.callId === callId) return false
+    if (event.type !== 'tool/result') continue
+    const message = event.data?.message
+    if ((message?.source?.callId ?? message?.toolCallId ?? event.data?.callId) === callId) return isViewRefusal(textOf(message?.content))
+  }
+  return false
 }
 
 export function install(rt) {
@@ -1045,6 +1061,46 @@ export function install(rt) {
     }
     adoptedEngines.add(engine)
   }
+  // Cards that were closed, or already waited, before their time was saved get it from the log
+  // when their chat opens: it is what DSH's own page knows a call by.
+  const timedSessions = new Set()
+  async function timeCards(sessionId) {
+    if (timedSessions.has(sessionId) || rt.readOnly?.() !== undefined) return
+    const waiting = () => [['ask_user', rt.own(state.questions, sessionId)], ['show_view', rt.own(state.views, sessionId)]]
+      .filter(([, card]) => typeof card?.callId === 'string' && card.callTime === undefined && (card.callSessionId ?? sessionId) === sessionId)
+    const untimed = untimedCards(rt.own(state.closedCardSeqs, sessionId))
+    if (untimed.length === 0 && waiting().length === 0) return
+    const found = await rt.observeSession?.(sessionId, ({ events }) => {
+      const list = Array.isArray(events) ? events : []
+      const wanted = new Map(untimed.map(card => [card.seq, card.callId]))
+      return {
+        calls: list.filter(event => event.type === 'tool/call' && wanted.get(event.seq) === event.data?.callId),
+        // A card that does not even tell its number was asked by the last call with its id before it.
+        asked: new Map(waiting().map(([name, card]) => [card.id, list.findLast(event => (
+          event.type === 'tool/call' ? event.data?.callId === card.callId : event.type === 'tool/ptc-dispatch-start' && event.data?.subCallId === card.callId
+        ) && event.data.name === name && (Number.isInteger(card.callSeq) ? event.seq === card.callSeq : event.time <= card.askedAt))])),
+      }
+    }, { projectionMode: 'none' })
+    if (found === undefined) return
+    // A card whose call is not in the log is not looked up again.
+    timedSessions.add(sessionId)
+    const { calls, asked } = found
+    let changed = false
+    for (const [, card] of waiting()) {
+      const event = asked.get(card.id)
+      if (event === undefined) continue
+      card.callTime = event.time
+      // Calls made by a program are known by their time alone.
+      if (event.type === 'tool/call') card.callSeq = event.seq
+      changed = true
+    }
+    const timeOf = new Map(calls.map(event => [event.seq, event.time]))
+    const saved = rt.own(state.closedCardSeqs, sessionId)
+    const timed = untimedCards(saved).filter(({ seq }) => timeOf.has(seq))
+      .flatMap(({ callId, seq, outcome }) => closedCardKeys({ callId, callTime: timeOf.get(seq) }).map(key => [key, outcome]))
+    if (timed.length > 0) state.closedCardSeqs[sessionId] = { ...Object.fromEntries(timed), ...saved }
+    if (changed || timed.length > 0) await rt.save()
+  }
   let offSessionForgotten
   ctx.effect(() => () => {
     offSessionForgotten?.()
@@ -1057,11 +1113,14 @@ export function install(rt) {
     }
     adoptedEngines.clear()
   }, 'ds-bot: Bot compaction')
-  ctx.on('agent/created', ({ agent }) => { adoptCompaction(agent) })
+  ctx.on('agent/created', ({ agent }) => {
+    adoptCompaction(agent)
+    void timeCards(agent?.session?.id).catch(() => {})
+  })
   // Every written answer feeds the per-route prefix-retention evidence that decides
   // when a wakeup counts as cold (see isSessionPrefixWarm).
   ctx.on('session/event', (session, event) => {
-    if (event?.type === 'assistant/message') observeCacheRetention(session)
+    if (event?.type === 'assistant/message') (rt.prefixTracker?.observeCacheRetention ?? observeCacheRetention)(session)
   })
 
   // A Bot's own chat, or its Session in one group, or the group's own Session
@@ -2774,7 +2833,7 @@ export function install(rt) {
   // never wipe 150k+ cached tokens to reclaim a tiny tool output before condense).
   function allowCacheAwarePrune(session, pruner, { tokens, target, usable, beforeSeq } = {}) {
     if (pruner === undefined) return false
-    const warm = isSessionPrefixWarm(session)
+    const warm = (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(session)
     if (!warm) return true
     const impact = estimatePrunableSavings(session, pruner, { beforeSeq })
     if (impact === undefined) return false
@@ -3212,6 +3271,7 @@ export function install(rt) {
       handoff: true,
       handoffFrom: from,
       ...(resume ? { resume: true } : {}),
+      ...job.whose,
       ...(resume && job.joined?.length ? { joined: job.joined } : {}),
     }
     if (omitOrigin) {
@@ -3546,13 +3606,14 @@ export function install(rt) {
   })
 
   function followupPartInput(agent, message, heldSessionId) {
-    const restoreClaim = rt.movePartDeliveryClaim?.(message, agent.id, heldSessionId)
+    const restoreClaim = rt.movePartDeliveryClaim?.(message, agent.id, heldSessionId, { explicitCommit: true })
     try {
       agent.followup(message)
     } catch (error) {
       restoreClaim?.()
       throw error
     }
+    restoreClaim?.commit?.()
   }
 
   // Input for an earlier part goes on in the current one: a browser may still show the
@@ -4189,6 +4250,7 @@ export function install(rt) {
       ...(meta.info !== undefined ? { info: meta.info } : {}),
       ...(Array.isArray(meta.joined) && meta.joined.length > 0 ? { joined: meta.joined } : {}),
       ...(meta.resumeOrigin !== undefined ? { resumeOrigin: meta.resumeOrigin } : {}),
+      ...(meta.whose !== undefined ? { whose: meta.whose } : {}),
     }
     followupPartInput(fresh, createUserMessage({
       content: [{ type: 'text', text }],
@@ -4242,6 +4304,7 @@ export function install(rt) {
       let preset = newestMeta.preset === true
       let bare = newestMeta.bare === true
       let failed = newestMeta.failed
+      let whose
       let primaryInfo
       let resumeOrigin
       const joined = []
@@ -4259,6 +4322,7 @@ export function install(rt) {
         if (meta.folder === true) folder = true
         if (meta.engine === true) engine = true
         if (meta.preset === true) preset = true
+        if (meta.whose !== undefined) whose = meta.whose
         if (meta.failed !== undefined) failed = meta.failed
         if (meta.info !== undefined) primaryInfo = meta.info
         if (meta.resumeOrigin !== undefined) resumeOrigin = meta.resumeOrigin
@@ -4285,6 +4349,7 @@ export function install(rt) {
         engine,
         preset,
         bare,
+        ...(whose !== undefined ? { whose } : {}),
         ...(failed !== undefined ? { failed } : {}),
         ...(primaryInfo !== undefined ? { info: primaryInfo } : {}),
         ...(joined.length > 0 ? { joined } : {}),
@@ -5356,7 +5421,9 @@ export function install(rt) {
     if (contentBlocked && place.roomId !== undefined) {
       blockedRoomSeq = Number.isSafeInteger(recoveryRoomSeq) ? recoveryRoomSeq : rt.roomOf(place.roomId)?.seq
     }
-    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
+    // Whose turn goes on in the new part: the Bot's own (initiative.js), or one the user wrote in.
+    const whose = !resume ? undefined : rt.userSaidIn?.(agent.id) === true ? { byUser: true } : rt.givenBy?.(agent.id)
+    const job = { ...place, carry: [...carry], carriedIds: new Set(carriedIds ?? []), info, joined, resume, whose, resumeOrigin, overflow, contentBlocked, blockedRoomSeq, manualClean, allowStalled, runtimeLost, toolHistoryRepair, failed, bare, folder, engine, preset, hard, cutoff, since: Date.now() }
     switches.set(agent.id, job)
     const done = runSwitch(agent, job)
       .catch(error => {
@@ -5954,8 +6021,11 @@ export function install(rt) {
     // The group's own Session never asks the model, so selectRoomSession picks an
     // image-capable route when available; the earlier part's route may no longer be served (#1310).
     if (bot === undefined) await rt.selectRoomSession(freshId, room)
+    const modelAtFreshSelect = bot?.model
+    const effortAtFreshSelect = bot?.effort
     const picked = bot === undefined ? undefined : await freshRoute(bot, session, freshId, intended)
-    if (picked !== undefined && !await selectRoute({ name }, freshId, picked) && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
+    const freshModelApplied = picked === undefined ? true : await selectRoute({ name }, freshId, picked)
+    if (!freshModelApplied && job.engine) engineRetry.set(freshId, Date.now() + FOLDER_RETRY_MS)
     if (bot !== undefined) await rt.applyPermission(bot, freshId, effectiveRoom)
       .catch(error => rt.warn('ds-bot: permission for the fresh part of %s not applied: %s', name, error))
     // The fresh part took several awaits: a Bot or group deleted meanwhile, a member that
@@ -6046,6 +6116,7 @@ export function install(rt) {
         folder: job.folder === true,
         engine: job.engine === true,
         preset: job.preset === true,
+        ...(job.whose !== undefined ? { whose: job.whose } : {}),
         ...(sanitizedInfo !== undefined ? { info: sanitizedInfo } : {}),
         ...(resume && job.joined?.length ? { joined: job.joined } : {}),
         ...(job.resumeOrigin !== undefined ? { resumeOrigin: job.resumeOrigin } : {}),
@@ -6322,6 +6393,15 @@ export function install(rt) {
           rt.peekImOrigin?.(freshId, job.resumeOrigin)
         } catch (error) {
           rt.warn('ds-bot: IM origin for %s was not carried: %s', name, error)
+        }
+      }
+    }
+    if (bot !== undefined) {
+      const modelDriftedDuringMove = bot.model !== modelAtFreshSelect || bot.effort !== effortAtFreshSelect
+      if (!freshModelApplied || modelDriftedDuringMove) {
+        rt.noteSessionModelRetry?.(bot.id, freshId, true)
+        if (modelDriftedDuringMove) {
+          await rt.retryModel?.(bot.id, freshId).catch(() => {})
         }
       }
     }
@@ -6749,7 +6829,7 @@ export function install(rt) {
       && tokens !== undefined
       && !localPart(agent.session)
       && lastSessionUsage(agent.session) !== undefined
-      && !isSessionPrefixWarm(agent.session)
+      && !(rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(agent.session)
     ) {
       try {
         const cutoff = protectedPruneCutoff(agent.session)
@@ -7499,7 +7579,7 @@ export function install(rt) {
         && dry.count > 0
         && tokens - dry.saved < lines.check
         && (!canCompact || shouldPruneForCache({
-          warm: isSessionPrefixWarm(agent.session),
+          warm: (rt.prefixTracker?.isSessionPrefixWarm ?? isSessionPrefixWarm)(agent.session),
           tokens,
           target: lines.check,
           usable: lines.usable,
@@ -7860,7 +7940,7 @@ export function install(rt) {
       ? { humanBoundary: new Map(), hiddenBotInputTurns: new Set() }
       : scanTurnBoundaries(events, turn)
     const isBotRelayTrigger = (src) => src?.kind === SOURCE_KIND && src.audience !== 'user' && src.silent !== true && src.handoff !== true
-      && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer'].includes(src.role)
+      && ['reply', 'report', 'task-report', 'ask_back', 'request', 'answer', 'own-time', 'come-back'].includes(src.role)
     const isClassicSession = options.classic === true
       || (Array.isArray(state.agents) && state.agents.some(a => Array.isArray(a?.sessions) && a.sessions.includes(partId)))
     const filterSilent = options.taskView !== true && !isClassicSession
@@ -7941,22 +8021,34 @@ export function install(rt) {
           if (typeof args === 'string') { try { args = JSON.parse(args) } catch { args = undefined } }
           args = rt.redactGroupVault?.(partId, args) ?? args
           const callId = event.data?.callId ?? null
-          const closed = callId === null ? undefined : rt.own(rt.own(state.closedCards, partId), callId)
+          const closed = callId === null ? undefined : closedOutcome(state, partId, { callId, callSeq: event.seq, callTime: event.time })
           if (named === 'ask_user') {
-            if (closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
+            const waiting = rt.own(state.questions, partId)
+            // One kept from before its place was saved can be any call with this id that is not closed.
+            const isWaiting = waiting !== undefined && (waiting.callSessionId ?? partId) === partId && waiting.callId === callId
+              && (Number.isInteger(waiting.callSeq) ? waiting.callSeq === event.seq : rt.own(rt.own(state.closedCardSeqs, partId), `${callId}@${event.seq}`) === undefined)
+            if (!isWaiting && closed !== undefined) items.push({ kind: 'closed', closed, question: { question: String(args?.question ?? ''), ...(args?.detail ? { detail: String(args.detail) } : {}), options: Array.isArray(args?.options) ? args.options : [], multiSelect: args?.multiSelect === true }, callId, time: event.time })
             continue
           }
-          const savedResolved = callId === null ? undefined : rt.own(rt.own(state.resolvedViews, partId), callId)
-          const resolved = savedResolved !== undefined
-            ? { shown: savedResolved }
-            : resolveViewInput(args?.title, args?.view, typeof args?.view_id === 'string' && args?.base_revision !== undefined ? viewSnapshots.get(args.view_id.trim()) : undefined)
+          const refused = args?.base_revision !== undefined && isRefusedView(events, eventIndex)
+          const savedResolved = callId === null ? undefined : savedView(rt.own(state.resolvedViews, partId), {
+            turn: event.data?.turn ?? turn, step: event.data?.step, callTime: event.time, viewId: args?.view_id, baseRevision: args?.base_revision, callId,
+            refused,
+          })
+          // The view as this call left it is what a later update builds on, also when the call
+          // draws nothing itself or its card already shows a later update.
+          const vid = typeof args?.view_id === 'string' ? args.view_id.trim() : ''
+          const own = !refused && (savedResolved === undefined || vid !== '')
+            ? resolveViewInput(args?.title, args?.view, vid !== '' && args?.base_revision !== undefined ? viewSnapshots.get(vid) : undefined)
+            : undefined
+          const left = own !== undefined && own.error === undefined ? own : savedResolved ? { shown: savedResolved } : undefined
+          if (vid !== '' && left !== undefined) {
+            viewSnapshots.set(vid, { ...left.shown, revision: (viewSnapshots.get(vid)?.revision ?? 0) + 1, ...(left.source !== undefined ? { source: left.source } : {}) })
+          }
+          if (refused || savedResolved === null) continue
+          const resolved = savedResolved !== undefined ? { shown: savedResolved } : own
           const shown = resolved.error === undefined ? resolved.shown : { error: resolved.error }
           const view = resolved.error === undefined ? resolved.shown.view : normalizeView(args?.view)
-          if (resolved.error === undefined && typeof args?.view_id === 'string' && args.view_id.trim() !== '') {
-            const vid = args.view_id.trim()
-            const prevSnap = viewSnapshots.get(vid)
-            viewSnapshots.set(vid, { ...resolved.shown, revision: (prevSnap?.revision ?? 0) + 1, ...(resolved.source !== undefined ? { source: resolved.source } : {}) })
-          }
           const pendingView = callId === null ? undefined : rt.own(state.views, partId)
           const pendingHasSeq = typeof pendingView?.callSeq === 'number' && Number.isInteger(pendingView.callSeq)
           // Match by exact tool/call event seq + callId so providers that reuse short
@@ -7967,18 +8059,12 @@ export function install(rt) {
             && pendingView.callId === callId
             && pendingHasSeq
             && event.seq === pendingView.callSeq
-          const seqMap = callId === null ? undefined : rt.own(state.closedCardSeqs, partId)
-          const exactClosed = seqMap !== undefined && typeof event.seq === 'number' && Number.isInteger(event.seq)
-            ? rt.own(seqMap, `${callId}@${event.seq}`)
-            : undefined
-          const hasSeqClosedForCall = seqMap !== undefined && Object.keys(seqMap).some(key => key.startsWith(`${callId}@`))
           const legacyPendingSameCall = pendingView !== undefined
             && (pendingView.callSessionId ?? partId) === partId
             && pendingView.callId === callId
             && !pendingHasSeq
-          const closedView = exactClosed !== undefined
-            ? exactClosed
-            : (hasSeqClosedForCall || legacyPendingSameCall ? undefined : closed)
+          const exactClosed = rt.own(rt.own(state.closedCardSeqs, partId), `${callId}@${event.seq}`)
+          const closedView = legacyPendingSameCall ? exactClosed : closed
           if (isPendingView) {
             if (!isHidden(event.data?.turn ?? turn, eventIndex)) {
               stamp(event, { kind: 'view', id: pendingView.id, title: pendingView.title, view: pendingView.view, callId, pending: true, time: event.time })
@@ -8163,8 +8249,10 @@ export function install(rt) {
           ...(projectedEnvelope !== undefined ? { envelope: projectedEnvelope } : {}),
           time: event.time,
         })
-      } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer'].includes(source.role)) {
-        stamp(event, { kind: 'event', role: source.role, botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
+      } else if (source?.kind === SOURCE_KIND && source.handoff !== true && source.deferred !== true && source.silent !== true && ['request', 'reply', 'report', 'stopped', 'ask_back', 'answer', 'own-time', 'come-back'].includes(source.role)) {
+        // What the Bot did not find worth a word leaves no line either.
+        if ((source.role === 'own-time' || source.role === 'come-back') && hidden.has(event.data?.turn ?? turn)) continue
+        stamp(event, { kind: 'event', role: source.role, ...(typeof source.note === 'string' ? { text: safeText(source.note) } : {}), botId: source.senderSessionId ?? null, name: source.senderName ?? null, roomId: source.roomId ?? null, time: event.time })
       } else if (source?.kind === 'schedule') {
         // An administrative [SCHEDULE CHANGE] sync declares itself "not a delivery of
         // the task": it never earns a transcript row — the fake "Routine started" line
@@ -8316,7 +8404,7 @@ export function install(rt) {
     list_secrets: 'Checking the keys', ask_user_question: 'Waiting for your answer',
     message_bot: 'Asking another Bot', delegate_work: 'Delegating to another Bot',
     ask_back: 'Asking a teammate', answer_work: 'Answering a teammate',
-    cancel_work: 'Cancelling delegated work', note_bot: 'Leaving a note',
+    cancel_work: 'Cancelling delegated work', note_bot: 'Leaving a note', come_back: 'Setting when to come back',
     stop_bot: 'Stopping another Bot',
     create_bot: 'Creating a Bot', update_bot: 'Updating a Bot',
     create_group: 'Creating a group', update_group: 'Updating the group',
@@ -10769,7 +10857,13 @@ export function install(rt) {
     }
   }
 
-  Object.assign(rt, { clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
+  // Whether what the Session's running turn draws is kept from the user: a turn another Bot
+  // started, until the user joins it.
+  const isHiddenNow = (sessionId) => {
+    const live = rt.live?.get(sessionId)
+    return live !== undefined && live.userInput !== true && isHiddenBotInputSource(live.info)
+  }
+  Object.assign(rt, { isHiddenNow, clock, partsOf, partsOfTask, partsOfThread, historyEntry, partLines, noteText, earlierPage, chatPage, agentPage, taskPage, displayItems, applySteps, followFolder, followEngine, heldBack, hasHeldPartDelivery, hasHeldPartSwitchingSource, openTaskPart, forkForegroundPart, forgetSessionParts, recoverNewPart, recoverGroupNewPart, isGroupNewPartActive, waitForGroupNewPart, recoverMissingSession, restoreStepInput: restore, redriveInbox, removeInboxMessageForMove: removeMessageForMove, cancelIdleCompaction, isSwitchingPart: id => switches.has(id), isSamePartStalledSwitch, hasPendingPartSwitch, isCheckingContext: id => checking.has(id) || condensing.has(id), isCompactingPart: id => condensing.has(id), isMovingInboxMessage: id => id !== undefined && movingInboxMessages.has(id), applyBotPreset, noteDefaultPresetPending, sessionTokens: session => tokensOf(session), switchJobs: () => switches.values(), clearAutoSwitchChain, clearPartSwitchBackoff, retryStalledPartSwitches, clearToolHistoryRecovery })
 }
 
 export function partsRoutes(rt) {
