@@ -130,8 +130,9 @@ const SuppressTakeover = () => h('span', { 'data-bt-suppress-takeover': '', hidd
 export function apply(ctx) {
   ctx.effect(() => installTitle(document), 'ds-bot: window title')
   // Install synchronously when `locale` is already active so cold-start `state` pulls
-  // and desktop tray labels use the user's language on the first tick, while the child
-  // `ctx.inject(['locale'], ...)` fiber handles late arrival and reloads.
+  // send the user's locale ID on the first tick while non-English locale packs load
+  // on demand and re-sync desktop tray labels; the child `ctx.inject(['locale'], ...)`
+  // fiber handles late arrival and reloads.
   ctx.effect(() => {
     setLocaleChunkLoader(loadPluginLocaleChunk)
     const initialLocale = ctx.get('locale')

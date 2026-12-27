@@ -1366,7 +1366,7 @@ test('createSessionStatusSource is a no-op after dispose', async () => {
   unsub()
 })
 
-test('cold start applies active locale synchronously before first state pull and desktop computer labels', async (t) => {
+test('cold start applies active locale ID synchronously for first state pull and updates desktop computer labels when locale pack loads', async (t) => {
   const computerCalls = []
   const domEnv = installDomGlobals(t, {
     dsBotApp: {

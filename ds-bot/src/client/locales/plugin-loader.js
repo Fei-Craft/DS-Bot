@@ -28,11 +28,11 @@ export function loadPluginLocaleChunk(chunkKey, attempt = 0, { timeoutMs = DEFAU
   if (typeof document === 'undefined' || !document.head) {
     return Promise.reject(new Error(`Locale bundle "${chunkKey}" requires a browser document`))
   }
+  let settled = false
   const promise = new Promise((resolve, reject) => {
     const script = document.createElement('script')
     script.src = resolveLocaleUrl(chunkKey, attempt)
     script.async = true
-    let settled = false
     let timer = null
     const cleanup = () => {
       if (timer !== null) {
@@ -69,8 +69,12 @@ export function loadPluginLocaleChunk(chunkKey, attempt = 0, { timeoutMs = DEFAU
         fail(new Error(`Timed out loading ${LOCALE_ASSETS_ROUTE}/${localeAssetFile(chunkKey)}`))
       }, timeoutMs)
     }
-    document.head.appendChild(script)
+    try {
+      document.head.appendChild(script)
+    } catch (err) {
+      fail(err)
+    }
   })
-  pendingScripts.set(chunkKey, promise)
+  if (!settled) pendingScripts.set(chunkKey, promise)
   return promise
 }

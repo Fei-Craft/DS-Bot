@@ -106785,11 +106785,11 @@ function loadPluginLocaleChunk(chunkKey, attempt = 0, { timeoutMs = DEFAULT_LOCA
   if (typeof document === "undefined" || !document.head) {
     return Promise.reject(new Error(`Locale bundle "${chunkKey}" requires a browser document`));
   }
+  let settled = false;
   const promise = new Promise((resolve2, reject) => {
     const script = document.createElement("script");
     script.src = resolveLocaleUrl(chunkKey, attempt);
     script.async = true;
-    let settled = false;
     let timer3 = null;
     const cleanup = () => {
       if (timer3 !== null) {
@@ -106826,9 +106826,13 @@ function loadPluginLocaleChunk(chunkKey, attempt = 0, { timeoutMs = DEFAULT_LOCA
         fail2(new Error(`Timed out loading ${LOCALE_ASSETS_ROUTE}/${localeAssetFile(chunkKey)}`));
       }, timeoutMs);
     }
-    document.head.appendChild(script);
+    try {
+      document.head.appendChild(script);
+    } catch (err) {
+      fail2(err);
+    }
   });
-  pendingScripts.set(chunkKey, promise);
+  if (!settled) pendingScripts.set(chunkKey, promise);
   return promise;
 }
 

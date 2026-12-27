@@ -119,3 +119,66 @@ test('plugin-loader times out stalled script loads, cleans up, and allows subseq
     else globalThis[LOCALE_GLOBAL_KEY] = prevLocales
   }
 })
+
+test('plugin-loader does not cache rejected promises when appendChild settles or throws synchronously', async () => {
+  const prevDoc = globalThis.document
+  const prevLocales = globalThis[LOCALE_GLOBAL_KEY]
+  try {
+    delete globalThis[LOCALE_GLOBAL_KEY]
+    const scripts = []
+    let mode = 'sync-error'
+    globalThis.document = {
+      baseURI: 'http://127.0.0.1:4123/',
+      createElement: () => ({
+        src: '',
+        async: false,
+        onload: null,
+        onerror: null,
+        remove() {},
+      }),
+      head: {
+        appendChild(node) {
+          scripts.push(node)
+          if (mode === 'sync-error') {
+            node.onerror?.()
+          } else if (mode === 'sync-load-missing') {
+            node.onload?.()
+          } else if (mode === 'sync-throw') {
+            throw new Error('appendChild failed synchronously')
+          } else if (mode === 'sync-load-ok') {
+            globalThis[LOCALE_GLOBAL_KEY] = { de: { DE: { Settings: 'Einstellungen' } } }
+            node.onload?.()
+          }
+        },
+      },
+    }
+
+    await assert.rejects(
+      () => loadPluginLocaleChunk('de', 0, { timeoutMs: 200 }),
+      /Failed to load api\/bot\/locales\/de\.js/,
+    )
+
+    mode = 'sync-load-missing'
+    await assert.rejects(
+      () => loadPluginLocaleChunk('de', 1, { timeoutMs: 200 }),
+      /did not register its exports/,
+    )
+
+    mode = 'sync-throw'
+    await assert.rejects(
+      () => loadPluginLocaleChunk('de', 2, { timeoutMs: 200 }),
+      /appendChild failed synchronously/,
+    )
+
+    mode = 'sync-load-ok'
+    const mod = await loadPluginLocaleChunk('de', 3, { timeoutMs: 200 })
+    assert.deepEqual(mod, { DE: { Settings: 'Einstellungen' } })
+    assert.equal(scripts.length, 4)
+    assert.equal(scripts[3].src, 'http://127.0.0.1:4123/api/bot/locales/de.js?retry=3')
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevLocales === undefined) delete globalThis[LOCALE_GLOBAL_KEY]
+    else globalThis[LOCALE_GLOBAL_KEY] = prevLocales
+  }
+})
