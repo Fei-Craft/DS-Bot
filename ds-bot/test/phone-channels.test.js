@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -1064,4 +1064,343 @@ test('hardening: phone-channel-update reconciles once with both config+secret an
   assert.equal(stopCount, stopsBeforeLockedRemove + 1, 'channel must stop cleanly once on removal')
   assert.equal(rt.phoneView().channels.find(c => c.id === 'atomic'), undefined)
   assert.equal(vault.has(channelSecretKey('atomic', 'token')), false)
+})
+
+test('audit P1-1: phoneView polling never starves retryable channels and backoff progresses exponentially', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-retry-backoff-'))
+  const ctx = fakeContext()
+  const rt = { home, ctx, state: { revision: 1 }, load: async () => {}, readOnly: () => undefined, feedTap: () => () => {}, notifyLive: () => {} }
+  installPhone(rt, { channelRetryBaseMs: 60, channelRetryMaxMs: 240 })
+  rt.phoneServe(async () => ({ ok: true, value: {} }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const startTimes = []
+  let failTimes = 3
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:flaky-retry',
+    name: 'Flaky Retry',
+    defaultScope: 'wan',
+    fields: [],
+    validateConfig: c => c,
+    create: () => {
+      let state = 'off'
+      let retryable = false
+      const listeners = new Set()
+      return {
+        async start() {
+          startTimes.push(Date.now())
+          if (failTimes > 0) {
+            failTimes -= 1
+            state = 'offline'
+            retryable = true
+          } else {
+            state = 'online'
+            retryable = false
+          }
+          listeners.forEach(fn => fn())
+        },
+        async stop() { state = 'off'; retryable = false },
+        status: () => ({ state, ...(retryable ? { retryable: true, error: 'temporary outage' } : {}) }),
+        endpoints: () => (state === 'online' ? [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'wss://flaky.example/v1/link' } }] : []),
+        onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      }
+    },
+  })
+
+  await rt.phoneEndpoint('phone-channel-update', { id: 'official-relay', enabled: false })
+  await rt.phoneEndpoint('phone-channel-add', { id: 'flaky', type: 'plugin:flaky-retry', enabled: true })
+  await rt.phoneEndpoint('phone-set', { on: true })
+
+  // Aggressively poll phoneView() every 15ms (faster than base retry 60ms) — must NEVER starve retries!
+  const poller = setInterval(() => { rt.phoneView() }, 15)
+  t.after(() => clearInterval(poller))
+
+  await until(async () => rt.phoneView(), v => v.channels.find(c => c.id === 'flaky')?.status === 'online', 5_000)
+  clearInterval(poller)
+
+  // Expect 4 starts: initial + 3 retries (delays ~60ms, ~120ms, ~240ms).
+  assert.equal(startTimes.length, 4)
+  const gap1 = startTimes[1] - startTimes[0]
+  const gap2 = startTimes[2] - startTimes[1]
+  const gap3 = startTimes[3] - startTimes[2]
+  assert.ok(gap1 >= 40, `first retry gap (${gap1}ms) should be near base 60ms`)
+  assert.ok(gap2 >= gap1 + 30, `second retry gap (${gap2}ms) must back off exponentially beyond first (${gap1}ms)`)
+  assert.ok(gap3 >= gap2 + 50, `third retry gap (${gap3}ms) must back off exponentially beyond second (${gap2}ms)`)
+})
+
+test('audit P1-2: failed instance.start() drains onDispose and serializes stop() before retry launches', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-failed-start-dispose-'))
+  const ctx = fakeContext()
+  const rt = { home, ctx, state: { revision: 1 }, load: async () => {}, readOnly: () => undefined, feedTap: () => () => {}, notifyLive: () => {} }
+  // Tiny retry delay (15ms) vs slower stop/dispose (80ms) proves retry serializes behind stopTail/activeStop!
+  installPhone(rt, { channelRetryBaseMs: 15, channelRetryMaxMs: 60 })
+  rt.phoneServe(async () => ({ ok: true, value: {} }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const events = []
+  let attempts = 0
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:fail-dispose',
+    name: 'Fail Dispose',
+    defaultScope: 'wan',
+    fields: [],
+    validateConfig: c => c,
+    create(chCtx) {
+      const id = ++attempts
+      let state = 'off'
+      const listeners = new Set()
+      chCtx.onDispose(async () => {
+        events.push(`dispose-start-${id}`)
+        await new Promise(resolve => setTimeout(resolve, 40))
+        events.push(`dispose-end-${id}`)
+      })
+      return {
+        async start() {
+          events.push(`start-${id}`)
+          if (id === 1) throw new Error('boom on first attempt')
+          state = 'online'
+          listeners.forEach(fn => fn())
+        },
+        async stop() {
+          events.push(`stop-start-${id}`)
+          if (id === 1) await new Promise(resolve => setTimeout(resolve, 40))
+          state = 'off'
+          events.push(`stop-end-${id}`)
+        },
+        status: () => ({ state }),
+        endpoints: () => (state === 'online' ? [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'wss://ok.example/v1/link' } }] : []),
+        onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      }
+    },
+  })
+
+  await rt.phoneEndpoint('phone-channel-update', { id: 'official-relay', enabled: false })
+  await rt.phoneEndpoint('phone-channel-add', { id: 'fd', type: 'plugin:fail-dispose', enabled: true })
+  await rt.phoneEndpoint('phone-set', { on: true })
+
+  await until(async () => rt.phoneView(), v => v.channels.find(c => c.id === 'fd')?.status === 'online', 5_000)
+  // Attempt 1's stop() and onDispose() MUST both finish strictly before attempt 2 starts!
+  assert.deepEqual(events.slice(0, 6), [
+    'start-1',
+    'stop-start-1',
+    'stop-end-1',
+    'dispose-start-1',
+    'dispose-end-1',
+    'start-2',
+  ])
+})
+
+test('audit P1-3: phone-channel-remove and phone-channel-update preserve Vault secrets on phone.json write failure and guard concurrent removal', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-write-rollback-'))
+  const ctx = fakeContext()
+  const vault = new Map()
+  const secretListeners = new Set()
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => {},
+    loadSecrets: async () => {},
+    secretStoreStatus: () => ({ mode: 'plain', locked: false, source: 'user' }),
+    secretValue: name => vault.get(name),
+    secretEndpoint: async (ep, body) => {
+      if (ep === 'secret-set') {
+        vault.set(body.name, body.value)
+        for (const fn of secretListeners) fn()
+        return { name: body.name }
+      }
+      if (ep === 'secret-delete') {
+        if (!vault.has(body.name)) throw new Error('No such key')
+        vault.delete(body.name)
+        for (const fn of secretListeners) fn()
+        return true
+      }
+      return null
+    },
+    onSecretsChanged: fn => { secretListeners.add(fn); return () => secretListeners.delete(fn) },
+  }
+  installPhone(rt)
+  rt.phoneServe(async () => ({ ok: true, value: {} }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  let releaseSlowStop
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:rollback-sec',
+    name: 'Rollback Secret',
+    defaultScope: 'wan',
+    fields: [
+      { key: 'hostname', label: 'Host', type: 'text', required: true },
+      { key: 'token', label: 'Token', type: 'secret', secret: true, required: true },
+    ],
+    validateConfig: raw => ({ hostname: String(raw.hostname ?? '').trim() }),
+    create: (_chCtx, config) => {
+      let state = 'off'
+      const listeners = new Set()
+      return {
+        async start() { state = 'online'; listeners.forEach(fn => fn()) },
+        async stop() {
+          if (typeof releaseSlowStop === 'function') {
+            const p = new Promise(resolve => { releaseSlowStop = resolve })
+            await p
+          }
+          state = 'off'
+        },
+        status: () => ({ state }),
+        endpoints: () => (state === 'online' ? [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: `wss://${config.hostname}/v1/link` } }] : []),
+        onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      }
+    },
+  })
+
+  const origVal = ['fixture', 'rollback', 'v1'].join('-')
+  const nextVal = ['fixture', 'rollback', 'v2'].join('-')
+  await rt.phoneEndpoint('phone-channel-update', { id: 'official-relay', enabled: false })
+  await rt.phoneEndpoint('phone-channel-add', {
+    id: 'rb',
+    type: 'plugin:rollback-sec',
+    enabled: true,
+    config: { hostname: 'v1.example.com' },
+    secrets: { token: origVal },
+  })
+  await rt.phoneEndpoint('phone-set', { on: true })
+  await until(async () => rt.phoneView(), v => v.channels.find(c => c.id === 'rb')?.status === 'online')
+
+  // Sabotage phone.json by replacing it with a non-empty directory so replaceFileSync fails on every OS.
+  const phoneJsonPath = join(home, 'phone.json')
+  const savedPhoneJson = readFileSync(phoneJsonPath, 'utf8')
+  rmSync(phoneJsonPath, { force: true })
+  mkdirSync(phoneJsonPath)
+  writeFileSync(join(phoneJsonPath, 'blocker'), 'x')
+
+  // 1. phone-channel-remove fails write() -> Vault secret MUST remain intact and channel stays in memory!
+  await assert.rejects(() => rt.phoneEndpoint('phone-channel-remove', { id: 'rb' }))
+  assert.equal(vault.get(channelSecretKey('rb', 'token')), origVal, 'failed remove write() must never destroy Vault secret')
+  assert.equal(rt.phoneView().channels.find(c => c.id === 'rb')?.config.hostname, 'v1.example.com')
+
+  // 2. phone-channel-update fails write() -> BOTH config AND Vault secret roll back to v1!
+  await assert.rejects(() => rt.phoneEndpoint('phone-channel-update', {
+    id: 'rb',
+    config: { hostname: 'v2.example.com' },
+    secrets: { token: nextVal },
+  }))
+  assert.equal(vault.get(channelSecretKey('rb', 'token')), origVal, 'failed update write() must roll back Vault secret')
+  assert.equal(rt.phoneView().channels.find(c => c.id === 'rb')?.config.hostname, 'v1.example.com')
+
+  // Restore phone.json and test concurrent phone-channel-update rejected while phone-channel-remove is stopping.
+  rmSync(phoneJsonPath, { recursive: true, force: true })
+  writeFileSync(phoneJsonPath, savedPhoneJson)
+  await until(async () => rt.phoneView(), v => v.channels.find(c => c.id === 'rb')?.status === 'online')
+  releaseSlowStop = () => {}
+  const pendingRemove = rt.phoneEndpoint('phone-channel-remove', { id: 'rb' })
+  await new Promise(resolve => setTimeout(resolve, 25))
+  await assert.rejects(
+    () => rt.phoneEndpoint('phone-channel-update', { id: 'rb', label: 'Should Fail' }),
+    /removal is already in progress/,
+  )
+  releaseSlowStop()
+  await pendingRemove
+  assert.equal(vault.has(channelSecretKey('rb', 'token')), false)
+})
+
+test('audit P2-4 & P2-5: cold-boot secret load avoids double-start, ssh.commands never leaks 0 or sibling port, and disabling useServe/managed restores localPort 8789', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-p2-coldboot-ports-'))
+  const ctx = fakeContext()
+  let secretsLoaded = false
+  const vault = new Map()
+  const coldVal = ['fixture', 'cold', 'boot'].join('-')
+  vault.set(channelSecretKey('cold', 'token'), coldVal)
+
+  // Pre-seed phone.json v2 with a cold-boot secret-backed channel, Tailscale Serve (localPort: 0), and managed SSH (localPort: 0).
+  writeFileSync(join(home, 'phone.json'), JSON.stringify({
+    version: 2,
+    on: true,
+    channelSyncVersion: 1,
+    channels: [
+      { id: 'cold', type: 'plugin:cold-secret', label: 'Cold', enabled: true, priority: 10, config: { hostname: 'cold.example.com' }, secretFields: ['token'] },
+      { id: 'tailscale', type: 'builtin:tailscale', label: 'Tailscale', enabled: false, priority: 20, config: { useServe: true, servePort: 8443, localPort: 0, publicUrl: '' } },
+      { id: 'ssh', type: 'builtin:ssh', label: 'SSH', enabled: false, priority: 30, config: { managed: true, target: 'alice@vps.example', sshPort: 22, identityFile: '', remoteBind: '127.0.0.1', remotePort: 8787, localPort: 0, publicUrl: '' } },
+    ],
+    devices: [],
+  }))
+
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => {},
+    loadSecrets: async () => {
+      await new Promise(resolve => setTimeout(resolve, 30))
+      secretsLoaded = true
+    },
+    secretStoreStatus: () => ({ mode: 'plain', locked: false, source: 'user' }),
+    secretValue: name => (secretsLoaded ? vault.get(name) : undefined),
+    secretEndpoint: async () => null,
+  }
+  installPhone(rt)
+  rt.phoneServe(async () => ({ ok: true, value: {} }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  let coldStarts = 0
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:cold-secret',
+    name: 'Cold Secret',
+    defaultScope: 'wan',
+    fields: [
+      { key: 'hostname', label: 'Host', type: 'text', required: true },
+      { key: 'token', label: 'Token', type: 'secret', secret: true, required: true },
+    ],
+    validateConfig: raw => ({ hostname: String(raw.hostname ?? '').trim() }),
+    create: (chCtx, config) => {
+      let state = 'off'
+      const listeners = new Set()
+      return {
+        async start() {
+          coldStarts += 1
+          const res = await chCtx.getSecret('token')
+          state = res.status === 'ok' ? 'online' : 'offline'
+          listeners.forEach(fn => fn())
+        },
+        async stop() { state = 'off' },
+        status: () => ({ state, ...(state === 'online' ? { listening: { host: '127.0.0.1', port: 49999 } } : {}) }),
+        endpoints: () => (state === 'online' ? [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: `wss://${config.hostname}/v1/link` } }] : []),
+        onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      }
+    },
+  })
+
+  // Wait for cold-boot channel to come online, then invoke phoneView() repeatedly -> must NOT double-start!
+  await until(async () => rt.phoneView(), v => v.channels.find(c => c.id === 'cold')?.status === 'online')
+  rt.phoneView()
+  rt.phoneView()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(coldStarts, 1, 'cold-boot secret channel must start exactly once without digest-mismatch restart')
+
+  // P2-5a: ssh.commands never renders port 0 or borrows sibling channel's listening port (49999) when managed SSH is offline.
+  const view1 = rt.phoneView()
+  assert.equal(view1.ssh.commands.localForward.includes('127.0.0.1:0'), false)
+  assert.equal(view1.ssh.commands.localForward.includes('49999'), false)
+  assert.equal(view1.ssh.commands.reverseForward.includes('127.0.0.1:0'), false)
+  assert.equal(view1.ssh.commands.reverseForward.includes('49999'), false)
+  assert.ok(view1.ssh.commands.localForward.includes('8789:127.0.0.1:8789'))
+  assert.ok(view1.ssh.commands.reverseForward.includes('127.0.0.1:8789'))
+
+  // P2-5b: Disabling useServe / managed via phone-set restores localPort from 0 -> 8789.
+  const afterTsToggle = await rt.phoneEndpoint('phone-set', { tailscale: { useServe: false } })
+  assert.equal(afterTsToggle.tailscale.localPort, 8789)
+  const afterSshToggle = await rt.phoneEndpoint('phone-set', { ssh: { managed: false } })
+  assert.equal(afterSshToggle.ssh.localPort, 8789)
+
+  // Also works via phone-channel-update when toggling back true (localPort: 0) -> false.
+  await rt.phoneEndpoint('phone-channel-update', { id: 'tailscale', config: { useServe: true, localPort: 0 } })
+  const afterTsUpdate = await rt.phoneEndpoint('phone-channel-update', { id: 'tailscale', config: { useServe: false } })
+  assert.equal(afterTsUpdate.channels.find(c => c.id === 'tailscale').config.localPort, 8789)
+  await rt.phoneEndpoint('phone-channel-update', { id: 'ssh', config: { managed: true, localPort: 0 } })
+  const afterSshUpdate = await rt.phoneEndpoint('phone-channel-update', { id: 'ssh', config: { managed: false } })
+  assert.equal(afterSshUpdate.channels.find(c => c.id === 'ssh').config.localPort, 8789)
 })

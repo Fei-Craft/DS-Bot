@@ -47,6 +47,7 @@ import {
 } from './phone-transports.js'
 import {
   HostChannelRegistry,
+  channelSecretKey,
   createCustomRelayProvider,
   createDirectLanProvider,
   createOfficialRelayProvider,
@@ -842,6 +843,8 @@ export function install(rt, {
   relayRetryMs,
   relayDiagCooldownMs = RELAY_DIAG_COOLDOWN_MS,
   relayDiagStableOnlineMs = 30_000,
+  channelRetryBaseMs = 5_000,
+  channelRetryMaxMs = 30_000,
   networkInterfacesFn,
   directLanRefreshMs,
   directListenerFactory,
@@ -2283,7 +2286,8 @@ export function install(rt, {
         stopTail: Promise.resolve(),
         activeStop: null,
         retryTimer: null,
-        retryDelayMs: 5_000,
+        retryDelayMs: channelRetryBaseMs,
+        retrying: false,
         status: 'off',
         error: undefined,
         errorCode: undefined,
@@ -2307,12 +2311,14 @@ export function install(rt, {
   }
 
   const scheduleChannelRetry = (runtime, myGen) => {
-    clearChannelRetry(runtime)
+    // Do not cancel an already-armed retry timer (e.g., from periodic phoneView()/state polls).
+    if (runtime.retryTimer !== null) return
     const wait = runtime.retryDelayMs
-    runtime.retryDelayMs = Math.min(runtime.retryDelayMs * 2, 30_000)
+    runtime.retryDelayMs = Math.min(runtime.retryDelayMs * 2, channelRetryMaxMs)
     runtime.retryTimer = setTimeout(() => {
       runtime.retryTimer = null
       if (disposed || runtime.generation !== myGen || !data?.on) return
+      runtime.retrying = true
       runtime.configKey = null
       reconcile()
     }, wait)
@@ -2343,9 +2349,9 @@ export function install(rt, {
       runtime.rawEndpoints = []
     }
     if (rawState === 'online') {
-      runtime.retryDelayMs = 5_000
+      runtime.retryDelayMs = channelRetryBaseMs
       clearChannelRetry(runtime)
-    } else if ((rawState === 'offline' || rawState === 'error') && nextStatus.retryable === true) {
+    } else if ((rawState === 'offline' || rawState === 'error') && nextStatus.retryable === true && runtime.retryTimer === null) {
       scheduleChannelRetry(runtime, myGen)
     }
   }
@@ -2354,8 +2360,9 @@ export function install(rt, {
     const runtime = channelRuntimes.get(id)
     if (runtime === undefined) return Promise.resolve()
     runtime.generation += 1
+    runtime.retrying = false
     clearChannelRetry(runtime)
-    if (resetRetry) runtime.retryDelayMs = 5_000
+    if (resetRetry) runtime.retryDelayMs = channelRetryBaseMs
     const prevAbort = runtime.abortController
     const prevInstance = runtime.instance
     const prevUnsub = runtime.unsubChange
@@ -2471,6 +2478,19 @@ export function install(rt, {
       try {
         instance = provider.create(createContext(), validatedConfig)
       } catch (error) {
+        const leakedDisposers = runtime.disposers.splice(0)
+        if (leakedDisposers.length > 0) {
+          const cleanup = runtime.stopTail.then(async () => {
+            for (const fn of leakedDisposers.reverse()) {
+              try { await fn() } catch {}
+            }
+          }).then(() => undefined, () => undefined)
+          runtime.stopTail = cleanup
+          runtime.activeStop = cleanup
+          void cleanup.finally(() => {
+            if (runtime.activeStop === cleanup) runtime.activeStop = null
+          })
+        }
         runtime.status = 'error'
         runtime.error = redactSecretText(error?.message ?? String(error))
         runtime.rawEndpoints = []
@@ -2498,7 +2518,7 @@ export function install(rt, {
       syncRuntimeFromInstance(runtime, instance, myGen)
       reconcileFeed()
 
-      const tracked = startResult
+      void startResult
         .then(() => {
           if (disposed || runtime.generation !== myGen || runtime.instance !== instance) return
           syncRuntimeFromInstance(runtime, instance, myGen)
@@ -2509,10 +2529,10 @@ export function install(rt, {
         .catch((error) => {
           if (disposed || runtime.generation !== myGen || runtime.instance !== instance) return
           const prevUnsub = runtime.unsubChange
+          const prevDisposers = runtime.disposers.splice(0)
           runtime.unsubChange = null
           runtime.instance = null
           try { prevUnsub?.() } catch {}
-          void Promise.resolve().then(() => instance.stop?.()).catch(() => {})
           runtime.status = 'error'
           runtime.error = redactSecretText(error?.message ?? String(error))
           runtime.errorCode = undefined
@@ -2520,11 +2540,24 @@ export function install(rt, {
           runtime.diagnostic = undefined
           runtime.listening = undefined
           runtime.rawEndpoints = []
+          // Serialize failed-start teardown (stop + onDispose) onto stopTail/activeStop so
+          // subsequent retries or config updates never overlap cleanup or leak disposers.
+          const cleanup = runtime.stopTail.then(async () => {
+            try { await instance.stop?.() } catch {}
+            for (const fn of prevDisposers.reverse()) {
+              try { await fn() } catch {}
+            }
+            hub?.dropChannelTunnels(entry.id, 'CHANNEL_STOPPED')
+          }).then(() => undefined, () => undefined)
+          runtime.stopTail = cleanup
+          runtime.activeStop = cleanup
+          void cleanup.finally(() => {
+            if (runtime.activeStop === cleanup) runtime.activeStop = null
+          })
           scheduleChannelRetry(runtime, myGen)
           rt.notifyLive?.('phone')
           broadcastLinkChannelsIfChanged()
         })
-      runtime.stopTail = runtime.stopTail.then(() => tracked).then(() => undefined, () => undefined)
     }
 
     if (hasSecrets) {
@@ -2534,6 +2567,9 @@ export function install(rt, {
         if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
         await rt.loadSecrets?.()
         if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
+        // Refresh configKey with the loaded secret digest so the next reconcile()/phoneView()
+        // does not observe a pre-load -> post-load mismatch and restart a healthy channel.
+        runtime.configKey = channelConfigKey(entry, provider)
         if (rt.secretStoreStatus?.()?.locked === true) {
           runtime.status = 'vault-locked'
           runtime.error = 'Unlock Secrets vault to start this channel'
@@ -2630,8 +2666,10 @@ export function install(rt, {
       if (runtime !== undefined && runtime.configKey === nextKey && runtime.status !== 'unavailable') {
         continue
       }
+      const isScheduledRetry = runtime?.retrying === true
+      if (runtime !== undefined) runtime.retrying = false
       if (runtime !== undefined && (runtime.instance !== null || runtime.configKey !== null)) {
-        void stopChannelRuntime(entry.id)
+        void stopChannelRuntime(entry.id, { resetRetry: !isScheduledRetry })
       }
       startChannelRuntime(entry, provider, nextKey)
     }
@@ -2762,7 +2800,7 @@ export function install(rt, {
       : enabled.map(entry => channelRuntimes.get(entry.id)).find(r => r?.errorCode !== undefined)
 
     const sshRuntime = findChannelByType('builtin:ssh') ? channelRuntimes.get(findChannelByType('builtin:ssh').id) : undefined
-    const effectivePort = sshRuntime?.listening?.port ?? activeListeningRuntime?.listening?.port ?? ssh.localPort
+    const effectivePort = sshRuntime?.listening?.port || (ssh.localPort > 0 ? ssh.localPort : DEFAULT_DIRECT_PORT)
 
     const webSupported = enabled.some(entry => channelRegistry.getProvider(entry.type)?.supportsWebRemote === true)
 
@@ -2944,6 +2982,16 @@ export function install(rt, {
     }
   }
 
+  const restoreChannelSecrets = async (channelId, label, prevSecretValues) => {
+    for (const [fieldKey, prevVal] of prevSecretValues.entries()) {
+      if (typeof prevVal === 'string' && prevVal.length > 0) {
+        await writeChannelSecret(secretStore, channelId, fieldKey, prevVal, { label })
+      } else {
+        await deleteChannelSecrets(secretStore, channelId, [fieldKey])
+      }
+    }
+  }
+
   rt.phoneEndpoint = async (endpoint, body = {}) => {
     read()
     switch (endpoint) {
@@ -2981,6 +3029,9 @@ export function install(rt, {
           }
           let servePort = prev.servePort
           let localPort = prev.localPort
+          if (patch.localPort === undefined && prev.useServe === true && nextUseServe === false && localPort === 0) {
+            localPort = DEFAULT_DIRECT_PORT
+          }
           try {
             if (patch.servePort !== undefined) servePort = normalizePort(patch.servePort, DEFAULT_TAILSCALE_SERVE_PORT, { min: 1, max: 65535 })
             if (patch.localPort !== undefined) localPort = normalizePort(patch.localPort, nextUseServe ? 0 : DEFAULT_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
@@ -3003,6 +3054,9 @@ export function install(rt, {
           let sshPort = prev.sshPort
           let remotePort = prev.remotePort
           let localPort = prev.localPort
+          if (patch.localPort === undefined && prev.managed === true && nextManaged === false && localPort === 0) {
+            localPort = DEFAULT_DIRECT_PORT
+          }
           try {
             if (patch.target !== undefined) target = validateSshTarget(patch.target)
             if (patch.identityFile !== undefined) identityFile = validateIdentityFile(patch.identityFile)
@@ -3119,6 +3173,7 @@ export function install(rt, {
       }
       case 'phone-channel-update': {
         const id = typeof body.id === 'string' ? body.id.trim() : ''
+        if (removingChannelIds.has(id)) throw invalid('Channel removal is already in progress')
         const entry = findChannelById(id)
         if (entry === undefined) throw invalid('Unknown channel')
         const provider = channelRegistry.getProvider(entry.type)
@@ -3135,44 +3190,83 @@ export function install(rt, {
         let validatedPayload = null
         if (body.config !== undefined || body.secrets !== undefined) {
           if (provider === undefined) throw invalid('Channel provider is unavailable')
+          let configPatch = body.config
+          if (isPlainObject(configPatch) && configPatch.localPort === undefined && entry.config?.localPort === 0) {
+            if (entry.type === 'builtin:tailscale' && entry.config?.useServe !== false && configPatch.useServe === false) {
+              configPatch = { ...configPatch, localPort: DEFAULT_DIRECT_PORT }
+            } else if (entry.type === 'builtin:ssh' && entry.config?.managed === true && configPatch.managed === false) {
+              configPatch = { ...configPatch, localPort: DEFAULT_DIRECT_PORT }
+            }
+          }
           validatedPayload = extractAndValidateChannelPayload(
             provider,
-            body.config,
+            configPatch,
             body.secrets,
             entry.config,
           )
         }
-        if (validatedPayload !== null && validatedPayload.secretUpdates.size > 0) {
-          suppressSecretReconcile += 1
-          try {
-            await applyChannelSecretUpdates(entry.id, nextLabel, validatedPayload.secretUpdates)
-          } finally {
-            suppressSecretReconcile -= 1
+        const hasSecretUpdates = validatedPayload !== null && validatedPayload.secretUpdates.size > 0
+        const prevSecretValues = new Map()
+        const prevSecretLabel = entry.label
+        if (hasSecretUpdates) {
+          await rt.loadSecrets?.()
+          if (rt.secretStoreStatus?.()?.locked === true) {
+            throw invalid('Unlock Secrets vault before updating channel secrets')
+          }
+          if (removingChannelIds.has(id) || findChannelById(id) === undefined) {
+            throw invalid('Channel was removed during update')
+          }
+          for (const fieldKey of validatedPayload.secretUpdates.keys()) {
+            const vaultKey = channelSecretKey(id, fieldKey)
+            prevSecretValues.set(fieldKey, secretStore.secretValue(vaultKey))
           }
         }
-        const prevChannels = data.channels.map(item => ({
-          ...item,
-          config: { ...item.config },
-          ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
-        }))
-        const prevSyncVersion = data.channelSyncVersion
-        entry.label = nextLabel
-        entry.enabled = nextEnabled
-        entry.priority = nextPriority
-        if (validatedPayload !== null) {
-          entry.config = validatedPayload.cleanConfig
-          const mergedSecretFields = [...new Set([...(entry.secretFields ?? []), ...validatedPayload.secretFields])]
-          if (mergedSecretFields.length > 0) entry.secretFields = mergedSecretFields
-        }
-        data.channels.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-        data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+        suppressSecretReconcile += 1
         try {
-          identity()
-          write()
-        } catch (error) {
-          data.channels = prevChannels
-          data.channelSyncVersion = prevSyncVersion
-          throw error
+          if (hasSecretUpdates) {
+            try {
+              await applyChannelSecretUpdates(id, nextLabel, validatedPayload.secretUpdates)
+            } catch (error) {
+              await restoreChannelSecrets(id, prevSecretLabel, prevSecretValues).catch(() => {})
+              throw error
+            }
+          }
+          const liveEntry = removingChannelIds.has(id) ? undefined : findChannelById(id)
+          if (liveEntry === undefined) {
+            if (hasSecretUpdates && !removingChannelIds.has(id) && findChannelById(id) === undefined) {
+              await deleteChannelSecrets(secretStore, id, [...validatedPayload.secretUpdates.keys()]).catch(() => {})
+            }
+            throw invalid('Channel was removed during update')
+          }
+          const prevChannels = data.channels.map(item => ({
+            ...item,
+            config: { ...item.config },
+            ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
+          }))
+          const prevSyncVersion = data.channelSyncVersion
+          liveEntry.label = nextLabel
+          liveEntry.enabled = nextEnabled
+          liveEntry.priority = nextPriority
+          if (validatedPayload !== null) {
+            liveEntry.config = validatedPayload.cleanConfig
+            const mergedSecretFields = [...new Set([...(liveEntry.secretFields ?? []), ...validatedPayload.secretFields])]
+            if (mergedSecretFields.length > 0) liveEntry.secretFields = mergedSecretFields
+          }
+          data.channels.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+          data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+          try {
+            identity()
+            write()
+          } catch (error) {
+            data.channels = prevChannels
+            data.channelSyncVersion = prevSyncVersion
+            if (hasSecretUpdates) {
+              await restoreChannelSecrets(id, prevSecretLabel, prevSecretValues).catch(() => {})
+            }
+            throw error
+          }
+        } finally {
+          suppressSecretReconcile -= 1
         }
         if (beforeUrl !== serverUrl()) {
           pairing = null
@@ -3198,33 +3292,47 @@ export function install(rt, {
         }
         removingChannelIds.add(id)
         suppressSecretReconcile += 1
+        let rollbackNeedsReconcile = false
         try {
           await stopChannelRuntime(id)
-          channelRuntimes.delete(id)
-          if (exactSecretFields.length > 0) {
-            await deleteChannelSecrets(secretStore, id, exactSecretFields)
-          }
+          const idx = data.channels.findIndex(item => item.id === id)
+          if (idx < 0) throw invalid('Unknown channel')
           const prevChannels = data.channels.map(item => ({
             ...item,
             config: { ...item.config },
             ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
           }))
           const prevSyncVersion = data.channelSyncVersion
-          const idx = data.channels.findIndex(item => item.id === id)
-          if (idx >= 0) data.channels.splice(idx, 1)
+          data.channels.splice(idx, 1)
           data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+          // Persist phone.json BEFORE deleting Vault secrets so a disk write failure (ENOSPC/EACCES)
+          // never destroys stored secrets for a channel that remains configured on disk.
           try {
             write()
           } catch (error) {
             data.channels = prevChannels
             data.channelSyncVersion = prevSyncVersion
+            rollbackNeedsReconcile = true
             throw error
+          }
+          channelRuntimes.delete(id)
+          if (exactSecretFields.length > 0) {
+            try {
+              await deleteChannelSecrets(secretStore, id, exactSecretFields)
+            } catch (error) {
+              data.channels = prevChannels
+              data.channelSyncVersion = prevSyncVersion
+              try { write() } catch {}
+              rollbackNeedsReconcile = true
+              throw error
+            }
           }
           pairing = null
           registry?.closePairing()
         } finally {
           suppressSecretReconcile -= 1
           removingChannelIds.delete(id)
+          if (rollbackNeedsReconcile) reconcile()
         }
         break
       }
