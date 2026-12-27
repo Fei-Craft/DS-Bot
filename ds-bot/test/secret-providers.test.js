@@ -1026,6 +1026,123 @@ test('shell execution resolves only referenced external secrets, and plain ls ne
   assert.equal(rt.secretValue('OP_OTHER'), undefined, 'unreferenced external secrets stay unresolved')
 })
 
+test('group vault_shell resolves uncached external secrets referenced via opaque group refs on demand', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-ext-group-ref-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const wanted = fresh()
+  const fakeOp = createFakeOpBinary(home, { values: { 'op://Prod/API/token': wanted } })
+
+  writeFileSync(join(home, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['m1'],
+    revision: 1,
+    bots: {
+      m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Lead', lab: 'deepseek', instructions: '', createdAt: 1 },
+      b2: { id: 'b2', sessionId: 'b2', name: 'Writer', role: 'Writer', lab: 'deepseek', instructions: '', createdAt: 2 },
+    },
+    rooms: {
+      r1: { id: 'r1', name: 'Team', named: true, members: ['m1', 'b2'], admin: 'm1', mode: 'everyone', notice: '', sessions: { b2: 'g-b2' }, log: [] },
+    },
+    exchanges: [],
+    exchangeTurns: {},
+    questions: {},
+    prefs: {},
+  }))
+  writeFileSync(join(home, 'secrets.json'), JSON.stringify({
+    version: 1,
+    secrets: [
+      { name: 'OP_TOKEN', kind: 'external', providerId: 'onepassword', reference: 'op://Prod/API/token', purpose: 'prod', scope: 'all', requestedBy: null, createdAt: 1, updatedAt: 1 },
+    ],
+  }))
+
+  const contributors = []
+  const shellEnv = {
+    register(contributor) {
+      const entry = { ...contributor, live: true }
+      contributors.push(entry)
+      return () => { entry.live = false }
+    },
+    collect(execution) {
+      const resolved = contributors.filter(entry => entry.live).at(-1)?.resolve(execution) ?? {}
+      return Object.freeze({ DSH_SHELL: '1', ...resolved })
+    },
+  }
+  const nativeTool = process.platform === 'win32' ? 'pwsh' : 'bash'
+  const captured = []
+  const ctx = fakeContext({ services: { shellEnv } })
+  const listeners = {}
+  const on = ctx.on
+  ctx.on = (name, listener, options) => {
+    ;(listeners[name] ??= []).push(listener)
+    return on(name, listener, options)
+  }
+  ctx.tools = { ...ctx.tools, get: toolName => (toolName === nativeTool ? { name: nativeTool } : undefined) }
+  ctx.workingDirectory = { ensure: async () => home }
+  ctx.shell = {
+    resolve: req => req,
+    execute: async spec => {
+      captured.push(spec)
+      const val = Object.entries(spec.dshEnv ?? {}).find(([k]) => k.startsWith('DSH_SECRET_0REF_'))?.[1] ?? 'MISSING'
+      return { result: async () => ({ stdout: { text: `got=${val}` }, stderr: { text: '' }, timedOut: false, exitCode: 0 }) }
+    },
+  }
+  ctx.sessionController = { resolveAgent: async () => ({ agent: { session: {}, followup: () => {} } }) }
+  ctx.sessions = { flush: async () => {} }
+  ctx.workspaceRegistry = { archiveSession: async () => {} }
+  ctx.llm.stream = () => (async function* () {})()
+  const rt = createRuntime(ctx, {
+    home,
+    github: false,
+    diagnosticsFile: false,
+    secretProviders: { onepassword: { bin: fakeOp.bin, binArgs: fakeOp.binArgs } },
+  })
+  t.after(async () => { await ctx.dispose() })
+  await rt.load()
+  await rt.loadSecrets()
+
+  const execute = listeners['tools/execute'].filter(l => l.name !== 'listOwnSchedules' && l.name !== 'computerTrack' && l.name !== 'bridgeBotPluginManager').at(-1)
+  const listTool = rt.teamTools.find(d => d.name === 'list_secrets')
+  const vaultShellTool = rt.teamTools.find(d => d.name === 'vault_shell')
+  const runViaPipeline = async (toolDef, args) => {
+    const exec = {
+      name: toolDef.name,
+      agent: { id: 'g-b2', session: { header: { id: 'g-b2' }, id: 'g-b2' } },
+      arguments: args,
+      callId: `call-g-b2-${toolDef.name}`,
+      signal: new AbortController().signal,
+    }
+    return execute(exec, async () => {
+      const text = await toolDef.execute(args, exec)
+      return { isError: false, value: text, content: [{ type: 'text', text }] }
+    })
+  }
+
+  const listed = await runViaPipeline(listTool, {})
+  assert.equal(fakeOp.readCalls().length, 0, 'listing secrets must not resolve external secrets')
+  const refKey = listed.value.match(/\$(?:env:)?(DSH_SECRET_0REF_[0-9A-F]{16})/)?.[1]
+  assert.ok(refKey, `expected opaque ref for external secret in: ${listed.value}`)
+
+  const bash = {
+    name: 'bash',
+    execute: (_args, exec) => ctx.get('shellEnv').collect(exec),
+  }
+  await assert.rejects(() => runViaPipeline(bash, { command: `: "$${refKey}"` }), /Use vault_shell to run this vault command in the foreground/)
+  assert.equal(fakeOp.readCalls().length, 0, 'refusing bash must not resolve external secrets')
+
+  const res = await runViaPipeline(vaultShellTool, { command: `echo "$${refKey}"`, description: 'use external ref' })
+  assert.equal(fakeOp.readCalls().length, 1, 'vault_shell resolves referenced external secret once')
+  assert.equal(captured[0].dshEnv[refKey], wanted)
+  assert.equal(res.value.includes(wanted), false)
+  assert.match(res.value, /got=\[secret\]/)
+
+  fakeOp.setState({ failInject: true, failRead: true })
+  await rt.secretEndpoint('secret-refresh-external', { resolve: false })
+  await assert.rejects(() => runViaPipeline(vaultShellTool, { command: `: "$${refKey}"`, description: 'use unavailable external ref' }),
+    /Refresh it with list_secrets or request_secret/)
+  assert.equal(fakeOp.readCalls().length, 3)
+  assert.equal(captured.length, 1, 'an unresolved ref must not execute the shell')
+})
+
 test('secret-refresh-external (resolve=false and resolve=true) and resolveExternalForBot notify rt.secretsChanged and recycle warm local-agent sessions (#3755)', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsb-op-refresh-'))
   const home = join(dir, 'home')
