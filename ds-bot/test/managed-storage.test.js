@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, open as openFile, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { createManagedInstallStore } from '../src/host/plugins/managed-install.js'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
@@ -285,29 +285,35 @@ test('startup reports a failed cleanup index write and retries without resurrect
 test('post-rename directory sync error preserves published install snapshot and does not roll back committed uninstall', { skip: process.platform === 'win32' }, async t => {
   const { root, record, store, candidate, open } = await fixture(t)
   const handle = await openFile(root, 'r')
+  const rootStat = await handle.stat()
   const prototype = Object.getPrototypeOf(handle)
   await handle.close()
   const sync = prototype.sync
   let failDirSync = true
   const mocked = t.mock.method(prototype, 'sync', async function () {
-    if (failDirSync && (await this.stat()).isDirectory()) {
-      throw Object.assign(new Error('dir sync EIO'), { code: 'EIO' })
+    if (failDirSync) {
+      const st = await this.stat()
+      if (st.isDirectory() && st.dev === rootStat.dev && st.ino === rootStat.ino) {
+        throw Object.assign(new Error('dir sync EIO'), { code: 'EIO' })
+      }
     }
     return sync.call(this)
   })
   try {
-    // 1. Fresh install: rename succeeds, syncDir throws -> snapshot must NOT be deleted!
+    // 1. Fresh install: staging succeeds, rename succeeds, post-rename syncDir(root) throws -> snapshot must NOT be deleted!
     const fresh = await candidate('1', 'freshpkg')
     await assert.rejects(open().install(fresh), { code: 'EIO' })
     const rowsAfterInstall = await store.list()
-    const publishedInstall = rowsAfterInstall.find(r => r.packageId === 'freshpkg')
+    const publishedInstall = rowsAfterInstall.find(r => r.sourcePath === fresh.path)
     assert.ok(publishedInstall, 'index already published freshpkg')
     assert.ok((await readdir(join(root, publishedInstall.snapshot))).includes('plugin.json'), 'published snapshot must stay intact')
 
-    // 2. Uninstall: rename publishes removed:true, syncDir throws -> must NOT roll back to removed:false!
+    // 2. Uninstall: prepare commits cleanly, then post-rename syncDir(root) on the final removed:true commit throws -> must NOT roll back!
+    failDirSync = false
     await assert.rejects(open().change({
       action: 'uninstall-managed', sourceId: record.sourceId, path: record.sourcePath,
-      expectedGeneration: record.generation, terminated: () => false, denied: () => false, stop: async () => {},
+      expectedGeneration: record.generation, terminated: () => false, denied: () => false,
+      stop: async () => { failDirSync = true },
     }), { code: 'EIO' })
     const rowsAfterUninstall = await store.list()
     const publishedUninstall = rowsAfterUninstall.find(r => r.sourceId === record.sourceId)
@@ -322,23 +328,32 @@ test('post-rename directory sync error preserves published install snapshot and 
 test('legacy mode-agnostic executable snapshot fingerprint strips grants on resume and allows update review migration', { skip: process.platform === 'win32' }, async t => {
   const { chmod } = await import('node:fs/promises')
   const { reviewManagedChange } = await import('../src/host/plugins/managed-review.js')
-  const { previewPluginDirectory } = await import('../src/host/plugins/preview-directory.js')
-  const { root, store, candidate, open } = await fixture(t)
-  const pkg = await candidate('1', 'execpkg')
-  const bin = join(pkg.path, 'runner')
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-legacy-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = join(home, 'managed-plugins')
+  const open = () => createManagedInstallStore({ root, assertWritable() {} })
+  const store = open()
+  const pkgPath = join(home, 'execpkg')
+  await mkdir(pkgPath, { recursive: true })
+  const schema = 'https://agent-plugins.org/schemas/1.0.0/'
+  await writeFile(join(pkgPath, 'plugin.json'), JSON.stringify({ $schema: schema + 'plugin.schema.json', name: 'execpkg', version: '1' }))
+  await writeFile(join(pkgPath, 'mcp.json'), JSON.stringify({ $schema: schema + 'mcp.schema.json',
+    mcpServers: { execreview: { type: 'stdio', command: 'example' } } }))
+  const bin = join(pkgPath, 'runner')
   await writeFile(bin, '#!/bin/sh\necho ok\n')
   await chmod(bin, 0o700)
-  const withLegacy = await previewPluginDirectory(pkg.path, undefined, undefined, { includeLegacy: true })
+  const withLegacy = await previewPluginDirectory(pkgPath, undefined, undefined, { includeLegacy: true })
   assert.notEqual(withLegacy.fingerprint, withLegacy.legacyFingerprint)
 
-  const installed = await store.install({ path: pkg.path, fingerprint: withLegacy.fingerprint })
+  const installed = await store.install({ path: pkgPath, fingerprint: withLegacy.fingerprint })
+  assert.equal(installed.components[0].conflict, null)
   // Rewrite index.json with the legacy pre-exec-bit digest and a grant to simulate an upgrade from an older DS Bot.
   const rows = await store.list()
   const target = rows.find(r => r.sourceId === installed.sourceId)
   target.fingerprint = withLegacy.legacyFingerprint
   target.grants = [{
     component: target.components[0].key, revision: withLegacy.legacyFingerprint, generation: target.generation,
-    subject: { kind: 'bot', id: 'reader' }, operation: 'skill.read', target: target.components[0].key, purpose: 'skill.read',
+    subject: { kind: 'bot', id: 'reader' }, operation: 'connect', target: 'example', purpose: 'execreview',
   }]
   await writeFile(join(root, 'index.json'), JSON.stringify({ format: 1, records: rows }))
 
@@ -350,7 +365,7 @@ test('legacy mode-agnostic executable snapshot fingerprint strips grants on resu
   assert.ok(warnings.some(msg => msg.includes('legacy fingerprint')))
 
   // Update review recognizes legacyFingerprint so user can migrate without uninstalling.
-  const rt = { home: dirname(root), state: { bots: {} } }
+  const rt = { home, state: { bots: {} } }
   const review = await reviewManagedChange(rt, migrated, 'update-managed', () => false)
   assert.equal(review.after.fingerprint, withLegacy.fingerprint)
   const updated = await store.change({

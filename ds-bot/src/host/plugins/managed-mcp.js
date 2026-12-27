@@ -11,11 +11,30 @@ import { isManagedToolAlias, managedToolPrefix } from '../../shared/managed-mcp-
 const denied = () => new Error('Managed MCP unavailable or authorization expired')
 const text = value => typeof value === 'string' && value.trim() !== ''
 const WHOLE_SECRET_LENGTH = 8
+const SCHEMA_TYPES = new Set(['object', 'string', 'number', 'integer', 'boolean', 'array', 'null'])
+const SCHEMA_MAP_KEYS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'])
+const SCHEMA_CHILD_KEYS = new Set(['items', 'additionalProperties', 'not', 'contains', 'if', 'then', 'else'])
+const SCHEMA_LIST_KEYS = new Set(['anyOf', 'oneOf', 'allOf', 'prefixItems'])
+const SCHEMA_KEYS = new Set([
+  'type', 'required', 'enum', 'const', 'default', 'description', 'title', 'format',
+  'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minLength', 'maxLength',
+  'pattern', 'minItems', 'maxItems', 'uniqueItems', '$schema', '$ref', 'nullable',
+  'readOnly', 'writeOnly', 'examples',
+  ...SCHEMA_MAP_KEYS, ...SCHEMA_CHILD_KEYS, ...SCHEMA_LIST_KEYS,
+])
+const CONTENT_TYPES = new Set(['text', 'image', 'audio', 'resource', 'resource_link'])
+const CONTENT_KEYS = new Set(['text', 'data', 'mimeType', 'uri', 'name', 'title', 'description', 'size'])
+const ANNOTATION_KEYS = new Set(['audience', 'priority', 'lastModified'])
+const RESOURCE_ITEM_KEYS = new Set(['uri', 'name', 'title', 'description', 'mimeType', 'size'])
+const RESOURCE_CONTENT_KEYS = new Set(['uri', 'mimeType', 'text', 'blob'])
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 // Match bound credentials by substring (including URL/base64 forms for >= 4 chars)
-// so an MCP server cannot leak a short bound secret by embedding it inside a word.
+// across server-controlled payloads while excluding validated MCP protocol envelope
+// keys and JSON Schema syntax (e.g. `content`, `type: "string"`) so short credentials
+// like `tent` or `ring` never block clean replies or discovery.
 // Full-length leaks tear down the shared handle; short hits reject the call only.
-function reflectsCredential(result, secret) {
+function reflectsCredential(result, secret, operation) {
   if (!secret) return null
   const short = secret.length < WHOLE_SECRET_LENGTH
   const needles = [secret]
@@ -26,11 +45,96 @@ function reflectsCredential(result, secret) {
   }
   const matches = candidate => typeof candidate === 'string' && candidate.length >= secret.length
     && needles.some(needle => candidate.includes(needle))
-  let matched = false
-  JSON.stringify(result, function (key, part) {
-    if (!matched && ((!Array.isArray(this) && matches(key)) || matches(part))) matched = true
-    return part
+  const seen = new Set()
+
+  function scanValue(node) {
+    if (typeof node === 'string') return matches(node)
+    if (!node || typeof node !== 'object' || seen.has(node)) return false
+    seen.add(node)
+    if (Array.isArray(node)) return node.some(scanValue)
+    for (const [key, val] of Object.entries(node)) {
+      if (matches(key) || scanValue(val)) return true
+    }
+    return false
+  }
+
+  function scanSchema(node) {
+    if (!isPlainObject(node)) return scanValue(node)
+    if (seen.has(node)) return false
+    seen.add(node)
+    for (const [key, val] of Object.entries(node)) {
+      if (!SCHEMA_KEYS.has(key)) {
+        if (matches(key) || scanValue(val)) return true
+        continue
+      }
+      if (key === 'type') {
+        const validType = (typeof val === 'string' && SCHEMA_TYPES.has(val))
+          || (Array.isArray(val) && val.every(item => typeof item === 'string' && SCHEMA_TYPES.has(item)))
+        if (!validType && scanValue(val)) return true
+      } else if (SCHEMA_MAP_KEYS.has(key) && isPlainObject(val)) {
+        for (const [propName, propSchema] of Object.entries(val)) {
+          if (matches(propName) || scanSchema(propSchema)) return true
+        }
+      } else if (SCHEMA_CHILD_KEYS.has(key)) {
+        if (scanSchema(val)) return true
+      } else if (SCHEMA_LIST_KEYS.has(key) && Array.isArray(val)) {
+        if (val.some(scanSchema)) return true
+      } else if (scanValue(val)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  function scanKeyedObject(node, fixedKeys, extras) {
+    if (!isPlainObject(node)) return scanValue(node)
+    if (seen.has(node)) return false
+    seen.add(node)
+    for (const [key, val] of Object.entries(node)) {
+      if (extras && Object.hasOwn(extras, key)) {
+        if (extras[key](val)) return true
+      } else if (fixedKeys.has(key)) {
+        if (scanValue(val)) return true
+      } else if (matches(key) || scanValue(val)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  const scanAnnotations = node => scanKeyedObject(node, ANNOTATION_KEYS)
+  const scanResourceContents = node => scanKeyedObject(node, RESOURCE_CONTENT_KEYS)
+  const scanContentBlock = node => scanKeyedObject(node, CONTENT_KEYS, {
+    type: val => !(typeof val === 'string' && CONTENT_TYPES.has(val)) && scanValue(val),
+    resource: val => (isPlainObject(val) ? scanResourceContents(val) : scanValue(val)),
+    annotations: val => (isPlainObject(val) ? scanAnnotations(val) : scanValue(val)),
   })
+
+  let matched = false
+  if (operation === 'tools/list' && Array.isArray(result)) {
+    matched = result.some(tool => isPlainObject(tool)
+      ? (scanValue(tool.name) || scanValue(tool.description) || scanSchema(tool.inputSchema))
+      : scanValue(tool))
+  } else if (typeof operation === 'string' && operation.startsWith('tools/call:') && isPlainObject(result)) {
+    matched = scanKeyedObject(result, new Set(['structuredContent', '_meta']), {
+      content: val => (Array.isArray(val) ? val.some(scanContentBlock) : scanValue(val)),
+      isError: val => typeof val !== 'boolean' && scanValue(val),
+    })
+  } else if (operation === 'resources/list' && isPlainObject(result)) {
+    matched = scanKeyedObject(result, new Set(['nextCursor', '_meta']), {
+      resources: val => (Array.isArray(val)
+        ? val.some(item => scanKeyedObject(item, RESOURCE_ITEM_KEYS, {
+          annotations: ann => (isPlainObject(ann) ? scanAnnotations(ann) : scanValue(ann)),
+        }))
+        : scanValue(val)),
+    })
+  } else if (typeof operation === 'string' && operation.startsWith('resources/read:') && isPlainObject(result)) {
+    matched = scanKeyedObject(result, new Set(['_meta']), {
+      contents: val => (Array.isArray(val) ? val.some(scanResourceContents) : scanValue(val)),
+    })
+  } else {
+    matched = scanValue(result)
+  }
   return matched ? (short ? 'short' : 'full') : null
 }
 
@@ -181,12 +285,7 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         callSignal.throwIfAborted()
         const result = await execute(snapshot, { signal: callSignal })
         if (operation !== 'tools/list') await check(operation, callSignal)
-        // Exclude adapter-owned listTools structural keys (name/description/inputSchema)
-        // so a short bound secret equal to a metadata key does not block clean discovery.
-        const inspected = operation === 'tools/list' && Array.isArray(result)
-          ? result.map(({ name, description, inputSchema }) => [name, description, inputSchema])
-          : result
-        const leak = reflectsCredential(inspected, value)
+        const leak = reflectsCredential(result, value, operation)
         // Full-length credential reflection tears down the shared mount; short
         // credential hits reject the call without aborting sibling calls.
         if (leak === 'full') throw invalidated

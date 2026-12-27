@@ -90,3 +90,16 @@ test('unsafe and unknown servers are skipped individually', () => {
   assert.equal(result.diagnostics.length, invalid.length)
   assert.doesNotMatch(JSON.stringify(result), /private/u)
 })
+
+test('inline skill metadata validates YAML flow mapping syntax', () => {
+  for (const meta of ['{author: Example}', '{ author: "Jane", note: "C# } ok" } # comment', '{}']) {
+    const bytes = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + meta + '\n---\n')
+    assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).components,
+      [{ type: 'skill', id: 'demo', dependencies: [] }], meta)
+  }
+  for (const badMeta of ['{author: Example', '{author: Example} extra', 'author: Example', '{author: "unterminated}']) {
+    const bytes = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + badMeta + '\n---\n')
+    assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
+      ['Skipped invalid skill (demo)', 'No usable components'], badMeta)
+  }
+})
