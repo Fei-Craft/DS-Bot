@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { connect as connectTcp } from 'node:net'
@@ -286,6 +286,40 @@ test('managed install endpoint binds updates, repairs and migrations to the prev
   mkdirSync(distinct)
   writeManifest(distinct, '2')
   assert.equal((await preview(distinct)).migrationCandidate, undefined)
+})
+
+test('reconcileAll runs managed plugin recovery once per write-lease identity across distinct lease objects', async t => {
+  const { rt, call, stop, home } = startRuntime()
+  t.after(stop)
+  await rt.load()
+  const root = realpathSync(home)
+  const src = join(root, 'lease-src')
+  mkdirSync(join(src, 'skills', 'notes'), { recursive: true })
+  writeFileSync(join(src, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'lease-pkg', version: '1',
+  }))
+  writeFileSync(join(src, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\n')
+  const preview = (await call('plugins-preview', { path: src })).value
+  assert.equal((await call('plugins-install-managed', { path: src, fingerprint: preview.preview.fingerprint })).ok, true)
+
+  const managedDir = join(root, 'managed-plugins')
+  let serial = 100
+  t.mock.method(rt, 'assertTeamWriteLease', () => {})
+  t.mock.method(rt, 'teamWriteLease', () => Object.freeze({ epoch: 10, serial, access: 'read-write' }))
+
+  const orphan1 = join(managedDir, 'snapshot-aaaaa1')
+  mkdirSync(orphan1)
+  await rt.plugins.reconcileAll()
+  assert.equal(existsSync(orphan1), false, 'first reconcile on a lease must recover orphaned snapshots')
+
+  const orphan2 = join(managedDir, 'snapshot-aaaaa2')
+  mkdirSync(orphan2)
+  await rt.plugins.reconcileAll()
+  assert.equal(existsSync(orphan2), true, 'second reconcile with a fresh object for the same lease must skip recovery')
+
+  serial = 101
+  await rt.plugins.reconcileAll()
+  assert.equal(existsSync(orphan2), false, 'reconcile after lease identity changes must run recovery again')
 })
 
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {
