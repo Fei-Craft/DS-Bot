@@ -1467,3 +1467,138 @@ test('CliRefreshButton exposes a named accessible label and refuses double click
   busyButton.props.onClick({ preventDefault() {}, stopPropagation() {} })
   assert.deepEqual(clicked, ['local-codex-cli'])
 })
+
+test('non-identity workspace revision does not preempt an in-flight manual OpenCode refresh or swallow its error', async () => {
+  const opencode = 'local-opencode'
+  const manual = deferred()
+  let rev = 1
+  let passiveReads = 0
+  const actions = {
+    agentModels: async (route, options) => {
+      if (route !== opencode) return [{ id: 'default' }]
+      if (options?.refresh === true) return manual.promise
+      passiveReads += 1
+      return [{ id: 'default' }, { id: 'cached' }]
+    },
+    efforts: async () => ({ efforts: [] }),
+    workspaceModelKeys: async () => ({ [opencode]: { revision: rev, drop: 0 } }),
+  }
+  const roster = {
+    models: [{ ref: `${opencode}/cached`, provider: opencode, providerName: 'OpenCode', id: 'cached', name: 'Cached' }],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${opencode}/cached`, workDir: '/repo-a' },
+    roster, actions, run: p => p, workDir: '/repo-a', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  assert.equal(passiveReads, 1)
+
+  void local().props.onRefresh(opencode)
+  await settle()
+  // Non-identity SWR revision bumps (drop stays 0) while manual refresh is in flight.
+  rev = 2
+  view.rerender({ ...element.props, roster: { ...roster, modelsKey: 'm2' } })
+  await settle()
+  assert.equal(passiveReads, 1, 'non-identity revision must not preempt manual refresh with passive read')
+
+  manual.reject(new Error('OpenCode refresh failed'))
+  await settle()
+  assert.equal(local().props.readErrors[opencode], 'OpenCode refresh failed', 'manual refresh error must surface')
+  view.unmount()
+})
+
+test('switching to Models tab while /efforts is in flight refetches efforts instead of leaving slider hidden', async () => {
+  effortCache.clear()
+  const opencode = 'local-opencode'
+  const current = `${opencode}/current`
+  const firstEffort = deferred()
+  let effortCalls = 0
+  const actions = {
+    agentModels: async () => [{ id: 'default' }, { id: 'current' }],
+    efforts: () => {
+      effortCalls += 1
+      if (effortCalls === 1) return firstEffort.promise
+      return Promise.resolve({ efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' })
+    },
+    refreshModels: async () => {},
+    workspaceModelKeys: async () => ({}),
+  }
+  const roster = {
+    models: [
+      { ref: 'ds/chat', provider: 'ds', providerName: 'DeepSeek', id: 'chat', name: 'Chat' },
+      { ref: current, provider: opencode, providerName: 'OpenCode', id: 'current', name: 'Current' },
+    ],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: current, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, withEfforts: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  await settle()
+  assert.equal(effortCalls, 1)
+
+  // Open menu and switch to Models tab before the first /efforts resolves.
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  const modelTab = nodes(view.tree, node => node.type === 'button' && typeof node.props?.['aria-pressed'] === 'boolean' && textOf(node).includes('Models'))[0]
+  assert.ok(modelTab, 'Models tab button exists')
+  modelTab.props.onClick()
+  await settle()
+  firstEffort.resolve({ efforts: [{ id: 'low', name: 'Low' }] })
+  await settle()
+
+  assert.ok(effortCalls >= 2, 'clearEffortCache during tab switch triggers a fresh /efforts request')
+  assert.equal(nodes(view.tree, node => classOf(node) === 'bt-model-effort').length, 1, 'thinking slider appears after refetch')
+  view.unmount()
+})
+
+test('atomic workspaceKey metadata prevents a late seed from absorbing an SWR bump after old list landed', async () => {
+  const opencode = 'local-opencode'
+  const seedKeys = deferred()
+  let rev = 1
+  let reads = 0
+  let keyCalls = 0
+  const actions = teamActions({
+    call: async (endpoint, payload) => {
+      if (endpoint === 'local-agent-workspace-keys') {
+        keyCalls += 1
+        return keyCalls === 1 ? seedKeys.promise : { [opencode]: { revision: rev, drop: 0 } }
+      }
+      if (endpoint === 'local-agent-models') {
+        reads += 1
+        const models = reads === 1 ? [{ id: 'default' }, { id: 'old' }] : [{ id: 'default' }, { id: 'new' }]
+        return payload.withWorkspaceMeta ? { models, workspaceKey: { revision: rev, drop: 0 } } : models
+      }
+      return []
+    },
+    reload: async () => {},
+  })
+  const roster = {
+    models: [{ ref: `${opencode}/old`, provider: opencode, providerName: 'OpenCode', id: 'old', name: 'Old' }],
+    modelsKey: 'm1',
+  }
+  const element = ModelMenu({
+    bot: { id: 'writer', name: 'Writer', model: `${opencode}/old`, workDir: '/repo' },
+    roster, actions, run: p => p, workDir: '/repo', wide: true, inline: true, allowEngineSwitch: true,
+  })
+  const view = mount(element.type, element.props)
+  const local = () => nodes(view.tree, node => node.type === LocalAgentMenuList)[0]
+  nodes(view.tree, node => classOf(node) === 'bt-model-trigger')[0].props.onClick()
+  await settle()
+  assert.equal(reads, 1, 'stale list at revision 1 already landed')
+  assert.ok(local().props.rosterModels.some(m => m.ref === `${opencode}/old`))
+
+  // Background SWR advances host revision 1 -> 2 BEFORE seed resolves and BEFORE modelsKey changes.
+  rev = 2
+  seedKeys.resolve({ [opencode]: { revision: 2, drop: 0 } })
+  await settle()
+  assert.equal(reads, 2, 'authoritative snapshot key 1 is not overwritten by late seed 2, triggering re-read')
+  assert.ok(local().props.rosterModels.some(m => m.ref === `${opencode}/new`))
+  assert.equal(local().props.rosterModels.some(m => m.ref === `${opencode}/old`), false)
+  view.unmount()
+})

@@ -1520,7 +1520,9 @@ export function install(rt, {
         return list
       }
       case 'local-agent-workspace-keys': {
-        return adapter.workspaceModelKeys()
+        if (body?.workDir !== undefined && typeof body.workDir !== 'string') throw invalid('workDir must be a string')
+        const cwd = body?.workDir === undefined ? undefined : (await rt.cleanWorkDir(body.workDir) ?? await defaultWorkspaceCwd())
+        return adapter.workspaceModelKeys(cwd)
       }
       case 'local-agent-models': {
         if (body?.refresh !== undefined && typeof body.refresh !== 'boolean') throw invalid('refresh must be a boolean')
@@ -1537,6 +1539,9 @@ export function install(rt, {
         if (body.workDir !== undefined && adapter.specOf(route)?.modelScopedThoughtLevels) {
           const cwd = await rt.cleanWorkDir(body.workDir) ?? await defaultWorkspaceCwd()
           const stale = adapter.isWorkspaceModelCacheStale(route, cwd) === true
+          if (body.withWorkspaceMeta === true) {
+            return adapter.selectableModelsInWorkspaceWithKey(route, cwd, { refresh, beforeRefresh: stale ? revalidate : undefined })
+          }
           return adapter.selectableModelsInWorkspace(route, cwd, { refresh, beforeRefresh: stale ? revalidate : undefined })
         }
         if (adapter.isModelCacheStale(route) === true && revalidate !== undefined) {

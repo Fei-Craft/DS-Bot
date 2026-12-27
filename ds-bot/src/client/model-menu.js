@@ -58,6 +58,7 @@ export function modelOf(bot, roster) {
 export const effortCache = new Map()
 const effortRouteVersions = new Map()
 let effortGlobalVersion = 0
+const effortGlobalListeners = new Set()
 const effortStampOf = ref => `${effortGlobalVersion}:${effortRouteVersions.get(routeOf(ref)) ?? 0}`
 function invalidateRouteEfforts(route) {
   if (!route) return
@@ -67,9 +68,16 @@ function invalidateRouteEfforts(route) {
 function clearEffortCache() {
   effortCache.clear()
   effortGlobalVersion += 1
+  for (const listener of effortGlobalListeners) listener(effortGlobalVersion)
 }
 function useEfforts(served, ref, actions, version = 0, workDir) {
   const [fetched, setFetched] = useState(undefined)
+  const [globalVersion, setGlobalVersion] = useState(effortGlobalVersion)
+  useEffect(() => {
+    effortGlobalListeners.add(setGlobalVersion)
+    if (effortGlobalVersion !== globalVersion) setGlobalVersion(effortGlobalVersion)
+    return () => { effortGlobalListeners.delete(setGlobalVersion) }
+  }, [])
   useEffect(() => {
     if (ref === undefined || served?.reasoning !== undefined || actions?.efforts === undefined) {
       setFetched(undefined)
@@ -87,7 +95,7 @@ function useEfforts(served, ref, actions, version = 0, workDir) {
       if (live && effortStampOf(ref) === stamp) setFetched(null)
     })
     return () => { live = false }
-  }, [ref, served?.reasoning !== undefined, actions, version, workDir])
+  }, [ref, served?.reasoning !== undefined, actions, version, workDir, globalVersion])
   return served?.reasoning ?? fetched
 }
 
@@ -305,6 +313,17 @@ export const Caret = () => h('svg', { className: 'bt-model-caret', width: 12, he
 // A local agent's list comes from its CLI, which only its own menu asks: the menu opens
 // at once and fills in when the CLI has answered. Each route keeps its own in-flight
 // state, and a late answer cannot clear a newer request for the same route.
+const WORKSPACE_KEY_META = Symbol.for('ds-bot.workspaceKey')
+const parseWorkspaceKey = (raw) => {
+  if (typeof raw === 'number') return { revision: raw, drop: raw }
+  if (raw !== null && typeof raw === 'object') {
+    const revision = typeof raw.revision === 'number' ? raw.revision : 0
+    const drop = typeof raw.drop === 'number' ? raw.drop : 0
+    return { revision, drop }
+  }
+  return { revision: 0, drop: 0 }
+}
+
 export function useAgentModels(actions) {
   const [readingRoutes, setReadingRoutes] = useState({})
   const [readErrors, setReadErrors] = useState({})
@@ -316,9 +335,9 @@ export function useAgentModels(actions) {
     if (!route || actions?.agentModels === undefined) return Promise.resolve(undefined)
     const refresh = options?.refresh === true
     if (!refresh && refreshingRef.current.has(route)) {
-      // An invalidation re-read must not be swallowed behind a manual refresh: the
-      // probe in flight belongs to the identity that just went away, so this read
-      // takes over that slot and asks at the new one.
+      // Only an identity-drop re-read (`clearWorkspace: true`) preempts an active
+      // manual refresh; non-identity SWR updates (`syncWorkspace`) and passive reads
+      // wait out the manual refresh so it keeps its spinner and surfaces any error.
       if (options.clearWorkspace !== true) return Promise.resolve(undefined)
       refreshingRef.current.delete(route)
     }
@@ -350,7 +369,10 @@ export function useAgentModels(actions) {
         if (tokensRef.current[route] !== token) return value
         if (options.workDir !== undefined) {
           if (Array.isArray(value)) {
-            setWorkspaceModels(previous => ({ ...previous, [route]: { workDir: options.workDir, models: value } }))
+            const rawKey = value[WORKSPACE_KEY_META]
+            const workspaceKey = rawKey !== undefined ? parseWorkspaceKey(rawKey) : undefined
+            setWorkspaceModels(previous => ({ ...previous, [route]: { workDir: options.workDir, models: value, ...(workspaceKey !== undefined ? { workspaceKey } : {}) } }))
+            if (workspaceKey !== undefined && options.onWorkspaceKey !== undefined) options.onWorkspaceKey(route, workspaceKey)
           } else if (options.clearWorkspace === true) {
             // A normal read reports a failed probe as a fulfilled undefined:
             // an invalidation re-read must still drop the old identity's list.
@@ -362,7 +384,7 @@ export function useAgentModels(actions) {
             })
           }
         }
-        if (refresh || options.clearWorkspace === true) {
+        if (refresh || options.clearWorkspace === true || options.syncWorkspace === true) {
           if (refresh) refreshingRef.current.delete(route)
           // Models moved on while the request was out: drop effort data gathered during
           // the probe and let a mounted menu ask again with the new generation.
@@ -413,7 +435,19 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions)
   const scopedRoute = route => workDir !== undefined && (splitProfileRoute(route)?.baseRoute ?? route) === 'local-opencode'
   const modelsKey = roster?.modelsKey
-  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options)
+  const workspaceKeysRef = useRef({})
+  const workspaceScopeRef = useRef(workDir)
+  const workspaceModelsRef = useRef(workspaceModels)
+  workspaceModelsRef.current = workspaceModels
+  const modelsKeyRef = useRef(modelsKey)
+  modelsKeyRef.current = modelsKey
+  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? {
+    ...options,
+    workDir,
+    onWorkspaceKey: (resolvedRoute, workspaceKey) => {
+      if (workspaceScopeRef.current === workDir) workspaceKeysRef.current[resolvedRoute] = workspaceKey
+    },
+  } : options)
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some(model => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref))
   const current = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : undefined)
   const currentEngine = botEngineOf(bot)
@@ -442,12 +476,6 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
     .filter(route => scopedRoute(route) && workspaceModels[route]?.workDir === workDir)
     .sort()
     .join(',')
-  const workspaceKeysRef = useRef({})
-  const workspaceScopeRef = useRef(workDir)
-  const workspaceModelsRef = useRef(workspaceModels)
-  workspaceModelsRef.current = workspaceModels
-  const modelsKeyRef = useRef(modelsKey)
-  modelsKeyRef.current = modelsKey
   const [seededScope, setSeededScope] = useState(UNSEEDED_WORKSPACE_SCOPE)
   const workspaceSeeded = seededScope === workDir
   useEffect(() => {
@@ -458,24 +486,26 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
     if (!isOpen || workspaceSeeded || typeof actions?.workspaceModelKeys !== 'function') return undefined
     // If routes are already loaded for this workspace (e.g. reopened before the
     // initial seed settled), let the watch effect reconcile against baseline 0
-    // rather than absorbing newer host revisions as already shown.
+    // (or each entry's authoritative snapshot key) rather than absorbing newer
+    // host revisions as already shown.
     if (loadedWorkspaceKey !== '') {
       setSeededScope(workDir)
       return undefined
     }
     const openedWithKey = modelsKeyRef.current
     let live = true
-    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+    Promise.resolve(actions.workspaceModelKeys(workDir)).then((keys) => {
       if (!live) return
       if (keys !== undefined && keys !== null) {
         // Seed revisions that already existed when the menu opened so fresh mounts
-        // do not trigger a redundant invalidation read or hijack a manual refresh.
-        // A route whose list has not landed yet may still land with older options
-        // than `revision`, so leave it at baseline 0 for the watch effect to reconcile.
+        // without snapshot metadata do not trigger a redundant read or hijack a
+        // manual refresh. Entries that already carry an authoritative snapshot key
+        // from the host keep that key so a mid-open bump is never absorbed.
         if (modelsKeyRef.current === openedWithKey) {
-          for (const [route, revision] of Object.entries(keys)) {
+          for (const [route, raw] of Object.entries(keys)) {
             const entry = workspaceModelsRef.current[route]
-            if (typeof revision === 'number' && entry && entry.workDir === workDir) workspaceKeysRef.current[route] = revision
+            if (!entry || entry.workDir !== workDir || entry.workspaceKey !== undefined) continue
+            workspaceKeysRef.current[route] = parseWorkspaceKey(raw)
           }
         }
       }
@@ -490,19 +520,24 @@ function useModelPicker({ bot, roster, actions, run, onPick, onPickEffort, withE
   useEffect(() => {
     if (!isOpen || !workspaceSeeded || modelsKey === undefined || !loadedWorkspaceKey || typeof actions?.workspaceModelKeys !== 'function') return undefined
     let live = true
-    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+    Promise.resolve(actions.workspaceModelKeys(workDir)).then((keys) => {
       if (!live || keys === undefined || keys === null) return
-      for (const route of Object.keys(workspaceModels)) {
-        const entry = workspaceModels[route]
+      const currentModels = workspaceModelsRef.current
+      for (const route of Object.keys(currentModels)) {
+        const entry = currentModels[route]
         if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue
-        const revision = keys[route] ?? 0
-        const known = workspaceKeysRef.current[route] ?? 0
-        if (known === revision) continue
+        const { revision, drop } = parseWorkspaceKey(keys[route])
+        const known = workspaceKeysRef.current[route] ?? { revision: 0, drop: 0 }
+        if (known.revision === revision && known.drop === drop) continue
+        const identityDrop = drop !== known.drop
         let dispatched = false
-        void readModels(route, { clearWorkspace: true, onDispatch: () => { dispatched = true } })
+        void readModels(route, {
+          ...(identityDrop ? { clearWorkspace: true } : { syncWorkspace: true }),
+          onDispatch: () => { dispatched = true },
+        })
         // Recorded only once the read goes out: one swallowed behind another request
         // is retried for this same revision.
-        if (dispatched) workspaceKeysRef.current[route] = revision
+        if (dispatched) workspaceKeysRef.current[route] = { revision, drop }
       }
     }).catch(() => {})
     return () => { live = false }

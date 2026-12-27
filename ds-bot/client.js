@@ -41704,13 +41704,27 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     agentModels: (route, options = {}) => {
       const refresh = options?.refresh === true;
       const workDir = options?.workDir;
-      const response = call2("local-agent-models", { route, ...refresh ? { refresh: true } : {}, ...workDir !== void 0 ? { workDir } : {} });
+      const withWorkspaceMeta = (options?.withWorkspaceMeta === true || typeof options?.onWorkspaceKey === "function") && workDir !== void 0;
+      const response = call2("local-agent-models", {
+        route,
+        ...refresh ? { refresh: true } : {},
+        ...workDir !== void 0 ? { workDir } : {},
+        ...withWorkspaceMeta ? { withWorkspaceMeta: true } : {}
+      }).then((raw) => {
+        if (withWorkspaceMeta && raw !== null && typeof raw === "object" && !Array.isArray(raw) && Array.isArray(raw.models)) {
+          if (raw.workspaceKey !== void 0) {
+            Object.defineProperty(raw.models, /* @__PURE__ */ Symbol.for("ds-bot.workspaceKey"), { value: raw.workspaceKey });
+          }
+          return raw.models;
+        }
+        return raw;
+      });
       const request2 = workDir === void 0 ? after(response) : response;
       return refresh ? request2 : request2.catch(() => {
       });
     },
     efforts: (ref, workDir) => call2("efforts", { ref, ...workDir !== void 0 ? { workDir } : {} }),
-    workspaceModelKeys: () => call2("local-agent-workspace-keys"),
+    workspaceModelKeys: (workDir) => call2("local-agent-workspace-keys", workDir === void 0 ? void 0 : { workDir }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
     providers: () => call2("providers"),
     chatgpt: () => call2("chatgpt"),
@@ -72959,6 +72973,7 @@ function modelOf(bot, roster) {
 var effortCache = /* @__PURE__ */ new Map();
 var effortRouteVersions = /* @__PURE__ */ new Map();
 var effortGlobalVersion = 0;
+var effortGlobalListeners = /* @__PURE__ */ new Set();
 var effortStampOf = (ref) => `${effortGlobalVersion}:${effortRouteVersions.get(routeOf(ref)) ?? 0}`;
 function invalidateRouteEfforts(route) {
   if (!route) return;
@@ -72968,9 +72983,18 @@ function invalidateRouteEfforts(route) {
 function clearEffortCache() {
   effortCache.clear();
   effortGlobalVersion += 1;
+  for (const listener of effortGlobalListeners) listener(effortGlobalVersion);
 }
 function useEfforts(served, ref, actions, version2 = 0, workDir) {
   const [fetched, setFetched] = (0, import_react50.useState)(void 0);
+  const [globalVersion, setGlobalVersion] = (0, import_react50.useState)(effortGlobalVersion);
+  (0, import_react50.useEffect)(() => {
+    effortGlobalListeners.add(setGlobalVersion);
+    if (effortGlobalVersion !== globalVersion) setGlobalVersion(effortGlobalVersion);
+    return () => {
+      effortGlobalListeners.delete(setGlobalVersion);
+    };
+  }, []);
   (0, import_react50.useEffect)(() => {
     if (ref === void 0 || served?.reasoning !== void 0 || actions?.efforts === void 0) {
       setFetched(void 0);
@@ -72990,7 +73014,7 @@ function useEfforts(served, ref, actions, version2 = 0, workDir) {
     return () => {
       live2 = false;
     };
-  }, [ref, served?.reasoning !== void 0, actions, version2, workDir]);
+  }, [ref, served?.reasoning !== void 0, actions, version2, workDir, globalVersion]);
   return served?.reasoning ?? fetched;
 }
 var EFFORT_RANK = new Map(["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"].map((id, rank) => [id, rank]));
@@ -73189,6 +73213,16 @@ function ModelRows({ roster, current: current2, onPick, query = "", filtering = 
   });
 }
 var Caret = () => (0, import_react50.createElement)("svg", { className: "bt-model-caret", width: 12, height: 12, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react50.createElement)("path", { d: "M5.5 8l4.5 4.5L14.5 8" }));
+var WORKSPACE_KEY_META = /* @__PURE__ */ Symbol.for("ds-bot.workspaceKey");
+var parseWorkspaceKey = (raw) => {
+  if (typeof raw === "number") return { revision: raw, drop: raw };
+  if (raw !== null && typeof raw === "object") {
+    const revision = typeof raw.revision === "number" ? raw.revision : 0;
+    const drop = typeof raw.drop === "number" ? raw.drop : 0;
+    return { revision, drop };
+  }
+  return { revision: 0, drop: 0 };
+};
 function useAgentModels(actions) {
   const [readingRoutes, setReadingRoutes] = (0, import_react50.useState)({});
   const [readErrors, setReadErrors] = (0, import_react50.useState)({});
@@ -73229,7 +73263,10 @@ function useAgentModels(actions) {
         if (tokensRef.current[route] !== token) return value;
         if (options.workDir !== void 0) {
           if (Array.isArray(value)) {
-            setWorkspaceModels((previous) => ({ ...previous, [route]: { workDir: options.workDir, models: value } }));
+            const rawKey = value[WORKSPACE_KEY_META];
+            const workspaceKey = rawKey !== void 0 ? parseWorkspaceKey(rawKey) : void 0;
+            setWorkspaceModels((previous) => ({ ...previous, [route]: { workDir: options.workDir, models: value, ...workspaceKey !== void 0 ? { workspaceKey } : {} } }));
+            if (workspaceKey !== void 0 && options.onWorkspaceKey !== void 0) options.onWorkspaceKey(route, workspaceKey);
           } else if (options.clearWorkspace === true) {
             setWorkspaceModels((previous) => {
               if (!(route in previous)) return previous;
@@ -73239,7 +73276,7 @@ function useAgentModels(actions) {
             });
           }
         }
-        if (refresh || options.clearWorkspace === true) {
+        if (refresh || options.clearWorkspace === true || options.syncWorkspace === true) {
           if (refresh) refreshingRef.current.delete(route);
           if (options.workDir === void 0) invalidateRouteEfforts(route);
           setRevisions((previous) => ({ ...previous, [route]: (previous[route] ?? 0) + 1 }));
@@ -73283,7 +73320,19 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const [reading, readAgentModels, readingRoutes, readErrors, revisions, clearReadErrors, workspaceModels] = useAgentModels(actions);
   const scopedRoute = (route) => workDir !== void 0 && (splitProfileRoute(route)?.baseRoute ?? route) === "local-opencode";
   const modelsKey = roster?.modelsKey;
-  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? { ...options, workDir } : options);
+  const workspaceKeysRef = (0, import_react50.useRef)({});
+  const workspaceScopeRef = (0, import_react50.useRef)(workDir);
+  const workspaceModelsRef = (0, import_react50.useRef)(workspaceModels);
+  workspaceModelsRef.current = workspaceModels;
+  const modelsKeyRef = (0, import_react50.useRef)(modelsKey);
+  modelsKeyRef.current = modelsKey;
+  const readModels = (route, options) => readAgentModels(route, scopedRoute(route) ? {
+    ...options,
+    workDir,
+    onWorkspaceKey: (resolvedRoute, workspaceKey) => {
+      if (workspaceScopeRef.current === workDir) workspaceKeysRef.current[resolvedRoute] = workspaceKey;
+    }
+  } : options);
   const inherited = !bot.model && !bot.appliedModel && (roster.models ?? []).some((model) => model.ref === fallbackModel && !model.needsKey && !isLocalRoute(model.ref));
   const current2 = bot.model ?? bot.appliedModel ?? (inherited ? fallbackModel : void 0);
   const currentEngine = botEngineOf(bot);
@@ -73305,12 +73354,6 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   const [tab, setTab] = (0, import_react50.useState)(() => local ? "local" : "model");
   const localAgents = useLocalAgents(allowEngineSwitch && isOpen && tab === "local");
   const loadedWorkspaceKey = Object.keys(workspaceModels).filter((route) => scopedRoute(route) && workspaceModels[route]?.workDir === workDir).sort().join(",");
-  const workspaceKeysRef = (0, import_react50.useRef)({});
-  const workspaceScopeRef = (0, import_react50.useRef)(workDir);
-  const workspaceModelsRef = (0, import_react50.useRef)(workspaceModels);
-  workspaceModelsRef.current = workspaceModels;
-  const modelsKeyRef = (0, import_react50.useRef)(modelsKey);
-  modelsKeyRef.current = modelsKey;
   const [seededScope, setSeededScope] = (0, import_react50.useState)(UNSEEDED_WORKSPACE_SCOPE);
   const workspaceSeeded = seededScope === workDir;
   (0, import_react50.useEffect)(() => {
@@ -73325,13 +73368,14 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
     }
     const openedWithKey = modelsKeyRef.current;
     let live2 = true;
-    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+    Promise.resolve(actions.workspaceModelKeys(workDir)).then((keys) => {
       if (!live2) return;
       if (keys !== void 0 && keys !== null) {
         if (modelsKeyRef.current === openedWithKey) {
-          for (const [route, revision] of Object.entries(keys)) {
+          for (const [route, raw] of Object.entries(keys)) {
             const entry = workspaceModelsRef.current[route];
-            if (typeof revision === "number" && entry && entry.workDir === workDir) workspaceKeysRef.current[route] = revision;
+            if (!entry || entry.workDir !== workDir || entry.workspaceKey !== void 0) continue;
+            workspaceKeysRef.current[route] = parseWorkspaceKey(raw);
           }
         }
       }
@@ -73346,19 +73390,24 @@ function useModelPicker({ bot, roster, actions, run: run2, onPick, onPickEffort,
   (0, import_react50.useEffect)(() => {
     if (!isOpen || !workspaceSeeded || modelsKey === void 0 || !loadedWorkspaceKey || typeof actions?.workspaceModelKeys !== "function") return void 0;
     let live2 = true;
-    Promise.resolve(actions.workspaceModelKeys()).then((keys) => {
+    Promise.resolve(actions.workspaceModelKeys(workDir)).then((keys) => {
       if (!live2 || keys === void 0 || keys === null) return;
-      for (const route of Object.keys(workspaceModels)) {
-        const entry = workspaceModels[route];
+      const currentModels = workspaceModelsRef.current;
+      for (const route of Object.keys(currentModels)) {
+        const entry = currentModels[route];
         if (!entry || entry.workDir !== workDir || !scopedRoute(route)) continue;
-        const revision = keys[route] ?? 0;
-        const known = workspaceKeysRef.current[route] ?? 0;
-        if (known === revision) continue;
+        const { revision, drop } = parseWorkspaceKey(keys[route]);
+        const known = workspaceKeysRef.current[route] ?? { revision: 0, drop: 0 };
+        if (known.revision === revision && known.drop === drop) continue;
+        const identityDrop = drop !== known.drop;
         let dispatched = false;
-        void readModels(route, { clearWorkspace: true, onDispatch: () => {
-          dispatched = true;
-        } });
-        if (dispatched) workspaceKeysRef.current[route] = revision;
+        void readModels(route, {
+          ...identityDrop ? { clearWorkspace: true } : { syncWorkspace: true },
+          onDispatch: () => {
+            dispatched = true;
+          }
+        });
+        if (dispatched) workspaceKeysRef.current[route] = { revision, drop };
       }
     }).catch(() => {
     });

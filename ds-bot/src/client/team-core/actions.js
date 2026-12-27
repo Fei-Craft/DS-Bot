@@ -394,12 +394,26 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     agentModels: (route, options = {}) => {
       const refresh = options?.refresh === true
       const workDir = options?.workDir
-      const response = call('local-agent-models', { route, ...(refresh ? { refresh: true } : {}), ...(workDir !== undefined ? { workDir } : {}) })
+      const withWorkspaceMeta = (options?.withWorkspaceMeta === true || typeof options?.onWorkspaceKey === 'function') && workDir !== undefined
+      const response = call('local-agent-models', {
+        route,
+        ...(refresh ? { refresh: true } : {}),
+        ...(workDir !== undefined ? { workDir } : {}),
+        ...(withWorkspaceMeta ? { withWorkspaceMeta: true } : {}),
+      }).then((raw) => {
+        if (withWorkspaceMeta && raw !== null && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray(raw.models)) {
+          if (raw.workspaceKey !== undefined) {
+            Object.defineProperty(raw.models, Symbol.for('ds-bot.workspaceKey'), { value: raw.workspaceKey })
+          }
+          return raw.models
+        }
+        return raw
+      })
       const request = workDir === undefined ? after(response) : response
       return refresh ? request : request.catch(() => {})
     },
     efforts: (ref, workDir) => call('efforts', { ref, ...(workDir !== undefined ? { workDir } : {}) }),
-    workspaceModelKeys: () => call('local-agent-workspace-keys'),
+    workspaceModelKeys: (workDir) => call('local-agent-workspace-keys', workDir === undefined ? undefined : { workDir }),
     // Model providers and their API keys; DSH keeps them, and a key only travels to the host.
     providers: () => call('providers'),
     chatgpt: () => call('chatgpt'),

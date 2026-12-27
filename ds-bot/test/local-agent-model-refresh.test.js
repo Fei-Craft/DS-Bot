@@ -1624,3 +1624,293 @@ test('modelsKey follows a renamed local-agent model under the same revision', as
   assert.notEqual(second.value.modelsKey, first.value.modelsKey, 'a name-only change must be visible to open menus')
   assert.equal(second.value.models.find(entry => entry.ref === `${ROUTE_A}/named`)?.name, 'Named Again')
 })
+
+test('live model notices cannot resurrect a hard-invalidated identity or mark a cold cache fresh', async (t) => {
+  const { adapter, calls } = makeAdapter(t, {
+    engines: { [ROUTE_A]: async () => [{ id: 'fresh-id', name: 'Fresh' }] },
+  })
+  // Partial live discovery on a cold cache stores a hint without stamping freshness.
+  assert.equal(adapter.recordDiscoveredModels(ROUTE_A, [{ id: 'partial-live', name: 'Partial' }]), true)
+  assert.equal(adapter.modelFreshness.get(ROUTE_A)?.at, undefined, 'live notice must not stamp catalog freshness')
+  const hinted = await adapter.readModels(ROUTE_A)
+  assert.deepEqual(hinted.map(m => m.id), ['default', 'partial-live'])
+  await until(() => calls.length === 1, 'authoritative background probe starts for un-stamped live hint')
+  await until(async () => (await adapter.listModels(ROUTE_A)).some(m => m.id === 'fresh-id'), 'authoritative probe replaces partial hint')
+
+  // After a hard identity drop, an old live session notice must be ignored completely.
+  adapter.dropModelCache(ROUTE_A)
+  assert.equal(adapter.recordDiscoveredModels(ROUTE_A, [{ id: 'old-identity-model', name: 'Old' }]), false)
+  assert.deepEqual((await adapter.listModels(ROUTE_A)).map(m => m.id), ['default'])
+  assert.equal(adapter.modelFreshness.get(ROUTE_A)?.at, undefined)
+})
+
+test('Claude Code clears identityInvalidated after its static probe so saved refs remain usable', async (t) => {
+  const savedRef = 'claude-opus-4-6'
+  const { adapter } = makeAdapter(t, {
+    usedModels: route => (route === 'local-claude-code' ? [savedRef] : []),
+    engines: {
+      'local-claude-code': async () => [
+        { id: 'opus', name: 'Opus' },
+        { id: 'sonnet', name: 'Sonnet' },
+        { id: 'haiku', name: 'Haiku' },
+      ],
+    },
+  })
+  await adapter.readModels('local-claude-code')
+  assert.ok((await adapter.listModels('local-claude-code')).some(m => m.id === savedRef))
+
+  adapter.dropModelCache('local-claude-code')
+  assert.equal((await adapter.listModels('local-claude-code')).some(m => m.id === savedRef), false, 'unserved while invalidated')
+
+  await adapter.readModels('local-claude-code')
+  assert.ok((await adapter.listModels('local-claude-code')).some(m => m.id === savedRef), 'saved Claude model returns after static probe')
+})
+
+test('catalog refresh notifies open workspace listings and blocks stale in-flight workspace probes', async (t) => {
+  const route = 'local-opencode'
+  const cwdA = mkdtempSync(join(tmpdir(), 'dsb-ws-inv-a-'))
+  const cwdB = mkdtempSync(join(tmpdir(), 'dsb-ws-inv-b-'))
+  t.after(() => {
+    rmSync(cwdA, { recursive: true, force: true })
+    rmSync(cwdB, { recursive: true, force: true })
+  })
+  let level = 'low'
+  let holdWorkspaceProbe
+  const events = []
+  const { adapter, clock } = makeAdapter(t, {
+    engines: {
+      [route]: async (options) => {
+        if (options.publishWorkspaceModels !== undefined) {
+          const captured = level
+          if (holdWorkspaceProbe !== undefined && options.workspace === cwdA) await holdWorkspaceProbe.promise
+          options.publishWorkspaceModels(new Map([['alpha', [{ id: captured, name: captured }]]]))
+          return [{ id: 'alpha', name: 'Alpha', reasoning: { efforts: [{ id: captured, name: captured }] } }]
+        }
+        level = 'high'
+        const list = [{ id: 'alpha', name: 'Alpha', reasoning: { efforts: [{ id: 'high', name: 'high' }] } }]
+        options.publishModels?.(list)
+        return list
+      },
+    },
+  })
+  adapter.deps.rt.publishFeed = (topic, data) => events.push([topic, data])
+
+  // Warm both workspaces independently.
+  await adapter.selectableModelsInWorkspace(route, cwdA)
+  await adapter.selectableModelsInWorkspace(route, cwdB)
+  const keyABefore = adapter.workspaceModelKeys(cwdA)[route] ?? { revision: 0, drop: 0 }
+  const keyBBefore = adapter.workspaceModelKeys(cwdB)[route] ?? { revision: 0, drop: 0 }
+
+  // SWR change in cwdB only bumps cwdB's revision, not cwdA's (and never drop).
+  clock.now += MODEL_CACHE_TTL_MS + 1
+  level = 'medium'
+  await adapter.selectableModelsInWorkspace(route, cwdB)
+  await until(() => (adapter.workspaceModelKeys(cwdB)[route]?.revision ?? 0) > keyBBefore.revision, 'cwdB revision bump')
+  assert.equal(adapter.workspaceModelKeys(cwdA)[route]?.revision ?? 0, keyABefore.revision, 'cwdB SWR must not bump cwdA key')
+  assert.equal(adapter.workspaceModelKeys(cwdB)[route]?.drop ?? 0, 0, 'non-identity SWR must not bump drop')
+
+  // Start an in-flight cold workspace probe for cwdA, then land a route-wide catalog refresh.
+  adapter.workspaceModelProbes.get(route)?.delete(`${cwdA}\u0000`)
+  holdWorkspaceProbe = deferred()
+  const inflight = adapter.selectableModelsInWorkspace(route, cwdA)
+  await until(() => adapter.workspaceModelProbes.get(route)?.get(`${cwdA}\u0000`)?.pending !== undefined, 'in-flight cwdA probe')
+
+  events.length = 0
+  // Populate cwdA listing first? No, test catalog refresh clearing cwdB listing notifies immediately.
+  const revBBeforeCat = adapter.workspaceModelKeys(cwdB)[route].revision
+  await adapter.readModels(route, { refresh: true })
+  assert.ok(adapter.workspaceModelKeys(cwdB)[route].revision > revBBeforeCat, 'catalog refresh bumps invalidated workspace revision')
+  assert.ok(events.some(([topic]) => topic === 'live'), 'catalog refresh publishes live feed for invalidated workspace')
+
+  // Now let the pre-refresh in-flight cwdA probe finish: it must NOT commit stale choices into cache.
+  holdWorkspaceProbe.resolve()
+  holdWorkspaceProbe = undefined
+  await inflight
+  assert.equal(adapter.workspaceModelProbes.get(route)?.get(`${cwdA}\u0000`)?.choices, undefined, 'pre-refresh workspace probe must not write back stale choices')
+
+  // Next read probes fresh post-refresh high level.
+  const freshA = await adapter.selectableModelsInWorkspace(route, cwdA)
+  assert.equal(freshA.find(m => m.id === 'alpha')?.reasoning?.efforts?.[0]?.id, 'high')
+})
+
+test('confirmed empty reasoning persists in modelCache so syncDiscoveredModels and readCatalog never flap modelsKey', async (t) => {
+  const { adapter } = makeAdapter(t, {
+    engines: { [ROUTE_A]: async () => [{ id: 'plain', name: 'Plain' }] },
+  })
+  await adapter.readModels(ROUTE_A)
+  const listed = await adapter.listModels(ROUTE_A)
+  assert.deepEqual(listed.find(m => m.id === 'plain')?.reasoning, { efforts: [] }, 'listModels persists confirmed empty reasoning')
+
+  const ctx = {
+    llm: {
+      listProviders: () => [{ id: ROUTE_A, name: 'Refresh A' }],
+      listModels: async () => await adapter.listModels(ROUTE_A),
+      resolveModelInfo: async () => ({}),
+    },
+    get: () => undefined,
+  }
+  const rt = {
+    ctx,
+    state: { bots: {} },
+    readOnly: () => undefined,
+    isLocalAgentRoute: route => route === ROUTE_A,
+    isLocalAgentAvailable: () => true,
+    isLocalAgentRef: ref => ref.startsWith(`${ROUTE_A}/`),
+    localAgentModels: async () => await adapter.listModels(ROUTE_A),
+    save: async () => {},
+    warn() {},
+  }
+  installModels(rt)
+  await rt.catalog({ fresh: true })
+  assert.deepEqual(rt.cachedCatalog().find(entry => entry.ref === `${ROUTE_A}/plain`)?.reasoning, { efforts: [] })
+  assert.equal(await rt.updateLocalAgentCatalog(ROUTE_A, await adapter.listModels(ROUTE_A)), false, 'narrow sync matches full readCatalog with zero flapping')
+})
+
+test('resolveLocalModel does not spawn the CLI a second time after a cold refresh failure', async () => {
+  let probeCalls = 0
+  const ctx = {
+    llm: {
+      listProviders: () => [{ id: ROUTE_A, name: 'Refresh A' }],
+      listModels: async () => [{ provider: ROUTE_A, id: 'default', name: 'CLI default' }],
+      resolveModelInfo: async () => ({}),
+    },
+    get: () => undefined,
+  }
+  const rt = {
+    ctx,
+    state: { bots: {} },
+    readOnly: () => undefined,
+    isLocalAgentRoute: route => route === ROUTE_A,
+    isLocalAgentAvailable: () => true,
+    isLocalAgentRef: ref => ref.startsWith(`${ROUTE_A}/`),
+    localAgentModels: async (_route, options) => {
+      probeCalls += 1
+      if (options?.refresh === true) {
+        const err = new Error('Could not refresh')
+        err.code = 'LOCAL_AGENT_MODELS_UNAVAILABLE'
+        throw err
+      }
+      return [{ provider: ROUTE_A, id: 'default', name: 'CLI default' }]
+    },
+    save: async () => {},
+    warn() {},
+  }
+  installModels(rt)
+  await assert.rejects(rt.resolveModel(`${ROUTE_A}/missing-model`), /not available/)
+  assert.equal(probeCalls, 1, 'failed refresh must not trigger a second passive CLI probe')
+})
+
+test('AcpEngine replaceModels preserves observed efforts on real listed models and stale non-scoped refresh keeps newly probed models', async (t) => {
+  const modeOption = { id: 'mode', category: 'mode', currentValue: 'default', options: [{ value: 'default', name: 'Default' }] }
+  const modelOption = ids => ({ id: 'model', category: 'model', currentValue: ids[0], options: ids.map(id => ({ value: id, name: id })) })
+  const thoughtOption = ids => ({ id: 'thought_level', category: 'thought_level', currentValue: ids[0], options: ids.map(id => ({ value: id, name: id })) })
+
+  // 1. Real CLI-listed model `small` gains observed effort `[low]` from a live session;
+  // authoritative refresh lists `large` (native efforts) and `small` (no _meta, renamed).
+  const engine1 = new AcpEngine('local-acp-obs-refresh', { name: 'ACP Obs' }, {})
+  t.after(() => engine1.close())
+  engine1.remember({
+    configOptions: [modeOption, modelOption(['large', 'small']), thoughtOption(['low'])],
+    models: {
+      availableModels: [
+        { modelId: 'large', name: 'Large', _meta: { reasoningEfforts: ['low', 'high'] } },
+        { modelId: 'small', name: 'Small' },
+      ],
+    },
+  })
+  // Live session selects `small` with thought_level=[low], writing OBSERVED_EFFORTS onto real entry `small`.
+  engine1.remember({
+    configOptions: [
+      modeOption,
+      { id: 'model', category: 'model', currentValue: 'small', options: [{ value: 'large', name: 'Large' }, { value: 'small', name: 'Small' }] },
+      thoughtOption(['low']),
+    ],
+  })
+  t.mock.method(AcpEngine.prototype, 'probeOnOwnPeer', async () => ({
+    configOptions: [
+      modeOption,
+      { id: 'model', category: 'model', currentValue: 'large', options: [{ value: 'large', name: 'Large' }, { value: 'small', name: 'Small Renamed' }] },
+      thoughtOption(['low', 'high']),
+    ],
+    models: {
+      availableModels: [
+        { modelId: 'large', name: 'Large', _meta: { reasoningEfforts: ['low', 'high'] } },
+        { modelId: 'small', name: 'Small Renamed' },
+      ],
+    },
+  }))
+  const refreshed1 = await engine1.listModels({ cwd: tmpdir(), refresh: true })
+  const small1 = refreshed1.find(m => m.id === 'small')
+  assert.equal(small1?.name, 'Small Renamed', 'fresh model name wins')
+  assert.deepEqual(small1?.reasoning?.efforts?.map(e => e.id), ['low'], 'observed efforts on real model survive refresh')
+
+  // 2. Non-modelScoped refresh with concurrent live config_option_update (stale=true)
+  // still includes newly probed models (`gpt-6`).
+  const engine2 = new AcpEngine('local-acp-stale-nonscoped', { name: 'ACP NonScoped' }, {})
+  t.after(() => engine2.close())
+  engine2.remember({
+    configOptions: [modeOption, modelOption(['gpt-5'])],
+    models: { availableModels: [{ modelId: 'gpt-5', name: 'GPT-5' }] },
+  })
+  t.mock.method(AcpEngine.prototype, 'probeOnOwnPeer', async () => {
+    engine2.remember({
+      configOptions: [modeOption, modelOption(['gpt-5']), thoughtOption(['medium'])],
+    })
+    return {
+      configOptions: [modeOption, modelOption(['gpt-6'])],
+      models: { availableModels: [{ modelId: 'gpt-6', name: 'GPT-6' }] },
+    }
+  })
+  const refreshed2 = await engine2.listModels({ cwd: tmpdir(), refresh: true })
+  assert.ok(refreshed2.some(m => m.id === 'gpt-6'), 'newly probed model survives concurrent live config update')
+})
+
+test('probeEntryVersion retains lastConfirmedVersion across a transient failure and expires models on subsequent upgrade', async (t) => {
+  const saved = { ...ENGINES }
+  for (const route of Object.keys(ENGINES)) delete ENGINES[route]
+  const route = 'local-devin-cli'
+  ENGINES[route] = { ...saved[route], command: process.execPath, commands: [process.execPath] }
+  const owner = new Context()
+  const llm = new LlmRuntime(owner)
+  const ctx = fakeContext({ services: { llm } })
+  t.after(async () => {
+    await ctx.dispose()
+    await owner.fiber.dispose()
+    for (const r of Object.keys(ENGINES)) delete ENGINES[r]
+    Object.assign(ENGINES, saved)
+  })
+  const rt = { ctx, state: { bots: {}, localAgents: { custom: [], sessions: {} } }, save: async () => {} }
+  let mode = 'v1'
+  let modelList = [{ id: 'm-v1', name: 'V1' }]
+  t.mock.method(AcpEngine.prototype, 'listModels', async () => modelList)
+  let adapterInstance
+  const origReadModels = LocalAgentAdapter.prototype.readModels
+  t.mock.method(LocalAgentAdapter.prototype, 'readModels', function (...args) {
+    adapterInstance = this
+    return origReadModels.apply(this, args)
+  })
+  installLocalAgents(rt, {
+    findExecutable: () => process.execPath,
+    refreshSearchDirs: async () => {},
+    probeSignIn: async () => true,
+    probeVersion: async () => {
+      if (mode === 'fail') return undefined
+      return { version: mode === 'v1' ? '1.0.0' : '2.0.0' }
+    },
+  })
+  await rt.localAgentsEndpoint('local-agents')
+  assert.deepEqual((await rt.localAgentsEndpoint('local-agent-models', { route })).map(m => m.id), ['default', 'm-v1'])
+  assert.ok(adapterInstance !== undefined)
+
+  // Transient fresh version probe failure must not wipe lastConfirmedVersion baseline.
+  mode = 'fail'
+  assert.equal(await adapterInstance.deps.ensureVersionForBase(route, { fresh: true }), undefined)
+  assert.equal(adapterInstance.isModelCacheStale(route), false, 'failed version probe must not expire models')
+  // Subsequent fresh version probe discovers 2.0.0 -> expires model cache via lastConfirmedVersion.
+  mode = 'v2'
+  modelList = [{ id: 'm-v2', name: 'V2' }]
+  assert.equal(await adapterInstance.deps.ensureVersionForBase(route, { fresh: true }), '2.0.0')
+  assert.equal(adapterInstance.isModelCacheStale(route), true, 'upgraded version after transient failure must expire model cache')
+  await rt.localAgentsEndpoint('local-agent-models', { route })
+  await until(async () => (await llm.listModels(route)).some(m => m.id === 'm-v2'), 'models refreshed after version-change expiry')
+})

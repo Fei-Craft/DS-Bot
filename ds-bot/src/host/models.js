@@ -1397,9 +1397,15 @@ export function install(rt) {
     const known = scoped === undefined ? await service.listModels(provider).catch(() => []) : await scoped
     const probed = scoped === undefined && !known.some(entry => entry.id === model)
     // A model DS Bot has not seen yet re-asks this one route once (merging with
-    // any in-flight probe) instead of rejecting a just-published model.
+    // any in-flight probe) instead of rejecting a just-published model. Only a
+    // transient LOCAL_AGENT_BUSY falls back to passive probing; an already-failed
+    // CLI refresh falls back to cached listModels without spawning the CLI twice.
     const served = probed
-      ? await (rt.localAgentModels(provider, { refresh: true }).catch(() => rt.localAgentModels(provider))).catch(() => known)
+      ? await rt.localAgentModels(provider, { refresh: true }).catch((error) => (
+          error?.code === 'LOCAL_AGENT_BUSY'
+            ? rt.localAgentModels(provider).catch(() => known)
+            : service.listModels(provider).catch(() => known)
+        ))
       : known
     if (served.some(entry => entry.id === model)) {
       if (probed) dropCatalog()

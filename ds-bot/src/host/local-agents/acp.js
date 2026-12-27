@@ -2613,20 +2613,30 @@ export class AcpEngine {
       if (models !== undefined) {
         if (replaceModels && !stale) {
           // A full re-probe replaces the CLI-listed catalog so delisted models go
-          // away; DS Bot's synthetic effort metadata only enriches ids the fresh
-          // listing still carries and never adds an entry of its own. A concurrent
-          // live write falls back to the additive union so newer evidence survives.
+          // away; previously observed effort metadata (on both synthetic and real
+          // CLI-listed models) enriches ids the fresh listing still carries when the
+          // probe entry lacks native `_meta.reasoningEfforts`, while native efforts
+          // and fresh display fields still win. A concurrent live write falls back
+          // to the additive union so newer evidence survives.
           const freshIds = new Set(models.map(entry => catalogEntryId(entry)))
-          const syntheticById = new Map()
+          const preservedById = new Map()
           for (const entry of Array.isArray(this.listed.models) ? this.listed.models : []) {
             const id = catalogEntryId(entry)
-            if (entry?._meta?.[SYNTHETIC_BASE_ENTRY] === true && freshIds.has(id)) syntheticById.set(id, entry)
+            if (!freshIds.has(id)) continue
+            if (entry?._meta?.[SYNTHETIC_BASE_ENTRY] === true || entry?._meta?.[OBSERVED_EFFORTS] === true) {
+              preservedById.set(id, entry)
+            }
           }
-          // Merge with the fresh entry on the `next` side of mergeCatalogEntry so
-          // its native effort list (and name) still win over observed evidence.
-          this.listed.models = syntheticById.size === 0 ? unionById([], models) : models.map(entry => (
-            syntheticById.has(catalogEntryId(entry)) ? unionById([syntheticById.get(catalogEntryId(entry))], [entry])[0] : entry
-          ))
+          this.listed.models = preservedById.size === 0 ? unionById([], models) : models.map((entry) => {
+            const prev = preservedById.get(catalogEntryId(entry))
+            if (prev === undefined) return entry
+            if (!Array.isArray(entry?._meta?.reasoningEfforts) && Array.isArray(prev?._meta?.reasoningEfforts)) {
+              const meta = { ...entry._meta, reasoningEfforts: prev._meta.reasoningEfforts, [OBSERVED_EFFORTS]: true }
+              delete meta[SYNTHETIC_BASE_ENTRY]
+              return { ...prev, ...entry, _meta: meta }
+            }
+            return unionById([prev], [entry])[0]
+          })
         } else {
           this.listed.models = unionById(this.listed.models, models, { stale })
         }
@@ -2986,10 +2996,14 @@ export class AcpEngine {
         if (refresh) {
           const fresh = this.modelsFromListing(reply, workspace)
           if (fresh.length === 0) return []
-          if (this.catalogEpochMatches(epoch)) this.caps.image = temp.caps.image
+          const stale = !this.catalogEpochMatches(epoch)
+          if (!stale) this.caps.image = temp.caps.image
           this.remember(reply, { epoch, replaceModels: true })
           const merged = fresherModels()
-          return merged.length > 0 ? merged : fresh
+          // When a concurrent live write made the refresh stale, `remember` kept
+          // the live session's configOptions; union fresh probe models so newly
+          // discovered models are never hidden behind stale live configOptions.
+          return stale ? unionById(merged, fresh, { stale }) : (merged.length > 0 ? merged : fresh)
         }
         if (this.catalogEpochMatches(epoch)) {
           this.caps.image = temp.caps.image
@@ -3073,7 +3087,9 @@ export class AcpEngine {
         this.remember(probe, { epoch, replaceModels: true })
         if (!stale) this.caps.image = temp.caps.image
         const fresher = fresherModels()
-        return fresher.length > 0 ? fresher : freshModels
+        // When a concurrent live config_option_update made the refresh stale,
+        // merge freshModels with fresher so newly discovered models survive.
+        return stale ? unionById(fresher, freshModels, { stale }) : (fresher.length > 0 ? fresher : freshModels)
       }
       this.remember(probe, { epoch })
       if (!stale) this.caps.image = temp.caps.image
