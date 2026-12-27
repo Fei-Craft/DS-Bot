@@ -156,11 +156,16 @@ export function createRoomReports(rt, deps) {
     }
     return relay
   }
-  const enterLate = (roomId) => inFlightLate.set(roomId, (inFlightLate.get(roomId) ?? 0) + 1)
-  const leaveLate = (roomId) => {
-    const next = (inFlightLate.get(roomId) ?? 1) - 1
-    if (next <= 0) inFlightLate.delete(roomId)
-    else inFlightLate.set(roomId, next)
+  const enterLate = roomId => {
+    let batch = inFlightLate.get(roomId)
+    if (!batch) inFlightLate.set(roomId, batch = { count: 0, ...Promise.withResolvers() })
+    batch.count += 1
+  }
+  const leaveLate = roomId => {
+    const batch = inFlightLate.get(roomId)
+    if (!batch || --batch.count > 0) return
+    inFlightLate.delete(roomId)
+    batch.resolve()
   }
 
   // Projects a SQLite `room_work` tracker row into a normalized report record.
@@ -435,11 +440,15 @@ export function createRoomReports(rt, deps) {
     return false
   }
 
+  // Goal checks run while their own round is finalizing. Only count the
+  // late turn and queued posts here, not the round that is checking them.
+  const roomHasPendingPosts = roomId => laterPostsOf(roomId).some(isBotPendingPost)
+
   const hasRoomPendingWork = (room, { includeAllInbox = false } = {}) =>
     runningRound(room.id) !== undefined
     || isFinalizing(room.id)
-    || (inFlightLate.get(room.id) ?? 0) > 0
-    || laterPostsOf(room.id).some(isBotPendingPost)
+    || inFlightLate.has(room.id)
+    || roomHasPendingPosts(room.id)
     || (includeAllInbox
       ? (rt.roomInbox.get(room.id)?.length ?? 0) > 0
       : (rt.roomInbox.get(room.id) ?? []).some(isBotPendingPost))
@@ -1077,6 +1086,7 @@ export function createRoomReports(rt, deps) {
 
   async function forgetRoomReports(room) {
     queuedRelays.delete(room.id)
+    inFlightLate.get(room.id)?.resolve()
     inFlightLate.delete(room.id)
     roomOrigins.delete(room.id)
     originVersions.delete(room.id)
@@ -1170,6 +1180,9 @@ export function createRoomReports(rt, deps) {
   }
 
   Object.assign(rt, {
+    roomHasPendingPosts,
+    roomLateReplies: roomId => inFlightLate.get(roomId)?.promise,
+    clearLatestGoalRelay: goal => latestGoalRelay.delete(goal),
     noteRoomRelayQueued,
     roomRelayTaken,
     roomRelayDiscarded,

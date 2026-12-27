@@ -2291,6 +2291,8 @@ for (const kind of ['nudge', 'resume']) {
     assert.equal(agent.calls[1].source.goal, 'nudge')
     assert.equal(room.goal.nudges, 1)
     if (kind === 'nudge') host.emit('gb', 'turn/start', { turn: 1 })
+    const warnings = []
+    host.rt.warn = message => warnings.push(message)
     discard(agent.calls[1])
     if (kind === 'nudge') {
       await new Promise(resolve => setImmediate(resolve))
@@ -2300,6 +2302,9 @@ for (const kind of ['nudge', 'resume']) {
     await settle(() => goal(host).idle === true, 1000)
     assert.equal(agent.calls.length, 2)
     assert.equal(host.rt.goalCheckPending(room, room.goal.id), false)
+    await settle(() => host.agentOf('a').calls.length === 1, 1000)
+    assert.match(text(host.agentOf('a').calls[0]), /parked/)
+    assert.ok(warnings.some(message => /discard/i.test(message)))
   })
 }
 
@@ -2434,4 +2439,184 @@ test('#3456 task edits do not invalidate the outstanding check refund', async (t
   assert.equal(room.goal.nudges, 0)
   await settle(() => host.agentOf('r1').calls.length === 1, 1000)
   assert.equal(host.takeGoal().source.goal, 'nudge')
+})
+
+const passedGoalCheck = { goalNudge: true, slots: [{ id: 'a', status: 'passed' }] }
+
+for (const pass of [true, false]) {
+  test(`R4 settles an open report after ${pass ? 'PASS' : 'the last job ends at the nudge limit'}`, async t => {
+    const job = { id: 'last', owner: 'gb', status: 'running' }
+    const host = await start(t, {}, { jobs: { list: id => id === job.owner ? [job] : [] } })
+    await startGoal(host)
+    const { rt } = host
+    const room = rt.roomOf('r1')
+    rt.openRoomReportCall(room, { id: 'park', botId: 'a', name: 'Chief', status: 'tracking', fromSeq: 1 })
+    room.goal.nudges = GOAL_IDLE_NUDGES
+    if (!pass) await rt.goalSettled(room)
+    assert.equal(activeRoomReports(host, room.id).length, 1)
+    job.status = 'completed'
+    const parking = pass ? rt.goalDrive(room, passedGoalCheck) : rt.goalJobSettled(job.owner)
+    await rt.settleRoomReports(room.id)
+    await parking
+    assert.equal(room.goal.idle, true)
+    await settle(() => activeRoomReports(host, room.id).length === 0, 1000)
+    await settle(() => host.agentOf('a').calls.length === 1, 1000)
+    assert.notEqual(host.agentOf('a').calls[0].source.note, 'goal parked')
+  })
+}
+
+test('R4 PASS waits for a member post queued behind a closing round', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  rt.roomProgress.set('closing', { roomId: room.id, closed: true, slots: [], started: [], abort: new AbortController(), nudge() {} })
+  rt.roomInbox.set(room.id, [{ botId: 'b', text: '@Chief review', route: { kind: 'invite', to: ['a'] } }])
+  await host.tool('group_relay', {}, room.id, { callId: 'joined' })
+  rt.roomProgress.delete('closing')
+  assert.equal(rt.roomInbox.get(room.id)?.length ?? 0, 0)
+  await rt.goalDrive(room, passedGoalCheck)
+  assert.notEqual(room.goal.idle, true)
+  assert.equal(host.takeGoal(), undefined)
+})
+
+test('R4 PASS waits for a late reply and resumes after it leaves', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const checking = rt.goalDrive(room, passedGoalCheck)
+  const replying = rt.lateRoomReply('gb', { roomId: room.id }, '[PASS]')
+  await Promise.all([checking, replying])
+  assert.notEqual(room.goal.idle, true)
+  await settle(() => host.agentOf('r1').calls.length === 1, 1000)
+  assert.equal(host.takeGoal().source.goal, 'nudge')
+})
+
+test('R4 a silent member stop leaves the goal awake', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  await host.rt.stopMemberWork('r1', 'b', { wake: false })
+  assert.notEqual(host.rt.roomOf('r1').goal.idle, true)
+  assert.equal(host.takeGoal(), undefined)
+})
+
+test('R4 a scoped member stop spares a turn started after its snapshot', async t => {
+  const host = await start(t)
+  const scope = {
+    sessionId: 'gb', entrySessionTurnSeq: 0, entryRoomRoundSeq: 0,
+    childIds: new Set(), workIds: new Set(), jobIds: new Set(), approvalIds: new Set(), secretRequestIds: new Set(),
+  }
+  host.emit('gb', 'turn/start', { turn: 1 })
+  await host.rt.stopMemberWork('r1', 'b', { scope })
+  assert.deepEqual(host.agentOf('gb').cancelled, [])
+})
+
+test('R4 a call settled during member cleanup still drives the active goal', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const { work } = rt.openRoomCall(room, 'a', [rt.botOf('b')]).children[0]
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  t.after(release.resolve)
+  rt.stopSubagents = () => { entered.resolve(); return release.promise }
+  const stopping = rt.stopMemberWork(room.id, 'c', { settleGoal: true })
+  await entered.promise
+  await rt.lateRoomReply('gb', { roomId: room.id, workId: work.workId, exchangeId: 'stopping' }, '[PASS]')
+  assert.equal(rt.coordDb.getWork(work.workId).status, 'stopped')
+  assert.equal(host.takeGoal(), undefined)
+  release.resolve()
+  await stopping
+  await settle(() => host.agentOf('r1').calls.length === 1, 1000)
+  assert.equal(host.takeGoal().source.goal, 'nudge')
+})
+
+test('R4 a suppressed turn releases a cancelled call’s empty parent', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  host.emit('gc', 'turn/start', { turn: 1 })
+  const { parentWork, children } = rt.openRoomCall(room, 'c', [rt.botOf('b')])
+  await rt.goalSettled(room)
+  rt.coordDb.stopWork(children[0].work.workId, { reason: 'cancelled' })
+  await loopTurn()
+  assert.notEqual(rt.coordDb.getWork(parentWork.workId).status, 'stopped')
+  rt.live.get('gc').suppressedSubagent = true
+  host.emit('gc', 'turn/end', { turn: 1, reason: { kind: 'aborted' } })
+  await settle(() => rt.coordDb.getWork(parentWork.workId).status === 'stopped', 1000)
+  await settle(() => host.agentOf('r1').calls.length === 1, 1000)
+})
+
+test('R4 busy PASS refunds a check before its sender finishes flushing', async t => {
+  const job = { id: 'build', owner: 'gb', status: 'completed' }
+  const host = await start(t, {}, { jobs: { list: id => id === job.owner ? [job] : [] } })
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const release = Promise.withResolvers()
+  t.after(release.resolve)
+  host.ctx.sessions.flush = async session => { if (session.id === room.id) await release.promise }
+  const sending = rt.goalSettled(room)
+  await settle(() => host.agentOf(room.id).calls.length === 1)
+  const check = host.round('working-during-flush', host.takeGoal())
+  await settle(() => host.agentOf('ga').calls.length === 1)
+  host.begin('ga')
+  job.status = 'running'
+  host.finish('ga', '[PASS]')
+  await settle(() => rt.roomProgress.size === 0)
+  await loopTurn()
+  job.status = 'completed'
+  const settled = rt.goalJobSettled(job.owner)
+  release.resolve()
+  await Promise.all([sending, settled])
+  await settle(() => check() !== undefined)
+  assert.notEqual(room.goal.idle, true)
+  await settle(() => host.agentOf(room.id).calls.length === 1, 1000)
+  assert.equal(room.goal.nudges, 1)
+})
+
+test('R4 user input supersedes a pending discard recovery', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  await rt.goalSettled(room)
+  rt.roomRelayDiscarded(host.takeGoal().source, room.id)
+  rt.goalUserMessage(room.id)
+  await new Promise(resolve => setImmediate(resolve))
+  await rt.goalSettled(room, { deferredOnly: true })
+  assert.equal(room.goal.nudges, 0)
+  assert.equal(host.takeGoal(), undefined)
+})
+
+test('R4 a switch without a successor wake releases an empty caller', async t => {
+  const host = await start(t)
+  await startGoal(host)
+  const { rt } = host
+  const room = rt.roomOf('r1')
+  const release = Promise.withResolvers()
+  t.after(release.resolve)
+  Object.assign(host.agentOf('gc'), {
+    id: 'gc', status: 'idle', whenIdle: () => release.promise,
+    runMaintenance: async () => { throw new Error('maintenance unavailable before commit') },
+  })
+  rt.botOf('c').failures = { gc: { code: 'CONTEXT_WINDOW_EXCEEDED' } }
+  const switching = host.call('new-part', { botId: 'c', sessionId: 'gc' })
+  await settle(() => rt.isSwitchingPart('gc'), 2000)
+  host.emit('gc', 'turn/start', { turn: 1 })
+  const { parentWork, children } = rt.openRoomCall(room, 'c', [rt.botOf('b')])
+  await rt.goalSettled(room)
+  rt.coordDb.stopWork(children[0].work.workId, { reason: 'cancelled' })
+  await loopTurn()
+  assert.notEqual(rt.coordDb.getWork(parentWork.workId).status, 'stopped')
+  // The switch owns this exit. No normal turn or rollback wake follows.
+  rt.live.get('gc').switched = true
+  host.emit('gc', 'turn/end', { turn: 1, reason: { kind: 'aborted' } })
+  release.resolve()
+  assert.equal((await switching).ok, false)
+  await settle(() => rt.coordDb.getWork(parentWork.workId).status === 'stopped', 1000)
+  await settle(() => host.agentOf(room.id).calls.length === 1, 1000)
 })

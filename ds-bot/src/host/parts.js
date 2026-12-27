@@ -5747,7 +5747,9 @@ export function install(rt) {
       .then(() => {
         if (job.roomId === undefined) return
         if (!job.unloaded && !job.successorWakeQueued) {
-          void rt.goalSettled?.(rt.roomOf(job.roomId), { deferredOnly: true }).catch(error => rt.warn('ds-bot: settling goal after part switch failed: %s', error))
+          const room = rt.roomOf(job.roomId)
+          rt.retryEmptyRoomCallers?.(room)
+          void rt.goalSettled?.(room, { deferredOnly: true }).catch(error => rt.warn('ds-bot: settling goal after part switch failed: %s', error))
         }
         void rt.settleRoomReports?.(job.roomId).catch(error => rt.warn('ds-bot: settling reports after part switch failed: %s', error))
       })

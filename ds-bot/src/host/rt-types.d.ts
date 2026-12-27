@@ -372,6 +372,8 @@ export interface HostRuntime {
   clearGroupPresented: any
   /** @owner src/host/im/index.js */
   clearImOrigin: any
+  /** @owner src/host/room-reports.js */
+  clearLatestGoalRelay: any
   /** @owner src/host/turns.js */
   clearLostUserPrompt: any
   /** @owner src/host/parts.js */
@@ -1720,8 +1722,12 @@ export interface HostRuntime {
   roomFolderNotice: any
   /** @owner src/host/im/index.js */
   roomHasImOrigin: any
+  /** @owner src/host/room-reports.js */
+  roomHasPendingPosts: any
   /** @owner src/host/turns.js */
   roomInbox: any
+  /** @owner src/host/room-reports.js */
+  roomLateReplies: any
   /** @owner src/host/groups.js */
   roomLedgerGen: any
   /** @owner src/host/mobile.js */

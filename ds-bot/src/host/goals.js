@@ -617,22 +617,27 @@ export function install(rt) {
           source: { kind: SOURCE_KIND, form: 'relay', role: 'goal', goal: kind, goalId, exchangeId, stopGen, senderName, roomId: room.id, ...(origin?.via === undefined ? {} : { via: origin.via }) },
         }))
         queued = true
-        await ctx.sessions.flush(agent.session)
+        // An accepted check may already be answered while persistence is
+        // pending. Release its drive so PASS observes work at round end.
+        if (nudge) void flushGoalCheck(room, agent.session)
+        else await ctx.sessions.flush(agent.session)
         return
       }
       throw new Error('Could not resolve the current room part for the goal check')
-    } catch (error) {
-      if (queued && nudge) {
-        // Followup owns the wake even if the subsequent persistence barrier fails.
-        rt.warn('ds-bot: flushing a queued goal check in %s failed: %s', room.name, error)
-        return
-      }
-      throw error
     } finally {
       if (!queued) {
         if (nudge) rt.roomRelayTaken?.(room.id, exchangeId, { refundGoalCheck: true })
         else if (kind === 'resume') rt.roomRelayTaken?.(room.id, exchangeId)
       }
+    }
+  }
+
+  async function flushGoalCheck(room, session) {
+    try {
+      await ctx.sessions.flush(session)
+    } catch (error) {
+      // Followup owns the wake even when persistence fails.
+      rt.warn('ds-bot: flushing a queued goal check in %s failed: %s', room.name, error)
     }
   }
 
@@ -707,6 +712,7 @@ export function install(rt) {
     const action = String(body.action ?? '')
     if (action === 'pause') {
       if (goal.status !== 'active') return { error: wrongState(room, goal, 'pause', 'active') }
+      rt.clearLatestGoalRelay?.(goal)
       const result = pauseGoal(room, 'user')
       announce(room, result.reply)
       await rt.save()
@@ -774,11 +780,21 @@ export function install(rt) {
     for (const owner of deferredGoalChecks.get(goal) ?? []) {
       if ((rt.runningJobs?.(owner)?.length ?? 0) > 0) jobOwners.add(owner)
     }
-    const busy = (rt.workingInRoom?.(room) ?? []).length > 0
+    // A round cannot wait for a late reply that may itself join the next
+    // round. Retry only if this goal is still deferred when the reply leaves.
+    const late = rt.roomLateReplies?.(room.id)
+    if (late) {
+      void late.then(() => {
+        if (room.goal === goal) return goalSettled(room, { deferredOnly: true })
+      }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+    }
+    const busy = late !== undefined
+      || (rt.workingInRoom?.(room) ?? []).length > 0
       || room.members.some(id => rt.live.get(rt.own(room.sessions, id))?.retrying === true)
       || [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)
       || rt.roomBatchPending?.(room.id) === true
       || (rt.roomInbox.get(room.id)?.length ?? 0) > 0
+      || rt.roomHasPendingPosts?.(room.id) === true
       || jobOwners.size > 0
     if (!busy) return false
     // Keep subscriptions to earlier owners until their queued terminal events arrive.
@@ -829,26 +845,20 @@ export function install(rt) {
       return
     }
     deferredGoalChecks.delete(goal)
-    if (lostRelays.get(goal) >= GOAL_IDLE_NUDGES) {
-      lostRelays.delete(goal)
-      return goalUserStopped(room.id)
-    }
-    if (passedCheck) {
+    const discarded = lostRelays.get(goal) >= GOAL_IDLE_NUDGES
+    if (passedCheck || discarded || goal.nudges >= GOAL_IDLE_NUDGES) {
+      if (discarded) {
+        lostRelays.delete(goal)
+        rt.warn('ds-bot: parking goal in %s after repeated discarded relays', room.name)
+      }
       goal.idle = true
       goal.revision += 1
       goal.updatedAt = Date.now()
       await rt.save()
-      return
-    }
-    if (goal.nudges >= GOAL_IDLE_NUDGES) {
-      goal.idle = true
-      goal.revision += 1
-      goal.updatedAt = Date.now()
-      await rt.save()
-      // The checks went unanswered. Parking the goal keeps the room quiet, which is the
-      // point — but going quiet is not the same as being done, and nobody else in the
-      // room was ever told. Hand it to the Main Bot so the user-facing side knows.
-      notifyMainGoalOutcome(room, goal, { by: 'system', parked: true })
+      // PASS intentionally waits for the user. Unanswered or lost checks
+      // need a Main Bot notice unless its room report already covers them.
+      if (!passedCheck) notifyMainGoalOutcome(room, goal, { by: 'system', parked: true })
+      void rt.settleRoomReports?.(room.id).catch(() => {})
       return
     }
     const entryStopGen = rt.roomStopGenOf?.(room.id) ?? 0
@@ -879,9 +889,16 @@ export function install(rt) {
 
   async function goalSettled(room, { deferredOnly = false } = {}) {
     if (room === undefined || (deferredOnly && !deferredGoalChecks.has(room.goal))) return
-    // A check can start and finish while its sender still awaits flush. Do not
-    // enqueue a settlement ahead of the round that owns its reply.
+    // Do not enqueue a settlement ahead of the round that owns its reply.
     if (hasActiveRoomRound(room.id) || rt.goalCheckPending?.(room, room.goal?.id)) return
+    // A turn end and its late post are one settlement. Wait outside the
+    // drive chain so an intervening check round can still process PASS.
+    const late = rt.roomLateReplies?.(room.id)
+    if (late) {
+      const goal = room.goal
+      await late
+      if (room.goal !== goal || rt.goalCheckPending?.(room, goal?.id)) return
+    }
     await goalDrive(room, SETTLE_ROUND, { deferredOnly })
   }
 
@@ -970,6 +987,7 @@ export function install(rt) {
     const stage = goal?.stages?.[goal.current]
     const hasReworkStreak = (stage?.reworksSinceResume ?? 0) > 0
     if (goal === undefined) return
+    rt.clearLatestGoalRelay?.(goal)
     deferredGoalChecks.delete(goal)
     if (goal.idle === undefined && goal.nudges === 0 && !hasReworkStreak) return
     delete goal.idle

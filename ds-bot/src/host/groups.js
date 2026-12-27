@@ -6926,8 +6926,10 @@ export function install(rt) {
     if (!disposed && rt.roomOf(room.id) === room && !signal?.aborted && !round?.abort?.signal.aborted) {
       for (const asker of res.wokenAskers ?? []) await wakeRoomClarification(asker, 'answer')
     }
-    if (!disposed && rt.roomOf(room.id) === room && !stoppingRoomWork.has(room.id)) {
-      void rt.goalSettled?.(room).catch(err => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, err))
+    if (!disposed && rt.roomOf(room.id) === room) {
+      const stopping = stoppingRoomWork.get(room.id)
+      if (stopping) stopping.settleGoal = room.goal
+      else void rt.goalSettled?.(room).catch(err => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, err))
     }
 
     const stopped = disposed || rt.roomOf(room.id) !== room || signal?.aborted === true || round?.abort?.signal.aborted === true
@@ -9497,6 +9499,10 @@ export function install(rt) {
         if (room !== undefined) {
           retryEmptyRoomCallers(room)
           for (const parentId of stopping.callers) closeEmptyRoomCaller(room, parentId)
+          // Replay a suppressed call settlement only for the goal it belonged to.
+          if (!disposed && stopping.settleGoal && stopping.settleGoal === room.goal && room.goal.idle !== true) {
+            void rt.goalSettled?.(room).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
+          }
         }
       }
     }
@@ -12480,9 +12486,9 @@ export function install(rt) {
     }
     return true
   }
-  rt.stopMemberWork = async (roomId, botId, { settleGoal = false, parkGoal = !settleGoal, wake = true } = {}) => {
+  rt.stopMemberWork = async (roomId, botId, { settleGoal = false, wake = true, parkGoal = wake && !settleGoal, scope } = {}) => {
     try {
-      return await whileStoppingRoomWork(roomId, () => stopMemberWork(roomId, botId, { wake, parkGoal }))
+      return await whileStoppingRoomWork(roomId, () => stopMemberWork(roomId, botId, { wake, parkGoal, scope }))
     } finally {
       const room = rt.roomOf(roomId)
       if (room !== undefined && !stoppingRoomWork.has(roomId)) {
