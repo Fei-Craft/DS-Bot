@@ -7637,6 +7637,9 @@ function oversizedConsentMessage(hashError) {
 
       if (entry?.kind === 'mcp' || entry?.kind === 'channel-preset' || isolatedNative || resolveBoundNativeDescriptor(targetId, entry)) {
         const changed = Boolean(store.enabled[targetId]) !== Boolean(enabled)
+        if (enabled && entry?.kind === 'channel-preset' && !entry.custom && !own(store.snapshots, targetId)) {
+          savePluginSnapshot(store, entry)
+        }
         store.enabled[targetId] = Boolean(enabled)
         syncSignatureAfterStoreWrite(store)
         await rt.save()
@@ -8367,24 +8370,45 @@ function oversizedConsentMessage(hashError) {
       }
       const explicitEdit = typeof body.id === 'string' && body.id.trim() !== ''
       const explicitSlug = typeof body.slug === 'string' && body.slug.trim() !== ''
-      const rawSlugSource = explicitSlug ? body.slug : (explicitEdit ? body.id : name)
-      let baseSlug = String(rawSlugSource).replace(/^preset:/, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
-      if (!baseSlug || !CUSTOM_ID_RE.test(baseSlug)) {
-        if (explicitEdit || explicitSlug) {
-          throw Object.assign(new Error('Enter a valid plugin identifier.'), { code: 'bot/invalid' })
-        }
-        baseSlug = `preset-${randomUUID().slice(0, 8)}`
-      }
       await hydrateCatalog()
       const catalogEntries = peekCatalog().entries
-      const isTaken = candidate => own(store.custom, candidate) !== undefined
+      const isTaken = candidate => builtinPlugins.has(candidate)
+        || own(store.custom, candidate) !== undefined
         || own(store.snapshots, candidate) !== undefined
         || catalogEntries.some(e => e.id === candidate)
-      let id = explicitEdit && body.id.trim().includes(':') ? body.id.trim() : `preset:${baseSlug}`
-      if (!explicitEdit && isTaken(id)) {
-        do {
-          id = `preset:${baseSlug}-${randomUUID().slice(0, 6)}`
-        } while (isTaken(id))
+      let id
+      if (explicitEdit) {
+        const rawId = body.id.trim()
+        if (rawId.includes(':') && !rawId.startsWith('preset:')) {
+          throw Object.assign(new Error('Custom channel preset identifier must use the "preset:" prefix.'), { code: 'bot/invalid' })
+        }
+        const slugPart = rawId.startsWith('preset:') ? rawId.slice('preset:'.length) : rawId
+        if (!slugPart || slugPart.includes(':') || !CUSTOM_ID_RE.test(slugPart)) {
+          throw Object.assign(new Error('Enter a valid plugin identifier.'), { code: 'bot/invalid' })
+        }
+        id = `preset:${slugPart.toLowerCase()}`
+        const existingCustom = own(store.custom, id)
+        if (existingCustom !== undefined && existingCustom.kind !== 'channel-preset') {
+          throw Object.assign(new Error(`Plugin identifier "${id}" belongs to a different plugin kind.`), { code: 'bot/refused' })
+        }
+        if (builtinPlugins.has(id) || own(store.snapshots, id) !== undefined || catalogEntries.some(e => e.id === id)) {
+          throw Object.assign(new Error(`Plugin identifier "${id}" cannot overwrite a catalog or built-in plugin.`), { code: 'bot/refused' })
+        }
+      } else {
+        const rawSlugSource = explicitSlug ? body.slug : name
+        let baseSlug = String(rawSlugSource).replace(/^preset:/, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+        if (!baseSlug || !CUSTOM_ID_RE.test(baseSlug)) {
+          if (explicitSlug) {
+            throw Object.assign(new Error('Enter a valid plugin identifier.'), { code: 'bot/invalid' })
+          }
+          baseSlug = `preset-${randomUUID().slice(0, 8)}`
+        }
+        id = `preset:${baseSlug}`
+        if (isTaken(id)) {
+          do {
+            id = `preset:${baseSlug}-${randomUUID().slice(0, 6)}`
+          } while (isTaken(id))
+        }
       }
       const version = body.version ? String(body.version).trim().slice(0, 40) : undefined
       entry = {
@@ -8934,7 +8958,7 @@ function oversizedConsentMessage(hashError) {
   const dsBotChannelsService = {
     registerChannelPlugin: spec => registerNativePlugin(defineLinkChannelPlugin(spec)),
     unregisterChannelPlugin: unregisterNativePlugin,
-    listProviders: () => rt.phoneChannels?.listProviders?.() ?? [],
+    listProviders: () => rt.phoneChannels?.describeProviders?.() ?? [],
     defineLinkChannelPlugin,
     defineChannelPreset,
   }

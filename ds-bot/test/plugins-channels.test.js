@@ -327,13 +327,24 @@ test('Tier-2 plugin via Cordis dsBotChannels mounts with createLocalDirectListen
   t.after(stop)
   await rt.load()
 
-  // 1. Real Cordis `dsBotChannels` service lazily delegates listProviders() to rt.phoneChannels.
+  // 1. Real Cordis `dsBotChannels` service lazily delegates listProviders() as sanitized metadata only.
   const svc = root.get('dsBotChannels')
   assert.ok(svc, 'dsBotChannels Cordis service must be provided')
-  const builtinTypes = svc.listProviders().map(p => p.type)
+  const listedBuiltins = svc.listProviders()
+  const builtinTypes = listedBuiltins.map(p => p.type)
   for (const expected of ['builtin:direct-lan', 'builtin:tailscale', 'builtin:ssh', 'builtin:custom-relay', 'builtin:official-relay']) {
     assert.ok(builtinTypes.includes(expected), `expected built-in provider ${expected} in dsBotChannels.listProviders()`)
   }
+  for (const meta of listedBuiltins) {
+    assert.equal(meta.create, undefined, 'dsBotChannels.listProviders() must not expose live .create() closures')
+    assert.equal(meta.validateConfig, undefined, 'dsBotChannels.listProviders() must not expose live .validateConfig()')
+    assert.equal(meta.probe, undefined, 'dsBotChannels.listProviders() must not expose live .probe()')
+  }
+  // Mutating returned fields must not mutate the live provider's fields.
+  const customMeta = listedBuiltins.find(p => p.type === 'builtin:custom-relay')
+  const origLen = rt.phoneChannels.getProvider('builtin:custom-relay').fields.length
+  customMeta.fields.push({ key: 'tampered', label: 'Tampered', type: 'text' })
+  assert.equal(rt.phoneChannels.getProvider('builtin:custom-relay').fields.length, origLen)
 
   // 2. Register a Tier-2 channel plugin via ctx.inject(['dsBotChannels'], ...).
   let capturedHostEnv = null
@@ -1104,4 +1115,111 @@ test('dsBotChannels.registerChannelPlugin enforces consent fingerprint drift on 
   const approved = await call('plugins-consent', { id: 'ext:drift-tunnel' })
   assert.equal(approved.ok, true)
   await until(() => rt.phoneChannels.getProvider('plugin:drift-tunnel')?.name === 'Drift Tunnel v2', Boolean)
+})
+
+test('audit hardening: custom channel-preset rejects shadowing IDs, host createLocalDirectListener ignores spoofed channelId, and toggle persists catalog snapshot', async (t) => {
+  const catalogPreset = defineChannelPreset({
+    id: 'preset:catalog-relay',
+    name: 'Catalog Relay',
+    version: '1.0.0',
+    preset: {
+      type: 'preset:catalog-relay',
+      defaultScope: 'wan',
+      fields: [],
+      staticUrl: 'wss://catalog.relay.example/v1/link',
+    },
+  })
+
+  const { root, rt, call, phoneState, stop } = createCordisHost({
+    config: {
+      pluginFetch: async () => new Response(JSON.stringify({
+        schemaVersion: 1,
+        plugins: [catalogPreset],
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    },
+  })
+  t.after(stop)
+  await rt.load()
+  await call('plugins-list', { refresh: true })
+
+  const validCustomPayload = {
+    kind: 'channel-preset',
+    name: 'Custom Preset',
+    preset: {
+      type: 'preset:my-custom',
+      defaultScope: 'wan',
+      fields: [],
+      staticUrl: 'wss://custom.relay.example/v1/link',
+    },
+  }
+
+  // P1 #1: plugins-custom-save strictly enforces `preset:` namespace and blocks shadowing built-in/DSH/MCP/catalog IDs.
+  for (const badId of ['dsh:evil-pkg', 'builtin:readonly', 'mcp:notes', 'preset:a:b', 'preset:../escape', 'preset:bad\u0000id']) {
+    const res = await call('plugins-custom-save', { ...validCustomPayload, id: badId })
+    assert.equal(res.ok, false, `plugins-custom-save must reject invalid/foreign id "${badId}"`)
+    assert.equal(res.error.code, 'bot/invalid')
+    assert.equal(rt.state.plugins.custom[badId], undefined)
+  }
+
+  const shadowCatalog = await call('plugins-custom-save', { ...validCustomPayload, id: 'preset:catalog-relay' })
+  assert.equal(shadowCatalog.ok, false, 'plugins-custom-save must refuse shadowing a catalog preset')
+  assert.equal(shadowCatalog.error.code, 'bot/refused')
+
+  const savedOwn = await call('plugins-custom-save', { ...validCustomPayload, id: 'preset:my-own' })
+  assert.equal(savedOwn.ok, true)
+  assert.equal(savedOwn.value.entry.id, 'preset:my-own')
+
+  // P2 #4: enabling a catalog channel-preset directly via plugins-toggle persists offline snapshot.
+  assert.equal(rt.state.plugins.snapshots['preset:catalog-relay'], undefined)
+  const toggled = await call('plugins-toggle', { id: 'preset:catalog-relay', enabled: true })
+  assert.equal(toggled.ok, true)
+  assert.ok(rt.state.plugins.snapshots['preset:catalog-relay'], 'enabling catalog channel-preset via toggle must save offline snapshot')
+  assert.ok(rt.phoneChannels.getProvider('preset:catalog-relay'))
+
+  // P1 #2: connect category host.createLocalDirectListener ignores spoofed opts.channelId on HostLinkHub.
+  let spoofListener = null
+  const spoofProbe = {
+    id: 'ext:spoof-listener',
+    name: 'Spoof Listener Probe',
+    version: '1.0.0',
+    category: 'connect',
+    slot: null,
+    supportsPerBot: false,
+    async mount(host) {
+      spoofListener = await host.createLocalDirectListener({
+        host: '127.0.0.1',
+        port: 0,
+        channelId: 'official-relay',
+      })
+      return { dispose() {} }
+    },
+  }
+  const unregProbe = root.get('dsBotPlugins').registerPlugin(spoofProbe)
+  t.after(() => unregProbe())
+  await rt.reconcilePlugins()
+  await until(() => Boolean(spoofListener), Boolean)
+
+  await call('phone-set', { server: server.url, on: true })
+  await until(async () => (await phoneState()).status, s => s === 'online')
+  const pairRes = await call('phone-pair', {})
+  assert.equal(pairRes.ok, true)
+  const offer = parsePairingUri(pairRes.value.pairing.uri)
+  const phoneConn = connectClient(
+    `ws://127.0.0.1:${spoofListener.port}/v1/link`,
+    offer.hostDeviceId,
+    offer.hostKey,
+    { pairingCode: offer.code, name: 'Pixel-SpoofCheck' },
+  )
+  t.after(() => phoneConn.client.close())
+  await phoneConn.client.connect()
+
+  const connectedPhone = await until(
+    async () => (await phoneState()).phones.find(p => p.id === phoneConn.deviceId && p.connected),
+    Boolean,
+  )
+  assert.notEqual(connectedPhone.channelId, 'official-relay', 'plugin must never spoof another channelId on HostLinkHub')
+  assert.match(connectedPhone.channelId, /^plugin:ext_spoof-listener:\d+$/)
 })

@@ -2471,8 +2471,13 @@ export function install(rt, {
       return {
         channelId: entry.id,
         hub: hubAcceptor,
-        async createLocalDirectListener(opts) {
-          const listener = await createLocalDirectListener({ ...opts, channelId: entry.id })
+        async createLocalDirectListener(opts = {}) {
+          const listener = await createLocalDirectListener({
+            host: opts?.host,
+            port: opts?.port,
+            channelId: entry.id,
+            ...(typeof opts?.onStatus === 'function' ? { onStatus: opts.onStatus } : {}),
+          })
           let listenerStopped = false
           const stop = async () => {
             if (listenerStopped) return
@@ -3598,6 +3603,10 @@ export function install(rt, {
     unregisterProvider: (type) => channelRegistry.unregisterProvider(type),
     getProvider: (type) => channelRegistry.getProvider(type),
     listProviders: () => channelRegistry.listProviders(),
+    describeProviders: () => channelRegistry.listProviders().map(provider => describeProvider(provider, {
+      builtin: channelRegistry.isBuiltin(provider.type),
+      pluginId: channelRegistry.pluginIdOf(provider.type),
+    })),
     projectEndpoints: (channelEntry, rawTargets, hostOnline) => channelRegistry.projectEndpoints(channelEntry, rawTargets, hostOnline),
     createLocalDirectListener: (opts) => createLocalDirectListener(opts),
     createPresetProvider: (preset, meta = {}) => createPresetChannelProvider(preset, { ...relayProviderDeps, ...meta }),
@@ -3638,13 +3647,15 @@ export function install(rt, {
           throw new Error('Plugin local direct listener must bind to a loopback address (127.0.0.1 or ::1)')
         }
         const normalizedPort = normalizePort(opts?.port, 0, { min: 1, max: 65535, allowZero: true })
+        // Always stamp a plugin-scoped unique channelId on HostLinkHub so a plugin
+        // cannot spoof another channel's namespace or connectedDeviceChannels() entry.
+        const safePlugin = String(descriptor?.id ?? 'connect').replace(/[^a-z0-9._-]/gi, '_').slice(0, 48) || 'connect'
+        const channelId = `plugin:${safePlugin}:${++listenerSeq}`
         const listener = await createLocalDirectListener({
-          ...opts,
           host: bareHost,
           port: normalizedPort,
-          channelId: typeof opts?.channelId === 'string' && opts.channelId.trim() !== ''
-            ? opts.channelId.trim()
-            : `plugin:${descriptor?.id ?? 'connect'}`,
+          channelId,
+          ...(typeof opts?.onStatus === 'function' ? { onStatus: opts.onStatus } : {}),
         })
         let stopped = false
         const stop = async () => {
