@@ -712,6 +712,8 @@ export function Updates({ navigation }: any) {
   const installDshAction = useAsyncAction()
   const diagGenRef = useRef(0)
   const appliedDiagGenRef = useRef(0)
+  const checkGenRef = useRef(0)
+  const appliedCheckGenRef = useRef(0)
   const loadDiagnostics = () => {
     const gen = ++diagGenRef.current
     void diagAction.run('diagnostics', undefined, (v) => {
@@ -721,17 +723,35 @@ export function Updates({ navigation }: any) {
       }
     })
   }
+  const applyCheckResult = (v: unknown) => {
+    const r = v as { update?: typeof update; dsh?: typeof dsh } | typeof update
+    setUpdate((r as { update?: typeof update }).update ?? (r as typeof update))
+    setDsh((r as { dsh?: typeof dsh }).dsh ?? null)
+  }
+  const refreshUpdate = (options?: { showFeedback?: boolean }) => {
+    const gen = ++checkGenRef.current
+    void checkAction.run('update-check', undefined, (v) => {
+      if (gen > appliedCheckGenRef.current) {
+        appliedCheckGenRef.current = gen
+        applyCheckResult(v)
+      }
+    }, options)
+  }
   const check = () => {
-    void checkAction.once('update-check', undefined, (v) => {
-      const r = v as { update?: typeof update; dsh?: typeof dsh } | typeof update
-      setUpdate((r as { update?: typeof update }).update ?? (r as typeof update))
-      setDsh((r as { dsh?: typeof dsh }).dsh ?? null)
-    })
+    refreshUpdate()
   }
   useEffect(() => {
     check()
     loadDiagnostics()
   }, [])
+  const installing = update?.phase === 'installing' || dsh?.phase === 'installing'
+  useEffect(() => {
+    if (!installing) return undefined
+    const timer = setInterval(() => {
+      refreshUpdate({ showFeedback: false })
+    }, 2000)
+    return () => clearInterval(timer)
+  }, [installing])
   const updateText = (u: typeof update) => {
     if (u === null) return '—'
     if (u.phase === 'installing') return t('Updating DS Bot…')
@@ -765,11 +785,32 @@ export function Updates({ navigation }: any) {
     })
   }
   const installUpdate = () => {
-    void installAction.once('update-install', undefined, () => { check() })
+    void installAction.once('update-install', undefined, (v) => {
+      if (v && typeof v === 'object') {
+        appliedCheckGenRef.current = checkGenRef.current
+        const r = v as { update?: typeof update; dsh?: typeof dsh } | NonNullable<typeof update>
+        if ('update' in r) {
+          if (r.update !== undefined) setUpdate(r.update)
+          if (r.dsh !== undefined) setDsh(r.dsh)
+        } else {
+          setUpdate(r as typeof update)
+        }
+      }
+      refreshUpdate()
+    })
   }
   const installDshUpdate = () => {
-    void installDshAction.once('dsh-update-install', undefined, () => { check() })
+    void installDshAction.once('dsh-update-install', undefined, (v) => {
+      if (v && typeof v === 'object') {
+        appliedCheckGenRef.current = checkGenRef.current
+        const r = v as { dsh?: typeof dsh } | NonNullable<typeof dsh>
+        setDsh('dsh' in r ? (r.dsh ?? null) : (r as typeof dsh))
+      }
+      refreshUpdate()
+    })
   }
+  const botInstalling = installAction.busy || update?.phase === 'installing'
+  const dshInstalling = installDshAction.busy || dsh?.phase === 'installing'
   return (
     <Screen><Back title={t('Updates & diagnostics')} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
@@ -778,9 +819,9 @@ export function Updates({ navigation }: any) {
           {update?.notes ? <Row label={t('What is new')} value={update.notes} /> : null}
           {update?.available === true ? (
             <Row
-              label={installAction.busy ? t('Updating DS Bot…') : t('Install update')}
-              disabled={installAction.busy}
-              onPress={installAction.busy ? undefined : installUpdate}
+              label={botInstalling ? t('Updating DS Bot…') : t('Install update')}
+              disabled={botInstalling}
+              onPress={botInstalling ? undefined : installUpdate}
             />
           ) : null}
           <Row
@@ -793,9 +834,9 @@ export function Updates({ navigation }: any) {
           <Row label={dsh?.current ? `DSH ${dsh.current}` : t('DSH')} value={dshText(dsh)} />
           {dsh?.available === true ? (
             <Row
-              label={installDshAction.busy ? t('Updating DSH…') : t('Install DSH update')}
-              disabled={installDshAction.busy}
-              onPress={installDshAction.busy ? undefined : installDshUpdate}
+              label={dshInstalling ? t('Updating DSH…') : t('Install DSH update')}
+              disabled={dshInstalling}
+              onPress={dshInstalling ? undefined : installDshUpdate}
             />
           ) : null}
         </Section>

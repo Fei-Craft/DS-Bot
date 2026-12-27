@@ -22,6 +22,7 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
   defaultsRef.current = defaultOptions
 
   if (controllerRef.current === null || storeRef.current !== feedbackStore) {
+    controllerRef.current?.dispose()
     storeRef.current = feedbackStore
     controllerRef.current = createAsyncActionController({
       ownerId,
@@ -31,9 +32,12 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
   }
   const controller = controllerRef.current
 
-  useEffect(() => () => {
-    feedbackStore?.dismissByOwner(ownerId)
-  }, [feedbackStore, ownerId])
+  useEffect(() => {
+    controller.activate()
+    return () => {
+      controller.dispose()
+    }
+  }, [controller])
 
   const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState)
 
@@ -53,7 +57,7 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
       const result = await controller.execute(
         async () => {
           const value = await call(name, body)
-          done?.(value)
+          if (!controller.isDisposed()) done?.(value)
           return value
         },
         { dedupe: false, ...defaultsRef.current, ...options },
@@ -73,7 +77,7 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
       const result = await controller.execute(
         async () => {
           const value = await call(name, body)
-          done?.(value)
+          if (!controller.isDisposed()) done?.(value)
           return value
         },
         { dedupe: true, ...defaultsRef.current, ...options },
@@ -89,6 +93,7 @@ export function useAsyncAction(defaultOptions?: AsyncActionRunOptions) {
     execute,
     retry: controller.retry,
     clearError: controller.clearError,
+    reset: controller.reset,
     busy: state.busy,
     error: state.error,
     canRetry: state.canRetry,

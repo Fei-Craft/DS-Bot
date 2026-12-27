@@ -24,6 +24,15 @@ export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
   if (storeRef.current === null) storeRef.current = createFeedbackStore()
   const store = storeRef.current
   const [modalHostCount, setModalHostCount] = useState(0)
+  const notice = useActiveNotice(store)
+
+  useEffect(() => {
+    if (notice === null) return undefined
+    AccessibilityInfo.announceForAccessibility?.(notice.message)
+    if (notice.tone === 'error') return undefined
+    const timer = setTimeout(() => store.dismiss(notice.id), NOTICE_AUTO_DISMISS_MS)
+    return () => clearTimeout(timer)
+  }, [notice?.id, notice?.tone, notice?.message, store])
 
   const value = useMemo<FeedbackContextValue>(() => ({
     store,
@@ -81,14 +90,6 @@ export function ActionFeedbackToast({ inModal = false, active: hostActive = true
   const suppressed = (!inModal && modalHostCount > 0) || (inModal && !hostActive)
   const active = suppressed ? null : notice
 
-  useEffect(() => {
-    if (active === null) return undefined
-    AccessibilityInfo.announceForAccessibility?.(active.message)
-    if (active.tone === 'error') return undefined
-    const timer = setTimeout(() => ctx?.dismiss(active.id), NOTICE_AUTO_DISMISS_MS)
-    return () => clearTimeout(timer)
-  }, [active?.id, active?.tone, active?.message, ctx])
-
   if (active === null || ctx === null) return null
   const isError = active.tone === 'error'
   const accentBar = isError ? p.danger : active.tone === 'success' ? p.green : p.accent
@@ -99,7 +100,6 @@ export function ActionFeedbackToast({ inModal = false, active: hostActive = true
       style={[styles.host, { bottom: Math.max(insets.bottom, 16) + 8 }]}
     >
       <View
-        accessible
         accessibilityRole={isError ? 'alert' : 'summary'}
         accessibilityLiveRegion={isError ? 'assertive' : 'polite'}
         style={[

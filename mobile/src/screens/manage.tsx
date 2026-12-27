@@ -911,29 +911,55 @@ export function Memory({ route, navigation }: any) {
   const loadGenRef = useRef(0)
   const appliedLoadGenRef = useRef(0)
   const ownerGenRef = useRef(0)
+  const prevOwnerKeyRef = useRef<string | null>(null)
   const loadAction = useAsyncAction()
   const forgetAction = useAsyncAction()
   const saveAction = useAsyncAction()
   const askAction = useAsyncAction()
   const { call } = useTeam()
   const owner = isGroup ? { roomId: id } : { botId: id }
+  const ownerKey = `${isGroup ? 'room' : 'bot'}:${id}`
   const load = useCallback(() => {
     const gen = ++loadGenRef.current
+    const reqOwnerGen = ownerGenRef.current
     void loadAction.run('memory-view', isGroup ? { roomId: id } : { botId: id }, (v) => {
-      if (gen > appliedLoadGenRef.current) {
+      if (reqOwnerGen === ownerGenRef.current && gen > appliedLoadGenRef.current) {
         appliedLoadGenRef.current = gen
         setView(v as typeof view)
       }
     })
   }, [loadAction.run, id, isGroup])
   useEffect(() => {
+    const switched = prevOwnerKeyRef.current !== null && prevOwnerKeyRef.current !== ownerKey
+    prevOwnerKeyRef.current = ownerKey
     ownerGenRef.current += 1
     appliedLoadGenRef.current = loadGenRef.current
+    loadAction.reset()
+    forgetAction.reset()
+    saveAction.reset()
+    askAction.reset()
+    if (switched) {
+      setView(null)
+      setAnswer(null)
+      setEditor(null)
+    }
     load()
-  }, [load])
+  }, [load, ownerKey, loadAction.reset, forgetAction.reset, saveAction.reset, askAction.reset])
   const forget = (entry: { scope: string; topic: string | null; text: string }) =>
     confirmDanger(t('Remove from memory'), t('Remove'), () => {
-      void forgetAction.once('memory-forget', { ...owner, scope: entry.scope, topic: entry.topic, text: entry.text }, () => { load() })
+      const taskOwnerGen = ownerGenRef.current
+      const targetOwner = owner
+      void forgetAction.execute(async () => {
+        if (taskOwnerGen !== ownerGenRef.current) return
+        try {
+          await call('memory-forget', { ...targetOwner, scope: entry.scope, topic: entry.topic, text: entry.text })
+        } catch (err) {
+          if (taskOwnerGen !== ownerGenRef.current) return
+          throw err
+        }
+        if (taskOwnerGen !== ownerGenRef.current) return
+        load()
+      })
     }, entry.text)
   const closeEditor = () => {
     if (saveAction.busy) return
@@ -946,28 +972,45 @@ export function Memory({ route, navigation }: any) {
   }
   const saveEditor = () => {
     if (editorRef.current === null || !editorRef.current.text.trim() || saveAction.busy) return
+    const taskOwnerGen = ownerGenRef.current
+    const targetOwner = owner
     void saveAction.execute(async () => {
+      if (taskOwnerGen !== ownerGenRef.current) return
       const current = editorRef.current
       if (current === null || !current.text.trim()) return
       const existing = current.index !== null ? viewRef.current?.entries?.[current.index] : undefined
       const endpoint = existing === undefined ? 'memory-add' : 'memory-edit'
       const payload = existing === undefined
-        ? { ...owner, scope: current.scope, topic: current.topic.trim() || null, text: current.text.trim() }
-        : { ...owner, scope: current.scope, topic: current.topic.trim() || null, text: existing.text, next: current.text.trim() }
-      await call(endpoint, payload)
+        ? { ...targetOwner, scope: current.scope, topic: current.topic.trim() || null, text: current.text.trim() }
+        : { ...targetOwner, scope: current.scope, topic: current.topic.trim() || null, text: existing.text, next: current.text.trim() }
+      try {
+        await call(endpoint, payload)
+      } catch (err) {
+        if (taskOwnerGen !== ownerGenRef.current) return
+        throw err
+      }
+      if (taskOwnerGen !== ownerGenRef.current) return
       setEditor(null)
       load()
     })
   }
   const ask = () => {
     if (!questionRef.current.trim() || askAction.busy) return
+    const taskOwnerGen = ownerGenRef.current
+    const targetOwner = owner
     void askAction.execute(async () => {
+      if (taskOwnerGen !== ownerGenRef.current) return
       const text = questionRef.current.trim()
       if (!text) return
-      const reqOwnerGen = ownerGenRef.current
       const askStartGen = loadGenRef.current
-      const v = await call('memory-ask', { ...owner, text })
-      if (reqOwnerGen !== ownerGenRef.current) return
+      let v: unknown
+      try {
+        v = await call('memory-ask', { ...targetOwner, text })
+      } catch (err) {
+        if (taskOwnerGen !== ownerGenRef.current) return
+        throw err
+      }
+      if (taskOwnerGen !== ownerGenRef.current) return
       const r = v as { reply?: string; view?: typeof view }
       setAnswer(typeof r.reply === 'string' ? r.reply : null)
       const hadConcurrentLoad = loadGenRef.current > askStartGen
@@ -1100,6 +1143,9 @@ export function Schedules({ route, navigation }: any) {
     && !((task.kind === 'at' || task.kind === 'after') && Date.parse(String(task.scheduledAt)) <= Date.now())
   useEffect(() => {
     appliedLoadGenRef.current = loadGenRef.current
+    loadAction.reset()
+    createAction.reset()
+    mutateAction.reset()
     load()
   }, [botId])
   const when = () => {
@@ -1110,9 +1156,13 @@ export function Schedules({ route, navigation }: any) {
   const create = async () => {
     const timing = when()
     if (!title.trim() || !prompt.trim() || timing === null || createAction.busy) return
-    await createAction.once('schedule-create', { target: botId, title: title.trim(), prompt: prompt.trim(), when: timing }, () => { setTitle(''); setPrompt(''); load() })
+    await createAction.once('schedule-create', { target: botId, title: title.trim(), prompt: prompt.trim(), when: timing }, () => {
+      mutateAction.clearError()
+      setTitle('')
+      setPrompt('')
+      load()
+    })
   }
-  const error = createAction.error ?? mutateAction.error
   return (
     <Screen title={String(route.params?.name ?? '')}>
       <BackRow title={t('Schedules')} onBack={() => navigation.goBack()} />
@@ -1135,6 +1185,7 @@ export function Schedules({ route, navigation }: any) {
             </View>
           ))}
           {tasks.length === 0 ? <Row label={t('Nothing saved yet')} disabled /> : null}
+          {mutateAction.error !== null ? <Text style={[typeScale.caption, { color: p.danger, paddingHorizontal: 16, paddingBottom: 10 }]}>{mutateAction.error}</Text> : null}
         </Section>
         <Section label={t('New task')}>
           <View style={styles.row}><TextInput style={[typeScale.settingsRow, { color: p.ink, flex: 1 }]} value={title} onChangeText={(next) => { createAction.clearError(); setTitle(next) }} placeholder={t('Morning briefing')} placeholderTextColor={p.ink3} /></View>
@@ -1174,7 +1225,7 @@ export function Schedules({ route, navigation }: any) {
           ) : null}
         </Section>
         <View style={{ paddingHorizontal: 18, marginTop: 14 }}>
-          {error !== null ? <Text style={[typeScale.caption, { color: p.danger, marginTop: 6 }]}>{error}</Text> : null}
+          {createAction.error !== null ? <Text style={[typeScale.caption, { color: p.danger, marginTop: 6 }]}>{createAction.error}</Text> : null}
           <Pressable accessibilityRole="button" disabled={!title.trim() || !prompt.trim() || createAction.busy} accessibilityState={{ disabled: !title.trim() || !prompt.trim() || createAction.busy }} onPress={() => { void create() }} style={({ pressed }) => [styles.cta, { backgroundColor: p.accent, opacity: !title.trim() || !prompt.trim() || createAction.busy ? 0.5 : pressed ? 0.85 : 1 }]}>
             <Text style={[typeScale.settingsRow, { color: p.accentInk, fontWeight: '600' }]}>{createAction.busy ? t('Saving…') : t('Create task')}</Text>
           </Pressable>

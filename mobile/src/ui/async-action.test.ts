@@ -128,8 +128,9 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
   // Real React DOM primitives mimicking React Native host components.
   // Crucially, Modal keeps children mounted even when visible={false} to catch any
   // assumption that RN Modal unmounts its subtree on close.
+  const announcements: string[] = []
   const rnMock = {
-    AccessibilityInfo: { announceForAccessibility() {} },
+    AccessibilityInfo: { announceForAccessibility(msg: string) { announcements.push(msg) } },
     Alert: { alert() {} },
     Image: (props: any) => React.createElement('img', { src: props.source?.uri }),
     KeyboardAvoidingView: (props: any) => React.createElement('div', { 'data-rn': 'KeyboardAvoidingView' }, props.children),
@@ -161,6 +162,7 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
     }),
     View: (props: any) => React.createElement('div', {
       'data-rn': 'View',
+      'data-accessible': props.accessible ? 'true' : undefined,
       role: props.accessibilityRole === 'alert' ? 'alert' : undefined,
     }, props.children),
   }
@@ -197,6 +199,8 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
       require: (name: string) => (name in base ? base[name] : {}),
       setTimeout,
       clearTimeout,
+      setInterval: (...args: any[]) => (globalThis.setInterval as any)(...args),
+      clearInterval: (...args: any[]) => (globalThis.clearInterval as any)(...args),
     })
     return mod.exports
   }
@@ -207,7 +211,13 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
     '../ui/action-feedback.tsx': feedbackMod,
     '../ui/async-action.ts': asyncActionMod,
   })
-  return { ...feedbackMod, ...asyncActionMod, ...manageMod }
+  const settingsPagesMod = loadMod('../screens/settings-pages.tsx', {
+    'expo-clipboard': { setStringAsync: async () => {} },
+    '../team/app-update.ts': { currentAppVersion: () => '1.0.0', useAppUpdate: () => ({ hasUpdate: false }) },
+    '../ui/action-feedback.tsx': feedbackMod,
+    '../ui/async-action.ts': asyncActionMod,
+  })
+  return { ...feedbackMod, ...asyncActionMod, ...manageMod, ...settingsPagesMod, announcements } as Record<string, any>
 }
 
 const clickBtn = (el: any) => {
@@ -1125,6 +1135,348 @@ test('modal toast mount/unmount keeps FeedbackContext stable and preserves unrel
     })
     assert.equal(container.querySelectorAll('[role="alert"]').length, 1, 'root toast resumes when modal host becomes inactive')
   } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('clearError keeps failedSeq monotonic so an older in-flight dedupe:false failure cannot resurrect a cleared error', async () => {
+  const feedback = createFeedbackStore()
+  const ctrl = createAsyncActionController({ ownerId: 'new-group', feedback })
+
+  let rejectFirst!: (reason: unknown) => void
+  let rejectSecond!: (reason: unknown) => void
+
+  const first = ctrl.execute(() => new Promise((_res, rej) => { rejectFirst = rej }), { dedupe: false })
+  const second = ctrl.execute(() => new Promise((_res, rej) => { rejectSecond = rej }), { dedupe: false })
+
+  rejectSecond(new Error('Second failed'))
+  await second
+  assert.equal(ctrl.getState().error, 'Second failed')
+  assert.equal(feedback.getSnapshot()?.message, 'Second failed')
+
+  // User edits form -> clearError()
+  ctrl.clearError()
+  assert.equal(ctrl.getState().error, null)
+  assert.equal(ctrl.getState().canRetry, false)
+  assert.equal(feedback.getSnapshot(), null)
+
+  // Older request #1 now rejects -> must NOT resurrect the cleared error or feedback banner.
+  rejectFirst(new Error('Older first failed'))
+  await first
+  assert.equal(ctrl.getState().error, null, 'older failure after clearError must not resurrect error')
+  assert.equal(ctrl.getState().canRetry, false)
+  assert.equal(feedback.getSnapshot(), null, 'older failure after clearError must not re-show banner')
+})
+
+test('useAsyncAction disposes on unmount so in-flight failures do not show root banners or allow stale Retry', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let rejectReq!: (reason: unknown) => void
+  let callCount = 0
+  const { ActionFeedbackProvider, ActionFeedbackToast, useAsyncAction } = loadMobileUiHarness(async () => {
+    callCount += 1
+    return await new Promise((_res, rej) => { rejectReq = rej })
+  })
+
+  let capturedAction: any = null
+  function TransientScreen() {
+    capturedAction = useAsyncAction()
+    React.useEffect(() => {
+      void capturedAction.once('update-check')
+    }, [])
+    return null
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(TransientScreen),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(callCount, 1)
+
+    // Unmount TransientScreen while update-check is still in flight.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+    })
+
+    // In-flight request now rejects -> must NOT pop up a root error banner.
+    await React.act(async () => {
+      rejectReq(new Error('Offline'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'unmounted screen rejection must not show root error toast')
+
+    // Calling retry on disposed action is a no-op.
+    const retryRes = await capturedAction.retry()
+    assert.deepEqual(retryRes, { ok: false, skipped: true })
+    assert.equal(callCount, 1)
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('ActionFeedbackToast leaves card non-accessible so Retry/Dismiss stay focusable and does not re-announce on modal switch', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  const { ActionFeedbackProvider, ActionFeedbackToast, useAsyncAction, announcements } = loadMobileUiHarness(
+    async () => { throw new Error('Save failed') },
+  )
+
+  let latestAction: any = null
+  function Trigger() {
+    latestAction = useAsyncAction()
+    return null
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Trigger),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+    })
+    await React.act(async () => {
+      await latestAction.once('memory-add')
+    })
+
+    const alert = container.querySelector('[role="alert"]')
+    assert.ok(alert)
+    assert.equal(alert.getAttribute('data-accessible'), null, 'alert card must not set accessible=true (blocks VoiceOver child focus)')
+    assert.equal(announcements.length, 1)
+
+    // Switching the same notice.id to a modal host must not re-announce it.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Trigger),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+        React.createElement(ActionFeedbackToast, { inModal: true }),
+      ))
+    })
+    assert.equal(announcements.length, 1, 'same notice.id moving between root and modal toast must not re-announce')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Memory owner switch clears previous error banner and ignores in-flight ask failure from old owner', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let rejectBot1Ask!: (reason: unknown) => void
+  const askTargets: string[] = []
+  const { ActionFeedbackProvider, ActionFeedbackToast, Memory } = loadMobileUiHarness(async (name, body) => {
+    if (name === 'memory-view') {
+      const botId = (body as { botId?: string } | undefined)?.botId
+      return { entries: [{ scope: 'own', topic: null, text: botId === 'bot-2' ? 'Bot 2 entry' : 'Bot 1 entry' }] }
+    }
+    if (name === 'memory-ask') {
+      askTargets.push(String((body as { botId?: string } | undefined)?.botId ?? ''))
+      return await new Promise((_res, rej) => { rejectBot1Ask = rej })
+    }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-1', name: 'Bot One' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Trigger memory-ask on bot-1.
+    const askInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Ask memory')
+    assert.ok(askInput)
+    await React.act(async () => { setInputValue(askInput, 'Question for bot 1') })
+    const askBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Ask')
+    assert.ok(askBtn)
+    await React.act(async () => {
+      clickBtn(askBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.deepEqual(askTargets, ['bot-1'])
+
+    // Switch to bot-2 while bot-1 ask is in flight.
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Memory, { route: { params: { id: 'bot-2', name: 'Bot Two' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Bot 2 entry'))
+
+    // Bot-1 ask rejects after owner switch -> must NOT show error banner or Retry on bot-2.
+    await React.act(async () => {
+      rejectBot1Ask(new Error('Bot 1 ask timed out'))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(container.querySelector('[role="alert"]'), null, 'old owner ask rejection must not show banner on new owner')
+    assert.deepEqual(askTargets, ['bot-1'])
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Schedules isolates mutateAction error from New task form and clears it on successful create', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let failCreate = true
+  const { ActionFeedbackProvider, ActionFeedbackToast, Schedules } = loadMobileUiHarness(async (name) => {
+    if (name === 'schedules') {
+      return { tasks: [{ id: 't1', botId: 'bot-1', sessionId: 's-1', title: 'Morning sync', kind: 'daily', time: '09:00', status: 'active' }], canPause: true }
+    }
+    if (name === 'schedule-delete') throw new Error('Delete failed')
+    if (name === 'schedule-create') {
+      if (failCreate) throw new Error('Create failed')
+      return { ok: true }
+    }
+    return { ok: true }
+  })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Schedules, { route: { params: { botId: 'bot-1', sessionId: 's-1', name: 'Chief' } }, navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // Trigger schedule-delete failure.
+    const deleteBtn = [...container.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Delete task')
+    assert.ok(deleteBtn)
+    await React.act(async () => {
+      clickBtn(deleteBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Delete failed'))
+
+    // Trigger schedule-create failure too.
+    const titleInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder') === 'Morning briefing')
+    const promptInput = [...container.querySelectorAll('input')].find(i => i.getAttribute('placeholder')?.includes('Sum up'))
+    assert.ok(titleInput && promptInput)
+    await React.act(async () => {
+      setInputValue(titleInput, 'Daily digest')
+      setInputValue(promptInput, 'Summarize updates')
+    })
+    const createBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Create task')
+    assert.ok(createBtn)
+    await React.act(async () => {
+      clickBtn(createBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Create failed'))
+
+    // Editing form clears createAction.error without hiding/resurrecting create error.
+    await React.act(async () => { setInputValue(titleInput, 'Evening digest') })
+    assert.equal(container.textContent.includes('Create failed'), false)
+
+    // Succeeding at create clears stale mutateAction.error too.
+    failCreate = false
+    await React.act(async () => {
+      clickBtn(createBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.equal(container.textContent.includes('Delete failed'), false, 'successful create should clear stale mutateAction error')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('Updates disables install row while phase is installing and polls until installed', async () => {
+  installMiniDom()
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
+  let checkCount = 0
+  let installed = false
+  const { ActionFeedbackProvider, ActionFeedbackToast, Updates } = loadMobileUiHarness(async (name) => {
+    if (name === 'diagnostics') return { total: 0, entries: [] }
+    if (name === 'update-install') {
+      return { current: '1.0.0', latest: '1.1.0', available: true, phase: 'installing' }
+    }
+    if (name === 'update-check') {
+      checkCount += 1
+      if (installed) return { update: { current: '1.0.0', latest: '1.1.0', installed: '1.1.0', available: false, phase: 'installed' }, dsh: null }
+      if (checkCount === 1) return { update: { current: '1.0.0', latest: '1.1.0', available: true, phase: 'idle' }, dsh: null }
+      // Second check (immediately after install) still installing; third check (from poll) completes.
+      installed = true
+      return { update: { current: '1.0.0', latest: '1.1.0', available: true, phase: 'installing' }, dsh: null }
+    }
+    return { ok: true }
+  })
+
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  let pollCb: (() => void) | null = null
+  let cleared = false
+  ;(globalThis as any).setInterval = (cb: () => void) => {
+    pollCb = cb
+    return 42 as any
+  }
+  ;(globalThis as any).clearInterval = () => { cleared = true }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(ActionFeedbackProvider, null,
+        React.createElement(Updates, { navigation: { goBack() {} } }),
+        React.createElement(ActionFeedbackToast, { inModal: false }),
+      ))
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    const installBtn = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Install update'))
+    assert.ok(installBtn)
+    await React.act(async () => {
+      clickBtn(installBtn)
+      await new Promise(resolve => setImmediate(resolve))
+    })
+
+    // While phase === 'installing', the install row is non-interactive (rendered as disabled View, not a Pressable button) and polling is armed.
+    assert.ok(container.textContent.includes('Updating DS Bot…'), 'install row should show Updating DS Bot… while phase is installing')
+    const installBtnsWhileInstalling = [...container.querySelectorAll('button')].filter(b => b.textContent.includes('Install update') || b.textContent.includes('Updating DS Bot…'))
+    assert.equal(installBtnsWhileInstalling.length, 0, 'install row must not be interactive while phase is installing')
+    assert.ok(pollCb !== null, 'polling interval should be armed while installing')
+
+    // Trigger poll tick -> transitions to installed and stops polling.
+    await React.act(async () => {
+      pollCb?.()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(container.textContent.includes('Restart DSH to start using DS Bot 1.1.0.'))
+    assert.equal(cleared, true, 'polling interval must be cleared once installation finishes')
+  } finally {
+    ;(globalThis as any).setInterval = origSetInterval
+    ;(globalThis as any).clearInterval = origClearInterval
     await React.act(async () => { root.unmount() })
     container.remove()
   }

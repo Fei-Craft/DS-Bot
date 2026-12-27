@@ -86,6 +86,7 @@ function screen(
           execute: controller.execute,
           retry: controller.retry,
           clearError: controller.clearError,
+          reset: controller.reset,
           busy: state.busy,
           error: state.error,
           canRetry: state.canRetry,

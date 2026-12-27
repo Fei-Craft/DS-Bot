@@ -1743,22 +1743,32 @@ function UpdateButton({ useUpdate, actions }) {
   const [Comp, setComp] = useState(() => loadedUpdateButton)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [loadFailed, setLoadFailed] = useState(false)
+  const hadLoadErrorRef = useRef(false)
   const retryLoad = useCallback(() => {
+    if (hadLoadErrorRef.current) {
+      hadLoadErrorRef.current = false
+      actions?.dismissToast?.()
+    }
     setLoadFailed(false)
     setLoadAttempt(n => n + 1)
-  }, [])
+  }, [actions])
   useEffect(() => {
     if (!visible || Comp) return undefined
     let live = true
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded
       if (live) {
+        if (hadLoadErrorRef.current) {
+          hadLoadErrorRef.current = false
+          actions?.dismissToast?.()
+        }
         setLoadFailed(false)
         setComp(() => Loaded)
       }
     }).catch((err) => {
       lastUpdateChunkUrl = findUpdateChunkUrl(err) || lastUpdateChunkUrl
       if (!live) return
+      hadLoadErrorRef.current = true
       setLoadFailed(true)
       actions?.reportError?.(err, 'update-button', {
         action: { label: t('Try again'), run: retryLoad },

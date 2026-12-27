@@ -62,6 +62,7 @@ function screen(room: Record<string, unknown>, call = async (_name: string, _bod
           execute: controller.execute,
           retry: controller.retry,
           clearError: controller.clearError,
+          reset: controller.reset,
           busy: state.busy,
           error: state.error,
           canRetry: state.canRetry,

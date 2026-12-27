@@ -91382,22 +91382,32 @@ function UpdateButton2({ useUpdate, actions }) {
   const [Comp, setComp] = (0, import_react82.useState)(() => loadedUpdateButton);
   const [loadAttempt, setLoadAttempt] = (0, import_react82.useState)(0);
   const [loadFailed, setLoadFailed] = (0, import_react82.useState)(false);
+  const hadLoadErrorRef = (0, import_react82.useRef)(false);
   const retryLoad = (0, import_react82.useCallback)(() => {
+    if (hadLoadErrorRef.current) {
+      hadLoadErrorRef.current = false;
+      actions?.dismissToast?.();
+    }
     setLoadFailed(false);
     setLoadAttempt((n) => n + 1);
-  }, []);
+  }, [actions]);
   (0, import_react82.useEffect)(() => {
     if (!visible || Comp) return void 0;
     let live2 = true;
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded;
       if (live2) {
+        if (hadLoadErrorRef.current) {
+          hadLoadErrorRef.current = false;
+          actions?.dismissToast?.();
+        }
         setLoadFailed(false);
         setComp(() => Loaded);
       }
     }).catch((err) => {
       lastUpdateChunkUrl = findUpdateChunkUrl(err) || lastUpdateChunkUrl;
       if (!live2) return;
+      hadLoadErrorRef.current = true;
       setLoadFailed(true);
       actions?.reportError?.(err, "update-button", {
         action: { label: t("Try again"), run: retryLoad }

@@ -97,6 +97,10 @@ export interface AsyncActionController {
   execute: <T>(task: () => Promise<T>, options?: AsyncActionRunOptions) => Promise<AsyncActionResult<T>>
   retry: () => Promise<AsyncActionResult<unknown>>
   clearError: () => void
+  reset: () => void
+  dispose: () => void
+  activate: () => void
+  isDisposed: () => boolean
 }
 
 export function createAsyncActionController(options: {
@@ -109,6 +113,8 @@ export function createAsyncActionController(options: {
   let nextSeq = 0
   let failedSeq = 0
   let succeededSeq = 0
+  let minAcceptSeq = 0
+  let disposed = false
   let error: string | null = null
   let lastTask: (() => Promise<unknown>) | null = null
   let lastOptions: AsyncActionRunOptions | undefined
@@ -116,6 +122,7 @@ export function createAsyncActionController(options: {
   const listeners = new Set<() => void>()
 
   const publish = () => {
+    if (disposed) return
     const next: AsyncActionControllerState = {
       busy: inflight > 0,
       error,
@@ -130,6 +137,7 @@ export function createAsyncActionController(options: {
     task: () => Promise<T>,
     runOptions: AsyncActionRunOptions = {},
   ): Promise<AsyncActionResult<T>> => {
+    if (disposed) return { ok: false, skipped: true }
     const dedupe = runOptions.dedupe !== false
     if (dedupe && inflight > 0) return { ok: false, skipped: true }
     const runSeq = ++nextSeq
@@ -137,16 +145,17 @@ export function createAsyncActionController(options: {
     publish()
     try {
       const value = await task()
+      if (disposed || runSeq <= minAcceptSeq) return { ok: false, skipped: true }
       if (runSeq > succeededSeq) succeededSeq = runSeq
       if (runSeq >= failedSeq) {
         error = null
         lastTask = null
         lastOptions = undefined
-        failedSeq = 0
         feedback?.dismissByOwner(ownerId)
       }
       return { ok: true, value }
     } catch (failure) {
+      if (disposed || runSeq <= minAcceptSeq) return { ok: false, skipped: true }
       const fallback = runOptions.fallback ?? defaultFallback?.() ?? 'Something went wrong'
       const normalized = normalizeActionError(failure, fallback)
       if (normalized === null) {
@@ -175,16 +184,41 @@ export function createAsyncActionController(options: {
   }
 
   const retry = async (): Promise<AsyncActionResult<unknown>> => {
-    if (lastTask === null) return { ok: false, skipped: true }
+    if (disposed || lastTask === null) return { ok: false, skipped: true }
     return execute(lastTask, lastOptions)
   }
 
   const clearError = () => {
+    if (disposed) return
     error = null
     lastTask = null
     lastOptions = undefined
-    failedSeq = 0
     feedback?.dismissByOwner(ownerId)
+    publish()
+  }
+
+  const reset = () => {
+    if (disposed) return
+    minAcceptSeq = nextSeq
+    error = null
+    lastTask = null
+    lastOptions = undefined
+    feedback?.dismissByOwner(ownerId)
+    publish()
+  }
+
+  const dispose = () => {
+    disposed = true
+    minAcceptSeq = nextSeq
+    error = null
+    lastTask = null
+    lastOptions = undefined
+    feedback?.dismissByOwner(ownerId)
+  }
+
+  const activate = () => {
+    if (!disposed) return
+    disposed = false
     publish()
   }
 
@@ -197,5 +231,9 @@ export function createAsyncActionController(options: {
     execute,
     retry,
     clearError,
+    reset,
+    dispose,
+    activate,
+    isDisposed: () => disposed,
   }
 }
