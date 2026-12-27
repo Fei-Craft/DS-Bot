@@ -545,7 +545,7 @@ export function install(rt) {
           try { serialized = JSON.stringify(rawArgs) ?? '' } catch {}
         }
         tokens += estimateTokens(name) + estimateTokens(serialized) + 8
-      } else if (block.type === 'tool-result') {
+      } else if (block.type === 'tool-result' || block.type === 'tool_result') {
         const inner = typeof block.content === 'string' ? block.content : textOf(block.content)
         if (inner !== '') tokens += estimateTokens(inner)
         if (Array.isArray(block.content)) {
@@ -1619,7 +1619,6 @@ export function install(rt) {
     return { effort, limit, window }
   }
 
-  const PI_CHARS_PER_TOKEN = 3.5
   const PI_SAFETY_TOKENS = 4_608
   const isSizeError = (error) => {
     const seen = new Set()
@@ -1685,31 +1684,45 @@ export function install(rt) {
     return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
   }
 
-  // Ensures a retry after max-tokens or context overflow leaves real output room under
-  // adapters (such as pi-ai) that clamp max_tokens to `contextWindow - estimatedInput - 4096`.
+  const summaryMessageTokens = message => fallbackMessageTokens(message) + 8
+  const summaryPromptTokens = prompt => estimateTokens(prompt) + 16
+
+  // The Session meter may include turns outside this request. Budget the
+  // actual prefix, including system messages, tool results and definitions.
+  function noteNeedsTrimming(messages, tools, prompt, window, output) {
+    if (window === undefined) return false
+    let remaining = window - output - PI_SAFETY_TOKENS - summaryPromptTokens(prompt)
+    if (remaining < 0) return true
+    for (const message of messages) {
+      remaining -= summaryMessageTokens(message)
+      if (remaining < 0) return true
+    }
+    if (!tools?.length) return false
+    try {
+      return estimateTokens(JSON.stringify(tools)) > remaining
+    } catch {
+      // A tool definition that cannot be serialized cannot be sent either.
+      return true
+    }
+  }
+
+  // Leave real output room under adapters (such as pi-ai) that clamp
+  // max_tokens to contextWindow - estimatedInput - 4096.
   function fitHistoryForOutput(stripped, { route, window, targetOutput, prompt, minimalSystem }) {
     if (!Number.isInteger(window) || window <= 0) return stripped
-    const msgTokens = (message) => {
-      const content = Array.isArray(message?.content) ? message.content : []
-      let chars = 0
-      for (const block of content) {
-        chars += block?.type === 'text' || block?.type === 'reasoning' ? String(block.text ?? '').length : 4_800
-      }
-      return Math.ceil(chars / PI_CHARS_PER_TOKEN) + 8
-    }
     const systemMsgs = stripped.filter(message => message?.role === 'system')
     const bodyMsgs = stripped.filter(message => message?.role !== 'system')
-    const promptTokens = Math.ceil(String(prompt ?? '').length / PI_CHARS_PER_TOKEN) + 16
+    const promptTokens = summaryPromptTokens(prompt)
     const desiredOutput = Math.min(targetOutput ?? NOTE_RETRY_MAX_TOKENS, Math.max(512, Math.floor(window * 0.25)))
-    const systemTokens = systemMsgs.reduce((sum, message) => sum + msgTokens(message), 0)
-    const bodyTokens = bodyMsgs.reduce((sum, message) => sum + msgTokens(message), 0)
+    const systemTokens = systemMsgs.reduce((sum, message) => sum + summaryMessageTokens(message), 0)
+    const bodyTokens = bodyMsgs.reduce((sum, message) => sum + summaryMessageTokens(message), 0)
     if (systemTokens + bodyTokens + promptTokens + desiredOutput + PI_SAFETY_TOKENS <= window) return stripped
 
     let keptSystem = systemMsgs
     let usedSystem = systemTokens
     if (window - usedSystem - promptTokens - desiredOutput - PI_SAFETY_TOKENS < 3_000) {
       keptSystem = [createSystemMessage(minimalSystem)]
-      usedSystem = msgTokens(keptSystem[0])
+      usedSystem = summaryMessageTokens(keptSystem[0])
     }
     const bodyBudget = Math.max(256, window - usedSystem - promptTokens - desiredOutput - PI_SAFETY_TOKENS)
     const asText = (message, maxTokens) => {
@@ -1719,9 +1732,21 @@ export function install(rt) {
         .map(block => (block?.type === 'text' ? String(block.text ?? '') : '[non-text attachment omitted]'))
         .join('\n').trim()
       if (raw === '') return undefined
-      const maxChars = Math.max(200, Math.floor((maxTokens - 8) * PI_CHARS_PER_TOKEN))
-      const text = clipHeadTail(raw, maxChars)
-      return { role, source: message.source, text, tokens: Math.ceil(text.length / PI_CHARS_PER_TOKEN) + 8 }
+      // The retained ends can have a very different token density from
+      // the middle. Check the clipped text itself, including the marker.
+      const budget = Math.max(1, maxTokens - 8)
+      let text = raw
+      if (estimateTokens(raw) > budget) {
+        let low = 0
+        let high = raw.length
+        while (low + 1 < high) {
+          const mid = Math.floor((low + high) / 2)
+          if (estimateTokens(clipHeadTail(raw, mid)) <= budget) low = mid
+          else high = mid
+        }
+        text = clipHeadTail(raw, low)
+      }
+      return { role, source: message.source, text, tokens: estimateTokens(text) + 8 }
     }
     const keptHead = []
     let remaining = bodyBudget
@@ -1832,10 +1857,8 @@ export function install(rt) {
 
   // One route's attempts at the note: the same system prompt, tools, and messages as
   // the conversation's own requests, plus the note prompt; nothing is written into the
-  // Session. Attempt 1 matches the conversation's own route config verbatim (including
-  // reasoningEffort and full route output room) so the provider serves the peak-context
-  // prefix from KV cache without hitting an artificial output cap. Only on a max-tokens
-  // retry or tool-stripped retry does it step down reasoning via notePlan.
+  // Session. When the prefix fits, keep the conversation's exact route config
+  // so the provider can serve it from KV cache with the full output budget.
   async function noteThrough(session, header, messages, route, base, signal, { withoutTools: startWithoutTools = false } = {}) {
     let plan
     let planSkipsOff = false
@@ -1853,12 +1876,15 @@ export function install(rt) {
     // `maxTokens` went out on the wire. Only those failures prove anything about the
     // level (#4057), and learning a combined 400 must know the effective `maxTokens`
     // sent so a handoff cap never pollutes the global default reserve.
-    const effortAsked = { off: false, maxTokens: undefined }
+    const effortAsked = { off: false, maxTokens: undefined, compact: false }
     return noteAttempts(session, route, base, async (prompt, _attempt, { withoutTools = false, lowerEffort = false, compactInput = false, skipOff = false } = {}) => {
       const { effort, limit, window } = await planned(compactInput, skipOff)
       const windowCap = Number.isInteger(window) && window > 0 ? Math.max(512, Math.floor(window * 0.25)) : NOTE_RETRY_MAX_TOKENS
       const retryBudget = Math.min(NOTE_RETRY_MAX_TOKENS, limit, windowCap)
-      const dropTools = withoutTools || compactInput
+      const prefix = withoutTools ? stripToolBlocks(messages, route, session.id) : messages
+      const compact = compactInput || noteNeedsTrimming(prefix, withoutTools ? undefined : header.tools, prompt, window, limit)
+      effortAsked.compact = compact
+      const dropTools = withoutTools || compact
       const knownOffRefusal = Boolean(route?.provider && route?.model && rt.offRefusalOf?.(route.provider, route.model) !== undefined)
       // The verbatim full-prefix ask must never survive a confirmed 'off' refusal: it
       // inherits the session route byte for byte, so with the route itself configured
@@ -1868,10 +1894,10 @@ export function install(rt) {
       // The full-prefix ask inherits the session route verbatim, so its effort is the
       // configured one; a stepped-down ask goes out at the planned level.
       effortAsked.off = keepPrefix ? route.reasoningEffort === 'off' : effort === 'off'
-      const maxTokens = keepPrefix ? (route.maxTokens ?? limit) : (compactInput ? retryBudget : limit)
+      const maxTokens = compact ? retryBudget : limit
       effortAsked.maxTokens = Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : undefined
-      const stripped = dropTools ? stripToolBlocks(messages, route, session.id) : messages
-      const history = compactInput
+      const stripped = compact && !withoutTools ? stripToolBlocks(messages, route, session.id) : prefix
+      const history = compact
         ? fitHistoryForOutput(stripped, { route, window, targetOutput: maxTokens, prompt, minimalSystem: 'You are writing a concise internal handoff note for this conversation.' })
         : stripped
       // A handoff note is no compaction checkpoint: it is written once per part switch,
@@ -1973,7 +1999,10 @@ export function install(rt) {
           const learnRoute = sentMaxTokens !== undefined && sentMaxTokens !== route.maxTokens
             ? { ...route, maxTokens: sentMaxTokens }
             : route
-          const currentLines = !compactInput
+          // A pre-trimmed request cannot teach the route anything about
+          // the size of the full Session. Still learn explicit provider limits.
+          const fullHistory = !compactInput && !effortAsked?.compact
+          const currentLines = fullHistory
             ? await contextRuntime.linesForSession?.(session, { route: learnRoute, checkRatio: config.checkRatio, checkTokens: config.checkTokens }).catch(() => undefined)
             : undefined
           contextRuntime.learnWindowCeiling?.(learnRoute, {
@@ -1981,7 +2010,7 @@ export function install(rt) {
             code: error?.code ?? error?.failure?.code,
             status: error?.status ?? error?.statusCode ?? error?.failure?.status ?? error?.failure?.statusCode,
             message: error?.message ?? error?.failure?.message,
-            lastInputTokens: !compactInput ? tokensOf(session) : undefined,
+            lastInputTokens: fullHistory ? tokensOf(session) : undefined,
             currentHard: currentLines?.hard,
             currentWindowSource: currentLines?.source,
             routeEpoch,

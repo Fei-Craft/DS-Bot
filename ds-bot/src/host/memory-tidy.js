@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { open as openFile, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { HEADING, MAIN, MEMORY_LIMITS, addLink, cleanEntry, cleanTopic, entryId, extractJsonCandidates, formatEntry, insertEntry, isExpired, isPinned, joinLines, parseMemory, removeLink, teamRepoNoiseProblem, topicAbout } from './memory-entries.js'
+import { HEADING, MAIN, MEMORY_LIMITS, addLink, cleanEntry, cleanTopic, entryId, extractJsonCandidates, formatEntry, insertEntry, isEntryIndex, isExpired, isPinned, joinLines, parseMemory, removeLink, teamRepoNoiseProblem, topicAbout } from './memory-entries.js'
 import { tidyRequest, tidySystem } from './memory-copy.js'
 import { inlineUntrusted } from '../shared/quoted-text-fence.js'
 import { redactSecretsForLog } from '../shared/secret-mask.js'
@@ -152,28 +152,19 @@ export function parseTidy(text) {
   return undefined
 }
 
-const isValidTidyEntryIndex = (at, entryCount) => {
-  if (typeof at === 'number') return Number.isInteger(at) && at >= 1 && at <= entryCount
-  if (typeof at === 'string' && /^\d+$/.test(at.trim())) {
-    const num = Number(at)
-    return Number.isInteger(num) && num >= 1 && num <= entryCount
-  }
-  return false
-}
-
-// Structural validator for auxiliary-model tidy replies: keeps empty `{"changes":[]}`
-// valid while rejecting unrecognized ops (e.g. `remove`), malformed required fields,
-// out-of-range entry references, `about` targeting nonexistent topics, or `move` on
-// entries already inside a topic file that `applyTidy` would silently drop, so
-// auxiliaryShot transparently falls back to the primary model instead of completing a
-// no-op pass.
+// An auxiliary reply must pass as a whole to avoid the normal fallback.
+// For the keeper, salvage valid changes in order (a move can introduce a
+// topic for a later about) without mistaking an all-invalid list for a no-op.
 export function isValidTidyReply(raw, entriesOrCount, existingTopics) {
   const changes = parseTidy(raw)
-  if (changes === undefined) return false
+  return changes !== undefined && filterTidyChanges(changes, entriesOrCount, existingTopics).length === changes.length
+}
+
+function filterTidyChanges(changes, entriesOrCount, existingTopics) {
   const entries = Array.isArray(entriesOrCount) ? entriesOrCount : undefined
   const entryCount = entries ? entries.length : entriesOrCount
   const knownTopics = existingTopics !== undefined ? new Set(existingTopics) : undefined
-  for (const change of changes) {
+  return changes.filter(change => {
     if (change === null || typeof change !== 'object' || Array.isArray(change)) return false
     const op = change.op
     if (op === 'about') {
@@ -181,30 +172,29 @@ export function isValidTidyReply(raw, entriesOrCount, existingTopics) {
       if (topicName === undefined) return false
       if (knownTopics !== undefined && !knownTopics.has(topicName)) return false
       if (typeof change.text !== 'string' || cleanEntry(change.text).slice(0, NOTE_MAX) === '') return false
-      continue
+      return true
     }
     if (op === 'merge') {
       if (!Array.isArray(change.entries) || change.entries.length < 2) return false
-      if (!change.entries.every(at => isValidTidyEntryIndex(at, entryCount))) return false
+      if (!change.entries.every(at => isEntryIndex(at, entryCount))) return false
       if (new Set(change.entries.map(Number)).size < 2) return false
       if (typeof change.text !== 'string' || cleanEntry(change.text) === '') return false
-      continue
+      return true
     }
     if (op === 'retire') {
-      if (!isValidTidyEntryIndex(change.entry, entryCount)) return false
-      continue
+      if (!isEntryIndex(change.entry, entryCount)) return false
+      return true
     }
     if (op === 'move') {
-      if (!isValidTidyEntryIndex(change.entry, entryCount)) return false
+      if (!isEntryIndex(change.entry, entryCount)) return false
       if (entries !== undefined && entries[Number(change.entry) - 1]?.file?.topic !== undefined) return false
       const topicName = typeof change.topic === 'string' ? cleanTopic(change.topic) : undefined
       if (topicName === undefined) return false
       knownTopics?.add(topicName)
-      continue
+      return true
     }
     return false
-  }
-  return true
+  })
 }
 
 export function installTidy(rt, memory) {
@@ -303,6 +293,12 @@ export function installTidy(rt, memory) {
     const open = offered.filter(entry => !isExpired(entry, day))
     const profileEpoch = job.scope.kind === 'bot' ? (profileVersion.get(key) ?? 0) : 0
     const profileHash = job.scope.kind === 'bot' ? profileHashOf(job.keeper) : undefined
+    const isStaleNow = () => {
+      const cur = rt.botOf(job.keeper.id)
+      if (cur === undefined) return true
+      if (job.scope.kind !== 'bot') return false
+      return (profileVersion.get(key) ?? 0) !== profileEpoch || profileHashOf(cur) !== profileHash
+    }
     const hadPendingProfile = job.scope.kind === 'bot' && profileDirty.has(key)
     const priorForSelection = job.scope.kind === 'bot' && profileChanged ? await doneOfAsync(job.scope) : undefined
     const priorSkipKeys = job.scope.kind === 'bot' && profileChanged
@@ -492,23 +488,33 @@ export function installTidy(rt, memory) {
           },
         }
       }
-      const mainSelected = selected
-      const runShot = useAuxiliary ? shot : botShot
-      const shotOptions = {
+      // A fallback may reselect and renumber entries for the keeper's
+      // window. Validate against the selection actually sent on each call.
+      const keeperChanges = raw => {
+        const list = parseTidy(raw)
+        if (list === undefined || list.length === 0) return list
+        const valid = filterTidyChanges(list, selected, allTopicNames)
+        return valid.length === 0 ? undefined : valid
+      }
+      const changeOptions = {
         ...(roomId === undefined ? {} : { roomId }),
-        ...(useAuxiliary ? {
-          validate: raw => isValidTidyReply(raw, mainSelected, allTopicNames),
-          taskLabel: 'memory tidy',
-          onFallback: () => { crossProviderUsed = false },
-          ...buildFallbackOptions({
-            fallbackSelection: keeperSelection,
-            abortBelowMin: abortFallbackBelowMin,
-            includeProfile: true,
-            isProfileChanged: profileChanged,
-            primaryText: maskedRequest,
-            primaryCrossProviderText: maskedCrossProvider,
-          }),
-        } : {}),
+        validate: raw => isValidTidyReply(raw, selected, allTopicNames),
+        canRetryChanges: () => !isStaleNow(),
+        validateKeeper: raw => keeperChanges(raw) !== undefined,
+        taskLabel: 'memory tidy',
+      }
+      const shotOptions = {
+        ...changeOptions,
+        skipAuxiliary: !useAuxiliary,
+        onFallback: () => { crossProviderUsed = false },
+        ...buildFallbackOptions({
+          fallbackSelection: keeperSelection,
+          abortBelowMin: abortFallbackBelowMin,
+          includeProfile: true,
+          isProfileChanged: profileChanged,
+          primaryText: maskedRequest,
+          primaryCrossProviderText: maskedCrossProvider,
+        }),
         ...(maskedCrossProvider === undefined ? {} : { crossProviderText: maskedCrossProvider }),
         forbidCrossProvider: profileChanged,
         onCrossProvider: () => { crossProviderUsed = true },
@@ -516,7 +522,7 @@ export function installTidy(rt, memory) {
       usedLlm = true
       let reply
       try {
-        reply = await runShot(job.keeper, tidySystem({ who: job.who, max, scopeKind: job.scope.kind, profileChanged }), maskedRequest, { sessionId: job.scope.kind === 'bot' ? rt.chatOf(job.keeper.id) : job.scope.kind === 'group' ? job.scope.roomId : rt.chatOf(job.keeper.id), kind: 'memory', cacheKey: tidyCacheKey }, shotOptions)
+        reply = await shot(job.keeper, tidySystem({ who: job.who, max, scopeKind: job.scope.kind, profileChanged }), maskedRequest, { sessionId: job.scope.kind === 'bot' ? rt.chatOf(job.keeper.id) : job.scope.kind === 'group' ? job.scope.roomId : rt.chatOf(job.keeper.id), kind: 'memory', cacheKey: tidyCacheKey }, shotOptions)
       } catch (error) {
         if (error?.code === 'MEMORY_GROUP_DELETED' || error?.code === 'MEMORY_FALLBACK_BELOW_MIN') return
         if (error?.code === 'MEMORY_CROSS_PROVIDER_SKIPPED') {
@@ -532,7 +538,7 @@ export function installTidy(rt, memory) {
             const lastMs = prior?.time === undefined ? Number.NaN : Date.parse(prior.time)
             const regularDrift = prior?.day !== day && driftDays > 0 && Number.isFinite(lastMs) && Date.now() - lastMs >= driftDays * 86_400_000
             if (regularChanged || regularDrift) {
-              let safeShot = shot
+              let skipSafeAuxiliary = false
               let safeExpandedSelection
               if (typeof usableWindowFor === 'function') {
                 const safeUsable = await usableWindowFor(job.keeper, { roomId, forbidCrossProvider: false }).catch(() => usable)
@@ -548,33 +554,29 @@ export function installTidy(rt, memory) {
                     selected = reselected.selected
                     omitted = reselected.omitted
                   } else {
-                    safeShot = botShot
+                    skipSafeAuxiliary = true
                   }
                 }
               }
               const safeMax = maxChangesFor(selected.length + ended.length, false)
               const safeReq = tidyRequest({ ...baseTidyArgs, entries: selected, omitted })
               const maskedSafeReq = mask?.(safeReq) ?? safeReq
-              const safeSelected = selected
               try {
-                reply = await safeShot(
+                reply = await shot(
                   job.keeper,
                   tidySystem({ who: job.who, max: safeMax, scopeKind: job.scope.kind, profileChanged: false }),
                   maskedSafeReq,
                   { sessionId: job.scope.kind === 'group' ? job.scope.roomId : rt.chatOf(job.keeper.id), kind: 'memory', cacheKey: tidyCacheKey },
-                  safeShot === shot
-                    ? {
-                      ...(roomId === undefined ? {} : { roomId }),
-                      validate: raw => isValidTidyReply(raw, safeSelected, allTopicNames),
-                      taskLabel: 'memory tidy',
-                      ...buildFallbackOptions({
-                        fallbackSelection: safeExpandedSelection,
-                        includeProfile: false,
-                        isProfileChanged: false,
-                        primaryText: maskedSafeReq,
-                      }),
-                    }
-                    : undefined,
+                  {
+                    ...changeOptions,
+                    skipAuxiliary: skipSafeAuxiliary,
+                    ...buildFallbackOptions({
+                      fallbackSelection: safeExpandedSelection,
+                      includeProfile: false,
+                      isProfileChanged: false,
+                      primaryText: maskedSafeReq,
+                    }),
+                  },
                 )
               } catch (safeError) {
                 if (safeError?.code === 'MEMORY_GROUP_DELETED') return
@@ -588,9 +590,9 @@ export function installTidy(rt, memory) {
         }
       }
       if (!skippedCrossProvider) {
-        const parsed = parseTidy(reply)
+        const parsed = keeperChanges(reply)
         if (parsed === undefined) {
-          rt.warn('ds-bot: the memory tidy of %s got no list of changes from the model', key)
+          rt.warn('ds-bot: the memory tidy of %s got no list of changes with valid operations', key)
           // Do not stamp tidied.json for the rest of the day on an unparseable response
           // when no expired entries need retiring: let tick() back off and retry later.
           if (ended.length === 0) throw new Error('the memory tidy got no list of changes from the model')
@@ -600,12 +602,6 @@ export function installTidy(rt, memory) {
           if (job.scope.kind === 'bot' && !vaultUnavailable && !crossProviderUsed) profileAudited = true
         }
       }
-    }
-    const isStaleNow = () => {
-      const cur = rt.botOf(job.keeper.id)
-      if (cur === undefined) return true
-      if (job.scope.kind !== 'bot') return false
-      return (profileVersion.get(key) ?? 0) !== profileEpoch || profileHashOf(cur) !== profileHash
     }
     let commitOutcome = { committed: false, profileAuditComplete: false }
     await queued(async () => {

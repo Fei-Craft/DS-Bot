@@ -28,7 +28,7 @@ function* chunksOf(reply) {
 
 // A Bot's own chat part with the note writer around it. `replies` are answered in
 // order by the model stream; `info` holds resolveModelInfo per route.
-async function switchPart({ replies, info = {}, fallback, route = {}, oldNote, retryPolicy, history, folder = false, offRefusalOf }) {
+async function switchPart({ replies, messages = MESSAGES, tools = [{ name: 'message_bot' }], info = {}, fallback, route = {}, oldNote, retryPolicy, history, folder = false, offRefusalOf }) {
   const requests = []
   const warnings = []
   const infos = []
@@ -52,7 +52,7 @@ async function switchPart({ replies, info = {}, fallback, route = {}, oldNote, r
     resolveModelInfo: async (provider, model) => info[`${provider}/${model}`] ?? {},
     stream: (options) => {
       const prompt = options.messages.at(-1).content.map(block => block.text).join('')
-      requests.push({ provider: options.provider, model: options.model, reasoningEffort: options.reasoningEffort, maxTokens: options.maxTokens, temperature: options.temperature, stop: options.stop, tools: options.tools, toolHistory: options.toolHistory, prompt })
+      requests.push({ provider: options.provider, model: options.model, reasoningEffort: options.reasoningEffort, maxTokens: options.maxTokens, temperature: options.temperature, stop: options.stop, tools: options.tools, toolHistory: options.toolHistory, messages: options.messages, prompt })
       const reply = queue.shift()
       if (reply === undefined) throw new Error('no reply left for the note')
       if (reply instanceof Error) throw reply
@@ -64,8 +64,8 @@ async function switchPart({ replies, info = {}, fallback, route = {}, oldNote, r
   const session = {
     id: 's1',
     header: { cwd: '/tmp/team' },
-    requestHeader: () => ({ config: { provider: route.provider ?? 'deepseek', model: route.model ?? 'v4', ...route }, tools: [{ name: 'message_bot' }] }),
-    deriveMessages: () => MESSAGES,
+    requestHeader: () => ({ config: { provider: route.provider ?? 'deepseek', model: route.model ?? 'v4', ...route }, tools }),
+    deriveMessages: () => messages,
     toolHistory: () => [],
   }
   const agent = {
@@ -216,6 +216,55 @@ test('attempt 1 preserves the session route config for prefix cache and steps do
   const none = await switchPart({ replies: [{ text: note('no-reasoning') }] })
   assert.equal(none.requests[0].reasoningEffort, undefined)
   assert.match(none.packageText, /no-reasoning/)
+})
+
+test('the first handoff budgets the supplied prefix, tools and output, ignoring unrelated session totals', async () => {
+  const info = { 'deepseek/v4': { context: { contextWindow: 32_000 } } }
+  const route = { maxTokens: 12_000, temperature: 0.2 }
+  const run = options => switchPart({ replies: [{ text: note('fits') }], info, route, ...options })
+  const short = await run({})
+  assert.equal(short.requests[0].temperature, 0.2)
+  assert.deepEqual(short.requests[0].messages.slice(0, -1), MESSAGES)
+  assert.equal(short.requests[0].maxTokens, 12_000)
+  assert.equal(short.requests[0].tools[0].name, 'message_bot')
+
+  const long = await run({ messages: [
+    { role: 'system', content: [{ type: 'text', text: '规则'.repeat(1_000) }] },
+    MESSAGES[0],
+    { role: 'tool', toolCallId: 't1', content: [{ type: 'text', text: '输出'.repeat(20_000) }] },
+    { role: 'user', content: [{ type: 'text', text: '进度'.repeat(16_000) + 'next task' }] },
+  ] })
+  assert.equal(long.requests.length, 1)
+  const [first] = long.requests
+  assert.equal(first.tools, undefined)
+  assert.equal(first.toolHistory, undefined)
+  assert.equal(first.maxTokens, 8_000)
+  const input = first.messages.flatMap(m => m.content.map(b => b.text)).join('')
+  assert.ok(input.length + first.maxTokens < 32_000)
+  assert.match(input, /Finish the migration/)
+  assert.match(input, /next task/)
+  assert.match(long.packageText, /fits/)
+
+  // The schema fits by itself, but not alongside the requested output.
+  const bulky = await run({ tools: [{ name: 'message_bot', description: '工具'.repeat(11_000) }] })
+  assert.equal(bulky.requests[0].tools, undefined)
+  assert.equal(bulky.requests[0].maxTokens, 8_000)
+})
+
+test('a provider overflow still retries a prefix that appeared to fit', async () => {
+  const run = await switchPart({
+    info: { 'deepseek/v4': { context: { contextWindow: 32_000 } } },
+    route: { maxTokens: 12_000 },
+    replies: [
+      Object.assign(new Error('context window exceeded'), { code: 'CONTEXT_WINDOW_EXCEEDED' }),
+      { text: note('recovered') },
+    ],
+  })
+  assert.equal(run.requests.length, 2)
+  assert.ok(run.requests[0].tools)
+  assert.equal(run.requests[1].tools, undefined)
+  assert.ok(run.requests[1].maxTokens <= 8_000)
+  assert.match(run.packageText, /recovered/)
 })
 
 test('a cut-off note is asked again with a shorter prompt and lowered effort, and the new note is what the fresh part gets', async () => {

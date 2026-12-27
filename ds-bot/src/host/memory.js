@@ -3495,33 +3495,43 @@ export function install(rt) {
   }
 
   const auxiliaryShot = async (bot, system, text, tag, options = {}) => {
-    const { validate, fallbackText, fallbackSystem, fallbackCrossProviderText, onFallback, roomId, privacyRestricted = false, taskLabel = 'memory task', ...shotOpts } = options
+    const { validate, validateKeeper = validate, canRetryChanges, skipAuxiliary = false, fallbackText, fallbackSystem, fallbackCrossProviderText, onFallback, roomId, privacyRestricted = false, taskLabel = 'memory task', ...shotOpts } = options
     const callBotShot = (...args) => (rt.botShot ?? botShot)(...args)
-    const auxRoute = await resolveAuxiliaryRoute(bot, {
+    const auxRoute = skipAuxiliary ? undefined : await resolveAuxiliaryRoute(bot, {
       roomId,
       forbidCrossProvider: shotOpts.forbidCrossProvider === true,
       privacyRestricted,
     })
-    const resolveFallback = async (afterAuxiliary = false) => {
+    // An invalid auxiliary reply already costs a second call. Put the format
+    // reminder on that fallback, never retry the entire pair. Resolve the
+    // prompt again so group masking and entry selection still run on retry.
+    const fallback = async (afterAuxiliary, correctFormat = false) => {
       onFallback?.({ afterAuxiliary })
       const nextText = typeof fallbackText === 'function' ? await fallbackText({ afterAuxiliary }) : (fallbackText ?? text)
       const nextSystem = typeof fallbackSystem === 'function' ? await fallbackSystem({ afterAuxiliary }) : (fallbackSystem ?? system)
       const nextCrossProvider = typeof fallbackCrossProviderText === 'function'
         ? await fallbackCrossProviderText({ afterAuxiliary })
         : (fallbackCrossProviderText ?? shotOpts.crossProviderText)
-      return {
-        text: nextText,
-        system: nextSystem,
-        opts: nextCrossProvider === undefined ? shotOpts : { ...shotOpts, crossProviderText: nextCrossProvider },
-      }
+      const opts = nextCrossProvider === undefined ? shotOpts : { ...shotOpts, crossProviderText: nextCrossProvider }
+      shotOpts.signal?.throwIfAborted()
+      const instructions = correctFormat
+        ? nextSystem + '\n\nReturn only one JSON object with a "changes" array. Use the operations and required fields specified above. If nothing needs changing, return {"changes":[]}.'
+        : nextSystem
+      return callBotShot(bot, instructions, nextText, tag, opts)
     }
     if (auxRoute === undefined) {
-      const fb = await resolveFallback(false)
-      return callBotShot(bot, fb.system, fb.text, tag, fb.opts)
+      const raw = await fallback(false)
+      if (!canRetryChanges?.() || validateKeeper(raw)) return raw
+      return fallback(true, true)
     }
+    let correctFormat = false
     try {
       const raw = await callBotShot(bot, system, text, tag, { ...shotOpts, reviewRoute: auxRoute })
       if (typeof validate !== 'function' || validate(raw)) return raw
+      if (canRetryChanges !== undefined) {
+        if (!canRetryChanges()) return raw
+        correctFormat = true
+      }
       if (shotOpts.signal?.aborted) shotOpts.signal.throwIfAborted()
       rt.warn?.('ds-bot: auxiliary model %s/%s returned unparseable reply for %s, falling back to Bot model', auxRoute.provider, auxRoute.model, taskLabel)
     } catch (error) {
@@ -3529,15 +3539,13 @@ export function install(rt) {
       rt.warn?.('ds-bot: auxiliary model %s/%s failed for %s, falling back to Bot model: %s', auxRoute.provider, auxRoute.model, taskLabel, error?.message ?? error)
     }
     if (shotOpts.signal?.aborted) shotOpts.signal.throwIfAborted()
-    const fb = await resolveFallback(true)
-    return callBotShot(bot, fb.system, fb.text, tag, fb.opts)
+    return fallback(true, correctFormat)
   }
 
   const reviewShot = (bot, system, text, tag, signal, options = {}) => {
     const explicit = splitRef(state.prefs.memoryReviewModel)
     if (explicit?.model && !rt.isLocalAgentRoute?.(explicit.provider)) {
-      const { validate: _validate, roomId: _roomId, ...shotOpts } = options
-      return botShot(bot, system, text, tag, { ...shotOpts, reviewRoute: explicit, signal })
+      return auxiliaryShot(bot, system, text, tag, { ...options, skipAuxiliary: true, reviewRoute: explicit, signal })
     }
     return auxiliaryShot(bot, system, text, tag, { ...options, signal })
   }

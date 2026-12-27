@@ -78,7 +78,7 @@ test('the memory panel reads JSON from the model, in a fence or not', () => {
   assert.deepEqual(parseReview('{"changes": []}'), { changes: [], leftOut: [] })
   for (const bad of ['Nothing to keep.', '{"changes": "none"}', '{"changes": [{"op": "add"']) assert.equal(parseReview(bad), undefined, bad)
   // A malformed change is set aside; the well-formed ones still count.
-  for (const bad of ['"remember this"', '{"text": "x"}', '{"op": "add", "text": " "}', '{"op": "edit", "entry": "two", "text": "x"}', '{"op": "remove", "entry": 0}', '{"op": "add", "text": "x", "team": "true"}']) {
+  for (const bad of ['"remember this"', '{"text": "x"}', '{"op": "add", "text": " "}', '{"op": "edit", "entry": "two", "text": "x"}', '{"op": "remove", "entry": 0}', '{"op": "remove", "entry": true}', '{"op": "remove", "entry": [1]}', '{"op": "add", "text": "x", "team": "true"}']) {
     const parsed = parseReview(`{"changes": [${bad}, {"op": "add", "text": "y"}]}`)
     assert.deepEqual(parsed.changes, [{ op: 'add', text: 'y' }], bad)
     assert.deepEqual(parsed.leftOut, [JSON.parse(bad)], bad)
@@ -1614,12 +1614,12 @@ test('a group\'s review keeps what is said there in the group memory, read once 
 test('a group review that gets no list of changes is not re-armed by every member\'s idle', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-memory-'))
   twoMembers(home)
-  const { ctx, call, read, requests, warnings, stop } = start({ home, replies: ['Let me think about that out loud.'], config: { memoryReviewDelayMs: 0 } })
+  const { ctx, call, read, requests, warnings, stop } = start({ home, replies: ['Let me think about that out loud.', 'Still no JSON.'], config: { memoryReviewDelayMs: 0 } })
   t.after(() => stop())
   await call('state', {})
   ctx.emit('agent/status', { agent: { id: 'g3' }, status: 'idle' })
   await reviewed(call)
-  assert.equal(requests.length, 1)
+  assert.equal(requests.length, 2)
   // The cursor stays before the unparseable batch for backoff retry, while other
   // members going idle immediately do not re-arm another model call during backoff.
   assert.deepEqual(JSON.parse(read('reviewed.json')), { 'group:r1': 0 })
@@ -1627,7 +1627,7 @@ test('a group review that gets no list of changes is not re-armed by every membe
   ctx.emit('agent/status', { agent: { id: 'g2' }, status: 'idle' })
   ctx.emit('agent/status', { agent: { id: 'g3' }, status: 'idle' })
   await reviewed(call)
-  assert.equal(requests.length, 1)
+  assert.equal(requests.length, 2)
 })
 
 test('a first group review reads back to the user\'s line past a round of replies', async (t) => {
@@ -1645,22 +1645,62 @@ test('a first group review reads back to the user\'s line past a round of replie
   assert.deepEqual(JSON.parse(read('reviewed.json')), { 'group:r1': 7 })
 })
 
-test('an answer that is no list of changes keeps the cursor and backs off instead of dropping the batch', async (t) => {
-  const replies = ['Nothing worth keeping here.', JSON.stringify({ changes: [{ op: 'add', text: 'The user wants this remembered' }] })]
-  const { ctx, call, read, requests, warnings, stop } = start({ replies, config: { memoryReviewDelayMs: 0 } })
+for (const [pref, expected] of [
+  [undefined, ['v4', 'v4']],
+  ['memoryReviewModel', ['flash', 'flash']],
+  ['auxiliaryModel', ['flash', 'v4']],
+]) {
+  test('memory review corrects the format once and accepts an empty list with ' + (pref ?? 'the Bot model'), async t => {
+    const replies = ['private model prose', '{"changes":[]}']
+    const { ctx, call, read, requests, warnings, stop } = start({ replies, models: ['v4', 'flash'], config: { memoryReviewDelayMs: 0 } })
+    t.after(() => stop())
+    await call('state', {})
+    if (pref) assert.equal((await call('set-prefs', { [pref]: 'deepseek/flash' })).ok, true)
+    ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
+    await reviewed(call)
+    assert.deepEqual(requests.map(r => r.model), expected)
+    assert.match(requests[1].system.slice(requests[0].system.length), /JSON.*changes/)
+    assert.doesNotMatch(JSON.stringify([warnings, requests[1]]), /private model prose/)
+    assert.deepEqual(JSON.parse(read('reviewed.json')), { 'chat:b2': 11 })
+    assert.throws(() => read('bots', 'b2', 'MEMORY.md'), { code: 'ENOENT' })
+  })
+}
+
+test('cancelling a review while it waits for malformed output prevents a correction', async t => {
+  const answer = Promise.withResolvers()
+  const { ctx, call, read, requests, stop } = start({ replies: [answer.promise], config: { memoryReviewDelayMs: 0 } })
   t.after(() => stop())
   await call('state', {})
   ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
+  await until(() => requests.length === 1)
+  try {
+    assert.equal((await call('set-prefs', { memoryReview: false })).ok, true)
+  } finally {
+    answer.resolve('{"changes":[{"op":"add"}]}')
+  }
   await reviewed(call)
   assert.equal(requests.length, 1)
-  assert.throws(() => read('bots', 'b2', 'MEMORY.md'), { code: 'ENOENT' })
-  // The miss is logged, the cursor stays before seq 10 instead of skipping the batch,
-  // and an immediate idle during backoff does not spin another model call.
-  assert.ok(warnings.some(line => line.includes('no list of changes')), warnings.join('\n'))
   assert.deepEqual(JSON.parse(read('reviewed.json')), { 'chat:b2': 9 })
+})
+
+test('an all-malformed review and its failed fallback leave the batch pending without exposing either reply', async t => {
+  const replies = ['{"changes":[{"op":"add"}]}', '{"changes":[{"op":"edit","text":"private correction"}]}']
+  const { ctx, call, read, requests, warnings, stop } = start({
+    replies, models: ['v4', 'flash'], config: { memoryReviewDelayMs: 0, memoryReviewRetryMax: 1 },
+  })
+  t.after(() => stop())
+  await call('state', {})
+  assert.equal((await call('set-prefs', { auxiliaryModel: 'deepseek/flash' })).ok, true)
   ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
   await reviewed(call)
-  assert.equal(requests.length, 1)
+  assert.deepEqual(JSON.parse(read('reviewed.json')), { 'chat:b2': 9 })
+  assert.deepEqual(requests.map(r => r.model), ['flash', 'v4'])
+  assert.throws(() => read('bots', 'b2', 'MEMORY.md'), { code: 'ENOENT' })
+  assert.doesNotMatch(warnings.join('\n'), /private correction/)
+  assert.equal(warnings.filter(line => line.includes('remains pending')).length, 1)
+  ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
+  await reviewed(call)
+  assert.equal(requests.length, 2)
 })
 
 test('a review keeps what it can, sets aside what memory cannot keep, and says each', async (t) => {
@@ -1698,13 +1738,13 @@ test('a review keeps what it can, sets aside what memory cannot keep, and says e
 
 test('a malformed change whose secret sits before the words that give it away is not written to the log', async (t) => {
   const text = 'This is a note about the staging system. '.repeat(3) + 'I use hunter2 as my password'
-  const replies = [JSON.stringify({ changes: [{ op: 'edit', text }] })]
+  const replies = Array(2).fill(JSON.stringify({ changes: [{ op: 'edit', text }] }))
   const { ctx, call, requests, warnings, stop } = start({ replies, config: { memoryReviewDelayMs: 0 } })
   t.after(() => stop())
   await call('state', {})
   ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
   await reviewed(call)
-  assert.equal(requests.length, 1)
+  assert.equal(requests.length, 2)
   assert.ok(warnings.some(line => line.includes('left out a change') && line.includes('looks like a key, token, password, or ID number')), warnings.join('\n'))
   assert.ok(!warnings.some(line => line.includes('hunter2')), warnings.join('\n'))
 })
@@ -1720,7 +1760,8 @@ test('a review saves the well-formed changes of a partly-malformed answer, and s
   // The malformed change did not take the answer down: the well-formed one was
   // saved, the malformed one was said, and the batch is marked read.
   assert.deepEqual(parseMemory(read('bots', 'b2', 'MEMORY.md')).entries.map(entry => entry.text), ['The user likes tea'])
-  assert.ok(warnings.some(line => line.includes('left out a change') && line.includes('not a well-formed change') && line.includes('{"op":"add"}')), warnings.join('\n'))
+  assert.ok(warnings.some(line => line.includes('left out a change') && line.includes('not a well-formed change')), warnings.join('\n'))
+  assert.ok(!warnings.some(line => line.includes('{"op":"add"}')))
   assert.deepEqual(JSON.parse(read('reviewed.json')), { 'chat:b2': 11 })
   ctx.emit('agent/status', { agent: { id: 'b2' }, status: 'idle' })
   await reviewed(call)

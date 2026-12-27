@@ -685,6 +685,9 @@ export function installReview(rt, memory) {
         : Math.max(meta.through, priorThrough)
     const waitMs = retryBackoffFor(count)
     reviewFailures.set(key, { since: meta?.since, through, count, until: clockNow() + waitMs })
+    if (count === retryMax) {
+      rt.warn('ds-bot: memory review of %s reached its retry limit (%d). The batch remains pending until new messages arrive or review restarts.', key, count)
+    }
     const existing = retryTimers.get(key)
     // A failure before any batch was read — a ledger that transiently cannot be
     // read — is no reason to drop the one coalesced probe already armed for new
@@ -877,7 +880,6 @@ export function installReview(rt, memory) {
     }
     // Only the user's words are kept, so lines without any need no model call.
     if (read.some(line => line.who === 'user')) {
-      let reply
       const { homeFiles, teamFiles } = await settled(async () => {
         const [homeFiles, teamFiles] = await Promise.all([readScope(home), readScope(TEAM)])
         return { homeFiles, teamFiles }
@@ -942,26 +944,36 @@ export function installReview(rt, memory) {
       if (group) await rt.loadSecrets?.()
       if (group && rt.groupVaultUnavailable?.()) return
       const mask = group ? memory.groupMemoryMask(home.roomId) : undefined
+      // A real empty list means there was nothing to save. A nonempty list
+      // with no usable changes must not acknowledge the unread lines.
+      const usable = parsed => parsed !== undefined && (parsed.changes.length > 0 || parsed.leftOut.length === 0)
+      const maskedRequest = mask?.(request) ?? request
       const shotOptions = {
-        ...(group ? { roomId: home.roomId ?? '' } : {}),
+        ...(group ? {
+          roomId: home.roomId ?? '',
+          fallbackText: async ({ afterAuxiliary }) => {
+            if (!afterAuxiliary) return maskedRequest
+            await rt.loadSecrets?.()
+            if (rt.groupVaultUnavailable?.()) throw new Error('Group secret vault locked during memory review.')
+            return memory.groupMemoryMask(home.roomId)?.(maskedRequest) ?? maskedRequest
+          },
+        } : {}),
         ...(crossProviderRequest === undefined ? {} : { crossProviderText: mask?.(crossProviderRequest) ?? crossProviderRequest }),
-        validate: raw => parseReview(raw) !== undefined,
+        validate: raw => usable(parseReview(raw)),
+        canRetryChanges: () => !interrupted() && alive(),
       }
-      reply = await reviewShot(keeper, reviewSystem({ teamWrites: teamWrites(), group, routes: !group && rt.isMain(keeper.id), rooms: group || !teamWrites() ? [] : writableRoomsOf(keeper).map(room => inlineUntrusted(room.name, 60)) }), mask?.(request) ?? request, tag, signal, shotOptions)
+      const reply = await reviewShot(keeper, reviewSystem({ teamWrites: teamWrites(), group, routes: !group && rt.isMain(keeper.id), rooms: group || !teamWrites() ? [] : writableRoomsOf(keeper).map(room => inlineUntrusted(room.name, 60)) }), maskedRequest, tag, signal, shotOptions)
       if (interrupted() || !alive()) return
       const parsed = parseReview(reply)
-      // An unparseable answer must not advance reviewed.json and silently discard the
-      // batch: keep the cursor intact and back off before retrying a bounded number of times.
-      if (parsed === undefined) {
-        rt.warn('ds-bot: memory review of %s got no list of changes from the model: %s', name, clip((mask?.(reply) ?? reply).replace(/\s+/g, ' '), 120))
+      for (const change of parsed?.leftOut ?? []) {
+        rt.warn('ds-bot: memory review of %s left out a change: %s', name, secretEntry(JSON.stringify(change)) ? 'it looks like a key, token, password, or ID number, which memory never keeps' : 'it is not a well-formed change')
+      }
+      if (!usable(parsed)) {
+        if (parsed === undefined) rt.warn('ds-bot: memory review of %s got no list of changes from the model', name)
         noteFailure(key, attempt, retrySeen)
         return
       }
-      const { changes, leftOut } = parsed
-      for (const change of leftOut) {
-        const whole = JSON.stringify(change)
-        rt.warn('ds-bot: memory review of %s left out a change: %s', name, secretEntry(whole) ? 'it looks like a key, token, password, or ID number, which memory never keeps' : `it is not a well-formed change: ${clip(whole, 160)}`)
-      }
+      const { changes } = parsed
       // The limit is what one answer may hold, not a cut of the one the model
       // gave: every change in it is kept or set aside, none is dropped.
       const { kept, changed } = await applyReview({ keeper, name, home, numbered, changes, source: batch.source(read), teamWrites, signal })
