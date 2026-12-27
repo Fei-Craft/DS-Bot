@@ -6,7 +6,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { readAvatar } from './avatar.js'
 import { carryPrefixReusableCompaction, createSystemPromptPinner } from './cache-prefix.js'
-import { sameToolDefinition } from './dsh-tools-compat.js'
+import { isPtcToolRoot, sameToolDefinition } from './dsh-tools-compat.js'
 import {
   CATALOG_PACK_TOOLS,
   COLORS,
@@ -16,7 +16,9 @@ import {
   MESSAGE_INLINE_MAX,
   ROLE_MAX,
   ROOM_MODES,
+  SCHEDULE_TARGET_TOOLS,
   SOURCE_KIND,
+  TASK_HIDDEN_GLOBAL_TOOLS,
   TASK_HIDDEN_TEAM_TOOLS,
   TEXT_KEPT,
   VAULT_SHELL_TOOL,
@@ -32,12 +34,17 @@ import { splitRef, unquote } from './text.js'
 import { activeTasksOf, foregroundAddress, ownChatSessions } from './threads.js'
 import { captureMentionRefs, mentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+import { isWaitingCall } from '../shared/closed-cards.js'
+import { callMark } from './call-mark.js'
+import { isDrawn, keepViewApart, placeView, placedViewKey, savedCallKey, savedCallView, staleViewNote, trimSavedCalls, unknownViewNote, viewRevisionNote } from '../shared/view-in-place.js'
 import { compactToolSchema, inlineToolSchemaRefs, plainToolSchema } from './tool-schema.js'
 import { orderToolsByStability } from './tool-bucket-order.js'
 import { deepViewErrorHint, resolveViewInput, showViewDescription, showViewParameters, viewCardText } from '../deep-view/core.js'
 import { viewCardImText } from '../deep-view/im-format.js'
 import { BUILTIN_PACKS, install as installBuiltinPacks } from './builtin-packs.js'
 import { mergeCapabilityLibrary } from './catalog-skills.js'
+
+const { NativeToolRegistry } = await import('@deepseek-ai/dsh-tool-registry-native').catch(() => ({}))
 
 export const output = { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] }
 export const GROUP_REF = { type: 'string', required: true, description: 'Exact group chat name from list_bots' }
@@ -99,9 +106,7 @@ function isNonEnumerableToolRoot(ctx, agent, entries, { fromModelSurface = false
   }
   if (!Array.isArray(entries)) return false
   // A DSH native PTC root serves `run_code` as its sole model-facing entry.
-  if (entries.length === 1 && entries[0] !== null && typeof entries[0] === 'object' && entries[0]?.name === 'run_code') {
-    return true
-  }
+  if (isPtcToolRoot(entries)) return true
   // A DS Bot Code Mode root (layered / hybrid / script / code-only) exposes `run_code`
   // alongside `wait_for_script` (and `tool_search` in layered), folding underlying
   // registered tools behind the programmatic sandbox surface.
@@ -230,8 +235,14 @@ const HIDDEN_SECTIONS = new Set([...HIDDEN_TOOLS.map(name => `tool:${name}`), 't
 const HIDDEN_CONTEXTS = new Set(['subagent:identity', 'team:identity'])
 const LOCAL_CLI_SECTIONS = new Set(['bot-team-rules', 'bot-identity', 'bot-memory', 'feature-packs'])
 const GOAL_REFUSAL = 'Bot chats do not run /goal. To give a group a goal, use Set a goal in its + menu.'
-const SCHEDULE_TARGET_TOOLS = ['schedule_create', 'schedule_edit']
-const TASK_HIDDEN_GLOBAL_TOOLS = ['browser_handoff', 'browser_resume', 'plugin_manager', ...SCHEDULE_TARGET_TOOLS]
+const ROUTER_HIDDEN_TRANSPORTS = ['run_code', 'wait_for_script', 'tool_search']
+// What a Bot takes care of by itself (initiative.js). It works on that when nobody is there, so
+// only a turn the user is in can set it.
+const DUTY_PARAM = { type: 'string', description: 'What the Bot takes care of by itself from now on, in the user\'s words and language: one area with an outcome they would notice, such as "the quality of the project: no open bug, green checks". It looks for the work in it, does it and hands it over, without being asked.' }
+const OWN_SCHEDULE_REFUSAL = 'Scheduled tasks are the user\'s to set and to change, and nobody asked for this turn. Say when you look next with come_back, or use watch for what may change. If a scheduled task, or a change to one, would serve the user better, offer it to them.'
+const ASKED_SCHEDULE_REFUSAL = 'Scheduled tasks are the user\'s to set and to change, and the Bot that asked for this did so in its own time, not for the user. Do the rest, and answer that this is for the user to decide.'
+const changesSchedule = ({ name, arguments: args }) => SCHEDULE_TARGET_TOOLS.includes(name) || name === 'schedule_delete' || name === 'group_schedule_create' || (name === 'schedule_script' && (['create', 'edit', 'delete'].includes(args?.action) || (args?.action === 'run' && args.dry_run === false)))
+const DUTY_REFUSAL = 'only the user decides what a Bot takes care of by itself. Offer it with ask_user in your own chat, and set it when they say yes.'
 const MAIN_ONLY_TOOLS = BUILTIN_PACKS['team-admin'].tools
 const RELAY_ONLY_TOOL = 'group_relay'
 const SCHEDULE_TARGET_REFUSAL = 'A Bot’s scheduled tasks run in its own chat. Use target "this_session".'
@@ -357,9 +368,10 @@ export function install(rt) {
     const section = sectionNameOf(bot.sectionId)
     const tags = [bot.role, section ? `section "${section}"` : '', model ? `model ${model}` : '', bot.workDir ? `works in ${bot.workDir}` : '', bot.extraDirs?.length ? `also works in ${bot.extraDirs.join(', ')}` : '', rt.isMain(bot.id) ? 'Main Bot' : '', bot.private === true ? 'private' : '', bot.id === self ? 'you' : ''].filter(Boolean).join(', ')
     const job = bot.instructions ? ` — ${bot.instructions.split('\n')[0].slice(0, 120)}` : ''
+    const duty = bot.duty?.on === true && bot.duty.text !== '' ? `\n  takes care of by itself: ${bot.duty.text.split('\n')[0].slice(0, 200)}` : ''
     const now = bot.id === self ? '' : `\n  now: ${rt.statusOf(bot.id)}`
     const caps = capabilitySummary(bot, byName)
-    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${now}${caps}`
+    return `- ${bot.name}${tags ? ` (${tags})` : ''}${job}${duty}${now}${caps}`
   }
   const listScope = (args, self) => {
     const all = Object.values(state.bots)
@@ -719,6 +731,7 @@ export function install(rt) {
           source: {
             senderName: sender.name,
             audience: 'user',
+            ...(rt.forDuty?.(fromSessionId) === true ? { forDuty: true } : {}),
             ...(follows ? { follows } : {}),
           },
           ...(long.files?.length ? { files: long.files } : {}),
@@ -849,7 +862,7 @@ export function install(rt) {
               pairExchange: { id: exchangeId, from: sender.id, to: target.id, work: exchangeId },
             },
           },
-          meta: { ...(fromPart ? { fromPart } : {}), when },
+          meta: { ...(fromPart ? { fromPart } : {}), when, ...rt.givenBy?.(fromSessionId) },
         })
       } catch (error) {
         if (error?.code === 'coordination/wait_cycle') {
@@ -1525,6 +1538,7 @@ export function install(rt) {
       name: { type: 'string', required: true, description: 'Short display name, e.g. "Researcher" or "Editor"' },
       role: { type: 'string', required: true, description: `Short role label shown under the name; at most ${ROLE_MAX} characters` },
       instructions: { type: 'string', required: true, description: 'What this Bot is responsible for and its unique boundaries; keep concise and do not repeat project rules already in AGENTS.md' },
+      duty: { ...DUTY_PARAM, description: `${DUTY_PARAM.description} Only when the user wants the Bot to go on by itself.` },
       brief: { type: 'string', description: 'Why the user wants it, passed to the new Bot as its first context' },
       model: { type: 'string', description: 'Model the Bot runs on, as provider/model or a model id. Only when the user names one; otherwise the team default model from DS Bot settings, or the model you run on.' },
       effort: { type: 'string', description: 'Thinking level for the model, as list_bot_models shows it. Only when the user names one.' },
@@ -1538,6 +1552,7 @@ export function install(rt) {
       if (!rt.isMain(rt.selfOf(exec.agent?.id))) return 'Only the Main Bot can create Bots. Ask the Main Bot instead.'
       const badRole = roleProblem(args.role)
       if (badRole) return `Could not create the Bot: ${badRole}`
+      if (args.duty && !rt.userSaidIn?.(exec.agent?.id)) return `Could not create the Bot: ${DUTY_REFUSAL}`
       try {
         const avatar = args.avatar ? await readPhoto(args.avatar, exec) : undefined
         const workDir = args.work_dir ? await rt.cleanWorkDir(args.work_dir) : undefined
@@ -1545,7 +1560,7 @@ export function install(rt) {
         await rt.approveFolder(exec, { path: workDir, who: { en: `the new Bot ${name}`, zh: `新 Bot ${name} ` } })
         const creator = callerBot(exec)
         const fallbackModels = [state.prefs.defaultBotModel, creator?.model]
-        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, section: args.section, createdBy: creator?.id })
+        const bot = await rt.createBot({ name: args.name, role: args.role, instructions: args.instructions, duty: args.duty || undefined, brief: args.brief, avatar: avatar === undefined ? undefined : { image: avatar }, model: args.model, fallbackModels, workDir, effort: args.effort, section: args.section, createdBy: creator?.id, forDuty: rt.forDuty?.(exec.agent?.id) === true })
         return `Created ${bot.name}${workDir ? `, working in ${workDir}` : ''}. It is greeting the user now.`
       } catch (error) {
         return `Could not create the Bot: ${error.message}`
@@ -1555,12 +1570,13 @@ export function install(rt) {
 
   rt.teamTools.push(defineTool({
     name: 'update_bot',
-    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, extra folders, or instructions. Every Bot may change itself; only a Main Bot may change another Bot.',
+    description: 'Change a Bot\'s name, role, color, profile picture, model, thinking level, working folder, extra folders, instructions, or what it takes care of by itself. Every Bot may change itself; only a Main Bot may change another Bot.',
     parameters: {
       bot: { type: 'string', description: 'Current name of the Bot to change; leave out to change yourself' },
       name: { type: 'string', description: 'New name' },
       role: { type: 'string', description: `New role label; at most ${ROLE_MAX} characters` },
       instructions: { type: 'string', description: 'Replacement instructions; keep concise and focused on role boundaries instead of duplicating project rules in AGENTS.md' },
+      duty: { ...DUTY_PARAM, description: `${DUTY_PARAM.description} Only when the user said so, or said yes when you offered. An empty string ends it.` },
       color: { type: 'string', description: `One of ${[...COLORS, ...EXTRA_COLORS].join(', ')}` },
       avatar: { ...AVATAR_PARAM, description: `${AVATAR_PARAM.description} An empty string removes the photo and shows the Bot's character again.` },
       model: { type: 'string', description: 'Move the Bot to another model, as provider/model or a model id. It stays on what it runs on: only the user moves a Bot between DS Bot models and a local agent CLI, or between two CLIs, in its settings.' },
@@ -1580,8 +1596,12 @@ export function install(rt) {
       if (bot.id !== caller.id && !rt.isMain(self)) return 'Only a Main Bot can change another Bot. Leave out bot to change yourself, or ask a Main Bot with delegate_work.'
       const badRole = roleProblem(args.role)
       if (badRole) return `Could not update the Bot: ${badRole} Nothing was changed.`
+      // Ending it is the user's to decide as well.
+      if (args.duty !== undefined && (args.duty || bot.duty) && !rt.userSaidIn?.(exec.agent?.id)) return `Could not update the Bot: ${DUTY_REFUSAL} Nothing was changed.`
       try {
         const { name: newName, role, instructions, color, model, effort, section } = args
+        // Nothing to end. Should the user give it something during the waits below, that stays.
+        const duty = args.duty || bot.duty ? args.duty : undefined
         let image
         if (args.avatar !== undefined) {
           const input = typeof args.avatar === 'string' ? args.avatar.trim() : args.avatar
@@ -1596,8 +1616,11 @@ export function install(rt) {
         const instructionsBefore = bot.instructions
         const workDirBefore = bot.workDir
         const avatar = image === undefined ? undefined : { ...rt.botOf(bot.id)?.avatar, image }
-        const next = await rt.updateBot(bot.id, { name: newName, role, instructions, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
+        const next = await rt.updateBot(bot.id, { name: newName, role, instructions, duty, color, ...(avatar !== undefined ? { avatar } : {}), ...(model ? { model } : {}), ...(effort === undefined ? {} : { effort }), ...(section === undefined ? {} : { section }), ...(moving ? { workDir: workDir ?? '' } : {}), ...(extraDirs === undefined ? {} : { extraDirs }) }, self, exec.agent?.id)
         const extras = extraDirs === undefined ? '' : extraDirs.length === 0 ? (bot.id === caller.id ? ' You have no extra folders now.' : ' It has no extra folders now.') : ` ${bot.id === caller.id ? 'You' : 'It'} also work${bot.id === caller.id ? '' : 's'} in ${extraDirs.join(', ')}.`
+        const cares = duty === undefined ? '' : next.duty?.on === true
+          ? next.id === caller.id ? ' You take care of this by yourself from now on, and start right after this turn. Tell the user in one line, and do nothing for it yet.' : ' It takes care of this by itself from now on, and is starting.'
+          : ` ${next.id === caller.id ? 'You take' : 'It takes'} care of nothing by ${next.id === caller.id ? 'yourself' : 'itself'} any more.`
         let hygieneNote = ''
         if (next.role !== roleBefore || next.workDir !== workDirBefore || next.instructions !== instructionsBefore) {
           const canSeeMem = next.id === caller.id || next.private !== true
@@ -1625,9 +1648,9 @@ export function install(rt) {
             hygieneNote = ` Note: ${next.name} still has ${hints.join(' and ')} from before this change; review or detach any that no longer fit.`
           }
         }
-        if (!moving) return `Updated ${next.name}.${extras}${hygieneNote}`
+        if (!moving) return `Updated ${next.name}.${cares}${extras}${hygieneNote}`
         const folder = workDir ?? 'the team workspace'
-        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${extras}${hygieneNote}` : `Updated ${next.name}. It now works in ${folder}.${extras}${hygieneNote}`
+        return bot.id === caller.id ? `Updated ${next.name}. From your next step on, you work in ${folder}.${cares}${extras}${hygieneNote}` : `Updated ${next.name}. It now works in ${folder}.${cares}${extras}${hygieneNote}`
       } catch (error) {
         return `Could not update the Bot: ${error.message}`
       }
@@ -2062,6 +2085,7 @@ export function install(rt) {
         posted = await rt.postToRoom(room, sender, long.text, {
           mentions,
           externalPost: true,
+          ...(rt.forDuty?.(exec.agent?.id) === true ? { forDuty: true } : {}),
           ...(notice ? { route: roomNote(), quiet: true } : named.length > 0 ? { route: roomRequest(named) } : {}),
           ...(claims ? { claims } : {}),
           ...(callerOrigin ? { callerOrigin } : {}),
@@ -2151,13 +2175,15 @@ export function install(rt) {
         .slice(0, 6)
       if (options.length === 0) return 'Give at least one option.'
       const prevQuestion = rt.own(state.questions, id)
-      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || prevQuestion.callId !== exec.callId)) {
+      const mark = callMark(rt, id, exec.callId)
+      if (prevQuestion !== undefined && ((prevQuestion.callSessionId ?? id) !== id || !isWaitingCall(prevQuestion, { callId: exec.callId, ...mark }))) {
         rt.closeCard(id, prevQuestion, 'dismissed')
       }
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
+        ...mark,
         question: String(args.question ?? '').trim(),
         ...(args.detail ? { detail: String(args.detail).trim() } : {}),
         options,
@@ -2212,6 +2238,22 @@ export function install(rt) {
     }
   }
 
+  const showViewLocks = new Map()
+  const withShowViewLock = async (sessionId, run) => {
+    const prev = showViewLocks.get(sessionId) ?? Promise.resolve()
+    let release
+    const current = new Promise((resolve) => { release = resolve })
+    const chained = prev.then(() => current)
+    showViewLocks.set(sessionId, chained)
+    await prev
+    try {
+      return await run()
+    } finally {
+      release()
+      if (showViewLocks.get(sessionId) === chained) showViewLocks.delete(sessionId)
+    }
+  }
+
   rt.teamTools.push(defineTool({
     name: 'show_view',
     description: `${showViewDescription({ where: 'your own chat or an IM-origin group' })} IM forms and multi-select views show instructions for replying with !card <code> and typed values. Group replies must mention the Bot. Bare codes never answer cards.`,
@@ -2233,42 +2275,95 @@ export function install(rt) {
       if (baseRevision !== undefined && viewId === undefined) {
         return 'base_revision requires view_id.'
       }
-      const existing = viewId === undefined ? undefined : latestViews.get(`${id}\0${viewId}`)
-      if (baseRevision !== undefined) {
-        if (existing === undefined) return `Unknown view_id "${viewId}" for base_revision ${baseRevision}.`
-        if (baseRevision !== existing.revision) return `View "${viewId}" is at revision ${existing.revision}, not ${baseRevision}.`
-      }
-      const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
-      if (resolved.error !== undefined) return deepViewErrorHint(resolved.error, args.view, baseRevision !== undefined ? existing?.view : undefined)
-      const checked = resolved.shown
-      const title = checked.title
-      const view = checked.view
-      if (owner !== undefined && args.report_issue !== undefined) return 'Issue reports only work in your own chat.'
-      if (!checked.interactive && args.await_reply === true) return 'This view has nothing to submit; call show_view with await_reply: false.'
-      if (checked.interactive && args.await_reply === false) return 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.'
-      const issueDraft = args.report_issue === undefined ? undefined : rt.claimIssueDraft?.(id, args.report_issue, checked)
-      if (args.report_issue !== undefined && issueDraft === undefined) return 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.'
-      const revision = viewId === undefined ? undefined : (existing?.revision ?? 0) + 1
-      if (viewId !== undefined) {
-        rememberViewSnapshot(id, viewId, {
-          id: viewId,
-          title,
-          view,
-          interactive: checked.interactive,
-          revision,
-          ...(resolved.source !== undefined ? { source: resolved.source } : {}),
-        })
-      }
-      let recordedPatch = false
-      if (baseRevision !== undefined && exec.callId) {
-        if (state.resolvedViews === undefined) state.resolvedViews = {}
-        const nextBucket = { ...rt.own(state.resolvedViews, id), [exec.callId]: { title, view, interactive: checked.interactive } }
-        const keys = Object.keys(nextBucket)
-        while (keys.length > 64) delete nextBucket[keys.shift()]
-        state.resolvedViews[id] = nextBucket
-        recordedPatch = true
-      }
-      const revisionNote = viewId !== undefined ? ` (view_id: ${viewId}, revision: ${revision})` : ''
+      // Serialize per-session read-modify-write of `latestViews` and `resolvedViews` so a failing
+      // write (`rollbackOnError`) never leaks its uncommitted snapshot into a concurrent call.
+      const prepared = await withShowViewLock(id, async () => {
+        const existing = viewId === undefined ? undefined : latestViews.get(`${id}\0${viewId}`)
+        if (baseRevision !== undefined) {
+          if (existing === undefined) return { early: unknownViewNote(viewId, baseRevision) }
+          if (baseRevision !== existing.revision) return { early: staleViewNote(viewId, existing.revision, baseRevision) }
+        }
+        const resolved = resolveViewInput(args.title, args.view, baseRevision !== undefined ? existing : undefined)
+        if (resolved.error !== undefined) return { early: deepViewErrorHint(resolved.error, args.view, baseRevision !== undefined ? existing?.view : undefined) }
+        const checked = resolved.shown
+        const title = checked.title
+        const view = checked.view
+        if (owner !== undefined && args.report_issue !== undefined) return { early: 'Issue reports only work in your own chat.' }
+        if (!checked.interactive && args.await_reply === true) return { early: 'This view has nothing to submit; call show_view with await_reply: false.' }
+        if (checked.interactive && args.await_reply === false) return { early: 'This view has controls to submit, so it waits for the user\'s answer; call show_view without await_reply: false.' }
+        // Validate any one-shot report_issue draft before persisting, but defer consuming it until
+        // resolvedViews persistence succeeds so a retried call does not lose its draft.
+        const validIssueDraft = args.report_issue === undefined
+          ? undefined
+          : rt.claimIssueDraft?.(id, args.report_issue, checked, { consume: false })
+        if (args.report_issue !== undefined && validIssueDraft === undefined) return { early: 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.' }
+        const revision = viewId === undefined ? undefined : (existing?.revision ?? 0) + 1
+        // A turn taken over after a reload can be without its number; the call has it from the log.
+        const liveTurn = rt.callTurn?.(id, exec.callId) ?? rt.live?.get(id)?.turn
+        const turn = Number.isInteger(liveTurn) && liveTurn >= 0 ? liveTurn : undefined
+        const call = { turn, step: rt.callStep?.(id, exec.callId), callTime: rt.callTime?.(id, exec.callId), revision, viewId, baseRevision, callId: exec.callId }
+        const placeable = viewId !== undefined && Boolean(exec.callId) && Number.isInteger(turn)
+        const inPlace = placeable && !checked.interactive
+        const needsStore = placeable || (baseRevision !== undefined && exec.callId)
+        if (needsStore) {
+          try {
+            await rt.loadResolvedViews?.(id, { throwOnError: true })
+          } catch {
+            return { early: 'The view could not be saved; please retry.' }
+          }
+        }
+        const existingSaved = needsStore ? (typeof rt.resolvedViewsOf === 'function' ? rt.resolvedViewsOf(id) : rt.own(state.resolvedViews, id)) : undefined
+        const redrawn = inPlace && isDrawn(rt.own(existingSaved, placedViewKey(turn, viewId)))
+        let recordedInline = false
+        let persistedStore = false
+        if (needsStore) {
+          const saved = existingSaved
+          let next = saved
+          if (inPlace) next = placeView(saved, { ...call, title, view, hidden: rt.isHiddenNow?.(id) === true })
+          else {
+            if (placeable) next = keepViewApart(saved, call)
+            if (baseRevision !== undefined) next = { ...next, [savedCallKey(call)]: savedCallView(call, { title, view, interactive: checked.interactive }) }
+          }
+          if (next !== saved) {
+            const trimmed = trimSavedCalls(next, 64)
+            if (typeof rt.setResolvedViews === 'function') {
+              const persisted = await rt.setResolvedViews(id, trimmed, { rollbackOnError: true })
+              if (!persisted) return { early: 'The view could not be saved; please retry.' }
+              persistedStore = true
+            } else {
+              state.resolvedViews ??= {}
+              state.resolvedViews[id] = trimmed
+              recordedInline = true
+            }
+          }
+        }
+        const issueDraft = args.report_issue === undefined
+          ? undefined
+          : rt.claimIssueDraft?.(id, args.report_issue, checked, { checkExpiry: false })
+        if (args.report_issue !== undefined && issueDraft === undefined) {
+          if (persistedStore && typeof rt.setResolvedViews === 'function') {
+            await rt.setResolvedViews(id, existingSaved ?? null)
+          } else if (recordedInline) {
+            if (existingSaved === undefined) delete state.resolvedViews?.[id]
+            else state.resolvedViews[id] = existingSaved
+          }
+          return { early: 'This draft changed or expired. Call prepare_ds_bot_issue again and use its exact arguments.' }
+        }
+        if (viewId !== undefined) {
+          rememberViewSnapshot(id, viewId, {
+            id: viewId,
+            title,
+            view,
+            interactive: checked.interactive,
+            revision,
+            ...(resolved.source !== undefined ? { source: resolved.source } : {}),
+          })
+        }
+        return { checked, title, view, issueDraft, revision, inPlace, redrawn, recordedInline }
+      })
+      if (prepared.early !== undefined) return prepared.early
+      const { checked, title, view, issueDraft, revision, inPlace, redrawn, recordedInline } = prepared
+      const revisionNote = viewId !== undefined ? viewRevisionNote(viewId, revision) : ''
       const awaitReply = args.await_reply ?? checked.interactive
       if (!awaitReply) {
         if (owner !== undefined) {
@@ -2277,22 +2372,27 @@ export function install(rt) {
           if (typeof rt.withRoomImText === 'function') rt.withRoomImText(owner.roomId, owner.botId, imText, log)
           else log()
           await rt.save()
-        } else if (recordedPatch) {
+        } else if (recordedInline) {
           await rt.save()
+        }
+        // A phone drew the call when it started; the card it updated is further up.
+        if (redrawn || (inPlace && baseRevision !== undefined)) {
+          const botId = rt.chatOwners.get(id)
+          if (botId !== undefined) rt.publishFeed?.('message', { botId, sessionId: id })
         }
         return `The view is on screen.${revisionNote}`
       }
       const imOrigin = rt.captureImOrigin?.(owner === undefined ? id : rt.roomOf(owner.roomId)?.sessionId ?? owner.roomId)
       const prevView = rt.own(state.views, id)
-      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || prevView.callId !== exec.callId)) {
+      const mark = callMark(rt, id, exec.callId)
+      if (prevView !== undefined && ((prevView.callSessionId ?? id) !== id || !isWaitingCall(prevView, { callId: exec.callId, ...mark }))) {
         rt.closeCard(id, prevView, 'dismissed')
       }
-      const callSeq = exec.callId ? rt.callSeq?.(id, exec.callId) : undefined
       const card = {
         id: randomUUID(),
         ...(exec.callId ? { callId: exec.callId } : {}),
         ...(typeof exec.rootCallId === 'string' && exec.rootCallId !== '' && exec.rootCallId !== exec.callId ? { rootCallId: exec.rootCallId } : {}),
-        ...(typeof callSeq === 'number' && Number.isInteger(callSeq) ? { callSeq } : {}),
+        ...mark,
         title,
         view,
         ...(issueDraft === undefined ? {} : { issueDraft }),
@@ -2328,7 +2428,7 @@ export function install(rt) {
       }
       await rt.save()
       yieldTurn(exec, 'waiting_user_view')
-      return 'The view is on screen; the user\'s answer arrives as their next message.'
+      return `The view is on screen; the user's answer arrives as their next message.${revisionNote}`
     },
   }))
 
@@ -2363,6 +2463,9 @@ export function install(rt) {
   const hiddenTeamToolsFor = (id, scope) => {
     const hidden = new Set()
     if (!rt.isBotSession(id)) return hidden
+    if (rt.workerToolAllowed) {
+      for (const def of rt.teamTools) if (!rt.workerToolAllowed(id, def.name)) hidden.add(def.name)
+    }
     const s = scopeOf(id)
     hidden.add(RELAY_ONLY_TOOL)
     if (!rt.canScheduleInGroup?.(id)) hidden.add('group_schedule_create')
@@ -2379,6 +2482,7 @@ export function install(rt) {
     }
     if (s.isGroup || s.hasTaskRoom) {
       hidden.add('prepare_ds_bot_issue')
+      hidden.add('come_back')
     }
     if (s.isTask && !s.preserveTaskPrefix) {
       for (const name of TASK_HIDDEN_TEAM_TOOLS) hidden.add(name)
@@ -2397,7 +2501,7 @@ export function install(rt) {
     if (!rt.isBotSession(id)) return hidden
     for (const name of rt.hiddenBuiltinTools(id)) hidden.add(name)
     const s = scopeOf(id)
-    if (s.isTask && !s.preserveTaskPrefix) {
+    if (rt.workerOwners?.has(id) || (s.isTask && !s.preserveTaskPrefix)) {
       for (const name of TASK_HIDDEN_GLOBAL_TOOLS) hidden.add(name)
     }
     return hidden
@@ -2569,9 +2673,10 @@ export function install(rt) {
               || (!protectedTools.has(name) && pluginPrefixes.some(prefix => name.startsWith(prefix)))))
             addIncrementalDenials(agent, toDeny, (held.pluginLifts ??= []), denied)
           }
-          if (isTaskGlobalMasked(id) && !maskingTaskGlobals.has(agent)) {
+          const router = rt.isRouterPrimarySession?.(id)
+          if ((router || isTaskGlobalMasked(id)) && !maskingTaskGlobals.has(agent)) {
             const denied = (held.taskGlobalDenied ??= new Set())
-            const toDeny = fresh.filter(name => !denied.has(name) && TASK_HIDDEN_GLOBAL_TOOLS.includes(name))
+            const toDeny = fresh.filter(name => !denied.has(name) && (router ? !rt.workerToolAllowed(id, name) : TASK_HIDDEN_GLOBAL_TOOLS.includes(name)))
             addIncrementalDenials(agent, toDeny, (held.taskGlobalLifts ??= []), denied)
           }
         } catch (error) {
@@ -2628,6 +2733,7 @@ export function install(rt) {
 
   const isTaskGlobalMasked = (id) => {
     if (!rt.isBotSession(id)) return false
+    if (rt.workerOwners?.has(id)) return true
     const override = rt.toolScopeForTurn?.(id)
     if (override !== undefined) return override.isTask === true && !override.preserveTaskPrefix
     return rt.taskOwners?.has(id) === true && rt.taskOwners?.get(id)?.preservePrefix !== true
@@ -2719,7 +2825,7 @@ export function install(rt) {
   const syncScopedSession = (id) => {
     if (id === undefined) return
     const held = scoped.get(id)
-    if (held?.agent !== undefined) hideBotUnusedTools(held.agent)
+    if (held?.agent !== undefined) return hideBotUnusedTools(held.agent)
   }
   const syncScopedTools = ({ resetRetries = false } = {}) => {
     if (disposed || isContextDisposing()) return
@@ -2748,6 +2854,7 @@ export function install(rt) {
   }
   const systemPromptPinner = createSystemPromptPinner({
     getEpoch: id => rt.contextRuntime?.epochOf?.(id) ?? 0,
+    ...(rt.prefixTracker !== undefined ? { prefixTracker: rt.prefixTracker } : {}),
   })
   const offSessionsIndexed = rt.onSessionsIndexed?.(() => syncScopedTools())
   ctx.effect(() => {
@@ -2802,7 +2909,7 @@ export function install(rt) {
       const wanted = owns || relayOnly
       let held = scoped.get(id)
       const self = owns ? rt.botOf(rt.selfOf(id)) : undefined
-      const localBot = rt.isLocalAgentRef?.(self?.model ?? self?.appliedModel) === true
+      const localBot = rt.isLocalAgentRef?.(rt.workerOwners?.get(id)?.model ?? self?.model ?? self?.appliedModel) === true
       if (held !== undefined && (!wanted || held.agent !== agent || held.relay !== relayOnly || (held.tools === true && held.local !== localBot))) {
         if (shadowOnly && held.shadowOnly === true && held.agent === agent) return
         unscope(id)
@@ -2819,6 +2926,7 @@ export function install(rt) {
       const connectorOffPrefixes = botId ? (rt.connectorOffFor?.(botId) ?? []) : []
       const connectorDenied = name => connectorOffPrefixes.some(prefix => prefix && name.startsWith(prefix))
       const hiddenScoped = relayOnly ? null : hiddenTeamToolsFor(id, agent)
+      const routerTurn = rt.isRouterPrimarySession?.(id) === true
       const scopeKey = relayOnly ? 'relay' : scopeKeyOf(id, agent)
       const candidateTools = [...rt.teamTools, ...(localBot ? (rt.localAgentTools ?? []) : [])]
       const hasMissingRetryableTool = () => candidateTools.some(def => (
@@ -2830,10 +2938,10 @@ export function install(rt) {
         && !held.foreign?.has(def.name)
       ))
       if (held?.tools === true) {
-        let scopeChanged = false
-        if (!relayOnly && held.scopeKey !== scopeKey) {
-          scopeChanged = true
+        const scopeChanged = !relayOnly && (held.scopeKey !== scopeKey || held.routerTurn !== routerTurn)
+        if (scopeChanged) {
           held.scopeKey = scopeKey
+          held.routerTurn = routerTurn
           for (const name of held.added ?? []) {
             if (hiddenScoped.has(name)) disposeScopedTool(held, name)
           }
@@ -2926,6 +3034,7 @@ export function install(rt) {
       held.tools = true
       held.local = localBot
       held.scopeKey = scopeKey
+      held.routerTurn = routerTurn
       held.disposers.push(...disposers)
       held.added = new Set(registered)
       scoped.set(id, held)
@@ -2952,7 +3061,9 @@ export function install(rt) {
     if (rt.teamTools.some(tool => tool.name === def.name)) return
     rt.teamTools.push(def)
     teamToolsVersion += 1
+    rt.plugins?.invalidateDeniedRules?.()
     withToolMutation(undefined, () => {
+      const scopedDeniedByBot = new Map()
       for (const [id, held] of Array.from(scoped.entries())) {
         if (held.agent === undefined) continue
         if (isAgentInactive(held.agent)) {
@@ -2962,7 +3073,13 @@ export function install(rt) {
         if (held.relay || held.tools !== true || held.added?.has(def.name) || typeof held.agent?.ctx?.tools?.register !== 'function') continue
         if (hiddenTeamToolsFor(id, held.agent).has(def.name)) continue
         const botId = rt.selfOf(id)
-        const deniedByPlugin = Boolean(botId && rt.pluginDeniedRules?.(botId)?.scopedDenied?.has(def.name))
+        let deniedByPlugin = false
+        if (botId) {
+          if (!scopedDeniedByBot.has(botId)) {
+            scopedDeniedByBot.set(botId, rt.pluginDeniedRules?.(botId)?.scopedDenied ?? new Set())
+          }
+          deniedByPlugin = scopedDeniedByBot.get(botId).has(def.name)
+        }
         const deniedByConnector = Boolean(botId && isConnectorDeniedTool(botId, def.name))
         if (deniedByPlugin) (held.pluginHiddenScoped ??= new Set()).add(def.name)
         if (deniedByConnector) (held.connectorHiddenScoped ??= new Set()).add(def.name)
@@ -2984,6 +3101,7 @@ export function install(rt) {
     if (at !== -1) {
       rt.teamTools.splice(at, 1)
       teamToolsVersion += 1
+      rt.plugins?.invalidateDeniedRules?.()
     }
     withToolMutation(undefined, () => {
       for (const [id, held] of Array.from(scoped.entries())) {
@@ -3305,7 +3423,8 @@ export function install(rt) {
     if (maskingTaskGlobals.has(agent)) return false
     if (typeof agent.ctx?.tools?.restrict !== 'function') return false
     const isTask = isTaskGlobalMasked(agent.session?.id)
-    if (!isTask) {
+    const router = rt.isRouterPrimarySession?.(agent.session?.id)
+    if (!isTask && !router) {
       if ((held.taskGlobalLifts?.length ?? 0) === 0 && (held.taskGlobalDenied?.size ?? 0) === 0) return false
       maskingTaskGlobals.add(agent)
       try {
@@ -3335,7 +3454,13 @@ export function install(rt) {
         for (const name of held.taskGlobalDenied) served.add(name)
       }
       const deny = new Set()
-      for (const name of TASK_HIDDEN_GLOBAL_TOOLS) {
+      // The host also assembles inherited tools from its registry, independently
+      // of the prompt schemas. Mask them at the Agent scope, not only in prose.
+      const candidates = router
+        ? served ?? [...ROUTER_HIDDEN_TRANSPORTS, ...TASK_HIDDEN_GLOBAL_TOOLS, ...(held.taskGlobalDenied ?? [])]
+        : TASK_HIDDEN_GLOBAL_TOOLS
+      for (const name of candidates) {
+        if (router && rt.workerToolAllowed(agent.session.id, name)) continue
         if ((served === undefined || served.has(name)) && !held.added?.has(name)) deny.add(name)
       }
       const before = held.taskGlobalDenied ?? new Set()
@@ -3535,9 +3660,18 @@ export function install(rt) {
       if (id !== undefined && scoped.get(id)?.agent === agent) unscope(id)
       return
     }
+    let ready
     withToolMutation(id, () => {
       try {
-        rt.scopeCodeMode?.(agent)
+        // DSH >= 0.2.3 can run without the legacy Code Mode plugin. Select a
+        // native root on this Agent before the first tool step is declared.
+        if (NativeToolRegistry && rt.isRouterPrimarySession?.(id, { includePeerTurns: true })) {
+          const tools = agent.ctx?.tools
+          if (typeof tools?.setRoot === 'function' && isPtcToolRoot(tools.getAll(agent))) {
+            tools.setRoot(new NativeToolRegistry(agent.ctx))
+          }
+        }
+        ready = rt.scopeCodeMode?.(agent)?.catch?.(error => rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error))
       } catch (error) {
         rt.warn?.('ds-bot: scoping code-mode for %s failed: %s', id, error)
       }
@@ -3563,6 +3697,7 @@ export function install(rt) {
       shadowHiddenContexts(agent, held)
       applyAgentMasks(agent, held, { isolateErrors: false })
     })
+    return ready
   }
   ctx.on('tools/change', () => {
     if (isContextDisposing()) return
@@ -3580,6 +3715,7 @@ export function install(rt) {
     // loop until clean so already-visited Bots still see the new tool. Otherwise
     // coalesce into one microtask; flushPendingToolMasks closes the window.
     externalToolsEpoch += 1
+    rt.plugins?.invalidateDeniedRules?.()
     if (reapplying) {
       externalToolsChanged = true
       reapplyQueued = true
@@ -3602,11 +3738,16 @@ export function install(rt) {
     if (botId && isConnectorDeniedTool(botId, exec.name)) {
       return `Tool "${exec.name}" is disabled for this Bot: its connector is switched off in DS Bot settings.`
     }
-    if (rt.taskOwners?.has(exec.agent?.id)) {
+    if (rt.taskOwners?.has(exec.agent?.id) || rt.workerOwners?.has(exec.agent?.id)) {
+      if (exec.name === 'computer_handoff') return 'Background tasks cannot hand the computer to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'browser_handoff') return 'Background tasks cannot hand the browser to the user. Report back to your own chat so it can ask the user to take over.'
       if (exec.name === 'browser_resume') return 'Background tasks cannot resume a browser handoff. Wait for the main chat or user to give the browser back.'
       if (exec.name === 'plugin_manager') return 'Background tasks cannot manage plugins. Report back to your own chat so it can ask the user.'
       if (SCHEDULE_TARGET_TOOLS.includes(exec.name) || exec.name === 'group_schedule_create' || exec.name === 'schedule_script') return 'Background tasks cannot create or change schedules on a temporary task session. Report back to your own chat so it can manage schedules there.'
+    }
+    if (changesSchedule(exec)) {
+      if (rt.startedItself?.(exec.agent?.id) === true) return OWN_SCHEDULE_REFUSAL
+      if (rt.askedByOwn?.(exec.agent?.id) === true) return ASKED_SCHEDULE_REFUSAL
     }
     if (exec.name === 'schedule_edit' && exec.arguments?.action === 'update') {
       const unsupported = Object.keys(exec.arguments).filter(field => !SCHEDULE_UPDATE_FIELDS.has(field))
@@ -3625,15 +3766,25 @@ export function install(rt) {
       await rt.load()
       signal?.throwIfAborted?.()
       flushPendingToolMasks()
-      hideBotUnusedTools(agent)
+      await hideBotUnusedTools(agent)
       scoped.get(agent?.session?.id)?.unlisted?.clear()
     } catch (error) {
       rt.warn('ds-bot: hiding %s on agent/created failed: %s', HIDDEN_TOOLS.join(', '), error)
     }
   })
 
-  ctx.on('agent/pre-step', async function flushToolMasks(_payload, next) {
+  // A peer request can be claimed at turn/start or only at user/message.
+  // Prompt assembly is too late: DSH has already captured this step's tools.
+  const syncRouterTurn = id => {
+    const held = scoped.get(id)
+    if (held?.tools && !held.relay && held.routerTurn !== (rt.isRouterPrimarySession?.(id) === true)) {
+      return syncScopedSession(id)
+    }
+  }
+  ctx.on('agent/pre-step', async function flushToolMasks({ agent }, next) {
     flushPendingToolMasks()
+    const ready = syncRouterTurn(agent?.session?.id ?? agent?.id)
+    if (ready) await ready
     return next()
   })
 
@@ -3702,6 +3853,8 @@ export function install(rt) {
     const lazyMcp = rt.isLazyMcpEnabled?.(id, scope) === true
     const held = scoped.get(id)
     const dropStaleLazyMeta = !lazyMcp && (held?.added?.has('mcp_search') === true || held?.added?.has('mcp_call') === true)
+    const filterScope = hasConnectorOff || lazyMcp || dropStaleLazyMeta || rt.isRouterPrimarySession?.(id) || rt.workerOwners?.has(id)
+    const denied = name => rt.workerToolAllowed?.(id, name) === false || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
     const lazySlot = lazyMcp ? rt.beginLazyMcpAssembly?.(context) : undefined
     let setRecord
     let stepRecord
@@ -3710,16 +3863,14 @@ export function install(rt) {
     // and only passes `context.toolSet` to `systemPrompt.assemble` for prompt
     // schema enumeration, so filtering `context.toolSet` here omits MCP schemas
     // from the prompt while preserving silent direct-call execution on DSH 0.2.2.
-    if ((hasConnectorOff || lazyMcp || dropStaleLazyMeta) && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
+    if (filterScope && typeof ctx.tools?.definitions === 'function' && canAssignProp(context, 'toolSet')) {
       const hadOwn = Object.hasOwn(context, 'toolSet')
       const filtered = {
         dispose() {},
         view(viewScope) {
           if (viewScope !== scope) return new Map()
           const raw = ctx.tools.definitions(scope, toolSet)
-          const enabled = hasConnectorOff
-            ? raw.filter(tool => !matchesConnectorPrefix(tool.name, prefixes))
-            : raw
+          const enabled = raw.filter(tool => !denied(tool.name))
           const visible = lazyMcp
             ? (rt.filterLazyMcpDefinitions?.(id, enabled, lazySlot ?? context, scope) ?? enabled)
             : (dropStaleLazyMeta ? enabled.filter(tool => !LAZY_MCP_TOOLS.includes(tool?.name)) : enabled)
@@ -3731,7 +3882,7 @@ export function install(rt) {
     }
     const hasStep = toolStep !== null && toolStep !== undefined
       && toolStep.agent === scope && Array.isArray(toolStep.declarations)
-    if ((hasStep || ((hasConnectorOff || lazyMcp || dropStaleLazyMeta) && typeof ctx.tools?.getAll === 'function')) && canAssignProp(context, 'toolStep')) {
+    if ((hasStep || (filterScope && typeof ctx.tools?.getAll === 'function')) && canAssignProp(context, 'toolStep')) {
       let declarations
       if (hasStep) {
         declarations = toolStep.declarations
@@ -3744,7 +3895,7 @@ export function install(rt) {
       }
       if (Array.isArray(declarations)) {
         const hidden = new Set([...HIDDEN_TOOLS, ...hiddenSessionTools(id, scope)])
-        const dropName = name => hidden.has(name) || (hasConnectorOff && matchesConnectorPrefix(name, prefixes))
+        const dropName = name => hidden.has(name) || denied(name)
         const afterMask = declarations.filter(tool => !dropName(tool?.name))
         const kept = lazyMcp
           ? (rt.filterLazyMcpDefinitions?.(id, afterMask, lazySlot ?? context, scope) ?? afterMask)
@@ -3793,12 +3944,13 @@ export function install(rt) {
     const bridged = localCli ? new Set([...rt.teamTools.map(def => def.name), 'approve_agent_action']) : undefined
     const scopedTools = scoped.get(id)?.added
     const hasBridgedTool = name => bridged?.has(name) && !hidden.has(name) && scopedTools?.has(name) === true
-    const dropTool = tool => hidden.has(tool?.name) || isConnectorDeniedTool(rt.selfOf(id), tool?.name)
+    const dropTool = tool => hidden.has(tool?.name) || rt.workerToolAllowed?.(id, tool?.name) === false || isConnectorDeniedTool(rt.selfOf(id), tool?.name)
     const dropSection = (section) => {
       const name = section?.name
       if (HIDDEN_SECTIONS.has(name)) return true
       if (typeof name === 'string' && name.startsWith('tool:')) {
         const toolName = name.slice(5)
+        if (rt.workerToolAllowed?.(id, toolName) === false) return true
         return hidden.has(toolName) || (bridged !== undefined && !bridged.has(toolName))
       }
       // Plugins can contribute tool instructions outside the tool: namespace.
@@ -3822,6 +3974,23 @@ export function install(rt) {
   let cachedTeamToolNames = null
   let cachedTeamToolVersion = -1
   let cachedTeamToolCount = -1
+
+  const getTeamToolNames = () => {
+    if (cachedTeamToolNames === null || cachedTeamToolVersion !== teamToolsVersion || cachedTeamToolCount !== rt.teamTools.length) {
+      cachedTeamToolNames = new Set(rt.teamTools.map(def => def.name))
+      cachedTeamToolVersion = teamToolsVersion
+      cachedTeamToolCount = rt.teamTools.length
+    }
+    return cachedTeamToolNames
+  }
+
+  const orderBotTools = (tools) => {
+    if (!Array.isArray(tools) || tools.length <= 1) return tools
+    return orderToolsByStability(tools, {
+      teamToolNames: getTeamToolNames(),
+      mainToolNames: mainOnlyToolSet,
+    })
+  }
 
   ctx.on('system-prompt/assemble', async function scopeTeamTools(assembly, context, next) {
     // Claim any lazy-MCP snapshot enqueued during DSH's synchronous variable /
@@ -3887,15 +4056,7 @@ export function install(rt) {
     const folded = rt.foldLazyMcpAssembly?.(agent, id, filtered, undefined, lazySnapshot) ?? filtered
     let ordered = folded
     if (Array.isArray(folded?.tools) && folded.tools.length > 1) {
-      if (cachedTeamToolNames === null || cachedTeamToolVersion !== teamToolsVersion || cachedTeamToolCount !== rt.teamTools.length) {
-        cachedTeamToolNames = new Set(rt.teamTools.map(def => def.name))
-        cachedTeamToolVersion = teamToolsVersion
-        cachedTeamToolCount = rt.teamTools.length
-      }
-      const orderedTools = orderToolsByStability(folded.tools, {
-        teamToolNames: cachedTeamToolNames,
-        mainToolNames: mainOnlyToolSet,
-      })
+      const orderedTools = orderBotTools(folded.tools)
       if (orderedTools !== folded.tools) ordered = { ...folded, tools: orderedTools }
     }
     return systemPromptPinner.stabilize(agent, id, ordered)
@@ -3906,18 +4067,19 @@ export function install(rt) {
   ctx.on('llm/stream', function plainConnectorSchemas(options, next) {
     flushPendingToolMasks()
     if (rt.isCacheAffinityRewritten?.(options) || !Array.isArray(options.tools)) return next()
+    const isBot = rt.isBotSession(options.sessionId)
     // A connector can be switched off after the Agent captured its tools.
-    const prefixes = rt.isBotSession(options.sessionId) ? connectorPrefixesFor(rt.selfOf(options.sessionId)) : []
+    const prefixes = isBot ? connectorPrefixesFor(rt.selfOf(options.sessionId)) : []
     const enabled = prefixes.some(Boolean) ? options.tools.filter(tool => !matchesConnectorPrefix(tool?.name, prefixes)) : options.tools
     let changed = enabled.length !== options.tools.length
-    const tools = enabled.map((tool) => {
+    const normalized = enabled.map((tool) => {
       if (tool === null || typeof tool !== 'object' || tool.parameters === null || typeof tool.parameters !== 'object') return tool
       const connector = tool.name?.startsWith('mcp__') === true
       const cache = connector ? plainSchemas : resolvedSchemas
       let entry = cache.get(tool.parameters)
       if (entry === undefined) {
-        const normalized = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
-        const plain = compactToolSchema(normalized)
+        const simplified = connector ? plainToolSchema(tool.parameters) : inlineToolSchemaRefs(tool.parameters)
+        const plain = compactToolSchema(simplified)
         const same = plain === tool.parameters || (connector && JSON.stringify(plain) === JSON.stringify(tool.parameters))
         entry = { plain: same ? tool.parameters : plain, same }
         cache.set(tool.parameters, entry)
@@ -3927,6 +4089,16 @@ export function install(rt) {
       changed = true
       return { ...tool, parameters: entry.plain }
     })
+    // DSH's SystemPrompt.assemble() keeps `tools` provider-owned and ignores
+    // waterfall edits from `system-prompt/assemble`, so apply stability-bucketed
+    // ordering here on the real outbound `llm/stream` request for non-local Bot
+    // sessions (before cache-affinity sessionId rewriting and usage digesting).
+    const isLocal = isBot && (
+      rt.isLocalAgentRoute?.(options.provider) === true
+      || rt.contextRuntime?.isLocal?.(options.sessionId, options) === true
+    )
+    const tools = isBot && !isLocal ? orderBotTools(normalized) : normalized
+    if (tools !== normalized) changed = true
     return changed ? ctx.llm.stream(carryPrefixReusableCompaction(options, { ...options, tools })) : next()
   })
 
@@ -3950,7 +4122,8 @@ export function install(rt) {
       rt.warn('ds-bot: blocking the goal in %s failed: %s', sessionId, error)
     }
   }
-  ctx.on('session/event', (session, event) => {
+  ctx.on('session/event', function trackToolTurn(session, event) {
+    if (event.type === 'turn/start' || event.type === 'user/message') syncRouterTurn(session?.id)
     if (event.type === 'turn/start') {
       const id = session?.id
       if (id !== undefined) {

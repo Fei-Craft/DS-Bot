@@ -9,9 +9,11 @@ import { LEGACY_THEMES, MAX_EXCHANGES, ROOM_MODES, SECTION_COLORS, SECTION_NAME_
 import { warnPersistenceError } from './errors.js'
 import { replaceFile, syncDir, syncDirRequired } from './files.js'
 import { homeLock } from './home-lock.js'
+import { cleanDuty, cleanPace } from './pace.js'
 import { currentColor, headOf, normalize, unquote } from './text.js'
 import { isActiveTask } from './threads.js'
 import { AMBIGUOUS_OLD_ROUTES, legacyRoute } from './local-agents/engines.js'
+import { closedCardKeys } from '../shared/closed-cards.js'
 import { cleanSemver } from '../shared/semver.js'
 
 // A table read that sees only the keys the table holds itself. Ids that come from
@@ -266,33 +268,43 @@ export function install(rt) {
   }
   const writeSegmentNote = (sessionId, text) => {
     const sid = sessionIdOf(sessionId)
-    if (sid === undefined || typeof text !== 'string' || stopped || readOnly() !== undefined) return Promise.resolve(false)
-    const epoch = lockEpoch
+    if (sid === undefined || typeof text !== 'string') return Promise.resolve(false)
+    const lease = teamWriteLease()
+    if (lease === undefined) return Promise.resolve(false)
+    const ensureWritable = () => {
+      assertTeamWriteLease(lease, 'segment note write')
+    }
     const seq = (noteSeq.get(sid) ?? 0) + 1
     noteSeq.set(sid, seq)
     return queueNoteOp(sid, async () => {
-      if (readOnly() !== undefined || lockEpoch !== epoch) return false
+      try {
+        ensureWritable()
+      } catch {
+        return false
+      }
       const target = join(notesDir, segmentNoteFile(sid))
       const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       try {
         await mkdir(notesDir, { recursive: true })
-        if (readOnly() !== undefined || lockEpoch !== epoch) return false
+        ensureWritable()
         await writeFile(temp, text, 'utf8')
-        if (readOnly() !== undefined || lockEpoch !== epoch) {
-          await unlink(temp).catch(() => {})
-          return false
-        }
-        await replaceFile(temp, target)
+        ensureWritable()
+        await replaceFile(temp, target, ensureWritable, { sync: true })
         // Confirmed write replacement: clear any prior tombstone/negative entry unless a
-        // newer write or delete was queued after us; only populate cache in the same epoch.
+        // newer write or delete was queued after us; only populate cache while lease holds.
         if (noteSeq.get(sid) === seq) {
           noteMissing.delete(sid)
-          if (lockEpoch === epoch) noteCache.set(sid, text)
+          try {
+            ensureWritable()
+            noteCache.set(sid, text)
+          } catch { /* lease lost after commit; avoid populating stale cache */ }
         }
         return true
       } catch (error) {
         await unlink(temp).catch(() => {})
-        warn('ds-bot: segment note for %s not written: %s', sid, error)
+        if (error?.code !== 'ELOCKLOST' && error?.code !== 'bot/read-only') {
+          warn('ds-bot: segment note for %s not written: %s', sid, error)
+        }
         return false
       }
     })
@@ -304,8 +316,8 @@ export function install(rt) {
     for (const sid of ids) {
       noteCache.delete(sid)
     }
-    if (stopped || readOnly() !== undefined) return Promise.resolve()
-    const epoch = lockEpoch
+    const lease = teamWriteLease()
+    if (lease === undefined) return Promise.resolve()
     return Promise.all(ids.map((sid) => {
       // Set the privacy-safe Infinity tombstone immediately on enqueue so synchronous reads
       // cannot resurrect the old on-disk note while the async unlink is still in flight.
@@ -313,7 +325,12 @@ export function install(rt) {
       const seq = (noteSeq.get(sid) ?? 0) + 1
       noteSeq.set(sid, seq)
       return queueNoteOp(sid, async () => {
-        if (readOnly() !== undefined || lockEpoch !== epoch) return
+        try {
+          assertTeamWriteLease(lease, 'segment note delete')
+        } catch {
+          if (noteSeq.get(sid) === seq) noteMissing.delete(sid)
+          return
+        }
         let deleteFailed = false
         await unlink(join(notesDir, segmentNoteFile(sid))).catch((error) => {
           if (error?.code !== 'ENOENT') {
@@ -358,11 +375,20 @@ export function install(rt) {
   // Fail-closed: if a disk write fails, the inline note stays intact on the segment.
   async function migrateSegmentNotes() {
     if (stopped || readOnly() !== undefined) return false
-    const epoch = lockEpoch
+    const lease = teamWriteLease()
+    if (lease === undefined) return false
+    const leaseValid = () => {
+      try {
+        assertTeamWriteLease(lease, 'segment note migration')
+        return true
+      } catch {
+        return false
+      }
+    }
     const writtenNotes = new Map()
     let changed = false
     for (const segment of allStateSegments()) {
-      if (stopped || readOnly() !== undefined || lockEpoch !== epoch) break
+      if (!leaseValid()) break
       const sid = sessionIdOf(segment.sessionId)
       if (sid === undefined || typeof segment.note !== 'string') continue
       const note = segment.note
@@ -372,7 +398,7 @@ export function install(rt) {
         if (ok) writtenNotes.set(sid, note)
       }
       if (!ok) continue
-      if (stopped || lockEpoch !== epoch) break
+      if (!leaseValid()) break
       if (segment.note === note) {
         delete segment.note
         segment.hasNote = true
@@ -841,6 +867,20 @@ export function install(rt) {
           }
         }
         if (Object.keys(bot.computer.apps).length === 0) delete bot.computer.apps
+      }
+      if (bot.duty !== undefined) {
+        const duty = cleanDuty(bot.duty)
+        if (duty === undefined) {
+          delete bot.duty
+          migrated = true
+        } else bot.duty = duty
+      }
+      if (bot.pace !== undefined) {
+        const pace = cleanPace(bot.pace)
+        if (pace === undefined) {
+          delete bot.pace
+          migrated = true
+        } else bot.pace = pace
       }
       if (bot.codeMode !== undefined && !['off', 'layered', 'hybrid', 'script', 'code-only'].includes(bot.codeMode)) {
         delete bot.codeMode
@@ -1471,18 +1511,29 @@ export function install(rt) {
 
   let queued
   const save = ({ required = false, stage, commit, lease, beforeCommit, syncRename = false, requireDurable = false } = {}) => {
-    if (stopped) return required || lease !== undefined ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+    if (stopped) {
+      if (lease !== undefined) {
+        try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
+      }
+      return required ? Promise.reject(new Error('The Bot team cannot be saved after this host stopped.')) : writing
+    }
     if (lease !== undefined) {
       try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
     }
     indexSessions()
     // A reading host keeps the file's revision, so its window does not skip the next change.
-    if (!writable()) return required ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    if (!writable()) {
+      if (lease !== undefined) {
+        try { assertTeamWriteLease(lease) } catch (error) { return Promise.reject(error) }
+      }
+      return required || lease !== undefined ? Promise.reject(new Error(`This host cannot save the Bot team: ${readOnly()}`)) : writing
+    }
     // If reclaiming the lock or an earlier check queued an external-state adoption,
     // a required save's pre-adopt mutation is superseded and must never report success
     // by riding the write of the adopted state (#2576).
     if ((required || lease !== undefined) && adopting !== undefined) {
       const rejectSuperseded = () => {
+        if (lease !== undefined) assertTeamWriteLease(lease)
         const ro = readOnly()
         if (ro !== undefined) throw new Error(`This host cannot save the Bot team: ${ro}`)
         throw adoptedSaveError()
@@ -1492,8 +1543,14 @@ export function install(rt) {
     const epoch = lockEpoch
     const serial = lockLeaseSerial
     const settle = result => {
-      if (result?.skipped !== undefined && required) throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
-      if (required && (lockEpoch !== epoch || result?.epoch !== epoch)) throw adoptedSaveError()
+      if (result?.skipped !== undefined && (required || lease !== undefined)) {
+        if (lease !== undefined) assertTeamWriteLease(lease)
+        throw new Error(`This host cannot save the Bot team: ${result.skipped}`)
+      }
+      if ((required || lease !== undefined) && (lockEpoch !== epoch || result?.epoch !== epoch)) {
+        if (lease !== undefined) assertTeamWriteLease(lease)
+        throw adoptedSaveError()
+      }
       return result
     }
     // Transactional saves serialize on `writing` with their own dedicated write step,
@@ -1532,13 +1589,13 @@ export function install(rt) {
   const queueWrite = ({ stage, commit, beforeCommit, syncRename = false, requireDurable = false, expectedEpoch, expectedSerial, lease } = {}) => {
     const run = writing.then(async () => {
       if (queued === job) queued = undefined
+      if (lease !== undefined) assertTeamWriteLease(lease)
       // Re-check writability once the queued write runs: an adopt queued before
       // it may have made this host read-only (e.g. a file a newer DS Bot wrote).
       if (stuck !== undefined || holder !== undefined) {
         warnReadOnly()
         return { skipped: readOnly(), epoch: lockEpoch, durable: false }
       }
-      if (lease !== undefined) assertTeamWriteLease(lease)
       if (expectedEpoch !== undefined && lockEpoch !== expectedEpoch) {
         throw adoptedSaveError()
       }
@@ -1816,6 +1873,8 @@ export function install(rt) {
   const chatOwners = new Map()
   /** @type {Map<string, {botId:string, taskId:string, roomId?:string, preservePrefix?:boolean}>} */
   const taskOwners = new Map()
+  // Populated from the coordination journal, independently of roster indexing.
+  const workerOwners = new Map()
   /** @type {Map<string, string>} */
   const cacheAffinityRoots = new Map()
   const cacheAffinityOf = (id) => {
@@ -2003,13 +2062,14 @@ export function install(rt) {
   }
   // The Bot a Session speaks for: its own chat, one of its group Sessions, or an
   // earlier segment of either.
-  const selfOf = id => chatOwners.get(id) ?? groupOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
+  const selfOf = id => chatOwners.get(id) ?? groupOwners.get(id)?.botId ?? workerOwners.get(id)?.botId ?? pastOwners.get(id)?.botId
   // A Session where the Bot speaks now, as opposed to an archived segment.
-  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id)
+  const isBotSession = id => chatOwners.has(id) || groupOwners.has(id) || workerOwners.has(id)
   // Any Session owned by the team (current or archived): Bot chats, active or settled tasks,
   // hidden group member Sessions, group room Sessions, and earlier segments/parts of any of them.
   const isTeamSession = id => typeof id === 'string' && id !== '' && (
     chatOwners.has(id)
+    || workerOwners.has(id)
     || taskOwners.has(id)
     || groupOwners.has(id)
     || roomOwners.has(id)
@@ -2042,6 +2102,17 @@ export function install(rt) {
     const notesDeleted = segIds.length > 0 ? deleteSegmentNotes(segIds) : Promise.resolve()
     if (room.segments !== undefined) delete room.segments[botId]
     if (room.cleanFloor !== undefined) delete room.cleanFloor[botId]
+    if (room.cleanFloorGaps !== undefined) {
+      delete room.cleanFloorGaps[botId]
+      if (Object.keys(room.cleanFloorGaps).length === 0) delete room.cleanFloorGaps
+    }
+    if (room.seenGaps !== undefined) {
+      delete room.seenGaps[botId]
+      if (Object.keys(room.seenGaps).length === 0) delete room.seenGaps
+    }
+    if (state.resolvedViews !== undefined) {
+      for (const sid of sessionIds) delete state.resolvedViews[sid]
+    }
     if (sessionId !== undefined || segIds.length > 0) bumpOwnershipRevision()
     if (sessionId === undefined) {
       roomMemberAfterDropRegistry.emit(event)
@@ -2049,7 +2120,6 @@ export function install(rt) {
     }
     if (state.questions !== undefined) delete state.questions[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
-    if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]
     if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
     groupOwners.delete(sessionId)
@@ -2071,6 +2141,10 @@ export function install(rt) {
     roomMemberBeforeDropRegistry.emit(event)
     delete room.sessions[botId]
     if (room.seen) delete room.seen[botId]
+    if (room.seenGaps !== undefined) {
+      delete room.seenGaps[botId]
+      if (Object.keys(room.seenGaps).length === 0) delete room.seenGaps
+    }
     const bot = botOf(botId)
     if (bot?.blocked?.roomId === room.id && bot.blocked.sessionId === sessionId) delete bot.blocked
     groupOwners.delete(sessionId)
@@ -2104,9 +2178,10 @@ export function install(rt) {
     if (typeof card?.callId !== 'string') return
     const target = typeof card.callSessionId === 'string' ? card.callSessionId : sessionId
     state.closedCards[target] = { ...own(state.closedCards, target), [card.callId]: outcome }
-    if (typeof card.callSeq === 'number' && Number.isInteger(card.callSeq)) {
+    const exact = closedCardKeys(card)
+    if (exact.length > 0) {
       state.closedCardSeqs ??= {}
-      state.closedCardSeqs[target] = { ...own(state.closedCardSeqs, target), [`${card.callId}@${card.callSeq}`]: outcome }
+      state.closedCardSeqs[target] = { ...own(state.closedCardSeqs, target), ...Object.fromEntries(exact.map(key => [key, outcome])) }
     }
   }
 
@@ -2119,7 +2194,7 @@ export function install(rt) {
     teamWriteAccess, teamWriteLease, assertTeamWriteLease,
     botOf, roomOf, isMain, chatOf, sessionOfRoom, selfOf, isBotSession, isTeamSession,
     ownershipRevision, bumpOwnershipRevision,
-    chatOwners, taskOwners, groupOwners, roomOwners, pastOwners, deletingRooms, autoRoomName,
+    chatOwners, taskOwners, workerOwners, groupOwners, roomOwners, pastOwners, deletingRooms, autoRoomName,
     cacheAffinityOf, setCacheAffinity, forgetCacheAffinity,
     groupSessionsOf, hasGroupVaultHistory, roomsOf, dropGroupSession, retireGroupSession, findBot, findRooms, isAdminOf,
   })

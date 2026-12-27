@@ -637,6 +637,256 @@ const TEAM_WITH_ROOM_PARTS = {
   questions: {},
 }
 
+function installPartAgents(ctx, isBusy = () => false) {
+  const resolve = ctx.sessionController.resolveAgent
+  ctx.sessionController.page = async () => ({ records: [], hasMore: false })
+  ctx.sessionController.resolveAgent = async id => {
+    const { agent } = await resolve(id)
+    Object.assign(agent, { id, status: isBusy(id) ? 'running' : 'idle', whenIdle: async () => {}, runMaintenance: fn => fn(new AbortController().signal) })
+    Object.assign(agent.session, { header: {}, snapshotEvents: () => [], deriveMessages: () => [] })
+    return { agent }
+  }
+}
+
+test('manual /new-part keeps an in-flight Worker and delivers to the new private conversation', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, ctx, rt } = start(state)
+  t.after(stop)
+  await rt.adoptLiveWork()
+  installPartAgents(ctx)
+  const db = rt.coordDb
+  const { worker } = db.workers.accept({
+    botId: 'w1', parentSessionId: 'w1', parentTurn: 3, title: 'Check', model: 'test/model',
+  }, 'rollover')
+  db.workers.change(worker, ['queued'], { status: 'running', sessionId: 'worker' })
+  const moved = await call('new-part', { botId: 'w1', sessionId: 'w1', manual: true, clean: true })
+  assert.equal(moved.ok, true, JSON.stringify(moved.error))
+  assert.notEqual(moved.value.sessionId, 'w1')
+  rt.readSessionEvidence = async () => ({ status: 'ok', events: [
+    { type: 'user/message', data: { source: { idempotencyKey: worker.runId } } },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Result after switch' }] } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ] })
+  await rt.recoverWorkers()
+  const result = db.workers.get(worker.id)
+  assert.equal(result.resultSessionId, moved.value.sessionId)
+  assert.equal(result.report.summary, 'Result after switch')
+  const notes = db.listInbox('fg:w1', { includeNotes: true }).filter(m => m.payload.workRef === worker.id)
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0].payload.foregroundGeneration, rt.botOf('w1').foregroundNoteGeneration)
+})
+
+test('clearing the Router model cannot fall back to a local CLI', async t => {
+  const { rt, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  Object.assign(rt.botOf('w1'), { workMode: 'router', model: 'test/model', appliedModel: 'local-codex-cli/default' })
+  await assert.rejects(rt.updateBot('w1', { model: null }), /Router/)
+  assert.equal(rt.botOf('w1').model, 'test/model')
+})
+
+test('a pending CLI model switch cannot land after a concurrent switch to Router', async t => {
+  const { rt, ctx, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  installPartAgents(ctx)
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const cli = 'local-codex-cli/default'
+  rt.resolveModel = async () => cli
+  rt.isLocalAgentRef = model => model === cli
+  rt.resolveEffort = async () => { entered.resolve(); await resume.promise; return 'high' }
+  const switching = rt.updateBot('w1', { model: cli, changeEngine: true, effort: 'high' })
+  await entered.promise
+  try {
+    await rt.updateBot('w1', { workMode: 'router', changeWorkMode: true })
+  } finally {
+    resume.resolve()
+  }
+  await assert.rejects(switching, /Router/)
+  assert.equal(rt.botOf('w1').workMode, 'router')
+  assert.notEqual(rt.botOf('w1').model, cli)
+})
+
+test('messages to newly published parts wait for the Router mode commit', async t => {
+  const { rt, ctx, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  installPartAgents(ctx)
+  const move = rt.switchWorkModeParts
+  const published = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  rt.switchWorkModeParts = async bot => {
+    await move(bot)
+    published.resolve()
+    await release.promise
+  }
+  const switching = rt.updateBot('w1', { workMode: 'router', changeWorkMode: true })
+  await published.promise
+  const seen = []
+  rt.findAdmittedForSend = async ({ sessionId }) => {
+    seen.push([sessionId, rt.botOf('w1').workMode])
+    return { admitted: true, sessionId }
+  }
+  const sending = rt.sendUser({ sessionId: 'w1', content: [] })
+  const member = rt.ensureGroupMemberSession(rt.roomOf('r1'), rt.botOf('w1')).then(session => {
+    seen.push([session.id, rt.botOf('w1').workMode])
+  })
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(seen, [])
+  } finally {
+    release.resolve()
+    await Promise.all([switching, sending, member])
+  }
+  assert.deepEqual(new Map(seen), new Map([[rt.chatOf('w1'), 'router'], [rt.roomOf('r1').sessions.w1, 'router']]))
+})
+
+test('switching to Router waits for private and group executor restoration', async t => {
+  const { rt, ctx, stop } = start(structuredClone(TEAM_WITH_ROOM_PARTS))
+  t.after(stop)
+  await rt.load()
+  installPartAgents(ctx)
+  const pending = new Map()
+  const entered = Promise.withResolvers()
+  let savedBeforeReady = false
+  let ready = false
+  const save = rt.save
+  rt.save = (...args) => {
+    if (pending.size === 2 && !ready) savedBeforeReady = true
+    return save(...args)
+  }
+  rt.refreshToolScopeForSession = id => {
+    const gate = Promise.withResolvers()
+    pending.set(id, gate)
+    if (pending.size === 2) entered.resolve()
+    return gate.promise
+  }
+  const switching = rt.updateBot('w1', { workMode: 'router', changeWorkMode: true })
+  await entered.promise
+  try {
+    pending.get(rt.chatOf('w1')).resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(savedBeforeReady, false)
+    assert.equal(rt.isSwitchingWorkMode('w1'), true)
+    assert.ok(pending.has(rt.roomOf('r1').sessions.w1))
+  } finally {
+    ready = true
+    for (const gate of pending.values()) gate.resolve()
+    await switching
+  }
+  assert.equal(rt.isSwitchingWorkMode('w1'), false)
+})
+
+test('work mode changes preflight private and member sessions before moving either', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, ctx, rt } = start(state)
+  t.after(stop)
+  await rt.load()
+  let busy
+  installPartAgents(ctx, id => id === busy)
+  const change = () => call('update-bot', { id: 'w1', workMode: 'direct', changeWorkMode: true })
+  for (const other of [{ permission: 'invalid' }, { name: 'New name' }, { private: true }, { workDir: '.' }]) {
+    const result = await call('update-bot', { id: 'w1', workMode: 'direct', changeWorkMode: true, ...other })
+    assert.equal(result.ok, false)
+    assert.match(JSON.stringify(result.error), /separately/)
+    assert.equal(rt.chatOf('w1'), 'w1')
+    assert.deepEqual(rt.groupSessionsOf('w1'), ['gw2'])
+    assert.equal(rt.botOf('w1').workMode, 'router')
+  }
+  for (busy of ['w1', 'gw2']) {
+    const failure = await change()
+    assert.equal(failure.ok, false)
+    assert.match(JSON.stringify(failure.error), /current turn/)
+    assert.equal(rt.botOf('w1').workMode, 'router')
+    assert.equal(rt.chatOf('w1'), 'w1')
+    assert.deepEqual(rt.groupSessionsOf('w1'), ['gw2'])
+  }
+  busy = undefined
+  const changed = await change()
+  assert.equal(changed.ok, true, JSON.stringify(changed.error))
+  assert.notEqual(rt.chatOf('w1'), 'w1')
+  assert.notEqual(rt.roomOf('r1').sessions.w1, 'gw2')
+  assert.equal(rt.roomOf('r1').sessions.m1, 'gm1')
+})
+
+test('worker-send requires a current revision even when an older client omits it after stop', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, rt } = start(state)
+  t.after(stop)
+  await rt.adoptLiveWork()
+  const journal = rt.coordDb.workers
+  const { worker } = journal.accept({ botId: 'w1', title: 'Check', model: 'test/model' }, 'stale-client')
+  const target = { botId: worker.botId, workerId: worker.id }
+  await rt.stopWorker(worker.botId, worker.id)
+  const invalid = await call('worker-send', { ...target, revision: journal.get(worker.id).revision, message: {} })
+  assert.equal(invalid.ok, false)
+  assert.match(JSON.stringify(invalid.error), /Enter a Worker instruction/)
+  for (const revision of [undefined, null, '2', worker.revision]) {
+    const res = await call('worker-send', { ...target, revision, message: 'Old answer' })
+    assert.equal(res.ok, false)
+    assert.match(JSON.stringify(res.error), /revision|Worker changed/)
+    assert.equal(journal.get(worker.id).status, 'stopped')
+  }
+})
+
+test('switching back to Direct keeps Worker history readable but prevents DM and group follow-ups', async t => {
+  const state = structuredClone(TEAM_WITH_ROOM_PARTS)
+  state.bots.w1.workMode = 'router'
+  const { call, stop, ctx, rt } = start(state)
+  t.after(stop)
+  await rt.adoptLiveWork()
+  installPartAgents(ctx)
+  const journal = rt.coordDb.workers
+  const scopes = [{ botId: 'w1' }, { roomId: 'r1' }]
+  for (const scope of scopes) {
+    const { worker } = journal.accept({ ...scope, botId: 'w1', title: 'Done', model: 'test/model' }, scope.roomId ?? 'dm')
+    journal.settle(worker, { status: 'completed', summary: 'Completed in Router mode' }, () => {})
+    journal.ackRoom(worker.runId)
+  }
+  const switching = rt.updateBot('w1', { workMode: 'direct', changeWorkMode: true })
+  const dm = journal.list('w1').find(row => !row.roomId)
+  assert.throws(() => rt.sendWorker('w1', dm.id, 'Race the switch'), /Router mode/)
+  await switching
+  assert.equal(rt.isSwitchingWorkMode('w1'), false)
+  assert.equal(rt.botOf('w1').workMode, undefined)
+  for (const scope of scopes) {
+    const page = await call('worker-page', scope)
+    const [row] = page.value
+    assert.equal(row.report.summary, 'Completed in Router mode')
+    const target = { ...scope, botId: 'w1', workerId: row.id }
+    assert.equal((await call('worker-inspect', target)).ok, true)
+    const reply = await call('worker-send', { ...target, revision: row.revision, message: 'Run again' })
+    assert.equal(reply.ok, false)
+    assert.match(JSON.stringify(reply.error), /Router mode/)
+    assert.equal(journal.get(row.id).runCount, 1)
+    assert.equal(journal.hasPending('w1'), false)
+  }
+})
+
+test('saving Worker routing registers a previously unseen local profile without restart', async t => {
+  const { ctx, call, rt, stop } = start(TEAM_WITH_ROOM_PARTS)
+  t.after(stop)
+  await rt.load()
+  const route = 'local-codex-cli@worker-test'
+  let registered = []
+  ctx.llm.registerAdapter = routes => {
+    registered = routes
+    return { replace: routes => { registered = routes }, dispose() {} }
+  }
+  const save = workerConfig => call('set-prefs', { workerConfig })
+  assert.equal(rt.isLocalAgentAvailable(route), false)
+  const saved = await save({ profiles: [{ id: 'coding', model: `${route}/default` }] })
+  assert.equal(saved.ok, true, JSON.stringify(saved.error))
+  assert.ok(registered.includes(route))
+  assert.equal(rt.isLocalAgentAvailable(route), true)
+  assert.equal((await save(null)).ok, true)
+  assert.equal(rt.isLocalAgentAvailable(route), false)
+})
+
 test('moving a group member to a new part clears its persisted block and rejects Retry from the old part', async (t) => {
   const state = structuredClone(TEAM_WITH_ROOM_PARTS)
   state.bots.w1.blocked = { code: 'LOCAL_AGENT_ERROR', roomId: 'r1', sessionId: 'gw2', at: 42 }
@@ -3030,6 +3280,35 @@ test('a Session whose creation fails mid-way is archived, never orphaned', async
   await assert.rejects(rt.createRoom({ members: [chief, worker.id], createdBy: chief }), /shutting down/)
   assert.equal(archived.length, 2, 'the half-made relay session of a failed group create must be archived too')
   assert.equal(Object.keys(rt.state.rooms).length, 0)
+})
+
+test('updateBot preserves session quota failover stickiness when only effort changes, and clears it when model changes', async (t) => {
+  const reasoning = { 'deepseek/deepseek-v4-flash': { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' } } }
+  const team = {
+    ...TEAM_WITH_ROOM_PARTS,
+    bots: {
+      ...TEAM_WITH_ROOM_PARTS.bots,
+      w1: { ...TEAM_WITH_ROOM_PARTS.bots.w1, model: 'deepseek/deepseek-v4-flash' },
+    },
+  }
+  const { stop, rt: runtime } = start(team, { models: ['deepseek-v4-flash', 'deepseek-v4-pro'], reasoning })
+  t.after(stop)
+  await runtime.load()
+  const cleared = []
+  runtime.clearSessionQuotaFailover = sessionId => cleared.push(sessionId)
+
+  // Editing only effort (without changing model) must NOT clear same-model sticky failover.
+  await runtime.updateBot('w1', { effort: 'high' })
+  assert.deepEqual(cleared, [])
+
+  // Re-submitting the same model alongside an effort change must also preserve sticky failover.
+  await runtime.updateBot('w1', { model: 'deepseek/deepseek-v4-flash', effort: 'low' })
+  assert.deepEqual(cleared, [])
+
+  // Switching to a different model must clear sticky failover on both own chat and group sessions.
+  await runtime.updateBot('w1', { model: 'deepseek/deepseek-v4-pro' })
+  assert.ok(cleared.includes('w1'), `expected own session w1 in ${JSON.stringify(cleared)}`)
+  assert.ok(cleared.includes('gw2'), `expected group session gw2 in ${JSON.stringify(cleared)}`)
 })
 
 test('group Session modelSelection stays aligned across createRoom, member model edits, membership edits, and deleteBot (#4542)', async (t) => {

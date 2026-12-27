@@ -8,7 +8,7 @@ import https from 'node:https'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
@@ -2126,7 +2126,6 @@ test('preserves non-chunked Transfer-Encoding codings, distinguishes complete-40
         resp.on('data', (c) => { midPartial += c.toString('utf8') })
         resp.once('end', () => done('clean-eof'))
         resp.once('error', () => done('error'))
-        resp.once('aborted', () => done('aborted'))
         resp.once('close', () => done('closed-incomplete'))
       })
       req.once('error', () => resolve('req-error'))
@@ -4032,10 +4031,13 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
     ['dns-v4compat-ali.example', () => [{ address: '::100.100.100.200', family: 6 }]],
     ['dns-fe80-zone.example', () => [{ address: 'fe80:0000::1%en0', family: 6 }]],
     ['dns-febf.example', () => [{ address: 'febf::1', family: 6 }]],
+    ['dns-nat64-meta.example', () => [{ address: '64:ff9b::a9fe:a9fe', family: 6 }]],
+    ['dns-nat64-local-meta.example', () => [{ address: '64:ff9b:1::a9fe:a9fe', family: 6 }]],
     // Negative controls (valid non-metadata IPv6 addresses)
     ['dns-fec0-safe.example', () => [{ address: 'fec0::1', family: 6 }]],
     ['dns-fd00-255-safe.example', () => [{ address: 'fd00:ec2::255', family: 6 }]],
     ['dns-siit-public.example', () => [{ address: '::ffff:0:93.184.216.34', family: 6 }]],
+    ['dns-nat64-public.example', () => [{ address: '64:ff9b::0808:0808', family: 6 }]],
     // P2 #2: FQDN trailing dot preservation
     ['fqdn-dot.example.', () => [{ address: '127.0.0.1', family: 4 }]],
   ])
@@ -4166,6 +4168,11 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       '[fd00:ec2:0:0:0:0:0:254]:80',
       '[fe80:0000:0000:0000::1]:80',
       '[febf::1]:80',
+      '[64:ff9b::a9fe:a9fe]:80',
+      '[64:ff9b::169.254.169.254]:80',
+      '[64:ff9b::6464:64c8]:80',
+      '[64:ff9b::a83f:8110]:80',
+      '[64:ff9b:1::a9fe:a9fe]:80',
     ]) {
       const httpRes = await sendHttp(prodBridge.guestPort, prodAuth, `http://${literal}/meta`, literal)
       assert.equal(httpRes.status, 403, `literal HTTP ${literal} must return 403`)
@@ -4181,6 +4188,8 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
       'dns-v4compat-ali.example',
       'dns-fe80-zone.example',
       'dns-febf.example',
+      'dns-nat64-meta.example',
+      'dns-nat64-local-meta.example',
     ]) {
       const httpRes = await sendHttp(prodBridge.guestPort, prodAuth, `http://${dnsHost}/meta`, dnsHost)
       assert.equal(httpRes.status, 403, `DNS HTTP ${dnsHost} must return 403`)
@@ -4189,7 +4198,7 @@ test('proxy bridge fails closed on empty/NXDOMAIN/ENODATA DNS across HTTP/HTTPS/
     assert.equal(dialedDirectHosts.length, 0, 'blocked IPv6 metadata targets must never dial')
 
     // Negative controls: non-metadata IPv6 DNS targets must not be rejected with 403 (they dial and fail with 502).
-    for (const safeHost of ['dns-fec0-safe.example', 'dns-fd00-255-safe.example', 'dns-siit-public.example']) {
+    for (const safeHost of ['dns-fec0-safe.example', 'dns-fd00-255-safe.example', 'dns-siit-public.example', 'dns-nat64-public.example']) {
       assert.notEqual(await sendConnect(prodBridge.guestPort, prodAuth, `${safeHost}:443`), 403, `${safeHost} must not be classified as metadata`)
     }
 
@@ -5129,5 +5138,580 @@ test('readExact and readHeaderBlock reject promptly on truncated or abruptly clo
       healthyHttpProxy.close(),
       closeServer(echoServer),
     ])
+  }
+})
+
+test('CONNECT gracefully drains buffered tail response on clean upstream EOF under backpressure without truncating or leaking sockets', async () => {
+  // Large 4 MiB payload sent by upstream followed by immediate clean FIN (end()).
+  // Client pauses reading briefly to force heavy TCP backpressure on the bridge's clientSocket
+  // so upstream emits 'end' + 'close' while clientSocket still holds buffered response bytes.
+  const payloadSize = 4 * 1024 * 1024
+  const expectedPayload = Buffer.alloc(payloadSize)
+  for (let i = 0; i < payloadSize; i += 1024) {
+    expectedPayload.writeUInt32BE(i, i)
+  }
+  const expectedSha = sha256Hex(expectedPayload)
+
+  const upstreamSockets = new Set()
+  const bulkServer = net.createServer((sock) => {
+    upstreamSockets.add(sock)
+    sock.on('error', () => {})
+    sock.once('close', () => upstreamSockets.delete(sock))
+    sock.end(expectedPayload)
+  })
+  const bulkPort = await listen(bulkServer)
+
+  const finGate = Promise.withResolvers()
+  const writeEntered = Promise.withResolvers()
+  const dnsEntered = Promise.withResolvers()
+  const dnsGate = Promise.withResolvers()
+  const earlyFinServer = net.createServer((sock) => {
+    upstreamSockets.add(sock)
+    sock.on('error', () => {})
+    sock.once('close', () => upstreamSockets.delete(sock))
+    sock.pause()
+    finGate.promise.then(() => {
+      if (!sock.destroyed) sock.end('EARLY-UPSTREAM-FIN')
+    })
+  })
+  const earlyFinPort = await listen(earlyFinServer)
+
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    allowGuestLoopbackTargets: true,
+    dnsLookup: async (host) => {
+      if (host === 'early-fin.example') {
+        dnsEntered.resolve()
+        await dnsGate.promise
+        return [{ address: '127.0.0.1', family: 4 }]
+      }
+      return [{ address: '127.0.0.1', family: 4 }]
+    },
+    dialDirect(opts) {
+      const sock = net.connect(opts)
+      if (opts.port === earlyFinPort) {
+        const origWrite = sock.write.bind(sock)
+        sock.write = (...args) => {
+          origWrite(...args)
+          writeEntered.resolve()
+          return false
+        }
+      }
+      return sock
+    },
+  })
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const auth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
+
+  try {
+    // 1. High-backpressure 4 MiB download through CONNECT must arrive byte-for-byte intact without truncation.
+    const client = net.connect({ host: '127.0.0.1', port: bridge.guestPort })
+    const received = await new Promise((resolve, reject) => {
+      let headerDone = false
+      let headerBuf = Buffer.alloc(0)
+      const bodyChunks = []
+      let pausedOnce = false
+      client.on('error', reject)
+      client.on('data', (chunk) => {
+        if (!headerDone) {
+          headerBuf = Buffer.concat([headerBuf, chunk])
+          const sep = headerBuf.indexOf('\r\n\r\n')
+          if (sep < 0) return
+          const head = headerBuf.subarray(0, sep).toString('latin1')
+          assert.match(head, /^HTTP\/1\.1 200 Connection Established/u)
+          headerDone = true
+          const rest = headerBuf.subarray(sep + 4)
+          if (rest.length > 0) bodyChunks.push(rest)
+        } else {
+          bodyChunks.push(chunk)
+        }
+        if (headerDone && !pausedOnce) {
+          pausedOnce = true
+          client.pause()
+          setTimeout(() => client.resume(), 120)
+        }
+      })
+      client.once('end', () => resolve(Buffer.concat(bodyChunks)))
+      client.write(
+        `CONNECT 127.0.0.1:${String(bulkPort)} HTTP/1.1\r\n`
+        + `Host: 127.0.0.1:${String(bulkPort)}\r\n`
+        + `Proxy-Authorization: ${auth}\r\n\r\n`,
+      )
+    })
+    assert.equal(received.length, payloadSize, 'backpressured CONNECT tail response must not be truncated on upstream close')
+    assert.equal(sha256Hex(received), expectedSha)
+    client.destroy()
+
+    // 2. Clean upstream EOF during early-data flush backpressure delivers full response and closes allowHalfOpen client cleanly.
+    const earlyClient = net.connect({ host: '127.0.0.1', port: bridge.guestPort, allowHalfOpen: true })
+    let earlyResp = ''
+    const earlyEnded = Promise.withResolvers()
+    earlyClient.on('error', () => {})
+    earlyClient.on('data', (c) => { earlyResp += c.toString('latin1') })
+    earlyClient.once('end', () => earlyEnded.resolve())
+    earlyClient.write(
+      `CONNECT early-fin.example:${String(earlyFinPort)} HTTP/1.1\r\n`
+      + `Host: early-fin.example:${String(earlyFinPort)}\r\n`
+      + `Proxy-Authorization: ${auth}\r\n\r\n`,
+    )
+    await dnsEntered.promise
+    await new Promise(resolve => earlyClient.write(Buffer.alloc(1024, 0x42), resolve))
+    dnsGate.resolve()
+    await writeEntered.promise
+    await new Promise(resolve => earlyClient.write('TRAILING-AFTER-PAUSE', resolve))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    finGate.resolve()
+    await Promise.race([
+      earlyEnded.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('early-fin client did not receive FIN')), 3000)),
+    ])
+    assert.equal(earlyResp, 'HTTP/1.1 200 Connection Established\r\n\r\nEARLY-UPSTREAM-FIN')
+    earlyClient.destroy()
+  } finally {
+    dnsGate.resolve()
+    finGate.resolve()
+    await bridge.close()
+    for (const s of upstreamSockets) s.destroy()
+    await Promise.all([closeServer(bulkServer), closeServer(earlyFinServer)])
+  }
+})
+
+test('CONNECT bounds slow-client drain wait after clean upstream EOF so stalled clients cannot leak bridge FDs', async () => {
+  const payloadSize = 16 * 1024 * 1024
+  const stalledPayload = Buffer.alloc(payloadSize, 0x5a)
+  let currentUpstream = null
+  const upstreamClosed = Promise.withResolvers()
+
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'direct', url: '', bypass: '' }),
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    allowLoopbackTargets: true,
+    allowGuestLoopbackTargets: true,
+    clientDrainTimeoutMs: 150,
+    dialDirect() {
+      const upstream = new PassThrough()
+      upstream.setNoDelay = () => upstream
+      currentUpstream = upstream
+      upstream.once('end', () => {
+        upstream.destroy()
+      })
+      upstream.once('close', () => upstreamClosed.resolve())
+      setImmediate(() => upstream.emit('connect'))
+      return upstream
+    },
+  })
+  const guestCreds = bridge.answerLogin({ isProxy: true, scheme: 'basic', host: '127.0.0.1', port: bridge.guestPort, realm: 'DS Bot' })
+  const auth = `Basic ${Buffer.from(`${guestCreds.username}:${guestCreds.password}`).toString('base64')}`
+
+  try {
+    // 1. Upstream pushes a single 16 MiB chunk + clean EOF into a paused TCP clientSocket so
+    //    `upstream.readableEnded === true` while `clientSocket.writableEnded && !writableFinished`.
+    //    The 150ms drain timeout must destroy the bridge-side clientSocket instead of hanging forever.
+    const stalledClient = net.connect({ host: '127.0.0.1', port: bridge.guestPort })
+    const headerSeen = Promise.withResolvers()
+    const clientDone = Promise.withResolvers()
+    let headerDone = false
+    let headerBuf = Buffer.alloc(0)
+    let bodyBytes = 0
+    stalledClient.on('error', () => clientDone.resolve())
+    stalledClient.on('close', () => clientDone.resolve())
+    stalledClient.on('data', (chunk) => {
+      if (!headerDone) {
+        headerBuf = Buffer.concat([headerBuf, chunk])
+        const sep = headerBuf.indexOf('\r\n\r\n')
+        if (sep < 0) return
+        headerDone = true
+        bodyBytes += headerBuf.length - (sep + 4)
+        stalledClient.pause()
+        headerSeen.resolve()
+      } else {
+        bodyBytes += chunk.length
+      }
+    })
+    stalledClient.write(
+      'CONNECT 127.0.0.1:443 HTTP/1.1\r\n'
+      + 'Host: 127.0.0.1:443\r\n'
+      + `Proxy-Authorization: ${auth}\r\n\r\n`,
+    )
+    await headerSeen.promise
+    // Push 16 MiB + FIN in one write, then resume past pipe()'s backpressure pause so upstream emits
+    // clean EOF immediately while the paused TCP clientSocket stays in `writableEnded && !writableFinished`.
+    currentUpstream.end(stalledPayload)
+    setImmediate(() => currentUpstream.resume())
+    await Promise.race([
+      upstreamClosed.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('upstream did not emit clean EOF')), 2000)),
+    ])
+    // Wait past clientDrainTimeoutMs (150ms) before resuming so the bridge drain timer reaps clientSocket.
+    await new Promise(resolve => setTimeout(resolve, 400))
+    stalledClient.resume()
+    await Promise.race([
+      clientDone.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('stalled client socket was not reaped by drain timeout')), 2000)),
+    ])
+    assert.ok(bodyBytes < payloadSize, `drain timeout must cut off stalled client before flushing all ${String(payloadSize)} bytes, got ${String(bodyBytes)}`)
+    stalledClient.destroy()
+
+    // 2. Small clean upstream EOF (`writableFinished === true`) waits for client FIN and closes cleanly.
+    const smallClient = net.connect({ host: '127.0.0.1', port: bridge.guestPort, allowHalfOpen: true })
+    const smallHeader = Promise.withResolvers()
+    const smallClosed = Promise.withResolvers()
+    let smallBuf = ''
+    let smallErr = null
+    smallClient.on('error', (err) => { smallErr = err; smallClosed.resolve() })
+    smallClient.on('close', () => smallClosed.resolve())
+    smallClient.on('data', (chunk) => {
+      smallBuf += chunk.toString('latin1')
+      if (smallBuf.includes('\r\n\r\n')) smallHeader.resolve()
+    })
+    smallClient.write(
+      'CONNECT 127.0.0.1:443 HTTP/1.1\r\n'
+      + 'Host: 127.0.0.1:443\r\n'
+      + `Proxy-Authorization: ${auth}\r\n\r\n`,
+    )
+    await smallHeader.promise
+    currentUpstream.end('SMALL-EOF')
+    smallClient.end('TLS-CLOSE-NOTIFY')
+    await Promise.race([
+      smallClosed.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('small clean EOF client did not close cleanly')), 2000)),
+    ])
+    assert.equal(smallErr, null, 'small clean EOF must not trigger TCP RST on clientSocket')
+    assert.equal(smallBuf, 'HTTP/1.1 200 Connection Established\r\n\r\nSMALL-EOF')
+    smallClient.destroy()
+
+    // 3. Upstream closes while clientSocket is `writableEnded && !writableFinished`, then client
+    //    resumes to read the response and sends trailing TLS close_notify + FIN after `'finish'`:
+    //    bridge must wait for client FIN (bounded by drain timeout) instead of sending TCP RST.
+    const delayedPayload = Buffer.alloc(2 * 1024 * 1024, 0x6b)
+    const finClient = net.connect({ host: '127.0.0.1', port: bridge.guestPort, allowHalfOpen: true })
+    const finHeader = Promise.withResolvers()
+    const finEnded = Promise.withResolvers()
+    const finClosed = Promise.withResolvers()
+    let finHeaderDone = false
+    let finHeaderBuf = Buffer.alloc(0)
+    let finBytes = 0
+    let finErr = null
+    finClient.on('error', (err) => { finErr = err; finEnded.resolve(); finClosed.resolve() })
+    finClient.once('end', () => finEnded.resolve())
+    finClient.once('close', () => finClosed.resolve())
+    finClient.on('data', (chunk) => {
+      if (!finHeaderDone) {
+        finHeaderBuf = Buffer.concat([finHeaderBuf, chunk])
+        const sep = finHeaderBuf.indexOf('\r\n\r\n')
+        if (sep < 0) return
+        finHeaderDone = true
+        finBytes += finHeaderBuf.length - (sep + 4)
+        finClient.pause()
+        finHeader.resolve()
+      } else {
+        finBytes += chunk.length
+      }
+    })
+    finClient.write(
+      'CONNECT 127.0.0.1:443 HTTP/1.1\r\n'
+      + 'Host: 127.0.0.1:443\r\n'
+      + `Proxy-Authorization: ${auth}\r\n\r\n`,
+    )
+    await finHeader.promise
+    currentUpstream.end(delayedPayload)
+    setImmediate(() => currentUpstream.resume())
+    // Let upstream close while finClient is still paused (`writableEnded && !writableFinished`),
+    // then resume well inside the 150ms drain window so client finishes reading and sends close_notify + FIN.
+    await new Promise(resolve => setTimeout(resolve, 25))
+    finClient.resume()
+    await Promise.race([
+      finEnded.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('delayed-fin client did not receive full response + FIN')), 2000)),
+    ])
+    finClient.end('TLS-CLOSE-NOTIFY-AFTER-FINISH')
+    await Promise.race([
+      finClosed.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('delayed-fin client did not close cleanly after FIN')), 2000)),
+    ])
+    assert.equal(finErr, null, 'client sending close_notify + FIN after finish must not receive TCP RST')
+    assert.equal(finBytes, delayedPayload.length)
+    finClient.destroy()
+  } finally {
+    await bridge.close()
+  }
+})
+
+test('proxy bridge DS_BOT_PUBLIC_HTTPS_PROXY enforces strict public-only SSRF & IP pinning on direct hops while tolerating TUN fake-IP over active upstream proxies', async () => {
+  const origin = net.createServer((socket) => {
+    socket.on('error', () => {})
+    socket.end('pong')
+  })
+  const originPort = await listen(origin)
+
+  // Mock upstream HTTP CONNECT proxy that routes any *.example CONNECT to our local echo origin.
+  const upstreamConnects = []
+  const upstreamProxySockets = new Set()
+  const upstreamProxy = http.createServer((_req, res) => res.writeHead(405).end())
+  upstreamProxy.on('connect', (req, clientSocket, head) => {
+    upstreamConnects.push(req.url)
+    upstreamProxySockets.add(clientSocket)
+    clientSocket.once('close', () => upstreamProxySockets.delete(clientSocket))
+    clientSocket.on('error', () => clientSocket.destroy())
+    const up = net.connect({ host: '127.0.0.1', port: originPort }, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) up.write(head)
+      clientSocket.pipe(up)
+      up.pipe(clientSocket)
+    })
+    upstreamProxySockets.add(up)
+    up.once('close', () => upstreamProxySockets.delete(up))
+    up.on('error', () => clientSocket.destroy())
+    clientSocket.on('close', () => up.destroy())
+  })
+  const upstreamProxyPort = await listen(upstreamProxy)
+
+  const dnsMap = new Map([
+    ['lan-10.example', [{ address: '10.0.0.5', family: 4 }]],
+    ['lan-192.example', [{ address: '192.168.1.10', family: 4 }]],
+    ['cgnat.example', [{ address: '100.64.0.10', family: 4 }]],
+    ['ula.example', [{ address: 'fd00::1', family: 6 }]],
+    ['fakeip.example', [{ address: '198.18.7.6', family: 4 }]],
+    ['meta.example', [{ address: '169.254.169.254', family: 4 }]],
+    ['public-ok.example', [{ address: '93.184.216.34', family: 4 }]],
+  ])
+  const dnsLookup = async (host) => {
+    const bare = String(host).replace(/\.$/, '')
+    if (bare === '127.0.0.1') return [{ address: '127.0.0.1', family: 4 }]
+    const rec = dnsMap.get(bare)
+    if (rec) return rec
+    throw Object.assign(new Error(`ENOTFOUND ${bare}`), { code: 'ENOTFOUND' })
+  }
+
+  let prefs = { mode: 'direct', url: '', bypass: '' }
+  const dialedDirectHosts = []
+  const bridge = await createProxyBridge({
+    getPrefs: () => prefs,
+    resolveSystemProxy: async () => 'DIRECT',
+    getEnvProxy: () => ({ http: null, https: null, noProxy: '' }),
+    dnsLookup,
+    dialDirect: (opts) => {
+      dialedDirectHosts.push(opts.host)
+      return net.connect({ host: '127.0.0.1', port: originPort })
+    },
+    allowLoopbackTargets: true,
+    timeoutMs: 3000,
+  })
+
+  const hostEnv = bridge.applyHostEnv({ ds_bot_public_https_proxy: 'http://stale.example:9999' })
+  assert.equal(hostEnv.DS_BOT_PUBLIC_HTTPS_PROXY, bridge.publicProxyUrl)
+  assert.equal(hostEnv.ds_bot_public_https_proxy, bridge.publicProxyUrl)
+  const parsedPub = new URL(bridge.publicProxyUrl)
+  assert.equal(parsedPub.username, 'dsbot-public')
+  assert.equal(parsedPub.port, String(bridge.port))
+
+  const publicAuth = `Basic ${Buffer.from(`${parsedPub.username}:${parsedPub.password}`).toString('base64')}`
+  const normalParsed = new URL(bridge.proxyUrl)
+  const normalAuth = `Basic ${Buffer.from(`${normalParsed.username}:${normalParsed.password}`).toString('base64')}`
+
+  const sendConnect = (auth, authority) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { 'proxy-authorization': auth },
+    })
+    req.on('connect', (res, socket) => {
+      socket.destroy()
+      resolve(res.statusCode)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  const sendHttp = (auth, targetUrl, hostHeader) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'GET',
+      path: targetUrl,
+      headers: { host: hostHeader, 'proxy-authorization': auth, connection: 'close' },
+    }, (res) => {
+      res.resume()
+      res.on('end', () => resolve(res.statusCode))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+
+  try {
+    // 1. Plain HTTP requests with dsbot-public credentials are rejected with 407 (CONNECT-only identity).
+    assert.equal(await sendHttp(publicAuth, `http://public-ok.example:${String(originPort)}/`, `public-ok.example:${String(originPort)}`), 407)
+
+    // 2. In mode: 'direct', dsbot-public blocks literal AND DNS-resolved RFC 1918, CGNAT, ULA, loopback,
+    //    local/internal, and RFC 2544 fake-IP with 403 and 0 direct dials (even when allowLoopbackTargets: true).
+    for (const authority of [
+      `10.0.0.1:${String(originPort)}`,
+      `192.168.1.1:${String(originPort)}`,
+      `100.64.0.1:${String(originPort)}`,
+      `198.18.0.1:${String(originPort)}`,
+      `127.0.0.1:${String(originPort)}`,
+      `[fd00::1]:${String(originPort)}`,
+      `[64:ff9b::10.0.0.1]:${String(originPort)}`,
+      `[64:ff9b::168.63.129.16]:${String(originPort)}`,
+      `[2002:a83f:8110::1]:${String(originPort)}`,
+      `printer.local:${String(originPort)}`,
+      `api.internal:${String(originPort)}`,
+      `lan-10.example:${String(originPort)}`,
+      `lan-192.example:${String(originPort)}`,
+      `cgnat.example:${String(originPort)}`,
+      `ula.example:${String(originPort)}`,
+      `fakeip.example:${String(originPort)}`,
+      `meta.example:${String(originPort)}`,
+    ]) {
+      assert.equal(await sendConnect(publicAuth, authority), 403, `direct dsbot-public CONNECT to ${authority} must return 403`)
+    }
+    assert.deepEqual(dialedDirectHosts, [], 'blocked direct dsbot-public targets must never dial')
+
+    // 3. Normal dsbot identity still permits private/LAN targets in direct mode (no regression for user LAN endpoints).
+    assert.equal(await sendConnect(normalAuth, `lan-10.example:${String(originPort)}`), 200)
+    assert.deepEqual(dialedDirectHosts, ['10.0.0.5'])
+
+    // 4. Positive control: public target via dsbot-public in direct mode succeeds with pinned public IP.
+    assert.equal(await sendConnect(publicAuth, `public-ok.example:${String(originPort)}`), 200)
+    assert.deepEqual(dialedDirectHosts, ['10.0.0.5', '93.184.216.34'])
+
+    // 5. With an active upstream HTTP CONNECT proxy, dsbot-public tolerates TUN fake-IP DNS (198.18.7.6)
+    //    and forwards the hostname to the upstream proxy, while STILL blocking literal 198.18.0.1 and
+    //    real private/metadata DNS rebinds with 403 and 0 upstream proxy connects.
+    prefs = { mode: 'custom', url: `http://127.0.0.1:${String(upstreamProxyPort)}`, bypass: '' }
+    assert.equal(await sendConnect(publicAuth, `fakeip.example:${String(originPort)}`), 200)
+    assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`])
+
+    for (const blocked of [
+      `198.18.0.1:${String(originPort)}`,
+      `10.0.0.1:${String(originPort)}`,
+      `lan-10.example:${String(originPort)}`,
+      `meta.example:${String(originPort)}`,
+    ]) {
+      assert.equal(await sendConnect(publicAuth, blocked), 403, `proxied dsbot-public CONNECT to ${blocked} must return 403`)
+    }
+    assert.equal(upstreamConnects.length, 1, 'blocked private/literal targets must never reach upstream proxy')
+  } finally {
+    await bridge.close()
+    for (const sock of upstreamProxySockets) sock.destroy()
+    await Promise.all([closeServer(upstreamProxy), closeServer(origin)])
+  }
+})
+
+test('createProxyBridge PAC DIRECT + PROXY fallback advances past TUN fake-IP on DIRECT while keeping literal and mixed/private blocks terminal', async () => {
+  const origin = net.createServer((socket) => {
+    socket.on('error', () => {})
+    socket.end('ok')
+  })
+  const originPort = await listen(origin)
+
+  const upstreamConnects = []
+  const upstreamSockets = new Set()
+  const upstreamProxy = http.createServer((_req, res) => { res.writeHead(405).end() })
+  upstreamProxy.on('connect', (req, clientSocket) => {
+    upstreamConnects.push(req.url)
+    upstreamSockets.add(clientSocket)
+    clientSocket.once('close', () => upstreamSockets.delete(clientSocket))
+    const upstream = net.connect(originPort, '127.0.0.1', () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      upstream.pipe(clientSocket)
+      clientSocket.pipe(upstream)
+    })
+    upstream.on('error', () => clientSocket.destroy())
+    clientSocket.on('error', () => upstream.destroy())
+  })
+  const upstreamProxyPort = await listen(upstreamProxy)
+
+  const dialedDirectHosts = []
+  let pacString = `DIRECT; PROXY 127.0.0.1:${String(upstreamProxyPort)}`
+  const bridge = await createProxyBridge({
+    getPrefs: () => ({ mode: 'system', url: '', bypass: '' }),
+    resolveSystemProxy: async () => pacString,
+    getEnvProxy: () => ({ http: null, https: null, all: null, bypass: '' }),
+    allowLoopbackTargets: true,
+    dnsLookup: async (host) => {
+      const bare = String(host).toLowerCase().replace(/\.+$/u, '')
+      if (bare === 'fakeip.example' || bare === 'fakeip-direct-only.example' || bare === 'fakeip-dead-proxy.example') return [{ address: '198.18.7.6', family: 4 }]
+      if (bare === 'mixed-fake-public.example') return [{ address: '198.18.7.6', family: 4 }, { address: '93.184.216.34', family: 4 }]
+      if (bare === 'mixed-fake-lan.example') return [{ address: '198.18.7.6', family: 4 }, { address: '10.0.0.5', family: 4 }]
+      if (bare === 'lan-10.example') return [{ address: '10.0.0.5', family: 4 }]
+      if (bare === '127.0.0.1') return [{ address: '127.0.0.1', family: 4 }]
+      return [{ address: '93.184.216.34', family: 4 }]
+    },
+    dialDirect: ({ host }) => {
+      dialedDirectHosts.push(host)
+      return net.connect({ host: '127.0.0.1', port: originPort })
+    },
+    log: { warn: () => {} },
+  })
+
+  const hostEnv = bridge.applyHostEnv({})
+  const publicUrl = new URL(hostEnv.DS_BOT_PUBLIC_HTTPS_PROXY)
+  const publicAuth = `Basic ${Buffer.from(`${publicUrl.username}:${publicUrl.password}`).toString('base64')}`
+
+  const sendConnectDetail = authority => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: bridge.port,
+      method: 'CONNECT',
+      path: authority,
+      headers: { host: authority, 'proxy-authorization': publicAuth },
+    })
+    req.once('connect', (res, socket) => {
+      socket.destroy()
+      resolve({ status: res.statusCode, headers: res.headers })
+    })
+    req.once('response', (res) => {
+      res.resume()
+      resolve({ status: res.statusCode, headers: res.headers })
+    })
+    req.once('error', reject)
+    req.end()
+  })
+  const sendConnect = async authority => (await sendConnectDetail(authority)).status
+
+  try {
+    // 1. PAC "DIRECT; PROXY ..." with pure DNS fake-IP skips DIRECT (0 direct dials) and succeeds via PROXY.
+    assert.equal(await sendConnect(`fakeip.example:${String(originPort)}`), 200)
+    assert.deepEqual(dialedDirectHosts, [], 'DIRECT hop must never dial RFC 2544 fake-IP')
+    assert.deepEqual(upstreamConnects, [`fakeip.example:${String(originPort)}`])
+
+    // 2. Literal 198.18.0.1, mixed fake-IP + LAN, mixed fake-IP + public, and genuine private DNS remain
+    //    terminal 403 (with X-DS-Bot-Proxy-Block: ssrf) and never touch PROXY.
+    for (const blocked of [
+      `198.18.0.1:${String(originPort)}`,
+      `mixed-fake-lan.example:${String(originPort)}`,
+      `mixed-fake-public.example:${String(originPort)}`,
+      `lan-10.example:${String(originPort)}`,
+    ]) {
+      const reply = await sendConnectDetail(blocked)
+      assert.equal(reply.status, 403, `terminal blocked target ${blocked} must return 403`)
+      assert.equal(reply.headers['x-ds-bot-proxy-block'], 'ssrf', `SSRF 403 for ${blocked} must carry X-DS-Bot-Proxy-Block: ssrf`)
+    }
+    assert.equal(upstreamConnects.length, 1, 'terminal private/mixed/literal targets must never advance to PROXY')
+
+    // 3. PAC "DIRECT" only (no subsequent proxy) still fails closed with 403 and 0 direct dials.
+    pacString = 'DIRECT'
+    assert.equal(await sendConnect(`fakeip-direct-only.example:${String(originPort)}`), 403)
+    assert.deepEqual(dialedDirectHosts, [])
+
+    // 4. PAC "PROXY <dead>; DIRECT" preserves the upstream proxy's 502 transport failure instead of
+    //    overwriting it with the trailing DIRECT hop's fakeIpDirectOnly 403 error.
+    const deadServer = net.createServer()
+    const deadPort = await listen(deadServer)
+    await closeServer(deadServer)
+    pacString = `PROXY 127.0.0.1:${String(deadPort)}; DIRECT`
+    assert.equal(await sendConnect(`fakeip-dead-proxy.example:${String(originPort)}`), 502)
+    assert.deepEqual(dialedDirectHosts, [])
+  } finally {
+    await bridge.close()
+    for (const sock of upstreamSockets) sock.destroy()
+    await Promise.all([closeServer(upstreamProxy), closeServer(origin)])
   }
 })
