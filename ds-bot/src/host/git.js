@@ -42,9 +42,10 @@ const STORE_OUTSIDE = 'That repository keeps its objects outside the working fol
 const GIT_INTERNAL_FILES = ['HEAD', 'config', 'config.worktree', 'commondir', 'gitdir', 'packed-refs', 'index', 'shallow']
 // Subdirectories read-only git commands never traverse unconditionally (`modules` is
 // ignored via `--ignore-submodules=all`; `hooks` never execute; `worktrees` belong to
-// sibling worktrees; `logs` hold reflogs). Any symref in `HEAD`, `refs/**`, or a
-// requested `ref` targeting these directories is still validated by `followSymrefChain`.
-const GIT_SKIP_CRAWL_DIRS = new Set(['modules', 'logs', 'hooks', 'worktrees'])
+// sibling worktrees; `logs` hold reflogs; `lfs` holds LFS object fan-out while
+// `filter.lfs.*` is neutralized). Any top-level symlink or symref in `HEAD`, `refs/**`,
+// or a requested `ref` targeting these directories is still validated pre-spawn.
+const GIT_SKIP_CRAWL_DIRS = new Set(['modules', 'logs', 'hooks', 'worktrees', 'lfs'])
 const GIT_NON_REF_FILES = new Set([
   'index', 'config', 'config.worktree', 'description', 'packed-refs',
   'shallow', 'commondir', 'gitdir', 'commit_editmsg', 'merge_msg',
@@ -68,15 +69,23 @@ const invalid = message => Object.assign(new Error(message), { code: 'bot/invali
 const refused = message => Object.assign(new Error(message), { code: 'bot/refused' })
 const notFound = message => Object.assign(new Error(message), { code: 'bot/not-found' })
 const gitUnavailable = () => Object.assign(new Error('Git is not installed or not on PATH'), { code: 'bot/unavailable' })
-const foldKey = (path, platform = process.platform) => (platform === 'win32' ? path.toLowerCase() : path)
+const normalizeWin32Path = (value) => {
+  const slashed = value.replace(/\//g, '\\').toLowerCase()
+  if (/^[a-z]:\\+$/.test(slashed)) return `${slashed.slice(0, 2)}\\`
+  return slashed.replace(/\\+$/, '')
+}
+const foldKey = (path, platform = process.platform) => (
+  platform === 'win32' ? normalizeWin32Path(path) : path
+)
 
-const withinRoot = (inner, outer, platform = process.platform) => {
-  if (platform === process.platform) return within(inner, outer)
+export const withinRoot = (inner, outer, platform = process.platform) => {
   if (platform === 'win32') {
-    const a = inner.toLowerCase()
-    const b = outer.toLowerCase()
+    const a = normalizeWin32Path(inner)
+    const b = normalizeWin32Path(outer)
+    if (b === '') return false
     return a === b || a.startsWith(b.endsWith('\\') ? b : `${b}\\`)
   }
+  if (platform === process.platform) return within(inner, outer)
   return inner === outer || inner.startsWith(outer.endsWith('/') ? outer : `${outer}/`)
 }
 
@@ -199,6 +208,7 @@ const SAFE_GIT_ARGS = [
   '-c', 'gpg.x509.program=false',
   '-c', 'gpg.ssh.program=false',
   '-c', 'submodule.recurse=false',
+  '-c', 'status.branch=false',
   '-c', 'status.submoduleSummary=false',
   '-c', 'safe.bareRepository=explicit',
   '-c', 'gc.auto=0',
@@ -232,6 +242,14 @@ export const gitEnv = (configOverrides = [], { ceilingDirs = [] } = {}) => {
   }
   env.GIT_TERMINAL_PROMPT = '0'
   env.GIT_NO_LAZY_FETCH = '1'
+  // Force English git diagnostics for structured error classification while keeping
+  // `LC_CTYPE` intact for UTF-8 paths, subjects, and ref names.
+  if (env.LC_ALL !== undefined) {
+    if (env.LC_CTYPE === undefined) env.LC_CTYPE = env.LC_ALL
+    delete env.LC_ALL
+  }
+  env.LC_MESSAGES = 'C'
+  env.LANGUAGE = 'C'
   if (ceilingDirs.length > 0) env.GIT_CEILING_DIRECTORIES = ceilingDirs.join(delimiter)
   if (configOverrides.length > 0) {
     env.GIT_CONFIG_COUNT = String(configOverrides.length)
@@ -327,24 +345,63 @@ const runGit = async (dir, subcommand, args, weight, options) => {
     }
     if (error?.code === 'ENOENT') throw gitUnavailable()
     // stderr can name paths outside the allowed roots and remotes that carry credentials.
+    const stderr = String(error?.stderr ?? '')
+    const exitCode = typeof error?.code === 'number' ? error.code : undefined
     const timedOut = error?.killed === true || error?.code === 'ETIMEDOUT'
     throw Object.assign(new Error(`git ${subcommand} ${timedOut ? 'timed out' : 'failed'}`), {
       code: 'bot/refused',
       gitTimedOut: timedOut,
+      gitExitCode: exitCode,
+      gitStderrEmpty: stderr.trim() === '',
+      gitNotRepo: /not a git repository/i.test(stderr),
+      gitNotCommit: exitCode === 1 && /expected commit type/i.test(stderr),
+      gitUnbornCandidate: /does not have any commits yet|bad revision/i.test(stderr),
     })
   }
 }
 
-// A read that fails without timing out: an unborn HEAD, an unknown object, a folder that
-// is no repository. The caller decides what that failure means.
-const tryGit = async (dir, subcommand, args, weight, options) => {
+// A quiet lookup that legitimately found nothing (unborn HEAD, detached HEAD, or an
+// unknown/non-commit SHA): Git exits 1 with empty stderr (or reports a non-commit type).
+// Real repository, permission, or safe.directory failures (exit 128 or non-empty stderr)
+// propagate as `bot/refused`.
+const tryGit = async (dir, subcommand, args, weight, options, { allowNonCommit = false } = {}) => {
   try {
     return await runGit(dir, subcommand, args, weight, options)
   } catch (error) {
-    if (error?.code !== 'bot/refused' || error.gitTimedOut === true || isAbortError(error, options?.signal)) throw error
-    return undefined
+    if (
+      error?.code === 'bot/refused'
+      && error.gitTimedOut !== true
+      && !isAbortError(error, options?.signal)
+      && (
+        (error.gitExitCode === 1 && error.gitStderrEmpty === true)
+        || (allowNonCommit && error.gitNotCommit === true)
+      )
+    ) return undefined
+    throw error
   }
 }
+
+// Run parallel git calls with a shared AbortController linked to the caller's signal so
+// any sibling failure immediately cancels the remaining git subprocesses.
+const runParallel = async (signal, task) => {
+  signal?.throwIfAborted?.()
+  const controller = new AbortController()
+  const forwardAbort = () => controller.abort(signal.reason)
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason)
+    else signal.addEventListener('abort', forwardAbort, { once: true })
+  }
+  try {
+    return await task(controller.signal)
+  } catch (error) {
+    if (!controller.signal.aborted) controller.abort(error)
+    throw error
+  } finally {
+    signal?.removeEventListener('abort', forwardAbort)
+  }
+}
+
+const stripLineEndings = text => text.replace(/(?:\r?\n)+$/, '')
 
 // A repository whose branch has no commit yet makes `git log` exit 128 when asked for
 // `--all`, `HEAD`, or the unborn symbolic branch name; that is an empty history, not a
@@ -353,11 +410,16 @@ const logText = async (root, args, ref, options) => {
   try {
     return await runGit(root, 'log', args, 'medium', options)
   } catch (error) {
-    if (error?.code !== 'bot/refused' || error.gitTimedOut === true || isAbortError(error, options?.signal)) throw error
+    if (
+      error?.code !== 'bot/refused'
+      || error.gitTimedOut === true
+      || error.gitUnbornCandidate !== true
+      || isAbortError(error, options?.signal)
+    ) throw error
     const head = await tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', options)
-    if ((head?.trim() ?? '') !== '') throw error
-    if (ref === 'all' || ref === 'HEAD') return ''
-    const unbornBranch = (await tryGit(root, 'symbolic-ref', ['--quiet', '--short', 'HEAD'], 'quick', options))?.trim() ?? ''
+    if (stripLineEndings(head ?? '') !== '') throw error
+    if (ref === undefined || ref === 'HEAD') return ''
+    const unbornBranch = stripLineEndings((await tryGit(root, 'symbolic-ref', ['--quiet', '--short', 'HEAD'], 'quick', options)) ?? '')
     if (unbornBranch !== '' && (ref === unbornBranch || ref === `refs/heads/${unbornBranch}`)) return ''
     throw error
   }
@@ -388,23 +450,65 @@ const selfOf = (rt, sessionId) => {
   return owner?.botId ?? rt.selfOf?.(sessionId) ?? rt.botOf?.(sessionId)?.id
 }
 
+const passiveSessionCwd = async (ctx, sessionId, signal) => {
+  if (typeof ctx?.sessionController?.list === 'function') {
+    try {
+      const listed = await ctx.sessionController.list({}, signal)
+      const items = Array.isArray(listed?.items) ? listed.items : (Array.isArray(listed) ? listed : [])
+      for (const item of items) {
+        const id = item?.sessionId ?? item?.id
+        if (id === sessionId && typeof item?.cwd === 'string' && item.cwd !== '') {
+          return item.cwd
+        }
+      }
+    } catch { /* fall back to persistence list */ }
+  }
+  const persistence = ctx?.get?.('sessionPersistence')
+  if (typeof persistence?.list === 'function') {
+    try {
+      const snaps = await persistence.list({ signal })
+      for (const snap of snaps ?? []) {
+        if (snap?.header?.id === sessionId && typeof snap?.header?.cwd === 'string' && snap.header.cwd !== '') {
+          return snap.header.cwd
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  return undefined
+}
+
 // Every folder this request may read from: the Session's working root first, then its
 // extra project folders. The host's own resolver answers this without waking a cold
-// agent, and it understands group chats, parts and Classic sessions.
-const rootsOf = async (rt, sessionId, platform = process.platform) => {
+// agent, and it understands group chats, parts and live Classic sessions.
+const rootsOf = async (rt, sessionId, signal, platform = process.platform) => {
   if (typeof rt.resolveWorkspaceRoots !== 'function') throw refused('This build cannot resolve a working folder')
   // An id no Session, Bot, room, Classic Agent or task owns is not a Session: the host's
   // resolver would quietly answer with the team folder for it.
-  const owned = sessionId === undefined || sessionId === ''
+  const hasDirectScope = sessionId === undefined || sessionId === ''
     || rt.selfOf?.(sessionId) !== undefined
     || rt.botOf?.(sessionId) !== undefined
     || rt.roomOf?.(sessionId) !== undefined
-    || rt.agentOf?.(sessionId) !== undefined
     || rt.ctx?.sessions?.get?.(sessionId) !== undefined
     || rt.groupOwners?.has?.(sessionId) === true
     || rt.taskOwners?.has?.(sessionId) === true
     || rt.pastOwners?.has?.(sessionId) === true
-  if (!owned) throw notFound('Unknown session')
+  if (!hasDirectScope) {
+    if (rt.agentOf?.(sessionId) === undefined) throw notFound('Unknown session')
+    // A persisted Classic Agent session that is not loaded in `ctx.sessions` would fall
+    // back to the team workspace in `rt.resolveWorkspaceRoots`; recover its own cwd
+    // passively instead (mirroring `session-controls.js`).
+    const liveAgent = rt.ctx?.get?.('agents')?.get?.(sessionId)
+    const liveSession = liveAgent?.session
+    let raw = liveSession !== undefined
+      ? (rt.sessionFolder?.(liveSession) ?? (typeof liveSession.cwd === 'string' ? liveSession.cwd : undefined))
+      : undefined
+    if (typeof raw !== 'string' || raw === '') {
+      raw = await passiveSessionCwd(rt.ctx, sessionId, signal)
+    }
+    const dir = await canonicalDir(rt, raw, platform)
+    if (dir === undefined) throw notFound('Workspace folder does not exist')
+    return { primary: dir, roots: [dir], self: undefined }
+  }
   const entries = await rt.resolveWorkspaceRoots(sessionId, { allowMissingPrimary: true })
   const roots = []
   const seen = new Set()
@@ -435,7 +539,7 @@ const assertReadable = async (rt, roots, self, target, outside, platform = proce
 }
 
 const resolveInRoot = async (rt, root, self, raw, platform = process.platform) => {
-  const input = String(raw ?? '').trim()
+  const input = typeof raw === 'string' ? raw : String(raw ?? '')
   if (input === '') throw invalid('No folder named')
   if (input.includes('\0')) throw invalid('Invalid folder path')
   if (/^[a-z][a-z0-9+.-]*:/i.test(input) && !/^[a-z]:[\\/]/i.test(input)) throw invalid('Give a workspace folder path, not a URL')
@@ -463,7 +567,7 @@ const isAbsoluteInput = (input, platform) => (
 )
 
 const resolveInAllowedRoots = async (rt, primary, roots, self, raw, platform = process.platform) => {
-  const input = String(raw ?? '').trim()
+  const input = typeof raw === 'string' ? raw : String(raw ?? '')
   if (input === '') throw invalid('No folder named')
   // Resolve relative paths strictly against the primary root, matching
   // `workspace-panel.js`'s `resolveSelectedRoot`, so extra roots never mask `bot/refused`
@@ -833,16 +937,13 @@ const parseGitConfigPathEntries = (rawText) => {
       throw refused(STORE_OUTSIDE)
     }
 
+    // `core.attributesFile`, `core.excludesFile`, `diff.orderFile`, and `mailmap.file` are
+    // unconditionally neutralized via `SAFE_GIT_ARGS`, so repo-local values pointing outside
+    // the workspace are harmless and must not reject legitimate repositories.
     if ((section === 'include' || section === 'includeif') && key === 'path') {
       entries.push({ kind: 'include', value })
     } else if (section === 'core' && !hasSubsection && key === 'worktree') {
       entries.push({ kind: 'worktree', value })
-    } else if (section === 'core' && !hasSubsection && (key === 'attributesfile' || key === 'excludesfile')) {
-      entries.push({ kind: 'path', value })
-    } else if (section === 'diff' && !hasSubsection && key === 'orderfile') {
-      entries.push({ kind: 'path', value })
-    } else if (section === 'mailmap' && !hasSubsection && key === 'file') {
-      entries.push({ kind: 'path', value })
     }
   }
   return entries
@@ -864,7 +965,7 @@ const expandGitConfigPath = (raw, baseDir, platform) => {
 }
 
 const assertGitConfigFileReadable = async (rt, roots, self, configPath, state) => {
-  const { gitDir, foundTop, depth, seenFiles, fileBudget, signal, platform = process.platform } = state
+  const { gitDir, depth, seenFiles, fileBudget, signal, platform = process.platform } = state
   signal?.throwIfAborted?.()
   if (depth > GIT_CONFIG_INCLUDE_MAX_DEPTH) throw refused(STORE_OUTSIDE)
   const checked = await assertEntryReadable(rt, roots, self, configPath, STORE_OUTSIDE, {
@@ -899,15 +1000,6 @@ const assertGitConfigFileReadable = async (rt, roots, self, configPath, state) =
         platform,
       })
       if (wtChecked === null || !wtChecked.isDir) throw refused('That repository reaches outside the working folder')
-    } else if (entry.kind === 'path') {
-      if (entry.value === '') continue
-      if (typeof entry.value !== 'string') throw refused(STORE_OUTSIDE)
-      const resolved = expandGitConfigPath(entry.value, foundTop ?? gitDir, platform)
-      const pathChecked = await assertEntryReadable(rt, roots, self, resolved, STORE_OUTSIDE, {
-        requireInsideEvenIfMissing: true,
-        platform,
-      })
-      if (pathChecked !== null && !pathChecked.isFile) throw refused(STORE_OUTSIDE)
     }
   }
 }
@@ -1115,7 +1207,7 @@ const assertObjectStoreReadable = async (rt, roots, self, objectDir, state) => {
 const assertRefPathReadable = async (rt, roots, self, storeDirs, ref, signal, platform = process.platform) => {
   // Always validate `HEAD` symref chains across the full `[gitDir, commonDir]` pair.
   await followSymrefChain(rt, roots, self, storeDirs, 'HEAD', signal, { platform })
-  if (ref === undefined || ref === 'all' || ref === 'HEAD') return
+  if (ref === undefined || ref === 'HEAD') return
   // Follow Git's `gitrevisions(7)` ref lookup order across `[gitDir, commonDir]`, ignoring
   // non-symlink directory and non-ref metadata collisions at `$GIT_DIR/<ref>`.
   await followSymrefChain(rt, roots, self, storeDirs, ref, signal, {
@@ -1393,12 +1485,12 @@ const repoOf = async (rt, body, signal, { ref, platform = process.platform } = {
   if (sessionId !== undefined && sessionId !== null && typeof sessionId !== 'string') {
     throw invalid('sessionId must be a string')
   }
-  const { primary, roots, self } = await rootsOf(rt, sessionId ?? undefined, platform)
+  const { primary, roots, self } = await rootsOf(rt, sessionId ?? undefined, signal, platform)
   if (roots.length === 0) throw invalid('This conversation has no working folder here')
   if (body?.path !== undefined && body?.path !== null && typeof body.path !== 'string') {
     throw invalid('path must be a string')
   }
-  const raw = typeof body?.path === 'string' ? body.path.trim() : ''
+  const raw = typeof body?.path === 'string' ? body.path : ''
   let dir
   if (raw === '') {
     if (primary === null) throw notFound('Workspace folder does not exist')
@@ -1410,10 +1502,21 @@ const repoOf = async (rt, body, signal, { ref, platform = process.platform } = {
   if (!(await stat(dir).then(info => info.isDirectory(), () => false))) throw invalid('That path is not a folder')
   const { foundTop, gitDir, commonDir } = await preFenceGitRepo(rt, roots, self, dir, signal, { ref, platform })
   const gitOpts = { gitDir, signal }
-  const top = (await tryGit(foundTop, 'rev-parse', ['--show-toplevel'], 'quick', gitOpts))?.trim()
-  if (top === undefined || top === '') throw notFound('That folder is not a Git repository')
+  let rawTop
+  try {
+    rawTop = await runGit(foundTop, 'rev-parse', ['--show-toplevel'], 'quick', gitOpts)
+  } catch (error) {
+    if (error?.gitNotRepo === true) throw notFound('That folder is not a Git repository')
+    throw error
+  }
+  const top = stripLineEndings(rawTop)
+  if (top === '') throw notFound('That folder is not a Git repository')
   const outside = 'That repository reaches outside the working folder'
-  const workTree = await assertEntryReadable(rt, roots, self, top, outside, { platform })
+  if (isWindowsDeviceNamespace(top, platform)) throw refused(outside)
+  const normalizedTop = isUncLike(top, platform)
+    ? win32Path.resolve(foundTop, top)
+    : resolvePathFor(foundTop, top, platform)
+  const workTree = await assertEntryReadable(rt, roots, self, normalizedTop, outside, { platform })
   if (!workTree?.isDir) throw refused(outside)
   const options = { ...gitOpts, commonDir, workTree: workTree.real }
   const configOverrides = await neutralizedConfigOverrides(workTree.real, options)
@@ -1421,22 +1524,36 @@ const repoOf = async (rt, body, signal, { ref, platform = process.platform } = {
 }
 
 const headOf = async (root, options = {}) => {
-  const [sha, short, abbrev, symbolic] = await Promise.all([
-    tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', options),
-    tryGit(root, 'rev-parse', ['--short', 'HEAD'], 'quick', options),
-    tryGit(root, 'rev-parse', ['--abbrev-ref', 'HEAD'], 'quick', options),
-    tryGit(root, 'symbolic-ref', ['--quiet', '--short', 'HEAD'], 'quick', options),
-  ])
-  const head = sha?.trim() ?? ''
+  const [shaRaw, symbolicRaw] = await runParallel(options.signal, (parallelSignal) => {
+    const parallelOpts = { ...options, signal: parallelSignal }
+    return Promise.all([
+      tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', parallelOpts),
+      tryGit(root, 'symbolic-ref', ['--quiet', '--short', 'HEAD'], 'quick', parallelOpts),
+    ])
+  })
+  const head = stripLineEndings(shaRaw ?? '')
   // An unborn HEAD has no commit yet, but it does have a branch name, and that is the
   // only thing the panel can show for it.
-  const branch = symbolic?.trim() || abbrev?.trim() || ''
-  if (head === '') return { sha: '', short: '', branch }
-  return { sha: head, short: short?.trim() ?? '', branch }
+  const symbolic = stripLineEndings(symbolicRaw ?? '')
+  if (head === '') return { sha: '', short: '', branch: symbolic }
+  const [shortRaw, abbrevRaw] = await runParallel(options.signal, (parallelSignal) => {
+    const parallelOpts = { ...options, signal: parallelSignal }
+    return Promise.all([
+      runGit(root, 'rev-parse', ['--short', 'HEAD'], 'quick', parallelOpts),
+      symbolic === ''
+        ? runGit(root, 'rev-parse', ['--abbrev-ref', 'HEAD'], 'quick', parallelOpts)
+        : Promise.resolve(undefined),
+    ])
+  })
+  return {
+    sha: head,
+    short: stripLineEndings(shortRaw ?? ''),
+    branch: symbolic || stripLineEndings(abbrevRaw ?? ''),
+  }
 }
 
-const lines = text => text.split('\n').filter(line => line !== '')
-const names = text => lines(text).map(line => line.trim()).sort()
+const lines = text => text.split('\n').map(line => line.replace(/\r$/, '')).filter(line => line !== '')
+const names = text => lines(text).sort()
 
 // `status --porcelain=v1 -z` separates fields with NUL and never quotes a path, so a
 // file name may hold anything. A rename or a copy prints its origin path as the next field.
@@ -1445,7 +1562,7 @@ const parseStatus = (text) => {
   const fields = text.split('\0')
   for (let index = 0; index < fields.length; index += 1) {
     const field = fields[index]
-    if (field.length < 4) continue
+    if (field.length < 4 || field.startsWith('## ')) continue
     const code = field.slice(0, 2)
     if (code.includes('R') || code.includes('C')) index += 1
     entries.push({ code, path: field.slice(3) })
@@ -1569,26 +1686,24 @@ const parseNumstat = (text) => {
 // trailing `/`/`.`, bare `@`, ASCII control chars/space, NUL, `..`, `@{`, `//`, `/.`,
 // `~`, `^`, `:`, `?`, `*`, `[`, and `\`.
 const checkRef = (value) => {
-  if (value === undefined || value === null || value === '') return 'all'
+  if (value === undefined || value === null || value === '') return undefined
   if (typeof value !== 'string') throw invalid('ref must be a string')
-  const ref = value.trim()
   if (
-    ref === ''
-    || ref.length > 200
-    || ref === '@'
-    || ref.startsWith('-')
-    || ref.startsWith('/')
-    || ref.startsWith('.')
-    || ref.endsWith('/')
-    || ref.endsWith('.')
-    || ref.includes('..')
-    || ref.includes('@{')
-    || ref.includes('//')
-    || ref.includes('/.')
-    || hasControlOrAsciiSpace(ref)
-    || REF_FORBIDDEN_RE.test(ref)
+    value.length > 200
+    || value === '@'
+    || value.startsWith('-')
+    || value.startsWith('/')
+    || value.startsWith('.')
+    || value.endsWith('/')
+    || value.endsWith('.')
+    || value.includes('..')
+    || value.includes('@{')
+    || value.includes('//')
+    || value.includes('/.')
+    || hasControlOrAsciiSpace(value)
+    || REF_FORBIDDEN_RE.test(value)
   ) throw invalid('That ref name is not allowed')
-  return ref
+  return value
 }
 
 const checkLimit = (value) => {
@@ -1606,6 +1721,7 @@ const checkOffset = (value) => {
 const checkFilter = (value, name) => {
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'string') throw invalid(`${name} must be a string`)
+  if (value.includes('\0')) throw invalid(`${name} contains invalid characters`)
   return value.slice(0, FILTER_MAX)
 }
 
@@ -1616,14 +1732,17 @@ const checkSha = (value) => {
 
 async function gitRepo(rt, body, signal, platform) {
   const { root, options: opts } = await repoOf(rt, body, signal, { platform })
-  const [head, count, branchText, remoteText, tagText, statusText] = await Promise.all([
-    headOf(root, opts),
-    runGit(root, 'rev-list', ['--all', '--count'], 'medium', opts),
-    runGit(root, 'for-each-ref', [`--format=${BRANCH_FORMAT}`, 'refs/heads'], 'quick', opts),
-    runGit(root, 'for-each-ref', [`--format=${REMOTE_FORMAT}`, 'refs/remotes'], 'quick', opts),
-    runGit(root, 'tag', ['--list', '--no-column'], 'quick', opts),
-    runGit(root, 'status', ['--porcelain=v1', '-z', '--ignore-submodules=all'], 'quick', opts),
-  ])
+  const [head, count, branchText, remoteText, tagText, statusText] = await runParallel(signal, (parallelSignal) => {
+    const parallelOpts = { ...opts, signal: parallelSignal }
+    return Promise.all([
+      headOf(root, parallelOpts),
+      runGit(root, 'rev-list', ['--all', '--count'], 'medium', parallelOpts),
+      runGit(root, 'for-each-ref', [`--format=${BRANCH_FORMAT}`, 'refs/heads'], 'quick', parallelOpts),
+      runGit(root, 'for-each-ref', [`--format=${REMOTE_FORMAT}`, 'refs/remotes'], 'quick', parallelOpts),
+      runGit(root, 'tag', ['--list', '--no-column'], 'quick', parallelOpts),
+      runGit(root, 'status', ['--porcelain=v1', '-z', '--ignore-submodules=all'], 'quick', parallelOpts),
+    ])
+  })
   const branches = parseBranches(branchText)
   const remotes = parseRemotes(remoteText)
   const tags = names(tagText)
@@ -1647,6 +1766,7 @@ async function gitRepo(rt, body, signal, platform) {
 
 async function gitLog(rt, body, signal, platform) {
   const ref = checkRef(body?.ref)
+  const all = ref === undefined
   const limit = checkLimit(body?.limit)
   const offset = checkOffset(body?.offset)
   const q = checkFilter(body?.q, 'q')
@@ -1654,39 +1774,55 @@ async function gitLog(rt, body, signal, platform) {
   const { root, options: opts } = await repoOf(rt, body, signal, { ref, platform })
   const args = ['-z', '--topo-order', `--max-count=${limit + 1}`, `--skip=${offset}`, `--format=${LOG_FORMAT}`]
   if (q !== undefined || author !== undefined) args.push('--fixed-strings')
+  // `--grep` searches the full commit message (subject and body), case-insensitively.
   if (q !== undefined) args.push('-i', `--grep=${q}`)
   if (author !== undefined) args.push(`--author=${author}`)
-  const [refMapText, headRaw] = await Promise.all([
-    runGit(root, 'for-each-ref', [`--format=${REF_MAP_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags'], 'quick', opts),
-    tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', opts),
-  ])
+  const isShortRef = !all && ref !== 'HEAD' && !ref.startsWith('refs/')
+  const refScopes = ['refs/heads', 'refs/remotes', 'refs/tags']
+  if (
+    isShortRef
+    && ref !== 'heads' && ref !== 'remotes' && ref !== 'tags'
+    && !ref.startsWith('heads/') && !ref.startsWith('remotes/') && !ref.startsWith('tags/')
+  ) {
+    refScopes.push(`refs/${ref}`)
+  }
+  const [refMapText, headRaw] = await runParallel(signal, (parallelSignal) => {
+    const parallelOpts = { ...opts, signal: parallelSignal }
+    return Promise.all([
+      runGit(root, 'for-each-ref', [`--format=${REF_MAP_FORMAT}`, ...refScopes], 'quick', parallelOpts),
+      tryGit(root, 'rev-parse', ['--verify', '--quiet', 'HEAD'], 'quick', parallelOpts),
+    ])
+  })
   let revision = ref
-  if (ref !== 'all' && ref !== 'HEAD' && !ref.startsWith('refs/')) {
+  if (isShortRef) {
     const candidates = new Set([`refs/${ref}`, `refs/heads/${ref}`, `refs/tags/${ref}`, `refs/remotes/${ref}`, `refs/remotes/${ref}/HEAD`])
-    const matches = lines(refMapText).map(line => line.split('\0')[2]).filter(name => candidates.has(name))
+    const matches = [...new Set(lines(refMapText).map(line => line.split('\0')[2]).filter(name => candidates.has(name)))]
     if (matches.length > 1) throw invalid('That ref name is ambiguous; use its full name (for example refs/heads/main)')
     revision = matches[0] ?? ref
   }
-  args.push(ref === 'all' ? '--all' : revision, '--')
+  args.push(all ? '--all' : revision, '--')
   const logOut = await logText(root, args, ref, opts)
-  const rows = parseCommits(logOut, buildRefMap(refMapText), headRaw?.trim() ?? '')
+  const rows = parseCommits(logOut, buildRefMap(refMapText), stripLineEndings(headRaw ?? ''))
   const hasMore = rows.length > limit
-  return { root, ref, limit, offset, hasMore, commits: hasMore ? rows.slice(0, limit) : rows }
+  return { root, ref: all ? 'all' : ref, limit, offset, hasMore, commits: hasMore ? rows.slice(0, limit) : rows }
 }
 
 async function gitCommit(rt, body, signal, platform) {
   const sha = checkSha(body?.sha)
   const { root, options: opts } = await repoOf(rt, body, signal, { ref: sha, platform })
-  const verified = (await tryGit(root, 'rev-parse', ['--verify', '--quiet', `${sha}^{commit}`], 'quick', opts))?.trim()
-  if (verified === undefined || verified === '') throw notFound('Unknown commit')
-  const [meta, numstat, branchText, tagText] = await Promise.all([
-    runGit(root, 'show', ['-s', `--format=${COMMIT_FORMAT}`, verified, '--'], 'heavy', opts),
-    // A merge prints a combined diff, which has no numstat rows at all; the first parent
-    // is the diff the panel means to show. `-z` avoids C-quoting and preserves tabs/newlines/renames.
-    runGit(root, 'show', ['--numstat', '-z', '--format=', '--root', '--first-parent', '--no-ext-diff', '--no-textconv', verified, '--'], 'heavy', opts),
-    runGit(root, 'for-each-ref', ['--format=%(refname:lstrip=2)', `--contains=${verified}`, 'refs/heads'], 'quick', opts),
-    runGit(root, 'tag', ['--contains', verified, '--no-column'], 'quick', opts),
-  ])
+  const verified = stripLineEndings((await tryGit(root, 'rev-parse', ['--verify', '--quiet', `${sha}^{commit}`], 'quick', opts, { allowNonCommit: true })) ?? '')
+  if (verified === '') throw notFound('Unknown commit')
+  const [meta, numstat, branchText, tagText] = await runParallel(signal, (parallelSignal) => {
+    const parallelOpts = { ...opts, signal: parallelSignal }
+    return Promise.all([
+      runGit(root, 'show', ['-s', `--format=${COMMIT_FORMAT}`, verified, '--'], 'heavy', parallelOpts),
+      // A merge prints a combined diff, which has no numstat rows at all; the first parent
+      // is the diff the panel means to show. `-z` avoids C-quoting and preserves tabs/newlines/renames.
+      runGit(root, 'show', ['--numstat', '-z', '--format=', '--root', '--first-parent', '--no-ext-diff', '--no-textconv', verified, '--'], 'heavy', parallelOpts),
+      runGit(root, 'for-each-ref', ['--format=%(refname:lstrip=2)', `--contains=${verified}`, 'refs/heads'], 'quick', parallelOpts),
+      runGit(root, 'tag', ['--contains', verified, '--no-column'], 'quick', parallelOpts),
+    ])
+  })
   const [
     fullSha, short, parents, authorName, authorEmail, authorDate,
     committerName, committerEmail, committerDate, subject, ...bodyParts
@@ -1703,7 +1839,7 @@ async function gitCommit(rt, body, signal, platform) {
     committerEmail,
     committerDate,
     subject,
-    body: bodyParts.join('\0').replace(/^\s+/, '').replace(/\s+$/, ''),
+    body: bodyParts.join('\0').replace(/^(?:\r?\n)+/, '').replace(/(?:\r?\n)+$/, ''),
     files,
     stats: {
       files: files.length,

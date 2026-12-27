@@ -5,14 +5,27 @@ import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join, relative } from 'node:path'
 import { after, test } from 'node:test'
-import { READ_ONLY_SUBCOMMANDS, gitEnv, gitRoutes } from '../src/host/git.js'
+import { READ_ONLY_SUBCOMMANDS, gitEnv, gitRoutes, withinRoot } from '../src/host/git.js'
 
 const ANN = { name: 'Ann Author', email: 'ann@example.com' }
 const BOB = { name: 'Bob Builder', email: 'bob@example.com' }
 const A_TEXT = 'one\ntwo\n'
 
-const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true })
+// Isolate fixture creation from the host machine's global/system Git config (e.g.
+// `commit.gpgsign=true`, `init.defaultObjectFormat=sha256`, `core.hooksPath`).
+const TEST_GIT_ENV = () => ({
+  ...process.env,
+  GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_TERMINAL_PROMPT: '0',
+})
+const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], {
+  encoding: 'utf8',
+  windowsHide: true,
+  env: TEST_GIT_ENV(),
+})
 const commit = (dir, message, author = ANN) => git(dir,
+  '-c', 'commit.gpgsign=false',
   '-c', `user.name=${author.name}`,
   '-c', `user.email=${author.email}`,
   'commit', '-q', '-m', message)
@@ -392,11 +405,12 @@ test('a GIT_* variable and a repository fsmonitor cannot redirect or run', async
   }
 })
 
-// Builds a shell command that creates a marker file cross-platform without relying on `touch`.
+// Builds a shell command that creates a marker file cross-platform without relying on
+// `touch` or shell/argv quoting (base64 encodes the path inline inside `-e`).
 const markerCommand = (marker) => {
   const nodeBin = process.execPath.replace(/\\/g, '/')
-  const target = marker.replace(/\\/g, '/')
-  return `"${nodeBin}" -e "require('node:fs').writeFileSync(process.argv[1],'ran')" "${target}"`
+  const encoded = Buffer.from(marker, 'utf8').toString('base64')
+  return `"${nodeBin}" -e "require('node:fs').writeFileSync(Buffer.from('${encoded}','base64').toString(),'ran')"`
 }
 
 const touchStatDirty = (filePath, offsetMs = 15_000) => {
@@ -492,6 +506,11 @@ test('untrusted diff.textconv, diff.external and log.showSignature/gpg.program n
   git(dir, 'config', 'diff.evil.command', markerCommand(marker))
   git(dir, 'config', 'diff.external', markerCommand(marker))
 
+  // First prove the un-neutralized diff probe actually writes `marker`.
+  git(dir, 'show', '--ext-diff', '--format=', 'HEAD')
+  assert.equal(existsSync(marker), true, 'test setup must trigger diff.external/textconv without neutralization')
+  rmSync(marker, { force: true })
+
   // Craft a commit carrying a gpgsig header and enable log.showSignature with a custom gpg.program.
   const rawCommit = git(dir, 'cat-file', 'commit', 'HEAD')
   const split = rawCommit.indexOf('\n\n')
@@ -500,6 +519,7 @@ test('untrusted diff.textconv, diff.external and log.showSignature/gpg.program n
     input: signedCommit,
     encoding: 'utf8',
     windowsHide: true,
+    env: TEST_GIT_ENV(),
   }).trim()
   git(dir, 'update-ref', 'refs/heads/main', signedSha)
   git(dir, 'config', 'log.showSignature', 'true')
@@ -538,6 +558,12 @@ test('git-repo ignores submodules during status so nested repo config cannot run
   git(sub, 'config', 'filter.subevil.clean', `${markerCommand(marker)} && cat`)
   touchStatDirty(join(sub, 's.txt'), 20_000)
 
+  // First prove un-neutralized parent `git status` executes the submodule clean filter.
+  git(dir, '--no-optional-locks', 'status', '--porcelain=v1')
+  assert.equal(existsSync(marker), true, 'test setup must trigger submodule clean filter without neutralization')
+  rmSync(marker, { force: true })
+
+  touchStatDirty(join(sub, 's.txt'), 30_000)
   const repo = await call(gitRoutes(rtFor(dir)), 'git-repo', { sessionId: 's1' })
   assert.equal(repo.root, dir)
   assert.equal(existsSync(marker), false, 'submodule clean filter executed during parent git-repo')
@@ -748,7 +774,7 @@ test('objects/info/alternates outside allowed roots, recursive hops, private bot
   assert.equal(validLog.commits[0].sha, sharedSha)
 })
 
-test('rootsOf accepts Classic sessions and bot-scoped ids while rejecting unknown ids', async () => {
+test('rootsOf accepts Classic sessions and bot-scoped ids while rejecting unknown ids', async (t) => {
   // Live unowned Classic session present in rt.ctx.sessions.
   const seenSelf = []
   const classicRt = rtFor(REPO, {
@@ -774,12 +800,47 @@ test('rootsOf accepts Classic sessions and bot-scoped ids while rejecting unknow
   assert.equal(classicPrivate?.code, 'bot/refused')
   assert.match(classicPrivate.message, /private Bot/)
 
-  // Cold owned Classic Agent session present in rt.agentOf.
-  const coldClassic = await call(gitRoutes(rtFor(REPO, {
+  // Cold owned Classic Agent session present in rt.agentOf recovers its own persisted
+  // cwd passively and never falls back to the team workspace.
+  const coldTeamRepo = tempRepo(t, 'cold-classic-team')
+  const coldSessionRepo = tempRepo(t, 'cold-classic-own')
+  writeFileSync(join(coldSessionRepo, 'own.txt'), 'hi\n')
+  git(coldSessionRepo, 'add', 'own.txt')
+  commit(coldSessionRepo, 'own commit')
+  let resolveRootsCalls = 0
+  const coldClassic = await call(gitRoutes(rtFor(coldTeamRepo, {
     selfOf: () => undefined,
     agentOf: id => (id === 'classic-cold' ? { id: 'agent-1' } : undefined),
+    resolveWorkspaceRoots: async () => {
+      resolveRootsCalls += 1
+      return [{ path: coldTeamRepo, name: 'team', primary: true }]
+    },
+    ctx: {
+      sessions: new Map(),
+      get: key => (key === 'sessionPersistence'
+        ? { list: async () => [{ header: { id: 'classic-cold', cwd: coldSessionRepo } }] }
+        : undefined),
+    },
   })), 'git-repo', { sessionId: 'classic-cold' })
-  assert.equal(coldClassic.root, REPO)
+  assert.equal(coldClassic.root, coldSessionRepo)
+  assert.equal(resolveRootsCalls, 0, 'cold Classic session must not call resolveWorkspaceRoots fallback')
+
+  // Cold Classic Agent session whose persisted cwd cannot be recovered returns bot/not-found
+  // rather than silently returning the team workspace.
+  const coldUnrecoverable = await failure(call(gitRoutes(rtFor(coldTeamRepo, {
+    selfOf: () => undefined,
+    agentOf: id => (id === 'classic-missing-cwd' ? { id: 'agent-2' } : undefined),
+    resolveWorkspaceRoots: async () => {
+      resolveRootsCalls += 1
+      return [{ path: coldTeamRepo, name: 'team', primary: true }]
+    },
+    ctx: {
+      sessions: new Map(),
+      get: key => (key === 'sessionPersistence' ? { list: async () => [] } : undefined),
+    },
+  })), 'git-repo', { sessionId: 'classic-missing-cwd' }))
+  assert.equal(coldUnrecoverable?.code, 'bot/not-found')
+  assert.equal(resolveRootsCalls, 0)
 
   // Bot-scoped id present in rt.botOf passes its bot id as self.
   let botSelf
@@ -1260,11 +1321,20 @@ test('symlinks in non-standard .git subdirs and HEAD/short-ref symref chains are
   })
 })
 
-test('diff.orderFile outside allowed roots or in included config is refused pre-spawn and neutralized globally', async (t) => {
+test('neutralized repo-local excludesfile/attributesfile/orderfile/mailmap.file pointing outside succeed safely while outside [include] is refused pre-spawn', async (t) => {
   const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-orderfile-')))
-  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+  const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-orderfile-out-')))
+  t.after(() => {
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 5 })
+    rmSync(outsideDir, { recursive: true, force: true, maxRetries: 5 })
+  })
 
-  const makeWithOrderFile = (name, cfgBody) => {
+  const extIgnore = join(outsideDir, 'global.gitignore')
+  writeFileSync(extIgnore, 'should-not-be-ignored.txt\n')
+  const extMailmap = join(outsideDir, 'mailmap')
+  writeFileSync(extMailmap, 'Mapped <mapped@example.com> <ann@example.com>\n')
+
+  const makeWithConfig = (name, cfgBody) => {
     const dir = join(workspace, name)
     mkdirSync(dir)
     git(dir, 'init', '-q', '-b', 'main')
@@ -1276,21 +1346,36 @@ test('diff.orderFile outside allowed roots or in included config is refused pre-
     return { dir, sha }
   }
 
-  const rDevZero = makeWithOrderFile('order-devzero', '[diff]\n\torderFile = /dev/zero\n')
-  const rUnc = makeWithOrderFile('order-unc', '[diff]\n\torderFile = "\\\\\\\\attacker.invalid\\\\share\\\\probe"\n')
-  const rInc = makeWithOrderFile('order-inc', '')
-  const incFile = join(rInc.dir, 'extra.cfg')
-  writeFileSync(incFile, '[diff]\n\torderFile = /dev/zero\n')
-  writeFileSync(join(rInc.dir, '.git', 'config'), `[core]\n\tbare = false\n[include]\n\tpath = ${incFile.replace(/\\/g, '\\\\')}\n`)
+  const rNeutralized = makeWithConfig(
+    'neutralized-paths',
+    `[core]\n\texcludesfile = ${extIgnore.replace(/\\/g, '/')}\n\tattributesfile = ${extIgnore.replace(/\\/g, '/')}\n[diff]\n\torderFile = ${process.platform === 'win32' ? 'NUL' : '/dev/zero'}\n[mailmap]\n\tfile = ${extMailmap.replace(/\\/g, '/')}\n`,
+  )
+  writeFileSync(join(rNeutralized.dir, 'should-not-be-ignored.txt'), 'visible\n')
+
+  const rUncOrder = makeWithConfig('order-unc', '[diff]\n\torderFile = "\\\\\\\\attacker.invalid\\\\share\\\\probe"\n')
+
+  const rInc = makeWithConfig('inc-outside', '')
+  const outCfg = join(outsideDir, 'outside.cfg')
+  writeFileSync(outCfg, '[core]\n\tbare = false\n')
+  writeFileSync(join(rInc.dir, '.git', 'config'), `[core]\n\tbare = false\n[include]\n\tpath = ${outCfg.replace(/\\/g, '\\\\')}\n`)
+
+  const routes = gitRoutes(rtFor(workspace))
+  // Repo-local excludesfile/attributesfile/orderfile/mailmap.file pointing outside succeed
+  // and remain neutralized by SAFE_GIT_ARGS (external gitignore and mailmap have no effect).
+  const repo = await call(routes, 'git-repo', { sessionId: 's1', path: 'neutralized-paths' })
+  assert.equal(repo.root, rNeutralized.dir)
+  assert.ok(repo.status.entries.some(entry => entry.path === 'should-not-be-ignored.txt'), 'external excludesfile must be neutralized')
+  const detail = await call(routes, 'git-commit', { sessionId: 's1', path: 'neutralized-paths', sha: rNeutralized.sha })
+  assert.equal(detail.authorName, ANN.name, 'external mailmap.file must be neutralized')
+  const uncDetail = await call(routes, 'git-commit', { sessionId: 's1', path: 'order-unc', sha: rUncOrder.sha })
+  assert.equal(uncDetail.sha, rUncOrder.sha)
 
   if (process.platform !== 'win32') {
+    // External [include] is still refused pre-spawn.
     const spawnMarker = join(workspace, 'git-spawned.marker')
     await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
-      const routes = gitRoutes(rtFor(workspace))
-      assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'order-devzero', sha: rDevZero.sha })))?.code, 'bot/refused')
-      assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'order-unc', sha: rUnc.sha })))?.code, 'bot/refused')
-      assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'order-inc', sha: rInc.sha })))?.code, 'bot/refused')
-      assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn when diff.orderFile points outside allowed roots')
+      assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'inc-outside', sha: rInc.sha })))?.code, 'bot/refused')
+      assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn when [include] points outside allowed roots')
     })
 
     // Even if GIT_CONFIG_GLOBAL sets diff.orderFile=/dev/zero, SAFE_GIT_ARGS overrides it.
@@ -1304,15 +1389,14 @@ test('diff.orderFile outside allowed roots or in included config is refused pre-
       git(clean, 'add', 'f.txt')
       commit(clean, 'clean commit')
       const sha = git(clean, 'rev-parse', 'HEAD').trim()
-      const detail = await call(gitRoutes(rtFor(clean)), 'git-commit', { sessionId: 's1', sha })
-      assert.equal(detail.sha, sha)
+      const cleanDetail = await call(gitRoutes(rtFor(clean)), 'git-commit', { sessionId: 's1', sha })
+      assert.equal(cleanDetail.sha, sha)
     } finally {
       if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
       else process.env.GIT_CONFIG_GLOBAL = prevGlobal
     }
   } else {
-    const routes = gitRoutes(rtFor(workspace))
-    assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'order-unc', sha: rUnc.sha })))?.code, 'bot/refused')
+    assert.equal((await failure(call(routes, 'git-commit', { sessionId: 's1', path: 'inc-outside', sha: rInc.sha })))?.code, 'bot/refused')
   }
 })
 
@@ -1519,25 +1603,28 @@ test('config paths using %(prefix)/ or ~user/ interpolation are refused pre-spaw
   }
 
   const pIncPrefix = makeNested('inc-prefix', '[include]\n\tpath = %(prefix)/../../../../../../etc/gitconfig\n')
-  const pExclPrefix = makeNested('excl-prefix', '[core]\n\texcludesfile = %(prefix)/../../../../../../etc/passwd\n')
-  const pAttrPrefix = makeNested('attr-prefix', '[core]\n\tattributesfile = %(prefix)/../../../../../../etc/passwd\n')
+  const pWtPrefix = makeNested('wt-prefix', '[core]\n\tworktree = %(prefix)/../../../../../../tmp\n')
   const pTildeUser = makeNested('tilde-user', '[include]\n\tpath = ~nobody/.gitconfig\n')
+  const pExclPrefix = makeNested('excl-prefix', '[core]\n\texcludesfile = %(prefix)/../../../../../../etc/passwd\n')
 
   if (process.platform !== 'win32') {
     const spawnMarker = join(workspace, 'git-spawned.marker')
     await withFakeGitInPath(t, `#!/bin/sh\necho spawned > ${JSON.stringify(spawnMarker)}\nexit 1\n`, async () => {
       const routes = gitRoutes(rtFor(workspace))
-      for (const rel of [pIncPrefix, pExclPrefix, pAttrPrefix, pTildeUser]) {
+      for (const rel of [pIncPrefix, pWtPrefix, pTildeUser]) {
         assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: rel })))?.code, 'bot/refused', rel)
       }
-      assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn on %(prefix)/ or ~user/ config paths')
+      assert.equal(existsSync(spawnMarker), false, 'git subprocess must NOT spawn on %(prefix)/ or ~user/ include/worktree paths')
     })
   } else {
     const routes = gitRoutes(rtFor(workspace))
-    for (const rel of [pIncPrefix, pExclPrefix, pAttrPrefix, pTildeUser]) {
+    for (const rel of [pIncPrefix, pWtPrefix, pTildeUser]) {
       assert.equal((await failure(call(routes, 'git-repo', { sessionId: 's1', path: rel })))?.code, 'bot/refused', rel)
     }
   }
+  // Neutralized excludesfile using %(prefix) does not block legitimate repos.
+  const exclRepo = await call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: pExclPrefix })
+  assert.ok(exclRepo.root.endsWith(join('excl-prefix', 'a', 'b', 'c', 'd', 'e')))
 })
 
 test('unused .git/hooks and .git/modules are not crawled while loose refs/ symrefs into .git/logs are still fenced', { skip: process.platform === 'win32' }, async (t) => {
@@ -1712,19 +1799,21 @@ test('commit subjects and bodies containing 0x1e/0x1f cannot forge or split rows
   assert.equal(detail.body, trickyBody)
 })
 
-test('unborn HEAD repo returns empty commits for all/HEAD/unborn-branch but refuses nonexistent refs', async (t) => {
+test('unborn HEAD repo returns empty commits for omitted ref/HEAD/unborn-branch but refuses nonexistent refs', async (t) => {
   const dir = tempRepo(t, 'unborn-refs')
   const routes = gitRoutes(rtFor(dir))
 
-  for (const ref of [undefined, 'all', 'HEAD', 'main', 'refs/heads/main']) {
+  for (const ref of [undefined, '', 'HEAD', 'main', 'refs/heads/main']) {
     const log = await call(routes, 'git-log', { sessionId: 's1', ...(ref === undefined ? {} : { ref }) })
     assert.deepEqual(log.commits, [], String(ref))
     assert.equal(log.hasMore, false)
   }
 
-  const missing = await failure(call(routes, 'git-log', { sessionId: 's1', ref: 'no-such-branch' }))
-  assert.equal(missing?.code, 'bot/refused')
-  assert.match(missing.message, /git log/)
+  for (const missingRef of ['no-such-branch', 'all']) {
+    const missing = await failure(call(routes, 'git-log', { sessionId: 's1', ref: missingRef }))
+    assert.equal(missing?.code, 'bot/refused', missingRef)
+    assert.match(missing.message, /git log/)
+  }
 })
 
 test('Git commands stay on the validated repository when core.worktree names another working tree', async (t) => {
@@ -1956,4 +2045,267 @@ test('git endpoints reject a non-string path parameter with bot/invalid instead 
     const error = await failure(call(routes, 'git-repo', { sessionId: 's1', path: badPath }))
     assert.equal(error?.code, 'bot/invalid', String(JSON.stringify(badPath)))
   }
+})
+
+test('withinRoot normalizes Windows forward slashes for drive roots, UNC shares, and nested repos', () => {
+  assert.equal(withinRoot('X:/', 'X:\\', 'win32'), true)
+  assert.equal(withinRoot('X:/repo', 'X:\\', 'win32'), true)
+  assert.equal(withinRoot('X:', 'X:\\', 'win32'), false)
+  assert.equal(withinRoot('X:relative', 'X:\\', 'win32'), false)
+  assert.equal(withinRoot('//server/share', '\\\\server\\share', 'win32'), true)
+  assert.equal(withinRoot('\\\\server\\share\\', '\\\\server\\share', 'win32'), true)
+  assert.equal(withinRoot('//server/share/team/repo', '\\\\server\\share', 'win32'), true)
+  assert.equal(withinRoot('//server/share2', '\\\\server\\share', 'win32'), false)
+  assert.equal(withinRoot('C:/Users/Alice/repo', 'C:\\users\\alice', 'win32'), true)
+  assert.equal(withinRoot('C:/Users/Alice2', 'C:\\users\\alice', 'win32'), false)
+})
+
+test('.git/lfs is skipped during store crawl while top-level .git/lfs symlinks and symrefs into lfs/ are refused', async (t) => {
+  const outside = tempRepo(t, 'lfs-outside')
+  writeFileSync(join(outside, 'secret.txt'), 'secret\n')
+  git(outside, 'add', 'secret.txt')
+  commit(outside, 'outside')
+
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-lfs-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  // Benign repo with deep .git/lfs/objects directory tree succeeds (even with a nested symlink).
+  const benign = join(workspace, 'benign')
+  mkdirSync(benign)
+  git(benign, 'init', '-q', '-b', 'main')
+  writeFileSync(join(benign, 'a.txt'), 'ok\n')
+  git(benign, 'add', 'a.txt')
+  commit(benign, 'ok')
+  mkdirSync(join(benign, '.git', 'lfs', 'objects', 'ab', 'cd'), { recursive: true })
+  if (process.platform === 'win32') {
+    symlinkSync(outside, join(benign, '.git', 'lfs', 'objects', 'ab', 'cd', 'link'), 'junction')
+  } else {
+    symlinkSync(join(outside, 'secret.txt'), join(benign, '.git', 'lfs', 'objects', 'ab', 'cd', 'link'))
+  }
+  const repo = await call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'benign' })
+  assert.equal(repo.root, benign)
+
+  // Top-level .git/lfs symlink pointing outside must still be refused.
+  const evilLink = join(workspace, 'evil-lfs-link')
+  mkdirSync(evilLink)
+  git(evilLink, 'init', '-q', '-b', 'main')
+  symlinkSync(outside, join(evilLink, '.git', 'lfs'), process.platform === 'win32' ? 'junction' : 'dir')
+  assert.equal((await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'evil-lfs-link' })))?.code, 'bot/refused')
+
+  if (process.platform !== 'win32') {
+    // Symref targeting lfs/escape pointing outside must still be refused pre-spawn.
+    const evilSymref = join(workspace, 'evil-lfs-symref')
+    mkdirSync(evilSymref)
+    git(evilSymref, 'init', '-q', '-b', 'main')
+    mkdirSync(join(evilSymref, '.git', 'lfs'), { recursive: true })
+    symlinkSync(join(outside, '.git', 'refs', 'heads', 'main'), join(evilSymref, '.git', 'lfs', 'escape'))
+    writeFileSync(join(evilSymref, '.git', 'refs', 'heads', 'sneaky'), 'ref: lfs/escape\n')
+    assert.equal((await failure(call(gitRoutes(rtFor(workspace)), 'git-repo', { sessionId: 's1', path: 'evil-lfs-symref' })))?.code, 'bot/refused')
+  }
+})
+
+test('git-log rejects NUL bytes in q and author filters with bot/invalid', async () => {
+  const routes = gitRoutes(rtFor(REPO))
+  assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', q: 'foo\0bar' })))?.code, 'bot/invalid')
+  assert.equal((await failure(call(routes, 'git-log', { sessionId: 's1', author: 'ann\0bob' })))?.code, 'bot/invalid')
+})
+
+test('git-log q searches commit messages (subject and body) case-insensitively', async () => {
+  const routes = gitRoutes(rtFor(REPO))
+  const byBody = await call(routes, 'git-log', { sessionId: 's1', q: 'body line one' })
+  assert.deepEqual(byBody.commits.map(c => c.subject), ['second commit'])
+})
+
+test('git-repo ignores status.branch=true and reports clean repositories as clean', async (t) => {
+  const dir = tempRepo(t, 'status-branch')
+  writeFileSync(join(dir, 'a.txt'), 'clean\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'init')
+  git(dir, 'config', 'status.branch', 'true')
+
+  const repo = await call(gitRoutes(rtFor(dir)), 'git-repo', { sessionId: 's1' })
+  assert.deepEqual(repo.status, { clean: true, entries: [] })
+  assert.equal(repo.counts.changed, 0)
+})
+
+test('git-log resolves a branch literally named all and treats omitted ref as --all', async (t) => {
+  const dir = tempRepo(t, 'branch-named-all')
+  writeFileSync(join(dir, 'a.txt'), 'base\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'base commit')
+  git(dir, 'branch', 'all')
+  writeFileSync(join(dir, 'b.txt'), 'main only\n')
+  git(dir, 'add', 'b.txt')
+  commit(dir, 'main only commit')
+
+  const routes = gitRoutes(rtFor(dir))
+  const allRefs = await call(routes, 'git-log', { sessionId: 's1' })
+  assert.equal(allRefs.ref, 'all')
+  assert.deepEqual(allRefs.commits.map(c => c.subject), ['main only commit', 'base commit'])
+
+  const branchAll = await call(routes, 'git-log', { sessionId: 's1', ref: 'all' })
+  assert.equal(branchAll.ref, 'all')
+  assert.deepEqual(branchAll.commits.map(c => c.subject), ['base commit'])
+})
+
+test('git-log detects ambiguity between refs/<ref> (e.g. refs/stash) and refs/heads/<ref>', async (t) => {
+  const dir = tempRepo(t, 'short-ref-stash')
+  writeFileSync(join(dir, 'a.txt'), 'v1\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'branch commit')
+  const firstSha = git(dir, 'rev-parse', 'HEAD').trim()
+  git(dir, 'branch', 'stash')
+  writeFileSync(join(dir, 'b.txt'), 'v2\n')
+  git(dir, 'add', 'b.txt')
+  commit(dir, 'stash ref commit')
+  const secondSha = git(dir, 'rev-parse', 'HEAD').trim()
+  git(dir, 'update-ref', 'refs/stash', secondSha)
+
+  const routes = gitRoutes(rtFor(dir))
+  const ambiguous = await failure(call(routes, 'git-log', { sessionId: 's1', ref: 'stash' }))
+  assert.equal(ambiguous?.code, 'bot/invalid')
+  assert.match(ambiguous.message, /ambiguous/)
+
+  const fromStash = await call(routes, 'git-log', { sessionId: 's1', ref: 'refs/stash' })
+  assert.equal(fromStash.commits[0].sha, secondSha)
+  const fromBranch = await call(routes, 'git-log', { sessionId: 's1', ref: 'refs/heads/stash' })
+  assert.equal(fromBranch.commits[0].sha, firstSha)
+})
+
+test('git-commit preserves first-line indentation in commit body and returns bot/not-found for non-commit objects', async (t) => {
+  const dir = tempRepo(t, 'indented-body')
+  writeFileSync(join(dir, 'a.txt'), 'hello\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'fix: indented\n\n    indented code line\n\tsecond tabbed line\n')
+  const sha = git(dir, 'rev-parse', 'HEAD').trim()
+  const blobSha = git(dir, 'rev-parse', 'HEAD:a.txt').trim()
+
+  const routes = gitRoutes(rtFor(dir))
+  const detail = await call(routes, 'git-commit', { sessionId: 's1', sha })
+  assert.equal(detail.body, '    indented code line\n\tsecond tabbed line')
+
+  const nonCommit = await failure(call(routes, 'git-commit', { sessionId: 's1', sha: blobSha }))
+  assert.equal(nonCommit?.code, 'bot/not-found')
+})
+
+test('branch and tag names with leading/trailing Unicode whitespace (U+00A0) stay consistent across endpoints', async (t) => {
+  const dir = tempRepo(t, 'nbsp-refs')
+  writeFileSync(join(dir, 'a.txt'), 'hi\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'init')
+  const sha = git(dir, 'rev-parse', 'HEAD').trim()
+  const nbspBranch = '\u00a0nbsp-branch\u00a0'
+  const nbspTag = '\u00a0nbsp-tag\u00a0'
+  git(dir, 'checkout', '-q', '-b', nbspBranch)
+  git(dir, 'tag', nbspTag)
+
+  const routes = gitRoutes(rtFor(dir))
+  const repo = await call(routes, 'git-repo', { sessionId: 's1' })
+  assert.equal(repo.head.branch, nbspBranch)
+  assert.ok(repo.branches.some(b => b.name === nbspBranch && b.current))
+  assert.ok(repo.tags.includes(nbspTag))
+
+  const log = await call(routes, 'git-log', { sessionId: 's1', ref: nbspBranch })
+  assert.equal(log.commits.length, 1)
+  assert.ok(log.commits[0].refs.branches.includes(nbspBranch))
+  assert.ok(log.commits[0].refs.tags.includes(nbspTag))
+
+  const detail = await call(routes, 'git-commit', { sessionId: 's1', sha })
+  assert.ok(detail.branches.includes(nbspBranch))
+  assert.ok(detail.tags.includes(nbspTag))
+})
+
+test('corrupt packed-refs propagates as bot/refused instead of silently returning empty history', async (t) => {
+  const dir = tempRepo(t, 'corrupt-packed-refs')
+  writeFileSync(join(dir, 'a.txt'), 'hi\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'init')
+  git(dir, 'pack-refs', '--all')
+  writeFileSync(join(dir, '.git', 'packed-refs'), 'corrupt-line-not-a-valid-sha refs/heads/main\n')
+
+  const routes = gitRoutes(rtFor(dir))
+  const err = await failure(call(routes, 'git-log', { sessionId: 's1' }))
+  assert.equal(err?.code, 'bot/refused')
+})
+
+test('POSIX directories with trailing spaces are not truncated by trim()', { skip: process.platform === 'win32' }, async (t) => {
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'ds-bot-git-space-')))
+  t.after(() => rmSync(workspace, { recursive: true, force: true, maxRetries: 5 }))
+
+  const plainDir = join(workspace, 'repo')
+  const spaceDir = join(workspace, 'repo ')
+  for (const [d, msg] of [[plainDir, 'plain commit'], [spaceDir, 'trailing space commit']]) {
+    mkdirSync(d)
+    git(d, 'init', '-q', '-b', 'main')
+    writeFileSync(join(d, 'f.txt'), `${msg}\n`)
+    git(d, 'add', 'f.txt')
+    commit(d, msg)
+  }
+
+  const routes = gitRoutes(rtFor(workspace))
+  const spaced = await call(routes, 'git-repo', { sessionId: 's1', path: 'repo ' })
+  assert.equal(spaced.root, spaceDir)
+  const spacedLog = await call(routes, 'git-log', { sessionId: 's1', path: 'repo ' })
+  assert.equal(spacedLog.commits[0].subject, 'trailing space commit')
+
+  // When the workspace root itself ends with a space, rev-parse --show-toplevel keeps it intact.
+  const direct = await call(gitRoutes(rtFor(spaceDir)), 'git-repo', { sessionId: 's1' })
+  assert.equal(direct.root, spaceDir)
+})
+
+test('real git exit-128 errors (e.g. safe.directory) propagate as bot/refused and failing parallel calls abort siblings', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = tempRepo(t, 'git-errors-parallel')
+  writeFileSync(join(dir, 'a.txt'), 'hi\n')
+  git(dir, 'add', 'a.txt')
+  commit(dir, 'init')
+  const sha = git(dir, 'rev-parse', 'HEAD').trim()
+
+  // 1. Exit 128 dubious ownership in rev-parse --show-toplevel -> bot/refused (not bot/not-found).
+  await withFakeGitInPath(t, '#!/bin/sh\necho "fatal: detected dubious ownership in repository" >&2\nexit 128\n', async () => {
+    const err = await failure(call(gitRoutes(rtFor(dir)), 'git-repo', { sessionId: 's1' }))
+    assert.equal(err?.code, 'bot/refused')
+  })
+
+  // 2. Exit 128 in rev-parse --verify for git-commit -> bot/refused (not bot/not-found).
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  await withFakeGitInPath(t, `#!/bin/sh
+case "$*" in
+  *"rev-parse --verify --quiet ${sha}^{commit}"*)
+    echo "fatal: unable to read object store" >&2
+    exit 128
+    ;;
+esac
+exec "${realGit}" "$@"
+`, async () => {
+    const err = await failure(call(gitRoutes(rtFor(dir)), 'git-commit', { sessionId: 's1', sha }))
+    assert.equal(err?.code, 'bot/refused')
+  })
+
+  // 3. Failing status in git-repo immediately aborts slow sibling rev-list subprocess.
+  const siblingExited = join(dir, 'sibling-killed.marker')
+  await withFakeGitInPath(t, `#!/bin/sh
+case "$*" in
+  *" rev-list "*)
+    trap 'echo killed > ${JSON.stringify(siblingExited)}; exit 143' TERM
+    sleep 30 &
+    wait $!
+    exit 0
+    ;;
+  *" status "*)
+    echo "fatal: index corrupt" >&2
+    exit 128
+    ;;
+esac
+exec "${realGit}" "$@"
+`, async () => {
+    const started = Date.now()
+    const err = await failure(call(gitRoutes(rtFor(dir)), 'git-repo', { sessionId: 's1' }))
+    assert.equal(err?.code, 'bot/refused')
+    assert.ok(Date.now() - started < 5000, 'git-repo must reject immediately without waiting for slow sibling')
+    // Give the aborted sibling a brief moment to run its TERM trap.
+    for (let i = 0; i < 20 && !existsSync(siblingExited); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(existsSync(siblingExited), true, 'slow sibling rev-list process must be aborted on failure')
+  })
 })
