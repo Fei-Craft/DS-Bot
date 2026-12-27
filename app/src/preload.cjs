@@ -885,6 +885,9 @@ function updatesBridge() {
     download: () => ipcRenderer.invoke('ds-bot:app-update-download'),
     setAutoUpdate: enabled => ipcRenderer.invoke('ds-bot:app-update-auto', enabled === true),
     setChannel: channel => ipcRenderer.invoke('ds-bot:app-update-channel', channel),
+    listVersions: options => ipcRenderer.invoke('ds-bot:app-update-versions', options?.fresh === true ? { fresh: true } : undefined),
+    rollback: version => ipcRenderer.invoke('ds-bot:app-update-rollback', typeof version === 'string' ? version : ''),
+    cancelRollback: () => ipcRenderer.invoke('ds-bot:app-update-cancel-rollback'),
     subscribe(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
