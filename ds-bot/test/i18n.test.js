@@ -844,6 +844,39 @@ test('hostText and localAgentHostText localize across all 7 non-English locales'
   }
 })
 
+test('plugin slot availability host errors and Use Bot Browser translate across all locales', async () => {
+  await loadAllLocales()
+  const errors = [
+    'Plugin "dsh-ego-browser" is not installed in this profile.',
+    'Plugin "dsh-ego-browser" is disabled in Engine plugins.',
+    'Plugin "dsh:dsh-ego-browser" is not loaded yet.',
+  ]
+  const mock = fakeLocale('zh')
+  const off = installLocale(mock)
+  try {
+    assert.equal(t('Use Bot Browser'), '使用 Bot Browser')
+    assert.equal(hostText(errors[0]), '插件「dsh-ego-browser」未安装在当前配置中。')
+    assert.equal(hostText(errors[1]), '插件「dsh-ego-browser」已在引擎插件中停用。')
+    assert.equal(hostText(errors[2]), '插件「dsh:dsh-ego-browser」尚未加载。')
+
+    mock.setActive('zh-TW')
+    assert.equal(t('Use Bot Browser'), '使用 Bot Browser')
+    assert.match(hostText(errors[0]), /外掛「dsh-ego-browser」未安裝/)
+
+    for (const loc of ['ja', 'ko', 'es', 'fr', 'de']) {
+      mock.setActive(loc)
+      assert.notEqual(t('Use Bot Browser'), 'Use Bot Browser', `${loc} missing Use Bot Browser`)
+      for (const err of errors) {
+        const translated = hostText(err)
+        assert.notEqual(translated, err, `${loc} did not translate: ${err}`)
+        assert.match(translated, /dsh-ego-browser/, `${loc} dropped plugin name for: ${err}`)
+      }
+    }
+  } finally {
+    off()
+  }
+})
+
 test('build-time OpenCC zh-TW pack has zero Simplified-character leaks, Taiwan MOE chars, and mobile parity', async () => {
   const { ZH_TW, HOST_ERRORS_TW, LOCAL_AGENT_HOST_ERRORS_TW, toTraditional } = await import('../src/shared/locales/zh-tw.js')
   const clientZhTw = await import('../src/client/locales/zh-tw.js')

@@ -1737,6 +1737,7 @@ export const ES = {
   'Search or enter address': 'Buscar o introducir dirección',
   'This page didn’t load': 'Esta página no se cargó',
   'Try again': 'Intentar de nuevo',
+  'Use Bot Browser': 'Usar Bot Browser',
   'Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.': 'Abre una página aquí y {name} podrá leerla contigo. Los inicios de sesión y las cookies se quedan en {name}; otros Bots nunca los ven.',
   'Only http and https addresses open here.': 'Aquí solo se abren direcciones http y https.',
   'The page crashed.': 'La página falló.',
@@ -4123,6 +4124,10 @@ export const HOST_ERRORS_ES = [
   [/^A theme needs a name$/, "Un tema necesita un nombre"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
   [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, 'El plugin «$1» no está instalado en este perfil.'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'El plugin «$1» está desactivado en Plugins del motor.'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, 'El plugin «$1» aún no se ha cargado.'],
   [/^A Bot or a group can have at most (\d+) extra folders$/, "Un Bot o un grupo puede tener como máximo $1 carpetas adicionales"],
   [/^(.+) runs on a local agent, which keeps its own file permissions, so it has no extra folders$/, "$1 se ejecuta en un agente local que gestiona sus propios permisos de archivos, por lo que no tiene carpetas adicionales"],
   [/^(.+) works in extra folders, and a private Bot works in its own folder only\. Remove its extra folders first$/, "$1 usa carpetas adicionales, y un Bot privado solo trabaja en su propia carpeta. Quita primero sus carpetas adicionales"],
