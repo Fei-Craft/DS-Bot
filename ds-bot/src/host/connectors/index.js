@@ -1943,9 +1943,8 @@ export function install(rt) {
       // tool prefix survive an edit; only the transport kind is fixed at add time
       // (an address stays an address, a command stays a command), and a sign-in
       // flag cannot be toggled here — use disconnect + add for that.
-      const entry = known(body.id)
-      if (entry.custom === undefined) throw new Error('Only added connectors can be edited')
       if (rt.readOnly() !== undefined) throw new Error(rt.readOnly())
+      const id = String(body.id ?? '')
       const cleanMap = (input, label) => {
         if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new Error(`${label} must be an object`)
         const out = {}
@@ -1963,89 +1962,134 @@ export function install(rt) {
         rejectSecretRefText(text)
         return text
       }
-      const custom = { ...entry.custom }
-      if (body.name !== undefined) custom.name = cleanText(body.name, 'Name')
       let transportChanged = false
-      if (entry.custom.url !== undefined) {
-        if (body.command !== undefined || body.args !== undefined || body.env !== undefined) {
-          throw new Error('This connector was added with an address; the transport kind cannot change in an edit')
+      let savedCustom
+      // Look the row up, validate, merge and save inside the per-connector
+      // credential lock: a concurrent remove therefore wins or loses atomically
+      // (an update can never resurrect a deleted row), and concurrent edits merge
+      // against the latest saved custom fields instead of overwriting each other.
+      await updateCredentials(id, async () => {
+        const entry = known(id)
+        if (entry.custom === undefined) throw new Error('Only added connectors can be edited')
+        const oldHeaders = entry.custom.headers ?? {}
+        const custom = { ...entry.custom }
+        if (body.name !== undefined) custom.name = cleanText(body.name, 'Name')
+        if (entry.custom.url !== undefined) {
+          if (body.command !== undefined || body.args !== undefined || body.env !== undefined) {
+            throw new Error('This connector was added with an address; the transport kind cannot change in an edit')
+          }
+          if (body.url !== undefined) {
+            const url = cleanText(body.url, 'Address')
+            if (!isAllowedConnectorUrl(url)) throw new Error('Connector addresses must start with https://')
+            transportChanged ||= url !== custom.url
+            custom.url = url
+          }
+          if (body.headers !== undefined) {
+            const headers = cleanMap(body.headers, 'Headers')
+            transportChanged ||= JSON.stringify(headers) !== JSON.stringify(custom.headers ?? {})
+            custom.headers = headers
+          }
+        } else {
+          if (body.url !== undefined || body.headers !== undefined) {
+            throw new Error('This connector was added with a command; it has no address or headers to edit')
+          }
+          if (body.command !== undefined) {
+            const command = cleanText(body.command, 'Command')
+            transportChanged ||= command !== custom.command
+            custom.command = command
+          }
+          if (body.args !== undefined) {
+            if (!Array.isArray(body.args)) throw new Error('Arguments must be a list')
+            const args = body.args.map(arg => { rejectSecretRefText(String(arg)); return String(arg) })
+            transportChanged ||= JSON.stringify(args) !== JSON.stringify(custom.args ?? [])
+            custom.args = args
+          }
+          if (body.env !== undefined) {
+            const env = cleanMap(body.env, 'Environment variables')
+            transportChanged ||= JSON.stringify(env) !== JSON.stringify(custom.env ?? {})
+            custom.env = env
+          }
         }
-        if (body.url !== undefined) {
-          const url = cleanText(body.url, 'Address')
-          if (!isAllowedConnectorUrl(url)) throw new Error('Connector addresses must start with https://')
-          transportChanged ||= url !== custom.url
-          custom.url = url
+        // An address change invalidates whatever the old upstream was trusted with:
+        // an OAuth/token grant pinned to server-a must never be presented to server-b.
+        const urlRewritten = custom.url !== undefined && custom.url !== entry.custom.url
+        // The same holds for every header the old address was sent: when the caller
+        // gives no replacement headers with the new address, drop the saved ones
+        // instead of forwarding them (and their secret refs) to the new server.
+        if (urlRewritten && body.headers === undefined) custom.headers = {}
+        // No-op edits skip the write and the remount bookkeeping entirely.
+        if (JSON.stringify(custom) === JSON.stringify(entry.custom)) return
+        // envSecretOf(id, 'HEAD_<name>') secrets belong to the old headers. Delete
+        // only those no longer referenced by any field of the edited connector.
+        const keptRefs = new Set()
+        const scanRefs = (raw) => {
+          if (typeof raw !== 'string') return
+          for (const match of raw.matchAll(SECRET_REF)) keptRefs.add(match[1])
         }
-        if (body.headers !== undefined) {
-          const headers = cleanMap(body.headers, 'Headers')
-          transportChanged ||= JSON.stringify(headers) !== JSON.stringify(custom.headers ?? {})
-          custom.headers = headers
+        for (const raw of Object.values(custom.headers ?? {})) scanRefs(raw)
+        for (const raw of Object.values(custom.env ?? {})) scanRefs(raw)
+        for (const arg of custom.args ?? []) scanRefs(arg)
+        const headerSecretPrefix = envSecretOf(id, 'HEAD_')
+        const staleHeaderSecrets = new Set()
+        for (const [header, raw] of Object.entries(oldHeaders)) {
+          const canonical = envSecretOf(id, `HEAD_${header}`)
+          if (canonical.startsWith(headerSecretPrefix)) staleHeaderSecrets.add(canonical)
+          if (typeof raw === 'string') for (const match of raw.matchAll(SECRET_REF)) if (match[1].startsWith(headerSecretPrefix)) staleHeaderSecrets.add(match[1])
         }
-      } else {
-        if (body.url !== undefined || body.headers !== undefined) {
-          throw new Error('This connector was added with a command; it has no address or headers to edit')
+        for (const name of keptRefs) staleHeaderSecrets.delete(name)
+        const dropHeaderSecrets = async () => {
+          for (const name of staleHeaderSecrets) {
+            if (rt.secretValue(name) !== undefined) await rt.secretEndpoint('secret-delete', { name }).catch(() => {})
+          }
         }
-        if (body.command !== undefined) {
-          const command = cleanText(body.command, 'Command')
-          transportChanged ||= command !== custom.command
-          custom.command = command
-        }
-        if (body.args !== undefined) {
-          if (!Array.isArray(body.args)) throw new Error('Arguments must be a list')
-          const args = body.args.map(arg => { rejectSecretRefText(String(arg)); return String(arg) })
-          transportChanged ||= JSON.stringify(args) !== JSON.stringify(custom.args ?? [])
-          custom.args = args
-        }
-        if (body.env !== undefined) {
-          const env = cleanMap(body.env, 'Environment variables')
-          transportChanged ||= JSON.stringify(env) !== JSON.stringify(custom.env ?? {})
-          custom.env = env
-        }
-      }
-      // No-op edits skip the write and the remount bookkeeping entirely.
-      const unchanged = JSON.stringify(custom) === JSON.stringify(entry.custom)
-      if (unchanged) return connectorsView()
-      // An address change invalidates whatever the old upstream was trusted with:
-      // an OAuth/token grant pinned to server-a must never be presented to server-b.
-      const urlRewritten = custom.url !== undefined && custom.url !== entry.custom.url
-      // Serialize against concurrent credential commits/refreshes, then remount
-      // only this connector: a forced full sync would bounce every unrelated
-      // server, and the gateway fingerprint for a proxied address never sees
-      // `custom.url`, so a plain sync() would keep the stale mount alive.
-      if (transportChanged && urlRewritten) {
-        // An address rewrite invalidates whatever the old upstream was trusted
-        // with: the pinned OAuth grant, its refresh chain, and (per the same
-        // contract as connector-disconnect) any key credential stored for the
-        // old address. `dropSecrets` runs after `loadSecrets` so a cold host
-        // still deletes what is on disk, all inside `updateCredentials` so an
-        // in-flight refresh of the old address cannot resurrect the tokens.
-        await updateCredentials(entry.id, async () => {
+        // Serialize against concurrent credential commits/refreshes, then remount
+        // only this connector: a forced full sync would bounce every unrelated
+        // server, and the gateway fingerprint for a proxied address never sees
+        // `custom.url`, so a plain sync() would keep the stale mount alive.
+        if (urlRewritten) {
+          // An address rewrite invalidates whatever the old upstream was trusted
+          // with: the pinned OAuth grant, its refresh chain, and (per the same
+          // contract as connector-disconnect) any key credential stored for the
+          // old address. `dropSecrets` runs after `loadSecrets` so a cold host
+          // still deletes what is on disk, all inside this lock so an in-flight
+          // refresh of the old address cannot resurrect the tokens.
           await rt.loadSecrets()
-          await endPending(entry.id)
-          await dropSecrets(entry.id)
-          taintedCredentials.delete(entry.id)
-          gateways.gw?.forget(entry.id)
-          await saveState(entry.id, {
+          await endPending(id)
+          await dropSecrets(id)
+          await dropHeaderSecrets()
+          taintedCredentials.delete(id)
+          await saveState(id, {
             custom,
             account: undefined, oauth: undefined, client: undefined,
             connectedAt: undefined, tokenExpiresAt: undefined, credentialsTainted: undefined,
           })
-        })
-        await enqueue(async () => {
-          if (hasCredential(entry.id)) await restartMount(entry.id)
-          else await unmount(entry.id, { invalidate: true })
-        })
-      } else {
-        await mutateConnector(entry.id, async () => {
-          await saveState(entry.id, { custom })
-        })
-        if (transportChanged) {
-          gateways.gw?.forget(entry.id)
-          await enqueue(async () => {
-            if (hasCredential(entry.id)) await restartMount(entry.id)
-            else await unmount(entry.id, { invalidate: true })
-          })
+        } else {
+          if (body.headers !== undefined) {
+            await rt.loadSecrets()
+            await dropHeaderSecrets()
+          }
+          await saveState(id, { custom })
         }
+        if (transportChanged) gateways.gw?.forget(id)
+        savedCustom = custom
+      })
+      if (transportChanged && savedCustom !== undefined) {
+        // Serialize the remount with connection work and re-check inside the queued
+        // callback: the connector may have been removed (or edited again) meanwhile.
+        await enqueue(async () => {
+          if (stopped) return
+          const live = state.connectors?.[id]?.custom
+          if (live === undefined) return
+          // Only the transport-relevant fields decide whether this edit still
+          // owns the remount: a later rename keeps it valid, a later transport
+          // edit schedules its own remount instead.
+          const transportOf = (custom) => JSON.stringify({
+            url: custom.url, command: custom.command, args: custom.args, env: custom.env, headers: custom.headers,
+          })
+          if (transportOf(live) !== transportOf(savedCustom)) return
+          if (hasCredential(id)) await restartMount(id)
+          else await unmount(id, { invalidate: true })
+        })
       }
       return connectorsView()
     },

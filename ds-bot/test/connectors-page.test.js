@@ -1338,3 +1338,64 @@ test('Recommended grid features Feishu in place of Slack', () => {
   assert.ok(text.includes('Feishu'), 'Feishu appears in Recommended')
   assert.ok(!text.includes('Slack'), 'Slack is no longer in Recommended')
 })
+
+test('the edit form waits for connector detail, shows saved header/env counts and warns on an address change', async () => {
+  const updates = []
+  const pending = Promise.withResolvers()
+  const actions = {
+    connectorDetail: () => pending.promise,
+    connectorUpdate: (id, patch) => { updates.push({ id, patch }); return Promise.resolve({ connectors: [] }) },
+    connectorDisconnect: () => Promise.resolve(),
+    connectorRetry: () => Promise.resolve(),
+    connectorConnect: () => Promise.resolve(),
+  }
+  const connector = {
+    id: 'mine', name: 'Mine', category: 'custom', about: 'https://a.test/mcp',
+    auth: { kind: 'custom' }, custom: true, state: 'off', offFor: [], tools: 0,
+  }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector, actions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  // Detail is still loading: a neutral placeholder appears instead of an empty stdio form.
+  assert.ok(flatten(concrete).join(' ').includes('Loading…'))
+  assert.equal(collect(n => n.type === 'input').length, 0, 'no name/command/argument inputs before the detail arrives')
+
+  pending.resolve({ id: 'mine', custom: { name: 'Mine', url: 'https://a.test/mcp', headers: { 'X-Api-Key': 'one', 'X-Team': 'two' } } })
+  await flush()
+  const loadedText = flatten(concrete).join(' ')
+  assert.ok(loadedText.includes('Saved headers: 2'), 'saved header count is shown')
+  assert.ok(!loadedText.includes('X-Api-Key') && !loadedText.includes('X-Team'), 'header names and values are not shown')
+  assert.equal(collect(n => n.type === 'input' && n.props?.value === 'one').length, 0, 'header values never reach the form')
+
+  fill('Server address', 'https://b.test/mcp')
+  assert.ok(flatten(concrete).join(' ').includes('Changing the address clears the saved headers and sign-in for the old server. You will need to authorize again.'), 'address change warning appears')
+  click('Save changes')
+  await flush()
+  // The edit form still sends only name+url: the host clears the old headers.
+  assert.deepEqual(structuredClone(updates), [{ id: 'mine', patch: { name: 'Mine', url: 'https://b.test/mcp' } }])
+
+  // Command connectors show the saved environment variable count instead of values.
+  const command = { ...connector, id: 'cmdmine', name: 'CmdMine', about: 'npx -y cmd' }
+  const commandActions = {
+    ...actions,
+    connectorDetail: () => Promise.resolve({ id: 'cmdmine', custom: { name: 'CmdMine', command: 'npx -y cmd', args: [], env: { FIRST: '1', SECOND: '2' } } }),
+  }
+  slots.length = 0
+  effects.length = 0
+  active = () => expand(ConnectorRow({ connector: command, actions: commandActions }))
+  rerender()
+  collectEffects = true
+  click('Edit')
+  collectEffects = false
+  runEffects()
+  await flush()
+  const commandText = flatten(concrete).join(' ')
+  assert.ok(commandText.includes('Saved environment variables: 2'), 'saved environment variable count is shown')
+  assert.ok(!commandText.includes('FIRST') && !commandText.includes('SECOND'), 'environment variable names and values are not shown')
+  assert.ok(!commandText.includes('Changing the address clears'), 'no address-change warning for a command connector')
+})
