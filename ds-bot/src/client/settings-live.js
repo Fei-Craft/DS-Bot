@@ -123,7 +123,7 @@ export function LiveSettings({ hits, env }) {
     return () => { observer.disconnect(); clearTimeout(timer) }
   }, [ids.join(' ')])
   const alone = !live.moved && found !== ''
-  return h('div', { className: 'bt-live', 'data-live': scope, 'data-wait': !live.moved && found === '' && !late ? '' : undefined, 'aria-busy': found === '' && !late ? true : undefined },
+  return h('div', { className: 'bt-live', 'data-live': scope, 'data-moved': live.moved ? '' : undefined, 'data-wait': !live.moved && found === '' && !late ? '' : undefined, 'aria-busy': found === '' && !late ? true : undefined },
     alone ? h('style', null, aloneStyle(scope, found)) : null,
     h(Trail, { live, title: first.title }),
     live.error,
@@ -135,7 +135,7 @@ export function LiveSettings({ hits, env }) {
 export function LiveThing({ hit, env }) {
   const start = useMemo(() => ({ page: hit.page, id: hit.target ?? null }), [hit.page, hit.target])
   const live = useLive({ env, start })
-  return h('div', { className: 'bt-live' }, h(Trail, { live, title: hit.title }), live.error,
+  return h('div', { className: 'bt-live', 'data-moved': live.moved ? '' : undefined }, h(Trail, { live, title: hit.title }), live.error,
     h('div', { className: 'bt-live-page' }, h(PageBoundary, null, h(LivePage, { live, only: hit.only }))))
 }
 
@@ -165,13 +165,19 @@ export const SETTINGS_LIVE_CSS = `
 .bt-live-page{display:flex;flex-direction:column;gap:24px;min-width:0;container-type:inline-size}
 .bt-live>.bt-live-page{padding:4px 16px}
 .bt-live>.bt-live-page:has(h3){padding-block:12px 4px}
+.bt-live[data-moved]>.bt-live-page{padding:6px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))>.bt-live-page{padding:10px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back,.bt-live-body:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back{display:none}
 .bt-live-page :is(.bt-app-grid,.bt-plg-grid):has(>:only-child){grid-template-columns:minmax(0,1fr)}
 .bt-live[data-wait]>.bt-live-page{position:absolute;visibility:hidden;pointer-events:none}
 .bt-live-wait{padding:14px 16px;font-size:13px;line-height:18px}
-.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:6px 0 6px 8px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer}
+.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:10px 0 2px 6px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-live-body>.bt-live-back{margin:0 0 8px -10px}
 .bt-live-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-live-back>svg{width:14px;height:14px}
 .bt-live-body{padding:8px 16px 20px;animation:bt-veil-in .2s ease-out}
 .bt-live .bt-error{margin:8px 16px}
 .bt-live-body .bt-error{margin:0 0 12px}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub)){margin-block:6px 10px;border-radius:12px;border-top:0;background:color-mix(in srgb,var(--bt-card) 72%,var(--bt-main));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))+.bt-intent-item{border-top:0}
 `
