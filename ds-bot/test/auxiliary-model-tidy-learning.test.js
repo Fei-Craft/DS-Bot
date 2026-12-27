@@ -161,7 +161,7 @@ async function finishTurn(ctx, sessionId) {
 }
 
 function makeProjectDir(t, agentsContent = '# Project\n- Existing rule\n') {
-  const folder = mkdtempSync(join(tmpdir(), 'ds-bot-aux-proj-'))
+  const folder = (realpathSync.native ?? realpathSync)(mkdtempSync(join(tmpdir(), 'ds-bot-aux-proj-')))
   mkdirSync(join(folder, '.git'))
   if (agentsContent !== null) writeFileSync(join(folder, 'AGENTS.md'), agentsContent)
   t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
@@ -1292,7 +1292,7 @@ test('resolveWindow preserves learned defaultInputCeiling when defaultMaxTokens 
 })
 
 test('learning Phase 3 reviewSkill refuses cross-provider auxiliary when queuedAgentsLines contains private:true pre-toggle records', async (t) => {
-  const folder = realpathSync(makeProjectDir(t, '# Project Rules\n- Always run tests.\n'))
+  const folder = makeProjectDir(t, '# Project Rules\n- Always run tests.\n')
   const seed = makeTeam()
   seed.bots.b2.workDir = folder
   seed.bots.b3.workDir = folder
@@ -1449,7 +1449,7 @@ test('declined proposals preserve private:true origin across Private-to-public t
 
   // Case B: Non-private Bot derives a skill proposal while carrying `private: true` queuedAgentsLines ->
   // user declines -> decline MUST keep `private: true` so later public Bot reviews refuse cross-provider auxiliaryModel!
-  const folder = realpathSync(makeProjectDir(t, '# Project Rules\n- Always run tests.\n'))
+  const folder = makeProjectDir(t, '# Project Rules\n- Always run tests.\n')
   const seed = makeTeam()
   seed.bots.b2.workDir = folder
   seed.bots.b3.workDir = folder
@@ -1663,7 +1663,7 @@ test('learning declined history does not permanently taint public proposals or b
   assert.equal(await envLifecycle.rt.learningRun(), 1)
   const b2Prop = Object.values(envLifecycle.learningState().proposals)[0]
   assert.equal((await envLifecycle.call('learning-answer', { id: b2Prop.id, approve: false })).ok, true)
-  const b2PrivateDir = realpathSync(makeProjectDir(t))
+  const b2PrivateDir = makeProjectDir(t)
   assert.equal((await envLifecycle.call('update-bot', { id: 'b2', private: true, workDir: b2PrivateDir })).ok, true)
 
   await finishTurn(envLifecycle.ctx, 'm1')
@@ -1677,7 +1677,7 @@ test('learning declined history does not permanently taint public proposals or b
 })
 
 test('learning reviewSkill and reviewAgents omit Bot instructions on cross-provider auxiliaryModel and restore them on fallback', async (t) => {
-  const folder = realpathSync(makeProjectDir(t, '# Project\n- Run tests.\n'))
+  const folder = makeProjectDir(t, '# Project\n- Run tests.\n')
   const seed = makeTeam()
   seed.bots.b2.workDir = folder
   seed.bots.b2.instructions = 'SECRET_PROVIDER_SCOPED_INSTRUCTION_MARKER'
@@ -1805,7 +1805,7 @@ test('group tidy aborts fallback without leaking expanded entries if group is de
 })
 
 test('Phase 3 reviewSkill excludes private:true pending AGENTS.md proposals from other Public Bots', async (t) => {
-  const folder = realpathSync(makeProjectDir(t, '# Shared Project\n- Keep builds green.\n'))
+  const folder = makeProjectDir(t, '# Shared Project\n- Keep builds green.\n')
   const seed = makeTeam()
   seed.bots.b2.workDir = folder
   seed.bots.b3.workDir = folder
@@ -2060,7 +2060,7 @@ test('unconfigured Private Bot allows same-provider auxiliary matching runtime d
 })
 
 test('learning fails closed on prompt-level cross-provider routing for legacy unproven botId records without tainting public proposals', async (t) => {
-  const folder = realpathSync(makeProjectDir(t, '# Shared Project\n- Keep builds green.\n'))
+  const folder = makeProjectDir(t, '# Shared Project\n- Keep builds green.\n')
   const seed = makeTeam()
   seed.bots.b2.workDir = folder
   const env = start({
