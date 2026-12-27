@@ -46606,16 +46606,20 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id;
   let pastes = 0;
   let lastToastToken = 0;
-  const showToast = (text, options) => ui.set((state) => ({
-    ...state,
-    toast: {
-      text,
-      ...options?.tone ? { tone: options.tone } : {},
-      ...options?.persistent === true ? { persistent: true } : {},
-      ...typeof options?.action?.run === "function" || options?.action === false ? { action: options.action } : {},
-      token: lastToastToken = Math.max(Date.now(), lastToastToken + 1)
-    }
-  }));
+  const showToast = (text, options) => {
+    const token = lastToastToken = Math.max(Date.now(), lastToastToken + 1);
+    ui.set((state) => ({
+      ...state,
+      toast: {
+        text,
+        ...options?.tone ? { tone: options.tone } : {},
+        ...options?.persistent === true ? { persistent: true } : {},
+        ...typeof options?.action?.run === "function" || options?.action === false ? { action: options.action } : {},
+        token
+      }
+    }));
+    return token;
+  };
   const pasteState = (state, sessionId, blocks2) => ({ ...state, paste: { ...state.paste, [sessionId]: blocks2 } });
   const yieldTo = (state, view) => state.panelYield === true || panelFolded?.(view) === true;
   const openSideChat = (sessionId, chatId) => {
@@ -47314,7 +47318,7 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     // A failed action away from any form (a menu, the palette) shows as a toast.
     reportError: (error, where = "action", options) => {
       noteClientError(where, error);
-      showToast(error?.message ?? String(error), options);
+      return showToast(error?.message ?? String(error), options);
     },
     // A message with no failure behind it (a review that expired, a window without the
     // column, dictation notices, or `/new-part` feedback): a toast, not in the error log.
@@ -91346,6 +91350,7 @@ function TeamSidebar(props) {
 }
 var loadedUpdateButton = null;
 var lastUpdateChunkUrl = null;
+var loadErrorToastToken = null;
 function findUpdateChunkUrl(err) {
   const msg = String(err?.message ?? err ?? "");
   const match = msg.match(/(?:https?|dsh-app|file):\/\/[^\s'")]*update-button[^\s'")]*\.js(?:[?#][^\s'")]*)?/i);
@@ -91382,41 +91387,41 @@ function UpdateButton2({ useUpdate, actions }) {
   const [Comp, setComp] = (0, import_react82.useState)(() => loadedUpdateButton);
   const [loadAttempt, setLoadAttempt] = (0, import_react82.useState)(0);
   const [loadFailed, setLoadFailed] = (0, import_react82.useState)(false);
-  const hadLoadErrorRef = (0, import_react82.useRef)(false);
-  const retryLoad = (0, import_react82.useCallback)(() => {
-    if (hadLoadErrorRef.current) {
-      hadLoadErrorRef.current = false;
-      actions?.dismissToast?.();
+  const dismissLoadErrorToast = (0, import_react82.useCallback)(() => {
+    if (loadErrorToastToken !== null) {
+      const token = loadErrorToastToken;
+      loadErrorToastToken = null;
+      actions?.dismissToast?.(token);
     }
+  }, [actions]);
+  const retryLoad = (0, import_react82.useCallback)(() => {
+    dismissLoadErrorToast();
     setLoadFailed(false);
     setLoadAttempt((n) => n + 1);
-  }, [actions]);
+  }, [dismissLoadErrorToast]);
   (0, import_react82.useEffect)(() => {
     if (!visible || Comp) return void 0;
     let live2 = true;
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded;
+      dismissLoadErrorToast();
       if (live2) {
-        if (hadLoadErrorRef.current) {
-          hadLoadErrorRef.current = false;
-          actions?.dismissToast?.();
-        }
         setLoadFailed(false);
         setComp(() => Loaded);
       }
     }).catch((err) => {
       lastUpdateChunkUrl = findUpdateChunkUrl(err) || lastUpdateChunkUrl;
       if (!live2) return;
-      hadLoadErrorRef.current = true;
       setLoadFailed(true);
-      actions?.reportError?.(err, "update-button", {
+      const token = actions?.reportError?.(err, "update-button", {
         action: { label: t("Try again"), run: retryLoad }
       });
+      loadErrorToastToken = token ?? null;
     });
     return () => {
       live2 = false;
     };
-  }, [visible, Comp, loadAttempt, actions, retryLoad]);
+  }, [visible, Comp, loadAttempt, actions, retryLoad, dismissLoadErrorToast]);
   if (!visible) return null;
   if (Comp) return (0, import_react82.createElement)(Comp, { useUpdate, actions });
   if (loadFailed) {

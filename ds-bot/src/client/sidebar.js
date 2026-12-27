@@ -1708,6 +1708,7 @@ export function TeamSidebar(props) {
 // the release notes link, and each row's own button.
 let loadedUpdateButton = null
 let lastUpdateChunkUrl = null
+let loadErrorToastToken = null
 
 function findUpdateChunkUrl(err) {
   const msg = String(err?.message ?? err ?? '')
@@ -1743,39 +1744,39 @@ function UpdateButton({ useUpdate, actions }) {
   const [Comp, setComp] = useState(() => loadedUpdateButton)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [loadFailed, setLoadFailed] = useState(false)
-  const hadLoadErrorRef = useRef(false)
-  const retryLoad = useCallback(() => {
-    if (hadLoadErrorRef.current) {
-      hadLoadErrorRef.current = false
-      actions?.dismissToast?.()
+  const dismissLoadErrorToast = useCallback(() => {
+    if (loadErrorToastToken !== null) {
+      const token = loadErrorToastToken
+      loadErrorToastToken = null
+      actions?.dismissToast?.(token)
     }
+  }, [actions])
+  const retryLoad = useCallback(() => {
+    dismissLoadErrorToast()
     setLoadFailed(false)
     setLoadAttempt(n => n + 1)
-  }, [actions])
+  }, [dismissLoadErrorToast])
   useEffect(() => {
     if (!visible || Comp) return undefined
     let live = true
     void loadUpdateButtonChunk(loadAttempt).then(({ UpdateButton: Loaded }) => {
       loadedUpdateButton = Loaded
+      dismissLoadErrorToast()
       if (live) {
-        if (hadLoadErrorRef.current) {
-          hadLoadErrorRef.current = false
-          actions?.dismissToast?.()
-        }
         setLoadFailed(false)
         setComp(() => Loaded)
       }
     }).catch((err) => {
       lastUpdateChunkUrl = findUpdateChunkUrl(err) || lastUpdateChunkUrl
       if (!live) return
-      hadLoadErrorRef.current = true
       setLoadFailed(true)
-      actions?.reportError?.(err, 'update-button', {
+      const token = actions?.reportError?.(err, 'update-button', {
         action: { label: t('Try again'), run: retryLoad },
       })
+      loadErrorToastToken = token ?? null
     })
     return () => { live = false }
-  }, [visible, Comp, loadAttempt, actions, retryLoad])
+  }, [visible, Comp, loadAttempt, actions, retryLoad, dismissLoadErrorToast])
   if (!visible) return null
   if (Comp) return h(Comp, { useUpdate, actions })
   if (loadFailed) {

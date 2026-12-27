@@ -62,7 +62,10 @@ export function normalizeActionError(failure: unknown, fallback = 'Something wen
     return trimmed !== '' ? trimmed : fallback
   }
   const msg = (failure as { message?: unknown } | null | undefined)?.message
-  if (typeof msg === 'string' && msg.trim() !== '') return msg.trim()
+  if (typeof msg === 'string') {
+    const trimmed = msg.trim()
+    return trimmed !== '' ? trimmed : fallback
+  }
   if (failure !== null && failure !== undefined) {
     const text = String(failure).trim()
     if (text !== '' && text !== '[object Object]') return text

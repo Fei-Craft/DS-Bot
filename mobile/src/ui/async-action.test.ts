@@ -21,6 +21,9 @@ test('normalizeActionError extracts messages, falls back, and ignores unlock/can
   assert.equal(isUnlockCanceledError({ code: 'unlock/canceled' }), true)
   assert.equal(normalizeActionError({ code: 'unlock/canceled', message: 'Canceled' }), null)
   assert.equal(normalizeActionError(new Error('Host unreachable')), 'Host unreachable')
+  assert.equal(normalizeActionError(new Error(), 'Localized fallback'), 'Localized fallback')
+  assert.equal(normalizeActionError(new Error('   '), 'Localized fallback'), 'Localized fallback')
+  assert.equal(normalizeActionError({ message: '   ' }, 'Localized fallback'), 'Localized fallback')
   assert.equal(normalizeActionError('  Timeout  '), 'Timeout')
   assert.equal(normalizeActionError({}, 'Could not save'), 'Could not save')
   assert.equal(normalizeActionError(null, 'Fallback'), 'Fallback')
@@ -213,7 +216,8 @@ function loadMobileUiHarness(callImpl: (name: string, body?: Record<string, unkn
   })
   const settingsPagesMod = loadMod('../screens/settings-pages.tsx', {
     'expo-clipboard': { setStringAsync: async () => {} },
-    '../team/app-update.ts': { currentAppVersion: () => '1.0.0', useAppUpdate: () => ({ hasUpdate: false }) },
+    '../team/app-update-store.ts': { useAppUpdate: () => ({ hasUpdate: false }) },
+    '../team/app-version.ts': { currentAppVersion: () => '1.0.0' },
     '../ui/action-feedback.tsx': feedbackMod,
     '../ui/async-action.ts': asyncActionMod,
   })
@@ -1416,6 +1420,7 @@ test('Updates disables install row while phase is installing and polls until ins
 
   let checkCount = 0
   let installed = false
+  let resolvePoll: ((value: unknown) => void) | null = null
   const { ActionFeedbackProvider, ActionFeedbackToast, Updates } = loadMobileUiHarness(async (name) => {
     if (name === 'diagnostics') return { total: 0, entries: [] }
     if (name === 'update-install') {
@@ -1423,7 +1428,11 @@ test('Updates disables install row while phase is installing and polls until ins
     }
     if (name === 'update-check') {
       checkCount += 1
-      if (installed) return { update: { current: '1.0.0', latest: '1.1.0', installed: '1.1.0', available: false, phase: 'installed' }, dsh: null }
+      if (installed) {
+        return new Promise((resolve) => {
+          resolvePoll = resolve
+        })
+      }
       if (checkCount === 1) return { update: { current: '1.0.0', latest: '1.1.0', available: true, phase: 'idle' }, dsh: null }
       // Second check (immediately after install) still installing; third check (from poll) completes.
       installed = true
@@ -1467,9 +1476,19 @@ test('Updates disables install row while phase is installing and polls until ins
     assert.equal(installBtnsWhileInstalling.length, 0, 'install row must not be interactive while phase is installing')
     assert.ok(pollCb !== null, 'polling interval should be armed while installing')
 
-    // Trigger poll tick -> transitions to installed and stops polling.
+    // Trigger poll tick -> while background poll is in flight, manual Check for updates row must stay idle (no busy flash).
     await React.act(async () => {
       pollCb?.()
+      await new Promise(resolve => setImmediate(resolve))
+    })
+    assert.ok(resolvePoll !== null, 'background poll should have started update-check')
+    assert.equal(container.textContent.includes('Checking for updates…'), false, 'background poll must not flash manual Check for updates row as busy')
+    const checkBtnDuringPoll = [...container.querySelectorAll('button')].find(b => b.textContent.includes('Check for updates'))
+    assert.ok(checkBtnDuringPoll, 'Check for updates row should remain interactive during background poll')
+
+    // Complete poll -> transitions to installed and stops polling.
+    await React.act(async () => {
+      resolvePoll?.({ update: { current: '1.0.0', latest: '1.1.0', installed: '1.1.0', available: false, phase: 'installed' }, dsh: null })
       await new Promise(resolve => setImmediate(resolve))
     })
     assert.ok(container.textContent.includes('Restart DSH to start using DS Bot 1.1.0.'))

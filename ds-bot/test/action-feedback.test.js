@@ -483,3 +483,34 @@ test('GroupFailureEvent copy prevents Copied + error coexistence, cancels stale 
   assert.equal(timer2.cleared, true, 'unmounting GroupFailureEvent must clear the Copied timer')
 })
 
+test('teamActions.reportError and notice return monotonic tokens and token-scoped dismissToast preserves newer unrelated toasts', () => {
+  const { ui, actions } = makeTeamToastHarness()
+
+  const firstToken = actions.reportError(new Error('Chunk failed'), 'update-button', {
+    action: { label: 'Try again', run: () => {} },
+  })
+  assert.equal(typeof firstToken, 'number')
+  assert.equal(ui.getSnapshot().toast?.token, firstToken)
+
+  const secondToken = actions.reportError(new Error('Copy failed'), 'image-copy')
+  assert.equal(typeof secondToken, 'number')
+  assert.ok(secondToken > firstToken, 'subsequent toast token must be strictly greater')
+  assert.equal(ui.getSnapshot().toast?.token, secondToken)
+
+  // Dismissing the earlier token must NOT clear the newer unrelated toast.
+  actions.dismissToast(firstToken)
+  assert.equal(ui.getSnapshot().toast?.token, secondToken, 'dismissToast(oldToken) must not clear a newer unrelated toast')
+  assert.equal(ui.getSnapshot().toast?.text, 'Copy failed')
+
+  // Dismissing the matching token clears it.
+  actions.dismissToast(secondToken)
+  assert.equal(ui.getSnapshot().toast, null)
+
+  const noticeToken = actions.notice('Saved', { tone: 'info' })
+  assert.equal(typeof noticeToken, 'number')
+  assert.ok(noticeToken > secondToken)
+  assert.equal(ui.getSnapshot().toast?.token, noticeToken)
+  actions.dismissToast(noticeToken)
+  assert.equal(ui.getSnapshot().toast, null)
+})
+

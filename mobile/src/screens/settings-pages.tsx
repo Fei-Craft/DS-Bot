@@ -705,6 +705,7 @@ export function Updates({ navigation }: any) {
   const [log, setLog] = useState<string[] | null>(null)
   const [copied, setCopied] = useState(false)
   const checkAction = useAsyncAction()
+  const pollAction = useAsyncAction({ showFeedback: false })
   const diagAction = useAsyncAction()
   const logAction = useAsyncAction()
   const clearAction = useAsyncAction()
@@ -728,17 +729,17 @@ export function Updates({ navigation }: any) {
     setUpdate((r as { update?: typeof update }).update ?? (r as typeof update))
     setDsh((r as { dsh?: typeof dsh }).dsh ?? null)
   }
-  const refreshUpdate = (options?: { showFeedback?: boolean }) => {
+  const refreshUpdate = (action = checkAction) => {
     const gen = ++checkGenRef.current
-    void checkAction.run('update-check', undefined, (v) => {
+    void action.run('update-check', undefined, (v) => {
       if (gen > appliedCheckGenRef.current) {
         appliedCheckGenRef.current = gen
         applyCheckResult(v)
       }
-    }, options)
+    })
   }
   const check = () => {
-    refreshUpdate()
+    refreshUpdate(checkAction)
   }
   useEffect(() => {
     check()
@@ -748,7 +749,7 @@ export function Updates({ navigation }: any) {
   useEffect(() => {
     if (!installing) return undefined
     const timer = setInterval(() => {
-      refreshUpdate({ showFeedback: false })
+      refreshUpdate(pollAction)
     }, 2000)
     return () => clearInterval(timer)
   }, [installing])
