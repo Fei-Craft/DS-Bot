@@ -11,6 +11,7 @@ export { createTeamStore, persistPrefs } from './store.js'
 export { createTeamPull, diffLiveRosterFields, mergeLiveRosterDelta, LIVE_ROSTER_FIELDS } from './pull.js'
 export { createSessionStore, EMPTY_PENDING } from './sessions.js'
 export { createFeedController } from './feed.js'
+export const loadWorkerViews = () => import('../worker-result.js')
 export {
   pendingFailedByChat,
   hasPendingFailedAttachments,
