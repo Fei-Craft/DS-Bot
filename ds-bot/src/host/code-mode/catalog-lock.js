@@ -38,6 +38,7 @@ export const CONTROL_PLANE_TOOLS = new Set([
   'schedule_create',
   'group_schedule_create',
   'watch',
+  'come_back',
   'todo_write',
   'create_goal',
   'update_goal',
@@ -215,6 +216,14 @@ export class SessionCatalogLock {
 
   lastInvalidation(sessionId) {
     return this._invalidations.get(String(sessionId ?? '')) ?? null
+  }
+
+  forgetSession(sessionId) {
+    const key = String(sessionId ?? '')
+    const removedLock = this._locks.delete(key)
+    const removedUnlocked = this._unlocked.delete(key)
+    const removedInvalidation = this._invalidations.delete(key)
+    return removedLock || removedUnlocked || removedInvalidation
   }
 
   clear() {

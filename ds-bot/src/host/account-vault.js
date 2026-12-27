@@ -6,6 +6,7 @@
 import { randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { generateTotp, generateTotpForBlindFill, normalizeTotpConfig } from './totp.js'
+import { createTrackedMap } from './live-versions.js'
 import { output } from './tools.js'
 
 export const ACCOUNT_AUTH_METHODS = Object.freeze(['password', 'oauth', 'magic_link'])
@@ -433,7 +434,7 @@ export function install(rt) {
   const storage = () => rt.vaultStorage
 
   /** @type {Map<string, { id: string, botId: string, sessionId: string, roomId?: string, callId?: string, activityTurn?: number, site: string, sites: string[], origins: string[], identifier?: string, label?: string, parentAccountId?: string | null, authMethod: string, at: number, answering?: boolean, resolve: (res: { choice: string }) => void }>} */
-  const pendingSignupAsks = new Map()
+  const pendingSignupAsks = createTrackedMap(() => rt.bumpLive?.('vaultSignupAsks'))
   /** @type {Map<string, { id: string, botId: string, accountId: string, code: string, createdAt: number, finalizing?: boolean }>} */
   const pendingRecoveryReservations = new Map()
   /** @type {Map<string, number>} */
