@@ -184,6 +184,8 @@ function createLabelWriter({ github, core }) {
   }
 
   async function applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd) {
+    const removed = [];
+    const added = [];
     for (const name of toRemove) {
       if (!current.has(name)) continue;
       try {
@@ -194,11 +196,12 @@ function createLabelWriter({ github, core }) {
           name,
         });
         current.delete(name);
+        removed.push(name);
       } catch (err) {
         if (err?.status === 404) continue;
         if (err?.status === 403) {
           core.warning(`PR #${issueNumber}: insufficient permissions to remove label ${name}; skipping.`);
-          return;
+          return { removed, added };
         }
         throw err;
       }
@@ -212,14 +215,19 @@ function createLabelWriter({ github, core }) {
           issue_number: issueNumber,
           labels: addList,
         });
+        for (const name of addList) {
+          current.add(name);
+          added.push(name);
+        }
       } catch (err) {
         if (err?.status === 403) {
           core.warning(`PR #${issueNumber}: insufficient permissions to add labels ${addList.join(', ')}; skipping.`);
-          return;
+          return { removed, added };
         }
         throw err;
       }
     }
+    return { removed, added };
   }
 
   async function syncReviewLabels(owner, repo, issueNumber, parsed) {
@@ -231,8 +239,9 @@ function createLabelWriter({ github, core }) {
     } else if (parsed.reviewedBy) {
       toAdd.push(parsed.reviewedBy);
     }
-    await applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd);
+    const result = await applyLabelDiff(owner, repo, issueNumber, current, toRemove, toAdd);
     core.info(`PR #${issueNumber}: synced ${toAdd.join(' + ')}.`);
+    return result;
   }
 
   return { getCurrentLabels, applyLabelDiff, syncReviewLabels };

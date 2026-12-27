@@ -426,6 +426,102 @@ describe('Fork PR review relaying', () => {
     })
   }
 
+  it('post-write TOCTOU check reconciles when the same review ID is edited from approved to changes-requested', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origAdd = fixture.github.rest.issues.addLabels
+    let edited = false
+    fixture.github.rest.issues.addLabels = async (params) => {
+      await origAdd(params)
+      if (!edited) {
+        edited = true
+        fixture.review.body = `Review: changes-requested\nReviewer: Codex @ ${fixture.pr.head.sha.slice(0, 8)}`
+      }
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/changes-requested', 'reviewed-by/codex'])
+  })
+
+  it('does not adopt another reviewer’s re-review marker once that reviewer superseded it with a native approval', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    fixture.labels.delete('review/changes-requested')
+    fixture.labels.add('review/approved')
+    fixture.reviews.push(
+      {
+        ...fixture.review,
+        id: 42,
+        user: { id: 22, type: 'User' },
+        state: 'COMMENTED',
+        commit_id: 'b'.repeat(40),
+        submitted_at: '2026-12-14T05:32:36Z',
+        body: 'Review: re-review',
+      },
+      {
+        ...fixture.review,
+        id: 43,
+        user: { id: 22, type: 'User' },
+        state: 'APPROVED',
+        commit_id: fixture.pr.head.sha,
+        submitted_at: '2026-12-14T05:32:37Z',
+        body: 'Looks good now',
+      },
+    )
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual(fixture.writes, [])
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved'])
+  })
+
+  it('post-write rollback preserves a manual verdict label applied right before syncReviewLabels reads current labels', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let manualApplied = false
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      if (!manualApplied) {
+        manualApplied = true
+        fixture.labels.delete('review/changes-requested')
+        fixture.labels.add('review/approved')
+        fixture.timeline.push({
+          event: 'labeled',
+          created_at: '2026-12-14T05:32:36Z',
+          actor: { type: 'User' },
+          label: { name: 'review/approved' },
+        })
+      }
+      return origListLabels(params)
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved'])
+  })
+
+  it('post-write rollback restores a different manual verdict removed by a racing relay write', async () => {
+    const fixture = forkReviewFixture('approved')
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origListLabels = fixture.github.rest.issues.listLabelsOnIssue
+    let manualApplied = false
+    fixture.github.rest.issues.listLabelsOnIssue = async (params) => {
+      if (!manualApplied) {
+        manualApplied = true
+        fixture.labels.delete('review/changes-requested')
+        fixture.labels.add('review/needs-decision')
+        fixture.timeline.push({
+          event: 'labeled',
+          created_at: '2026-12-14T05:32:36Z',
+          actor: { type: 'User' },
+          label: { name: 'review/needs-decision' },
+        })
+      }
+      return origListLabels(params)
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/needs-decision'])
+  })
+
   it('does not skip labeling after a same-author inline COMMENTED reply without a Review header', async () => {
     const fixture = forkReviewFixture()
     const receipt = await resolveForkReview(fixture)
