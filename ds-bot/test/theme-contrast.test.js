@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { BOT_BASE_TOKENS } from '../src/client/styles.js'
 import { contrast } from '../src/shared/appearance.js'
 import { BUILT_IN_THEMES, derivePaletteTokens } from '../src/shared/theme-palette.js'
 
@@ -8,6 +9,19 @@ import { BUILT_IN_THEMES, derivePaletteTokens } from '../src/shared/theme-palett
 
 const TEXT_MIN = 4.5
 const UI_MIN = 3.0
+
+const parseDangerSoftAlpha = (selector) => {
+  const line = BOT_BASE_TOKENS.split('\n').find(l => l.startsWith(`${selector}{`))
+  assert.ok(line, `Missing ${selector} block in BOT_BASE_TOKENS`)
+  const match = line.match(/--bt-danger-soft:color-mix\(in srgb,\s*var\(--bt-danger\)\s*(\d+(?:\.\d+)?)%,\s*transparent\)/)
+  assert.ok(match, `Missing --bt-danger-soft color-mix percentage in ${selector}`)
+  return Number(match[1]) / 100
+}
+
+const DANGER_SOFT_ALPHA = {
+  light: parseDangerSoftAlpha('body'),
+  dark: parseDangerSoftAlpha('body[data-ds-dark-theme]'),
+}
 
 const parseColor = (color) => {
   const value = color.trim()
@@ -54,8 +68,9 @@ test('every built-in theme mode passes WCAG 2.2 AA contrast for semantic status 
           assert.ok(ratio >= UI_MIN, `${label} ${statusKey} on ${name}: ${ratio.toFixed(2)}:1 < ${UI_MIN}:1`)
         }
 
-        // SC 1.4.3: danger text on tinted danger surfaces (10% color-mix banners and light 14% --bt-danger-soft).
-        const tints = dark ? [['10% mix', 0.1]] : [['10% mix', 0.1], ['14% --bt-danger-soft', 0.14]]
+        // SC 1.4.3: danger text on tinted danger surfaces (10% color-mix banners and mode's --bt-danger-soft).
+        const softAlpha = DANGER_SOFT_ALPHA[modeName]
+        const tints = [['10% mix', 0.1], [`${Math.round(softAlpha * 100)}% --bt-danger-soft`, softAlpha]]
         for (const [tintLabel, alpha] of tints) {
           const tinted = mixOver(tokens.danger, surface, alpha)
           const ratio = pairContrast(tokens.danger, tinted)
@@ -63,7 +78,7 @@ test('every built-in theme mode passes WCAG 2.2 AA contrast for semantic status 
         }
       }
 
-      // SC 1.4.3: danger button foreground on danger fill >= 4.5:1 (prevents dark #fff on #ff6b72 = 2.76:1).
+      // SC 1.4.3: danger button foreground on danger fill >= 4.5:1 (prevents dark #fff on bright red < 3:1).
       const dangerInkRatio = pairContrast(tokens.dangerInk, tokens.danger)
       assert.ok(dangerInkRatio >= TEXT_MIN, `${label} dangerInk (${tokens.dangerInk}) on danger (${tokens.danger}): ${dangerInkRatio.toFixed(2)}:1 < ${TEXT_MIN}:1`)
 

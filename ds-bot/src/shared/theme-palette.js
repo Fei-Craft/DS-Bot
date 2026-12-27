@@ -40,7 +40,7 @@ export const BUILT_IN_THEMES = {
 // DeepSeek blue); fall back to near-black only on genuinely bright accents (such as
 // Mono dark #f4f4f4). One rule for desktop and phone alike.
 export const DARK_INK = '#141414'
-export const DANGER_DARK = '#ff6b72'
+export const DANGER_DARK = '#ff787e'
 export const accentInk = accent => (contrast('#ffffff', accent) >= 4.2
   ? '#ffffff'
   : (luminance(accent) + 0.05) ** 2 > 1.05 * (luminance(DARK_INK) + 0.05) ? DARK_INK : '#ffffff')
