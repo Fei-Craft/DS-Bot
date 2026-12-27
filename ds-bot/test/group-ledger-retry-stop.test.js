@@ -167,7 +167,10 @@ async function createColdRoomHarness(t, { roomSessionEvents = [], emitAgentCreat
 const ledgerRetryWarnings = lines => lines.filter(line =>
   /room ledger (?:recovery|dispatch)|pending ledger dispatches|cold room turn reconstruction|cold reconstruction of orphaned native turn/.test(line))
 
-async function flushTimersAndMicrotasks(t, count, stepMs = 30_000) {
+// The longest retry after #4791 is five minutes. Advance one full delay per attempt.
+const maxLedgerRetryMs = 300_000
+
+async function flushTimersAndMicrotasks(t, count, stepMs = maxLedgerRetryMs) {
   for (let i = 0; i < count; i += 1) {
     t.mock.timers.tick(stepMs)
     await loopTurn(2)
@@ -205,8 +208,8 @@ test('pending room ledger recovery hits a retry cap instead of looping forever w
   await rt.recoverPendingRoomLedgerDispatches('r1')
   assert.equal(memberReads, 1)
 
-  // Drive well past any finite retry cap (30 × 30s = 15 simulated minutes).
-  await flushTimersAndMicrotasks(t, 30, 30_000)
+  // Drive well past any finite retry cap (30 × 5 simulated minutes).
+  await flushTimersAndMicrotasks(t, 30)
   const readsAfter30 = memberReads
   assert.ok(readsAfter30 >= 2, `expected retries to run before capping, saw ${readsAfter30}`)
   assert.ok(readsAfter30 <= 25, `expected bounded retries before circuit breaker trips, saw ${readsAfter30} reads`)
@@ -214,7 +217,7 @@ test('pending room ledger recovery hits a retry cap instead of looping forever w
   const warningsAfter30 = warnings.length
   ctx.logger.warn('ds-bot: plugin slot browser fell back to builtin:readonly: No local Chromium-compatible browser was found')
   // The browser probe can finish at any time. Only ledger retries matter here.
-  await flushTimersAndMicrotasks(t, 10, 30_000)
+  await flushTimersAndMicrotasks(t, 10)
   assert.equal(
     memberReads,
     readsAfter30,
@@ -714,7 +717,7 @@ test('Margo-3 (#3726): retry timer firing while an explicit recovery is in fligh
   // One initial read, then 14 real retries. The timer for retry 15 is pending.
   await rt.recoverPendingRoomLedgerDispatches('r1')
   assert.equal(memberReads, 1)
-  await flushTimersAndMicrotasks(t, 14, 30_000)
+  await flushTimersAndMicrotasks(t, 14)
   assert.equal(memberReads, 15)
   assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0)
 
@@ -724,17 +727,17 @@ test('Margo-3 (#3726): retry timer firing while an explicit recovery is in fligh
   while (!holdStarted) await loopTurn(2)
   assert.equal(memberReads, 16)
 
-  await flushTimersAndMicrotasks(t, 5, 30_000)
+  await flushTimersAndMicrotasks(t, 5)
   assert.equal(memberReads, 16, 'deferred timer must not run overlapping recovery while explicit recovery is in flight')
   assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0, 'in-flight deferral must not burn attempts into exhausted')
 
   // The collision did not spend retry 15. The explicit read is outside the timer budget.
   holdGate.resolve({ status: 'error', error: new Error('session observation was aborted') })
   await explicit
-  await flushTimersAndMicrotasks(t, 1, 30_000)
+  await flushTimersAndMicrotasks(t, 1)
   assert.equal(memberReads, 17, 'the deferred retry must run after the explicit recovery')
   assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 0)
-  await flushTimersAndMicrotasks(t, 2, 30_000)
+  await flushTimersAndMicrotasks(t, 2)
   assert.equal(memberReads, 18, 'one initial read, one explicit read and exactly sixteen retries')
   assert.equal(warnings.filter(line => line.includes('pausing pending room ledger')).length, 1, 'retry cap still converges cleanly after the real 16th retry fails')
 })
@@ -1425,7 +1428,7 @@ async function retryRoom(t, options) {
   const recover = () => rt.recoverPendingRoomLedgerDispatches('r1')
   const tick = async (count = 1) => {
     for (let i = 0; i < count; i++) {
-      t.mock.timers.tick(30_000)
+      t.mock.timers.tick(maxLedgerRetryMs)
       await loopTurn(20)
       await Promise.all(rt.roomRounds('r1'))
       await loopTurn(4)
@@ -1810,7 +1813,7 @@ test('R6: explicit recovery while retry sixteen is reading renews its budget', a
   await recover()
   await tick(15)
   const hold = suspendOnce(t, rt, 'readSessionEvidence', sid => sid === 'gb')
-  t.mock.timers.tick(30_000)
+  t.mock.timers.tick(maxLedgerRetryMs)
   await hold.started
   await recover()
   hold.resume()
