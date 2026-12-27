@@ -10,7 +10,8 @@ import {
   type RpcClient,
 } from '../../../link/src/index.ts'
 import { isRelayCapacityError, RELAY_ERROR_MESSAGES, relayCapacityCode } from '../../../link/src/errors.ts'
-import { callBot, callBotBinary, callBotState, openLink, type TeamState } from '../connection.ts'
+import { buildClientPlatformHooks, callBot, callBotBinary, callBotState, getClientChannelRegistry, openLink, type TeamState } from '../connection.ts'
+import { createChannelUpgradeCoordinator } from './channel-upgrade.ts'
 import { isAccountAuthError } from './cloud-auth-core.ts'
 import { probeDocumentStaging } from './document-staging.ts'
 import { ensureUnlock } from './gate'
@@ -201,6 +202,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
   const [authError, setAuthError] = useState<string | null>(null)
   const [authFailureUrl, setAuthFailureUrl] = useState<string | null>(null)
   const [activeChannel, setActiveChannel] = useState<ChannelEndpointDescriptor | null>(null)
+  const [upgrading, setUpgrading] = useState(false)
   const [hello, setHello] = useState<Hello | null>(null)
   const clientRef = useRef<RpcClient | undefined>(undefined)
   const activeChannelRef = useRef<ChannelEndpointDescriptor | null>(null)
@@ -260,6 +262,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setAuthError(null)
     setAuthFailureUrl(null)
     setActiveChannel(null)
+    setUpgrading(false)
     setHello(null)
   }
   const onFeed = useCallback((handler: FeedHandler) => {
@@ -474,6 +477,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     let stopped = false
     let configBlocked = false
     let connecting = false
+    let upgradingCutover = false
     let connectAttempt = 0
     let dialAbort: AbortController | undefined
     let reconnectAfterConnect = false
@@ -513,6 +517,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     setAuthError(null)
     setAuthFailureUrl(null)
     setActiveChannel(null)
+    setUpgrading(false)
     setHello(null)
     // One pending timer: every feed event polls, and each poll would otherwise start another loop.
     const later = (run: () => void, ms: number) => { clearTimeout(timer); if (!stopped) timer = setTimeout(run, ms) }
@@ -548,10 +553,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         return
       }
       bgDisconnectPending = false
+      upgradeCoordinator.cancelPending()
       clearTimeout(timer)
+      const wasUpgrading = upgradingCutover
+      upgradingCutover = false
+      if (wasUpgrading) setUpgrading(false)
       const client = activeClient
       if (client === undefined) {
-        if (connecting) {
+        if (connecting || wasUpgrading) {
           connectAttempt += 1
           dialAbort?.abort()
           dialAbort = undefined
@@ -560,6 +569,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           pendingReconnect = false
           reconnectAfterConnect = false
           bgDisconnected = true
+          if (wasUpgrading) {
+            activeChannelRef.current = null
+            setActiveChannel(null)
+            setOnline(false)
+            setLinked(false)
+            setSupportsBinary(false)
+            hooksRef.current?.onDisconnected?.()
+          }
         }
         return
       }
@@ -655,6 +672,16 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
         if (dialAbort === controller) dialAbort = undefined
         if (superseded() || (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true)) {
+          if (!superseded() && upgradingCutover) {
+            upgradingCutover = false
+            setUpgrading(false)
+            activeChannelRef.current = null
+            setActiveChannel(null)
+            setOnline(false)
+            setLinked(false)
+            setSupportsBinary(false)
+            hooksRef.current?.onDisconnected?.()
+          }
           void client.close()
           return
         }
@@ -708,6 +735,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
 
         client.onClose(() => {
           if (stopped || clientRef.current !== client) return
+          upgradeCoordinator.cancelPending()
+          if (upgradingCutover) {
+            upgradingCutover = false
+            setUpgrading(false)
+          }
           const reason = client!.closeReason
           const reasonAuth = isAccountAuthError(reason)
           const reasonCapacity = isCapacityError(reason)
@@ -765,6 +797,14 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         if (superseded() || clientRef.current !== client) { void client.close(); return }
         if (helloResult.api === null) {
           if (activeClient === client) activeClient = undefined
+          if (upgradingCutover) {
+            upgradingCutover = false
+            setUpgrading(false)
+            activeChannelRef.current = null
+            setActiveChannel(null)
+            setOnline(false)
+            hooksRef.current?.onDisconnected?.()
+          }
           detach(client)
           setError(t('Update DS Bot on the computer to use this phone.'))
           setLinked(false)
@@ -808,6 +848,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
               setHello({ ...helloResult, capabilities: [...helloResult.capabilities, 'stage-file'] })
             }
           })
+        }
+        if (upgradingCutover) {
+          upgradingCutover = false
+          setUpgrading(false)
         }
         setOnline(true)
         setError(null)
@@ -884,6 +928,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           if (client !== undefined && clientRef.current !== client) void client.close()
           return
         }
+        const wasUpgrading = upgradingCutover
+        if (upgradingCutover) {
+          upgradingCutover = false
+          setUpgrading(false)
+        }
         const closedAlready = client !== undefined && clientRef.current !== client
         if (client !== undefined && clientRef.current === client) {
           if (activeClient === client) activeClient = undefined
@@ -893,8 +942,15 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
           setOnline(false)
           setLinked(false)
           setSupportsBinary(false)
-          if (notifiedConnected) hooksRef.current?.onDisconnected?.()
+          if (notifiedConnected || wasUpgrading) hooksRef.current?.onDisconnected?.()
           void client.close()
+        } else if (wasUpgrading) {
+          activeChannelRef.current = null
+          setActiveChannel(null)
+          setOnline(false)
+          setLinked(false)
+          setSupportsBinary(false)
+          hooksRef.current?.onDisconnected?.()
         }
         const intentionalBgClose = bgDisconnected && closedAlready && !rejected(failure)
         const failureCode = (failure as { code?: unknown })?.code
@@ -980,15 +1036,72 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         }
       }
     }
+    const upgradeCoordinator = createChannelUpgradeCoordinator({
+      mode: 'foreground',
+      registry: getClientChannelRegistry(),
+      getPlatform: buildClientPlatformHooks,
+      getComputer: () => computerRef.current,
+      getIdentity: () => identityRef.current,
+      getActiveChannel: () => activeChannelRef.current,
+      dialCooldowns: cooldownsRef.current,
+      canUpgradeNow: () => (
+        !stopped
+        && !configBlocked
+        && !connecting
+        && !upgradingCutover
+        && activeClient !== undefined
+        && clientRef.current === activeClient
+        && Platform.OS !== 'web'
+        && computerRef.current.device !== 'browser'
+        && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)
+      ),
+      onUpgrade: async () => {
+        if (stopped || configBlocked || connecting || upgradingCutover) return
+        if (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true) return
+        const current = activeClient
+        if (current === undefined || clientRef.current !== current) return
+        if (hasActiveTransferHolds()) return
+
+        // Suppress transient disconnect/reconnecting error banners during graceful cutover:
+        // keep `online` true and `error`/`authError` clear while closing the lower-priority
+        // tunnel cleanly and redialing from index 0 at 0 ms.
+        upgradingCutover = true
+        setUpgrading(true)
+        const upgradeAttempt = ++connectAttempt
+        clearTimeout(timer)
+        activeClient = undefined
+        activeChannelRef.current = null
+        detach(current)
+        setLinked(false)
+        await current.close().catch(() => {})
+        if (stopped || upgradeAttempt !== connectAttempt) return
+        if (appStatus === 'background' && hooksRef.current?.keepAliveInBackground?.() !== true) {
+          upgradingCutover = false
+          setUpgrading(false)
+          setActiveChannel(null)
+          setOnline(false)
+          setSupportsBinary(false)
+          hooksRef.current?.onDisconnected?.()
+          return
+        }
+        failStreak = 0
+        later(() => void connect(), 0)
+      },
+    })
     const triggerReconnect = () => {
       if (stopped) return
+      upgradeCoordinator.cancelPending()
+      upgradeCoordinator.clearCooldowns()
+      const wasUpgrading = upgradingCutover
+      upgradingCutover = false
+      if (wasUpgrading) setUpgrading(false)
       configBlocked = false
       cooldownsRef.current.clear()
       setAuthError(null)
       setAuthFailureUrl(null)
       failStreak = 0
       clearTimeout(timer)
-      if (connecting) {
+      if (connecting || wasUpgrading) {
         connectAttempt += 1
         dialAbort?.abort()
         dialAbort = undefined
@@ -1008,6 +1121,13 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         setSupportsBinary(false)
         hooksRef.current?.onDisconnected?.()
         void current.close()
+      } else if (wasUpgrading) {
+        activeChannelRef.current = null
+        setActiveChannel(null)
+        setOnline(false)
+        setLinked(false)
+        setSupportsBinary(false)
+        hooksRef.current?.onDisconnected?.()
       }
       if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
         void connect()
@@ -1023,11 +1143,12 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       const wasBlocked = configBlocked
       configBlocked = false
       cooldownsRef.current.clear()
+      upgradeCoordinator.clearCooldowns()
       if (options?.reconnect === true) {
         triggerReconnect()
         return
       }
-      if ((wasBlocked || clientRef.current === undefined) && !connecting) {
+      if ((wasBlocked || clientRef.current === undefined) && !connecting && !upgradingCutover) {
         failStreak = 0
         clearTimeout(timer)
         if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
@@ -1038,13 +1159,18 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     const offNetwork = onNetworkChange(snapshot => {
       if (stopped || configBlocked) return
       if (snapshot.online) {
-        if (clientRef.current === undefined && !connecting && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
+        if (clientRef.current === undefined && !connecting && !upgradingCutover && (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true)) {
           failStreak = 0
           clearTimeout(timer)
           void connect()
+          return
+        }
+        if (clientRef.current !== undefined) {
+          upgradeCoordinator.onNetworkChange(snapshot)
         }
         return
       }
+      upgradeCoordinator.onNetworkChange(snapshot)
       const active = clientRef.current
       const ch = activeChannelRef.current
       const networkBound = ch === null || (ch.scope !== 'loopback' && ch.scope !== 'local-radio')
@@ -1054,6 +1180,10 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     })
     const offCloudAuth = hooksRef.current?.subscribeCloudAuth?.(() => {
       if (stopped || configBlocked) return
+      upgradeCoordinator.cancelPending()
+      const wasUpgrading = upgradingCutover
+      upgradingCutover = false
+      if (wasUpgrading) setUpgrading(false)
       setAuthError(null)
       setAuthFailureUrl(null)
       failStreak = 0
@@ -1061,6 +1191,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (connecting) {
         reconnectAfterConnect = true
         return
+      }
+      if (wasUpgrading) {
+        connectAttempt += 1
       }
       const current = activeClient
       if (current !== undefined) {
@@ -1073,6 +1206,13 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         setSupportsBinary(false)
         hooksRef.current?.onDisconnected?.()
         void current.close()
+      } else if (wasUpgrading) {
+        activeChannelRef.current = null
+        setActiveChannel(null)
+        setOnline(false)
+        setLinked(false)
+        setSupportsBinary(false)
+        hooksRef.current?.onDisconnected?.()
       }
       if (appStatus !== 'background' || hooksRef.current?.keepAliveInBackground?.() === true) {
         void connect()
@@ -1084,6 +1224,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       if (status !== 'active') {
         if (status === 'background') leftForeground = true
         if (hooksRef.current?.keepAliveInBackground?.() !== true) {
+          upgradeCoordinator.cancelPending()
           clearTimeout(timer)
           if (status === 'background' && bgTimer === undefined) {
             bgTimer = setTimeout(disconnectForBackground, BACKGROUND_DISCONNECT_MS)
@@ -1103,6 +1244,11 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
       failStreak = 0
       const client = clientRef.current
       if (client === undefined) {
+        if (upgradingCutover && !connecting) {
+          // Cutover is either awaiting current.close() or queued on its 0 ms reconnect timer;
+          // keep both intact instead of clearing the timer and stalling the upgrade.
+          return
+        }
         clearTimeout(timer)
         if (connecting && resumedFromBg) {
           // Abort and supersede any pre-background dial so it cannot finish later
@@ -1118,7 +1264,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         // The app is awake again: bound this fresh dial with the 'resume' profile, as waking
         // is when a dial stalls. A dial still in flight keeps the profile it started with; a
         // stalled resume dial retries at once with the full 'foreground' profile.
-        if (!connecting) useResumeProfile = true
+        if (!connecting && !upgradingCutover) useResumeProfile = true
         void connect()
         return
       }
@@ -1131,6 +1277,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     })
     return () => {
       stopped = true
+      upgradeCoordinator.dispose()
+      const wasUpgrading = upgradingCutover
+      upgradingCutover = false
       connectAttempt += 1
       dialAbort?.abort()
       dialAbort = undefined
@@ -1148,6 +1297,9 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
         activeChannelRef.current = null
         void activeClient.close()
         detach(activeClient)
+      } else if (wasUpgrading) {
+        hooksRef.current?.onDisconnected?.()
+        activeChannelRef.current = null
       }
     }
   }, [
@@ -1178,6 +1330,7 @@ export function useTeamLink(computer: SavedComputer, identity: PhoneIdentity, ho
     authError: switched ? null : authError,
     authFailureUrl: switched ? null : authFailureUrl,
     activeChannel: switched ? null : activeChannel,
+    upgrading: switched ? false : upgrading,
     call,
     callBinary,
     supportsBinary: switched ? false : supportsBinary,

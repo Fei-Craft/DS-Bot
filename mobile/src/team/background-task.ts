@@ -12,7 +12,7 @@ import {
   type RpcClient,
 } from '../../../link/src/index.ts'
 import { clientChannelRegistry } from '../channels/registry.ts'
-import { callBot, openLink, type TeamState } from '../connection.ts'
+import { buildClientPlatformHooks, callBot, openLink, type TeamState } from '../connection.ts'
 import {
   listComputers,
   loadComputer,
@@ -21,8 +21,12 @@ import {
   readPrefs,
   recordChannelAttempt,
   recordLastGoodChannel,
+  type PhoneIdentity,
+  type SavedComputer,
 } from '../store.ts'
 import { resolvedLang, setLang, t } from '../ui/i18n.ts'
+import { createChannelUpgradeCoordinator, type ChannelUpgradeCoordinator } from './channel-upgrade.ts'
+import { hasActiveTransferHolds } from './transfer-hold.ts'
 import {
   emptyLiveActivitySnapshot,
   reduceLiveActivity,
@@ -281,7 +285,35 @@ async function handleKeepalive(): Promise<void> {
   let backoffStep = 0
   let liveClient: RpcClient | undefined
   let liveChannel: ChannelEndpointDescriptor | null = null
+  let liveComputer: SavedComputer | undefined
+  let liveIdentity: PhoneIdentity | undefined
+  let liveCatchingUp = false
+  let upgrading = false
+  let markCurrentClosed: (() => void) | undefined
+  let upgradeCoordinator: ChannelUpgradeCoordinator | undefined
   let wakeBackoff: (() => void) | undefined
+  const createKeepaliveUpgrader = () => createChannelUpgradeCoordinator({
+    mode: 'keepalive',
+    registry: clientChannelRegistry,
+    getPlatform: buildClientPlatformHooks,
+    getComputer: () => liveComputer,
+    getIdentity: () => liveIdentity,
+    getActiveChannel: () => liveChannel,
+    dialCooldowns: cooldowns,
+    canUpgradeNow: () => !signal.aborted && liveClient !== undefined && !liveCatchingUp && !upgrading,
+    onUpgrade: async () => {
+      if (signal.aborted || liveClient === undefined || liveCatchingUp || upgrading) return
+      if (hasActiveTransferHolds()) return
+      upgrading = true
+      backoffStep = 0
+      const current = liveClient
+      const resolveClosedNow = markCurrentClosed
+      liveClient = undefined
+      liveChannel = null
+      await current.close().catch(() => {})
+      resolveClosedNow?.()
+    },
+  })
   // Keep one persistent ConnectivityManager subscription across the entire keepalive loop
   // so retry cycles never churn native NetworkCallbacks or receive sticky initial events.
   const offKeepaliveNetwork = onNetworkChange(snapshot => {
@@ -290,9 +322,14 @@ async function handleKeepalive(): Promise<void> {
       if (wakeBackoff !== undefined) {
         backoffStep = 0
         wakeBackoff()
+        return
+      }
+      if (liveClient !== undefined) {
+        upgradeCoordinator?.onNetworkChange(snapshot)
       }
       return
     }
+    upgradeCoordinator?.onNetworkChange(snapshot)
     if (liveClient !== undefined) {
       const networkBound = liveChannel === null || (liveChannel.scope !== 'loopback' && liveChannel.scope !== 'local-radio')
       if (networkBound) liveClient.probe?.(NETWORK_OFFLINE_PROBE_MS)
@@ -318,7 +355,14 @@ async function handleKeepalive(): Promise<void> {
         bgLastLiveJson = null
         cooldowns.clear()
         backoffStep = 0
+        upgradeCoordinator?.dispose()
+        upgradeCoordinator = createKeepaliveUpgrader()
+      } else if (upgradeCoordinator === undefined) {
+        upgradeCoordinator = createKeepaliveUpgrader()
       }
+      liveComputer = computer
+      liveIdentity = identity
+      liveCatchingUp = true
 
       const cursor = createNoticeCursor()
       const saved = await loadNoticeCursor(computer.hostDeviceId)
@@ -370,12 +414,15 @@ async function handleKeepalive(): Promise<void> {
         const markClosed = () => {
           if (socketClosed) return
           socketClosed = true
+          if (!upgrading) upgradeCoordinator?.cancelPending()
           if (liveClient === client) {
             liveClient = undefined
             liveChannel = null
           }
+          if (markCurrentClosed === markClosed) markCurrentClosed = undefined
           resolveClosed()
         }
+        markCurrentClosed = markClosed
         onAbort = () => {
           markClosed()
           void client?.close().catch(() => {})
@@ -507,7 +554,13 @@ async function handleKeepalive(): Promise<void> {
                 computer.hostDeviceId,
                 (data as { channels: unknown[] }).channels,
                 version,
-              ).catch(() => {})
+              )
+                .then(updated => {
+                  if (!signal.aborted && updated !== undefined && liveComputer?.hostDeviceId === computer.hostDeviceId) {
+                    liveComputer = updated
+                  }
+                })
+                .catch(() => {})
             }
             return
           }
@@ -591,12 +644,13 @@ async function handleKeepalive(): Promise<void> {
           }
 
           if (!signal.aborted && !socketClosed && !catchingUp) {
+            liveCatchingUp = false
             if (prefs.liveActivity) {
               void pollBgState()
             }
             await closed
           }
-          if (!signal.aborted && client.closeReason !== undefined) {
+          if (!signal.aborted && !upgrading && client.closeReason !== undefined) {
             const closeClass = classifyDialError(client.closeReason, signal.aborted)
             if (closeClass.action === 'TerminalAll') {
               await updateBackgroundStatusText(terminalBackgroundStatusText(closeClass.code)).catch(() => {})
@@ -637,6 +691,9 @@ async function handleKeepalive(): Promise<void> {
         /* backoff before retry */
       } finally {
         clearLiveTimers()
+        liveCatchingUp = false
+        markCurrentClosed = undefined
+        if (!upgrading) upgradeCoordinator?.cancelPending()
         if (liveClient === client) {
           liveClient = undefined
           liveChannel = null
@@ -644,11 +701,17 @@ async function handleKeepalive(): Promise<void> {
         if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
         offClose?.()
         offEvent?.()
-        await client?.close().catch(() => {})
+        if (!upgrading || signal.aborted) await client?.close().catch(() => {})
         await bgLiveQueue
       }
 
       if (signal.aborted) break
+      if (upgrading) {
+        upgrading = false
+        // Opportunistic cutover: reconnect immediately at 0 ms starting from index 0
+        // without flashing "Reconnecting…" or sleeping backoff.
+        continue
+      }
       await updateBackgroundStatusText(t('Reconnecting…'))
       if (signal.aborted) break
       const waitMs = rateLimitedFailure
@@ -671,9 +734,16 @@ async function handleKeepalive(): Promise<void> {
       })
     }
   } finally {
+    upgradeCoordinator?.dispose()
+    upgradeCoordinator = undefined
     wakeBackoff = undefined
     liveClient = undefined
     liveChannel = null
+    liveComputer = undefined
+    liveIdentity = undefined
+    liveCatchingUp = false
+    upgrading = false
+    markCurrentClosed = undefined
     offKeepaliveNetwork()
     // Clear live island if keepalive exited permanently (e.g. disabled or unpaired),
     // but leave it intact when handing off to the foreground UI.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { after, before, test } from 'node:test'
-import { AggregateDialError, type ChannelEndpointDescriptor } from '../../../link/src/index.ts'
+import { AggregateDialError, ClientChannelRegistry, type ChannelEndpointDescriptor } from '../../../link/src/index.ts'
 import type { TeamState } from '../connection.ts'
 import { pendingCountOf } from '../nav/pending.ts'
 import { createStreamingStore } from '../screens/chat/streaming-store.ts'
@@ -60,10 +60,13 @@ before(async () => {
           format: 'module',
           shortCircuit: true,
           source: `
+            const fallbackRegistry = { get: () => undefined, list: () => [] }
             export const openLink = (...args) => globalThis.__syncTestHooks.openLink(...args)
             export const callBot = (...args) => globalThis.__syncTestHooks.callBot(...args)
             export const callBotBinary = (...args) => (globalThis.__syncTestHooks.callBotBinary ?? globalThis.__syncTestHooks.callBot)(...args)
             export const callBotState = (...args) => globalThis.__syncTestHooks.callBotState(...args)
+            export const buildClientPlatformHooks = () => ({ os: globalThis.__syncTestHooks.platform === 'android' ? 'android' : globalThis.__syncTestHooks.platform === 'web' ? 'web' : 'ios' })
+            export const getClientChannelRegistry = () => globalThis.__syncTestHooks.registry ?? fallbackRegistry
           `,
         }
       }
@@ -123,9 +126,10 @@ function mountUseTeamLink(options: {
   onRawCallBot?: (endpoint: string, payload: unknown) => Promise<unknown>
   onOpen?: (attempt: number, signal?: AbortSignal, args?: unknown[]) => void | Promise<void>
   openChannel?: ChannelEndpointDescriptor | ((attempt: number) => ChannelEndpointDescriptor | undefined)
-  onClose?: () => void
+  onClose?: () => void | Promise<void>
   onProbe?: (timeoutMs?: number) => void
   onMergeChannels?: (hostDeviceId: string, channels: unknown[], version?: number) => Promise<any> | any
+  registry?: any
   linkHooks?: any
 }) {
   let states: any[] = []
@@ -150,6 +154,7 @@ function mountUseTeamLink(options: {
 
   ;(globalThis as any).__syncTestHooks = {
     platform: options.platform ?? 'ios',
+    registry: options.registry,
     setAppStateListener(fn: (status: string) => void) { appStateListener = fn },
     addNetworkListener(fn: (snapshot: any) => void) {
       networkListeners.add(fn)
@@ -207,7 +212,7 @@ function mountUseTeamLink(options: {
         closeReason: undefined as Error | undefined,
         onEvent(fn: (ev: { event: string; data: any }) => void) { eventListener = fn },
         onClose(fn: () => void) { closeListener = fn },
-        close: async () => { options.onClose?.() },
+        close: async () => { await options.onClose?.() },
         probe(timeoutMs?: number) { options.onProbe?.(timeoutMs) },
       }
       activeClientMock = clientMock
@@ -2540,4 +2545,131 @@ test('useTeamLink preserves synced link-channels and onChannelsMutated updates a
   await flushAsync()
   assert.equal(opens, 2, 'mid-session DEVICE_REVOKED must not trigger a redundant reconnect round trip')
   assert.equal(h.render(initialComputer).team, null)
+})
+
+test('useTeamLink opportunistically upgrades to a verified direct-host higher-priority channel without flashing offline or error', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 })
+  const lanChannel: ChannelEndpointDescriptor = {
+    id: 'direct-lan',
+    type: 'builtin:direct-lan',
+    label: 'LAN',
+    priority: 10,
+    enabled: true,
+    driver: 'ws-link',
+    scope: 'lan',
+    dial: { driver: 'ws-link', url: 'ws://192.168.1.42:8789/v1/link' },
+  }
+  const relayChannel: ChannelEndpointDescriptor = {
+    id: 'official-relay',
+    type: 'builtin:official-relay',
+    label: 'Relay',
+    priority: 50,
+    enabled: true,
+    driver: 'ws-link',
+    scope: 'wan',
+    dial: { driver: 'ws-link', url: 'wss://relay.example.com/v1/link' },
+  }
+  const computer = {
+    server: 'ws://192.168.1.42:8789/v1/link',
+    hostDeviceId: 'h1',
+    hostKey: 'k1',
+    name: 'PC',
+    channels: [
+      { ...lanChannel, source: 'host' as const },
+      { ...relayChannel, source: 'host' as const },
+    ],
+  }
+
+  const events: string[] = []
+  let probeKind: 'direct-host' | 'relay-server' = 'relay-server'
+  const registry = new ClientChannelRegistry()
+  registry.register({
+    driverId: 'ws-link',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: () => { throw new Error('unused') },
+    async probeReachable(desc) {
+      events.push(`probe:${desc.id}`)
+      return {
+        reachable: true,
+        kind: probeKind,
+        serverVersion: probeKind === 'direct-host' ? 'ds-bot-direct/0.1.0' : 'relay/1',
+        authRequired: false,
+      }
+    },
+  })
+
+  let resolveClose!: () => void
+  let closePending = false
+  let opens = 0
+  let disconnects = 0
+  const h = mountUseTeamLink({
+    platform: 'android',
+    registry,
+    openChannel: attempt => (attempt === 1 ? relayChannel : lanChannel),
+    async onOpen(n) {
+      opens = n
+      events.push(`open:${n}`)
+    },
+    async onClose() {
+      events.push('close:start')
+      closePending = true
+      await new Promise<void>(resolve => { resolveClose = resolve })
+      closePending = false
+      events.push('close:done')
+    },
+    async onStateCall() {
+      return { revision: 1, bots: [{ id: 'b1', name: 'Chief', sessionId: 's1' }] } as TeamState
+    },
+    linkHooks: {
+      onDisconnected: () => { disconnects += 1 },
+    },
+  })
+  t.after(h.cleanup)
+
+  h.render(computer)
+  await flushAsync()
+  assert.equal(opens, 1)
+  assert.equal(h.render(computer).activeChannel?.id, 'official-relay')
+  assert.equal(h.render(computer).online, true)
+
+  // 1. Self-hosted relay on LAN IP (kind='relay-server', hostOnline !== true) must NOT trigger cutover.
+  h.emitNetwork({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 1 })
+  t.mock.timers.tick(3_000)
+  await flushAsync()
+  assert.equal(opens, 1, 'LAN relay-server without hostOnline=true must not trigger upgrade')
+  assert.equal(events.includes('close:start'), false)
+
+  // 2. Advance past 5-minute probe failure cooldown and return verified direct-host.
+  probeKind = 'direct-host'
+  t.mock.timers.tick(300_000)
+  h.emitNetwork({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 2 })
+  t.mock.timers.tick(3_000)
+  await flushAsync()
+
+  // Old socket close is awaited before redialing; UI stays online with zero error banners during cutover.
+  assert.equal(closePending, true, 'cutover must await old client.close() before opening replacement')
+  const midCutover = h.render(computer)
+  assert.equal(midCutover.upgrading, true)
+  assert.equal(midCutover.online, true, 'online must stay true during graceful cutover to suppress Reconnecting banner')
+  assert.equal(midCutover.error, null)
+  assert.equal(disconnects, 0)
+  assert.equal(opens, 1)
+
+  // Returning to foreground while cutover is awaiting old client.close() must not cancel or stall the upgrade.
+  h.appState('active')
+  assert.equal(opens, 1)
+
+  resolveClose()
+  await flushAsync()
+  t.mock.timers.tick(0)
+  await flushAsync()
+
+  const afterUpgrade = h.render(computer)
+  assert.equal(opens, 2)
+  assert.equal(afterUpgrade.activeChannel?.id, 'direct-lan')
+  assert.equal(afterUpgrade.upgrading, false)
+  assert.equal(afterUpgrade.online, true)
+  assert.equal(afterUpgrade.error, null)
+  assert.deepEqual(events.slice(-4), ['probe:direct-lan', 'close:start', 'close:done', 'open:2'])
 })

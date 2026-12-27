@@ -297,6 +297,27 @@ function currentPlatformOs(): ClientPlatformOs {
   return 'web'
 }
 
+export function buildClientPlatformHooks(): ClientPlatformHooks {
+  const os = currentPlatformOs()
+  const pageLocation = os === 'web' && typeof globalThis.location === 'object' && globalThis.location !== null
+    ? globalThis.location
+    : undefined
+  return {
+    os,
+    ...(pageLocation !== undefined ? { pageProtocol: pageLocation.protocol, pageHostname: pageLocation.hostname } : {}),
+    ...(os === 'android' ? { createSocket: openAndroidRelaySocket } : {}),
+    invalidateRelayAuthInfo: (ch) => {
+      if (isWsLinkDial(ch.dial)) invalidateRelayAuthInfo(ch.dial.url)
+    },
+    watchdogSilenceMs: 30_000,
+    probeTimeoutMs: 15_000,
+  }
+}
+
+export function getClientChannelRegistry(): ClientChannelRegistry {
+  return clientChannelRegistry
+}
+
 /**
  * Opens the encrypted link to the computer by dialing configured channels sequentially
  * through `dialWithFallback()`. The pairing code goes only with the first connection.
@@ -322,19 +343,7 @@ export async function openLink(
     throw Object.assign(new Error('Link dial aborted'), { code: 'LINK_ABORTED' })
   }
 
-  const pageLocation = os === 'web' && typeof globalThis.location === 'object' && globalThis.location !== null
-    ? globalThis.location
-    : undefined
-  const platform: ClientPlatformHooks = {
-    os,
-    ...(pageLocation !== undefined ? { pageProtocol: pageLocation.protocol, pageHostname: pageLocation.hostname } : {}),
-    ...(os === 'android' ? { createSocket: openAndroidRelaySocket } : {}),
-    invalidateRelayAuthInfo: (ch) => {
-      if (isWsLinkDial(ch.dial)) invalidateRelayAuthInfo(ch.dial.url)
-    },
-    watchdogSilenceMs: 30_000,
-    probeTimeoutMs: 15_000,
-  }
+  const platform = buildClientPlatformHooks()
 
   return await dialWithFallback(orderedChannels, options.registry ?? clientChannelRegistry, {
     hostDeviceId: computer.hostDeviceId,

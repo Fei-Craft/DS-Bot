@@ -20,6 +20,7 @@ Pick the narrowest layer that fits your goal. **Hard rule: never patch DeepSeek 
 | **Reuse an existing DSH Web client plugin** | Standard DSH Web plugin (`dsh.client`) | `package.json` `dsh.client.platform: "web"` + `exports["./client"]` | Automatically lazy-loaded via desktop compatibility bridge |
 | **Custom color theme (no JS)** | Data-only theme plugin | `<DSH_HOME>/ui-plugins/<slug>/manifest.json` | Hot-reloadable (no code consent needed; offline CSSOM-sanitized) |
 | **Register Bot tools, prompts, delivery, or browser slot backend** | Host native plugin (`ds-bot/plugin-sdk`) | `defineBotPlugin` / `defineBrowserProvider` + `ctx.dsBotPlugins` | Gated by execution tier, consent fingerprint, and kill list |
+| **Add a custom phone/remote connection channel** | Pluggable Channel Plugin (Tier 2 / 3A / 3B) | `defineLinkChannelPlugin` / `defineChannelPreset` + `ctx.inject(['dsBotChannels'], ...)` | Enabled in **Settings → Plugins**; ordered in **Settings → Connect → Phone** |
 | **Attach runtime MCP / Skill / Pack to Bots** | Live Team Capabilities | `save_capability` / `attach_capability` or **Settings → Capabilities** | Next turn (`stdio` MCP requires user approval) |
 | **Share OAuth / API SaaS across the team** | Team Connectors | **Settings → Connectors** | Immediate after sign-in / secret setup |
 | **Route Bots to an external ACP CLI** | Custom Local Agent CLI | **Settings → Models & Agents** | Next turn |
@@ -462,7 +463,150 @@ Combine `"main": "./host.js"` and `"dsBot": { "ui": { "entry": "./ui/side-app.js
 
 ---
 
-## 5. Other Extension Layers at a Glance
+## 5. Pluggable Remote Channel Plugins
+
+DS Bot's mobile link stack runs built-in transports (`direct-lan`, `tailscale`, `ssh`, `custom-relay`, `official-relay`) and third-party remote channels on one shared **Channel Plugin SPI**, with Noise_IK end-to-end encryption and deterministic ordered fallback on top.
+
+### 5.1 Extension Tiers at a Glance
+
+| Tier | Desktop Side | Android Side | APK Rebuild? | Typical Examples |
+|---|---|---|---|---|
+| **Tier 2: Host-Only Channel Plugin** | `defineLinkChannelPlugin` (`trusted-worker`) or `defineChannelPreset` (`execution: 'data'`), emitting `driver: 'ws-link'` targets | **Zero changes** — Android's built-in `ws-link` driver dials it across foreground, keepalive, and periodic sync | **No** | Cloudflare Tunnel, FRP (`frpc`), Ngrok, WireGuard/Caddy reverse proxies, custom relay presets |
+| **Tier 3A: Android Build-Time Expo Native Plugin** | `HostChannelProvider` bridging non-WS frames into `ctx.hub.acceptCarrierSession(...)` | Kotlin `NativeModule` + `mobile/plugins/android-native.js` + `ClientChannelDriver` (`SecureHandshakeTransport`) registered via `registerClientChannelDriver()` | **Yes** | mDNS (`NsdManager`), BLE GATT, Wi-Fi Direct, USB AOA, QUIC/WebRTC |
+| **Tier 3B: Android Companion Loopback Bridge** | Standard direct listener or any host channel | Standalone companion APK exposing `ws://127.0.0.1:<port>/v1/link` (mirroring UnifiedPush), added as a local `loopback` channel | **No** | `adb reverse`, Termux `ssh -L`, Orbot/Tor, custom bridge apps |
+
+> **Never use runtime JS `eval()` or dynamic DEX/`.so` loading on Android.** It violates Hermes AOT, app-store policies, and DS Bot's fail-closed security boundary.
+
+### 5.2 Tier 2: Host-Only Channel Plugins (Zero-Rebuild Android)
+
+Tier 2 covers any channel that reaches the desktop over WebSocket `/v1/link` (`driver: 'ws-link'`). Android clients require zero rebuilds because desktop syncs ordered `ChannelEndpointDescriptor` lists over the encrypted `link-channels` RPC/feed.
+
+Two packaging shapes are supported:
+
+1. **Zero-code preset (`defineChannelPreset`, `kind: 'channel-preset'`, `execution: 'data'`, `capabilities: []`)**: Declarative JSON preset with no runtime `mount()` or child processes. After consent and kill-list checks, the host interprets the preset directly into a `ws-link` `HostChannelProvider`.
+2. **Host worker plugin (`defineLinkChannelPlugin`, `execution: 'trusted-worker'`)**: A DSH/Cordis plugin importing `defineLinkChannelPlugin` from `ds-bot/plugin-sdk` (or `ds-bot/link-channel`).
+
+Key host contracts to follow:
+
+- **Cordis service injection**: Always register inside `ctx.inject(['dsBotChannels'], sub => { ... })` with `sub.effect(() => () => unregister(), '<id>')`. **Never** use Cordis v4-invalid `export const inject = { optional: ['dsBotChannels'] }`.
+- **Ephemeral loopback listener**: Call `await ctx.createLocalDirectListener({ host: '127.0.0.1', port: 0 })` to attach an OS-assigned loopback `DirectHostLink` to the shared `HostLinkHub`. Binding port `0` prevents `EADDRINUSE` collisions when multiple channels run concurrently, and `DirectHostLink` always rejects browser `Origin` headers with HTTP 403.
+- **Child environment hygiene**: Pass `env: ctx.sanitizeChildEnv({ ... })` when spawning tunnel binaries. `sanitizeChildEnv` calls `sanitizePluginEnv(process.env, declaredEnv)` (closed allowlist of non-secret runtime variables plus your explicit keys; never mixes in `envNullificationOverlay` for direct `spawn`).
+- **Vault-backed secrets**: Mark secret fields with `secret: true` so DS Bot stores them in Secret Vault (`scope: []`, never in `phone.json`). Read them asynchronously via `await ctx.getSecret(fieldKey)` and handle `{ status: 'vault-locked' }` by reporting `state: 'vault-locked'` (DS Bot automatically reconciles once the user unlocks the vault).
+- **Authoritative host descriptor projection (`HostChannelEndpointTarget`)**: Your `endpoints()` method returns only connection targets (`driver`, `scope`, `dial`, optional `suffix`/`label`/`timeoutMs`/`capabilities.binary`). The host (`HostChannelRegistry`) authoritatively assigns `id`, `type`, `priority`, `enabled`, and `capabilities.webRemote` (and rejects loopback URLs from third-party host plugins) so a plugin cannot forge priority order or Web Remote privileges.
+
+#### Minimal Tier 2 Example (`cloudflared`)
+
+```js
+// package: ds-bot-channel-cloudflared (peerDependencies: { "@deepseek-ai/cordis": "*" })
+import { spawn } from 'node:child_process'
+import { defineLinkChannelPlugin } from 'ds-bot/plugin-sdk'
+
+const cloudflaredProvider = {
+  type: 'plugin:cloudflared',
+  name: 'Cloudflare Tunnel',
+  defaultScope: 'wan',
+  defaultPriority: 35,
+  supportsWebRemote: false,
+  fields: [
+    { key: 'hostname', label: 'Tunnel hostname', type: 'text', required: true, placeholder: 'dsbot.example.com' },
+    { key: 'token', label: 'Tunnel token', type: 'secret', secret: true, required: true },
+  ],
+  validateConfig(raw) {
+    const hostname = String(raw.hostname ?? '').trim().toLowerCase()
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(hostname)) throw new Error('Invalid tunnel hostname')
+    return { hostname }
+  },
+  create(ctx, config) {
+    let state = 'off', error, listener = null, child = null, readyTimer = null
+    const listeners = new Set()
+    const notify = () => listeners.forEach(fn => fn())
+    const markOnline = () => {
+      if (state !== 'connecting') return
+      clearTimeout(readyTimer); readyTimer = null
+      state = 'online'; error = undefined; notify()
+    }
+    return {
+      async start(signal) {
+        const secret = await ctx.getSecret('token')
+        if (secret.status === 'vault-locked') { state = 'vault-locked'; error = 'Unlock Secrets vault'; notify(); return }
+        if (secret.status !== 'ok') throw new Error('Cloudflare tunnel token is not configured')
+        state = 'connecting'; error = undefined; notify()
+        listener = await ctx.createLocalDirectListener({ host: '127.0.0.1', port: 0 })
+        child = spawn('cloudflared', ['tunnel', 'run', '--no-autoupdate', '--url', `http://127.0.0.1:${listener.port}`], {
+          env: ctx.sanitizeChildEnv({ TUNNEL_TOKEN: secret.value }),
+          stdio: ['ignore', 'ignore', 'pipe'],
+          windowsHide: true,
+        })
+        signal.addEventListener('abort', () => { void this.stop() }, { once: true })
+        child.stderr.on('data', chunk => {
+          if (/Registered tunnel connection/i.test(String(chunk))) markOnline()
+        })
+        readyTimer = setTimeout(markOnline, 5_000); readyTimer.unref?.()
+        child.once('error', err => { clearTimeout(readyTimer); if (!signal.aborted) { state = 'offline'; error = err.message; notify() } })
+        child.once('exit', code => { clearTimeout(readyTimer); if (!signal.aborted) { state = 'offline'; error = `cloudflared exited (${code})`; notify() } })
+      },
+      async stop() {
+        clearTimeout(readyTimer); readyTimer = null
+        const proc = child; child = null
+        if (proc && proc.exitCode === null) {
+          proc.kill('SIGTERM')
+          await new Promise(resolve => {
+            const killTimer = setTimeout(() => { try { proc.kill('SIGKILL') } catch {} resolve() }, 2_000)
+            killTimer.unref?.()
+            proc.once('exit', () => { clearTimeout(killTimer); resolve() })
+          })
+        }
+        await listener?.stop().catch(() => {}); listener = null
+        state = 'off'; notify()
+      },
+      status: () => ({ state, error, listening: listener ? { host: listener.host, port: listener.port } : undefined }),
+      // Return HostChannelEndpointTarget only; host authoritatively fills id, type, priority, enabled, and webRemote.
+      endpoints: () => state !== 'online' ? [] : [{
+        label: 'Cloudflare Tunnel',
+        driver: 'ws-link',
+        scope: 'wan',
+        dial: { driver: 'ws-link', url: `wss://${config.hostname}/v1/link` },
+        capabilities: { binary: true },
+      }],
+      onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+    }
+  },
+}
+
+export const plugin = defineLinkChannelPlugin({
+  id: 'ds-bot-channel-cloudflared',
+  name: 'Cloudflare Tunnel',
+  version: '1.0.0',
+  provider: cloudflaredProvider,
+})
+
+export function apply(ctx) {
+  ctx.inject(['dsBotChannels'], sub => {
+    const unregister = sub.dsBotChannels.registerChannelPlugin(plugin)
+    sub.effect(() => () => unregister(), 'ds-bot-channel-cloudflared')
+  })
+}
+```
+
+### 5.3 Tier 3A (Expo Native Plugin) & Tier 3B (Companion Loopback Bridge)
+
+- **Tier 3A — Android Build-Time Expo Native Plugin** (for non-WS transports such as mDNS, BLE GATT, USB AOA, or QUIC):
+  1. **Desktop host**: Implement `HostChannelProvider` and hand each inbound carrier session to `ctx.hub.acceptCarrierSession(carrier)` (`HostLinkHubAcceptor`) so Noise_IK authentication, cross-channel `CONNECTION_REPLACED`, global quotas, and revocation are shared automatically.
+  2. **Android client**: Wire your Kotlin `NativeModule` and Android permissions into `mobile/plugins/android-native.js` and `DsBotAndroidPackage.kt`, provide a fail-open `*.web.ts` shim, implement `ClientChannelDriver` returning a `SecureHandshakeTransport` (and optional non-invasive `probeReachable()` that never sends `connect.request`), and register it via `registerClientChannelDriver()` (`mobile/src/channels/registry.ts`).
+- **Tier 3B — Zero-Rebuild Android Companion Loopback Bridge** (mirroring UnifiedPush):
+  - Any standalone Android app or local tunnel (such as `adb reverse`, Termux `ssh -L`, Orbot/Tor, or a third-party bridge APK) can expose `ws://127.0.0.1:<port>/v1/link` on the phone.
+  - Android's `DsBotRelaySockets.kt` already allows cleartext `ws://` to loopback addresses, so users simply add a local `loopback` channel in **Settings → Computers** without rebuilding the DS Bot APK.
+
+### 5.4 Honest Security Boundaries
+
+- **Governance & process trust (`tiers.js` / `consent.js` / `kill-list.js`)**: Every channel plugin is gated by execution tier, SHA-256 consent fingerprint, and the offline-first kill list. Because `trusted-worker` plugins execute inside the desktop Node host process, JS closures cannot sandbox *malicious* worker code — real protection comes from tier governance, consent verification, kill-list enforcement, and explicit user installation approval. `HostLinkHubAcceptor` (omitting private keys and `DeviceRegistry`) is a least-privilege and protocol-correctness boundary; for zero-code isolation, use `kind: 'channel-preset'` (`execution: 'data'`).
+- **Zero plaintext secrets**: `secret: true` fields are stored solely in DS Bot Secret Vault, never persisted in `phone.json`, redacted from channel diagnostics, excluded from `remoteState()` and `link-channels`, and deleted from the Vault when a channel is removed.
+- **Per-channel Cloud JWT trust (`isRelayTrustedForIssuer`)**: The mobile `ws-link` driver independently enforces `canSendCloudTokenToRelay(url)` and `isRelayTrustedForIssuer(...)` for every channel. Third-party tunnels and untrusted custom relays never receive Cloud Auth account tokens.
+- **Opportunistic upgrade & surface isolation**: `link-channels` is restricted to paired phones (denied to Web Remote browsers), `DirectHostLink` rejects `Origin` headers, and automatic higher-priority channel upgrades require either verified `probe.kind === 'direct-host'` (`ds-bot-direct/`) or `!probe.authRequired && candidate.hostOnline === true` — never loose `scope !== 'wan'`.
+
+---
+
+## 6. Other Extension Layers at a Glance
 
 - **Live Team Capabilities (`save_capability` / `attach_capability`)**: Author runtime `mcp` (`stdio` with user approval, or `streamable-http`), inline `skill`, or `pack` bundles per Bot with `$DSH_SECRET_*` secret references.
 - **Team Connectors (**Settings → Connectors**)**: Shared OAuth / API-key MCP integrations (GitHub, Mail, Slack, Notion, custom HTTP/stdio) with per-Bot `offFor` masks and optional `readOnly` gates.

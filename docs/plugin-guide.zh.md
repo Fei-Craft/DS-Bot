@@ -20,6 +20,7 @@
 | **复用已有标准 DSH Web 前端插件** | DSH Web 插件（`dsh.client`） | `package.json` 声明 `dsh.client.platform: "web"` + `exports["./client"]` | 桌面端自动通过兼容桥懒加载 |
 | **自定义配色主题（零 JS）** | 纯数据主题插件 | `<DSH_HOME>/ui-plugins/<slug>/manifest.json` | 热重载（无需代码授权，自动做 CSSOM 净化） |
 | **给 Bot 接工具、系统提示词、主动投递或替换浏览器槽位** | 宿主原生插件（`ds-bot/plugin-sdk`） | `defineBotPlugin` / `defineBrowserProvider` + `ctx.dsBotPlugins` | 启用后生效（受执行等级、同意指纹与 Kill-list 门控） |
+| **扩展手机/远程连接通道（Cloudflare / FRP / 原生传输 / 回环桥）** | 可插拔通道插件（Tier 2 / 3A / 3B） | `defineLinkChannelPlugin` / `defineChannelPreset` + `ctx.inject(['dsBotChannels'], ...)` | 在**设置 → 插件**启用，在**设置 → 连接 → 手机**排序与配置 |
 | **给指定 Bot 快速补 MCP / Skill / Pack** | 运行期团队能力（Capabilities） | `save_capability` / `attach_capability` 或设置 → 能力 | 下一轮对话生效（`stdio` 需用户审批） |
 | **全团队共享 SaaS / OAuth 服务** | 团队连接器（Connectors） | 设置 → 连接器 | 登录或保存密钥后立即生效 |
 | **让 Bot 走外部本地编程 CLI** | 自定义本地 Agent CLI（ACP） | 设置 → 模型与 Agent | 下一轮对话生效 |
@@ -470,26 +471,169 @@ export function apply(ctx) {
 
 ---
 
-## 5. 其他扩展方式速览
+## 5. 可插拔远程通道插件（Channel Plugins）
+
+DS Bot 的移动端链路将 5 种内置通道（`direct-lan`、`tailscale`、`ssh`、`custom-relay`、`official-relay`）与第三方通道统一运行在同一套 **Channel Plugin SPI** 之上，复用 Noise_IK 端到端加密与按序确定性 Fallback。
+
+### 5.1 三层扩展模型速览
+
+| 层级 | 桌面端实现 | Android 端实现 | 是否重编 APK | 典型场景 |
+|---|---|---|---|---|
+| **Tier 2：纯桌面端通道插件（Android 零重编）** | `defineLinkChannelPlugin`（`trusted-worker`）或 `defineChannelPreset`（`execution: 'data'`），产出 `driver: 'ws-link'` 目标 | **零改动**，直接复用内置 `ws-link` 驱动（自动覆盖前台、后台 Keepalive 与定期同步） | **否** | Cloudflare Tunnel、FRP（`frpc`）、Ngrok、WireGuard/Caddy 反代、自建 Relay 预设 |
+| **Tier 3A：Android 编译期 Expo 原生插件** | `HostChannelProvider` 将非 WS 帧经 `ctx.hub.acceptCarrierSession(...)` 接入共享 `HostLinkHub` | Kotlin `NativeModule` + `mobile/plugins/android-native.js` + `ClientChannelDriver`（返回 `SecureHandshakeTransport`），经 `registerClientChannelDriver()` 注册 | **是** | mDNS（`NsdManager`）、BLE GATT、Wi-Fi Direct、USB AOA、QUIC/WebRTC |
+| **Tier 3B：免重编 Android 伴生回环桥** | 标准直连监听或任意宿主通道 | 独立第三方 Android APK 暴露 `ws://127.0.0.1:<port>/v1/link`（与 UnifiedPush 架构同源），在手机端添加本地 `loopback` 通道 | **否** | `adb reverse`、Termux `ssh -L`、Orbot/Tor、自定义桥接 App |
+
+> **严禁在 Android 运行时 `eval()` 远端 JS 或动态加载第三方 DEX/`.so`**：违背 Hermes AOT、应用商店条款与 DS Bot fail-closed 安全模型。
+
+### 5.2 Tier 2：纯桌面端通道插件（Android 零重编）
+
+只要通道通过 WebSocket `/v1/link`（`driver: 'ws-link'`）连接桌面端，就可以仅编写桌面插件、让 Android 零重编即插即用（桌面端会通过加密的 `link-channels` RPC/事件流同步有序通道清单）。
+
+支持两种形态：
+
+1. **零代码声明式预设（`defineChannelPreset`，`kind: 'channel-preset'`，`execution: 'data'`，`capabilities: []`）**：无运行期 `mount()` 与子进程；通过同意指纹与 Kill-list 检查后，由宿主直接解释为 `ws-link` `HostChannelProvider`。
+2. **宿主原生插件（`defineLinkChannelPlugin`，`execution: 'trusted-worker'`）**：从 `ds-bot/plugin-sdk`（或 `ds-bot/link-channel`）导入，编写完整 `HostChannelProvider`。
+
+开发要点：
+
+- **Cordis 服务注入**：一律使用 `ctx.inject(['dsBotChannels'], sub => { ... })` 并在 `sub.effect(() => () => unregister(), '<id>')` 中清理；**严禁**使用在 Cordis v4 中无效的 `export const inject = { optional: ['dsBotChannels'] }`。
+- **随机端口回环直连**：调用 `await ctx.createLocalDirectListener({ host: '127.0.0.1', port: 0 })` 创建挂在共享 `HostLinkHub` 上的本机直连监听。使用端口 `0` 可避免多通道并发时的 `EADDRINUSE` 冲突，且 `DirectHostLink` 恒拒绝带 `Origin` 头的浏览器请求（HTTP 403）。
+- **子进程环境净化**：启动隧道二进制时使用 `env: ctx.sanitizeChildEnv({ ... })`。其内部调用 `sanitizePluginEnv(process.env, declaredEnv)`（仅透传非敏感运行期白名单变量 + 显式声明变量，对直接 `spawn` 的子进程绝不混入 `envNullificationOverlay`）。
+- **Secret Vault 密钥与 `vault-locked` 状态**：在 `fields` 中声明 `secret: true`，密钥自动存入 DS Bot Secret Vault（`scope: []`，绝不写入 `phone.json` 明文）。通过 `await ctx.getSecret(fieldKey)` 异步读取，当返回 `{ status: 'vault-locked' }` 时将通道状态置为 `'vault-locked'`，用户解锁 Vault 后宿主会自动重新调和启动。
+- **宿主权威投影（`HostChannelEndpointTarget`）**：插件 `endpoints()` 仅返回原始目标（`driver`、`scope`、`dial` 及可选 `suffix`/`label`/`timeoutMs`/`capabilities.binary`）；`id`、`type`、`priority`、`enabled` 与 `capabilities.webRemote` 一律由宿主 `HostChannelRegistry` 权威赋予（且拒绝第三方桌面插件下发回环地址），从结构上防止插件伪造优先级或冒充 Web Remote 权限。
+
+#### 完整最小 Tier 2 示例（`cloudflared`）
+
+```js
+// package: ds-bot-channel-cloudflared (peerDependencies: { "@deepseek-ai/cordis": "*" })
+import { spawn } from 'node:child_process'
+import { defineLinkChannelPlugin } from 'ds-bot/plugin-sdk'
+
+const cloudflaredProvider = {
+  type: 'plugin:cloudflared',
+  name: 'Cloudflare Tunnel',
+  defaultScope: 'wan',
+  defaultPriority: 35,
+  supportsWebRemote: false,
+  fields: [
+    { key: 'hostname', label: 'Tunnel hostname', type: 'text', required: true, placeholder: 'dsbot.example.com' },
+    { key: 'token', label: 'Tunnel token', type: 'secret', secret: true, required: true },
+  ],
+  validateConfig(raw) {
+    const hostname = String(raw.hostname ?? '').trim().toLowerCase()
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(hostname)) throw new Error('Invalid tunnel hostname')
+    return { hostname }
+  },
+  create(ctx, config) {
+    let state = 'off', error, listener = null, child = null, readyTimer = null
+    const listeners = new Set()
+    const notify = () => listeners.forEach(fn => fn())
+    const markOnline = () => {
+      if (state !== 'connecting') return
+      clearTimeout(readyTimer); readyTimer = null
+      state = 'online'; error = undefined; notify()
+    }
+    return {
+      async start(signal) {
+        const secret = await ctx.getSecret('token')
+        if (secret.status === 'vault-locked') { state = 'vault-locked'; error = 'Unlock Secrets vault'; notify(); return }
+        if (secret.status !== 'ok') throw new Error('Cloudflare tunnel token is not configured')
+        state = 'connecting'; error = undefined; notify()
+        listener = await ctx.createLocalDirectListener({ host: '127.0.0.1', port: 0 })
+        child = spawn('cloudflared', ['tunnel', 'run', '--no-autoupdate', '--url', `http://127.0.0.1:${listener.port}`], {
+          env: ctx.sanitizeChildEnv({ TUNNEL_TOKEN: secret.value }),
+          stdio: ['ignore', 'ignore', 'pipe'],
+          windowsHide: true,
+        })
+        signal.addEventListener('abort', () => { void this.stop() }, { once: true })
+        child.stderr.on('data', chunk => {
+          if (/Registered tunnel connection/i.test(String(chunk))) markOnline()
+        })
+        readyTimer = setTimeout(markOnline, 5_000); readyTimer.unref?.()
+        child.once('error', err => { clearTimeout(readyTimer); if (!signal.aborted) { state = 'offline'; error = err.message; notify() } })
+        child.once('exit', code => { clearTimeout(readyTimer); if (!signal.aborted) { state = 'offline'; error = `cloudflared exited (${code})`; notify() } })
+      },
+      async stop() {
+        clearTimeout(readyTimer); readyTimer = null
+        const proc = child; child = null
+        if (proc && proc.exitCode === null) {
+          proc.kill('SIGTERM')
+          await new Promise(resolve => {
+            const killTimer = setTimeout(() => { try { proc.kill('SIGKILL') } catch {} resolve() }, 2_000)
+            killTimer.unref?.()
+            proc.once('exit', () => { clearTimeout(killTimer); resolve() })
+          })
+        }
+        await listener?.stop().catch(() => {}); listener = null
+        state = 'off'; notify()
+      },
+      status: () => ({ state, error, listening: listener ? { host: listener.host, port: listener.port } : undefined }),
+      // 仅返回 HostChannelEndpointTarget；id / type / priority / enabled / webRemote 由宿主权威赋予
+      endpoints: () => state !== 'online' ? [] : [{
+        label: 'Cloudflare Tunnel',
+        driver: 'ws-link',
+        scope: 'wan',
+        dial: { driver: 'ws-link', url: `wss://${config.hostname}/v1/link` },
+        capabilities: { binary: true },
+      }],
+      onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+    }
+  },
+}
+
+export const plugin = defineLinkChannelPlugin({
+  id: 'ds-bot-channel-cloudflared',
+  name: 'Cloudflare Tunnel',
+  version: '1.0.0',
+  provider: cloudflaredProvider,
+})
+
+export function apply(ctx) {
+  ctx.inject(['dsBotChannels'], sub => {
+    const unregister = sub.dsBotChannels.registerChannelPlugin(plugin)
+    sub.effect(() => () => unregister(), 'ds-bot-channel-cloudflared')
+  })
+}
+```
+
+### 5.3 Tier 3A（Expo 原生插件）与 Tier 3B（伴生回环桥）
+
+- **Tier 3A — Android 编译期 Expo 原生插件**（适用于 mDNS、BLE GATT、USB AOA、QUIC 等非 WebSocket 传输）：
+  1. **桌面端**：实现 `HostChannelProvider`，将入站承载会话交给 `ctx.hub.acceptCarrierSession(carrier)`（`HostLinkHubAcceptor`），自动共享 Noise_IK 握手、跨通道 `CONNECTION_REPLACED`、全局配额与原子吊销。
+  2. **Android 端**：通过 `mobile/plugins/android-native.js` 与 `DsBotAndroidPackage.kt` 集成 Kotlin `NativeModule` 与所需权限，提供 fail-open 的 `*.web.ts` 退化实现，实现返回 `SecureHandshakeTransport` 的 `ClientChannelDriver`（及可选的非侵入 `probeReachable()`，绝不发送 `connect.request`），并通过 `registerClientChannelDriver()`（`mobile/src/channels/registry.ts`）注册。
+- **Tier 3B — 免重编 Android 伴生回环桥**（对齐 UnifiedPush 模式）：
+  - 独立第三方 Android App 或本地隧道（如 `adb reverse`、Termux `ssh -L`、Orbot/Tor 或自定义桥接 APK）在手机本机暴露 `ws://127.0.0.1:<port>/v1/link`。
+  - Android 侧 `DsBotRelaySockets.kt` 已放行本机回环明文 `ws://`，用户只需在手机端 **设置 → 电脑** 添加一条本地 `loopback` 通道，无需重新编译 DS Bot APK。
+
+### 5.4 诚实的安全边界声明
+
+- **插件治理与同进程边界（`tiers.js` / `consent.js` / `kill-list.js`）**：所有第三方通道插件均须通过执行等级、SHA-256 同意指纹与离线优先 Kill-list 校验。`trusted-worker` 插件运行在桌面 Node 宿主同进程内，JS 闭包无法对抗*恶意*同进程代码，真正防线在于分级治理、指纹审批、Kill-list 熔断与人工安装授权；`HostLinkHubAcceptor`（不暴露私钥与 `DeviceRegistry`）属于最小权限与协议正确性边界；真正的零代码隔离层级为 `kind: 'channel-preset'`（`execution: 'data'`）。
+- **零明文密钥**：所有 `secret: true` 字段仅存放在 DS Bot Secret Vault，绝不落盘 `phone.json`，诊断输出自动脱敏，且绝不经由 `remoteState()` 或 `link-channels` 暴露；删除通道时同步清理对应 Vault 密钥。
+- **按通道独立校验 Cloud JWT 信任（`isRelayTrustedForIssuer`）**：移动端 `ws-link` 驱动对每条通道独立校验 `canSendCloudTokenToRelay(url)` 与 `isRelayTrustedForIssuer(...)`，不在可信列表内的第三方隧道或中继永远不会收到 Cloud Auth 账号令牌。
+- **安全升级与设备隔离**：`link-channels` 仅向手机端开放（拒绝浏览器设备），`DirectHostLink` 恒拒 `Origin` 头；机会主义高优先级自动升级仅在实证 `probe.kind === 'direct-host'`（`ds-bot-direct/`）或 `!probe.authRequired && candidate.hostOnline === true` 时触发，绝不放宽为 `scope !== 'wan'`。
+
+---
+
+## 6. 其他扩展方式速览
 
 如果你的需求不需要自定义桌面 UI，往往有更轻的官方扩展层可用：
 
-### 5.1 运行期团队能力（Capabilities：MCP / Skill / Pack）
+### 6.1 运行期团队能力（Capabilities：MCP / Skill / Pack）
 
 无需打包发布或重启引擎，Bot 或用户可在运行期直接通过 `save_capability` / `attach_capability` 或 **设置 → 能力** 创建和挂载：
 - `kind: 'mcp'`（`stdio` 或 `streamable-http`）：本地 `stdio` MCP 必须经用户在设置页审批后才会挂载；支持在 `env` / `args` / `headers` / `url` 中使用 `$DSH_SECRET_<NAME>` 引用密钥。
 - `kind: 'skill'`：内联技能说明。
 - `kind: 'pack'`：将多个 MCP 与 Skill 打包为一键挂载组合。
 
-### 5.2 团队连接器（Connectors）
+### 6.2 团队连接器（Connectors）
 
 面向全团队复用的外部 SaaS MCP（如 GitHub、邮件、Slack、Notion 或自定义 HTTP/stdio MCP），通过 **设置 → 连接器** 统一配置 OAuth 或密钥，并支持按 Bot 粒度关闭（`offFor`）与只读策略门控。
 
-### 5.3 自定义本地 Agent CLI（ACP）
+### 6.3 自定义本地 Agent CLI（ACP）
 
 如果你已有遵循 ACP 协议的本地命令行 Agent，可在 **设置 → 模型与 Agent** 中新增自定义本地 Agent，使任意 Bot 直接路由到该 CLI 执行回合，同时继续复用 DS Bot 的团队工具与审批流。
 
-### 5.4 插件注册表与分发
+### 6.4 插件注册表与分发
 
 可通过远程注册表 JSON（Registry Schema v1）分发 DSH Bundle、MCP 插件与元数据，用户在 **设置 → 插件** 或通过 `plugin_manager` 工具浏览、安装、启用与卸载（所有变更操作均受人工审批门控）。
 

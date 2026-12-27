@@ -108,6 +108,7 @@ before(async () => {
               return globalThis.__bgMocks.openImpl(computer, identity, pairingCode, options)
             }
             export const callBot = (...args) => globalThis.__bgMocks.callBotImpl(...args)
+            export const buildClientPlatformHooks = () => ({ os: 'android' })
           `,
         }
       }
@@ -989,4 +990,121 @@ test('periodic sync gates on hasDialableChannel (including non-WS drivers), pass
   }
   await bgMod.runBackgroundTask({ kind: 'sync' })
   assert.equal(mocks.openCalls.length, 0, 'computer with no dialable channels must be skipped')
+})
+
+test('keepalive opportunistically upgrades to a verified direct-host channel at 0ms without Reconnecting flash and enforces 180s hysteresis', async (t) => {
+  resetMocks()
+  mocks.prefs = { notifyEnabled: 'on', notifyBgMode: 'instant' }
+  mocks.savedCursor = { boot: 'boot-1', seq: 1 }
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 500_000 })
+
+  const directChannel = {
+    id: 'direct-lan',
+    type: 'plugin:lan-direct',
+    label: 'LAN',
+    priority: 10,
+    enabled: true,
+    driver: 'upgrade-test-driver',
+    scope: 'lan' as const,
+    dial: { driver: 'upgrade-test-driver', params: { host: '192.168.1.42' } },
+    source: 'host' as const,
+  }
+  const relayChannel = {
+    id: 'official-relay',
+    type: 'builtin:official-relay',
+    label: 'Relay',
+    priority: 50,
+    enabled: true,
+    driver: 'ws-link' as const,
+    scope: 'wan' as const,
+    dial: { driver: 'ws-link' as const, url: 'wss://relay.example.com/v1/link' },
+    source: 'host' as const,
+  }
+  ;(globalThis as any).__bgComputer = {
+    server: 'wss://relay.example.com/v1/link',
+    hostDeviceId,
+    hostKey: hostKeys.publicKey,
+    name: 'Studio Mac',
+    channels: [directChannel, relayChannel],
+  }
+
+  let probeCount = 0
+  const unregister = registryMod.registerClientChannelDriver({
+    driverId: 'upgrade-test-driver',
+    supportedPlatforms: ['android'],
+    validateDescriptor: () => null,
+    createTransport: () => { throw new Error('unused') },
+    async probeReachable() {
+      probeCount += 1
+      return { reachable: true, kind: 'direct-host', serverVersion: 'ds-bot-direct/0.1.0', authRequired: false }
+    },
+  })
+  t.after(unregister)
+
+  const order: string[] = []
+  let openCount = 0
+  mocks.openImpl = async () => {
+    openCount += 1
+    const attempt = openCount
+    order.push(`open:${attempt}`)
+    return {
+      client: {
+        onClose() { return () => {} },
+        onEvent() { return () => {} },
+        async close() { order.push(`close:${attempt}`) },
+      },
+      // Attempt 1 & 2 stay on relayChannel so we can verify 180s keepalive hysteresis after cutover 1.
+      channel: attempt <= 2 ? relayChannel : directChannel,
+      attempts: [],
+      elapsedMs: 10,
+    }
+  }
+  mocks.callBotImpl = async (_client, endpoint) => {
+    if (endpoint === 'hello') return { api: 1, boot: 'boot-1', seq: 1 }
+    if (endpoint === 'notices') return { boot: 'boot-1', seq: 1, reset: false, notices: [] }
+    return {}
+  }
+
+  const runPromise = bgMod.runBackgroundTask({ kind: 'keepalive' })
+  await flushAsync()
+  assert.equal(openCount, 1)
+
+  // Emit Wi-Fi while on official-relay: after 3s debounce, keepalive probes direct-lan and cuts over at 0ms.
+  for (const listener of [...mocks.networkListeners]) {
+    listener({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 1 })
+  }
+  t.mock.timers.tick(2_999)
+  await flushAsync()
+  assert.equal(probeCount, 0)
+  assert.equal(openCount, 1)
+
+  t.mock.timers.tick(1)
+  await flushAsync()
+  assert.equal(probeCount, 1)
+  assert.equal(openCount, 2, 'keepalive must immediately reconnect at 0ms on approved upgrade')
+  assert.deepEqual(order, ['open:1', 'close:1', 'open:2'])
+  assert.equal(mocks.statusTexts.includes('Reconnecting…'), false, 'upgrade cutover must not flash Reconnecting…')
+
+  // Within 180s keepalive hysteresis (e.g. 90s later), another Wi-Fi event must NOT probe or cut over.
+  t.mock.timers.tick(90_000)
+  for (const listener of [...mocks.networkListeners]) {
+    listener({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 2 })
+  }
+  t.mock.timers.tick(3_000)
+  await flushAsync()
+  assert.equal(probeCount, 1, 'keepalive 180s hysteresis must suppress upgrade probe at 90s')
+  assert.equal(openCount, 2)
+
+  // Once 180s have elapsed since the first cutover, the next Wi-Fi event upgrades cleanly.
+  t.mock.timers.tick(90_000)
+  for (const listener of [...mocks.networkListeners]) {
+    listener({ known: true, online: true, hasWifi: true, hasEthernet: false, hasCellular: false, hasVpn: false, generation: 3 })
+  }
+  t.mock.timers.tick(3_000)
+  await flushAsync()
+  assert.equal(probeCount, 2)
+  assert.equal(openCount, 3)
+
+  bgMod.stopHeadlessKeepalive()
+  await runPromise
 })

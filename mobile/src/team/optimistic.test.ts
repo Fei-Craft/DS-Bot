@@ -195,10 +195,13 @@ test('the team link switches to a lower-revision computer and rolls back a rejec
           format: 'module',
           shortCircuit: true,
           source: `
+            const emptyRegistry = { get: () => undefined, list: () => [] }
             export const openLink = globalThis.__linkTestHooks.openLink
             export const callBot = globalThis.__linkTestHooks.callBot
             export const callBotBinary = (...args) => (globalThis.__linkTestHooks.callBotBinary ?? globalThis.__linkTestHooks.callBot)(...args)
             export const callBotState = globalThis.__linkTestHooks.callBotState
+            export const buildClientPlatformHooks = () => ({ os: 'ios' })
+            export const getClientChannelRegistry = () => emptyRegistry
           `,
         }
       }
