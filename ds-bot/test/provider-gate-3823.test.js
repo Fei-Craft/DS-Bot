@@ -2537,3 +2537,129 @@ test('R3-7: acquire drains queued waiters before admitting arriving request (and
   await Promise.all([pA2, pB2])
 })
 
+// Exercise dispatch and timer callbacks with a frozen clock. Reading the public
+// snapshot here would itself trigger recovery and hide a missing wake-up.
+function recoveryHost(t, options) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10_000 })
+  const host = makeDirectGateHost({ config: { providerGateRecoveryMs: 100 }, ...options })
+  const store = globalThis[Symbol.for('ds-bot:provider-gate-stores')].get(host.rt.ctx.llm)
+  const release = Promise.withResolvers()
+  const abort = new AbortController()
+  const jobs = []
+  const hold = (sessionId, purpose) => {
+    const stream = host.stream({ provider: 'relay', sessionId, purpose, signal: abort.signal }, async function* () {
+      await release.promise
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })
+    jobs.push(collectAll(stream))
+  }
+  t.after(async () => {
+    abort.abort()
+    release.resolve()
+    await Promise.all(jobs)
+    host.dispose()
+  })
+  return { ...host, store, hold, state: () => store.providers.get('relay') }
+}
+
+for (const purpose of ['approval-review', 'settings-intent']) {
+  test('R4: non-pi-ai ' + purpose + ' runs alongside a foreground stream during pacing', t => {
+    const { hold, state } = recoveryHost(t)
+    hold('foreground')
+    Object.assign(state(), { auxPaced: true, auxLastCongestedAt: Date.now() })
+    hold(purpose === 'approval-review' ? 'owner' : undefined, purpose)
+    assert.equal(state().blockingAuxInFlight, 1)
+    assert.equal(state().foregroundInFlight, 1)
+  })
+}
+
+test('R4: blocking requests wake from pacing and gain one slot per window without a completion', t => {
+  const { hold, state } = recoveryHost(t)
+  hold('first', 'aside')
+  Object.assign(state(), { auxPaced: true, auxLastCongestedAt: Date.now() })
+  hold('second', 'handoff')
+  hold('third', 'compaction')
+  assert.equal(state().queue.length, 2)
+  t.mock.timers.tick(100)
+  assert.equal(state().auxPaced, false)
+  assert.equal(state().blockingAuxInFlight, 1)
+  t.mock.timers.tick(100)
+  assert.equal(state().blockingAuxInFlight, 2)
+  assert.equal(state().queue.length, 1)
+  t.mock.timers.tick(100)
+  assert.equal(state().blockingAuxInFlight, 3)
+  assert.equal(state().recoveryTimer, undefined)
+})
+
+test('R4: idle foreground and auxiliary windows recover together before the next burst', t => {
+  const { stream, state, hold } = recoveryHost(t)
+  stream({ provider: 'relay' }, () => {})
+  Object.assign(state(), { limit: 1, lastCongestedAt: Date.now(), auxPaced: true, blockingAuxPaced: true, auxLastCongestedAt: Date.now() })
+  t.mock.timers.tick(100)
+  hold('one')
+  assert.equal(state().limit, Infinity)
+  assert.equal(state().blockingAuxPaced, false)
+})
+
+test('R4: lifting unused aux pacing does not postpone a queued foreground request', t => {
+  const { hold, state } = recoveryHost(t)
+  hold('first')
+  Object.assign(state(), { limit: 1, lastCongestedAt: Date.now(), auxPaced: true, auxLastCongestedAt: Date.now() })
+  hold('second')
+  t.mock.timers.tick(100)
+  assert.equal(state().foregroundInFlight, 2)
+  assert.equal(state().limit, 2)
+})
+
+function delegationHost(t, events) {
+  const parent = makeEventSession('parent', {}, [{ type: 'turn/start' }, ...events])
+  const sessions = new Map([['parent', parent]])
+  for (const id of ['child', 'sibling']) sessions.set(id, makeEventSession(id, { origin: 'subagent', parentSession: 'parent' }))
+  const agents = new Map([...sessions].map(([id, session]) => [id, { id, session, status: 'running' }]))
+  const host = recoveryHost(t, { sessions, agents, chatOwners: new Map([['parent', 'bot']]) })
+  return { ...host, parent, agents }
+}
+
+test('R4: only the child named by the delegation result stays foreground alongside a concurrent background start', t => {
+  const { rt, hold, state, emitScoped, agents, parent } = delegationHost(t, [
+    { type: 'tool/call', data: { name: 'subagent', callId: 'delegate' } },
+  ])
+  const get = rt.ctx.get
+  const subagents = { namesOf: agent => ({ self: agent.id === 'child' ? 'helper' : 'other', parent: 'lead' }) }
+  rt.ctx.get = name => name === 'subagents' ? subagents : get(name)
+  for (const id of ['child', 'sibling']) {
+    emitScoped('parent', 'subagent/start', { runId: id, provider: 'spawn', parentSessionId: 'parent', id, local: true })
+  }
+  hold('sibling')
+  assert.equal(state().auxInFlight, 1, 'a pending tool call does not identify its child')
+  emitScoped('parent', 'tools/result', { name: 'subagent', agent: agents.get('parent'), callId: 'delegate' },
+    { value: { kind: 'activation', name: 'helper' } })
+  parent.events.push({ type: 'turn/end' })
+  agents.get('parent').status = 'idle'
+  hold('child')
+  hold('sibling')
+  assert.equal(state().foregroundInFlight, 1)
+  assert.equal(state().auxInFlight, 2)
+})
+
+test('R4: an unrelated legacy provider cannot demote a synchronous delegation', t => {
+  const { hold, state, store } = delegationHost(t, [
+    { type: 'tool/call', data: { name: 'subagent', callId: 'delegate' } },
+  ])
+  store.providers.set('other', { active: new Set([{}]) })
+  hold('child')
+  assert.equal(state().foregroundInFlight, 1)
+  assert.equal(store.auxSubagents.has('child'), false)
+})
+
+test('R4: a PTC sibling result cannot settle an outer-only delegation or vice versa', t => {
+  const { parent, hold, state } = delegationHost(t, [
+    { type: 'tool/ptc-dispatch-start', data: { name: 'subagent', callId: 'outer' } },
+    { type: 'tool/ptc-dispatch', data: { callId: 'outer', subCallId: 'inner' } },
+  ])
+  hold('child')
+  assert.equal(state().foregroundInFlight, 1)
+  parent.events.push({ type: 'tool/ptc-dispatch', data: { callId: 'outer' } })
+  hold('sibling')
+  assert.equal(state().auxInFlight, 1)
+})

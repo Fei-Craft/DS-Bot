@@ -163,6 +163,7 @@ export async function planSettings(rt, body, signal) {
   const settingsSessionId = rt.isPiAiProvider?.(route.provider) === true ? stableCacheKey('settings', ref) : undefined
   const assembler = await rt.assembleLlm({
     ...route,
+    purpose: 'settings-intent',
     system: INTENT_SYSTEM,
     messages,
     tools: [],

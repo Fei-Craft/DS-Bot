@@ -18,6 +18,7 @@ const CONGESTION_CODES = new Set(['TIMEOUT', 'RATE_LIMIT', 'SERVER', 'TRANSPORT'
 // Interactive and turn-blocking auxiliary purposes with tight user/turn timeouts
 // that must never be starved behind pure background chores (`auxPaced`).
 const BLOCKING_AUX_PURPOSES = new Set([
+  'approval-review',
   'aside',
   'auto-review',
   'browser-task',
@@ -25,6 +26,7 @@ const BLOCKING_AUX_PURPOSES = new Set([
   'handoff',
   'memory-ask',
   'provider-test',
+  'settings-intent',
   'steward',
 ])
 // DSH synchronous subagent delegation tools (`turns.js` SUBAGENT_TOOLS).
@@ -55,6 +57,7 @@ function storeOf(ctx) {
   const makeStore = () => ({
     providers: new Map(),
     auxSubagents: new Set(),
+    pendingSubagents: new Map(),
     foregroundSubagents: new Map(),
     endedSubagents: new Set(),
     nextSeq: 0,
@@ -69,7 +72,11 @@ function storeOf(ctx) {
     stores.set(key, store)
   } else {
     if (!(store.auxSubagents instanceof Set)) store.auxSubagents = new Set()
-    if (!(store.foregroundSubagents instanceof Map)) store.foregroundSubagents = new Map()
+    if (!(store.pendingSubagents instanceof Map)) {
+      // Older registrations could come from a parent call alone. Recheck those ancestors.
+      store.pendingSubagents = new Map()
+      store.foregroundSubagents = new Map()
+    }
     if (!(store.endedSubagents instanceof Set)) store.endedSubagents = new Set()
   }
   return store
@@ -153,24 +160,27 @@ function isBackgroundDmTurn(options, currentSources) {
   return turnUsers.some(msg => msg.source?.kind === 'code-mode')
 }
 
-function hasActiveSession(state, sessionId) {
+function hasActiveSession(state, sessionId, { matchLegacy = true } = {}) {
   if (typeof sessionId !== 'string' || sessionId === '' || !(state?.active instanceof Set)) return false
   for (const entry of state.active) {
     if (entry?.isAux === true) continue
     // Legacy entries inherited across cross-version hot reloads lack `logicalSessionId`
     // as an own property; treat them conservatively as matching so same-session blocking
     // aux never self-deadlocks against an unknown in-flight stream.
-    if (!entry || typeof entry !== 'object' || !Object.hasOwn(entry, 'logicalSessionId')) return true
+    if (!entry || typeof entry !== 'object' || !Object.hasOwn(entry, 'logicalSessionId')) {
+      if (matchLegacy) return true
+      continue
+    }
     if (entry.logicalSessionId === sessionId) return true
   }
   return false
 }
 
 function hasActiveForegroundSession(store, state, sessionId) {
-  if (hasActiveSession(state, sessionId)) return true
+  if (hasActiveSession(state, sessionId, { matchLegacy: false })) return true
   if (store?.providers instanceof Map) {
     for (const providerState of store.providers.values()) {
-      if (providerState !== state && hasActiveSession(providerState, sessionId)) return true
+      if (providerState !== state && hasActiveSession(providerState, sessionId, { matchLegacy: false })) return true
     }
   }
   return false
@@ -252,7 +262,9 @@ function hasPendingDelegationInOpenTurn(rt, sessionId) {
 
   const count = useEventAt ? session.seq : snapshot.length
   const settledDirect = new Set()
+  // A dispatch result with a subCallId settles only that child, never its siblings.
   const settledPtc = new Set()
+  const settledOuter = new Set()
   let hasPendingDelegation = false
   let sawTurnStart = false
 
@@ -268,7 +280,9 @@ function hasPendingDelegationInOpenTurn(rt, sessionId) {
       const msg = ev.data?.message
       addNonEmptyIds(settledDirect, msg?.toolCallId, msg?.source?.callId, ev.data?.callId, ev.data?.toolCallId, ev.data?.id)
     } else if (ev.type === 'tool/ptc-dispatch') {
-      addNonEmptyIds(settledPtc, ev.data?.subCallId, ev.data?.callId, ev.data?.id)
+      const subCallId = firstNonEmptyId(ev.data?.subCallId)
+      if (subCallId !== undefined) settledPtc.add(subCallId)
+      else addNonEmptyIds(settledOuter, ev.data?.callId, ev.data?.id)
     } else if (ev.type === 'tool/call') {
       const name = String(ev.data?.name ?? '')
       if (SUBAGENT_DELEGATION_TOOLS.has(name)) {
@@ -278,8 +292,11 @@ function hasPendingDelegationInOpenTurn(rt, sessionId) {
     } else if (ev.type === 'tool/ptc-dispatch-start') {
       const name = String(ev.data?.name ?? '')
       if (SUBAGENT_DELEGATION_TOOLS.has(name)) {
-        const subCallId = firstNonEmptyId(ev.data?.subCallId, ev.data?.callId, ev.data?.id)
-        if (subCallId === undefined || !settledPtc.has(subCallId)) hasPendingDelegation = true
+        const subCallId = firstNonEmptyId(ev.data?.subCallId)
+        const settled = subCallId === undefined
+          ? settledOuter.has(firstNonEmptyId(ev.data?.callId, ev.data?.id))
+          : settledPtc.has(subCallId)
+        if (!settled) hasPendingDelegation = true
       }
     }
   }
@@ -414,7 +431,7 @@ function classifyRequest(rt, options, state, store) {
   if (typeof logicalSessionId === 'string' && logicalSessionId !== '') {
     const session = serviceOf(rt.ctx, 'sessions')?.get?.(logicalSessionId)
     if (isSubagentObject(session)) {
-      if (store?.auxSubagents instanceof Set && store.auxSubagents.has(logicalSessionId)) {
+      if (store.pendingSubagents.has(logicalSessionId) || store.endedSubagents.has(logicalSessionId) || store.auxSubagents.has(logicalSessionId)) {
         return { priority: 2, isResume: false, isAux: true, isBlockingAux: false, logicalSessionId }
       }
       // Only a subagent whose ancestor chain up to a foreground root is currently
@@ -573,13 +590,23 @@ export function install(rt) {
     item?.isBlockingAux === true && !hasActiveSession(state, item.logicalSessionId)
   )
 
+  const blockingSlotsFull = state => (
+    (state.auxPaced && state.blockingAuxInFlight >= 1)
+    || (Number.isFinite(state.auxLimit) && state.blockingAuxInFlight >= state.auxLimit)
+  )
+  const needsAuxStep = (state, extraReq) => {
+    const blocked = item => (isBgAux(item) && state.auxInFlight >= state.auxLimit)
+      || (blockingSlotsFull(state) && isNonReentrantBlockingAux(state, item))
+    return blocked(extraReq) || state.queue.some(blocked)
+  }
+
   const isWaiterBlockedByLimit = (state, waiter) => {
     if (!Number.isFinite(state.limit)) return false
     if (waiter.isAux) {
       if (waiter.isBlockingAux) {
         if (hasActiveSession(state, waiter.logicalSessionId)) return false
         if (state.blockingAuxPaced && state.inFlight > 0) return false
-        if ((state.auxPaced || Number.isFinite(state.auxLimit)) && state.blockingAuxInFlight >= 1) return false
+        if (blockingSlotsFull(state)) return false
         return state.inFlight >= state.limit
       }
       if (state.auxPaced) return false
@@ -604,15 +631,14 @@ export function install(rt) {
     }
     if (state.auxLastCongestedAt > 0 && (
       (state.auxPaced && state.queue.some(isBgAux))
-      || (state.blockingAuxPaced && state.queue.some(waiter => isNonReentrantBlockingAux(state, waiter)))
+      || ((state.blockingAuxPaced || blockingSlotsFull(state)) && state.queue.some(waiter => isNonReentrantBlockingAux(state, waiter)))
     )) {
       const auxDue = state.auxLastCongestedAt + windowMs
       dueAt = dueAt === undefined ? auxDue : Math.min(dueAt, auxDue)
     } else if (!state.auxPaced
       && Number.isFinite(state.auxLimit)
       && state.auxRecoveryStepAt > 0
-      && state.auxInFlight >= state.auxLimit
-      && state.queue.some(isBgAux)) {
+      && needsAuxStep(state)) {
       const auxStepDue = state.auxRecoveryStepAt + windowMs
       dueAt = dueAt === undefined ? auxStepDue : Math.min(dueAt, auxStepDue)
     }
@@ -653,7 +679,8 @@ export function install(rt) {
       state.blockingAuxPaced = false
       state.auxLastCongestedAt = 0
       const queuedBgAux = state.queue.filter(isBgAux).length + (isBgAux(extraReq) ? 1 : 0)
-      const queuedBlockingAux = state.queue.filter(w => w?.isBlockingAux === true).length + (extraReq?.isBlockingAux === true ? 1 : 0)
+      const queuedBlockingAux = state.queue.filter(w => isNonReentrantBlockingAux(state, w)).length
+        + (isNonReentrantBlockingAux(state, extraReq) ? 1 : 0)
       if (state.inFlight > 0 || queuedBgAux > 1 || queuedBlockingAux > 1) {
         state.auxLimit = 1
         state.auxRecoveryStepAt = now
@@ -661,10 +688,12 @@ export function install(rt) {
         state.auxLimit = Infinity
         state.auxRecoveryStepAt = 0
       }
-      if (Number.isFinite(state.limit) && state.lastCongestedAt > 0 && state.inFlight > 0) {
-        state.lastRecoveryStepAt = Math.max(state.lastRecoveryStepAt, now)
+      changed = true
+      // Only stagger recovery when an auxiliary waiter competes for a real slot.
+      if (state.inFlight > 0 && (queuedBgAux > 0 || queuedBlockingAux > 0)) {
+        if (Number.isFinite(state.limit) && state.lastCongestedAt > 0) state.lastRecoveryStepAt = now
+        return true
       }
-      return true
     } else if (!state.auxPaced && Number.isFinite(state.auxLimit)) {
       const hasQueuedBg = state.queue.some(isBgAux)
       const hasQueuedBlocking = state.queue.some(w => w?.isBlockingAux === true)
@@ -674,8 +703,7 @@ export function install(rt) {
           state.auxRecoveryStepAt = 0
           changed = true
         }
-      } else if ((isBgAux(extraReq) || hasQueuedBg)
-        && state.auxInFlight >= state.auxLimit
+      } else if (needsAuxStep(state, extraReq)
         && now - state.auxRecoveryStepAt >= windowMs) {
         state.auxLimit += 1
         state.auxRecoveryStepAt = now
@@ -714,7 +742,7 @@ export function install(rt) {
         if (hasActiveSession(state, logicalSessionId)) return true
         if (state.blockingAuxPaced && state.inFlight > 0) return false
         if (Number.isFinite(state.limit) && state.inFlight >= state.limit) return false
-        if ((state.auxPaced || Number.isFinite(state.auxLimit)) && state.blockingAuxInFlight >= 1) return false
+        if (blockingSlotsFull(state)) return false
         return true
       }
       if (state.auxPaced) {
@@ -928,30 +956,47 @@ export function install(rt) {
     const childId = info?.id
     if (typeof childId !== 'string' || childId === '') return
     store.endedSubagents.delete(childId)
-    const parentId = carrierKeyOf(this)?.session?.id
+    // A start identifies a child and its creator, not the tool that started it.
+    // Plugin work can share both the carrier and the provider with a delegation.
+    const parentId = info.parentSessionId
       ?? serviceOf(ctx, 'sessions')?.get?.(childId)?.header?.parentSession
-    if (typeof parentId !== 'string' || parentId === '') return
-    if (!isForegroundRootSession(rt, parentId) && !store.foregroundSubagents.has(parentId)) return
-    if (!hasPendingDelegationInOpenTurn(rt, parentId)) return
-    rememberForegroundSubagent(store, childId, parentId)
+      ?? carrierKeyOf(this)?.session?.id
+    store.foregroundSubagents.delete(childId)
+    store.pendingSubagents.set(childId, parentId)
   })
   ctx.on?.('tools/result', (exec, result) => {
     if (!SUBAGENT_DELEGATION_TOOLS.has(exec?.name) || result?.isError === true) return
     const value = result?.value
     if (value?.kind !== undefined && value.kind !== 'activation') return
-    const childId = value?.subagentId
-    if (typeof childId !== 'string' || childId === '' || store.endedSubagents.has(childId)) return
-    const parentId = exec?.agent?.id
-      ?? exec?.agent?.session?.id
-      ?? serviceOf(ctx, 'sessions')?.get?.(childId)?.header?.parentSession
+    let childId = firstNonEmptyId(value?.subagentId)
+    const parentId = exec?.agent?.id ?? exec?.agent?.session?.id
+      ?? (childId && serviceOf(ctx, 'sessions')?.get?.(childId)?.header?.parentSession)
     if (typeof parentId !== 'string' || parentId === '') return
     if (!isForegroundRootSession(rt, parentId) && !store.foregroundSubagents.has(parentId)) return
+    // Current DSH returns the child's model-facing path, older versions return its id.
+    if (childId === undefined && value?.kind === 'activation' && firstNonEmptyId(value.name)) {
+      const agents = serviceOf(ctx, 'agents')
+      const subagents = serviceOf(ctx, 'subagents')
+      for (const [id, creator] of store.pendingSubagents) {
+        if (creator !== parentId) continue
+        const agent = agents?.get?.(id)
+        if (agent && subagents?.namesOf?.(agent)?.self === value.name) {
+          childId = id
+          break
+        }
+      }
+    }
+    if (childId === undefined || store.endedSubagents.has(childId)) return
+    const creator = store.pendingSubagents.get(childId)
+    if (creator !== undefined && creator !== parentId) return
+    store.pendingSubagents.delete(childId)
     rememberForegroundSubagent(store, childId, parentId)
   })
   ctx.on?.('subagent/end', (info) => {
     const childId = info?.id
     if (typeof childId !== 'string' || childId === '') return
     store.foregroundSubagents.delete(childId)
+    store.pendingSubagents.delete(childId)
     markEndedSubagent(store, childId)
   })
 

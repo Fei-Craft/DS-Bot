@@ -1152,3 +1152,10 @@ test('nested lineage: current group relay input invalidates, retired relay input
   s.rt.answerApproval(entry.id, 'reject')
   assert.equal(await result, 'rejected')
 })
+
+test('R4: non-pi-ai approval review identifies the blocking request without changing its owner', async t => {
+  const { ask, calls } = setupV2(t, { isPiAiProvider: () => false })
+  await ask()
+  assert.equal(calls[0].sessionId, 'b')
+  assert.equal(calls[0].purpose, 'approval-review')
+})

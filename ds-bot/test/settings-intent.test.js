@@ -95,6 +95,7 @@ test('the host asks the default model once, counts it as Settings and saves noth
   assert.equal(rt.calls.length, 2)
   assert.equal(tag.kind, 'settings')
   assert.equal(call.system, INTENT_SYSTEM)
+  assert.equal(call.purpose, 'settings-intent')
   assert.deepEqual([call.provider, call.model, call.maxTokens, call.tools], ['deepseek', 'chat', 4_000, []])
   assert.equal(call.signal, signal)
   const sent = JSON.parse(call.messages[0].content[0].text)
