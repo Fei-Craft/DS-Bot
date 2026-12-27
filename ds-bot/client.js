@@ -36143,9 +36143,9 @@ function ownerOfSession(roster, sessionId) {
   return Object.values(roster.byId ?? {}).find((bot) => (bot.sessionId ?? bot.id) === sessionId) ?? Object.values(roster.roomsById ?? {}).find((room2) => (room2.sessionId ?? room2.id) === sessionId);
 }
 function partSwitchPauses(roster, sessionId) {
-  const bot = roster.byId?.[sessionId];
   const room2 = roster.roomsById?.[sessionId];
-  const entries3 = room2 === void 0 ? bot === void 0 ? [] : [[bot, sessionId]] : (room2.members ?? []).flatMap((id) => {
+  const bot = room2 === void 0 ? ownerOfSession(roster, sessionId) : void 0;
+  const entries3 = room2 === void 0 ? bot === void 0 ? [] : [[bot, sessionId === bot.id ? bot.sessionId ?? bot.id : sessionId]] : (room2.members ?? []).flatMap((id) => {
     const member = roster.byId?.[id];
     return member === void 0 ? [] : (room2.parts ?? []).map((partId) => [member, partId]);
   });

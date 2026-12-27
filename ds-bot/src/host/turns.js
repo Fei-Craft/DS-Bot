@@ -3933,11 +3933,11 @@ export function install(rt) {
   // a turn under way in the Bot's chat, answers already: a turn on top answers twice.
   async function resumeBot(bot, target = {}) {
     const { sessionId, roomId } = typeof target === 'string' ? { sessionId: target } : target
+    if (rt.readOnly?.() !== undefined) return
     if (sessionId !== undefined && roomId === undefined && rt.isPrecommitPaused?.(sessionId)) {
       await rt.recoverNewPart(bot.id, sessionId)
       return
     }
-    if (rt.readOnly?.() !== undefined) return
     if (typeof target === 'string') return
     const currentId = rt.chatOf(bot.id)
     const blocked = bot.blocked
@@ -4023,10 +4023,9 @@ export function install(rt) {
       return
     }
     if (sessionId !== undefined && sessionId !== currentId) return
-    // A pre-commit paused own-chat move is recovered by the Continue path below; do not
-    // wait on an in-flight heldBack archive through retryStalledPartSwitches first.
-    const precommitPaused = rt.isPrecommitPaused?.(currentId) === true
-    const partRecovery = precommitPaused ? undefined : await rt.retryStalledPartSwitches?.({ botId: bot.id, sessionId: currentId })
+    // Retry the paused move directly, without injecting a Continue into the old inbox.
+    if (rt.isPrecommitPaused?.(currentId)) return rt.recoverNewPart(bot.id, currentId)
+    const partRecovery = await rt.retryStalledPartSwitches?.({ botId: bot.id, sessionId: currentId })
     if (rt.readOnly?.() !== undefined || rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== currentId) return
     if (partRecovery?.attempted === true) {
       const dmBlockedByOther = blocked?.roomId === undefined && blocked?.code !== undefined && !HOST_BLOCKING_CODES.has(blocked.code)
@@ -4048,7 +4047,8 @@ export function install(rt) {
     // (#3003). Read it before the guard clears, then reset the counters for the retry.
     const pauseNote = runawayGuards.get(currentId)?.pauseNote
     clearRunawayGuard(currentId)
-    if (rt.clearAutoSwitchChain?.(currentId, { retryPrecommit: true })) await rt.save()
+    if (rt.isPrecommitPaused?.(currentId)) return
+    rt.clearAutoSwitchChain?.(currentId)
     rt.clearPartSwitchBackoff?.(currentId)
     rt.clearToolHistoryRecovery?.(currentId)
     if (await rt.releaseKickoff(bot)) return

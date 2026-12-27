@@ -33,10 +33,10 @@ export function ownerOfSession(roster, sessionId) {
 
 // A part can pause before DSH emits a failed-turn row, so use the saved roster failure.
 export function partSwitchPauses(roster, sessionId) {
-  const bot = roster.byId?.[sessionId]
   const room = roster.roomsById?.[sessionId]
+  const bot = room === undefined ? ownerOfSession(roster, sessionId) : undefined
   const entries = room === undefined
-    ? (bot === undefined ? [] : [[bot, sessionId]])
+    ? (bot === undefined ? [] : [[bot, sessionId === bot.id ? (bot.sessionId ?? bot.id) : sessionId]])
     : (room.members ?? []).flatMap(id => {
         const member = roster.byId?.[id]
         return member === undefined ? [] : (room.parts ?? []).map(partId => [member, partId])

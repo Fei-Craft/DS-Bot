@@ -1830,6 +1830,19 @@ test('#3259: persisted group part pause renders without a turn/error row and con
   effects = []
 })
 
+test('#3259 R4: a stable Bot id finds its current pause after rollover', () => {
+  const failure = { code: 'TURN_PAUSED_PART_SWITCH', message: 'paused' }
+  const bot = { id: 'b', sessionId: 'b-2', failures: { 'b-2': failure } }
+  const roster = { byId: { b: bot, 'b-2': bot, 'other-task': bot }, roomsById: {} }
+  for (const id of ['b', 'b-2']) {
+    const pauses = partSwitchPauses(roster, id)
+    assert.equal(pauses.length, 1)
+    assert.equal(pauses[0].partId, 'b-2')
+    assert.equal(pauses[0].owner, bot)
+  }
+  assert.equal(partSwitchPauses(roster, 'other-task').length, 0)
+})
+
 test('#3259: the Dynamic Island shows only the selected private part pause', async () => {
   const failure = { code: 'TURN_PAUSED_PART_SWITCH', message: 'persisted part pause', at: 1 }
   const resumed = []
