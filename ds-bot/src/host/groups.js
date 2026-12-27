@@ -1238,7 +1238,155 @@ export function install(rt) {
     if (set.size === 0) unpersistedRoomSupersedes.delete(roomId)
   }
   const rewakeAfterStrippedPreStep = new Map()
-  const ROOM_LEDGER_RETRY_DELAYS_MS = [200, 400, 800, 1_600, 3_000, 5_000, 10_000, 30_000]
+  const ROOM_LEDGER_RETRY_DELAYS_MS = [200, 400, 800, 1_600, 3_000, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000]
+  const COLD_ROOM_EVIDENCE_CONCURRENCY = 2
+  const MAX_CONSECUTIVE_PRIORITY_GRANTS = 2
+  const STARTUP_IDLE_ROOM_SWEEP_BUDGET_MS = 6_000
+  const disposeController = new AbortController()
+  const coldRoomEvidenceTimeoutMs = () => (
+    Number.isInteger(rt.config?.roomEvidenceTimeoutMs) && rt.config.roomEvidenceTimeoutMs > 0
+      ? rt.config.roomEvidenceTimeoutMs
+      : HISTORY_TIMEOUT_MS
+  )
+  const coldRoomEvidenceConcurrency = () => (
+    Number.isInteger(rt.config?.coldRoomEvidenceConcurrency) && rt.config.coldRoomEvidenceConcurrency > 0
+      ? rt.config.coldRoomEvidenceConcurrency
+      : COLD_ROOM_EVIDENCE_CONCURRENCY
+  )
+  const startupIdleRoomSweepBudgetMs = () => {
+    const raw = rt.config?.startupIdleRoomSweepBudgetMs
+    return Number.isFinite(raw) && raw >= 0 ? raw : STARTUP_IDLE_ROOM_SWEEP_BUDGET_MS
+  }
+  const createRoomEvidenceSignal = parentSignal => (
+    AbortSignal.any([parentSignal, AbortSignal.timeout(coldRoomEvidenceTimeoutMs())])
+  )
+  let activeColdRoomReads = 0
+  let consecutivePriorityGrants = 0
+  const coldRoomReadQueue = []
+  const activeColdRoomSessionIds = new Map()
+  const dequeueNextColdRoomWaiter = () => {
+    if (coldRoomReadQueue.length === 0) return undefined
+    if (coldRoomReadQueue[0].priority && consecutivePriorityGrants >= MAX_CONSECUTIVE_PRIORITY_GRANTS) {
+      const normalIdx = coldRoomReadQueue.findIndex(item => !item.priority)
+      if (normalIdx !== -1) return coldRoomReadQueue.splice(normalIdx, 1)[0]
+    }
+    return coldRoomReadQueue.shift()
+  }
+  const releaseColdRoomReadPermit = () => {
+    activeColdRoomReads = Math.max(0, activeColdRoomReads - 1)
+    while (activeColdRoomReads < coldRoomEvidenceConcurrency() && coldRoomReadQueue.length > 0) {
+      const next = dequeueNextColdRoomWaiter()
+      if (next?.grant()) {
+        consecutivePriorityGrants = next.priority ? consecutivePriorityGrants + 1 : 0
+      }
+    }
+    if (activeColdRoomReads === 0 && coldRoomReadQueue.length === 0) consecutivePriorityGrants = 0
+  }
+  const acquireColdRoomReadPermit = async ({ priority = false, signal = disposeController.signal } = {}) => {
+    if (disposed || signal.aborted) {
+      throw Object.assign(new Error('session observation was aborted'), {
+        code: 'SESSION_QUERY_ABORTED',
+        cause: signal.reason,
+      })
+    }
+    if (activeColdRoomReads < coldRoomEvidenceConcurrency()) {
+      activeColdRoomReads += 1
+      return
+    }
+    await new Promise((resolve, reject) => {
+      const entry = { priority: Boolean(priority), settled: false, onAbort: null, grant: null }
+      const cleanup = () => {
+        if (entry.onAbort !== null) {
+          signal.removeEventListener('abort', entry.onAbort)
+          entry.onAbort = null
+        }
+      }
+      entry.onAbort = () => {
+        if (entry.settled) return
+        entry.settled = true
+        const idx = coldRoomReadQueue.indexOf(entry)
+        if (idx !== -1) coldRoomReadQueue.splice(idx, 1)
+        cleanup()
+        reject(Object.assign(new Error('session observation was aborted'), {
+          code: 'SESSION_QUERY_ABORTED',
+          cause: signal.reason,
+        }))
+      }
+      entry.grant = () => {
+        if (entry.settled) return false
+        if (disposed || signal.aborted) {
+          entry.onAbort()
+          return false
+        }
+        entry.settled = true
+        cleanup()
+        activeColdRoomReads += 1
+        resolve()
+        return true
+      }
+      if (entry.priority) {
+        const firstNormal = coldRoomReadQueue.findIndex(item => !item.priority)
+        if (firstNormal === -1) coldRoomReadQueue.push(entry)
+        else coldRoomReadQueue.splice(firstNormal, 0, entry)
+      } else {
+        coldRoomReadQueue.push(entry)
+      }
+      signal.addEventListener('abort', entry.onAbort, { once: true })
+      if (disposed || signal.aborted) entry.onAbort()
+    })
+  }
+  // Cap concurrent cold session reads across distinct sessions so large-history restarts
+  // never stampede the Node event loop into simultaneous timeouts, start each read's
+  // deadline only after acquiring a permit, and let same-session callers share the active
+  // session's permit when `sessionQuery.observeSession` coalesces via `inFlightColdObservations`.
+  const withColdRoomEvidenceRead = async (work, { priority = false, sessionId, parentSignal } = {}) => {
+    // A caller's existing stage deadline can cancel a queued read. The per-read
+    // timeout starts only after admission, including for callers sharing a lease.
+    const queueSignal = parentSignal ?? disposeController.signal
+    const key = typeof sessionId === 'string' && sessionId !== '' ? sessionId : ''
+    const canCoalesce = key !== '' && typeof serviceOf(ctx, 'sessionQuery')?.observeSession === 'function'
+    let lease = canCoalesce ? activeColdRoomSessionIds.get(key) : undefined
+    if (lease !== undefined) {
+      if (disposed || disposeController.signal.aborted) {
+        throw Object.assign(new Error('session observation was aborted'), {
+          code: 'SESSION_QUERY_ABORTED',
+          cause: disposeController.signal.reason,
+        })
+      }
+      lease.count += 1
+    } else {
+      await acquireColdRoomReadPermit({ priority, signal: queueSignal })
+      if (canCoalesce) {
+        const existing = activeColdRoomSessionIds.get(key)
+        if (existing !== undefined) {
+          // Another caller acquired the same session's lease while we waited for a permit;
+          // attach to its lease and release our redundant permit immediately.
+          existing.count += 1
+          lease = existing
+          releaseColdRoomReadPermit()
+        } else {
+          lease = { count: 1, released: false }
+          activeColdRoomSessionIds.set(key, lease)
+        }
+      }
+    }
+    try {
+      if (queueSignal.aborted) throw evidenceAbortError(queueSignal)
+      const signal = createRoomEvidenceSignal(queueSignal)
+      return await work(signal)
+    } finally {
+      if (lease !== undefined) {
+        lease.count -= 1
+        if (lease.count <= 0 && !lease.released) {
+          lease.released = true
+          if (activeColdRoomSessionIds.get(key) === lease) activeColdRoomSessionIds.delete(key)
+          releaseColdRoomReadPermit()
+        }
+      } else {
+        releaseColdRoomReadPermit()
+      }
+    }
+  }
   const pendingRoomLedgerRetries = new Map()
   const inFlightRoomLedgerRecoveries = new Map()
   const MAX_TIMED_OUT_PASS_RERUNS = 2
@@ -2669,6 +2817,18 @@ export function install(rt) {
     }
     return false
   }
+  const readPersistedEvents = (persistence, sessionId, parentSignal, recoveryState, onStart) => withRecoveryRead(recoveryState, () => (
+    withColdRoomEvidenceRead(async signal => {
+      let handle
+      try {
+        onStart(signal)
+        handle = await persistence.open(sessionId, 'read', { signal })
+        return await handle.read(0, undefined, { signal })
+      } finally {
+        try { await handle?.close?.() } catch { /* best-effort handle cleanup */ }
+      }
+    }, { priority: true, parentSignal })
+  ))
   const confirmRoomNativeUserMessagePersisted = async (room, record, { persistedEvents, session, signal, recoveryState } = {}) => {
     const identity = { inboxId: record?.messageId, rpcId: record?.rpcId }
     if (Array.isArray(persistedEvents)) {
@@ -2676,7 +2836,7 @@ export function install(rt) {
     }
     const roomSid = session?.id ?? rt.sessionOfRoom(room)
     const liveSession = session ?? liveSessionOf(roomSid)
-    const readSignal = evidenceReadSignal(signal)
+    let readSignal = evidenceReadSignal(signal)
     if (readSignal.aborted) return false
     if (typeof ctx.sessions?.flush === 'function' && liveSession !== undefined) {
       try {
@@ -2688,13 +2848,8 @@ export function install(rt) {
     }
     const persistence = ctx.get?.('sessionPersistence')
     if (typeof persistence?.open === 'function' && typeof roomSid === 'string' && roomSid !== '') {
-      let fileHandle
-      let read
       try {
-        read = await withRecoveryRead(recoveryState, async () => {
-          fileHandle = await persistence.open(roomSid, 'read', { signal: readSignal })
-          return await fileHandle.read(0, undefined, { signal: readSignal })
-        })
+        const read = await readPersistedEvents(persistence, roomSid, readSignal, recoveryState, active => { readSignal = active })
         const diskEvents = Array.isArray(read?.events) ? read.events : []
         return eventsHaveRoomNativeUserMessage(diskEvents, identity)
       } catch {
@@ -2704,15 +2859,16 @@ export function install(rt) {
         }
         // Without an independent observer the adapter would reopen the same failing file.
         if (typeof ctx.get?.('sessionQuery')?.observeSession !== 'function') return false
-      } finally {
-        try { await fileHandle?.close?.() } catch { /* best-effort handle cleanup */ }
       }
     }
     if (typeof rt.readSessionEvidence === 'function' && typeof roomSid === 'string' && roomSid !== '') {
       if (readSignal.aborted) return false
       try {
         const evidence = await withRecoveryRead(recoveryState, () => (
-          rt.readSessionEvidence(roomSid, readSignal, { preferPersisted: true })
+          withColdRoomEvidenceRead(active => {
+            readSignal = active
+            return rt.readSessionEvidence(roomSid, active, { preferPersisted: true })
+          }, { priority: true, sessionId: roomSid, parentSignal: readSignal })
         ))
         if (recoveryState && readSignal.aborted && evidence?.status === 'error') recoveryState.timedOut = true
         return evidence?.status === 'ok'
@@ -2992,7 +3148,7 @@ export function install(rt) {
       ? [...new Set(seqs.filter(Number.isInteger))]
       : (Number.isInteger(seqs) ? [seqs] : [])
     if (seqList.length === 0) return { persistedSeqs: [], unpersistedSeqs: [] }
-    const readSignal = evidenceReadSignal(signal)
+    let readSignal = evidenceReadSignal(signal)
     if (readSignal.aborted) {
       return { persistedSeqs: [], unpersistedSeqs: seqList, error: evidenceAbortError(readSignal) }
     }
@@ -3017,13 +3173,10 @@ export function install(rt) {
     const hasPersistenceOpen = typeof persistence?.open === 'function'
     let persistenceError
     if (hasPersistenceOpen && typeof sessionId === 'string' && sessionId !== '') {
-      let fileHandle
-      let read
       try {
-        read = await withMemberReadPermit(readSignal, () => withRecoveryRead(recoveryState, async () => {
-          fileHandle = await persistence.open(sessionId, 'read', { signal: readSignal })
-          return await fileHandle.read(0, undefined, { signal: readSignal })
-        }))
+        const read = await withMemberReadPermit(readSignal, () => (
+          readPersistedEvents(persistence, sessionId, readSignal, recoveryState, active => { readSignal = active })
+        ))
         const diskEvents = Array.isArray(read?.events) ? read.events : []
         const persistedSeqs = []
         const unpersistedSeqs = []
@@ -3036,8 +3189,6 @@ export function install(rt) {
       } catch (error) {
         if (readSignal.aborted) return { persistedSeqs: [], unpersistedSeqs: seqList, error: evidenceAbortError(readSignal) }
         persistenceError = error
-      } finally {
-        try { await fileHandle?.close?.() } catch { /* best-effort handle cleanup */ }
       }
     }
     const hasPersistenceBackend = typeof ctx.get?.('sessionQuery')?.observeSession === 'function'
@@ -3050,7 +3201,10 @@ export function install(rt) {
       }
       try {
         const evidence = await withMemberReadPermit(readSignal, () => withRecoveryRead(recoveryState, () => (
-          rt.readSessionEvidence(sessionId, readSignal, { preferPersisted: true })
+          withColdRoomEvidenceRead(active => {
+            readSignal = active
+            return rt.readSessionEvidence(sessionId, active, { preferPersisted: true })
+          }, { priority: true, sessionId, parentSignal: readSignal })
         )))
         if (evidence?.status === 'ok' && evidence.persisted === true && Array.isArray(evidence.events)) {
           const persistedSeqs = []
@@ -3099,13 +3253,16 @@ export function install(rt) {
         liveInbox: liveAgent?.inbox,
       }
     } else if (typeof rt.readSessionEvidence === 'function') {
-      const readSignal = evidenceReadSignal(signal)
+      let readSignal = evidenceReadSignal(signal)
       if (readSignal.aborted) {
         entry = { status: 'error', sessionId, error: evidenceAbortError(readSignal), aborted: true }
       } else {
         try {
           const evidence = await withMemberReadPermit(readSignal, () => withRecoveryRead(recoveryState, () => (
-            rt.readSessionEvidence(sessionId, readSignal, { preferPersisted: true })
+            withColdRoomEvidenceRead(active => {
+              readSignal = active
+              return rt.readSessionEvidence(sessionId, active, { preferPersisted: true })
+            }, { sessionId, parentSignal: readSignal })
           )))
           if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
             entry = {
@@ -4962,6 +5119,31 @@ export function install(rt) {
       return isRoomIdentityCancelled(resolvedId, identity)
     },
     logRoom: (room, line) => say(room, line),
+    async postWorkerReceipt(room, bot, runId, text) {
+      const book = bookOf(room.id)
+      const cached = rt.ledger.records(book).find(line => line.workerRun === runId)
+      const record = cached ?? appendLine(room, {
+        who: bot.name, botId: bot.id, workerRun: runId, route: roomVisible(),
+        text: rt.redactGroupVault?.(rt.sessionOfRoom(room), text, { storage: true }) ?? text,
+      })
+      // A cached row can still owe an fsync. Confirm its exact write before
+      // drawing, or acknowledging the outbox, even on a delivery retry.
+      const writing = lineWrites.get(lineWriteKey(room, record.seq))
+      if (cached && !writing && !rt.ledger.isPersisted(book, cached)) {
+        // Reusing the exact object makes ledger.append repay its pending
+        // file/directory sync without appending another line.
+        rt.ledger.append(book, cached)
+      }
+      await (writing ?? rt.ledger.written(book))
+      if (!rt.ledger.isPersisted(book, record)) throw new Error('Worker receipt is not durable')
+      if (rt.roomOf(room.id) !== room || !room.members.includes(bot.id)) return
+      ensureRoomLog(room)
+      const inLog = room.log.some(line => line.workerRun === runId || line.seq === record.seq)
+      const evicted = room.log.length >= ROOM_LOG_MAX && room.log[0].seq > record.seq
+      if (!inLog && !evicted) drawLine(room, record)
+      // Recovered and evicted rows still have an independent IM destination.
+      return `**${record.who}**: ${record.text}`
+    },
     roomsMatchingVault: mask => Object.values(rt.state.rooms).filter(room => {
       // The matches may occur only past the preview, in immutable attachment bytes.
       const matches = line => lineOverflow(line) !== undefined || maskRoomLine(line, value => redactDeep(value, mask)) !== line
@@ -5126,6 +5308,8 @@ export function install(rt) {
   const creatingGroupSessions = new Map()
 
   async function groupSessionFor(room, member) {
+    const transition = rt.workModeTransition?.(member.id)
+    if (transition) await transition
     const isGone = () => disposed
       || rt.roomOf(room.id) !== room
       || rt.deletingRooms?.has(room.id)
@@ -7610,7 +7794,50 @@ export function install(rt) {
   // or visibly pause yielded/interrupted work as `needs_verification` instead of blindly stopping.
   rt.settleRoomBatches = async () => {
     const liveAgents = ctx.get?.('agents')
-    for (const room of Object.values(rt.state?.rooms ?? {})) {
+    const rooms = Object.values(rt.state?.rooms ?? {})
+    const urgentRoomIds = new Set()
+    const existingHandle = typeof rt.hasExistingCoordDb === 'function' && !rt.hasExistingCoordDb()
+      ? null
+      : existingWritableDb()
+    if (existingHandle !== null) {
+      for (const work of existingHandle.listWorks({ kind: 'room_work', activeOnly: true, limit: 500 })) {
+        if (isDelegationWork(work) && typeof work.roomId === 'string' && work.roomId !== '') {
+          urgentRoomIds.add(work.roomId)
+        }
+      }
+    }
+    for (const requests of Object.values(rt.state?.secretRequests ?? {})) {
+      if (!Array.isArray(requests)) continue
+      for (const request of requests) {
+        if (
+          (request?.status === 'pending' || (request?.answerPending === true && !request?.answerDelivered))
+          && typeof request.roomId === 'string'
+          && request.roomId !== ''
+        ) {
+          urgentRoomIds.add(request.roomId)
+        }
+      }
+    }
+    // Probe only already-cached/in-memory urgency signals so classifying cold rooms never
+    // triggers synchronous `rt.ledger.records()` disk reads before startup yields.
+    const hasCachedPendingLedgerWork = (room) => (
+      hasUnpersistedRoomSupersedes(room.id)
+      || failedRoomLedgerHandovers.has(room.id)
+      || pendingColdRoomReconstructions.has(room.id)
+      || (typeof rt.ledger?.isCached === 'function'
+        && rt.ledger.isCached(bookOf(room.id))
+        && pendingRoomLedgerDispatches(room).length > 0)
+    )
+    const urgentRooms = []
+    const idleColdRooms = []
+    for (const room of rooms) {
+      const roomSid = rt.sessionOfRoom(room)
+      const hasLiveAgent = typeof roomSid === 'string' && roomSid !== '' && liveAgents?.get?.(roomSid) !== undefined
+      if (hasLiveAgent || urgentRoomIds.has(room.id) || hasCachedPendingLedgerWork(room)) urgentRooms.push(room)
+      else idleColdRooms.push(room)
+    }
+    const recoverRoom = async (room) => {
+      if (rt.roomOf(room.id) !== room) return
       const roomSid = rt.sessionOfRoom(room)
       const liveRoomAgent = typeof roomSid === 'string' && roomSid !== '' ? liveAgents?.get?.(roomSid) : undefined
       if (liveRoomAgent !== undefined) {
@@ -7620,111 +7847,163 @@ export function install(rt) {
       }
       await recoverPendingRoomLedgerDispatches(room, liveRoomAgent)
     }
-    const resumedSecrets = await rt.recoverGroupSecretAnswers?.()
-    if (typeof rt.hasExistingCoordDb === 'function' && !rt.hasExistingCoordDb()) return
-    const handle = writableDb()
-    if (handle === null) return
-    const active = handle.listWorks({ kind: 'room_work', activeOnly: true, limit: 500 }).filter(isDelegationWork)
-    // Reconcile leaf `room_call` works before nested parents and top-level callers so a child
-    // recovered in this pass can wake its waiting parent before the parent is inspected.
-    active.sort((a, b) => {
-      const rank = (w) => {
-        if (isCallerWork(w)) return 2
-        return openChildWaitsOf(w.workId).length > 0 ? 1 : 0
-      }
-      return rank(a) - rank(b)
-    })
-    const wokenThisPass = new Set()
-    for (const snapshot of active) {
-      if (resumedSecrets?.has(snapshot.workId)) continue
-      const work = handle.getWork(snapshot.workId)
-      if (!work || TERMINAL_STATUSES.has(work.status)) continue
-      if (isHeldRoomStatus(work.status)) continue
-      if (handle.listWaits({ workId: work.workId, kind: 'secret', status: 'open', limit: 1 }).length > 0) continue
-      const room = rt.roomOf(work.roomId)
-      const member = rt.botOf(work.botId)
-      if (room === undefined || member === undefined) {
-        // #3975-R4: a missing MEMBER means the bot is off the roster — its zombie report rows
-        // must never be re-anchored onto a dead entry's foreground. A missing room alone keeps
-        // live members receivable, so no deletion marker is passed in that case.
-        handle.stopWork(work.workId, { reason: 'Group or member no longer exists', ...(member === undefined && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}) })
-        continue
-      }
-      if (isCallWork(work)) {
-        if (!room.members.includes(work.botId)) {
-          await settleRoomCallWork(room, work.workId, 'stopped', { member, allowPaused: true })
+    // 1. Reconcile rooms with live agents, saved delegations, pending secrets, or pending
+    //    ledgers first so unrelated slow idle histories never delay active group work.
+    for (let i = 0; i < urgentRooms.length; i += 1) {
+      if (disposed || rt.readOnly?.() !== undefined) return
+      if (i > 0) await new Promise(resolve => setImmediate(resolve))
+      if (disposed || rt.readOnly?.() !== undefined) return
+      await recoverRoom(urgentRooms[i])
+    }
+    if (disposed || rt.readOnly?.() !== undefined) return
+
+    // 2. Reconcile saved secret answers and persisted `room_work` delegations immediately.
+    const reconcileActiveRoomWorks = async () => {
+      const resumedSecrets = await rt.recoverGroupSecretAnswers?.()
+      if (typeof rt.hasExistingCoordDb === 'function' && !rt.hasExistingCoordDb()) return
+      const handle = writableDb()
+      if (handle === null) return
+      const active = handle.listWorks({ kind: 'room_work', activeOnly: true, limit: 500 }).filter(isDelegationWork)
+      // Reconcile leaf `room_call` works before nested parents and top-level callers so a child
+      // recovered in this pass can wake its waiting parent before the parent is inspected.
+      active.sort((a, b) => {
+        const rank = (w) => {
+          if (isCallerWork(w)) return 2
+          return openChildWaitsOf(w.workId).length > 0 ? 1 : 0
+        }
+        return rank(a) - rank(b)
+      })
+      const wokenThisPass = new Set()
+      for (const snapshot of active) {
+        if (resumedSecrets?.has(snapshot.workId)) continue
+        const work = handle.getWork(snapshot.workId)
+        if (!work || TERMINAL_STATUSES.has(work.status)) continue
+        if (isHeldRoomStatus(work.status)) continue
+        if (handle.listWaits({ workId: work.workId, kind: 'secret', status: 'open', limit: 1 }).length > 0) continue
+        const room = rt.roomOf(work.roomId)
+        const member = rt.botOf(work.botId)
+        if (room === undefined || member === undefined) {
+          // #3975-R4: a missing MEMBER means the bot is off the roster — its zombie report rows
+          // must never be re-anchored onto a dead entry's foreground. A missing room alone keeps
+          // live members receivable, so no deletion marker is passed in that case.
+          handle.stopWork(work.workId, { reason: 'Group or member no longer exists', ...(member === undefined && typeof work.botId === 'string' && work.botId !== '' ? { deletingBotId: work.botId } : {}) })
           continue
         }
-        const memberSession = work.sessionId ?? room.sessions?.[work.botId]
-        const liveBusy = (memberSession !== undefined && (rt.live.get(memberSession)?.turn !== undefined || rt.hasSubagents?.(memberSession) === true || rt.waitsForApproval?.(memberSession) === true))
-          || rt.hasRoomTasks?.(room.id, work.botId) === true
-        if (liveBusy || adoptedRoomMonitors.has(work.workId) || wokenThisPass.has(work.workId)) continue
-        const { asking, answer } = pendingRoomClarification(handle, work.workId)
-        const clarifying = asking || answer !== undefined
-        const unreadBeforeProbe = unreadChildResultsOf(work.workId)
-        if (!clarifying && openChildWaitsOf(work.workId).length === 0 && unreadBeforeProbe.length > 0) {
-          wokenThisPass.add(work.workId)
-          await resumeParentWithUnreadResults(room, member, work, { unreadResults: unreadBeforeProbe })
-          continue
-        }
-        if (!clarifying && activeInRoom(room, work.botId)) continue
-        const sessionId = memberSession
-        const query = work.activeDeliveryKey
-          ? { idempotencyKey: work.activeDeliveryKey }
-          : (Number.isInteger(work.activeTurn) ? { turn: work.activeTurn } : undefined)
-        let deliveryStatus
-        if (sessionId && query && typeof rt.queryDeliveryStatus === 'function') {
-          try {
-            deliveryStatus = await rt.queryDeliveryStatus(sessionId, query)
-          } catch (error) {
+        if (isCallWork(work)) {
+          if (!room.members.includes(work.botId)) {
+            await settleRoomCallWork(room, work.workId, 'stopped', { member, allowPaused: true })
+            continue
+          }
+          const memberSession = work.sessionId ?? room.sessions?.[work.botId]
+          const liveBusy = (memberSession !== undefined && (rt.live.get(memberSession)?.turn !== undefined || rt.hasSubagents?.(memberSession) === true || rt.waitsForApproval?.(memberSession) === true))
+            || rt.hasRoomTasks?.(room.id, work.botId) === true
+          if (liveBusy || adoptedRoomMonitors.has(work.workId) || wokenThisPass.has(work.workId)) continue
+          const { asking, answer } = pendingRoomClarification(handle, work.workId)
+          const clarifying = asking || answer !== undefined
+          const unreadBeforeProbe = unreadChildResultsOf(work.workId)
+          if (!clarifying && openChildWaitsOf(work.workId).length === 0 && unreadBeforeProbe.length > 0) {
+            wokenThisPass.add(work.workId)
+            await resumeParentWithUnreadResults(room, member, work, { unreadResults: unreadBeforeProbe })
+            continue
+          }
+          if (!clarifying && activeInRoom(room, work.botId)) continue
+          const sessionId = memberSession
+          const query = work.activeDeliveryKey
+            ? { idempotencyKey: work.activeDeliveryKey }
+            : (Number.isInteger(work.activeTurn) ? { turn: work.activeTurn } : undefined)
+          let deliveryStatus
+          if (sessionId && query && typeof rt.queryDeliveryStatus === 'function') {
+            try {
+              deliveryStatus = await rt.queryDeliveryStatus(sessionId, query)
+            } catch (error) {
+              if (!currentRoomDelivery(handle, work)) continue
+              rt.warn?.('ds-bot: room work %s cold delivery status unreadable: %s', work.workId, error?.message ?? error)
+              handle.pauseWork(work.workId, {
+                status: 'needs_verification',
+                reason: 'delivery_status_unreadable',
+                detail: {
+                  sessionId,
+                  error: String(error?.message ?? error).slice(0, 300),
+                },
+              })
+              continue
+            }
             if (!currentRoomDelivery(handle, work)) continue
-            rt.warn?.('ds-bot: room work %s cold delivery status unreadable: %s', work.workId, error?.message ?? error)
-            handle.pauseWork(work.workId, {
-              status: 'needs_verification',
-              reason: 'delivery_status_unreadable',
-              detail: {
-                sessionId,
-                error: String(error?.message ?? error).slice(0, 300),
-              },
-            })
+            if (deliveryStatus?.status === 'queued' || deliveryStatus?.status === 'running') {
+              await adoptGroupRoomDelivery(room, member, work, sessionId, query, deliveryStatus)
+              continue
+            }
+          }
+          if (await applyRoomDeliveryStatus(room, member, work, sessionId, deliveryStatus, wokenThisPass)) continue
+          // A nested `room_call` work that parked in `waiting` after delegating child work
+          // (or already received unread child results before/during restart) has no active delivery
+          // key/turn because it is waiting on its children or ready to run its synthesis turn.
+          if (openChildWaitsOf(work.workId).length > 0) {
+            if (work.status === 'running') handle.parkWaiting(work.workId)
             continue
           }
-          if (!currentRoomDelivery(handle, work)) continue
-          if (deliveryStatus?.status === 'queued' || deliveryStatus?.status === 'running') {
-            await adoptGroupRoomDelivery(room, member, work, sessionId, query, deliveryStatus)
+          const unreadResults = unreadChildResultsOf(work.workId)
+          if (unreadResults.length > 0) {
+            wokenThisPass.add(work.workId)
+            await resumeParentWithUnreadResults(room, member, work, { unreadResults })
             continue
           }
+          await settleRoomCallWork(room, work.workId, 'stopped', { member })
+        } else if (isCallerWork(work) && openChildWaitsOf(work.workId).length === 0) {
+          handle.stopWork(work.workId, { reason: 'Orphaned caller room work after restart' })
         }
-        if (await applyRoomDeliveryStatus(room, member, work, sessionId, deliveryStatus, wokenThisPass)) continue
-        // A nested `room_call` work that parked in `waiting` after delegating child work
-        // (or already received unread child results before/during restart) has no active delivery
-        // key/turn because it is waiting on its children or ready to run its synthesis turn.
-        if (openChildWaitsOf(work.workId).length > 0) {
-          if (work.status === 'running') handle.parkWaiting(work.workId)
-          continue
+      }
+      const activeIds = new Set(active.map(work => work.workId))
+      const askWaitsByCaller = new Map()
+      for (const wait of handle.listWaits({ kind: 'ask', status: 'open', limit: Infinity })) {
+        if (!activeIds.has(wait.targetWorkId)) continue
+        if (!askWaitsByCaller.has(wait.targetWorkId)) askWaitsByCaller.set(wait.targetWorkId, new Set())
+        askWaitsByCaller.get(wait.targetWorkId).add(wait.waitId)
+      }
+      for (const [workId, waits] of askWaitsByCaller) {
+        for (const message of handle.listInbox(workId, { includeNotes: false, limit: Infinity })) {
+          if (message.kind === 'ask' && waits.has(message.waitId)) await wakeRoomClarification(workId, 'ask', message, { recover: true })
         }
-        const unreadResults = unreadChildResultsOf(work.workId)
-        if (unreadResults.length > 0) {
-          wokenThisPass.add(work.workId)
-          await resumeParentWithUnreadResults(room, member, work, { unreadResults })
-          continue
-        }
-        await settleRoomCallWork(room, work.workId, 'stopped', { member })
-      } else if (isCallerWork(work) && openChildWaitsOf(work.workId).length === 0) {
-        handle.stopWork(work.workId, { reason: 'Orphaned caller room work after restart' })
       }
     }
-    const activeIds = new Set(active.map(work => work.workId))
-    const askWaitsByCaller = new Map()
-    for (const wait of handle.listWaits({ kind: 'ask', status: 'open', limit: Infinity })) {
-      if (!activeIds.has(wait.targetWorkId)) continue
-      if (!askWaitsByCaller.has(wait.targetWorkId)) askWaitsByCaller.set(wait.targetWorkId, new Set())
-      askWaitsByCaller.get(wait.targetWorkId).add(wait.waitId)
-    }
-    for (const [workId, waits] of askWaitsByCaller) {
-      for (const message of handle.listInbox(workId, { includeNotes: false, limit: Infinity })) {
-        if (message.kind === 'ask' && waits.has(message.waitId)) await wakeRoomClarification(workId, 'ask', message, { recover: true })
+    await reconcileActiveRoomWorks()
+    if (disposed || rt.readOnly?.() !== undefined || idleColdRooms.length === 0) return
+
+    // 3. Sweep remaining idle cold rooms within a bounded startup budget so `resume.js`
+    //    never blocks for N × 20s behind unrelated slow histories; an in-flight idle room
+    //    continues warming its DSH cache in the background without aborting, and unstarted
+    //    idle rooms are handed off to `schedulePendingRoomLedgerRetry`.
+    const idleDeadline = Date.now() + startupIdleRoomSweepBudgetMs()
+    for (let i = 0; i < idleColdRooms.length; i += 1) {
+      if (disposed || rt.readOnly?.() !== undefined) return
+      if (i > 0 || urgentRooms.length > 0) await new Promise(resolve => setImmediate(resolve))
+      if (disposed || rt.readOnly?.() !== undefined) return
+      const room = idleColdRooms[i]
+      if (rt.roomOf(room.id) !== room) continue
+      const remaining = idleDeadline - Date.now()
+      if (remaining <= 0) {
+        for (let j = i; j < idleColdRooms.length; j += 1) schedulePendingRoomLedgerRetry(idleColdRooms[j].id)
+        return
       }
+      const pending = recoverRoom(room)
+      let timer
+      const outcome = await Promise.race([
+        pending.then(() => 'done', error => ({ error })),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve('budget'), remaining)
+          timer.unref?.()
+        }),
+      ]).finally(() => { clearTimeout(timer) })
+      if (outcome === 'budget') {
+        void pending.catch((error) => {
+          if (disposed || rt.readOnly?.() !== undefined || rt.roomOf(room.id) !== room) return
+          rt.warn?.('ds-bot: background cold room recovery for %s failed: %s', room.id, error?.message ?? error)
+          schedulePendingRoomLedgerRetry(room.id)
+        })
+        for (let j = i + 1; j < idleColdRooms.length; j += 1) schedulePendingRoomLedgerRetry(idleColdRooms[j].id)
+        return
+      }
+      if (outcome && typeof outcome === 'object' && 'error' in outcome) throw outcome.error
     }
   }
 
@@ -9408,18 +9687,17 @@ export function install(rt) {
   const laterPosts = new Map()
   const finalizing = new Set()
   let disposed = false
-  const disposeAbort = new AbortController()
   // Cold room evidence and member receipt reads may legitimately take longer than a few
   // seconds on large histories. Give them the normal history budget while still cancelling
   // immediately when the plugin is disposed or reloaded.
   const evidenceReadSignal = (parentSignal) => {
-    if (disposeAbort.signal.aborted) return disposeAbort.signal
+    if (disposeController.signal.aborted) return disposeController.signal
     if (parentSignal instanceof AbortSignal) {
       return parentSignal.aborted
         ? parentSignal
-        : AbortSignal.any([disposeAbort.signal, parentSignal, AbortSignal.timeout(HISTORY_TIMEOUT_MS)])
+        : AbortSignal.any([disposeController.signal, parentSignal, AbortSignal.timeout(HISTORY_TIMEOUT_MS)])
     }
-    return AbortSignal.any([disposeAbort.signal, AbortSignal.timeout(HISTORY_TIMEOUT_MS)])
+    return AbortSignal.any([disposeController.signal, AbortSignal.timeout(HISTORY_TIMEOUT_MS)])
   }
   const evidenceAbortError = signal => (
     signal?.reason instanceof Error
@@ -9996,7 +10274,7 @@ export function install(rt) {
   // Rounds stop with the plugin.
   ctx.effect(() => () => {
     disposed = true
-    disposeAbort.abort()
+    disposeController.abort(new Error('ds-bot groups plugin disposed'))
     offAdoptMigration?.()
     offRoomMemberDropped?.()
     roomReports.dispose?.()
@@ -10030,6 +10308,8 @@ export function install(rt) {
     rewakeAfterStrippedPreStep.clear()
     for (const roomId of [...pendingRoomLedgerRetries.keys()]) clearPendingRoomLedgerRetry(roomId)
     inFlightRoomLedgerRecoveries.clear()
+    activeColdRoomSessionIds.clear()
+    consecutivePriorityGrants = 0
     activeStopGuards.clear()
     stoppingRoomDepth.clear()
     strippedPreStepByTurn.clear()
@@ -12956,6 +13236,7 @@ export function install(rt) {
         ? isRoomLedgerSeqCancelPersisted(room, entry.seq)
         : isRoomIdentityCancelPersisted(room, { inboxId: entry.inboxId, rpcId: entry.rpcId })
     )
+    const workerStop = attempt(() => rt.stopRoomWorkers?.(room.id))
     const settleCancelWrites = async (entries) => {
       if (entries.length === 0) return []
       const settled = await Promise.allSettled(entries.map(entry => entry.write))
@@ -13075,7 +13356,10 @@ export function install(rt) {
     const failedColdCancelSeqs = new Set()
     if (needsColdBoundary) {
       try {
-        const evidence = await rt.readSessionEvidence(roomSid, evidenceReadSignal(), { preferPersisted: true })
+        const evidence = await withColdRoomEvidenceRead(
+          signal => rt.readSessionEvidence(roomSid, signal, { preferPersisted: true }),
+          { priority: true, sessionId: roomSid },
+        )
         if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
           coldRoomEvents = evidence.events
         } else if (hadPendingColdReconstruction && evidence?.status === 'error') {
@@ -13167,7 +13451,7 @@ export function install(rt) {
     const memberResults = await Promise.allSettled(
       entryMemberTargets.map(({ botId, scope }) => stopMemberWork(room.id, botId, { wake: false, scope })),
     )
-    let stopped = false
+    let stopped = (await workerStop) === true
     const failedMemberIds = new Set()
     for (let i = 0; i < memberResults.length; i += 1) {
       const result = memberResults[i]
@@ -13595,7 +13879,7 @@ export function install(rt) {
     }
     // Native, archived and member reads have independent budgets. A reentry
     // starts another native scan, even if the previous scan's deadline passed.
-    const recoverySignal = evidenceReadSignal()
+    let recoverySignal = disposeController.signal
     const nativeSid = rt.sessionOfRoom(room)
     const recoverySettled = () => (
       disposed
@@ -13629,6 +13913,7 @@ export function install(rt) {
     }
     if (idleAgent?.status !== 'running') {
       if (failedRoomLedgerHandovers.has(room.id)) {
+        recoverySignal = evidenceReadSignal()
         const handoff = handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: idleAgent?.id, agent: idleAgent, returnPromises: true, signal: recoverySignal, recoveryState })
         if (Array.isArray(handoff?.promises) && handoff.promises.length > 0) {
           await Promise.allSettled(handoff.promises)
@@ -13688,6 +13973,7 @@ export function install(rt) {
               : (pendingStoppedClaims.length === 0 && restoredCount === 0
                 ? []
                 : unrestoredAbortedStoppedClaimsIn(room, scanEvents)))
+          if (recoverySignal === disposeController.signal) recoverySignal = evidenceReadSignal()
           const reconstructedCount = await reconstructOrphanedNativeRoomTurnsFromEvents(room, scanEvents, {
             session: idleRoomSession,
             onBlockedOriginTime: noteBlockedNativeOrigin,
@@ -13747,7 +14033,10 @@ export function install(rt) {
         if (typeof roomSid === 'string' && roomSid !== '') {
           try {
             const evidence = await withRecoveryRead(recoveryState, () => (
-              rt.readSessionEvidence(roomSid, recoverySignal, { preferPersisted: true })
+              withColdRoomEvidenceRead(active => {
+                recoverySignal = active
+                return rt.readSessionEvidence(roomSid, active, { preferPersisted: true })
+              }, { sessionId: roomSid, parentSignal: recoverySignal })
             ))
             if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
               pendingColdRoomReconstructions.delete(room.id)
@@ -13984,8 +14273,15 @@ export function install(rt) {
       if (typeof currentRoomSid === 'string' && currentRoomSid !== '') {
         try {
           const evidence = await withRecoveryRead(recoveryState, () => (
-            rt.readSessionEvidence(currentRoomSid, recoverySignal, { preferPersisted: true })
+            withColdRoomEvidenceRead(active => {
+              recoverySignal = active
+              return rt.readSessionEvidence(currentRoomSid, active, { preferPersisted: true })
+            }, { sessionId: currentRoomSid, parentSignal: recoverySignal })
           ))
+          if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+            clearPendingRoomLedgerRetry(room.id)
+            return 0
+          }
           if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: idleAgent?.status !== 'running' })
           if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
             if (hasDurableSessionReader && evidence.persisted !== true) {
@@ -14033,6 +14329,10 @@ export function install(rt) {
             return 0
           }
         } catch (error) {
+          if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
+            clearPendingRoomLedgerRetry(room.id)
+            return 0
+          }
           if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: idleAgent?.status !== 'running' })
           rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence failed: %s', room.id, error?.message ?? error)
           trackUnloggedPendingItems(room, initial)
@@ -14077,11 +14377,14 @@ export function install(rt) {
         recordSessionRefs(srcSid, undefined, false)
         continue
       }
-      const refSignal = evidenceReadSignal()
+      let refSignal = disposeController.signal
       if (refSignal.aborted) return deferRecoveryOnAbort()
       try {
         const evidence = await withRecoveryRead(recoveryState, () => (
-          rt.readSessionEvidence(srcSid, refSignal, { preferPersisted: true })
+          withColdRoomEvidenceRead(active => {
+            refSignal = active
+            return rt.readSessionEvidence(srcSid, active, { preferPersisted: true })
+          }, { sessionId: srcSid, parentSignal: refSignal })
         ))
         if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) === undefined || rt.readOnly?.() !== undefined) {
           clearPendingRoomLedgerRetry(room.id)
@@ -14868,7 +15171,7 @@ export function install(rt) {
             || rt.deletingRooms?.has(roomId)
             || rt.roomOf(roomId) !== room
             || rt.readOnly?.() !== undefined
-            || disposeAbort.signal.aborted
+            || disposeController.signal.aborted
           ) break
           if (entry.nextPromise !== undefined) {
             if (needMore || entry.timedOut) {

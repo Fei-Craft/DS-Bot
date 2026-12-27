@@ -17,6 +17,7 @@ import { buildCompactDigest, buildReplayPack } from '../context-pack.js'
 import { truncateUtf8Bytes, utf8Bytes } from '../handoff-budget.js'
 import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE, OWN_HEADING, OWN_MEMORY_SOURCE } from '../memory-copy.js'
 import { textOf } from '../text.js'
+import { executionRoomId } from '../threads.js'
 import { httpStatusOfError, INPUT_CONTENT_BLOCKED, isLocalAgentInputBlockCode, isOutputConfigLimitMessage, isOverloadFailure, normalizeFailureCode } from '../overload.js'
 import { engineOf, cliMode, grokSocketIsolationAvailable, localTeamCall, MIN_GROK_SOCKET_VERSION, signInFor, sortEfforts, supportsSecretEnv } from './engines.js'
 import { baseRouteOf } from './failover.js'
@@ -381,8 +382,7 @@ export class LocalAgentAdapter extends LlmAdapter {
     const id = String(sessionId)
     return rt.groupOwners?.has(id) === true
       || rt.roomOwners?.has(id) === true
-      || rt.taskOwners?.get(id)?.roomId !== undefined
-      || rt.pastOwners?.get(id)?.roomId !== undefined
+      || executionRoomId(rt, id, { includePast: true }) !== undefined
   }
 
   scopeSystem(live, sessionId, text) {
@@ -628,7 +628,9 @@ export class LocalAgentAdapter extends LlmAdapter {
     const supportsImage = spec.kind !== 'acp' || this.engines.get(route)?.supportsImages?.() !== false
     const inputModalities = supportsImage ? ['text', 'image'] : ['text']
     const scoped = this.workspaceModelScope.getStore()
-    if (scoped?.route === route) return (await scoped.models).map(entry => ({ ...entry, provider: route, inputModalities }))
+    // DSH rejects a catalog entry without a name, so a scoped entry that arrives unnamed gets its
+    // id as the name, the same way `recordDiscoveredModels` already fills it in (#3978).
+    if (scoped?.route === route) return (await scoped.models).map(entry => ({ ...entry, provider: route, name: entry.name ?? entry.id, inputModalities }))
     const listed = [{ provider: route, id: 'default', name: 'CLI default' }, ...(this.modelCache.get(route) ?? [])]
     const used = (this.deps.usedModels?.(route) ?? []).filter(id => !listed.some(model => model.id === id))
     return [...listed, ...used.map(id => ({ provider: route, id, name: id }))]
@@ -719,7 +721,7 @@ export class LocalAgentAdapter extends LlmAdapter {
 
   modelsInWorkspace(route, model, cwd, { discoverDefault = false } = {}) {
     if (!this.specOf(route)?.modelScopedThoughtLevels) return undefined
-    if (model === 'default' && !discoverDefault) return Promise.resolve([{ id: 'default' }])
+    if (model === 'default' && !discoverDefault) return Promise.resolve([{ id: 'default', name: 'CLI default' }])
     const probes = this.workspaceProbesFor(route)
     const key = `${cwd}\u0000${model}`
     if (probes.has(key)) return probes.get(key)
