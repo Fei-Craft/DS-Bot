@@ -481,3 +481,58 @@ test('catalog route auto-refresh matches repairStoredRoutes window check and doe
   await rt.modelRefreshRound()
   assert.equal(settings.value().user.providers.anthropic.models[0].maxTokens, 64_000)
 })
+
+test('auto-refresh aborts without writing if disabled or write lease is lost during installed catalog lookup', async t => {
+  const configurable = [
+    { provider: 'deepseek-official', displayName: 'DeepSeek', settingsNs: 'llm-deepseek', settingsPath: [] },
+    { provider: 'anthropic', displayName: 'Anthropic', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'anthropic'], declared: false },
+  ]
+  for (const mode of ['disabled', 'lease-lost']) {
+    let listing = [{ id: 'claude-a' }]
+    let releaseCatalog
+    let onCatalogLookup
+    const { rt, settings } = await startHost(t, {
+      configurable,
+      installedCatalog: { anthropic: [{ id: 'claude-a', contextWindow: 200_000 }] },
+      base: { providers: { anthropic: { defaultContextWindow: 1_000_000 } } },
+      user: { providers: { anthropic: { baseURL: 'https://gw.example.com/v1', models: [{ id: 'claude-a' }] } } },
+      discover: async () => listing,
+    })
+    // Establish initial baseline cleanly.
+    await rt.modelRefreshRound()
+    const syncBefore = structuredClone(rt.state.providerSync.anthropic)
+    const mutationsBefore = settings.mutations.length
+
+    // Wrap ctx.llm.discoverModels so the installed catalog lookup pauses while we toggle
+    // autoRefreshModels off or revoke the team write lease.
+    const llm = rt.ctx.get('llm')
+    const origDiscover = llm.discoverModels.bind(llm)
+    let leaseRevoked = false
+    const origAssertLease = rt.assertTeamWriteLease
+    rt.assertTeamWriteLease = (...args) => {
+      if (leaseRevoked) throw Object.assign(new Error('lease lost'), { code: 'ELOCKLOST' })
+      return origAssertLease?.(...args)
+    }
+    const catalogStarted = new Promise(resolve => { onCatalogLookup = resolve })
+    llm.discoverModels = async (ns, request, signal) => {
+      if (request?.provider === 'anthropic' && !request?.baseURL) {
+        onCatalogLookup?.()
+        await new Promise(resolve => { releaseCatalog = resolve })
+      }
+      return origDiscover(ns, request, signal)
+    }
+
+    // Gateway announces a new model with maxTokens and no explicit contextWindow, forcing installed catalog lookup.
+    listing = [{ id: 'claude-a' }, { id: 'claude-b', maxTokens: 8_192 }]
+    const pendingRound = rt.modelRefreshRound()
+    await catalogStarted
+    if (mode === 'disabled') rt.state.prefs.autoRefreshModels = false
+    else leaseRevoked = true
+    releaseCatalog()
+    await pendingRound
+
+    assert.equal(settings.mutations.length, mutationsBefore, `${mode}: must not write models after lookup`)
+    assert.deepEqual(settings.value().user.providers.anthropic.models, [{ id: 'claude-a' }])
+    assert.deepEqual(rt.state.providerSync.anthropic, syncBefore, `${mode}: must not update sync record after lookup`)
+  }
+})

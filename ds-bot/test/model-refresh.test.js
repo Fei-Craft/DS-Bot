@@ -656,3 +656,29 @@ test('failed sync record persistence stays dirty and retries on the next round i
   await rt.modelRefreshRound()
   assert.ok(saveAttempts > afterFailedManual, 'failed manual save must retry once host can save')
 })
+
+test('unchanged 501-model listing with a saved model past rank 500 does not append on subsequent passes', () => {
+  const listing = Array.from({ length: 501 }, (_, i) => [`model-${i}`, { contextWindow: 100 }])
+  const saved = stored(['model-0', { contextWindow: 100 }], ['model-500', { contextWindow: 100 }])
+  const first = mergeDiscovered(saved, remote(...listing), undefined, { firstSync: true })
+  assert.equal(first.models, undefined)
+  assert.equal(Object.keys(first.baseline).length, 500)
+  assert.notEqual(first.baseline['model-500'], undefined)
+
+  // Identical second and third passes must not append model-499 (or anything else).
+  const second = mergeDiscovered(saved, remote(...listing), { identity: 'x', baseline: first.baseline, excluded: [], added: [] })
+  assert.equal(second.models, undefined, 'unchanged listing must not append models when a saved model ranks past 500')
+  assert.equal(Object.keys(second.baseline).length, 500)
+
+  const third = mergeDiscovered(saved, remote(...listing), { identity: 'x', baseline: second.baseline, excluded: [], added: [] })
+  assert.equal(third.models, undefined)
+
+  // Adding a genuinely new model at the head appends only that model, and a follow-up identical pass stays quiet.
+  const withNew = [['brand-new', { contextWindow: 200 }], ...listing]
+  const fourth = mergeDiscovered(saved, remote(...withNew), { identity: 'x', baseline: third.baseline, excluded: [], added: [] })
+  assert.deepEqual(fourth.models.map(m => m.id), ['model-0', 'model-500', 'brand-new'])
+  assert.equal(Object.keys(fourth.baseline).length, 500)
+
+  const fifth = mergeDiscovered(fourth.models, remote(...withNew), { identity: 'x', baseline: fourth.baseline, excluded: [], added: fourth.added })
+  assert.equal(fifth.models, undefined, 'identical listing after genuine append must stay quiet')
+})

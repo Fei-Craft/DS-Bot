@@ -160,12 +160,31 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
     rows.push(row)
     rowsById.set(id, row)
   }
-  // Match manual `mapDiscovered` capping (`MAX_MODELS = 500`) so large gateways neither
-  // grow `state.json` unboundedly nor mark uncapped tail models as permanently baselined.
-  const candidateRows = rows.slice(0, MAX_SYNC_MODELS)
   const baseline = { ...record?.baseline }
   const excluded = new Set(record?.excluded ?? [])
   const addedIds = new Set(record?.added ?? [])
+  const storedIds = new Set(stored.map(model => model.id))
+  // Count baseline slots occupied by currently stored models (discovered in this round
+  // or already recorded from earlier rounds) so firstSync, append, and pruneBaseline all
+  // share the exact same bounded candidate window and a saved model ranked past
+  // MAX_SYNC_MODELS never evicts a top-500 candidate out of the baseline only for the
+  // next identical refresh to append it as new.
+  let storedBaselineCount = 0
+  const seenStoredBaseline = new Set()
+  for (const model of stored) {
+    if (storedBaselineCount >= MAX_SYNC_MODELS) break
+    if (seenStoredBaseline.has(model.id)) continue
+    if (rowsById.has(model.id) || (!firstSync && ownProp(baseline, model.id) !== undefined)) {
+      seenStoredBaseline.add(model.id)
+      storedBaselineCount += 1
+    }
+  }
+  const nonStoredBudget = Math.max(0, MAX_SYNC_MODELS - storedBaselineCount)
+  const candidateRows = []
+  for (const row of rows) {
+    if (candidateRows.length >= nonStoredBudget) break
+    if (!storedIds.has(row.id)) candidateRows.push(row)
+  }
   const effectiveWindowOf = (modelId, explicitWindow) => (
     Number.isInteger(explicitWindow) && explicitWindow > 0
       ? explicitWindow
@@ -174,10 +193,12 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
 
   if (firstSync) {
     // No reliable record of what the user once chose: the baseline covers stored models
-    // plus discovered models up to MAX_SYNC_MODELS, and the stored list stays as is.
+    // plus discovered non-stored candidates up to MAX_SYNC_MODELS, and the stored list
+    // stays as is.
     const firstBaseline = {}
     let count = 0
     for (const model of stored) {
+      if (count >= MAX_SYNC_MODELS) break
       const row = rowsById.get(model.id)
       if (row !== undefined && !Object.hasOwn(firstBaseline, row.id)) {
         firstBaseline[row.id] = row.fields
@@ -244,7 +265,6 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
 
   // Genuinely new ids append at the end, unless the user excluded them or they were
   // already covered before. Capacity stays at MAX_SYNC_MODELS, user models first.
-  const storedIds = new Set(stored.map(model => model.id))
   const appended = []
   for (const row of candidateRows) {
     if (storedIds.has(row.id) || excluded.has(row.id) || ownProp(baseline, row.id) !== undefined) continue
@@ -482,7 +502,7 @@ export function install(rt) {
       const settingsNow = ctx.get?.('settings')
       if (settingsNow === undefined || settingsNow.writable === false) return
       const currentSection = async () => {
-        if (await readKey(beforeProfile) !== apiKey || stopped || !enabled() || settingsNow.writable === false) return
+        if (await readKey(beforeProfile) !== apiKey || stopped || !enabled() || !writable() || settingsNow.writable === false) return
         const map = sections(settingsNow)
         const profile = profileOf(entry, map)
         const user = profileOf(entry, map, 'user')
@@ -504,6 +524,10 @@ export function install(rt) {
         if (needsInstalled) {
           const installed = await ctx.llm.discoverModels('llm-pi-ai', { provider }).catch(() => [])
           installedWindows = modelWindowMap(installed)
+          // Re-verify auto-refresh preference, route state, and write lease after the
+          // async catalog lookup before mutating settings or persisting sync state.
+          section = await currentSection()
+          if (section === undefined) return
         }
       }
       // Match `repairStoredRoutes()` in providers.js so auto-refresh never writes a
