@@ -13,8 +13,9 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { createRuntime } from '../index.js'
-import { CodeModeExecutor } from '../src/host/code-mode.js'
+import { CodeModeRegistry } from '../src/host/code-mode.js'
 import { ScriptRunManager } from '../src/host/code-mode/manager.js'
+import { createTestSession } from './test-session.js'
 
 const CM_TIMING_SCALE = process.platform === 'win32' ? 15 : process.env.CI ? 8 : 4
 const cmTiming = {
@@ -59,19 +60,19 @@ async function setupDirectLocalCodeModeHarness(t) {
   if (!ctx.get('workspaceRegistry')) ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   if (!ctx.get('sessionController')) ctx.provide('sessionController', { resolveAgent: async () => ({ agent: undefined }) })
 
-  const session = await ctx.sessions.create(SessionId('b-full'))
+  const session = await createTestSession(t, 'b-full')
   ctx.permissionPresets.set(session, 'danger-full-access')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
 
-  const subMidSession = await ctx.sessions.create(SessionId('sub-mid'), {
+  const subMidSession = await createTestSession(t, 'sub-mid', {
     meta: { origin: 'subagent', parentSession: SessionId('b-full') },
   })
   ctx.permissionPresets.set(subMidSession, 'danger-full-access')
   subMidSession.append('turn/start', { turn: 1 })
   subMidSession.append('step/start', { turn: 1, step: 1 })
 
-  const subLeafSession = await ctx.sessions.create(SessionId('sub-leaf'), {
+  const subLeafSession = await createTestSession(t, 'sub-leaf', {
     meta: { origin: 'subagent', parentSession: SessionId('sub-mid') },
   })
   ctx.permissionPresets.set(subLeafSession, 'danger-full-access')
@@ -119,17 +120,20 @@ async function setupDirectLocalCodeModeHarness(t) {
 
   let agentScope
   let executor
+  let disposeRoot
   const cmFiber = ctx.plugin({
     name: 'test-cm-direct-local-r1',
     inject: ['tools', 'systemPrompt'],
     apply(child) {
       agentScope = createScope(child, agent)
       agent.ctx = agentScope.ctx
-      executor = new CodeModeExecutor(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
+      executor = new CodeModeRegistry(agentScope.ctx, { mode: 'code-only', dryRunPreflight: false }, {
         logDir,
         workerPool,
         manager,
       })
+      disposeRoot = agentScope.ctx.tools.setRoot(executor)
+      executor.install()
     },
   })
   await cmFiber
@@ -142,6 +146,7 @@ async function setupDirectLocalCodeModeHarness(t) {
   t.after(async () => {
     offWait()
     executor?.dispose()
+    disposeRoot?.()
     manager.disposeAll()
     for (const dispose of disposers.reverse()) dispose()
     await agentScope?.dispose()
@@ -368,7 +373,13 @@ test('directLocal approval releases Code Mode pauseDepth and cleans up pending o
 
   // 4. Async ownerOf() rejection (hasLoaded throws inside async function ownerOf for 2-hop subagent).
   const origHasLoaded = rt.hasLoaded
-  rt.hasLoaded = () => { throw new Error('ownerOf hasLoaded boom') }
+  rt.hasLoaded = (...args) => {
+    const stack = new Error().stack ?? ''
+    if (stack.includes('ownerOf') || stack.includes('approvals.js')) {
+      throw new Error('ownerOf hasLoaded boom')
+    }
+    return origHasLoaded?.(...args)
+  }
   try {
     await runCatchAndSleep('ownerof-reject', /ownerOf hasLoaded boom/, true)
   } finally {

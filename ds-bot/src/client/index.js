@@ -22,9 +22,10 @@ import { dshAppearanceCss } from './appearance-dsh.js'
 import { readSkinSurfaceVars, writeSkinSurfaceVars } from './skin.js'
 import { MENTION_ORIGIN, currentPart, mainViewSessionOf } from './text.js'
 import { createEarlierContinuation, jumpToMessageThroughHistory, messageJumpTarget, sessionHistoryPaging } from './message-jump.js'
+import { disposeManagedStyles } from './managed-style.js'
 import { BOT_BASE_TOKENS, SHELL_CSS, CONVERSATION_CSS, botOwnCss, installStyles, installLastStyles, installCompiledStyles, RETURN_TOKENS } from './styles.js'
 import { DEEP_VIEW_CSS, DEEP_VIEW_BLOCKS_CSS, UI_CSS } from './ui/index.js'
-import { DSH_CONVERSATION_CSS, DSH_SHELL_CSS, dshThemeCss } from './styles-dsh.js'
+import { DSH_CONVERSATION_CSS, DSH_RETURN_CSS, DSH_SHELL_CSS, dshThemeCss } from './styles-dsh.js'
 import { installDshAdapter } from './adapter-dsh.js'
 import { lookOf } from './mark.js'
 import { TeamSidebar, YouAvatar, AccountLauncher, FooterAccount, BrandMark, BrandName, BotReturn, SIDEBAR_CSS, RETURN_CSS, holdShellShortcuts } from './sidebar.js'
@@ -40,8 +41,10 @@ import { SIDE_CSS, sideSource } from './side-chat.js'
 import { SIDE_APP_CSS } from './side-app-styles.js'
 import { VOICE_BUNDLE, closingReplyText, requestPreparation } from './speech.js'
 import { AnsweredReply, WIDGET_CSS } from './widget-cell.js'
+import { installRepeatedCallRows } from './repeated-calls.js'
 import { MarkdownText } from './dsh-primitives.js'
-import { DeepViewFence, DeepViewHtmlFence, DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES, english, uiEn, uiZh, setWorkspaceImageReader, getWorkspaceImageReader } from '../deep-view/react.js'
+import { DeepViewFence, DeepViewHtmlFence, DEEP_VIEW_FENCE_LANGUAGES, DEEP_VIEW_HTML_FENCE_LANGUAGES, setWorkspaceImageReader, getWorkspaceImageReader } from '../deep-view/react.js'
+import { engineT } from './deep-view-copy.js'
 import { CHANGES_CSS } from './changes-card.js'
 import { HANDOFF_CSS } from './handoff-card.js'
 import { COMPUTER_CSS } from './computer.js'
@@ -85,7 +88,7 @@ import {
 import { STORAGE } from './storage.js'
 import { freePriority, groupsFor, surfaceGroups, watchPluginSurface, writeMode } from './surface.js'
 import './locales/all.js'
-import { installLocale, language, t } from './i18n.js'
+import { installLocale, t } from './i18n.js'
 import { noteClientError, quietly } from './diagnostics.js'
 import { steerQueued } from './enter-steer.js'
 import { installCommandActions } from './command-actions.js'
@@ -207,7 +210,9 @@ export function apply(ctx) {
     call,
     store,
     foldWrites,
-    onLiveValue: value => sessionQueues.set(value.sessionQueues),
+    onLiveValue: (value) => {
+      if (value.sessionQueues !== undefined) sessionQueues.set(value.sessionQueues)
+    },
     onChatsRemoved: (gone) => { pruneRemovedChatDrafts(gone, questionDrafts) },
     onHydrated: (indexed) => {
       try {
@@ -1427,7 +1432,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     const offStyles = installCompiledStyles(SETTINGS_SHELL_CSS, 'settings-shell')
     settingsShell = installSettingsShell(ctx, { face, actions, ui, held: settingsShellHeld })
-    return () => { settingsShell?.dispose(); settingsShell = null; offStyles() }
+    return () => { settingsShell?.dispose(); settingsShell = null; offStyles(); disposeManagedStyles() }
   }, 'ds-bot: settings shell')
   const sidebarInject = () => ({ actions, hooks: { ...face().hooks, botCompletions } })
   // Plugin mode delegates shortcuts to DSH and never runs in its own window, so pass an
@@ -1439,6 +1444,18 @@ export function apply(ctx) {
     renderSlot: () => null,
   })
   const overlayFace = () => ({ ...face(), dsh: PLUGIN_DSH })
+  const toolFace = (sessionId) => {
+    const binding = ctx.sessions.binding(sessionId)
+    if (binding === undefined) throw new Error(`ds-bot: unknown session "${sessionId}"`)
+    const chat = ctx.uiConversation.binding(binding).target('chat')
+    return { ...face(), keyedHooks: {
+      chatNodeOf: (key) => {
+        const snapshot = chat.getSnapshot()
+        if (snapshot === undefined) throw new Error('ds-bot: Chat target is unavailable')
+        return snapshot.nodes.source(key)
+      },
+    } }
+  }
   const installShell = () => [
     () => { shellSheets += 1; return () => { shellSheets -= 1 } },
     ...SHELL_SHEETS.map(([text, tag]) => () => installCompiledStyles(text, tag)),
@@ -1475,7 +1492,8 @@ export function apply(ctx) {
     () => shadow('conversation.chat.text-interaction', { key: 'quote', priority: BOT_PRIORITY, locale: 'messageQuotes', inject: face }, TextSelectionAction),
     () => shadow('conversation.chat.node', { key: 'assistant-step', priority: BOT_PRIORITY, locale: 'chat', inject: assistantFace }, AssistantCell),
     () => shadow('conversation.chat.node', { key: 'turn-trigger', priority: BOT_PRIORITY, locale: 'chat', inject: face }, TriggerCell),
-    () => shadow('conversation.chat.node', { key: 'tool-call', priority: BOT_PRIORITY, locale: 'chat', inject: face }, ToolCell),
+    () => shadow('conversation.chat.node', { key: 'tool-call', priority: BOT_PRIORITY, locale: 'chat', inject: toolFace }, ToolCell),
+    () => installRepeatedCallRows(ctx.uiConversation),
     () => shadow('conversation.chat.node', { key: 'turn-process', priority: BOT_PRIORITY, locale: 'chat', inject: face }, TurnProcessCell),
     // A failed turn shows what the user can do about it instead of the provider's raw text.
     () => shadow('conversation.chat.node', { key: 'turn-error', priority: BOT_PRIORITY, locale: 'chat', inject: face }, FailureCell),
@@ -1501,18 +1519,8 @@ export function apply(ctx) {
       key: fenceLang,
       priority: BOT_PRIORITY,
     }, function DeepViewFenceSlot(props) {
-      const fenceT = (key, params) => {
-        const en = uiEn[key]
-        if (en !== undefined) {
-          const translated = t(en, params)
-          if (translated !== en) return translated
-        }
-        const active = language() || (typeof document !== 'undefined' ? document.documentElement?.lang || '' : '')
-        const dict = /^zh\b/i.test(active) ? uiZh : uiEn
-        return english(dict[key] ?? en ?? key, params)
-      }
       const sessionId = props.sessionId ?? props.session?.id ?? props.face?.sessionId
-      return h(DeepViewFence, { ...props, sessionId, t: fenceT, Markdown: MarkdownText })
+      return h(DeepViewFence, { ...props, sessionId, t: engineT, Markdown: MarkdownText })
     }))),
     ...DEEP_VIEW_HTML_FENCE_LANGUAGES.map(fenceLang => () => ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register({
       name: 'conversation.chat.markdown.fence',
@@ -1520,17 +1528,7 @@ export function apply(ctx) {
       key: fenceLang,
       priority: BOT_PRIORITY,
     }, function DeepViewHtmlFenceSlot(props) {
-      const fenceT = (key, params) => {
-        const en = uiEn[key]
-        if (en !== undefined) {
-          const translated = t(en, params)
-          if (translated !== en) return translated
-        }
-        const active = language() || (typeof document !== 'undefined' ? document.documentElement?.lang || '' : '')
-        const dict = /^zh\b/i.test(active) ? uiZh : uiEn
-        return english(dict[key] ?? en ?? key, params)
-      }
-      return h(DeepViewHtmlFence, { ...props, t: fenceT })
+      return h(DeepViewHtmlFence, { ...props, t: engineT })
     }))),
     ...(canDrawUserMessages(hostDrawsUserText) ? [() => installUserBubble(ctx.slots, () => {
       const offs = ['user', 'steering'].map(key => shadow('conversation.chat.node', { key, priority: BOT_PRIORITY, locale: 'chat', inject: face }, UserMessageCell))
@@ -1569,7 +1567,7 @@ export function apply(ctx) {
   // Classic mode keeps the Bot question tail without taking over DSH's composer.
   shadow('conversation.input.dock', { id: 'bot-tail', order: -100, priority: BOT_PRIORITY, inject: face }, PluginTail)
   // The return button belongs to neither group: it renders only in Agent mode.
-  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS, 'return'), 'ds-bot: return styles')
+  ctx.effect(() => installCompiledStyles(RETURN_TOKENS + RETURN_CSS + DSH_RETURN_CSS, 'return'), 'ds-bot: return styles')
   ctx.effect(() => installCompiledStyles(COMPUTER_CSS, 'computer'), 'ds-bot: computer styles')
   shadow('sidebar.footer.action', { id: 'bot-return', order: -300, inject: face }, BotReturn)
 

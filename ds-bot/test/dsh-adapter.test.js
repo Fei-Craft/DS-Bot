@@ -6249,4 +6249,128 @@ describe('W2-A dsh-adapter + delivery + resume', () => {
     ctx.dispose()
   })
 
+  it('returned pre-step claim cleanup preserves group/IM/API user inputs, cleans web DM claims, and removes all coalesced blocking coord messages before settling', async () => {
+    const home = makeHome()
+    const listeners = new Map()
+    const makeInbox = (ids) => {
+      const present = new Set(ids)
+      const removed = []
+      return {
+        present,
+        removed,
+        remove(id) {
+          if (!present.delete(id)) return false
+          removed.push(id)
+          return true
+        },
+      }
+    }
+    const agentsMap = new Map()
+    const ctx = makeFakeCtx({ agentsMap })
+    const origOn = ctx.on
+    ctx.on = (event, handler) => {
+      const list = listeners.get(event) ?? []
+      list.push(handler)
+      listeners.set(event, list)
+      return origOn(event, handler)
+    }
+    const emit = (event, ...args) => {
+      for (const fn of [...(listeners.get(event) ?? [])]) fn(...args)
+    }
+
+    const dmSid = 'sess-dm-claim'
+    const roomSid = 'sess-room-claim'
+    const coordSid = 'sess-coord-batch'
+    const dmInbox = makeInbox(['web-dm-1', 'im-dm-1', 'api-dm-1', 'handoff-dm-1', 'principal-dm-1'])
+    const roomInbox = makeInbox(['room-u-1'])
+    const coordInbox = makeInbox(['coord-m-1', 'coord-m-2'])
+    const dmAgent = { id: dmSid, session: { id: dmSid, snapshotEvents: () => [] }, inbox: dmInbox, send: () => {} }
+    const roomAgent = { id: roomSid, session: { id: roomSid, snapshotEvents: () => [] }, inbox: roomInbox, send: () => {} }
+    const coordAgent = { id: coordSid, session: { id: coordSid, snapshotEvents: () => [] }, inbox: coordInbox, send: () => {} }
+    agentsMap.set(dmSid, dmAgent)
+    agentsMap.set(roomSid, roomAgent)
+    agentsMap.set(coordSid, coordAgent)
+
+    const rt = {
+      ctx,
+      home,
+      chatOwners: new Map([[dmSid, 'botA']]),
+      groupOwners: new Map(),
+      taskOwners: new Map(),
+      state: {
+        bots: { botA: { id: 'botA', name: 'Alpha', sessionId: dmSid } },
+        rooms: { r1: { id: 'r1', sessionId: roomSid, members: ['botA'] } },
+        works: {},
+      },
+      load: async () => {},
+      readOnly: () => undefined,
+      warn: () => {},
+      botOf: id => rt.state.bots[id],
+      roomOf: id => (id === 'r1' || id === roomSid ? rt.state.rooms.r1 : undefined),
+      resolveAgent: async id => agentsMap.get(id),
+    }
+    installCoordDb(rt)
+    installAdapter(rt)
+
+    const authErr = { code: 'AUTH', status: 401, message: 'invalid api key' }
+
+    // 1. DM session: only normal web DM user claim is removed; IM, API, handoff, and principal stay in inbox.
+    const dmMessages = [
+      { id: 'web-dm-1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user', rpcId: 'web-1' } },
+      { id: 'im-dm-1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user', rpcId: 'im:tg:1' } },
+      { id: 'api-dm-1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user', rpcId: 'api:req:1' } },
+      { id: 'handoff-dm-1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user', rpcId: 'web-2', handoff: true } },
+      { id: 'principal-dm-1', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user', rpcId: 'web-3', principal: 'botB' } },
+    ]
+    for (const message of dmMessages) {
+      emit('agent/inbox/claimed', { agent: dmAgent, message, turn: 1 })
+    }
+    emit('session/event', dmAgent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: authErr } } })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(dmInbox.removed, ['web-dm-1'], 'only recoverable web DM prompt may be removed from inbox')
+    assert.equal(dmInbox.present.has('im-dm-1'), true)
+    assert.equal(dmInbox.present.has('api-dm-1'), true)
+    assert.equal(dmInbox.present.has('handoff-dm-1'), true)
+    assert.equal(dmInbox.present.has('principal-dm-1'), true)
+
+    // 2. Room/group session: user prompt is NEVER removed on pre-step error (cannot reissue fresh rpcId).
+    emit('agent/inbox/claimed', {
+      agent: roomAgent,
+      message: { id: 'room-u-1', content: [{ type: 'text', text: 'hello room' }], source: { kind: 'user', rpcId: 'room-rpc-1' } },
+      turn: 1,
+    })
+    emit('session/event', roomAgent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: authErr } } })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(roomInbox.removed, [], 'group/room user claim must stay in inbox for retry')
+
+    // 3. Coalesced multi-message coordination batch on a blocking failure: BOTH messages must be removed
+    //    before notifyTurnLifecycle settles/clears activeClaims (no stranded 2nd message).
+    const work = rt.coordDb.createWork({ workId: 'w-coord-batch', botId: 'botA', kind: 'task', sessionId: coordSid }).work
+    rt.coordDb.receiveMessage({ workId: work.workId, kind: 'request', bodyPreview: 'task', payload: { text: 'do work' }, wake: true })
+    const claim = rt.coordDb.claimReady({ workId: work.workId })
+    const attempt = rt.coordDb.beginDeliveryAttempt({
+      workId: work.workId,
+      claimToken: claim.claimToken,
+      throughSeq: 1,
+      sessionId: coordSid,
+    })
+    const activeWork = rt.coordDb.getWork(work.workId)
+    await rt.adoptActiveDelivery(activeWork, coordSid, { status: 'running', consumed: false, turn: 1 })
+
+    const coordSource = {
+      kind: SOURCE_KIND,
+      coordWorkId: work.workId,
+      coordClaimToken: claim.claimToken,
+      idempotencyKey: attempt.deliveryKey,
+    }
+    emit('agent/inbox/claimed', { agent: coordAgent, message: { id: 'coord-m-1', content: [{ type: 'text', text: 'p1' }], source: coordSource }, turn: 1 })
+    emit('agent/inbox/claimed', { agent: coordAgent, message: { id: 'coord-m-2', content: [{ type: 'text', text: 'p2' }], source: coordSource }, turn: 1 })
+    emit('session/event', coordAgent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error', error: authErr } } })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.deepEqual(coordInbox.removed, ['coord-m-1', 'coord-m-2'], 'all coalesced coordination claims in the failed turn must be removed before settling')
+    assert.equal(coordInbox.present.size, 0)
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'failed', 'blocking pre-step failure settles the coordination work')
+    ctx.dispose()
+  })
+
 })

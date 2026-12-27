@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { TEAM_TOOLS, VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import * as codeModePlugin from '../src/host/code-mode.js'
 import { installBotCodeMode } from '../src/host/bot-code-mode.js'
@@ -49,8 +51,16 @@ function collectDefinedRealToolNames() {
     for (const file of walkFiles(dir)) {
       // A tool that only a comment still names is not registered.
       const src = readFileSync(file, 'utf8').replace(/^\s*(?:\/\/|\/\*|\*).*$/gm, '')
+      const constStrings = new Map()
+      for (const m of src.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*=\s*['"]([a-z0-9_-]+)['"]/g)) {
+        constStrings.set(m[1], m[2])
+      }
       for (const m of src.matchAll(/defineTool\s*\(\s*\{[\s\S]{0,200}?name\s*:\s*['"]([a-z0-9_-]+)['"]/g)) {
         names.add(m[1])
+      }
+      for (const m of src.matchAll(/defineTool\s*\(\s*\{[\s\S]{0,200}?name\s*:\s*([A-Z][A-Z0-9_]*)\b/g)) {
+        const resolved = constStrings.get(m[1])
+        if (resolved) names.add(resolved)
       }
       // Browser ref/task/script tool descriptors are exported as plain objects in src/host/browser/ and wrapped by mount.js.
       if (file.includes(`${join('src', 'host', 'browser')}`)) {
@@ -327,7 +337,7 @@ test('P2 regressions: custom mcp tool collision, Chinese multi-word search, DAG 
   await mountAgentLoopTestDependencies(root)
   t.after(() => root.fiber?.dispose?.())
 
-  const exec = new codeModePlugin.CodeModeExecutor(root, { mode: 'layered', maxResultChars: 512, dryRunPreflight: false })
+  const exec = new codeModePlugin.CodeModeRegistry(root, { mode: 'layered', maxResultChars: 512, dryRunPreflight: false })
   t.after(() => exec.dispose())
 
   const runForSession = async (sessionId, code) => {
@@ -455,7 +465,7 @@ test('a larger maxResultChars never leaves less room for the text', async (t) =>
   t.after(() => root.fiber?.dispose?.())
   let previous = 0
   for (const maxResultChars of [256, 383, 384, 512, 1023, 1024, 1025, 4096, 65536]) {
-    const exec = new codeModePlugin.CodeModeExecutor(root, { mode: 'layered', maxResultChars, dryRunPreflight: false })
+    const exec = new codeModePlugin.CodeModeRegistry(root, { mode: 'layered', maxResultChars, dryRunPreflight: false })
     const { sharedTextBudget } = exec.config
     await exec.dispose()
     assert.ok(sharedTextBudget >= previous && sharedTextBudget < maxResultChars, `${maxResultChars}: ${sharedTextBudget} after ${previous}`)
@@ -490,4 +500,100 @@ test('only a summary of the history releases the locked prompt, not a pruned too
   assert.deepEqual(released, [])
   ctx.emit('session/event', { id: 'sess-bot' }, { type: 'compaction/summary' })
   assert.deepEqual(released, [['sess-bot', 'compaction/summary']])
+})
+
+test('Layered tool_search enforces maxResultChars via ctx.tools.execute with a captured tool step', async (t) => {
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  t.after(() => root.fiber?.dispose?.())
+
+  const disposers = []
+  for (let i = 0; i < 6; i += 1) {
+    disposers.push(root.tools.register(defineTool({
+      name: `mcp__demo__operation_${i}`,
+      description: `Connector demo operation #${i} with verbose signature documentation ${'detail '.repeat(25)}`,
+      parameters: {
+        payload: { type: 'string', required: true, description: `Payload description ${'info '.repeat(20)}` },
+      },
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value ?? '') }] },
+      execute: async () => 'ok',
+    })))
+  }
+  t.after(() => { for (const dispose of disposers.reverse()) dispose() })
+
+  const agent = { id: 'sess-ts-cap', session: { id: 'sess-ts-cap' } }
+  const scope = createScope(root, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+
+  const cap = 420
+  let registry
+  const fiber = scope.ctx.plugin({
+    name: 'test-tool-search-cap',
+    inject: ['tools', 'systemPrompt'],
+    apply(child) {
+      registry = codeModePlugin.apply(child, { mode: 'layered', maxResultChars: cap, dryRunPreflight: false })
+    },
+  })
+  await fiber
+  t.after(async () => {
+    registry?.disposeSync?.()
+    await fiber.dispose()
+  })
+
+  const toolStep = ToolStep.capture(root.tools, agent)
+  const batch = await root.tools.execute({
+    calls: [{ id: 'ts-1', name: 'tool_search', arguments: { query: 'demo', unlock: true, limit: 10 } }],
+    agent,
+    toolStep,
+    signal: new AbortController().signal,
+  })
+  assert.equal(batch.results.length, 1)
+  assert.equal(batch.results[0].result.isError, false)
+  const text = batch.results[0].result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')
+  assert.ok(Array.from(text).length <= cap, `tool_search exceeded maxResultChars=${cap}: got ${Array.from(text).length}`)
+  assert.match(text, /omitted/)
+})
+
+test('CodeModeRegistry.execute() on an installed registry emits at most one soft direct-call nudge per call', async (t) => {
+  const root = new Context()
+  await mountAgentLoopTestDependencies(root)
+  t.after(() => root.fiber?.dispose?.())
+
+  const disposeTool = root.tools.register(defineTool({
+    name: 'read',
+    description: 'Read a file',
+    parameters: { path: { type: 'string', required: true } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value ?? '') }] },
+    execute: async () => 'file-content',
+  }))
+  t.after(() => disposeTool())
+
+  const agent = { id: 'sess-nudge-once', session: { id: 'sess-nudge-once' } }
+  const scope = createScope(root, agent)
+  agent.ctx = scope.ctx
+  t.after(() => scope.dispose())
+
+  let registry
+  const fiber = scope.ctx.plugin({
+    name: 'test-nudge-dedup',
+    inject: ['tools', 'systemPrompt'],
+    apply(child) {
+      registry = codeModePlugin.apply(child, { mode: 'script', strictScriptDirectCalls: false, dryRunPreflight: false })
+    },
+  })
+  await fiber
+  t.after(async () => {
+    registry?.disposeSync?.()
+    await fiber.dispose()
+  })
+
+  const batch = await registry.execute({
+    calls: [{ id: 'r-1', name: 'read', arguments: { path: 'a.txt' } }],
+    agent,
+    signal: new AbortController().signal,
+  })
+  assert.equal(batch.results[0].result.isError, false)
+  const nudges = (batch.results[0].result.additionalContexts ?? []).filter(msg => msg?.source?.kind === 'code-mode')
+  assert.equal(nudges.length, 1, `expected exactly 1 soft direct-call nudge, got ${nudges.length}`)
 })

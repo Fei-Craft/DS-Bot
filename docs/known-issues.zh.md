@@ -4,12 +4,12 @@
 
 ## Figma 远程 MCP 暂无法直接连接
 
-Figma 远程 MCP 服务（`https://mcp.figma.com/mcp`）目前仅向 Figma MCP Catalog 白名单内的客户端开放，对未收录客户端的动态注册（DCR）直接返回 `HTTP 403 Forbidden`（[#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)），自建 Figma OAuth 应用也无法申请 `mcp:connect` 权限。
+Figma 远程 MCP 服务（`https://mcp.figma.com/mcp`）目前仅向 Figma MCP Catalog 白名单内的客户端开放，对未收录客户端的动态注册（DCR）直接返回 `HTTP 403 Forbidden`（[#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)），自建 Figma OAuth 应用也无法申请 `mcp:connect` 权限，因此内置连接器目录不再展示 Figma。
 
 **替代用法（官方本地 MCP）：**
 
 1. 在 **Figma 桌面端**开启 Dev Mode 本地 MCP 服务（需要 Dev 或 Full 席位，默认监听 `http://127.0.0.1:3845/mcp`）。
-2. 在 DS Bot 中打开 **设置 → 连接器 → 设计 → Figma**，点击 **添加本地服务**（或在 **自定义 → 地址** 中填入 `http://127.0.0.1:3845/mcp`，保持 **登录** 开关关闭）。
+2. 在 DS Bot 中打开 **设置 → 连接器 → 自定义 → 地址**，填入 **名字**（例如 `Figma`）和 **服务器地址** `http://127.0.0.1:3845/mcp`，保持 **登录** 开关关闭，再点击 **添加**。
 
 ## macOS 上 Kiro CLI 需要本地代理时，Bot 的模型列表不完整
 
@@ -65,7 +65,7 @@ Figma 远程 MCP 服务（`https://mcp.figma.com/mcp`）目前仅向 Figma MCP C
 
 归档只做标记，不会删除会话日志（[#2508](https://github.com/Fei-Craft/DS-Bot/issues/2508)）。Bot 私聊或群聊的早期会话段虽然已归档，仍可能用于回看、搜索或恢复。DS Bot 不会自动清理已归档会话占用的空间。
 
-**离线处理办法（适用于 DSH 0.2.2-rc.5 的 JSONL 存储布局）：** 只移走能够确认已弃用且无引用的单个会话；无法确认就保留。
+**离线处理办法（适用于 DSH 0.3.0-rc.2 的 JSONL 存储布局）：** 只移走能够确认已弃用且无引用的单个会话；无法确认就保留。
 
 1. 确认出问题的宿主或 Space 实际使用的数据根目录。彻底退出 DS Bot 桌面应用（包括托盘），停止使用同一份数据的所有 DSH 进程、服务或容器，包括共享该目录的其他 profile。只关浏览器标签页不够。离线备份配套的 `sessions/`、`storages/` 和 Bot 数据目录（默认 `bot/`，也可能由插件的 `home` 配置指定）。
 2. 在该根目录下的 `storages/workspace.json` 中，确认会话 ID 完整匹配 `global.archivedSessionIds` 里的成员。这个列表也可能包含已归档的经典会话，并不是 Bot 日志的清理名单。核对整个 Bot `state.json` 的键和值：当前会话、历史段、群成员会话、旧版任务和未完成的换段都可能引用归档。也要保留 `coordination.sqlite` 中尚未完成的工作、投递或交接引用的会话，以及计划任务、其他会话和共享这份数据的其他程序仍在引用的会话。仅凭 `state.json` 中找不到 ID，不能判定可以移走。
@@ -106,10 +106,10 @@ dsh: disabling profile plugin row "bot": its declared peer dependencies cannot b
 
 1. 退出 DSH。
 2. 打开 profile 文件夹里的 `cordis.patch.yml`，找 `id: bot` 但没有 `name: ds-bot` 的一行，删掉这一行。改之前先备份这个文件。
-3. 确认同一文件夹的 `package.json` 在 `dependencies` 里有 `ds-bot`。没有的话，重新添加 DS Bot：`npx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add ds-bot`。
+3. 确认同一文件夹的 `package.json` 在 `dependencies` 里有 `ds-bot`。没有的话，重新添加 DS Bot：`npx @deepseek-ai/dsh@0.3.0-rc.2 plugin --profile web add ds-bot`。
 4. 重新启动 DSH。
 
-想知道这一行来自哪里，可以运行 `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config`。它会列出每一行插件配置，以及提供它的文件。如果要报告这个问题，只复制 `id: bot` 的那几行和文件名，不要带上 key 或你不想公开的路径。
+想知道这一行来自哪里，可以运行 `npx @deepseek-ai/dsh@0.3.0-rc.2 --profile web --dump-config`。它会列出每一行插件配置，以及提供它的文件。如果要报告这个问题，只复制 `id: bot` 的那几行和文件名，不要带上 key 或你不想公开的路径。
 
 删掉整个 profile 文件夹也能解决，但会一并删掉这个 profile 的其他插件和设置（比如模型）。Bot 团队数据在 `~/.dsh/bot/`，两种做法都不会影响它。
 
@@ -145,7 +145,7 @@ Error: configured web provider "auto" is not registered
 
 3. 重新启动 DSH。
 
-想确认结果，可以运行 `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config`，看 `web` 那一行。另外，有的插件会在 DSH 运行时设置搜索 provider，时间在 profile patch 之后。以后关掉这类插件时，也要再检查一下这个设置。
+想确认结果，可以运行 `npx @deepseek-ai/dsh@0.3.0-rc.2 --profile web --dump-config`，看 `web` 那一行。另外，有的插件会在 DSH 运行时设置搜索 provider，时间在 profile patch 之后。以后关掉这类插件时，也要再检查一下这个设置。
 
 另见插件 README 的 [Web search](../ds-bot/README.md#web-search) 一节和 issue [#128](https://github.com/Fei-Craft/DS-Bot/issues/128)。
 

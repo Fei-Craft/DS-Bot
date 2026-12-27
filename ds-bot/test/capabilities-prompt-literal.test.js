@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { install as installCapabilities } from '../src/host/capabilities.js'
 import { install as installContextRuntime } from '../src/host/context-runtime.js'
@@ -11,6 +13,8 @@ import { install as installContextRuntime } from '../src/host/context-runtime.js
 async function mountRealPromptCapabilities(t, { packs, items, contextParts = {}, registerFoo = false }) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-cap-literal-'))
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false })
   if (registerFoo) {
     ctx.systemPrompt.variable('foo', () => 'SILENTLY_EXPANDED_FOO')
@@ -70,6 +74,22 @@ async function mountRealPromptCapabilities(t, { packs, items, contextParts = {},
     return { assembled, rendered: renderPrompt(assembled) }
   }
   return { ctx, rt, state, assembleAndRender }
+}
+
+function makeMockSession() {
+  const events = []
+  const session = {
+    id: 's-chief',
+    header: { id: 's-chief', version: 4 },
+    inheritedEventCount: 0,
+    surface: { nodes: [] },
+    get seq() { return events.length },
+    eventAt: seq => events[seq],
+    snapshotEvents: (start = 0, end = events.length) => events.slice(start, end),
+    getState: () => undefined,
+    readonlyView() { return session },
+  }
+  return { events, session }
 }
 
 test('feature-packs section keeps undefined and malformed {{...}} template expressions literal under real DSH SystemPrompt', async (t) => {
@@ -139,17 +159,13 @@ test('feature-packs section never expands registered DSH variables and keeps col
     registerFoo: true,
   })
 
-  const events = []
-  const session = {
-    id: 's-chief',
-    surface: { nodes: [] },
-    eventAt: seq => events[seq],
-  }
+  const { events, session } = makeMockSession()
   const { rendered } = await env1.assembleAndRender(session)
   assert.match(rendered, /- vars-skill: Use \{\{foo\}\} placeholder verbatim/)
   assert.doesNotMatch(rendered, /SILENTLY_EXPANDED_FOO/)
 
   events[0] = {
+    seq: 0,
     type: 'system/message',
     data: {
       message: {
@@ -204,15 +220,11 @@ test('compaction window refresh folding a mid-window {{...}} pack into feature-p
     registerFoo: true,
   })
 
-  const events = []
-  const session = {
-    id: 's-chief',
-    surface: { nodes: [] },
-    eventAt: seq => events[seq],
-  }
+  const { events, session } = makeMockSession()
   const initial = await env.assembleAndRender(session)
   assert.match(initial.rendered, /- alpha: Plain initial helper/)
   events[0] = {
+    seq: 0,
     type: 'system/message',
     data: {
       message: {
@@ -235,7 +247,7 @@ test('compaction window refresh folding a mid-window {{...}} pack into feature-p
   assert.match(delta.text, /ci-helper: Trigger \$\{\{ secrets\.DEPLOY_KEY \}\} and \{\{unknown_var\}\} with \{\{foo\}\}/)
 
   // Compaction advances epoch and marks refresh; next assemble folds ci-helper into feature-packs.
-  const summaryEvent = { type: 'compaction/summary', data: { summary: 'Compacted window' } }
+  const summaryEvent = { seq: events.length, type: 'compaction/summary', data: { summary: 'Compacted window' } }
   events.push(summaryEvent)
   session.surface.nodes = [0, events.length - 1]
   await env.ctx.parallel('session/event', session, summaryEvent)
@@ -247,6 +259,7 @@ test('compaction window refresh folding a mid-window {{...}} pack into feature-p
   assert.doesNotMatch(refreshed.rendered, /SILENTLY_EXPANDED_FOO/)
 
   events[0] = {
+    seq: events.length,
     type: 'system/message',
     data: {
       message: {

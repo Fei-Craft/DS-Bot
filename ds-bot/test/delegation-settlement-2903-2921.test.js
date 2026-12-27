@@ -331,6 +331,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-delegate-1', 'delegate_work', {
               to: 'Builder',
               goal: 'Write the release summary file',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) {
@@ -406,6 +407,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-rev-1', 'delegate_work', {
               to: 'Chief',
               goal: 'Approve the rollout checklist',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) {
@@ -991,6 +993,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-del-busy', 'delegate_work', {
               to: 'Builder',
               goal: 'Compute metrics quickly',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) {
@@ -1389,6 +1392,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-card-delegate', 'delegate_work', {
               to: 'Builder',
               goal: 'Ask the user before finishing the report',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) return textStream('Delegated to Builder.')
@@ -1466,6 +1470,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-nested-root', 'delegate_work', {
               to: 'Builder',
               goal: 'Ask the user, then delegate one nested step',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 2) return textStream('Delegated to Builder.')
@@ -1482,6 +1487,7 @@ describe('#2903 & #2921 delegation settlement and timely delivery wakeup', () =>
             return toolCallStream('tc-nested-child', 'delegate_work', {
               to: 'Helper',
               goal: 'Compute the nested helper step',
+              deliver_to: 'me',
             })
           }
           if (entry.callIndex === 3) return textStream('I delegated the nested step to Helper.')

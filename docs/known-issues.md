@@ -4,12 +4,12 @@ English | [中文](known-issues.zh.md)
 
 ## Figma remote MCP cannot be connected directly
 
-Figma's remote MCP server (`https://mcp.figma.com/mcp`) only allows clients approved in the Figma MCP catalog and rejects Dynamic Client Registration from unlisted clients with `HTTP 403 Forbidden` ([#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)). Custom Figma OAuth apps cannot request the `mcp:connect` scope either.
+Figma's remote MCP server (`https://mcp.figma.com/mcp`) only allows clients approved in the Figma MCP catalog and rejects Dynamic Client Registration from unlisted clients with `HTTP 403 Forbidden` ([#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)). Custom Figma OAuth apps cannot request the `mcp:connect` scope either, so Figma is not listed in the built-in Connectors catalog.
 
 **Workaround (official local MCP server):**
 
 1. In the **Figma desktop app**, enable the Dev Mode local MCP server (requires a Dev or Full seat; listens at `http://127.0.0.1:3845/mcp` by default).
-2. In DS Bot, open **Settings → Connectors → Design → Figma** and click **Add local server** (or open **Custom → Address**, enter `http://127.0.0.1:3845/mcp`, and leave **Sign in** off).
+2. In DS Bot, open **Settings → Connectors → Custom → Address**, enter a **Name** (for example, `Figma`) and **Server address** `http://127.0.0.1:3845/mcp`, leave **Sign in** off, and click **Add**.
 
 ## Kiro CLI models are missing behind a local proxy (macOS)
 
@@ -65,7 +65,7 @@ If a session fails to load with `tool/result is outside an open turn` or `tool/r
 
 Archiving a session does not delete its log ([#2508](https://github.com/Fei-Craft/DS-Bot/issues/2508)). Earlier parts of a Bot or group chat can be archived and still be needed for history, search or recovery. DS Bot has no automatic disk cleanup for archived sessions.
 
-**Offline workaround (DSH 0.2.2-rc.5 JSONL layout):** Move only individual sessions you recognize as discarded and can verify are no longer referenced. If in doubt, leave them in place.
+**Offline workaround (DSH 0.3.0-rc.2 JSONL layout):** Move only individual sessions you recognize as discarded and can verify are no longer referenced. If in doubt, leave them in place.
 
 1. Identify the data root used by the affected host or Space. Quit DS Bot Desktop completely (including the tray), and stop all DSH processes, services or containers using that data, including other profiles that share it. Closing a browser tab is not enough. Make an offline backup of the matching `sessions/`, `storages/` and Bot data directory (`bot/` by default; the plugin's `home` can override it).
 2. Look up the exact session ID in `global.archivedSessionIds` in that root's `storages/workspace.json`. The list can also contain archived Classic sessions; it is not a list of Bot logs to remove. Check the ID against the entire Bot `state.json`, including keys and values: current sessions, earlier parts, group member sessions, legacy tasks and pending switches can all keep an archive in use. Also keep sessions referenced by pending work, deliveries or handoffs in `coordination.sqlite`, by schedules, or by other sessions or consumers of the same data. Absence from `state.json` alone is not proof that a session is safe to move.
@@ -106,10 +106,10 @@ Installing another version of DS Bot does not help.
 
 1. Quit DSH.
 2. Open `cordis.patch.yml` in the profile folder. Look for a row with `id: bot` that has no `name: ds-bot` line, and remove that row. Keep a copy of the file first.
-3. Check that `package.json` in the same folder lists `ds-bot` under `dependencies`. If it does not, add DS Bot again: `npx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add ds-bot`.
+3. Check that `package.json` in the same folder lists `ds-bot` under `dependencies`. If it does not, add DS Bot again: `npx @deepseek-ai/dsh@0.3.0-rc.2 plugin --profile web add ds-bot`.
 4. Start DSH again.
 
-To see where the row comes from, run `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config`. It prints every plugin row with the file that supplied it. If you report the problem, copy only the rows with `id: bot` and the file names; leave out keys and paths you do not want to share.
+To see where the row comes from, run `npx @deepseek-ai/dsh@0.3.0-rc.2 --profile web --dump-config`. It prints every plugin row with the file that supplied it. If you report the problem, copy only the rows with `id: bot` and the file names; leave out keys and paths you do not want to share.
 
 Deleting the whole profile folder also fixes it, but it removes the profile's other plugins and its settings, such as models. The Bot team is in `~/.dsh/bot/` and is not affected either way.
 
@@ -145,7 +145,7 @@ The standalone desktop app reconciles both `web-search-auto` (`searchProvider`) 
 
 3. Start DSH again.
 
-To check the result, run `npx @deepseek-ai/dsh@0.2.2-rc.5 --profile web --dump-config` and look at the `web` row. Another plugin can also set the search provider while DSH runs, after the profile patch. If you turn such a plugin off later, check this setting again.
+To check the result, run `npx @deepseek-ai/dsh@0.3.0-rc.2 --profile web --dump-config` and look at the `web` row. Another plugin can also set the search provider while DSH runs, after the profile patch. If you turn such a plugin off later, check this setting again.
 
 See also [Web search](../ds-bot/README.md#web-search) in the plugin README and issue [#128](https://github.com/Fei-Craft/DS-Bot/issues/128).
 
