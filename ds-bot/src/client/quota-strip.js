@@ -24,6 +24,7 @@ function formatPlanBadge(planType) {
 }
 export { formatPlanBadge }
 import {
+  invalidateUnsupportedQuota,
   notifyQuotaCacheListeners,
   quotaCacheResult,
   quotaInFlightAt,
@@ -38,6 +39,12 @@ const RETURN_REFETCH_MS = 60_000
 const CLOCK_TICK_MS = 30_000
 
 const isVisiblePage = () => (typeof document === 'undefined' ? true : document.visibilityState !== 'hidden')
+
+// Reasons a quota meter stays silent: signed out, API-key billed, or pointed at a
+// third-party/custom provider whose limits are unrelated to the official subscription.
+const SILENT_UNSUPPORTED = new Set(['not-signed-in', 'api-key', 'custom-provider'])
+const quotaSilent = result => result?.status === 'unsupported' && SILENT_UNSUPPORTED.has(result.unsupportedReason)
+
 export function formatResetCountdown(resetAt, now = Date.now()) {
   if (typeof resetAt !== 'number' || !Number.isFinite(resetAt)) return null
   const diff = resetAt - now
@@ -188,9 +195,7 @@ export function QuotaStrip({ result, loading, onRefresh, compact = false, hideMe
   const percent = useMemo(() => new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 }), [locale])
 
   // Signed-out or API-key accounts stay completely silent (row already indicates sign-in state).
-  if (!loading && result?.status === 'unsupported' && (result.unsupportedReason === 'not-signed-in' || result.unsupportedReason === 'api-key')) {
-    return null
-  }
+  if (!loading && quotaSilent(result)) return null
   if (!loading && (result === null || result === undefined)) return null
 
   const refreshBtn = onRefresh
@@ -366,9 +371,7 @@ export function closeActiveQuotaPopover() {
 function quotaVisible(result, loading) {
   if (loading) return true
   if (result === null || result === undefined) return false
-  if (result.status === 'unsupported' && (result.unsupportedReason === 'not-signed-in' || result.unsupportedReason === 'api-key')) {
-    return false
-  }
+  if (quotaSilent(result)) return false
   return true
 }
 
@@ -464,6 +467,11 @@ export function QuotaHoverRow({
     const onChange = () => { if (mounted.current) bump(n => n + 1) }
     return subscribeQuotaCache(onChange)
   }, [managed])
+
+  useEffect(() => {
+    if (!route || supportsQuota !== false) return
+    invalidateUnsupportedQuota(route)
+  }, [route, supportsQuota])
 
   useEffect(() => {
     if (managed || !supportsQuota || !route || initialQuota === null || initialQuota === undefined) return
@@ -721,7 +729,7 @@ export function UsageQuotasCard() {
     const q = quotas[item.route]
     if (loadingByRoute[item.route]) return true
     if (!q) return true
-    return !(q.status === 'unsupported' && (q.unsupportedReason === 'not-signed-in' || q.unsupportedReason === 'api-key'))
+    return !quotaSilent(q)
   })
   if (visible.length === 0) return null
   const anyLoading = visible.some(item => loadingByRoute[item.route] === true)

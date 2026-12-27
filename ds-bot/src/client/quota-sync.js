@@ -19,6 +19,12 @@ function finiteGeneration(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+function hasBlockingQuotaMeta(meta) {
+  return meta !== null && meta !== undefined && (
+    meta.exists === false || meta.reason === 'no-capability' || meta.reason === 'not-signed-in'
+  )
+}
+
 // `local-agent-quota-changed` local SSE payload: `{ quotas: { [route]: { view, generation } } }`.
 // Generation is per-route monotonic on one host process: an older/replayed event is ignored.
 // A restarted host counts from 0 again; only an authoritative snapshot may move the
@@ -32,7 +38,15 @@ export function absorbSidebarQuotaChanged(payload) {
     if (generation === null) continue
     const prev = getSidebarQuotaState(route)
     if (generation < prev.generation) continue
-    setSidebarQuotaState(route, { view: entry.view ?? null, generation })
+    const view = entry.view ?? null
+    const patch = { view, generation }
+    // A fresh ok/error reading proves the route now exists and is active; clear any
+    // stale blocking meta (e.g. not-signed-in / exists:false) immediately instead of
+    // hiding the live reading until the next 60s reconcile.
+    if ((view?.status === 'ok' || view?.status === 'error') && hasBlockingQuotaMeta(prev.meta)) {
+      patch.meta = null
+    }
+    setSidebarQuotaState(route, patch)
   }
 }
 
@@ -179,6 +193,10 @@ export function warmSidebarQuotas(routes = null) {
       absorbSidebarQuotaWarm(response, since)
       return response
     })
+    .catch((error) => {
+      if (error?.code === 'bot/refused' || error?.code === 'bot/not-found') blockSidebarQuotas()
+      throw error
+    })
     .finally(() => { if (sidebarWarmInFlight?.promise === pending) sidebarWarmInFlight = null })
   sidebarWarmInFlight = { key, promise: pending }
   return pending
@@ -200,7 +218,15 @@ export function startSidebarQuotaSync(routes, { autoWarm = false, reconcileMs = 
   // CLI warm is deferred until the interface is stable, never fired on snapshot arrival.
   tick(() => reconcileSidebarQuotas())
   const warmTimer = autoWarm ? setInterval(() => { tick(() => warmSidebarQuotas()) }, warmMs) : undefined
-  const firstWarmTimer = autoWarm ? setTimeout(() => { tick(() => warmSidebarQuotas()) }, warmDelayMs) : undefined
+  const firstWarmTimer = autoWarm ? setTimeout(() => {
+    // On slow cold starts where initialScan exceeds warmDelayMs, wait for the
+    // in-flight cachedOnly reconcile to populate state.meta before deciding
+    // which routes need warming instead of skipping the first warm for 5m.
+    tick(() => (sidebarReconcileInFlight?.promise ?? Promise.resolve()).catch(() => {}).then(() => {
+      if (!stopped && sidebarQuotaVisible()) return warmSidebarQuotas()
+      return null
+    }))
+  }, warmDelayMs) : undefined
   const reconcileTimer = setInterval(() => { tick(() => reconcileSidebarQuotas()) }, reconcileMs)
   // Reconcile refreshes meta before warm decides what still needs a probe; if
   // the window was hidden over firstWarmTimer, returning to it warms right away.

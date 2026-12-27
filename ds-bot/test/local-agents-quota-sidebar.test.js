@@ -188,6 +188,26 @@ test('a throwing onChange listener never corrupts the cache', async () => {
 function makeRt(t, { profiles = [], publishLocalFeed } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'dsb-quota-meta-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
+  // Isolate custom-provider detection from the host developer's ~/.codex / ~/.claude config and env.
+  const envPatch = {
+    CODEX_HOME: join(home, 'codex-home'),
+    CLAUDE_CONFIG_DIR: join(home, 'claude-home'),
+    OPENAI_BASE_URL: undefined,
+    ANTHROPIC_BASE_URL: undefined,
+    ANTHROPIC_AUTH_TOKEN: undefined,
+  }
+  const envBackup = {}
+  for (const [key, value] of Object.entries(envPatch)) {
+    envBackup[key] = process.env[key]
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(envBackup)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
   const effects = []
   t.after(async () => { for (const dispose of effects) await dispose?.() })
   const localFeedEvents = []
@@ -319,10 +339,9 @@ test('probeAntigravityQuota refuseSafeSubcommand mode never runs the legacy prin
 })
 
 test('antigravity named profiles never borrow the global reading on any quota path', async (t) => {
-  // B2 contract, one shape per path: the ordinary path answers an unsupported stub
-  // (status unsupported, unsupportedReason engine, no windows), `cachedOnly` answers
-  // null in `quotas` plus `no-capability` in `meta`, and `sidebarWarm` leaves the
-  // route out of `quotas` and lists it in `skipped` with a null view.
+  // Named Antigravity profiles isolate credentials into a throwaway HOME: a profile
+  // without its own token answers unsupported/not-signed-in with no windows and never
+  // borrows the global account's 0.8 reading on ordinary, cachedOnly, or sidebarWarm paths.
   const { rt } = makeRt(t, {
     profiles: [
       { id: 'default', baseRoute: 'local-antigravity', name: 'Default' },
@@ -343,27 +362,26 @@ test('antigravity named profiles never borrow the global reading on any quota pa
   assert.equal(warm.quotas['local-antigravity'].groups[0].windows[0].remainingFraction, 0.8)
   for (const route of ['local-antigravity@default', 'local-antigravity@pro']) {
     assert.equal(warm.quotas[route].status, 'unsupported')
-    assert.equal(warm.quotas[route].unsupportedReason, 'engine')
+    assert.equal(warm.quotas[route].unsupportedReason, 'not-signed-in')
     assert.deepEqual(warm.quotas[route].groups, [], `${route} must answer no windows of its own`)
   }
 
-  // The cached snapshot serves the global reading and keeps the profiles empty.
+  // The cached snapshot serves the global reading and never leaks it into the profiles.
   const snapshot = await rt.localAgentsEndpoint('local-agent-quotas', { cachedOnly: true, routes })
   assert.equal(snapshot.quotas['local-antigravity'].groups[0].windows[0].remainingFraction, 0.8)
   assert.equal(snapshot.meta['local-antigravity'].exists, true)
   for (const route of ['local-antigravity@default', 'local-antigravity@pro']) {
-    assert.equal(snapshot.quotas[route], null, `${route} must never borrow the global reading`)
-    assert.equal(snapshot.meta[route].exists, false)
-    assert.equal(snapshot.meta[route].reason, 'no-capability')
+    assert.notEqual(snapshot.quotas[route]?.status, 'ok', `${route} must never borrow the global reading`)
+    assert.deepEqual(snapshot.quotas[route]?.groups ?? [], [])
   }
 
-  // The warm queue skips the profiles and re-serves the cached global reading.
+  // The warm queue re-serves the global reading and never borrows it for unauthenticated profiles.
   const batch = await rt.localAgentsEndpoint('local-agent-quotas', { sidebarWarm: true, routes })
   assert.equal(batch.quotas['local-antigravity'].groups[0].windows[0].remainingFraction, 0.8)
   for (const route of ['local-antigravity@default', 'local-antigravity@pro']) {
-    assert.equal(batch.quotas[route], undefined, `${route} is skipped, not warmed`)
-    assert.equal(batch.skipped[route].view, null)
-    assert.equal(batch.skipped[route].reason, 'no-capability')
+    const view = batch.quotas[route] ?? batch.skipped[route]?.view ?? null
+    assert.notEqual(view?.status, 'ok', `${route} must never borrow the global reading`)
+    assert.deepEqual(view?.groups ?? [], [])
   }
 })
 

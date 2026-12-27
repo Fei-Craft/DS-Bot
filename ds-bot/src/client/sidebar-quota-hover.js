@@ -31,6 +31,7 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
   const [place, setPlace] = useState(null)
   const popRef = useRef(null)
   const pointerInPopover = useRef(false)
+  const lastPointerType = useRef(null)
   const focusTimer = useRef(null)
   const hoverTimer = useRef(null)
   const open = place !== null && canOpen
@@ -100,6 +101,7 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
       if (hoverTimer.current === null) hover.scheduleOpen(false)
     },
     leave: () => {
+      bridge.ea = null
       clearHoverTimer()
       hover.scheduleClose()
     },
@@ -111,6 +113,7 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
       }, 300)
     },
     blur: (event) => {
+      bridge.fa = null
       clearFocusTimer()
       if (sidebarQuotaBlurKeepsOpen(event, { pointerInside: pointerInPopover.current, pop: popRef.current })) return
       hover.closeNow('blur', { cool: false })
@@ -119,17 +122,30 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
 
   // The eager shell records the pointer/focus time while this chunk was loading:
   // the 450ms intent delay counts from that moment, not from chunk arrival.
+  // Clear `bridge.ea`/`bridge.fa` only when the open actually fires (or on leave/blur),
+  // so React StrictMode double-mount cleanup never discards the pending timestamp.
   useEffect(() => {
-    const arm = (at, delay, reason, timer) => {
-      if (at === null || at === undefined) return false
+    const arm = (key, delay, reason, timer) => {
+      const at = bridge[key]
+      if (at === null || at === undefined) return
       const wait = delay - (Date.now() - at)
-      if (wait <= 0 || (reason === 'hover' && SIDEBAR_QUOTA_HOVER_GROUP.isWarm())) hover.openNow(reason)
-      else timer.current = setTimeout(() => { timer.current = null; hover.openNow(reason) }, wait)
-      return true
+      if (wait <= 0 || (reason === 'hover' && SIDEBAR_QUOTA_HOVER_GROUP.isWarm())) {
+        bridge[key] = null
+        hover.openNow(reason)
+      } else {
+        timer.current = setTimeout(() => {
+          timer.current = null
+          bridge[key] = null
+          hover.openNow(reason)
+        }, wait)
+      }
     }
-    if (arm(bridge.ea, HOVER_TIMING.CARD_OPEN_MS, 'hover', hoverTimer)) bridge.ea = null
-    if (arm(bridge.fa, 300, 'focus', focusTimer)) bridge.fa = null
-    return clearHoverTimer
+    arm('ea', HOVER_TIMING.CARD_OPEN_MS, 'hover', hoverTimer)
+    arm('fa', 300, 'focus', focusTimer)
+    return () => {
+      clearHoverTimer()
+      clearFocusTimer()
+    }
   }, [])
 
   if (!open) return null
@@ -141,7 +157,12 @@ export function SidebarQuotaHoverHost({ route, state, refs, bridge }) {
     titleText: titleRef?.current ?? '',
     onMouseEnter: (event) => { pointerInPopover.current = true; event?.stopPropagation?.(); hover.cancelClose() },
     onMouseLeave: (event) => { pointerInPopover.current = false; event?.stopPropagation?.(); hover.scheduleClose() },
-    onPointerDown: () => { pointerInPopover.current = true },
-    onMouseDown: () => { pointerInPopover.current = true },
+    onPointerDown: (event) => {
+      lastPointerType.current = event?.pointerType ?? null
+      if (event?.pointerType === 'mouse') pointerInPopover.current = true
+    },
+    onMouseDown: () => {
+      if (lastPointerType.current === null || lastPointerType.current === 'mouse') pointerInPopover.current = true
+    },
   })
 }

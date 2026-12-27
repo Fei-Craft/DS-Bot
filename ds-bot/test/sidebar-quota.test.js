@@ -658,7 +658,7 @@ test('the sidebar quota hover opens the shared QuotaStrip popover without a refr
   assert.equal(typeof pop?.props?.onPointerDown, 'function')
   assert.equal(typeof pop?.props?.onMouseDown, 'function')
   // Mousedown in the portaled card blurs the row button. The card must stay mounted.
-  pop.props.onPointerDown()
+  pop.props.onPointerDown({ pointerType: 'mouse' })
   latest.onBlur({ relatedTarget: null })
   const kept = harness.render(harness.React.createElement(Probe))
   assert.equal(JSON.stringify(kept).includes('bt-la-q-pop'), true, 'blur while the pointer is inside the popover keeps it open')
@@ -872,4 +872,179 @@ test('returning to a visible window warms skipped first-warm routes when autoWar
     else globalThis.document = savedDocument
     resetSidebarQuotaStore(); resetSidebarQuotaSync()
   }
+})
+
+test('firstWarmTimer awaits an in-flight slow cold-start reconcile before evaluating warmSidebarQuotas', async () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  const calls = []
+  const reconcileGate = Promise.withResolvers()
+  const savedFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    const request = JSON.parse(init.body)
+    calls.push(request)
+    if (request.payload.cachedOnly === true) {
+      await reconcileGate.promise
+      return { ok: true, json: async () => ({ ok: true, value: { quotas: { 'local-codex-cli': null }, meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } } } }) }
+    }
+    if (request.payload.sidebarWarm === true) {
+      return { ok: true, json: async () => ({ ok: true, value: { quotas: { 'local-codex-cli': okView(0.75) }, skipped: {} } }) }
+    }
+    throw new Error(`unexpected request ${JSON.stringify(request)}`)
+  }
+  let stop = () => {}
+  try {
+    stop = startSidebarQuotaSync(['local-codex-cli'], { autoWarm: true, reconcileMs: 60_000, warmMs: 300_000, warmDelayMs: 20 })
+    // Let firstWarmTimer fire while initial cachedOnly reconcile is still pending.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].payload.cachedOnly, true)
+    assert.equal(getSidebarQuotaState('local-codex-cli').meta, null)
+
+    reconcileGate.resolve()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(calls.some(request => request.payload.sidebarWarm === true), true, 'slow reconcile resolution triggers deferred initial warm')
+    assert.equal(getSidebarQuotaState('local-codex-cli').view?.groups?.[0]?.windows?.[0]?.remainingFraction, 0.75)
+  } finally {
+    stop()
+    globalThis.fetch = savedFetch
+    resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  }
+})
+
+test('live SSE ok/error quota update clears stale blocking meta immediately', () => {
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+  absorbSidebarQuotaSnapshot({
+    quotas: { 'local-codex-cli': null, 'local-claude-code': null },
+    meta: {
+      'local-codex-cli': { exists: true, warmable: false, reason: 'not-signed-in' },
+      'local-claude-code': { exists: false, warmable: false, reason: 'unavailable' },
+    },
+    generations: { 'local-codex-cli': 1, 'local-claude-code': 1 },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').slot, null)
+  assert.equal(getSidebarQuotaState('local-claude-code').slot, null)
+
+  absorbSidebarQuotaChanged({
+    quotas: {
+      'local-codex-cli': { view: okView(0.82), generation: 2 },
+      'local-claude-code': { view: { status: 'error', error: 'probe-failed' }, generation: 2 },
+    },
+  })
+  assert.equal(getSidebarQuotaState('local-codex-cli').meta, null)
+  assert.equal(getSidebarQuotaState('local-codex-cli').slot?.text, '82%')
+  assert.equal(getSidebarQuotaState('local-claude-code').meta, null)
+  assert.equal(getSidebarQuotaState('local-claude-code').slot?.text, '—')
+  resetSidebarQuotaStore(); resetSidebarQuotaSync()
+})
+
+test('warmSidebarQuotas latches blockSidebarQuotas on bot/refused and bot/not-found', async () => {
+  for (const code of ['bot/refused', 'bot/not-found']) {
+    resetSidebarQuotaStore(); resetSidebarQuotaSync()
+    const savedFetch = globalThis.fetch
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      return { ok: true, json: async () => ({ ok: false, error: { code, message: 'denied' } }) }
+    }
+    try {
+      absorbSidebarQuotaSnapshot({
+        quotas: { 'local-codex-cli': null },
+        meta: { 'local-codex-cli': { exists: true, warmable: true, reason: null } },
+      })
+      await assert.rejects(warmSidebarQuotas(['local-codex-cli']), err => err.code === code)
+      assert.equal(isSidebarQuotaBlocked(), true, code)
+      await warmSidebarQuotas(['local-codex-cli'])
+      assert.equal(calls, 1, `blocked after ${code}`)
+    } finally {
+      globalThis.fetch = savedFetch
+      resetSidebarQuotaStore(); resetSidebarQuotaSync()
+    }
+  }
+})
+
+test('touch pointerdown inside quota popover does not stick blur open, StrictMode keeps deferred hover open, and right hover bridge spans 8px gap', async () => {
+  const { SHELL_CSS } = await import('../src/client/styles.js')
+  assert.match(SHELL_CSS, /\.bt-la-q-pop\[data-side=right\]::before\{[^}]*left:-9px;[^}]*width:9px/)
+
+  const code = await loadClientBundle(`
+    export { SidebarQuotaHoverHost } from './src/client/sidebar-quota-hover.js'
+    export { absorbSidebarQuotaSnapshot } from './src/client/quota-sync.js'
+    export { getSidebarQuotaState, resetSidebarQuotaStore } from './src/client/quota-store.js'
+  `)
+  const harness = makeStatefulReact()
+  const module = { exports: {} }
+  const timers = new Map()
+  let nextId = 0
+  runInNewContext(code, {
+    module,
+    exports: module.exports,
+    document: { body: {} },
+    setTimeout: (fn) => { const id = ++nextId; timers.set(id, fn); return id },
+    clearTimeout: (id) => { timers.delete(id) },
+    require: name => (name === 'react' ? harness.React : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const api = module.exports
+  api.resetSidebarQuotaStore()
+  const route = 'local-codex-cli'
+  api.absorbSidebarQuotaSnapshot({ quotas: { [route]: okView(0.5) } })
+  const state = api.getSidebarQuotaState(route)
+  const anchorRef = { current: { getBoundingClientRect: () => ({ left: 20, right: 260, top: 100, bottom: 154, width: 240, height: 54 }) } }
+  const bridge = { ui: null, ea: Date.now(), fa: null }
+
+  // 1. StrictMode double-mount: first mount schedules timer without clearing bridge.ea;
+  // simulated unmount cancels it; second mount re-arms from bridge.ea and opens on fire.
+  const firstMount = harness.render(harness.React.createElement(api.SidebarQuotaHoverHost, { route, state, refs: [anchorRef, { current: '' }], bridge }))
+  assert.equal(firstMount, null)
+  assert.equal(timers.size, 1)
+  assert.notEqual(bridge.ea, null, 'bridge.ea remains until deferred timer actually fires')
+  harness.unmount()
+  assert.equal(timers.size, 0)
+  assert.notEqual(bridge.ea, null, 'StrictMode cleanup preserves pending bridge.ea')
+
+  const harness2 = makeStatefulReact()
+  const module2 = { exports: {} }
+  const timers2 = new Map()
+  let nextId2 = 0
+  runInNewContext(code, {
+    module: module2,
+    exports: module2.exports,
+    document: { body: {} },
+    setTimeout: (fn) => { const id = ++nextId2; timers2.set(id, fn); return id },
+    clearTimeout: (id) => { timers2.delete(id) },
+    require: name => (name === 'react' ? harness2.React : name === 'react-dom' ? { createPortal: node => node } : {}),
+  })
+  const api2 = module2.exports
+  api2.resetSidebarQuotaStore()
+  api2.absorbSidebarQuotaSnapshot({ quotas: { [route]: okView(0.5) } })
+  const state2 = api2.getSidebarQuotaState(route)
+  harness2.render(harness2.React.createElement(api2.SidebarQuotaHoverHost, { route, state: state2, refs: [anchorRef, { current: '' }], bridge }))
+  assert.equal(timers2.size, 1)
+  for (const fn of timers2.values()) fn()
+  assert.equal(bridge.ea, null, 'firing deferred open clears bridge.ea')
+  const openTree = harness2.render(harness2.React.createElement(api2.SidebarQuotaHoverHost, { route, state: state2, refs: [anchorRef, { current: '' }], bridge }))
+  const findPop = (node) => {
+    if (!node || typeof node !== 'object') return null
+    if (node.props?.className === 'bt-la-q-pop') return node
+    for (const child of node.children ?? []) {
+      const found = findPop(child)
+      if (found) return found
+    }
+    return null
+  }
+  const popNode = findPop(openTree)
+  assert.ok(popNode && popNode.props, 'popover opened after StrictMode remount')
+
+  // 2. Touch pointerdown + compat mousedown must NOT latch pointerInPopover, so blur closes.
+  popNode.props.onPointerDown({ pointerType: 'touch' })
+  popNode.props.onMouseDown()
+  bridge.ui.blur({ relatedTarget: null })
+  const afterTouchBlur = harness2.render(harness2.React.createElement(api2.SidebarQuotaHoverHost, { route, state: state2, refs: [anchorRef, { current: '' }], bridge }))
+  assert.equal(afterTouchBlur, null, 'touch pointerdown must not block blur dismissal')
+  harness2.unmount()
+})
+
+test('SidebarQuotaBridge unmount resets quotaView via onView(QUOTA_VIEW_EMPTY)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const sidebarSrc = readFileSync(new URL('../src/client/sidebar.js', import.meta.url), 'utf8')
+  assert.match(sidebarSrc, /useEffect\(\(\) => \(\) => \{\s*apiRef\.current = QUOTA_API_EMPTY\s*onView\(QUOTA_VIEW_EMPTY\)\s*\}, \[apiRef, onView\]\)/)
 })
