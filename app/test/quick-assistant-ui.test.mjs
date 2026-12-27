@@ -107,7 +107,27 @@ function createHarness() {
     children: [],
   })
 
+  const headChildren = []
   const documentStub = {
+    head: {
+      appendChild: (el) => { headChildren.push(el); return el },
+      children: headChildren,
+    },
+    createElement: (tag) => {
+      const attrs = new Map()
+      const el = {
+        tagName: String(tag).toUpperCase(),
+        textContent: '',
+        dataset: {},
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        remove: () => {
+          const idx = headChildren.indexOf(el)
+          if (idx >= 0) headChildren.splice(idx, 1)
+        },
+      }
+      return el
+    },
     body: {
       dataset: {},
       style: { setProperty: () => {} },
@@ -241,7 +261,7 @@ function createHarness() {
     return event
   }
 
-  return { mod: mod.exports, mount, dispatchKey, storage }
+  return { mod: mod.exports, mount, dispatchKey, storage, headChildren }
 }
 
 function findAll(node, pred, out = []) {
@@ -716,6 +736,118 @@ describe('Quick Assistant renderer real contracts', () => {
     tree = app.render()
     const hintsRegistered = findAll(tree, n => n.props?.className === 'bt-qa-hints')[0]
     assert.match(textOf(hintsRegistered), /to toggle/i)
+
+    app.unmount()
+  })
+
+  test('handles followSession lost/error/bot-stale, guards saved private Bots, and mounts team theme CSS', async () => {
+    const { mod, mount, storage, headChildren } = createHarness()
+    // Pre-seed localStorage with a Bot that has since become private: true.
+    storage.set('ds-bot:quick-assistant-bot', 'bot-formerly-public')
+
+    const followHandles = []
+    let followCb = null
+    let followOpts = null
+    let onStateHandler = null
+    const bridge = {
+      quickAssistant: {
+        isQuickAssistant: true,
+        hide: () => {},
+        setPinned: async p => ({ pinned: p }),
+        setContentProtection: () => {},
+        setTheme: () => {},
+        getState: async () => ({ pinned: false }),
+        openInMain: () => {},
+        onShown: () => () => {},
+        onState: (fn) => { onStateHandler = fn; return () => {} },
+      },
+      globalShortcuts: {
+        getState: async () => ({ wayland: false, items: {} }),
+        onChange: () => () => {},
+      },
+    }
+
+    const roster = {
+      mainBotId: 'bot-main',
+      prefs: {
+        appearance: { mode: 'dark', theme: 'ocean', font: 'mono' },
+        accent: '#0ea5e9',
+      },
+      bots: [
+        { id: 'bot-main', name: 'Main Bot', sessionId: 'sess-main' },
+        { id: 'bot-formerly-public', name: 'Now Private Bot', sessionId: 'sess-priv', private: true },
+      ],
+    }
+
+    const app = mount(mod.QuickAssistantApp, {
+      bridge,
+      rpc: async (method) => (method === 'state' ? roster : true),
+      followFeed: () => () => {},
+      followSession: (opts, cb) => {
+        followOpts = opts
+        followCb = cb
+        const handle = { reopenCount: 0, closeCount: 0, reopen() { this.reopenCount += 1 }, close() { this.closeCount += 1 } }
+        followHandles.push(handle)
+        return handle
+      },
+      applyMode: () => {},
+    })
+
+    app.render()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    let tree = app.render()
+
+    // 1. Saved Bot that became private must NOT be auto-selected; falls back to Main Bot.
+    const pill = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]
+    assert.match(textOf(pill), /Main Bot/)
+    assert.doesNotMatch(textOf(pill), /Now Private Bot/)
+
+    // 2. Team theme/accent/font <style data-bt-qa-theme> is mounted in document.head.
+    const styleEl = headChildren.find(el => el.dataset && 'btQaTheme' in el.dataset)
+    assert.ok(styleEl)
+    assert.match(styleEl.textContent, /--bt-/)
+
+    // 3. Selecting private Bot explicitly works, and hiding unpinned via onState({ visible: false }) resets off it.
+    pill.props.onClick()
+    tree = app.render()
+    tree = app.render()
+    const privItem = findAll(tree, n => n.type === 'button' && n.props?.role === 'menuitemradio' && textOf(n).includes('Now Private Bot'))[0]
+    privItem.props.onClick()
+    tree = app.render()
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Now Private Bot/)
+    onStateHandler?.({ pinned: false, visible: false })
+    tree = app.render()
+    assert.match(textOf(findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-bot-pill')[0]), /Main Bot/)
+
+    // 4. 'lost' event renders Reconnecting status
+    followCb('lost', {})
+    tree = app.render()
+    assert.match(textOf(tree), /Reconnecting/)
+
+    // 5. 'error' with bot/stale triggers a one-time cursor-less reopen (after() === -1)
+    followCb('frame', { type: 'snapshot', header: { id: 'sess-main' }, cursor: 9, records: [] })
+    assert.equal(followOpts.after(), 9)
+    const handle = followHandles.at(-1)
+    followCb('error', { code: 'bot/stale', message: 'Stale cursor' })
+    assert.equal(handle.reopenCount, 1)
+    assert.equal(followOpts.after(), -1)
+
+    // 6. Terminal 'error' clears writing/isGenerating and shows Reconnect button
+    followCb('frame', {
+      type: 'assistant-stream',
+      frame: { type: 'start', attemptId: 'a1', revision: 1, turn: 1, step: 1, startedAfterSeq: 9 },
+    })
+    tree = app.render()
+    assert.equal(findAll(tree, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-qa-stop')).length, 1)
+
+    followCb('error', { code: 'bot/not-found', message: 'Session unavailable' })
+    tree = app.render()
+    assert.equal(findAll(tree, n => n.type === 'button' && String(n.props?.className ?? '').includes('bt-qa-stop')).length, 0)
+    assert.match(textOf(tree), /Session unavailable/)
+    const reconnectBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-qa-retry-btn')[0]
+    assert.ok(reconnectBtn)
+    reconnectBtn.props.onClick()
+    assert.equal(handle.reopenCount, 2)
 
     app.unmount()
   })

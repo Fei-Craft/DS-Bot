@@ -139,7 +139,7 @@ export function bindingToAccelerator(binding, platform = process.platform) {
     key = binding.code
   } else if (/^Numpad[0-9]$/.test(binding.code)) {
     key = `num${binding.code.slice(6)}`
-  } else if (ELECTRON_CODE_MAP[binding.code]) {
+  } else if (Object.hasOwn(ELECTRON_CODE_MAP, binding.code)) {
     key = ELECTRON_CODE_MAP[binding.code]
   }
   if (!key) return null
@@ -218,6 +218,8 @@ export function createGlobalShortcutManager({
 
   let disposed = false
   let anyRegistered = false
+  let suspended = false
+  let suspendedWasRegistered = false
   let entry = {
     id: 'quick-assistant',
     binding: initialBinding,
@@ -301,6 +303,27 @@ export function createGlobalShortcutManager({
     return snapshot()
   }
 
+  const setSuspended = (next) => {
+    const want = next === true
+    if (disposed || want === suspended) return snapshot()
+    suspended = want
+    if (suspended) {
+      suspendedWasRegistered = Boolean(entry.registered && entry.accelerator)
+      if (suspendedWasRegistered) tryUnregister(entry.accelerator)
+      return snapshot()
+    }
+    const shouldRestore = suspendedWasRegistered
+    suspendedWasRegistered = false
+    if (shouldRestore && entry.binding && entry.accelerator) {
+      const ok = tryRegister(entry.accelerator, entry.id)
+      if (!ok) {
+        entry = { ...entry, registered: false, error: failureReason() }
+        emitChange()
+      }
+    }
+    return snapshot()
+  }
+
   const set = (id, rawBinding) => {
     if (id !== 'quick-assistant') return { ok: false, reason: 'unknown', state: snapshot() }
     const nextBinding = normalizeGlobalBinding(rawBinding)
@@ -309,8 +332,11 @@ export function createGlobalShortcutManager({
       return { ok: false, reason: 'invalid', state: snapshot() }
     }
 
+    const wasSuspended = suspended
+    suspended = false
+    suspendedWasRegistered = false
     const prevEntry = { ...entry }
-    if (prevEntry.registered && prevEntry.accelerator) {
+    if (!wasSuspended && prevEntry.registered && prevEntry.accelerator) {
       tryUnregister(prevEntry.accelerator)
     }
 
@@ -324,7 +350,13 @@ export function createGlobalShortcutManager({
 
     const nextAccelerator = bindingToAccelerator(nextBinding, platform)
     if (!nextAccelerator) {
-      if (prevEntry.registered && prevEntry.accelerator) tryRegister(prevEntry.accelerator, id)
+      if (prevEntry.registered && prevEntry.accelerator) {
+        const restored = tryRegister(prevEntry.accelerator, id)
+        if (!restored) {
+          entry = { ...prevEntry, registered: false, error: failureReason() }
+          emitChange()
+        }
+      }
       return { ok: false, reason: 'invalid', state: snapshot() }
     }
 
@@ -338,7 +370,7 @@ export function createGlobalShortcutManager({
       entry = {
         ...prevEntry,
         registered: restored,
-        error: restored ? null : prevEntry.error,
+        error: restored ? null : (prevEntry.registered && prevEntry.accelerator ? failureReason() : prevEntry.error),
       }
       const state = snapshot()
       emitChange()
@@ -378,6 +410,7 @@ export function createGlobalShortcutManager({
     install,
     set,
     reset,
+    setSuspended,
     getState: snapshot,
     getAccelerator: (id = 'quick-assistant') => (id === 'quick-assistant' && entry.registered ? entry.accelerator : undefined),
     dispose,
@@ -400,6 +433,8 @@ export function createQuickAssistant({
   preload,
   windowIcon,
   ready = () => true,
+  isQuitting = () => false,
+  getSystemLanguage = () => '',
   isMainVisible = () => false,
   openMain = () => {},
   openExternal = () => {},
@@ -477,9 +512,22 @@ export function createQuickAssistant({
     try { target.setBounds?.(bounds) } catch { /* ignore */ }
   }
 
-  const notifyState = () => {
+  const notifyState = (visible) => {
     if (!win || win.isDestroyed?.()) return
-    sendToFrame(win.webContents, 'ds-bot:quick-assistant-state', { pinned })
+    const payload = typeof visible === 'boolean' ? { pinned, visible } : { pinned }
+    sendToFrame(win.webContents, 'ds-bot:quick-assistant-state', payload)
+  }
+
+  const discardBrokenWindow = (target) => {
+    if (!target || win !== target) return
+    win = null
+    offNativeTheme?.()
+    offNativeTheme = null
+    if (target.isDestroyed?.()) return
+    try {
+      if (typeof target.destroy === 'function') target.destroy()
+      else target.close?.()
+    } catch { /* ignore */ }
   }
 
   const ensureWindow = () => {
@@ -552,16 +600,29 @@ export function createQuickAssistant({
     })
 
     // Closing the floating window hides it; it never triggers the tray close notice or quits DS Bot.
+    // Allow close to proceed when destroying or when the app is quitting so quit/relaunch is never blocked.
     created.on('close', (event) => {
-      if (destroying) return
+      if (destroying || isQuitting()) return
       event?.preventDefault?.()
       hide()
     })
 
     created.on('blur', () => {
-      if (destroying || pinned) return
+      if (destroying || isQuitting() || pinned) return
       if (Date.now() < blurGuardUntil) return
       hide()
+    })
+
+    created.webContents?.on?.('render-process-gone', (_event, details) => {
+      if (details?.reason === 'clean-exit') return
+      log.warn(`DS Bot: Quick Assistant renderer gone (reason=${details?.reason ?? 'unknown'})`)
+      discardBrokenWindow(created)
+    })
+
+    created.webContents?.on?.('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+      if (isMainFrame === false || errorCode === -3) return
+      log.warn(`DS Bot: Quick Assistant failed to load (${errorCode}): ${errorDescription ?? 'unknown'}`)
+      discardBrokenWindow(created)
     })
 
     if (contentProtected) {
@@ -589,12 +650,13 @@ export function createQuickAssistant({
     win = created
     Promise.resolve(created.loadURL?.(url)).catch((error) => {
       log.warn(`DS Bot: Quick Assistant failed to load: ${error instanceof Error ? error.message : String(error)}`)
+      discardBrokenWindow(created)
     })
     return created
   }
 
   const show = () => {
-    if (destroying || !ready()) return false
+    if (destroying || isQuitting() || !ready()) return false
     const target = ensureWindow()
     if (!target || target.isDestroyed?.()) return false
     placeOnCursorDisplay(target)
@@ -602,10 +664,14 @@ export function createQuickAssistant({
       try { target.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true }) } catch { /* ignore */ }
       try { target.setAlwaysOnTop?.(true, 'floating') } catch { /* ignore */ }
     }
+    const lang = typeof getSystemLanguage === 'function' ? getSystemLanguage() : ''
+    if (typeof lang === 'string' && lang) {
+      sendToFrame(target.webContents, 'ds-bot:system-language', lang)
+    }
+    sendToFrame(target.webContents, 'ds-bot:quick-assistant-shown', { pinned })
     blurGuardUntil = Date.now() + 180
     target.show?.()
     target.focus?.()
-    sendToFrame(target.webContents, 'ds-bot:quick-assistant-shown', { pinned })
     return true
   }
 
@@ -613,6 +679,7 @@ export function createQuickAssistant({
     if (!win || win.isDestroyed?.()) return false
     if (typeof win.isVisible === 'function' && !win.isVisible()) return false
     win.hide?.()
+    notifyState(false)
     // On macOS, only hide the app to return OS focus to the previous app when neither the
     // main window nor any other auxiliary window (e.g. screenshot/indicator overlay) is visible.
     if (platform === 'darwin' && !isMainVisible() && !hasOtherVisibleWindow()) {

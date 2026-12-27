@@ -87,7 +87,7 @@ export function bindingToElectronAccelerator(binding, mac = isMacPlatform()) {
     key = binding.code
   } else if (/^Numpad[0-9]$/.test(binding.code)) {
     key = `num${binding.code.slice(6)}`
-  } else if (ELECTRON_CODE_MAP[binding.code]) {
+  } else if (Object.hasOwn(ELECTRON_CODE_MAP, binding.code)) {
     key = ELECTRON_CODE_MAP[binding.code]
   }
   if (!key) return null
@@ -116,7 +116,7 @@ export function validateGlobalBinding(binding, mac = isMacPlatform()) {
   const base = validateBinding(binding, mac)
   if (!base.ok) return base
   if (!bindingToElectronAccelerator(binding, mac)) {
-    return { ok: false, reason: 'reserved' }
+    return { ok: false, reason: 'invalid' }
   }
   return { ok: true }
 }

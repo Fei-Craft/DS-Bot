@@ -528,4 +528,8 @@ test('global shortcut definitions convert to Electron accelerators and validate 
   assert.deepEqual(validateGlobalBinding(qa.defaultBinding, true), { ok: true })
   assert.deepEqual(validateGlobalBinding({ code: MOUSE_BACK_CODE, mod: false, ctrl: false, alt: false, shift: false }, true), { ok: false, reason: 'keyboard-only' })
   assert.deepEqual(validateGlobalBinding({ code: 'KeyA', mod: false, ctrl: false, alt: false, shift: false }, false), { ok: false, reason: 'need-modifier' })
+  assert.equal(bindingToElectronAccelerator({ code: 'toString', mod: false, ctrl: false, alt: true, shift: true }, true), null)
+  assert.equal(bindingToElectronAccelerator({ code: 'constructor', mod: true, ctrl: false, alt: false, shift: false }, false), null)
+  assert.deepEqual(validateGlobalBinding({ code: 'IntlYen', mod: false, ctrl: false, alt: true, shift: true }, true), { ok: false, reason: 'invalid' })
+  assert.deepEqual(validateGlobalBinding({ code: 'toString', mod: false, ctrl: false, alt: true, shift: true }, false), { ok: false, reason: 'invalid' })
 })

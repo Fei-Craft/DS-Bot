@@ -2,6 +2,7 @@
 // (`/?view=quick-assistant`). Shares the live DSH Host session history with the main window.
 import { createElement as h, Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { call } from '../../../ds-bot/src/client/api.js'
+import { appearanceCss } from '../../../ds-bot/src/client/appearance.js'
 import { MarkdownText, writeClipboard } from '../../../ds-bot/src/client/dsh-primitives.js'
 import { isImeComposing } from '../../../ds-bot/src/client/enter-key.js'
 import { t } from '../../../ds-bot/src/client/i18n.js'
@@ -24,6 +25,8 @@ import {
   isMacPlatform,
 } from '../../../ds-bot/src/client/shortcuts-model.js'
 import { currentPart, stripToolCallTags } from '../../../ds-bot/src/client/text.js'
+import { readSavedPrefs } from '../../../ds-bot/src/client/team-core/store.js'
+import { allThemes, themeCss, themesOf } from '../../../ds-bot/src/client/themes.js'
 import { PopoverMenu, useAnchoredMenu, useScrollFade } from '../../../ds-bot/src/client/ui/popover.js'
 import { contentParts } from '../../../ds-bot/src/client/user-message.js'
 import { readAppearance } from '../../../ds-bot/src/shared/appearance.js'
@@ -158,11 +161,14 @@ export function QuickAssistantApp({
   const mac = isMacPlatform()
   const [roster, setRoster] = useState(null)
   const [selectedBotId, setSelectedBotId] = useState(() => readSavedBotId())
+  const [allowPrivateSelection, setAllowPrivateSelection] = useState(false)
   const [pinned, setPinned] = useState(false)
   const [shortcutBinding, setShortcutBinding] = useState(() => (
     typeof bridge?.globalShortcuts?.getState === 'function' ? null : DEFAULT_QUICK_ASSISTANT_BINDING
   ))
   const [sessionLog, setSessionLog] = useState(() => emptyLog())
+  const [streamError, setStreamError] = useState('')
+  const [streamLost, setStreamLost] = useState(false)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState('')
@@ -173,6 +179,9 @@ export function QuickAssistantApp({
   const logRef = useRef(sessionLog)
   logRef.current = sessionLog
   const activeSessionRef = useRef('')
+  const followHandleRef = useRef(null)
+  const resyncRef = useRef(false)
+  const streamTerminalRef = useRef(false)
   const sendSeqRef = useRef(0)
   const pendingRequestsRef = useRef(new Map())
   const copyTimerRef = useRef(null)
@@ -222,8 +231,33 @@ export function QuickAssistantApp({
     }
   }, [rpc, followFeed])
 
-  // Sync appearance mode with the team's prefs and keep Electron window background in sync.
-  const themeMode = readAppearance(roster?.prefs?.appearance).mode
+  // Sync team theme, accent, fonts, appearance mode, and Electron window background.
+  // Warm up from saved prefs until `roster` arrives so colors and fonts match the main window.
+  const effectivePrefs = useMemo(() => roster?.prefs ?? readSavedPrefs() ?? {}, [roster?.prefs])
+  const themeMode = readAppearance(effectivePrefs?.appearance).mode
+  const themeStyleRef = useRef(null)
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.head) return undefined
+    const style = document.createElement('style')
+    style.dataset.btQaTheme = ''
+    document.head.appendChild(style)
+    themeStyleRef.current = style
+    return () => {
+      style.remove()
+      if (themeStyleRef.current === style) themeStyleRef.current = null
+    }
+  }, [])
+  useEffect(() => {
+    const style = themeStyleRef.current
+    if (!style) return
+    const theme = themesOf(effectivePrefs)[effectivePrefs?.theme] ?? allThemes().deepseek
+    style.textContent = `${themeCss(theme, effectivePrefs?.accent)}\n${appearanceCss({
+      appearance: effectivePrefs?.appearance,
+      theme,
+      fonts: true,
+      safe: false,
+    })}`
+  }, [effectivePrefs])
   useEffect(() => {
     if (typeof applyMode === 'function') applyMode(themeMode)
     const syncBg = () => {
@@ -240,9 +274,19 @@ export function QuickAssistantApp({
     return () => { media.removeEventListener('change', syncBg) }
   }, [themeMode, applyMode, bridge])
 
+  const reconnectStream = useCallback(() => {
+    const handle = followHandleRef.current
+    if (!handle || typeof handle.reopen !== 'function') return
+    resyncRef.current = true
+    streamTerminalRef.current = false
+    setStreamError('')
+    setStreamLost(false)
+    handle.reopen()
+  }, [])
+
   // Sync pin state, global shortcut display hint, and auto-focus on window show.
-  // When re-opened unpinned, reset back to the last non-private / Main Bot so a private Bot
-  // never unexpectedly pops up over a shared screen.
+  // When hidden or re-opened unpinned, reset back to the last non-private / Main Bot so a
+  // private Bot never unexpectedly pops up or flashes over a shared screen.
   useEffect(() => {
     const qa = bridge?.quickAssistant
     const gs = bridge?.globalShortcuts
@@ -261,11 +305,20 @@ export function QuickAssistantApp({
     const offShown = qa?.onShown?.((s) => {
       const isPinned = typeof s?.pinned === 'boolean' ? s.pinned : pinnedRef.current
       if (typeof s?.pinned === 'boolean') setPinned(s.pinned)
-      if (!isPinned) setSelectedBotId(readSavedBotId())
+      if (!isPinned) {
+        setAllowPrivateSelection(false)
+        setSelectedBotId(readSavedBotId())
+      }
+      if (streamTerminalRef.current) reconnectStream()
       focusInput()
     })
     const offState = qa?.onState?.((s) => {
+      const isPinned = typeof s?.pinned === 'boolean' ? s.pinned : pinnedRef.current
       if (typeof s?.pinned === 'boolean') setPinned(s.pinned)
+      if (s?.visible === false && !isPinned) {
+        setAllowPrivateSelection(false)
+        setSelectedBotId(readSavedBotId())
+      }
     })
     const offGlobal = gs?.onChange?.((s) => {
       if (s && typeof s === 'object') setShortcutBinding(registeredBindingOf(s))
@@ -277,7 +330,7 @@ export function QuickAssistantApp({
       if (typeof offState === 'function') offState()
       if (typeof offGlobal === 'function') offGlobal()
     }
-  }, [bridge, focusInput])
+  }, [bridge, focusInput, reconnectStream])
 
   // Resolve available Bots and active Bot (defaulting to last non-private Bot or Main Bot).
   const bots = useMemo(() => {
@@ -295,10 +348,10 @@ export function QuickAssistantApp({
   const activeBot = useMemo(() => {
     if (bots.length === 0) return null
     const found = bots.find(b => b.id === selectedBotId)
-    if (found) return found
-    const main = roster?.mainBotId ? bots.find(b => b.id === roster.mainBotId) : null
+    if (found && (allowPrivateSelection || found.private !== true)) return found
+    const main = roster?.mainBotId ? bots.find(b => b.id === roster.mainBotId && b.private !== true) : null
     return main ?? bots.find(b => b.private !== true) ?? bots[0]
-  }, [bots, selectedBotId, roster?.mainBotId])
+  }, [bots, selectedBotId, allowPrivateSelection, roster?.mainBotId])
 
   const isPrivateBot = activeBot?.private === true
 
@@ -314,25 +367,57 @@ export function QuickAssistantApp({
   // and persist in the shared conversation history.
   useEffect(() => {
     sendSeqRef.current += 1
+    resyncRef.current = false
+    streamTerminalRef.current = false
     const freshLog = emptyLog()
     logRef.current = freshLog
     setSending(false)
     setSessionLog(freshLog)
     setSendError('')
+    setStreamError('')
+    setStreamLost(false)
+    followHandleRef.current = null
     if (!activeSessionId || typeof followSession !== 'function') return undefined
     const handle = followSession({
       sessionId: activeSessionId,
       max: 40,
-      after: () => logRef.current.cursor,
+      after: () => (resyncRef.current ? -1 : logRef.current.cursor),
     }, (event, data) => {
       if (event === 'frame') {
+        resyncRef.current = false
+        streamTerminalRef.current = false
+        setStreamLost(false)
+        setStreamError('')
         const { log: nextLog, reopen } = applyFrame(logRef.current, data)
         logRef.current = nextLog
         setSessionLog(nextLog)
         if (reopen) handle.reopen()
+      } else if (event === 'error') {
+        if (data?.code === 'bot/stale' && !resyncRef.current) {
+          resyncRef.current = true
+          handle.reopen()
+          return
+        }
+        streamTerminalRef.current = true
+        setStreamLost(false)
+        if (logRef.current.writing) {
+          const settledLog = { ...logRef.current, writing: null }
+          logRef.current = settledLog
+          setSessionLog(settledLog)
+        }
+        const message = typeof data?.message === 'string' && data.message.trim() !== ''
+          ? data.message
+          : t('Connection lost. Reconnect now')
+        setStreamError(message)
+      } else if (event === 'lost') {
+        setStreamLost(true)
       }
     })
-    return () => { handle.close() }
+    followHandleRef.current = handle
+    return () => {
+      if (followHandleRef.current === handle) followHandleRef.current = null
+      handle.close()
+    }
   }, [activeSessionId, followSession])
 
   const logMatchesSession = Boolean(activeSessionId) && sessionLog?.header?.id === activeSessionId
@@ -356,6 +441,7 @@ export function QuickAssistantApp({
   const selectBot = (bot) => {
     const botId = typeof bot === 'string' ? bot : bot?.id
     if (!botId) return
+    setAllowPrivateSelection(bot?.private === true)
     setSelectedBotId(botId)
     // Never persist private Bots to localStorage so global hotkey never auto-exposes them.
     if (bot?.private !== true) saveBotId(botId)
@@ -534,6 +620,16 @@ export function QuickAssistantApp({
                 copiedId === turn.id ? h(CheckIcon) : h(CopyIcon),
                 h('span', null, copiedId === turn.id ? t('Copied') : t('Copy'))))
               : null))),
+      streamLost ? h('div', { className: 'bt-qa-status', role: 'status' }, t('Reconnecting…')) : null,
+      streamError
+        ? h('div', { className: 'bt-qa-error bt-qa-error-row', role: 'alert' },
+          h('span', null, streamError),
+          h('button', {
+            type: 'button',
+            className: 'bt-qa-retry-btn',
+            onClick: reconnectStream,
+          }, t('Reconnect')))
+        : null,
       sendError ? h('div', { className: 'bt-qa-error', role: 'alert' }, sendError) : null),
 
     h('footer', { className: 'bt-qa-footer' },

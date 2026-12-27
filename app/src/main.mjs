@@ -101,6 +101,7 @@ const IPC = {
   globalShortcutsState: 'ds-bot:global-shortcuts-state',
   globalShortcutsSet: 'ds-bot:global-shortcuts-set',
   globalShortcutsReset: 'ds-bot:global-shortcuts-reset',
+  globalShortcutsSuspend: 'ds-bot:global-shortcuts-suspend',
   globalShortcutsChanged: 'ds-bot:global-shortcuts-changed',
   quickAssistantHide: 'ds-bot:quick-assistant-hide',
   quickAssistantPin: 'ds-bot:quick-assistant-pin',
@@ -586,6 +587,8 @@ function bootPrimaryInstance({ readyAlready = false, lockRecovery } = {}) {
       preload: join(here, 'preload.cjs'),
       windowIcon,
       ready: () => places !== undefined && origin !== undefined && hostReady,
+      isQuitting: () => shell.isQuitting(),
+      getSystemLanguage: preferredSystemLanguage,
       isMainVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()),
       openMain: (sessionId) => {
         shell.open()
@@ -1486,6 +1489,10 @@ function handleIpc() {
   ipcMain.handle(IPC.globalShortcutsReset, (event, id) => {
     assertWindow(event)
     return globalShortcuts?.reset(String(id ?? '')) ?? { ok: false, reason: 'unavailable' }
+  })
+  ipcMain.on(IPC.globalShortcutsSuspend, (event, suspended) => {
+    if (!fromWindow(event)) return
+    globalShortcuts?.setSuspended(suspended === true)
   })
   ipcMain.on(IPC.quickAssistantHide, (event) => {
     if (!fromQuickAssistant(event)) return
@@ -2594,6 +2601,7 @@ function createWindow() {
   }
   win.on('closed', () => {
     clearPendingMenuActions(win)
+    globalShortcuts?.setSuspended(false)
     app.off('before-quit', flushBounds)
     boundsWatcher.dispose()
     if (mainWindow !== win) return
@@ -2808,6 +2816,7 @@ function createWindow() {
     mainReady = false
     invalidateRecoveryTimers()
     clearPendingMenuActions(win)
+    globalShortcuts?.setSuspended(false)
     stopReloadWatch?.()
     dropTrayReloadAsk()
     unresponsive = false

@@ -108396,7 +108396,7 @@ function bindingToElectronAccelerator(binding, mac = isMacPlatform()) {
     key = binding.code;
   } else if (/^Numpad[0-9]$/.test(binding.code)) {
     key = `num${binding.code.slice(6)}`;
-  } else if (ELECTRON_CODE_MAP[binding.code]) {
+  } else if (Object.hasOwn(ELECTRON_CODE_MAP, binding.code)) {
     key = ELECTRON_CODE_MAP[binding.code];
   }
   if (!key) return null;
@@ -108419,7 +108419,7 @@ function validateGlobalBinding(binding, mac = isMacPlatform()) {
   const base = validateBinding(binding, mac);
   if (!base.ok) return base;
   if (!bindingToElectronAccelerator(binding, mac)) {
-    return { ok: false, reason: "reserved" };
+    return { ok: false, reason: "invalid" };
   }
   return { ok: true };
 }
@@ -108486,6 +108486,44 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
   recordingRef.current = recordingId;
   const noticeRef = (0, import_react109.useRef)(null);
   noticeRef.current = notice;
+  const overridesRef = (0, import_react109.useRef)(overrides);
+  overridesRef.current = overrides;
+  const globalStateRef = (0, import_react109.useRef)(globalState);
+  globalStateRef.current = globalState;
+  const findGlobalConflict = (binding, excludeGlobalId = null) => {
+    if (!globalShortcuts || !binding) return null;
+    for (const def of GLOBAL_SHORTCUT_DEFS) {
+      if (def.id === excludeGlobalId) continue;
+      const entry = globalStateRef.current?.items?.[def.id];
+      const current2 = entry !== void 0 ? entry.binding : def.defaultBinding;
+      if (current2 && bindingsEqual(current2, binding, mac)) return def;
+    }
+    return null;
+  };
+  const commitGlobalBinding = (rowId, gid, binding, { onSuccess } = {}) => {
+    if (typeof globalShortcuts?.set !== "function") return;
+    Promise.resolve(globalShortcuts.set(gid, binding)).then((res) => {
+      if (!res) return;
+      if (res.state) setGlobalState(res.state);
+      if (res.ok) {
+        onSuccess?.();
+        return;
+      }
+      const shortcutText = formatBindingCaps(binding, mac).map(displayCap).join(" + ");
+      setNotice({
+        id: rowId,
+        kind: "error",
+        message: globalShortcutErrorMessage(res.reason, shortcutText)
+      });
+    }).catch(() => {
+      const shortcutText = formatBindingCaps(binding, mac).map(displayCap).join(" + ");
+      setNotice({
+        id: rowId,
+        kind: "error",
+        message: globalShortcutErrorMessage("unavailable", shortcutText)
+      });
+    });
+  };
   (0, import_react109.useEffect)(() => {
     if (!globalShortcuts || typeof globalShortcuts.getState !== "function") {
       setGlobalState(null);
@@ -108507,39 +108545,43 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
   (0, import_react109.useEffect)(() => {
     if (!recordingId) return void 0;
     setShortcutRecording(true);
+    globalShortcuts?.setSuspended?.(true);
     const applyRecordedBinding = (currentId, binding) => {
       if (!currentId || !binding) return false;
       if (isGlobalRecordId(currentId)) {
         const gid = stripGlobalPrefix(currentId);
         const check = validateGlobalBinding(binding, mac);
         if (!check.ok) {
-          const message = check.reason === "keyboard-only" ? t("Use keyboard keys for global shortcuts") : check.reason === "need-modifier" ? t("Include a modifier key (or use F1–F12)") : t("Reserved system shortcut");
+          const shortcutText = formatBindingCaps(binding, mac).map(displayCap).join(" + ");
+          const message = check.reason === "keyboard-only" ? t("Use keyboard keys for global shortcuts") : check.reason === "need-modifier" ? t("Include a modifier key (or use F1–F12)") : check.reason === "invalid" ? globalShortcutErrorMessage("invalid", shortcutText) : t("Reserved system shortcut");
           setNotice({ id: currentId, kind: "error", message });
+          return true;
+        }
+        const inAppConflict = findConflict(null, binding, overridesRef.current, mac, "desktop");
+        if (inAppConflict) {
+          setNotice({
+            id: currentId,
+            kind: "conflict",
+            conflict: inAppConflict,
+            conflictIsGlobal: false,
+            binding
+          });
           return true;
         }
         setRecordingId(null);
         setNotice(null);
-        if (typeof globalShortcuts?.set === "function") {
-          Promise.resolve(globalShortcuts.set(gid, binding)).then((res) => {
-            if (!res) return;
-            if (res.state) setGlobalState(res.state);
-            if (!res.ok) {
-              const shortcutText = formatBindingCaps(binding, mac).map(displayCap).join(" + ");
-              setNotice({
-                id: currentId,
-                kind: "error",
-                message: globalShortcutErrorMessage(res.reason, shortcutText)
-              });
-            }
-          }).catch(() => {
-            const shortcutText = formatBindingCaps(binding, mac).map(displayCap).join(" + ");
-            setNotice({
-              id: currentId,
-              kind: "error",
-              message: globalShortcutErrorMessage("unavailable", shortcutText)
-            });
-          });
-        }
+        commitGlobalBinding(currentId, gid, binding);
+        return true;
+      }
+      const globalConflict = findGlobalConflict(binding);
+      if (globalConflict) {
+        setNotice({
+          id: currentId,
+          kind: "conflict",
+          conflict: globalConflict,
+          conflictIsGlobal: true,
+          binding
+        });
         return true;
       }
       const result = store.setBinding(currentId, binding);
@@ -108672,6 +108714,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
     return () => {
       offMouseRecorder();
       setShortcutRecording(false);
+      globalShortcuts?.setSuspended?.(false);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("mousedown", onMouseDown, true);
       window.removeEventListener("mouseup", onMouseUp, true);
@@ -108715,7 +108758,12 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
     }
     return SHORTCUT_GROUPS.map((group) => ({ ...group, items: byGroup.get(group.id) ?? [] })).filter((group) => group.items.length > 0);
   }, [visibleDefs]);
-  const hasCustom = store.hasCustomizations();
+  const hasGlobalCustom = Boolean(globalShortcuts) && GLOBAL_SHORTCUT_DEFS.some((def) => {
+    const entry = globalState?.items?.[def.id];
+    const binding = entry !== void 0 ? entry.binding : def.defaultBinding;
+    return !bindingsEqual(binding, def.defaultBinding, mac);
+  });
+  const hasCustom = store.hasCustomizations() || hasGlobalCustom;
   const modCap = mac ? "⌘" : "Ctrl";
   const shiftCap = mac ? "⇧" : "Shift";
   const fixedRows = (0, import_react109.useMemo)(() => {
@@ -108757,16 +108805,30 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
       setNotice(null);
     }
   };
-  const resetGlobal = (id) => {
+  const resetGlobal = (id, { ignoreConflict = false } = {}) => {
     const rowId = `${GLOBAL_PREFIX}${id}`;
+    const def = GLOBAL_SHORTCUT_DEFS.find((d) => d.id === id);
     setRecordingId(null);
+    if (!ignoreConflict && def?.defaultBinding) {
+      const inAppConflict = findConflict(null, def.defaultBinding, overridesRef.current, mac, "desktop");
+      if (inAppConflict) {
+        setNotice({
+          id: rowId,
+          kind: "conflict",
+          conflict: inAppConflict,
+          conflictIsGlobal: false,
+          binding: def.defaultBinding,
+          fromReset: true
+        });
+        return;
+      }
+    }
     setNotice(null);
     if (typeof globalShortcuts?.reset === "function") {
       Promise.resolve(globalShortcuts.reset(id)).then((res) => {
         if (!res) return;
         if (res.state) setGlobalState(res.state);
         if (!res.ok) {
-          const def = GLOBAL_SHORTCUT_DEFS.find((d) => d.id === id);
           const shortcutText = formatBindingCaps(def?.defaultBinding, mac).map(displayCap).join(" + ");
           setNotice({
             id: rowId,
@@ -108775,7 +108837,6 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
           });
         }
       }).catch(() => {
-        const def = GLOBAL_SHORTCUT_DEFS.find((d) => d.id === id);
         const shortcutText = formatBindingCaps(def?.defaultBinding, mac).map(displayCap).join(" + ");
         setNotice({
           id: rowId,
@@ -108785,8 +108846,41 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
       });
     }
   };
+  const resetAllShortcuts = () => {
+    setRecordingId(null);
+    setNotice(null);
+    store.resetAll();
+    if (typeof globalShortcuts?.reset === "function") {
+      for (const def of GLOBAL_SHORTCUT_DEFS) {
+        const entry = globalState?.items?.[def.id];
+        const binding = entry !== void 0 ? entry.binding : def.defaultBinding;
+        if (!bindingsEqual(binding, def.defaultBinding, mac)) {
+          resetGlobal(def.id, { ignoreConflict: true });
+        }
+      }
+    }
+  };
   const acceptConflict = () => {
     if (!notice || notice.kind !== "conflict") return;
+    if (isGlobalRecordId(notice.id)) {
+      const gid = stripGlobalPrefix(notice.id);
+      const conflictId = notice.conflict?.id;
+      setRecordingId(null);
+      setNotice(null);
+      commitGlobalBinding(notice.id, gid, notice.binding, {
+        onSuccess: () => {
+          if (conflictId) store.setBinding(conflictId, null);
+        }
+      });
+      return;
+    }
+    if (notice.conflictIsGlobal && notice.conflict?.id && typeof globalShortcuts?.set === "function") {
+      const gid = notice.conflict.id;
+      Promise.resolve(globalShortcuts.set(gid, null)).then((res) => {
+        if (res?.state) setGlobalState(res.state);
+      }).catch(() => {
+      });
+    }
     if (notice.fromReset) store.resetBinding(notice.id, { replaceConflict: true });
     else store.setBinding(notice.id, notice.binding, { replaceConflict: true });
     setRecordingId(null);
@@ -108820,11 +108914,7 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
       hasCustom ? (0, import_react109.createElement)("button", {
         type: "button",
         className: "bt-soft bt-soft-sm",
-        onClick: () => {
-          setRecordingId(null);
-          setNotice(null);
-          store.resetAll();
-        }
+        onClick: resetAllShortcuts
       }, t("Reset all")) : null
     ),
     visibleGlobalDefs.length === 0 && grouped2.length === 0 && fixedRows.length === 0 ? (0, import_react109.createElement)("div", { className: "bt-empty" }, t("No matching shortcuts")) : null,
@@ -108881,7 +108971,21 @@ function ShortcutsPage({ roster, actions, surfaceMode = "bot", Section: Section2
               )
             )
           ),
-          rowNotice?.kind === "error" ? (0, import_react109.createElement)(
+          rowNotice?.kind === "conflict" ? (0, import_react109.createElement)(
+            "div",
+            { className: "bt-sc-alert", role: "alert" },
+            (0, import_react109.createElement)(
+              "span",
+              { className: "bt-sc-alert-text" },
+              t("Already used by {name}", { name: labelForDef(rowNotice.conflict, classic) })
+            ),
+            (0, import_react109.createElement)(
+              "div",
+              { className: "bt-sc-alert-actions" },
+              (0, import_react109.createElement)("button", { type: "button", className: "bt-mini", onClick: () => setNotice(null) }, t("Cancel")),
+              (0, import_react109.createElement)("button", { type: "button", className: "bt-mini bt-sc-replace", onClick: acceptConflict }, t("Replace"))
+            )
+          ) : rowNotice?.kind === "error" ? (0, import_react109.createElement)(
             "div",
             { className: "bt-sc-alert", role: "alert" },
             (0, import_react109.createElement)("span", { className: "bt-sc-alert-text" }, rowNotice.message)

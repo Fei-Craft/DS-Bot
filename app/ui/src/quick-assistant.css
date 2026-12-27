@@ -347,12 +347,45 @@
   color: var(--bt-ink-3);
 }
 
+.bt-qa-status {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bt-card);
+  color: var(--bt-ink-2);
+  font-size: 12px;
+}
+
 .bt-qa-error {
   padding: 8px 10px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--bt-warn) 10%, transparent);
   color: var(--bt-warn);
   font-size: 12px;
+}
+
+.bt-qa-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bt-qa-retry-btn {
+  flex: none;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--bt-warn) 35%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bt-warn);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.bt-qa-retry-btn:hover {
+  background: color-mix(in srgb, var(--bt-warn) 14%, transparent);
 }
 
 .bt-qa-footer {
@@ -430,8 +463,8 @@
 }
 
 .bt-qa-stop {
-  background: var(--bt-warn);
-  color: var(--bt-accent-ink);
+  background: var(--bt-ink);
+  color: var(--bt-main);
 }
 
 .bt-qa-hints {

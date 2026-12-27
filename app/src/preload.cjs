@@ -197,6 +197,7 @@ if (startPage !== undefined) {
             : undefined,
       ),
       reset: (id) => ipcRenderer.invoke('ds-bot:global-shortcuts-reset', String(id ?? '').slice(0, 64)),
+      setSuspended: (suspended) => { ipcRenderer.send('ds-bot:global-shortcuts-suspend', suspended === true) },
       onChange: (run) => {
         if (typeof run !== 'function') return () => {}
         const handler = (_event, state) => { if (state && typeof state === 'object') run(state) }

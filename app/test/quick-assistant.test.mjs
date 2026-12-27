@@ -257,6 +257,42 @@ describe('global shortcut manager', () => {
     assert.equal(reserved.ok, false)
     assert.equal(reserved.reason, 'invalid')
     assert.equal(gs.handlers.has('Command+C'), false)
+
+    // Object.prototype keys must never resolve as Electron accelerators.
+    assert.equal(bindingToAccelerator({ code: 'toString', mod: false, ctrl: false, alt: true, shift: true }, 'darwin'), null)
+    assert.equal(bindingToAccelerator({ code: 'constructor', mod: true, ctrl: false, alt: false, shift: false }, 'win32'), null)
+    const protoRes = mgr.set('quick-assistant', { code: 'toString', mod: false, ctrl: false, alt: true, shift: true })
+    assert.equal(protoRes.ok, false)
+    assert.equal(protoRes.reason, 'invalid')
+    mgr.dispose()
+  })
+
+  test('reports error when rollback re-registration fails and supports suspend/resume during recording', () => {
+    const reject = new Set(['Alt+Shift+Q'])
+    const gs = fakeGlobalShortcut({ reject })
+    const mgr = createGlobalShortcutManager({
+      globalShortcut: gs,
+      platform: 'win32',
+      env: {},
+      log: { warn: () => {} },
+    })
+    mgr.install()
+    assert.equal(gs.handlers.has('Alt+Shift+Space'), true)
+
+    // Suspend unregisters active global shortcuts; resume re-registers them.
+    mgr.setSuspended(true)
+    assert.equal(gs.handlers.has('Alt+Shift+Space'), false)
+    mgr.setSuspended(false)
+    assert.equal(gs.handlers.has('Alt+Shift+Space'), true)
+
+    // If another app claims the previous shortcut while set() attempts a conflicting new binding,
+    // rollback failure must surface registered: false and a non-null error instead of stale null.
+    reject.add('Alt+Shift+Space')
+    const failed = mgr.set('quick-assistant', { code: 'KeyQ', mod: false, ctrl: false, alt: true, shift: true })
+    assert.equal(failed.ok, false)
+    assert.equal(failed.reason, 'os-conflict')
+    assert.equal(failed.state.items['quick-assistant'].registered, false)
+    assert.equal(failed.state.items['quick-assistant'].error, 'os-conflict')
     mgr.dispose()
   })
 })
@@ -594,5 +630,95 @@ describe('floating Quick Assistant window', () => {
     assert.equal(api.setTrayBots, undefined)
     assert.equal(api.setBadge, undefined)
     assert.equal(api.openInApp, undefined)
+  })
+
+  test('allows window close while quitting, recovers from renderer crash or load failure, syncs systemLanguage, and notifies shown before showing', async () => {
+    const created = []
+    let quitting = false
+    let failLoad = false
+    let lang = 'zh-CN'
+    const eventsOrder = []
+
+    class OrderWindow extends FakeQuickWindow {
+      constructor(opts) {
+        super(opts)
+        created.push(this)
+        const origSend = this.webContents.send
+        this.webContents.send = (ch, ...args) => {
+          eventsOrder.push(`send:${ch}`)
+          origSend(ch, ...args)
+        }
+      }
+      show() {
+        eventsOrder.push('show')
+        super.show()
+      }
+      loadURL(url) {
+        this.loadedUrls.push(url)
+        if (failLoad) {
+          failLoad = false
+          return Promise.reject(new Error('ERR_CONNECTION_REFUSED'))
+        }
+        return Promise.resolve()
+      }
+    }
+
+    const qa = createQuickAssistant({
+      BrowserWindow: OrderWindow,
+      screen: {
+        getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }),
+        getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1280, height: 800 } }),
+      },
+      platform: 'darwin',
+      origin: () => 'http://127.0.0.1:41234',
+      preload: '/app/preload.cjs',
+      isQuitting: () => quitting,
+      getSystemLanguage: () => lang,
+      log: { warn: () => {} },
+    })
+
+    // 1. show() sends shown event before show() and pushes systemLanguage
+    assert.equal(qa.show(), true)
+    const win1 = created[0]
+    assert.ok(eventsOrder.indexOf('send:ds-bot:quick-assistant-shown') < eventsOrder.indexOf('show'))
+    assert.ok(win1.sent.some(m => m.channel === 'ds-bot:system-language' && m.args[0] === 'zh-CN'))
+
+    // 2. hide() notifies renderer with visible: false
+    qa.hide()
+    assert.ok(win1.sent.some(m => m.channel === 'ds-bot:quick-assistant-state' && m.args[0]?.visible === false))
+
+    // 3. Renderer crash discards the broken window and next show() recreates a fresh one
+    win1.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    assert.equal(win1.isDestroyed(), true)
+    assert.equal(qa.window(), null)
+
+    lang = 'ja'
+    assert.equal(qa.show(), true)
+    assert.equal(created.length, 2)
+    const win2 = created[1]
+    assert.ok(win2.sent.some(m => m.channel === 'ds-bot:system-language' && m.args[0] === 'ja'))
+
+    // 4. Main-frame did-fail-load discards the broken window so next show() recreates it
+    win2.webContents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', 'http://127.0.0.1:41234/?view=quick-assistant', true)
+    assert.equal(win2.isDestroyed(), true)
+    assert.equal(qa.window(), null)
+
+    // 5. loadURL rejection also discards the broken window
+    failLoad = true
+    assert.equal(qa.show(), true)
+    const win3 = created[2]
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(win3.isDestroyed(), true)
+    assert.equal(qa.window(), null)
+
+    // 6. When isQuitting() is true, close event is NOT prevented so Electron can quit/relaunch
+    assert.equal(qa.show(), true)
+    const win4 = created[3]
+    quitting = true
+    let prevented = false
+    win4.emit('close', { preventDefault: () => { prevented = true } })
+    assert.equal(prevented, false)
+    qa.destroy()
   })
 })
