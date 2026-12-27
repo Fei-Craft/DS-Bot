@@ -2,7 +2,6 @@
 // settings forms: Bot details, Edit Bot, Create Bot, group settings, and the
 // "new" sheet. Every write goes through the same endpoints the desktop calls.
 import { Children, Fragment, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { useIsFocused } from '@react-navigation/native'
 import { Image, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { confirmDanger, Sheet, SheetHeader, useInSheet } from '../nav/sheet.tsx'
@@ -17,9 +16,9 @@ import { memorySummaryText } from '../team/memory.ts'
 import { avatarPhoto } from '../team/avatar-photo.ts'
 import { botMarkState, isTopBlockInView } from '../team/mark-state.ts'
 import { MarksShown } from '../ui/avatar/LiveMark.tsx'
-import { t, timeLabel, weekdayShort } from '../ui/i18n.ts'
+import { messageClock, t, timeLabel, weekdayShort } from '../ui/i18n.ts'
 import { roomTitle } from '../ui/phrases.ts'
-import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, GearIcon } from '../ui/icons.tsx'
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, GearIcon } from '../ui/icons.tsx'
 import { lookOf, PICKER_SHAPES } from '../../../ds-bot/src/shared/characters.js'
 import { Avatar, COLOR_PAINT, RoomAvatar } from '../ui/marks.tsx'
 import { inkColor, radius, shadow, type as typeScale, useTheme, type Palette } from '../ui/tokens.ts'
@@ -27,6 +26,8 @@ import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { ModelMenu, ModelPicker } from './model-menu.tsx'
+import { startChainedPoll, type ChainedPoller } from './chat/polling.ts'
+import { useForegroundActive } from './use-foreground-active.ts'
 import { isLocalRoute } from '../team/model-picker.ts'
 
 export const SHAPES = PICKER_SHAPES
@@ -254,6 +255,16 @@ function Field({ label, value, placeholder, multiline, disabled, registry, onSav
   )
 }
 
+function Toggle({ label, on, disabled, onChange }: { label: string; on: boolean; disabled?: boolean; onChange: (next: boolean) => void }) {
+  const { p } = useTheme()
+  return (
+    <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: on, disabled }} disabled={disabled} onPress={() => onChange(!on)}
+      style={[styles.switch, { backgroundColor: on ? p.accent : p.line }]}>
+      <View style={[styles.knob, { backgroundColor: p.accentInk, alignSelf: on ? 'flex-end' : 'flex-start' }]} />
+    </Pressable>
+  )
+}
+
 function SwitchRow({ label, hint, on, disabled, onChange }: { label: string; hint?: string; on: boolean; disabled?: boolean; onChange: (next: boolean) => void }) {
   const { p } = useTheme()
   return (
@@ -262,10 +273,7 @@ function SwitchRow({ label, hint, on, disabled, onChange }: { label: string; hin
         <Text style={[typeScale.settingsRow, { color: p.ink }]}>{label}</Text>
         {hint ? <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{hint}</Text> : null}
       </View>
-      <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: on, disabled }} disabled={disabled} onPress={() => onChange(!on)}
-        style={[styles.switch, { backgroundColor: on ? p.accent : p.line }]}>
-        <View style={[styles.knob, { backgroundColor: p.accentInk, alignSelf: on ? 'flex-end' : 'flex-start' }]} />
-      </Pressable>
+      <Toggle label={label} on={on} disabled={disabled} onChange={onChange} />
     </View>
   )
 }
@@ -407,6 +415,7 @@ export function BotDetails({ route, navigation }: any) {
             <PermissionPicker options={permissions.options} saved={bot.permission ?? permissions.defaultPreset} disabled={Boolean(team?.readOnly)} onPick={permission => { if (!readOnlyNow.current) pickPreset(permission, () => { if (!readOnlyNow.current) void run('update-bot', { id: bot.id, permission }) }) }} />
           </>
         ) : null}
+        <DutySummary bot={bot} disabled={busy || Boolean(team?.readOnly)} run={run} onEdit={() => navigation.navigate('BotEdit', { botId: bot.id })} />
         <DetailTitle text={t('Working folder')} />
         <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Folder', { current: bot.workDir, onPick: 'bot', botId: bot.id })}
           style={[styles.dropdown, { backgroundColor: p.card, borderColor: p.line }]}>
@@ -518,7 +527,7 @@ function MemorySummary({ bot, onOpen }: { bot: Bot; onOpen: () => void }) {
 
 const formatTokens = (count: number) => (count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count))
 
-// text.js usageOf: every prompt-side bucket plus output, and the cache hit share.
+// bot-figures.js usageOf: every prompt-side bucket plus output, and the cache hit share.
 function UsageSummary({ bot, onOpen }: { bot: Bot; onOpen: () => void }) {
   const { p } = useTheme()
   const { call, team } = useTeam()
@@ -573,6 +582,42 @@ function ScheduleSummary({ bot, onOpen }: { bot: Bot; onOpen: () => void }) {
   )
 }
 
+// The desktop's DutyRow (details-drawer.js): what the Bot takes care of by itself, when it
+// looks next and what today came to, and the return it set.
+function DutySummary({ bot, disabled, run, onEdit }: { bot: Bot; disabled: boolean; run: (endpoint: string, body: Record<string, unknown>) => Promise<unknown>; onEdit: () => void }) {
+  const { p } = useTheme()
+  const { duty, nextLook: look, comeBack: back, ownToday: today } = bot
+  const on = duty?.on === true
+  const save = (patch: Record<string, unknown>) => void run('update-bot', { id: bot.id, duty: patch })
+  const line = (text: string, end: React.ReactNode) => (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 32 }}>
+      <Text style={[typeScale.small, { color: p.ink, flex: 1 }]} numberOfLines={1}>{text}</Text>
+      {end}
+    </View>
+  )
+  const when = (at: number) => <Text style={[typeScale.caption, { color: p.ink3 }]}>{messageClock(at)}</Text>
+  return (
+    <>
+      <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 18, marginBottom: on ? 8 : 0 }}>
+        <Text style={[typeScale.caption, { color: p.ink2, flex: 1 }]}>{t('Finds its own work')}</Text>
+        <Toggle label={t('Finds its own work')} on={on} disabled={disabled} onChange={next => save({ on: next })} />
+      </View>
+      {on ? (
+        <Pressable accessibilityRole="button" disabled={disabled} onPress={onEdit}>
+          <Text style={[typeScale.small, { color: duty?.text ? p.ink2 : p.ink3 }]} numberOfLines={5}>{duty?.text || t('What should it take care of? Leave this empty and it asks you.')}</Text>
+        </Pressable>
+      ) : null}
+      {today !== undefined ? line(t('{count} done today', { count: today.done }), <Text style={[typeScale.caption, { color: p.ink3 }]}>{t('{tokens} tokens', { tokens: formatTokens(today.tokens) })}</Text>) : null}
+      {look?.held ? line(t('You stopped it'), disabled ? null : <Pressable accessibilityRole="button" onPress={() => save({ on: true })} hitSlop={8}><Text style={[typeScale.small, { color: p.accent }]}>{t('Continue')}</Text></Pressable>) : null}
+      {look?.at !== undefined && look.at > Date.now() ? line(look.for ?? t('Looks again'), when(look.at)) : null}
+      {back ? line(back.for, <>
+        {when(back.at)}
+        {disabled ? null : <Pressable accessibilityRole="button" accessibilityLabel={t('Cancel')} onPress={() => void run('come-back-cancel', { botId: bot.id, at: back.at })} hitSlop={8}><CloseIcon size={14} color={p.ink3} /></Pressable>}
+      </>) : null}
+    </>
+  )
+}
+
 // The desktop's BotCapabilitiesCard: packs first, then by name; a switch per
 // library item, with its status for this Bot while attached.
 function BotCapabilities({ bot, team, run }: { bot: Bot; team: TeamState | null; run: (endpoint: string, body: Record<string, unknown>) => Promise<unknown> }) {
@@ -602,6 +647,7 @@ export function BotEdit({ route, navigation }: any) {
   const fields = useFieldFlush(navigation)
   const bot = botOf(team, route.params?.botId ?? '')
   if (bot === undefined) return <Screen title=""><BackRow title="" onBack={() => navigation.goBack()} /></Screen>
+  const readOnly = Boolean(team?.readOnly)
   const save = (patch: Record<string, unknown>): Promise<boolean> => run('update-bot', { id: bot.id, ...patch })
   const upload = async () => {
     setPhotoError('')
@@ -642,7 +688,11 @@ export function BotEdit({ route, navigation }: any) {
           <View style={{ padding: 12 }}><ModelMenu bot={bot} onManage={() => navigation.navigate('Settings', { screen: 'Providers', initial: false })} /></View>
         </Section>
         <Section label={t('Instructions')}>
-          <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is responsible for…')} registry={fields} onSave={instructions => save({ instructions })} />
+          <Field label={t('What this Bot does')} value={bot.instructions} multiline placeholder={t('What this Bot is for…')} registry={fields} onSave={instructions => save({ instructions })} />
+        </Section>
+        <Section label={t('Finds its own work')}>
+          <SwitchRow label={t('Finds its own work')} on={bot.duty?.on === true} disabled={readOnly} onChange={on => save({ duty: { on } })} />
+          {bot.duty?.on === true ? <Field label={t('What it takes care of')} value={bot.duty.text} multiline placeholder={t('What should it take care of? Leave this empty and it asks you.')} disabled={readOnly} registry={fields} onSave={text => save({ duty: { text } })} /> : null}
         </Section>
         <Section label={t('Privacy')}>
           <SwitchRow label={t('Private')} hint={t('Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.')}
@@ -1484,21 +1534,51 @@ interface BrowserFrame { mime: string; data: string; url?: string; title?: strin
 export function BotBrowser({ bot, navigation }: { bot: Bot; navigation: { goBack: () => void } }) {
   const { p, dark } = useTheme()
   const { team, call } = useTeam()
-  const focused = useIsFocused()
+  const active = useForegroundActive()
   const [frame, setFrame] = useState<BrowserFrame | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const pollerRef = useRef<ChainedPoller | null>(null)
+  const mountedRef = useRef(true)
+  const fetchSeqRef = useRef(0)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const hold = (team as { browserHolds?: Record<string, { by?: string; reason?: string; note?: string; callId?: string }> } | null)?.browserHolds?.[bot.id]
-  const refresh = useCallback(() => {
-    void call('browser-frame', { botId: bot.id }).then(v => { setFrame(v as BrowserFrame); setError(null) },
-      (f: { code?: string; message?: string }) => setError(f?.code === 'bot/not-found' ? t('This Bot has no open browser') : f?.message ?? String(f)))
+  useEffect(() => {
+    let cancelled = false
+    const poller = startChainedPoll({
+      task: async () => {
+        const seq = ++fetchSeqRef.current
+        try {
+          const v = await call('browser-frame', { botId: bot.id })
+          if (cancelled || !mountedRef.current || fetchSeqRef.current !== seq) return
+          setFrame(v as BrowserFrame)
+          setError(null)
+        } catch (f) {
+          if (cancelled || !mountedRef.current || fetchSeqRef.current !== seq) return
+          const failure = f as { code?: string; message?: string }
+          setError(failure?.code === 'bot/not-found' ? t('This Bot has no open browser') : failure?.message ?? String(f))
+        }
+      },
+      intervalMs: 2000,
+      active: false,
+    })
+    pollerRef.current = poller
+    return () => {
+      cancelled = true
+      fetchSeqRef.current += 1
+      poller.stop()
+      if (pollerRef.current === poller) pollerRef.current = null
+    }
   }, [call, bot.id])
   useEffect(() => {
-    if (!focused) return
-    refresh()
-    const timer = setInterval(refresh, 2000)
-    return () => clearInterval(timer)
-  }, [focused, refresh])
-  const act = (endpoint: string, payload: Record<string, unknown>) => void call(endpoint, payload).catch(() => {}).then(refresh)
+    pollerRef.current?.setActive(active, { immediate: true })
+  }, [active, call, bot.id])
+  const act = (endpoint: string, payload: Record<string, unknown>) =>
+    void call(endpoint, payload).catch(() => {}).then(() => {
+      pollerRef.current?.trigger()
+    })
   return (
     <Screen title={t('Browser')}>
       <BackRow title={t('Browser')} onBack={() => navigation.goBack()} />

@@ -963,7 +963,7 @@ var init_zh = __esm({
       "Edit group avatar": "编辑群聊头像",
       Name: "名字",
       Instructions: "说明",
-      "What this Bot is responsible for…": "这个 Bot 负责什么…",
+      "What this Bot is for…": "这个 Bot 是做什么的…",
       "Pick the model this Bot runs on.": "选择这个 Bot 使用的模型。",
       "This model is not available now. Pick another one.": "这个模型现在不可用，请换一个。",
       "Every message of this Bot runs on it.": "这个 Bot 的每条消息都用它。",
@@ -1471,6 +1471,18 @@ var init_zh = __esm({
       "Cancelling delegated work": "正在取消派出的任务",
       "Leaving a note for {name}": "正在给 {name} 静默留言",
       "Leaving a note": "正在静默留言",
+      "Setting when to come back": "正在约定回来的时间",
+      "Finds its own work": "自己找活干",
+      "What it takes care of": "它负责的事",
+      "What should it take care of? Leave this empty and it asks you.": "让它负责什么？留空的话，它会来问你",
+      "Looks again": "再看一次",
+      "You stopped it": "已被你停下",
+      "{count} done today": "今天做完 {count} 件",
+      "{tokens} tokens": "{tokens} Token",
+      "Working on its own": "自己找活干",
+      "Working on its own: {text}": "自己找活干：{text}",
+      "Back to it: {text}": "回来接着做：{text}",
+      "Back to it": "回来接着做",
       "Couldn't delegate to {name}": "没能派活给 {name}",
       "Paused delegation to": "已暂停派活给",
       "Delegated to": "已派活给",
@@ -1506,6 +1518,7 @@ var init_zh = __esm({
       // Time and usage
       "Today {time}": "今天 {time}",
       "Yesterday {time}": "昨天 {time}",
+      "Tomorrow {time}": "明天 {time}",
       "Ran for {duration}": "本次用时 {duration}",
       "No background work detected": "未检测到后台任务",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot 未记录到这条回复的工具调用或正在运行的后台任务。",
@@ -1862,6 +1875,7 @@ var init_zh = __esm({
       "Search or enter address": "搜索或输入网址",
       "This page didn’t load": "页面没有加载出来",
       "Try again": "重试",
+      "Use Bot Browser": "使用 Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "在这里打开网页，{name} 就能和你一起读。登录状态和 cookie 只属于 {name}，其他 Bot 看不到。",
       "Only http and https addresses open here.": "这里只能打开 http 和 https 地址。",
       "The page crashed.": "页面崩溃了。",
@@ -3661,7 +3675,11 @@ var init_zh = __esm({
       [/^A theme needs a name and its light and dark colors$/, "这个主题缺少名称或浅色、深色的颜色"],
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
-      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "插件「$1」未安装在当前配置中。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "插件「$1」已在引擎插件中停用。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -5433,7 +5451,7 @@ var init_ja = __esm({
       "Edit group avatar": "グループのアバターを編集",
       "Name": "名前",
       "Instructions": "指示",
-      "What this Bot is responsible for…": "この Bot の担当・役割…",
+      "What this Bot is for…": "この Bot の役割…",
       "Pick the model this Bot runs on.": "この Bot が使用するモデルを選択します。",
       "This model is not available now. Pick another one.": "このモデルは現在利用できません。別のモデルを選択してください。",
       "Every message of this Bot runs on it.": "この Bot のすべてのメッセージでこのモデルが使用されます。",
@@ -5722,6 +5740,18 @@ var init_ja = __esm({
       "Cancelling delegated work": "依頼タスクをキャンセル中",
       "Leaving a note for {name}": "{name} にメモを残しています",
       "Leaving a note": "メモを残しています",
+      "Setting when to come back": "戻る時刻を決めています",
+      "Finds its own work": "自分で仕事を見つける",
+      "What it takes care of": "任せていること",
+      "What should it take care of? Leave this empty and it asks you.": "何を任せますか？空欄のままなら Bot から聞きます",
+      "Looks again": "次に確認",
+      "You stopped it": "あなたが停止しました",
+      "{count} done today": "今日 {count} 件完了",
+      "{tokens} tokens": "{tokens} トークン",
+      "Working on its own": "自分で見つけた仕事",
+      "Working on its own: {text}": "自分で見つけた仕事：{text}",
+      "Back to it: {text}": "続きに戻りました：{text}",
+      "Back to it": "続きに戻りました",
       "Couldn't delegate to {name}": "{name} に依頼できませんでした",
       "Paused delegation to": "依頼を一時停止：",
       "Delegated to": "依頼先：",
@@ -5756,6 +5786,7 @@ var init_ja = __esm({
       "Sections in this reply: {section}": "この返信の目次：{section}",
       "Today {time}": "今日 {time}",
       "Yesterday {time}": "昨日 {time}",
+      "Tomorrow {time}": "明日 {time}",
       "Ran for {duration}": "実行時間 {duration}",
       "No background work detected": "バックグラウンドの作業を検出できませんでした",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot には、この返信のツール呼び出しや実行中のバックグラウンドタスクの記録がありません。",
@@ -6105,6 +6136,7 @@ var init_ja = __esm({
       "Search or enter address": "検索またはアドレスを入力",
       "This page didn’t load": "このページを読み込めませんでした",
       "Try again": "再試行",
+      "Use Bot Browser": "Bot Browser を使用",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "ここでページを開くと、{name} と一緒に閲覧できます。ログイン状態や Cookie は {name} 専用で、他の Bot からは見えません。",
       "Only http and https addresses open here.": "ここでは http と https のアドレスのみ開けます。",
       "The page crashed.": "ページがクラッシュしました。",
@@ -8484,7 +8516,11 @@ var init_ja = __esm({
       [/^A theme needs a name and its light and dark colors$/, "テーマには名前とライト・ダークの色が必要です"],
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
-      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"]
+      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "プラグイン「$1」はこのプロファイルにインストールされていません。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "プラグイン「$1」はエンジンプラグインで無効になっています。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"]
     ];
     DSH_JA = {
       "common": {
@@ -10194,7 +10230,7 @@ var init_ko = __esm({
       "Edit group avatar": "그룹 아바타 편집",
       Name: "이름",
       Instructions: "지침",
-      "What this Bot is responsible for…": "이 Bot이 담당하는 역할…",
+      "What this Bot is for…": "이 Bot의 역할…",
       "Pick the model this Bot runs on.": "이 Bot이 사용할 모델을 선택하세요.",
       "This model is not available now. Pick another one.": "이 모델은 현재 사용할 수 없습니다. 다른 모델을 선택하세요.",
       "Every message of this Bot runs on it.": "이 Bot의 모든 메시지에 이 모델이 사용됩니다.",
@@ -10499,6 +10535,18 @@ var init_ko = __esm({
       "Cancelling delegated work": "위임된 작업 취소 중",
       "Leaving a note for {name}": "{name}에게 메모 남기는 중",
       "Leaving a note": "메모 남기는 중",
+      "Setting when to come back": "돌아올 시간 정하는 중",
+      "Finds its own work": "스스로 할 일 찾기",
+      "What it takes care of": "맡긴 일",
+      "What should it take care of? Leave this empty and it asks you.": "무엇을 맡길까요? 비워 두면 Bot이 물어봅니다",
+      "Looks again": "다시 확인",
+      "You stopped it": "직접 멈춤",
+      "{count} done today": "오늘 {count}건 완료",
+      "{tokens} tokens": "{tokens} 토큰",
+      "Working on its own": "스스로 찾은 일",
+      "Working on its own: {text}": "스스로 찾은 일: {text}",
+      "Back to it: {text}": "이어서 하러 돌아옴: {text}",
+      "Back to it": "이어서 하러 돌아옴",
       "Couldn't delegate to {name}": "{name}에게 위임하지 못했습니다",
       "Paused delegation to": "위임 일시 중지됨:",
       "Delegated to": "작업 위임함:",
@@ -10534,6 +10582,7 @@ var init_ko = __esm({
       // Time and usage
       "Today {time}": "오늘 {time}",
       "Yesterday {time}": "어제 {time}",
+      "Tomorrow {time}": "내일 {time}",
       "Ran for {duration}": "{duration} 동안 실행됨",
       "No background work detected": "백그라운드 작업이 감지되지 않음",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot에 이 답변의 도구 호출이나 실행 중인 백그라운드 작업이 기록되어 있지 않습니다.",
@@ -10890,6 +10939,7 @@ var init_ko = __esm({
       "Search or enter address": "검색 또는 주소 입력",
       "This page didn’t load": "페이지를 불러오지 못했습니다",
       "Try again": "재시도",
+      "Use Bot Browser": "Bot Browser 사용",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "여기서 웹페이지를 열면 {name}이(가) 함께 읽을 수 있습니다. 로그인 상태와 쿠키는 {name}에게만 유지되며 다른 Bot은 볼 수 없습니다.",
       "Only http and https addresses open here.": "여기서는 http 및 https 주소만 열 수 있습니다.",
       "The page crashed.": "페이지에 오류가 발생했습니다.",
@@ -13279,7 +13329,11 @@ var init_ko = __esm({
       [/^A theme needs a name and its light and dark colors$/, "테마에는 이름과 라이트·다크 색상이 필요합니다"],
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
-      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"]
+      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
+      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.']
     ];
     DSH_KO = {
       common: {
@@ -14989,7 +15043,7 @@ var init_es = __esm({
       "Edit group avatar": "Editar avatar del grupo",
       Name: "Nombre",
       Instructions: "Instrucciones",
-      "What this Bot is responsible for…": "De qué se encarga este Bot…",
+      "What this Bot is for…": "Para qué es este Bot…",
       "Pick the model this Bot runs on.": "Elige el modelo con el que funciona este Bot.",
       "This model is not available now. Pick another one.": "Este modelo no está disponible ahora. Elige otro.",
       "Every message of this Bot runs on it.": "Cada mensaje de este Bot se ejecuta con él.",
@@ -15294,6 +15348,18 @@ var init_es = __esm({
       "Cancelling delegated work": "Cancelando tarea delegada",
       "Leaving a note for {name}": "Dejando una nota a {name}",
       "Leaving a note": "Dejando una nota",
+      "Setting when to come back": "Fijando cuándo volver",
+      "Finds its own work": "Busca trabajo por su cuenta",
+      "What it takes care of": "De qué se ocupa",
+      "What should it take care of? Leave this empty and it asks you.": "¿De qué debe ocuparse? Si lo dejas vacío, te lo pregunta.",
+      "Looks again": "Vuelve a mirar",
+      "You stopped it": "Lo detuviste",
+      "{count} done today": "{count} hechos hoy",
+      "{tokens} tokens": "{tokens} tokens",
+      "Working on its own": "Trabajo por su cuenta",
+      "Working on its own: {text}": "Trabajo por su cuenta: {text}",
+      "Back to it: {text}": "De vuelta a: {text}",
+      "Back to it": "De vuelta al trabajo",
       "Couldn't delegate to {name}": "No se pudo delegar a {name}",
       "Paused delegation to": "Delegación pausada para",
       "Delegated to": "Delegado a",
@@ -15329,6 +15395,7 @@ var init_es = __esm({
       // Time and usage
       "Today {time}": "Hoy {time}",
       "Yesterday {time}": "Ayer {time}",
+      "Tomorrow {time}": "Mañana {time}",
       "Ran for {duration}": "Duración: {duration}",
       "No background work detected": "No se detectó trabajo en segundo plano",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot no ha registrado llamadas a herramientas ni tareas activas en segundo plano para esta respuesta.",
@@ -15685,6 +15752,7 @@ var init_es = __esm({
       "Search or enter address": "Buscar o introducir dirección",
       "This page didn’t load": "Esta página no se cargó",
       "Try again": "Intentar de nuevo",
+      "Use Bot Browser": "Usar Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Abre una página aquí y {name} podrá leerla contigo. Los inicios de sesión y las cookies se quedan en {name}; otros Bots nunca los ven.",
       "Only http and https addresses open here.": "Aquí solo se abren direcciones http y https.",
       "The page crashed.": "La página falló.",
@@ -18074,7 +18142,11 @@ var init_es = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un tema necesita un nombre y sus colores claros y oscuros"],
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"]
+      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "El plugin «$1» no está instalado en este perfil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "El plugin «$1» está desactivado en Plugins del motor."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."]
     ];
     DSH_ES = {
       common: {
@@ -19773,7 +19845,7 @@ var init_fr = __esm({
       "Edit group avatar": "Modifier l’avatar du groupe",
       "Name": "Nom",
       "Instructions": "Instructions",
-      "What this Bot is responsible for…": "Ce dont ce Bot est responsable…",
+      "What this Bot is for…": "À quoi sert ce Bot…",
       "Pick the model this Bot runs on.": "Choisissez le modèle utilisé par ce Bot.",
       "This model is not available now. Pick another one.": "Ce modèle n’est pas disponible actuellement. Choisissez-en un autre.",
       "Every message of this Bot runs on it.": "Chaque message de ce Bot utilise ce modèle.",
@@ -20062,6 +20134,18 @@ var init_fr = __esm({
       "Cancelling delegated work": "Annulation de la tâche déléguée",
       "Leaving a note for {name}": "Dépôt d’une note pour {name}",
       "Leaving a note": "Dépôt d’une note",
+      "Setting when to come back": "Choix du moment du retour",
+      "Finds its own work": "Trouve du travail de lui-même",
+      "What it takes care of": "Ce dont il s’occupe",
+      "What should it take care of? Leave this empty and it asks you.": "De quoi doit-il s’occuper ? Laissez vide et il vous le demandera.",
+      "Looks again": "Regarde à nouveau",
+      "You stopped it": "Arrêté par vous",
+      "{count} done today": "{count} terminés aujourd’hui",
+      "{tokens} tokens": "{tokens} jetons",
+      "Working on its own": "Travail de sa propre initiative",
+      "Working on its own: {text}": "Travail de sa propre initiative : {text}",
+      "Back to it: {text}": "De retour pour : {text}",
+      "Back to it": "De retour au travail",
       "Couldn't delegate to {name}": "Impossible de déléguer à {name}",
       "Paused delegation to": "Délégation en pause vers",
       "Delegated to": "Délégué à",
@@ -20096,6 +20180,7 @@ var init_fr = __esm({
       "Sections in this reply: {section}": "Sections de cette réponse : {section}",
       "Today {time}": "Aujourd’hui {time}",
       "Yesterday {time}": "Hier {time}",
+      "Tomorrow {time}": "Demain {time}",
       "Ran for {duration}": "Exécuté pendant {duration}",
       "No background work detected": "Aucune tâche en arrière-plan détectée",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot n’a enregistré aucun appel d’outil ni aucune tâche active en arrière-plan pour cette réponse.",
@@ -20445,6 +20530,7 @@ var init_fr = __esm({
       "Search or enter address": "Rechercher ou saisir une adresse",
       "This page didn’t load": "Cette page ne s’est pas chargée",
       "Try again": "Réessayer",
+      "Use Bot Browser": "Utiliser Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Ouvrez une page ici pour que {name} puisse la lire avec vous. Les identifiants et les cookies restent propres à {name} ; les autres Bots n’y ont jamais accès.",
       "Only http and https addresses open here.": "Seules les adresses http et https s’ouvrent ici.",
       "The page crashed.": "La page a planté.",
@@ -22824,7 +22910,11 @@ var init_fr = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un thème a besoin d'un nom et de ses couleurs claires et sombres"],
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"]
+      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "L’extension « $1 » n’est pas installée dans ce profil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "L’extension « $1 » est désactivée dans Extensions du moteur."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."]
     ];
     DSH_FR = {
       "common": {
@@ -24534,7 +24624,7 @@ var init_de = __esm({
       "Edit group avatar": "Gruppenavatar bearbeiten",
       Name: "Name",
       Instructions: "Anweisungen",
-      "What this Bot is responsible for…": "Wofür dieser Bot zuständig ist…",
+      "What this Bot is for…": "Wofür dieser Bot da ist…",
       "Pick the model this Bot runs on.": "Wähle das Modell aus, mit dem dieser Bot läuft.",
       "This model is not available now. Pick another one.": "Dieses Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
       "Every message of this Bot runs on it.": "Jede Nachricht dieses Bots wird damit ausgeführt.",
@@ -24839,6 +24929,18 @@ var init_de = __esm({
       "Cancelling delegated work": "Übergebene Aufgabe wird abgebrochen",
       "Leaving a note for {name}": "Notiz für {name} wird hinterlassen",
       "Leaving a note": "Notiz wird hinterlassen",
+      "Setting when to come back": "Zeitpunkt der Rückkehr wird festgelegt",
+      "Finds its own work": "Sucht sich selbst Arbeit",
+      "What it takes care of": "Worum er sich kümmert",
+      "What should it take care of? Leave this empty and it asks you.": "Worum soll er sich kümmern? Bleibt das leer, fragt er dich.",
+      "Looks again": "Sieht wieder nach",
+      "You stopped it": "Von dir angehalten",
+      "{count} done today": "{count} heute erledigt",
+      "{tokens} tokens": "{tokens} Tokens",
+      "Working on its own": "Arbeit aus eigenem Antrieb",
+      "Working on its own: {text}": "Arbeit aus eigenem Antrieb: {text}",
+      "Back to it: {text}": "Zurück an: {text}",
+      "Back to it": "Zurück an der Arbeit",
       "Couldn't delegate to {name}": "Konnte Aufgabe nicht an {name} übergeben",
       "Paused delegation to": "Aufgabe pausiert für",
       "Delegated to": "Übergeben an",
@@ -24874,6 +24976,7 @@ var init_de = __esm({
       // Time and usage
       "Today {time}": "Heute {time}",
       "Yesterday {time}": "Gestern {time}",
+      "Tomorrow {time}": "Morgen {time}",
       "Ran for {duration}": "Laufzeit {duration}",
       "No background work detected": "Keine Hintergrundarbeit erkannt",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot hat für diese Antwort keinen Werkzeugaufruf und keine aktive Hintergrundaufgabe aufgezeichnet.",
@@ -25230,6 +25333,7 @@ var init_de = __esm({
       "Search or enter address": "Suchen oder Adresse eingeben",
       "This page didn’t load": "Diese Seite konnte nicht geladen werden",
       "Try again": "Erneut versuchen",
+      "Use Bot Browser": "Bot Browser verwenden",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Öffne hier eine Webseite, damit {name} sie gemeinsam mit dir lesen kann. Anmeldungen und Cookies gehören nur {name}; andere Bots sehen sie nie.",
       "Only http and https addresses open here.": "Hier können nur http- und https-Adressen geöffnet werden.",
       "The page crashed.": "Die Seite ist abgestürzt.",
@@ -27619,7 +27723,11 @@ var init_de = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Ein Design braucht einen Namen und seine hellen und dunklen Farben"],
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
-      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"]
+      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "Das Plugin „$1“ ist in diesem Profil nicht installiert."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "Das Plugin „$1“ ist in den Engine-Plugins deaktiviert."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."]
     ];
     DSH_DE = {
       common: {
@@ -29361,6 +29469,7 @@ function clockLabel(time, now3 = Date.now()) {
   const stamp = clock(time);
   if (days === 0) return t("Today {time}", { time: stamp });
   if (days === 1) return t("Yesterday {time}", { time: stamp });
+  if (days === -1) return t("Tomorrow {time}", { time: stamp });
   const sameYear = date.getFullYear() === new Date(now3).getFullYear();
   const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   return `${day} ${stamp}`;
@@ -29516,55 +29625,10 @@ function previewOf(list, id, hiddenTurns = []) {
   for (let index = outline2.length - 1; index >= 0; index -= 1) {
     const entry = outline2[index];
     if (hiddenTurns.includes(entry.turn)) continue;
-    const text = entry.response || entry.prompt || "";
+    const text = entry.response || promptOf(entry);
     if (text !== "") return stripHeader(text).replace(/\s+/g, " ").trim();
   }
   return "";
-}
-function usageOf(list, ids) {
-  let input = 0;
-  let cacheRead = 0;
-  let output = 0;
-  for (const id of ids) {
-    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
-    if (!usage) continue;
-    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
-    cacheRead += usage.cacheReadTokens ?? 0;
-    output += usage.outputTokens ?? 0;
-  }
-  if (input + output === 0) return "";
-  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
-  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
-}
-function percentText(part, whole2) {
-  if (part >= whole2) return "100";
-  for (let places = 0; places < 3; places += 1) {
-    const text = (part / whole2 * 100).toFixed(places);
-    if (Number(text) < 100) return text;
-  }
-  return "99.99";
-}
-function runStatsOf(values) {
-  const stats = values?.sessionStats;
-  const usage = values?.tokenUsage;
-  const pressure = values?.contextPressure;
-  const shown = [];
-  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
-  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
-    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
-    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
-  }
-  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
-  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
-  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
-  if (Number.isFinite(used) && pressure.contextWindow > 0) {
-    shown.push({
-      key: "context",
-      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
-      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
-    });
-  }
-  return shown;
 }
 function mainViewSessionOf(list) {
   const byId = list?.byId;
@@ -29576,7 +29640,7 @@ function mainViewSessionOf(list) {
   }
   return void 0;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -29601,7 +29665,8 @@ var init_text = __esm({
     midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
     daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
     contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
     currentPart = (bot) => bot.sessionId ?? bot.id;
     SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
     isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
@@ -29609,6 +29674,12 @@ var init_text = __esm({
     stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
     stripHeader = (text) => text.replace(HEADER, "");
     toolName = (root) => root.name || root.call?.name;
+    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
+    selfStartLabel = (role, text) => {
+      const named = typeof text === "string" && text !== "";
+      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
+      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
+    };
     RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
     isRelayContext = (data) => {
       const source = data?.source;
@@ -29622,7 +29693,6 @@ var init_text = __esm({
     });
     stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
     relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
-    formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
   }
 });
 
@@ -37604,6 +37674,19 @@ function aim() {
     mark2.dirty = true;
   }
 }
+function clearRestTimer() {
+  if (restTimer) {
+    clearTimeout(restTimer);
+    restTimer = 0;
+  }
+}
+function scheduleRest() {
+  clearRestTimer();
+  if (!watching || document.hidden === true || resting && dozing) return;
+  const idle = now() - lastInput;
+  const nextAt = !resting ? REST_MS : DOZE_MS;
+  restTimer = setTimeout(checkRest, Math.max(1, Math.ceil(nextAt - idle)));
+}
 function onInput() {
   lastInput = now();
   if (resting || dozing) {
@@ -37615,9 +37698,13 @@ function onInput() {
       mark2.dirty = true;
     }
     kick();
+    scheduleRest();
+    return;
   }
+  if (!restTimer) scheduleRest();
 }
 function checkRest() {
+  clearRestTimer();
   const idle = now() - lastInput;
   if (!resting && idle >= REST_MS) {
     resting = true;
@@ -37647,12 +37734,15 @@ function checkRest() {
     }
     if (woke) kick();
   }
+  scheduleRest();
 }
 function onVisibility() {
   if (document.hidden === true) {
     pauseLoop();
+    clearRestTimer();
     return;
   }
+  checkRest();
   for (const mark2 of marks) mark2.sync();
   kick();
 }
@@ -37686,7 +37776,7 @@ function watch() {
   for (const type of INPUTS2) window.addEventListener(type, onInput, { passive: true, capture: true });
   document.documentElement.addEventListener("pointerleave", onPointerLeave);
   document.addEventListener("visibilitychange", onVisibility);
-  restTimer = setInterval(checkRest, 5e3);
+  scheduleRest();
   if (typeof IntersectionObserver === "function") {
     observer = new IntersectionObserver((records) => {
       let becameVisible = false;
@@ -37721,7 +37811,7 @@ function unwatch() {
   document.documentElement.removeEventListener("pointerleave", onPointerLeave);
   document.removeEventListener("visibilitychange", onVisibility);
   pointer = null;
-  clearInterval(restTimer);
+  clearRestTimer();
   observer?.disconnect();
   observer = null;
   settingsObserver?.disconnect();
@@ -41601,6 +41691,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at3) => after(call2("come-back-cancel", { botId, at: at3 })),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
@@ -41851,7 +41943,16 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     groupRelayReplies: (sessionId, preview) => call2("group-relay-replies", { sessionId, preview }).catch(() => null),
     earlier: (sessionId, cursor, deliverables = false) => call2("earlier", { sessionId, cursor: cursor ?? null, ...deliverables ? { deliverables: true } : {} }),
     // Hours come back in this browser's time zone, so days start at local midnight.
-    usage: () => call2("usage", { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    usage: (options) => call2("usage", {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...options && typeof options === "object" ? {
+        ...Number.isFinite(options.sinceMs) ? { sinceMs: options.sinceMs } : {},
+        ...Number.isFinite(options.untilMs) ? { untilMs: options.untilMs } : {},
+        ...typeof options.ownerKey === "string" && options.ownerKey !== "" ? { ownerKey: options.ownerKey } : {},
+        ...typeof options.focusKey === "string" && options.focusKey !== "" ? { focusKey: options.focusKey } : {},
+        ...options.includeMeta === true ? { includeMeta: true } : {}
+      } : {}
+    }),
     // The details panel's status line: turns, speed, cache hits and context for one Bot.
     runStats: (botId) => call2("run-stats", { botId }),
     // `summarize` starts a summary when the entries changed; `regenerate` always does.
@@ -42694,30 +42795,45 @@ function startComputerBridge({
   }
   if (typeof appComputer.idleSeconds === "function") {
     let idleTimer = 0;
-    const pushIdle = () => {
-      if (stopped) return;
+    let idleSeq = 0;
+    const shouldSampleIdle = () => {
+      if (stopped) return false;
       const current2 = roster.getSnapshot();
-      if (current2.computer?.enabled !== true) return;
-      if (!needsIdleSample(computer.getSnapshot(), current2.computer)) return;
+      return current2.computer?.enabled === true && needsIdleSample(computer.getSnapshot(), current2.computer);
+    };
+    const pushIdle = () => {
+      if (!shouldSampleIdle()) return;
+      const seq = ++idleSeq;
       void Promise.resolve(appComputer.idleSeconds()).then((idle) => {
-        if (!stopped && Number.isFinite(idle)) call2("computer-user-active", { idleSeconds: idle }).catch(() => {
+        if (seq !== idleSeq || !shouldSampleIdle() || !Number.isFinite(idle)) return;
+        call2("computer-user-active", { idleSeconds: idle }).catch(() => {
         });
       }).catch(() => {
       });
     };
     const syncIdle = () => {
-      const enabled = roster.getSnapshot().computer?.enabled === true;
-      if (enabled && !idleTimer) idleTimer = setInterval(pushIdle, 2e3);
-      else if (!enabled && idleTimer) {
+      if (stopped) return;
+      const shouldSample = shouldSampleIdle();
+      if (shouldSample && !idleTimer) {
+        idleTimer = setInterval(pushIdle, 2e3);
+        pushIdle();
+      } else if (!shouldSample && idleTimer) {
+        idleSeq += 1;
         clearInterval(idleTimer);
         idleTimer = 0;
       }
     };
     syncIdle();
     const offIdleRoster = roster.subscribe(syncIdle);
+    const offIdleComputer = computer.subscribe(syncIdle);
     cleanups.push(() => {
       offIdleRoster();
-      if (idleTimer) clearInterval(idleTimer);
+      offIdleComputer();
+      idleSeq += 1;
+      if (idleTimer) {
+        clearInterval(idleTimer);
+        idleTimer = 0;
+      }
     });
   }
   if (typeof appComputer.onComputerAction === "function") {
@@ -44425,7 +44541,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
     stopContinuation();
     if (isCurrent()) onFinished?.(outcome);
   };
-  const tick = () => {
+  const tick2 = () => {
     if (cancelled || finished) return;
     if (!isCurrent()) {
       finish();
@@ -44442,12 +44558,12 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
     }
     const now3 = Date.now();
     if (now3 - started < settleMs) {
-      timer3 = setTimeout(tick, 50);
+      timer3 = setTimeout(tick2, 50);
       return;
     }
     if (paging == null) {
       if (now3 - started >= settleMs) finish("unavailable");
-      else timer3 = setTimeout(tick, 50);
+      else timer3 = setTimeout(tick2, 50);
       return;
     }
     if (now3 - started >= maxDurationMs) {
@@ -44456,7 +44572,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
     }
     if (paging.loading?.() === true) {
       awaitingPage = true;
-      timer3 = setTimeout(tick, 50);
+      timer3 = setTimeout(tick2, 50);
       return;
     }
     if (awaitingPage) {
@@ -44477,7 +44593,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
         finish("unavailable");
         return;
       }
-      timer3 = setTimeout(tick, 100);
+      timer3 = setTimeout(tick2, 100);
       return;
     }
     notReadySince = null;
@@ -44507,7 +44623,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
           finish("unavailable");
           return;
         }
-        timer3 = setTimeout(tick, 100);
+        timer3 = setTimeout(tick2, 100);
         return;
       }
       finish("exhausted");
@@ -44518,7 +44634,7 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
       return;
     }
     if (now3 - lastPageAt < PAGE_GAP_MS) {
-      timer3 = setTimeout(tick, lastPageAt + PAGE_GAP_MS - now3 + 10);
+      timer3 = setTimeout(tick2, lastPageAt + PAGE_GAP_MS - now3 + 10);
       return;
     }
     pages += 1;
@@ -44530,10 +44646,10 @@ function jumpToMessageThroughHistory(root, target, currentSession, isCurrent, pa
       finish("unavailable");
       return;
     }
-    timer3 = setTimeout(tick, 50);
+    timer3 = setTimeout(tick2, 50);
   };
   if (root !== null && typeof root === "object") jumps.set(root, cancel);
-  timer3 = setTimeout(tick, 0);
+  timer3 = setTimeout(tick2, 0);
   return cancel;
 }
 function messageJumpStep({ row, waiting, failed, cursor }, triedCursors) {
@@ -45179,7 +45295,7 @@ var import_react3 = require("react");
 var noHover = () => window.matchMedia?.("(hover: none)").matches === true;
 var viewBottom = () => window.visualViewport ? window.visualViewport.height + window.visualViewport.offsetTop : window.innerHeight;
 function useViewport(enabled = true) {
-  const [tick, setTick] = (0, import_react3.useState)(0);
+  const [tick2, setTick] = (0, import_react3.useState)(0);
   (0, import_react3.useEffect)(() => {
     const viewport2 = window.visualViewport;
     if (!enabled || !viewport2) return void 0;
@@ -45191,7 +45307,7 @@ function useViewport(enabled = true) {
       viewport2.removeEventListener("scroll", bump);
     };
   }, [enabled]);
-  return tick;
+  return tick2;
 }
 var VERTICAL_SCROLL_OVERFLOW = /* @__PURE__ */ new Set(["auto", "scroll", "overlay"]);
 var scrollTrackers = /* @__PURE__ */ new WeakMap();
@@ -45921,6 +46037,11 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-drawer-model{display:flex;flex-direction:column}
 .bt-drawer-model .bt-note{margin-top:6px}
 .bt-drawer-permission{display:flex;flex-direction:column}
+.bt-own{display:flex;flex-direction:column;gap:6px}
+.bt-own-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bt-own-head .bt-section-title{margin-bottom:0}
+.bt-own-line{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
+.bt-own-line svg{flex:none;color:var(--bt-ink-3)}
 .bt-kv span.bt-perm-danger{color:var(--bt-danger)}
 
 /* Settings: the nav rail and the page, on the window's glass (settings-intent.js). On its
@@ -46017,7 +46138,7 @@ body[data-ds-dark-theme] .bt-scrim{background:rgba(0,0,0,.5)}
 @keyframes bt-vt-to{to{translate:var(--bt-vt-to,0 0)}}
 .bt-settings-form{display:flex;flex-direction:column;gap:20px}
 .bt-set-section{display:flex;flex-direction:column;gap:8px}
-.bt-set-section>h3,.bt-la-sec-head>h3{font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2);margin:0;padding:0 4px}
+.bt-set-section>h3,.bt-la-sec-head>h3{font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2);margin:0;padding:0 4px}
 .bt-set-collapse{cursor:pointer}
 .bt-set-collapse-title{font-weight:500}
 /* Rail extras: a gap under Overview, the Engine heading over DSH's pages, About at the foot. */
@@ -46340,10 +46461,10 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
 @container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-:is(.bt-plg-main,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+:is(.bt-plg-main,.bt-plg-back,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
 .bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
@@ -46373,20 +46494,24 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-tag[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-plg-note{margin:4px 2px 0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
 .bt-plg-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-plg-subview{display:flex;flex-direction:column;gap:14px}
-.bt-plg-sub-head{display:flex;align-items:center;gap:6px;margin-left:-6px}
+.bt-plg-subview{display:flex;flex-direction:column;gap:12px}
+.bt-plg-subview>.bt-set-section{margin-top:6px}
+.bt-plg-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-plg-sub-head h3{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:0;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-plg-back>svg{width:14px;height:14px}
 .bt-plg-sub-end{margin-left:auto;display:flex;align-items:center;gap:8px}
 .bt-plg-detail-hero{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
-.bt-plg-detail-top{display:flex;align-items:center;gap:12px}
+.bt-plg-detail-top{display:flex;align-items:center;gap:14px}
 .bt-plg-detail-top .bt-plg-icon svg{width:26px;height:26px}
 .bt-plg-detail-top .bt-plg-mono{width:26px;height:26px;font-size:14px}
 .bt-plg-detail-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-plg-detail-name{font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-detail-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-plg-detail-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-plg-detail-err{font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-plg-about{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
-.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:2px 6px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
+.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:3px 8px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
 .bt-plg-link{color:var(--bt-accent);text-decoration:none;font-size:13px;font-weight:500;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-link:hover{text-decoration:underline}
 .bt-plg-bot-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -46437,7 +46562,7 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-la-q-pop[data-paths-only]{width:max-content;max-width:min(340px,calc(100vw - 24px));pointer-events:none}
 .bt-la-q-pop[data-paths-only]>.bt-la-q-body{padding:8px 11px}
 .bt-la-q-pop[data-paths-only][data-pinned]{pointer-events:auto}
-.bt-la-pop-paths{display:flex;flex-direction:column;gap:2px;font-family:var(--bt-mono);font-size:11.5px;line-height:16px;color:var(--bt-ink-2);word-break:break-all;user-select:text}
+.bt-la-pop-paths{display:flex;flex-direction:column;gap:2px;font-family:var(--bt-mono);font-size:12px;line-height:16px;color:var(--bt-ink-2);word-break:break-all;user-select:text}
 .bt-la-pop-paths-sep{margin-top:8px;padding-top:8px;border-top:.5px solid var(--bt-line)}
 .bt-la-pop-path:first-child{color:var(--bt-ink)}
 .bt-la-quota{padding:10px 16px 12px 60px;border-top:.5px solid var(--bt-line)}
@@ -47028,7 +47153,7 @@ body[data-ds-dark-theme] .bt-select{color-scheme:dark}
 .bt-veil{animation:bt-veil-in .22s ease-out}
 .bt-with-icon{display:inline-flex;align-items:center;gap:4px}
 .bt-with-icon svg{width:14px;height:14px}
-.bt-soft-sm.bt-with-icon:not(.bt-tour-trigger){height:28px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-btn-shadow);padding:0 10px 0 8px;gap:5px;font-size:12.5px;line-height:16px;font-weight:500;color:var(--bt-ink);box-sizing:border-box}
+.bt-soft-sm.bt-with-icon:not(.bt-tour-trigger){height:28px;border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-btn-shadow);padding:0 10px 0 8px;gap:5px;font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink);box-sizing:border-box}
 .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:not(:disabled){background:var(--bt-hover);border-color:color-mix(in srgb,var(--bt-ink) 22%,transparent)}
 body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger){background:color-mix(in srgb,var(--bt-ink) 6%,var(--bt-card))}
 body[data-ds-dark-theme] .bt-soft-sm.bt-with-icon:not(.bt-tour-trigger):hover:not(:disabled){background:color-mix(in srgb,var(--bt-ink) 11%,var(--bt-card))}
@@ -47181,7 +47306,7 @@ body[data-ds-dark-theme] .bt-rn-sponsor-logo .bt-pv-only-dark{display:block}
 body[data-ds-dark-theme] .bt-rn-sponsor-logo .bt-pv-invert-dark{filter:invert(1)}
 .bt-rn-sponsor-title{font-size:13px;line-height:18px;font-weight:600;color:var(--bt-ink)}
 .bt-rn-sponsor-tag{flex:none;font-size:11px;font-weight:500;line-height:16px;padding:1px 6px;border-radius:4px}
-.bt-rn-sponsor-body{margin:0;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-rn-sponsor-body{margin:0;font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-rn-sponsor-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:4px}
 .bt-rn-sponsor-setup{border-radius:8px;border:.5px solid var(--bt-line-2);background:var(--bt-card);box-shadow:var(--bt-btn-shadow);padding:0 11px}
 .bt-rn-sponsor-setup:hover:not(:disabled){background:var(--bt-hover);border-color:color-mix(in srgb,var(--bt-ink) 22%,transparent)}
@@ -47432,7 +47557,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 @media (prefers-reduced-motion:reduce){.bt-rec-dot{animation:none}}
 .bt-rec-wave{display:inline-flex;align-items:center;gap:2px;height:14px}
 .bt-rec-wave i{display:block;width:2px;height:14px;border-radius:999px;background:var(--bt-danger);transform:scaleY(var(--rec-lvl,.3));transition:transform .08s linear}
-.bt-rec-time{font-size:11.5px;line-height:16px;font-variant-numeric:tabular-nums;color:var(--bt-ink-2);min-width:28px;text-align:center}
+.bt-rec-time{font-size:12px;line-height:16px;font-variant-numeric:tabular-nums;color:var(--bt-ink-2);min-width:28px;text-align:center}
 .bt-rec-cancel,.bt-rec-done{width:24px;height:24px;padding:0;border:0;border-radius:50%;display:inline-grid;place-items:center;cursor:pointer;flex:none;transition:background-color .12s ease,color .12s ease}
 .bt-rec-cancel{background:none;color:var(--bt-ink-2)}
 .bt-rec-cancel:hover{background:var(--bt-hover);color:var(--bt-ink)}
@@ -47527,7 +47652,7 @@ body[data-bt-layout=flat] .bt-think{max-width:calc(var(--bt-flat-w) * 100%)}
 .bt-earlier .bt-event{margin:4px 0}
 .bt-agent-activity{display:flex;flex-direction:column;gap:2px;margin:4px 0 6px;max-width:100%}
 .bt-agent-acts .bt-agent-activity{margin:6px 0 0;white-space:normal;max-height:140px}
-.bt-agent-act{display:flex;align-items:center;gap:8px;min-height:22px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);min-width:0}
+.bt-agent-act{display:flex;align-items:center;gap:8px;min-height:22px;font-size:12px;line-height:18px;color:var(--bt-ink-2);min-width:0}
 .bt-agent-act-mark{flex:0 0 6px;width:6px;height:6px;border-radius:50%;corner-shape:round;background:var(--bt-ink-3);opacity:.55}
 .bt-agent-act-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .bt-agent-act code{font-family:var(--bt-mono);font-size:12px;background:var(--bt-hover);border-radius:4px;padding:1px 5px;color:var(--bt-ink)}
@@ -48575,7 +48700,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool-head-row{display:flex;align-items:center;gap:4px;min-width:0}
 .dsb-tool-head-row>.dsb-tool-head{flex:1 1 auto;min-width:0;width:auto}
 .dsb-tool-head-action{flex:none;display:inline-flex;align-items:center;padding-right:8px}
-.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .dsb-tool-action:hover:not(:disabled){background:var(--bt-active);color:var(--bt-accent)}
 .dsb-tool-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-tool-head{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}
@@ -48747,6 +48872,31 @@ function activeModalsIn(doc) {
   if (!doc || typeof doc.querySelectorAll !== "function") return [];
   return [...doc.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')].filter((modal) => !(typeof modal.closest === "function" && modal.closest("[data-leaving]")));
 }
+var STREAM_MUTATION_CONTAINERS = "[data-bt-flow], [data-bt-scroll], [data-bt-composer]";
+var MODAL_OR_POPUP_SELECTOR = '[aria-modal], [role="alertdialog"], [role="dialog"]';
+function nodeTouchesModal(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (typeof node.matches === "function" && node.matches(MODAL_OR_POPUP_SELECTOR)) return true;
+  return node.firstElementChild !== null && typeof node.querySelector === "function" && node.querySelector(MODAL_OR_POPUP_SELECTOR) !== null;
+}
+function hasRelevantModalMutation(records, doc) {
+  if (!Array.isArray(records) || records.length === 0) return true;
+  for (const record of records) {
+    if (record.type === "attributes") return true;
+    if (record.type !== "childList") continue;
+    const target = record.target;
+    if (target === doc?.body) return true;
+    const insideStream = target?.nodeType === 1 && typeof target.closest === "function" && target.closest(STREAM_MUTATION_CONTAINERS) !== null;
+    if (!insideStream) return true;
+    for (const node of record.addedNodes ?? []) {
+      if (nodeTouchesModal(node)) return true;
+    }
+    for (const node of record.removedNodes ?? []) {
+      if (nodeTouchesModal(node)) return true;
+    }
+  }
+  return false;
+}
 function hasHigherModalThan(container, doc) {
   const modals = activeModalsIn(doc);
   if (modals.length === 0) return false;
@@ -48863,10 +49013,17 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       isolateBody(isolationRoots);
       if (!isAllowed(doc.activeElement)) focusInside();
     };
-    const onFocusIn = () => {
+    let syncQueued = false;
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return;
+      syncQueued = true;
       queueMicrotask(() => {
+        syncQueued = false;
         if (!disposed) sync2();
       });
+    };
+    const onFocusIn = () => {
+      scheduleSync();
     };
     const onKeyDown = (event) => {
       if (event.key !== "Tab") return;
@@ -48884,9 +49041,13 @@ function useModalFocusTrap(containerRef, active = true, { initialFocusRef, isola
       controls2[nextIndex]?.focus?.({ preventScroll: true });
     };
     sync2();
+    const onMutate = (records) => {
+      if (disposed || !hasRelevantModalMutation(records, doc)) return;
+      scheduleSync();
+    };
     let observer2 = null;
     if (typeof MutationObserver === "function") {
-      observer2 = new MutationObserver(sync2);
+      observer2 = new MutationObserver(onMutate);
       observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving", "aria-modal", "role"] });
     }
     const win = doc.defaultView && doc.defaultView !== doc && typeof doc.defaultView.addEventListener === "function" ? doc.defaultView : null;
@@ -49055,10 +49216,39 @@ function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey 
     const el = ref?.current;
     if (!el) return void 0;
     const attr = axis === "x" ? "data-fade-x" : "data-fade";
+    let disposed = false;
+    let raf = null;
+    let pending = false;
+    let lastAttr = null;
     const sync2 = () => {
+      if (disposed) return;
       const next = measureScrollFade(el, axis, threshold);
-      if (next) el.setAttribute?.(attr, next);
-      else el.removeAttribute?.(attr);
+      if (next === lastAttr) return;
+      lastAttr = next;
+      if (next) {
+        if (typeof el.getAttribute !== "function" || el.getAttribute(attr) !== next) {
+          el.setAttribute?.(attr, next);
+        }
+      } else if (typeof el.hasAttribute !== "function" || el.hasAttribute(attr)) {
+        el.removeAttribute?.(attr);
+      }
+    };
+    const schedule = () => {
+      if (disposed || pending) return;
+      pending = true;
+      if (typeof requestAnimationFrame === "function") {
+        const id = requestAnimationFrame(() => {
+          pending = false;
+          raf = null;
+          sync2();
+        });
+        if (pending) raf = id;
+      } else {
+        queueMicrotask(() => {
+          pending = false;
+          sync2();
+        });
+      }
     };
     const observed = /* @__PURE__ */ new WeakSet();
     let resizeObserver = null;
@@ -49071,22 +49261,28 @@ function useScrollFade(ref, { axis = "y", active = true, threshold = 2, syncKey 
       }
     };
     if (typeof ResizeObserver === "function") {
-      resizeObserver = new ResizeObserver(sync2);
+      resizeObserver = new ResizeObserver(schedule);
       resizeObserver.observe(el);
       observeChildren();
     }
     let mutationObserver = null;
     if (typeof MutationObserver === "function") {
-      mutationObserver = new MutationObserver(() => {
-        observeChildren();
-        sync2();
+      mutationObserver = new MutationObserver((records) => {
+        if (!Array.isArray(records) || records.some((record) => record?.type === "childList" && record.target === el)) {
+          observeChildren();
+        }
+        schedule();
       });
       mutationObserver.observe(el, { childList: true, subtree: true, characterData: true });
     }
     sync2();
-    el.addEventListener?.("scroll", sync2, { passive: true });
+    el.addEventListener?.("scroll", schedule, { passive: true });
     return () => {
-      el.removeEventListener?.("scroll", sync2);
+      disposed = true;
+      pending = false;
+      if (raf !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      raf = null;
+      el.removeEventListener?.("scroll", schedule);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
     };
@@ -49294,7 +49490,7 @@ function SelectMenu({
   const [shownPlace, leaving] = useLinger(place, MENU_EXIT_MS);
   const isOpen = place !== null;
   useScrollFade(list, { axis: "y", active: isOpen });
-  const tick = useViewport(isOpen);
+  const tick2 = useViewport(isOpen);
   const [resizeTick, setResizeTick] = (0, import_react12.useState)(0);
   const flat = (0, import_react12.useMemo)(() => flattenOptions(options), [options]);
   const selected = flat.find((option) => Object.is(option.value, value));
@@ -49426,7 +49622,7 @@ function SelectMenu({
         focusTarget.focus?.({ preventScroll: true });
       }
     }
-  }, [isOpen, place, tick, resizeTick, variant, minMenuWidth, flat.length]);
+  }, [isOpen, place, tick2, resizeTick, variant, minMenuWidth, flat.length]);
   const choose = (option) => {
     if (option.disabled) return;
     close();
@@ -50330,7 +50526,7 @@ var DEEP_VIEW_BLOCKS_CSS = `
 .bt-q.bt-q-settled>.bt-q-head:not(.bt-q-fold):has(+.bt-q-list){padding-bottom:0;border-bottom:0}
 .bt-q-group{display:flex;flex-direction:column;gap:2px;min-width:0}
 .bt-q-group+.bt-q-group{margin-top:6px}
-.bt-q-group-label{padding:4px 8px 2px;font-size:11.5px;line-height:16px;font-weight:600;color:var(--bt-ink-3);overflow-wrap:anywhere}
+.bt-q-group-label{padding:4px 8px 2px;font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-3);overflow-wrap:anywhere}
 .bt-q-opt{position:relative;display:flex;align-items:flex-start;gap:12px;width:100%;min-width:0;box-sizing:border-box;margin:0;border:0;border-radius:12px;background:transparent;padding:9px 8px;font:inherit;color:var(--bt-ink);text-align:start;cursor:pointer;transition:background-color .12s ease}
 .bt-q-opt+.bt-q-opt::before{content:"";position:absolute;left:8px;right:8px;top:-1px;height:1px;background:var(--bt-q-rule-2);transition:opacity .12s ease;pointer-events:none}
 .bt-q-opt:has(.bt-key)+.bt-q-opt::before{left:calc(var(--bt-key,24px) + 20px)}
@@ -50381,9 +50577,9 @@ button.bt-q-opt:disabled:not([aria-busy]){opacity:.5}
 .bt-q-field-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .bt-q-field-label{font-size:12px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
 .bt-q-field-inline{display:flex;align-items:center;gap:8px;min-width:0}
-.bt-q-field-inline-label{flex:none;min-width:44px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2)}
+.bt-q-field-inline-label{flex:none;min-width:44px;font-size:13px;line-height:18px;color:var(--bt-ink-2)}
 .bt-q-field-inline>*:last-child{flex:1 1 auto;min-width:0}
-.bt-q-field-textarea{width:100%;min-height:66px;max-height:240px;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:13.5px;line-height:20px;resize:vertical;box-sizing:border-box;outline:none}
+.bt-q-field-textarea{width:100%;min-height:66px;max-height:240px;padding:8px 10px;border:.5px solid var(--bt-line-2);border-radius:8px;background:var(--bt-main);color:var(--bt-ink);font:inherit;font-size:14px;line-height:20px;resize:vertical;box-sizing:border-box;outline:none}
 .bt-q-field-textarea:focus{border-color:var(--bt-accent)}
 .bt-q-field-err{font-size:12px;line-height:16px;color:var(--bt-danger)}
 .bt-q-foot-split{justify-content:space-between}
@@ -51728,7 +51924,7 @@ function HoverTip({
   const [place, setPlace] = (0, import_react19.useState)(null);
   const [shownPlace, leaving] = useLinger(place, TIP_EXIT_MS);
   const active = Boolean(label) && !disabled;
-  const tick = useViewport(place !== null);
+  const tick2 = useViewport(place !== null);
   const measure = () => measureTipPlace(
     wrap3.current?.getBoundingClientRect?.(),
     side2,
@@ -51759,7 +51955,7 @@ function HoverTip({
     if (next && (next.left !== place.left || next.top !== place.top || next.bottom !== place.bottom || next.side !== place.side)) {
       setPlace(next);
     }
-  }, [place, tick, label, side2]);
+  }, [place, tick2, label, side2]);
   useEscape(() => hover.closeNow("escape", { cool: false }), place !== null, { priority: ESCAPE_PRIORITY.LIGHTBOX + 1 });
   (0, import_react19.useEffect)(() => {
     if (place === null || typeof window === "undefined") return void 0;
@@ -51814,7 +52010,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
   const dismissRef = (0, import_react20.useRef)(onDismiss);
   dismissRef.current = onDismiss;
   (0, import_react20.useLayoutEffect)(() => registerPopupOwner(button, menu), [button, menu]);
-  const tick = useViewport(anchor !== null || Boolean(shownPlace));
+  const tick2 = useViewport(anchor !== null || Boolean(shownPlace));
   const close = () => {
     setAnchor(null);
     setPlace(null);
@@ -51860,7 +52056,7 @@ function useAnchoredMenu(minWidth = 240, align = "right", onDismiss) {
     const below = viewBottom() - rect.bottom;
     const originX = align === "left" ? "left" : "right";
     setPlace(below >= 260 || below >= rect.top ? { left, width, top: rect.bottom + 4, maxHeight: below - 16, "--bt-origin": `top ${originX}` } : { left, width, bottom: viewBottom() - rect.top + 4, maxHeight: rect.top - 16, "--bt-origin": `bottom ${originX}` });
-  }, [anchor, tick, minWidth, align]);
+  }, [anchor, tick2, minWidth, align]);
   return { isOpen: place !== null, shownPlace, leaving, button, menu, open, close };
 }
 function useInlineMenu() {
@@ -54005,7 +54201,7 @@ body:not([data-bt-layout=flat]) .bt-group-msg>.bt-changes-row{margin:4px 0 0 30p
 .bt-changes-add{color:var(--bt-green);font-variant-numeric:tabular-nums;font-size:12px}
 .bt-changes-del{color:var(--bt-danger);font-variant-numeric:tabular-nums;font-size:12px}
 .bt-changes-files{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;min-width:0;color:var(--bt-ink-2)}
-.bt-changes-file{font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11.5px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:min(320px,100%)}
+.bt-changes-file{font-family:var(--bt-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:12px;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:min(320px,100%)}
 .bt-changes-file-btn{display:inline-flex;align-items:baseline;min-width:0;padding:2px 8px;margin:0;border:0;border-radius:6px;background:color-mix(in srgb,var(--bt-ink) 5%,transparent);box-shadow:inset 0 0 0 .5px var(--bt-line);color:var(--bt-ink);text-align:left;cursor:pointer;transition:background-color .12s ease,color .12s ease,box-shadow .12s ease}
 .bt-changes-file-btn:hover{background:var(--bt-hover);box-shadow:inset 0 0 0 .5px var(--bt-line-2);color:var(--bt-accent)}
 .bt-changes-file-btn:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
@@ -56237,7 +56433,7 @@ var COMPUTER_CSS = `
 .bt-cview-shot{max-width:100%;border-radius:8px;border:1px solid var(--bt-line)}
 .bt-cview-actions{display:flex;gap:8px}
 .bt-cview-steps{display:flex;flex-direction:column;gap:4px}
-.bt-cview-step{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--bt-ink-2)}
+.bt-cview-step{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--bt-ink-2)}
 .bt-cview-step[data-ok=no]{color:var(--bt-danger)}
 .bt-cview-step-err{font-size:11px}
 .bt-cuse-ava{flex:none;width:18px;height:18px;border-radius:50%;corner-shape:round;object-fit:cover}
@@ -56304,7 +56500,7 @@ body[data-bt-layout=flat] .bt-crun{max-width:min(520px,calc(var(--bt-flat-w) * 1
 .bt-cstep-shot-open{width:auto;height:auto;max-width:min(420px,100%);cursor:zoom-out}
 .bt-cstep-shot-open img{width:auto;height:auto;max-width:100%;max-height:260px;object-fit:contain}
 .bt-crun-foot{margin-top:8px;padding-top:6px;border-top:.5px solid var(--bt-line);display:flex;justify-content:flex-end}
-.bt-crun-open{border:0;background:none;padding:2px 6px;border-radius:6px;color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-crun-open{border:0;background:none;padding:2px 6px;border-radius:6px;color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .bt-crun-open:hover{background:var(--bt-hover);color:var(--bt-ink)}
 @container (max-width:440px){.bt-sel.bt-level-pick{width:100%;min-width:0;max-width:100%}}
 @media (max-width:768px){.bt-sel.bt-level-pick{width:100%;min-width:0;max-width:100%}}
@@ -56721,20 +56917,21 @@ var richStyles = `
 .dvui-root .dvui-flow-canvas .react-flow__attribution { font-size: 10px; opacity: .55; color: var(--dsw-alias-label-tertiary); }
 .dvui-root .dvui-map { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .dvui-root .dvui-map-frame { position: relative; height: 280px; min-height: 180px; overflow: hidden; border: .5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }
-.dvui-root .dvui-map-host { position: absolute; inset: 0; }
+.dvui-root .dvui-map .dvui-map-host { position: absolute; inset: 0; }
 .dvui-root .dvui-map .maplibregl-map { font-family: inherit; }
 .dvui-root .dvui-map .maplibregl-cooperative-gesture-screen { display: none; }
 .dvui-root .dvui-map .maplibregl-ctrl-group { background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-stroke); }
 .dvui-root .dvui-map .maplibregl-ctrl-group button { color: var(--dsw-alias-label-primary); }
 .dvui-root .dvui-map .maplibregl-ctrl-group button + button { border-top-color: var(--dsw-alias-border-l2); }
 .dvui-root[data-dvui-scheme=dark] .dvui-map .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
-.dvui-root .dvui-map .maplibregl-ctrl-attrib { background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-tertiary); }
 .dvui-root .dvui-map-pin { display: block; width: 16px; height: 16px; padding: 0; border: 2px solid var(--dsw-alias-bg-base); border-radius: 50%; background: var(--dvui-accent-fg); box-shadow:var(--dsw-elevation-soft); cursor: pointer; }
 .dvui-root .dvui-map-pin[aria-pressed=true] { background: var(--dvui-good-fg);  transform: scale(1.18); }
 .dvui-root .dvui-map-pin:focus-visible,.dvui-root .dvui-map-location:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.dvui-root .dvui-map-pin { min-height: 0; }
+@media (pointer: coarse) { .dvui-root .dvui-map-pin::after { content: ""; position: absolute; inset: -16px; } }
 .dvui-root .dvui-map-notice { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 16px; text-align: center; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); pointer-events: none; }
 .dvui-root .dvui-map-notice small { color: var(--dsw-alias-label-tertiary); }
-.dvui-root .dvui-map-attribution { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+.dvui-root .dvui-map-attribution { display: flex; flex-wrap: wrap; gap: 0 8px; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
 .dvui-root .dvui-map-attribution a { color: inherit; }
 .dvui-root .dvui-map-detail { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; min-width: 0; padding: 8px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); font-size: 13px; line-height: 20px; }
 .dvui-root .dvui-map-detail > [role=status] { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -64938,7 +65135,7 @@ function waterfall(data, width, active) {
   const ticks = niceTicks(Math.min(...levels), Math.max(...levels));
   const lo = ticks[0];
   const hi = ticks.at(-1);
-  const left = Math.ceil(Math.max(...ticks.map((tick) => textWidth(withUnit(tick, unit), TICK)), 0)) + 12;
+  const left = Math.ceil(Math.max(...ticks.map((tick2) => textWidth(withUnit(tick2, unit), TICK)), 0)) + 12;
   const top = 12;
   const height = 216;
   const bottom = 28;
@@ -64947,9 +65144,9 @@ function waterfall(data, width, active) {
   const band = plot.w / Math.max(1, categories.length);
   const barW = Math.max(2, Math.min(band * 0.6, 56));
   const parts = [];
-  for (const tick of ticks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick) + 4, textAnchor: "end" }, withUnit(tick, unit)));
+  for (const tick2 of ticks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick2}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick2), y2: y(tick2) }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick2}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick2) + 4, textAnchor: "end" }, withUnit(tick2, unit)));
   }
   const points = [];
   const hits = [];
@@ -65008,7 +65205,7 @@ function columns(data, width, active, shown, gradientId = "dvui-area") {
   const ticks = valueAxis(extents, kind !== "line");
   const lo = ticks[0];
   const hi = ticks.at(-1);
-  const left = Math.ceil(Math.max(...ticks.map((tick) => textWidth(withUnit(tick, unit), TICK)))) + 12;
+  const left = Math.ceil(Math.max(...ticks.map((tick2) => textWidth(withUnit(tick2, unit), TICK)))) + 12;
   const top = 12;
   const height = 216;
   const bottom = 28;
@@ -65017,9 +65214,9 @@ function columns(data, width, active, shown, gradientId = "dvui-area") {
   const band = plot.w / Math.max(1, categories.length);
   const xs = categories.map((_, at3) => plot.x + band * at3 + band / 2);
   const parts = [];
-  for (const tick of ticks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick), y2: y(tick) }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick) + 4, textAnchor: "end" }, withUnit(tick, unit)));
+  for (const tick2 of ticks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick2}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: y(tick2), y2: y(tick2) }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick2}`, className: "dvui-chart-tick", x: plot.x - 8, y: y(tick2) + 4, textAnchor: "end" }, withUnit(tick2, unit)));
   }
   const points = [];
   categories.forEach((label, at3) => {
@@ -65143,9 +65340,9 @@ function rows(data, width, active, shown) {
   const plot = { x: labelW, y: top, w: Math.max(40, width - labelW - valueW), h: rowH * categories.length };
   const x = (value) => plot.x + (value - lo) / (hi - lo) * plot.w;
   const parts = [];
-  for (const tick of ticks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick}`, className: "dvui-chart-grid", x1: x(tick), x2: x(tick), y1: plot.y, y2: plot.y + plot.h }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick}`, className: "dvui-chart-tick", x: x(tick), y: height - 6, textAnchor: "middle" }, withUnit(tick, unit)));
+  for (const tick2 of ticks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `g${tick2}`, className: "dvui-chart-grid", x1: x(tick2), x2: x(tick2), y1: plot.y, y2: plot.y + plot.h }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `t${tick2}`, className: "dvui-chart-tick", x: x(tick2), y: height - 6, textAnchor: "middle" }, withUnit(tick2, unit)));
   }
   const points = [];
   const zero = x(Math.max(lo, Math.min(0, hi)));
@@ -65258,7 +65455,7 @@ function scatterPlot(scatter, width, active, selected, editable, hover, onPick) 
   const xHi = xTicks.at(-1);
   const yLo = yTicks[0];
   const yHi = yTicks.at(-1);
-  const left = Math.ceil(Math.max(...yTicks.map((tick) => textWidth(formatNumber(tick), TICK)), 0)) + 14;
+  const left = Math.ceil(Math.max(...yTicks.map((tick2) => textWidth(formatNumber(tick2), TICK)), 0)) + 14;
   const top = 22;
   const height = 236;
   const bottom = 36;
@@ -65267,13 +65464,13 @@ function scatterPlot(scatter, width, active, selected, editable, hover, onPick) 
   const px = (value) => plot.x + (value - xLo) / (xHi - xLo || 1) * plot.w;
   const py = (value) => plot.y + plot.h - (value - yLo) / (yHi - yLo || 1) * plot.h;
   const parts = [];
-  for (const tick of yTicks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gy${tick}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: py(tick), y2: py(tick) }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `ty${tick}`, className: "dvui-chart-tick", x: plot.x - 8, y: py(tick) + 4, textAnchor: "end" }, formatNumber(tick)));
+  for (const tick2 of yTicks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gy${tick2}`, className: "dvui-chart-grid", x1: plot.x, x2: plot.x + plot.w, y1: py(tick2), y2: py(tick2) }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `ty${tick2}`, className: "dvui-chart-tick", x: plot.x - 8, y: py(tick2) + 4, textAnchor: "end" }, formatNumber(tick2)));
   }
-  for (const tick of xTicks) {
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gx${tick}`, className: "dvui-chart-grid", x1: px(tick), x2: px(tick), y1: plot.y, y2: plot.y + plot.h }));
-    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `tx${tick}`, className: "dvui-chart-tick", x: px(tick), y: plot.y + plot.h + 15, textAnchor: "middle" }, formatNumber(tick)));
+  for (const tick2 of xTicks) {
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("line", { key: `gx${tick2}`, className: "dvui-chart-grid", x1: px(tick2), x2: px(tick2), y1: plot.y, y2: plot.y + plot.h }));
+    parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: `tx${tick2}`, className: "dvui-chart-tick", x: px(tick2), y: plot.y + plot.h + 15, textAnchor: "middle" }, formatNumber(tick2)));
   }
   parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: "ylabel", className: "dvui-chart-tick", x: plot.x, y: 12, textAnchor: "start" }, fit2(scatter.yKey, plot.w, TICK)));
   parts.push(/* @__PURE__ */ import_react34.default.createElement("text", { key: "xlabel", className: "dvui-chart-tick", x: plot.x + plot.w / 2, y: height - 4, textAnchor: "middle" }, fit2(scatter.xKey, plot.w, TICK)));
@@ -68318,7 +68515,7 @@ function useMetricCountUp(value, enabled) {
     const factor = decimals === 0 ? 1 : 10 ** decimals;
     const started = performance.now();
     let frame3 = 0;
-    const tick = (now3) => {
+    const tick2 = (now3) => {
       const ratio = Math.min(1, (now3 - started) / 600);
       if (ratio >= 1) {
         if (renderedValue.current !== value) {
@@ -68335,9 +68532,9 @@ function useMetricCountUp(value, enabled) {
         renderedValue.current = next;
         setShown(next);
       }
-      frame3 = requestAnimationFrame(tick);
+      frame3 = requestAnimationFrame(tick2);
     };
-    frame3 = requestAnimationFrame(tick);
+    frame3 = requestAnimationFrame(tick2);
     return () => cancelAnimationFrame(frame3);
   }, [value, canAnimate]);
   return shown;
@@ -68615,7 +68812,7 @@ function CardImage({ src, alt, caption, t: t2, resolveImage }) {
   const [url, setUrl] = (0, import_react40.useState)(remote ? src : void 0);
   const [failed, setFailed] = (0, import_react40.useState)(false);
   const [readerTick, setReaderTick] = (0, import_react40.useState)(0);
-  (0, import_react40.useEffect)(() => subscribeWorkspaceImageReader(() => setReaderTick((tick) => tick + 1)), []);
+  (0, import_react40.useEffect)(() => subscribeWorkspaceImageReader(() => setReaderTick((tick2) => tick2 + 1)), []);
   (0, import_react40.useEffect)(() => {
     setFailed(false);
     if (remote) {
@@ -73447,7 +73644,7 @@ var MODEL_CSS = `
 .bt-model-trigger[data-wide][data-empty] .bt-model-name{color:var(--bt-ink-3)}
 .bt-model-trigger[data-wide] .bt-model-caret{background:var(--bt-select-arrow) center/12px 12px no-repeat}
 .bt-model-trigger[data-wide] .bt-model-caret path{display:none}
-.bt-model-default,.bt-model-menu[data-wide] .bt-menu-hint{flex:none;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:10.5px;line-height:14px;border-radius:4px;padding:1px 5px}
+.bt-model-default,.bt-model-menu[data-wide] .bt-menu-hint{flex:none;background:var(--bt-tag-bg);color:var(--bt-tag-ink);font-size:11px;line-height:14px;border-radius:4px;padding:1px 5px}
 .bt-model-menu[data-wide] .bt-model-search-input:focus-visible{outline:none;border-color:transparent;box-shadow:0 0 0 1px color-mix(in srgb,var(--bt-accent) 40%,transparent)}
 .bt-model-copy{display:flex;flex:1 1 auto;flex-direction:column;min-width:0}
 .bt-model-name{font-size:13px;line-height:18px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -74901,17 +75098,17 @@ function useSchedulesState(actions) {
       });
     };
     loadRef.current = load;
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (document.hidden) clearTimeout(timer3);
       else if (!stopped) load();
     };
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility2);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
     load();
     return () => {
       stopped = true;
       loadRef.current = null;
       clearTimeout(timer3);
-      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
       listeners3.delete(setView);
       rescheduleListeners.delete(onPublish);
     };
@@ -75539,7 +75736,7 @@ var SCHEDULE_CSS = `
 .bt-task-badge svg{width:11px;height:11px;flex:none}
 .bt-task-code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:17px}
 .bt-task-script-detail{flex-direction:column;align-items:stretch;gap:6px;padding-top:6px;padding-bottom:10px}
-.bt-task-code-preview{margin:0;padding:8px 10px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-hover);color:var(--bt-ink);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:11.5px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;user-select:text}
+.bt-task-code-preview{margin:0;padding:8px 10px;border-radius:8px;border:.5px solid var(--bt-line);background:var(--bt-hover);color:var(--bt-ink);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;user-select:text}
 .bt-task-outcome{padding-top:6px;padding-bottom:8px}
 .bt-task-outcome[data-kind=triggered] .bt-set-hint{color:var(--bt-ink)}
 .bt-task-prompt{font-size:12px;line-height:16px;color:var(--bt-ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -77902,7 +78099,7 @@ body[data-bt-color-morph]:not([data-bt-effects=off]) :is(.bt-settings,.bt-liquid
 .bt-look-derive{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
 .bt-look-cin .bt-look-warn{flex-basis:auto;padding:0}
 .bt-look-hex{width:92px;height:28px;padding:0 8px;font-family:var(--bt-mono,ui-monospace,Menlo,Consolas,monospace);font-size:12px;text-transform:uppercase}
-.bt-look-more{justify-content:space-between;min-height:44px;color:var(--bt-ink-2);font-size:12.5px;font-weight:500}
+.bt-look-more{justify-content:space-between;min-height:44px;color:var(--bt-ink-2);font-size:12px;font-weight:500}
 .bt-look-more:hover{color:var(--bt-ink)}
 .bt-look-more-copy{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .bt-look-more .bt-look-warn{flex-basis:auto;padding-left:0}
@@ -78393,13 +78590,28 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       (0, import_react62.createElement)(
         Row,
         { label: t("What this Bot does"), stack: true },
-        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is responsible for…"), onSave: (instructions) => save({ instructions }) })
+        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is for…"), onSave: (instructions) => save({ instructions }) })
       )
     ),
     (0, import_react62.createElement)(BotCapabilitiesCard, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly }),
     (0, import_react62.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: SettingCard, Row, disabled: readOnly }),
     roster.memory === false ? null : (0, import_react62.createElement)(MemoryCard, { bot, actions }),
     (0, import_react62.createElement)(BotSchedules, { bot, roster, actions }),
+    (0, import_react62.createElement)(
+      SettingCard,
+      null,
+      (0, import_react62.createElement)(SwitchRow, {
+        label: t("Finds its own work"),
+        on: bot.duty?.on === true,
+        disabled: readOnly,
+        onChange: (on2) => save({ duty: { on: on2 } })
+      }),
+      bot.duty?.on === true ? (0, import_react62.createElement)(
+        Row,
+        { label: t("What it takes care of"), stack: true },
+        (0, import_react62.createElement)(InlineText, { label: t("What it takes care of"), value: bot.duty.text, multiline: true, disabled: readOnly, placeholder: t("What should it take care of? Leave this empty and it asks you."), onSave: (text) => save({ duty: { text } }) })
+      ) : null
+    ),
     (0, import_react62.createElement)(
       SettingCard,
       null,
@@ -81450,7 +81662,11 @@ function ReplyGuide({ box, active }) {
   (0, import_react67.useEffect)(() => {
     const node = box.current;
     if (!long || !scroller || !activePill || !node || typeof MutationObserver !== "function") return void 0;
+    let disposed = false;
+    let raf = null;
+    let pending = false;
     const syncOutline = () => {
+      if (disposed) return;
       const headings = headingsIn(node);
       headingsRef.current = headings;
       const nextOutline = outlineOf(headings);
@@ -81458,9 +81674,33 @@ function ReplyGuide({ box, active }) {
       const nextCurrent = sectionAt(headings.map((heading) => heading.getBoundingClientRect().top), top + PILL + SLACK);
       setView((prev) => prev && (prev.current !== nextCurrent || !sameOutline(prev.outline, nextOutline)) ? { current: nextCurrent, outline: nextOutline } : prev);
     };
-    const observer2 = new MutationObserver(syncOutline);
+    const scheduleOutline = () => {
+      if (disposed || pending) return;
+      pending = true;
+      if (typeof requestAnimationFrame === "function") {
+        const id = requestAnimationFrame(() => {
+          pending = false;
+          raf = null;
+          syncOutline();
+        });
+        if (pending) raf = id;
+      } else {
+        queueMicrotask(() => {
+          pending = false;
+          syncOutline();
+        });
+      }
+    };
+    syncOutline();
+    const observer2 = new MutationObserver(scheduleOutline);
     observer2.observe(node, { childList: true, subtree: true, characterData: true });
-    return () => observer2.disconnect();
+    return () => {
+      disposed = true;
+      pending = false;
+      if (raf !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+      raf = null;
+      observer2.disconnect();
+    };
   }, [long, scroller, activePill]);
   (0, import_react67.useEffect)(() => {
     if (view === null) setMenu(false);
@@ -82440,8 +82680,8 @@ var TURN_ERROR_CSS = `
 .bt-fail-count{flex:none;display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 6px;margin-top:1px;border-radius:999px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:11px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-fail[data-settled] .bt-fail-count{margin-top:0}
 .bt-fail-reason{margin-left:15px;padding:6px 10px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:17px;overflow-wrap:anywhere;user-select:text}
-.bt-fail[data-settled] .bt-fail-reason{background:none;padding:0;font-size:11.5px;line-height:16px;color:var(--bt-ink-3)}
-.bt-fail-hint{margin-left:15px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-fail[data-settled] .bt-fail-reason{background:none;padding:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-fail-hint{margin-left:15px;font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-fail-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:15px}
 .bt-fail-actions .bt-fail-go{height:28px;padding:0 12px;font:inherit;font-size:12px}
 .bt-fail-link{display:inline-flex;align-items:center;box-sizing:border-box;text-decoration:none}
@@ -82461,15 +82701,15 @@ var TURN_ERROR_CSS = `
 body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-tech dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:6px 0}
 .bt-fail-tech dt{color:var(--bt-ink-3)}
-.bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
+.bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
-.bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
+.bt-event.bt-fail-row .bt-fail-row-details{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
 .bt-event.bt-fail-row .bt-fail-row-details dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
-.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer}
+.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
 .bt-event.bt-fail-row .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
 `;
 
@@ -83206,7 +83446,7 @@ var settledRows = /* @__PURE__ */ new Map();
 var roomProgressPolls = /* @__PURE__ */ new WeakMap();
 function startRoomProgressPoll(actions, sessionId, poll) {
   poll.started = true;
-  const tick = async () => {
+  const tick2 = async () => {
     poll.timer = void 0;
     if (poll.stopped) return;
     let result;
@@ -83234,9 +83474,9 @@ function startRoomProgressPoll(actions, sessionId, poll) {
     }
     if (poll.stopped) return;
     const hidden = typeof document !== "undefined" && document.hidden === true;
-    poll.timer = setTimeout(tick, hidden ? Math.max(5e3, poll.delay) : poll.delay);
+    poll.timer = setTimeout(tick2, hidden ? Math.max(5e3, poll.delay) : poll.delay);
   };
-  void tick();
+  void tick2();
 }
 function subscribeRoomProgress(actions, sessionId, listener) {
   if (typeof actions?.roomProgress !== "function") return () => {
@@ -83355,7 +83595,7 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
     let delay = 1e3;
     const pendingRows = /* @__PURE__ */ new Set();
     const scopeKey = quietKey === void 0 ? "" : `quiet:${quietKey}`;
-    const tick = async () => {
+    const tick2 = async () => {
       const req = groupRowsOnce(actions, sessionId, range, scopeKey);
       pendingRows.add(req);
       try {
@@ -83380,9 +83620,9 @@ function GroupReplies({ sessionId, callId, done, content, roster, actions, useRo
         pendingRows.delete(req);
         req.release();
       }
-      timer3 = setTimeout(tick, document.hidden ? Math.max(5e3, delay) : delay);
+      timer3 = setTimeout(tick2, document.hidden ? Math.max(5e3, delay) : delay);
     };
-    void tick();
+    void tick2();
     return () => {
       stop = true;
       clearTimeout(timer3);
@@ -84796,7 +85036,7 @@ function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, 
   const pop = (0, import_react72.useRef)(null);
   const popupRoot = panel === null ? null : messagePopupRoot(panel.node);
   const scoped2 = panel !== null && popupRoot !== panel.node.ownerDocument.body;
-  const tick = useViewport(panel !== null);
+  const tick2 = useViewport(panel !== null);
   const close = (restoreFocus = false) => {
     if (restoreFocus && scoped2) panel.node.focus({ preventScroll: true });
     setPanel(null);
@@ -84831,7 +85071,7 @@ function MessageTools({ text, fullText = text, msgKey, name, sessionId, roster, 
     const rect = panel.node.getBoundingClientRect();
     const below = rect.bottom + 220 < viewBottom();
     return panel.kind === "react" ? { left: Math.min(Math.max(rect.left + rect.width / 2, STRIP_HALF), window.innerWidth - STRIP_HALF), top: rect.top - 6, "--bt-origin": "bottom center" } : { left: Math.min(rect.left, window.innerWidth - 208), ...below ? { top: rect.bottom + 4 } : { bottom: viewBottom() - rect.top + 4, "--bt-origin": "bottom left" } };
-  }, [panel, tick]);
+  }, [panel, tick2]);
   const copy2 = async () => {
     try {
       if (!await (0, import_dsh_client_ui_primitives.writeClipboard)(text)) throw new Error(t("Could not copy the message"));
@@ -86133,9 +86373,11 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react72.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
+      if (SELF_START_ROLES.has(source.role) && hiddenTurns?.includes(turn)) return null;
       if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return eventText(t("Went on after the failed turn"));
+      if (SELF_START_ROLES.has(source.role)) return eventText(selfStartLabel(source.role, source.note));
       const run2 = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null;
       if (run2 === "folded") return null;
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
@@ -86397,13 +86639,34 @@ function Elapsed({ at: at3, className, dot: dot2 = true }) {
   const [now3, setNow] = (0, import_react72.useState)(Date.now);
   (0, import_react72.useEffect)(() => {
     let timer3 = 0;
-    const tick = () => {
+    const doc = typeof document === "undefined" ? null : document;
+    const stop = () => {
+      if (timer3) {
+        clearTimeout(timer3);
+        timer3 = 0;
+      }
+    };
+    const tick2 = () => {
+      timer3 = 0;
       const time = Date.now();
       setNow(time);
-      timer3 = setTimeout(tick, 1e3 - ((time - at3) % 1e3 + 1e3) % 1e3);
+      if (doc?.hidden === true) return;
+      timer3 = setTimeout(tick2, 1e3 - ((time - at3) % 1e3 + 1e3) % 1e3);
     };
-    tick();
-    return () => clearTimeout(timer3);
+    const onVisibility3 = () => {
+      if (doc?.hidden === true) {
+        stop();
+      } else {
+        stop();
+        tick2();
+      }
+    };
+    if (doc?.hidden !== true) tick2();
+    doc?.addEventListener?.("visibilitychange", onVisibility3);
+    return () => {
+      doc?.removeEventListener?.("visibilitychange", onVisibility3);
+      stop();
+    };
   }, [at3]);
   const label = elapsedLabel(Math.max(1e3, now3 - at3));
   return (0, import_react72.createElement)("span", { className }, dot2 ? `· ${label}` : label);
@@ -86465,6 +86728,8 @@ function toolActivity(name, arg, findBot2, self) {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
     }
+    case "come_back":
+      return { label: t("Setting when to come back"), state: "working" };
     case "list_bots":
       return { label: t("Checking the team"), state: "searching" };
     case "read_group_chat":
@@ -87190,20 +87455,50 @@ var MINUTE = 6e4;
 var listeners4 = /* @__PURE__ */ new Set();
 var now2 = Date.now();
 var timer2 = null;
+var visibilityDoc = null;
+var tick = () => {
+  now2 = Date.now();
+  for (const fn2 of listeners4) fn2();
+};
+var stopTimer = () => {
+  if (timer2 !== null) {
+    clearInterval(timer2);
+    timer2 = null;
+  }
+};
+var startTimer = () => {
+  if (timer2 !== null || listeners4.size === 0) return;
+  if (typeof document !== "undefined" && document.hidden === true) return;
+  timer2 = setInterval(tick, MINUTE);
+};
+var onVisibility2 = () => {
+  if (listeners4.size === 0) return;
+  if (typeof document !== "undefined" && document.hidden === true) {
+    stopTimer();
+  } else {
+    tick();
+    startTimer();
+  }
+};
 var subscribe = (listener) => {
+  const wasEmpty = listeners4.size === 0;
   listeners4.add(listener);
-  if (timer2 === null) {
+  if (wasEmpty) {
     now2 = Date.now();
-    timer2 = setInterval(() => {
-      now2 = Date.now();
-      for (const fn2 of listeners4) fn2();
-    }, MINUTE);
+    if (visibilityDoc === null && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      visibilityDoc = document;
+      visibilityDoc.addEventListener("visibilitychange", onVisibility2);
+    }
+    startTimer();
   }
   return () => {
     listeners4.delete(listener);
-    if (listeners4.size === 0 && timer2 !== null) {
-      clearInterval(timer2);
-      timer2 = null;
+    if (listeners4.size === 0) {
+      stopTimer();
+      if (visibilityDoc !== null) {
+        visibilityDoc.removeEventListener?.("visibilitychange", onVisibility2);
+        visibilityDoc = null;
+      }
     }
   };
 };
@@ -88910,12 +89205,12 @@ function UpdateButton({ useUpdate, actions }) {
   const dsh = update?.dsh;
   const dshPhase = dsh?.phase ?? "idle";
   const dshRow = showsDshRow(dsh, update?.app);
-  const tick = useViewport(open);
+  const tick2 = useViewport(open);
   (0, import_react76.useLayoutEffect)(() => {
     if (!open) return;
     const rect = button.current?.getBoundingClientRect();
     if (rect) setBox({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)), top: rect.bottom + 6 });
-  }, [open, tick]);
+  }, [open, tick2]);
   if (!update?.available && !dshRow && phase === "idle" && dshPhase === "idle") return null;
   const cloudPhase = phase === "installing" || dshPhase === "installing" ? "installing" : phase !== "idle" ? phase : dshPhase;
   const toggle = () => setOpen((value) => !value);
@@ -89101,14 +89396,14 @@ function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSett
       setBusy(false);
     }
   };
-  const tick = useViewport(open);
+  const tick2 = useViewport(open);
   const anchor = () => {
     const rect = button.current?.getBoundingClientRect();
     if (rect) setBox({ left: rect.left, bottom: viewBottom() - rect.top + 5 });
   };
   (0, import_react76.useLayoutEffect)(() => {
     if (open) anchor();
-  }, [open, tick]);
+  }, [open, tick2]);
   const toggle = () => {
     if (!open) anchor();
     setOpen((value) => !value);
@@ -90108,6 +90403,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     const externalModalOpen = () => !settingsOwnsKeyboard(dialog, doc);
     const allowed2 = (element) => interactive.some((root) => root.contains(element));
     const sync2 = () => {
+      if (disposed) return;
       if (externalModalOpen()) {
         restore();
         interactive = [card];
@@ -90141,10 +90437,17 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       }
       if (!allowed2(doc.activeElement)) card.focus({ preventScroll: true });
     };
-    const onFocus = () => {
+    let syncQueued = false;
+    const scheduleSync = () => {
+      if (disposed || syncQueued) return;
+      syncQueued = true;
       queueMicrotask(() => {
+        syncQueued = false;
         if (!disposed) sync2();
       });
+    };
+    const onFocus = () => {
+      scheduleSync();
     };
     const onTab = (event) => {
       if (event.key !== "Tab") return;
@@ -90159,13 +90462,20 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       (controls2[nextIndex] ?? card).focus({ preventScroll: true });
     };
     sync2();
-    const observer2 = new MutationObserver(sync2);
-    observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving"] });
+    const onMutate = (records) => {
+      if (disposed || !hasRelevantModalMutation(records, doc)) return;
+      scheduleSync();
+    };
+    let observer2 = null;
+    if (typeof MutationObserver === "function") {
+      observer2 = new MutationObserver(onMutate);
+      observer2.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-leaving"] });
+    }
     doc.addEventListener("focusin", onFocus, true);
     doc.addEventListener("keydown", onTab, true);
     return () => {
       disposed = true;
-      observer2.disconnect();
+      observer2?.disconnect();
       doc.removeEventListener("focusin", onFocus, true);
       doc.removeEventListener("keydown", onTab, true);
       restore();
@@ -90538,19 +90848,19 @@ function useAutoQuotas(routes, initialByRoute = {}) {
       if (!mounted2.current || !isVisiblePage()) return;
       void fetchRoutes(routesRef.current, { refresh: false });
     }, AUTO_REFRESH_MS) : null;
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (!mounted2.current || !isVisiblePage()) return;
       if (Date.now() - lastFetchedAt.current >= RETURN_REFETCH_MS) {
         void fetchRoutes(routesRef.current, { refresh: false });
       }
     };
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("visibilitychange", onVisibility2);
+      document.addEventListener("visibilitychange", onVisibility3);
     }
     return () => {
       if (timer3 !== null) clearInterval(timer3);
       if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-        document.removeEventListener("visibilitychange", onVisibility2);
+        document.removeEventListener("visibilitychange", onVisibility3);
       }
     };
   }, [routeKey, fetchRoutes]);
@@ -94533,7 +94843,7 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
-.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
+.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-conn-detail{display:flex;flex-direction:column;gap:16px}
 .bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
@@ -94744,7 +95054,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         "label",
         { className: "bt-field" },
         (0, import_react89.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
-        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
+        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
       ),
       (0, import_react89.createElement)(
         "div",
@@ -97916,10 +98226,10 @@ function LoginPanel({ account, replacing = false, onClose, onDone }) {
         if (mine === live2.current.attempt) live2.current.polling = false;
       });
     }, 2e3);
-    const tick = setInterval(() => setNow(Date.now()), 1e3);
+    const tick2 = setInterval(() => setNow(Date.now()), 1e3);
     return () => {
       clearInterval(poll);
-      clearInterval(tick);
+      clearInterval(tick2);
     };
   }, [waiting]);
   (0, import_react94.useEffect)(() => {
@@ -98742,7 +99052,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
   const copyTimer = (0, import_react96.useRef)(null);
   const probedOnce = (0, import_react96.useRef)(false);
   const prevState = (0, import_react96.useRef)({ on: phone.on, status: phone.status, error: phone.error });
-  const [, tick] = (0, import_react96.useState)(0);
+  const [, tick2] = (0, import_react96.useState)(0);
   (0, import_react96.useEffect)(() => {
     setServer(savedCustomServer);
   }, [savedCustomServer]);
@@ -98764,7 +99074,7 @@ function PhonePage({ roster, actions, Section: Section2, Row: Row4 }) {
     setCopiedKey(null);
     clearTimeout(copyTimer.current);
     if (!phone.pairing) return void 0;
-    const timer3 = setInterval(() => tick((count) => count + 1), 15e3);
+    const timer3 = setInterval(() => tick2((count) => count + 1), 15e3);
     return () => clearInterval(timer3);
   }, [phone.pairing]);
   const triggerProbe = () => {
@@ -99868,7 +100178,7 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react99.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
@@ -99928,12 +100238,22 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
       "div",
       { className: "bt-plg-stage-alert", role: "alert" },
       (0, import_react99.createElement)("span", { className: "bt-plg-stage-alert-text" }, slotError),
-      onRetry ? (0, import_react99.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled: retryDisabled,
-        onClick: onRetry
-      }, t("Try again")) : null
+      onUseBotBrowser || onRetry ? (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        onUseBotBrowser ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onUseBotBrowser
+        }, t("Use Bot Browser")) : null,
+        onRetry ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onRetry
+        }, t("Try again")) : null
+      ) : null
     ) : null
   );
 }
@@ -99946,15 +100266,15 @@ function RefreshGlyph({ spinning }) {
     (0, import_react99.createElement)("path", { d: "M16 3.5v4h-4" })
   );
 }
-function Subview3({ title, onBack, end = null, children }) {
+function Subview3({ title = null, backLabel = null, onBack, end = null, children }) {
   return (0, import_react99.createElement)(
     "div",
     { className: "bt-plg-subview" },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
-      (0, import_react99.createElement)("h3", null, title),
+      backLabel ? (0, import_react99.createElement)("button", { type: "button", className: "bt-plg-back", onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon), backLabel) : (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
+      title ? (0, import_react99.createElement)("h3", null, title) : null,
       end ? (0, import_react99.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),
     children
@@ -100044,7 +100364,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -100057,7 +100377,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge;
+  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge || hint || "";
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
   return (0, import_react99.createElement)(
@@ -100098,7 +100418,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
     (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
   );
 }
-function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react99.useState)(false);
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
@@ -100125,7 +100445,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   const detailErrText = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : "";
   return (0, import_react99.createElement)(
     Subview3,
-    { title: name, onBack },
+    { backLabel: t("Plugins"), onBack },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-set-card bt-plg-detail-hero" },
@@ -100141,7 +100461,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
         ),
         showConsentBanner ? null : (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
       ),
-      detailErrText && !showConsentBanner ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
+      detailErrText && !showConsentBanner && !suppressHeroError ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
     ),
     showConsentBanner ? (0, import_react99.createElement)(
       "div",
@@ -100742,8 +101062,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   );
   const singleBrowserMode = allVisibleBrowsers.length <= 1;
   const stagePlugin = activeBrowserPlugin && activeBrowserPlugin.id !== "builtin:readonly" ? activeBrowserPlugin : desiredBrowserPlugin && desiredBrowserPlugin.id !== "builtin:readonly" ? desiredBrowserPlugin : botBrowserPlugin ?? activeBrowserPlugin;
+  const stageIsFallbackForUnlistedDesired = Boolean(
+    !desiredBrowserPlugin && browserSlot?.desired && stagePlugin?.id === "builtin:bot-browser" && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
   const stageIsOff = Boolean(
-    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly")
+    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly" || stageIsFallbackForUnlistedDesired)
   );
   const stageSlotStatus = stageIsOff ? "ready" : browserSlot?.status;
   const installedAll = (0, import_react99.useMemo)(
@@ -100806,13 +101129,34 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => generalDiscover.filter((p) => !isRecommendedPlugin(p)),
     [generalDiscover]
   );
+  (0, import_react99.useEffect)(() => {
+    if (!view || loading || !subview?.plugin) return;
+    if (!plugins.some((p) => p.id === subview.plugin)) setSubview(null);
+  }, [view, loading, subview, plugins]);
+  const onlyPlugin = only !== null ? plugins.find((entry) => entry.id === only) ?? null : null;
   const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
+  const focusedPlugin = detailPlugin ?? onlyPlugin;
   const inMainView = only === null && !detailPlugin && subview !== "add" && subview !== "installed";
   const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
+  const canFallbackToBotBrowser = Boolean(
+    browserSlotError && botBrowserPlugin && botBrowserPlugin.available !== false && !botBrowserPlugin.killed && botBrowserPlugin.status !== "unverifiable" && browserSlot?.desired && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
+  const handleUseBotBrowser = canFallbackToBotBrowser ? () => handleActivateSlot("browser", "builtin:bot-browser") : null;
+  const focusedMatchesBrowserSlot = Boolean(
+    focusedPlugin?.slot === "browser" && (focusedPlugin.id === browserSlot?.desired || !desiredBrowserPlugin && focusedPlugin.id === stagePlugin?.id)
+  );
+  const showSlotErrorBanner = Boolean(
+    browserSlotError && !stageShownInMain && (focusedPlugin ? focusedMatchesBrowserSlot : only === null && subview !== "add" && (subview === "installed" || category === "all" || category === "browser"))
+  );
+  const showRestartBanner = Boolean(
+    only === null ? hasPendingRestart : focusedPlugin?.status === "restart-required" || focusedPlugin?.slot === "browser" && browserSlot?.status === "restart-required" && browserSlot?.desired === focusedPlugin.id
+  );
+  const showReadOnlyBanner = Boolean(readOnly && only === null);
+  const showCatalogErrorsBanner = Boolean(catalogErrors.length > 0 && only === null && !detailPlugin);
   const banners = [
-    readOnly ? (0, import_react99.createElement)(
+    showReadOnlyBanner ? (0, import_react99.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
       (0, import_react99.createElement)("span", null, hostText(roster.readOnly))
@@ -100834,18 +101178,23 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react99.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleApproveBuilds }, t("Approve & install"))
       )
     ) : null,
-    browserSlotError && !stageShownInMain ? (0, import_react99.createElement)(
+    showSlotErrorBanner ? (0, import_react99.createElement)(
       "div",
-      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error" },
+      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react99.createElement)("span", null, browserSlotError),
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        handleUseBotBrowser ? (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleUseBotBrowser }, t("Use Bot Browser")) : null,
+        (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      )
     ) : null,
-    hasPendingRestart ? (0, import_react99.createElement)(
+    showRestartBanner ? (0, import_react99.createElement)(
       "div",
       { key: "restart", className: "bt-plg-banner", "data-tone": "warn" },
-      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
+      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" && (only === null || focusedPlugin?.slot === "browser") ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
     ) : null,
-    catalogErrors.length > 0 ? (0, import_react99.createElement)(
+    showCatalogErrorsBanner ? (0, import_react99.createElement)(
       "div",
       { key: "cat-err", className: "bt-plg-banner", "data-tone": "warn" },
       (0, import_react99.createElement)("span", null, t("Catalog sync failed: {details}", { details: catalogErrors.map((e) => `${e.sourceId}: ${e.message}`).join("; ") }))
@@ -100861,6 +101210,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         plugin: detailPlugin,
         bots,
         singleBrowser: singleBrowserMode,
+        suppressHeroError: showSlotErrorBanner && focusedMatchesBrowserSlot,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -100964,19 +101314,25 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   }
   if (only !== null) {
     const plugin = plugins.find((entry) => entry.id === only);
-    return (0, import_react99.createElement)("div", { className: "bt-plugins-page" }, banners, plugin ? (0, import_react99.createElement)(PluginTile, {
-      plugin,
-      singleBrowser: singleBrowserMode,
-      managerAvailable: view?.managerAvailable === true,
-      busyId,
-      readOnly,
-      onOpen: (id) => setSubview({ plugin: id }),
-      onActivateSlot: handleActivateSlot,
-      onInstall: handleInstall,
-      onToggle: handleToggle,
-      onCopy: handleCopy,
-      onConsent: handleConsent
-    }) : null);
+    return (0, import_react99.createElement)(
+      "div",
+      { className: "bt-plugins-page" },
+      banners,
+      plugin ? (0, import_react99.createElement)("div", { className: "bt-plg-grid" }, (0, import_react99.createElement)(PluginTile, {
+        plugin,
+        singleBrowser: singleBrowserMode,
+        hint: plugin.slot === "browser" ? t("Browser plugin") : t("Plugin"),
+        managerAvailable: view?.managerAvailable === true,
+        busyId,
+        readOnly,
+        onOpen: (id) => setSubview({ plugin: id }),
+        onActivateSlot: handleActivateSlot,
+        onInstall: handleInstall,
+        onToggle: handleToggle,
+        onCopy: handleCopy,
+        onConsent: handleConsent
+      })) : null
+    );
   }
   const showCategories = availableCategories.length > 2 || category !== "all";
   const visibleCatalogCount = plugins.filter((p) => p.id !== "builtin:readonly").length;
@@ -101084,6 +101440,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
           toggleDisabled: readOnly || busyId !== null,
           onRetry: handleRetry,
+          onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
@@ -107031,7 +107388,7 @@ function useWeek(actions, wanted) {
     if (!wanted || typeof actions.usage !== "function") return void 0;
     let stopped = false;
     let timer3;
-    const load = () => Promise.resolve(actions.usage()).then((view) => {
+    const load = () => Promise.resolve(actions.usage({ sinceMs: Date.now() - 7 * DAY_MS })).then((view) => {
       if (stopped || !view?.rows) return;
       const range = RANGES.find((entry) => entry.id === "7d");
       const sum = summarize(view, range);
@@ -108939,7 +109296,7 @@ function SpanPicker({ span, today, oldest, active, near, onPick, onClose }) {
   );
 }
 var HEAT_LEVELS = [0.3, 0.52, 0.76, 1];
-var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
+var Heat = memo(function Heat2({ view, ownerAt, modelAt, focusId = null, paint, index }) {
   const [hover, setHover] = (0, import_react110.useState)(null);
   const activeCell = (0, import_react110.useRef)(null);
   const wrapRef = (0, import_react110.useRef)(null);
@@ -108949,10 +109306,17 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
     const first = mondayOf(day) - (HEAT_WEEKS - 1) * 7 * DAY_MS;
     const from = dayKey(first);
     const map = /* @__PURE__ */ new Map();
-    for (const row of view.rows) {
-      if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue;
-      const k = row[HOUR].slice(0, 10);
-      if (k >= from) map.set(k, (map.get(k) ?? 0) + tokensOf(row));
+    const useMetaDaily = view.dailyTotals && typeof view.dailyTotals === "object" && (view.metaFocus === void 0 || view.metaFocus === (focusId ?? null));
+    if (useMetaDaily) {
+      for (const [k, value] of Object.entries(view.dailyTotals)) {
+        if (k >= from && value > 0) map.set(k, value);
+      }
+    } else {
+      for (const row of view.rows) {
+        if (ownerAt >= 0 ? row[OWNER] !== ownerAt : modelAt >= 0 && row[MODEL] !== modelAt) continue;
+        const k = row[HOUR].slice(0, 10);
+        if (k >= from) map.set(k, (map.get(k) ?? 0) + tokensOf(row));
+      }
     }
     const peak = Math.max(0, ...map.values());
     const monthLabels = [];
@@ -108971,7 +109335,7 @@ var Heat = memo(function Heat2({ view, ownerAt, modelAt, paint, index }) {
     }
     const count = [...map.values()].filter((value) => value > 0).length;
     return { today: day, daily: map, months: monthLabels, gridData: items, active: count };
-  }, [view.now, view.rows, ownerAt, modelAt]);
+  }, [view.now, view.rows, view.dailyTotals, view.metaFocus, ownerAt, modelAt, focusId]);
   (0, import_react110.useEffect)(() => {
     if (activeCell.current) {
       activeCell.current.removeAttribute("data-on");
@@ -109055,9 +109419,34 @@ function Skeleton3() {
   );
 }
 var focusOf = (id) => typeof id !== "string" ? null : id.startsWith("model:") ? { kind: "model", key: id.slice("model:".length) } : id.startsWith("owner:") ? { kind: "owner", key: id.slice("owner:".length) } : null;
-function UsagePage({ roster, actions, focusId }) {
-  const [view, setView] = (0, import_react110.useState)(null);
-  const [error, setError] = (0, import_react110.useState)("");
+function usageQuery(rangeId, span, focusId) {
+  const query = { includeMeta: true };
+  if (typeof focusId === "string" && focusId !== "") query.focusKey = focusId;
+  if (rangeId === "custom" && span) {
+    const fromMs = hourMs(span.from);
+    const toMs = hourMs(span.to);
+    const [low, high] = fromMs <= toMs ? [fromMs, toMs] : [toMs, fromMs];
+    const days = Math.round((high - low) / DAY_MS) + 1;
+    query.sinceMs = low - days * DAY_MS;
+    query.untilMs = high + DAY_MS;
+    return query;
+  }
+  const nowMs = Date.now();
+  if (rangeId === "24h") query.sinceMs = nowMs - 48 * HOUR_MS;
+  else if (rangeId === "7d") query.sinceMs = nowMs - 14 * DAY_MS;
+  else if (rangeId === "30d") query.sinceMs = nowMs - 60 * DAY_MS;
+  else if (rangeId === "12w") query.sinceMs = nowMs - (24 * 7 + 7) * DAY_MS;
+  else if (rangeId === "12m") {
+    const d = new Date(nowMs);
+    query.sinceMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 24, 1);
+  }
+  return query;
+}
+function UsagePage({ roster, actions, focusId, active = true }) {
+  const [loaded, setLoaded] = (0, import_react110.useState)(null);
+  const view = loaded?.view ?? null;
+  const [failed, setFailed] = (0, import_react110.useState)({ key: "", message: "" });
+  const [loading, setLoading] = (0, import_react110.useState)(false);
   const [rangeId, setRangeId] = (0, import_react110.useState)("7d");
   const [span, setSpan] = (0, import_react110.useState)(null);
   const [picking, setPicking] = (0, import_react110.useState)(false);
@@ -109072,7 +109461,13 @@ function UsagePage({ roster, actions, focusId }) {
   const actionsRef = (0, import_react110.useRef)(actions);
   actionsRef.current = actions;
   const tabs = (0, import_react110.useRef)(null);
-  const focus = focusOf(focusId);
+  const normalizedFocusId = typeof focusId === "string" && focusId !== "" ? focusId : null;
+  const queryKey = `${rangeId}
+${span?.from ?? ""}
+${span?.to ?? ""}
+${normalizedFocusId ?? ""}`;
+  const queryFailed = failed.key === queryKey && failed.message !== "";
+  const error = failed.key === null || failed.key === queryKey ? failed.message : "";
   const readOnly = Boolean(roster?.readOnly);
   const canEditColors = !readOnly && typeof actions?.setPrefs === "function";
   const showColorEditor = editingColors && canEditColors;
@@ -109108,7 +109503,7 @@ function UsagePage({ roster, actions, focusId }) {
       for (const [k, v] of job.patch) next.patch.set(k, v);
       colorConfirmed.current = next;
     }, (failure) => {
-      if (!unmounted.current) setError(failure?.message ?? String(failure));
+      if (!unmounted.current) setFailed({ key: null, message: failure?.message ?? String(failure) });
     }).finally(() => {
       colorInFlight.current = null;
       if (!unmounted.current) setColorRev((n) => n + 1);
@@ -109165,46 +109560,72 @@ function UsagePage({ roster, actions, focusId }) {
     flushModelColors();
   };
   (0, import_react110.useEffect)(() => {
+    if (!active) {
+      setLoading(false);
+      return void 0;
+    }
     let stopped = false;
     let timer3;
+    const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
     const schedule = (ms) => {
       clearTimeout(timer3);
-      if (stopped || typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (stopped || isHidden()) return;
       timer3 = setTimeout(load, ms);
     };
+    const queryRangeId = rangeId;
+    const querySpan = span ? { from: span.from, to: span.to } : null;
+    const queryFocusId = normalizedFocusId;
     const load = async () => {
+      setLoading(true);
       try {
-        const value = await actions.usage();
+        const value = await actionsRef.current.usage(usageQuery(queryRangeId, querySpan, queryFocusId));
         if (stopped) return;
-        (0, import_react110.startTransition)(() => setView(value));
-        setError("");
+        (0, import_react110.startTransition)(() => setLoaded({ view: value, rangeId: queryRangeId, span: querySpan, focusId: queryFocusId }));
+        setFailed({ key: "", message: "" });
+        setLoading(false);
         schedule(value.scanning ? 3e3 : 2e4);
       } catch (failure) {
         if (stopped) return;
-        setError(failure?.message ?? String(failure));
+        setFailed({ key: queryKey, message: failure?.message ?? String(failure) });
+        setLoading(false);
         schedule(1e4);
       }
     };
-    const onVisibility2 = () => {
-      if (document.visibilityState === "hidden") clearTimeout(timer3);
+    const onVisibility3 = () => {
+      if (isHidden()) clearTimeout(timer3);
       else if (!stopped) void load();
     };
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility2);
-    void load();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility3);
+    if (!isHidden()) void load();
     return () => {
       stopped = true;
       clearTimeout(timer3);
-      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility2);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility3);
     };
-  }, []);
+  }, [active, rangeId, span?.from, span?.to, normalizedFocusId]);
+  const loadedRangeId = loaded?.rangeId ?? rangeId;
+  const loadedSpan = loaded?.span ?? span;
+  const loadedFocusId = loaded ? loaded.focusId : normalizedFocusId;
+  const focus = focusOf(loadedFocusId);
+  const rangePending = loaded !== null && (loaded.rangeId !== rangeId || loaded.span?.from !== span?.from || loaded.span?.to !== span?.to || loaded.focusId !== normalizedFocusId);
   const today = view?.now.slice(0, 10);
-  const range = rangeId === "custom" && span ? { ...spanRange(span.from, span.to), ends: span.to >= today } : RANGES.find((item) => item.id === rangeId);
+  const range = loadedRangeId === "custom" && loadedSpan ? { ...spanRange(loadedSpan.from, loadedSpan.to), ends: loadedSpan.to >= today } : RANGES.find((item) => item.id === loadedRangeId);
   const shaped = (0, import_react110.useMemo)(() => {
     if (!view) return null;
     const faces2 = view.owners.map((owner) => ownerFace(owner, roster));
-    const lifetime = /* @__PURE__ */ new Map();
-    for (const row of view.rows) lifetime.set(row[MODEL], (lifetime.get(row[MODEL]) ?? 0) + tokensOf(row));
-    const autoInk = new Map([...lifetime].sort((a, b2) => b2[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]));
+    let autoInk;
+    if (view.modelTotals && typeof view.modelTotals === "object") {
+      const byKey = new Map(Object.entries(view.modelTotals).filter(([, total]) => total > 0).sort((a, b2) => b2[1] - a[1]).map(([key], rank) => [key, MODEL_INKS[rank % MODEL_INKS.length]]));
+      autoInk = /* @__PURE__ */ new Map();
+      view.models.forEach((model, at3) => {
+        const ink = byKey.get(model.key);
+        if (ink !== void 0) autoInk.set(at3, ink);
+      });
+    } else {
+      const lifetime = /* @__PURE__ */ new Map();
+      for (const row of view.rows) lifetime.set(row[MODEL], (lifetime.get(row[MODEL]) ?? 0) + tokensOf(row));
+      autoInk = new Map([...lifetime].sort((a, b2) => b2[1] - a[1]).map(([model], rank) => [model, MODEL_INKS[rank % MODEL_INKS.length]]));
+    }
     const models3 = view.models.map((model, at3) => {
       const name = model.name || model.model || t("Unknown model");
       const defaultInk = autoInk.get(at3) ?? MODEL_INKS[at3 % MODEL_INKS.length];
@@ -109228,11 +109649,19 @@ function UsagePage({ roster, actions, focusId }) {
     const keep = ownerAt2 >= 0 ? (row) => row[OWNER] === ownerAt2 : modelAt2 >= 0 ? (row) => row[MODEL] === modelAt2 : () => true;
     const face3 = ownerAt2 >= 0 ? faces2[ownerAt2] : modelAt2 >= 0 ? models3[modelAt2] : null;
     const part2 = face3 ? summarize(view, range, keep) : all2;
-    const activeDays2 = /* @__PURE__ */ new Set();
+    let activeDays2;
     let first = view.now;
-    for (const row of view.rows) {
-      if (row[HOUR] < first) first = row[HOUR];
-      if (keep(row) && tokensOf(row) > 0) activeDays2.add(row[HOUR].slice(0, 10));
+    const effectiveFocusId = face3 ? loadedFocusId : null;
+    if (Array.isArray(view.activeDays) && (view.metaFocus === void 0 || view.metaFocus === effectiveFocusId)) {
+      activeDays2 = new Set(view.activeDays);
+      if (typeof view.firstHour === "string" && view.firstHour < first) first = view.firstHour;
+    } else {
+      activeDays2 = /* @__PURE__ */ new Set();
+      for (const row of view.rows) {
+        if (row[HOUR] < first) first = row[HOUR];
+        if (keep(row) && tokensOf(row) > 0) activeDays2.add(row[HOUR].slice(0, 10));
+      }
+      if (typeof view.firstHour === "string" && view.firstHour < first) first = view.firstHour;
     }
     const oldest2 = Math.min(monthOf(hourMs(first)), addMonths(monthOf(hourMs(view.now)), -12));
     const ranked2 = (map) => [...map].filter(([, sum]) => sum.total > 0).sort((a, b2) => b2[1].total - a[1].total);
@@ -109266,7 +109695,7 @@ function UsagePage({ roster, actions, focusId }) {
       return { key: bucket.key, tick: tickOf(range, bucket), title: titleOf2(range, bucket), total: bucket.sum.total, parts, tip };
     });
     return { faces: faces2, models: models3, ownerAt: ownerAt2, modelAt: modelAt2, face: face3, keep, all: all2, part: part2, series: series2, tipSeries: tipSeries2, fillOf: fillOf2, columns: columns3, ranked: ranked2, isBot: isBot2, activeDays: activeDays2, oldest: oldest2 };
-  }, [view, rangeId, span, by, focusId, roster, modelColors]);
+  }, [view, loadedRangeId, loadedSpan, by, loadedFocusId, roster, modelColors]);
   const root = (0, import_react110.useRef)(null);
   (0, import_react110.useEffect)(() => {
     root.current?.closest(".bt-settings-scroll")?.scrollTo?.({ top: 0 });
@@ -109274,7 +109703,8 @@ function UsagePage({ roster, actions, focusId }) {
   if (!view) {
     return error ? (0, import_react110.createElement)("div", { className: "bt-error", role: "alert", style: { padding: 0 } }, error) : (0, import_react110.createElement)("div", { className: "bt-us", "aria-busy": true }, (0, import_react110.createElement)(Skeleton3));
   }
-  if (view.rows.length === 0) {
+  const hasUsage = view.firstHour !== void 0 ? view.firstHour !== null : view.rows.length > 0;
+  if (!hasUsage) {
     return (0, import_react110.createElement)(
       "div",
       { className: "bt-us", "data-tour": "usage-tabs" },
@@ -109375,7 +109805,7 @@ function UsagePage({ roster, actions, focusId }) {
             kinds.length > 0 ? kinds.map(([at3, sum], index) => (0, import_react110.createElement)(Row3, { key: at3, name: kindLabel(view.kinds[at3], ownerAt >= 0 && isBot(ownerAt)), sum, whole: whole2, index, fill: soften(face2.paint, 0.8) })) : nothing
           )
         ),
-        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt, modelAt, paint: face2.paint, index: 4 })
+        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt, modelAt, focusId: loadedFocusId, paint: face2.paint, index: 4 })
       )
     ];
   } else {
@@ -109402,14 +109832,14 @@ function UsagePage({ roster, actions, focusId }) {
           ),
           (0, import_react110.createElement)(ListCard, { title: t("Models"), count: usedModels.length, aside: modelCardAside(usedModels.length), index: 3 }, usedModels.length > 0 ? usedModels.map(modelRow) : nothing)
         ),
-        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt: -1, modelAt: -1, paint: "var(--bt-accent)", index: 4 }),
+        (0, import_react110.createElement)(Heat, { key: "heat", view, ownerAt: -1, modelAt: -1, focusId: null, paint: "var(--bt-accent)", index: 4 }),
         (0, import_react110.createElement)(UsageQuotasCard, { key: "quotas" })
       )
     ];
   }
   return (0, import_react110.createElement)(
     "div",
-    { ref: root, className: "bt-us", key: focusId ?? "all" },
+    { ref: root, className: "bt-us", key: loadedFocusId ?? "all", "aria-busy": active && rangePending && (loading || !queryFailed) || void 0 },
     (0, import_react110.createElement)(
       "div",
       { className: "bt-us-top", "data-tour": "usage-tabs" },
@@ -110973,7 +111403,7 @@ function LiveSettings({ hits, env }) {
   const alone = !live2.moved && found !== "";
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live", "data-live": scope, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
+    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
     alone ? (0, import_react113.createElement)("style", null, aloneStyle(scope, found)) : null,
     (0, import_react113.createElement)(Trail, { live: live2, title: first.title }),
     live2.error,
@@ -110986,7 +111416,7 @@ function LiveThing({ hit, env }) {
   const live2 = useLive2({ env, start });
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live" },
+    { className: "bt-live", "data-moved": live2.moved ? "" : void 0 },
     (0, import_react113.createElement)(Trail, { live: live2, title: hit.title }),
     live2.error,
     (0, import_react113.createElement)("div", { className: "bt-live-page" }, (0, import_react113.createElement)(PageBoundary, null, (0, import_react113.createElement)(LivePage, { live: live2, only: hit.only })))
@@ -111030,15 +111460,21 @@ var SETTINGS_LIVE_CSS = `
 .bt-live-page{display:flex;flex-direction:column;gap:24px;min-width:0;container-type:inline-size}
 .bt-live>.bt-live-page{padding:4px 16px}
 .bt-live>.bt-live-page:has(h3){padding-block:12px 4px}
+.bt-live[data-moved]>.bt-live-page{padding:6px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))>.bt-live-page{padding:10px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back,.bt-live-body:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back{display:none}
 .bt-live-page :is(.bt-app-grid,.bt-plg-grid):has(>:only-child){grid-template-columns:minmax(0,1fr)}
 .bt-live[data-wait]>.bt-live-page{position:absolute;visibility:hidden;pointer-events:none}
 .bt-live-wait{padding:14px 16px;font-size:13px;line-height:18px}
-.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:6px 0 6px 8px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer}
+.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:10px 0 2px 6px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-live-body>.bt-live-back{margin:0 0 8px -10px}
 .bt-live-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-live-back>svg{width:14px;height:14px}
 .bt-live-body{padding:8px 16px 20px;animation:bt-veil-in .2s ease-out}
 .bt-live .bt-error{margin:8px 16px}
 .bt-live-body .bt-error{margin:0 0 12px}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub)){margin-block:6px 10px;border-radius:12px;border-top:0;background:color-mix(in srgb,var(--bt-card) 72%,var(--bt-main));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))+.bt-intent-item{border-top:0}
 `;
 
 // src/client/settings.js
@@ -111909,7 +112345,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
         "div",
         { key: "usage", className: "bt-settings-scroll bt-settings-usage", "data-off": shown === "usage" ? void 0 : "", "aria-hidden": shown === "usage" ? void 0 : true, inert: shown !== "usage" },
         shown === "usage" ? errorLine : null,
-        (0, import_react114.createElement)(PageBoundary, { reset: shown }, (0, import_react114.createElement)(UsagePage, { roster, actions, focusId: usageFocus }))
+        (0, import_react114.createElement)(PageBoundary, { reset: shown }, (0, import_react114.createElement)(UsagePage, { roster, actions, focusId: usageFocus, active: shown === "usage" }))
       ) : null
     ),
     searchSpot && !tour && !leaving ? (0, import_react114.createElement)("div", {
@@ -112596,8 +113032,8 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent ${CARD}>*+*,.bt-intent .bt-dsh-item>.bt-set-row+*,.bt-intent-item+.bt-intent-item{border-image:${LINE}}
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
-.bt-intent ${GROUP}{margin:0;padding:0;font-size:12.5px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent ${GROUP}{margin:0;padding:0;font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask,.bt-plg-sec-head){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
 .bt-intent .bt-set-part{gap:24px}
@@ -112615,12 +113051,16 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
 /* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
 .bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
 .bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+.bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
+.bt-intent .bt-plg-detail-hero>*+*{border-top:0}
+.bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
 .bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
 .bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
@@ -119791,13 +120231,13 @@ function createCascadeLiveSession({
   };
   const startLevelMeter = () => {
     let smooth = 0;
-    const tick = () => {
+    const tick2 = () => {
       if (!active || !capture) return;
       smooth = smooth * 0.78 + capture.level() * 0.22;
       onLevel?.(Math.round(smooth * 100) / 100);
-      frame3 = requestAnimationFrame(tick);
+      frame3 = requestAnimationFrame(tick2);
     };
-    frame3 = requestAnimationFrame(tick);
+    frame3 = requestAnimationFrame(tick2);
   };
   const bindStream = () => {
     streamOff?.();
@@ -120258,13 +120698,13 @@ function createRealtimeLiveSession({
   };
   const startLevelMeter = () => {
     let smooth = 0;
-    const tick = () => {
+    const tick2 = () => {
       if (!active || !capture) return;
       smooth = smooth * 0.78 + capture.level() * 0.22;
       onLevel?.(Math.round(smooth * 100) / 100);
-      levelFrame = requestAnimationFrame(tick);
+      levelFrame = requestAnimationFrame(tick2);
     };
-    levelFrame = requestAnimationFrame(tick);
+    levelFrame = requestAnimationFrame(tick2);
   };
   const startOpenAiWebRtc = async (ownStart) => {
     const opened = await openLiveAudioCapture({ preRollMs: 0 });
@@ -120905,7 +121345,7 @@ function LiveVoicePod({
     if (!speech) return void 0;
     let stopped = false;
     let timer3;
-    const tick = async () => {
+    const tick2 = async () => {
       try {
         const { catalog: next } = await speechCatalog(speech, { allowDeepseekAsr });
         if (stopped) return;
@@ -120930,9 +121370,9 @@ function LiveVoicePod({
           return;
         }
       }
-      timer3 = setTimeout(tick, 1500);
+      timer3 = setTimeout(tick2, 1500);
     };
-    timer3 = setTimeout(tick, 800);
+    timer3 = setTimeout(tick2, 800);
     return () => {
       stopped = true;
       clearTimeout(timer3);
@@ -122323,7 +122763,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
   const [shown, leaving] = useLinger(open, 120);
   const button = (0, import_react130.useRef)(null);
   const menu = (0, import_react130.useRef)(null);
-  const tick = useViewport(Boolean(shown));
+  const tick2 = useViewport(Boolean(shown));
   const inputNow = (0, import_react130.useRef)(void 0);
   const ready = useInput?.((state) => {
     inputNow.current = state;
@@ -122393,7 +122833,7 @@ function ComposerPlus({ sessionId, inputActions, useInput, useSession, useRoster
     const rect = button.current.getBoundingClientRect();
     const cardTop = button.current.closest?.("[data-bt-composer]")?.getBoundingClientRect?.().top ?? rect.top;
     setPlace({ left: rect.left, bottom: viewBottom() - Math.min(rect.top, cardTop) + 8 });
-  }, [shown, open, tick]);
+  }, [shown, open, tick2]);
   if (sessionId === void 0 || target === void 0) return null;
   const fileInput = () => button.current?.closest("[data-bt-composer]")?.querySelector("input[type=file]");
   const toggle = () => {
@@ -122538,7 +122978,7 @@ function DraftKeeper({
   }, [current2, frozen, key, lastUserSeq, pendingSubmissions, queue2, nextStep]);
   (0, import_react130.useEffect)(() => {
     const flush = () => flushDrafts();
-    const onVisibility2 = () => {
+    const onVisibility3 = () => {
       if (document.hidden === true) flush();
     };
     const hasWin = typeof window !== "undefined" && typeof window.addEventListener === "function";
@@ -122547,13 +122987,13 @@ function DraftKeeper({
       window.addEventListener("pagehide", flush);
       window.addEventListener("beforeunload", flush);
     }
-    if (hasDoc) document.addEventListener("visibilitychange", onVisibility2);
+    if (hasDoc) document.addEventListener("visibilitychange", onVisibility3);
     return () => {
       if (hasWin) {
         window.removeEventListener("pagehide", flush);
         window.removeEventListener("beforeunload", flush);
       }
-      if (hasDoc) document.removeEventListener("visibilitychange", onVisibility2);
+      if (hasDoc) document.removeEventListener("visibilitychange", onVisibility3);
       flush();
     };
   }, [chatId, sessionId]);
@@ -123242,7 +123682,7 @@ var SIDE_APP_CSS = `
 .bt-sapp-outline-item[data-depth="2"]{padding-left:28px}
 .bt-sapp-outline-item[aria-current]{color:var(--bt-accent);font-weight:500}
 .bt-sapp-scroll{flex:1;min-width:0;overflow:auto;padding:20px 22px 48px;outline:none}
-.bt-sapp-article{max-width:680px;margin:0 auto;font-size:14.5px;line-height:1.7;color:var(--bt-ink);overflow-wrap:anywhere}
+.bt-sapp-article{max-width:680px;margin:0 auto;font-size:15px;line-height:1.7;color:var(--bt-ink);overflow-wrap:anywhere}
 .bt-sapp-article :is(h1,h2,h3,h4){line-height:1.35;margin:1.5em 0 .5em}
 .bt-sapp-article :is(p,ul,ol,blockquote,pre,table){margin:0 0 1em}
 .bt-sapp-article img{max-width:100%;height:auto;display:block;margin:0 auto;border-radius:6px}
@@ -123969,11 +124409,11 @@ var SESSION_RECOVERY_CSS = `
 .bt-sr-toggle svg{width:14px;height:14px;flex:none;opacity:.75}
 .bt-sr-drawer{display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--bt-q-rule,var(--bt-line))}
 .bt-sr-card .dsb-tool-sec{margin:0}
-.bt-sr-note{margin:0;font-size:12.5px;line-height:1.45;color:var(--bt-ink-2)}
+.bt-sr-note{margin:0;font-size:12px;line-height:1.45;color:var(--bt-ink-2)}
 .bt-sr-meta{margin:0;font-size:12px;line-height:1.4;color:var(--bt-ink-3);word-break:break-word}
 .bt-sr-path{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.4;color:var(--bt-ink-2)}
 .bt-sr-path-label{flex:none;font-weight:500;color:var(--bt-ink-3)}
-.bt-sr-path-val{flex:1;min-width:0;font-family:var(--bt-mono);font-size:11.5px;word-break:break-all;user-select:all;color:var(--bt-ink)}
+.bt-sr-path-val{flex:1;min-width:0;font-family:var(--bt-mono);font-size:12px;word-break:break-all;user-select:all;color:var(--bt-ink)}
 .bt-sr-drawer-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:2px}
 .bt-sr-drawer-btns{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
 .bt-sr-btn{height:28px;padding:0 11px;font-size:12px}
@@ -124788,7 +125228,7 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
         const entry = outline2[index2];
         if (hidden.includes(entry.turn)) continue;
         for (const role of ["response", "prompt"]) {
-          const text = stripHeader(entry[role] ?? "").replace(/\s+/g, " ").trim();
+          const text = stripHeader(role === "prompt" ? promptOf(entry) : entry.response ?? "").replace(/\s+/g, " ").trim();
           const at3 = text.toLowerCase().indexOf(wanted);
           if (at3 < 0) continue;
           const from = Math.max(0, at3 - 24);
@@ -126958,7 +127398,7 @@ function newSectionAction(entryId, actions) {
     if (sec?.id) actions.beginSectionRename(sec.id);
   };
 }
-function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick }) {
+function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick: tick2 }) {
   const [open, setOpen] = (0, import_react143.useState)(false);
   const [place, setPlace] = (0, import_react143.useState)(null);
   const triggerRef = (0, import_react143.useRef)(null);
@@ -127054,7 +127494,7 @@ function useSectionSubmenu({ menu, menuRef, enabled, leaving, tick }) {
     if (!mainEl?.addEventListener) return void 0;
     mainEl.addEventListener("scroll", position, { passive: true });
     return () => mainEl.removeEventListener("scroll", position);
-  }, [enabled, open, menuKey, tick]);
+  }, [enabled, open, menuKey, tick2]);
   const hasPlace = place !== null;
   (0, import_react143.useLayoutEffect)(() => {
     if (!enabled || !open || !hasPlace || !focusOnOpenRef.current) return;
@@ -127168,9 +127608,9 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
   const trigger = (0, import_react143.useRef)(typeof document === "undefined" ? null : document.activeElement);
   const [armedDelete, setArmedDelete] = (0, import_react143.useState)(false);
   const [place, setPlace] = (0, import_react143.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
+  const tick2 = useViewport();
   const isSpecial = menu.kind === "agent" || menu.kind === "agent-session" || menu.kind === "section" || menu.kind === "section-add";
-  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick });
+  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: !isSpecial, leaving, tick: tick2 });
   (0, import_react143.useEffect)(() => {
     const onDown = (event) => {
       if (!(event.target instanceof Element) || !event.target.closest(".bt-menu")) actions.closeMenu();
@@ -127192,7 +127632,7 @@ function ContextMenu({ menu, roster, actions, useWork, useSessions, leaving = fa
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  }, [menu.x, menu.y, tick2]);
   const bot = isSpecial ? void 0 : roster.byId[menu.id];
   const room2 = isSpecial ? void 0 : roster.roomsById[menu.id];
   const useReadWork = useWork ?? useNullWork;
@@ -127304,12 +127744,12 @@ function SectionMenu({ menu, roster, actions, leaving }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
   const [place, setPlace] = (0, import_react143.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
+  const tick2 = useViewport();
   (0, import_react143.useLayoutEffect)(() => {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  }, [menu.x, menu.y, tick2]);
   const sections = roster.sections ?? [];
   const index = sections.findIndex((sec2) => sec2.id === menu.id);
   const sec = sections[index];
@@ -127451,8 +127891,8 @@ function AgentMenu({ menu, roster, actions, leaving }) {
   const ref = (0, import_react143.useRef)(null);
   const trigger = (0, import_react143.useRef)(typeof document === "undefined" ? null : document.activeElement);
   const [place, setPlace] = (0, import_react143.useState)({ left: menu.x, top: menu.y });
-  const tick = useViewport();
-  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === "agent", leaving, tick });
+  const tick2 = useViewport();
+  const sub2 = useSectionSubmenu({ menu, menuRef: ref, enabled: menu.kind === "agent", leaving, tick: tick2 });
   (0, import_react143.useEffect)(() => {
     const onKey = (event) => {
       if (sub2.handleKey(event)) return;
@@ -127467,7 +127907,7 @@ function AgentMenu({ menu, roster, actions, leaving }) {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     setPlace({ left: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)), top: Math.max(8, Math.min(menu.y, viewBottom() - box.height - 8)) });
-  }, [menu.x, menu.y, tick]);
+  }, [menu.x, menu.y, tick2]);
   const agent = roster.agentsById[menu.kind === "agent" ? menu.id : menu.agentId];
   if (agent === void 0) return null;
   const moveEntry = menu.kind === "agent" ? sectionMoveEntry(agent, roster, actions) : null;
@@ -127639,6 +128079,55 @@ function createFlight(env) {
       return true;
     }
   };
+}
+
+// src/client/bot-figures.js
+init_i18n();
+var formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
+function usageOf(list, ids) {
+  let input = 0;
+  let cacheRead = 0;
+  let output = 0;
+  for (const id of ids) {
+    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
+    if (!usage) continue;
+    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+    cacheRead += usage.cacheReadTokens ?? 0;
+    output += usage.outputTokens ?? 0;
+  }
+  if (input + output === 0) return "";
+  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
+  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
+}
+function percentText(part, whole2) {
+  if (part >= whole2) return "100";
+  for (let places = 0; places < 3; places += 1) {
+    const text = (part / whole2 * 100).toFixed(places);
+    if (Number(text) < 100) return text;
+  }
+  return "99.99";
+}
+function runStatsOf(values) {
+  const stats = values?.sessionStats;
+  const usage = values?.tokenUsage;
+  const pressure = values?.contextPressure;
+  const shown = [];
+  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
+  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
+    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
+    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
+  }
+  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
+  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
+  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
+  if (Number.isFinite(used) && pressure.contextWindow > 0) {
+    shown.push({
+      key: "context",
+      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
+      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
+    });
+  }
+  return shown;
 }
 
 // src/client/browser-menu.js
@@ -127934,6 +128423,41 @@ function PermissionRow({ bot, roster, actions, run: run2 }) {
     (0, import_react146.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
   );
 }
+function DutyRow({ bot, roster, actions, run: run2 }) {
+  const { duty, nextLook: look, comeBack: back, ownToday: today } = bot;
+  const on2 = duty?.on === true;
+  const readOnly = roster.readOnly === true;
+  const save = (patch) => run2(actions.updateBot(bot.id, { duty: patch }));
+  const line = (Icon, text, side2, end) => (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own-line" },
+    (0, import_react146.createElement)(Icon),
+    (0, import_react146.createElement)("span", { className: "bt-task-line-title", title: text }, text),
+    side2 ? (0, import_react146.createElement)("span", { className: "bt-task-line-when" }, side2) : null,
+    end
+  );
+  return (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own" },
+    (0, import_react146.createElement)(
+      "div",
+      { className: "bt-own-head" },
+      (0, import_react146.createElement)("span", { className: "bt-section-title" }, t("Finds its own work")),
+      (0, import_react146.createElement)(Switch, { label: t("Finds its own work"), on: on2, disabled: readOnly, onChange: (next) => save({ on: next }) })
+    ),
+    on2 ? (0, import_react146.createElement)(About, {
+      title: null,
+      label: t("What it takes care of"),
+      text: duty.text,
+      placeholder: t("What should it take care of? Leave this empty and it asks you."),
+      onSave: readOnly ? void 0 : (text) => save({ text })
+    }) : null,
+    today ? line(CheckIcon, t("{count} done today", { count: today.done }), t("{tokens} tokens", { tokens: formatTokens(today.tokens) })) : null,
+    look?.at > Date.now() ? line(ClockIcon, look.for ?? t("Looks again"), messageClock(look.at)) : null,
+    look?.held ? line(ClockIcon, t("You stopped it"), null, readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => save({ on: true }) }, t("Continue"))) : null,
+    back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react146.createElement)(CloseIcon))) : null
+  );
+}
 function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ""}`;
   const [read, setRead] = (0, import_react146.useState)(null);
@@ -128060,7 +128584,7 @@ function About({ text, title = "About", label, placeholder, onSave }) {
   return (0, import_react146.createElement)(
     "div",
     null,
-    (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)),
+    title ? (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)) : null,
     field ? (0, import_react146.createElement)(InlineText, { label, value: shown, multiline: true, placeholder, autoFocus: editing, className: "bt-input bt-input-area", onSave: save, onDone: () => setEditing(false) }) : (0, import_react146.createElement)("div", {
       ref: body,
       className: "bt-about",
@@ -128364,6 +128888,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           modelOf(bot, roster) ? null : (0, import_react146.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react146.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),
+        (0, import_react146.createElement)(DutyRow, { key: "duty", bot, roster, actions, run: run2 }),
         (0, import_react146.createElement)(BotConnectors, { key: "connectors", bot, roster, actions, run: run2, disabled: Boolean(roster?.readOnly) }),
         (0, import_react146.createElement)(
           "div",
@@ -128385,7 +128910,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           key: `about:${bot.id}`,
           text: bot.instructions ?? "",
           label: t("Instructions"),
-          placeholder: t("What this Bot is responsible for…"),
+          placeholder: t("What this Bot is for…"),
           onSave: (instructions) => run2(actions.updateBot(bot.id, { instructions }))
         }),
         roster.memory === false ? null : (0, import_react146.createElement)(MemoryRow, { key: "memory", owner: { id: bot.id, name: bot.name }, actions }),
@@ -128500,7 +129025,7 @@ function sessionFor(tab, readFile2 = (file, subject, known) => call("side-app-re
   }
   return session;
 }
-function startPolling({ tick, delay, active, doc = typeof document === "undefined" ? void 0 : document, timers = { set: (fn2, ms) => setTimeout(fn2, ms), clear: (id) => clearTimeout(id) } }) {
+function startPolling({ tick: tick2, delay, active, doc = typeof document === "undefined" ? void 0 : document, timers = { set: (fn2, ms) => setTimeout(fn2, ms), clear: (id) => clearTimeout(id) } }) {
   let timer3 = null;
   let stopped = false;
   const schedule = () => {
@@ -128515,7 +129040,7 @@ function startPolling({ tick, delay, active, doc = typeof document === "undefine
       return;
     }
     try {
-      await tick();
+      await tick2();
     } catch {
     }
     schedule();
@@ -134431,7 +134956,7 @@ function TextSelectionAction({
 }
 var ANNOTATION_CSS = `
 .bt-selection-actions{display:inline-flex;align-items:stretch;overflow:hidden;border-radius:10px;background:var(--dsw-alias-button-floating-fill,var(--bt-card));border:.5px solid var(--bt-line-2);box-shadow:var(--dsw-elevation-panel,var(--bt-glass-shadow));animation:bt-annotation-in ${SPRING_TAP.duration}ms ${SPRING_TAP.easing},bt-annotation-veil .12s ease-out}
-.bt-selection-action{display:inline-flex;align-items:center;gap:5px;height:30px;border:0;border-radius:0;margin:0;padding:0 10px;background:transparent;color:var(--dsw-alias-label-primary,var(--bt-ink));font:500 12.5px/18px var(--bt-font);cursor:pointer;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
+.bt-selection-action{display:inline-flex;align-items:center;gap:5px;height:30px;border:0;border-radius:0;margin:0;padding:0 10px;background:transparent;color:var(--dsw-alias-label-primary,var(--bt-ink));font:500 12px/18px var(--bt-font);cursor:pointer;white-space:nowrap;touch-action:manipulation;transition:background-color .12s ease,color .12s ease}
 .bt-selection-action svg{width:13px;height:13px;flex:none;color:var(--bt-ink-2);transition:color .12s ease}
 .bt-selection-action:hover svg,.bt-selection-action:focus-visible svg{color:var(--bt-ink)}
 .bt-selection-action.bt-selection-quote svg{color:var(--bt-accent)}
@@ -134450,10 +134975,10 @@ body[data-ds-dark-theme] .bt-annotation-quote::before{background:color-mix(in sr
 .bt-annotation-quote-text{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .bt-annotation-field{box-sizing:border-box;resize:none;field-sizing:content;overflow-y:auto;overscroll-behavior:contain;color:var(--bt-ink)}
 .bt-annotation-field:focus{outline:none}
-.bt-annotation textarea{display:block;width:100%;min-height:54px;max-height:160px;padding:11px 14px 8px;border:0;border-radius:0;background:transparent;font:13.5px/20px var(--bt-font)}
+.bt-annotation textarea{display:block;width:100%;min-height:54px;max-height:160px;padding:11px 14px 8px;border:0;border-radius:0;background:transparent;font:14px/20px var(--bt-font)}
 .bt-annotation-field::placeholder{color:var(--bt-ink-3)}
 .bt-annotation-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding:4px 10px 10px 14px}
-.bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0 11px;background:transparent;color:var(--bt-ink-2);font:500 12.5px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,color .12s ease,border-color .12s ease,filter .12s ease,var(--bt-tap-scale-transition,scale .15s ease)}
+.bt-annotation-actions button{height:28px;border:.5px solid var(--bt-line-2);border-radius:8px;padding:0 11px;background:transparent;color:var(--bt-ink-2);font:500 12px/16px var(--bt-font);cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,color .12s ease,border-color .12s ease,filter .12s ease,var(--bt-tap-scale-transition,scale .15s ease)}
 .bt-annotation-actions button:hover:not(:disabled){background:var(--bt-hover);color:var(--bt-ink)}
 .bt-annotation-actions button:active:not(:disabled){scale:.96}
 .bt-annotation-actions button:focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}

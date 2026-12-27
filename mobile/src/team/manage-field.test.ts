@@ -259,7 +259,7 @@ test('untouched focus and blur on populated Bot and Group fields sends no write'
 
   findInputByPlaceholder(botTree, 'Bob').props.onBlur()
   findInputByPlaceholder(botTree, 'Research, admin…').props.onBlur()
-  findInputByPlaceholder(botTree, 'What this Bot is responsible for…').props.onBlur()
+  findInputByPlaceholder(botTree, 'What this Bot is for…').props.onBlur()
   await flushMicrotasks()
   assert.deepEqual(botWrites, [])
   botHarness.unmount()
@@ -296,8 +296,8 @@ test('explicit clearing saves empty strings for optional fields and reverts Bot 
   // Clearing Bot Label and Bot Instructions explicitly saves ''.
   findInputByPlaceholder(botTree, 'Research, admin…').props.onChangeText('')
   findInputByPlaceholder(botTree, 'Research, admin…').props.onBlur()
-  findInputByPlaceholder(botTree, 'What this Bot is responsible for…').props.onChangeText('   ')
-  findInputByPlaceholder(botTree, 'What this Bot is responsible for…').props.onBlur()
+  findInputByPlaceholder(botTree, 'What this Bot is for…').props.onChangeText('   ')
+  findInputByPlaceholder(botTree, 'What this Bot is for…').props.onBlur()
   await flushMicrotasks()
   assert.deepEqual(JSON.parse(JSON.stringify(botWrites)), [
     ['update-bot', { id: 'b1', role: '' }],
