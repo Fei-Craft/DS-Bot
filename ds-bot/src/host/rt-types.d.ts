@@ -54,6 +54,8 @@ export interface HostRuntime {
   adoptLiveWork: any
   /** @owner src/host/dsh-adapter.js */
   adoptQueuedDelivery: any
+  /** @owner src/host/groups.js */
+  advanceRoomCursor: any
   /** @owner src/host/agents.js */
   agentById: any
   /** @owner src/host/agents.js */
@@ -1688,6 +1690,8 @@ export interface HostRuntime {
   roomBatchPending: any
   /** @owner src/host/roster.js */
   roomBusy: any
+  /** @owner src/host/groups.js */
+  roomCursorSnapshot: any
   /** @owner src/host/groups.js */
   roomDelegationsView: any
   /** @owner src/host/secrets.js */
