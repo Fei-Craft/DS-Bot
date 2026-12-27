@@ -1937,8 +1937,11 @@ export function install(rt) {
     for (const secret of secrets.values()) {
       if (secret.kind !== 'external') continue
       if (typeof providerId === 'string' && providerId !== '' && secret.providerId !== providerId) continue
-      const hit = resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)
-      if (hit?.ok) {
+      // Issue #3759: only cached `{ ok: true }` values (or transient values / explicit unlock
+      // `forceNotify: true`) fire `rt.secretsChanged()`. Refreshing a cached `{ ok: false }`
+      // error back to `pending` must stay lazy (no eager CLI re-resolve); bumping
+      // `externalRefreshVersion` invalidates `externalSecretMetaDigest` for the next delivery.
+      if (resolver.getCached(secret.providerId, providerConfigOf(secret.providerId), secret.reference)?.ok === true) {
         hadCachedValues = true
         break
       }
