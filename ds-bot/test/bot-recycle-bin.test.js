@@ -3921,6 +3921,147 @@ test('restore toast copy explicitly mentions event watches across Undo and Setti
   assert.match(restoredToast, /re-enable/i, 'restore toast must advise re-enabling if needed')
 })
 
+test('restoreBot preserves shared avatarImageFile while referenced by another deletedBot or pendingPurge', async (t) => {
+  const sharedFile = '0123456789abcdef0123456789abcdef.txt'
+  const avatarDataUrl = `data:image/png;base64,${'A'.repeat(5000)}`
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['main'],
+    bots: {
+      main: { id: 'main', name: 'Main', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+    deletedBots: [
+      {
+        id: 'botA',
+        name: 'BotA',
+        role: '',
+        instructions: '',
+        avatar: { color: '#112233' },
+        avatarImageFile: sharedFile,
+        deletedAt: Date.now() - 2000,
+        sessionIds: ['botA'],
+      },
+      {
+        id: 'botB',
+        name: 'BotB',
+        role: '',
+        instructions: '',
+        avatar: { color: '#445566' },
+        avatarImageFile: sharedFile,
+        deletedAt: Date.now() - 1000,
+        sessionIds: ['botB'],
+      },
+    ],
+    pendingPurges: [
+      {
+        id: 'botC',
+        avatarImageFile: sharedFile,
+        deletedAt: Date.now() - 3000,
+      },
+    ],
+  })
+  t.after(() => host.stop())
+  const avatarsDir = join(host.home, 'deleted-avatars')
+  mkdirSync(avatarsDir, { recursive: true })
+  const sharedPath = join(avatarsDir, sharedFile)
+  writeFileSync(sharedPath, avatarDataUrl, 'utf8')
+
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  // Simulate an active Phase-1 pendingPurge record (e.g. an in-flight purge that could still roll back).
+  host.rt.state.pendingPurges = [{
+    id: 'botC',
+    avatarImageFile: sharedFile,
+    deletedAt: Date.now() - 3000,
+  }]
+
+  // Restore botA while botB (deletedBots) and botC (pendingPurges) still reference sharedFile.
+  const first = await host.rt.restoreBot('botA')
+  assert.equal(first.bot.avatar?.image, avatarDataUrl)
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(existsSync(sharedPath), true, 'shared avatar file must stay on disk while another deletedBot references it')
+
+  // Restore botB while botC (pendingPurges) still references sharedFile.
+  const second = await host.rt.restoreBot('botB')
+  assert.equal(second.bot.avatar?.image, avatarDataUrl, 'second Bot must still receive the shared avatar image')
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(existsSync(sharedPath), true, 'shared avatar file must stay on disk while a pendingPurge references it')
+
+  // Once the pendingPurge clears and no references remain, restoring/deleting cleans up the file.
+  delete host.rt.state.pendingPurges
+  await host.rt.save({ required: true })
+  await host.rt.deleteBot('botA')
+  const deletedA = host.rt.state.deletedBots.find(item => item.id === 'botA')
+  assert.ok(deletedA?.avatarImageFile)
+  const soloPath = join(avatarsDir, deletedA.avatarImageFile)
+  assert.equal(existsSync(soloPath), true)
+  const third = await host.rt.restoreBot('botA')
+  assert.equal(third.bot.avatar?.image, avatarDataUrl)
+  await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(existsSync(soloPath), false, 'unreferenced avatar file should be deleted after restore')
+})
+
+test('deleteBot isolates post-commit hook failures (including watches.json write errors) and rolls back in-memory watch mutations', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['main'],
+    bots: {
+      main: { id: 'main', name: 'Main', role: '', instructions: '', capabilities: [], packs: [] },
+      watched: { id: 'watched', name: 'Watched', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  // Create an enabled watch targeting `bot:watched`.
+  const saved = await host.call('events-watch-save', {
+    watch: {
+      name: 'Watch on Watched',
+      kind: 'session',
+      enabled: true,
+      target: { kind: 'bot', botId: 'watched' },
+      config: { botId: 'watched', condition: 'on_idle' },
+    },
+  })
+  assert.equal(saved.ok, true, `watch should be saved: ${JSON.stringify(saved)}`)
+  const watchId = saved.value?.watch?.id
+  assert.ok(watchId, 'watch id should be returned')
+  const watchesPath = join(host.home, 'events', 'watches.json')
+  assert.equal(existsSync(watchesPath), true, 'watches.json should exist on disk')
+
+  // Register a subsequent post-delete hook that must still run even when the events hook fails.
+  let laterHookRan = false
+  const offLater = host.rt.onBotDelete((id) => {
+    if (id === 'watched') laterHookRan = true
+  }, { after: true })
+  t.after(() => offLater())
+
+  // Make watches.json a directory so atomic renameSync(temp, watchesPath) fails reliably across platforms.
+  rmSync(watchesPath, { force: true })
+  mkdirSync(watchesPath, { recursive: true })
+  t.after(() => {
+    rmSync(watchesPath, { recursive: true, force: true })
+  })
+
+  // deleteBot must succeed (returning warnings) since state.json already committed the deletion.
+  const result = await host.rt.deleteBot('watched')
+  assert.equal(host.rt.state.bots.watched, undefined, 'Bot must remain deleted in state.bots')
+  assert.ok(host.rt.state.deletedBots.some(item => item.id === 'watched'), 'Bot must be in state.deletedBots')
+  assert.equal(laterHookRan, true, 'subsequent post-delete hooks must still execute after an earlier hook throws')
+  assert.ok(Array.isArray(result?.warnings) && result.warnings.length > 0, 'post-delete hook failure should be surfaced as a warning')
+
+  // Because watches.json failed to persist, in-memory watch state must not be silently mutated.
+  const listed = await host.call('events-watches-list', {})
+  assert.equal(listed.ok, true)
+  const watchAfter = listed.value?.watches?.find(item => item.id === watchId)
+  assert.ok(watchAfter, 'watch should still be present in memory')
+  assert.equal(watchAfter.enabled, true, 'watch.enabled must not be mutated when watches.json write fails')
+  assert.notEqual(watchAfter.pauseReason, 'bot_deleted', 'watch.pauseReason must not be mutated when watches.json write fails')
+})
+
+
 
 
 

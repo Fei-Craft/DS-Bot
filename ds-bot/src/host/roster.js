@@ -2514,16 +2514,35 @@ export function install(rt) {
             cleanupWarnings.push(error?.message ?? String(error))
           }
           if (isSameLease(deleteLease)) {
-            for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+            for (const room of touched) {
+              try {
+                await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
+              } catch (error) {
+                rt.warn('ds-bot: selecting room session after deleting %s failed: %s', bot.name, error)
+                cleanupWarnings.push(error?.message ?? String(error))
+              }
+            }
             // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
             // Past parts are archived too: a part move can leave tasks on the old Session,
             // which otherwise stays armed and invisible. Already-archived ids are a no-op.
             for (const part of parts) {
               await ctx.workspaceRegistry.archiveSession(part, { stopActivity: true })
                 .catch(error => rt.warn('ds-bot: Bot %s not archived: %s', bot.name, error))
-              rt.releaseSession?.(part, { reason: 'bot-deleted' })
+              try {
+                rt.releaseSession?.(part, { reason: 'bot-deleted' })
+              } catch (error) {
+                rt.warn('ds-bot: releasing session %s for deleted Bot %s failed: %s', part, bot.name, error)
+                cleanupWarnings.push(error?.message ?? String(error))
+              }
             }
-            for (const entry of [...botAfterDeleteHooks]) await entry.hook(id, bot)
+            for (const entry of [...botAfterDeleteHooks]) {
+              try {
+                await entry.hook(id, bot)
+              } catch (error) {
+                rt.warn('ds-bot: post-delete hook for %s failed: %s', bot.name, error)
+                cleanupWarnings.push(error?.message ?? String(error))
+              }
+            }
           }
         }
         if (failed !== undefined) throw failed
@@ -2533,8 +2552,8 @@ export function install(rt) {
       }
     } catch (error) {
       if (!committedToDeleted) {
-        if (offloadedAvatarFile !== undefined && !(state.deletedBots ?? []).some(item => item.avatarImageFile === offloadedAvatarFile)) {
-          await removeDeletedAvatarImage(offloadedAvatarFile)
+        if (offloadedAvatarFile !== undefined) {
+          await removeDeletedAvatarIfUnreferenced(offloadedAvatarFile)
         }
         if (archivePath !== undefined && typeof rt.rollbackBotMemoryArchive === 'function') {
           const rolledBack = await rt.rollbackBotMemoryArchive(id, archivePath)
@@ -2773,6 +2792,19 @@ export function install(rt) {
     const safe = basename(fileName)
     if (safe !== fileName || !DELETED_AVATAR_FILE_RE.test(safe)) return
     await rm(join(dir, safe), { force: true }).catch(() => {})
+  }
+
+  function isDeletedAvatarReferenced(fileName) {
+    if (typeof fileName !== 'string' || fileName === '') return false
+    if ((state.deletedBots ?? []).some(item => item?.avatarImageFile === fileName)) return true
+    if ((state.pendingPurges ?? []).some(item => item?.avatarImageFile === fileName)) return true
+    return false
+  }
+
+  async function removeDeletedAvatarIfUnreferenced(fileName) {
+    if (typeof fileName !== 'string' || fileName === '') return
+    if (isDeletedAvatarReferenced(fileName)) return
+    await removeDeletedAvatarImage(fileName)
   }
 
   const retentionDays = () => {
@@ -3090,7 +3122,7 @@ export function install(rt) {
           throw saveError
         }
         if (avatarImageFile !== undefined && restoredAvatarImage !== undefined) {
-          void removeDeletedAvatarImage(avatarImageFile)
+          void removeDeletedAvatarIfUnreferenced(avatarImageFile)
         }
         // Only unarchive the Bot's current chat session (when it does not conflict with
         // another live owner); earlier segments and retired task sessions stay archived.
@@ -3202,8 +3234,7 @@ export function install(rt) {
     await rt.save().catch(err => rt.warn('ds-bot: could not persist purge cleanup for %s: %s', record.name || record.id, err))
     if (!isSameLease(lease)) return
     if (record.avatarImageFile !== undefined) {
-      const avatarStillReferenced = (state.deletedBots ?? []).some(item => item?.avatarImageFile === record.avatarImageFile)
-      if (!avatarStillReferenced) await removeDeletedAvatarImage(record.avatarImageFile)
+      await removeDeletedAvatarIfUnreferenced(record.avatarImageFile)
     }
     if (!isSameLease(lease)) return
     if (Array.isArray(record.sessionIds) && record.sessionIds.length > 0) {

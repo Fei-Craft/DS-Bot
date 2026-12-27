@@ -1886,26 +1886,46 @@ export function createEventRouter(rt, eventLedger, {
     if (token === undefined || (leaseFence && !token)) return
     let changed = false
     const now = Date.now()
-    for (const w of watches) {
+    const affectedIds = []
+    const nextWatches = watches.map((w) => {
       const targetGone = (kind === 'bot' && w.target?.kind === 'bot' && w.target.botId === id)
         || (kind === 'room' && w.target?.kind === 'room' && w.target.roomId === id)
       const sourceGone = (kind === 'bot' && (w.kind === 'session' || w.kind === 'watchdog') && w.config?.botId === id)
         || (kind === 'room' && w.kind === 'room' && w.config?.roomId === id)
       if ((targetGone || sourceGone) && (w.enabled || w.status === 'claimed')) {
-        claimedOneShot.delete(w.id)
-        w.enabled = false
-        w.status = 'disabled'
-        delete w.claimedDeliveryKey
-        w.pauseReason = `${kind}_deleted`
-        w.version = (w.version ?? 1) + 1
-        w.updatedAt = now
-        clearPendingForWatch(w.id, { token })
         changed = true
+        affectedIds.push(w.id)
+        const updated = {
+          ...w,
+          enabled: false,
+          status: 'disabled',
+          pauseReason: `${kind}_deleted`,
+          version: (w.version ?? 1) + 1,
+          updatedAt: now,
+        }
+        delete updated.claimedDeliveryKey
+        return updated
       }
-    }
+      return w
+    })
+    let firstError
     if (changed) {
-      saveWatches(token)
-      onWatchChanged?.(null, 'pruned')
+      try {
+        if (writeFenced(watchesPath, nextWatches, token)) {
+          watches = nextWatches
+          for (const watchId of affectedIds) {
+            claimedOneShot.delete(watchId)
+            try {
+              clearPendingForWatch(watchId, { token })
+            } catch (pendingError) {
+              firstError ??= pendingError
+            }
+          }
+          onWatchChanged?.(null, 'pruned')
+        }
+      } catch (watchesError) {
+        firstError ??= watchesError
+      }
     }
     let alertsChanged = false
     const nextAlerts = notifyAlerts.filter((item) => {
@@ -1914,10 +1934,17 @@ export function createEventRouter(rt, eventLedger, {
       if (gone) alertsChanged = true
       return !gone
     })
-    if (alertsChanged && saveNotifyAlerts(token, { items: nextAlerts, receivedKeys: notifyReceivedKeys })) {
-      notifyAlerts = nextAlerts
-      rt.inboxChanged?.()
+    if (alertsChanged) {
+      try {
+        if (saveNotifyAlerts(token, { items: nextAlerts, receivedKeys: notifyReceivedKeys })) {
+          notifyAlerts = nextAlerts
+          rt.inboxChanged?.()
+        }
+      } catch (alertsError) {
+        firstError ??= alertsError
+      }
     }
+    if (firstError !== undefined) throw firstError
   }
 
   // Legacy subscription wrappers for full backward compatibility (e.g. external-api.test.js)

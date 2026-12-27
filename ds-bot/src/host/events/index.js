@@ -1042,8 +1042,14 @@ export function install(rt) {
   }
 
   rt.onBotDelete?.((id) => {
-    router.handleTargetRemoved('bot', id)
+    let error
+    try {
+      router.handleTargetRemoved('bot', id)
+    } catch (err) {
+      error = err
+    }
     clearPauseAlerts(a => (a.botId === id && a.roomId === undefined) || (a.ref && router.getWatch(a.ref)?.pauseReason === 'bot_deleted'))
+    if (error !== undefined) throw error
   }, { after: true })
   rt.onRoomDelete?.((id) => {
     router.handleTargetRemoved('room', id)
