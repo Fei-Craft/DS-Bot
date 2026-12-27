@@ -2093,6 +2093,29 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     [`Authorization: Bearer\n  ${sec}`, [sec], 'Authorization: Bearer [hidden]'],
     [`found \\" in header: Authorization: Digest username=\\"alice\\", response=\\"${sec}\\"`, ['alice', sec], 'found \\" in header: Authorization: Digest [hidden]'],
     [`msg='don't retry!' password: token='${sec}'`, [sec], "msg='don't retry!' password: [hidden]"],
+    ['{"error": "Authorization: Basic alice:mySecretBase64="}', ['alice', 'mySecretBase64='], '{"error": "Authorization: Basic [hidden]"}'],
+    ['{"error": "token=ghp_1234567890abcdef:mySecretTail="}', ['ghp_1234567890abcdef', 'mySecretTail='], '{"error": "token=[hidden]"}'],
+    [`{"error": "token: Bearer id=", "api_key": "${sec}"}`, [sec], '{"error": "token: Bearer [hidden]", "api_key": "[hidden]"}'],
+    [`{"url": "https://example.com/?token=Bearer+id=", "secret": "${sec}"}`, [sec], '{"url": "https://example.com/?token=[hidden]", "secret": "[hidden]"}'],
+    [`{"url": "https://example.com/?token=Bearer%20user%20=", "secret": "${sec}"}`, [sec], '{"url": "https://example.com/?token=[hidden]", "secret": "[hidden]"}'],
+    [`Request failed: "password: token=" ${sec} " (HTTP 401)"`, [sec], 'Request failed: "password: [hidden] (HTTP 401)"'],
+    ['Request failed: "password: token=" mysecret " (HTTP 401)"', ['mysecret'], 'Request failed: "password: [hidden] (HTTP 401)"'],
+    [`Request failed: "password: token=";${sec};" (HTTP 401)"`, [sec], 'Request failed: "password: [hidden] (HTTP 401)"'],
+    [`password: token=" ${sec} "/tail msg="err"`, [sec, 'tail'], 'password: [hidden] msg="err"'],
+    [`password: token="',${sec}"`, [sec], 'password: [hidden]'],
+    ['password: token=" mysecret "msg="hello"', ['mysecret'], 'password: [hidden]msg="hello"'],
+    [`Authorization: Bearer token=" ${sec} "msg="hello"`, [sec], 'Authorization: Bearer [hidden]msg="hello"'],
+    [`password: token=", ${sec} "status="500"`, [sec], 'password: [hidden]status="500"'],
+    [`password: env: "token": "${sec}"`, [sec], 'password: [hidden] "token": "[hidden]"'],
+    [`{"msg":"password: env: \\"token\\": \\"${sec}\\""}`, [sec], '{"msg":"password: [hidden] \\"token\\": \\"[hidden]\\""}'],
+    [`https://example.com/?x=Bearer%20mykey:%20%22${sec}%22&ok=1`, [sec], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    [`%3Ftoken%3DBearer%20foo%3A%20%22${sec}%22%26ok%3D1`, [sec], '%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['Bearer%20token%20:%20mySecret123', ['mySecret123'], 'Bearer%20[hidden]'],
+    ['https://example.com/?x=Bearer%20token:%22part1 SECRET2%22&ok=1', ['part1', 'SECRET2'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    ['https://example.com/?x=Bearer%20token:%20"part1 SECRET2"&ok=1', ['part1', 'SECRET2'], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+    ['Bearer foo=",123456"mySecretTail', ['123456', 'mySecretTail'], 'Bearer [hidden]'],
+    ['{"error": "password: token=\'part1\'base64tail="}', ['part1', 'base64tail='], '{"error": "password: [hidden]"}'],
+    ['{"error": "Authorization: Digest realm=\'x\', response=\'part1\'secretTail="}', ['part1', 'secretTail='], '{"error": "Authorization: Digest [hidden]"}'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2110,6 +2133,7 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   sanitizeSocketDiagnosticText(`${'x'.repeat(50_000)}${'Bearer abcd=1, b="Bearer xyzw=1, y=\\"2\\"", c="3" '.repeat(2_000)}`, 300_000)
   sanitizeSocketDiagnosticText(`${'x'.repeat(40_000)}${'Cookie: a="1"; b="2" '.repeat(2_000)}`, 300_000)
   sanitizeSocketDiagnosticText(`{"url":"https://x/?${"authorization=Bearer 'a&".repeat(4_000)}ok=1"}`, 300_000)
+  sanitizeSocketDiagnosticText(`password: a=",${' '.repeat(100_000)}x "`, 200_000)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 500, `nested-quote sanitizeSocketDiagnosticText stress suite must finish in linear time (<500ms), took ${elapsed.toFixed(1)}ms`)
 })
