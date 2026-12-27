@@ -712,6 +712,8 @@ export interface HostRuntime {
   forgetHeldSteps: any
   /** @owner src/host/local-agents/index.js */
   forgetLocalAgentSession: any
+  /** @owner src/host/permissions.js */
+  forgetRoomPermissions: any
   /** @owner src/host/room-reports.js */
   forgetRoomReports: any
   /** @owner src/host/changes.js */
