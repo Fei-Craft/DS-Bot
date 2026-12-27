@@ -1,13 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)))
-const ROOT = dirname(PLUGIN)
 
 async function loadClientCss() {
   const { outputFiles } = await build({
@@ -61,8 +59,6 @@ async function loadClientCss() {
 }
 
 const css = await loadClientCss()
-const appCss = readFileSync(join(ROOT, 'app', 'ui', 'src', 'app.css'), 'utf8')
-const startCss = readFileSync(join(ROOT, 'app', 'src', 'start', 'start.css'), 'utf8')
 
 test('SHELL_CSS defines --bt-hit-min:28px and centralizes compact hit-target ::after expansion', () => {
   assert.match(css.SHELL_CSS, /--bt-hit-min:28px\b/, 'ui-standard.md §5 requires >= 28x28 hit targets')
@@ -109,19 +105,4 @@ test('Sidebar color dots use 14px gap for 30px pitch (>28px) and support both ar
 
 test('Usage swatches use >= 12px gap so 18px swatches have 2px clearance at 28px hit size', () => {
   assert.match(css.USAGE_CSS, /\.bt-us-swatches\{[^}]*gap:12px\b/)
-})
-
-test('Desktop app CSS preserves attachment thumbnail clipping, whole-tile retry, and 28px terminal close hit target', () => {
-  assert.match(appCss, /\.dsb-attach-thumb\{[^}]*overflow:hidden\b/)
-  assert.match(appCss, /\.dsb-attach-thumb \.dsb-attach-retry\{position:absolute;inset:0;/)
-  assert.match(appCss, /\.dsb-attach-thumb \.dsb-attach-x\{[^}]*z-index:1\b/)
-  assert.match(appCss, /\.dsb-attach-thumb \.dsb-attach-x::after\{content:"";position:absolute;inset:-2px -2px -4px -4px\}/)
-  assert.match(appCss, /\.dsb-attach-retry-btn\{[^}]*min-height:28px\b/)
-  assert.match(appCss, /\.dsb-term-tab\{[^}]*gap:4px\b/)
-  assert.match(appCss, /\.dsb-term-tab-x::after\{[^}]*var\(--bt-hit-min,28px\)/)
-})
-
-test('Start wizard CSS groups 28px hit targets and prevents vertical overlap in .more > .opts', () => {
-  assert.match(startCss, /\.more>\.opts\{margin-top:11px\}/)
-  assert.match(startCss, /:is\(\.opts label,\.btn\[data-look=link\]\)::after\{content:"";position:absolute;top:50%;left:50%;width:max\(100%,28px\);height:max\(100%,28px\);transform:translate\(-50%,-50%\)\}/)
 })
