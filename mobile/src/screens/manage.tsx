@@ -26,6 +26,7 @@ import type { Bot, Room, TeamState } from '../connection.ts'
 import { capabilityStatusText } from '../team/capabilities.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { ModelMenu, ModelPicker } from './model-menu.tsx'
+import { formatComputerSubtitle } from './computer-channels-model.ts'
 import { startChainedPoll, type ChainedPoller } from './chat/polling.ts'
 import { useForegroundActive } from './use-foreground-active.ts'
 import { isLocalRoute } from '../team/model-picker.ts'
@@ -1279,15 +1280,20 @@ const fingerprint = async (key: string): Promise<string> => {
 
 export function Computers({ navigation }: any) {
   const { p } = useTheme()
-  const { online, computer } = useTeam()
+  const { online, computer, activeChannel } = useTeam()
   const [list, setList] = useState<StoredComputer[]>([])
   const [prints, setPrints] = useState<Record<string, string>>({})
-  useEffect(() => {
+  const load = useCallback(() => {
     void listComputers().then(({ computers }) => {
       setList(computers)
       computers.forEach(item => void fingerprint(item.hostKey).then(text => setPrints(prev => ({ ...prev, [item.hostDeviceId]: text }))).catch(() => {}))
     })
   }, [])
+  useEffect(() => {
+    load()
+    if (typeof navigation?.addListener !== 'function') return
+    return navigation.addListener('focus', load)
+  }, [navigation, load])
   const actions = useContext(ComputersCtx)
   const forget = (id: string, name: string) => confirmDanger(t('Forget {name}?', { name }), t('Forget'), () => { void removeComputer(id).then(next => { setList(next); if (computer?.hostDeviceId === id) actions.reload() }) })
   return (
@@ -1297,19 +1303,42 @@ export function Computers({ navigation }: any) {
         <Section label={t('Computers')}>
           {list.map(item => {
             const active = item.hostDeviceId === computer?.hostDeviceId
+            const displayName = item.name || item.server
+            const openChannels = () => navigation.navigate('ComputerChannels', { hostDeviceId: item.hostDeviceId })
             return (
               <View key={item.hostDeviceId} style={styles.row}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[typeScale.settingsRow, { color: p.ink }]}>{item.name || item.server}</Text>
-                  <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]}>{active ? (online ? t('Connected') : t('Connecting…')) : t('Not connected')} · {prints[item.hostDeviceId] ?? '…'}</Text>
-                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('Channels for {name}', { name: displayName })}
+                  onPress={openChannels}
+                  style={({ pressed }) => [{ flex: 1, minHeight: 44, justifyContent: 'center' }, pressed ? { opacity: 0.7 } : null]}
+                >
+                  <Text style={[typeScale.settingsRow, { color: p.ink }]} numberOfLines={1}>{displayName}</Text>
+                  <Text style={[typeScale.small, { color: p.ink3, marginTop: 2 }]} numberOfLines={2}>
+                    {formatComputerSubtitle({
+                      active,
+                      online,
+                      activeChannel,
+                      fingerprintText: prints[item.hostDeviceId] ?? '…',
+                    })}
+                  </Text>
+                </Pressable>
                 {active ? null : (
-                  <Pressable accessibilityRole="button" onPress={() => actions.switchTo(item.hostDeviceId)} hitSlop={8}>
+                  <Pressable accessibilityRole="button" onPress={() => actions.switchTo(item.hostDeviceId)} hitSlop={8} style={{ minHeight: 44, justifyContent: 'center' }}>
                     <Text style={[typeScale.settingsRow, { color: p.accent }]}>{t('Switch')}</Text>
                   </Pressable>
                 )}
-                <Pressable accessibilityRole="button" onPress={() => forget(item.hostDeviceId, item.name || item.server)} hitSlop={8} style={{ minWidth: 44, alignItems: 'flex-end' }}>
+                <Pressable accessibilityRole="button" onPress={() => forget(item.hostDeviceId, displayName)} hitSlop={8} style={{ minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'flex-end' }}>
                   <Text style={[typeScale.settingsRow, { color: p.ink3 }]}>{t('Forget')}</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('Channels')}
+                  onPress={openChannels}
+                  hitSlop={8}
+                  style={{ minWidth: 28, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <ChevronRightIcon size={16} color={p.ink3} />
                 </Pressable>
               </View>
             )
