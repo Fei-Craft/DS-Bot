@@ -1379,6 +1379,8 @@ export interface HostRuntime {
   /** @owner src/host/permissions.js */
   permissionCatalog: any
   /** @owner src/host/phone.js */
+  phoneChannels: any
+  /** @owner src/host/phone.js */
   phoneEndpoint: any
   /** @owner src/host/phone.js */
   phoneOnCloudAuthChanged: any

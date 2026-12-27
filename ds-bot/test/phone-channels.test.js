@@ -1,0 +1,1067 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import { apply } from '../index.js'
+import {
+  MAX_HOST_CHANNELS,
+  RelayTransport,
+  RpcClient,
+  SecureTransport,
+  deviceIdFor,
+  generateKeyPair,
+  parsePairingUri,
+  randomToken,
+} from '../link.js'
+import { startRelayServer } from '../../link/server/server.ts'
+import { fakeContext } from './fake-ctx.js'
+import { makeFakeTailscale } from './fake-tailscale.js'
+import { EventEmitter } from 'node:events'
+import {
+  BROWSER_ALLOWED,
+  DEFAULT_SERVER,
+  install as installPhone,
+  migratePhoneData,
+  remoteAccessError,
+  remoteState,
+} from '../src/host/phone.js'
+import { CAPABILITIES } from '../src/host/mobile.js'
+import { TEAM_ENDPOINTS, isComputerOnlyEndpoint } from '../src/shared/remote-endpoints.js'
+import {
+  isDirectLanBindIp,
+  listPrivateLanAddresses,
+  validateDirectLanBindIp,
+} from '../src/host/phone-transports.js'
+import {
+  HostChannelRegistry,
+  channelSecretKey,
+  declaredSecretFieldKeys,
+} from '../src/host/phone-channels/index.js'
+import { SECRET_NAME } from '../src/host/secrets.js'
+
+const TEAM = {
+  version: 1,
+  mainBotIds: ['m1'],
+  revision: 1,
+  bots: { m1: { id: 'm1', sessionId: 'm1', name: 'Chief', role: 'Chief of Staff', instructions: '', createdAt: 1 } },
+  rooms: {},
+  exchanges: [],
+  exchangeTurns: {},
+  questions: {},
+}
+
+const server = await startRelayServer({ maxNewDevicesPerHour: 1000 })
+after(() => server.close())
+
+async function until(read, check, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs
+  do {
+    const value = await read()
+    if (check(value)) return value
+    await new Promise(resolve => setTimeout(resolve, 25))
+  } while (Date.now() < deadline)
+  throw new Error('timed out waiting for condition')
+}
+
+function makeFakeChild() {
+  const child = new EventEmitter()
+  child.stderr = new EventEmitter()
+  child.exitCode = null
+  child.killed = false
+  child.kill = (sig) => {
+    child.killed = true
+    child.exitCode = 0
+    queueMicrotask(() => child.emit('exit', 0, sig ?? 'SIGTERM'))
+    return true
+  }
+  return child
+}
+
+function connectClient(url, hostDeviceId, hostKey, hello = {}, keys = generateKeyPair(), token = randomToken()) {
+  const self = { deviceId: deviceIdFor(keys.publicKey), ...keys }
+  const relay = new RelayTransport(url, {
+    deviceId: self.deviceId,
+    identityKey: self.publicKey,
+    accessToken: token,
+    targetDeviceId: hostDeviceId,
+  })
+  const secure = new SecureTransport(relay, self, { deviceId: hostDeviceId, identityKey: hostKey }, {
+    hello,
+    handshakeTimeoutMs: 3_000,
+  })
+  const client = new RpcClient(secure, 5_000)
+  return { client, keys, token, deviceId: self.deviceId }
+}
+
+function openFullHost(home) {
+  const ctx = fakeContext()
+  ctx.workspaceRegistry = { get: () => undefined, list: () => [] }
+  const register = ctx.connection.fetch.register
+  ctx.connection.fetch.register = (route) => { ctx.route = route; return register(route) }
+  const rt = apply(ctx, { home, github: false })
+  const call = async (endpoint, payload) => (
+    await (await ctx.route.fetch(new Request('http://localhost/api/bot', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint, payload }),
+    }))).json()
+  )
+  return { ctx, rt, call }
+}
+
+test('secret-keys encodes channel IDs losslessly without collisions and always satisfies SECRET_NAME', () => {
+  const pairs = [
+    ['a-b', 'token'],
+    ['a_b', 'token'],
+    ['a.b', 'token'],
+    ['a', 'b_c'],
+    ['a_b', 'c'],
+    ['plugin-cf-1', 'apiKey'],
+    ['plugin-cf-1', 'apikey'],
+    ['plugin-cf-1', 'api_key'],
+    ['plugin-cf-1', 'api-key'],
+    ['very-long-channel-identifier-0123456789-abcdefghijklmnopqrstuvwx', 'tunnel_secret_token'],
+    ['very-long-channel-identifier-0123456789-abcdefghijklmnopqrstuvwy', 'tunnel_secret_token'],
+  ]
+  const keys = pairs.map(([id, field]) => channelSecretKey(id, field))
+  assert.equal(new Set(keys).size, keys.length, 'every distinct (channelId, fieldKey) tuple must map to a unique Vault key')
+  for (const key of keys) {
+    assert.equal(SECRET_NAME.test(key), true, `Vault key "${key}" must satisfy SECRET_NAME (<= 64 chars)`)
+  }
+  // Overflow SHA-256 format uses distinct `__H_` tag that cannot collide with lossless format.
+  assert.ok(keys[9].startsWith('LINK_CHANNEL__H_'))
+  assert.equal(keys[9].length, 64)
+  assert.ok(keys[0].startsWith('LINK_CHANNEL_A_DB__TOKEN'))
+
+  const fields = declaredSecretFieldKeys({
+    fields: [
+      { key: 'hostname', type: 'text' },
+      { key: 'token', type: 'secret', secret: true },
+      { key: 'backupKey', type: 'text', secret: true },
+      { key: 'plain', type: 'text', secret: false },
+    ],
+  })
+  assert.deepEqual(fields, ['token', 'backupKey'])
+})
+
+test('direct-lan validator and NIC scanner accept only concrete private RFC1918/ULA IPs and reject 0.0.0.0, ::, loopback, link-local, and Tailscale', () => {
+  for (const good of ['192.168.1.42', '10.0.5.12', '172.16.0.9', '172.31.255.254', 'fd12:3456:789a::1', 'fc00::42']) {
+    assert.equal(isDirectLanBindIp(good), true, `expected ${good} to be valid private LAN IP`)
+    assert.equal(validateDirectLanBindIp(good), good)
+  }
+  for (const bad of [
+    '0.0.0.0',
+    '::',
+    '127.0.0.1',
+    '::1',
+    '169.254.10.20',
+    'fe80::1',
+    '100.64.0.5',
+    '100.127.255.254',
+    'fd7a:115c:a1e0::1',
+    '8.8.8.8',
+    '2001:db8::1',
+    'localhost',
+  ]) {
+    assert.equal(isDirectLanBindIp(bad), false, `expected ${bad} to be rejected`)
+    assert.throws(() => validateDirectLanBindIp(bad), /private RFC1918/i)
+  }
+
+  const list = listPrivateLanAddresses(() => ({
+    lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    tailscale0: [
+      { address: '100.88.1.2', family: 'IPv4', internal: false },
+      { address: 'fd7a:115c:a1e0::42', family: 'IPv6', internal: false },
+    ],
+    en1: [
+      { address: '169.254.12.34', family: 'IPv4', internal: false },
+      { address: 'fe80::1234', family: 'IPv6', internal: false },
+      { address: '203.0.113.5', family: 'IPv4', internal: false },
+    ],
+    docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
+    en0: [
+      { address: '192.168.1.42', family: 'IPv4', internal: false },
+      { address: 'fd12:3456:789a::5', family: 'IPv6', internal: false },
+    ],
+  }))
+  assert.deepEqual(list.map(e => e.address), ['192.168.1.42', 'fd12:3456:789a::5', '172.17.0.1'])
+})
+
+test('direct-lan binds concrete private IP (never 0.0.0.0), rebinds on DHCP IP change, and broadcasts link-channels to phones only', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-direct-lan-dhcp-'))
+  const ctx = fakeContext()
+  const listeners = []
+  let currentLanIp = '192.168.1.42'
+  let fakePort = 18789
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => {},
+  }
+  installPhone(rt, {
+    networkInterfacesFn: () => ({
+      en0: currentLanIp ? [{ address: currentLanIp, family: 'IPv4', internal: false }] : [],
+      tailscale0: [{ address: '100.77.8.9', family: 'IPv4', internal: false }],
+    }),
+    directLanRefreshMs: 60,
+    directListenerFactory: async ({ host, port, onStatus }) => {
+      assert.notEqual(host, '0.0.0.0', 'direct-lan must never bind 0.0.0.0')
+      assert.notEqual(host, '::', 'direct-lan must never bind ::')
+      const entry = {
+        host,
+        port: port === 0 ? ++fakePort : port,
+        stopped: false,
+        onStatus,
+        async stop() { entry.stopped = true },
+      }
+      listeners.push(entry)
+      return entry
+    },
+  })
+  rt.phoneServe(async (endpoint, payload) => {
+    if (endpoint === 'link-channels') return { ok: true, value: await rt.phoneEndpoint('link-channels', payload) }
+    return { ok: true, value: endpoint }
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  // Enable official/custom relay alongside direct-lan so a phone and browser can observe live link-channels broadcasts.
+  await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+  await rt.phoneEndpoint('phone-channel-add', {
+    id: 'direct-lan',
+    type: 'builtin:direct-lan',
+    enabled: true,
+    priority: 10,
+    config: { bindMode: 'auto', port: 8789 },
+  })
+  await until(async () => rt.phoneView(), v => v.channels.find(c => c.id === 'direct-lan')?.status === 'online'
+    && v.channels.find(c => c.id === 'custom-relay')?.status === 'online')
+  assert.equal(listeners[0].host, '192.168.1.42')
+  assert.equal(listeners[0].port, 8789)
+
+  // Pair a phone and a browser over the custom-relay channel.
+  const pair1 = await rt.phoneEndpoint('phone-pair', {})
+  const phoneOffer = parsePairingUri(pair1.pairing.uri)
+  const phoneConn = connectClient(server.url, phoneOffer.hostDeviceId, phoneOffer.hostKey, { pairingCode: phoneOffer.code, name: 'Pixel' })
+  t.after(() => phoneConn.client.close())
+  await phoneConn.client.connect()
+
+  const pair2 = await rt.phoneEndpoint('phone-pair', {})
+  const browserOffer = parsePairingUri(pair2.pairing.browserUri)
+  const browserConn = connectClient(server.url, browserOffer.hostDeviceId, browserOffer.hostKey, { pairingCode: browserOffer.code, name: 'Chrome' })
+  t.after(() => browserConn.client.close())
+  await browserConn.client.connect()
+
+  const phoneEvents = []
+  const browserEvents = []
+  phoneConn.client.onEvent(e => phoneEvents.push(e))
+  browserConn.client.onEvent(e => browserEvents.push(e))
+
+  // Simulate DHCP IP change: 192.168.1.42 -> 192.168.1.99.
+  currentLanIp = '192.168.1.99'
+  await until(() => listeners.length, n => n >= 2)
+  assert.equal(listeners[0].stopped, true, 'old direct-lan listener must be stopped cleanly on DHCP change')
+  assert.equal(listeners[1].host, '192.168.1.99')
+
+  const pushed = await until(
+    () => phoneEvents.find(e => e.event === 'link-channels'
+      && e.data?.channels?.some(ch => ch.id === 'direct-lan' && ch.dial?.url === 'ws://192.168.1.99:8789/v1/link')),
+    Boolean,
+  )
+  assert.ok(pushed.data.version > 0)
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(browserEvents.some(e => e.event === 'link-channels'), false, 'paired browser must never receive link-channels broadcast')
+
+  // Simulate listener error (`onStatus('offline')`) on same IP -> forces clean rebind.
+  listeners[1].onStatus?.('offline')
+  await until(() => listeners.length, n => n >= 3)
+  assert.equal(listeners[1].stopped, true, 'errored direct-lan listener must be stopped before rebinding')
+  assert.equal(listeners[2].host, '192.168.1.99')
+
+  // Rejects 0.0.0.0 and :: in createLocalDirectListener directly as defense-in-depth.
+  await assert.rejects(() => rt.phoneChannels.createLocalDirectListener({ host: '0.0.0.0', port: 0 }), /0\.0\.0\.0/)
+  await assert.rejects(() => rt.phoneChannels.createLocalDirectListener({ host: '::', port: 0 }), /::/)
+})
+
+test('concurrent multi-channel startup runs Tailscale Serve (localPort: 0), SSH managed (localPort: 0), and custom relay on one shared HostLinkHub with zero port 8789 collision', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-multi-concurrent-'))
+  const ctx = fakeContext()
+  const fakeTailscale = makeFakeTailscale()
+  const sshChildren = []
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => {},
+  }
+  installPhone(rt, {
+    probeTailscaleFn: async () => ({
+      installed: true,
+      cliPath: '/usr/local/bin/tailscale',
+      running: true,
+      backendState: 'Running',
+      ip: '100.77.8.9',
+      dnsName: 'desk.tail99.ts.net',
+      nodeName: 'desk',
+      httpsEnabled: true,
+    }),
+    probeSshFn: async () => ({ available: true, version: 'OpenSSH_9.9' }),
+    execFileFn: fakeTailscale.execFileFn,
+    spawnFn: () => {
+      const child = makeFakeChild()
+      sshChildren.push(child)
+      queueMicrotask(() => child.stderr.emit('data', 'debug1: remote forward success for: listen 127.0.0.1:8787\n'))
+      return child
+    },
+    sshReadyGraceMs: 50,
+  })
+  rt.phoneServe(async (endpoint, payload) => {
+    if (endpoint === 'link-channels') return { ok: true, value: await rt.phoneEndpoint('link-channels', payload) }
+    return { ok: true, value: { endpoint } }
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  // Enable 3 channels simultaneously without specifying localPort -> Tailscale Serve & SSH managed both default to 0.
+  await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+  await rt.phoneEndpoint('phone-channel-add', {
+    id: 'tailscale',
+    type: 'builtin:tailscale',
+    enabled: true,
+    priority: 20,
+    config: { useServe: true, servePort: 8443 },
+  })
+  await rt.phoneEndpoint('phone-channel-add', {
+    id: 'ssh',
+    type: 'builtin:ssh',
+    enabled: true,
+    priority: 30,
+    config: { managed: true, target: 'alice@vps.example', publicUrl: 'wss://ssh.example.com/v1/link' },
+  })
+
+  const view = await until(
+    async () => rt.phoneView(),
+    v => ['tailscale', 'ssh', 'custom-relay'].every(id => v.channels.find(c => c.id === id)?.status === 'online'),
+  )
+  const tsCh = view.channels.find(c => c.id === 'tailscale')
+  const sshCh = view.channels.find(c => c.id === 'ssh')
+  const relayCh = view.channels.find(c => c.id === 'custom-relay')
+  assert.equal(tsCh.config.localPort, 0, 'Tailscale Serve must default localPort to 0')
+  assert.equal(sshCh.config.localPort, 0, 'SSH managed tunnel must default localPort to 0')
+  assert.ok(tsCh.listening.port > 0 && sshCh.listening.port > 0)
+  assert.notEqual(tsCh.listening.port, sshCh.listening.port, 'concurrent loopback listeners must bind distinct ephemeral ports')
+  assert.equal(tsCh.listening.host, '127.0.0.1')
+  assert.equal(sshCh.listening.host, '127.0.0.1')
+  assert.equal(relayCh.status, 'online')
+
+  // Pair a phone over the custom-relay channel, then connect the SAME phone directly to the SSH local listener
+  // -> shared HostLinkHub accepts it without re-pairing and triggers cross-channel CONNECTION_REPLACED!
+  const paired = await rt.phoneEndpoint('phone-pair', {})
+  const offer = parsePairingUri(paired.pairing.uri)
+  assert.ok(paired.pairing.uri.length <= 420, `pairing URI must be <= 420 chars (got ${paired.pairing.uri.length})`)
+  assert.ok(Array.isArray(offer.alt) && offer.alt.length === 2, `expected 2 compact alt URLs, got ${JSON.stringify(offer.alt)}`)
+
+  // browserUri must have ZERO alt params and use the online webRemote-capable channel.
+  assert.ok(paired.pairing.browserUri)
+  const browserUrlObj = new URL(paired.pairing.browserUri)
+  assert.deepEqual(browserUrlObj.searchParams.getAll('alt'), [], 'browserUri must never include alt URLs')
+  const parsedBrowserOffer = parsePairingUri(paired.pairing.browserUri)
+  assert.equal(parsedBrowserOffer.server, server.url)
+
+  const connA = connectClient(server.url, offer.hostDeviceId, offer.hostKey, { pairingCode: offer.code, name: 'Pixel' })
+  t.after(() => connA.client.close())
+  await connA.client.connect()
+  const replaced = new Promise(resolve => connA.client.onClose(resolve))
+
+  const directUrl = `ws://127.0.0.1:${sshCh.listening.port}/v1/link`
+  const connB = connectClient(directUrl, offer.hostDeviceId, offer.hostKey, { name: 'Pixel' }, connA.keys, connA.token)
+  t.after(() => connB.client.close())
+  await connB.client.connect()
+  assert.equal((await connB.client.rpc('bot', { endpoint: 'hello', payload: {} })).ok, true)
+  await replaced
+
+  // Atomic phone-remove disconnects active device on the shared hub regardless of which channel it uses.
+  const removedClosed = new Promise(resolve => connB.client.onClose(resolve))
+  await rt.phoneEndpoint('phone-remove', { id: connA.deviceId })
+  await removedClosed
+})
+
+test('phone.json v1 -> v2 migration preserves legacy mode, server, tailscale, ssh, devices, and tailscaleServeOwned losslessly', () => {
+  const v1 = {
+    on: true,
+    mode: 'tailscale',
+    server: 'wss://saved-custom.example/v1/link',
+    tailscale: { useServe: true, servePort: 8443, localPort: 0, publicUrl: 'wss://ts.example/v1/link' },
+    ssh: { managed: true, target: 'alice@bastion', sshPort: 2222, identityFile: '~/.ssh/id', remoteBind: '0.0.0.0', remotePort: 9001, localPort: 8799, publicUrl: '' },
+    tailscaleServeOwned: { byPort: { '8443': ['http://127.0.0.1:41234'] } },
+    devices: [{ deviceId: 'd-1', identityKey: 'k-1', name: 'Phone', pairedAt: 100 }],
+  }
+  const migrated = migratePhoneData(structuredClone(v1))
+  assert.equal(migrated.version, 2)
+  assert.equal(migrated.on, true)
+  assert.equal(migrated.channelSyncVersion, 1)
+  assert.deepEqual(migrated.tailscaleServeOwned, v1.tailscaleServeOwned)
+  assert.deepEqual(migrated.devices, v1.devices)
+  assert.equal('mode' in migrated, false)
+  assert.equal('server' in migrated, false)
+
+  const byType = new Map(migrated.channels.map(c => [c.type, c]))
+  assert.equal(byType.get('builtin:tailscale').enabled, true)
+  assert.deepEqual(byType.get('builtin:tailscale').config, v1.tailscale)
+  assert.equal(byType.get('builtin:ssh').enabled, false)
+  assert.deepEqual(byType.get('builtin:ssh').config, v1.ssh)
+  assert.equal(byType.get('builtin:custom-relay').enabled, false)
+  assert.deepEqual(byType.get('builtin:custom-relay').config, { server: 'wss://saved-custom.example/v1/link' })
+  assert.equal(byType.get('builtin:official-relay').enabled, false)
+
+  // Legacy without `mode` and custom server migrates to enabled custom-relay.
+  const customOnly = migratePhoneData({ on: false, server: 'wss://legacy.example/v1/link' })
+  assert.equal(customOnly.version, 2)
+  assert.equal(customOnly.channels.find(c => c.type === 'builtin:custom-relay').enabled, true)
+  assert.equal(customOnly.channels.find(c => c.type === 'builtin:official-relay').enabled, false)
+
+  // Legacy with DEFAULT_SERVER migrates to enabled official-relay.
+  const officialOnly = migratePhoneData({ on: false, server: DEFAULT_SERVER })
+  assert.equal(officialOnly.version, 2)
+  assert.equal(officialOnly.channels.length, 1)
+  assert.equal(officialOnly.channels[0].type, 'builtin:official-relay')
+  assert.equal(officialOnly.channels[0].enabled, true)
+})
+
+test('link-channels is phone-allowed, browser-refused, stripped in browserFeedPayload, and phone-channel-* routes are computer-only', async (t) => {
+  assert.equal(CAPABILITIES.includes('link-channels'), true)
+  assert.equal(TEAM_ENDPOINTS.has('link-channels'), true)
+  assert.equal(BROWSER_ALLOWED.has('link-channels'), false)
+  for (const ep of ['phone-channel-add', 'phone-channel-update', 'phone-channel-remove', 'phone-channel-reorder', 'phone-channel-test']) {
+    assert.equal(isComputerOnlyEndpoint(ep), true, `${ep} must be computer-only`)
+    assert.equal(remoteAccessError({ deviceId: 'p1', kind: 'phone' }, ep)?.code, 'bot/refused')
+    assert.equal(remoteAccessError({ deviceId: 'b1', kind: 'browser' }, ep)?.code, 'bot/refused')
+  }
+  assert.equal(remoteAccessError({ deviceId: 'p1', kind: 'phone' }, 'link-channels'), undefined)
+  assert.equal(remoteAccessError({ deviceId: 'b1', kind: 'browser' }, 'link-channels')?.code, 'bot/refused')
+
+  const home = mkdtempSync(join(tmpdir(), 'dsb-link-channels-acl-'))
+  writeFileSync(join(home, 'state.json'), JSON.stringify(TEAM))
+  const desk = openFullHost(home)
+  t.after(async () => { await desk.ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  await desk.call('phone-set', { server: server.url, on: true })
+  await until(() => desk.call('state', {}), s => s.value.phone.status === 'online')
+
+  const pair1 = await desk.call('phone-pair', {})
+  const phoneOffer = parsePairingUri(pair1.value.pairing.uri)
+  const phoneConn = connectClient(server.url, phoneOffer.hostDeviceId, phoneOffer.hostKey, { pairingCode: phoneOffer.code, name: 'Phone' })
+  t.after(() => phoneConn.client.close())
+  await phoneConn.client.connect()
+
+  const pair2 = await desk.call('phone-pair', {})
+  const browserOffer = parsePairingUri(pair2.value.pairing.browserUri)
+  const browserConn = connectClient(server.url, browserOffer.hostDeviceId, browserOffer.hostKey, { pairingCode: browserOffer.code, name: 'Chrome' })
+  t.after(() => browserConn.client.close())
+  await browserConn.client.connect()
+
+  // Hello advertises `link-channels`.
+  const helloRes = await phoneConn.client.rpc('bot', { endpoint: 'hello', payload: {} })
+  assert.equal(helloRes.ok, true)
+  assert.equal(helloRes.value.capabilities.includes('link-channels'), true)
+
+  // Phone can call `link-channels`; browser is refused fail-closed.
+  const phoneSnap = await phoneConn.client.rpc('bot', { endpoint: 'link-channels', payload: {} })
+  assert.equal(phoneSnap.ok, true)
+  assert.equal(typeof phoneSnap.value.version, 'number')
+  assert.equal(phoneSnap.value.channels.length, 1)
+  assert.equal(phoneSnap.value.channels[0].id, 'custom-relay')
+  assert.equal(phoneSnap.value.channels[0].hostOnline, true)
+  assert.equal(phoneSnap.value.channels[0].capabilities.webRemote, true)
+
+  const browserSnap = await browserConn.client.rpc('bot', { endpoint: 'link-channels', payload: {} })
+  assert.equal(browserSnap.ok, false)
+  assert.equal(browserSnap.error.code, 'bot/refused')
+
+  // Even if published directly onto the host feed, browserFeedPayload strips `link-channels` for browsers.
+  const phoneEvents = []
+  const browserEvents = []
+  phoneConn.client.onEvent(e => phoneEvents.push(e))
+  browserConn.client.onEvent(e => browserEvents.push(e))
+  desk.rt.publishFeed('link-channels', { version: 99, channels: [] })
+  await until(() => phoneEvents, list => list.some(e => e.event === 'link-channels' && e.data?.version === 99))
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(browserEvents.some(e => e.event === 'link-channels'), false, 'browserFeedPayload must strip link-channels')
+
+  // remoteState() strips `channels` and `availableProviders` from state.phone.
+  const localPhone = (await desk.call('state', {})).value.phone
+  assert.ok(Array.isArray(localPhone.channels) && localPhone.channels.length >= 1)
+  assert.ok(Array.isArray(localPhone.availableProviders) && localPhone.availableProviders.length >= 5)
+
+  const phoneState = await phoneConn.client.rpc('bot', { endpoint: 'state', payload: {} })
+  assert.equal(Object.hasOwn(phoneState.value.phone, 'channels'), false)
+  assert.equal(Object.hasOwn(phoneState.value.phone, 'availableProviders'), false)
+  const sanitized = remoteState({ phone: localPhone })
+  assert.equal(Object.hasOwn(sanitized.phone, 'channels'), false)
+  assert.equal(Object.hasOwn(sanitized.phone, 'availableProviders'), false)
+})
+
+test('Secret Vault vault-locked status, onSecretsChanged auto-reconcile, diagnostic secret redaction, and exact Vault cleanup on phone-channel-remove', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-channel-vault-'))
+  const ctx = fakeContext()
+  let vaultLocked = true
+  const vault = new Map()
+  const secretListeners = new Set()
+  const deletedVaultKeys = []
+  const setVaultCalls = []
+
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => {},
+    loadSecrets: async () => {},
+    secretStoreStatus: () => ({ mode: 'encrypted', locked: vaultLocked, source: vaultLocked ? null : 'user' }),
+    secretValue: (name) => (vaultLocked ? undefined : vault.get(name)),
+    secretEndpoint: async (ep, body) => {
+      if (vaultLocked) throw new Error('The secrets store is locked.')
+      if (ep === 'secret-set') {
+        setVaultCalls.push({ name: body.name, scope: body.scope })
+        vault.set(body.name, body.value)
+        for (const fn of secretListeners) fn()
+        return { name: body.name }
+      }
+      if (ep === 'secret-delete') {
+        deletedVaultKeys.push(body.name)
+        if (!vault.has(body.name)) throw new Error('No such key')
+        vault.delete(body.name)
+        for (const fn of secretListeners) fn()
+        return true
+      }
+      return null
+    },
+    onSecretsChanged: (fn) => { secretListeners.add(fn); return () => secretListeners.delete(fn) },
+    redactSecrets: (text) => {
+      let out = text
+      for (const value of vault.values()) {
+        if (value) out = out.replaceAll(value, '[secret]')
+      }
+      return out
+    },
+  }
+  installPhone(rt)
+  rt.phoneServe(async () => ({ ok: true, value: {} }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  let startCalls = 0
+  let failOnceWithSecret = true
+  const secretProvider = {
+    type: 'plugin:vault-tunnel',
+    name: 'Vault Tunnel',
+    defaultScope: 'wan',
+    defaultPriority: 35,
+    supportsWebRemote: false,
+    usesCloudAuth: false,
+    multiInstance: true,
+    fields: [
+      { key: 'hostname', label: 'Host', type: 'text', required: true },
+      { key: 'token', label: 'Token', type: 'secret', secret: true, required: true },
+    ],
+    validateConfig: (raw) => ({ hostname: String(raw.hostname ?? '').trim() }),
+    create(chCtx, config) {
+      let state = 'off'
+      let error
+      const listeners = new Set()
+      const notify = () => listeners.forEach(fn => fn())
+      return {
+        async start() {
+          startCalls += 1
+          const res = await chCtx.getSecret('token')
+          if (res.status === 'vault-locked') { state = 'vault-locked'; error = 'Unlock Secrets vault'; notify(); return }
+          if (res.status !== 'ok') { state = 'offline'; error = 'Missing token'; notify(); return }
+          if (failOnceWithSecret) {
+            failOnceWithSecret = false
+            throw new Error(`tunnel auth failed with ${res.value}`)
+          }
+          state = 'online'
+          error = undefined
+          notify()
+        },
+        async stop() { state = 'off'; notify() },
+        status: () => ({ state, ...(error ? { error } : {}) }),
+        endpoints: () => (state === 'online'
+          ? [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: `wss://${config.hostname}/v1/link` } }]
+          : []),
+        onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      }
+    },
+  }
+  rt.phoneChannels.registerProvider(secretProvider)
+
+  // Unlock briefly to configure two sibling channels whose IDs share a prefix (`cf` and `cf-2`)
+  // plus an unrelated secret sharing prefix `LINK_CHANNEL_CF`.
+  const fixtureVal1 = ['fixture', 'channel', 'one'].join('-')
+  const fixtureVal1Updated = ['fixture', 'channel', 'one', 'next'].join('-')
+  const fixtureVal2 = ['fixture', 'channel', 'two'].join('-')
+  vaultLocked = false
+  vault.set('LINK_CHANNEL_CF_UNRELATED', 'keep-this-unrelated-secret')
+  await rt.phoneEndpoint('phone-channel-add', {
+    id: 'cf',
+    type: 'plugin:vault-tunnel',
+    enabled: true,
+    config: { hostname: 'a.example.com' },
+    secrets: { token: fixtureVal1 },
+  })
+  await rt.phoneEndpoint('phone-channel-add', {
+    id: 'cf-2',
+    type: 'plugin:vault-tunnel',
+    enabled: false,
+    config: { hostname: 'b.example.com' },
+    secrets: { token: fixtureVal2 },
+  })
+
+  // Secrets must NEVER be written to phone.json plaintext and must have scope: [].
+  const onDisk = readFileSync(join(home, 'phone.json'), 'utf8')
+  assert.equal(onDisk.includes(fixtureVal1), false)
+  assert.equal(onDisk.includes(fixtureVal2), false)
+  assert.equal(setVaultCalls.every(call => Array.isArray(call.scope) && call.scope.length === 0), true)
+
+  // Lock the vault before turning phone access on -> channel status must be `'vault-locked'` (NOT missing/error).
+  vaultLocked = true
+  await rt.phoneEndpoint('phone-set', { on: true })
+  const lockedView = await until(
+    async () => rt.phoneView(),
+    v => v.channels.find(c => c.id === 'cf')?.status === 'vault-locked',
+  )
+  assert.equal(lockedView.channels.find(c => c.id === 'cf').secretStatus.token, 'vault-locked')
+  assert.equal(startCalls, 0, 'vault-locked channel must not launch until unlocked')
+
+  // Unlock the vault and notify `onSecretsChanged` -> auto-reconciles!
+  // First start throws an error containing the secret value -> verify secret is redacted!
+  vaultLocked = false
+  for (const fn of secretListeners) fn()
+  const errView = await until(
+    async () => rt.phoneView(),
+    v => v.channels.find(c => c.id === 'cf')?.status === 'error',
+  )
+  assert.equal(errView.channels.find(c => c.id === 'cf').error.includes(fixtureVal1), false, 'channel error must redact secrets')
+  assert.ok(errView.channels.find(c => c.id === 'cf').error.includes('[secret]'))
+
+  // Trigger a secret update (simulating user fix / reconcile) -> channel starts cleanly and goes online.
+  await rt.phoneEndpoint('phone-channel-update', { id: 'cf', secrets: { token: fixtureVal1Updated } })
+  const onlineView = await until(
+    async () => rt.phoneView(),
+    v => v.channels.find(c => c.id === 'cf')?.status === 'online',
+  )
+  assert.equal(onlineView.channels.find(c => c.id === 'cf').endpoints[0].dial.url, 'wss://a.example.com/v1/link')
+
+  // Remove channel `cf`: MUST delete ONLY `cf`'s exact Vault key — leaving `cf-2` and `LINK_CHANNEL_CF_UNRELATED` intact!
+  deletedVaultKeys.length = 0
+  await rt.phoneEndpoint('phone-channel-remove', { id: 'cf' })
+  assert.deepEqual(deletedVaultKeys, [channelSecretKey('cf', 'token')])
+  assert.equal(vault.has(channelSecretKey('cf', 'token')), false)
+  assert.equal(vault.get(channelSecretKey('cf-2', 'token')), fixtureVal2)
+  assert.equal(vault.get('LINK_CHANNEL_CF_UNRELATED'), 'keep-this-unrelated-secret')
+
+  // Unregister provider -> `cf-2` stays preserved in phone.json as `'unavailable'`, and removing it STILL cleans its exact Vault key.
+  rt.phoneChannels.unregisterProvider('plugin:vault-tunnel')
+  await rt.phoneEndpoint('phone-channel-update', { id: 'cf-2', enabled: true })
+  const unavailView = rt.phoneView()
+  assert.equal(unavailView.channels.find(c => c.id === 'cf-2')?.status, 'unavailable')
+  deletedVaultKeys.length = 0
+  await rt.phoneEndpoint('phone-channel-remove', { id: 'cf-2' })
+  assert.deepEqual(deletedVaultKeys, [channelSecretKey('cf-2', 'token')])
+  assert.equal(vault.has(channelSecretKey('cf-2', 'token')), false)
+  assert.equal(vault.get('LINK_CHANNEL_CF_UNRELATED'), 'keep-this-unrelated-secret')
+})
+
+test('HostChannelRegistry blocks priority/webRemote/cloudAuth/id/loopback spoofing and rt.phoneChannels never exposes privateKey or DeviceRegistry', async (t) => {
+  const reg = new HostChannelRegistry()
+  reg.registerProvider({
+    type: 'plugin:untrusted',
+    name: 'Untrusted Tunnel',
+    defaultScope: 'wan',
+    supportsWebRemote: false,
+    usesCloudAuth: false,
+    fields: [],
+    validateConfig: c => c,
+    create: () => ({ start: async () => {}, stop: async () => {}, status: () => ({ state: 'online' }), endpoints: () => [], onChange: () => () => {} }),
+  })
+
+  const channelEntry = {
+    id: 'my-plugin',
+    type: 'plugin:untrusted',
+    label: 'My Plugin',
+    enabled: true,
+    priority: 42,
+  }
+  const spoofedTargets = [
+    // Attempt 1: Spoof id, priority, enabled, webRemote, cloudAuth, hostOnline on a valid WAN URL -> host stamps authoritative values!
+    {
+      id: 'direct-lan',
+      type: 'builtin:official-relay',
+      priority: -999,
+      enabled: false,
+      hostOnline: true,
+      driver: 'ws-link',
+      scope: 'wan',
+      dial: { driver: 'ws-link', url: 'wss://tunnel.example.com/v1/link' },
+      capabilities: { webRemote: true, cloudAuth: true, binary: true },
+    },
+    // Attempt 2-6: Loopback & unspecified URLs / scope from non-builtin plugin -> ALL dropped!
+    { suffix: 'lb1', driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' } },
+    { suffix: 'lb2', driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'ws://localhost:8789/v1/link' } },
+    { suffix: 'lb3', driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'ws://[::1]:8789/v1/link' } },
+    { suffix: 'lb4', driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'ws://0.0.0.0:8789/v1/link' } },
+    { suffix: 'lb5', driver: 'ws-link', scope: 'loopback', dial: { driver: 'ws-link', url: 'wss://ok.example.com/v1/link' } },
+    // Attempt 7: Embedded WS credentials -> dropped!
+    { suffix: 'cred', driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'wss://user:pass@tunnel.example.com/v1/link' } },
+    // Attempt 8: Invalid suffix -> dropped!
+    { suffix: '../escape', driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'wss://ok2.example.com/v1/link' } },
+    // Attempt 9: Oversized descriptor (> 2 KiB) -> dropped!
+    { suffix: 'huge', driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: `wss://ok3.example.com/${'a'.repeat(2100)}` } },
+  ]
+  const projected = reg.projectEndpoints(channelEntry, spoofedTargets, false)
+  assert.equal(projected.length, 1, `only the single valid non-loopback target should survive, got ${JSON.stringify(projected)}`)
+  assert.equal(projected[0].id, 'my-plugin.1')
+  assert.equal(projected[0].type, 'plugin:untrusted')
+  assert.equal(projected[0].priority, 42)
+  assert.equal(projected[0].enabled, true)
+  assert.equal(projected[0].hostOnline, false)
+  assert.equal(projected[0].capabilities.webRemote, false)
+  assert.equal(projected[0].capabilities.cloudAuth, undefined)
+
+  // Global cap at MAX_HOST_CHANNELS (12).
+  const manyTargets = Array.from({ length: 20 }, (_, i) => ({
+    suffix: `t${i}`,
+    driver: 'ws-link',
+    scope: 'wan',
+    dial: { driver: 'ws-link', url: `wss://t${i}.example.com/v1/link` },
+  }))
+  assert.equal(reg.projectEndpoints(channelEntry, manyTargets, true).length, MAX_HOST_CHANNELS)
+
+  // Verify `rt.phoneChannels` minimal surface never exposes privateKey or DeviceRegistry.
+  const home = mkdtempSync(join(tmpdir(), 'dsb-phone-surface-'))
+  const ctx = fakeContext()
+  const rt = { home, ctx, state: { revision: 1 }, load: async () => {}, readOnly: () => undefined, feedTap: () => () => {} }
+  installPhone(rt)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const surfaceKeys = Object.keys(rt.phoneChannels)
+  assert.equal(surfaceKeys.includes('identity'), false)
+  assert.equal(surfaceKeys.includes('privateKey'), false)
+  assert.equal(surfaceKeys.includes('registry'), false)
+  assert.equal(surfaceKeys.includes('DeviceRegistry'), false)
+  const acceptor = rt.phoneChannels.getHubAcceptor()
+  assert.equal(typeof acceptor.hostDeviceId, 'string')
+  assert.equal(typeof acceptor.hostPublicKey, 'string')
+  assert.equal(typeof acceptor.acceptCarrierSession, 'function')
+  assert.equal('privateKey' in acceptor, false)
+  assert.equal('disconnect' in acceptor, false)
+  assert.equal('stopAll' in acceptor, false)
+})
+
+test('phone-pair omits browserUri when only non-webRemote channels are online, and phoneOnCloudAuthChanged nudges only usesCloudAuth channels', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-pair-cloud-nudge-'))
+  const ctx = fakeContext()
+  const rt = { home, ctx, state: { revision: 1 }, load: async () => {}, readOnly: () => undefined, feedTap: () => () => {}, notifyLive: () => {} }
+  installPhone(rt, {
+    networkInterfacesFn: () => ({ en0: [{ address: '192.168.10.20', family: 'IPv4', internal: false }] }),
+    directLanRefreshMs: 60_000,
+    directListenerFactory: async ({ host, port }) => ({ host, port: port || 8789, stop: async () => {} }),
+  })
+  rt.phoneServe(async () => ({ ok: true, value: {} }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  let cloudNudges = 0
+  let nonCloudNudges = 0
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:cloud-test',
+    name: 'Cloud Test',
+    defaultScope: 'wan',
+    supportsWebRemote: false,
+    usesCloudAuth: true,
+    fields: [],
+    validateConfig: c => c,
+    create: () => {
+      let state = 'off'
+      const listeners = new Set()
+      return {
+        async start() { state = 'online'; listeners.forEach(fn => fn()) },
+        async stop() { state = 'off' },
+        status: () => ({ state }),
+        endpoints: () => (state === 'online' ? [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'wss://cloud-test.example/v1/link' } }] : []),
+        onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+        reconnectNow: () => { cloudNudges += 1 },
+      }
+    },
+  })
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:non-cloud-test',
+    name: 'Non-Cloud Test',
+    defaultScope: 'wan',
+    supportsWebRemote: false,
+    usesCloudAuth: false,
+    fields: [],
+    validateConfig: c => c,
+    create: () => {
+      let state = 'off'
+      const listeners = new Set()
+      return {
+        async start() { state = 'online'; listeners.forEach(fn => fn()) },
+        async stop() { state = 'off' },
+        status: () => ({ state }),
+        endpoints: () => (state === 'online' ? [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'wss://non-cloud.example/v1/link' } }] : []),
+        onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+        reconnectNow: () => { nonCloudNudges += 1 },
+      }
+    },
+  })
+
+  // Disable official relay; enable ONLY non-webRemote channels.
+  await rt.phoneEndpoint('phone-channel-update', { id: 'official-relay', enabled: false })
+  await rt.phoneEndpoint('phone-channel-add', { id: 'direct-lan', type: 'builtin:direct-lan', enabled: true, priority: 10 })
+  await rt.phoneEndpoint('phone-channel-add', { id: 'cloud-test', type: 'plugin:cloud-test', enabled: true, priority: 20 })
+  await rt.phoneEndpoint('phone-channel-add', { id: 'non-cloud-test', type: 'plugin:non-cloud-test', enabled: true, priority: 30 })
+  await rt.phoneEndpoint('phone-set', { on: true })
+
+  await until(
+    async () => rt.phoneView(),
+    v => ['direct-lan', 'cloud-test', 'non-cloud-test'].every(id => v.channels.find(c => c.id === id)?.status === 'online'),
+  )
+
+  // Pair: phone URI has server + 2 compact alt URLs (<= 420 chars); browserUri MUST be omitted!
+  const paired = await rt.phoneEndpoint('phone-pair', {})
+  assert.equal(paired.pairing.browserUri, undefined, 'browserUri must be omitted when no supportsWebRemote channel is online')
+  assert.ok(paired.pairing.uri.length <= 420)
+  const offer = parsePairingUri(paired.pairing.uri)
+  assert.equal(offer.alt.length, 2)
+
+  // Reorder channels and verify priority updates + link-channels order.
+  await rt.phoneEndpoint('phone-channel-reorder', { ids: ['non-cloud-test', 'direct-lan', 'cloud-test', 'official-relay'] })
+  const reorderedSnap = await rt.phoneEndpoint('link-channels', {})
+  assert.deepEqual(reorderedSnap.channels.map(c => c.id), ['non-cloud-test', 'direct-lan', 'cloud-test'])
+
+  // phoneOnCloudAuthChanged must nudge ONLY `usesCloudAuth: true` channel(s).
+  rt.phoneOnCloudAuthChanged()
+  assert.equal(cloudNudges, 1)
+  assert.equal(nonCloudNudges, 0)
+})
+
+test('hardening: blocks external builtin: spoofing and built-in unregistration on rt.phoneChannels', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-builtin-guard-'))
+  const ctx = fakeContext()
+  const rt = { home, ctx, state: { revision: 1 }, load: async () => {}, readOnly: () => undefined, feedTap: () => () => {} }
+  installPhone(rt)
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const spoofedProvider = {
+    type: 'builtin:spoof',
+    name: 'Spoofed Builtin',
+    defaultScope: 'wan',
+    fields: [],
+    validateConfig: c => c,
+    create: () => ({ start: async () => {}, stop: async () => {}, status: () => ({ state: 'online' }), endpoints: () => [], onChange: () => () => {} }),
+  }
+  assert.throws(() => rt.phoneChannels.registerProvider(spoofedProvider), /reserved "builtin:"/)
+  // Passing a spoofed second argument must also be ignored and rejected.
+  assert.throws(() => rt.phoneChannels.registerProvider(spoofedProvider, { builtin: true }), /reserved "builtin:"/)
+  // Built-in providers cannot be unregistered externally.
+  assert.throws(() => rt.phoneChannels.unregisterProvider('builtin:direct-lan'), /cannot be unregistered/)
+  assert.throws(() => rt.phoneChannels.unregisterProvider('builtin:official-relay', { allowBuiltin: true }), /cannot be unregistered/)
+  assert.ok(rt.phoneChannels.getProvider('builtin:direct-lan'))
+
+  // Direct HostChannelRegistry also enforces builtinTypes authoritatively.
+  const reg = new HostChannelRegistry()
+  assert.throws(() => reg.registerProvider(spoofedProvider), /reserved "builtin:"/)
+  reg.registerProvider(spoofedProvider, { builtin: true })
+  assert.equal(reg.isBuiltin('builtin:spoof'), true)
+  assert.throws(() => reg.unregisterProvider('builtin:spoof'), /cannot be unregistered/)
+})
+
+test('hardening: rapid on:false -> on:true toggle does not drop newly connected phones via stale stopAll()', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-stopall-race-'))
+  const ctx = fakeContext()
+  const rt = { home, ctx, state: { revision: 1 }, load: async () => {}, readOnly: () => undefined, feedTap: () => () => {}, notifyLive: () => {} }
+  installPhone(rt)
+  rt.phoneServe(async () => ({ ok: true, value: 'ok' }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  let releaseSlowStop
+  let slowStopCount = 0
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:slow-stop',
+    name: 'Slow Stop',
+    defaultScope: 'wan',
+    fields: [],
+    validateConfig: c => c,
+    create: () => {
+      let state = 'off'
+      const listeners = new Set()
+      return {
+        async start() { state = 'online'; listeners.forEach(fn => fn()) },
+        async stop() {
+          state = 'off'
+          slowStopCount += 1
+          if (slowStopCount === 1) {
+            await new Promise((resolve) => { releaseSlowStop = resolve })
+          }
+        },
+        status: () => ({ state }),
+        endpoints: () => (state === 'online' ? [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: 'wss://slow.example/v1/link' } }] : []),
+        onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      }
+    },
+  })
+
+  await rt.phoneEndpoint('phone-set', { server: server.url, on: true })
+  await rt.phoneEndpoint('phone-channel-add', { id: 'slow', type: 'plugin:slow-stop', enabled: true, priority: 20 })
+  await until(
+    async () => rt.phoneView(),
+    v => v.channels.find(c => c.id === 'custom-relay')?.status === 'online'
+      && v.channels.find(c => c.id === 'slow')?.status === 'online',
+  )
+
+  // Pair a phone so it can reconnect right after rapid toggle.
+  const paired = await rt.phoneEndpoint('phone-pair', {})
+  const offer = parsePairingUri(paired.pairing.uri)
+  const firstConn = connectClient(server.url, offer.hostDeviceId, offer.hostKey, { pairingCode: offer.code, name: 'Pixel' })
+  t.after(() => firstConn.client.close())
+  await firstConn.client.connect()
+  firstConn.client.close()
+
+  // Toggle off (triggers stopAll, blocked on slow channel's stop()), then immediately toggle back on!
+  await rt.phoneEndpoint('phone-set', { on: false })
+  await until(() => typeof releaseSlowStop === 'function', Boolean)
+  await rt.phoneEndpoint('phone-set', { on: true })
+  await until(async () => rt.phoneView(), v => v.channels.find(c => c.id === 'custom-relay')?.status === 'online')
+
+  // Connect the paired phone over custom-relay while the earlier stopAll() is STILL waiting on slow.stop().
+  const secondConn = connectClient(server.url, offer.hostDeviceId, offer.hostKey, { name: 'Pixel' }, firstConn.keys, firstConn.token)
+  t.after(() => secondConn.client.close())
+  await secondConn.client.connect()
+  let closed = false
+  secondConn.client.onClose(() => { closed = true })
+
+  // Now finish the earlier slow stopAll() — it MUST NOT sweep hub and disconnect secondConn!
+  releaseSlowStop()
+  await new Promise(resolve => setTimeout(resolve, 120))
+  assert.equal(closed, false, 'stale stopAll() completion must not drop freshly connected phones')
+  const ping = await secondConn.client.rpc('bot', { endpoint: 'hello', payload: {} })
+  assert.equal(ping.ok, true)
+})
+
+test('hardening: phone-channel-update reconciles once with both config+secret and phone-channel-remove never transiently restarts during secret cleanup', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-secret-update-remove-'))
+  const ctx = fakeContext()
+  let vaultLocked = false
+  const vault = new Map()
+  const secretListeners = new Set()
+
+  const rt = {
+    home,
+    ctx,
+    state: { revision: 1 },
+    load: async () => {},
+    readOnly: () => undefined,
+    feedTap: () => () => {},
+    notifyLive: () => {},
+    loadSecrets: async () => {},
+    secretStoreStatus: () => ({ mode: 'encrypted', locked: vaultLocked, source: vaultLocked ? null : 'user' }),
+    secretValue: (name) => (vaultLocked ? undefined : vault.get(name)),
+    secretEndpoint: async (ep, body) => {
+      if (vaultLocked) throw new Error('The secrets store is locked.')
+      if (ep === 'secret-set') {
+        vault.set(body.name, body.value)
+        for (const fn of secretListeners) fn()
+        return { name: body.name }
+      }
+      if (ep === 'secret-delete') {
+        if (!vault.has(body.name)) throw new Error('No such key')
+        vault.delete(body.name)
+        for (const fn of secretListeners) fn()
+        return true
+      }
+      return null
+    },
+    onSecretsChanged: (fn) => { secretListeners.add(fn); return () => secretListeners.delete(fn) },
+  }
+  installPhone(rt)
+  rt.phoneServe(async () => ({ ok: true, value: {} }))
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+
+  const startedSnapshots = []
+  let stopCount = 0
+  rt.phoneChannels.registerProvider({
+    type: 'plugin:atomic-secret',
+    name: 'Atomic Secret',
+    defaultScope: 'wan',
+    fields: [
+      { key: 'hostname', label: 'Host', type: 'text', required: true },
+      { key: 'token', label: 'Token', type: 'secret', secret: true, required: true },
+    ],
+    validateConfig: (raw) => ({ hostname: String(raw.hostname ?? '').trim() }),
+    create(chCtx, config) {
+      let state = 'off'
+      const listeners = new Set()
+      return {
+        async start() {
+          const sec = await chCtx.getSecret('token')
+          startedSnapshots.push({ hostname: config.hostname, token: sec.value })
+          state = 'online'
+          listeners.forEach(fn => fn())
+        },
+        async stop() { stopCount += 1; state = 'off' },
+        status: () => ({ state }),
+        endpoints: () => (state === 'online' ? [{ driver: 'ws-link', scope: 'wan', dial: { driver: 'ws-link', url: `wss://${config.hostname}/v1/link` } }] : []),
+        onChange: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+      }
+    },
+  })
+
+  await rt.phoneEndpoint('phone-channel-update', { id: 'official-relay', enabled: false })
+  await rt.phoneEndpoint('phone-set', { on: true })
+  await rt.phoneEndpoint('phone-channel-add', {
+    id: 'atomic',
+    type: 'plugin:atomic-secret',
+    enabled: true,
+    config: { hostname: 'v1.example.com' },
+    secrets: { token: 'tok-v1' },
+  })
+  await until(() => startedSnapshots.length, n => n === 1)
+  assert.deepEqual(startedSnapshots[0], { hostname: 'v1.example.com', token: 'tok-v1' })
+
+  // Update BOTH config and secrets in a single call -> must start ONCE with BOTH v2 values (never old config + new secret).
+  await rt.phoneEndpoint('phone-channel-update', {
+    id: 'atomic',
+    config: { hostname: 'v2.example.com' },
+    secrets: { token: 'tok-v2' },
+  })
+  await until(() => startedSnapshots.length, n => n === 2)
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(startedSnapshots.length, 2, 'must reconcile once, not double-restart mid-update')
+  assert.deepEqual(startedSnapshots[1], { hostname: 'v2.example.com', token: 'tok-v2' })
+  const stopsBeforeLockedRemove = stopCount
+
+  // Removing while Vault is locked fails fast without stopping the channel or mutating phone.json.
+  vaultLocked = true
+  await assert.rejects(() => rt.phoneEndpoint('phone-channel-remove', { id: 'atomic' }), /Unlock Secrets vault/)
+  assert.equal(stopCount, stopsBeforeLockedRemove, 'failed locked-vault remove must not stop the running channel')
+  assert.equal(
+    JSON.parse(readFileSync(join(home, 'phone.json'), 'utf8')).channels.some(c => c.id === 'atomic'),
+    true,
+    'failed locked-vault remove must leave phone.json intact',
+  )
+
+  // Unlock Vault and remove -> `secret-delete` firing `onSecretsChanged` must NEVER transiently restart `atomic`.
+  vaultLocked = false
+  await rt.phoneEndpoint('phone-channel-remove', { id: 'atomic' })
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(startedSnapshots.length, 2, 'removed channel must never transiently restart during secret cleanup')
+  assert.equal(stopCount, stopsBeforeLockedRemove + 1, 'channel must stop cleanly once on removal')
+  assert.equal(rt.phoneView().channels.find(c => c.id === 'atomic'), undefined)
+  assert.equal(vault.has(channelSecretKey('atomic', 'token')), false)
+})

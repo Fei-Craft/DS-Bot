@@ -12,10 +12,12 @@ import { request as httpsRequest } from 'node:https'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import {
+  CHANNEL_ID_RE,
   DeviceRegistry,
   DirectHostLink,
-  HostLink,
+  HostLinkHub,
   LINK_PATH,
+  MAX_HOST_CHANNELS,
   deviceIdFor,
   generateKeyPair,
   isPublicIpAddress,
@@ -31,19 +33,33 @@ import {
   DEFAULT_SSH_PORT,
   DEFAULT_SSH_REMOTE_PORT,
   DEFAULT_TAILSCALE_SERVE_PORT,
-  SshTunnelBridge,
-  TailscaleServeBridge,
   buildSshCommands,
   extractSshHostname,
   isOwnLoopbackTarget,
   normalizePort,
   normalizeWsServerUrl,
+  probeDirectLan,
   probeSsh,
   probeTailscale,
   testRelayServer,
   validateIdentityFile,
   validateSshTarget,
 } from './phone-transports.js'
+import {
+  HostChannelRegistry,
+  createCustomRelayProvider,
+  createDirectLanProvider,
+  createOfficialRelayProvider,
+  createSshProvider,
+  createTailscaleProvider,
+  declaredSecretFieldKeys,
+  deleteChannelSecrets,
+  describeProvider,
+  inspectChannelSecretsSync,
+  readChannelSecret,
+  writeChannelSecret,
+} from './phone-channels/index.js'
+import { sanitizePluginEnv } from './plugins/env.js'
 import { replaceFileSync, syncDirRequiredSync, syncDirSync, writeFileFlushedSync } from './files.js'
 import { BROWSER_AGENT_ENDPOINTS, BROWSER_ALLOWED } from '../shared/browser-endpoints.js'
 import {
@@ -272,7 +288,17 @@ const REMOTE_LOCAL_FIELDS = [
   'corruptSessions',
   'cloudAuth',
 ]
-const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening', 'diagnostic']
+const REMOTE_PHONE_LOCAL_FIELDS = [
+  'pairing',
+  'customServer',
+  'ssh',
+  'probe',
+  'tailscale',
+  'listening',
+  'diagnostic',
+  'channels',
+  'availableProviders',
+]
 const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs']
 export const STATE_VIEW_ENDPOINTS = new Set([
   'state',
@@ -637,8 +663,9 @@ function remoteFolders(value) {
 }
 
 export function phoneRoutes(rt) {
+  const readOnlySet = new Set(['phone-probe', 'phone-test', 'phone-channel-test', 'link-channels'])
   const forward = (endpoint) => ({
-    readOnly: endpoint === 'phone-probe' || endpoint === 'phone-test',
+    readOnly: readOnlySet.has(endpoint),
     handler: async ({ body }) => await rt.phoneEndpoint(endpoint, body),
   })
   return {
@@ -648,7 +675,160 @@ export function phoneRoutes(rt) {
     'phone-remove': forward('phone-remove'),
     'phone-probe': forward('phone-probe'),
     'phone-test': forward('phone-test'),
+    'phone-channel-add': forward('phone-channel-add'),
+    'phone-channel-update': forward('phone-channel-update'),
+    'phone-channel-remove': forward('phone-channel-remove'),
+    'phone-channel-reorder': forward('phone-channel-reorder'),
+    'phone-channel-test': forward('phone-channel-test'),
+    'link-channels': forward('link-channels'),
   }
+}
+
+const LEGACY_MODE_TO_TYPE = Object.freeze({
+  official: 'builtin:official-relay',
+  'custom-relay': 'builtin:custom-relay',
+  tailscale: 'builtin:tailscale',
+  ssh: 'builtin:ssh',
+})
+const TYPE_TO_LEGACY_MODE = Object.freeze({
+  'builtin:official-relay': 'official',
+  'builtin:custom-relay': 'custom-relay',
+  'builtin:tailscale': 'tailscale',
+  'builtin:ssh': 'ssh',
+})
+const LEGACY_MODE_TYPES = new Set(Object.values(LEGACY_MODE_TO_TYPE))
+const LEGACY_MODE_DEFAULTS = Object.freeze({
+  'builtin:direct-lan': { id: 'direct-lan', label: 'Local network (LAN)', priority: 10 },
+  'builtin:tailscale': { id: 'tailscale', label: 'Tailscale', priority: 20 },
+  'builtin:ssh': { id: 'ssh', label: 'SSH tunnel', priority: 30 },
+  'builtin:custom-relay': { id: 'custom-relay', label: 'Custom relay', priority: 40 },
+  'builtin:official-relay': { id: 'official-relay', label: 'Official relay', priority: 50 },
+})
+const STOP_ALL_TIMEOUT_MS = 5_000
+const CHANNEL_LABEL_MAX = 80
+function hasControlChar(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+function normalizeLegacyTailscaleConfig(raw) {
+  const ts = raw && typeof raw === 'object' ? raw : {}
+  const useServe = ts.useServe !== false
+  return {
+    useServe,
+    servePort: Number.isInteger(ts.servePort) ? ts.servePort : DEFAULT_TAILSCALE_SERVE_PORT,
+    localPort: Number.isInteger(ts.localPort) ? ts.localPort : (useServe ? 0 : DEFAULT_DIRECT_PORT),
+    publicUrl: typeof ts.publicUrl === 'string' ? ts.publicUrl : '',
+  }
+}
+
+function normalizeLegacySshConfig(raw) {
+  const cfg = raw && typeof raw === 'object' ? raw : {}
+  const managed = cfg.managed === true
+  return {
+    managed,
+    target: typeof cfg.target === 'string' ? cfg.target : '',
+    sshPort: Number.isInteger(cfg.sshPort) ? cfg.sshPort : DEFAULT_SSH_PORT,
+    identityFile: typeof cfg.identityFile === 'string' ? cfg.identityFile : '',
+    remoteBind: cfg.remoteBind === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1',
+    remotePort: Number.isInteger(cfg.remotePort) ? cfg.remotePort : DEFAULT_SSH_REMOTE_PORT,
+    localPort: Number.isInteger(cfg.localPort) ? cfg.localPort : (managed ? 0 : DEFAULT_DIRECT_PORT),
+    publicUrl: typeof cfg.publicUrl === 'string' ? cfg.publicUrl : '',
+  }
+}
+
+/**
+ * Lossless in-memory migration of `phone.json` v1 -> v2.
+ * Preserves legacy `mode`, `server`, `tailscale`, `ssh`, `identity`, `accessToken`,
+ * `devices`, and `tailscaleServeOwned` without losing any inactive configuration.
+ */
+export function migratePhoneData(rawInput) {
+  const raw = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput) ? rawInput : {}
+  if (!Array.isArray(raw.devices)) raw.devices = []
+  if (raw.version === 2 && Array.isArray(raw.channels)) {
+    const clean = []
+    const seenIds = new Set()
+    for (let i = 0; i < raw.channels.length; i += 1) {
+      const entry = raw.channels[i]
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+      if (typeof entry.id !== 'string' || !CHANNEL_ID_RE.test(entry.id) || seenIds.has(entry.id)) continue
+      if (typeof entry.type !== 'string' || entry.type.trim() === '') continue
+      seenIds.add(entry.id)
+      clean.push({
+        id: entry.id,
+        type: entry.type,
+        ...(typeof entry.pluginId === 'string' && entry.pluginId.trim() !== '' ? { pluginId: entry.pluginId.trim() } : {}),
+        label: typeof entry.label === 'string' && entry.label.trim() !== '' ? entry.label.trim().slice(0, CHANNEL_LABEL_MAX) : entry.id,
+        enabled: entry.enabled === true,
+        priority: Number.isFinite(entry.priority) ? Math.trunc(entry.priority) : (i + 1) * 10,
+        config: isPlainObject(entry.config) ? { ...entry.config } : {},
+        ...(Array.isArray(entry.secretFields)
+          ? { secretFields: [...new Set(entry.secretFields.filter(key => typeof key === 'string' && key.trim() !== ''))] }
+          : {}),
+      })
+    }
+    clean.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    raw.channels = clean
+    raw.channelSyncVersion = Number.isInteger(raw.channelSyncVersion) && raw.channelSyncVersion > 0 ? raw.channelSyncVersion : 1
+    return raw
+  }
+
+  const activeMode = PHONE_MODES.has(raw.mode)
+    ? raw.mode
+    : (typeof raw.server === 'string' && raw.server.trim() !== '' && raw.server !== DEFAULT_SERVER ? 'custom-relay' : 'official')
+
+  const channels = []
+  if ((raw.tailscale && typeof raw.tailscale === 'object') || activeMode === 'tailscale') {
+    channels.push({
+      id: 'tailscale',
+      type: 'builtin:tailscale',
+      label: 'Tailscale',
+      enabled: activeMode === 'tailscale',
+      priority: 20,
+      config: normalizeLegacyTailscaleConfig(raw.tailscale),
+    })
+  }
+  if ((raw.ssh && typeof raw.ssh === 'object') || activeMode === 'ssh') {
+    channels.push({
+      id: 'ssh',
+      type: 'builtin:ssh',
+      label: 'SSH tunnel',
+      enabled: activeMode === 'ssh',
+      priority: 30,
+      config: normalizeLegacySshConfig(raw.ssh),
+    })
+  }
+  const savedServer = typeof raw.server === 'string' ? raw.server : ''
+  if ((savedServer !== '' && savedServer !== DEFAULT_SERVER) || activeMode === 'custom-relay') {
+    channels.push({
+      id: 'custom-relay',
+      type: 'builtin:custom-relay',
+      label: 'Custom relay',
+      enabled: activeMode === 'custom-relay',
+      priority: 40,
+      config: { server: savedServer === DEFAULT_SERVER ? '' : savedServer },
+    })
+  }
+  channels.push({
+    id: 'official-relay',
+    type: 'builtin:official-relay',
+    label: 'Official relay',
+    enabled: activeMode === 'official',
+    priority: 50,
+    config: {},
+  })
+
+  raw.version = 2
+  raw.channels = channels
+  raw.channelSyncVersion = Number.isInteger(raw.channelSyncVersion) && raw.channelSyncVersion > 0 ? raw.channelSyncVersion : 1
+  delete raw.mode
+  delete raw.server
+  delete raw.tailscale
+  delete raw.ssh
+  return raw
 }
 
 export function install(rt, {
@@ -662,30 +842,34 @@ export function install(rt, {
   relayRetryMs,
   relayDiagCooldownMs = RELAY_DIAG_COOLDOWN_MS,
   relayDiagStableOnlineMs = 30_000,
+  networkInterfacesFn,
+  directLanRefreshMs,
+  directListenerFactory,
 } = {}) {
   const path = join(rt.home, FILE)
   let data
   let registry
-  let link = null
-  let serveBridge = null
-  let sshBridge = null
+  let hub = null
+  const channelRuntimes = new Map()
   let feedUntap = null
-  let activeKey = null
-  let runGen = 0
-  let stopTail = Promise.resolve()
-  let directRetryTimer = null
-  let directRetryDelayMs = 5_000
-  let transportStatus = null
-  let transportError
   let serve = null
   let pairing = null
   let blocked
   let readyCount = 0
   let probeSnapshot = null
   let probeInFlight = null
+  let liveSyncVersion = 1
+  let lastBroadcastChannelsKey = ''
+  let listenerSeq = 0
+  let disposed = false
+  let stopAllGen = 0
+  let suppressSecretReconcile = 0
+  const removingChannelIds = new Set()
   const pushQueues = new Map()
   const pushDraining = new Set()
   let pushAbort = new AbortController()
+  const authInfoCache = new Map()
+  const channelRegistry = new HostChannelRegistry()
   // In-memory version of each device's push registration, deviceId → { version, endpoint }.
   // A push delivery to a rotated-away endpoint can finish after the phone registered its
   // new one, so a 404/410 only evicts when the live registration still is the version the
@@ -778,11 +962,11 @@ export function install(rt, {
           }
           const item = queue.shift()
           const current = registry?.list().find(entry => entry.deviceId === deviceId)
-          if (current?.push === undefined || link === null) {
+          if (current?.push === undefined || hub === null || !data?.on || blocked !== undefined) {
             pushQueues.delete(deviceId)
             return
           }
-          const connectedNow = new Set(link.connectedDevices())
+          const connectedNow = new Set(hub.connectedDevices())
           if (connectedNow.has(deviceId)) continue
           try {
             await deliverPush(current, item.notice, item.urgency, pushAbort.signal)
@@ -797,8 +981,8 @@ export function install(rt, {
   }
 
   const enqueueOfflinePushes = (notice) => {
-    if (link === null || notice === null || typeof notice !== 'object') return
-    const connectedNow = new Set(link.connectedDevices())
+    if (hub === null || !data?.on || blocked !== undefined || notice === null || typeof notice !== 'object') return
+    const connectedNow = new Set(hub.connectedDevices())
     const urgency = isUrgentNoticeKind(notice.kind) ? 'high' : 'normal'
     for (const device of registry?.list() ?? []) {
       if (device.kind !== 'phone' || device.push === undefined || connectedNow.has(device.deviceId)) continue
@@ -912,6 +1096,7 @@ export function install(rt, {
   // Returning `undefined` causes `HostTunnelController.emit` to skip that tunnel completely
   // without encoding or transmitting any frame.
   const browserFeedPayload = (event, payload) => {
+    if (event === 'link-channels') return undefined
     const agentsAllowed = allowBrowserAgents()
     if (event === 'live') return remoteState(payload, remoteStateOpts(true))
     if (event === 'hello') return sanitizeHelloForBrowser(payload)
@@ -1042,7 +1227,7 @@ export function install(rt, {
       clearTimeout(streamFlushTimer)
       streamFlushTimer = null
     }
-    if (link === running && readyCount > 0) emitFeed(running, 'stream', entry)
+    if (hub === running && readyCount > 0) emitFeed(running, 'stream', entry)
   }
   const flushAllStreams = (running) => {
     if (streamFlushTimer !== null) {
@@ -1052,7 +1237,7 @@ export function install(rt, {
     if (streamBuffers.size === 0) return
     const pending = [...streamBuffers.values()]
     streamBuffers.clear()
-    if (link !== running || readyCount <= 0) return
+    if (hub !== running || readyCount <= 0) return
     for (const entry of pending) emitFeed(running, 'stream', entry)
   }
 
@@ -1097,8 +1282,9 @@ export function install(rt, {
   }
 
   const reconcileFeed = (replay = false) => {
-    const running = link
-    const wantFeed = running !== null && (readyCount > 0 || hasPushDevices())
+    const running = hub
+    const active = running !== null && data?.on === true && blocked === undefined
+    const wantFeed = active && (readyCount > 0 || hasPushDevices())
     if (wantFeed && feedUntap === null) {
       feedUntap = rt.feedTap((event, payload) => forwardFeedEvent(running, event, payload))
     } else if (!wantFeed && feedUntap !== null) {
@@ -1112,7 +1298,7 @@ export function install(rt, {
     // Pending coalesced live deltas flush first and the replay bypasses the buffers:
     // its `start` frame resets the client's accumulation and its text frame carries the
     // full snapshot, so a buffered partial delta must never land after it.
-    if (replay && running !== null && readyCount > 0 && typeof rt.replayFeed === 'function') {
+    if (replay && active && readyCount > 0 && typeof rt.replayFeed === 'function') {
       flushAllStreams(running)
       rt.replayFeed((event, payload) => forwardFeedEvent(running, event, payload, { coalesce: false }))
     }
@@ -1120,8 +1306,10 @@ export function install(rt, {
 
   const read = () => {
     if (data !== undefined) return data
-    try { data = JSON.parse(readFileSync(path, 'utf8')) } catch { data = {} }
-    if (!Array.isArray(data.devices)) data.devices = []
+    let parsed
+    try { parsed = JSON.parse(readFileSync(path, 'utf8')) } catch { parsed = {} }
+    data = migratePhoneData(parsed)
+    liveSyncVersion = Math.max(liveSyncVersion, data.channelSyncVersion || 1)
     registry = new DeviceRegistry(data.devices, (devices) => { data.devices = devices; write() })
     return data
   }
@@ -1196,38 +1384,45 @@ export function install(rt, {
       rt.bumpLive?.('phone')
     }
   }
+  const findChannelByType = (type) => (data?.channels ?? []).find(entry => entry.type === type)
+  const findChannelById = (id) => (data?.channels ?? []).find(entry => entry.id === id)
+  const sortedChannels = () => [...(data?.channels ?? [])].sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const enabledChannels = () => sortedChannels().filter(entry => entry.enabled === true)
+
+  const primaryLegacyEntry = () => {
+    const enabled = enabledChannels()
+    const enabledLegacy = enabled.find(entry => Object.hasOwn(TYPE_TO_LEGACY_MODE, entry.type))
+    if (enabledLegacy !== undefined) return enabledLegacy
+    if (enabled.length > 0) return enabled[0]
+    const anyLegacy = sortedChannels().find(entry => Object.hasOwn(TYPE_TO_LEGACY_MODE, entry.type))
+    return anyLegacy
+  }
+
   const effectiveMode = () => {
-    if (PHONE_MODES.has(data.mode)) return data.mode
-    return data.server && data.server !== DEFAULT_SERVER ? 'custom-relay' : 'official'
-  }
-  const tailscaleConfig = () => {
-    const ts = data.tailscale && typeof data.tailscale === 'object' ? data.tailscale : {}
-    return {
-      useServe: ts.useServe !== false,
-      servePort: Number.isInteger(ts.servePort) ? ts.servePort : DEFAULT_TAILSCALE_SERVE_PORT,
-      localPort: Number.isInteger(ts.localPort) ? ts.localPort : DEFAULT_DIRECT_PORT,
-      publicUrl: typeof ts.publicUrl === 'string' ? ts.publicUrl : '',
+    const primary = primaryLegacyEntry()
+    if (primary !== undefined && Object.hasOwn(TYPE_TO_LEGACY_MODE, primary.type)) {
+      return TYPE_TO_LEGACY_MODE[primary.type]
     }
+    return 'official'
   }
-  const sshConfig = () => {
-    const cfg = data.ssh && typeof data.ssh === 'object' ? data.ssh : {}
-    return {
-      managed: cfg.managed === true,
-      target: typeof cfg.target === 'string' ? cfg.target : '',
-      sshPort: Number.isInteger(cfg.sshPort) ? cfg.sshPort : DEFAULT_SSH_PORT,
-      identityFile: typeof cfg.identityFile === 'string' ? cfg.identityFile : '',
-      remoteBind: cfg.remoteBind === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1',
-      remotePort: Number.isInteger(cfg.remotePort) ? cfg.remotePort : DEFAULT_SSH_REMOTE_PORT,
-      localPort: Number.isInteger(cfg.localPort) ? cfg.localPort : DEFAULT_DIRECT_PORT,
-      publicUrl: typeof cfg.publicUrl === 'string' ? cfg.publicUrl : '',
-    }
+  const tailscaleConfig = () => normalizeLegacyTailscaleConfig(findChannelByType('builtin:tailscale')?.config)
+  const sshConfig = () => normalizeLegacySshConfig(findChannelByType('builtin:ssh')?.config)
+  const customRelayServer = () => {
+    const server = findChannelByType('builtin:custom-relay')?.config?.server
+    return typeof server === 'string' ? server : ''
   }
-  const serverUrl = () => {
-    const mode = effectiveMode()
-    if (mode === 'official') return DEFAULT_SERVER
-    if (mode === 'custom-relay') return data.server || ''
-    if (mode === 'tailscale') {
-      const ts = tailscaleConfig()
+
+  const runtimeFor = (channelId) => channelRuntimes.get(channelId)
+
+  const serverUrlForEntry = (entry) => {
+    if (!entry) return DEFAULT_SERVER
+    const runtime = runtimeFor(entry.id)
+    const liveEndpoint = runtime?.rawEndpoints?.find(t => t?.driver === 'ws-link' && typeof t.dial?.url === 'string')?.dial?.url
+    if (liveEndpoint) return liveEndpoint
+    if (entry.type === 'builtin:official-relay') return DEFAULT_SERVER
+    if (entry.type === 'builtin:custom-relay') return typeof entry.config?.server === 'string' ? entry.config.server : ''
+    if (entry.type === 'builtin:tailscale') {
+      const ts = normalizeLegacyTailscaleConfig(entry.config)
       if (ts.publicUrl) return ts.publicUrl
       const detected = probeSnapshot?.tailscale
       if (ts.useServe && detected?.dnsName) {
@@ -1236,28 +1431,33 @@ export function install(rt, {
           : `wss://${detected.dnsName}:${ts.servePort}${LINK_PATH}`
       }
       if (!ts.useServe && detected?.ip) {
-        const port = link?.listeningPort ?? ts.localPort
-        return `ws://${detected.ip}:${port}${LINK_PATH}`
+        const port = runtime?.listening?.port ?? ts.localPort
+        return port > 0 ? `ws://${detected.ip}:${port}${LINK_PATH}` : ''
       }
       return ''
     }
-    if (mode === 'ssh') {
-      const ssh = sshConfig()
+    if (entry.type === 'builtin:ssh') {
+      const ssh = normalizeLegacySshConfig(entry.config)
       if (ssh.publicUrl) return ssh.publicUrl
       if (ssh.managed) {
         if (ssh.remoteBind === '0.0.0.0') {
           const host = extractSshHostname(ssh.target)
           return host ? `ws://${host}:${ssh.remotePort}${LINK_PATH}` : ''
         }
-        // Loopback reverse tunnel requires a TLS reverse proxy (or explicit publicUrl)
-        // to be reachable from a phone; avoid generating an unreachable 127.0.0.1 QR code.
         return ''
       }
-      const port = link?.listeningPort ?? ssh.localPort
-      return `ws://127.0.0.1:${port}${LINK_PATH}`
+      const port = runtime?.listening?.port ?? ssh.localPort
+      return port > 0 ? `ws://127.0.0.1:${port}${LINK_PATH}` : ''
     }
-    return DEFAULT_SERVER
+    return ''
   }
+
+  const serverUrl = () => {
+    const primary = primaryLegacyEntry()
+    if (!primary) return DEFAULT_SERVER
+    return serverUrlForEntry(primary)
+  }
+
   const runProbe = async () => {
     if (probeInFlight !== null) return probeInFlight
     probeInFlight = (async () => {
@@ -1265,27 +1465,15 @@ export function install(rt, {
         (probeTailscaleFn ?? probeTailscale)(execFileFn ? { execFileFn } : undefined),
         (probeSshFn ?? probeSsh)(execFileFn ? { execFileFn } : undefined),
       ])
-      probeSnapshot = { tailscale, ssh, checkedAt: Date.now() }
+      const directLan = probeDirectLan(networkInterfacesFn ? { networkInterfacesFn } : undefined)
+      probeSnapshot = { tailscale, ssh, directLan, checkedAt: Date.now() }
       return probeSnapshot
     })().finally(() => {
       probeInFlight = null
     })
     return probeInFlight
   }
-  const configKey = () => {
-    const mode = effectiveMode()
-    if (mode === 'official') return `official:${DEFAULT_SERVER}`
-    if (mode === 'custom-relay') return `custom-relay:${data.server || ''}`
-    if (mode === 'tailscale') {
-      const ts = tailscaleConfig()
-      return `tailscale:${ts.useServe ? 'serve' : 'ip'}:${ts.servePort}:${ts.localPort}:${ts.publicUrl}`
-    }
-    if (mode === 'ssh') {
-      const ssh = sshConfig()
-      return `ssh:${ssh.managed ? 'managed' : 'manual'}:${ssh.target}:${ssh.sshPort}:${ssh.identityFile}:${ssh.remoteBind}:${ssh.remotePort}:${ssh.localPort}:${ssh.publicUrl}`
-    }
-    return 'official'
-  }
+
   const identity = () => {
     const keys = data.identity
     try {
@@ -1298,6 +1486,11 @@ export function install(rt, {
     registry = new DeviceRegistry([], (devices) => { data.devices = devices; write() })
     write()
     return data.identity
+  }
+
+  const publicIdentity = () => {
+    const keys = identity()
+    return { deviceId: keys.deviceId, publicKey: keys.publicKey, privateKey: '' }
   }
 
   // A phone may call every endpoint but these: pairing stays on the computer.
@@ -1537,45 +1730,12 @@ export function install(rt, {
     return wrap(state === undefined ? result : { ...result, state: remoteState(state, remoteStateOpts(browser)) })
   }
 
-  const clearDirectRetry = () => {
-    if (directRetryTimer !== null) {
-      clearTimeout(directRetryTimer)
-      directRetryTimer = null
-    }
-  }
-  const scheduleDirectRetry = (myGen) => {
-    clearDirectRetry()
-    const wait = directRetryDelayMs
-    directRetryDelayMs = Math.min(directRetryDelayMs * 2, 30_000)
-    directRetryTimer = setTimeout(() => {
-      directRetryTimer = null
-      if (myGen !== runGen || !data?.on) return
-      activeKey = null
-      reconcile()
-    }, wait)
-    directRetryTimer.unref?.()
-  }
-  const authInfoCache = new Map()
   const MAX_RELAY_DIAG_DEDUP_KEYS = 16
   const RELAY_DIAG_SKIP_AUTH_CODES = new Set([
     'ACCOUNT_AUTH_REQUIRED',
     'ACCOUNT_AUTH_INVALID',
     'ACCOUNT_AUTH_EXPIRED',
   ])
-  const relayDiagRecent = new Map()
-  let relayDiagStableTimer = null
-  let relayWasOnline = false
-  let relayHadErrorSinceOnline = false
-  const clearRelayDiagStableTimer = () => {
-    if (relayDiagStableTimer !== null) {
-      clearTimeout(relayDiagStableTimer)
-      relayDiagStableTimer = null
-    }
-  }
-  const resetRelayDiagDedup = () => {
-    clearRelayDiagStableTimer()
-    relayDiagRecent.clear()
-  }
   const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const redactTruncatedCustomPrefix = (text, candidates) => {
     if (!text.includes('…') || candidates.length === 0) return text
@@ -1813,7 +1973,12 @@ export function install(rt, {
       return 'custom relay'
     }
   }
-  const recordRelayDiagnostic = (diagnostic, targetServer) => {
+  const redactSecretText = (text) => {
+    if (typeof text !== 'string' || text === '') return text
+    return typeof rt.redactSecrets === 'function' ? rt.redactSecrets(text) : text
+  }
+
+  const recordRelayDiagnostic = (diagnostic, targetServer, dedupMap, cooldownMs = relayDiagCooldownMs) => {
     if (!diagnostic || typeof diagnostic !== 'object') return
     if (typeof diagnostic.code === 'string' && RELAY_DIAG_SKIP_AUTH_CODES.has(diagnostic.code)) return
     const now = Date.now()
@@ -1827,27 +1992,27 @@ export function install(rt, {
       diagnostic.accepted ? 1 : 0,
       diagnostic.message ?? '',
     ])
-    const prev = relayDiagRecent.get(key)
-    if (prev !== undefined && now - prev.at < relayDiagCooldownMs) {
+    const prev = dedupMap.get(key)
+    if (prev !== undefined && now - prev.at < cooldownMs) {
       prev.suppressed += 1
       return
     }
     const repeatSuffix = prev !== undefined && prev.suppressed > 0
       ? ` (repeated ${prev.suppressed + 1} times)`
       : ''
-    relayDiagRecent.delete(key)
-    relayDiagRecent.set(key, { at: now, suppressed: 0 })
-    while (relayDiagRecent.size > MAX_RELAY_DIAG_DEDUP_KEYS) {
-      const oldest = relayDiagRecent.keys().next().value
+    dedupMap.delete(key)
+    dedupMap.set(key, { at: now, suppressed: 0 })
+    while (dedupMap.size > MAX_RELAY_DIAG_DEDUP_KEYS) {
+      const oldest = dedupMap.keys().next().value
       if (oldest === undefined) break
-      relayDiagRecent.delete(oldest)
+      dedupMap.delete(oldest)
     }
 
     const stage = diagnostic.accepted ? 'connected' : 'handshake'
     const target = relayTargetLabel(targetServer, diagnostic.url)
-    const message = redactCustomRelayHost(diagnostic.message, targetServer)
+    const message = redactSecretText(redactCustomRelayHost(diagnostic.message, targetServer))
     const detail = diagnostic.detail !== undefined
-      ? redactCustomRelayHost(diagnostic.detail, targetServer)
+      ? redactSecretText(redactCustomRelayHost(diagnostic.detail, targetServer))
       : undefined
     const detailSuffix = detail && !message.toLowerCase().includes(detail.toLowerCase())
       ? ` (${detail})`
@@ -1859,9 +2024,9 @@ export function install(rt, {
     const text = `relay ${stage} ${action} (${meta.join(', ')}): ${message}${detailSuffix}${repeatSuffix}`
     const rawCode = diagnostic.code
       ?? (diagnostic.closeCode !== undefined ? `WS_CLOSE_${diagnostic.closeCode}` : 'RELAY_CONNECT_FAILED')
-    const code = redactCustomRelayHost(rawCode, targetServer)
+    const code = redactSecretText(redactCustomRelayHost(rawCode, targetServer))
     const closeReason = diagnostic.closeReason !== undefined
-      ? redactCustomRelayHost(diagnostic.closeReason, targetServer)
+      ? redactSecretText(redactCustomRelayHost(diagnostic.closeReason, targetServer))
       : undefined
     rt.noteFailure?.({
       level: 'warn',
@@ -1876,22 +2041,359 @@ export function install(rt, {
       ...(diagnostic.wasClean !== undefined ? { wasClean: diagnostic.wasClean } : {}),
     })
   }
-  const stop = ({ resetRetry = true } = {}) => {
-    runGen += 1
-    clearDirectRetry()
-    relayWasOnline = false
-    relayHadErrorSinceOnline = false
-    resetRelayDiagDedup()
-    if (resetRetry) directRetryDelayMs = 5_000
-    const running = link
-    const runningServe = serveBridge
-    const runningSsh = sshBridge
-    link = null
-    serveBridge = null
-    sshBridge = null
-    activeKey = null
-    transportStatus = null
-    transportError = undefined
+
+  const secretStore = {
+    loadSecrets: () => rt.loadSecrets?.(),
+    secretStoreStatus: () => rt.secretStoreStatus?.(),
+    secretValue: (name) => rt.secretValue?.(name),
+    secretEndpoint: (ep, body) => rt.secretEndpoint?.(ep, body),
+  }
+
+  const readServeOwnedByPort = () => {
+    const raw = data?.tailscaleServeOwned
+    const map = {}
+    if (raw === null || typeof raw !== 'object') return map
+    const addEntry = (portKey, targets) => {
+      const p = Number(portKey)
+      if (!Number.isInteger(p) || p < 1 || p > 65535 || !Array.isArray(targets)) return
+      const clean = [...new Set(targets.map(t => (typeof t === 'string' ? t.trim() : '')).filter(isOwnLoopbackTarget))]
+      if (clean.length > 0) map[String(p)] = clean
+    }
+    if (raw.byPort !== null && typeof raw.byPort === 'object') {
+      for (const [portKey, targets] of Object.entries(raw.byPort)) addEntry(portKey, targets)
+    } else {
+      addEntry(raw.servePort, raw.targets)
+    }
+    return map
+  }
+
+  const serveOwnedStore = {
+    getPreviousTargets: (servePort) => readServeOwnedByPort()[String(servePort)] ?? [],
+    persistForPort: (servePort, targets) => {
+      try {
+        const portKey = String(servePort)
+        const nextMap = readServeOwnedByPort()
+        const clean = Array.isArray(targets)
+          ? [...new Set(targets.map(t => (typeof t === 'string' ? t.trim() : '')).filter(isOwnLoopbackTarget))]
+          : []
+        if (clean.length === 0) {
+          if (!(portKey in nextMap) && data.tailscaleServeOwned === undefined) return
+          delete nextMap[portKey]
+          if (Object.keys(nextMap).length === 0) delete data.tailscaleServeOwned
+          else data.tailscaleServeOwned = { byPort: nextMap }
+          write()
+        } else {
+          nextMap[portKey] = clean
+          data.tailscaleServeOwned = { byPort: nextMap }
+          write()
+        }
+      } catch { /* best-effort: losing the record only costs crash recovery */ }
+    },
+  }
+
+  const resolveCloudTokenForRelay = async (targetServer, opts) => {
+    const view = rt.cloudAuthView?.()
+    if (!view?.signedIn || !view.issuer) return undefined
+    const expectedIssuer = await resolveRelayCloudIssuer(targetServer, {
+      fetchFn: fetchFn ?? fetch,
+      bypassCache: opts?.forceRefresh === true,
+      cache: authInfoCache,
+      sessionIssuer: view.issuer,
+    })
+    if (!expectedIssuer || expectedIssuer !== view.issuer) return undefined
+    return rt.cloudAuthToken?.({ ...opts, issuer: expectedIssuer })
+  }
+
+  const ensureHub = () => {
+    read()
+    const keys = identity()
+    if (hub !== null && hub.hostDeviceId === keys.deviceId && hub.hostPublicKey === keys.publicKey) {
+      return hub
+    }
+    if (hub !== null) {
+      hub.stopAll('CHANNEL_STOPPED')
+      hub = null
+    }
+    const created = new HostLinkHub({
+      identity: keys,
+      name: hostname(),
+      admits: (deviceId, key) => registry.admits(deviceId, key),
+      authorize: (deviceId, key, hello) => registry.authorize(deviceId, key, hello),
+      handle: (method, params, request) => method === 'bot'
+        ? callBot(params, request.signal, request.deviceId, { binary: request.binary, supportsBinary: request.supportsBinary === true })
+        : Promise.reject(Object.assign(new Error(`Unknown method ${method}`), { code: 'METHOD_NOT_FOUND' })),
+      onReadyCount: (count) => {
+        if (hub !== created) return
+        const joined = count > readyCount
+        readyCount = count
+        if (count <= 0) clearStreamBuffers()
+        reconcileFeed(joined)
+        rt.notifyLive?.('phone')
+      },
+      onDeviceConnected: ({ replacedChannelId }) => {
+        if (hub !== created) return
+        if (replacedChannelId !== undefined) reconcileFeed(true)
+        rt.notifyLive?.('phone')
+      },
+    })
+    hub = created
+    return created
+  }
+
+  // Least-privilege acceptor exposed to channel providers (never leaks privateKey or DeviceRegistry).
+  const hubAcceptor = Object.freeze({
+    get hostDeviceId() { return ensureHub().hostDeviceId },
+    get hostPublicKey() { return ensureHub().hostPublicKey },
+    acceptCarrierSession(carrier) { return ensureHub().acceptCarrierSession(carrier) },
+  })
+
+  const createLocalDirectListener = async ({ host = '127.0.0.1', port = 0, channelId, onStatus } = {}) => {
+    read()
+    const rawHost = String(host ?? '127.0.0.1').trim()
+    const bareHost = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
+    if (bareHost === '' || bareHost === '0.0.0.0' || bareHost === '::') {
+      throw new Error('Direct listener must bind to a specific interface IP, never 0.0.0.0 or ::')
+    }
+    const normalizedPort = normalizePort(port, 0, { min: 1, max: 65535, allowZero: true })
+    const effectiveChannelId = typeof channelId === 'string' && channelId.trim() !== ''
+      ? channelId.trim()
+      : `local-direct-${++listenerSeq}`
+    ensureHub()
+    if (typeof directListenerFactory === 'function') {
+      return await directListenerFactory({
+        host: bareHost,
+        port: normalizedPort,
+        hub: hubAcceptor,
+        channelId: effectiveChannelId,
+        onStatus,
+      })
+    }
+    const direct = new DirectHostLink({
+      host: bareHost,
+      port: normalizedPort,
+      identity: publicIdentity(),
+      name: hostname(),
+      hub: hubAcceptor,
+      channelId: effectiveChannelId,
+      ...(typeof onStatus === 'function' ? { onStatus } : {}),
+    })
+    direct.start()
+    try {
+      await direct.waitOnline(10_000)
+    } catch (error) {
+      await direct.stop().catch(() => {})
+      throw error
+    }
+    return {
+      host: direct.listeningHost ?? bareHost,
+      port: direct.listeningPort ?? normalizedPort,
+      stop: () => direct.stop(),
+    }
+  }
+
+  // Register all 5 built-in HostChannelProviders on the same SPI used by plugins.
+  const relayProviderDeps = {
+    defaultServer: DEFAULT_SERVER,
+    getHostIdentity: () => publicIdentity(),
+    getAccessToken: () => {
+      identity()
+      return data.accessToken
+    },
+    getHostName: () => hostname(),
+    fetchFn,
+    createSocketFn,
+    relayRetryMs,
+    relayDiagCooldownMs,
+    relayDiagStableOnlineMs,
+    resolveCloudToken: resolveCloudTokenForRelay,
+    onRelayDiagnostic: recordRelayDiagnostic,
+    redactCustomRelayHost,
+    redactSecrets: redactSecretText,
+    clearAuthInfoCache: () => authInfoCache.clear(),
+  }
+  channelRegistry.registerProvider(createDirectLanProvider({
+    ...(networkInterfacesFn ? { networkInterfacesFn } : {}),
+    ...(directLanRefreshMs !== undefined ? { refreshMs: directLanRefreshMs } : {}),
+  }), { builtin: true })
+  channelRegistry.registerProvider(createTailscaleProvider({
+    probeTailscaleFn,
+    execFileFn,
+    runProbe,
+    getProbeSnapshot: () => probeSnapshot,
+    serveOwnedStore,
+  }), { builtin: true })
+  channelRegistry.registerProvider(createSshProvider({
+    probeSshFn,
+    spawnFn,
+    sshReadyGraceMs,
+    fetchFn,
+  }), { builtin: true })
+  channelRegistry.registerProvider(createCustomRelayProvider(relayProviderDeps), { builtin: true })
+  channelRegistry.registerProvider(createOfficialRelayProvider(relayProviderDeps), { builtin: true })
+
+  const buildLinkChannelsSnapshot = () => {
+    read()
+    const channels = channelRegistry.projectAll(sortedChannels(), (id) => {
+      const runtime = channelRuntimes.get(id)
+      if (!runtime) return undefined
+      return {
+        rawEndpoints: runtime.rawEndpoints,
+        status: runtime.status,
+      }
+    })
+    return {
+      version: Math.max(data.channelSyncVersion || 1, liveSyncVersion),
+      channels,
+    }
+  }
+
+  const broadcastLinkChannelsIfChanged = () => {
+    if (data === undefined) return
+    const channels = channelRegistry.projectAll(sortedChannels(), (id) => {
+      const runtime = channelRuntimes.get(id)
+      if (!runtime) return undefined
+      return {
+        rawEndpoints: runtime.rawEndpoints,
+        status: runtime.status,
+      }
+    })
+    const key = JSON.stringify(channels)
+    if (key === lastBroadcastChannelsKey) return
+    lastBroadcastChannelsKey = key
+    liveSyncVersion = Math.max(liveSyncVersion + 1, data.channelSyncVersion || 1)
+    if (hub === null || readyCount <= 0) return
+    const snapshot = { version: liveSyncVersion, channels }
+    hub.emit('link-channels', undefined, (deviceId) => (
+      lookupDevice(deviceId)?.kind === 'phone' ? snapshot : undefined
+    ))
+  }
+
+  const ensureChannelRuntime = (id, type) => {
+    let runtime = channelRuntimes.get(id)
+    if (runtime === undefined) {
+      runtime = {
+        id,
+        type,
+        configKey: null,
+        generation: 0,
+        instance: null,
+        unsubChange: null,
+        disposers: [],
+        abortController: null,
+        stopTail: Promise.resolve(),
+        activeStop: null,
+        retryTimer: null,
+        retryDelayMs: 5_000,
+        status: 'off',
+        error: undefined,
+        errorCode: undefined,
+        authError: undefined,
+        diagnostic: undefined,
+        listening: undefined,
+        rawEndpoints: [],
+      }
+      channelRuntimes.set(id, runtime)
+    } else {
+      runtime.type = type
+    }
+    return runtime
+  }
+
+  const clearChannelRetry = (runtime) => {
+    if (runtime.retryTimer !== null) {
+      clearTimeout(runtime.retryTimer)
+      runtime.retryTimer = null
+    }
+  }
+
+  const scheduleChannelRetry = (runtime, myGen) => {
+    clearChannelRetry(runtime)
+    const wait = runtime.retryDelayMs
+    runtime.retryDelayMs = Math.min(runtime.retryDelayMs * 2, 30_000)
+    runtime.retryTimer = setTimeout(() => {
+      runtime.retryTimer = null
+      if (disposed || runtime.generation !== myGen || !data?.on) return
+      runtime.configKey = null
+      reconcile()
+    }, wait)
+    runtime.retryTimer.unref?.()
+  }
+
+  const syncRuntimeFromInstance = (runtime, instance, myGen) => {
+    if (runtime.generation !== myGen || runtime.instance !== instance) return
+    let nextStatus
+    try {
+      nextStatus = instance.status?.() ?? { state: 'off' }
+    } catch (error) {
+      nextStatus = { state: 'error', error: error?.message ?? String(error) }
+    }
+    const rawState = typeof nextStatus.state === 'string' ? nextStatus.state : 'off'
+    runtime.status = rawState
+    runtime.error = typeof nextStatus.error === 'string' ? redactSecretText(nextStatus.error) : undefined
+    runtime.errorCode = typeof nextStatus.errorCode === 'string' ? nextStatus.errorCode : undefined
+    runtime.authError = typeof nextStatus.authError === 'string' ? nextStatus.authError : undefined
+    runtime.diagnostic = nextStatus.diagnostic && typeof nextStatus.diagnostic === 'object' ? nextStatus.diagnostic : undefined
+    runtime.listening = nextStatus.listening && typeof nextStatus.listening === 'object'
+      ? { host: nextStatus.listening.host, port: nextStatus.listening.port }
+      : undefined
+    try {
+      const targets = instance.endpoints?.()
+      runtime.rawEndpoints = Array.isArray(targets) ? targets : []
+    } catch {
+      runtime.rawEndpoints = []
+    }
+    if (rawState === 'online') {
+      runtime.retryDelayMs = 5_000
+      clearChannelRetry(runtime)
+    } else if ((rawState === 'offline' || rawState === 'error') && nextStatus.retryable === true) {
+      scheduleChannelRetry(runtime, myGen)
+    }
+  }
+
+  const stopChannelRuntime = (id, { resetRetry = true, dropTunnels = true, nextStatus = 'off', nextError = undefined } = {}) => {
+    const runtime = channelRuntimes.get(id)
+    if (runtime === undefined) return Promise.resolve()
+    runtime.generation += 1
+    clearChannelRetry(runtime)
+    if (resetRetry) runtime.retryDelayMs = 5_000
+    const prevAbort = runtime.abortController
+    const prevInstance = runtime.instance
+    const prevUnsub = runtime.unsubChange
+    const prevDisposers = runtime.disposers.splice(0)
+    runtime.abortController = null
+    runtime.instance = null
+    runtime.unsubChange = null
+    runtime.configKey = null
+    runtime.status = nextStatus
+    runtime.error = nextError
+    runtime.errorCode = undefined
+    runtime.authError = undefined
+    runtime.diagnostic = undefined
+    runtime.listening = undefined
+    runtime.rawEndpoints = []
+    try { prevUnsub?.() } catch {}
+    try { prevAbort?.abort() } catch {}
+    const next = runtime.stopTail.then(async () => {
+      try { await prevInstance?.stop?.() } catch {}
+      for (const fn of prevDisposers.reverse()) {
+        try { await fn() } catch {}
+      }
+      if (dropTunnels) hub?.dropChannelTunnels(id, 'CHANNEL_STOPPED')
+    }).then(() => undefined, () => undefined)
+    runtime.stopTail = next
+    runtime.activeStop = next
+    void next.finally(() => {
+      if (runtime.activeStop === next) runtime.activeStop = null
+    })
+    return next
+  }
+
+  const stopAll = ({ resetRetry = true } = {}) => {
+    const myStopGen = ++stopAllGen
+    const stops = []
+    for (const id of Array.from(channelRuntimes.keys())) {
+      stops.push(stopChannelRuntime(id, { resetRetry, dropTunnels: true }))
+    }
     readyCount = 0
     pushAbort.abort()
     pushAbort = new AbortController()
@@ -1899,393 +2401,298 @@ export function install(rt, {
     feedUntap?.()
     feedUntap = null
     clearStreamBuffers()
-    // Chain teardown after any in-flight start/stop transition so a superseded
-    // `TailscaleServeBridge.start()` or `DirectHostLink.listen()` finishes and rolls
-    // back before the next generation starts or `ctx.dispose()` resolves.
-    const next = stopTail.then(() => Promise.all([
-      runningSsh?.stop(),
-      runningServe?.stop(),
-      running?.stop(),
-    ])).then(() => undefined, () => undefined)
-    stopTail = next
+    // Drop live tunnels immediately on stopAll entry so active sessions do not linger during async stop.
+    hub?.stopAll('CHANNEL_STOPPED')
+    const settleStops = Promise.allSettled(stops)
+    const bounded = Promise.race([
+      settleStops,
+      new Promise((resolve) => {
+        const timer = setTimeout(resolve, STOP_ALL_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ]).then(() => {
+      // Sweep any straggler tunnels only if phone access was not re-enabled while tearing down.
+      if (myStopGen === stopAllGen) {
+        hub?.stopAll('CHANNEL_STOPPED')
+      }
+      rt.bumpLive?.('phone')
+    })
     rt.bumpLive?.('phone')
-    return next
+    return bounded
   }
 
-  const commonHandlers = (myGen) => ({
-    identity: identity(),
-    name: hostname(),
-    admits: (deviceId, key) => registry.admits(deviceId, key),
-    authorize: (deviceId, key, hello) => registry.authorize(deviceId, key, hello),
-    handle: (method, params, request) => method === 'bot'
-      ? callBot(params, request.signal, request.deviceId, { binary: request.binary, supportsBinary: request.supportsBinary === true })
-      : Promise.reject(Object.assign(new Error(`Unknown method ${method}`), { code: 'METHOD_NOT_FOUND' })),
-    // Feed events ride the link while a phone is connected, and also when an
-    // offline phone has an E2E push subscription registered.
-    onReadyCount: count => {
-      if (myGen !== runGen) return
-      const joined = count > readyCount
-      readyCount = count
-      if (count <= 0) clearStreamBuffers()
-      reconcileFeed(joined)
-      rt.notifyLive?.('phone')
-    },
-    onStatus: (status) => {
-      if (myGen !== runGen) return
-      if (status === 'online') {
-        relayWasOnline = true
-        relayHadErrorSinceOnline = false
-        clearRelayDiagStableTimer()
-        if (relayDiagStableOnlineMs <= 0) {
-          resetRelayDiagDedup()
-        } else {
-          relayDiagStableTimer = setTimeout(() => {
-            relayDiagStableTimer = null
-            if (myGen !== runGen) return
-            resetRelayDiagDedup()
-          }, relayDiagStableOnlineMs)
-          relayDiagStableTimer.unref?.()
-        }
-      } else if (status === 'offline') {
-        clearRelayDiagStableTimer()
-        if (relayWasOnline && !relayHadErrorSinceOnline) resetRelayDiagDedup()
-        relayWasOnline = false
-      }
-      rt.notifyLive?.('phone')
-    },
-  })
+  const channelConfigKey = (entry, provider) => {
+    const secretFields = declaredSecretFieldKeys(provider)
+    const secretInfo = inspectChannelSecretsSync(secretStore, entry.id, secretFields)
+    return JSON.stringify([entry.type, entry.config, secretInfo.digest])
+  }
 
-  const startRelayLink = (targetServer, myGen) => {
-    if (!targetServer) {
-      transportStatus = 'offline'
-      transportError = 'Enter a custom Relay Server URL'
+  const startChannelRuntime = (entry, provider, myKey) => {
+    const runtime = ensureChannelRuntime(entry.id, entry.type)
+    const myGen = ++runtime.generation
+    clearChannelRetry(runtime)
+    runtime.configKey = myKey
+    const abortController = new AbortController()
+    runtime.abortController = abortController
+    const secretFields = declaredSecretFieldKeys(provider)
+    const hasSecrets = secretFields.length > 0
+
+    let validatedConfig
+    try {
+      validatedConfig = provider.validateConfig(entry.config ?? {})
+    } catch (error) {
+      runtime.status = 'error'
+      runtime.error = redactSecretText(error?.message ?? String(error))
+      runtime.rawEndpoints = []
       rt.notifyLive?.('phone')
+      broadcastLinkChannelsIfChanged()
       return
     }
-    const allowCloudToken = canSendCloudTokenToRelay(targetServer)
-    link = new HostLink({
-      ...commonHandlers(myGen),
-      url: targetServer,
-      accessToken: data.accessToken,
-      ...(fetchFn ? { fetch: fetchFn } : {}),
-      ...(createSocketFn ? { createSocket: createSocketFn } : {}),
-      ...(relayRetryMs ? { retryMs: relayRetryMs } : {}),
-      ...(allowCloudToken ? {
-        getAccountToken: async (opts) => {
-          const view = rt.cloudAuthView?.()
-          if (!view?.signedIn || !view.issuer) return undefined
-          const expectedIssuer = await resolveRelayCloudIssuer(targetServer, {
-            fetchFn: fetchFn ?? fetch,
-            bypassCache: opts?.forceRefresh === true,
-            cache: authInfoCache,
-            sessionIssuer: view.issuer,
-          })
-          if (!expectedIssuer || expectedIssuer !== view.issuer) return undefined
-          return rt.cloudAuthToken?.({ ...opts, issuer: expectedIssuer })
-        },
-      } : {}),
-      ...(!isOfficialRelayUrl(targetServer) ? {
-        redactDiagnosticText: (text) => redactCustomRelayHost(text, targetServer),
-      } : {}),
-      onError: (diagnostic) => {
-        if (myGen !== runGen) return
-        clearRelayDiagStableTimer()
-        relayHadErrorSinceOnline = true
-        recordRelayDiagnostic(diagnostic, targetServer)
-        rt.notifyLive?.('phone')
+
+    const createContext = () => ({
+      channelId: entry.id,
+      hub: hubAcceptor,
+      createLocalDirectListener: (opts) => createLocalDirectListener({ ...opts, channelId: entry.id }),
+      getSecret: (fieldKey) => readChannelSecret(secretStore, entry.id, fieldKey),
+      sanitizeChildEnv: (declaredEnv) => sanitizePluginEnv(process.env, declaredEnv),
+      pluginDataDir: () => join(rt.home, 'channel-data', entry.id),
+      onDispose: (fn) => {
+        if (typeof fn === 'function') runtime.disposers.push(fn)
       },
-      onAuthError: () => {
-        if (myGen !== runGen) return
-        authInfoCache.clear()
-        rt.notifyLive?.('phone')
+      log: {
+        info: (msg, ...args) => rt.ctx?.logger?.info?.(msg, ...args),
+        warn: (msg, ...args) => rt.warn?.(msg, ...args),
       },
     })
-    link.start()
-    reconcileFeed()
-  }
 
-  const startTailscaleLink = (myGen) => {
-    const ts = tailscaleConfig()
-    transportStatus = 'connecting'
-    transportError = undefined
-    rt.bumpLive?.('phone')
-    const job = stopTail.then(async () => {
-      let direct = null
-      let bridge = null
+    const launchInstance = () => {
+      if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
+      let instance
       try {
-        if (myGen !== runGen) return
-        const probed = await runProbe()
-        if (myGen !== runGen) return
-        const info = probed.tailscale
-        if (!info?.running) {
-          transportStatus = 'offline'
-          transportError = info?.error ?? 'Tailscale is not running on this computer'
-          scheduleDirectRetry(myGen)
-          rt.notifyLive?.('phone')
-          return
-        }
-        if (ts.useServe) {
-          if (!info.cliPath) {
-            transportStatus = 'offline'
-            transportError = 'Tailscale CLI not found; switch off Tailscale HTTPS to bind the Tailscale IP directly'
-            rt.notifyLive?.('phone')
-            return
-          }
-          if (!info.dnsName) {
-            transportStatus = 'offline'
-            transportError = 'Tailscale MagicDNS is not enabled on this Tailnet'
-            rt.notifyLive?.('phone')
-            return
-          }
-          if (info.httpsEnabled === false) {
-            transportStatus = 'offline'
-            transportError = 'Tailscale HTTPS Certificates are not enabled on this Tailnet; enable HTTPS Certificates in Tailscale Admin DNS, then click Refresh, or turn off Tailscale HTTPS'
-            rt.notifyLive?.('phone')
-            return
-          }
-        } else if (!info.ip) {
-          transportStatus = 'offline'
-          transportError = 'No Tailscale IPv4 address detected on this computer'
-          rt.notifyLive?.('phone')
-          return
-        }
-
-        const bindHost = ts.useServe ? '127.0.0.1' : info.ip
-        direct = new DirectHostLink({
-          ...commonHandlers(myGen),
-          host: bindHost,
-          port: ts.localPort,
-        })
-        link = direct
-        direct.start()
-        reconcileFeed()
-        await direct.waitOnline(10_000)
-        if (myGen !== runGen) {
-          await direct.stop()
-          return
-        }
-
-        if (ts.useServe) {
-          // phone.json remembers which loopback proxies this computer's bridge owned
-          // per serve port. After an unclean exit the persisted `--bg` route stays
-          // in tailscaled; the targets recorded here let the next run recognize that
-          // stale route as its own (instead of blocking on it as a foreign app) and
-          // replace it — an ephemeral `localPort: 0` changes every run, so without
-          // this record the phone link could never recover on its own.
-          const readOwnedByPort = () => {
-            const raw = data.tailscaleServeOwned
-            const map = {}
-            if (raw === null || typeof raw !== 'object') return map
-            const addEntry = (portKey, targets) => {
-              const p = Number(portKey)
-              if (!Number.isInteger(p) || p < 1 || p > 65535 || !Array.isArray(targets)) return
-              const clean = [...new Set(targets.map(t => (typeof t === 'string' ? t.trim() : '')).filter(isOwnLoopbackTarget))]
-              if (clean.length > 0) map[String(p)] = clean
-            }
-            if (raw.byPort !== null && typeof raw.byPort === 'object') {
-              for (const [portKey, targets] of Object.entries(raw.byPort)) addEntry(portKey, targets)
-            } else {
-              // Legacy single-port shape `{ servePort, targets }`.
-              addEntry(raw.servePort, raw.targets)
-            }
-            return map
-          }
-          const portKey = String(ts.servePort)
-          const previousTargets = readOwnedByPort()[portKey] ?? []
-          // The record is crash recovery data, never a reason to fail the phone
-          // link: a failing write (or a read-only home) just loses the recovery.
-          const persistServeOwnedForPort = (targets) => {
-            try {
-              const nextMap = readOwnedByPort()
-              const clean = Array.isArray(targets)
-                ? [...new Set(targets.map(t => (typeof t === 'string' ? t.trim() : '')).filter(isOwnLoopbackTarget))]
-                : []
-              if (clean.length === 0) {
-                if (!(portKey in nextMap) && data.tailscaleServeOwned === undefined) return
-                delete nextMap[portKey]
-                if (Object.keys(nextMap).length === 0) {
-                  delete data.tailscaleServeOwned
-                } else {
-                  data.tailscaleServeOwned = { byPort: nextMap }
-                }
-                write()
-              } else {
-                nextMap[portKey] = clean
-                data.tailscaleServeOwned = { byPort: nextMap }
-                write()
-              }
-            } catch { /* best-effort: losing the record only costs crash recovery */ }
-          }
-          bridge = new TailscaleServeBridge({
-            cliPath: info.cliPath,
-            servePort: ts.servePort,
-            localPort: direct.listeningPort ?? ts.localPort,
-            ...(execFileFn ? { execFileFn } : {}),
-            previousTargets,
-            onBeforeWrite: (target) => {
-              // Record BOTH the still-valid previous targets and the new one before
-              // the write is sent: no matter when a crash hits — before, during, or
-              // right after the write — some recorded target always matches what
-              // tailscaled actually holds.
-              persistServeOwnedForPort([...previousTargets, target])
-            },
-            onWriteSucceeded: (target) => {
-              // Write confirmed: tailscaled now points at exactly this target, so
-              // the older entries are gone from this port and no longer need recording.
-              persistServeOwnedForPort([target])
-            },
-            onRouteRemoved: () => {
-              persistServeOwnedForPort([])
-            },
-          })
-          await bridge.start()
-          if (myGen !== runGen) {
-            await bridge.stop()
-            await direct.stop()
-            return
-          }
-          serveBridge = bridge
-        }
-        directRetryDelayMs = 5_000
-        transportStatus = 'online'
-        transportError = undefined
-        rt.notifyLive?.('phone')
+        instance = provider.create(createContext(), validatedConfig)
       } catch (error) {
-        await bridge?.stop().catch(() => {})
-        await direct?.stop().catch(() => {})
-        if (myGen !== runGen) return
-        if (link === direct) link = null
-        if (serveBridge === bridge) serveBridge = null
-        transportStatus = 'offline'
-        transportError = error?.message ?? String(error)
-        scheduleDirectRetry(myGen)
+        runtime.status = 'error'
+        runtime.error = redactSecretText(error?.message ?? String(error))
+        runtime.rawEndpoints = []
+        scheduleChannelRetry(runtime, myGen)
         rt.notifyLive?.('phone')
+        broadcastLinkChannelsIfChanged()
+        return
       }
-    })
-    stopTail = job.then(() => undefined, () => undefined)
-  }
+      runtime.instance = instance
+      runtime.unsubChange = instance.onChange?.(() => {
+        if (disposed || runtime.generation !== myGen || runtime.instance !== instance) return
+        syncRuntimeFromInstance(runtime, instance, myGen)
+        rt.notifyLive?.('phone')
+        broadcastLinkChannelsIfChanged()
+      }) ?? null
 
-  const startSshLink = (myGen) => {
-    const ssh = sshConfig()
-    if (ssh.managed && !ssh.target) {
-      transportStatus = 'offline'
-      transportError = 'Enter an SSH target (e.g. user@server) for the reverse tunnel'
-      rt.notifyLive?.('phone')
+      runtime.status = 'connecting'
+      runtime.error = undefined
+      runtime.errorCode = undefined
+      runtime.authError = undefined
+      runtime.diagnostic = undefined
+
+      const startResult = Promise.resolve().then(() => instance.start(abortController.signal))
+      // Pull any synchronous state updates made inside start() (e.g., HostLink starting synchronously).
+      syncRuntimeFromInstance(runtime, instance, myGen)
+      reconcileFeed()
+
+      const tracked = startResult
+        .then(() => {
+          if (disposed || runtime.generation !== myGen || runtime.instance !== instance) return
+          syncRuntimeFromInstance(runtime, instance, myGen)
+          reconcileFeed()
+          rt.notifyLive?.('phone')
+          broadcastLinkChannelsIfChanged()
+        })
+        .catch((error) => {
+          if (disposed || runtime.generation !== myGen || runtime.instance !== instance) return
+          const prevUnsub = runtime.unsubChange
+          runtime.unsubChange = null
+          runtime.instance = null
+          try { prevUnsub?.() } catch {}
+          void Promise.resolve().then(() => instance.stop?.()).catch(() => {})
+          runtime.status = 'error'
+          runtime.error = redactSecretText(error?.message ?? String(error))
+          runtime.errorCode = undefined
+          runtime.authError = undefined
+          runtime.diagnostic = undefined
+          runtime.listening = undefined
+          runtime.rawEndpoints = []
+          scheduleChannelRetry(runtime, myGen)
+          rt.notifyLive?.('phone')
+          broadcastLinkChannelsIfChanged()
+        })
+      runtime.stopTail = runtime.stopTail.then(() => tracked).then(() => undefined, () => undefined)
+    }
+
+    if (hasSecrets) {
+      runtime.status = 'connecting'
+      runtime.error = undefined
+      const secretJob = runtime.stopTail.then(async () => {
+        if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
+        await rt.loadSecrets?.()
+        if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
+        if (rt.secretStoreStatus?.()?.locked === true) {
+          runtime.status = 'vault-locked'
+          runtime.error = 'Unlock Secrets vault to start this channel'
+          runtime.rawEndpoints = []
+          rt.notifyLive?.('phone')
+          broadcastLinkChannelsIfChanged()
+          return
+        }
+        launchInstance()
+      })
+      runtime.stopTail = secretJob.then(() => undefined, () => undefined)
       return
     }
-    transportStatus = 'connecting'
-    transportError = undefined
-    rt.bumpLive?.('phone')
 
-    const job = stopTail.then(async () => {
-      let direct = null
-      let bridge = null
-      try {
-        if (myGen !== runGen) return
-        direct = new DirectHostLink({
-          ...commonHandlers(myGen),
-          host: '127.0.0.1',
-          port: ssh.localPort,
-        })
-        link = direct
-        direct.start()
-        reconcileFeed()
-        await direct.waitOnline(10_000)
-        if (myGen !== runGen) {
-          await direct.stop()
-          return
-        }
-
-        if (!ssh.managed) {
-          directRetryDelayMs = 5_000
-          transportStatus = 'online'
-          transportError = undefined
-          rt.notifyLive?.('phone')
-          return
-        }
-
-        bridge = new SshTunnelBridge({
-          target: ssh.target,
-          sshPort: ssh.sshPort,
-          identityFile: ssh.identityFile,
-          remoteBind: ssh.remoteBind,
-          remotePort: ssh.remotePort,
-          localPort: direct.listeningPort ?? ssh.localPort,
-          ...(spawnFn ? { spawnFn } : {}),
-          ...(sshReadyGraceMs !== undefined ? { readyGraceMs: sshReadyGraceMs } : {}),
-          onStatus: (status) => {
-            if (myGen !== runGen) return
-            if (status === 'online') directRetryDelayMs = 5_000
-            transportStatus = status
-            transportError = bridge.error
-            rt.notifyLive?.('phone')
-          },
-        })
-        sshBridge = bridge
-        bridge.start()
-        rt.notifyLive?.('phone')
-      } catch (error) {
-        await bridge?.stop().catch(() => {})
-        await direct?.stop().catch(() => {})
-        if (myGen !== runGen) return
-        if (link === direct) link = null
-        if (sshBridge === bridge) sshBridge = null
-        transportStatus = 'offline'
-        transportError = error?.message ?? String(error)
-        scheduleDirectRetry(myGen)
-        rt.notifyLive?.('phone')
-      }
+    const pendingStop = runtime.activeStop
+    if (pendingStop === null) {
+      launchInstance()
+      return
+    }
+    runtime.status = 'connecting'
+    const chained = pendingStop.then(() => {
+      if (disposed || runtime.generation !== myGen || abortController.signal.aborted) return
+      launchInstance()
     })
-    stopTail = job.then(() => undefined, () => undefined)
+    runtime.stopTail = chained.then(() => undefined, () => undefined)
   }
 
   const reconcile = () => {
     read()
-    const mode = effectiveMode()
-    const needsWebSocket = mode === 'official' || mode === 'custom-relay'
+    const enabled = enabledChannels()
+    const hasRelayOnlyNeed = enabled.length > 0
+      && enabled.every(entry => entry.type === 'builtin:official-relay' || entry.type === 'builtin:custom-relay')
     const nextBlocked = !data.on ? undefined
       : rt.readOnly() !== undefined ? 'Another dsh has this Bot team open, so phones connect to that one'
-        : needsWebSocket && typeof WebSocket !== 'function' ? 'This dsh runs on a Node without WebSocket'
+        : hasRelayOnlyNeed && typeof WebSocket !== 'function' && !createSocketFn ? 'This dsh runs on a Node without WebSocket'
           : undefined
     if (nextBlocked !== blocked) {
       blocked = nextBlocked
       rt.bumpLive?.('phone')
     }
     const want = data.on === true && serve !== null && blocked === undefined
-    const nextKey = configKey()
-    if ((link !== null || activeKey !== null) && (!want || activeKey !== nextKey)) {
-      void stop()
-      rt.bumpLive?.('phone')
+    if (!want) {
+      if (channelRuntimes.size > 0 || readyCount > 0) {
+        let hadActive = false
+        for (const runtime of channelRuntimes.values()) {
+          if (runtime.instance !== null || runtime.configKey !== null || runtime.status !== 'off') {
+            hadActive = true
+            break
+          }
+        }
+        if (hadActive) {
+          void stopAll()
+          broadcastLinkChannelsIfChanged()
+        }
+      }
+      return
     }
-    if (!want || activeKey === nextKey) return
-    activeKey = nextKey
-    const myGen = ++runGen
-    if (mode === 'official' || mode === 'custom-relay') {
-      startRelayLink(serverUrl(), myGen)
-    } else if (mode === 'tailscale') {
-      startTailscaleLink(myGen)
-    } else if (mode === 'ssh') {
-      startSshLink(myGen)
+
+    // Invalidate any earlier in-flight stopAll() post-teardown hub sweep now that phone access is active.
+    stopAllGen += 1
+    ensureHub()
+    const configuredIds = new Set(data.channels.map(entry => entry.id))
+    // Stop runtimes whose entries were removed from phone.json.
+    for (const id of Array.from(channelRuntimes.keys())) {
+      if (!configuredIds.has(id) && !removingChannelIds.has(id)) {
+        void stopChannelRuntime(id)
+        channelRuntimes.delete(id)
+      }
     }
+
+    for (const entry of sortedChannels()) {
+      if (removingChannelIds.has(entry.id)) continue
+      const runtime = channelRuntimes.get(entry.id)
+      if (!entry.enabled) {
+        if (runtime && (runtime.instance !== null || runtime.configKey !== null || runtime.status !== 'off')) {
+          void stopChannelRuntime(entry.id, { nextStatus: 'off' })
+        }
+        continue
+      }
+      const provider = channelRegistry.getProvider(entry.type)
+      if (provider === undefined) {
+        if (runtime && (runtime.instance !== null || runtime.configKey !== null)) {
+          void stopChannelRuntime(entry.id, { nextStatus: 'unavailable', nextError: 'Channel provider is unavailable' })
+        } else {
+          const r = ensureChannelRuntime(entry.id, entry.type)
+          r.status = 'unavailable'
+          r.error = 'Channel provider is unavailable'
+          r.rawEndpoints = []
+        }
+        continue
+      }
+
+      const nextKey = channelConfigKey(entry, provider)
+      if (runtime !== undefined && runtime.configKey === nextKey && runtime.status !== 'unavailable') {
+        continue
+      }
+      if (runtime !== undefined && (runtime.instance !== null || runtime.configKey !== null)) {
+        void stopChannelRuntime(entry.id)
+      }
+      startChannelRuntime(entry, provider, nextKey)
+    }
+    reconcileFeed()
+    broadcastLinkChannelsIfChanged()
   }
 
   rt.phoneOnCloudAuthChanged = () => {
     authInfoCache.clear()
-    if (link === null) return
-    // Tear down and immediately reconnect whether signing in, switching accounts,
-    // or signing out so optional-mode sessions upgrade/downgrade and mid-handshake
-    // attempts never stall behind backoff.
-    link.reconnectNow()
+    if (!data?.on || blocked !== undefined) return
+    for (const entry of enabledChannels()) {
+      const provider = channelRegistry.getProvider(entry.type)
+      const runtime = channelRuntimes.get(entry.id)
+      if (!provider || !runtime?.instance) continue
+      if (provider.usesCloudAuth === true) {
+        runtime.instance.reconnectNow?.()
+        continue
+      }
+      // Custom relays only reconnect on cloud auth changes if this channel actually uses
+      // cloud auth (active binding/authError, or verified issuer match on sign-in) so
+      // non-cloud relays, direct-lan, Tailscale, SSH, and third-party plugins stay untouched.
+      if (entry.type === 'builtin:custom-relay') {
+        if (runtime.instance.hasActiveCloudAuthBinding?.() === true) {
+          runtime.instance.reconnectNow?.()
+          continue
+        }
+        const targetServer = runtime.instance.targetServer?.()
+        const view = rt.cloudAuthView?.()
+        if (targetServer && view?.signedIn && view.issuer && canSendCloudTokenToRelay(targetServer)) {
+          const myGen = runtime.generation
+          void resolveRelayCloudIssuer(targetServer, {
+            fetchFn: fetchFn ?? fetch,
+            bypassCache: true,
+            cache: authInfoCache,
+            sessionIssuer: view.issuer,
+          }).then((expectedIssuer) => {
+            if (disposed || runtime.generation !== myGen) return
+            if (expectedIssuer && expectedIssuer === view.issuer) {
+              runtime.instance?.reconnectNow?.()
+            }
+          }).catch(() => {})
+        }
+      }
+    }
   }
 
-  const combinedStatus = () => {
+  const aggregatedStatus = () => {
     if (!data.on || blocked !== undefined) return 'off'
-    const mode = effectiveMode()
-    if (mode === 'official' || mode === 'custom-relay') {
-      return transportStatus ?? link?.status ?? 'off'
+    const enabled = enabledChannels()
+    if (enabled.length === 0) return 'off'
+    let sawConnecting = false
+    let sawOffline = false
+    for (const entry of enabled) {
+      const st = channelRuntimes.get(entry.id)?.status ?? 'off'
+      if (st === 'online') return 'online'
+      if (st === 'connecting') sawConnecting = true
+      else if (st === 'offline' || st === 'error' || st === 'vault-locked' || st === 'unavailable') sawOffline = true
     }
-    if (transportStatus !== null) return transportStatus
-    return link?.status ?? 'off'
+    if (sawConnecting) return 'connecting'
+    if (sawOffline) return 'offline'
+    return 'off'
   }
 
   rt.sweepPhonePairing = () => {
@@ -2299,15 +2706,46 @@ export function install(rt, {
   rt.phoneView = () => {
     reconcile()
     if (pairing !== null && !registry.pairingOpen()) pairing = null
+    const ordered = sortedChannels()
+    const enabled = ordered.filter(entry => entry.enabled === true)
     const mode = effectiveMode()
     const ts = tailscaleConfig()
     const ssh = sshConfig()
-    const connected = new Set(link?.connectedDevices() ?? [])
-    const authError = link?.authError
+    const connected = new Set(hub?.connectedDevices() ?? [])
+    const connectedByChannel = hub?.connectedDeviceChannels() ?? new Map()
+
+    // Pull fresh status from live instances before rendering view.
+    for (const entry of ordered) {
+      const runtime = channelRuntimes.get(entry.id)
+      if (runtime?.instance) {
+        syncRuntimeFromInstance(runtime, runtime.instance, runtime.generation)
+      }
+    }
+
+    const primary = primaryLegacyEntry()
+    const primaryRuntime = primary ? channelRuntimes.get(primary.id) : undefined
+    const status = aggregatedStatus()
+
+    const authRuntime = enabled
+      .map(entry => channelRuntimes.get(entry.id))
+      .find(runtime => runtime?.authError !== undefined)
+    const authError = blocked === undefined ? authRuntime?.authError : undefined
     const authRequired = authError === 'ACCOUNT_AUTH_REQUIRED' || authError === 'ACCOUNT_AUTH_INVALID'
-    const reason = blocked ?? transportError ?? link?.error
-    const linkErrorVisible = blocked === undefined && transportError === undefined
-    const rawDiag = linkErrorVisible ? link?.diagnostic : undefined
+
+    const activeListeningRuntime = enabled
+      .map(entry => channelRuntimes.get(entry.id))
+      .find(runtime => runtime?.listening !== undefined)
+
+    const errorRuntime = status === 'online'
+      ? undefined
+      : (primaryRuntime?.error !== undefined ? primaryRuntime : enabled.map(entry => channelRuntimes.get(entry.id)).find(r => r?.error !== undefined))
+
+    const reason = blocked ?? errorRuntime?.error
+    const linkErrorVisible = blocked === undefined
+    const diagRuntime = primaryRuntime?.diagnostic !== undefined
+      ? primaryRuntime
+      : enabled.map(entry => channelRuntimes.get(entry.id)).find(r => r?.diagnostic !== undefined)
+    const rawDiag = linkErrorVisible ? diagRuntime?.diagnostic : undefined
     const diagnostic = rawDiag ? {
       kind: rawDiag.kind,
       accepted: rawDiag.accepted,
@@ -2318,16 +2756,66 @@ export function install(rt, {
       ...(rawDiag.closeReason !== undefined ? { closeReason: rawDiag.closeReason } : {}),
       ...(rawDiag.wasClean !== undefined ? { wasClean: rawDiag.wasClean } : {}),
     } : undefined
-    const effectivePort = link?.listeningPort ?? ssh.localPort
+
+    const errorCodeRuntime = primaryRuntime?.errorCode !== undefined
+      ? primaryRuntime
+      : enabled.map(entry => channelRuntimes.get(entry.id)).find(r => r?.errorCode !== undefined)
+
+    const sshRuntime = findChannelByType('builtin:ssh') ? channelRuntimes.get(findChannelByType('builtin:ssh').id) : undefined
+    const effectivePort = sshRuntime?.listening?.port ?? activeListeningRuntime?.listening?.port ?? ssh.localPort
+
+    const webSupported = enabled.some(entry => channelRegistry.getProvider(entry.type)?.supportsWebRemote === true)
+
+    const channelsView = ordered.map((entry, idx) => {
+      const provider = channelRegistry.getProvider(entry.type)
+      const runtime = channelRuntimes.get(entry.id)
+      const secretFields = [...new Set([...declaredSecretFieldKeys(provider), ...(entry.secretFields ?? [])])]
+      const secretInspection = secretFields.length > 0
+        ? inspectChannelSecretsSync(secretStore, entry.id, secretFields)
+        : null
+      const channelStatus = !data.on || blocked !== undefined
+        ? 'off'
+        : !entry.enabled
+          ? 'off'
+          : provider === undefined
+            ? 'unavailable'
+            : (runtime?.status ?? 'off')
+      const projectedEndpoints = provider !== undefined
+        ? channelRegistry.projectEndpoints(
+            { ...entry, priority: Number.isFinite(entry.priority) ? entry.priority : (idx + 1) * 10 },
+            runtime?.rawEndpoints ?? [],
+            channelStatus === 'online',
+          )
+        : []
+      return {
+        id: entry.id,
+        type: entry.type,
+        ...(entry.pluginId ? { pluginId: entry.pluginId } : {}),
+        label: entry.label,
+        enabled: entry.enabled === true,
+        priority: entry.priority,
+        config: { ...entry.config },
+        ...(secretInspection !== null ? { secretStatus: secretInspection.statuses } : {}),
+        status: channelStatus,
+        ...(runtime?.error !== undefined && channelStatus !== 'off' ? { error: runtime.error } : {}),
+        ...(runtime?.errorCode !== undefined && channelStatus !== 'off' ? { errorCode: runtime.errorCode } : {}),
+        ...(runtime?.authError !== undefined && channelStatus !== 'off' ? { authError: runtime.authError } : {}),
+        ...(runtime?.listening !== undefined ? { listening: { ...runtime.listening } } : {}),
+        endpoints: projectedEndpoints,
+        supportsWebRemote: provider?.supportsWebRemote === true,
+        usesCloudAuth: provider?.usesCloudAuth === true,
+      }
+    })
+
     return {
       mode,
       server: serverUrl(),
-      customServer: data.server || '',
+      customServer: customRelayServer(),
       on: data.on === true,
-      status: combinedStatus(),
-      webSupported: mode === 'official' || mode === 'custom-relay',
-      ...(link?.listeningHost !== undefined && link?.listeningPort !== undefined
-        ? { listening: { host: link.listeningHost, port: link.listeningPort } }
+      status,
+      webSupported,
+      ...(activeListeningRuntime?.listening !== undefined
+        ? { listening: { ...activeListeningRuntime.listening } }
         : {}),
       tailscale: ts,
       ssh: {
@@ -2342,10 +2830,12 @@ export function install(rt, {
           hostLabel: hostname(),
         }),
       },
+      channels: channelsView,
+      availableProviders: channelRegistry.listProviders().map(provider => describeProvider(provider, { builtin: channelRegistry.isBuiltin(provider.type) })),
       ...(probeSnapshot !== null ? { probe: probeSnapshot } : {}),
       ...(authRequired ? { authRequired: true } : {}),
       ...(authError ? { authError } : {}),
-      ...(linkErrorVisible && link?.errorCode ? { errorCode: link.errorCode } : {}),
+      ...(linkErrorVisible && errorCodeRuntime?.errorCode ? { errorCode: errorCodeRuntime.errorCode } : {}),
       ...(reason === undefined ? {} : { error: reason }),
       ...(diagnostic === undefined ? {} : { diagnostic }),
       phones: [
@@ -2355,13 +2845,9 @@ export function install(rt, {
           pairedAt,
           kind,
           connected: connected.has(deviceId),
+          ...(connectedByChannel.has(deviceId) ? { channelId: connectedByChannel.get(deviceId) } : {}),
           ...(push !== undefined ? { push: { kind: push.kind } } : {}),
         })),
-        // A device whose revocation persistence failed is revoked for real —
-        // out of the registry, disconnected, unable to reconnect — but the
-        // disk file may still re-pair it on restart, so it must stay visible
-        // (disconnected) and retryable until the revocation is durably on
-        // disk. Devices that re-paired in the meantime are listed live above.
         ...[...unpersistedRevocations.entries()]
           .filter(([deviceId]) => !registry.list().some(entry => entry.deviceId === deviceId))
           .map(([deviceId, snapshot]) => ({
@@ -2377,29 +2863,118 @@ export function install(rt, {
     }
   }
 
+  const upsertLegacyChannel = (type, patchConfig) => {
+    const defaults = LEGACY_MODE_DEFAULTS[type]
+    const provider = channelRegistry.getProvider(type)
+    let entry = findChannelByType(type)
+    if (entry === undefined) {
+      entry = {
+        id: defaults.id,
+        type,
+        label: defaults.label,
+        enabled: false,
+        priority: defaults.priority,
+        config: provider ? provider.validateConfig(patchConfig ?? {}) : (patchConfig ? { ...patchConfig } : {}),
+      }
+      data.channels.push(entry)
+      data.channels.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      return entry
+    }
+    if (patchConfig !== undefined) {
+      entry.config = provider ? provider.validateConfig(patchConfig) : { ...patchConfig }
+    }
+    return entry
+  }
+
+  const generateChannelId = (type) => {
+    const base = String(type)
+      .replace(/^(?:builtin|plugin):/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/^[^a-z0-9]+/, '')
+      .slice(0, 48) || 'channel'
+    if (!findChannelById(base) && CHANNEL_ID_RE.test(base)) return base
+    for (let i = 2; i < 1000; i += 1) {
+      const candidate = `${base.slice(0, 56)}-${i}`
+      if (!findChannelById(candidate) && CHANNEL_ID_RE.test(candidate)) return candidate
+    }
+    return `ch-${randomBytes(4).toString('hex')}`
+  }
+
+  const extractAndValidateChannelPayload = (provider, rawConfig, rawSecrets, existingConfig = {}) => {
+    const secretFields = declaredSecretFieldKeys(provider)
+    const secretFieldSet = new Set(secretFields)
+    const nonSecret = { ...(isPlainObject(existingConfig) ? existingConfig : {}) }
+    const secretUpdates = new Map()
+
+    if (isPlainObject(rawConfig)) {
+      for (const [k, v] of Object.entries(rawConfig)) {
+        if (secretFieldSet.has(k)) {
+          secretUpdates.set(k, v)
+        } else {
+          nonSecret[k] = v
+        }
+      }
+    }
+    if (isPlainObject(rawSecrets)) {
+      for (const [k, v] of Object.entries(rawSecrets)) {
+        if (secretFieldSet.has(k)) secretUpdates.set(k, v)
+      }
+    }
+
+    let validated
+    try {
+      validated = provider.validateConfig(nonSecret)
+    } catch (error) {
+      throw invalid(error?.message ?? String(error))
+    }
+    const cleanConfig = isPlainObject(validated) ? { ...validated } : {}
+    // Defense-in-depth: never let any declared secret field land in phone.json plaintext.
+    for (const secretKey of secretFields) delete cleanConfig[secretKey]
+    return { cleanConfig, secretFields, secretUpdates }
+  }
+
+  const applyChannelSecretUpdates = async (channelId, label, secretUpdates) => {
+    for (const [fieldKey, rawVal] of secretUpdates.entries()) {
+      if (rawVal === null || rawVal === '') {
+        await deleteChannelSecrets(secretStore, channelId, [fieldKey])
+      } else if (typeof rawVal === 'string') {
+        await writeChannelSecret(secretStore, channelId, fieldKey, rawVal, { label })
+      }
+    }
+  }
+
   rt.phoneEndpoint = async (endpoint, body = {}) => {
     read()
     switch (endpoint) {
+      case 'link-channels': {
+        reconcile()
+        return buildLinkChannelsSnapshot()
+      }
       case 'phone-set': {
         const beforeUrl = serverUrl()
         const beforeMode = effectiveMode()
+        let targetMode
+        let channelsChanged = false
+
         if (body.mode !== undefined) {
           const nextMode = String(body.mode)
           if (!PHONE_MODES.has(nextMode)) throw invalid('Unknown phone connection mode')
-          data.mode = nextMode
+          targetMode = nextMode
         }
         if (body.server !== undefined) {
           let normalized
           try { normalized = normalizeWsServerUrl(body.server) } catch (error) { throw invalid(error.message) }
-          data.server = normalized
-          // Preserve legacy callers that pass only `{ server }` without `mode`.
+          upsertLegacyChannel('builtin:custom-relay', { server: normalized === DEFAULT_SERVER ? '' : normalized })
+          channelsChanged = true
           if (body.mode === undefined) {
-            data.mode = normalized === '' || normalized === DEFAULT_SERVER ? 'official' : 'custom-relay'
+            targetMode = normalized === '' || normalized === DEFAULT_SERVER ? 'official' : 'custom-relay'
           }
         }
         if (body.tailscale !== undefined && body.tailscale !== null && typeof body.tailscale === 'object') {
           const prev = tailscaleConfig()
           const patch = body.tailscale
+          const nextUseServe = patch.useServe !== undefined ? patch.useServe === true : prev.useServe
           let publicUrl = prev.publicUrl
           if (patch.publicUrl !== undefined) {
             try { publicUrl = normalizeWsServerUrl(patch.publicUrl) } catch (error) { throw invalid(error.message) }
@@ -2408,18 +2983,20 @@ export function install(rt, {
           let localPort = prev.localPort
           try {
             if (patch.servePort !== undefined) servePort = normalizePort(patch.servePort, DEFAULT_TAILSCALE_SERVE_PORT, { min: 1, max: 65535 })
-            if (patch.localPort !== undefined) localPort = normalizePort(patch.localPort, DEFAULT_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
+            if (patch.localPort !== undefined) localPort = normalizePort(patch.localPort, nextUseServe ? 0 : DEFAULT_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
           } catch (error) { throw invalid(error.message) }
-          data.tailscale = {
-            useServe: patch.useServe !== undefined ? patch.useServe === true : prev.useServe,
+          upsertLegacyChannel('builtin:tailscale', {
+            useServe: nextUseServe,
             servePort,
             localPort,
             publicUrl,
-          }
+          })
+          channelsChanged = true
         }
         if (body.ssh !== undefined && body.ssh !== null && typeof body.ssh === 'object') {
           const prev = sshConfig()
           const patch = body.ssh
+          const nextManaged = patch.managed !== undefined ? patch.managed === true : prev.managed
           let target = prev.target
           let identityFile = prev.identityFile
           let publicUrl = prev.publicUrl
@@ -2432,10 +3009,10 @@ export function install(rt, {
             if (patch.publicUrl !== undefined) publicUrl = normalizeWsServerUrl(patch.publicUrl)
             if (patch.sshPort !== undefined) sshPort = normalizePort(patch.sshPort, DEFAULT_SSH_PORT, { min: 1, max: 65535 })
             if (patch.remotePort !== undefined) remotePort = normalizePort(patch.remotePort, DEFAULT_SSH_REMOTE_PORT, { min: 1024, max: 65535 })
-            if (patch.localPort !== undefined) localPort = normalizePort(patch.localPort, DEFAULT_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
+            if (patch.localPort !== undefined) localPort = normalizePort(patch.localPort, nextManaged ? 0 : DEFAULT_DIRECT_PORT, { min: 1024, max: 65535, allowZero: true })
           } catch (error) { throw invalid(error.message) }
-          data.ssh = {
-            managed: patch.managed !== undefined ? patch.managed === true : prev.managed,
+          upsertLegacyChannel('builtin:ssh', {
+            managed: nextManaged,
             target,
             sshPort,
             identityFile,
@@ -2443,9 +3020,23 @@ export function install(rt, {
             remotePort,
             localPort,
             publicUrl,
+          })
+          channelsChanged = true
+        }
+        if (targetMode !== undefined) {
+          const targetType = LEGACY_MODE_TO_TYPE[targetMode]
+          const targetEntry = upsertLegacyChannel(targetType)
+          for (const entry of data.channels) {
+            if (LEGACY_MODE_TYPES.has(entry.type)) {
+              entry.enabled = entry.id === targetEntry.id
+            }
           }
+          channelsChanged = true
         }
         if (body.on !== undefined) data.on = body.on === true
+        if (channelsChanged) {
+          data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+        }
         if (beforeUrl !== serverUrl() || beforeMode !== effectiveMode()) {
           pairing = null
           registry?.closePairing()
@@ -2454,40 +3045,359 @@ export function install(rt, {
         write()
         break
       }
+      case 'phone-channel-add': {
+        const type = typeof body.type === 'string' ? body.type.trim() : ''
+        const provider = channelRegistry.getProvider(type)
+        if (provider === undefined) throw invalid('Unknown channel provider type')
+        if (provider.multiInstance !== true && data.channels.some(entry => entry.type === type)) {
+          throw invalid(`A ${provider.name} channel is already configured`)
+        }
+        if (data.channels.length >= MAX_HOST_CHANNELS) {
+          throw invalid(`At most ${MAX_HOST_CHANNELS} channels can be configured`)
+        }
+        const id = body.id !== undefined ? String(body.id).trim() : generateChannelId(type)
+        if (!CHANNEL_ID_RE.test(id)) throw invalid('Invalid channel id')
+        if (findChannelById(id) !== undefined) throw invalid(`Channel "${id}" already exists`)
+        const rawLabel = body.label !== undefined ? String(body.label).trim() : provider.name
+        if (rawLabel === '' || rawLabel.length > CHANNEL_LABEL_MAX || hasControlChar(rawLabel)) {
+          throw invalid('Invalid channel label')
+        }
+        const { cleanConfig, secretFields, secretUpdates } = extractAndValidateChannelPayload(
+          provider,
+          body.config,
+          body.secrets,
+          {},
+        )
+        const maxPriority = data.channels.reduce((acc, item) => Math.max(acc, item.priority ?? 0), 0)
+        const priority = Number.isInteger(body.priority)
+          ? body.priority
+          : (Number.isInteger(provider.defaultPriority) ? provider.defaultPriority : maxPriority + 10)
+        const entry = {
+          id,
+          type,
+          ...(typeof body.pluginId === 'string' && body.pluginId.trim() !== '' ? { pluginId: body.pluginId.trim() } : {}),
+          label: rawLabel,
+          enabled: body.enabled !== false,
+          priority,
+          config: cleanConfig,
+          ...(secretFields.length > 0 ? { secretFields } : {}),
+        }
+        if (secretUpdates.size > 0) {
+          suppressSecretReconcile += 1
+          try {
+            await applyChannelSecretUpdates(id, rawLabel, secretUpdates)
+          } finally {
+            suppressSecretReconcile -= 1
+          }
+        }
+        const prevChannels = data.channels.map(item => ({
+          ...item,
+          config: { ...item.config },
+          ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
+        }))
+        const prevSyncVersion = data.channelSyncVersion
+        data.channels.push(entry)
+        data.channels.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+        try {
+          identity()
+          write()
+        } catch (error) {
+          data.channels = prevChannels
+          data.channelSyncVersion = prevSyncVersion
+          if (secretUpdates.size > 0) {
+            suppressSecretReconcile += 1
+            try {
+              await deleteChannelSecrets(secretStore, id, [...secretUpdates.keys()]).catch(() => {})
+            } finally {
+              suppressSecretReconcile -= 1
+            }
+          }
+          throw error
+        }
+        break
+      }
+      case 'phone-channel-update': {
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        const entry = findChannelById(id)
+        if (entry === undefined) throw invalid('Unknown channel')
+        const provider = channelRegistry.getProvider(entry.type)
+        const beforeUrl = serverUrl()
+        let nextLabel = entry.label
+        if (body.label !== undefined) {
+          nextLabel = String(body.label).trim()
+          if (nextLabel === '' || nextLabel.length > CHANNEL_LABEL_MAX || hasControlChar(nextLabel)) {
+            throw invalid('Invalid channel label')
+          }
+        }
+        const nextEnabled = body.enabled !== undefined ? body.enabled === true : entry.enabled
+        const nextPriority = Number.isInteger(body.priority) ? body.priority : entry.priority
+        let validatedPayload = null
+        if (body.config !== undefined || body.secrets !== undefined) {
+          if (provider === undefined) throw invalid('Channel provider is unavailable')
+          validatedPayload = extractAndValidateChannelPayload(
+            provider,
+            body.config,
+            body.secrets,
+            entry.config,
+          )
+        }
+        if (validatedPayload !== null && validatedPayload.secretUpdates.size > 0) {
+          suppressSecretReconcile += 1
+          try {
+            await applyChannelSecretUpdates(entry.id, nextLabel, validatedPayload.secretUpdates)
+          } finally {
+            suppressSecretReconcile -= 1
+          }
+        }
+        const prevChannels = data.channels.map(item => ({
+          ...item,
+          config: { ...item.config },
+          ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
+        }))
+        const prevSyncVersion = data.channelSyncVersion
+        entry.label = nextLabel
+        entry.enabled = nextEnabled
+        entry.priority = nextPriority
+        if (validatedPayload !== null) {
+          entry.config = validatedPayload.cleanConfig
+          const mergedSecretFields = [...new Set([...(entry.secretFields ?? []), ...validatedPayload.secretFields])]
+          if (mergedSecretFields.length > 0) entry.secretFields = mergedSecretFields
+        }
+        data.channels.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+        try {
+          identity()
+          write()
+        } catch (error) {
+          data.channels = prevChannels
+          data.channelSyncVersion = prevSyncVersion
+          throw error
+        }
+        if (beforeUrl !== serverUrl()) {
+          pairing = null
+          registry?.closePairing()
+        }
+        break
+      }
+      case 'phone-channel-remove': {
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        if (removingChannelIds.has(id)) throw invalid('Channel removal is already in progress')
+        const entry = findChannelById(id)
+        if (entry === undefined) throw invalid('Unknown channel')
+        const provider = channelRegistry.getProvider(entry.type)
+        const exactSecretFields = [...new Set([
+          ...declaredSecretFieldKeys(provider),
+          ...(Array.isArray(entry.secretFields) ? entry.secretFields : []),
+        ])]
+        if (exactSecretFields.length > 0) {
+          await rt.loadSecrets?.()
+          if (rt.secretStoreStatus?.()?.locked === true) {
+            throw invalid('Unlock Secrets vault before removing a channel with stored secrets')
+          }
+        }
+        removingChannelIds.add(id)
+        suppressSecretReconcile += 1
+        try {
+          await stopChannelRuntime(id)
+          channelRuntimes.delete(id)
+          if (exactSecretFields.length > 0) {
+            await deleteChannelSecrets(secretStore, id, exactSecretFields)
+          }
+          const prevChannels = data.channels.map(item => ({
+            ...item,
+            config: { ...item.config },
+            ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
+          }))
+          const prevSyncVersion = data.channelSyncVersion
+          const idx = data.channels.findIndex(item => item.id === id)
+          if (idx >= 0) data.channels.splice(idx, 1)
+          data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+          try {
+            write()
+          } catch (error) {
+            data.channels = prevChannels
+            data.channelSyncVersion = prevSyncVersion
+            throw error
+          }
+          pairing = null
+          registry?.closePairing()
+        } finally {
+          suppressSecretReconcile -= 1
+          removingChannelIds.delete(id)
+        }
+        break
+      }
+      case 'phone-channel-reorder': {
+        const ids = body.ids
+        if (!Array.isArray(ids) || ids.length === 0) throw invalid('Channel order must be a non-empty list of ids')
+        const seen = new Set()
+        const reordered = []
+        for (const rawId of ids) {
+          const id = typeof rawId === 'string' ? rawId.trim() : ''
+          if (id === '' || seen.has(id)) throw invalid('Duplicate or invalid channel id in reorder list')
+          const entry = findChannelById(id)
+          if (entry === undefined) throw invalid(`Unknown channel "${id}"`)
+          seen.add(id)
+          reordered.push(entry)
+        }
+        for (const entry of sortedChannels()) {
+          if (!seen.has(entry.id)) reordered.push(entry)
+        }
+        const prevChannels = data.channels.map(item => ({
+          ...item,
+          config: { ...item.config },
+          ...(Array.isArray(item.secretFields) ? { secretFields: [...item.secretFields] } : {}),
+        }))
+        const prevSyncVersion = data.channelSyncVersion
+        reordered.forEach((entry, idx) => { entry.priority = (idx + 1) * 10 })
+        data.channels = reordered
+        data.channelSyncVersion = Math.max((data.channelSyncVersion || 1) + 1, liveSyncVersion + 1)
+        try {
+          write()
+        } catch (error) {
+          data.channels = prevChannels
+          data.channelSyncVersion = prevSyncVersion
+          throw error
+        }
+        break
+      }
+      case 'phone-channel-test': {
+        const id = typeof body.id === 'string' ? body.id.trim() : ''
+        if (id !== '') {
+          const entry = findChannelById(id)
+          if (entry === undefined) throw invalid('Unknown channel')
+          const provider = channelRegistry.getProvider(entry.type)
+          if (provider === undefined) return { ok: false, error: 'Channel provider is unavailable' }
+          const runtime = channelRuntimes.get(id)
+          if (typeof runtime?.instance?.test === 'function') {
+            return await runtime.instance.test()
+          }
+          const tempDisposers = []
+          const tempCtx = {
+            channelId: entry.id,
+            hub: hubAcceptor,
+            createLocalDirectListener: (opts) => createLocalDirectListener({ ...opts, channelId: entry.id }),
+            getSecret: (fieldKey) => readChannelSecret(secretStore, entry.id, fieldKey),
+            sanitizeChildEnv: (declaredEnv) => sanitizePluginEnv(process.env, declaredEnv),
+            pluginDataDir: () => join(rt.home, 'channel-data', entry.id),
+            onDispose: (fn) => { if (typeof fn === 'function') tempDisposers.push(fn) },
+            log: { info: () => {}, warn: () => {} },
+          }
+          const validated = provider.validateConfig(entry.config ?? {})
+          const tempInstance = provider.create(tempCtx, validated)
+          try {
+            if (typeof tempInstance.test === 'function') return await tempInstance.test()
+            if (typeof provider.probe === 'function') {
+              const probed = await provider.probe()
+              return { ok: probed?.available === true, message: probed?.detail, ...(probed?.meta ? { meta: probed.meta } : {}) }
+            }
+            return { ok: runtime?.status === 'online', status: runtime?.status ?? 'off', ...(runtime?.error ? { error: runtime.error } : {}) }
+          } finally {
+            for (const fn of tempDisposers.reverse()) {
+              try { await fn() } catch {}
+            }
+          }
+        }
+        const type = typeof body.type === 'string' ? body.type.trim() : ''
+        const provider = channelRegistry.getProvider(type)
+        if (provider === undefined) throw invalid('Unknown channel provider type')
+        if (typeof provider.probe === 'function') {
+          const probed = await provider.probe()
+          return { ok: probed?.available === true, message: probed?.detail, ...(probed?.meta ? { meta: probed.meta } : {}) }
+        }
+        return { ok: true }
+      }
       case 'phone-probe': {
         await runProbe()
-        // If Tailscale or SSH direct mode is offline, clear failed state so reconcile retries immediately.
-        const mode = effectiveMode()
-        if ((mode === 'tailscale' || mode === 'ssh') && data.on && combinedStatus() === 'offline') {
-          void stop()
+        if (data.on && blocked === undefined) {
+          for (const entry of enabledChannels()) {
+            const runtime = channelRuntimes.get(entry.id)
+            if (runtime && (runtime.status === 'offline' || runtime.status === 'error')
+              && (entry.type === 'builtin:tailscale' || entry.type === 'builtin:ssh' || entry.type === 'builtin:direct-lan')) {
+              void stopChannelRuntime(entry.id)
+            }
+          }
         }
         rt.bumpLive?.('phone')
         break
       }
       case 'phone-test': {
-        const target = body.server !== undefined ? String(body.server) : (data.server || DEFAULT_SERVER)
+        const target = body.server !== undefined ? String(body.server) : (customRelayServer() || DEFAULT_SERVER)
         return await testRelayServer(target, { fetchFn: fetchFn ?? fetch })
       }
       case 'phone-pair': {
         reconcile()
-        if (link === null || combinedStatus() !== 'online') {
-          throw invalid(blocked ?? transportError ?? link?.error ?? 'Turn on phone access first')
+        const status = aggregatedStatus()
+        if (!data.on || blocked !== undefined || status !== 'online') {
+          const primary = primaryLegacyEntry()
+          const primaryRuntime = primary ? channelRuntimes.get(primary.id) : undefined
+          const errRuntime = primaryRuntime?.error !== undefined
+            ? primaryRuntime
+            : enabledChannels().map(e => channelRuntimes.get(e.id)).find(r => r?.error !== undefined)
+          throw invalid(blocked ?? errRuntime?.error ?? 'Turn on phone access first')
         }
-        const targetServer = serverUrl()
-        if (!targetServer) {
-          const mode = effectiveMode()
-          if (mode === 'ssh' && sshConfig().managed && sshConfig().remoteBind === '127.0.0.1') {
-            throw invalid('Enter a wss:// Public address (e.g. behind Nginx or Caddy) before pairing')
+        const snapshot = buildLinkChannelsSnapshot()
+        const onlineDescriptors = snapshot.channels.filter(ch => ch.hostOnline === true)
+        const onlineWs = onlineDescriptors.filter(ch => ch.driver === 'ws-link' && typeof ch.dial?.url === 'string' && ch.dial.url !== '')
+        if (onlineWs.length === 0) {
+          const sshEntry = enabledChannels().find(entry => entry.type === 'builtin:ssh')
+          if (sshEntry) {
+            const ssh = normalizeLegacySshConfig(sshEntry.config)
+            if (ssh.managed && ssh.remoteBind === '127.0.0.1' && !ssh.publicUrl) {
+              throw invalid('Enter a wss:// Public address (e.g. behind Nginx or Caddy) before pairing')
+            }
+          }
+          if (onlineDescriptors.length > 0) {
+            const { code, expiresAt } = registry.openPairing()
+            const v2Channels = onlineDescriptors.slice(0, 6).map(({ id, type, label, driver, scope, dial, priority }) => ({
+              id, type, label, driver, scope, dial, priority,
+            }))
+            pairing = {
+              uri: pairingUri({
+                server: '',
+                channels: v2Channels,
+                hostDeviceId: data.identity.deviceId,
+                hostKey: data.identity.publicKey,
+                code,
+                name: hostname(),
+              }),
+              expiresAt,
+            }
+            rt.bumpLive?.('phone')
+            break
           }
           throw invalid('No remote address is ready yet')
         }
+
+        // Choose the most broadly reachable online `ws-link` (preferring WAN so legacy clients
+        // ignoring `alt` still pair cleanly) as `server`, and pass all remaining candidate URLs
+        // so `pairingUri()` packs up to 2 compact `alt` URLs within its 420-char QR budget.
+        const primaryPhoneCh = onlineWs.find(ch => ch.scope === 'wan') ?? onlineWs[0]
+        const altUrls = []
+        for (const ch of onlineWs) {
+          if (ch.dial.url === primaryPhoneCh.dial.url || altUrls.includes(ch.dial.url)) continue
+          altUrls.push(ch.dial.url)
+        }
+        const webChannel = onlineWs.find(ch => ch.capabilities?.webRemote === true)
         const { code, browserCode, expiresAt } = registry.openPairing()
-        const offer = { server: targetServer, hostDeviceId: data.identity.deviceId, hostKey: data.identity.publicKey, name: hostname() }
-        const mode = effectiveMode()
-        const webSupported = mode === 'official' || mode === 'custom-relay'
+        const baseOffer = {
+          hostDeviceId: data.identity.deviceId,
+          hostKey: data.identity.publicKey,
+          name: hostname(),
+        }
         pairing = {
-          uri: pairingUri({ ...offer, code }),
-          ...(webSupported ? { browserUri: pairingUri({ ...offer, code: browserCode, device: 'browser' }) } : {}),
+          uri: pairingUri({
+            ...baseOffer,
+            server: primaryPhoneCh.dial.url,
+            ...(altUrls.length > 0 ? { alt: altUrls } : {}),
+            code,
+          }),
+          // Browser pairing stays single-origin, strictly free of `alt`, and emitted ONLY when
+          // an online `supportsWebRemote: true` channel exists.
+          ...(webChannel !== undefined
+            ? { browserUri: pairingUri({ ...baseOffer, server: webChannel.dial.url, code: browserCode, device: 'browser' }) }
+            : {}),
           expiresAt,
         }
         rt.bumpLive?.('phone')
@@ -2500,46 +3410,21 @@ export function install(rt, {
         break
       case 'phone-remove': {
         const id = String(body.id ?? '')
-        // `revoke` throws only out of the write() inside its change callback, and
-        // that callback runs only after the device already left the in-memory
-        // registry — so a throw here always means the pairing is revoked in memory
-        // even though phone.json may still carry it. Whatever happens to the disk
-        // write, the device must never keep its live access: the tunnel and queues
-        // drop first, then the error surfaces so the failure is not silent.
         let diskError
         let removed = false
-        // Captured BEFORE the revoke: the registry entry is gone by the time a
-        // write failure surfaces, and the snapshot is what keeps the revoked
-        // device visible in the list while its persistence is owed.
         const snapshotBeforeRevoke = registry.list().find(entry => entry.deviceId === id) ?? null
-        // `revokingWrite` arms the strict durability barrier for the write the
-        // revocation itself triggers (and for its retries): the revoke callback
-        // runs write() synchronously inside revoke(), and the flag is scoped to
-        // exactly these synchronous calls so no other write turns strict.
         revokingWrite = true
         try {
           removed = registry.revoke(id) === true
         } catch (error) {
           diskError = error
           removed = true
-          // The memory revocation must not become unreachable: without this
-          // record a retry would report "not paired" and never write again,
-          // while the pre-failure phone.json on disk would re-pair the device
-          // on the next start. The id stays owed until any write publishes
-          // the memory state that no longer carries it. The snapshot keeps
-          // the device visible in the list so the retry stays reachable from
-          // the UI exactly like a first removal.
           unpersistedRevocations.set(id, unpersistedRevocations.get(id) ?? snapshotBeforeRevoke)
         } finally {
           revokingWrite = false
           rt.bumpLive?.('phone')
         }
         if (!removed && unpersistedRevocations.has(id)) {
-          // Retry of a revocation whose first write failed: the device is
-          // already out of memory and disconnects stay revoked, only the disk
-          // persistence is owed. A successful DURABLE write settles the debt
-          // (and any successful durable write of an unrelated change does too,
-          // since every write serializes the same memory state).
           revokingWrite = true
           try {
             write()
@@ -2552,11 +3437,9 @@ export function install(rt, {
           }
         }
         if (!removed) throw invalid('This phone is not paired')
-        // Revocation is a security operation: a failing fsync, rename or directory
-        // flush must never skip disconnecting the revoked device's active sessions.
         pushRegistrations.delete(id)
         clearPushQueue(id)
-        link?.disconnect(id)
+        hub?.disconnect(id)
         reconcileFeed()
         if (diskError !== undefined) throw diskError
         break
@@ -2567,12 +3450,42 @@ export function install(rt, {
     return rt.phoneView()
   }
 
+  // Minimal multi-channel control surface for host plugins & tests.
+  // Never exposes `identity.privateKey` or `DeviceRegistry`.
+  rt.phoneChannels = Object.freeze({
+    registerProvider: (provider) => channelRegistry.registerProvider(provider),
+    unregisterProvider: (type) => channelRegistry.unregisterProvider(type),
+    getProvider: (type) => channelRegistry.getProvider(type),
+    listProviders: () => channelRegistry.listProviders(),
+    projectEndpoints: (channelEntry, rawTargets, hostOnline) => channelRegistry.projectEndpoints(channelEntry, rawTargets, hostOnline),
+    createLocalDirectListener: (opts) => createLocalDirectListener(opts),
+    getHubAcceptor: () => hubAcceptor,
+  })
+
   // channel.js hands over its endpoint handler once it has one.
   rt.phoneServe = (handle) => {
     serve = handle
     rt.ctx.effect(() => {
+      disposed = false
+      const offRegistry = channelRegistry.onChange(() => {
+        if (!disposed) {
+          reconcile()
+          rt.notifyLive?.('phone')
+        }
+      })
+      const offSecrets = rt.onSecretsChanged?.(() => {
+        if (!disposed && suppressSecretReconcile === 0) {
+          reconcile()
+          rt.notifyLive?.('phone')
+        }
+      })
       void rt.load().then(reconcile, () => {})
-      return () => stop()
+      return () => {
+        disposed = true
+        offRegistry?.()
+        offSecrets?.()
+        return stopAll()
+      }
     }, 'ds-bot: phone link')
   }
 }
