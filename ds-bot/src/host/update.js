@@ -75,13 +75,15 @@ export function isEligiblePluginUpdate(candidate, current, channel) {
 /**
  * How the profile installed this package, from the plugin manager's `source` spec:
  * `registry` (name@range), `git` (with `owner`, `repo`, the version `ref` and the
- * other fragment parts when it pins a GitHub tag), `path` (link:, file: or a folder),
+ * other fragment parts when it pins a GitHub tag), `path` (workspace:, link:, file: or a folder),
  * `tarball`, or `unknown`.
  */
 export function sourceOf(spec) {
   const text = typeof spec === 'string' ? spec.trim() : ''
   if (text === '') return { kind: 'unknown' }
-  if (/^(link|file):/i.test(text) || /^([a-z]:[\\/]|[\\/]|~|\.)/i.test(text)) return { kind: 'path' }
+  // DSH reports ds-bot@workspace:* while the profile records just workspace:*.
+  const dependency = text.startsWith(`${PKG.name}@`) ? text.slice(PKG.name.length + 1) : text
+  if (/^(workspace|link|file):/i.test(dependency) || /^([a-z]:[\\/]|[\\/]|~(?:[\\/]|$)|\.)/i.test(text)) return { kind: 'path' }
   const github = /^(?:github:|git\+https:\/\/github\.com\/|https:\/\/github\.com\/|git@github\.com:)?([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:#(.*))?$/i.exec(text)
   const gitLike = /^(git\+|git:|git@|github:|gitlab:|bitbucket:)/i.test(text) || /\.git(#|$)/i.test(text)
   if (github && (gitLike || !text.startsWith('@'))) {
@@ -488,6 +490,16 @@ export function install(rt) {
     return { version, spec: `github:${owner}/${repo}#${fragment}` }
   }
 
+  // A profile can switch to a local checkout while a registry reply is pending
+  // or while the last offer is cached. Neither may overwrite that checkout.
+  function retireLocalOffer(spec) {
+    if (sourceOf(spec).kind !== 'path') return false
+    status.source = 'path'
+    status.latest = null
+    target = null
+    return true
+  }
+
   async function runCheck() {
     // The desktop app updates as a whole, with this package inside it.
     const source = process.env.DS_BOT_APP === '1' ? { kind: 'app' } : sourceOf(await installSpecOf(ctx))
@@ -508,6 +520,7 @@ export function install(rt) {
       target = null
       return
     }
+    if (retireLocalOffer(await installSpecOf(ctx))) return
     status.latest = found.version
     target = isEligiblePluginUpdate(found.version, status.current, channel) ? found : null
     // The note that reported the last update is a one-time message; a newer
@@ -518,9 +531,10 @@ export function install(rt) {
   /** Ask where the package came from for its newest version; a fresh check ignores the last answer. */
   async function check({ fresh = false } = {}) {
     if (!enabled) return view()
-    if (checking) return checking
-    if (!fresh && Date.now() - status.checkedAt < CHECK_TTL_MS) return view()
-    checking = runCheck().finally(() => { checking = null })
+    if (!checking) {
+      if (!fresh && Date.now() - status.checkedAt < CHECK_TTL_MS) return view()
+      checking = runCheck().finally(() => { checking = null })
+    }
     await checking
     return view()
   }
@@ -661,6 +675,8 @@ export function install(rt) {
       }
       const runWithRollback = async (invoke) => {
         const snapshot = snapshotProfileState(profile.dir)
+        // HMR may have waited for another profile edit before we acquired the lock.
+        if (retireLocalOffer(snapshot.originalSpec)) return { local: true }
         if (!snapshot.oldVersion) {
           return {
             unavailable: `In-place update is unavailable because the installed ${PKG.name} version could not be determined.`,
@@ -694,6 +710,7 @@ export function install(rt) {
           () => runWithRollback((cmdArgs, cmdOptions) => operations.runProfilePnpm(context, cmdArgs, cmdOptions)),
           { waitMs: 120_000 },
         )
+      if (run?.local) return run
       if (run?.unavailable) {
         return {
           application: 'failed',
@@ -731,33 +748,38 @@ export function install(rt) {
       return { application: 'restart-required', version: chosen.version }
     }
 
-    Promise.resolve(service.installBundle(chosen.spec, options))
-      .then(async (result) => {
-        if (result?.error?.code !== 'already-installed') return result
-        if (lifetime.signal.aborted) {
-          return { application: 'cancelled', error: { code: 'cancelled', diagnostic: 'update cancelled' } }
-        }
+    const installChosen = async () => {
+      if (retireLocalOffer(await installSpecOf(ctx)) || lifetime.signal.aborted) {
+        status.phase = 'idle'
+        return
+      }
+      let result = await service.installBundle(chosen.spec, options)
+      if (result?.error?.code === 'already-installed') {
+        if (lifetime.signal.aborted) throw new Error('update cancelled')
         // Track and drain ONLY the DS Bot-owned in-place transaction (never the initial
         // `service.installBundle` call, which may itself await fiber disposal during DSH
         // HMR reconciliation and would otherwise deadlock shutdown until timeout).
         const run = upgradeInPlace()
         inFlight = run
         try {
-          return await run
+          result = await run
+          if (result?.local) {
+            status.phase = 'idle'
+            return
+          }
         } finally {
           if (inFlight === run) inFlight = null
         }
-      })
-      .then((result) => {
-        if (result?.error || !['applied', 'restart-required'].includes(result?.application)) {
-          throw new Error(result?.error?.diagnostic ?? result?.error?.code ?? `install ${result?.application ?? 'failed'}`)
-        }
-        Object.assign(status, { phase: 'installed', installed: cleanVersion(result.version) ?? chosen.version })
-      })
-      .catch((error) => {
-        note('ds-bot: update to %s failed: %s', chosen.spec, error?.message ?? error)
-        Object.assign(status, { phase: 'failed', error: String(error?.message ?? error).slice(0, 600) })
-      })
+      }
+      if (result?.error || !['applied', 'restart-required'].includes(result?.application)) {
+        throw new Error(result?.error?.diagnostic ?? result?.error?.code ?? `install ${result?.application ?? 'failed'}`)
+      }
+      Object.assign(status, { phase: 'installed', installed: cleanVersion(result.version) ?? chosen.version })
+    }
+    installChosen().catch((error) => {
+      note('ds-bot: update to %s failed: %s', chosen.spec, error?.message ?? error)
+      Object.assign(status, { phase: 'failed', error: String(error?.message ?? error).slice(0, 600) })
+    })
     return view()
   }
 

@@ -104,6 +104,8 @@ test('the install source decides where a newer version is looked for', () => {
   assert.deepEqual(sourceOf('@scope/ds-bot@latest'), { kind: 'registry' })
   // A profile's own dependency entry says the same without the package name.
   assert.deepEqual(sourceOf('^0.1.0'), { kind: 'registry' })
+  assert.deepEqual(sourceOf('~0.4.1'), { kind: 'registry' })
+  assert.deepEqual(sourceOf('~/work/ds-bot'), { kind: 'path' })
   assert.deepEqual(sourceOf('npm:ds-bot@^0.1.0'), { kind: 'registry' })
   assert.deepEqual(sourceOf('link:E:/项目库/My Bots/ds-bot'), { kind: 'path' })
   assert.deepEqual(sourceOf('/home/user/ds-bot'), { kind: 'path' })
@@ -199,6 +201,23 @@ test('a linked checkout, an unversioned git install, or a disabled check never a
   assert.deepEqual(fetched, [])
 })
 
+test('local sources reported by the plugin manager never offer a registry install', async (t) => {
+  for (const source of [`${PKG.name}@workspace:*`, `${PKG.name}@workspace:^`, 'workspace:../ds-bot',
+    'file:../ds-bot', `${PKG.name}@file:../ds-bot`, `${PKG.name}@link:../ds-bot`]) {
+    const { rt, fetched, installs, dispose } = start({
+      source,
+      answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' } },
+    })
+    t.after(dispose)
+    const view = await rt.updateCheck()
+    assert.equal(view.source, 'path', source)
+    assert.equal(view.available, false)
+    assert.deepEqual(fetched, [])
+    assert.throws(() => rt.updateStart(), /No DS Bot update/)
+    assert.deepEqual(installs, [])
+  }
+})
+
 test('in the desktop app, which updates as a whole, it never asks the network and offers nothing', async (t) => {
   process.env.DS_BOT_APP = '1'
   t.after(() => { delete process.env.DS_BOT_APP })
@@ -261,6 +280,67 @@ test('a check that finds nothing clears the version a check before it found', as
   assert.equal(gone.available, false)
   assert.equal(gone.latest, null)
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+})
+
+test('switching the profile dependency to a workspace retires the previous registry offer', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-update-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const setSource = source => writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: source } }))
+  const latest = `https://registry.npmjs.org/${PKG.name}/latest`
+  setSource(`^${PKG.version}`)
+  const { rt, fetched, installs, dispose } = start({ profileDir: dir, answers: { [latest]: { version: '9.0.0' } } })
+  t.after(dispose)
+  assert.equal((await rt.updateCheck()).available, true)
+  setSource('workspace:*')
+  const view = await rt.updateCheck({ fresh: true })
+  assert.equal(view.source, 'path')
+  assert.equal(view.available, false)
+  assert.equal(view.latest, null)
+  assert.deepEqual(fetched, [latest])
+  assert.throws(() => rt.updateStart(), /No DS Bot update/)
+  assert.deepEqual(installs, [])
+})
+
+test('a late registry reply cannot offer an update after the manager switches to a workspace', async (t) => {
+  const latest = `https://registry.npmjs.org/${PKG.name}/latest`
+  const reply = Promise.withResolvers()
+  const { rt, fetched, installs, dispose } = start({
+    source: `${PKG.name}@latest`, answers: { [latest]: reply.promise },
+  })
+  t.after(dispose)
+  const pending = rt.updateCheck()
+  await flush()
+  assert.deepEqual(fetched, [latest])
+  rt.ctx.get('pluginManager').listBundles = async () => [{ name: PKG.name, source: `${PKG.name}@workspace:^` }]
+  const refresh = rt.updateCheck({ fresh: true })
+  reply.resolve({ version: '9.0.0' })
+  for (const view of await Promise.all([pending, refresh])) {
+    assert.equal(view.source, 'path')
+    assert.equal(view.available, false)
+    assert.equal(view.latest, null)
+  }
+  assert.throws(() => rt.updateStart(), /No DS Bot update/)
+  assert.deepEqual(installs, [])
+})
+
+test('a cached registry offer cannot install over a newly linked workspace without a refresh', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-update-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const setSource = source => writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { [PKG.name]: source } }))
+  const latest = `https://registry.npmjs.org/${PKG.name}/latest`
+  const { rt, fetched, installs, dispose } = start({ profileDir: dir, answers: { [latest]: { version: '9.0.0' } } })
+  t.after(dispose)
+  setSource(`^${PKG.version}`)
+  assert.equal((await rt.updateCheck()).available, true)
+  setSource('workspace:*')
+  rt.updateStart()
+  await settle(rt)
+  assert.deepEqual(installs, [])
+  assert.deepEqual(fetched, [latest])
+  assert.equal(rt.updateView().source, 'path')
+  assert.equal(rt.updateView().latest, null)
+  assert.equal(rt.updateView().available, false)
+  assert.throws(() => rt.updateStart(), /No DS Bot update/)
 })
 
 test('a failed install reports why and can be tried again', async () => {
@@ -371,6 +451,34 @@ test('an already-installed refusal upgrades in place without removing the bundle
   assert.equal(view.installed, '9.0.0')
   rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
   rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+})
+
+test('a workspace linked while installBundle is pending blocks the in-place upgrade', async (t) => {
+  const profileDir = newProfile()
+  t.after(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 }))
+  const manifest = join(profileDir, 'package.json')
+  const reply = Promise.withResolvers()
+  const calls = []
+  const { rt, installs, dispose } = start({
+    profileDir,
+    answers: { [`https://registry.npmjs.org/${PKG.name}/latest`]: { version: '9.0.0' } },
+    result: () => reply.promise,
+    runPluginCommand: async (_context, args) => { calls.push(args); return { exitCode: 0 } },
+  })
+  t.after(dispose)
+  await rt.updateCheck()
+  rt.updateStart()
+  await flush()
+  assert.equal(installs.length, 1)
+  const linked = JSON.stringify({ dependencies: { [PKG.name]: 'workspace:*' } })
+  writeFileSync(manifest, linked)
+  reply.resolve({ error: { code: 'already-installed' } })
+  await settle(rt)
+  assert.deepEqual(calls, [])
+  assert.equal(readFileSync(manifest, 'utf8'), linked)
+  assert.equal(rt.updateView().phase, 'idle')
+  assert.equal(rt.updateView().source, 'path')
+  assert.throws(() => rt.updateStart(), /No DS Bot update/)
 })
 
 test('a failed or timed-out in-place upgrade rolls back profile files and leaves the old version intact', async () => {
@@ -1092,7 +1200,7 @@ test('no-lockfile rollback preserves original GitHub-tag install spec instead of
   rmSync(home, { recursive: true, force: true, maxRetries: 5 })
 })
 
-test('no-lockfile rollback preserves non-registry git, tarball, file, and workspace specs', async () => {
+test('without a lockfile, roll back remote specs and leave local checkouts untouched', async () => {
   const cases = [
     {
       originalSpec: 'git+https://github.com/Fei-Craft/DS-Bot.git#v0.4.0',
@@ -1103,13 +1211,11 @@ test('no-lockfile rollback preserves non-registry git, tarball, file, and worksp
       expectedArgs: ['add', 'https://example.com/ds-bot-0.4.0.tgz', '--config.lockfile=false', '--prefer-offline', '--force'],
     },
     {
-      originalSpec: 'file:../local-ds-bot',
-      expectedArgs: ['add', 'file:../local-ds-bot', '--config.lockfile=false', '--prefer-offline', '--force'],
+      originalSpec: 'catalog:default',
+      expectedArgs: ['add', `${PKG.name}@catalog:default`, '--config.lockfile=false', '--prefer-offline', '--force'],
     },
-    {
-      originalSpec: 'workspace:*',
-      expectedArgs: ['add', `${PKG.name}@workspace:*`, '--config.lockfile=false', '--prefer-offline', '--force'],
-    },
+    { originalSpec: 'file:../local-ds-bot', expectedArgs: null },
+    { originalSpec: 'workspace:*', expectedArgs: null },
   ]
   for (const { originalSpec, expectedArgs } of cases) {
     const home = newHome()
@@ -1152,8 +1258,14 @@ test('no-lockfile rollback preserves non-registry git, tarball, file, and worksp
     await rt.updateCheck()
     rt.updateStart()
     await settle(rt)
-    assert.equal(calls.length, 2, originalSpec)
-    assert.deepEqual(calls[1], expectedArgs, originalSpec)
+    if (expectedArgs === null) {
+      assert.deepEqual(calls, [], originalSpec)
+      assert.equal(rt.updateView().source, 'path')
+      assert.equal(rt.updateView().available, false)
+    } else {
+      assert.equal(calls.length, 2, originalSpec)
+      assert.deepEqual(calls[1], expectedArgs, originalSpec)
+    }
     assert.equal(readFileSync(manifestPath, 'utf8'), beforeManifest, originalSpec)
     assert.equal(warnings.filter(args => String(args[0]).includes('failed to repair')).length, 0, originalSpec)
     rmSync(profileDir, { recursive: true, force: true, maxRetries: 5 })
