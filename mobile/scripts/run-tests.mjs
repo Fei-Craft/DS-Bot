@@ -3,7 +3,6 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 const MOBILE_ROOT = resolve(import.meta.dirname, '..')
 export const SEARCH_DIRS = ['src', 'plugins', 'scripts']
@@ -159,7 +158,7 @@ export function resolveExitResult(result) {
   return { code: result.status ?? 1, errorMessage: null }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   let nodeArgs
   try {
     nodeArgs = buildNodeArgs(process.argv.slice(2), MOBILE_ROOT)
