@@ -1,7 +1,7 @@
 // The Side App window's page: the one panel, drawn from what the team window sends.
 // It starts no team of its own and reaches nothing but `dsBotSideApp`, the bridge its
 // preload exposes for this page alone.
-import { createElement as h, lazy, Suspense, useMemo, useState } from 'react'
+import { createElement as h, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ErrorToast } from '../../../ds-bot/src/client/error-toast.js'
 import { ensureLocale, installLocale } from '../../../ds-bot/src/client/i18n.js'
@@ -9,6 +9,7 @@ import { ChatErrorBoundary } from './error-boundary.js'
 import { createLocale, registerBuiltinPresetLocales, setAppLocaleService } from './locale.js'
 import { buildWorkspaceTabs } from './right-panel-tabs.js'
 import { createRemoteBrowserShow, receivePanel, remoteActions } from './side-app-protocol.js'
+import { handleSideAppKeyDown, sideAppVisibleWorkspaceTab } from './side-app-shortcuts.js'
 import { useMentions, useTheme } from './window-appearance.js'
 import './app.css'
 import './composer-classic.css'
@@ -28,6 +29,9 @@ const feed = {
     return () => { feedListeners.delete(listener) }
   },
 }
+const closeActiveTerminalRef = { current: null }
+const isMacPlatform = () => (typeof navigator !== 'undefined'
+  && /mac|iphone|ipad|ipod/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? navigator.userAgent ?? ''))
 // The hooks the panel reads: each answers from the latest snapshot.
 const select = value => selector => selector(value)
 const EMPTY_TABS = []
@@ -35,6 +39,7 @@ const EMPTY_TABS = []
 function SideApp({ state }) {
   const { pane, roster, sources, panel, fileTabs } = state
   const [toast, setToast] = useState(null)
+  const [localRefreshNonce, setLocalRefreshNonce] = useState(0)
   const notify = (text, tone) => setToast({ text, tone, token: Date.now() })
   const [browserShow] = useState(() => createRemoteBrowserShow(bridge, notify))
   const actionKey = JSON.stringify([state.names, state.capabilities])
@@ -42,6 +47,23 @@ function SideApp({ state }) {
     ...remoteActions(bridge, state.names, state.capabilities, notify, browserShow),
     dismissToast: token => setToast(current => (current?.token === token ? null : current)),
   }), [actionKey])
+  const latestRef = useRef({ state, actions })
+  latestRef.current = { state, actions }
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      const current = latestRef.current
+      handleSideAppKeyDown(event, {
+        isMac: isMacPlatform(),
+        state: current.state,
+        actions: current.actions,
+        closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
+        triggerWorkspaceRefresh: () => setLocalRefreshNonce(n => n + 1),
+        closeWindow: () => { void bridge?.close?.() },
+      })
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => { window.removeEventListener('keydown', onKeyDown) }
+  }, [])
   const subject = roster.byId?.[pane.id] ?? roster.roomsById?.[pane.id]
   useTheme(roster.prefs, subject, actions, state.registryVersion)
   useMentions(roster.bots, state.registryVersion)
@@ -62,7 +84,8 @@ function SideApp({ state }) {
         onCloseOtherTabs: actions.closeOtherWorkspaceTabs, onCloseTabsToRight: actions.closeWorkspaceTabsToRight,
         render: (_, visible) => h(Suspense, { fallback: null }, h(Workspace, {
           sessionId: state.sessionId, panel, team, visible, readOnly: Boolean(roster.readOnly),
-          hasSubjectDetails: Boolean(subject), refreshNonce: state.refreshNonce,
+          hasSubjectDetails: Boolean(subject), refreshNonce: (state.refreshNonce ?? 0) + localRefreshNonce,
+          closeActiveTerminalRef,
         })),
       },
     })),
@@ -80,6 +103,13 @@ if (bridge) {
   void receivePanel(bridge, (message) => {
     if (message?.event) {
       for (const listener of [...feedListeners]) listener(message.event, message.data)
+      return
+    }
+    if (message?.command === 'close-terminal') {
+      if (latest?.pane?.view === 'workspace' && sideAppVisibleWorkspaceTab(latest.panel) === 'terminal') {
+        const result = closeActiveTerminalRef.current?.()
+        if (result !== 'closed-subtab') void bridge.act('closeWorkspaceTab', ['terminal']).catch(() => {})
+      }
       return
     }
     if (!message?.pane) return

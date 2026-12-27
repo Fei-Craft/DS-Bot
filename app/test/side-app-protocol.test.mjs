@@ -583,6 +583,13 @@ test('an active plugin workspace tab keeps the panel in the team window instead 
     assert.equal(state.sideAppWindowOpen(), false)
     assert.equal(now.state.ui.details, 'b1', 'the panel itself is not closed')
     assert.equal(now.state.ui.rightPanel.tab, 'plugin:notes', 'the plugin tab stays selected in the team window')
+
+    // Switching away from workspace (e.g. to Details or Browser) reopens the separate window
+    // even though ui.rightPanel.tab still remembers the last workspace tab 'plugin:notes'.
+    now.state.ui = { ...now.state.ui, view: 'details' }
+    await view.render({ team: now, actions: now.actions })
+    assert.equal(main.opened.length, 2, 'non-workspace view reopens the separate window despite plugin rightPanel.tab')
+    assert.equal(state.sideAppWindowOpen(), true)
   } finally {
     await view.unmount()
     delete globalThis.dsBotApp
@@ -899,6 +906,48 @@ test('terminal output crosses only while the workspace holds a terminal tab', as
     assert.deepEqual(main.sent.slice(mark).map(message => message.payload.event), ['terminal', 'terminal-exit'])
   } finally {
     await view.unmount()
+    delete globalThis.dsBotApp
+  }
+})
+
+test('SideAppCoordinator bridges close-terminal command and closes an open() that resolves after unmount', async () => {
+  const main = fakeMainBridge()
+  let releaseOpen
+  main.open = () => {
+    main.opened.push(true)
+    return new Promise((resolve) => { releaseOpen = resolve })
+  }
+  globalThis.dsBotApp = { sideApp: main }
+  const closeActiveTerminalRef = { current: null }
+  const view = mount()
+  try {
+    const now = team({ ui: { details: 'b1', view: 'workspace', rightPanel: { tab: 'terminal', tabs: ['terminal'] } } })
+    await view.render({ team: now, actions: now.actions, closeActiveTerminalRef })
+    assert.equal(typeof releaseOpen, 'function')
+    assert.equal(closeActiveTerminalRef.current, null, 'ref is unset before window opens')
+
+    // Unmount while open() is still in flight: late resolution closes the orphaned window and leaves state false.
+    await view.unmount()
+    releaseOpen(1)
+    await flush()
+    assert.equal(state.sideAppWindowOpen(), false, 'late open after unmount must not set sideAppWindowOpen true')
+    assert.equal(main.closeCalls(), 1, 'late open after unmount closes the orphaned window')
+
+    // Remount with normal open: closeActiveTerminalRef delegates close-terminal to the active generation.
+    const main2 = fakeMainBridge()
+    globalThis.dsBotApp = { sideApp: main2 }
+    const view2 = mount()
+    try {
+      await view2.render({ team: now, actions: now.actions, closeActiveTerminalRef })
+      assert.equal(typeof closeActiveTerminalRef.current, 'function')
+      assert.equal(closeActiveTerminalRef.current(), 'closed-subtab')
+      assert.deepEqual(main2.sent.at(-1), { generation: 1, payload: { command: 'close-terminal' } })
+      await view2.unmount()
+      assert.equal(closeActiveTerminalRef.current, null, 'unmount clears the terminal close delegate')
+    } finally {
+      await view2.unmount()
+    }
+  } finally {
     delete globalThis.dsBotApp
   }
 })

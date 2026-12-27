@@ -497,7 +497,7 @@ export class BotViews {
     if (!entry) {
       const dormant = this.#dormant.get(tabId)
       if (!dormant) return false
-      if (visible !== true) return true
+      if (visible !== true) return host === 'main'
       const url = allowedNavigation(dormant.url, this.#origin()) ? dormant.url : 'about:blank'
       entry = this.create(dormant.botId, { tabId, url, createdByBot: dormant.createdByBot })
     }

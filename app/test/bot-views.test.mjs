@@ -945,9 +945,10 @@ test('BotViews enforces maxLiveViews LRU eviction safely with real createBotBrow
   // Cross-Bot create() with a dormant tabId owned by Bot 'a' must throw.
   assert.throws(() => manager.create('b', { tabId: tab2, url: 'http://127.0.0.1:43118/steal' }), /another Bot/)
 
-  // Hidden place() on dormant tab2 must NOT resurrect it.
+  // Hidden place() on dormant tab2 must NOT resurrect it (returns true for main, false for side).
   assert.equal(manager.place(tab2, { left: 0, top: 0, width: 400, height: 300 }, false), true)
-  assert.equal(views.length, 3, 'hidden place() keeps dormant tab unloaded')
+  assert.equal(manager.place(tab2, null, false, 'side'), false)
+  assert.equal(views.length, 3, 'hidden place() keeps dormant tab unloaded in both main and side hosts')
 
   // Reload on dormant tab2 resurrects with loadURL once (no duplicate contents.reload()).
   assert.equal(await manager.operate('a', 'command', { tabId: tab2, command: 'reload' }), true)

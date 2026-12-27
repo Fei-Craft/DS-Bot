@@ -69,7 +69,7 @@ export function sideAppSnapshot(now) {
   }
 }
 
-export function SideAppCoordinator({ team, actions, refreshNonce = 0 }) {
+export function SideAppCoordinator({ team, actions, refreshNonce = 0, closeActiveTerminalRef = null }) {
   const bridge = globalThis.dsBotApp?.sideApp
   const { hooks } = team
   const ui = hooks.useUi(value => value)
@@ -97,8 +97,10 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0 }) {
   const subject = pane ? (roster.byId?.[pane.id] ?? roster.roomsById?.[pane.id]) : undefined
   const mode = sideAppModeOf(roster.prefs, subject)
   // Plugin workspace tabs only render in the team window's plugin runtime. While one is
-  // active, keep the panel (and that tab) in the team window instead of dropping it.
-  const pluginTabActive = typeof ui.rightPanel?.tab === 'string' && ui.rightPanel.tab.startsWith('plugin:')
+  // active in the workspace view, keep the panel (and that tab) in the team window instead of dropping it.
+  const pluginTabActive = pane?.view === 'workspace'
+    && typeof ui.rightPanel?.tab === 'string'
+    && ui.rightPanel.tab.startsWith('plugin:')
   const wants = Boolean(bridge) && pane !== null && mode === 'window' && !pluginTabActive
   const wantsRef = useRef(wants)
   wantsRef.current = wants
@@ -110,6 +112,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0 }) {
   }
   const generation = useRef(null)
   const epoch = useRef(0)
+  const mountedRef = useRef(true)
   // An open() IPC is in flight until it settles; sideAppWindowOpen() stays false
   // for that whole wait, so this is what stops a second open of the same window.
   const openingRef = useRef(false)
@@ -206,10 +209,10 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0 }) {
     const attempt = ++epoch.current
     openingRef.current = true
     void Promise.resolve().then(() => bridge.open()).then((answer) => {
-      if (!wantsRef.current) {
+      if (!mountedRef.current || !wantsRef.current) {
         openingRef.current = false
         generation.current = null
-        setOpen(false)
+        if (mountedRef.current) setOpen(false)
         setSideAppWindowOpen(false)
         bridge.close()
         return
@@ -227,7 +230,7 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0 }) {
       setOpen(true)
       setSideAppWindowOpen(true)
     }).catch(() => {
-      if (epoch.current !== attempt) return
+      if (!mountedRef.current || epoch.current !== attempt) return
       openingRef.current = false
       if (!wantsRef.current) return
       reportWindowProblem(t('The Side App window could not be opened. The panel stays in the main window.'))
@@ -235,14 +238,38 @@ export function SideAppCoordinator({ team, actions, refreshNonce = 0 }) {
   }, [bridge, wants, mode, pane?.id, retry, aligned])
 
   useEffect(() => {
+    if (!closeActiveTerminalRef) return undefined
+    if (!bridge || !open || generation.current === null) {
+      closeActiveTerminalRef.current = null
+      return undefined
+    }
+    const closeRemoteTerminal = () => {
+      if (generation.current === null) return undefined
+      bridge.send({ generation: generation.current, payload: { command: 'close-terminal' } })
+      return 'closed-subtab'
+    }
+    closeActiveTerminalRef.current = closeRemoteTerminal
+    return () => {
+      if (closeActiveTerminalRef.current === closeRemoteTerminal) closeActiveTerminalRef.current = null
+    }
+  }, [bridge, open, closeActiveTerminalRef])
+
+  useEffect(() => {
     if (!bridge || !open || !pane || timer.current) return
     timer.current = setTimeout(() => { timer.current = 0; send() }, SEND_MS)
   })
   useEffect(() => { if (bridge && open) send() }, [open, refreshNonce])
-  useEffect(() => () => {
-    clearTimeout(timer.current)
-    timer.current = 0
-    setSideAppWindowOpen(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      epoch.current += 1
+      openingRef.current = false
+      generation.current = null
+      clearTimeout(timer.current)
+      timer.current = 0
+      setSideAppWindowOpen(false)
+    }
   }, [])
 
   useEffect(() => {

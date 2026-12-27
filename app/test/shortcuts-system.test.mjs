@@ -730,6 +730,100 @@ test('a detached workspace close targets the Side App window visible built-in ta
     browserTabsSnap: browserSnap, actions, isRecording: () => true,
   }), true)
   assert.deepEqual(closed, [])
+
+  // Reload from Side App chrome (fromBrowserView=false, inRightPanel=false) still refreshes
+  // workspace and browser even when the team window holds a modal and unmounts .bt-panel.
+  let refreshes = 0
+  assert.equal(reloadActiveSurface({
+    fromBrowserView: false, fromSideApp: true, inRightPanel: false, modal: 'settings',
+    uiSnap: { details: 'bot-1', view: 'workspace', settings: { page: 'general' } },
+    triggerWorkspaceRefresh: () => { refreshes += 1 },
+  }), true)
+  assert.equal(refreshes, 1)
+  closed.length = 0
+  assert.equal(reloadActiveSurface({
+    fromBrowserView: false, fromSideApp: true, inRightPanel: false, modal: 'settings',
+    uiSnap: { details: 'bot-1', view: 'browser', settings: { page: 'general' } },
+    rosterSnap: { byId: { 'bot-1': { id: 'bot-1' } } },
+    browserTabsSnap: browserSnap, actions,
+  }), true)
+  assert.deepEqual(closed, [['tab-1', 'reload']])
+})
+
+test('Side App window handles Ctrl+W/Ctrl+R on Win/Linux while respecting xterm focus and terminal sub-tabs', async () => {
+  const { handleSideAppKeyDown } = await import('../ui/src/side-app-shortcuts.js')
+  const calls = []
+  let refreshes = 0
+  let windowClosed = 0
+  const actions = {
+    closeWorkspaceTab: tab => calls.push(['closeWorkspaceTab', tab]),
+    closeSideChat: side => calls.push(['closeSideChat', side]),
+    browserCloseTab: (owner, tab) => calls.push(['browserCloseTab', owner, tab]),
+    browserCommand: (tab, cmd) => calls.push(['browserCommand', tab, cmd]),
+    closePanel: () => calls.push(['closePanel']),
+  }
+  const makeEvent = (key, code, { ctrlKey = true, metaKey = false, inXterm = false } = {}) => ({
+    key, code, ctrlKey, metaKey, altKey: false, shiftKey: false, repeat: false, defaultPrevented: false,
+    target: { closest: sel => (inXterm && sel === '.xterm' ? {} : null) },
+    preventDefault() { this.defaultPrevented = true },
+    stopPropagation() { this.stopped = true },
+  })
+  const baseState = {
+    pane: { id: 'b1', view: 'workspace' },
+    roster: { byId: { b1: { id: 'b1' } } },
+    panel: { tab: 'terminal', tabs: ['files', 'terminal'] },
+    sources: { tabs: { b1: { active: 'tab-1' } } },
+    browserId: null,
+  }
+
+  // Non-Mac Ctrl+W / Ctrl+R inside focused .xterm passes through to the PTY.
+  const xtermW = makeEvent('w', 'KeyW', { inXterm: true })
+  assert.equal(handleSideAppKeyDown(xtermW, { isMac: false, state: baseState, actions }), false)
+  assert.equal(xtermW.defaultPrevented, false)
+  const xtermR = makeEvent('r', 'KeyR', { inXterm: true })
+  assert.equal(handleSideAppKeyDown(xtermR, { isMac: false, state: baseState, actions }), false)
+  assert.equal(xtermR.defaultPrevented, false)
+
+  // Outside .xterm on Terminal workspace tab: multiple sub-tabs close only the active sub-tab.
+  const subtabW = makeEvent('w', 'KeyW')
+  assert.equal(handleSideAppKeyDown(subtabW, {
+    isMac: false, state: baseState, actions,
+    closeActiveTerminal: () => { calls.push(['closeSubtab']); return 'closed-subtab' },
+  }), true)
+  assert.equal(subtabW.defaultPrevented, true)
+  assert.deepEqual(calls, [['closeSubtab']])
+
+  // Last terminal sub-tab closes the outer Terminal workspace tab too.
+  calls.length = 0
+  const lastW = makeEvent('w', 'KeyW')
+  assert.equal(handleSideAppKeyDown(lastW, {
+    isMac: false, state: baseState, actions,
+    closeActiveTerminal: () => { calls.push(['closeLast']); return 'closed-last' },
+  }), true)
+  assert.deepEqual(calls, [['closeLast'], ['closeWorkspaceTab', 'terminal']])
+
+  // Ctrl+R refreshes workspace or reloads active browser tab.
+  const wsR = makeEvent('r', 'KeyR')
+  assert.equal(handleSideAppKeyDown(wsR, {
+    isMac: false, state: baseState, actions,
+    triggerWorkspaceRefresh: () => { refreshes += 1 },
+  }), true)
+  assert.equal(refreshes, 1)
+  assert.equal(wsR.defaultPrevented, true)
+
+  calls.length = 0
+  const browserState = { ...baseState, pane: { id: 'b1', view: 'browser' } }
+  const brR = makeEvent('r', 'KeyR')
+  assert.equal(handleSideAppKeyDown(brR, { isMac: false, state: browserState, actions }), true)
+  assert.deepEqual(calls, [['browserCommand', 'tab-1', 'reload']])
+
+  // Empty pane falls back to closing the Side App window.
+  const emptyW = makeEvent('w', 'KeyW')
+  assert.equal(handleSideAppKeyDown(emptyW, {
+    isMac: false, state: { pane: null }, actions,
+    closeWindow: () => { windowClosed += 1 },
+  }), true)
+  assert.equal(windowClosed, 1)
 })
 
 test('closeActiveSurface closes lightbox, terminal sub-tabs, workspace tabs, browser tabs, side chat, and details before allowing window close', () => {

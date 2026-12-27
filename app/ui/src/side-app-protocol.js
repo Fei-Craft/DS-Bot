@@ -9,7 +9,7 @@ const forwarded = new Set(`
   activateSideApp addBackground agentModels answerApproval approveCapability askSide avatarLibrary
   browserActivate browserClearErrors browserCloseTab browserCommand browserEnsure browserExecute
   browserFocus browserGiveBack browserNavigate browserNewTab browserPick browserPreview browserShow
-  browserStop browserTakeover cancelSide captureInsertion closeMemory closeOtherWorkspaceTabs
+  browserStop browserTakeover cancelComeBack cancelSide captureInsertion closeMemory closeOtherWorkspaceTabs
   closeOverlay closePanel closeSettings closeSideAppTab closeSideChat closeSignIn
   closeWorkspaceTab closeWorkspaceTabsToRight composeGoal computerAllowForeground
   computerAppAnswer computerHandback computerHoldAnswer computerPermission computerProviderRetry

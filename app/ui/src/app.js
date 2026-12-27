@@ -400,6 +400,7 @@ export function App({ initialTeam } = {}) {
   useCloseLayer(() => closeDrawer({ restoreFocus: true }), drawerOpen, { priority: ESCAPE_PRIORITY.DRAWER })
   useCloseLayer(closeSidebarPanel, sidebarPanelOpen, { priority: ESCAPE_PRIORITY.DRAWER })
   const closeActiveTerminalRef = useRef(null)
+  const closeSideAppTerminalRef = useRef(null)
   const teamSidebarActions = useMemo(() => ({
     ...actions,
     toggleSidebar: undefined,
@@ -681,7 +682,9 @@ export function App({ initialTeam } = {}) {
       browserTabsSnap,
       actions,
       closeTopOverlay: closeTopCloseLayer,
-      closeActiveTerminal: () => closeActiveTerminalRef.current?.(),
+      closeActiveTerminal: () => (fromSideApp
+        ? closeSideAppTerminalRef.current?.()
+        : (closeActiveTerminalRef.current?.() ?? closeSideAppTerminalRef.current?.())),
       isRecording: isShortcutRecording,
     })
   }, [team, actions])
@@ -1109,6 +1112,6 @@ export function App({ initialTeam } = {}) {
     })) : null,
     h(ShellOverlayHost, { registry: slots, views })),
   h(ReloadConfirmHost),
-  h(Suspense, { fallback: null }, h(LazySideAppCoordinator, { team, actions, refreshNonce: rightPanelRefreshNonce })),
+  h(Suspense, { fallback: null }, h(LazySideAppCoordinator, { team, actions, refreshNonce: rightPanelRefreshNonce, closeActiveTerminalRef: closeSideAppTerminalRef })),
   h(ErrorToast, views))
 }
