@@ -857,9 +857,16 @@ test('NeedsYou enforces mutual exclusion between Dismiss all and single-card act
     roomBody.unmount()
 
     // Settling b1 via Retry (resume) must not clear dismissAllError for the failed batch.
-    const b1RetryAfterErr = findNodes(expandShallow(b1Body.render()), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Retry').length > 0)[0]
+    b1Body.unmount()
+    const b1RetryEl = findNodes(listAfterRoom.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const b1RetryBody = mountFunctionNode(b1RetryEl)
+    const b1RetryAfterErr = findNodes(expandShallow(b1RetryBody.render()), n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Retry').length > 0)[0]
+    assert.equal(b1RetryAfterErr.props.disabled, false, 'Retry is re-enabled after Dismiss all fails')
+    const callsBeforeRetry = calls.length
     b1RetryAfterErr.props.onPress()
     await Promise.resolve()
+    assert.equal(calls.length, callsBeforeRetry + 1, 'Retry fires resume RPC after Dismiss all fails')
+    assert.equal(calls.at(-1)?.endpoint, 'resume')
     releaseRpc!()
     await new Promise(resolve => setTimeout(resolve, 10))
     const { list: listAfterRetry, fix: fixAfterRetry } = getFixSection(screen.render())
@@ -868,7 +875,7 @@ test('NeedsYou enforces mutual exclusion between Dismiss all and single-card act
       'Timeout',
       'settling one target via Retry must not clear dismissAllError for remaining failed targets',
     )
-    b1Body.unmount()
+    b1RetryBody.unmount()
 
     // 2. While single-card Dismiss is in flight, Dismiss all is disabled and a remounted ItemBody stays busy.
     const b1FreshEl = findNodes(listAfterRetry.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]

@@ -99,6 +99,17 @@ test('demo handles dismiss-blocked and dismiss-question without throwing', async
   assert.ok(before.bots.find(bot => bot.id === 'b-designer')!.blocked)
   assert.equal((render().team as unknown as typeof before).revision, revisionBefore)
 
+  // Duplicate botId in batch items respects the first entry (seen set), matching host dismissBlocked.
+  const dupRes = await render().call('dismiss-blocked', {
+    items: [
+      { botId: 'b-designer', at: designer.blocked.at - 1 },
+      { botId: 'b-designer', at: designer.blocked.at },
+    ],
+  }) as { dismissed: string[] }
+  assert.deepEqual(dupRes.dismissed, [])
+  assert.ok(before.bots.find(bot => bot.id === 'b-designer')!.blocked)
+  assert.equal((render().team as unknown as typeof before).revision, revisionBefore)
+
   // Matching `at` clears bot.blocked and bumps revision.
   const okRes = await render().call('dismiss-blocked', { items: [{ botId: 'b-designer', at: designer.blocked.at }] }) as { dismissed: string[] }
   assert.deepEqual(okRes.dismissed, ['b-designer'])

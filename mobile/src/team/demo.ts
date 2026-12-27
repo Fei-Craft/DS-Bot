@@ -113,9 +113,11 @@ const call = useMemo(() => async (endpoint: string, payload: unknown = {}): Prom
           ? body.items as { botId?: unknown; at?: unknown }[]
           : [{ botId: body.botId, at: body.at }]
         const dismissed: string[] = []
+        const seen = new Set<string>()
         for (const entry of rawItems) {
-          const botId = String(entry?.botId ?? '')
-          if (botId === '') continue
+          const botId = typeof entry?.botId === 'string' ? entry.botId.trim() : ''
+          if (botId === '' || seen.has(botId)) continue
+          seen.add(botId)
           const bot = state.bots.find(b => b.id === botId)
           if (bot?.blocked === undefined) continue
           const at = typeof entry?.at === 'number' && Number.isFinite(entry.at) ? entry.at : undefined
