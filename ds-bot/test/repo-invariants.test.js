@@ -371,66 +371,190 @@ function isUrlRequireCall(node) {
   )
 }
 
+function isUrlDynamicImport(node) {
+  if (!node) return false
+  const inner = node.type === 'AwaitExpression' ? node.argument : node
+  return Boolean(inner && inner.type === 'ImportExpression' && isUrlModuleSpecifier(inner.source))
+}
+
+function collectPatternIdentifiers(pattern, out) {
+  if (!pattern) return
+  if (pattern.type === 'Identifier') {
+    out.push(pattern.name)
+  } else if (pattern.type === 'AssignmentPattern') {
+    collectPatternIdentifiers(pattern.left, out)
+  } else if (pattern.type === 'RestElement') {
+    collectPatternIdentifiers(pattern.argument, out)
+  } else if (pattern.type === 'ArrayPattern') {
+    for (const el of pattern.elements) {
+      if (el) collectPatternIdentifiers(el, out)
+    }
+  } else if (pattern.type === 'ObjectPattern') {
+    for (const prop of pattern.properties) {
+      if (prop.type === 'RestElement') collectPatternIdentifiers(prop.argument, out)
+      else if (prop.type === 'Property') collectPatternIdentifiers(prop.value, out)
+    }
+  }
+}
+
+const LEGACY_META_SCOPE_TYPES = new Set([
+  ...SCOPE_NODE_TYPES,
+  'CatchClause',
+  'SwitchStatement',
+])
+
 export function findLegacyImportMetaUrl(file, source) {
   const ast = parseModule(source)
-  const localAliases = new Set(['fileURLToPath'])
-  const urlNamespaces = new Set()
-  const importMetaUrlVars = new Set()
+  const hits = []
+  // Implicit global scope preserves detection of bare fileURLToPath(import.meta.url)
+  // snippets while allowing module/local declarations or imports to shadow it.
+  const scopes = [new Map([['fileURLToPath', 'fileURLToPath']])]
 
   const isUrlNamespaceExpr = (expr) => (
     isUrlRequireCall(expr)
-    || (expr?.type === 'Identifier' && urlNamespaces.has(expr.name))
+    || isUrlDynamicImport(expr)
+    || (expr?.type === 'Identifier' && lookupScope(scopes, expr.name) === 'urlNamespace')
   )
 
   const isFileUrlToPathExpr = (expr) => {
     if (!expr) return false
-    if (expr.type === 'Identifier') return localAliases.has(expr.name)
+    if (expr.type === 'Identifier') return lookupScope(scopes, expr.name) === 'fileURLToPath'
     if (expr.type === 'MemberExpression') {
       return memberPropName(expr) === 'fileURLToPath' && isUrlNamespaceExpr(expr.object)
     }
     return false
   }
 
-  for (const stmt of ast.body) {
-    if (stmt.type !== 'ImportDeclaration' || !isUrlModuleSpecifier(stmt.source)) continue
-    for (const spec of stmt.specifiers) {
-      if (spec.type === 'ImportSpecifier' && spec.imported?.name === 'fileURLToPath' && spec.local?.name) {
-        localAliases.add(spec.local.name)
-      } else if ((spec.type === 'ImportNamespaceSpecifier' || spec.type === 'ImportDefaultSpecifier') && spec.local?.name) {
-        urlNamespaces.add(spec.local.name)
+  const isImportMetaUrlExpr = (expr) => (
+    isImportMetaUrl(expr)
+    || (expr?.type === 'Identifier' && lookupScope(scopes, expr.name) === 'importMetaUrl')
+  )
+
+  const classifyExpr = (expr) => {
+    if (!expr) return 'other'
+    if (isUrlNamespaceExpr(expr)) return 'urlNamespace'
+    if (isFileUrlToPathExpr(expr)) return 'fileURLToPath'
+    if (isImportMetaUrlExpr(expr)) return 'importMetaUrl'
+    return 'other'
+  }
+
+  const setBinding = (name, kind, isAssignment) => {
+    const currentScope = scopes[scopes.length - 1]
+    if (!isAssignment) {
+      currentScope.set(name, kind)
+      return
+    }
+    for (let i = scopes.length - 1; i >= 1; i -= 1) {
+      if (scopes[i].has(name)) {
+        scopes[i].set(name, kind)
+        return
+      }
+    }
+    currentScope.set(name, kind)
+  }
+
+  const bindPattern = (pattern, init, isAssignment = false) => {
+    if (!pattern) return
+    if (pattern.type === 'Identifier') {
+      setBinding(pattern.name, classifyExpr(init), isAssignment)
+      return
+    }
+    const names = []
+    collectPatternIdentifiers(pattern, names)
+    for (const name of names) setBinding(name, 'other', isAssignment)
+    if (pattern.type === 'ObjectPattern' && init && isUrlNamespaceExpr(init)) {
+      for (const prop of pattern.properties) {
+        if (prop.type !== 'Property') continue
+        const keyName = !prop.computed && prop.key?.type === 'Identifier' ? prop.key.name : staticString(prop.key)
+        if (keyName !== 'fileURLToPath') continue
+        const target = prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value
+        if (target?.type === 'Identifier') {
+          setBinding(target.name, 'fileURLToPath', isAssignment)
+        }
       }
     }
   }
 
-  walkAst(ast, (node) => {
-    if (node.type !== 'VariableDeclarator' || !node.init) return
-    if (node.id.type === 'Identifier') {
-      if (isUrlNamespaceExpr(node.init)) urlNamespaces.add(node.id.name)
-      else if (isFileUrlToPathExpr(node.init)) localAliases.add(node.id.name)
-      else if (isImportMetaUrl(node.init) || (node.init.type === 'Identifier' && importMetaUrlVars.has(node.init.name))) {
-        importMetaUrlVars.add(node.id.name)
+  const visitChildren = (node) => {
+    for (const [k, v] of Object.entries(node)) {
+      if (k === 'start' || k === 'end' || k === 'loc' || k === 'range') continue
+      if (Array.isArray(v)) {
+        for (const item of v) if (item && typeof item.type === 'string') visit(item)
+      } else if (v && typeof v.type === 'string') {
+        visit(v)
       }
-    } else if (node.id.type === 'ObjectPattern' && isUrlNamespaceExpr(node.init)) {
-      for (const prop of node.id.properties) {
-        if (prop.type !== 'Property') continue
-        const keyName = !prop.computed && prop.key?.type === 'Identifier' ? prop.key.name : staticString(prop.key)
-        if (keyName === 'fileURLToPath' && prop.value?.type === 'Identifier') {
-          localAliases.add(prop.value.name)
+    }
+  }
+
+  const visit = (node) => {
+    if (!node || typeof node !== 'object') return
+
+    if (node.type === 'FunctionDeclaration' && node.id?.name) {
+      setBinding(node.id.name, 'other', false)
+    } else if (node.type === 'ClassDeclaration' && node.id?.name) {
+      setBinding(node.id.name, 'other', false)
+    }
+
+    const pushed = LEGACY_META_SCOPE_TYPES.has(node.type)
+    if (pushed) scopes.push(new Map())
+
+    if (node.type === 'Program') {
+      for (const stmt of node.body) {
+        if (stmt.type !== 'ImportDeclaration') continue
+        const isUrl = isUrlModuleSpecifier(stmt.source)
+        for (const spec of stmt.specifiers) {
+          if (!spec.local?.name) continue
+          if (isUrl && spec.type === 'ImportSpecifier' && spec.imported?.name === 'fileURLToPath') {
+            setBinding(spec.local.name, 'fileURLToPath', false)
+          } else if (isUrl && (spec.type === 'ImportNamespaceSpecifier' || spec.type === 'ImportDefaultSpecifier')) {
+            setBinding(spec.local.name, 'urlNamespace', false)
+          } else {
+            setBinding(spec.local.name, 'other', false)
+          }
         }
       }
+    } else if (
+      node.type === 'FunctionDeclaration'
+      || node.type === 'FunctionExpression'
+      || node.type === 'ArrowFunctionExpression'
+    ) {
+      if (node.type === 'FunctionExpression' && node.id?.name) {
+        setBinding(node.id.name, 'other', false)
+      }
+      for (const param of node.params) {
+        const names = []
+        collectPatternIdentifiers(param, names)
+        for (const name of names) setBinding(name, 'other', false)
+      }
+    } else if (node.type === 'CatchClause' && node.param) {
+      const names = []
+      collectPatternIdentifiers(node.param, names)
+      for (const name of names) setBinding(name, 'other', false)
+    } else if (node.type === 'VariableDeclarator') {
+      if (node.init) visit(node.init)
+      visit(node.id)
+      bindPattern(node.id, node.init, false)
+      if (pushed) scopes.pop()
+      return
+    } else if (node.type === 'AssignmentExpression') {
+      visit(node.right)
+      visit(node.left)
+      bindPattern(node.left, node.operator === '=' ? node.right : null, true)
+      if (pushed) scopes.pop()
+      return
+    } else if (node.type === 'UpdateExpression' && node.argument?.type === 'Identifier') {
+      setBinding(node.argument.name, 'other', true)
+    } else if (node.type === 'CallExpression' && node.arguments.length === 1) {
+      if (isImportMetaUrlExpr(node.arguments[0]) && isFileUrlToPathExpr(node.callee)) {
+        hits.push(`${file}: use import.meta.dirname or import.meta.filename instead of fileURLToPath(import.meta.url)`)
+      }
     }
-  })
 
-  const hits = []
-  walkAst(ast, (node) => {
-    if (node.type !== 'CallExpression' || node.arguments.length !== 1) return
-    const arg = node.arguments[0]
-    const isMetaUrlArg = isImportMetaUrl(arg) || (arg.type === 'Identifier' && importMetaUrlVars.has(arg.name))
-    if (!isMetaUrlArg) return
-    if (isFileUrlToPathExpr(node.callee)) {
-      hits.push(`${file}: use import.meta.dirname or import.meta.filename instead of fileURLToPath(import.meta.url)`)
-    }
-  })
+    visitChildren(node)
+    if (pushed) scopes.pop()
+  }
+
+  visit(ast)
   return hits
 }
 
@@ -479,9 +603,18 @@ test('Node ESM files use import.meta.dirname / import.meta.filename instead of f
   assert.equal(findLegacyImportMetaUrl('bad8.mjs', "const { fileURLToPath: toPath } = require('node:url')\nconst f = toPath(import.meta.url)").length, 1)
   assert.equal(findLegacyImportMetaUrl('bad9.mjs', "const f = require('url').fileURLToPath(import.meta.url)").length, 1)
   assert.equal(findLegacyImportMetaUrl('bad10.mjs', "import * as url from 'node:url'\nconst f = url['fileURLToPath'](import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad11.mjs', "const { fileURLToPath: toPath } = await import('node:url')\nconst f = toPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad12.mjs', "const { fileURLToPath: toPath = fallback } = require('node:url')\nconst f = toPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad13.mjs', "const f = (await import('node:url')).fileURLToPath(import.meta.url)").length, 1)
+  assert.equal(findLegacyImportMetaUrl('bad14.mjs', "let u = 'other'\nu = import.meta.url\nconst f = fileURLToPath(u)").length, 1)
   assert.equal(findLegacyImportMetaUrl('ok1.mjs', "const p = fileURLToPath(new URL('../foo.js', import.meta.url))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok2.mjs', "const p = fileURLToPath(import.meta.resolve('pkg'))").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok3.mjs', 'const p = fileURLToPath(dynamicUrl)').length, 0)
   assert.equal(findLegacyImportMetaUrl('ok4.mjs', "const s = 'fileURLToPath(import.meta.url)'").length, 0)
   assert.equal(findLegacyImportMetaUrl('ok5.mjs', 'const p = customHelper.fileURLToPath(import.meta.url)').length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok6.mjs', "import { fileURLToPath } from 'node:url'\nconst u = import.meta.url\nexport const convert = (u) => fileURLToPath(u)").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok7.mjs', "import * as url from 'node:url'\nexport const run = (url) => url.fileURLToPath(import.meta.url)").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok8.mjs', "import { fileURLToPath } from 'node:url'\nconst u = import.meta.url\n{ const u = dynamicUrl; fileURLToPath(u) }").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok9.mjs', "import { fileURLToPath } from 'node:url'\nlet u = import.meta.url\nu = dynamicUrl\nconst f = fileURLToPath(u)").length, 0)
+  assert.equal(findLegacyImportMetaUrl('ok10.mjs', "import { fileURLToPath } from './custom-url.js'\nconst f = fileURLToPath(import.meta.url)").length, 0)
 })
