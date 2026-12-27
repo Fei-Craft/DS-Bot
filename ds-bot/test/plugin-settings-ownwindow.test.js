@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
+import { createSource, indexRoster } from '../src/client/team-core/index.js'
 
 const pluginDir = fileURLToPath(new URL('..', import.meta.url))
 const bundleModule = async (contents) => (await build({
@@ -72,6 +73,8 @@ function loadInSandbox(code, react, extraGlobals = {}) {
     head: { appendChild: noop, removeChild: noop, querySelector: () => null },
     styleSheets: [],
     hidden: false,
+    visibilityState: 'visible',
+    hasFocus: () => true,
     title: '',
     createElement: () => ({ dataset: {}, setAttribute: noop, removeAttribute: noop, remove: noop, style: {}, appendChild: noop, textContent: '' }),
     querySelector: () => null,
@@ -81,6 +84,7 @@ function loadInSandbox(code, react, extraGlobals = {}) {
     getElementById: () => null,
   }
   const win = {
+    focus: noop,
     innerWidth: 1280,
     innerHeight: 800,
     navigator: { userAgent: '', platform: 'Win32' },
@@ -135,9 +139,9 @@ const settingsBundle = await bundleModule(`
   export { ShortcutsPage } from './src/client/shortcuts-page.js'
 `)
 
-function capturePluginOverlayEntry() {
+function capturePluginOverlayEntry({ globals, list, openSession } = {}) {
   const react = makeReact()
-  const { apply } = loadInSandbox(indexBundle, react)
+  const { apply } = loadInSandbox(indexBundle, react, globals)
   const registered = []
   const disposers = []
   const makeCtx = () => {
@@ -154,7 +158,7 @@ function capturePluginOverlayEntry() {
     const ctx = {
       slots,
       sessions: {
-        list: { getSnapshot: () => ({ ids: [], byId: {}, phase: 'ready' }), subscribe: () => () => {} },
+        list: list ?? { getSnapshot: () => ({ ids: [], byId: {}, phase: 'ready' }), subscribe: () => () => {} },
         binding: () => undefined,
         refreshProjections: async () => {},
         refresh: async () => {},
@@ -165,7 +169,7 @@ function capturePluginOverlayEntry() {
         imageUrl: async () => '',
       },
       uiSession: { adapter: { current: { getSnapshot: () => ({}), subscribe: () => () => {} } } },
-      uiWorkspace: { openSession: () => {} },
+      uiWorkspace: { openSession: openSession ?? (() => {}) },
       theme: { overrideTokens: () => () => {} },
       layout: { toggleSidebar: () => {}, selectPanel: () => {}, panelInfo: { getSnapshot: () => ({ activePanelId: null }) } },
       get: () => undefined,
@@ -186,6 +190,73 @@ function capturePluginOverlayEntry() {
 
 const makeRoster = () => ({ ready: true, byId: {}, roomsById: {}, bots: [], rooms: [], models: [], prefs: {} })
 const makeActions = () => ({ openSettings: () => {}, closeSettings: () => {}, setSurface: () => {}, providers: async () => ({ available: true, providers: [] }) })
+
+function approvalFixture(t) {
+  const notes = []
+  const opened = []
+  const ids = ['b1', 'b2']
+  const sessions = main => ({
+    phase: 'ready', ids,
+    byId: Object.fromEntries(ids.map(id => [id, { id, retainedBy: { mainView: Number(id === main) } }])),
+  })
+  const list = createSource(sessions('b1'))
+  const { entry, dispose } = capturePluginOverlayEntry({
+    list,
+    openSession: id => opened.push(id),
+    globals: {
+      Notification: class {
+        static permission = 'granted'
+        constructor() { notes.push(this) }
+        close() {}
+      },
+    },
+  })
+  t.after(dispose)
+  const { hooks, actions } = entry.options.inject()
+  hooks.roster.set(indexRoster({ bots: ids.map(id => ({ id, sessionId: id, name: id, parts: [id] })), rooms: [] }))
+  let seq = 0
+  const request = (sessionId) => {
+    hooks.work.set({ bots: {}, approvals: [{ id: String(++seq), sessionId, botId: sessionId, at: Date.now() }] })
+    return notes.shift()
+  }
+  return { hooks, actions, request, opened, retain: id => list.set(sessions(id)) }
+}
+
+test('#4569: plugin approval notices honor Memory and shared chat coverage', (t) => {
+  const { actions, hooks, request } = approvalFixture(t)
+  assert.equal(request('b1'), undefined)
+  actions.openMemory('b1')
+  const note = request('b1')
+  assert.ok(note, 'Memory hides the active conversation')
+  hooks.botCompletions.set({ b1: true })
+  note.onclick()
+  assert.equal(hooks.ui.getSnapshot().memory, null)
+  assert.equal(hooks.botCompletions.getSnapshot().b1, undefined)
+  hooks.ui.set(state => ({ ...state, chatCovered: true }))
+  assert.ok(request('b1'), 'other chat covers must not silence approvals')
+})
+
+for (const dialog of ['Settings', 'Memory']) {
+  test(`#4569: plugin approval jumps from ${dialog} wait for the retained view`, (t) => {
+    const { hooks, actions, opened, request, retain } = approvalFixture(t)
+    actions[`open${dialog}`]('b1')
+    hooks.botCompletions.set({ b1: true, b2: true })
+    request('b2').onclick()
+    assert.deepEqual(opened, ['b2'])
+    assert.equal(hooks.ui.getSnapshot()[dialog.toLowerCase()], null)
+    assert.equal(hooks.botCompletions.getSnapshot().b1, true, 'the shell still retains b1')
+    retain('b2')
+    assert.equal(hooks.botCompletions.getSnapshot().b1, true)
+    assert.equal(hooks.botCompletions.getSnapshot().b2, undefined)
+    retain('b1')
+    assert.equal(hooks.botCompletions.getSnapshot().b1, undefined)
+    // A return via the native sidebar must not disable the next jump to b2.
+    actions[`open${dialog}`]('b1')
+    hooks.botCompletions.set({ b1: true })
+    request('b2').onclick()
+    assert.equal(hooks.botCompletions.getSnapshot().b1, true, 'second jump to the same destination')
+  })
+}
 
 test('plugin-mode Overlays passes ownWindow: false so Settings hides desktop-only ShortcutsPage and dead Ctrl+K Search entries', (t) => {
   const { entry, dispose } = capturePluginOverlayEntry()

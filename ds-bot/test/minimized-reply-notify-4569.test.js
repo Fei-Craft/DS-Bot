@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { buildSync } from 'esbuild'
 import { watchBotCompletions } from '../src/client/bot-completions.js'
 import { selectTrayBots } from '../src/client/tray-status.js'
-import { badgeOf, notificationRows, notifyKind } from '../src/client/notify.js'
+import { badgeOf, notificationRows } from '../src/client/notify.js'
 import {
   createFeedController,
   createSessionStore,
@@ -50,17 +53,72 @@ function setup({ shownId = 'b1', rooms = [] } = {}) {
   return { store, sessionStore, emit, stop }
 }
 
-test('Issue #4569: active 1:1 Bot reply marks completionUnread and notifies when window is hidden or unfocused', () => {
-  const cases = [
-    ['document.hidden=true', { hidden: true, visibilityState: 'hidden', hasFocus: () => false }],
-    ['document.hidden=true only', { hidden: true, visibilityState: 'visible', hasFocus: () => true }],
-    ['visibilityState=hidden only', { hidden: false, visibilityState: 'hidden', hasFocus: () => true }],
-    ['unfocused visible window', { hidden: false, visibilityState: 'visible', hasFocus: () => false }],
-  ]
-  for (const [label, doc] of cases) {
+const unwatched = [
+  ['document.hidden=true', { hidden: true, visibilityState: 'hidden', hasFocus: () => false }],
+  ['document.hidden=true only', { hidden: true, visibilityState: 'visible', hasFocus: () => true }],
+  ['visibilityState=hidden only', { hidden: false, visibilityState: 'hidden', hasFocus: () => true }],
+  ['unfocused visible window', { hidden: false, visibilityState: 'visible', hasFocus: () => false }],
+]
+
+const watcherCode = buildSync({
+  entryPoints: [fileURLToPath(new URL('../src/client/notification-watcher.js', import.meta.url))],
+  bundle: true, write: false, platform: 'browser', format: 'cjs', external: ['react'],
+}).outputFiles[0].text
+
+// Keep hook refs between the initial snapshot and the incoming reply.
+function mountWatcher(document, shell, actions) {
+  const refs = []
+  let cursor = 0
+  const react = {
+    useRef: current => (refs[cursor++] ??= { current }),
+    useState: initial => [initial(), () => {}],
+    useEffect: effect => effect(),
+  }
+  const mod = { exports: {} }
+  runInNewContext(watcherCode, { module: mod, exports: mod.exports, require: () => react, window: { dsBotApp: shell }, document })
+  const list = { byId: { b1: { id: 'b1', retainedBy: { mainView: 1 } } } }
+  const roster = { bots: [{ id: 'b1', name: 'Alpha' }] }
+  return (completionUnread) => {
+    cursor = 0
+    mod.exports.NotificationWatcher({
+      useSessions: select => select(list),
+      useRoster: select => select(roster),
+      useSessionStatus: select => select(new Map([['b1', { completionUnread }]])),
+      actions,
+    })
+  }
+}
+
+test('#4569: NotificationWatcher only silences an active reply in a visible, focused window', () => {
+  const visible = { hidden: false, visibilityState: 'visible', hasFocus: () => true }
+  for (const [label, doc] of [...unwatched, ['visible and focused', visible]]) {
+    const notices = []
+    const render = mountWatcher(doc, { notify: notice => notices.push(notice.sessionId) })
+    render(false)
+    render(true)
+    assert.deepEqual(notices, doc === visible ? [] : ['b1'], label)
+  }
+})
+
+test('#4569: shell notifications select the destination before dismissing Settings or Memory', () => {
+  for (const target of ['b2', 'b1']) {
+    let open
+    const calls = []
+    const render = mountWatcher({}, { onOpenSession: fn => { open = fn } }, {
+      openSession: id => calls.push(id),
+      closeSettings: () => calls.push('settings'),
+      closeMemory: () => calls.push('memory'),
+    })
+    render(false)
+    open(target)
+    assert.deepEqual(calls, [target, 'settings', 'memory'])
+  }
+})
+
+test('Issue #4569: active 1:1 Bot reply marks completionUnread when window is hidden or unfocused', () => {
+  for (const [label, doc] of unwatched) {
     const { store, sessionStore, emit, stop } = setup({ shownId: 'b1' })
     try {
-      const before = sessionStore.status.getSnapshot().get('b1') ?? {}
       withDocument(doc, () => {
         emit('message', {
           sessionId: 'b1',
@@ -71,19 +129,6 @@ test('Issue #4569: active 1:1 Bot reply marks completionUnread and notifies when
       assert.equal(after?.completionUnread, true, `${label}: active chat reply must set completionUnread`)
       const rows = notificationRows({ roster: store.roster.getSnapshot(), statuses: sessionStore.status.getSnapshot() })
       assert.equal(badgeOf(rows), 1, `${label}: badge count must reflect unread reply`)
-      assert.equal(
-        notifyKind({
-          before,
-          after,
-          viewing: true,
-          focused: false,
-          enabled: true,
-          muted: false,
-          group: false,
-        }),
-        'reply',
-        `${label}: notifyKind must return reply for unwatched active chat`,
-      )
       // Replayed seq must never re-mark after clearing unread.
       sessionStore.setStatus('b1', { completionUnread: false })
       withDocument(doc, () => {

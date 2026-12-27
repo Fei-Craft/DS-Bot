@@ -487,11 +487,15 @@ test('group settings distinguish user mentions from admin assignments', async ()
       await ensureLocale(lang)
       const locale = createLocale(lang, { storage: null, target: null })
       const off = installLocale(locale)
+      const calls = []
+      const actions = { openSession: id => calls.push(id), closeSettings: () => calls.push('close') }
       const render = admin => harness.render(harness.React.createElement(GroupSettingsForm, {
-        room: { ...baseRoster.rooms[0], admin, mode: 'admin' }, roster: baseRoster, actions: {}, run: value => value,
+        room: { ...baseRoster.rooms[0], admin, mode: 'admin' }, roster: baseRoster, actions, run: value => value,
       }))
       try {
         const withAdmin = render('chief')
+        findAll(withAdmin, node => node.props?.className === 'bt-gs-who')[1].props.onClick()
+        assert.deepEqual(calls, ['writer', 'close'], 'select the member before uncovering the previous chat')
         assert.equal(textOf(findAll(withAdmin, node => node.props?.className === 'bt-set-hint bt-veil')[0]), modeHint, lang)
         assert.equal(textOf(findAll(withAdmin, node => node.props?.className === 'bt-set-row bt-gs-note')[0]), adminNote, lang)
         assert.equal(textOf(findAll(render(null), node => node.props?.className === 'bt-set-row bt-gs-note')[0]), noAdminNote, lang)
@@ -1516,7 +1520,7 @@ test('Overview lists a Bot the model stopped once, and the Bots list shows engin
     assert.equal(textOf(findAll(alerts[1], n => n.props?.className === 'bt-ov-alert-meta')[0]), 'The model failed (quota)')
     const open = findAll(alerts[1], n => n.type === 'button' && textOf(n) === 'Open chat')[0]
     open.props.onClick()
-    assert.deepEqual(calls, [['closeSettings'], ['openSession', 'coder']])
+    assert.deepEqual(calls, [['openSession', 'coder'], ['closeSettings']])
 
     // Without a way to open a chat the row still shows, with no button.
     harness.unmount()

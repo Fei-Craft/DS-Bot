@@ -11,6 +11,7 @@ import {
   createTeamStore,
   createUpdateController,
   isAgentSession,
+  isChatCovered,
   ownerOfSession as resolveSessionOwner,
   pruneRemovedChatDrafts,
   sectionFoldWrites,
@@ -380,6 +381,7 @@ export function apply(ctx) {
   // copy only avoids a flash of the default theme before the first state pull.
   // The Session the main view holds open, if any.
   const shownSessionId = () => mainViewSessionOf(ctx.sessions.list.getSnapshot())?.id
+  const chatCovered = () => isChatCovered(ui.getSnapshot()) || Boolean(ctx.layout.panelInfo?.getSnapshot().activePanelId)
   const installTheme = () => {
     const style = installStyles('', 'theme')
     // The appearance, and the user's own stylesheet after every DS Bot sheet.
@@ -602,6 +604,9 @@ export function apply(ctx) {
     openingWait.begin({ target, id: owner?.id ?? target, name: owner?.name ?? '' })
   }
   const endOpening = () => { openingWait.end() }
+  const clearReadTarget = () => {
+    if (ui.getSnapshot().inboxTarget) ui.set(state => ({ ...state, inboxTarget: null }))
+  }
   // A wait that cannot succeed. The roster already knows a Bot lost this Session (the
   // Host marks it when a model selection comes back not-found): keep the cover as a
   // failure card with a way out. Standalone DSH Agent sessions have no cover, so report
@@ -609,6 +614,7 @@ export function apply(ctx) {
   const failOpening = (target, reason = 'missing') => {
     if (ownerOfSession(target) === undefined) {
       endOpening()
+      clearReadTarget()
       actions.reportError(new Error(t(reason === 'timeout' ? 'This session is not available yet.' : 'This session is no longer available.')), 'open-session')
       return
     }
@@ -738,9 +744,12 @@ export function apply(ctx) {
         if (await steerQueued(session, steerBatch) === 'failed') reportSteerError()
       },
       isAgentSession: id => isAgentSessionId(id),
-      openTeamSession: ({ id, target, fromInbox, message }) => {
-        ui.set(state => (state.newChat || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inbox || state.inboxTarget
-          ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? target : null }
+      openTeamSession: ({ id, target, message }) => {
+        // DSH may retain the old view after the cover closes. Reuse the Inbox
+        // read guard until the shell actually displays the requested part.
+        const covered = chatCovered()
+        ui.set(state => (covered || state.exchange || state.menu || state.palette || state.groupSearch || state.groupActivity || state.inboxTarget
+          ? { ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered ? target : null }
           : state))
         setPlain(false)
         show(target)
@@ -768,8 +777,8 @@ export function apply(ctx) {
         cancelMessageJump?.()
         cancelMessageJump = null
         clearEarlierJump()
-        const fromInbox = ui.getSnapshot().inbox === true
-        ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: fromInbox ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null, voice: null }))
+        const covered = chatCovered()
+        ui.set(state => ({ ...state, newChat: null, exchange: null, menu: null, palette: null, groupSearch: null, groupActivity: null, inbox: false, inboxTarget: covered ? sessionId : null, details: null, view: 'details', renaming: false, tab: null, task: null, taskDeck: null, voice: null }))
         setPlain(true)
         show(sessionId)
       },
@@ -1147,14 +1156,12 @@ export function apply(ctx) {
     work,
     roster,
     shownSession: shownSessionId,
-    chatCovered: () => {
-      const { settings, inbox, newChat } = ui.getSnapshot()
-      return Boolean(settings || inbox || newChat || ctx.layout.panelInfo?.getSnapshot().activePanelId)
-    },
+    chatCovered,
     openSession: (id) => {
-      actions.closeSettings()
-      if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null)
       actions.openSession(id)
+      actions.closeSettings()
+      actions.closeMemory()
+      if (ctx.layout.panelInfo?.getSnapshot().activePanelId) ctx.layout.selectPanel(null)
     },
   }), 'ds-bot: approval notifications')
   const assistantFace = (sessionId) => {
@@ -1628,6 +1635,8 @@ export function apply(ctx) {
       previous = main
       const ours = expected !== null && main === expected
       expected = null
+      // A real view change completes or supersedes the jump, including native navigation.
+      if (main !== undefined) clearReadTarget()
       if (ours || main === undefined) return
       // Adoption is a Bot-mode affair: in Agent mode the native sidebar owns
       // navigation, and opening an existing Session there must not pull it in.

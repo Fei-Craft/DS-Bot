@@ -541,6 +541,38 @@ test('createTeam pauses catch-up polling while hidden, caches sessionHook, prune
     assert.deepEqual(dots(), [false, false])
   })
 
+  let approvalSeq = 21
+  for (const dialog of ['Settings', 'Memory']) {
+    for (const target of ['b2', 'b1']) {
+      await t.test(`#4569: approval click from ${dialog} reads only ${target}`, async () => {
+        const notes = []
+        sandbox.Notification = class {
+          static permission = 'granted'
+          constructor() { notes.push(this) }
+          close() {}
+        }
+        sandbox.window.focus = () => winListeners.dispatchEvent(new Event('focus'))
+        team.actions.openSession('b1')
+        team.actions[`open${dialog}`]('b1')
+        const seq = ++approvalSeq
+        sandbox.__feedCb('message', { sessionId: 'b1', item: { kind: 'bot', text: dialog, seq } })
+        const unread = () => [
+          team.hooks.useSessionStatus(map => map.get('b1')?.completionUnread),
+          team.hooks.useBotCompletions(value => value.b1),
+        ]
+        assert.deepEqual(unread(), [true, true])
+        const approvals = [{ id: String(seq), sessionId: target, botId: target, at: Date.now() }]
+        nextRead = { promise: Promise.resolve({ revision: 2, unchanged: true, work: { bots: {}, approvals } }) }
+        sandbox.__feedCb('revision', {})
+        await tick()
+        assert.equal(notes.length, 1)
+        notes[0].onclick()
+        assert.equal(team.snapshots.shown(), target)
+        assert.deepEqual(unread(), target === 'b1' ? [false, undefined] : [true, true])
+      })
+    }
+  }
+
   // 5. Deleting a bot in a roster update prunes its sessionId from sessions, status, sent, and sessionHooks.
   team.actions.noteSent('b2')
   sandbox.__feedCb('message', { botId: 'b2', sessionId: 'b2', item: { kind: 'bot', text: 'bye', time: 100 } })

@@ -1334,9 +1334,9 @@ export function createTeam({ onPluginsChange } = {}) {
       shownSession: () => shown.getSnapshot(),
       chatCovered: () => isChatCovered(ui.getSnapshot()),
       openSession: (id) => {
+        actions.openSession(id)
         actions.closeSettings()
         actions.closeMemory()
-        actions.openSession(id)
       },
     })
     const stopBrowsers = browserCtrl.start()
