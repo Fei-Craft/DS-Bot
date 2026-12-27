@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -2108,29 +2108,38 @@ test('set-main, delete-bot, and delete-room sanitize state views for browser and
 })
 
 test('every channel.js endpoint that returns view() is listed in STATE_VIEW_ENDPOINTS', () => {
-  const channelSrc = readFileSync(new URL('../src/host/channel.js', import.meta.url), 'utf8')
+  const routeFiles = [
+    new URL('../src/host/channel.js', import.meta.url),
+    ...readdirSync(new URL('../src/host/channel-routes/', import.meta.url))
+      .filter(name => name.endsWith('.js'))
+      .sort()
+      .map(name => new URL(`../src/host/channel-routes/${name}`, import.meta.url)),
+  ]
   const discovered = new Set()
-  let currentCase = null
-  let currentRoute = null
-  for (const line of channelSrc.split('\n')) {
-    const caseMatch = line.match(/^\s*case\s+'([^']+)'\s*:/)
-    if (caseMatch) {
-      currentCase = caseMatch[1]
-      currentRoute = null
-    }
-    const routeMatch = line.match(/^\s*'([^']+)'\s*:\s*\{/)
-    if (routeMatch && currentCase === null) {
-      currentRoute = routeMatch[1]
-    }
-    if (currentCase !== null && (/\bok\(\s*view\(\s*\)\s*\)/.test(line) || /\.\.\.\s*view\(\s*\)/.test(line))) {
-      discovered.add(currentCase)
-    } else if (currentRoute !== null && /\breturn\s+view\(\s*\)/.test(line)) {
-      discovered.add(currentRoute)
+  for (const fileUrl of routeFiles) {
+    const src = readFileSync(fileUrl, 'utf8')
+    let currentCase = null
+    let currentRoute = null
+    for (const line of src.split('\n')) {
+      const caseMatch = line.match(/^\s*case\s+'([^']+)'\s*:/)
+      if (caseMatch) {
+        currentCase = caseMatch[1]
+        currentRoute = null
+      }
+      const routeMatch = line.match(/^ {4}(?:'([^']+)'|([a-zA-Z0-9_-]+))\s*:\s*\{/)
+      if (routeMatch && currentCase === null) {
+        currentRoute = routeMatch[1] ?? routeMatch[2]
+      }
+      if (currentCase !== null && (/\bok\(\s*(?:ch\.)?view\(\s*\)\s*\)/.test(line) || /\.\.\.\s*(?:ch\.)?view\(\s*\)/.test(line))) {
+        discovered.add(currentCase)
+      } else if (currentRoute !== null && (/\breturn\s+(?:ch\.)?view\(\s*\)/.test(line) || /\.\.\.\s*(?:ch\.)?view\(\s*\)/.test(line))) {
+        discovered.add(currentRoute)
+      }
     }
   }
   assert.ok(discovered.size >= 13, `expected at least 13 view()-returning endpoints, found ${discovered.size}`)
   const missing = [...discovered].filter(endpoint => !STATE_VIEW_ENDPOINTS.has(endpoint))
-  assert.deepEqual(missing, [], `STATE_VIEW_ENDPOINTS missed channel.js view() endpoints: ${missing.join(', ')}`)
+  assert.deepEqual(missing, [], `STATE_VIEW_ENDPOINTS missed channel view() endpoints: ${missing.join(', ')}`)
 })
 
 test('standalone desktop app host allows paired browsers to use DS Bot DSH Agents while isolating unadopted standalone sessions, and plugin host hides agents', async t => {
