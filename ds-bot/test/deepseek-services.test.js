@@ -15,8 +15,8 @@ function setup({ keys = {}, profile, directory, env, fs, attachments, speechToTe
   const ctx = {
     get: name => ({
       credentials: {
-        describe: async ref => values[ref] === undefined ? { configured: false, writable: true } : { configured: true, writable: true },
-        resolve: async ref => values[ref] === undefined ? undefined : { value: values[ref], source: 'test' },
+        describe: async ref => values[ref] === undefined ? { configured: false, writable: true, source: 'file' } : { configured: true, writable: true, source: 'file' },
+        resolve: async ref => values[ref] === undefined ? undefined : { value: values[ref], source: 'file' },
       },
       settings: {
         describe: () => profile === undefined ? [] : [{ ns: 'llm-deepseek-api-key', value: profile }],

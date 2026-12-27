@@ -279,7 +279,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
           value: bot.agentPreset, presets, dsBotDefault, error: presetError, onRefresh: refreshPresets,
           disabled: readOnly || savingPreset, onPick: savePreset,
         }))) : null,
-    !botEngineOf(bot) ? h(Card, { title: t('Code mode') },
+    !botEngineOf(bot) && roster?.codeModeAvailable !== false ? h(Card, { title: t('Code mode') },
       h('div', { className: 'bt-set-row bt-bs-row' },
         h('span', { className: 'bt-set-copy' },
           h('span', { className: 'bt-bs-label' }, t('Code mode')),
