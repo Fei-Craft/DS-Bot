@@ -62,6 +62,9 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     '"Format C# and #1 headings"',
     "'Format ''C#'' and #1 headings' # outside the value",
     '"Format \\"C#\\" and #1 headings" # outside the value',
+    '"Generate reports: daily"',
+    "'Generate reports: daily'",
+    'Read https://example.org/docs for help',
     'Format C# # outside the value',
     "'|' # a quoted indicator is text",
     '|-  \n  Format C#',
@@ -71,7 +74,12 @@ test('skill descriptions distinguish quoted hashes, inline comments and block sc
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).components,
       [{ type: 'skill', id: 'demo', dependencies: [] }], description)
   }
-  for (const description of ['"" # empty', '"unclosed # heading', '"first" "second"', '| # empty', "''"]) {
+  for (const description of [
+    '"" # empty', '"unclosed # heading', '"first" "second"', '| # empty', "''",
+    'Generate reports: daily',
+    'Generate reports:',
+    'Generate reports: # trailing colon before comment',
+  ]) {
     const bytes = Buffer.from('---\nname: demo\ndescription: ' + description + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
       ['Skipped invalid skill (demo)', 'No usable components'], description)
@@ -104,8 +112,11 @@ test('unsafe and unknown servers are skipped individually', () => {
   assert.doesNotMatch(JSON.stringify(result), /private/u)
 })
 
-test('MCP server IDs with leading or trailing whitespace are skipped', () => {
-  const result = preview('1.1.0', {}, { review: local, 'review ': local, ' review': local })
+test('MCP server IDs with leading or trailing whitespace are skipped with a distinct diagnostic', () => {
+  const result = preview('1.1.0', {}, { review: local, 'review ': local, ' sync': local })
   assert.deepEqual(result.components.map(item => item.id), ['review'])
-  assert.equal(result.diagnostics.length, 2)
+  assert.deepEqual(result.diagnostics, [
+    'Skipped MCP server with surrounding whitespace (review)',
+    'Skipped MCP server with surrounding whitespace (sync)',
+  ])
 })

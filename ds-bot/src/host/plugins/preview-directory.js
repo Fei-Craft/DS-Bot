@@ -31,6 +31,36 @@ async function readEntry(path, expected) {
   }
 }
 
+// Hold an O_NOFOLLOW directory descriptor on POSIX and verify dev/ino identity
+// around enumeration to close the lstat-to-opendir symlink swap window.
+async function openPinnedDir(dir, expected) {
+  if (process.platform === 'win32') return null
+  let handle
+  try {
+    handle = await open(dir, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0))
+  } catch (error) {
+    if (error.code === 'ELOOP' || error.code === 'ENOTDIR') throw invalid('Plugin links and special files are not supported')
+    throw error
+  }
+  try {
+    const stat = await handle.stat()
+    if (!stat.isDirectory()) throw invalid('Plugin links and special files are not supported')
+    if (expected && (stat.ino !== expected.ino || stat.dev !== expected.dev)) throw invalid('Plugin entry changed')
+    return handle
+  } catch (error) {
+    await handle.close().catch(() => {})
+    throw error
+  }
+}
+
+async function verifyDirIdentity(dir, expected) {
+  if (relative(dir, await realpath(dir))) throw invalid('Unsafe plugin directory')
+  const stat = await lstat(dir)
+  if (!stat.isDirectory()) throw invalid('Plugin links and special files are not supported')
+  if (expected && (stat.ino !== expected.ino || stat.dev !== expected.dev)) throw invalid('Plugin entry changed')
+  return stat
+}
+
 export async function previewPluginDirectory(path, signal) {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0') || /^[/\\]{2}/.test(path)
     || (process.platform === 'win32' && !/^[a-z]:[/\\]/i.test(path))) throw invalid('Choose a local plugin directory')
@@ -41,33 +71,40 @@ export async function previewPluginDirectory(path, signal) {
   let count = 0
   let total = 0
 
-  async function walk(dir, prefix, depth) {
-    if (depth > 32 || relative(dir, await realpath(dir))) throw invalid('Unsafe plugin directory')
-    const names = []
-    for await (const entry of await opendir(dir)) {
-      if (++count > MAX_ENTRIES) throw invalid('Too many plugin entries')
-      names.push(entry.name)
-    }
-    if (!prefix && !names.includes('plugin.json')) throw invalid('Missing plugin.json')
-    for (const name of names.sort()) {
-      signal?.throwIfAborted()
-      const key = prefix + name
-      if (key.length > 1024 || /[\\:\p{Cc}\ufffd]/u.test(name)) throw invalid('Invalid plugin path')
-      const full = join(dir, name)
-      const stat = await lstat(full)
-      if (stat.isDirectory()) {
-        directories.add(key)
-        hash.update(JSON.stringify(['dir', key]))
-        await walk(full, key + '/', depth + 1)
-      } else {
-        if (!stat.isFile() || stat.nlink !== 1) throw invalid('Plugin links and special files are not supported')
-        total += stat.size
-        const manifest = MANIFEST.test(key)
-        if (stat.size > (manifest ? 1024 * 1024 : MAX_FILE) || total > MAX_TOTAL) throw invalid('Plugin size limit exceeded')
-        const { bytes, executable } = await readEntry(full, stat)
-        hash.update(JSON.stringify(['file', key, bytes.length, executable])).update(bytes)
-        files.set(key, manifest ? bytes : null)
+  async function walk(dir, prefix, depth, expected) {
+    if (depth > 32) throw invalid('Unsafe plugin directory')
+    const pinned = await openPinnedDir(dir, expected)
+    try {
+      const current = await verifyDirIdentity(dir, expected)
+      const names = []
+      for await (const entry of await opendir(dir)) {
+        if (++count > MAX_ENTRIES) throw invalid('Too many plugin entries')
+        names.push(entry.name)
       }
+      await verifyDirIdentity(dir, current)
+      if (!prefix && !names.includes('plugin.json')) throw invalid('Missing plugin.json')
+      for (const name of names.sort()) {
+        signal?.throwIfAborted()
+        const key = prefix + name
+        if (key.length > 1024 || /[\\:\p{Cc}\ufffd]/u.test(name)) throw invalid('Invalid plugin path')
+        const full = join(dir, name)
+        const stat = await lstat(full)
+        if (stat.isDirectory()) {
+          directories.add(key)
+          hash.update(JSON.stringify(['dir', key]))
+          await walk(full, key + '/', depth + 1, stat)
+        } else {
+          if (!stat.isFile() || stat.nlink !== 1) throw invalid('Plugin links and special files are not supported')
+          total += stat.size
+          const manifest = MANIFEST.test(key)
+          if (stat.size > (manifest ? 1024 * 1024 : MAX_FILE) || total > MAX_TOTAL) throw invalid('Plugin size limit exceeded')
+          const { bytes, executable } = await readEntry(full, stat)
+          hash.update(JSON.stringify(['file', key, bytes.length, executable])).update(bytes)
+          files.set(key, manifest ? bytes : null)
+        }
+      }
+    } finally {
+      await pinned?.close()
     }
   }
 
@@ -79,6 +116,6 @@ export async function previewPluginDirectory(path, signal) {
   const rootReal = await realpath(root)
   const current = await lstat(rootReal)
   if (!current.isDirectory() || current.dev !== rootStat.dev || current.ino !== rootStat.ino) throw invalid('Plugin directory changed')
-  await walk(rootReal, '', 0)
+  await walk(rootReal, '', 0, current)
   return { sourceCandidate: root, canonicalSourcePath: rootReal, fingerprint: hash.digest('hex'), ...parsePluginPreview(files, directories) }
 }

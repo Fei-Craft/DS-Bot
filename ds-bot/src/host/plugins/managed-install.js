@@ -102,6 +102,7 @@ function validateRecords(records) {
     sources.add(sourceId)
     for (const item of [...components, ...tombstones]) {
       if (item.owner !== sourceId || item.key !== JSON.stringify([sourceId, packageId, item.type, item.id]) ||
+        (item.conflict !== null && typeof item.conflict !== 'string') ||
         keys.has(item.key) || names.has(item.shortName) || validateCapabilityName(item.shortName, reserved) !== item.shortName) {
         throw new Error('Invalid managed component ownership')
       }
@@ -216,6 +217,9 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
           const components = componentsFor(preview, sourceId, records, await occupied())
           if (components.some((item, i) => item.conflict !== prior.components[i].conflict)) {
             prior.components = components
+            // Revoke grants on newly conflicted components and bump generation to
+            // fence in-flight calls; unaffected components with the same verified
+            // fingerprint keep their user-approved grants at the new generation.
             prior.generation = nextPluginGeneration(prior.generation)
             const available = new Set(components.filter(item => !item.conflict).map(item => item.key))
             prior.grants = prior.grants.filter(grant => available.has(grant.component))
@@ -258,6 +262,8 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     return finishInstall(root, records, record)
   }
 
+  // Callers bind every grant to the next published generation (expectedGeneration + 1)
+  // so stale-generation grants fail closed during validation.
   async function setGrants(root, { sourceId, expectedGeneration, grants }, signal) {
     signal?.throwIfAborted()
     assertWritable()
@@ -265,9 +271,21 @@ export function createManagedInstallStore({ root, assertWritable, occupied = asy
     const records = await list(root)
     const record = records.find(item => item.sourceId === sourceId)
     checkGeneration(record, expectedGeneration)
-    if (grants.length) await verify(root, record, signal)
+    const nextGeneration = nextPluginGeneration(record.generation)
+    if (grants.length) {
+      await verify(root, record, signal)
+      const currentOccupied = new Set((await occupied()).map(entry => entry.id.toLowerCase()))
+      for (const grant of grants) {
+        const component = record.components.find(item => !item.conflict && item.key === grant?.component)
+        if (!component) continue
+        const names = [component.id.toLowerCase(), component.shortName]
+        if (names.some(name => CONNECTOR_IDS.has(name) || currentOccupied.has(name))) {
+          throw Object.assign(new Error('Managed plugin component is conflicted'), { code: 'bot/refused' })
+        }
+      }
+    }
     record.grants = grants
-    record.generation = nextPluginGeneration(record.generation)
+    record.generation = nextGeneration
     await commit(root, records, signal)
     return syncPublished(root, record)
   }

@@ -371,7 +371,7 @@ test('snapshot verification rejects executable-bit changes and permits explicit 
   assert.deepEqual(await store.recover(), [repaired])
 })
 
-test('generation overflow is rejected via nextPluginGeneration', async t => {
+test('generation overflow is rejected via nextPluginGeneration with bot/refused code', async t => {
   const { store, candidate, root } = await fixture(t)
   const input = await candidate('a')
   const first = await store.install(input)
@@ -381,6 +381,25 @@ test('generation overflow is rejected via nextPluginGeneration', async t => {
   await writeFile(index, JSON.stringify(parsed))
   await assert.rejects(
     store.setGrants({ sourceId: first.sourceId, expectedGeneration: Number.MAX_SAFE_INTEGER, grants: [] }),
-    /Invalid or exhausted plugin generation/,
+    error => error instanceof RangeError && error.code === 'bot/refused' && /Invalid or exhausted plugin generation/.test(error.message),
+  )
+})
+
+test('setGrants rechecks occupied names and connector IDs before persisting grants', async t => {
+  const { open, candidate } = await fixture(t)
+  const occupied = []
+  const store = open({ occupied: () => occupied })
+  const first = await store.install(await candidate('a', ['review']))
+  occupied.push({ id: 'review', owner: 'manual' })
+  await assert.rejects(
+    store.setGrants({ ...current(first), grants: [grant(first)] }),
+    { code: 'bot/refused', message: /conflicted/ },
+  )
+  occupied.pop()
+  CONNECTOR_IDS.add('review')
+  t.after(() => CONNECTOR_IDS.delete('review'))
+  await assert.rejects(
+    store.setGrants({ ...current(first), grants: [grant(first)] }),
+    { code: 'bot/refused', message: /conflicted/ },
   )
 })

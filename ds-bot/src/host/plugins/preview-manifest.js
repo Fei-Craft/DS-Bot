@@ -1,4 +1,5 @@
 import { validateHeaderName, validateHeaderValue } from 'node:http'
+import { isIP } from 'node:net'
 
 const schema = (version, kind) => 'https://agent-plugins.org/schemas/' + version + '/' + kind + '.schema.json'
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -77,6 +78,7 @@ function validSkill(id, bytes) {
     } else {
       value = value.replace(/\s+#.*$/u, '').trim()
       if (/^[|>][-+]?$/u.test(value)) block = key
+      else if (/:(?:\s|$)/u.test(value)) return false
       else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
     }
     values.set(key, block ? '' : value)
@@ -121,7 +123,7 @@ function httpTarget({ url, headers = {} }) {
   try {
     const { hostname, protocol, origin, searchParams } = new URL(url)
     for (const key of searchParams.keys()) if (credentialKey(key)) return null
-    if (protocol === 'http:' && hostname !== 'localhost' && hostname !== '[::1]' && !/^127(?:\.\d+){3}$/u.test(hostname)) return null
+    if (protocol === 'http:' && hostname !== 'localhost' && hostname !== '[::1]' && !(isIP(hostname) === 4 && hostname.startsWith('127.'))) return null
     const names = new Set()
     for (const [key, value] of Object.entries(headers)) {
       if (credentialKey(key) || !string(value) || names.has(key.toLowerCase())) return null
@@ -170,8 +172,14 @@ export function parsePluginPreview(files, directories) {
     } else {
       for (const [id, server] of Object.entries(config.mcpServers)) {
         const summary = serverPreview(server, root.schemaVersion, files, directories)
-        if (summary && id && id === id.trim() && !/\p{Cc}/u.test(id)) components.push({ type: 'mcp', id, transport: server.type, ...summary })
-        else diagnostics.push((server?.type === 'sse' ? 'Skipped unsupported SSE server' : 'Skipped invalid MCP server') + label(id))
+        const trimmedId = id.trim()
+        if (summary && id && id === trimmedId && !/\p{Cc}/u.test(id)) {
+          components.push({ type: 'mcp', id, transport: server.type, ...summary })
+        } else if (summary && trimmedId && id !== trimmedId && !/\p{Cc}/u.test(trimmedId)) {
+          diagnostics.push('Skipped MCP server with surrounding whitespace' + label(trimmedId))
+        } else {
+          diagnostics.push((server?.type === 'sse' ? 'Skipped unsupported SSE server' : 'Skipped invalid MCP server') + label(trimmedId || id))
+        }
       }
     }
   }

@@ -7,7 +7,7 @@ const deny = reasonCode => ({ decision: 'deny', reasonCode })
 // The host must never reuse a generation, even after removal and reinstall.
 export function nextPluginGeneration(generation) {
   if (!generationValid(generation) || generation === Number.MAX_SAFE_INTEGER) {
-    throw new RangeError('Invalid or exhausted plugin generation')
+    throw Object.assign(new RangeError('Invalid or exhausted plugin generation'), { code: 'bot/refused' })
   }
   return generation + 1
 }
