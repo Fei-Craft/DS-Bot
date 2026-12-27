@@ -123,6 +123,7 @@ async function setup(t, hooks = {}) {
     }
   }).await()
   const rooms = { room: { id: 'room', permission: 'read-only', members: ['alice'], sessions: { alice: 'group' } } }
+  const savedListeners = new Set()
   const rt = {
     ctx, home, plugins: { managed }, state: { bots, rooms, capabilities: { items: {} } },
     groupOwners: new Map([['group', { roomId: 'room', botId: 'alice' }]]), taskOwners: new Map(),
@@ -132,6 +133,8 @@ async function setup(t, hooks = {}) {
     requestActionApproval: async () => 'allowed-once',
     canUseSecret: () => !!hooks.binding, secretValue: () => hooks.secret?.(),
     onSecretsChanged: listener => { hooks.listen?.(listener) },
+    onSaved: listener => { savedListeners.add(listener); return () => savedListeners.delete(listener) },
+    capabilitiesStateSaved: () => { for (const listener of savedListeners) listener() },
   }
   install(rt)
   async function invalidate(conflict) {

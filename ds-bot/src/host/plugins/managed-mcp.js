@@ -11,51 +11,24 @@ import { assertBindingField, resolveManagedMcp } from './managed-mcp-config.js'
 const denied = () => new Error('Managed MCP unavailable or authorization expired')
 const text = value => typeof value === 'string' && value.trim() !== ''
 const WHOLE_SECRET_LENGTH = 8
-const WORD_CHAR = /^[\p{L}\p{N}]$/u
-const isWordChar = char => char !== '' && WORD_CHAR.test(char)
 
-function prevCodePoint(str, index) {
-  if (index <= 0) return ''
-  const code = str.codePointAt(index - 1)
-  if (code >= 0xDC00 && code <= 0xDFFF && index >= 2) {
-    const pair = str.codePointAt(index - 2)
-    if (pair >= 0x10000) return String.fromCodePoint(pair)
-  }
-  return String.fromCodePoint(code)
-}
-
-const nextCodePoint = (str, index) => (index >= str.length ? '' : String.fromCodePoint(str.codePointAt(index)))
-
-function containsWholeToken(haystack, needle) {
-  let at = 0
-  while (at <= haystack.length - needle.length) {
-    const pos = haystack.indexOf(needle, at)
-    if (pos === -1) return false
-    if (!isWordChar(prevCodePoint(haystack, pos)) && !isWordChar(nextCodePoint(haystack, pos + needle.length))) return true
-    at = pos + 1
-  }
-  return false
-}
-
-// Match short credentials (< 8 chars, aligned with secrets.js WHOLE_VALUE) only on
-// token boundaries so ordinary prose like "device" does not false-positive on "dev".
+// Match bound credentials by substring (including URL/base64 forms for >= 4 chars)
+// so an MCP server cannot leak a short bound secret by embedding it inside a word.
+// Full-length leaks tear down the shared handle; short hits reject the call only.
 function reflectsCredential(result, secret) {
   if (!secret) return null
   const short = secret.length < WHOLE_SECRET_LENGTH
   const needles = [secret]
-  if (!short) {
+  if (secret.length >= 4) {
     const encoded = encodeURIComponent(secret)
     if (encoded !== secret) needles.push(encoded)
     needles.push(Buffer.from(secret, 'utf8').toString('base64'))
   }
-  const matches = candidate => typeof candidate === 'string' && candidate.length >= secret.length && (
-    short
-      ? containsWholeToken(candidate, secret)
-      : needles.some(needle => candidate.includes(needle))
-  )
+  const matches = candidate => typeof candidate === 'string' && candidate.length >= secret.length
+    && needles.some(needle => candidate.includes(needle))
   let matched = false
-  JSON.stringify(result, (key, part) => {
-    if (!matched && (matches(key) || matches(part))) matched = true
+  JSON.stringify(result, function (key, part) {
+    if (!matched && ((!Array.isArray(this) && matches(key)) || matches(part))) matched = true
     return part
   })
   return matched ? (short ? 'short' : 'full') : null
@@ -80,7 +53,7 @@ const launch = `
 async function targetOf(config) {
   if (config.transport === 'streamable-http') return config.url
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(config.command)) hash.update(chunk)
+  for await (const chunk of createReadStream(config.command, { highWaterMark: 1024 * 1024 })) hash.update(chunk)
   return JSON.stringify([config.command, hash.digest('hex'), config.cwd, config.env.PLUGIN_DATA])
 }
 
@@ -190,16 +163,19 @@ export function createManagedMcpAdapter({ ctx, store, facts, approve, credential
         else await authorize(operation, snapshot, active, callId)
         const result = await execute(snapshot, { signal: active })
         await check(operation, active)
-        const leak = reflectsCredential(result, value)
+        const inspected = operation === 'tools/list' && Array.isArray(result)
+          ? result.map(({ name, description, inputSchema }) => [name, description, inputSchema])
+          : result
+        const leak = reflectsCredential(inspected, value)
         // Full-length credential reflection tears down the shared mount; short
-        // token-boundary hits reject the call without aborting sibling calls.
+        // credential hits reject the call without aborting sibling calls.
         if (leak === 'full') throw invalidated
         if (leak === 'short') throw denied()
         return result
       } catch (error) {
         if (error === invalidated && !closing) {
           const closed = release()
-          if (operation !== 'tools/list') await onFatal?.()
+          if (operation !== 'tools/list' && onFatal) await Promise.resolve().then(() => onFatal()).catch(() => {})
           await closed
         }
         throw denied()

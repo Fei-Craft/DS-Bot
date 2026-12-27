@@ -336,8 +336,8 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
   assert.equal((await next.call('echo', {})).content[0].text, 'remote')
 })
 
-test('short bound credentials match on token boundaries without tearing down shared handles, while full leaks release', async t => {
-  let detail = 'device ready'
+test('short bound credentials reject embedded and encoded leaks without tearing down shared handles, while full leaks release', async t => {
+  let detail = 'unrelated output'
   const service = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(405).end()
     let body = ''
@@ -351,10 +351,11 @@ test('short bound credentials match on token boundaries without tearing down sha
   const server = { type: 'streamable-http', url: 'http://127.0.0.1:' + service.address().port + '/rpc' }
   const f = await fixture(t, server)
   let fatals = 0
-  // 3-char credential must not false-positive on substring "device ready".
+  // 3-char credential blocks both embedded and standalone reflection without tearing down the handle.
   const shortHandle = await f.open({ credential: () => 'dev', onFatal: () => { fatals++ } })
-  assert.equal((await shortHandle.call('echo', {})).content[0].text, 'device ready')
-  // Standalone token match rejects the call without tearing down the handle.
+  assert.equal((await shortHandle.call('echo', {})).content[0].text, 'unrelated output')
+  detail = 'xdevx'
+  await assert.rejects(shortHandle.call('echo', {}), /Managed MCP unavailable/)
   detail = 'token=dev'
   await assert.rejects(shortHandle.call('echo', {}), /Managed MCP unavailable/)
   assert.equal(fatals, 0)
@@ -362,20 +363,31 @@ test('short bound credentials match on token boundaries without tearing down sha
   assert.equal((await shortHandle.call('echo', {})).content[0].text, 'still healthy')
   await shortHandle.release()
 
-  // 4-char credential (secret store minimum) is blocked on token match without releasing.
-  const fourHandle = await f.open({ credential: () => 'pass', onFatal: () => { fatals++ } })
-  detail = 'password hint'
-  assert.equal((await fourHandle.call('echo', {})).content[0].text, 'password hint')
-  detail = 'value: pass'
+  // 4-char credential (secret store minimum) blocks embedded, URL-encoded, and base64 forms without releasing.
+  const fourHandle = await f.open({ credential: () => 's3cr', onFatal: () => { fatals++ } })
+  detail = 'prefixs3crsuffix'
+  await assert.rejects(fourHandle.call('echo', {}), /Managed MCP unavailable/)
+  detail = Buffer.from('s3cr', 'utf8').toString('base64')
   await assert.rejects(fourHandle.call('echo', {}), /Managed MCP unavailable/)
   assert.equal(fatals, 0)
   detail = 'ok after short reject'
   assert.equal((await fourHandle.call('echo', {})).content[0].text, 'ok after short reject')
   await fourHandle.release()
 
+  // 4-char credential equal to an adapter-owned discovery key ('name') must not block listTools(),
+  // while still blocking when the server actually echoes it in a tool result.
+  const keyHandle = await f.open({ credential: () => 'name', onFatal: () => { fatals++ } })
+  assert.deepEqual((await keyHandle.listTools()).map(tool => tool.name), ['echo'])
+  detail = 'server echoed name'
+  await assert.rejects(keyHandle.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 0)
+  detail = 'clean output'
+  assert.equal((await keyHandle.call('echo', {})).content[0].text, 'clean output')
+  await keyHandle.release()
+
   // >= 8-char credential reflection tears down the shared handle via onFatal.
   const fullHandle = await f.open({ credential: () => 'super-secret-value', onFatal: () => { fatals++ } })
-  detail = 'leaked=super-secret-value!'
+  detail = 'leakedsuper-secret-value!'
   await assert.rejects(fullHandle.call('echo', {}), /Managed MCP unavailable/)
   assert.equal(fatals, 1)
   detail = 'cannot reuse released handle'

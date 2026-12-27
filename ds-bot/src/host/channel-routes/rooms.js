@@ -184,9 +184,20 @@ export function folderRoutes(rt) {
     return await rt.folderEndpoint(endpoint, body, signal)
   }
   return {
-    folders: { handler: folderAction('folders') },
-    'folder-pick': { handler: folderAction('folder-pick') },
-    'folder-list': { handler: folderAction('folder-list') },
+    // Folder metadata, directory listing, and native picking are pure reads
+    // needed by read-only local plugin previews; mutations stay writable-only.
+    folders: { readOnly: true, handler: folderAction('folders') },
+    'folder-pick': {
+      readOnly: true,
+      handler: async ({ body, signal, remote }) => {
+        if (remote) {
+          throw Object.assign(new Error('Folders are chosen in a window on the computer'), { code: 'bot/refused' })
+        }
+        await rt.load()
+        return await rt.folderEndpoint('folder-pick', body, signal)
+      },
+    },
+    'folder-list': { readOnly: true, handler: folderAction('folder-list') },
     'folder-mkdir': { handler: folderAction('folder-mkdir') },
     'team-workspace': {
       handler: async ({ body }) => {

@@ -108,8 +108,10 @@ function mountPluginsPage({ view = SAMPLE_VIEW, roster = DEFAULT_ROSTER, actions
   new Function('module', 'exports', 'require', bundleCode)(mod, mod.exports, (id) => {
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
     if (id === './folder-menu.js') return {
-      FolderMenu: ({ pickerLabel, disabled, onPick }) => React.createElement('button', {
-        disabled, onClick: () => onPick('/selected'),
+      FolderMenu: ({ actions: pickerActions, pickerLabel, disabled, onPick }) => React.createElement('button', {
+        disabled,
+        pickerActions,
+        onClick: () => onPick('/selected'),
       }, pickerLabel),
     }
     return React
@@ -516,12 +518,26 @@ test('PluginsPage preserves AddCustomSection form on error and handles !managerA
   assert.equal(findAll(tree, n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.value, '')
 })
 
-test('read-only mode allows local previews while keeping installation and mutations disabled', async () => {
+test('read-only mode allows local previews via folder browsing while keeping installation and mutations disabled', async () => {
   const roster = { ...DEFAULT_ROSTER }
   const previews = []
+  const folderCalls = []
   const { draw } = mountPluginsPage({
     roster,
     actions: {
+      folders: async () => {
+        folderCalls.push('folders')
+        return { team: '/team', picker: 'browse', folders: [] }
+      },
+      folderList: async path => {
+        folderCalls.push(['folder-list', path])
+        return { path: '/team', entries: [{ name: 'ro-kit', path: '/team/ro-kit' }] }
+      },
+      folderPick: async () => {
+        folderCalls.push('folder-pick')
+        return '/team/ro-kit'
+      },
+      folderMkdir: async () => { throw new Error('must not expose folder creation in preview picker') },
       pluginsPreview: async path => {
         previews.push(path)
         return {
@@ -540,9 +556,18 @@ test('read-only mode allows local previews while keeping installation and mutati
   roster.readOnly = 'Open in another dsh window.'
   assert.equal(button('Custom').props.disabled, false)
   button('Custom').props.onClick()
-  assert.equal(button('Choose a folder…').props.disabled, false)
+  const pickerBtn = button('Choose a folder…')
+  assert.equal(pickerBtn.props.disabled, false)
+  assert.equal(typeof pickerBtn.props.pickerActions.folders, 'function')
+  assert.equal(typeof pickerBtn.props.pickerActions.folderList, 'function')
+  assert.equal(typeof pickerBtn.props.pickerActions.folderPick, 'function')
+  assert.equal(pickerBtn.props.pickerActions.folderMkdir, undefined)
   assert.equal(findAll(draw(), n => n.type === 'input' && n.props['aria-label'] === 'Package or repository')[0].props.disabled, true)
-  await button('Choose a folder…').props.onClick()
+  const meta = await pickerBtn.props.pickerActions.folders()
+  const listing = await pickerBtn.props.pickerActions.folderList(meta.team)
+  assert.equal(listing.entries[0].path, '/team/ro-kit')
+  await pickerBtn.props.onClick()
+  assert.deepEqual(folderCalls, ['folders', ['folder-list', '/team']])
   assert.equal(previews.length, 1)
   assert.match(textOf(draw()), /ro-kit/)
   assert.equal(button('Confirm installation'), undefined)

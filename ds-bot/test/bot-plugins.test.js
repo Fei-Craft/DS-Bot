@@ -158,6 +158,59 @@ test('managed install is local, lease-bound and separate from native consent and
   assert.equal(readFileSync(index, 'utf8'), '{broken')
 })
 
+test('read-only local window can browse and pick folders to preview plugins while mutations and remote previews stay blocked', async (t) => {
+  const parent = mkdtempSync(join(tmpdir(), 'dsb-ro-preview-'))
+  t.after(() => rmSync(parent, { recursive: true, force: true }))
+  const pluginDir = join(parent, 'ro-kit')
+  mkdirSync(join(pluginDir, 'skills', 'notes'), { recursive: true })
+  writeFileSync(join(pluginDir, 'plugin.json'), JSON.stringify({
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+    name: 'ro-kit',
+    version: '1.0.0',
+  }))
+  writeFileSync(join(pluginDir, 'skills', 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Read-only preview test\n---\n')
+
+  const directoryPicker = {
+    capability: () => ({ kind: 'native', pick: async () => pluginDir }),
+  }
+  const { ctx, rt, call, stop } = startRuntime({ services: { directoryPicker } })
+  ctx.workspaceRegistry = { list: () => [], get: () => undefined }
+  t.after(stop)
+  await rt.load()
+  const roMock = t.mock.method(rt, 'readOnly', () => 'Another window owns this team')
+  t.after(() => roMock.mock.restore())
+
+  // 1. Folder metadata, directory browsing, native picking, and plugin preview all work locally in read-only mode.
+  const meta = await call('folders', {})
+  assert.equal(meta.ok, true, meta.error?.message)
+  assert.equal(meta.value.picker, 'native')
+
+  const listed = await call('folder-list', { path: parent })
+  assert.equal(listed.ok, true, listed.error?.message)
+  const entry = listed.value.entries.find(e => e.name === 'ro-kit')
+  assert.ok(entry, 'folder-list should discover the local plugin folder')
+
+  const picked = await call('folder-pick', {})
+  assert.equal(picked.ok, true, picked.error?.message)
+  assert.equal(picked.value, pluginDir)
+
+  const previewRes = await call('plugins-preview', { path: entry.path })
+  assert.equal(previewRes.ok, true, previewRes.error?.message)
+  assert.equal(previewRes.value.preview.name, 'ro-kit')
+
+  // 2. Folder creation, team workspace changes, and managed install stay blocked in read-only mode.
+  assert.equal((await call('folder-mkdir', { path: parent, name: 'blocked' })).error?.code, 'bot/read-only')
+  assert.equal((await call('team-workspace', { path: parent })).error?.code, 'bot/read-only')
+  assert.equal((await call('plugins-install-managed', {
+    path: entry.path,
+    fingerprint: previewRes.value.preview.fingerprint,
+  })).error?.code, 'bot/read-only')
+
+  // 3. Remote requests remain blocked for native picking and local plugin preview.
+  assert.equal((await rt.channelCall('folder-pick', {}, undefined, true)).error?.code, 'bot/refused')
+  assert.equal((await rt.channelCall('plugins-preview', { path: entry.path }, undefined, true)).error?.code, 'bot/refused')
+})
+
 test('Classic surface leaves Engine plugins alone and resumes the saved Bot slot once', async (t) => {
   const a = { name: 'saved-browser', availability: 'profile', installed: true, enabled: true, version: '1.0.0' }
   const b = { ...a, name: 'dsh-ego-browser', enabled: false }
