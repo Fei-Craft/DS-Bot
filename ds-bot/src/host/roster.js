@@ -2382,6 +2382,10 @@ export function install(rt) {
     try {
       sentKickoffs.delete(id)
       clearPresetWarnings(id)
+      // The pre-delete hooks remove disk files (side/btw archives and more): re-assert
+      // the captured lease before they run, so a lock lost while this host stalled
+      // between the entry fence and here aborts before any irreversible effect.
+      if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
       for (const entry of [...botDeleteHooks]) await entry.hook(id)
       // Atomically stop all coordination works/calls/waits for this Bot and notify upstream
       // BEFORE releasing turns, dropping state, or archiving Sessions.
@@ -2486,7 +2490,7 @@ export function install(rt) {
           delete closedArchive.archiving
         }
         if (writeLease !== undefined) rt.assertTeamWriteLease(writeLease, 'deleteBot')
-        const failed = await saveForDelete()
+        const failed = await saveForDelete(writeLease)
         for (const room of touched) await rt.selectRoomSession?.(rt.sessionOfRoom(room), room)
         // Same as deleteRoom: stopActivity removes the Session's armed scheduled tasks.
         // Past parts are archived too: a part move can leave tasks on the old Session,
@@ -2510,9 +2514,13 @@ export function install(rt) {
   // Sessions are stopped anyway: left armed, their scheduled tasks would keep running
   // with nothing in the team to show or delete them. Only a host that lost the team
   // to another dsh keeps them, since the other host's copy still has them.
-  async function saveForDelete() {
+  async function saveForDelete(lease) {
     try {
-      await rt.save({ required: true })
+      // Carrying the captured lease fences the state.json commit itself: the store
+      // re-asserts the lease at queue entry and again inside the write job, so a lock
+      // lost between the last checkpoint and the commit fails the delete's own save
+      // instead of being papered over by a later ordinary save.
+      await rt.save({ required: true, lease })
       return undefined
     } catch (error) {
       if (error?.code === 'ELOCKLOST' || rt.readOnly() !== undefined) throw error

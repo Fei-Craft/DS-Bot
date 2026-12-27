@@ -466,12 +466,12 @@ test('deleteBot re-asserts the captured lease before the irreversible mutation',
   rt.assertTeamWriteLease = (lease, context) => {
     if (context === 'deleteBot') {
       deleteBotAsserts += 1
-      if (deleteBotAsserts >= 2) throw Object.assign(new Error('ds-bot lost the state lock to another dsh (deleteBot)'), { code: 'ELOCKLOST' })
+      if (deleteBotAsserts >= 3) throw Object.assign(new Error('ds-bot lost the state lock to another dsh (deleteBot)'), { code: 'ELOCKLOST' })
     }
     return origAssert(lease, context)
   }
   await assert.rejects(rt.deleteBot('b'), { code: 'ELOCKLOST' })
-  assert.ok(deleteBotAsserts >= 2, 'the lease is re-asserted after the entry fence')
+  assert.ok(deleteBotAsserts >= 3, 'the lease is re-asserted before the pre-delete hooks and before the mutation')
   assert.equal(rt.findBot('b') !== undefined, true, 'the mid-flight lease loss aborts with the Bot intact')
 })
 
