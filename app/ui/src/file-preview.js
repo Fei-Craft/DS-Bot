@@ -1010,50 +1010,114 @@ function officeUnavailableMessage(reason) {
   }
 }
 
-export function nextGridCell(rIdx, cIdx, key, { rowCount, colCount, spans, originOf, ctrlKey = false, metaKey = false }) {
+export function buildMergeLayout(merges) {
+  const spans = new Map()
+  const covered = new Set()
+  const originOf = new Map()
+  for (const m of merges ?? []) {
+    if (!m || m.r1 < 0 || m.c1 < 0 || m.r2 < m.r1 || m.c2 < m.c1) continue
+    const rowSpan = (m.r2 - m.r1) + 1
+    const colSpan = (m.c2 - m.c1) + 1
+    if (rowSpan === 1 && colSpan === 1) continue
+    let overlaps = false
+    for (let r = m.r1; r <= m.r2 && !overlaps; r += 1) {
+      for (let c = m.c1; c <= m.c2; c += 1) {
+        const coord = `${r}:${c}`
+        if (covered.has(coord) || spans.has(coord)) {
+          overlaps = true
+          break
+        }
+      }
+    }
+    if (overlaps) continue
+    spans.set(`${m.r1}:${m.c1}`, { rowSpan, colSpan })
+    for (let r = m.r1; r <= m.r2; r += 1) {
+      for (let c = m.c1; c <= m.c2; c += 1) {
+        if (r !== m.r1 || c !== m.c1) {
+          const coord = `${r}:${c}`
+          covered.add(coord)
+          originOf.set(coord, { r: m.r1, c: m.c1 })
+        }
+      }
+    }
+  }
+  return { spans, covered, originOf }
+}
+
+export function nextGridCell(rIdx, cIdx, key, { rowCount, colCount, spans, originOf, covered, ctrlKey = false, metaKey = false }) {
   if (rowCount <= 0 || colCount <= 0) return null
   const clamp = (r, c) => ({
     r: Math.max(0, Math.min(rowCount - 1, r)),
     c: Math.max(0, Math.min(colCount - 1, c)),
   })
+  const isCovered = (r, c) => Boolean(covered?.has(`${r}:${c}`) || originOf?.has(`${r}:${c}`))
   const anchorOf = (r, c) => {
     const pos = clamp(r, c)
-    return originOf?.get(`${pos.r}:${pos.c}`) ?? pos
+    const origin = originOf?.get(`${pos.r}:${pos.c}`)
+    if (!origin) return isCovered(pos.r, pos.c) ? null : pos
+    const clamped = clamp(origin.r, origin.c)
+    return isCovered(clamped.r, clamped.c) ? null : clamped
   }
   const curSpan = spans?.get(`${rIdx}:${cIdx}`) ?? { rowSpan: 1, colSpan: 1 }
   if (key === 'ArrowRight') {
     for (let c = cIdx + curSpan.colSpan; c < colCount; c += 1) {
       const target = anchorOf(rIdx, c)
-      if (target.r !== rIdx || target.c !== cIdx) return target
+      if (target && target.r === rIdx && target.c !== cIdx) return target
     }
     return null
   }
   if (key === 'ArrowLeft') {
     for (let c = cIdx - 1; c >= 0; c -= 1) {
       const target = anchorOf(rIdx, c)
-      if (target.r !== rIdx || target.c !== cIdx) return target
+      if (target && target.r === rIdx && target.c !== cIdx) return target
     }
     return null
   }
   if (key === 'ArrowDown') {
     for (let r = rIdx + curSpan.rowSpan; r < rowCount; r += 1) {
       const target = anchorOf(r, cIdx)
-      if (target.r !== rIdx || target.c !== cIdx) return target
+      if (target && (target.r !== rIdx || target.c !== cIdx)) return target
     }
     return null
   }
   if (key === 'ArrowUp') {
     for (let r = rIdx - 1; r >= 0; r -= 1) {
       const target = anchorOf(r, cIdx)
-      if (target.r !== rIdx || target.c !== cIdx) return target
+      if (target && (target.r !== rIdx || target.c !== cIdx)) return target
     }
     return null
   }
   if (key === 'Home') {
-    return (ctrlKey || metaKey) ? anchorOf(0, 0) : anchorOf(rIdx, 0)
+    if (ctrlKey || metaKey) {
+      for (let r = 0; r < rowCount; r += 1) {
+        for (let c = 0; c < colCount; c += 1) {
+          const target = anchorOf(r, c)
+          if (target) return target
+        }
+      }
+      return null
+    }
+    for (let c = 0; c < colCount; c += 1) {
+      const target = anchorOf(rIdx, c)
+      if (target && target.r === rIdx) return target
+    }
+    return anchorOf(rIdx, 0)
   }
   if (key === 'End') {
-    return (ctrlKey || metaKey) ? anchorOf(rowCount - 1, colCount - 1) : anchorOf(rIdx, colCount - 1)
+    if (ctrlKey || metaKey) {
+      for (let r = rowCount - 1; r >= 0; r -= 1) {
+        for (let c = colCount - 1; c >= 0; c -= 1) {
+          const target = anchorOf(r, c)
+          if (target) return target
+        }
+      }
+      return null
+    }
+    for (let c = colCount - 1; c >= 0; c -= 1) {
+      const target = anchorOf(rIdx, c)
+      if (target && target.r === rIdx) return target
+    }
+    return anchorOf(rIdx, colCount - 1)
   }
   return null
 }
@@ -1086,27 +1150,7 @@ function SpreadsheetPreview({ file }) {
   const colCount = Math.max(0, sheet?.colCount ?? (rows[0]?.length ?? 0))
   const colHeaders = useMemo(() => Array.from({ length: colCount }, (_, idx) => colIndexToLetters(idx)), [colCount])
 
-  const mergeLayout = useMemo(() => {
-    const spans = new Map()
-    const covered = new Set()
-    const originOf = new Map()
-    for (const m of sheet?.merges ?? []) {
-      const rowSpan = Math.max(1, (m.r2 - m.r1) + 1)
-      const colSpan = Math.max(1, (m.c2 - m.c1) + 1)
-      if (rowSpan === 1 && colSpan === 1) continue
-      spans.set(`${m.r1}:${m.c1}`, { rowSpan, colSpan })
-      for (let r = m.r1; r <= m.r2; r += 1) {
-        for (let c = m.c1; c <= m.c2; c += 1) {
-          if (r !== m.r1 || c !== m.c1) {
-            const coord = `${r}:${c}`
-            covered.add(coord)
-            originOf.set(coord, { r: m.r1, c: m.c1 })
-          }
-        }
-      }
-    }
-    return { spans, covered, originOf }
-  }, [sheet])
+  const mergeLayout = useMemo(() => buildMergeLayout(sheet?.merges), [sheet])
 
   if (!sheet) return h('div', { className: 'dsb-rp-empty' }, t('Empty file'))
 
@@ -1183,13 +1227,16 @@ function SpreadsheetPreview({ file }) {
       colCount,
       spans: mergeLayout.spans,
       originOf: mergeLayout.originOf,
+      covered: mergeLayout.covered,
       ctrlKey: event.ctrlKey,
       metaKey: event.metaKey,
     })
-    if (!target) return
+    if (!target || mergeLayout.covered.has(`${target.r}:${target.c}`)) return
+    const targetEl = cellRefs.current.get(`${target.r}:${target.c}`)
+    if (cellRefs.current.size > 0 && !targetEl) return
     event.preventDefault()
     setFocused(target)
-    cellRefs.current.get(`${target.r}:${target.c}`)?.focus?.()
+    targetEl?.focus?.()
   }
 
   return h('div', { className: 'dsb-pv-xlsx' },

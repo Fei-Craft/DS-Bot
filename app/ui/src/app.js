@@ -429,7 +429,7 @@ function useDomCoverOpen() {
 
 function hasCoveringUiOverlay(state, overlaysChunkFailed) {
   if (!state) return false
-  if (state.shortcuts === true || Boolean(state.signIn)) return true
+  if (state.shortcuts === true || Boolean(state.signIn) || state.leftDrawer === true) return true
   if (overlaysChunkFailed) return false
   return Boolean(
     coversConversation(state)
@@ -464,7 +464,6 @@ export function App({ initialTeam } = {}) {
   const conversationCovered = hooks.useUi(coversConversation) && !overlaysChunkFailed
   const domCoverOpen = useDomCoverOpen()
   const uiOverlayCovered = hooks.useUi(state => hasCoveringUiOverlay(state, overlaysChunkFailed))
-  const skipLinkCovered = conversationCovered || uiOverlayCovered || domCoverOpen
   const mainRef = useRef(null)
   useInert(mainRef, conversationCovered)
   const rightPanel = hooks.useUi(state => state.rightPanel)
@@ -499,6 +498,7 @@ export function App({ initialTeam } = {}) {
   }), [readOnly, surfaceMode, localeVersion, actions])
   const isNarrow = useNarrowViewport()
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const skipLinkCovered = conversationCovered || uiOverlayCovered || domCoverOpen || drawerOpen
   const [sidebarPanelId, setSidebarPanelId] = useState(null)
   const sidebarPanel = useSidebarPanel(slots, sidebarPanelId)
   const sidebarPanelOpen = Boolean(sidebarPanel)
@@ -1231,7 +1231,7 @@ export function App({ initialTeam } = {}) {
     'aria-hidden': skipLinkCovered || undefined,
     onClick: (event) => {
       event.preventDefault()
-      if (skipLinkCovered || hasActiveDomCover() || mainRef.current?.inert || mainRef.current?.getAttribute?.('aria-hidden') === 'true') return
+      if (skipLinkCovered || drawerOpenRef.current || hasActiveDomCover() || mainRef.current?.inert || mainRef.current?.getAttribute?.('aria-hidden') === 'true') return
       mainRef.current?.focus?.()
     },
   }, t('Skip to main content')),

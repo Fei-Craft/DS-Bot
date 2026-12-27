@@ -446,3 +446,12 @@ test('start.html exposes a skip link targeting #main-content and an h1 before ca
   assert.ok(h1Index >= 0, 'start.html includes an h1 heading')
   assert.ok(h2Index > h1Index, 'h1 precedes h2 card headings')
 })
+
+test('StartWindow injects macos.css on darwin so .skip-link clears traffic lights', () => {
+  const mainSrc = readFileSync(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  const macosCss = readFileSync(new URL('../src/macos.css', import.meta.url), 'utf8')
+  const startWindowBlock = mainSrc.slice(mainSrc.indexOf('startWindow = new StartWindow('), mainSrc.indexOf('startWindow = new StartWindow(') + 1200)
+  assert.match(startWindowBlock, /process\.platform === 'darwin'.*macos\.css/u)
+  assert.match(macosCss, /--bt-caption-start:\s*76px/u)
+  assert.match(read('start.css'), /\.skip-link\{[^}]*var\(--bt-caption-start,0px\)/u)
+})

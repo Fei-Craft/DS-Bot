@@ -1464,6 +1464,7 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
     { settings: { page: 'general' } },
     { palette: { token: 1, query: '' } },
     { shortcuts: true },
+    { leftDrawer: true },
     { memory: 'b1' },
     { releaseNotes: { mode: 'manual' } },
   ]) {
@@ -1547,4 +1548,123 @@ test('App unmounts .dsb-mobile-menu while narrow drawer is open and restores foc
   assert.equal(skipLink().props['aria-hidden'], undefined)
   clickSkip()
   assert.equal(mainFocusCalls, 5)
+})
+
+test('markdown-image-lazy renders inline span fallbacks and suppresses Retry button inside links', async () => {
+  const { build } = await import('esbuild')
+  const { runInNewContext } = await import('node:vm')
+  const lazyPath = fileURLToPath(new URL('../ui/src/lazy-client/markdown-image-lazy.js', import.meta.url))
+  const bundled = await build({
+    entryPoints: [lazyPath],
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    external: ['react'],
+    write: false,
+    logLevel: 'silent',
+  })
+  class Component {
+    constructor(props) {
+      this.props = props
+      this.state = {}
+    }
+    setState(next) {
+      const patch = typeof next === 'function' ? next(this.state) : next
+      if (patch) this.state = { ...this.state, ...patch }
+    }
+  }
+  const h = (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } })
+  const lazyReact = {
+    Component,
+    Fragment: Symbol('Fragment'),
+    Suspense: Symbol('Suspense'),
+    createElement: h,
+    createContext: (value) => ({ _defaultValue: value }),
+    lazy: (factory) => ({ $$lazy: true, _factory: factory }),
+    useRef: (initial) => ({ current: initial }),
+    useEffect: () => {},
+  }
+  const modObj = { exports: {} }
+  const ctx = {
+    module: modObj,
+    exports: modObj.exports,
+    Promise,
+    Error,
+    setTimeout,
+    clearTimeout,
+    console,
+    require: (name) => {
+      if (name === 'react') return lazyReact
+      throw new Error(`unexpected require: ${name}`)
+    },
+  }
+  ctx.globalThis = ctx
+  runInNewContext(bundled.outputFiles[0].text, ctx)
+
+  const { createMarkdownImageLazy } = modObj.exports
+  let loadCalls = 0
+  let shouldFail = true
+  const LazyImg = createMarkdownImageLazy({
+    load: async () => {
+      loadCalls += 1
+      if (shouldFail) throw new Error('ChunkLoadError')
+      return { MarkdownImage: () => h('img', { alt: 'ok' }) }
+    },
+    chunkPattern: /markdown-image/,
+    pick: m => m.MarkdownImage,
+  })
+
+  const collect = (node, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) {
+      for (const item of node) collect(item, out)
+      return out
+    }
+    out.push(node)
+    if (node.props?.children) collect(node.props.children, out)
+    return out
+  }
+  const renderNode = (node) => {
+    if (!node || typeof node !== 'object') return node
+    if (typeof node.type === 'function') return renderNode(node.type(node.props))
+    return node
+  }
+
+  // Standalone image (inLink: false): Suspense fallback is inline <span>; error state is inline <span> + Retry button.
+  const standaloneEl = LazyImg({ alt: 'chart', src: 'charts/plot.png', inLink: false })
+  const suspenseEl = standaloneEl.props.children[0]
+  const loadingTree = renderNode(suspenseEl.props.fallback)
+  assert.equal(loadingTree.type, 'span')
+  assert.equal(collect(loadingTree).some(n => n.type === 'div' || n.type === 'button'), false)
+
+  const boundaryStandalone = new standaloneEl.type(standaloneEl.props)
+  boundaryStandalone.state = { ...boundaryStandalone.state, ...standaloneEl.type.getDerivedStateFromError() }
+  const errStandalone = renderNode(boundaryStandalone.render())
+  const standaloneNodes = collect(errStandalone)
+  assert.equal(errStandalone.type, 'span')
+  assert.equal(standaloneNodes.some(n => n.type === 'div'), false)
+  const retryBtn = standaloneNodes.find(n => n.type === 'button')
+  assert.ok(retryBtn, 'standalone image error fallback includes Retry button')
+
+  // Clicking Retry resets the boundary and loader so subsequent load succeeds.
+  shouldFail = false
+  retryBtn.props.onClick()
+  assert.equal(boundaryStandalone.state.failed, false)
+  assert.equal(boundaryStandalone.state.remountNonce, 1)
+  const retriedEl = LazyImg({ alt: 'chart', src: 'charts/plot.png', inLink: false })
+  const retryableEl = retriedEl.props.children[0].props.children[0]
+  const lazyInner = retryableEl.type(retryableEl.props)
+  const loaded = await lazyInner.type._factory()
+  assert.equal(typeof loaded.default, 'function')
+  assert.equal(loadCalls, 1)
+
+  // Linked image (inLink: true): error state is purely inline <span> with NO <div> and NO <button>.
+  const linkedEl = LazyImg({ alt: 'chart', src: 'charts/plot.png', inLink: true })
+  const boundaryLinked = new linkedEl.type(linkedEl.props)
+  boundaryLinked.state = { ...boundaryLinked.state, ...linkedEl.type.getDerivedStateFromError() }
+  const errLinked = renderNode(boundaryLinked.render())
+  const linkedNodes = collect(errLinked)
+  assert.equal(errLinked.type, 'span')
+  assert.equal(linkedNodes.some(n => n.type === 'div'), false)
+  assert.equal(linkedNodes.some(n => n.type === 'button'), false)
 })

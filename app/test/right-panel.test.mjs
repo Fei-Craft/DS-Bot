@@ -75,7 +75,7 @@ export const callKeepalive = (endpoint, payload) => {
 }
 
 const entryCode = `
-  export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice, resolveRelativePreviewPath, convertImageBlobToPng, nextGridCell } from './ui/src/file-preview.js'
+  export { parseDelimitedTable, computeCodeWindow, FilePreview, HtmlPreviewFrame, HtmlPreviewNotice, resolveRelativePreviewPath, convertImageBlobToPng, buildMergeLayout, nextGridCell } from './ui/src/file-preview.js'
   export { parseJsonlTable, tryParseJsonPreview } from './ui/src/file-preview-renderers.js'
   export { parseFileTarget } from './ui/src/file-references.js'
   export { createLocalLineEditor, createTerminalKeyHandler, estimateTerminalDimensions, parseAnsiSpans, readXtermTheme, WorkspaceTerminal } from './ui/src/workspace-terminal.js'
@@ -5987,7 +5987,7 @@ test('Open absolute file preview re-evaluates outsideWorkspace badge, watch regi
 })
 
 test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space selection, and merged-cell arrow navigation', () => {
-  const { nextGridCell, FilePreview } = mod.exports
+  const { buildMergeLayout, nextGridCell, FilePreview } = mod.exports
   const spans = new Map([['0:0', { rowSpan: 2, colSpan: 2 }]])
   const originOf = new Map([
     ['0:1', { r: 0, c: 0 }],
@@ -6006,7 +6006,10 @@ test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space select
   assert.deepEqual(move(0, 0, 'ArrowDown'), { r: 2, c: 0 })
   assert.deepEqual(move(0, 2, 'ArrowLeft'), { r: 0, c: 0 })
   assert.deepEqual(move(2, 0, 'ArrowUp'), { r: 0, c: 0 })
-  assert.deepEqual(move(1, 2, 'ArrowLeft'), { r: 0, c: 0 })
+  // Row 1 only has (1,2); ArrowLeft stays on row 1 (null) instead of jumping to row 0,
+  // and Home lands on row 1's leftmost visible cell (1,2).
+  assert.equal(move(1, 2, 'ArrowLeft'), null)
+  assert.deepEqual(move(1, 2, 'Home'), { r: 1, c: 2 })
   assert.deepEqual(move(2, 1, 'ArrowUp'), { r: 0, c: 0 })
   assert.deepEqual(move(2, 2, 'Home'), { r: 2, c: 0 })
   assert.deepEqual(move(2, 0, 'End'), { r: 2, c: 2 })
@@ -6014,6 +6017,45 @@ test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space select
   assert.deepEqual(move(0, 0, 'End', { ctrlKey: true }), { r: 2, c: 2 })
   assert.equal(move(0, 0, 'ArrowUp'), null)
   assert.equal(move(0, 0, 'ArrowLeft'), null)
+
+  const plain = res => (res ? { r: res.r, c: res.c } : null)
+
+  // Cross-row vertical merge in the middle: 3x4 sheet with merge covering rows 0-1, cols 1-2.
+  // Row 1 renders (1,0) and (1,3); ArrowRight/ArrowLeft/Home/End must stay on row 1.
+  const midLayout = buildMergeLayout([{ r1: 0, c1: 1, r2: 1, c2: 2 }])
+  const midGrid = { rowCount: 3, colCount: 4, ...midLayout }
+  assert.deepEqual(plain(nextGridCell(1, 0, 'ArrowRight', midGrid)), { r: 1, c: 3 })
+  assert.deepEqual(plain(nextGridCell(1, 3, 'ArrowLeft', midGrid)), { r: 1, c: 0 })
+  assert.deepEqual(plain(nextGridCell(1, 3, 'Home', midGrid)), { r: 1, c: 0 })
+  assert.deepEqual(plain(nextGridCell(1, 0, 'End', midGrid)), { r: 1, c: 3 })
+
+  // Overlapping merge ranges (A1:B2 and A2:B3 in either order): overlapping merge is ignored
+  // so no originOf entry points to an unrendered covered cell.
+  const overlapA = buildMergeLayout([
+    { r1: 0, c1: 0, r2: 1, c2: 1 },
+    { r1: 1, c1: 0, r2: 2, c2: 1 },
+  ])
+  assert.equal(overlapA.spans.has('0:0'), true)
+  assert.equal(overlapA.spans.has('1:0'), false)
+  assert.equal(overlapA.covered.has('2:0'), false)
+  assert.equal(overlapA.covered.has('2:1'), false)
+  for (const target of overlapA.originOf.values()) {
+    assert.equal(overlapA.covered.has(`${target.r}:${target.c}`), false)
+  }
+  const overlapGridA = { rowCount: 3, colCount: 3, ...overlapA }
+  assert.deepEqual(plain(nextGridCell(2, 2, 'ArrowLeft', overlapGridA)), { r: 2, c: 1 })
+  assert.deepEqual(plain(nextGridCell(2, 2, 'Home', overlapGridA)), { r: 2, c: 0 })
+
+  const overlapB = buildMergeLayout([
+    { r1: 1, c1: 0, r2: 2, c2: 1 },
+    { r1: 0, c1: 0, r2: 1, c2: 1 },
+  ])
+  assert.equal(overlapB.spans.has('1:0'), true)
+  assert.equal(overlapB.spans.has('0:0'), false)
+  assert.equal(overlapB.covered.has('1:0'), false)
+  for (const target of overlapB.originOf.values()) {
+    assert.equal(overlapB.covered.has(`${target.r}:${target.c}`), false)
+  }
 
   const probe = mount(FilePreview)
   try {
