@@ -5,6 +5,7 @@ import { stableCacheKey } from './cache-key.js'
 import { splitRef, textOf } from './text.js'
 import { REFERENCE_KIND, REPLY_KIND, VAULT_SHELL_TOOL } from './constants.js'
 import { isFileTool } from './native-targets.js'
+import { validateStrictJsonObject } from './auto-review-json.js'
 
 export const REVIEW_TIMEOUT_MS = 30_000
 const INPUT_MAX = 96_000
@@ -80,12 +81,9 @@ function stripStandaloneFence(text) {
 }
 
 export function parseReview(text) {
-  let value
-  try { value = JSON.parse(stripStandaloneFence(text)) } catch {
-    throw reviewError('invalid-response', 'The approval model returned an invalid decision')
-  }
   const invalid = () => reviewError('invalid-response', 'The approval model returned an invalid decision')
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid()
+  const value = validateStrictJsonObject(stripStandaloneFence(text))
+  if (value === null) throw invalid()
   const keys = Object.keys(value)
   if (keys.length !== REVIEW_KEYS.length || !REVIEW_KEYS.every(key => keys.includes(key))) throw invalid()
   if (value.risk_level !== null && !RISK_LEVELS.includes(value.risk_level)) throw invalid()
@@ -110,9 +108,8 @@ export function parseReview(text) {
 
 // The model may also answer with an inspection request instead of a verdict.
 export function parseInspection(text) {
-  let value
-  try { value = JSON.parse(stripStandaloneFence(text)) } catch { return undefined }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const value = validateStrictJsonObject(stripStandaloneFence(text))
+  if (value === null) return undefined
   const keys = Object.keys(value)
   if (keys.length !== 1 || keys[0] !== 'inspect') return undefined
   const inspect = value.inspect
@@ -1249,17 +1246,23 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
   let verdict
   let evidenceIncomplete = false
   const ownerSessionId = owner.ownerSessionId ?? owner.sessionId ?? 'owner'
-  const reviewSessionId = stableCacheKey('approval', ownerSessionId, request.callId ?? owner.sessionId ?? 'review')
+  const realOwnerSessionId = typeof owner.sessionId === 'string' && owner.sessionId !== ''
+    ? owner.sessionId
+    : (typeof owner.ownerSessionId === 'string' && owner.ownerSessionId !== '' ? owner.ownerSessionId : undefined)
+  const reviewSessionId = rt.isPiAiProvider?.(route.provider) === true
+    ? stableCacheKey('approval', ownerSessionId, request.callId ?? owner.sessionId ?? 'review')
+    : realOwnerSessionId
   let messages = [createUserMessage({ content: [{ type: 'text', text: firstInput.text }], source: { kind: 'user' } })]
   let inputLength = firstInput.text.length
   for (;;) {
     rounds += 1
     if (rounds > INSPECT_MAX_CALLS + 1) throw reviewError('input-limit', 'The review used up its inspection budget')
-    rt.tagUsage?.(messages, { sessionId: owner.sessionId, kind: 'approval' })
+    const taggedMessages = rt.tagUsage?.(messages, { sessionId: owner.sessionId, kind: 'approval' }) ?? messages
     const assembler = new BlockAssembler()
     try {
       for await (const chunk of rt.ctx.llm.stream({
-        ...route, system: REVIEW_SYSTEM, messages, tools: [], sessionId: reviewSessionId,
+        ...route, system: REVIEW_SYSTEM, messages: taggedMessages, tools: [],
+        ...(reviewSessionId === undefined ? {} : { sessionId: reviewSessionId }),
         maxTokens: Math.min(info?.defaultMaxTokens ?? 8000, 8000), signal,
       })) assembler.push(chunk)
     } catch (error) {
