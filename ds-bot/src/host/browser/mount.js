@@ -522,11 +522,16 @@ export function mountBrowserPlugin(ctx, { toolDefs, defineTool, keyOf, profileRo
               if (disposed) throw new Error('The browser plugin is closed.')
               if (getHold?.(botId)?.by === 'user') throw new Error('The user has taken over this browser. Wait for them to give it back.')
               if (sessionEntry !== undefined && sessions.get(botId) !== sessionEntry) throw new Error('The browser session is closed.')
+              const execSessionId = typeof exec?.agent?.id === 'string' && exec.agent.id !== ''
+                ? exec.agent.id
+                : (typeof exec?.agent?.session?.id === 'string' && exec.agent.session.id !== ''
+                  ? exec.agent.session.id
+                  : (typeof exec?.agent?.session?.header?.id === 'string' && exec.agent.session.header.id !== ''
+                    ? exec.agent.session.header.id
+                    : undefined))
               const callCtx = {
                 isGroup: isGroupSession?.(exec) === true,
-                ...(typeof exec?.agent?.id === 'string' && exec.agent.id !== ''
-                  ? { sessionId: exec.agent.id }
-                  : (typeof exec?.agent?.session?.id === 'string' && exec.agent.session.id !== '' ? { sessionId: exec.agent.session.id } : {})),
+                ...(execSessionId !== undefined ? { sessionId: execSessionId } : {}),
               }
               return saveShot(ctx, await callContextScope.run(callCtx, () => gateScope.run(gate, () => spec.execute(args ?? {}, {
                 botId,
