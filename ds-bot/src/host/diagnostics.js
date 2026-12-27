@@ -920,6 +920,42 @@ const isEnclosingQuoteAt = (text, quotePos, openQuote, tracker) => {
   }
   return false
 }
+const findEnclosingFrameClose = (text, from, limit, stack, excludeQuote, excludeBsLen) => {
+  let k = from
+  while (k < limit) {
+    const ch = text[k]
+    if (ch === '\\') {
+      let bs = 1
+      while (k + bs < text.length && text[k + bs] === '\\') bs += 1
+      const qPos = k + bs
+      const q = text[qPos]
+      if ((q === '"' || q === "'") && qPos < limit) {
+        const isApos = q === "'" && isLikelyApostrophe(text, qPos, bs, stack.some(f => f.quote === "'" && closesQuoteDepth(bs, f.bsLen)))
+        if (!isApos) {
+          for (let f = stack.length - 1; f >= 0; f -= 1) {
+            const frame = stack[f]
+            if ((frame.quote !== excludeQuote || frame.bsLen !== excludeBsLen) && frame.quote === q && closesQuoteDepth(bs, frame.bsLen)) {
+              return qPos - frame.bsLen
+            }
+          }
+        }
+        k = qPos + 1
+      } else k += bs
+    } else if (ch === '"' || ch === "'") {
+      const isApos = ch === "'" && isLikelyApostrophe(text, k, 0, stack.some(f => f.quote === "'" && closesQuoteDepth(0, f.bsLen)))
+      if (!isApos) {
+        for (let f = stack.length - 1; f >= 0; f -= 1) {
+          const frame = stack[f]
+          if ((frame.quote !== excludeQuote || frame.bsLen !== excludeBsLen) && frame.quote === ch && closesQuoteDepth(0, frame.bsLen)) {
+            return k
+          }
+        }
+      }
+      k += 1
+    } else k += 1
+  }
+  return -1
+}
 const NESTED_ASSIGNMENT_PREFIX_RE = /[ \t\u00A0]*[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]*[:=][ \t\u00A0]*/y
 const EMPTY_DELIM_GAP_RE = /^[\s,;:})[\]]+$/
 const TRAILING_ASSIGNMENT_TAIL_RE = /(?:^|[\s,;])["']?[A-Za-z][A-Za-z0-9_.-]{0,40}["']?[ \t\u00A0]*[:=]$/
@@ -930,8 +966,14 @@ const scanNestedQuotedAssignmentEnd = (text, start, tracker) => {
   if (prefix === null) return -1
   const quotePos = start + prefix[0].length
   const openQuote = readQuoteDelimiter(text, quotePos)
-  if (openQuote === '' || isEnclosingQuoteAt(text, quotePos, openQuote, tracker)) return -1
+  if (openQuote === '') return -1
+  const enclosing = isEnclosingQuoteAt(text, quotePos, openQuote, tracker)
   const innerStart = quotePos + openQuote.length
+  if (enclosing && (innerStart >= text.length || /[\s,;:})[\].!?]/.test(text[innerStart]))) return -1
+  const bsLen = openQuote.length - 1
+  const quoteChar = openQuote[bsLen]
+  const hasOtherEnclosingFrames = tracker !== undefined
+    && tracker.stack.some(frame => frame.quote !== quoteChar || frame.bsLen !== bsLen)
   const cachedStop = tracker?.unclosedQuotes.get(openQuote)
   let quotedEnd
   if (cachedStop === undefined || innerStart >= cachedStop) {
@@ -947,19 +989,26 @@ const scanNestedQuotedAssignmentEnd = (text, start, tracker) => {
       const nl = text.indexOf('\n', innerStart)
       const cr = text.indexOf('\r', innerStart)
       const tab = tracker.resetOnTab ? text.indexOf('\t', innerStart) : -1
-      const nextQ = openQuote.length > 1 ? text.indexOf(openQuote[openQuote.length - 1], innerStart) : -1
+      const nextQ = openQuote.length > 1 ? text.indexOf(quoteChar, innerStart) : -1
       let stop = text.length
       for (const p of [nl, cr, tab, nextQ]) if (p !== -1 && p < stop) stop = p
       tracker.unclosedQuotes.set(openQuote, stop)
     }
   }
   if (quotedEnd !== undefined) {
+    if (hasOtherEnclosingFrames) {
+      const encStop = findEnclosingFrameClose(text, innerStart, quotedEnd.valueEnd, tracker.stack, quoteChar, bsLen)
+      if (encStop !== -1) {
+        if (enclosing || innerStart >= encStop || /[\s,;})\]]/.test(text[innerStart])) return -1
+        const uEnd = Math.min(scanUnquotedKeyValueEnd(text, innerStart, false), encStop)
+        return uEnd > innerStart ? uEnd : -1
+      }
+    }
     const inner = text.slice(innerStart, quotedEnd.valueEnd)
     if (inner !== '' && EMPTY_DELIM_GAP_RE.test(inner)) return -1
     if (
-      openQuote.length === 1
-      && inner !== ''
-      && /^[\s,;:})[\]]/.test(inner)
+      inner !== ''
+      && (enclosing || /^[\s,;:})[\]]/.test(inner))
       && quotedEnd.closeEnd < text.length
       && !/[\s,;:})[\]]/.test(text[quotedEnd.closeEnd])
     ) {
@@ -968,18 +1017,22 @@ const scanNestedQuotedAssignmentEnd = (text, start, tracker) => {
       if (tEnd > innerStart && (text[tEnd - 1] === '=' || text[tEnd - 1] === ':')
         && TRAILING_ASSIGNMENT_TAIL_RE.test(text.slice(Math.max(innerStart, tEnd - 64), tEnd))) return -1
     }
-    if (openQuote.length === 1 && inner !== '' && /^[,;})[\]]/.test(inner)) {
+    if (inner !== '' && /^[\s,;:})[\]{(]/.test(inner)) {
       const keyMatch = OPENED_QUOTED_KEY_RE.exec(text.slice(quotedEnd.closeEnd, quotedEnd.closeEnd + 44))
-      if (keyMatch !== null && text[quotedEnd.closeEnd + keyMatch[0].length] === openQuote) {
-        let p = quotedEnd.closeEnd + keyMatch[0].length + 1
+      if (keyMatch !== null && text.startsWith(openQuote, quotedEnd.closeEnd + keyMatch[0].length)) {
+        let p = quotedEnd.closeEnd + keyMatch[0].length + openQuote.length
         while (isHorizontalSpace(text[p])) p += 1
         if (text[p] === ':' || text[p] === '=') return -1
       }
     }
     return quotedEnd.closeEnd
   }
-  if (innerStart >= text.length || /[\s,;})\]]/.test(text[innerStart])) return -1
-  const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+  if (enclosing || innerStart >= text.length || /[\s,;})\]]/.test(text[innerStart])) return -1
+  let unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+  if (hasOtherEnclosingFrames && unquotedEnd > innerStart) {
+    const encStop = findEnclosingFrameClose(text, innerStart, unquotedEnd, tracker.stack, quoteChar, bsLen)
+    if (encStop !== -1) unquotedEnd = Math.min(unquotedEnd, encStop)
+  }
   return unquotedEnd > innerStart ? unquotedEnd : -1
 }
 const BEARER_PREFIX_RE = /\b(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+/gi

@@ -65,7 +65,7 @@ const CREDENTIAL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bAIza[A-Za-z0-9_-]{20,}/g, '[hidden]'],
   [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}/g, '[hidden]'],
   [/\bwhsec_[A-Za-z0-9]{16,}/g, '[hidden]'],
-  [/\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
+  [/\b(Bearer|Basic)((?:[ \u00A0]|%20|\+)+)(?!\[hidden\]|[A-Za-z][A-Za-z0-9_.-]{0,40}[ \u00A0]?[:=][ \u00A0]?(?:(\\{0,3}["'])\[hidden\]\3|\[hidden\](?![A-Za-z0-9._~+/=*-])))(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi, '$1$2[hidden]'],
 ]
 
 // Normalized (lowercase, `_` and `-` stripped) sensitive credential keys shared by URL query,
@@ -200,6 +200,7 @@ const KNOWN_HTTP_HEADER_NAMES = new Set([
   'transfer-encoding',
 ])
 const ALREADY_REDACTED_VALUE_RE = /^(?:\[hidden\]|(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+\[hidden\])$/i
+const ALREADY_REDACTED_NESTED_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}[ \u00A0]*[:=][ \u00A0]*(?:(\\{0,3}["'])\[hidden\]\1|\[hidden\])$/
 // Exclude `[` from dynamic `secret:`/`redacted:` labels so nested unclosed brackets
 // (e.g. `[secret:[secret:...`) scan disjoint spans in strictly O(n) linear time.
 const ATOMIC_PLACEHOLDER_RE = /\[(?:private Bot|private group|bot workspace|group workspace|extra folder|private archive|dsh-home|bot-home|dsh-profile|workspace|plugin|cwd|path|hidden|custom-relay|secret:[^\s\[\]"'=\r\n]+|redacted:[^\s\[\]"'=\r\n]+)\]/g
@@ -402,13 +403,14 @@ function scanQuotedEnd(
   valueStart: number,
   openQuote: string,
   queryDelim?: 'raw' | 'encoded',
+  resetOnTab = false,
 ): { valueEnd: number; closeEnd: number } | undefined {
   const bsLen = openQuote.length - 1
   const quoteChar = openQuote[bsLen]!
   let j = valueStart
   while (j < text.length) {
     const ch = text[j]!
-    if (ch === '\r' || ch === '\n') return undefined
+    if (ch === '\r' || ch === '\n' || (resetOnTab && ch === '\t')) return undefined
     if (queryDelim !== undefined) {
       if (ch === '&' || ch === '#') return undefined
       if (queryDelim === 'encoded' && ch === '%') {
@@ -585,7 +587,7 @@ function scanSingleQueryAuthParam(text: string, pos: number, encoded: boolean): 
   const openQuote = readQuoteDelimiter(text, valStart)
   if (openQuote !== '') {
     const innerStart = valStart + openQuote.length
-    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? 'encoded' : 'raw')
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? 'encoded' : 'raw', true)
     if (quotedEnd !== undefined) return quotedEnd.closeEnd
     const unquotedEnd = scanQueryAuthParamValueEnd(text, innerStart, encoded)
     return unquotedEnd > innerStart ? unquotedEnd : -1
@@ -635,7 +637,7 @@ function scanQueryQuotedValueEnd(text: string, start: number, encoded: boolean):
     if (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]!))) {
       return start
     }
-    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? 'encoded' : 'raw')
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, encoded ? 'encoded' : 'raw', true)
     if (quotedEnd !== undefined) return quotedEnd.closeEnd
     const fallbackEnd = encoded ? scanEncodedQueryValueEnd(text, innerStart) : scanQueryValueEnd(text, innerStart)
     return fallbackEnd > innerStart ? fallbackEnd : start
@@ -843,7 +845,7 @@ function insideAnySpan(spans: ReadonlyArray<readonly [number, number]>, offset: 
   return false
 }
 
-function scanUnquotedKeyValueEnd(text: string, valueStart: number, isCookie: boolean): number {
+function scanUnquotedKeyValueEnd(text: string, valueStart: number, isCookie: boolean, resetOnTab = false): number {
   let valueEnd = valueStart
   let parenDepth = 0
   let bracketDepth = 0
@@ -856,7 +858,7 @@ function scanUnquotedKeyValueEnd(text: string, valueStart: number, isCookie: boo
         if (openQuote.length === 1 && (innerStart >= text.length || /[\s,})\];]/.test(text[innerStart]!))) {
           break
         }
-        const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
+        const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, undefined, resetOnTab)
         if (quotedEnd !== undefined) {
           valueEnd = quotedEnd.closeEnd
           continue
@@ -901,7 +903,7 @@ function scanUnquotedKeyValueEnd(text: string, valueStart: number, isCookie: boo
       if (after === undefined || /[\s"'`<>{}]/.test(after)) {
         if (isCookie) {
           let next = valueEnd + 1
-          while (text[next] === ' ' || text[next] === '\t') next += 1
+          while (isInlineSpace(text[next], resetOnTab)) next += 1
           if (COOKIE_PAIR_START_RE.test(text.slice(next, next + 128))) {
             valueEnd = next
             continue
@@ -915,56 +917,56 @@ function scanUnquotedKeyValueEnd(text: string, valueStart: number, isCookie: boo
   return valueEnd
 }
 
-function scanSingleAuthParam(text: string, pos: number): number {
+function scanSingleAuthParam(text: string, pos: number, resetOnTab = false): number {
   const keyMatch = AUTH_PARAM_KEY_RE.exec(text.slice(pos, pos + 64))
-  if (keyMatch === null) return -1
+  if (keyMatch === null || (resetOnTab && keyMatch[0].includes('\t'))) return -1
   const valStart = pos + keyMatch[0].length
   if (valStart >= text.length) return -1
   const openQuote = readQuoteDelimiter(text, valStart)
   if (openQuote !== '') {
     const innerStart = valStart + openQuote.length
-    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, undefined, resetOnTab)
     if (quotedEnd !== undefined) return quotedEnd.closeEnd
-    const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+    const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false, resetOnTab)
     return unquotedEnd > innerStart ? unquotedEnd : -1
   }
   const ch = text[valStart]!
   if (ch === '=' || KEY_VALUE_BREAK.test(ch) || ch === ';' || ch === ')' || ch === ']') return -1
-  const end = scanUnquotedKeyValueEnd(text, valStart, false)
+  const end = scanUnquotedKeyValueEnd(text, valStart, false, resetOnTab)
   return end > valStart ? end : -1
 }
 
-function scanAuthParamListEnd(text: string, start: number): number {
-  const firstEnd = scanSingleAuthParam(text, start)
+function scanAuthParamListEnd(text: string, start: number, resetOnTab = false): number {
+  const firstEnd = scanSingleAuthParam(text, start, resetOnTab)
   if (firstEnd <= start) return -1
   let cursor = firstEnd
   while (cursor < text.length) {
     let next = cursor
-    while (text[next] === ' ' || text[next] === '\t') next += 1
+    while (isInlineSpace(text[next], resetOnTab)) next += 1
     if (text[next] !== ',') break
     next += 1
-    while (text[next] === ' ' || text[next] === '\t') next += 1
-    const nextEnd = scanSingleAuthParam(text, next)
+    while (isInlineSpace(text[next], resetOnTab)) next += 1
+    const nextEnd = scanSingleAuthParam(text, next, resetOnTab)
     if (nextEnd <= next) break
     cursor = nextEnd
   }
   return cursor
 }
 
-function scanAuthPayloadEnd(text: string, start: number, tracker?: QuoteTracker, allowNested = true): number {
+function scanAuthPayloadEnd(text: string, start: number, tracker?: QuoteTracker): number {
   if (start >= text.length) return start
-  const paramEnd = scanAuthParamListEnd(text, start)
+  const resetOnTab = tracker?.resetOnTab === true
+  const paramEnd = scanAuthParamListEnd(text, start, resetOnTab)
   if (paramEnd > start) return paramEnd
   const openQuote = readQuoteDelimiter(text, start)
   if (openQuote !== '') {
     const innerStart = start + openQuote.length
-    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
+    const quotedEnd = scanQuotedEnd(text, innerStart, openQuote, undefined, resetOnTab)
     if (quotedEnd !== undefined) return quotedEnd.closeEnd
-    const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+    const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false, resetOnTab)
     return unquotedEnd > innerStart ? unquotedEnd : start
   }
-  const unquoted = scanUnquotedKeyValueEnd(text, start, false)
-  return allowNested ? Math.max(unquoted, scanNestedQuotedAssignmentEnd(text, start, tracker)) : unquoted
+  return Math.max(scanUnquotedKeyValueEnd(text, start, false, resetOnTab), scanNestedQuotedAssignmentEnd(text, start, tracker))
 }
 
 function scanKeyValueEnd(
@@ -972,15 +974,16 @@ function scanKeyValueEnd(
   valueStart: number,
   openQuote: string,
   normalizedKey: string,
+  resetOnTab = false,
 ): { valueEnd: number; closeEnd: number; quoted: boolean } {
   if (openQuote !== '') {
-    const quotedEnd = scanQuotedEnd(text, valueStart, openQuote)
+    const quotedEnd = scanQuotedEnd(text, valueStart, openQuote, undefined, resetOnTab)
     if (quotedEnd !== undefined) {
       return { valueEnd: quotedEnd.valueEnd, closeEnd: quotedEnd.closeEnd, quoted: true }
     }
   }
   const isCookie = normalizedKey === 'cookie' || normalizedKey === 'setcookie'
-  const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, isCookie)
+  const valueEnd = scanUnquotedKeyValueEnd(text, valueStart, isCookie, resetOnTab)
   return { valueEnd, closeEnd: valueEnd, quoted: false }
 }
 
@@ -1048,6 +1051,49 @@ function isEnclosingQuoteAt(text: string, quotePos: number, openQuote: string, t
   }
   return false
 }
+function findEnclosingFrameClose(
+  text: string,
+  from: number,
+  limit: number,
+  stack: readonly QuoteFrame[],
+  excludeQuote: string,
+  excludeBsLen: number,
+): number {
+  let k = from
+  while (k < limit) {
+    const ch = text[k]!
+    if (ch === '\\') {
+      let bs = 1
+      while (k + bs < text.length && text[k + bs] === '\\') bs += 1
+      const qPos = k + bs
+      const q = text[qPos]
+      if ((q === '"' || q === "'") && qPos < limit) {
+        const isApos = q === "'" && isLikelyApostrophe(text, qPos, bs, stack.some(f => f.quote === "'" && closesQuoteDepth(bs, f.bsLen)))
+        if (!isApos) {
+          for (let f = stack.length - 1; f >= 0; f -= 1) {
+            const frame = stack[f]!
+            if ((frame.quote !== excludeQuote || frame.bsLen !== excludeBsLen) && frame.quote === q && closesQuoteDepth(bs, frame.bsLen)) {
+              return qPos - frame.bsLen
+            }
+          }
+        }
+        k = qPos + 1
+      } else k += bs
+    } else if (ch === '"' || ch === "'") {
+      const isApos = ch === "'" && isLikelyApostrophe(text, k, 0, stack.some(f => f.quote === "'" && closesQuoteDepth(0, f.bsLen)))
+      if (!isApos) {
+        for (let f = stack.length - 1; f >= 0; f -= 1) {
+          const frame = stack[f]!
+          if ((frame.quote !== excludeQuote || frame.bsLen !== excludeBsLen) && frame.quote === ch && closesQuoteDepth(0, frame.bsLen)) {
+            return k
+          }
+        }
+      }
+      k += 1
+    } else k += 1
+  }
+  return -1
+}
 function isInlineSpace(ch: string | undefined, resetOnTab: boolean): boolean {
   return ch === ' ' || ch === '\u00a0' || (!resetOnTab && ch === '\t')
 }
@@ -1064,36 +1110,42 @@ function scanNestedQuotedAssignmentEnd(text: string, start: number, tracker?: Qu
   if (prefix === null) return -1
   const quotePos = start + prefix[0].length
   const openQuote = readQuoteDelimiter(text, quotePos)
-  if (openQuote === '' || isEnclosingQuoteAt(text, quotePos, openQuote, tracker)) return -1
+  if (openQuote === '') return -1
+  const enclosing = isEnclosingQuoteAt(text, quotePos, openQuote, tracker)
   const innerStart = quotePos + openQuote.length
+  if (enclosing && (innerStart >= text.length || /[\s,;:})[\].!?]/.test(text[innerStart]!))) return -1
+  const bsLen = openQuote.length - 1
+  const quoteChar = openQuote[bsLen]!
+  const hasOtherEnclosingFrames = tracker !== undefined
+    && tracker.stack.some(frame => frame.quote !== quoteChar || frame.bsLen !== bsLen)
   const cachedStop = tracker?.unclosedQuotes.get(openQuote)
   let quotedEnd: { valueEnd: number; closeEnd: number } | undefined
   if (cachedStop === undefined || innerStart >= cachedStop) {
-    quotedEnd = scanQuotedEnd(text, innerStart, openQuote)
-    if (quotedEnd !== undefined && resetOnTab) {
-      const tabIdx = text.indexOf('\t', innerStart)
-      if (tabIdx !== -1 && tabIdx < quotedEnd.valueEnd) {
-        tracker!.unclosedQuotes.set(openQuote, tabIdx)
-        quotedEnd = undefined
-      }
-    }
+    quotedEnd = scanQuotedEnd(text, innerStart, openQuote, undefined, resetOnTab)
     if (quotedEnd === undefined && tracker !== undefined) {
       const nl = text.indexOf('\n', innerStart)
       const cr = text.indexOf('\r', innerStart)
       const tab = resetOnTab ? text.indexOf('\t', innerStart) : -1
-      const nextQ = openQuote.length > 1 ? text.indexOf(openQuote[openQuote.length - 1]!, innerStart) : -1
+      const nextQ = openQuote.length > 1 ? text.indexOf(quoteChar, innerStart) : -1
       let stop = text.length
       for (const p of [nl, cr, tab, nextQ]) if (p !== -1 && p < stop) stop = p
       tracker.unclosedQuotes.set(openQuote, stop)
     }
   }
   if (quotedEnd !== undefined) {
+    if (hasOtherEnclosingFrames) {
+      const encStop = findEnclosingFrameClose(text, innerStart, quotedEnd.valueEnd, tracker!.stack, quoteChar, bsLen)
+      if (encStop !== -1) {
+        if (enclosing || innerStart >= encStop || /[\s,;})\]]/.test(text[innerStart]!)) return -1
+        const uEnd = Math.min(scanUnquotedKeyValueEnd(text, innerStart, false, resetOnTab), encStop)
+        return uEnd > innerStart ? uEnd : -1
+      }
+    }
     const inner = text.slice(innerStart, quotedEnd.valueEnd)
     if (inner !== '' && EMPTY_DELIM_GAP_RE.test(inner)) return -1
     if (
-      openQuote.length === 1
-      && inner !== ''
-      && /^[\s,;:})[\]]/.test(inner)
+      inner !== ''
+      && (enclosing || /^[\s,;:})[\]]/.test(inner))
       && quotedEnd.closeEnd < text.length
       && !/[\s,;:})[\]]/.test(text[quotedEnd.closeEnd]!)
     ) {
@@ -1102,18 +1154,22 @@ function scanNestedQuotedAssignmentEnd(text: string, start: number, tracker?: Qu
       if (tEnd > innerStart && (text[tEnd - 1] === '=' || text[tEnd - 1] === ':')
         && TRAILING_ASSIGNMENT_TAIL_RE.test(text.slice(Math.max(innerStart, tEnd - 64), tEnd))) return -1
     }
-    if (openQuote.length === 1 && inner !== '' && /^[,;})[\]]/.test(inner)) {
+    if (inner !== '' && /^[\s,;:})[\]{(]/.test(inner)) {
       const keyMatch = OPENED_QUOTED_KEY_RE.exec(text.slice(quotedEnd.closeEnd, quotedEnd.closeEnd + 44))
-      if (keyMatch !== null && text[quotedEnd.closeEnd + keyMatch[0].length] === openQuote) {
-        let p = quotedEnd.closeEnd + keyMatch[0].length + 1
+      if (keyMatch !== null && text.startsWith(openQuote, quotedEnd.closeEnd + keyMatch[0].length)) {
+        let p = quotedEnd.closeEnd + keyMatch[0].length + openQuote.length
         while (isInlineSpace(text[p], resetOnTab)) p += 1
         if (text[p] === ':' || text[p] === '=') return -1
       }
     }
     return quotedEnd.closeEnd
   }
-  if (innerStart >= text.length || /[\s,;})\]]/.test(text[innerStart]!)) return -1
-  const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+  if (enclosing || innerStart >= text.length || /[\s,;})\]]/.test(text[innerStart]!)) return -1
+  let unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false, resetOnTab)
+  if (hasOtherEnclosingFrames && unquotedEnd > innerStart) {
+    const encStop = findEnclosingFrameClose(text, innerStart, unquotedEnd, tracker!.stack, quoteChar, bsLen)
+    if (encStop !== -1) unquotedEnd = Math.min(unquotedEnd, encStop)
+  }
   return unquotedEnd > innerStart ? unquotedEnd : -1
 }
 const BEARER_PREFIX_RE = /\b(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+/gi
@@ -1159,7 +1215,7 @@ function redactBearerNestedAssignments(text: string, resetOnTab = false): string
       if (nextEnd <= nextStart) {
         const paramKey = AUTH_PARAM_KEY_RE.exec(text.slice(nextStart, nextStart + 64))
         if (paramKey !== null && !(resetOnTab && paramKey[0].includes('\t')) && readQuoteDelimiter(text, nextStart + paramKey[0].length) === '') {
-          nextEnd = scanSingleAuthParam(text, nextStart)
+          nextEnd = scanSingleAuthParam(text, nextStart, resetOnTab)
           if (allowQuerySpaces && nextEnd > nextStart) {
             for (const sep of ['&', '#']) {
               const idx = text.indexOf(sep, nextStart)
@@ -1170,6 +1226,10 @@ function redactBearerNestedAssignments(text: string, resetOnTab = false): string
       }
       if (nextEnd <= nextStart) break
       end = nextEnd
+    }
+    if (ALREADY_REDACTED_NESTED_RE.test(text.slice(valueStart, end))) {
+      bearerRe.lastIndex = end
+      continue
     }
     out += text.slice(copied, match.index) + match[0] + '[hidden]'
     copied = end
@@ -1204,7 +1264,29 @@ function redactKeyValueCredentials(
       KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart
       continue
     }
-    const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey)
+    if (prefixHasTab) {
+      if (openQuote !== '') {
+        const quoteStart = valueStart - openQuote.length
+        const quotedKey = /^((?:\\{0,3}["'])?)([A-Za-z][A-Za-z0-9_-]{1,40})\1[ \u00A0]*[:=]/.exec(text.slice(quoteStart, quoteStart + 56))
+        if (quotedKey !== null && quotedKey[1] === openQuote && isSensitiveCredentialKey(quotedKey[2]!, 'keyValue')) {
+          KEY_VALUE_CANDIDATE_RE.lastIndex = quoteStart
+          continue
+        }
+      } else {
+        const line2Kv = /^([A-Za-z][A-Za-z0-9_-]{1,40})[ \u00A0]*[:=][ \u00A0]*/.exec(text.slice(valueStart, valueStart + 56))
+        if (line2Kv !== null) {
+          const line2Quote = readQuoteDelimiter(text, valueStart + line2Kv[0].length)
+          if (
+            (line2Quote === '' && isSensitiveCredentialKey(line2Kv[1]!, 'keyValue'))
+            || (line2Quote !== '' && scanNestedQuotedAssignmentEnd(text, valueStart, tracker) > valueStart)
+          ) {
+            KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart
+            continue
+          }
+        }
+      }
+    }
+    const scanned = scanKeyValueEnd(text, valueStart, openQuote, normalizedKey, resetOnTab)
     let valueEnd = scanned.valueEnd
     const quoted = scanned.quoted
     if (valueEnd === valueStart) {
@@ -1224,31 +1306,29 @@ function redactKeyValueCredentials(
     } else {
       const firstWordRaw = text.slice(valueStart, valueEnd)
       const firstWord = firstWordRaw.toLowerCase()
-      const hasSpaceAfter = isHorizontalSpace(text[valueEnd])
+      const hasSpaceAfter = isInlineSpace(text[valueEnd], resetOnTab)
       if (hasSpaceAfter && firstWord !== '[hidden]') {
         let afterSpace = valueEnd
-        while (isHorizontalSpace(text[afterSpace])) afterSpace += 1
-        const allowNested = !prefixHasTab && !(resetOnTab && text.slice(valueEnd, afterSpace).includes('\t'))
+        while (isInlineSpace(text[afterSpace], resetOnTab)) afterSpace += 1
         const isNextHeader = startsWithNextHeader(text.slice(afterSpace, afterSpace + 48))
         if (!isNextHeader) {
           if (firstWord === 'bearer' || firstWord === 'basic' || (isAuthHeader && KNOWN_AUTH_SCHEMES.has(firstWord))) {
             let nextEnd: number
             if (isAuthHeader) {
-              nextEnd = scanAuthPayloadEnd(text, afterSpace, tracker, allowNested)
+              nextEnd = scanAuthPayloadEnd(text, afterSpace, tracker)
             } else {
               const afterQuote = readQuoteDelimiter(text, afterSpace)
               if (afterQuote !== '') {
                 const innerStart = afterSpace + afterQuote.length
-                const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote)
+                const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote, undefined, resetOnTab)
                 if (quotedEnd !== undefined) {
                   nextEnd = quotedEnd.closeEnd
                 } else {
-                  const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+                  const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false, resetOnTab)
                   nextEnd = unquotedEnd > innerStart ? unquotedEnd : afterSpace
                 }
               } else {
-                const unq = scanUnquotedKeyValueEnd(text, afterSpace, false)
-                nextEnd = allowNested ? Math.max(unq, scanNestedQuotedAssignmentEnd(text, afterSpace, tracker)) : unq
+                nextEnd = Math.max(scanUnquotedKeyValueEnd(text, afterSpace, false, resetOnTab), scanNestedQuotedAssignmentEnd(text, afterSpace, tracker))
               }
             }
             if (nextEnd > afterSpace) {
@@ -1256,7 +1336,7 @@ function redactKeyValueCredentials(
               valueEnd = nextEnd
             }
           } else if (isAuthHeader && AUTH_SCHEME_TOKEN_RE.test(firstWordRaw) && text[afterSpace] !== '(') {
-            const nextEnd = scanAuthPayloadEnd(text, afterSpace, tracker, allowNested)
+            const nextEnd = scanAuthPayloadEnd(text, afterSpace, tracker)
             if (nextEnd > afterSpace) {
               valueEnd = nextEnd
             }
@@ -1265,16 +1345,15 @@ function redactKeyValueCredentials(
             let nextEnd: number
             if (afterQuote !== '') {
               const innerStart = afterSpace + afterQuote.length
-              const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote)
+              const quotedEnd = scanQuotedEnd(text, innerStart, afterQuote, undefined, resetOnTab)
               if (quotedEnd !== undefined) {
                 nextEnd = quotedEnd.closeEnd
               } else {
-                const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+                const unquotedEnd = scanUnquotedKeyValueEnd(text, innerStart, false, resetOnTab)
                 nextEnd = unquotedEnd > innerStart ? unquotedEnd : afterSpace
               }
             } else {
-              const unq = scanUnquotedKeyValueEnd(text, afterSpace, false)
-              nextEnd = allowNested ? Math.max(unq, scanNestedQuotedAssignmentEnd(text, afterSpace, tracker)) : unq
+              nextEnd = Math.max(scanUnquotedKeyValueEnd(text, afterSpace, false, resetOnTab), scanNestedQuotedAssignmentEnd(text, afterSpace, tracker))
             }
             if (nextEnd > afterSpace) {
               valueEnd = nextEnd
@@ -1288,6 +1367,7 @@ function redactKeyValueCredentials(
     const nextIndex = quoted ? scanned.closeEnd : valueEnd
     if (
       ALREADY_REDACTED_VALUE_RE.test(rawValue)
+      || ALREADY_REDACTED_NESTED_RE.test(rawValue)
       || (authSchemePrefix !== '' && rawValue.slice(authSchemePrefix.length) === '[hidden]')
     ) {
       KEY_VALUE_CANDIDATE_RE.lastIndex = nextIndex

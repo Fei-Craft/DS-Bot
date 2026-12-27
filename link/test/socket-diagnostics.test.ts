@@ -2131,13 +2131,48 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     // Multiline `\t` sentinel must not match as horizontal whitespace
     ['Failed "password: token=\n" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "password: [hidden] " and "api_key": "[hidden]"'],
     ['Failed "Bearer token=\n" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "Bearer [hidden] " and "api_key": "[hidden]"'],
-    ['"Bearer\nfoo=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], '"Bearer [hidden]" and "api_key": "[hidden]"'],
     ['Failed "password:\ntoken=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "password: [hidden]" and "api_key": "[hidden]"'],
     ['Bearer id="k1",\nfoo="bar"', ['k1'], 'Bearer [hidden], foo="bar"'],
+    ['password:\ntoken="SUPER_SECRET"', ['SUPER_SECRET'], 'password: token="[hidden]"'],
+    ['Authorization:\napi_key="SUPER_SECRET"', ['SUPER_SECRET'], 'Authorization: api_key="[hidden]"'],
+    ['Expected Bearer\ntoken="SUPER_SECRET"', ['SUPER_SECRET'], 'Expected Bearer token="[hidden]"'],
+    ['Authorization: Bearer\napi_key="SUPER_SECRET"', ['SUPER_SECRET'], 'Authorization: [hidden] api_key="[hidden]"'],
+    ['password: env:\ntoken="SUPER_SECRET"', ['SUPER_SECRET'], 'password: [hidden] token="[hidden]"'],
+    ['Authorization: Token\napi_key:"SUPER_SECRET"', ['SUPER_SECRET'], 'Authorization: [hidden] api_key:"[hidden]"'],
+    ['Authorization: CustomScheme\ntoken="SUPER_SECRET"', ['SUPER_SECRET'], 'Authorization: [hidden] token="[hidden]"'],
+    ['Authorization:\n  Token key:"SUPER_SECRET"', ['SUPER_SECRET'], 'Authorization: Token [hidden]'],
+    ['Cookie: sid="unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'Cookie: [hidden] api_key="[hidden]"'],
+    ['Authorization: Digest realm="unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'Authorization: Digest [hidden] api_key="[hidden]"'],
+    ['password: Bearer "unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'password: Bearer [hidden] api_key="[hidden]"'],
     // Single-quoted string containing unclosed double quote before closing single quote
     ['err=\'unexpected " in header\' password: token=\'SUPER_SECRET\'', ['SUPER_SECRET'], 'err=\'unexpected " in header\' password: [hidden]'],
     ['err=\'unexpected " in header\' Bearer key=\'SUPER_SECRET\'', ['SUPER_SECRET'], 'err=\'unexpected " in header\' Bearer [hidden]'],
     ['{"err": "msg=\'unexpected \\" in header\' password: token=\'SUPER_SECRET\'"}', ['SUPER_SECRET'], '{"err": "msg=\'unexpected \\" in header\' password: [hidden]"}'],
+    // Enclosing frames of other quote kinds/depths must bound nested scans
+    ['{"msg":"password: token=\'","raw":"api_key=\'SUPER_SECRET\'"}', ['SUPER_SECRET'], '{"msg":"password: [hidden]\'","raw":"api_key=\'[hidden]\'"}'],
+    ['msg=\'password: token="\' api_key="SUPER_SECRET"', ['SUPER_SECRET'], 'msg=\'password: [hidden]"\' api_key="[hidden]"'],
+    ['{"msg":"Bearer token=\'","raw":"api_key=\'SUPER_SECRET\'"}', ['SUPER_SECRET'], '{"msg":"Bearer [hidden]\'","raw":"api_key=\'[hidden]\'"}'],
+    ['err=\'password: token=\\"\' api_key=\\"SUPER_SECRET\\"', ['SUPER_SECRET'], 'err=\'password: [hidden]\\"\' api_key=\\"[hidden]\\"'],
+    ['{"msg":"password: token=\\"","api_key":"SUPER_SECRET"}', ['SUPER_SECRET'], '{"msg":"password: [hidden]\\"","api_key":"[hidden]"}'],
+    ['{"msg":"password: token=\'SUPER_SECRET\'"}', ['SUPER_SECRET'], '{"msg":"password: [hidden]"}'],
+    ['{"msg":"password: token=\\"SUPER_SECRET\\""}', ['SUPER_SECRET'], '{"msg":"password: [hidden]"}'],
+    ['err=\'password: token=\\"SUPER_SECRET\' api_key=\\"OTHER_SECRET\\"', ['SUPER_SECRET', 'OTHER_SECRET'], 'err=\'password: [hidden]\' api_key=\\"[hidden]\\"'],
+    ['{"msg":"password: token=\'foo","raw":"api_key=\'SUPER_SECRET\'"}', ['foo', 'SUPER_SECRET'], '{"msg":"password: [hidden]","raw":"api_key=\'[hidden]\'"}'],
+    ['{"msg":"outer \\"inner password: token=\'unclosed\\" tail","api_key":"SUPER_SECRET"}', ['unclosed', 'SUPER_SECRET'], '{"msg":"outer \\"inner password: [hidden]\\" tail","api_key":"[hidden]"}'],
+    // Left-truncated closing-quote bridge with leading whitespace / `{`
+    ['...password: token=" {"api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '...password: [hidden]" {"api_key": "[hidden]"}'],
+    ['...password: token=" 502, "api_key": "SUPER_SECRET"}', ['SUPER_SECRET'], '...password: [hidden]" 502, "api_key": "[hidden]"}'],
+    ['password: token=" SECRET"', ['SECRET'], 'password: [hidden]'],
+    ['password: token="{"api_key":"SECRET"}"', ['SECRET'], 'password: [hidden]"{"api_key":"[hidden]"}"'],
+    ['password: token=\'{"a":"SECRET"}\'', ['SECRET'], 'password: [hidden]'],
+    ['password: token="{\\"a\\":\\"SECRET\\"}"', ['SECRET'], 'password: [hidden]'],
+    // Stray unmatched quote earlier on line still redacts closed nested secret while protecting enclosing quotes
+    ['SyntaxError: Unexpected token " in JSON; password: token="SUPER_SECRET"', ['SUPER_SECRET'], 'SyntaxError: Unexpected token " in JSON; password: [hidden]'],
+    ['SyntaxError: Unexpected token \' in JSON; password: token=\'SUPER_SECRET\'', ['SUPER_SECRET'], 'SyntaxError: Unexpected token \' in JSON; password: [hidden]'],
+    [`SyntaxError: Unexpected token " in JSON; password: token="${'Ym9iOnNlY3JldDE='}"`, ['Ym9iOnNlY3JldDE='], 'SyntaxError: Unexpected token " in JSON; password: [hidden]'],
+    ['{"msg":"SyntaxError: Unexpected token \\" in JSON; password: token=\\"SUPER_SECRET\\""}', ['SUPER_SECRET'], '{"msg":"SyntaxError: Unexpected token \\" in JSON; password: [hidden]"}'],
+    ['error="password: token=" secret="MY_RAW_SECRET"', ['MY_RAW_SECRET'], 'error="password: [hidden]" secret="[hidden]"'],
+    ['error="password: token="secret="MY_RAW_SECRET"', ['MY_RAW_SECRET'], 'error="password: [hidden]"secret="[hidden]"'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2149,6 +2184,21 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     assert.equal(sanitizeSocketDiagnosticText(out, 4096), expected)
   }
 
+  // Multiline flattening cases where pass-1 matches ds-bot whitespace-normalized and pass-2 stays leak-free & stable
+  for (const [input, forbidden, expected] of [
+    ['password: "unclosed\napi_key="SECRET"', ['unclosed', 'SECRET'], 'password: "[hidden] api_key="[hidden]"'],
+    ['"Bearer\nfoo=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], '"Bearer foo=" and "api_key": "[hidden]"'],
+  ] as const) {
+    const out = sanitizeSocketDiagnosticText(input, 4096)
+    const out2 = sanitizeSocketDiagnosticText(out, 4096)
+    for (const secret of forbidden) {
+      assert.equal(out.includes(secret), false, `link pass-1 leaked ${secret}: ${out}`)
+      assert.equal(out2.includes(secret), false, `link pass-2 leaked ${secret}: ${out2}`)
+    }
+    assert.equal(out, expected)
+    assert.equal(sanitizeSocketDiagnosticText(out2, 4096), out2)
+  }
+
   // ReDoS & O(N) linear scaling checks (n = 500, 2000, 8000)
   const started = performance.now()
   const generators: ReadonlyArray<(n: number) => string> = [
@@ -2156,6 +2206,8 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     n => `Authorization: key="${'x\\" '.repeat(n)}`,
     n => 'Bearer id="k1", '.repeat(n),
     n => 'Bearer a=\\"x Bearer b=\\\\\\"y '.repeat(n),
+    n => `{"msg":"${"password: a='".repeat(n)}","api_key":"SECRET"}`,
+    n => `SyntaxError: " ${'password: a="'.repeat(n)}`,
   ]
   for (const gen of generators) {
     const t500Start = performance.now()
