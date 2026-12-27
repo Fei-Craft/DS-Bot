@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSyn
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve, win32 } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { deflateRawSync } from 'node:zlib'
@@ -4403,26 +4403,40 @@ test('previously opened subroot preview stays authorized after cwd moves deeper 
   assert.equal(winOpenerCalls.at(-1).opts?.followReparse, true)
 
   // UNC branch must stay lexical + followReparse: false.
-  const uncSubWanted = `//${subDir.replace(/^[/\\]+/, '')}`
+  const share = '//server/share/project'
+  const uncRoot = resolve(share)
+  const uncSubWanted = `${share}/sub`
+  const uncSub = resolve(uncSubWanted)
   assert.equal(isUncPath(uncSubWanted, 'win32'), true)
+  assert.equal(win32.resolve(uncSubWanted), win32.join(win32.resolve(share), 'sub'))
   const uncOpenerCalls = []
   const { rt: winUncSubRt } = createRuntime(otherDir, {
     dshHome,
-    bots: { author: { id: 'author', name: 'Author', sessionId: 'win-unc-sub', workDir: projDir } },
-    liveSessions: new Map([['win-unc-sub', { id: 'win-unc-sub', header: { cwd: deepDir } }]]),
+    bots: { author: { id: 'author', name: 'Author', sessionId: 'win-unc-sub', workDir: uncRoot } },
+    extraRt: { watchPlatform: 'win32', watchWorkspaceDir() { return { close() {} } } },
     panelHooks: {
       platform: 'win32',
       openWinNoReparse: async (target, allowedRoots, opts) => {
         uncOpenerCalls.push({ target, allowedRoots, opts })
-        return { handle: null, fdPath: subDir, isDirectory: true }
+        return { handle: null, fdPath: target, isDirectory: true }
       },
     },
   })
   t.after(() => winUncSubRt.terminalDispose())
-  const winUncIpc = await winUncSubRt.resolveWorkspaceTarget({ sessionId: 'win-unc-sub', expectedRoot: uncSubWanted, path: 'report.md' })
-  assert.equal(winUncIpc.root, subDir)
-  assert.equal(uncOpenerCalls.length >= 1, true)
+  // Keep all share access synthetic, including on a native Windows runner.
+  const { real, isFolder } = winUncSubRt
+  winUncSubRt.real = async path => path === uncRoot ? uncRoot : real(path)
+  winUncSubRt.isFolder = async path => path === uncRoot || isFolder(path)
+  const uncWatch = await winUncSubRt.workspaceEndpoint('watch', { sessionId: 'win-unc-sub', root: uncSubWanted })
+  assert.equal(uncWatch.root, uncSub)
+  assert.equal(uncOpenerCalls.length, 1)
+  assert.equal(uncOpenerCalls[0].target, uncSub)
+  assert.deepEqual(uncOpenerCalls[0].allowedRoots, [uncRoot])
   assert.equal(uncOpenerCalls[0].opts?.followReparse, false, 'win32 UNC subroot matching must keep followReparse: false')
+  await assert.rejects(winUncSubRt.resolveWorkspaceTarget({
+    sessionId: 'win-unc-sub', expectedRoot: uncSubWanted, path: '../escape.md',
+  }), { code: 'bot/refused' })
+  assert.equal(uncOpenerCalls.length, 2, 'IPC recognizes the UNC subroot before checking the relative path')
 
   const { rt: winNoOpenerSubRt } = createRuntime(otherDir, {
     dshHome,
@@ -4507,14 +4521,18 @@ test('workspace-watch enforces session ownership, auto-revokes stale watches on 
   // Second event arrives while flushRoot is paused in async re-validation (tests re-entrancy guard).
   watchers[0].onEvent('change', 'second.md')
   await new Promise(resolve => setTimeout(resolve, 25))
+  // The second timer already fired during revalidation. A third change arms
+  // fresh timers just before the pending iteration consumes both changes.
+  watchers[0].onEvent('change', 'third.md')
   releaseLoad()
   pauseLoad = null
-  await waitUntil(() => localFeedEvents.length > countBefore, { label: 'flushRoot delivers to botB only' })
+  await waitUntil(() => localFeedEvents.length >= countBefore + 2, { label: 'flushRoot delivers to botB only' })
   await new Promise(resolve => setTimeout(resolve, 40))
 
   const afterEvents = localFeedEvents.slice(countBefore)
   const emittedPaths = afterEvents.flatMap(e => e.data.paths).sort()
-  assert.deepEqual(emittedPaths, ['first.md', 'second.md'], 're-entrant flushRoot must not drop pending dirty paths')
+  assert.equal(afterEvents.length, 2, 'consumed paths must not trigger another empty event')
+  assert.deepEqual(emittedPaths, ['first.md', 'second.md', 'third.md'], 're-entrant flushRoot must not drop pending dirty paths')
   for (const evt of afterEvents) {
     assert.deepEqual(evt.data.watchIds, [wB.watchId], 'revoked wA2 must never receive workspace-changed events')
   }
@@ -4530,7 +4548,10 @@ test('workspace-watch enforces session ownership, auto-revokes stale watches on 
   assert.equal((await rt.workspaceEndpoint('unwatch', { watchId: wB.watchId })).removed, false)
 })
 
-test('flushRoot never closes a newly re-bound healthy session when an earlier revoked session with same watchId was replaced mid-flush', async (t) => {
+test('flushRoot preserves a watchId rebound on another root', t => checkWatchRebind(t, false))
+test('flushRoot preserves a watchId re-registered on the same root', t => checkWatchRebind(t, true))
+
+async function checkWatchRebind(t, sameRoot) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-wp-watch-stale-revoke-')))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const dshHome = join(base, 'dsh-home')
@@ -4543,7 +4564,7 @@ test('flushRoot never closes a newly re-bound healthy session when an earlier re
     botB: { id: 'botB', name: 'Bot B', sessionId: 'sess-b', workDir: dirA },
   }
   const watchers = []
-  const { rt } = createRuntime(dirB, {
+  const { rt, localFeedEvents } = createRuntime(dirB, {
     dshHome,
     bots,
     extraRt: {
@@ -4589,18 +4610,77 @@ test('flushRoot never closes a newly re-bound healthy session when an earlier re
   // By sequential loop order, the first session has already been pushed to the stale revocation list
   // while flushRoot is now awaiting inside the second session's isWatchSessionAuthorized.
 
-  // Rebind botA onto its new authorized root dirB with the same watchId while flush is still paused:
-  // rootKey differs, so watchWorkspace closes old session S1 and registers a NEW healthy session object
-  // S3 under the same watchId in watchSessions.
-  const rebound = await rt.workspaceEndpoint('watch', { sessionId: 'sess-a', root: dirB, watchId: sharedWatchId, dirs: [''] })
+  if (sameRoot) bots.botA.workDir = dirA
+  const newRoot = bots.botA.workDir
+  const rebound = await rt.workspaceEndpoint('watch', { sessionId: 'sess-a', root: newRoot, watchId: sharedWatchId, dirs: [''] })
   assert.equal(rebound.watchId, sharedWatchId)
-  assert.equal(rebound.root, dirB)
+  assert.equal(rebound.root, newRoot)
   assert.notEqual(rebound.mode, 'closed')
 
   releaseGate()
   gateArmed = false
-  await new Promise(resolve => setTimeout(resolve, 80))
+  await waitUntil(() => localFeedEvents.length, { label: 'paused flush finished checking both sessions' })
 
   const removed = await rt.workspaceEndpoint('unwatch', { watchId: sharedWatchId })
   assert.equal(removed.removed, true, 'stale revocation of old session must not close the newly re-bound healthy session with same watchId')
+}
+
+test('a failed root switch preserves the still-authorized watch', async (t) => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-switch-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const root = join(base, 'project')
+  mkdirSync(root)
+  let notify
+  const { rt, localFeedEvents } = createRuntime(root, {
+    dshHome: join(base, 'home'),
+    extraRt: {
+      workspaceWatchDebounceMs: 0,
+      watchWorkspaceDir(_dir, _opts, onChange) {
+        notify = onChange
+        return { close() {} }
+      },
+    },
+  })
+  t.after(() => rt.terminalDispose())
+  const { watchId } = await rt.workspaceEndpoint('watch', { sessionId: 'b1', root })
+  await assert.rejects(rt.workspaceEndpoint('watch', { sessionId: 'b1', watchId, root: base }), { code: 'bot/refused' })
+  notify('change', 'kept.md')
+  await waitUntil(() => localFeedEvents.length, { label: 'original watch receives change after rejected switch' })
+  assert.deepEqual(localFeedEvents[0].data.watchIds, [watchId])
+})
+
+test('a private nested folder cannot serve as a watch subroot for another session', async (t) => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-watch-private-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const root = join(base, 'project')
+  const diary = join(root, 'diary')
+  const nested = join(diary, 'notes')
+  mkdirSync(nested, { recursive: true })
+  const { rt } = createRuntime(root, {
+    dshHome: join(base, 'home'),
+    withPrivacy: true,
+    bots: {
+      author: { id: 'author', sessionId: 'writer', workDir: root },
+      owner: { id: 'owner', sessionId: 'reader', private: true, workDir: diary },
+    },
+    extraRt: { watchWorkspaceDir() { return { close() {} } } },
+  })
+  t.after(() => rt.terminalDispose())
+  await assert.rejects(rt.workspaceEndpoint('watch', { sessionId: 'writer', root: diary }), { code: 'bot/refused' })
+  assert.ok((await rt.workspaceEndpoint('watch', { sessionId: 'reader', root: nested })).watchId)
+})
+
+test('media revalidation preserves a trailing space in the real root', { skip: process.platform === 'win32' }, async (t) => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsb-media-space-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const root = join(base, 'video ')
+  mkdirSync(root)
+  writeFileSync(join(root, 'clip.mp4'), Buffer.from('00000018ftypmp42-trailing-space'))
+  const { rt } = createRuntime(root, { dshHome: join(base, 'home') })
+  t.after(() => rt.terminalDispose())
+  const clip = await rt.workspaceEndpoint('read', { sessionId: 'b1', path: 'clip.mp4' })
+  assert.equal(clip.root, root)
+  const response = await rt.workspaceMediaRequest(new Request(`http://localhost/${clip.mediaUrl}`))
+  assert.equal(response.status, 200)
+  await response.arrayBuffer()
 })

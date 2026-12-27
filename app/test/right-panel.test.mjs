@@ -6145,10 +6145,10 @@ test('absolute preview without explicit entry.root never sends stale prev.data.r
     await tick()
     const beforeManual = readCalls.length
     const reloadBtn = all(view.render(), n => n.type === 'button' && n.props?.['aria-label'] === 'Reload')[0]
-    if (reloadBtn) {
-      reloadBtn.props.onClick()
-      await tick()
-    }
+    assert.ok(reloadBtn, 'manual Reload is available after scope shrink')
+    reloadBtn.props.onClick()
+    await tick()
+    assert.ok(readCalls.length > beforeManual, 'manual Reload must issue a new read')
     for (const callBody of readCalls.slice(beforeManual)) {
       assert.equal(callBody.root, undefined, 'manual reload of unrooted absolute path must omit stale data.root')
       assert.equal(callBody.expectedRoot, undefined)
@@ -6158,3 +6158,86 @@ test('absolute preview without explicit entry.root never sends stale prev.data.r
     sandbox.__testCall = prevTestCall
   }
 })
+
+for (const path of ['report.md', '/a/report.md']) {
+  test(`unrooted preview of ${path} respects folder changes and reconnects`, async () => {
+    const previous = sandbox.__testCall
+    const saved = sandbox.localStorage.getItem('dsb.preview.autoRefresh')
+    sandbox.localStorage.removeItem('dsb.preview.autoRefresh')
+    const reads = []
+    let feed
+    let workDir = '/a'
+    const team = {
+      chat: {
+        on(fn) {
+          feed = fn
+          return () => { if (feed === fn) feed = null }
+        },
+      },
+      actions: { closeWorkspaceTab() {}, notice() {} },
+      useRoster: select => select({ bots: [{ id: 'b1', workDir }], byId: {}, rooms: [] }),
+    }
+    sandbox.__testCall = async (endpoint, body) => {
+      if (endpoint === 'workspace-read') {
+        reads.push(body)
+        if (body.root && body.root !== workDir) throw Object.assign(new Error('Revoked'), { code: 'bot/refused' })
+        return { kind: 'markdown', path: 'report.md', name: 'report.md', root: workDir, text: workDir, size: 2 }
+      }
+      if (endpoint === 'workspace-watch') return { watchId: 'scope', root: workDir, recursive: true }
+      return {}
+    }
+    const id = 'preview:scope'
+    const panel = { tab: id, tabs: [id], previews: { [id]: { id, path, sessionId: 'b1', root: null } } }
+    const props = { sessionId: 'b1', panel, team, visible: true }
+    const view = mount(RightPanel, props)
+    try {
+      view.render()
+      await tick()
+      view.render()
+      assert.equal(reads.length, 1)
+      feed('hello', { resumed: false })
+      await tick()
+      view.render()
+      assert.equal(reads.length, 2)
+      assert.equal(reads[1].root, path.startsWith('/') ? undefined : '/a')
+      if (path.startsWith('/')) return
+
+      workDir = '/b'
+      view.render(props)
+      await tick()
+      const tree = view.render()
+      assert.equal(reads.length, 3, 'scope change re-reads a relative preview')
+      assert.equal(reads[2].root, undefined)
+      assert.equal(reads[2].expectedRoot, undefined)
+      const reload = all(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Reload')[0]
+      assert.ok(reload)
+      reload.props.onClick()
+      await tick()
+      view.render()
+      assert.equal(reads.length, 4)
+      assert.equal(reads[3].root, '/b')
+      assert.equal(reads[3].expectedRoot, undefined)
+
+      // Mod+R dispatches a new refreshNonce to the active panel.
+      view.render({ ...props, refreshNonce: 1 })
+      await tick()
+      assert.equal(reads.length, 5)
+      assert.equal(reads[4].root, '/b')
+      const menu = openPreviewMore(view, view.render())
+      const toggle = all(menu, n => n.type === 'button' && n.props?.['aria-label'] === 'Auto-refresh')[0]
+      assert.ok(toggle)
+      toggle.props.onClick()
+      view.render()
+      feed('workspace-changed', { watchId: 'scope', watchIds: ['scope'], root: '/b', paths: ['report.md'] })
+      await tick()
+      assert.equal(reads.length, 6)
+      assert.equal(reads[5].root, '/b')
+      assert.equal(reads[5].expectedRoot, undefined)
+    } finally {
+      view.unmount()
+      sandbox.__testCall = previous
+      if (saved == null) sandbox.localStorage.removeItem('dsb.preview.autoRefresh')
+      else sandbox.localStorage.setItem('dsb.preview.autoRefresh', saved)
+    }
+  })
+}

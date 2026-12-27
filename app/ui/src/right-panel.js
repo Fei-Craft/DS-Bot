@@ -746,6 +746,12 @@ function writeSavedAutoRefresh(value) {
   try { globalThis.localStorage?.setItem(AUTO_REFRESH_STORAGE_KEY, value ? '1' : '0') } catch { /* ignore storage errors */ }
 }
 
+function previewRequestRoot(entry, state, scopeKey) {
+  if (entry.root) return entry.root
+  if (isAbsoluteFsPath(entry.path) || state?.scopeKey !== scopeKey) return undefined
+  return state?.data?.root || undefined
+}
+
 function parentRelDir(relPath) {
   if (typeof relPath !== 'string' || relPath === '') return ''
   const norm = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
@@ -2155,7 +2161,8 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
         [entry.id]: {
           key: entryKey,
           path: entry.path,
-          data: current[entry.id]?.path === entry.path ? current[entry.id].data : null,
+          scopeKey: folderScopeKey,
+          data: current[entry.id]?.key === entryKey && current[entry.id].scopeKey === folderScopeKey ? current[entry.id].data : null,
           loading: true,
           error: '',
           updated: false,
@@ -2163,7 +2170,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       }))
     }
     const prev = fileStatesRef.current[entry.id]
-    const requestedRoot = entry.root || (!isAbsoluteFsPath(entry.path) && prev?.key === entryKey && prev?.data?.root) || undefined
+    const requestedRoot = previewRequestRoot(entry, prev?.key === entryKey ? prev : null, folderScopeKey)
     const expectedRoot = !retry && requestedRoot ? requestedRoot : undefined
     return call('workspace-read', {
       sessionId: effectiveSessionId,
@@ -2209,6 +2216,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
             [entry.id]: {
               key: entryKey,
               path: entry.path,
+              scopeKey: folderScopeKey,
               data: isUnchangedMedia ? prev.data : res,
               loading: false,
               error: '',
@@ -2236,7 +2244,9 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
           [entry.id]: {
             key: entryKey,
             path: entry.path,
-            data: (silent && failure?.code !== 'bot/refused') ? (current[entry.id]?.data ?? null) : null,
+            scopeKey: folderScopeKey,
+            data: silent && failure?.code !== 'bot/refused' && current[entry.id]?.scopeKey === folderScopeKey
+              ? current[entry.id].data : null,
             loading: false,
             error: hostText(failure?.message ?? String(failure)),
             outsideWorkspace: refusedFence,
@@ -2244,7 +2254,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
           },
         }))
       })
-  }, [sessionId, actions])
+  }, [sessionId, actions, folderScopeKey])
   const loadPreviewEntryRef = useRef(loadPreviewEntry)
   loadPreviewEntryRef.current = loadPreviewEntry
 
@@ -2275,9 +2285,8 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     }
   }, [previewEntries, sessionId, loadPreviewEntry])
 
-  // Re-check errored, outside-workspace, and absolute/rooted preview tabs when the
-  // active Bot or group updates its working folder or extra folders so files entering
-  // or leaving the workspace immediately update their outsideWorkspace status and watch state.
+  // A relative preview without an explicit root must resolve again in the new scope.
+  // Clear its old content while loading, even if the old read is still in flight.
   const prevPreviewScopeRef = useRef({ sessionId, folderScopeKey })
   useEffect(() => {
     const prev = prevPreviewScopeRef.current
@@ -2286,11 +2295,8 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
     for (const entry of previewEntriesRef.current) {
       if (entry.virtual) continue
       const cur = fileStatesRef.current[entry.id]
-      if (cur?.error) {
-        loadPreviewEntryRef.current(entry, { silent: false, retry: true })
-      } else if (cur?.data?.outsideWorkspace === true || isAbsoluteFsPath(entry.path) || Boolean(entry.root)) {
-        loadPreviewEntryRef.current(entry, { silent: true, retry: true })
-      }
+      const relative = !entry.root && !isAbsoluteFsPath(entry.path)
+      loadPreviewEntryRef.current(entry, { silent: !cur?.error && !relative, retry: true })
     }
   }, [sessionId, folderScopeKey])
 
@@ -2302,7 +2308,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
   const activePreviewState = activePreviewId ? fileStates[activePreviewId] : null
   const activePreviewSessionId = activePreview?.sessionId ?? sessionId
   const activePreviewBotId = activePreview?.botId ?? ''
-  const activePreviewRoot = activePreviewState?.data?.root || activePreview?.root || ''
+  const activePreviewRoot = (activePreviewState?.scopeKey === folderScopeKey && activePreviewState.data?.root) || activePreview?.root || ''
   const activePreviewOutside = activePreviewState?.data?.outsideWorkspace === true || activePreviewState?.outsideWorkspace === true
   const activePreviewAwaitingUnrootedAbs = !activePreviewState?.data && !activePreviewRoot && isAbsoluteFsPath(activePreviewPath)
   const activePreviewRelPath = activePreview
@@ -2359,7 +2365,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       const prevState = fileStatesRef.current[entry.id]
       if (!prevState?.data || prevState.updated) return
       const effectiveSessionId = entry.sessionId ?? sessionId
-      const entryRoot = prevState.data?.root || entry.root || ''
+      const entryRoot = previewRequestRoot(entry, prevState, folderScopeKey)
       void call('workspace-read', {
         sessionId: effectiveSessionId,
         path: entry.path,
@@ -2422,7 +2428,7 @@ export function WorkspacePaneBody({ sessionId, panel, team, registry = defaultSl
       off()
       if (watchId) void call('workspace-unwatch', { watchId }).catch(() => {})
     }
-  }, [visible, activePreviewId, activePreviewPath, activePreviewVirtual, activePreviewOutside, activePreviewAwaitingUnrootedAbs, activePreviewWatchParent, activePreviewSessionId, activePreviewBotId, activePreviewRoot, sessionId, feed])
+  }, [visible, activePreviewId, activePreviewPath, activePreviewVirtual, activePreviewOutside, activePreviewAwaitingUnrootedAbs, activePreviewWatchParent, activePreviewSessionId, activePreviewBotId, activePreviewRoot, sessionId, folderScopeKey, feed])
 
   // Lazily mount plugin tabs only once opened/activated, keep them mounted while open,
   // and unmount them as soon as their tab is closed or unregistered.
