@@ -6,7 +6,7 @@
 // refused instead of being handed to the real tool.
 import { randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { cp, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, link, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { constants } from 'node:os'
 import { expandHome, within } from './folders.js'
@@ -2604,7 +2604,7 @@ async function moveIntoTrash(source, dest, dir, { isDir = false } = {}) {
       throw error
     }
     try {
-      await cp(source, dest, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
+      await cp(source, dest, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true })
     } catch (copyError) {
       await rm(dir, { recursive: true, force: true }).catch(() => {})
       throw copyError
@@ -2977,6 +2977,73 @@ function reportMoved(moved) {
   return ['Moved to the recycle bin:', ...lines].join('\n')
 }
 
+const LINK_FALLBACK_CODES = new Set(['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS', 'EMLINK'])
+
+// Place a trash entry back at dst with kernel-enforced no-clobber semantics so
+// a concurrent save arriving after the absence check can never be overwritten.
+// Returns false (leaving src intact in trash) whenever atomic no-clobber fails.
+async function restoreEntryNoClobber(src, dst) {
+  const info = await lstat(src).catch(() => undefined)
+  if (info === undefined) return false
+  if (info.isSymbolicLink()) {
+    const linkTarget = await readlink(src).catch(() => undefined)
+    if (linkTarget === undefined) return false
+    try {
+      await symlink(linkTarget, dst)
+    } catch {
+      return false
+    }
+    try {
+      await unlink(src)
+    } catch {
+      return false
+    }
+    return true
+  }
+  if (info.isFile()) {
+    try {
+      await link(src, dst)
+    } catch (error) {
+      if (!LINK_FALLBACK_CODES.has(error?.code)) return false
+      try {
+        await copyFile(src, dst, fsConstants.COPYFILE_EXCL)
+      } catch {
+        return false
+      }
+    }
+    try {
+      await unlink(src)
+    } catch {
+      return false
+    }
+    return true
+  }
+  if (info.isDirectory()) {
+    try {
+      await mkdir(dst)
+    } catch {
+      return false
+    }
+    let names
+    try {
+      names = await readdir(src)
+    } catch {
+      return false
+    }
+    for (const name of names) {
+      if (!(await restoreEntryNoClobber(join(src, name), join(dst, name)))) return false
+    }
+    try {
+      await rm(src, { recursive: true })
+    } catch {
+      return false
+    }
+    return true
+  }
+  // Special files (FIFOs, sockets, devices) lack a portable atomic no-clobber restore.
+  return false
+}
+
 // Restore one trash payload only into its original, verified parent directory
 // chain. Never mkdir through or rename into a parent that was replaced by a
 // symlink/junction; when verification fails the trash payload stays untouched.
@@ -3036,29 +3103,16 @@ async function restoreFile(item, context) {
         try { await assertEntryAllowed(disk, realTrash, rt, from) } catch { return false }
       }
     }
-    // Refuse to overwrite anything already sitting at the restore path.
-    const existing = await lstat(from).catch(error => error?.code === 'ENOENT' ? undefined : null)
-    if (existing !== undefined) return false
     const leafName = basename(from)
     const parentHandle = posixPin ? pinned.at(-1) : undefined
     const targetPath = platform === 'linux' && parentHandle !== undefined
       ? `/proc/self/fd/${parentHandle.fd}/${leafName}`
       : from
-    try {
-      await rename(to, targetPath)
-    } catch (error) {
-      if (error?.code !== 'EXDEV') return false
-      try {
-        await cp(to, targetPath, { recursive: true, verbatimSymlinks: true, errorOnExist: true })
-      } catch {
-        return false
-      }
-      try {
-        await rm(to, { recursive: true })
-      } catch {
-        return false
-      }
-    }
+    // Fast-path absence check through the verified target path, followed by
+    // atomic no-clobber placement so concurrent saves can never be overwritten.
+    const existing = await lstat(targetPath).catch(error => error?.code === 'ENOENT' ? undefined : null)
+    if (existing !== undefined) return false
+    if (!(await restoreEntryNoClobber(to, targetPath))) return false
     const trashDir = dirname(dirname(to))
     if (resolve(dirname(trashDir)) === resolve(realTrash)) {
       await rm(trashDir, { recursive: true, force: true }).catch(() => {})

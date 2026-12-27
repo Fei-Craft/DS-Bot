@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
@@ -2615,8 +2615,11 @@ test('EXDEV apply_patch rollback cleans up trash dir and succeeds under a symlin
   assert.deepEqual(trashPayloads(realHome), [])
   assert.deepEqual(existsSync(join(realHome, 'trash')) ? readdirSync(join(realHome, 'trash')) : [], [])
 
-  // 2) Cross-device (EXDEV) rollback restores a.txt and removes the trash entry directory.
+  // 2) Cross-device (EXDEV) rollback restores a.txt via exclusive copy and removes the trash entry directory.
   const renameMock = t.mock.method(fs, 'rename', async () => {
+    throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' })
+  })
+  const linkMock = t.mock.method(fs, 'link', async () => {
     throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' })
   })
   syncBuiltinESMExports()
@@ -2627,6 +2630,7 @@ test('EXDEV apply_patch rollback cleans up trash dir and succeeds under a symlin
     assert.deepEqual(trashPayloads(realHome), [])
     assert.deepEqual(readdirSync(join(realHome, 'trash')), [], 'EXDEV rollback must clean up trashDir')
   } finally {
+    linkMock.mock.restore()
     renameMock.mock.restore()
     syncBuiltinESMExports()
   }
@@ -2690,6 +2694,152 @@ test('leaf-only atomic replacement during move restores the replacement file ins
   } finally {
     renameMock.mock.restore()
     syncBuiltinESMExports()
+  }
+})
+
+test('leaf-only replacement recovery preserves a newer save created after the absence check (same-FS, EXDEV, and dir)', async t => {
+  // 1) Same-FS atomic hard-link refuses to overwrite version C saved after lstat absence check.
+  {
+    const env = harness()
+    t.after(env.stop)
+    const file = join(env.workspace, 'notes.txt')
+    writeFileSync(file, 'version A')
+    const realRename = fs.rename
+    const realLink = fs.link
+    let replaced = false
+    let racedC = false
+    const renameMock = t.mock.method(fs, 'rename', async (src, dest) => {
+      if (!replaced && String(src).endsWith('notes.txt')) {
+        replaced = true
+        const tmp = join(env.workspace, 'notes.txt.tmp')
+        writeFileSync(tmp, 'version B')
+        await realRename(tmp, file)
+      }
+      return realRename(src, dest)
+    })
+    const linkMock = t.mock.method(fs, 'link', async (src, dst) => {
+      if (!racedC && String(dst).endsWith('notes.txt')) {
+        racedC = true
+        // Simulate version C landing after restoreFile's absence check.
+        writeFileSync(file, 'version C')
+      }
+      return realLink(src, dst)
+    })
+    syncBuiltinESMExports()
+    try {
+      const res = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt' }), async () => assert.fail('delegated'))
+      assert.equal(res.isError, true)
+      assert.equal(racedC, true)
+      assert.match(res.error.message, /preserved payload at/)
+      assert.equal(readFileSync(file, 'utf8'), 'version C', 'newer save C must survive recovery unchanged')
+      const payloads = trashPayloads(env.home)
+      assert.equal(payloads.length, 1, 'trash payload B must be preserved')
+      assert.equal(readFileSync(payloads[0].path, 'utf8'), 'version B')
+      assert.ok(res.error.message.includes(payloads[0].path))
+    } finally {
+      linkMock.mock.restore()
+      renameMock.mock.restore()
+      syncBuiltinESMExports()
+    }
+  }
+
+  // 2) Cross-device fallback uses COPYFILE_EXCL and refuses to overwrite version C.
+  {
+    const env = harness()
+    t.after(env.stop)
+    const file = join(env.workspace, 'notes.txt')
+    writeFileSync(file, 'version A')
+    const realRename = fs.rename
+    const realCopyFile = fs.copyFile
+    let replaced = false
+    let racedC = false
+    let sawExclFlag = false
+    const renameMock = t.mock.method(fs, 'rename', async (src, dest) => {
+      if (!replaced && String(src).endsWith('notes.txt')) {
+        replaced = true
+        const tmp = join(env.workspace, 'notes.txt.tmp')
+        writeFileSync(tmp, 'version B')
+        await realRename(tmp, file)
+      }
+      return realRename(src, dest)
+    })
+    const linkMock = t.mock.method(fs, 'link', async () => {
+      throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' })
+    })
+    const copyFileMock = t.mock.method(fs, 'copyFile', async (src, dst, mode) => {
+      if (!racedC && String(dst).endsWith('notes.txt')) {
+        racedC = true
+        sawExclFlag = (Number(mode) & fsConstants.COPYFILE_EXCL) !== 0
+        writeFileSync(file, 'version C')
+      }
+      return realCopyFile(src, dst, mode)
+    })
+    syncBuiltinESMExports()
+    try {
+      const res = await env.run(execOf('bash', env.workspace, { command: 'rm notes.txt' }), async () => assert.fail('delegated'))
+      assert.equal(res.isError, true)
+      assert.equal(racedC, true)
+      assert.equal(sawExclFlag, true, 'EXDEV file restore must pass COPYFILE_EXCL')
+      assert.match(res.error.message, /preserved payload at/)
+      assert.equal(readFileSync(file, 'utf8'), 'version C', 'newer save C must survive EXDEV recovery unchanged')
+      const payloads = trashPayloads(env.home)
+      assert.equal(payloads.length, 1, 'trash payload B must be preserved')
+      assert.equal(readFileSync(payloads[0].path, 'utf8'), 'version B')
+      assert.ok(res.error.message.includes(payloads[0].path))
+    } finally {
+      copyFileMock.mock.restore()
+      linkMock.mock.restore()
+      renameMock.mock.restore()
+      syncBuiltinESMExports()
+    }
+  }
+
+  // 3) Directory restore uses atomic mkdir and refuses to overwrite a competing entry.
+  {
+    const env = harness()
+    t.after(env.stop)
+    const dir = join(env.workspace, 'box')
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'item.txt'), 'dir A')
+    const realRename = fs.rename
+    const realMkdir = fs.mkdir
+    let replaced = false
+    let racedC = false
+    const renameMock = t.mock.method(fs, 'rename', async (src, dest) => {
+      if (!replaced && String(src).endsWith('box')) {
+        replaced = true
+        const oldBox = join(env.workspace, 'box.old')
+        const newBox = join(env.workspace, 'box.new')
+        mkdirSync(newBox)
+        writeFileSync(join(newBox, 'item.txt'), 'dir B')
+        await realRename(dir, oldBox)
+        await realRename(newBox, dir)
+      }
+      return realRename(src, dest)
+    })
+    const mkdirMock = t.mock.method(fs, 'mkdir', async (target, opts) => {
+      if (!racedC && String(target).endsWith('box')) {
+        racedC = true
+        writeFileSync(dir, 'competing file C')
+      }
+      return realMkdir(target, opts)
+    })
+    syncBuiltinESMExports()
+    try {
+      const res = await env.run(execOf('bash', env.workspace, { command: 'rm -rf box' }), async () => assert.fail('delegated'))
+      assert.equal(res.isError, true)
+      assert.equal(racedC, true)
+      assert.match(res.error.message, /preserved payload at/)
+      assert.equal(readFileSync(dir, 'utf8'), 'competing file C', 'competing entry must survive dir recovery unchanged')
+      const payloads = trashPayloads(env.home)
+      assert.equal(payloads.length, 1, 'trash directory payload B must be preserved')
+      assert.equal(readFileSync(join(payloads[0].path, 'item.txt'), 'utf8'), 'dir B')
+      assert.ok(res.error.message.includes(payloads[0].path))
+    } finally {
+      mkdirMock.mock.restore()
+      renameMock.mock.restore()
+      syncBuiltinESMExports()
+    }
   }
 })
 
