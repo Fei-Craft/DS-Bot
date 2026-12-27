@@ -18,6 +18,7 @@ const { Context } = cordis
 const dshBundle = await build({
   stdin: {
     contents: `
+      export { ClientSessions } from './dev/harness/node_modules/@deepseek-ai/dsh-api-session-controller/src/client/sessions/service.ts'
       export { UiConversation } from './dev/harness/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/conversation/assembly.ts'
       export { conversationPhase } from './dev/harness/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/contract/snapshot.ts'
       export { ConversationMainPanel } from './dev/harness/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationMainPanel.tsx'
@@ -99,8 +100,14 @@ runInNewContext(dshBundle.outputFiles[0].text, {
   console,
   setTimeout,
   clearTimeout,
+  AbortController,
+  AbortSignal,
+  crypto,
+  Promise,
+  Error,
 })
 const {
+  ClientSessions,
   UiConversation,
   conversationPhase,
   ConversationMainPanel,
@@ -729,4 +736,327 @@ test('degrades cleanly to a no-op when uiConversation.views is unavailable', () 
   })
   assert.equal(typeof dispose, 'function')
   assert.doesNotThrow(() => dispose())
+})
+
+function makeEmptyJournalRemotes({ openGate } = {}) {
+  return {
+    $stream: ({ open }) => {
+      const ac = new AbortController()
+      return {
+        signal: ac.signal,
+        restart: () => {},
+        dispose: async () => { ac.abort() },
+        async *[Symbol.asyncIterator]() {
+          for await (const value of open(ac.signal)) {
+            if (ac.signal.aborted) return
+            yield { generation: 1, value, signal: ac.signal, accept() {} }
+          }
+        },
+      }
+    },
+    commands: { execute: async () => ({ ok: true, value: undefined }) },
+    subagents: {
+      prompt: async () => ({ ok: true, value: {} }),
+      interruptByUser: async () => ({ ok: true, value: {} }),
+    },
+    session: {
+      follow: async function* () {
+        if (openGate) await openGate()
+        yield {
+          type: 'snapshot',
+          cursor: -1,
+          records: [],
+          hasMore: false,
+          assistantStream: { revision: 0, attempts: [] },
+        }
+      },
+      page: async () => ({
+        ok: true,
+        value: { records: [], hasMore: false },
+      }),
+    },
+  }
+}
+
+test('real ClientSessions.retainAgentScope activates late-retained blank Bot and group parts without list re-emit, while leaving Agent sessions inert', async (t) => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const sessions = new ClientSessions(ctx, makeEmptyJournalRemotes())
+  const uiConversation = new UiConversation(ctx, sessions)
+  const disposeChat = registerDummyChatView(uiConversation)
+  t.after(() => disposeChat())
+
+  const roster = createSource({
+    ready: true,
+    bots: [{ id: 'bot-late', sessionId: 'bot-late-p2', parts: ['bot-late'], name: 'LateBot' }],
+    rooms: [{ id: 'room-late', sessionId: 'room-late-p2', name: 'LateGroup' }],
+    byId: {
+      'bot-late': { id: 'bot-late', sessionId: 'bot-late-p2', parts: ['bot-late'], name: 'LateBot' },
+      'bot-late-p2': { id: 'bot-late', sessionId: 'bot-late-p2', parts: ['bot-late'], name: 'LateBot' },
+    },
+    roomsById: {
+      'room-late': { id: 'room-late', sessionId: 'room-late-p2', name: 'LateGroup' },
+      'room-late-p2': { id: 'room-late', sessionId: 'room-late-p2', name: 'LateGroup' },
+    },
+    agentOf: { 'agent-late': 'agent-1' },
+  })
+  const workspaces = { phase: 'ready', items: [] }
+
+  // Install before any binding or list row exists for the new blank parts.
+  const dispose = installBotConversationActive({ uiConversation, sessions, roster })
+  t.after(() => dispose())
+
+  // Real ClientSessions.retainAgentScope materializes the binding without publishing
+  // to sessions.list (no list row exists yet); only retainInfo notifies.
+  const botRef = sessions.retainAgentScope('bot-late-p2')
+  t.after(() => botRef.release())
+  const roomRef = sessions.retainAgentScope('room-late-p2')
+  t.after(() => roomRef.release())
+  const agentRef = sessions.retainAgentScope('agent-late')
+  t.after(() => agentRef.release())
+
+  assert.equal(sessions.list.getSnapshot().byId['bot-late-p2'], undefined)
+  await Promise.all([botRef.binding.session.open(), roomRef.binding.session.open(), agentRef.binding.session.open()])
+  await flushMicrotasks()
+
+  const botPosture = renderDshComposerPosture({
+    sessionId: 'bot-late-p2',
+    session: botRef.binding.session.getSnapshot(),
+    conversation: uiConversation.binding(botRef.binding).snapshot.getSnapshot(),
+    summaryBlank: undefined,
+    workspaces,
+  })
+  assert.equal(uiConversation.binding(botRef.binding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+  assert.equal(botPosture.phase, 'active')
+  assert.equal(botPosture.inert, false)
+  assert.equal(botPosture.chatViewRendered, true)
+
+  const roomPosture = renderDshComposerPosture({
+    sessionId: 'room-late-p2',
+    session: roomRef.binding.session.getSnapshot(),
+    conversation: uiConversation.binding(roomRef.binding).snapshot.getSnapshot(),
+    summaryBlank: undefined,
+    workspaces,
+  })
+  assert.equal(uiConversation.binding(roomRef.binding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+  assert.equal(roomPosture.phase, 'active')
+  assert.equal(roomPosture.inert, false)
+
+  // Classic Agent session must remain hero / inert.
+  const agentPosture = renderDshComposerPosture({
+    sessionId: 'agent-late',
+    session: agentRef.binding.session.getSnapshot(),
+    conversation: uiConversation.binding(agentRef.binding).snapshot.getSnapshot(),
+    summaryBlank: undefined,
+    workspaces,
+  })
+  assert.equal(uiConversation.binding(agentRef.binding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), false)
+  assert.equal(agentPosture.phase, 'hero')
+  assert.equal(agentPosture.inert, true)
+
+  // Dropping and re-retaining via retainAgentScope activates the replacement binding too.
+  const firstBinding = botRef.binding
+  botRef.release()
+  await flushMicrotasks()
+  const botRef2 = sessions.retainAgentScope('bot-late-p2')
+  t.after(() => botRef2.release())
+  assert.notEqual(botRef2.binding, firstBinding)
+  await botRef2.binding.session.open()
+  await flushMicrotasks()
+  assert.equal(uiConversation.binding(botRef2.binding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+})
+
+test('real ClientSessions.retain immediately after handleSessionAdded preserves settling before list flush and activates on open', async (t) => {
+  let releaseOpen
+  const openGate = new Promise((resolve) => { releaseOpen = resolve })
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const sessions = new ClientSessions(ctx, makeEmptyJournalRemotes({ openGate: () => openGate }))
+  const uiConversation = new UiConversation(ctx, sessions)
+  const disposeChat = registerDummyChatView(uiConversation)
+  t.after(() => disposeChat())
+
+  const roster = createSource({
+    ready: true,
+    bots: [{ id: 'bot-queued', sessionId: 'bot-queued-p2', parts: ['bot-queued'], name: 'Queued' }],
+    rooms: [],
+    byId: {
+      'bot-queued': { id: 'bot-queued', sessionId: 'bot-queued-p2', parts: ['bot-queued'], name: 'Queued' },
+      'bot-queued-p2': { id: 'bot-queued', sessionId: 'bot-queued-p2', parts: ['bot-queued'], name: 'Queued' },
+    },
+    roomsById: {},
+    agentOf: {},
+  })
+  const dispose = installBotConversationActive({ uiConversation, sessions, roster })
+  t.after(() => dispose())
+
+  // Simulate api-session/added for a blank new part before Notifier's microtask flushes list.byId.
+  sessions.handleSessionAdded({
+    sessionId: 'bot-queued-p2',
+    updatedAt: 1,
+    running: false,
+    blank: true,
+    agentAvailable: true,
+  })
+  assert.equal(sessions.list.getSnapshot().byId['bot-queued-p2'], undefined)
+
+  const ref = sessions.retain('bot-queued-p2', { source: 'mainView' })
+  t.after(() => ref.release())
+  // Before list flushes, summaryBlank is undefined while openState is 'loading' and blank is true,
+  // so DSH keeps the session in settling and ds-bot:active must not activate prematurely.
+  const settlingPosture = renderDshComposerPosture({
+    sessionId: 'bot-queued-p2',
+    session: ref.binding.session.getSnapshot(),
+    conversation: uiConversation.binding(ref.binding).snapshot.getSnapshot(),
+    summaryBlank: undefined,
+    workspaces: { phase: 'ready', items: [] },
+  })
+  assert.equal(settlingPosture.phase, 'settling')
+  assert.equal(uiConversation.binding(ref.binding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), false)
+
+  releaseOpen()
+  await ref.ready
+  await flushMicrotasks()
+  assert.equal(ref.binding.session.getSnapshot().openState, 'open')
+  assert.equal(uiConversation.binding(ref.binding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+  const openedPosture = renderDshComposerPosture({
+    sessionId: 'bot-queued-p2',
+    session: ref.binding.session.getSnapshot(),
+    conversation: uiConversation.binding(ref.binding).snapshot.getSnapshot(),
+    summaryBlank: undefined,
+    workspaces: { phase: 'ready', items: [] },
+  })
+  assert.equal(openedPosture.phase, 'active')
+  assert.equal(openedPosture.inert, false)
+})
+
+test('activates late-retained blank Bot and group parts when uiSession.adapter.current updates without list or roster re-emit, and cleans up all listeners on dispose', async (t) => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const { sessions, addSession, bindings } = makeFakeSessions(ctx)
+  const uiConversation = new UiConversation(ctx, sessions)
+  const disposeChat = registerDummyChatView(uiConversation)
+  t.after(() => disposeChat())
+
+  let currentListeners = 0
+  const currentBase = createSource({ key: undefined, hooks: {}, keyedHooks: {}, props: {} })
+  const uiSession = {
+    adapter: {
+      current: {
+        getSnapshot: () => currentBase.getSnapshot(),
+        subscribe: (fn) => {
+          currentListeners += 1
+          const off = currentBase.subscribe(fn)
+          return () => {
+            currentListeners -= 1
+            off()
+          }
+        },
+      },
+    },
+  }
+
+  const retainListenerCounts = new Map()
+  const retainSources = new Map()
+  const sessionsWithRetain = {
+    ...sessions,
+    retainInfo: (id) => {
+      if (!retainSources.has(id)) {
+        const base = createSource({ referenceCount: 0, retainedBy: {} })
+        retainListenerCounts.set(id, 0)
+        retainSources.set(id, {
+          getSnapshot: () => base.getSnapshot(),
+          set: next => base.set(next),
+          subscribe: (fn) => {
+            retainListenerCounts.set(id, (retainListenerCounts.get(id) ?? 0) + 1)
+            const off = base.subscribe(fn)
+            return () => {
+              retainListenerCounts.set(id, (retainListenerCounts.get(id) ?? 1) - 1)
+              off()
+            }
+          },
+        })
+      }
+      return retainSources.get(id)
+    },
+  }
+
+  // Roster and sessions.list already contain blank Bot/group parts and a non-blank
+  // historical team row, with no binding materialized yet.
+  const roster = createSource({
+    ready: true,
+    bots: [{ id: 'bot-ui', sessionId: 'bot-ui-p2', parts: ['bot-ui', 'bot-ui-old'], name: 'UiBot' }],
+    rooms: [{ id: 'room-ui', sessionId: 'room-ui-p2', name: 'UiGroup' }],
+    byId: {
+      'bot-ui': { id: 'bot-ui', sessionId: 'bot-ui-p2', parts: ['bot-ui', 'bot-ui-old'], name: 'UiBot' },
+      'bot-ui-p2': { id: 'bot-ui', sessionId: 'bot-ui-p2', parts: ['bot-ui', 'bot-ui-old'], name: 'UiBot' },
+      'bot-ui-old': { id: 'bot-ui', sessionId: 'bot-ui-p2', parts: ['bot-ui', 'bot-ui-old'], name: 'UiBot' },
+    },
+    roomsById: {
+      'room-ui': { id: 'room-ui', sessionId: 'room-ui-p2', name: 'UiGroup' },
+      'room-ui-p2': { id: 'room-ui', sessionId: 'room-ui-p2', name: 'UiGroup' },
+    },
+    agentOf: { 'agent-ui': 'agent-1' },
+  })
+  addSession('bot-ui-p2', { blank: true, summaryBlank: true, openState: 'open', retain: false })
+  addSession('room-ui-p2', { blank: true, summaryBlank: true, openState: 'open', retain: false })
+  addSession('bot-ui-old', { blank: false, summaryBlank: false, openState: 'open', retain: false })
+  addSession('agent-ui', { blank: true, summaryBlank: true, openState: 'open', retain: false })
+
+  const dispose = installBotConversationActive({ uiConversation, sessions: sessionsWithRetain, uiSession, roster })
+  await flushMicrotasks()
+
+  const makeLateBinding = (sessionId) => {
+    const binding = {
+      sessionId,
+      ctx: ctx.extend(),
+      session: createSource({ sessionId, blank: true, awaitingFirstTurn: false, running: false, promptAttempted: false, openState: 'open', removed: false }),
+      eventSource: createSource({ revision: 0, entries: [], hasMore: false, change: { kind: 'replace', entries: [] } }),
+    }
+    bindings.set(sessionId, binding)
+    return binding
+  }
+
+  // Materialize bindings without re-emitting sessions.list or roster; only
+  // uiSession.adapter.current publishes the switched selection.
+  const botBinding = makeLateBinding('bot-ui-p2')
+  currentBase.set({ key: 'bot-ui-p2', hooks: {}, keyedHooks: {}, props: {} })
+  const botPosture = renderDshComposerPosture({
+    sessionId: 'bot-ui-p2',
+    session: botBinding.session.getSnapshot(),
+    conversation: uiConversation.binding(botBinding).snapshot.getSnapshot(),
+    summaryBlank: true,
+    workspaces: { phase: 'ready', items: [] },
+  })
+  assert.equal(uiConversation.binding(botBinding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+  assert.equal(botPosture.phase, 'active')
+  assert.equal(botPosture.inert, false)
+  assert.equal(botPosture.chatViewRendered, true)
+
+  const roomBinding = makeLateBinding('room-ui-p2')
+  currentBase.set({ key: 'room-ui-p2', hooks: {}, keyedHooks: {}, props: {} })
+  assert.equal(uiConversation.binding(roomBinding).snapshot.getSnapshot().activeTargets.has(BOT_ACTIVE_VIEW_TARGET), true)
+
+  const agentBinding = makeLateBinding('agent-ui')
+  currentBase.set({ key: 'agent-ui', hooks: {}, keyedHooks: {}, props: {} })
+  const agentPosture = renderDshComposerPosture({
+    sessionId: 'agent-ui',
+    session: agentBinding.session.getSnapshot(),
+    conversation: uiConversation.binding(agentBinding).snapshot.getSnapshot(),
+    summaryBlank: true,
+    workspaces: { phase: 'ready', items: [] },
+  })
+  assert.equal(agentPosture.phase, 'hero')
+  assert.equal(agentPosture.inert, true)
+
+  // Non-current non-blank historical row must not hold a retainInfo observer.
+  assert.equal(retainSources.has('bot-ui-old'), false)
+  assert.equal(retainListenerCounts.get('bot-ui-p2') ?? 0, 0)
+  assert.equal(retainListenerCounts.get('room-ui-p2') ?? 0, 0)
+
+  dispose()
+  assert.equal(currentListeners, 0, 'uiSession.adapter.current listener cleaned up on dispose')
+  for (const count of retainListenerCounts.values()) {
+    assert.equal(count, 0, 'all retainInfo listeners cleaned up on dispose')
+  }
 })
