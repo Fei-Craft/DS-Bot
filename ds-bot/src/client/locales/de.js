@@ -1737,6 +1737,7 @@ export const DE = {
   'Search or enter address': 'Suchen oder Adresse eingeben',
   'This page didn’t load': 'Diese Seite konnte nicht geladen werden',
   'Try again': 'Erneut versuchen',
+  'Use Bot Browser': 'Bot Browser verwenden',
   'Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.': 'Öffne hier eine Webseite, damit {name} sie gemeinsam mit dir lesen kann. Anmeldungen und Cookies gehören nur {name}; andere Bots sehen sie nie.',
   'Only http and https addresses open here.': 'Hier können nur http- und https-Adressen geöffnet werden.',
   'The page crashed.': 'Die Seite ist abgestürzt.',
@@ -4132,6 +4133,10 @@ export const HOST_ERRORS_DE = [
   [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
   [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, 'Das Plugin „$1“ ist in diesem Profil nicht installiert.'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'Das Plugin „$1“ ist in den Engine-Plugins deaktiviert.'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, 'Das Plugin „$1“ wurde noch nicht geladen.'],
 ]
 
 export const DSH_DE = {
