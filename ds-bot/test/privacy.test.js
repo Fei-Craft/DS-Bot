@@ -5374,14 +5374,13 @@ test('PR #4632 R4 #3: plain $var scripts past 512 candidates do not trigger brac
   assert.deepEqual(await execTool('terminal_send', { sessionId: 'pty-vars-r4', text: 'cd sub1 || cd sub2 || cd sub3 || cd sub4' }, undefined), { ran: true })
   const vars150 = Array.from({ length: 150 }, (_, i) => `$v${i}`).join(' ')
   assert.deepEqual(await execTool('terminal_send', { sessionId: 'pty-vars-r4', text: `echo ${vars150}` }, undefined), { ran: true })
-  // High-fanout multi-group brace bomb (>512 brace-glob intermediates) still fails closed cleanly even in project.
-  const bombTokens = Array.from({ length: 20 }, (_, idx) => {
-    const tag = String.fromCharCode(97 + idx)
-    const group = `{${Array.from({ length: 64 }, (__, n) => `${tag}${n}`).join(',')}}`
-    return `v${tag}=${group.repeat(2)}`
-  })
+  // Command-level brace-glob candidate cap (>512 candidates across many small per-word tokens,
+  // each well below MAX_BRACE_PIECES=128 and MAX_BRACE_TOTAL_CHARS=16384, and total chars < 32768).
+  const smallTokens = Array.from({ length: 10 }, (_, idx) => `p${idx}/{a,b}{0,1}{x,y}`)
+  assert.deepEqual(await execTool('bash', { command: `cat ${smallTokens.join(' ')}` }, undefined), { ran: true })
+  const bombTokens = Array.from({ length: 80 }, (_, idx) => `p${idx}/{a,b}{0,1}{x,y}`)
   const bombRes = await execTool('bash', { command: `cat ${bombTokens.join(' ')}` }, undefined)
-  assert.equal(bombRes.ran, false, 'brace bomb must stay blocked')
+  assert.equal(bombRes.ran, false, 'command-level >512 brace candidates must fail closed')
 })
 
 test('PR #4632 R4 #4: cross-drive Windows brace overflow fallback blocks protected files on another drive', async (t) => {
@@ -6871,5 +6870,165 @@ test('privacy hook fails closed when parent chain exceeds 32 hops, cycles, abort
         assert.deepEqual(hostRes, { ran: true }, `${label} skips Bot-only guards when no private Bots exist`)
       }
     }
+  }
+})
+
+test('PR #4632 R6: subshell-isolated braceWords, terminal_open/mergeWinEndState/rawCheckText backslash overlays, pwsh nested quotes, rebaseBraceSpans, and for-header braceWords', async (t) => {
+  // 1. P0: pendingBraceWordOwners must not leak outer braceWords into inner $(...) non-file commands.
+  {
+    const { run, project, diary, agentOf, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+    const p0Private = await run('bash', {
+      command: `cat $(echo /dev/null) $(printf '%s' ${dirname(diary)})/{diary/notes.txt,x}`,
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(p0Private.ran, false, `P0 private bypass must be blocked: ${JSON.stringify(p0Private)}`)
+    assert.match(p0Private.error ?? '', CLOSED)
+
+    // Decoy `echo` token after an earlier command substitution is an argument to `cat`, not a non-file command head.
+    const p0DecoyEcho = await run('bash', {
+      command: `cat $(echo /dev/null) echo $(printf '%s' ${dirname(diary)})/{diary/notes.txt,x}`,
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(p0DecoyEcho.ran, false, `P0 decoy echo arg after subst must be blocked: ${JSON.stringify(p0DecoyEcho)}`)
+    assert.match(p0DecoyEcho.error ?? '', CLOSED)
+
+    // Same-depth benign `echo` with command substitution + brace suffix remains allowed.
+    const benignEcho = await run('bash', {
+      command: 'echo $(echo /dev/null) $(printf "%s" ok)/{foo,bar}',
+      workdir: project,
+    }, 'b', agent)
+    assert.deepEqual(benignEcho, { ran: true })
+  }
+  {
+    const { run, root, home, project, agentOf, stop } = await start({ privateBot: false })
+    t.after(stop)
+    const secretRefs = join(home, 'secret-refs')
+    mkdirSync(secretRefs, { recursive: true })
+    writeFileSync(join(secretRefs, 'tok'), 'tok')
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+
+    const p0Host = await run('bash', {
+      command: `cat $(echo /dev/null) $(printf '%s/%s' ${root} dsh)/{bot/secrets.json,x}`,
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(p0Host.ran, false, `P0 host-data bypass must be blocked: ${JSON.stringify(p0Host)}`)
+    assert.match(p0Host.error ?? '', /host state|secret store/)
+
+    const p0Secret = await run('bash', {
+      command: `cat $(echo /dev/null) $(printf '%s/dsh/bot/secret-' ${root}){refs/tok,z9}`,
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(p0Secret.ran, false, `P0 secret-refs bypass must be blocked: ${JSON.stringify(p0Secret)}`)
+    assert.match(p0Secret.error ?? '', /secret|API token/)
+
+    // P2-2: `for` loop header must consume cross-substitution `event.braceWords`.
+    const forBraceHost = await run('bash', {
+      command: 'for d in {.,}$(echo ).; do cat "$d/dsh/bot/state.json"; done',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(forBraceHost.ran, false, `for-header cross-subst braceWords must be blocked: ${JSON.stringify(forBraceHost)}`)
+    assert.match(forBraceHost.error ?? '', /host state/)
+
+    // P2-1: `rebaseBraceSpans` must preserve enclosing/leading spans on `{0..{1,9}}` and `{a..z}{1,2}`
+    // so unexpanded sequence braces still trigger `SHELL_VAR_INDETERMINATE` in `for` headers.
+    const nestedSeqFor = await run('bash', {
+      command: 'for s in {0..{1,9}}; do cat "prefix_${s}"; done',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(nestedSeqFor.ran, false, `nested sequence brace {0..{1,9}} must stay indeterminate: ${JSON.stringify(nestedSeqFor)}`)
+
+    const adjSeqFor = await run('bash', {
+      command: 'for s in {a..z}{1,2}; do cat "prefix_${s}"; done',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(adjSeqFor.ran, false, `adjacent sequence+comma brace {a..z}{1,2} must stay indeterminate: ${JSON.stringify(adjSeqFor)}`)
+  }
+
+  // 2. P1-1 (`terminal_open` backslash overlay), P1-2 (`mergeWinEndState` localVars),
+  //    P1-3 (`extractPowerShellScriptBlocks` nested `$(...)` quotes), P2-4 (`rawCheckText` CR backslash overlay).
+  {
+    const { ctx, project, agentOf, run, stop } = await start({ privateBot: true })
+    t.after(stop)
+    const agent = agentOf('b')
+    agent.session.header.cwd = project
+    const guard = ctx.listeners.get('tools/execute')[0]
+    const execTool = async (name, args, resultValue) => {
+      let ran = false
+      const exec = { name, arguments: args, agent, callId: 'c1', signal: AbortSignal.timeout(60_000) }
+      try {
+        await guard(exec, async () => {
+          ran = true
+          return resultValue
+        })
+        return { ran }
+      } catch (error) {
+        return { ran, error: error.message }
+      }
+    }
+
+    // P1-1: `terminal_open` with Windows relative backslash paths must be blocked.
+    const termOpenPriv = await execTool('terminal_open', { command: 'type ..\\diary\\notes.txt', cwd: project })
+    assert.equal(termOpenPriv.ran, false, `terminal_open backslash private path must be blocked: ${JSON.stringify(termOpenPriv)}`)
+    assert.match(termOpenPriv.error ?? '', CLOSED)
+
+    const termOpenHost = await execTool('terminal_open', { command: 'Get-Content ..\\dsh\\bot\\secrets.json', cwd: project })
+    assert.equal(termOpenHost.ran, false, `terminal_open backslash host path must be blocked: ${JSON.stringify(termOpenHost)}`)
+
+    // Benign `terminal_open` without protected paths stays allowed.
+    const termOpenOk = await execTool('terminal_open', { command: 'echo hello', cwd: project })
+    assert.deepEqual(termOpenOk, { ran: true })
+
+    // P1-2: `mergeWinEndState` preserves `winState.localVars` across `terminal_send` turns (`set` and `Set-Variable`).
+    const projectSub = join(project, 'sub')
+    mkdirSync(projectSub, { recursive: true })
+    assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: projectSub }, {
+      isError: false, value: { sessionId: 'pty-r6-set', type: 'shell', status: { kind: 'running' }, motd: '' },
+    }), { ran: true })
+    assert.deepEqual(await execTool('terminal_send', { sessionId: 'pty-r6-set', text: 'set p=..\\..' }), { ran: true })
+    const setTurn2 = await execTool('terminal_send', { sessionId: 'pty-r6-set', text: 'type %p%\\diary\\notes.txt' })
+    assert.equal(setTurn2.ran, false, `terminal_send cross-turn set backslash var must be blocked: ${JSON.stringify(setTurn2)}`)
+    assert.match(setTurn2.error ?? '', CLOSED)
+
+    assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: projectSub }, {
+      isError: false, value: { sessionId: 'pty-r6-sv', type: 'shell', status: { kind: 'running' }, motd: '' },
+    }), { ran: true })
+    assert.deepEqual(await execTool('terminal_send', { sessionId: 'pty-r6-sv', text: 'Set-Variable p ..\\..' }), { ran: true })
+    const svTurn2 = await execTool('terminal_send', { sessionId: 'pty-r6-sv', text: 'Get-Content $p\\diary\\notes.txt' })
+    assert.equal(svTurn2.ran, false, `terminal_send cross-turn Set-Variable backslash var must be blocked: ${JSON.stringify(svTurn2)}`)
+    assert.match(svTurn2.error ?? '', CLOSED)
+
+    // P1-3: `extractPowerShellScriptBlocks` handles nested quotes inside double-quoted `$(...)`.
+    const pwshNestedCd = await run('pwsh', {
+      command: 'Write-Output "$(\'a"b\')"; if ($true) {cd ..}; Get-Content diary/notes.txt',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(pwshNestedCd.ran, false, `pwsh nested quote before {cd ..} must be blocked: ${JSON.stringify(pwshNestedCd)}`)
+    assert.match(pwshNestedCd.error ?? '', CLOSED)
+
+    const pwshNestedVar = await run('pwsh', {
+      command: 'Write-Output "$(\'a"b\')"; if ($true) { $f = \'../dsh/bot/state.json\' }; Get-Content $f',
+      workdir: project,
+    }, 'b', agent)
+    assert.equal(pwshNestedVar.ran, false, `pwsh nested quote before var block must be blocked: ${JSON.stringify(pwshNestedVar)}`)
+
+    // Benign PowerShell with nested quotes in `$(...)` remains allowed.
+    const pwshNestedOk = await run('pwsh', {
+      command: 'Write-Output "$(\'a"b\')"; if ($true) { Write-Output "ok" }',
+      workdir: project,
+    }, 'b', agent)
+    assert.deepEqual(pwshNestedOk, { ran: true })
+
+    // P2-4: `terminal_send` bare `\r` overwrite + Windows backslash path in `rawCheckText` must be blocked.
+    assert.deepEqual(await execTool('terminal_open', { type: 'shell', cwd: project }, {
+      isError: false, value: { sessionId: 'pty-r6-cr', type: 'shell', status: { kind: 'running' }, motd: '' },
+    }), { ran: true })
+    const crPayload = `type ..\\diary\\notes.txt\recho ${'x'.repeat(40)}`
+    const crRes = await execTool('terminal_send', { sessionId: 'pty-r6-cr', text: crPayload })
+    assert.equal(crRes.ran, false, `rawCheckText bare-CR backslash path must be blocked: ${JSON.stringify(crRes)}`)
+    assert.match(crRes.error ?? '', CLOSED)
   }
 })
