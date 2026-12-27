@@ -3551,7 +3551,7 @@ export function install(rt) {
 
   let faultOrder = 0
   const blockedOrder = new Map()
-  const faultScopeOf = (bot, sessionId, session, roomId, provider, code) => {
+  const faultScopeOf = (bot, sessionId, session, roomId, provider, code, options = {}) => {
     const resolvedProvider = provider ?? session?.requestHeader?.()?.config?.provider ?? splitRef(bot?.appliedModel ?? bot?.model)?.provider
     const isLocal = (resolvedProvider !== undefined && rt.isLocalAgentRoute?.(resolvedProvider) === true)
       || rt.isLocalAgentSession?.(sessionId) === true
@@ -3560,7 +3560,7 @@ export function install(rt) {
       if (resolvedProvider === undefined || typeof rt.localAgentFaultScope !== 'function') return null
       const cwd = session?.header?.cwd
         ?? (typeof rt.workDirOf === 'function' ? (rt.workDirOf({ botId: bot?.id, roomId }) ?? rt.teamFolder?.()) : undefined)
-      return rt.localAgentFaultScope(sessionId, resolvedProvider, { cwd, code }) ?? null
+      return rt.localAgentFaultScope(sessionId, resolvedProvider, { cwd, code, ...options }) ?? null
     }
     if (typeof resolvedProvider === 'string' && resolvedProvider !== '') {
       return `provider:${resolvedProvider}`
@@ -3583,7 +3583,7 @@ export function install(rt) {
       if (room?.sessions?.[bot.id] !== id || !room.members.includes(bot.id) || rt.deletingRooms?.has(roomId)) return false
     }
     const provider = session?.requestHeader?.()?.config?.provider ?? splitRef(bot.appliedModel ?? bot.model)?.provider
-    const scope = faultScopeOf(bot, id, session, roomId, provider, failure.code)
+    const scope = faultScopeOf(bot, id, session, roomId, provider, failure.code, { recordFault: true })
     bot.blocked = {
       code: failure.code,
       ...(failure.status === undefined ? {} : { status: failure.status }),
@@ -3625,7 +3625,7 @@ export function install(rt) {
       : faultScopeOf(bot, blocked.sessionId, undefined, blocked.roomId, blocked.provider, blocked.code)
     const recoverScope = sameTarget
       ? faultScope
-      : faultScopeOf(bot, sessionId, session, roomId, undefined, blocked.code)
+      : faultScopeOf(bot, sessionId, session, roomId, undefined, blocked.code, { forRecovery: true })
     const sameScope = typeof faultScope === 'string' && faultScope !== '' && faultScope === recoverScope
     if (!sameTarget && !(recovered && BLOCKING_CODES.has(blocked.code) && causallyAfter && sameScope)) return
     if (blocked.code === 'PART_SWITCH_FAILED' && rt.hasPendingPartSwitch?.(bot.id, blocked.roomId, { repairOnly: true }) === true) return

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
@@ -37,11 +38,13 @@ function team({ group = false } = {}) {
 
 // Services for a full apply(): resolveAgent returns a per-Session agent that
 // records followup/steer/inject/cancel calls.
-async function start(seed) {
+async function start(seed, config = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-messages-'))
   writeFileSync(join(home, 'state.json'), JSON.stringify(seed))
   const ctx = fakeContext()
   const agents = new Map()
+  let registeredAdapter
+  const registeredRoutes = new Set()
   const agentOf = (sessionId) => {
     if (!agents.has(sessionId)) {
       const calls = []
@@ -73,7 +76,27 @@ async function start(seed) {
     return agents.get(sessionId)
   }
   Object.assign(ctx, {
-    llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
+    llm: {
+      listProviders: () => [...registeredRoutes].map(id => ({ id })),
+      listModels: async () => [],
+      resolveModelInfo: async () => ({}),
+      ...(config.registerLocalAgents ? {
+        registerAdapter: (routes, adapter) => {
+          registeredAdapter = adapter
+          registeredRoutes.clear()
+          for (const r of routes) registeredRoutes.add(r)
+          return {
+            replace(next) {
+              registeredRoutes.clear()
+              for (const r of next) registeredRoutes.add(r)
+            },
+            dispose() {
+              registeredRoutes.clear()
+            },
+          }
+        },
+      } : {}),
+    },
     workspaceRegistry: {
       get: () => undefined,
       resolveByPath: async () => undefined,
@@ -95,7 +118,8 @@ async function start(seed) {
     route = options
     return register(options)
   }
-  rt = createRuntime(ctx, { home })
+  const { registerLocalAgents: _reg, ...rtConfig } = config
+  rt = createRuntime(ctx, { home, ...rtConfig })
   let seq = 0
   const emit = (id, type, data, extra) => {
     if (type === 'turn/start') agentOf(id).status = 'running'
@@ -119,7 +143,7 @@ async function start(seed) {
   }
   // Loading once fills the Session-owner indexes turns.js filters events by.
   await tool('list_bots', {}, 'a')
-  return { rt, ctx, agents, agentOf, emit, fire, tool, call, exchanges, home, stop }
+  return { rt, ctx, agents, agentOf, emit, fire, tool, call, exchanges, home, getLocalAdapter: () => registeredAdapter, stop }
 }
 
 const textOf = content => content.map(block => block.text ?? '').join('\n')
@@ -437,46 +461,107 @@ test('cross-session completion on a custom API backend, failover route, or unver
   assert.equal(rt.botOf('b').blocked, undefined)
 })
 
-test('LOCAL_AGENT_MISSING recovers across different ACP workspace folders while ACP backend faults keep workspace isolation', async (t) => {
+test('LOCAL_AGENT_MISSING requires fresh CLI launch evidence across sessions so a warm ACP worker cannot mask a deleted binary', async (t) => {
   const opsDir = mkdtempSync(join(tmpdir(), 'ds-bot-acp-ops-'))
   const teamDir = mkdtempSync(join(tmpdir(), 'ds-bot-acp-team-'))
-  t.after(() => {
-    rmSync(opsDir, { recursive: true, force: true, maxRetries: 5 })
-    rmSync(teamDir, { recursive: true, force: true, maxRetries: 5 })
-  })
+  const binDir = mkdtempSync(join(tmpdir(), 'ds-bot-acp-bin-'))
+  const fakeAcpPath = fileURLToPath(new URL('./fixtures/fake-acp.mjs', import.meta.url))
+  const fakeAgyBin = join(binDir, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+  if (process.platform === 'win32') {
+    writeFileSync(fakeAgyBin, `@echo off\r\nif "%~1"=="acp" (\r\n  "${process.execPath}" "${fakeAcpPath}"\r\n  exit /b %ERRORLEVEL%\r\n)\r\necho 1.6.0\r\n`)
+  } else {
+    writeFileSync(fakeAgyBin, `#!/bin/sh\nif [ "$1" = "acp" ]; then\n  exec "${process.execPath}" "${fakeAcpPath}"\nfi\necho 1.6.0\n`)
+    chmodSync(fakeAgyBin, 0o755)
+  }
 
+  let exePresent = true
   const seed = teamWithTwoGroups()
-  seed.bots.b.appliedModel = 'local-gemini-cli/gemini-2.5-pro'
+  seed.bots.b.appliedModel = 'local-antigravity/default'
   seed.bots.b.workDir = teamDir
   seed.rooms.r1.workDir = opsDir
   seed.rooms.r2.workDir = teamDir
-  const { rt, emit, tool, stop } = await start(seed)
-  t.after(stop)
+  const { rt, emit, tool, getLocalAdapter, stop } = await start(seed, {
+    registerLocalAgents: true,
+    localAgents: {
+      findExecutable: name => (exePresent && name === 'agy' ? fakeAgyBin : undefined),
+    },
+  })
+  const adapter = getLocalAdapter()
+  t.after(async () => {
+    await adapter?.dispose?.()
+    await stop()
+    rmSync(opsDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(teamDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(binDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  assert.ok(adapter, 'local-agents adapter must be registered')
+  const runAcpTurn = async (sessionId, text) => {
+    const events = []
+    for await (const ev of adapter.stream({
+      sessionId,
+      session: { id: sessionId },
+      provider: 'local-antigravity',
+      model: 'default',
+      messages: [{ id: `m-${sessionId}-${Date.now()}`, role: 'user', content: [{ type: 'text', text }] }],
+      tools: [],
+      signal: new AbortController().signal,
+    })) {
+      events.push(ev)
+    }
+    return events
+  }
 
   assert.equal(
-    rt.localAgentFaultScope('gb', 'local-gemini-cli', { code: 'LOCAL_AGENT_MISSING' }),
-    'local-executable:local-gemini-cli',
+    rt.localAgentFaultScope('gb', 'local-antigravity', { code: 'LOCAL_AGENT_MISSING' }),
+    'local-executable:local-antigravity',
   )
   assert.equal(
-    rt.localAgentFaultScope('gb', 'local-gemini-cli', { cwd: opsDir, code: 'LOCAL_AGENT_QUOTA' }),
-    `local-acp:local-gemini-cli:${opsDir}`,
+    rt.localAgentFaultScope('gb', 'local-antigravity', { cwd: opsDir, code: 'LOCAL_AGENT_QUOTA' }),
+    `local-acp:local-antigravity:${opsDir}`,
   )
 
-  // 1. Group Ops hits LOCAL_AGENT_MISSING (CLI not installed yet).
+  // 1. Private chat 'b' starts a warm per-session Antigravity worker while the CLI is present.
+  await runAcpTurn('b', 'warm up private worker')
+  assert.ok(adapter.live.has('b'), 'private chat worker must remain warm')
+
+  // 2. Remove the CLI executable without stopping 'b's running worker; cold group Ops ('gb') fails to launch.
+  exePresent = false
+  await assert.rejects(
+    runAcpTurn('gb', 'cold group turn'),
+    err => err?.code === 'LOCAL_AGENT_MISSING',
+  )
   assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_MISSING' }), true)
   assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
   await assert.rejects(tool('note_bot', { to: 'Writer', note: 'blocked while missing' }, 'a'), /Writer is faulted/)
 
-  // 2. After installing the CLI, a successful DM turn in another folder (/teamDir) clears the missing-executable fault.
+  // 3. Private chat 'b' completes a turn on its pre-existing warm worker while CLI is still gone:
+  //    MUST NOT clear the group's LOCAL_AGENT_MISSING fault.
+  await runAcpTurn('b', 'turn on existing warm worker while CLI missing')
   emit('b', 'turn/start', { turn: 1 })
   emit('b', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
-  assert.equal(rt.botOf('b').blocked, undefined)
-  assert.match(await tool('note_bot', { to: 'Writer', note: 'recovered after install' }, 'a'), /^Left a silent note/)
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+  await assert.rejects(tool('note_bot', { to: 'Writer', note: 'still blocked after warm worker turn' }, 'a'), /Writer is faulted/)
 
-  // 3. By contrast, a workspace-scoped ACP fault (LOCAL_AGENT_QUOTA) in Ops does NOT clear from a DM turn in teamDir.
-  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  // 4. Restore the CLI executable; reusing the pre-fault warm worker 'b' still has no fresh launch evidence.
+  exePresent = true
+  await runAcpTurn('b', 'reused pre-fault warm worker after restore')
   emit('b', 'turn/start', { turn: 2 })
   emit('b', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_MISSING')
+
+  // 5. A cold session in another folder (Planning 'pb' in teamDir, different from Ops's opsDir)
+  //    performs a fresh launch of the restored CLI and completes: CLEARS the LOCAL_AGENT_MISSING fault.
+  await runAcpTurn('pb', 'fresh cold launch after restore')
+  emit('pb', 'turn/start', { turn: 1 })
+  emit('pb', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  assert.equal(rt.botOf('b').blocked, undefined)
+  assert.match(await tool('note_bot', { to: 'Writer', note: 'recovered after fresh launch' }, 'a'), /^Left a silent note/)
+
+  // 6. By contrast, a workspace-scoped ACP fault (LOCAL_AGENT_QUOTA) in Ops does NOT clear from a turn in teamDir.
+  assert.equal(rt.blockBot('gb', undefined, { code: 'LOCAL_AGENT_QUOTA' }), true)
+  emit('pb', 'turn/start', { turn: 2 })
+  emit('pb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })
   assert.equal(rt.botOf('b').blocked?.code, 'LOCAL_AGENT_QUOTA')
   emit('gb', 'turn/start', { turn: 2 })
   emit('gb', 'turn/end', { turn: 2, reason: { kind: 'completed' } })

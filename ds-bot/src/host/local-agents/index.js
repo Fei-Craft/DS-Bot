@@ -145,9 +145,9 @@ function ownPresetOf(rt, sessionId) {
   return spec.sandbox === 'danger-full-access' && spec.approval !== 'never' ? 'workspace-write' : spec.sandbox
 }
 
-const spawnEngineWithHooks = (kind, route, spec, hooks) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable })
-  : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable, ...hooks })
-    : new ClaudeEngine(route, spec, { findExecutable, ...hooks }))
+const spawnEngineWithHooks = (kind, route, spec, hooks, locate = findExecutable) => (kind === 'acp' ? new AcpEngine(route, spec, { findExecutable: locate, ...hooks })
+  : kind === 'codex' ? new CodexEngine(route, spec, { findExecutable: locate, ...hooks })
+    : new ClaudeEngine(route, spec, { findExecutable: locate, ...hooks }))
 
 function executableFingerprint(filePath) {
   if (typeof filePath !== 'string' || filePath === '') return null
@@ -163,7 +163,7 @@ function executableFingerprint(filePath) {
 export function install(rt, {
   probeSignIn: checkSignIn = probeSignIn,
   probeVersion: checkVersion = probeVersion,
-  findExecutable: locateExecutable = findExecutable,
+  findExecutable: locateExecutable = rt.config?.localAgents?.findExecutable ?? findExecutable,
   refreshSearchDirs: refreshDirs = refreshSearchDirs,
   now = Date.now,
   platform = process.platform,
@@ -741,14 +741,35 @@ export function install(rt, {
       }
     }
   }
+  let launchSeq = 0
+  const routeLaunchSeq = new Map()
+  const routeMissingFaultSeq = new Map()
+  const recordRouteLaunch = (route) => {
+    const seq = ++launchSeq
+    routeLaunchSeq.set(route, seq)
+    return seq
+  }
+  const sessionLaunchSeqOf = (live, sid) => {
+    if (live === undefined) return undefined
+    const engine = live.engine
+    if (engine !== undefined && typeof engine.workerOf === 'function') {
+      const worker = engine.workerOf(live.engineSession, sid)
+      if (worker !== undefined) return worker.launchSeq
+    }
+    return live.engineSession?.launchSeq ?? engine?.launchSeq
+  }
   const spawnEngine = (kind, route, spec) => {
     const engineCustomProvider = isCustomRoute(spec)
-    return spawnEngineWithHooks(kind, route, spec, {
-      onQuotaUpdate: (r, payload, meta) => onQuotaUpdate(r, payload, {
-        customProvider: meta?.customProvider ?? engineCustomProvider,
-        ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
-      }),
-    })
+    const onLaunch = () => recordRouteLaunch(route)
+    return spawnEngineWithHooks(kind, route, spec, kind === 'acp'
+      ? { onLaunch }
+      : {
+          onLaunch,
+          onQuotaUpdate: (r, payload, meta) => onQuotaUpdate(r, payload, {
+            customProvider: meta?.customProvider ?? engineCustomProvider,
+            ...(meta?.cwd === undefined ? {} : { cwd: meta.cwd }),
+          }),
+        }, locateExecutable)
   }
 
   const adapter = new LocalAgentAdapter({
@@ -756,7 +777,7 @@ export function install(rt, {
     home: rt.home,
     customAgents,
     profiles,
-    findExecutable,
+    findExecutable: locateExecutable,
     spawnEngine,
     versionForBase: baseRoute => cachedVersionOf(found.get(baseRoute)),
     ensureVersionForBase,
@@ -2086,7 +2107,7 @@ export function install(rt, {
     // only when the session's active route and official-vs-custom backend are positively
     // established; returns null when unverified so cross-session recovery fails closed and
     // leaves the fault for same-session or quota-specific recovery.
-    localAgentFaultScope: (sessionId, route, { cwd, code } = {}) => {
+    localAgentFaultScope: (sessionId, route, { cwd, code, recordFault = false, forRecovery = false } = {}) => {
       if (typeof route !== 'string' || !isLocalAgentRoute(route)) return undefined
       const sid = typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined
       const live = sid === undefined ? undefined : adapter.live.get(sid)
@@ -2094,9 +2115,26 @@ export function install(rt, {
       const effectiveRoute = failover?.activeRoute
         ?? (typeof live?.route === 'string' && live.route !== '' ? live.route : route)
       // Executable lookup is per CLI route regardless of workspace folder, so installing
-      // or restoring the missing CLI and succeeding on the same effective route in any
-      // folder proves recovery from LOCAL_AGENT_MISSING.
-      if (code === 'LOCAL_AGENT_MISSING') return `local-executable:${effectiveRoute}`
+      // or restoring the missing CLI and succeeding on the same effective route in another
+      // folder proves recovery from LOCAL_AGENT_MISSING — but only when the executable
+      // resolves now AND the recovering session/route has fresh launch evidence after the
+      // fault (so a pre-existing warm worker never masks a deleted/unlaunchable CLI).
+      if (code === 'LOCAL_AGENT_MISSING') {
+        if (recordFault) routeMissingFaultSeq.set(effectiveRoute, ++launchSeq)
+        if (forRecovery) {
+          const spec = adapter.specOf(effectiveRoute)
+          if (spec === undefined) return null
+          if (supported() && !registeredRoutes.has(effectiveRoute)) return null
+          if (spec.profile === true && spec.id === 'grok-cli' && !grokSocketIsolationAvailable(cachedVersionOf(found.get(spec.baseRoute)))) {
+            return null
+          }
+          if (findEngineExecutable(spec, locateExecutable) === undefined) return null
+          const faultSeq = routeMissingFaultSeq.get(effectiveRoute) ?? 0
+          const observedSeq = live !== undefined ? sessionLaunchSeqOf(live, sid) : routeLaunchSeq.get(effectiveRoute)
+          if (typeof observedSeq !== 'number' || observedSeq <= faultSeq) return null
+        }
+        return `local-executable:${effectiveRoute}`
+      }
       const spec = adapter.specOf(effectiveRoute)
       if (spec === undefined) return null
       const liveCwd = live?.cwd ?? (sid === undefined ? undefined : (adapter.sessionCwd(sid, effectiveRoute) ?? adapter.sessionCwd(sid, route)))

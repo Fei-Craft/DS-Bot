@@ -66,6 +66,7 @@ export class ClaudeEngine {
   constructor(route, engine, {
     findExecutable,
     onQuotaUpdate,
+    onLaunch,
     systemFileThreshold = DEFAULT_SYSTEM_FILE_THRESHOLD,
     resultGraceMs = DEFAULT_RESULT_GRACE_MS,
     resultFallbackMs = DEFAULT_RESULT_FALLBACK_MS,
@@ -76,6 +77,7 @@ export class ClaudeEngine {
     this.engine = engine
     this.findExecutable = findExecutable
     this.onQuotaUpdate = onQuotaUpdate
+    this.onLaunch = onLaunch
     this.systemFileThreshold = systemFileThreshold
     this.resultGraceMs = resultGraceMs
     this.resultFallbackMs = resultFallbackMs
@@ -348,6 +350,7 @@ class ClaudeSession {
       this.cleanupSystemFile()
       throw error
     }
+    this.launchSeq = this.engine.onLaunch?.() ?? ((this.launchSeq ?? 0) + 1)
     // stderr is not part of the protocol, but it is where a CLI that cannot
     // start says why; its tail goes into the error the turn shows.
     let stderr = ''

@@ -114,10 +114,12 @@ const modeRefused = (name, preset) => Object.assign(new Error(`${name} did not s
 const openingClosed = name => Object.assign(new Error(`${name} session closed while opening`), { code: 'LOCAL_AGENT_EXIT' })
 
 export class AcpEngine {
-  constructor(route, engine, { findExecutable, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs, catalogRetryDelaysMs, onListedUpdate, catalog, secretEnv, secretIsolated = false, mcpServerNameForSession } = {}) {
+  constructor(route, engine, { findExecutable, onLaunch, defaultEfforts = new Map(), sessionEfforts, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS, closeTimeoutMs = 15_000, unloadWaitTimeoutMs = 30_000, catalogRetryDelayMs, catalogRetryDelaysMs, onListedUpdate, catalog, secretEnv, secretIsolated = false, mcpServerNameForSession } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
+    this.onLaunch = onLaunch
+    this.launchSeq = undefined
     this.mcpServerNameForSession = mcpServerNameForSession
     this.defaultEfforts = defaultEfforts
     this.ownsSessionEfforts = sessionEfforts === undefined
@@ -662,6 +664,7 @@ export class AcpEngine {
       { ...this.engine, cwdPerProcess: false, sessionPerProcess: false, ...(cwd ? { spawnCwd: cwd } : {}) },
       {
         findExecutable: this.findExecutable,
+        ...(this.onLaunch !== undefined ? { onLaunch: this.onLaunch } : {}),
         defaultEfforts: new Map(this.defaultEfforts),
         ...(isolatedEfforts ? {} : { sessionEfforts: this.sessionEfforts }),
         cancelAckTimeoutMs: this.cancelAckTimeoutMs,
@@ -849,6 +852,7 @@ export class AcpEngine {
         close: sessionCaps?.close != null,
         image: promptCaps?.image === true,
       }
+      if (!probe) this.launchSeq = this.onLaunch?.() ?? ((this.launchSeq ?? 0) + 1)
       return peer
     } catch (error) {
       peer.close(error)

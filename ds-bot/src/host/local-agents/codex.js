@@ -31,11 +31,13 @@ function teamMcpConfig(mcp) {
 }
 
 export class CodexEngine {
-  constructor(route, engine, { findExecutable, onQuotaUpdate, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS } = {}) {
+  constructor(route, engine, { findExecutable, onQuotaUpdate, onLaunch, cancelAckTimeoutMs = CANCEL_ACK_TIMEOUT_MS } = {}) {
     this.route = route
     this.engine = engine
     this.findExecutable = findExecutable
     this.onQuotaUpdate = onQuotaUpdate
+    this.onLaunch = onLaunch
+    this.launchSeq = undefined
     this.cancelAckTimeoutMs = cancelAckTimeoutMs
     this.child = undefined
     this.peer = undefined
@@ -234,6 +236,7 @@ export class CodexEngine {
         throw Object.assign(new Error(`${this.engine.name} closed while starting`), { code: 'LOCAL_AGENT_EXIT' })
       }
       peer.notify('initialized', {})
+      if (!probe) this.launchSeq = this.onLaunch?.() ?? ((this.launchSeq ?? 0) + 1)
       return peer
     } catch (error) {
       peer.close(error)
