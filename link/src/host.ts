@@ -1142,13 +1142,13 @@ export class HostLink {
         if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
           throw new Error('The Server connection is not open.')
         }
-        session.stage = 'ready'
         this.sendControl('secure.handshake', {
           connectionId: session.connectionId,
           targetDeviceId: session.deviceId,
           step,
           data: toBase64Url(data),
         } satisfies SecureHandshakePayload)
+        session.stage = 'ready'
       },
       sendCiphertext: async (ciphertext) => {
         if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {

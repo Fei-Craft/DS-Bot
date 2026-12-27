@@ -59,6 +59,7 @@ export interface HostTunnel {
   calls: Map<string, AbortController>
   handshakeTimer?: ReturnType<typeof setTimeout>
   readyReserved?: boolean
+  readyNotified?: boolean
   // Unsettled emit() sends; a phone too far behind gets dropped and reconnects.
   emitPending?: number
 }

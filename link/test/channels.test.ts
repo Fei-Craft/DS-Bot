@@ -96,6 +96,25 @@ test('sanitizeChannelDescriptor validates fields, rejects credentials, rejects p
     null,
   )
 
+  // Uppercase PLUGIN: prefix must still be blocked from loopback by default.
+  assert.equal(
+    sanitizeChannelDescriptor(sampleChannel({
+      id: 'plugin-upper',
+      type: 'PLUGIN:custom',
+      scope: 'loopback',
+      dial: { driver: 'ws-link', url: 'ws://127.0.0.1:9000/v1/link' },
+    })),
+    null,
+  )
+
+  // Leading/trailing whitespace in WS URLs is rejected.
+  assert.equal(
+    sanitizeChannelDescriptor(sampleChannel({
+      dial: { driver: 'ws-link', url: ' ws://192.168.1.10:8080/v1/link' },
+    })),
+    null,
+  )
+
   // Embedded WS credentials are always rejected.
   assert.equal(
     sanitizeChannelDescriptor(sampleChannel({
@@ -155,6 +174,7 @@ test('synthesizeLegacyChannel infers scope from legacy server URL', () => {
   const wan = synthesizeLegacyChannel('wss://relay.dsbot.app/v1/link')
   assert.equal(wan.id, LEGACY_CHANNEL_ID)
   assert.equal(wan.scope, 'wan')
+  assert.equal(wan.capabilities?.webRemote, true)
   assert.equal(wan.source, 'host')
 })
 

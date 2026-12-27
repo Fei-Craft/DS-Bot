@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import {
   ClientChannelRegistry,
   isWsLinkDial,
+  resolveOrderedChannels,
   type ChannelEndpointDescriptor,
   type ClientChannelDriver,
   type ClientPlatformHooks,
@@ -190,14 +191,26 @@ test('prefilterChannel enforces loopback never-skipped, cellular LAN skip, VPN s
   assert.deepEqual(prefilterChannel(vpnStrict, driver, CELLULAR_ONLY, ANDROID_PLATFORM), { eligible: false, reasonCode: 'SKIP_NETWORK_SCOPE' })
   assert.deepEqual(prefilterChannel(vpnStrict, driver, WIFI_ONLINE, ANDROID_PLATFORM), { eligible: true, budgetCapMs: 1_500 })
 
-  // Web platform enforces webRemote capability and mixed-content protection.
+  // Web platform enforces webRemote capability and mixed-content protection (including whitespace-prefixed ws://).
   const webHttps: ClientPlatformHooks = { os: 'web', pageProtocol: 'https:', pageHostname: 'relay.dsbot.app' }
   const webHttpLocal: ClientPlatformHooks = { os: 'web', pageProtocol: 'http:', pageHostname: 'localhost' }
+  const webHttpLan: ClientPlatformHooks = { os: 'web', pageProtocol: 'http:', pageHostname: '192.168.1.10' }
   assert.deepEqual(prefilterChannel(wan, driver, WIFI_ONLINE, webHttps), { eligible: true })
   assert.deepEqual(prefilterChannel(wanNoWeb, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
   assert.deepEqual(prefilterChannel(wanCleartext, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
+  assert.deepEqual(
+    prefilterChannel(makeChannel({ scope: 'lan', capabilities: { webRemote: true }, dial: { driver: 'ws-link', url: ' ws://192.168.1.10:8080/v1/link' } }), driver, WIFI_ONLINE, webHttps),
+    { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' },
+  )
   assert.deepEqual(prefilterChannel(loopback, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
   assert.deepEqual(prefilterChannel(loopback, driver, WIFI_ONLINE, webHttpLocal), { eligible: true })
+
+  // Synthesized legacy single-server entries remain dialable on Web Remote (with mixed-content still enforced).
+  const legacyWss = resolveOrderedChannels({ server: 'wss://relay.dsbot.app/v1/link' })[0]!
+  const legacyLanWs = resolveOrderedChannels({ server: 'ws://192.168.1.10:8787/v1/link' })[0]!
+  assert.deepEqual(prefilterChannel(legacyWss, driver, WIFI_ONLINE, webHttps), { eligible: true })
+  assert.deepEqual(prefilterChannel(legacyLanWs, driver, WIFI_ONLINE, webHttpLan), { eligible: true })
+  assert.deepEqual(prefilterChannel(legacyLanWs, driver, WIFI_ONLINE, webHttps), { eligible: false, reasonCode: 'WEB_REMOTE_UNSUPPORTED' })
 })
 
 test('dialWithFallback skips LAN on cellular, skips HANDSHAKE_FAILED and ANDROID_RELAY_TLS_REQUIRED, and falls back sequentially', async () => {
@@ -800,4 +813,31 @@ test('dialWithFallback does not set allConfigBlocked when valid LAN channel was 
   )
   await res.client.close()
   assert.deepEqual(dialed, ['cooled-relay'])
+
+  // 3. HOST_BUSY / SERVER_FULL preserve their specific capacity error code & message in AggregateDialError.
+  for (const capacityCode of ['HOST_BUSY', 'SERVER_FULL'] as const) {
+    const capRegistry = new ClientChannelRegistry()
+    capRegistry.register({
+      driverId: 'ws-link',
+      supportedPlatforms: ['android'],
+      validateDescriptor: () => null,
+      createTransport: () => makeWorkingLoopbackTransport(host, phone, {
+        failConnectWith: Object.assign(new Error(capacityCode), { code: capacityCode }),
+      }),
+    })
+    await assert.rejects(
+      dialWithFallback([makeChannel({ id: 'cap-ch', priority: 10 })], capRegistry, {
+        hostDeviceId: host.deviceId,
+        hostKey: host.publicKey,
+        identity: phone,
+        profile: 'foreground',
+        network: WIFI_ONLINE,
+        platform: ANDROID_PLATFORM,
+      }),
+      (err: unknown) => err instanceof AggregateDialError
+        && err.code === capacityCode
+        && err.allRateLimited === true
+        && (capacityCode !== 'HOST_BUSY' || /computer has too many/i.test(err.message)),
+    )
+  }
 })

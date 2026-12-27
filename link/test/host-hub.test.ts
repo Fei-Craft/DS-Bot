@@ -372,3 +372,94 @@ test('HostLinkHub serializes emit() behind async sendHandshake(2) and evicts rep
   await old.client.close()
   hub.stopAll()
 })
+
+test('HostLinkHub default dropChannelTunnels() and stopAll() close DirectHostLink peers and HostLink tunnels promptly, and failed sendHandshake(2) never flaps onReadyCount', async (t) => {
+  const host = identity()
+  const phoneA = identity()
+  const phoneB = identity()
+  const registry = new DeviceRegistry([phoneA, phoneB].map(paired))
+  const readyCounts: number[] = []
+  const hub = new HostLinkHub({
+    identity: host,
+    admits: (id, key) => registry.admits(id, key),
+    authorize: (id, key, hello) => registry.authorize(id, key, hello),
+    handle: async () => ({ ok: true }),
+    onReadyCount: count => readyCounts.push(count),
+  })
+  t.after(() => hub.stopAll())
+
+  // 1. Failing sendHandshake(2) must never emit a spurious 0 -> 1 -> 0 ready-count flap.
+  const failingCarrier: HostCarrierSession = {
+    channelId: 'ch-fail-hs',
+    connectionId: 'conn-fail-hs',
+    clientDeviceId: phoneA.deviceId,
+    clientIdentityKey: phoneA.publicKey,
+    async sendHandshake() { throw new Error('socket send failed') },
+    async sendCiphertext() {},
+    close() {},
+  }
+  const clientFailing: SecureHandshakeTransport = {
+    async connect() {},
+    async send() {},
+    onMessage: () => () => {},
+    onHandshake: () => () => {},
+    connectionInfo: () => ({ connectionId: 'conn-fail-hs', localDeviceId: phoneA.deviceId, remoteDeviceId: host.deviceId }),
+    async sendHandshake(step, data) { intake?.onHandshake(step, data) },
+    async close() {},
+    getStats: () => ({ mode: 'Plugin', connected: true, bytesSent: 0, bytesReceived: 0 }),
+  }
+  const accepted = hub.acceptCarrierSession(failingCarrier)
+  assert.equal(accepted.accepted, true)
+  const intake = accepted.intake
+  const failingSecure = new SecureTransport(clientFailing, phoneA, { deviceId: host.deviceId, identityKey: host.publicKey }, { handshakeTimeoutMs: 100 })
+  await assert.rejects(failingSecure.connect())
+  assert.deepEqual(readyCounts, [], 'failed sendHandshake(2) must not emit spurious ready count increments')
+  assert.deepEqual(hub.connectedDevices(), [])
+
+  // 2. Default dropChannelTunnels(channelId) closes DirectHostLink peer WebSocket cleanly without leaving it orphaned.
+  const direct = new DirectHostLink({
+    host: '127.0.0.1',
+    port: 0,
+    identity: host,
+    hub,
+    channelId: 'direct-lan',
+  })
+  const relayServer = await startRelayServer()
+  const relay = new HostLink({
+    url: relayServer.url,
+    identity: host,
+    accessToken: randomToken(),
+    hub,
+    channelId: 'official-relay',
+    retryMs: [50, 100],
+  })
+  t.after(() => direct.stop())
+  t.after(() => relay.stop())
+  t.after(() => relayServer.close())
+  direct.start()
+  relay.start()
+  await Promise.all([direct.waitOnline(), relay.waitOnline()])
+
+  const clientDirect = connectWsPhone(direct.url!, host, phoneA)
+  const clientRelay = connectWsPhone(relayServer.url, host, phoneB)
+  t.after(() => clientDirect.close())
+  t.after(() => clientRelay.close())
+  await Promise.all([clientDirect.connect(), clientRelay.connect()])
+
+  const directClosed = new Promise<void>(resolve => clientDirect.onClose(resolve))
+  hub.dropChannelTunnels('direct-lan')
+  await Promise.race([
+    directClosed,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('DirectHostLink client stayed open after default dropChannelTunnels()')), 1_500)),
+  ])
+  const directInternals = direct as unknown as { peers: Set<unknown> }
+  assert.equal(directInternals.peers.size, 0, 'orphaned DirectHostLink peer must be cleaned up')
+
+  // 3. Default hub.stopAll() promptly notifies HostLink relay clients instead of black-holing them.
+  const relayClosed = new Promise<void>(resolve => clientRelay.onClose(resolve))
+  hub.stopAll()
+  await Promise.race([
+    relayClosed,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('HostLink relay client was black-holed after default stopAll()')), 1_500)),
+  ])
+})

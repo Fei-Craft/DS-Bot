@@ -4149,8 +4149,8 @@ function isChannelNetworkScope(value) {
   return typeof value === "string" && CHANNEL_SCOPES.has(value);
 }
 function validateWsChannelUrl(rawUrl, options = {}) {
-  if (typeof rawUrl !== "string" || rawUrl.length === 0 || CONTROL_CHARS_RE.test(rawUrl)) {
-    return "Channel URL must be a non-empty string without control characters.";
+  if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl !== rawUrl.trim() || CONTROL_CHARS_RE.test(rawUrl)) {
+    return "Channel URL must be a non-empty string without leading/trailing whitespace or control characters.";
   }
   let parsed;
   try {
@@ -4220,7 +4220,7 @@ function sanitizeChannelDescriptor(raw, options = {}) {
   if (typeof obj.enabled !== "boolean") return null;
   if (typeof obj.driver !== "string" || !CHANNEL_DRIVER_RE.test(obj.driver)) return null;
   if (!isChannelNetworkScope(obj.scope)) return null;
-  const isPlugin = options.fromHostPlugin === true || obj.type.startsWith("plugin:");
+  const isPlugin = options.fromHostPlugin === true || obj.type.toLowerCase().startsWith("plugin:");
   const allowLoopback = isPlugin ? false : options.allowLoopback ?? true;
   if (!allowLoopback && obj.scope === "loopback") return null;
   const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback });
@@ -4296,7 +4296,9 @@ function synthesizeLegacyChannel(serverUrl) {
     driver: "ws-link",
     scope,
     dial: { driver: "ws-link", url: serverUrl },
-    capabilities: { binary: true },
+    // Legacy single-server entries predate host-pushed link-channels snapshots, so Web Remote
+    // must remain allowed here (while https: + ws: mixed-content and loopback guards still apply).
+    capabilities: { binary: true, webRemote: true },
     source: "host"
   };
 }
@@ -12357,7 +12359,7 @@ function sanitizePairingChannelHint(raw) {
   if (typeof obj.id !== "string" || !CHANNEL_ID_RE.test(obj.id)) return null;
   if (typeof obj.driver !== "string" || !CHANNEL_DRIVER_RE.test(obj.driver)) return null;
   if (!isChannelNetworkScope(obj.scope)) return null;
-  const isPlugin = typeof obj.type === "string" && obj.type.startsWith("plugin:");
+  const isPlugin = typeof obj.type === "string" && obj.type.toLowerCase().startsWith("plugin:");
   if (isPlugin && obj.scope === "loopback") return null;
   const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin });
   if (dial === null) return null;
@@ -12887,7 +12889,7 @@ function classifyDialError(error, parentAborted = false) {
   return { action: "SkipChannel", code: code ?? "SERVER_UNREACHABLE" };
 }
 function isCleartextWsChannel(ch) {
-  return isWsLinkDial(ch.dial) && ch.dial.url.toLowerCase().startsWith("ws:");
+  return isWsLinkDial(ch.dial) && ch.dial.url.trim().toLowerCase().startsWith("ws:");
 }
 function prefilterChannel(ch, driver, network, platform) {
   if (!driver.supportedPlatforms.includes(platform.os)) {
@@ -12992,10 +12994,11 @@ function buildAggregateFailure(attempts, summary) {
     });
   }
   if (allRateLimited) {
-    return new AggregateDialError("RATE_LIMITED", relayErrorMessage("RATE_LIMITED"), attempts, {
+    const code = lastFailureCode !== void 0 && RATE_LIMITED_CHANNEL_CODES.has(lastFailureCode) ? lastFailureCode : "RATE_LIMITED";
+    return new AggregateDialError(code, relayErrorMessage(code), attempts, {
       allConfigBlocked: false,
       allRateLimited: true,
-      lastFailureCode: lastFailureCode ?? "RATE_LIMITED"
+      lastFailureCode: code
     });
   }
   const detail = lastFailureCode ?? attempts.at(-1)?.code;
@@ -13553,11 +13556,11 @@ var HostLinkHub = class {
     this.tunnels.disconnect(deviceId);
   }
   /** Drops every pending and ready tunnel belonging to a single channel. */
-  dropChannelTunnels(channelId, code) {
+  dropChannelTunnels(channelId, code = "CHANNEL_STOPPED") {
     this.tunnels.dropChannelTunnels(channelId, code);
   }
   /** Drops every pending and ready tunnel across all channels. */
-  stopAll(code) {
+  stopAll(code = "CHANNEL_STOPPED") {
     for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) {
       this.dropTunnel(tunnel, code, true);
     }
@@ -13608,9 +13611,10 @@ var HostLinkHub = class {
         hsSent = Promise.reject(err);
       }
       tunnel.sendTail = hsSent.catch(() => void 0);
-      this.tunnels.notifyReadyCount();
       await hsSent;
       if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel) return;
+      tunnel.readyNotified = true;
+      this.tunnels.notifyReadyCount();
       for (const existing of replacing) {
         this.dropTunnel(existing, "CONNECTION_REPLACED", true);
       }
@@ -13649,9 +13653,10 @@ var HostLinkHub = class {
       tunnel.handshakeTimer = void 0;
     }
     this.tunnels.releaseReadySlot(tunnel);
+    const wasNotifiedReady = wasReady && tunnel.readyNotified === true;
     if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.tunnelKey);
     if (wasReady) this.tunnels.readyTunnels.delete(tunnel.tunnelKey);
-    if (wasReady) this.tunnels.notifyReadyCount();
+    if (wasNotifiedReady) this.tunnels.notifyReadyCount();
     for (const controller of tunnel.calls.values()) controller.abort(new Error("The phone link closed."));
     tunnel.calls.clear();
     tunnel.noise.destroy();
@@ -15890,13 +15895,13 @@ var HostLink = class {
         if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
           throw new Error("The Server connection is not open.");
         }
-        session.stage = "ready";
         this.sendControl("secure.handshake", {
           connectionId: session.connectionId,
           targetDeviceId: session.deviceId,
           step,
           data: toBase64Url(data)
         });
+        session.stage = "ready";
       },
       sendCiphertext: async (ciphertext) => {
         if (session.closed || this.socket !== session.socket || session.socket.readyState !== 1) {
@@ -18338,13 +18343,13 @@ Connection: close\r
         if (session.closed || peer.retired || peer.ws.readyState !== import_websocket.default.OPEN) {
           throw new Error("The client connection is not open.");
         }
-        session.stage = "ready";
         this.sendControl(peer.ws, "secure.handshake", {
           connectionId: session.connectionId,
           targetDeviceId: clientDeviceId,
           step,
           data: toBase64Url(data)
         });
+        session.stage = "ready";
       },
       sendCiphertext: async (ciphertext) => {
         if (session.closed || peer.retired || peer.ws.readyState !== import_websocket.default.OPEN) {
@@ -18423,8 +18428,8 @@ Connection: close\r
       } catch {
       }
     }
-    if (code !== void 0 && this.peers.has(peer)) {
-      this.gracefulClosePeer(peer, 4001, code);
+    if (this.peers.has(peer)) {
+      this.gracefulClosePeer(peer, code !== void 0 ? 4001 : 1e3, code ?? "CHANNEL_STOPPED");
     }
   }
   dropSession(session, code) {

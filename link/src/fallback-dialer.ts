@@ -215,7 +215,7 @@ export function classifyDialError(error: unknown, parentAborted = false): DialEr
 }
 
 function isCleartextWsChannel(ch: ChannelEndpointDescriptor): boolean {
-  return isWsLinkDial(ch.dial) && ch.dial.url.toLowerCase().startsWith('ws:')
+  return isWsLinkDial(ch.dial) && ch.dial.url.trim().toLowerCase().startsWith('ws:')
 }
 
 /**
@@ -359,10 +359,13 @@ function buildAggregateFailure(
     })
   }
   if (allRateLimited) {
-    return new AggregateDialError('RATE_LIMITED', relayErrorMessage('RATE_LIMITED'), attempts, {
+    const code = lastFailureCode !== undefined && RATE_LIMITED_CHANNEL_CODES.has(lastFailureCode)
+      ? lastFailureCode
+      : 'RATE_LIMITED'
+    return new AggregateDialError(code, relayErrorMessage(code), attempts, {
       allConfigBlocked: false,
       allRateLimited: true,
-      lastFailureCode: lastFailureCode ?? 'RATE_LIMITED',
+      lastFailureCode: code,
     })
   }
   const detail = lastFailureCode ?? attempts.at(-1)?.code

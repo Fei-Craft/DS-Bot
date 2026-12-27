@@ -188,12 +188,12 @@ export class HostLinkHub implements HostLinkHubAcceptor {
   }
 
   /** Drops every pending and ready tunnel belonging to a single channel. */
-  dropChannelTunnels(channelId: string, code?: string): void {
+  dropChannelTunnels(channelId: string, code = 'CHANNEL_STOPPED'): void {
     this.tunnels.dropChannelTunnels(channelId, code)
   }
 
   /** Drops every pending and ready tunnel across all channels. */
-  stopAll(code?: string): void {
+  stopAll(code = 'CHANNEL_STOPPED'): void {
     for (const tunnel of [...this.tunnels.pendingTunnels.values(), ...this.tunnels.readyTunnels.values()]) {
       this.dropTunnel(tunnel, code, true)
     }
@@ -253,10 +253,14 @@ export class HostLinkHub implements HostLinkHubAcceptor {
         hsSent = Promise.reject(err)
       }
       tunnel.sendTail = hsSent.catch(() => undefined)
-      this.tunnels.notifyReadyCount()
 
       await hsSent
       if (this.tunnels.readyTunnels.get(tunnel.tunnelKey) !== tunnel) return
+      // Notify ready count only after step 2 leaves the wire so failed handshakes never
+      // emit a spurious 0 -> 1 -> 0 observer flap, while still firing before replacing
+      // eviction so same-device replacement never dips to 0.
+      tunnel.readyNotified = true
+      this.tunnels.notifyReadyCount()
       for (const existing of replacing) {
         this.dropTunnel(existing, 'CONNECTION_REPLACED', true)
       }
@@ -296,9 +300,10 @@ export class HostLinkHub implements HostLinkHubAcceptor {
       tunnel.handshakeTimer = undefined
     }
     this.tunnels.releaseReadySlot(tunnel)
+    const wasNotifiedReady = wasReady && tunnel.readyNotified === true
     if (wasPending) this.tunnels.pendingTunnels.delete(tunnel.tunnelKey)
     if (wasReady) this.tunnels.readyTunnels.delete(tunnel.tunnelKey)
-    if (wasReady) this.tunnels.notifyReadyCount()
+    if (wasNotifiedReady) this.tunnels.notifyReadyCount()
     for (const controller of tunnel.calls.values()) controller.abort(new Error('The phone link closed.'))
     tunnel.calls.clear()
     tunnel.noise.destroy()

@@ -131,9 +131,13 @@ test('v=2 parsePairingUri rejects browser marker, plugin loopback, oversized pay
     () => parsePairingUri(makeV2([{ id: 'ble', driver: 'ble-gatt', scope: 'local-radio', dial: { driver: 'ble-gatt', params: {} } }], '&device=browser')),
     /device is invalid/,
   )
-  // Plugin loopback disallowed on v=2.
+  // Plugin loopback disallowed on v=2 (case-insensitive plugin: prefix).
   assert.throws(
     () => parsePairingUri(makeV2([{ id: 'evil', type: 'plugin:evil', driver: 'ws-link', scope: 'lan', dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' } }])),
+    /invalid channel descriptors/,
+  )
+  assert.throws(
+    () => parsePairingUri(makeV2([{ id: 'evil-upper', type: 'PLUGIN:evil', driver: 'ws-link', scope: 'loopback', dial: { driver: 'ws-link', url: 'ws://127.0.0.1:8789/v1/link' } }])),
     /invalid channel descriptors/,
   )
   // Empty array disallowed.

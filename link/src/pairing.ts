@@ -105,7 +105,7 @@ function sanitizePairingChannelHint(raw: unknown): PairingChannelHint | null {
   if (typeof obj.id !== 'string' || !CHANNEL_ID_RE.test(obj.id)) return null
   if (typeof obj.driver !== 'string' || !CHANNEL_DRIVER_RE.test(obj.driver)) return null
   if (!isChannelNetworkScope(obj.scope)) return null
-  const isPlugin = typeof obj.type === 'string' && obj.type.startsWith('plugin:')
+  const isPlugin = typeof obj.type === 'string' && obj.type.toLowerCase().startsWith('plugin:')
   if (isPlugin && obj.scope === 'loopback') return null
   const dial = sanitizeChannelDialSpec(obj.dial, obj.driver, { allowLoopback: !isPlugin })
   if (dial === null) return null

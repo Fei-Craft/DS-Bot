@@ -184,8 +184,8 @@ export function validateWsChannelUrl(
   rawUrl: unknown,
   options: { allowLoopback?: boolean } = {},
 ): string | null {
-  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || CONTROL_CHARS_RE.test(rawUrl)) {
-    return 'Channel URL must be a non-empty string without control characters.'
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl !== rawUrl.trim() || CONTROL_CHARS_RE.test(rawUrl)) {
+    return 'Channel URL must be a non-empty string without leading/trailing whitespace or control characters.'
   }
   let parsed: URL
   try {
@@ -282,7 +282,7 @@ export function sanitizeChannelDescriptor(
   if (typeof obj.driver !== 'string' || !CHANNEL_DRIVER_RE.test(obj.driver)) return null
   if (!isChannelNetworkScope(obj.scope)) return null
 
-  const isPlugin = options.fromHostPlugin === true || obj.type.startsWith('plugin:')
+  const isPlugin = options.fromHostPlugin === true || obj.type.toLowerCase().startsWith('plugin:')
   const allowLoopback = isPlugin ? false : (options.allowLoopback ?? true)
   if (!allowLoopback && obj.scope === 'loopback') return null
 
@@ -378,7 +378,9 @@ export function synthesizeLegacyChannel(serverUrl: string): StoredChannelEntry {
     driver: 'ws-link',
     scope,
     dial: { driver: 'ws-link', url: serverUrl },
-    capabilities: { binary: true },
+    // Legacy single-server entries predate host-pushed link-channels snapshots, so Web Remote
+    // must remain allowed here (while https: + ws: mixed-content and loopback guards still apply).
+    capabilities: { binary: true, webRemote: true },
     source: 'host',
   }
 }

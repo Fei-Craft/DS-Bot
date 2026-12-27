@@ -740,13 +740,13 @@ export class DirectHostLink {
         if (session.closed || peer.retired || peer.ws.readyState !== WebSocket.OPEN) {
           throw new Error('The client connection is not open.')
         }
-        session.stage = 'ready'
         this.sendControl(peer.ws, 'secure.handshake', {
           connectionId: session.connectionId,
           targetDeviceId: clientDeviceId,
           step,
           data: toBase64Url(data),
         } satisfies SecureHandshakePayload)
+        session.stage = 'ready'
       },
       sendCiphertext: async (ciphertext) => {
         if (session.closed || peer.retired || peer.ws.readyState !== WebSocket.OPEN) {
@@ -826,8 +826,10 @@ export class DirectHostLink {
     if (code !== undefined && peer.ws.readyState === WebSocket.OPEN) {
       try { this.sendControl(peer.ws, 'connect.rejected', { connectionId: session.connectionId, code, message: code }) } catch {}
     }
-    if (code !== undefined && this.peers.has(peer)) {
-      this.gracefulClosePeer(peer, 4001, code)
+    // Always close the underlying peer socket when the hub tears down a live session so
+    // an idle peer with connectTimer already cleared can never leak its socket or ping loop.
+    if (this.peers.has(peer)) {
+      this.gracefulClosePeer(peer, code !== undefined ? 4001 : 1000, code ?? 'CHANNEL_STOPPED')
     }
   }
 
