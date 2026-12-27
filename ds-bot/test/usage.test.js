@@ -2339,7 +2339,14 @@ test('daily budget alerts persist state and fire both warn (80%) and exceeded (1
 
 test('bounded usageView with sinceMs, untilMs, ownerKey, focusKey, and includeMeta matches unfiltered results across time zones and DST', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'ds-bot-usage-bounded-'))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  let env
+  t.after(async () => {
+    try {
+      await env?.ctx?.dispose()
+    } finally {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    }
+  })
 
   // Anchor around US spring-forward DST (2026-03-08 02:00 America/New_York) and recent window.
   const now = Date.now()
@@ -2385,8 +2392,7 @@ test('bounded usageView with sinceMs, untilMs, ownerKey, focusKey, and includeMe
       ],
     },
   }
-  const env = startWithPersistence(home, { sessions })
-  t.after(() => env.ctx.dispose())
+  env = startWithPersistence(home, { sessions })
   env.rt.state.bots = {
     b1: { id: 'b1', name: 'Chief', sessionId: 's-b1', segments: [] },
     b2: { id: 'b2', name: 'Writer', sessionId: 's-b2', segments: [] },
