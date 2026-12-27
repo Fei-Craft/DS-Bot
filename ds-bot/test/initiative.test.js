@@ -28,6 +28,8 @@ const seedTeam = (bot = {}) => ({
   agents: {}, exchanges: [], exchangeTurns: {}, questions: {}, prefs: {}, revision: 0,
 })
 
+const homeCleanups = new Map()
+
 // A host on fake DSH services, with quick times. `home` starts it again on saved state.
 async function start(t, { bot, home: at, times, refuse = false, running = [], loading } = {}) {
   const home = at ?? mkdtempSync(join(tmpdir(), 'ds-bot-initiative-'))
@@ -80,10 +82,26 @@ async function start(t, { bot, home: at, times, refuse = false, running = [], lo
   const shown = async (id = 'b') => (await api('state')).bots.find(bot => bot.id === id)
   let closed = false
   const close = async () => { if (!closed) { closed = true; await ctx.dispose() } }
-  t.after(async () => {
-    await close()
-    if (existsSync(home)) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
-  })
+  let entry = homeCleanups.get(home)
+  if (!entry) {
+    entry = { ownerTest: t, closers: new Set() }
+    homeCleanups.set(home, entry)
+    t.after(async () => {
+      homeCleanups.delete(home)
+      let firstErr
+      try {
+        for (const fn of [...entry.closers]) {
+          try { await fn() } catch (err) { firstErr ??= err }
+        }
+      } finally {
+        if (existsSync(home)) rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      }
+      if (firstErr) throw firstErr
+    })
+  } else if (entry.ownerTest !== t) {
+    t.after(close)
+  }
+  entry.closers.add(close)
   await rt.load()
   let seq = 0
   let turn = 0
