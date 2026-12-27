@@ -353,7 +353,7 @@ var init_bots = __esm({
       "Wants to use {app}": "想使用 {app}",
       Whale: "鲸鱼",
       "What this Bot does": "这个 Bot 做什么",
-      "What this Bot is responsible for…": "这个 Bot 负责什么…",
+      "What this Bot is for…": "这个 Bot 是做什么的…",
       When: "什么时候",
       "Who to chat with…": "想和谁聊…",
       "Woke Bot": "已唤醒 Bot",
@@ -758,6 +758,7 @@ var init_browser = __esm({
       "Updated · Reload": "已更新 · 重新载入",
       "Upload files": "上传文件",
       "Use .gitignore": "遵循 .gitignore",
+      "Use Bot Browser": "使用 Bot Browser",
       "Use this folder": "使用这个文件夹",
       "Used the computer": "操控电脑",
       "Using the computer": "在用电脑",
@@ -843,6 +844,8 @@ var init_chat = __esm({
       "Auto review uses a model to review actions for this session only.": "自动审批会由模型代审本次会话中的操作，仅对当前会话生效。",
       "Avg. first token": "平均首 Token 耗时",
       "Back to bottom": "回到底部",
+      "Back to it": "回来接着做",
+      "Back to it: {text}": "回来接着做：{text}",
       "Browse workspace files": "浏览工作区文件",
       "Busy with it": "正在处理",
       "Cache hit": "缓存命中",
@@ -953,6 +956,7 @@ var init_chat = __esm({
       "Feedback recorded": "已记录反馈",
       "File not found: {path}": "文件不存在：{path}",
       "File too large (max {size})": "文件过大（最大 {size}）",
+      "Finds its own work": "自己找活干",
       "Folders cannot be attached as files": "不能直接将文件夹作为附件发送",
       "Fork session": "分支会话",
       Free: "剩余",
@@ -985,6 +989,7 @@ var init_chat = __esm({
       "Log file": "日志文件",
       "Looking back through the chat": "翻看聊天记录",
       "Looking through files": "查找文件",
+      "Looks again": "再看一次",
       "Make Main Bot": "设为主 Bot",
       "Making headway": "有进展了",
       Members: "成员",
@@ -1102,6 +1107,7 @@ var init_chat = __esm({
       "Session views": "会话视图",
       "Set a goal": "设定目标",
       "Set a goal for this group chat": "为这个群聊设定目标",
+      "Setting when to come back": "正在约定回来的时间",
       "Show all · {count} characters": "显示全部 · {count} 字",
       "Show full plan": "展开完整方案",
       "Showing the first {count} characters": "只显示前 {count} 字",
@@ -1221,17 +1227,23 @@ var init_chat = __esm({
       "Waiting on {count} subagents": "等待 {count} 个子 Agent",
       "Waiting to confirm…": "等待确认…",
       "Weighing the options": "权衡一下",
+      "What it takes care of": "它负责的事",
+      "What should it take care of? Leave this empty and it asks you.": "让它负责什么？留空的话，它会来问你",
       "Working on an image": "处理图片",
+      "Working on its own": "自己找活干",
+      "Working on its own: {text}": "自己找活干：{text}",
       "Working out a plan": "理一下思路",
       "Workspace context attached": "已附着工作区上下文",
       "Workspace files": "工作区文件",
       "Writing changes": "写入修改",
+      "You stopped it": "已被你停下",
       "Your answer": "你的回答",
       "Your own answer": "你自己的回答",
       "via API · {name}": "来自 API · {name}",
       "via {platform}": "来自 {platform}",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} 还没登录。先登录，否则它的回复会失败。",
       "{count} actions": "{count} 个操作",
+      "{count} done today": "今天做完 {count} 件",
       "{count} images": "{count} 张图片",
       "{count} messages with": "{count} 条消息，来自",
       "{count} turns": "{count} 轮",
@@ -1251,7 +1263,8 @@ var init_chat = __esm({
       "{provider} refused this request under its content safety policy. Edit the input or start a new chat.": "{provider} 因内容安全策略拒绝了这次请求。请修改输入内容或新开一个对话。",
       "{provider} rejected this request because it is too large ({status}). Start a new part or send less content.": "{provider} 因请求体积过大拒绝了这次请求（{status}）。换到新的一段或减少发送内容再试。",
       "{speed} tok/s": "{speed} tok/s",
-      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · 缓存命中 {hit}%"
+      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · 缓存命中 {hit}%",
+      "{tokens} tokens": "{tokens} Token"
     };
   }
 });
@@ -1849,6 +1862,7 @@ var init_common = __esm({
       "This view tried to open a page and was stopped.": "这个视图想打开一个网页，已被拦下。",
       "This window cannot open the change review": "当前窗口无法打开改动审查",
       "Today {time}": "今天 {time}",
+      "Tomorrow {time}": "明天 {time}",
       "Too many requests to the model": "模型请求太频繁",
       Tools: "工具",
       "Transient errors": "临时错误",
@@ -4269,7 +4283,11 @@ var init_zh = __esm({
       [/^A theme needs a name and its light and dark colors$/, "这个主题缺少名称或浅色、深色的颜色"],
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
-      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "插件「$1」未安装在当前配置中。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "插件「$1」已在引擎插件中停用。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -4762,7 +4780,7 @@ var init_bots2 = __esm({
       "Wants to use {app}": "{app} を使おうとしています",
       Whale: "クジラ",
       "What this Bot does": "この Bot の役割",
-      "What this Bot is responsible for…": "この Bot の担当・役割…",
+      "What this Bot is for…": "この Bot の役割…",
       When: "実行タイミング",
       "Who to chat with…": "チャット相手を選択…",
       "Woke Bot": "Bot を起動しました",
@@ -5167,6 +5185,7 @@ var init_browser2 = __esm({
       "Updated · Reload": "更新済み · 再読み込み",
       "Upload files": "ファイルをアップロード",
       "Use .gitignore": ".gitignore を適用",
+      "Use Bot Browser": "Bot Browser を使用",
       "Use this folder": "このフォルダを使用",
       "Used the computer": "PCを操作",
       "Using the computer": "コンピュータを操作中",
@@ -5252,6 +5271,8 @@ var init_chat2 = __esm({
       "Auto review uses a model to review actions for this session only.": "自動審査では、このセッションに限りモデルが操作を審査します。",
       "Avg. first token": "初回トークンまでの平均時間",
       "Back to bottom": "一番下へ戻る",
+      "Back to it": "続きに戻りました",
+      "Back to it: {text}": "続きに戻りました：{text}",
       "Browse workspace files": "ワークスペースのファイルを参照",
       "Busy with it": "作業中",
       "Cache hit": "キャッシュヒット",
@@ -5362,6 +5383,7 @@ var init_chat2 = __esm({
       "Feedback recorded": "フィードバックを記録しました",
       "File not found: {path}": "ファイルが見つかりません：{path}",
       "File too large (max {size})": "ファイルが大きすぎます（最大 {size}）",
+      "Finds its own work": "自分で仕事を見つける",
       "Folders cannot be attached as files": "フォルダーは添付できません",
       "Fork session": "セッションをフォーク",
       Free: "空き",
@@ -5394,6 +5416,7 @@ var init_chat2 = __esm({
       "Log file": "ログファイル",
       "Looking back through the chat": "チャット履歴を確認中",
       "Looking through files": "ファイルを検索中",
+      "Looks again": "次に確認",
       "Make Main Bot": "メイン Bot に設定",
       "Making headway": "順調に進行中",
       Members: "メンバー",
@@ -5511,6 +5534,7 @@ var init_chat2 = __esm({
       "Session views": "セッション表示",
       "Set a goal": "目標を設定",
       "Set a goal for this group chat": "このグループチャットに目標を設定",
+      "Setting when to come back": "戻る時刻を決めています",
       "Show all · {count} characters": "すべて表示 · {count} 文字",
       "Show full plan": "プラン全文を表示",
       "Showing the first {count} characters": "先頭の {count} 文字を表示中",
@@ -5630,17 +5654,23 @@ var init_chat2 = __esm({
       "Waiting on {count} subagents": "{count} 件のサブエージェントを待機中",
       "Waiting to confirm…": "確認待ち…",
       "Weighing the options": "選択肢を検討中",
+      "What it takes care of": "任せていること",
+      "What should it take care of? Leave this empty and it asks you.": "何を任せますか？空欄のままなら Bot から聞きます",
       "Working on an image": "画像を処理中",
+      "Working on its own": "自分で見つけた仕事",
+      "Working on its own: {text}": "自分で見つけた仕事：{text}",
       "Working out a plan": "方針を整理中",
       "Workspace context attached": "ワークスペースの文脈を添付中",
       "Workspace files": "ワークスペースのファイル",
       "Writing changes": "変更を書き込み中",
+      "You stopped it": "あなたが停止しました",
       "Your answer": "あなたの回答",
       "Your own answer": "自由入力の回答",
       "via API · {name}": "API 経由 · {name}",
       "via {platform}": "{platform} 経由",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} にサインインしていません。先にサインインしないと応答に失敗します。",
       "{count} actions": "{count} 件の操作",
+      "{count} done today": "今日 {count} 件完了",
       "{count} images": "画像 {count} 枚",
       "{count} messages with": "{count} 件のやり取り:",
       "{count} turns": "{count} ターン",
@@ -5660,7 +5690,8 @@ var init_chat2 = __esm({
       "{provider} refused this request under its content safety policy. Edit the input or start a new chat.": "{provider} はコンテンツ安全ポリシーによりこのリクエストを拒否しました。入力を変更するか、新しいチャットを始めてください。",
       "{provider} rejected this request because it is too large ({status}). Start a new part or send less content.": "リクエストが大きすぎるため {provider} に拒否されました（{status}）。新しいパートを始めるか、送信する内容を減らしてください。",
       "{speed} tok/s": "{speed} tok/s",
-      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · キャッシュヒット {hit}%"
+      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · キャッシュヒット {hit}%",
+      "{tokens} tokens": "{tokens} トークン"
     };
   }
 });
@@ -6258,6 +6289,7 @@ var init_common2 = __esm({
       "This view tried to open a page and was stopped.": "このビューがページを開こうとしたためブロックしました。",
       "This window cannot open the change review": "このウィンドウでは変更レビューを開けません",
       "Today {time}": "今日 {time}",
+      "Tomorrow {time}": "明日 {time}",
       "Too many requests to the model": "モデルへのリクエストが多すぎます",
       Tools: "ツール",
       "Transient errors": "一時的なエラー",
@@ -8677,7 +8709,11 @@ var init_ja = __esm({
       [/^A theme needs a name and its light and dark colors$/, "テーマには名前とライト・ダークの色が必要です"],
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
-      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"]
+      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "プラグイン「$1」はこのプロファイルにインストールされていません。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "プラグイン「$1」はエンジンプラグインで無効になっています。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"]
     ];
     DSH_JA = {
       "common": {
@@ -9637,7 +9673,7 @@ var init_bots3 = __esm({
       "Wants to use {app}": "{app}을(를) 사용하려고 합니다",
       Whale: "고래",
       "What this Bot does": "이 Bot의 역할",
-      "What this Bot is responsible for…": "이 Bot이 담당하는 역할…",
+      "What this Bot is for…": "이 Bot의 역할…",
       When: "실행 시점",
       "Who to chat with…": "대화할 상대…",
       "Woke Bot": "Bot을 깨웠습니다",
@@ -10042,6 +10078,7 @@ var init_browser3 = __esm({
       "Updated · Reload": "업데이트됨 · 다시 불러오기",
       "Upload files": "파일 업로드",
       "Use .gitignore": ".gitignore 적용",
+      "Use Bot Browser": "Bot Browser 사용",
       "Use this folder": "이 폴더 사용",
       "Used the computer": "컴퓨터 조작",
       "Using the computer": "컴퓨터 사용 중",
@@ -10127,6 +10164,8 @@ var init_chat3 = __esm({
       "Auto review uses a model to review actions for this session only.": "자동 검토는 현재 세션에 한해 모델이 작업을 검토합니다.",
       "Avg. first token": "첫 토큰까지 평균 시간",
       "Back to bottom": "맨 아래로 이동",
+      "Back to it": "이어서 하러 돌아옴",
+      "Back to it: {text}": "이어서 하러 돌아옴: {text}",
       "Browse workspace files": "작업 공간 파일 찾아보기",
       "Busy with it": "처리하는 중",
       "Cache hit": "캐시 적중",
@@ -10237,6 +10276,7 @@ var init_chat3 = __esm({
       "Feedback recorded": "피드백이 기록되었습니다",
       "File not found: {path}": "파일을 찾을 수 없음: {path}",
       "File too large (max {size})": "파일이 너무 큽니다 (최대 {size})",
+      "Finds its own work": "스스로 할 일 찾기",
       "Folders cannot be attached as files": "폴더는 파일로 첨부할 수 없습니다",
       "Fork session": "세션 분기",
       Free: "여유",
@@ -10269,6 +10309,7 @@ var init_chat3 = __esm({
       "Log file": "로그 파일",
       "Looking back through the chat": "대화 기록 살펴보는 중",
       "Looking through files": "파일 찾는 중",
+      "Looks again": "다시 확인",
       "Make Main Bot": "메인 Bot으로 지정",
       "Making headway": "진척 중",
       Members: "멤버",
@@ -10386,6 +10427,7 @@ var init_chat3 = __esm({
       "Session views": "세션 보기",
       "Set a goal": "목표 설정",
       "Set a goal for this group chat": "이 그룹 채팅의 목표 설정",
+      "Setting when to come back": "돌아올 시간 정하는 중",
       "Show all · {count} characters": "전체 표시 · {count}자",
       "Show full plan": "전체 계획 보기",
       "Showing the first {count} characters": "처음 {count}자만 표시 중",
@@ -10505,17 +10547,23 @@ var init_chat3 = __esm({
       "Waiting on {count} subagents": "서브에이전트 {count}개 대기 중",
       "Waiting to confirm…": "확인 대기 중…",
       "Weighing the options": "방법을 검토하는 중",
+      "What it takes care of": "맡긴 일",
+      "What should it take care of? Leave this empty and it asks you.": "무엇을 맡길까요? 비워 두면 Bot이 물어봅니다",
       "Working on an image": "이미지 처리 중",
+      "Working on its own": "스스로 찾은 일",
+      "Working on its own: {text}": "스스로 찾은 일: {text}",
       "Working out a plan": "계획을 세우는 중",
       "Workspace context attached": "작업 영역 컨텍스트 첨부됨",
       "Workspace files": "작업 공간 파일",
       "Writing changes": "변경사항 작성 중",
+      "You stopped it": "직접 멈춤",
       "Your answer": "내 답변",
       "Your own answer": "직접 입력한 답변",
       "via API · {name}": "API 경유 · {name}",
       "via {platform}": "{platform} 경유",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent}에 로그인되어 있지 않습니다. 먼저 로그인하지 않으면 응답에 실패합니다.",
       "{count} actions": "작업 {count}개",
+      "{count} done today": "오늘 {count}건 완료",
       "{count} images": "이미지 {count}장",
       "{count} messages with": "메시지 {count}개 · 상대:",
       "{count} turns": "{count}턴",
@@ -10535,7 +10583,8 @@ var init_chat3 = __esm({
       "{provider} refused this request under its content safety policy. Edit the input or start a new chat.": "{provider}가 콘텐츠 안전 정책에 따라 이 요청을 거부했습니다. 입력을 수정하거나 새 대화를 시작하세요.",
       "{provider} rejected this request because it is too large ({status}). Start a new part or send less content.": "요청이 너무 커서 {provider}에서 거부했습니다({status}). 새 파트를 시작하거나 보내는 내용을 줄이세요.",
       "{speed} tok/s": "{speed} tok/s",
-      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · 캐시 적중 {hit}%"
+      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · 캐시 적중 {hit}%",
+      "{tokens} tokens": "{tokens} 토큰"
     };
   }
 });
@@ -11133,6 +11182,7 @@ var init_common3 = __esm({
       "This view tried to open a page and was stopped.": "이 뷰에서 웹페이지를 열려고 시도하여 차단되었습니다.",
       "This window cannot open the change review": "이 창에서는 변경 검토를 열 수 없습니다",
       "Today {time}": "오늘 {time}",
+      "Tomorrow {time}": "내일 {time}",
       "Too many requests to the model": "모델 요청이 너무 많습니다",
       Tools: "도구",
       "Transient errors": "일시적 오류",
@@ -13553,7 +13603,11 @@ var init_ko = __esm({
       [/^A theme needs a name and its light and dark colors$/, "테마에는 이름과 라이트·다크 색상이 필요합니다"],
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
-      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"]
+      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
+      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.']
     ];
     DSH_KO = {
       common: {
@@ -14513,7 +14567,7 @@ var init_bots4 = __esm({
       "Wants to use {app}": "Quiere usar {app}",
       Whale: "Ballena",
       "What this Bot does": "Qué hace este Bot",
-      "What this Bot is responsible for…": "De qué se encarga este Bot…",
+      "What this Bot is for…": "Para qué es este Bot…",
       When: "Cuándo",
       "Who to chat with…": "Con quién chatear…",
       "Woke Bot": "Bot activado",
@@ -14918,6 +14972,7 @@ var init_browser4 = __esm({
       "Updated · Reload": "Actualizado · Recargar",
       "Upload files": "Subir archivos",
       "Use .gitignore": "Usar .gitignore",
+      "Use Bot Browser": "Usar Bot Browser",
       "Use this folder": "Usar esta carpeta",
       "Used the computer": "Usó el equipo",
       "Using the computer": "Usando el ordenador",
@@ -15003,6 +15058,8 @@ var init_chat4 = __esm({
       "Auto review uses a model to review actions for this session only.": "La revisión automática usa un modelo para revisar acciones solo en esta sesión.",
       "Avg. first token": "Tiempo medio al primer token",
       "Back to bottom": "Ir al final",
+      "Back to it": "De vuelta al trabajo",
+      "Back to it: {text}": "De vuelta a: {text}",
       "Browse workspace files": "Explorar archivos del espacio de trabajo",
       "Busy with it": "Ocupado en ello",
       "Cache hit": "Acierto de caché",
@@ -15113,6 +15170,7 @@ var init_chat4 = __esm({
       "Feedback recorded": "Comentarios registrados",
       "File not found: {path}": "No se encuentra el archivo: {path}",
       "File too large (max {size})": "Archivo demasiado grande (máx. {size})",
+      "Finds its own work": "Busca trabajo por su cuenta",
       "Folders cannot be attached as files": "No se pueden adjuntar carpetas como archivos",
       "Fork session": "Bifurcar sesión",
       Free: "Libre",
@@ -15145,6 +15203,7 @@ var init_chat4 = __esm({
       "Log file": "Archivo de registro",
       "Looking back through the chat": "Revisando el historial del chat",
       "Looking through files": "Buscando en archivos",
+      "Looks again": "Vuelve a mirar",
       "Make Main Bot": "Hacer Bot principal",
       "Making headway": "Progresando",
       Members: "Miembros",
@@ -15262,6 +15321,7 @@ var init_chat4 = __esm({
       "Session views": "Vistas de sesión",
       "Set a goal": "Fijar un objetivo",
       "Set a goal for this group chat": "Establecer un objetivo para este chat grupal",
+      "Setting when to come back": "Fijando cuándo volver",
       "Show all · {count} characters": "Mostrar todo · {count} caracteres",
       "Show full plan": "Ver plan completo",
       "Showing the first {count} characters": "Mostrando los primeros {count} caracteres",
@@ -15381,17 +15441,23 @@ var init_chat4 = __esm({
       "Waiting on {count} subagents": "Esperando a {count} subagentes",
       "Waiting to confirm…": "Esperando confirmación…",
       "Weighing the options": "Valorando opciones",
+      "What it takes care of": "De qué se ocupa",
+      "What should it take care of? Leave this empty and it asks you.": "¿De qué debe ocuparse? Si lo dejas vacío, te lo pregunta.",
       "Working on an image": "Procesando una imagen",
+      "Working on its own": "Trabajo por su cuenta",
+      "Working on its own: {text}": "Trabajo por su cuenta: {text}",
       "Working out a plan": "Elaborando un plan",
       "Workspace context attached": "Contexto del espacio de trabajo adjunto",
       "Workspace files": "Archivos del espacio de trabajo",
       "Writing changes": "Escribiendo cambios",
+      "You stopped it": "Lo detuviste",
       "Your answer": "Tu respuesta",
       "Your own answer": "Tu propia respuesta",
       "via API · {name}": "vía API · {name}",
       "via {platform}": "vía {platform}",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} no ha iniciado sesión. Inicia sesión primero o sus turnos fallarán.",
       "{count} actions": "{count} acciones",
+      "{count} done today": "{count} hechos hoy",
       "{count} images": "{count} imágenes",
       "{count} messages with": "{count} mensajes con",
       "{count} turns": "{count} turnos",
@@ -15411,7 +15477,8 @@ var init_chat4 = __esm({
       "{provider} refused this request under its content safety policy. Edit the input or start a new chat.": "{provider} rechazó esta solicitud según su política de seguridad de contenido. Edita la entrada o inicia un chat nuevo.",
       "{provider} rejected this request because it is too large ({status}). Start a new part or send less content.": "{provider} rechazó esta solicitud por ser demasiado grande ({status}). Empieza una nueva parte o envía menos contenido.",
       "{speed} tok/s": "{speed} tok/s",
-      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · Acierto de caché {hit}%"
+      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · Acierto de caché {hit}%",
+      "{tokens} tokens": "{tokens} tokens"
     };
   }
 });
@@ -16009,6 +16076,7 @@ var init_common4 = __esm({
       "This view tried to open a page and was stopped.": "Esta vista intentó abrir una página y fue bloqueada.",
       "This window cannot open the change review": "Esta ventana no puede abrir la revisión de cambios",
       "Today {time}": "Hoy {time}",
+      "Tomorrow {time}": "Mañana {time}",
       "Too many requests to the model": "Demasiadas solicitudes al modelo",
       Tools: "Herramientas",
       "Transient errors": "Errores transitorios",
@@ -18429,7 +18497,11 @@ var init_es = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un tema necesita un nombre y sus colores claros y oscuros"],
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"]
+      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "El plugin «$1» no está instalado en este perfil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "El plugin «$1» está desactivado en Plugins del motor."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."]
     ];
     DSH_ES = {
       common: {
@@ -19389,7 +19461,7 @@ var init_bots5 = __esm({
       "Wants to use {app}": "Veut utiliser {app}",
       Whale: "Baleine",
       "What this Bot does": "Rôle de ce Bot",
-      "What this Bot is responsible for…": "Ce dont ce Bot est responsable…",
+      "What this Bot is for…": "À quoi sert ce Bot…",
       When: "Quand",
       "Who to chat with…": "Avec qui discuter…",
       "Woke Bot": "Bot réveillé",
@@ -19794,6 +19866,7 @@ var init_browser5 = __esm({
       "Updated · Reload": "Mis à jour · Recharger",
       "Upload files": "Téléverser des fichiers",
       "Use .gitignore": "Utiliser .gitignore",
+      "Use Bot Browser": "Utiliser Bot Browser",
       "Use this folder": "Utiliser ce dossier",
       "Used the computer": "Ordinateur utilisé",
       "Using the computer": "Utilise l’ordinateur",
@@ -19879,6 +19952,8 @@ var init_chat5 = __esm({
       "Auto review uses a model to review actions for this session only.": "La validation automatique utilise un modèle pour vérifier les actions uniquement pour cette session.",
       "Avg. first token": "Délai moyen du premier jeton",
       "Back to bottom": "Aller en bas",
+      "Back to it": "De retour au travail",
+      "Back to it: {text}": "De retour pour : {text}",
       "Browse workspace files": "Parcourir les fichiers de l’espace de travail",
       "Busy with it": "En cours de traitement",
       "Cache hit": "Cache atteint",
@@ -19989,6 +20064,7 @@ var init_chat5 = __esm({
       "Feedback recorded": "Retour enregistré",
       "File not found: {path}": "Fichier introuvable : {path}",
       "File too large (max {size})": "Fichier trop volumineux (max. {size})",
+      "Finds its own work": "Trouve du travail de lui-même",
       "Folders cannot be attached as files": "Les dossiers ne peuvent pas être joints comme fichiers",
       "Fork session": "Dupliquer la session",
       Free: "Libre",
@@ -20021,6 +20097,7 @@ var init_chat5 = __esm({
       "Log file": "Fichier journal",
       "Looking back through the chat": "Consultation de l’historique",
       "Looking through files": "Parcours des fichiers",
+      "Looks again": "Regarde à nouveau",
       "Make Main Bot": "Définir comme Bot principal",
       "Making headway": "Progression en cours",
       Members: "Membres",
@@ -20138,6 +20215,7 @@ var init_chat5 = __esm({
       "Session views": "Vues de la session",
       "Set a goal": "Définir un objectif",
       "Set a goal for this group chat": "Définir un objectif pour cette discussion de groupe",
+      "Setting when to come back": "Choix du moment du retour",
       "Show all · {count} characters": "Tout afficher · {count} caractères",
       "Show full plan": "Afficher le plan complet",
       "Showing the first {count} characters": "Affichage des {count} premiers caractères",
@@ -20257,17 +20335,23 @@ var init_chat5 = __esm({
       "Waiting on {count} subagents": "En attente de {count} sous-agents",
       "Waiting to confirm…": "En attente de confirmation…",
       "Weighing the options": "Évaluation des options",
+      "What it takes care of": "Ce dont il s’occupe",
+      "What should it take care of? Leave this empty and it asks you.": "De quoi doit-il s’occuper ? Laissez vide et il vous le demandera.",
       "Working on an image": "Traitement d’une image",
+      "Working on its own": "Travail de sa propre initiative",
+      "Working on its own: {text}": "Travail de sa propre initiative : {text}",
       "Working out a plan": "Élaboration d’un plan",
       "Workspace context attached": "Contexte de l’espace de travail joint",
       "Workspace files": "Fichiers de l’espace de travail",
       "Writing changes": "Écriture des modifications",
+      "You stopped it": "Arrêté par vous",
       "Your answer": "Votre réponse",
       "Your own answer": "Votre propre réponse",
       "via API · {name}": "via API · {name}",
       "via {platform}": "via {platform}",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} n’est pas connecté. Connectez-vous d’abord, sinon ses réponses échoueront.",
       "{count} actions": "{count} actions",
+      "{count} done today": "{count} terminés aujourd’hui",
       "{count} images": "{count} images",
       "{count} messages with": "{count} messages avec",
       "{count} turns": "{count} tours",
@@ -20287,7 +20371,8 @@ var init_chat5 = __esm({
       "{provider} refused this request under its content safety policy. Edit the input or start a new chat.": "{provider} a refusé cette requête selon sa politique de sécurité du contenu. Modifiez la saisie ou démarrez une nouvelle discussion.",
       "{provider} rejected this request because it is too large ({status}). Start a new part or send less content.": "{provider} a rejeté cette requête car elle est trop volumineuse ({status}). Commencez une nouvelle partie ou envoyez moins de contenu.",
       "{speed} tok/s": "{speed} tok/s",
-      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · Cache {hit} %"
+      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · Cache {hit} %",
+      "{tokens} tokens": "{tokens} jetons"
     };
   }
 });
@@ -20885,6 +20970,7 @@ var init_common5 = __esm({
       "This view tried to open a page and was stopped.": "Cette vue a tenté d’ouvrir une page et a été bloquée.",
       "This window cannot open the change review": "Cette fenêtre ne peut pas ouvrir la revue des modifications",
       "Today {time}": "Aujourd’hui {time}",
+      "Tomorrow {time}": "Demain {time}",
       "Too many requests to the model": "Trop de requêtes envoyées au modèle",
       Tools: "Outils",
       "Transient errors": "Erreurs passagères",
@@ -23304,7 +23390,11 @@ var init_fr = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un thème a besoin d'un nom et de ses couleurs claires et sombres"],
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"]
+      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "L’extension « $1 » n’est pas installée dans ce profil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "L’extension « $1 » est désactivée dans Extensions du moteur."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."]
     ];
     DSH_FR = {
       "common": {
@@ -24264,7 +24354,7 @@ var init_bots6 = __esm({
       "Wants to use {app}": "Möchte {app} verwenden",
       Whale: "Wal",
       "What this Bot does": "Aufgabe dieses Bots",
-      "What this Bot is responsible for…": "Wofür dieser Bot zuständig ist…",
+      "What this Bot is for…": "Wofür dieser Bot da ist…",
       When: "Wann",
       "Who to chat with…": "Mit wem möchtest du chatten…",
       "Woke Bot": "Bot geweckt",
@@ -24669,6 +24759,7 @@ var init_browser6 = __esm({
       "Updated · Reload": "Aktualisiert · Neu laden",
       "Upload files": "Dateien hochladen",
       "Use .gitignore": ".gitignore verwenden",
+      "Use Bot Browser": "Bot Browser verwenden",
       "Use this folder": "Diesen Ordner verwenden",
       "Used the computer": "Computer verwendet",
       "Using the computer": "Nutzt den Computer",
@@ -24754,6 +24845,8 @@ var init_chat6 = __esm({
       "Auto review uses a model to review actions for this session only.": "Die automatische Prüfung lässt Aktionen nur für diese Sitzung durch ein Modell prüfen.",
       "Avg. first token": "Ø Zeit bis zum ersten Token",
       "Back to bottom": "Nach unten scrollen",
+      "Back to it": "Zurück an der Arbeit",
+      "Back to it: {text}": "Zurück an: {text}",
       "Browse workspace files": "Arbeitsbereich-Dateien durchsuchen",
       "Busy with it": "In Bearbeitung",
       "Cache hit": "Cache-Treffer",
@@ -24864,6 +24957,7 @@ var init_chat6 = __esm({
       "Feedback recorded": "Feedback gespeichert",
       "File not found: {path}": "Datei nicht gefunden: {path}",
       "File too large (max {size})": "Datei zu groß (max. {size})",
+      "Finds its own work": "Sucht sich selbst Arbeit",
       "Folders cannot be attached as files": "Ordner können nicht als Dateien angehängt werden",
       "Fork session": "Sitzung abzweigen",
       Free: "Frei",
@@ -24896,6 +24990,7 @@ var init_chat6 = __esm({
       "Log file": "Protokolldatei",
       "Looking back through the chat": "Durchsucht den Chatverlauf",
       "Looking through files": "Durchsucht Dateien",
+      "Looks again": "Sieht wieder nach",
       "Make Main Bot": "Zum Haupt-Bot machen",
       "Making headway": "Macht Fortschritte",
       Members: "Mitglieder",
@@ -25013,6 +25108,7 @@ var init_chat6 = __esm({
       "Session views": "Sitzungsansichten",
       "Set a goal": "Ziel festlegen",
       "Set a goal for this group chat": "Ein Ziel für diesen Gruppenchat festlegen",
+      "Setting when to come back": "Zeitpunkt der Rückkehr wird festgelegt",
       "Show all · {count} characters": "Alles anzeigen · {count} Zeichen",
       "Show full plan": "Vollständigen Plan anzeigen",
       "Showing the first {count} characters": "Zeigt die ersten {count} Zeichen",
@@ -25132,17 +25228,23 @@ var init_chat6 = __esm({
       "Waiting on {count} subagents": "Wartet auf {count} Subagenten",
       "Waiting to confirm…": "Warte auf Bestätigung…",
       "Weighing the options": "Wägt Optionen ab",
+      "What it takes care of": "Worum er sich kümmert",
+      "What should it take care of? Leave this empty and it asks you.": "Worum soll er sich kümmern? Bleibt das leer, fragt er dich.",
       "Working on an image": "Bearbeitet ein Bild",
+      "Working on its own": "Arbeit aus eigenem Antrieb",
+      "Working on its own: {text}": "Arbeit aus eigenem Antrieb: {text}",
       "Working out a plan": "Arbeitet einen Plan aus",
       "Workspace context attached": "Arbeitsbereich-Kontext angehängt",
       "Workspace files": "Arbeitsbereich-Dateien",
       "Writing changes": "Schreibt Änderungen",
+      "You stopped it": "Von dir angehalten",
       "Your answer": "Deine Antwort",
       "Your own answer": "Eigene Antwort",
       "via API · {name}": "über API · {name}",
       "via {platform}": "über {platform}",
       "{agent} is not signed in. Sign in first, or its turns fail.": "{agent} ist nicht angemeldet. Melde dich zuerst an, sonst schlagen Antworten fehl.",
       "{count} actions": "{count} Aktionen",
+      "{count} done today": "{count} heute erledigt",
       "{count} images": "{count} Bilder",
       "{count} messages with": "{count} Nachrichten mit",
       "{count} turns": "{count} Durchgänge",
@@ -25162,7 +25264,8 @@ var init_chat6 = __esm({
       "{provider} refused this request under its content safety policy. Edit the input or start a new chat.": "{provider} hat diese Anfrage gemäß seiner Inhaltsrichtlinie abgelehnt. Ändere die Eingabe oder starte einen neuen Chat.",
       "{provider} rejected this request because it is too large ({status}). Start a new part or send less content.": "{provider} hat diese Anfrage abgelehnt, weil sie zu groß ist ({status}). Starte einen neuen Abschnitt oder sende weniger Inhalt.",
       "{speed} tok/s": "{speed} tok/s",
-      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · Cache-Treffer {hit}%"
+      "{tokens} tok · Cache hit {hit}%": "{tokens} tok · Cache-Treffer {hit}%",
+      "{tokens} tokens": "{tokens} Tokens"
     };
   }
 });
@@ -25760,6 +25863,7 @@ var init_common6 = __esm({
       "This view tried to open a page and was stopped.": "Diese Ansicht wollte eine Webseite öffnen und wurde blockiert.",
       "This window cannot open the change review": "Dieses Fenster kann die Änderungsprüfung nicht öffnen",
       "Today {time}": "Heute {time}",
+      "Tomorrow {time}": "Morgen {time}",
       "Too many requests to the model": "Zu viele Anfragen an das Modell",
       Tools: "Werkzeuge",
       "Transient errors": "Vorübergehende Fehler",
@@ -28180,7 +28284,11 @@ var init_de = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Ein Design braucht einen Namen und seine hellen und dunklen Farben"],
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
-      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"]
+      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "Das Plugin „$1“ ist in diesem Profil nicht installiert."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "Das Plugin „$1“ ist in den Engine-Plugins deaktiviert."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."]
     ];
     DSH_DE = {
       common: {
@@ -29922,6 +30030,7 @@ function clockLabel(time, now3 = Date.now()) {
   const stamp = clock(time);
   if (days === 0) return t("Today {time}", { time: stamp });
   if (days === 1) return t("Yesterday {time}", { time: stamp });
+  if (days === -1) return t("Tomorrow {time}", { time: stamp });
   const sameYear = date.getFullYear() === new Date(now3).getFullYear();
   const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   return `${day} ${stamp}`;
@@ -30077,55 +30186,10 @@ function previewOf(list, id, hiddenTurns = []) {
   for (let index = outline2.length - 1; index >= 0; index -= 1) {
     const entry = outline2[index];
     if (hiddenTurns.includes(entry.turn)) continue;
-    const text = entry.response || entry.prompt || "";
+    const text = entry.response || promptOf(entry);
     if (text !== "") return stripHeader(text).replace(/\s+/g, " ").trim();
   }
   return "";
-}
-function usageOf(list, ids) {
-  let input = 0;
-  let cacheRead = 0;
-  let output = 0;
-  for (const id of ids) {
-    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
-    if (!usage) continue;
-    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
-    cacheRead += usage.cacheReadTokens ?? 0;
-    output += usage.outputTokens ?? 0;
-  }
-  if (input + output === 0) return "";
-  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
-  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
-}
-function percentText(part, whole2) {
-  if (part >= whole2) return "100";
-  for (let places = 0; places < 3; places += 1) {
-    const text = (part / whole2 * 100).toFixed(places);
-    if (Number(text) < 100) return text;
-  }
-  return "99.99";
-}
-function runStatsOf(values) {
-  const stats = values?.sessionStats;
-  const usage = values?.tokenUsage;
-  const pressure = values?.contextPressure;
-  const shown = [];
-  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
-  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
-    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
-    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
-  }
-  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
-  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
-  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
-  if (Number.isFinite(used) && pressure.contextWindow > 0) {
-    shown.push({
-      key: "context",
-      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
-      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
-    });
-  }
-  return shown;
 }
 function mainViewSessionOf(list) {
   const byId = list?.byId;
@@ -30137,7 +30201,7 @@ function mainViewSessionOf(list) {
   }
   return void 0;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -30162,7 +30226,8 @@ var init_text = __esm({
     midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
     daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
     contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
     currentPart = (bot) => bot.sessionId ?? bot.id;
     SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
     isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
@@ -30170,6 +30235,12 @@ var init_text = __esm({
     stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
     stripHeader = (text) => text.replace(HEADER, "");
     toolName = (root) => root.name || root.call?.name;
+    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
+    selfStartLabel = (role, text) => {
+      const named = typeof text === "string" && text !== "";
+      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
+      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
+    };
     RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
     isRelayContext = (data) => {
       const source = data?.source;
@@ -30183,7 +30254,6 @@ var init_text = __esm({
     });
     stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
     relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
-    formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
   }
 });
 
@@ -42182,6 +42252,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at3) => after(call2("come-back-cancel", { botId, at: at3 })),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
@@ -46526,6 +46598,11 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-drawer-model{display:flex;flex-direction:column}
 .bt-drawer-model .bt-note{margin-top:6px}
 .bt-drawer-permission{display:flex;flex-direction:column}
+.bt-own{display:flex;flex-direction:column;gap:6px}
+.bt-own-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bt-own-head .bt-section-title{margin-bottom:0}
+.bt-own-line{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
+.bt-own-line svg{flex:none;color:var(--bt-ink-3)}
 .bt-kv span.bt-perm-danger{color:var(--bt-danger)}
 
 /* Settings: the nav rail and the page, on the window's glass (settings-intent.js). On its
@@ -46945,10 +47022,10 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
 @container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-:is(.bt-plg-main,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+:is(.bt-plg-main,.bt-plg-back,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
 .bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
@@ -46978,20 +47055,24 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-tag[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-plg-note{margin:4px 2px 0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
 .bt-plg-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-plg-subview{display:flex;flex-direction:column;gap:14px}
-.bt-plg-sub-head{display:flex;align-items:center;gap:6px;margin-left:-6px}
+.bt-plg-subview{display:flex;flex-direction:column;gap:12px}
+.bt-plg-subview>.bt-set-section{margin-top:6px}
+.bt-plg-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-plg-sub-head h3{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:0;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-plg-back>svg{width:14px;height:14px}
 .bt-plg-sub-end{margin-left:auto;display:flex;align-items:center;gap:8px}
 .bt-plg-detail-hero{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
-.bt-plg-detail-top{display:flex;align-items:center;gap:12px}
+.bt-plg-detail-top{display:flex;align-items:center;gap:14px}
 .bt-plg-detail-top .bt-plg-icon svg{width:26px;height:26px}
 .bt-plg-detail-top .bt-plg-mono{width:26px;height:26px;font-size:14px}
 .bt-plg-detail-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-plg-detail-name{font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-detail-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-plg-detail-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-plg-detail-err{font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-plg-about{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
-.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:2px 6px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
+.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:3px 8px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
 .bt-plg-link{color:var(--bt-accent);text-decoration:none;font-size:13px;font-weight:500;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-link:hover{text-decoration:underline}
 .bt-plg-bot-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -79070,13 +79151,28 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       (0, import_react62.createElement)(
         Row,
         { label: t("What this Bot does"), stack: true },
-        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is responsible for…"), onSave: (instructions) => save({ instructions }) })
+        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is for…"), onSave: (instructions) => save({ instructions }) })
       )
     ),
     (0, import_react62.createElement)(BotCapabilitiesCard, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly }),
     (0, import_react62.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: SettingCard, Row, disabled: readOnly }),
     roster.memory === false ? null : (0, import_react62.createElement)(MemoryCard, { bot, actions }),
     (0, import_react62.createElement)(BotSchedules, { bot, roster, actions }),
+    (0, import_react62.createElement)(
+      SettingCard,
+      null,
+      (0, import_react62.createElement)(SwitchRow, {
+        label: t("Finds its own work"),
+        on: bot.duty?.on === true,
+        disabled: readOnly,
+        onChange: (on2) => save({ duty: { on: on2 } })
+      }),
+      bot.duty?.on === true ? (0, import_react62.createElement)(
+        Row,
+        { label: t("What it takes care of"), stack: true },
+        (0, import_react62.createElement)(InlineText, { label: t("What it takes care of"), value: bot.duty.text, multiline: true, disabled: readOnly, placeholder: t("What should it take care of? Leave this empty and it asks you."), onSave: (text) => save({ duty: { text } }) })
+      ) : null
+    ),
     (0, import_react62.createElement)(
       SettingCard,
       null,
@@ -86838,9 +86934,11 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react72.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
+      if (SELF_START_ROLES.has(source.role) && hiddenTurns?.includes(turn)) return null;
       if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return eventText(t("Went on after the failed turn"));
+      if (SELF_START_ROLES.has(source.role)) return eventText(selfStartLabel(source.role, source.note));
       const run2 = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null;
       if (run2 === "folded") return null;
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
@@ -87191,6 +87289,8 @@ function toolActivity(name, arg, findBot2, self) {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
     }
+    case "come_back":
+      return { label: t("Setting when to come back"), state: "working" };
     case "list_bots":
       return { label: t("Checking the team"), state: "searching" };
     case "read_group_chat":
@@ -95304,7 +95404,7 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
-.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
+.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-conn-detail{display:flex;flex-direction:column;gap:16px}
 .bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
@@ -95515,7 +95615,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         "label",
         { className: "bt-field" },
         (0, import_react89.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
-        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
+        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
       ),
       (0, import_react89.createElement)(
         "div",
@@ -100639,7 +100739,7 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react99.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
@@ -100699,12 +100799,22 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
       "div",
       { className: "bt-plg-stage-alert", role: "alert" },
       (0, import_react99.createElement)("span", { className: "bt-plg-stage-alert-text" }, slotError),
-      onRetry ? (0, import_react99.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled: retryDisabled,
-        onClick: onRetry
-      }, t("Try again")) : null
+      onUseBotBrowser || onRetry ? (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        onUseBotBrowser ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onUseBotBrowser
+        }, t("Use Bot Browser")) : null,
+        onRetry ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onRetry
+        }, t("Try again")) : null
+      ) : null
     ) : null
   );
 }
@@ -100717,15 +100827,15 @@ function RefreshGlyph({ spinning }) {
     (0, import_react99.createElement)("path", { d: "M16 3.5v4h-4" })
   );
 }
-function Subview3({ title, onBack, end = null, children }) {
+function Subview3({ title = null, backLabel = null, onBack, end = null, children }) {
   return (0, import_react99.createElement)(
     "div",
     { className: "bt-plg-subview" },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
-      (0, import_react99.createElement)("h3", null, title),
+      backLabel ? (0, import_react99.createElement)("button", { type: "button", className: "bt-plg-back", onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon), backLabel) : (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
+      title ? (0, import_react99.createElement)("h3", null, title) : null,
       end ? (0, import_react99.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),
     children
@@ -100815,7 +100925,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -100828,7 +100938,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge;
+  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge || hint || "";
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
   return (0, import_react99.createElement)(
@@ -100869,7 +100979,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
     (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
   );
 }
-function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react99.useState)(false);
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
@@ -100896,7 +101006,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   const detailErrText = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : "";
   return (0, import_react99.createElement)(
     Subview3,
-    { title: name, onBack },
+    { backLabel: t("Plugins"), onBack },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-set-card bt-plg-detail-hero" },
@@ -100912,7 +101022,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
         ),
         showConsentBanner ? null : (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
       ),
-      detailErrText && !showConsentBanner ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
+      detailErrText && !showConsentBanner && !suppressHeroError ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
     ),
     showConsentBanner ? (0, import_react99.createElement)(
       "div",
@@ -101513,8 +101623,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   );
   const singleBrowserMode = allVisibleBrowsers.length <= 1;
   const stagePlugin = activeBrowserPlugin && activeBrowserPlugin.id !== "builtin:readonly" ? activeBrowserPlugin : desiredBrowserPlugin && desiredBrowserPlugin.id !== "builtin:readonly" ? desiredBrowserPlugin : botBrowserPlugin ?? activeBrowserPlugin;
+  const stageIsFallbackForUnlistedDesired = Boolean(
+    !desiredBrowserPlugin && browserSlot?.desired && stagePlugin?.id === "builtin:bot-browser" && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
   const stageIsOff = Boolean(
-    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly")
+    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly" || stageIsFallbackForUnlistedDesired)
   );
   const stageSlotStatus = stageIsOff ? "ready" : browserSlot?.status;
   const installedAll = (0, import_react99.useMemo)(
@@ -101577,13 +101690,34 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => generalDiscover.filter((p) => !isRecommendedPlugin(p)),
     [generalDiscover]
   );
+  (0, import_react99.useEffect)(() => {
+    if (!view || loading || !subview?.plugin) return;
+    if (!plugins.some((p) => p.id === subview.plugin)) setSubview(null);
+  }, [view, loading, subview, plugins]);
+  const onlyPlugin = only !== null ? plugins.find((entry) => entry.id === only) ?? null : null;
   const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
+  const focusedPlugin = detailPlugin ?? onlyPlugin;
   const inMainView = only === null && !detailPlugin && subview !== "add" && subview !== "installed";
   const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
+  const canFallbackToBotBrowser = Boolean(
+    browserSlotError && botBrowserPlugin && botBrowserPlugin.available !== false && !botBrowserPlugin.killed && botBrowserPlugin.status !== "unverifiable" && browserSlot?.desired && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
+  const handleUseBotBrowser = canFallbackToBotBrowser ? () => handleActivateSlot("browser", "builtin:bot-browser") : null;
+  const focusedMatchesBrowserSlot = Boolean(
+    focusedPlugin?.slot === "browser" && (focusedPlugin.id === browserSlot?.desired || !desiredBrowserPlugin && focusedPlugin.id === stagePlugin?.id)
+  );
+  const showSlotErrorBanner = Boolean(
+    browserSlotError && !stageShownInMain && (focusedPlugin ? focusedMatchesBrowserSlot : only === null && subview !== "add" && (subview === "installed" || category === "all" || category === "browser"))
+  );
+  const showRestartBanner = Boolean(
+    only === null ? hasPendingRestart : focusedPlugin?.status === "restart-required" || focusedPlugin?.slot === "browser" && browserSlot?.status === "restart-required" && browserSlot?.desired === focusedPlugin.id
+  );
+  const showReadOnlyBanner = Boolean(readOnly && only === null);
+  const showCatalogErrorsBanner = Boolean(catalogErrors.length > 0 && only === null && !detailPlugin);
   const banners = [
-    readOnly ? (0, import_react99.createElement)(
+    showReadOnlyBanner ? (0, import_react99.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
       (0, import_react99.createElement)("span", null, hostText(roster.readOnly))
@@ -101605,18 +101739,23 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react99.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleApproveBuilds }, t("Approve & install"))
       )
     ) : null,
-    browserSlotError && !stageShownInMain ? (0, import_react99.createElement)(
+    showSlotErrorBanner ? (0, import_react99.createElement)(
       "div",
-      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error" },
+      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react99.createElement)("span", null, browserSlotError),
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        handleUseBotBrowser ? (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleUseBotBrowser }, t("Use Bot Browser")) : null,
+        (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      )
     ) : null,
-    hasPendingRestart ? (0, import_react99.createElement)(
+    showRestartBanner ? (0, import_react99.createElement)(
       "div",
       { key: "restart", className: "bt-plg-banner", "data-tone": "warn" },
-      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
+      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" && (only === null || focusedPlugin?.slot === "browser") ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
     ) : null,
-    catalogErrors.length > 0 ? (0, import_react99.createElement)(
+    showCatalogErrorsBanner ? (0, import_react99.createElement)(
       "div",
       { key: "cat-err", className: "bt-plg-banner", "data-tone": "warn" },
       (0, import_react99.createElement)("span", null, t("Catalog sync failed: {details}", { details: catalogErrors.map((e) => `${e.sourceId}: ${e.message}`).join("; ") }))
@@ -101632,6 +101771,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         plugin: detailPlugin,
         bots,
         singleBrowser: singleBrowserMode,
+        suppressHeroError: showSlotErrorBanner && focusedMatchesBrowserSlot,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -101735,19 +101875,25 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   }
   if (only !== null) {
     const plugin = plugins.find((entry) => entry.id === only);
-    return (0, import_react99.createElement)("div", { className: "bt-plugins-page" }, banners, plugin ? (0, import_react99.createElement)(PluginTile, {
-      plugin,
-      singleBrowser: singleBrowserMode,
-      managerAvailable: view?.managerAvailable === true,
-      busyId,
-      readOnly,
-      onOpen: (id) => setSubview({ plugin: id }),
-      onActivateSlot: handleActivateSlot,
-      onInstall: handleInstall,
-      onToggle: handleToggle,
-      onCopy: handleCopy,
-      onConsent: handleConsent
-    }) : null);
+    return (0, import_react99.createElement)(
+      "div",
+      { className: "bt-plugins-page" },
+      banners,
+      plugin ? (0, import_react99.createElement)("div", { className: "bt-plg-grid" }, (0, import_react99.createElement)(PluginTile, {
+        plugin,
+        singleBrowser: singleBrowserMode,
+        hint: plugin.slot === "browser" ? t("Browser plugin") : t("Plugin"),
+        managerAvailable: view?.managerAvailable === true,
+        busyId,
+        readOnly,
+        onOpen: (id) => setSubview({ plugin: id }),
+        onActivateSlot: handleActivateSlot,
+        onInstall: handleInstall,
+        onToggle: handleToggle,
+        onCopy: handleCopy,
+        onConsent: handleConsent
+      })) : null
+    );
   }
   const showCategories = availableCategories.length > 2 || category !== "all";
   const visibleCatalogCount = plugins.filter((p) => p.id !== "builtin:readonly").length;
@@ -101855,6 +102001,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
           toggleDisabled: readOnly || busyId !== null,
           onRetry: handleRetry,
+          onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
@@ -111817,7 +111964,7 @@ function LiveSettings({ hits, env }) {
   const alone = !live2.moved && found !== "";
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live", "data-live": scope, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
+    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
     alone ? (0, import_react113.createElement)("style", null, aloneStyle(scope, found)) : null,
     (0, import_react113.createElement)(Trail, { live: live2, title: first.title }),
     live2.error,
@@ -111830,7 +111977,7 @@ function LiveThing({ hit, env }) {
   const live2 = useLive2({ env, start });
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live" },
+    { className: "bt-live", "data-moved": live2.moved ? "" : void 0 },
     (0, import_react113.createElement)(Trail, { live: live2, title: hit.title }),
     live2.error,
     (0, import_react113.createElement)("div", { className: "bt-live-page" }, (0, import_react113.createElement)(PageBoundary, null, (0, import_react113.createElement)(LivePage, { live: live2, only: hit.only })))
@@ -111874,15 +112021,21 @@ var SETTINGS_LIVE_CSS = `
 .bt-live-page{display:flex;flex-direction:column;gap:24px;min-width:0;container-type:inline-size}
 .bt-live>.bt-live-page{padding:4px 16px}
 .bt-live>.bt-live-page:has(h3){padding-block:12px 4px}
+.bt-live[data-moved]>.bt-live-page{padding:6px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))>.bt-live-page{padding:10px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back,.bt-live-body:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back{display:none}
 .bt-live-page :is(.bt-app-grid,.bt-plg-grid):has(>:only-child){grid-template-columns:minmax(0,1fr)}
 .bt-live[data-wait]>.bt-live-page{position:absolute;visibility:hidden;pointer-events:none}
 .bt-live-wait{padding:14px 16px;font-size:13px;line-height:18px}
-.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:6px 0 6px 8px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer}
+.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:10px 0 2px 6px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-live-body>.bt-live-back{margin:0 0 8px -10px}
 .bt-live-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-live-back>svg{width:14px;height:14px}
 .bt-live-body{padding:8px 16px 20px;animation:bt-veil-in .2s ease-out}
 .bt-live .bt-error{margin:8px 16px}
 .bt-live-body .bt-error{margin:0 0 12px}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub)){margin-block:6px 10px;border-radius:12px;border-top:0;background:color-mix(in srgb,var(--bt-card) 72%,var(--bt-main));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))+.bt-intent-item{border-top:0}
 `;
 
 // src/client/settings.js
@@ -113441,7 +113594,7 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
 .bt-intent ${GROUP}{margin:0;padding:0;font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask,.bt-plg-sec-head){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
 .bt-intent .bt-set-part{gap:24px}
@@ -113459,12 +113612,16 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
 /* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
 .bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
 .bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+.bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
+.bt-intent .bt-plg-detail-hero>*+*{border-top:0}
+.bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
 .bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
 .bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
@@ -125632,7 +125789,7 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
         const entry = outline2[index2];
         if (hidden.includes(entry.turn)) continue;
         for (const role of ["response", "prompt"]) {
-          const text = stripHeader(entry[role] ?? "").replace(/\s+/g, " ").trim();
+          const text = stripHeader(role === "prompt" ? promptOf(entry) : entry.response ?? "").replace(/\s+/g, " ").trim();
           const at3 = text.toLowerCase().indexOf(wanted);
           if (at3 < 0) continue;
           const from = Math.max(0, at3 - 24);
@@ -128485,6 +128642,55 @@ function createFlight(env) {
   };
 }
 
+// src/client/bot-figures.js
+init_i18n();
+var formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
+function usageOf(list, ids) {
+  let input = 0;
+  let cacheRead = 0;
+  let output = 0;
+  for (const id of ids) {
+    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
+    if (!usage) continue;
+    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+    cacheRead += usage.cacheReadTokens ?? 0;
+    output += usage.outputTokens ?? 0;
+  }
+  if (input + output === 0) return "";
+  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
+  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
+}
+function percentText(part, whole2) {
+  if (part >= whole2) return "100";
+  for (let places = 0; places < 3; places += 1) {
+    const text = (part / whole2 * 100).toFixed(places);
+    if (Number(text) < 100) return text;
+  }
+  return "99.99";
+}
+function runStatsOf(values) {
+  const stats = values?.sessionStats;
+  const usage = values?.tokenUsage;
+  const pressure = values?.contextPressure;
+  const shown = [];
+  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
+  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
+    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
+    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
+  }
+  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
+  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
+  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
+  if (Number.isFinite(used) && pressure.contextWindow > 0) {
+    shown.push({
+      key: "context",
+      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
+      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
+    });
+  }
+  return shown;
+}
+
 // src/client/browser-menu.js
 var import_react144 = require("react");
 init_i18n();
@@ -128778,6 +128984,41 @@ function PermissionRow({ bot, roster, actions, run: run2 }) {
     (0, import_react146.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
   );
 }
+function DutyRow({ bot, roster, actions, run: run2 }) {
+  const { duty, nextLook: look, comeBack: back, ownToday: today } = bot;
+  const on2 = duty?.on === true;
+  const readOnly = roster.readOnly === true;
+  const save = (patch) => run2(actions.updateBot(bot.id, { duty: patch }));
+  const line = (Icon, text, side2, end) => (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own-line" },
+    (0, import_react146.createElement)(Icon),
+    (0, import_react146.createElement)("span", { className: "bt-task-line-title", title: text }, text),
+    side2 ? (0, import_react146.createElement)("span", { className: "bt-task-line-when" }, side2) : null,
+    end
+  );
+  return (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own" },
+    (0, import_react146.createElement)(
+      "div",
+      { className: "bt-own-head" },
+      (0, import_react146.createElement)("span", { className: "bt-section-title" }, t("Finds its own work")),
+      (0, import_react146.createElement)(Switch, { label: t("Finds its own work"), on: on2, disabled: readOnly, onChange: (next) => save({ on: next }) })
+    ),
+    on2 ? (0, import_react146.createElement)(About, {
+      title: null,
+      label: t("What it takes care of"),
+      text: duty.text,
+      placeholder: t("What should it take care of? Leave this empty and it asks you."),
+      onSave: readOnly ? void 0 : (text) => save({ text })
+    }) : null,
+    today ? line(CheckIcon, t("{count} done today", { count: today.done }), t("{tokens} tokens", { tokens: formatTokens(today.tokens) })) : null,
+    look?.at > Date.now() ? line(ClockIcon, look.for ?? t("Looks again"), messageClock(look.at)) : null,
+    look?.held ? line(ClockIcon, t("You stopped it"), null, readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => save({ on: true }) }, t("Continue"))) : null,
+    back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react146.createElement)(CloseIcon))) : null
+  );
+}
 function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ""}`;
   const [read, setRead] = (0, import_react146.useState)(null);
@@ -128904,7 +129145,7 @@ function About({ text, title = "About", label, placeholder, onSave }) {
   return (0, import_react146.createElement)(
     "div",
     null,
-    (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)),
+    title ? (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)) : null,
     field ? (0, import_react146.createElement)(InlineText, { label, value: shown, multiline: true, placeholder, autoFocus: editing, className: "bt-input bt-input-area", onSave: save, onDone: () => setEditing(false) }) : (0, import_react146.createElement)("div", {
       ref: body,
       className: "bt-about",
@@ -129208,6 +129449,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           modelOf(bot, roster) ? null : (0, import_react146.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react146.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),
+        (0, import_react146.createElement)(DutyRow, { key: "duty", bot, roster, actions, run: run2 }),
         (0, import_react146.createElement)(BotConnectors, { key: "connectors", bot, roster, actions, run: run2, disabled: Boolean(roster?.readOnly) }),
         (0, import_react146.createElement)(
           "div",
@@ -129229,7 +129471,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           key: `about:${bot.id}`,
           text: bot.instructions ?? "",
           label: t("Instructions"),
-          placeholder: t("What this Bot is responsible for…"),
+          placeholder: t("What this Bot is for…"),
           onSave: (instructions) => run2(actions.updateBot(bot.id, { instructions }))
         }),
         roster.memory === false ? null : (0, import_react146.createElement)(MemoryRow, { key: "memory", owner: { id: bot.id, name: bot.name }, actions }),

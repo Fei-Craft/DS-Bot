@@ -142,6 +142,10 @@ export const HOST_ERRORS_JA = [
   [/^A theme needs a name$/, "テーマには名前が必要です"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
   [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, 'プラグイン「$1」はこのプロファイルにインストールされていません。'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'プラグイン「$1」はエンジンプラグインで無効になっています。'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, 'プラグイン「$1」はまだ読み込まれていません。'],
 ]
 
 export const DSH_JA = {

@@ -143,6 +143,10 @@ export const HOST_ERRORS_DE = [
   [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
   [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, 'Das Plugin „$1“ ist in diesem Profil nicht installiert.'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'Das Plugin „$1“ ist in den Engine-Plugins deaktiviert.'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, 'Das Plugin „$1“ wurde noch nicht geladen.'],
 ]
 
 export const DSH_DE = {

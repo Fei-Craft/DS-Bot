@@ -587,6 +587,7 @@
   "This view tried to open a page and was stopped.": "这个视图想打开一个网页，已被拦下。",
   "This window cannot open the change review": "当前窗口无法打开改动审查",
   "Today {time}": "今天 {time}",
+  "Tomorrow {time}": "明天 {time}",
   "Too many requests to the model": "模型请求太频繁",
   "Tools": "工具",
   "Transient errors": "临时错误",

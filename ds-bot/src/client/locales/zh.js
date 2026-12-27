@@ -143,6 +143,10 @@ export const HOST_ERRORS = [
   [/^A theme needs a name$/, "主题需要一个名称"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
   [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, '插件「$1」未安装在当前配置中。'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '插件「$1」已在引擎插件中停用。'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, '插件「$1」尚未加载。'],
 ]
 
 // Local-agent host errors shown in FailureCell / GroupFailureEvent / mobile group failures.

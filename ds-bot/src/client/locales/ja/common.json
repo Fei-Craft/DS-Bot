@@ -587,6 +587,7 @@
   "This view tried to open a page and was stopped.": "このビューがページを開こうとしたためブロックしました。",
   "This window cannot open the change review": "このウィンドウでは変更レビューを開けません",
   "Today {time}": "今日 {time}",
+  "Tomorrow {time}": "明日 {time}",
   "Too many requests to the model": "モデルへのリクエストが多すぎます",
   "Tools": "ツール",
   "Transient errors": "一時的なエラー",

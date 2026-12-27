@@ -142,6 +142,10 @@ export const HOST_ERRORS_FR = [
   [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
   [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, 'L’extension « $1 » n’est pas installée dans ce profil.'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'L’extension « $1 » est désactivée dans Extensions du moteur.'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, 'L’extension « $1 » n’est pas encore chargée.'],
 ]
 
 export const DSH_FR = {

@@ -143,6 +143,10 @@ export const HOST_ERRORS_KO = [
   [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
   [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.'],
 ]
 
 export const DSH_KO = {

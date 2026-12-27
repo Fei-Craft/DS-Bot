@@ -143,6 +143,10 @@ export const HOST_ERRORS_ES = [
   [/^A theme needs a name$/, "Un tema necesita un nombre"],
   [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
   [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+  // Plugins (plugins/index.js on the host)
+  [/^Plugin "(.+)" is not installed in this profile\.$/, 'El plugin «$1» no está instalado en este perfil.'],
+  [/^Plugin "(.+)" is disabled in Engine plugins\.$/, 'El plugin «$1» está desactivado en Plugins del motor.'],
+  [/^Plugin "(.+)" is not loaded yet\.$/, 'El plugin «$1» aún no se ha cargado.'],
 ]
 
 export const DSH_ES = {

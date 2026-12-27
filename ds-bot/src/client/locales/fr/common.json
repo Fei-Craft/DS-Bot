@@ -587,6 +587,7 @@
   "This view tried to open a page and was stopped.": "Cette vue a tenté d’ouvrir une page et a été bloquée.",
   "This window cannot open the change review": "Cette fenêtre ne peut pas ouvrir la revue des modifications",
   "Today {time}": "Aujourd’hui {time}",
+  "Tomorrow {time}": "Demain {time}",
   "Too many requests to the model": "Trop de requêtes envoyées au modèle",
   "Tools": "Outils",
   "Transient errors": "Erreurs passagères",
