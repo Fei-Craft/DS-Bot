@@ -1,4 +1,4 @@
-import { createElement as h, useId, useRef, useState } from 'react'
+import { createElement as h, useEffect, useId, useRef, useState } from 'react'
 import { BotMark } from './mark.js'
 import { CharacterGrid } from './bot-settings.js'
 import { AvatarLibraryPanel, avatarImage } from './avatar-library.js'
@@ -57,6 +57,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const [instructions, setInstructions] = useState(() => initialDraft?.instructions ?? '')
   const [workDir, setWorkDir] = useState(() => initialDraft?.workDir ?? '')
   const [extraDirs, setExtraDirs] = useState(() => initialDraft?.extraDirs ?? [])
+  // Consume the stashed inline draft once on mount so later edits or leaving
+  // bots/new without clicking Configure a model cannot revert to a stale snapshot.
+  useEffect(() => {
+    if (inline && initialDraft) onDraftChange?.(null)
+  }, [])
   const local = mode === 'local'
   const activeModel = model || defaultModel
   const chosen = local ? agentModel : activeModel
@@ -122,22 +127,45 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const hasApiModels = modelsFor(roster.models).length > 0
   const openModels = manageModels(actions)
   const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels)
-  const configureModel = () => {
-    if (!openModels) return
+  const snapshotDraft = () => ({
+    look, image, moreOpen, name, mode, routing, model: activeModel, agentModel, ownLook,
+    effort, agentEffort, pickedPreset, role, instructions, workDir, extraDirs,
+  })
+  const openSettingsForModel = (page = 'models', id = null) => {
     if (inline) {
-      onDraftChange?.({
-        look, image, moreOpen, name, mode, routing, model: activeModel, agentModel, ownLook,
-        effort, agentEffort, pickedPreset, role, instructions, workDir, extraDirs,
-      })
-      openModels()
+      onDraftChange?.(snapshotDraft())
+      if (page === 'models' && id == null && actions.openModels) {
+        actions.openModels()
+        return
+      }
+      actions.openSettings?.(page, id)
       return
     }
-    if (actions.openModels) {
+    if (page === 'models' && id == null && actions.openModels) {
       actions.openModels({ keepNewChat: true })
       return
     }
-    actions.openSettings?.('models', null, { keepNewChat: true })
+    actions.openSettings?.(page, id, { keepNewChat: true })
   }
+  const configureModel = () => {
+    if (!openModels) return
+    openSettingsForModel('models')
+  }
+  const modelMenuActions = openModels || actions.openSettings
+    ? new Proxy(actions, {
+        get: (target, key) => {
+          if (key === 'openModels' && openModels) return configureModel
+          if (key === 'openSettings' && target.openSettings) {
+            return (page, id = null, options = null) => (
+              (page === 'models' || page === 'local-agents') && options == null
+                ? openSettingsForModel(page, id)
+                : target.openSettings(page, id, options)
+            )
+          }
+          return target[key]
+        },
+      })
+    : actions
   const collapsedLocalScanning = !moreOpen && local && chosen === '' && (!localAgents.known || localAgents.scanning)
   const collapsedLocalNote = !moreOpen && local && chosen === ''
     ? (collapsedLocalScanning
@@ -159,7 +187,7 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
   const modelMenu = h(ModelMenu, {
     bot: { id: 'new-bot', name: finalName, model: chosen || undefined, effort: chosenEffort },
     roster,
-    actions,
+    actions: modelMenuActions,
     wide: true,
     portalRef,
     onPick: (ref) => {
@@ -252,11 +280,11 @@ export function CreateBot({ roster, actions, start, brief = '', onBack, canGoBac
         h(RunModeSwitch, { mode, setMode }),
         local ? h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Local agent')),
-          h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })) : null,
+          h(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions: modelMenuActions })) : null,
         !local ? h('div', { className: 'bt-field' },
           h('span', { className: 'bt-field-label' }, t('Work mode')),
           h(WorkMode, {
-            mode: routing.workMode, model: routing.workerModel, actions, roster, portalRef, disabled: busy,
+            mode: routing.workMode, model: routing.workerModel, actions: modelMenuActions, roster, portalRef, disabled: busy,
             change: patch => setRouting(prev => ({ ...prev, ...patch })),
           })) : null,
         !local ? h('div', { className: 'bt-field' },

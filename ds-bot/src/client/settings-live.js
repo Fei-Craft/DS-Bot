@@ -2,7 +2,7 @@
 // control of its own is not a link to a page but the page's own row, alive in the window.
 // One setting shows its row alone; a page, a Bot or a group opens in place, and whatever it
 // leads to opens there too.
-import { createElement as h, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createElement as h, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { BotAvatar, RoomAvatar } from './mark.js'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from './icons.js'
 import { t } from './i18n.js'
@@ -69,6 +69,10 @@ function useLive({ env, start }) {
   const connectorStateRef = useRef({ nav: null, scrollTop: null })
   const [createBotDraft, setCreateBotDraft] = useState(null)
   const at = trail.at(-1)
+  const keepCreateBotDraft = at.page === 'models' || at.page === 'local-agents' || (at.page === 'bots' && at.id === 'new')
+  useEffect(() => {
+    if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null)
+  }, [keepCreateBotDraft, createBotDraft])
   const go = useCallback((page, id = null) => setTrail((list) => {
     // Back to a place already on the way there, rather than the same place twice.
     const back = list.findIndex(one => one.page === page && (one.id ?? null) === id)

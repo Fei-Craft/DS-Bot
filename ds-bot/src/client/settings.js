@@ -77,6 +77,8 @@ const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.
 // Parts whose own top section heading already titles the part (promoted directly to
 // Level-2 typography so no duplicate outer heading ever stacks above it).
 const OWN_HEAD_PARTS = new Set(['groups', 'schedules', 'capabilities', 'feedback'])
+// Pages visited while stepping out of inline Create Bot to configure a model and returning.
+const CREATE_BOT_DRAFT_PAGES = new Set(['models', 'local-agents', 'bot-models', 'deepseek-services', 'bots'])
 
 /**
  * The rail and the page, drawn into the Settings window (`frameRef`, its `.bt-settings` box).
@@ -237,6 +239,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
   // Phone width: the rail hides and Overview lists the pages, so each page leads back there.
   const back = bot || creatingBot ? t('Back to Bots') : room ? t('Back to group chats') : usageFocus ? t('All usage') : providerRoute ? t('Back to models') : connectorRoute ? t('Back to Connectors') : enginePlugins ? t('Back to Plugins') : narrowNav && !atHome ? t('Settings') : null
   const goBack = () => {
+    if (creatingBot) setCreateBotDraft(null)
     pendingSettingRef.current = null
     clearSearchHighlight()
     actions.openSettings(depth > 0 || usageFocus ? shown : 'overview')
@@ -322,6 +325,10 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     const cur = highlightedRef.current
     if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight()
   }, [pageKey, clearSearchHighlight])
+  const keepCreateBotDraft = !leaving && !bot && !room && !section && !connectorRoute && !enginePlugins && CREATE_BOT_DRAFT_PAGES.has(shown)
+  useEffect(() => {
+    if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null)
+  }, [keepCreateBotDraft, createBotDraft])
   useEffect(() => {
     if (leaving) {
       pendingSettingRef.current = null

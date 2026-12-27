@@ -240,3 +240,18 @@ test('creating a Bot from New Chat opens the new Bot chat before closing the ove
   assert.deepEqual(calls, [['openSession', 'bot-42'], ['close']])
 })
 
+test('NewChat sheet Dialog gates Escape registration on its modal prop', () => {
+  const roster = { ready: true, prefs: {}, bots: [], byId: {}, roomsById: {}, agents: [], models: [] }
+  const actions = { closeOverlay() {}, openSession() {}, setFlags: async () => {}, send: async () => {} }
+  const modalTree = mount({ mode: 'new', modal: true, roster, actions }).render()
+  const modalDialog = all(modalTree, child => typeof child.type === 'function' && child.type.name === 'Dialog')[0]
+  assert.equal(modalDialog?.props?.ariaModal, true)
+  assert.equal(modalDialog?.props?.registerEscape, true)
+
+  const nonModalTree = mount({ mode: 'new', modal: false, roster, actions }).render()
+  const nonModalDialog = all(nonModalTree, child => typeof child.type === 'function' && child.type.name === 'Dialog')[0]
+  assert.equal(nonModalDialog?.props?.ariaModal, false)
+  assert.equal(nonModalDialog?.props?.registerEscape, false)
+})
+
+

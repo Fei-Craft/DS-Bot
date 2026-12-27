@@ -131,6 +131,9 @@ function makeStatefulReact() {
         prevDeps.delete(key)
       }
     }
+    for (const key of prevDeps.keys()) {
+      if (!effects.has(key)) prevDeps.delete(key)
+    }
     for (const [key, { fn, deps }] of effects.entries()) {
       if (!depsChanged(prevDeps.get(key), deps)) continue
       activeCleanups.get(key)?.()
@@ -2604,5 +2607,90 @@ test('inline CreateBot More options uses frameless settings look and spring chev
   assert.match(SETTINGS_LOOK_CSS, /\.bt-intent\s+:is\([^)]*\.bt-create-more[^)]*\)\{[^}]*border:0[^}]*background:none/)
   assert.match(SETTINGS_LOOK_CSS, /\.bt-intent\s+\.bt-create-more-body\{[^}]*border-top:0/)
   assert.match(SHELL_CSS, /\.bt-create-more-chevron\{[^}]*transition:transform \d+ms linear\(/)
+  assert.match(SHELL_CSS, /\.bt-create-model-row \.bt-create-model-configure\{padding:0 12px\}/)
 })
+
+test('inline CreateBot draft is consumed on return and cleared when leaving the Models/Bots path', async () => {
+  const code = await loadBundle(SETTINGS_BUNDLE_ENTRY)
+  await withGlobals(async () => {
+    const harness = makeStatefulReact()
+    const createBotDrafts = []
+    const origCreateElement = harness.React.createElement
+    const testReact = {
+      ...harness.React,
+      createElement(type, props, ...children) {
+        if (typeof type === 'function' && type.name === 'CreateBot') createBotDrafts.push(props.initialDraft ?? null)
+        return origCreateElement(type, props, ...children)
+      },
+    }
+    const mod = { exports: {} }
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => (
+      id === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : id === 'react-dom' ? { createPortal: el => el } : testReact
+    ))
+    const { SettingsDialog } = mod.exports
+    let current = { page: 'bots', id: 'new' }
+    const roster = { ...baseRoster, models: [] }
+    const frameRef = { current: null }
+    const actions = {
+      closeSettings: () => {},
+      openSettings: (page = 'overview', id = null) => { current = { page, id } },
+      openModels: () => { current = { page: 'models', id: null } },
+      providers: () => Promise.resolve({ available: true, providers: [], revision: 1 }),
+      deepseekServices: () => Promise.resolve(null),
+      folders: () => Promise.resolve({ team: '/work' }),
+      schedules: () => Promise.resolve({ available: true, tasks: [] }),
+    }
+    const draw = () => harness.render(testReact.createElement(SettingsDialog, {
+      frameRef, page: current.page, id: current.id, roster, actions,
+    }))
+    const nameInput = tree => findAll(tree, n => n.type === 'input' && n.props?.['aria-label'] === 'Name')[0]
+    const btn = (tree, label) => findAll(tree, n => n.type === 'button' && textOf(n) === label)[0]
+
+    // 1. Type "Foo" on bots/new and click Configure a model -> moves to models with draft saved.
+    let tree = draw()
+    assert.equal(createBotDrafts.at(-1), null)
+    nameInput(tree).props.onChange({ target: { value: 'Foo' } })
+    tree = draw()
+    btn(tree, 'Configure a model').props.onClick()
+    assert.equal(current.page, 'models')
+    draw()
+
+    // 2. Return via Bots -> bots/new: draft restores "Foo" and is consumed on mount (cleared to null).
+    current = { page: 'bots', id: null }
+    draw()
+    current = { page: 'bots', id: 'new' }
+    draw()
+    assert.equal(createBotDrafts.at(-1)?.name, 'Foo')
+    // Next render after mount effect sees the consumed draft cleared to null.
+    tree = draw()
+    assert.equal(createBotDrafts.at(-1), null)
+
+    // 3. Edit to "Bar", click Back to Bots, and re-enter bots/new: initialDraft stays null (no stale "Foo").
+    nameInput(tree).props.onChange({ target: { value: 'Bar' } })
+    tree = draw()
+    findAll(tree, n => n.type === 'button' && n.props?.['aria-label'] === 'Back to Bots')[0].props.onClick()
+    assert.equal(current.page, 'bots')
+    assert.equal(current.id, null)
+    draw()
+    current = { page: 'bots', id: 'new' }
+    draw()
+    assert.equal(createBotDrafts.at(-1), null)
+
+    // 4. Stash a new draft via Configure a model, then navigate to an unrelated page (general):
+    // returning to bots/new receives initialDraft === null.
+    tree = draw()
+    nameInput(tree).props.onChange({ target: { value: 'Abandoned' } })
+    tree = draw()
+    btn(tree, 'Configure a model').props.onClick()
+    assert.equal(current.page, 'models')
+    draw()
+    current = { page: 'general', id: null }
+    draw()
+    current = { page: 'bots', id: 'new' }
+    draw()
+    assert.equal(createBotDrafts.at(-1), null)
+    harness.unmount()
+  })
+})
+
 

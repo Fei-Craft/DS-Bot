@@ -487,3 +487,49 @@ test('leaving Label, Instructions, and Working folder empty omits them from the 
   assert.equal('workDir' in created[0], false)
   assert.equal('extraDirs' in created[0], false)
 })
+
+test('ModelMenu footer links inside CreateBot preserve overlay state and inline drafts (including needsKey-only catalogs)', () => {
+  const needsKeyModels = [{ ref: 'deepseek/chat', provider: 'deepseek', providerName: 'DeepSeek', needsKey: true }]
+  const openedModels = []
+  const openedSettings = []
+  render({ models: needsKeyModels }, {
+    actions: {
+      openModels: opts => openedModels.push(opts),
+      openSettings: (page, id, opts) => openedSettings.push([page, id, opts]),
+    },
+  })
+  // When API models exist (even all needsKey), the inline Configure a model button is hidden,
+  // so users go through ModelMenu's footer entry instead.
+  assert.equal(button('Configure a model'), undefined)
+  modelMenuProps.actions.openModels()
+  assert.equal(openedModels.length, 1)
+  assert.equal(openedModels[0]?.keepNewChat, true)
+
+  modelMenuProps.actions.openSettings('models')
+  assert.equal(openedModels.length, 2)
+  assert.equal(openedModels[1]?.keepNewChat, true)
+
+  modelMenuProps.actions.openSettings('local-agents')
+  assert.equal(openedSettings.length, 1)
+  assert.equal(openedSettings[0][0], 'local-agents')
+  assert.equal(openedSettings[0][1], null)
+  assert.equal(openedSettings[0][2]?.keepNewChat, true)
+
+  // Inline mode: ModelMenu footer entry snapshots the current form state via onDraftChange.
+  let hostDraft = null
+  let inlineModels = 0
+  render({ models: needsKeyModels }, {
+    inline: true,
+    initialDraft: null,
+    onDraftChange: next => { hostDraft = next },
+    actions: { openModels: () => { inlineModels += 1 } },
+  })
+  const field = label => collect(n => (n.type === 'input' || n.type === 'textarea') && n.props['aria-label'] === label)[0]
+  field('Name').props.onChange({ target: { value: 'MenuDraftBot' } })
+  field('Instructions').props.onChange({ target: { value: 'Via ModelMenu footer.' } })
+  modelMenuProps.actions.openModels()
+  assert.equal(inlineModels, 1)
+  assert.equal(hostDraft?.name, 'MenuDraftBot')
+  assert.equal(hostDraft?.instructions, 'Via ModelMenu footer.')
+})
+

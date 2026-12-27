@@ -49960,7 +49960,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-create-section .bt-seg button,.bt-create-more-body .bt-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px}
 .bt-create-model-row{display:flex;align-items:center;gap:8px}
 .bt-create-model-row .bt-model-trigger[data-wide]{flex:1;min-width:0;width:auto}
-.bt-create-model-configure{flex:none;height:36px;padding:0 12px;white-space:nowrap}
+.bt-create-model-row .bt-create-model-configure{padding:0 12px}
 @media (max-width:440px){.bt-create-model-row{flex-direction:column;align-items:stretch}.bt-create-model-row .bt-model-trigger[data-wide]{width:100%}}
 .bt-create-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
 @media (max-width:440px){.bt-create-row{grid-template-columns:minmax(0,1fr)}}
@@ -97176,6 +97176,9 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const [instructions, setInstructions] = (0, import_react93.useState)(() => initialDraft2?.instructions ?? "");
   const [workDir, setWorkDir] = (0, import_react93.useState)(() => initialDraft2?.workDir ?? "");
   const [extraDirs, setExtraDirs] = (0, import_react93.useState)(() => initialDraft2?.extraDirs ?? []);
+  (0, import_react93.useEffect)(() => {
+    if (inline && initialDraft2) onDraftChange?.(null);
+  }, []);
   const local = mode === "local";
   const activeModel = model || defaultModel;
   const chosen = local ? agentModel : activeModel;
@@ -97240,36 +97243,53 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const hasApiModels = modelsFor(roster.models).length > 0;
   const openModels = manageModels(actions);
   const showConfigureModel = !local && !chosen && !hasApiModels && Boolean(openModels);
-  const configureModel = () => {
-    if (!openModels) return;
+  const snapshotDraft = () => ({
+    look,
+    image,
+    moreOpen,
+    name,
+    mode,
+    routing,
+    model: activeModel,
+    agentModel,
+    ownLook,
+    effort,
+    agentEffort,
+    pickedPreset,
+    role,
+    instructions,
+    workDir,
+    extraDirs
+  });
+  const openSettingsForModel = (page = "models", id = null) => {
     if (inline) {
-      onDraftChange?.({
-        look,
-        image,
-        moreOpen,
-        name,
-        mode,
-        routing,
-        model: activeModel,
-        agentModel,
-        ownLook,
-        effort,
-        agentEffort,
-        pickedPreset,
-        role,
-        instructions,
-        workDir,
-        extraDirs
-      });
-      openModels();
+      onDraftChange?.(snapshotDraft());
+      if (page === "models" && id == null && actions.openModels) {
+        actions.openModels();
+        return;
+      }
+      actions.openSettings?.(page, id);
       return;
     }
-    if (actions.openModels) {
+    if (page === "models" && id == null && actions.openModels) {
       actions.openModels({ keepNewChat: true });
       return;
     }
-    actions.openSettings?.("models", null, { keepNewChat: true });
+    actions.openSettings?.(page, id, { keepNewChat: true });
   };
+  const configureModel = () => {
+    if (!openModels) return;
+    openSettingsForModel("models");
+  };
+  const modelMenuActions = openModels || actions.openSettings ? new Proxy(actions, {
+    get: (target, key) => {
+      if (key === "openModels" && openModels) return configureModel;
+      if (key === "openSettings" && target.openSettings) {
+        return (page, id = null, options = null) => (page === "models" || page === "local-agents") && options == null ? openSettingsForModel(page, id) : target.openSettings(page, id, options);
+      }
+      return target[key];
+    }
+  }) : actions;
   const collapsedLocalScanning = !moreOpen && local && chosen === "" && (!localAgents.known || localAgents.scanning);
   const collapsedLocalNote = !moreOpen && local && chosen === "" ? collapsedLocalScanning ? t("Looking for agent CLIs…") : localAgents.agents.length === 0 ? t("No agent CLIs found") : t("Select a local agent in More options.") : null;
   const presetSummary = pickedPreset === void 0 && inheritedPreset.pending ? t("Loading…") : presetState(agentPreset, presets, dsBotDefault).name;
@@ -97278,7 +97298,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
   const modelMenu = (0, import_react93.createElement)(ModelMenu, {
     bot: { id: "new-bot", name: finalName, model: chosen || void 0, effort: chosenEffort },
     roster,
-    actions,
+    actions: modelMenuActions,
     wide: true,
     portalRef,
     onPick: (ref) => {
@@ -97448,7 +97468,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
           "div",
           { className: "bt-field" },
           (0, import_react93.createElement)("span", { className: "bt-field-label" }, t("Local agent")),
-          (0, import_react93.createElement)(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions })
+          (0, import_react93.createElement)(CliList, { ...localAgents, selected: routeOf(chosen), onPick: pickAgent, actions: modelMenuActions })
         ) : null,
         !local ? (0, import_react93.createElement)(
           "div",
@@ -97457,7 +97477,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
           (0, import_react93.createElement)(WorkMode, {
             mode: routing.workMode,
             model: routing.workerModel,
-            actions,
+            actions: modelMenuActions,
             roster,
             portalRef,
             disabled: busy,
@@ -113986,6 +114006,10 @@ function useLive2({ env, start }) {
   const connectorStateRef = (0, import_react118.useRef)({ nav: null, scrollTop: null });
   const [createBotDraft, setCreateBotDraft] = (0, import_react118.useState)(null);
   const at3 = trail.at(-1);
+  const keepCreateBotDraft = at3.page === "models" || at3.page === "local-agents" || at3.page === "bots" && at3.id === "new";
+  (0, import_react118.useEffect)(() => {
+    if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null);
+  }, [keepCreateBotDraft, createBotDraft]);
   const go = (0, import_react118.useCallback)((page, id = null) => setTrail((list) => {
     const back = list.findIndex((one) => one.page === page && (one.id ?? null) === id);
     return back >= 0 ? list.slice(0, back + 1) : [...list, { page, id }];
@@ -114178,6 +114202,7 @@ function partAt(box) {
 var SCROLL_KEYS = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 var reducedMotion2 = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 var OWN_HEAD_PARTS = /* @__PURE__ */ new Set(["groups", "schedules", "capabilities", "feedback"]);
+var CREATE_BOT_DRAFT_PAGES = /* @__PURE__ */ new Set(["models", "local-agents", "bot-models", "deepseek-services", "bots"]);
 function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leaving = false, dsh, arrival = null, covered = false, deviceSaves = 0, frameRef: dialogRef, handleRef, onMove, close: closeWindow = hostActions.closeSettings }) {
   (0, import_react119.useEffect)(() => {
     if (leaving) {
@@ -114315,6 +114340,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
   const label = section ? section.label : creatingBot ? t("New Bot") : connectorLabel ?? (enginePlugins ? t("Engine plugins") : atHome && narrowNav ? t("Settings") : t(activeGroup.label));
   const back = bot || creatingBot ? t("Back to Bots") : room2 ? t("Back to group chats") : usageFocus ? t("All usage") : providerRoute ? t("Back to models") : connectorRoute ? t("Back to Connectors") : enginePlugins ? t("Back to Plugins") : narrowNav && !atHome ? t("Settings") : null;
   const goBack = () => {
+    if (creatingBot) setCreateBotDraft(null);
     pendingSettingRef.current = null;
     clearSearchHighlight();
     actions.openSettings(depth > 0 || usageFocus ? shown : "overview");
@@ -114382,6 +114408,10 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     const cur = highlightedRef.current;
     if (cur.el && cur.pageKey !== pageKey) clearSearchHighlight();
   }, [pageKey, clearSearchHighlight]);
+  const keepCreateBotDraft = !leaving && !bot && !room2 && !section && !connectorRoute && !enginePlugins && CREATE_BOT_DRAFT_PAGES.has(shown);
+  (0, import_react119.useEffect)(() => {
+    if (!keepCreateBotDraft && createBotDraft !== null) setCreateBotDraft(null);
+  }, [keepCreateBotDraft, createBotDraft]);
   (0, import_react119.useEffect)(() => {
     if (leaving) {
       pendingSettingRef.current = null;
@@ -128791,7 +128821,7 @@ ${listed}`, { axis: "y", ...QUICK_EDGES });
     { className: "bt-pane", style: { left: paneLeft } },
     (0, import_react145.createElement)(
       Dialog,
-      { variant: "sheet", ariaModal: modal, label: mode === "search" ? t("Search") : t("New chat"), onClose: close, className: "bt-newchat" },
+      { variant: "sheet", ariaModal: modal, registerEscape: modal, label: mode === "search" ? t("Search") : t("New chat"), onClose: close, className: "bt-newchat" },
       (0, import_react145.createElement)(
         "div",
         { className: "bt-to-wrap" },

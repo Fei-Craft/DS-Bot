@@ -291,7 +291,7 @@ body[data-bt-layout=flat] .bt-claim{margin-left:0}
 .bt-create-section .bt-seg button,.bt-create-more-body .bt-seg button{flex:1 1 0;min-width:0;min-height:32px;line-height:32px}
 .bt-create-model-row{display:flex;align-items:center;gap:8px}
 .bt-create-model-row .bt-model-trigger[data-wide]{flex:1;min-width:0;width:auto}
-.bt-create-model-configure{flex:none;height:36px;padding:0 12px;white-space:nowrap}
+.bt-create-model-row .bt-create-model-configure{padding:0 12px}
 @media (max-width:440px){.bt-create-model-row{flex-direction:column;align-items:stretch}.bt-create-model-row .bt-model-trigger[data-wide]{width:100%}}
 .bt-create-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
 @media (max-width:440px){.bt-create-row{grid-template-columns:minmax(0,1fr)}}
