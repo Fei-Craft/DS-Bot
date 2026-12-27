@@ -662,6 +662,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   }
   const fields = detail.fields ?? []
   const customFields = kind === 'custom'
+  const showEndpoint = customFields || fields.includes('baseURL')
   const effectiveListable = customFields
     ? true
     : Boolean(detail.models?.listable) || (draft.baseURL.trim() !== '' && detail.family === 'pi-ai' && !isPlan)
@@ -698,7 +699,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
   const runTest = async (modelId, { asConnection = false } = {}) => {
     if (!canTest) return
     const targetModel = typeof modelId === 'string' ? modelId.trim() : ''
-    const missingUrl = (customFields || (detail.declared && !detail.baseURL?.placeholder)) && draft.baseURL.trim() === ''
+    const missingUrl = showEndpoint && (customFields || (detail.declared && !detail.baseURL?.placeholder)) && draft.baseURL.trim() === ''
     if (missingUrl) {
       const err = { status: 'error', mode: targetModel ? 'model' : 'models', model: targetModel || undefined, message: t('Enter the endpoint first') }
       if (asConnection) setConnTest(err)
@@ -779,7 +780,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
       return false
     },
   )
-  const showConnection = customFields || detail.key !== null || fields.includes('baseURL') || fields.includes('displayName') || fields.includes('api')
+  const showConnection = showEndpoint || detail.key !== null || fields.includes('displayName') || fields.includes('api')
   const connLatency = connTest?.status === 'ok' ? formatLatency(connTest.latencyMs) : ''
   const connText = connTest?.status === 'ok'
     ? (connTest.mode === 'models'
@@ -843,7 +844,7 @@ function ProviderEditor({ kind, id, actions, roster }) {
         customFields || fields.includes('displayName') ? h(Field, { label: t('Name') },
           h('input', { className: 'bt-input', value: draft.displayName, placeholder: customFields ? t('Optional') : detail.displayName?.placeholder, 'aria-label': t('Name'), disabled: !writable, onChange: event => setDraft({ displayName: event.target.value }) })) : null,
         customFields || isPresetNew ? null : keyField,
-        customFields || fields.includes('baseURL') ? h(Field, { label: t('Endpoint'), hint: !draft.baseURL && !detail.baseURL?.placeholder && detail.baseURL?.env?.length ? t('Set by {names} in the environment', { names: detail.baseURL.env.join(', ') }) : '' },
+        showEndpoint ? h(Field, { label: t('Endpoint'), hint: !draft.baseURL && !detail.baseURL?.placeholder && detail.baseURL?.env?.length ? t('Set by {names} in the environment', { names: detail.baseURL.env.join(', ') }) : '' },
           h('input', {
             ref: endpointInput,
             className: 'bt-input bt-pv-mono', value: draft.baseURL, spellCheck: false, autoComplete: 'off', 'aria-label': t('Endpoint'), disabled: !writable && !customFields,
