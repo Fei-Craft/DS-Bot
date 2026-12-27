@@ -11,11 +11,30 @@ const UI_SCAN_ROOTS = [
   { prefix: 'app/ui/src', dir: join(REPO, 'app', 'ui', 'src'), exts: ['.js', '.css'] },
 ]
 
+function stripTemplateInterpolations(source) {
+  let out = ''
+  let i = 0
+  while (i < source.length) {
+    if (source[i] === '$' && source[i + 1] === '{') {
+      let depth = 1
+      i += 2
+      while (i < source.length && depth > 0) {
+        if (source[i] === '{') depth += 1
+        else if (source[i] === '}') depth -= 1
+        i += 1
+      }
+      out += ' '
+      continue
+    }
+    out += source[i]
+    i += 1
+  }
+  return out
+}
+
 function extractCssRules(source) {
-  // Strip CSS comments and JS template interpolations so rules with `${spring(...)}` stay intact.
-  const cleaned = source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\$\{[^{}]*\}/g, ' ')
+  // Strip CSS comments and JS template interpolations (including nested braces like `${fn({ a: 1 })}`).
+  const cleaned = stripTemplateInterpolations(source.replace(/\/\*[\s\S]*?\*\//g, ''))
   const rules = []
   let i = 0
   while (i < cleaned.length) {
@@ -88,6 +107,8 @@ test('flex containers never apply text-overflow: ellipsis directly and circular 
   assert.equal(findFlexEllipsisRules('x.css', '.b{display:inline-flex;align-items:center;text-overflow:ellipsis}').length, 1)
   assert.equal(findFlexEllipsisRules('x.css', '.c{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}').length, 0)
   assert.equal(findFlexEllipsisRules('x.css', '.d{display:inline-flex;align-items:center;min-width:0}').length, 0)
+  assert.equal(findFlexEllipsisRules('x.js', '.e{transition:${fn({ a: 1 })};display:flex;text-overflow:ellipsis}').length, 1)
+  assert.equal(findFlexEllipsisRules('x.js', '.ok{transition:${fn({ a: 1 })}}.bad{display:flex;text-overflow:ellipsis}').length, 1)
 
   assert.equal(findShrinkableCircularDots('x.css', '.bt-foo-dot{width:6px;height:6px;border-radius:50%;background:var(--bt-green)}').length, 1)
   assert.equal(findShrinkableCircularDots('x.css', '.bt-bar-dot{width:6px;height:6px;border-radius:999px;background:var(--bt-ink-3)}').length, 1)
