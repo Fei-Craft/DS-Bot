@@ -426,11 +426,17 @@ export default {
         }
         const sender = event.sender?.sender_id?.open_id ?? event.sender?.user_id ?? ''
         if (stopped) return
+        // A normal quoted reply also has root_id and parent_id. Only thread_id
+        // identifies a topic, and the reply API takes the inbound message ID.
+        const threadId = typeof message.thread_id === 'string' ? message.thread_id.trim() : ''
+        const messageId = String(message.message_id ?? '')
+        const chat = { key: chatId, kind, title: chatId }
+        if (!direct && threadId && messageId.trim()) chat.topic = { threadId, messageId: messageId.trim() }
         await handlers.onMessage({
-          chat: { key: chatId, kind, title: chatId },
+          chat,
           sender: { id: String(sender), name: String(sender) },
           text, images, files,
-          mentioned, messageId: String(message.message_id ?? ''),
+          mentioned, messageId,
         })
       }
       if (type === 'card' || payload.header?.event_type === 'card.action.trigger') {
@@ -870,6 +876,21 @@ export default {
       }
     }
 
+    const postMessage = (chat, msgType, content) => {
+      const replyTo = chat.topic?.messageId
+      const path = replyTo
+        ? `/open-apis/im/v1/messages/${encodeURIComponent(replyTo)}/reply`
+        : '/open-apis/im/v1/messages?receive_id_type=chat_id'
+      return rest(path, {
+        body: {
+          ...(replyTo ? { reply_in_thread: true } : { receive_id: chat.key }),
+          msg_type: msgType,
+          content,
+        },
+        delivery: true,
+      })
+    }
+
     return {
       send: async (chat, message) => {
         if (stopped || stopping.signal.aborted) throw stoppedError()
@@ -877,7 +898,7 @@ export default {
         const buttons = message?.buttons
         const chunks = chunkMarkdown(text, TEXT_LIMIT)
         const prev = typeof message === 'object' && message !== null ? delivered.get(message) : undefined
-        const done = prev?.text === text && prev?.chatKey === chat.key ? prev : undefined
+        const done = prev?.text === text && prev?.chatKey === chat.key && prev.replyTo === chat.topic?.messageId ? prev : undefined
         let count = done?.count ?? 0
         let messageId = done?.messageId
         try {
@@ -885,18 +906,12 @@ export default {
             if (stopped || stopping.signal.aborted) throw interruptedByStopError()
             const chunk = chunks[index]
             const interactive = buttons !== undefined && index === chunks.length - 1
-            const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
-              body: {
-                receive_id: chat.key,
-                msg_type: interactive ? 'interactive' : 'text',
-                content: interactive ? card(chunk, buttons) : JSON.stringify({ text: chunk }),
-              },
-              delivery: true,
-            })
+            const content = interactive ? card(chunk, buttons) : JSON.stringify({ text: chunk })
+            const sent = await postMessage(chat, interactive ? 'interactive' : 'text', content)
             messageId = String(sent?.data?.message_id ?? messageId ?? '')
             count += 1
             if (typeof message === 'object' && message !== null) {
-              delivered.set(message, { chatKey: chat.key, text, count, messageId })
+              delivered.set(message, { chatKey: chat.key, replyTo: chat.topic?.messageId, text, count, messageId })
             }
           }
           if (typeof message === 'object' && message !== null) delivered.delete(message)
@@ -923,14 +938,7 @@ export default {
           // safely retryable — the unknown-delivery classification belongs to
           // the message POST below alone.
           const imageKey = await uploadMedia('/open-apis/im/v1/images', buildForm, 'image_key', 'image')
-          const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
-            body: {
-              receive_id: chat.key,
-              msg_type: 'image',
-              content: JSON.stringify({ image_key: imageKey }),
-            },
-            delivery: true,
-          })
+          const sent = await postMessage(chat, 'image', JSON.stringify({ image_key: imageKey }))
           return { messageId: String(sent?.data?.message_id ?? '') }
         } catch (error) {
           if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.unknown !== true) throw interruptedByStopError()
@@ -956,14 +964,7 @@ export default {
           // safely retryable — the unknown-delivery classification belongs to
           // the message POST below alone.
           const fileKey = await uploadMedia('/open-apis/im/v1/files', buildForm, 'file_key', 'file')
-          const sent = await rest('/open-apis/im/v1/messages?receive_id_type=chat_id', {
-            body: {
-              receive_id: chat.key,
-              msg_type: 'file',
-              content: JSON.stringify({ file_key: fileKey }),
-            },
-            delivery: true,
-          })
+          const sent = await postMessage(chat, 'file', JSON.stringify({ file_key: fileKey }))
           return { messageId: String(sent?.data?.message_id ?? '') }
         } catch (error) {
           if ((stopped || stopping.signal.aborted) && error?.permanent !== true && error?.unknown !== true) throw interruptedByStopError()
@@ -1034,7 +1035,9 @@ function fileAttachmentName(messageType, content, messageId) {
 }
 
 function flattenPost(content, botOpenId, mentionNames) {
-  const body = Array.isArray(content.content) ? content : (Object.values(content).find(v => Array.isArray(v?.content)) ?? {})
+  const rowsOf = value => Array.isArray(value?.content_v2) && value.content_v2.length ? value.content_v2 : value?.content
+  const body = Array.isArray(rowsOf(content)) ? content : Object.values(content).find(v => Array.isArray(rowsOf(v)))
+  const rows = rowsOf(body) ?? []
   const imageKeys = []
   const formatAt = (el) => {
     const id = String(el.user_id ?? '')
@@ -1057,8 +1060,8 @@ function flattenPost(content, botOpenId, mentionNames) {
     if (el?.tag === 'hr') return '---'
     return String(el?.text ?? '')
   }
-  const lines = (body.content ?? []).map(row => (Array.isArray(row) ? row : []).map(formatElement).join(''))
-  const text = [body.title, ...lines].filter(line => line !== undefined && line !== '').join('\n')
+  const lines = rows.map(row => (Array.isArray(row) ? row : []).map(formatElement).join(''))
+  const text = [body?.title, ...lines].filter(line => line !== undefined && line !== '').join('\n')
   return { text, imageKeys }
 }
 

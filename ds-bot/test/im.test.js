@@ -1380,6 +1380,62 @@ test('reply origin: an IM turn answers its own chat, and only that chat', async 
   assert.deepEqual(s.fake.sent.map(entry => entry.chat.key), ['dm-u1'])
 })
 
+test('Feishu topic replies follow each request through a shared group queue (#4781)', async (t) => {
+  const s = await start({ platform: 'feishu' })
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops', target: { botId: 'a' }, at: 1 }
+  await s.rt.save()
+  const ask = (threadId, messageId) => gm(s, 'u1', 'ping', {
+    messageId, chat: { key: 'g1', kind: 'group', title: 'Ops', topic: { threadId, messageId } },
+  })
+  const reply = turn => {
+    s.emitEvent('a', 'assistant/message', { turn, message: { content: [{ type: 'text', text: `reply ${turn}` }] } })
+    s.emitEvent('a', 'turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  await ask('omt_a', 'om_1')
+  s.imTurn()
+  await ask('omt_b', 'om_2')
+  assert.equal(s.prompts.at(-1).mode, 'queue', 'another topic must not steer the active turn')
+  assert.deepEqual(s.rt.captureImOrigin('a').topic, { threadId: 'omt_a', messageId: 'om_1' })
+  reply(1)
+  s.imTurn()
+  reply(2)
+  await gm(s, 'u1', 'plain', { messageId: 'om_3' })
+  s.imTurn()
+  reply(3)
+  await s.rt.imWhenIdle()
+  assert.deepEqual(s.fake.sent.map(({ chat, text }) => [text, chat.key, chat.topic?.messageId]), [
+    ['reply 1', 'g1', 'om_1'],
+    ['reply 2', 'g1', 'om_2'],
+    ['reply 3', 'g1', undefined],
+  ])
+  assert.equal(one.chats.g1.topic, undefined)
+})
+
+test('Feishu topic cards ignore picks from other topics and keep button replies in the original topic (#4781)', async (t) => {
+  const s = await start({ platform: 'feishu' })
+  t.after(s.stop)
+  const { one } = await pairedConn(s)
+  one.chats.g1 = { kind: 'group', title: 'Ops', target: { botId: 'a' }, at: 1 }
+  await s.rt.save()
+  const chat = { key: 'g1', kind: 'group', title: 'Ops' }
+  const topic = { threadId: 'omt_a', messageId: 'om_1' }
+  await gm(s, 'u1', 'ask', { chat: { ...chat, topic }, messageId: 'om_1' })
+  s.imTurn()
+  s.rt.state.questions.a = { id: 'q1', question: 'Which?', options: [{ label: 'yes' }] }
+  await s.rt.save()
+  await s.rt.imWhenIdle()
+  const card = s.fake.sent.find(job => job.buttons)
+  assert.deepEqual(card.chat.topic, topic)
+  await gm(s, 'u1', '1', { chat: { ...chat, topic: { threadId: 'omt_b', messageId: 'om_2' } }, messageId: 'om_2' })
+  assert.ok(s.rt.state.questions.a)
+  await s.fake.handlers.onAction({ chat, sender: { id: 'u1', name: 'U1' }, data: 'q:q1:0', messageId: card.messageId })
+  s.emitEvent('a', 'turn/start', { turn: 2 })
+  s.emitEvent('a', 'user/message', s.agentOf('a').lastFollowup)
+  assert.deepEqual(s.rt.captureImOrigin('a')?.topic, topic)
+})
+
 test('member cards follow only the originating IM group and answers return through the room', async (t) => {
   const s = await start()
   t.after(s.stop)

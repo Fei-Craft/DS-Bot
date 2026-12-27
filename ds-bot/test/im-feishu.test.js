@@ -262,6 +262,49 @@ for (const [mediaType, bytes] of [
   })
 }
 
+test('Feishu topic replies target the inbound message, ordinary quotes and DMs stay chat sends (#4781)', async (t) => {
+  const fake = await fakeFeishu()
+  const messages = []
+  const handle = feishu.connect(FIELDS, env(fake), {
+    onMessage: msg => messages.push(msg), onAction() {}, onStatus() {},
+  })
+  t.after(() => { handle.stop(); fake.close() })
+  const ws = await until(() => fake.sockets[0])
+  const group = {
+    chat_type: 'group', chat_id: 'oc_group', message_type: 'text',
+    content: JSON.stringify({ text: '@_user_1 ping' }),
+    mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' } }],
+    root_id: 'om_root', parent_id: 'om_parent',
+  }
+  for (const body of [
+    {
+      ...group, message_id: 'om_child', thread_id: 'omt_1', message_type: 'post',
+      content: JSON.stringify({ content_v2: [[{ tag: 'at', user_id: 'ou_bot' }, { tag: 'text', text: 'ping' }]] }),
+    },
+    { ...group, message_id: 'om_quote' },
+    { ...group, chat_type: 'p2p', chat_id: 'oc_dm', message_id: 'om_dm', thread_id: 'omt_2' },
+  ]) {
+    fake.push(ws, fake.dataFrame('event', message(body), { messageId: body.message_id }))
+  }
+  assert.ok(await until(() => messages.length === 3))
+  const chatOf = id => messages.find(msg => msg.messageId === id).chat
+  const child = messages.find(msg => msg.messageId === 'om_child')
+  assert.equal(child.mentioned, true)
+  assert.equal(child.text, 'ping')
+  assert.deepEqual(child.chat.topic, { threadId: 'omt_1', messageId: 'om_child' })
+  await handle.send(child.chat, { text: 'reply' })
+  await handle.send(chatOf('om_quote'), { text: 'group' })
+  await handle.send(chatOf('om_dm'), { text: 'direct' })
+  const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages'))
+  assert.deepEqual(posts.map(call => call.path), [
+    '/open-apis/im/v1/messages/om_child/reply',
+    '/open-apis/im/v1/messages?receive_id_type=chat_id',
+    '/open-apis/im/v1/messages?receive_id_type=chat_id',
+  ])
+  assert.deepEqual(posts[0].params, { reply_in_thread: true, msg_type: 'text', content: JSON.stringify({ text: 'reply' }) })
+  assert.deepEqual(posts.slice(1).map(call => call.params.receive_id), ['oc_group', 'oc_dm'])
+})
+
 test('an unrecognized image degrades to files with a warning instead of dropping or declaring as PNG', async (t) => {
   const fake = await fakeFeishu()
   const messages = []
@@ -1393,6 +1436,35 @@ const outcomeOf = promise => promise.then(
   () => ({ resolved: true }),
   error => error,
 )
+
+test('Feishu topic cards, text chunks and uploaded media use the same reply target (#4781)', async (t) => {
+  let retryCard = true
+  const fake = await scriptableFeishu(({ req, params, json, canned }) => {
+    if (canned()) return
+    if (req.url.endsWith('/images')) return json({ code: 0, data: { image_key: 'img_1' } })
+    if (req.url.endsWith('/files')) return json({ code: 0, data: { file_key: 'file_1' } })
+    if (params.msg_type === 'interactive' && retryCard) {
+      retryCard = false
+      return json({ code: 2200, msg: 'busy' })
+    }
+    json({ code: 0, data: { message_id: 'om_sent' } })
+  })
+  const { handle } = await boot(t, fake)
+  const chat = { key: 'oc_group', kind: 'group', topic: { threadId: 'omt_1', messageId: 'om_start' } }
+  const job = { text: 'x'.repeat(4100), buttons: [{ label: 'Yes', data: 'yes' }] }
+  await assert.rejects(handle.send(chat, job), error => error.permanent === false)
+  await handle.send(chat, job)
+  await handle.sendImage(chat, { data: Buffer.from('png') })
+  await handle.sendFile(chat, { name: 'notes.txt', data: Buffer.from('notes') })
+  const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages'))
+  assert.deepEqual(posts.map(call => call.params.msg_type), ['text', 'interactive', 'interactive', 'image', 'file'])
+  for (const { method, path, params } of posts) {
+    assert.equal(method, 'POST')
+    assert.equal(path, '/open-apis/im/v1/messages/om_start/reply')
+    assert.equal(params.reply_in_thread, true)
+    assert.equal('receive_id' in params, false)
+  }
+})
 
 // The POST that puts a message into a chat may have landed when its answer
 // never arrives: retrying would post twice, so the timeout is unknown, while a
