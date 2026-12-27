@@ -2,7 +2,7 @@
 // earlier-part / group `ChatRows`, and `GroupReplies`:
 //   1. Collapse consecutive identical failures into one entry carrying `repeatCount`.
 //   2. Group runs of >= 2 consecutive quiet system/collaboration events into one `event-group`.
-//   3. Attach a same-turn DM `changes` row to its owning assistant reply for one unified timestamp.
+//   3. Attach a same-turn DM `changes` row to its owning assistant reply as one changes group.
 import { extractProviderReason, shouldShowProviderReason } from './diagnostics.js'
 import { contentText, isHiddenTurn, isScheduleChangeText, toolArgs, toolName } from './text.js'
 
@@ -177,7 +177,6 @@ export function compactSessionRows(rows, { classic = false, roster = null, sessi
     if (next?.kind === 'changes' && next.turn === row.turn && !isUnread(next) && !hasGap(row.time, next.time, separatorGapMs)) {
       changed = true
       const groupTime = Number.isFinite(row.time) ? row.time : next.time
-      if (Number.isFinite(row.time)) out[i] = { ...row, suppressTime: true }
       out[p] = { ...next, attachedToAssistant: true, ...(Number.isFinite(groupTime) ? { groupTime } : {}) }
     }
   }

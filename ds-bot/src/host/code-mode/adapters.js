@@ -126,7 +126,7 @@ function adaptReadImageResult(rawArgs, value, imageBlocks) {
     return {
       type: 'image',
       path: value.path ?? rawArgs?.file_path ?? rawArgs?.path ?? '',
-      source: { type: 'attachment', ...value.image },
+      attachment: value.image,
     }
   }
   return value ?? null

@@ -107,3 +107,56 @@ export async function ensureSessionInboxFlushed(ctx, session, { markDirty = fals
   }
   return true
 }
+
+// Subscribe to model-request failures across DSH versions:
+// - DSH <= 0.3.x emits `agent/request-error` with `{ agent, turn, step, provider, failure, retryPolicy, signal }`.
+// - DSH 0.4.0+ replaced it with `agent/request-finish`, which fires on every finished attempt and
+//   carries `{ agent, turn, step, config: { provider, ... }, reason, retryPolicy, signal }` where
+//   failures have `reason.kind === 'error' || reason.kind === 'aborted'` and `reason.failure`.
+// Non-failure `agent/request-finish` completions pass straight through to `next()`.
+export function onAgentRequestFailure(ctx, handler, options) {
+  if (typeof ctx?.on !== 'function') return () => {}
+  const register = (event, listener) => (options === undefined ? ctx.on(event, listener) : ctx.on(event, listener, options))
+  const offError = register('agent/request-error', (payload, next) => {
+    const failure = payload?.failure
+    const withFailure = async (nextFailure, run) => {
+      const prev = payload.failure
+      payload.failure = nextFailure
+      try {
+        return await run()
+      } finally {
+        payload.failure = prev
+      }
+    }
+    return handler(payload, next, {
+      failure,
+      provider: payload?.provider,
+      withFailure,
+    })
+  })
+  const offFinish = register('agent/request-finish', (payload, next) => {
+    const reason = payload?.reason
+    if ((reason?.kind !== 'error' && reason?.kind !== 'aborted') || reason.failure === undefined) {
+      return next()
+    }
+    const failure = reason.failure
+    const withFailure = async (nextFailure, run) => {
+      const prevReason = payload.reason
+      payload.reason = { ...prevReason, failure: nextFailure }
+      try {
+        return await run()
+      } finally {
+        payload.reason = prevReason
+      }
+    }
+    return handler(payload, next, {
+      failure,
+      provider: payload?.config?.provider ?? payload?.provider,
+      withFailure,
+    })
+  })
+  return () => {
+    offError?.()
+    offFinish?.()
+  }
+}

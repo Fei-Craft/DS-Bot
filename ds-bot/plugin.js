@@ -39,7 +39,7 @@ export async function apply(ctx, config = {}) {
         // takes its tools another way. Then the import works, but nothing could be mounted.
         const missing = ['setExecutor', 'definitions', 'executable'].filter(name => typeof child.tools[name] !== 'function')
         if (missing.length > 0) {
-          if (enabled) rt.warn('ds-bot: Code Mode is off, the tool registry of this DSH has no %s', missing.map(name => `${name}()`).join(', '))
+          rt.warn('ds-bot: Code Mode is off, the tool registry of this DSH has no %s', missing.map(name => `${name}()`).join(', '))
           return
         }
         installBotCodeMode(rt, {
@@ -54,6 +54,6 @@ export async function apply(ctx, config = {}) {
     return
   }
   const rt = host.apply(ctx, config)
-  // A setting that cannot be read also stops the Bots that have a mode of their own.
-  if (failure !== undefined && (enabled || codeMode !== undefined)) rt.warn('ds-bot: Code Mode is off, it could not load: %s', failure)
+  // Said when it is switched off as well: a Bot with a mode of its own does not get it either.
+  if (failure !== undefined) rt.warn('ds-bot: Code Mode is off, it could not load: %s', failure)
 }

@@ -157,21 +157,17 @@ export function preloadSettingsDialog() {
 }
 
 export function SettingsDialog(props) {
-  useEffect(() => scheduleIdlePreload(() => {
-    import('./settings-pages-lazy.js')
-      .then((mod) => {
-        mod.OverviewPage?.preload?.()
-        mod.AppearancePage?.preload?.()
-        mod.BotModelsPage?.preload?.()
-        mod.ProvidersPage?.preload?.()
-        mod.ShortcutsPage?.preload?.()
-        // One level into Team: a Bot's or a group's page, and New Bot.
-        mod.BotSettingsForm?.preload?.()
-        mod.GroupSettingsForm?.preload?.()
-        mod.CreateBot?.preload?.()
-      })
-      .catch(() => {})
-  }, 120, 400), [])
+  useEffect(() => {
+    let alive = true
+    let stopRest = null
+    const stop = scheduleIdlePreload(() => {
+      import('./settings-pages-lazy.js').then((mod) => {
+        if (!alive) return
+        stopRest = mod.preloadSettingsPages?.(loadEngineSettingsBridgeChunk) ?? null
+      }).catch(() => {})
+    }, 80, 300)
+    return () => { alive = false; stop?.(); stopRest?.() }
+  }, [])
   return h(SettingsEntryBoundary, { onClose: props.actions?.closeSettings },
     h(Suspense, { fallback: null }, h(LazySettingsDialog, props)))
 }

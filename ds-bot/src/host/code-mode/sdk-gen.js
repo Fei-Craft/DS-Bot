@@ -51,6 +51,7 @@ export const TOP_LEVEL_ONLY_TOOLS = new Set([
   'schedule_create',
   'schedule_edit',
   'watch',
+  'come_back',
   'todo_write',
   'create_goal',
   'update_goal',
@@ -104,7 +105,7 @@ export const DEFAULT_PROGRAM_TOOLS = new Set([
 
 export const ADAPTED_RETURN_TYPES = {
   read: 'string',
-  read_image: "{ type: 'image'; path: string; source: { type: 'base64'; mediaType: string; data: string } }",
+  read_image: "{ type: 'image'; path: string; attachment: { mediaType: string; width: number; height: number } }",
   write: '{ ok: boolean; path: string; operation: string; summary: string }',
   edit: '{ ok: boolean; path: string; summary: string }',
   apply_patch: '{ ok: boolean; affectedPaths: string[]; summary: string }',
