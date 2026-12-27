@@ -653,6 +653,8 @@ export function install(rt) {
     }
 
     beforeSave?.()
+    // Read again: it can have been switched while the config was checked.
+    const wasEnabled = existing !== null && router.getWatch(existing.id)?.enabled === true
     const saved = router.saveWatch({
       ...input,
       kind,
@@ -692,7 +694,7 @@ export function install(rt) {
           || (existing.config?.unreadOnly !== false) !== (saved.config?.unreadOnly !== false)
         ))
       if (sourceChanged) probes.clearRuntime(saved.id)
-      else if (!existing.enabled && saved.enabled) probes.onWatchResume(saved)
+      else if (!wasEnabled && saved.enabled) probes.onWatchResume(saved)
     }
 
     return saved
@@ -1067,18 +1069,7 @@ export function install(rt) {
     }
   }
 
-  // One that rests with its duty and that the user switches themselves is theirs from then on.
-  const userToggles = (id, enabled) => {
-    const pace = rt.botOf(router.getWatch(id)?.duty)?.pace
-    const rests = pace?.resting?.includes(id) === true
-    const watch = router.toggleWatch(id, enabled, { isUser: true, release: rests })
-    if (rests) {
-      if (pace.resting.length > 1) pace.resting = pace.resting.filter(other => other !== id)
-      else delete pace.resting
-      void rt.save().catch(() => {})
-    }
-    return watch
-  }
+  const userToggles = (id, enabled) => router.toggleWatch(id, enabled, { isUser: true, release: true })
   const loadSecretsForWatch = async (id) => {
     const existing = router.getWatch?.(id)
     if (existing && (existing.kind === 'github' || existing.kind === 'http')) {
