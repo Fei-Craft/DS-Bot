@@ -87,19 +87,33 @@ export function isRelayBackoffCode(code: string | undefined): boolean {
 const HTTP_503_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+503\b|status(?:\s+code)?\s*[:=]?\s*503\b|unexpected server response:\s*503\b|was\s+['"]?503\b|503\s+service unavailable\b)/i
 const HTTP_429_CONTEXT_RE = /\b(?:HTTP\/\d(?:\.\d)?\s+429\b|status(?:\s+code)?\s*[:=]?\s*429\b|unexpected server response:\s*429\b|was\s+['"]?429\b|429\s+too many requests\b)/i
 
+function safeRead(obj: unknown, key: string): unknown {
+  if (obj === null || obj === undefined || typeof obj !== 'object') return undefined
+  try {
+    return (obj as Record<string, unknown>)[key]
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Extracts HTTP 429 / 503 capacity codes when a platform or custom WebSocket
  * error event exposes the upgrade status (standard WHATWG WebSockets hide it).
  */
 export function extractHttpCapacityCode(event: unknown): RelayCapacityProbeCode | undefined {
   if (event === null || event === undefined || typeof event !== 'object') return undefined
-  const obj = event as { status?: unknown; statusCode?: unknown; message?: unknown; error?: { message?: unknown; status?: unknown; statusCode?: unknown } }
-  const numeric = [obj.status, obj.statusCode, obj.error?.status, obj.error?.statusCode]
+  const nestedError = safeRead(event, 'error')
+  const numeric = [
+    safeRead(event, 'status'),
+    safeRead(event, 'statusCode'),
+    safeRead(nestedError, 'status'),
+    safeRead(nestedError, 'statusCode'),
+  ]
   for (const status of numeric) {
     if (status === 503) return 'SERVER_FULL'
     if (status === 429) return 'RATE_LIMITED'
   }
-  const texts = [obj.message, obj.error?.message]
+  const texts = [safeRead(event, 'message'), safeRead(nestedError, 'message')]
   for (const text of texts) {
     if (typeof text !== 'string' || text === '') continue
     if (HTTP_503_CONTEXT_RE.test(text)) return 'SERVER_FULL'
