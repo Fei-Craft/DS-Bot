@@ -526,3 +526,68 @@ test('approval returns the catalog refreshed during bundle activation (#4239)', 
   assert.equal(refreshed.catalog.offline, true)
   assert.deepEqual(result.view.catalog, refreshed.catalog)
 })
+
+for (const [scenario, failedListings] of [
+  ['enabled during catalog fetch', 0],
+  ['missed by a failed initial listing', 1],
+  ['after listing recovers on the next view', Infinity],
+]) {
+  test(`catalog refresh disables a revoked foreign bundle ${scenario} (#4239)`, async t => {
+    const name = 'pkg-foreign'
+    let entries = []
+    const env = setupBundlesEnv(t, {
+      pkgNames: [], foreignNames: [name],
+      initialKillEntries: () => {
+        // The view has requested its bundle snapshot, but the catalog hasn't returned yet.
+        if (entries.length && !failedListings) env.bundles.get(name).enabled = true
+        return entries
+      },
+    })
+    const bundle = env.bundles.get(name)
+    bundle.enabled = false
+    await env.rt.load()
+    await env.rt.pluginEndpoint('list')
+    const { hash } = await contentHash.hashPluginTree(env.dirs.get(name))
+    entries = [{ id: 'dsh:pkg-foreign', contentHashes: [hash], reason: 'Revoked' }]
+    env.bumpKillClock()
+    const list = env.fakePm.listBundles
+    if (failedListings) {
+      bundle.enabled = true
+      let failures = failedListings
+      env.fakePm.listBundles = async () => {
+        if (failures-- > 0) throw new Error('temporary listing failure')
+        return list()
+      }
+    }
+    let view = await env.rt.pluginEndpoint('catalog-refresh')
+    if (failedListings === Infinity) {
+      env.fakePm.listBundles = list
+      view = await env.rt.pluginEndpoint('list')
+    }
+    assert.equal(bundle.enabled, false, 'revocation must disable the live bundle before returning')
+    assert.equal(view.plugins.find(p => p.id === 'dsh:pkg-foreign').killed, true)
+  })
+}
+
+test('warm approval removes a disabled provider in the approved package only (#4239)', async t => {
+  const env = setupBundlesEnv(t, { pkgNames: ['pkg-target', 'pkg-other'] })
+  const { rt } = env
+  for (const name of ['target', 'other']) {
+    rt.plugins.registerNative(defineBotPlugin({
+      id: `ext:${name}`, name, packageName: `pkg-${name}`, category: 'tools',
+      mount: () => ({ dispose() {} }),
+    }))
+  }
+  await rt.load()
+  await rt.pluginEndpoint('consent', { id: 'dsh:pkg-other' })
+  await rt.pluginEndpoint('consent', { id: 'dsh:pkg-target' })
+  await rt.reconcilePlugins()
+  const other = rt.plugins.getActiveMount('plugin:ext:other')
+  assert.ok(other)
+  assert.ok(rt.plugins.getActiveMount('plugin:ext:target'))
+  rt.state.plugins.enabled['ext:target'] = false
+  const result = await rt.pluginEndpoint('consent', { id: 'dsh:pkg-target' })
+  assert.equal(result.granted, true)
+  assert.equal(rt.plugins.getActiveMount('plugin:ext:target'), null)
+  assert.equal(rt.plugins.getActiveMount('plugin:ext:other'), other)
+})

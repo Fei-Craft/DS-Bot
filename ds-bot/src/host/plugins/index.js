@@ -3923,24 +3923,22 @@ function oversizedConsentMessage(hashError) {
       }
     }
 
-    if (!scoped) {
-      for (const mountKey of activeMounts.keys()) {
-        if (!mountKey.startsWith('plugin:')) continue
-        const id = mountKey.slice('plugin:'.length)
-        if (onlyPackage) {
-          const mount = activeMounts.get(mountKey)
-          const mountPkg = mount?.descriptor?.packageName
-            ?? mount?.packageName
-            ?? resolveIsolatedNativeDescriptor(id)?.packageName
-            ?? nativePlugins.get(id)?.packageName
-            ?? null
-          if (mountPkg !== onlyPackage) continue
-        }
-        if (!desiredActive.has(id)) {
-          await unmountGeneralKey(mountKey)
-          if (runtimeStatus.delete(mountKey)) changed = true
-        }
+    for (const mountKey of activeMounts.keys()) {
+      if (!mountKey.startsWith('plugin:')) continue
+      const id = mountKey.slice('plugin:'.length)
+      if (desiredActive.has(id)) continue
+      if (onlyPackage || scoped) {
+        const mount = activeMounts.get(mountKey)
+        const mountPkg = mount?.descriptor?.packageName
+          ?? mount?.packageName
+          ?? resolveIsolatedNativeDescriptor(id)?.packageName
+          ?? nativePlugins.get(id)?.packageName
+          ?? null
+        if (onlyPackage && mountPkg !== onlyPackage) continue
+        if (scoped && !onlyIds?.has(id) && !onlyPackages?.has(mountPkg)) continue
       }
+      await unmountGeneralKey(mountKey)
+      if (runtimeStatus.delete(mountKey)) changed = true
     }
     syncPluginToolMasks({ force: changed })
   }
@@ -5307,7 +5305,7 @@ function oversizedConsentMessage(hashError) {
     })
   }
 
-  function reconcileAll({ preloadedBundles = false } = {}) {
+  function reconcileAll() {
     return enqueueReconcile(async () => {
       if (stopped) return
       const abortEpochAtStart = readOnlyAbortEpoch
@@ -5343,7 +5341,8 @@ function oversizedConsentMessage(hashError) {
       activeReconcileAllDesiredSig = null
       try {
         const [, snapshot] = await Promise.all([
-          preloadedBundles ? Promise.resolve(cachedBundles) : refreshBundles(),
+          // The view may have waited for the catalog or the queue since its first listing.
+          refreshBundles(),
           hydrateCatalog(),
           killListStore.load(),
         ])
@@ -5353,6 +5352,8 @@ function oversizedConsentMessage(hashError) {
         // so later view reads know whether newer kills or catalog changes need reconcile.
         await applyCatalogKillLists(snapshot)
         if (await abortPassIfReadOnly()) return
+        // A failed listing leaves the old map in place. Retry pending revocations on the next view.
+        const listed = bundlesListedOk || typeof pluginManager()?.listBundles !== 'function'
         const reconciledKillGen = killListGeneration
         const liveCatalogEntries = peekCatalog().entries
         const catalogInputsSig = installedCatalogInputsSignature(liveCatalogEntries)
@@ -5385,7 +5386,7 @@ function oversizedConsentMessage(hashError) {
           enforcementPassGeneration += 1
         }
         lastReconciledCatalogInputsSig = catalogInputsSig
-        lastReconciledKillGen = Math.max(lastReconciledKillGen, reconciledKillGen)
+        if (listed) lastReconciledKillGen = Math.max(lastReconciledKillGen, reconciledKillGen)
         lastSyncSignature = activeReconcileAllSig
         completed = true
       } finally {
@@ -5878,7 +5879,7 @@ function oversizedConsentMessage(hashError) {
           && isDsBotManagedBundle(bundle, catalogSnapshot.entries)))
     if (!stopped && !isReadOnly()) {
       if (killChanged || killListGeneration > lastReconciledKillGen || catalogInputsChanged || needsInitialConsentCheck || activeMountBundleDrifted()) {
-        await reconcileAll({ preloadedBundles: !reuse })
+        await reconcileAll()
       } else if (lastReconciledCatalogInputsSig === null) {
         lastReconciledCatalogInputsSig = nextCatalogInputsSig
       }
