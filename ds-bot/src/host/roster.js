@@ -2137,6 +2137,7 @@ export function install(rt) {
       noteCleanups.push(rt.dropGroupSession(room, botId))
     }
     if (partIds.length > 0) noteCleanups.push(rt.deleteSegmentNotes?.(partIds))
+    if (allSessionIds.size > 0) noteCleanups.push(rt.deleteResolvedViews?.([...allSessionIds]))
     const releaseRetains = [...roomSessions].map(sid => rt.retainLocalAgentSession?.(sid))
     try {
       for (const sid of roomSessions) {
@@ -2317,7 +2318,7 @@ export function install(rt) {
         delete state.bots[id]
         rt.forgetBotRequests?.(id)
         rt.dropBotLedgers?.(id)
-        const noteCleanups = [rt.deleteSegmentNotes?.([...parts])]
+        const noteCleanups = [rt.deleteSegmentNotes?.([...parts]), rt.deleteResolvedViews?.([...parts])]
         // The shared capability list is the user's and keeps its items; only a
         // still-unapproved local MCP this Bot alone asked for leaves with it.
         const orphanCleanup = rt.dropOrphanCapabilities?.(bot)

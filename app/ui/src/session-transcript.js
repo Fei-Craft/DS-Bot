@@ -1313,6 +1313,12 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
       const parentHandle = parentCallId ? callsById.get(parentCallId) : undefined
       const effectiveTurn = parentHandle?.turn ?? turn
       const effectiveStep = parentHandle?.step ?? step
+      // Scripts number their calls from one, so two scripts with one call id share these ids too.
+      // Within one script an id comes once. A script before the loaded window has no parent here.
+      const known = callsById.get(subCallId)
+      const earlier = known !== undefined && (known.parent !== parentHandle || (parentHandle === undefined && known.phase === 'result'))
+      if (earlier) releaseCallId(known)
+      const existing = earlier ? undefined : known
       if (hidden(effectiveTurn, item) && !isClosedCard(name, subCallId, { callTime: item.time })) continue
       const block = {
         phase: 'start',
@@ -1328,7 +1334,6 @@ function buildCommittedRows(events, roster, sessionId, classic = false) {
         args: makeToolArgs(data.arguments, { sealed: true }),
         subCalls: [],
       }
-      const existing = callsById.get(subCallId)
       if (existing !== undefined) existing.update(block)
       else if (parentHandle !== undefined) addChildTool(parentHandle, block, { turn: effectiveTurn, step: effectiveStep })
       else addTopTool(block, { seq: item.seq, time: item.time, turn: effectiveTurn, step: effectiveStep })
