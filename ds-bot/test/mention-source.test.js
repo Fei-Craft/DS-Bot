@@ -87,6 +87,31 @@ test('sessionFilePath joins relative paths with the cwd style and trims separato
   assert.equal(windows('.\\sub\\brief.md'), 'C:\\work\\sub\\brief.md')
 })
 
+test('sessionFilePath uses the Windows cwd separator throughout nested paths', () => {
+  const resolve = sessionFilePath(pathCtx({ projection: 'C:\\work\\', cwd: '/launch' }), 'session-1')
+  assert.equal(resolve('./src/docs/brief.md'), 'C:\\work\\src\\docs\\brief.md')
+  assert.equal(resolve('src\\docs/brief.md'), 'C:\\work\\src\\docs\\brief.md')
+  const forward = sessionFilePath(pathCtx({ cwd: 'D:/work' }), 'session-1')
+  assert.equal(forward('src\\docs/brief.md'), 'D:/work/src/docs/brief.md')
+  const unc = sessionFilePath(pathCtx({ cwd: '\\\\server\\share\\work' }), 'session-1')
+  assert.equal(unc('src/brief.md'), '\\\\server\\share\\work\\src\\brief.md')
+})
+
+test('sessionFilePath keeps a Windows root separate from the working directory', () => {
+  const resolve = sessionFilePath(pathCtx({ cwd: 'C:\\work' }), 'session-1')
+  assert.equal(resolve('\\brief.md'), '\\brief.md')
+  assert.equal(resolve('\\src/brief.md'), '\\src\\brief.md')
+  assert.equal(resolve('/abs/brief.md'), '/abs/brief.md')
+  assert.equal(resolve('\\\\server\\share\\brief.md'), '\\\\server\\share\\brief.md')
+})
+
+test('sessionFilePath preserves literal backslashes in POSIX filenames', () => {
+  const resolve = sessionFilePath(pathCtx({ cwd: '/work' }), 'session-1')
+  assert.equal(resolve('src\\brief.md'), '/work/src\\brief.md')
+  assert.equal(resolve('\\brief.md'), '/work/\\brief.md')
+  assert.equal(resolve('/abs/brief.md'), '/abs/brief.md')
+})
+
 test('sessionFilePath returns the original value when cwd is missing or the path is not a string', () => {
   const noCwd = sessionFilePath(pathCtx({}), 'session-1')
   assert.equal(noCwd('brief.md'), 'brief.md')

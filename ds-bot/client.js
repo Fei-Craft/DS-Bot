@@ -127783,8 +127783,12 @@ var resolveWorkspacePath = (cwd, path2) => {
   if (typeof path2 !== "string") return path2;
   if (isAbsoluteWorkspacePath(path2)) return path2;
   if (typeof cwd !== "string" || cwd === "") return path2;
-  const separator = isWindowsStylePath(cwd) && cwd.includes("\\") ? "\\" : "/";
-  return `${cwd.replace(/[/\\]+$/, "")}${separator}${path2.replace(/^(?:\.?[/\\])+/, "")}`;
+  const windows = isWindowsStylePath(cwd);
+  if (windows && path2.startsWith("\\")) return path2.replaceAll("/", "\\");
+  const relative = path2.replace(/^(?:\.[/\\]+)+/, "");
+  if (!windows) return cwd.replace(/\/+$/, "") + "/" + relative;
+  const separator = cwd.includes("\\") ? "\\" : "/";
+  return (cwd.replace(/[/\\]+$/, "") + separator + relative).replace(/[/\\]/g, separator);
 };
 function sessionFilePath(ctx, sessionId) {
   return (path2) => {

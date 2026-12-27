@@ -14,8 +14,13 @@ const resolveWorkspacePath = (cwd, path) => {
   if (typeof path !== 'string') return path
   if (isAbsoluteWorkspacePath(path)) return path
   if (typeof cwd !== 'string' || cwd === '') return path
-  const separator = isWindowsStylePath(cwd) && cwd.includes('\\') ? '\\' : '/'
-  return `${cwd.replace(/[/\\]+$/, '')}${separator}${path.replace(/^(?:\.?[/\\])+/, '')}`
+  const windows = isWindowsStylePath(cwd)
+  // A single leading backslash is rooted on Windows but literal on POSIX.
+  if (windows && path.startsWith('\\')) return path.replaceAll('/', '\\')
+  const relative = path.replace(/^(?:\.[/\\]+)+/, '')
+  if (!windows) return cwd.replace(/\/+$/, '') + '/' + relative
+  const separator = cwd.includes('\\') ? '\\' : '/'
+  return (cwd.replace(/[/\\]+$/, '') + separator + relative).replace(/[/\\]/g, separator)
 }
 
 // Matches DSH's AssistantNodeView: resolve inline file links against the session's

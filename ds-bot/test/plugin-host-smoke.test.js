@@ -337,7 +337,7 @@ async function createStrictClientHost(t, {
   const sessionList = observable({
     ids: ['bot-main', 'bot-helper', 'room-1'],
     byId: {
-      'bot-main': { id: 'bot-main', title: 'DeepSeek', retainedBy: { mainView: 1 }, updatedAt: 1000, running: false },
+      'bot-main': { id: 'bot-main', title: 'DeepSeek', cwd: 'C:\\work', retainedBy: { mainView: 1 }, updatedAt: 1000, running: false },
       'bot-helper': { id: 'bot-helper', title: 'Helper', retainedBy: {}, updatedAt: 2000, running: false },
       'room-1': { id: 'room-1', title: 'Team Room', retainedBy: {}, updatedAt: 3000, running: false },
     },
@@ -1160,6 +1160,8 @@ test('built client.js mounts cleanly on strict split-service DSH host (#2383/#23
     if (key === 'assistant-step') {
       assert.equal(typeof injected.fileMentions, 'function', 'assistant-step must inject fileMentions')
       assert.equal(typeof injected.resolveFilePath, 'function', 'assistant-step must inject resolveFilePath')
+      assert.equal(injected.resolveFilePath('brief.md'), 'C:\\work\\brief.md')
+      assert.equal(injected.resolveFilePath('src/brief.md'), 'C:\\work\\src\\brief.md')
     }
     const cellHtml = renderInDom(document, entry.component, props)
     if (key === 'assistant-step') assert.match(cellHtml, /Hello from smoke test/, 'AssistantCell should render assistant text')
