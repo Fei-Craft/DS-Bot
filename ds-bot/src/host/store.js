@@ -2052,6 +2052,9 @@ export function install(rt) {
       delete room.seenGaps[botId]
       if (Object.keys(room.seenGaps).length === 0) delete room.seenGaps
     }
+    if (state.resolvedViews !== undefined) {
+      for (const sid of sessionIds) delete state.resolvedViews[sid]
+    }
     if (sessionId !== undefined || segIds.length > 0) bumpOwnershipRevision()
     if (sessionId === undefined) {
       roomMemberAfterDropRegistry.emit(event)
@@ -2060,7 +2063,6 @@ export function install(rt) {
     delete state.switching[sessionId]
     if (state.questions !== undefined) delete state.questions[sessionId]
     if (state.views !== undefined) delete state.views[sessionId]
-    if (state.resolvedViews !== undefined) delete state.resolvedViews[sessionId]
     if (state.closedCards !== undefined) delete state.closedCards[sessionId]
     if (state.closedCardSeqs !== undefined) delete state.closedCardSeqs[sessionId]
     groupOwners.delete(sessionId)

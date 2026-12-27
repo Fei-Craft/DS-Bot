@@ -1998,7 +1998,7 @@ export function install(rt) {
     rt.forgetSessionTurn?.(id)
     rt.forgetSessionModel?.(id)
     rt.releaseSession?.(id, { reason: 'task-pruned' })
-    return rt.deleteSegmentNotes?.([id])
+    return Promise.all([rt.deleteSegmentNotes?.([id]), rt.deleteResolvedViews?.([id])]).then(() => {})
   }
   const sessionBusy = (id) => {
     const agent = ctx.get?.('agents')?.get?.(id)

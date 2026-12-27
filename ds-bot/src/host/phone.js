@@ -271,9 +271,11 @@ const REMOTE_LOCAL_FIELDS = [
   'sideAppOpens',
   'corruptSessions',
   'cloudAuth',
+  'resolvedViews',
+  'resolvedViewsRev',
 ]
 const REMOTE_PHONE_LOCAL_FIELDS = ['pairing', 'customServer', 'ssh', 'probe', 'tailscale', 'listening', 'diagnostic']
-const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs']
+const BROWSER_SESSION_CARD_MAPS = ['questions', 'views', 'closedCards', 'closedCardSeqs']
 export const STATE_VIEW_ENDPOINTS = new Set([
   'state',
   'pin-order',
