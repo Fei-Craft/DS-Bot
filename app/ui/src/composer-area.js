@@ -66,6 +66,11 @@ import { CONVERSATION_INPUT_RIGHT_SLOT, SlotEntryView, slots, useSlotEntries } f
 import { SubagentReadOnlyBar } from './subagent-viewer.js'
 
 const STAGED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+const BOT_CONTROL_BARE_COMMANDS = new Set([
+  '/model', '/模型',
+  '/permission', '/权限',
+  '/folder', '/文件夹',
+])
 const IMAGE_MIME_BY_EXT = Object.freeze({
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -2256,6 +2261,9 @@ export const Composer = memo(function Composer({
         }
         return
       }
+      if (live?.showBotFooter && (!liveCanOpenBotControls || !menusMod) && BOT_CONTROL_BARE_COMMANDS.has(bare)) {
+        return
+      }
     }
     // In Classic mode, handle client-side bare commands (`/model`, `/file`, `/files`, `/terminal`,
     // `/shortcuts`) and leading `/cmd` (including localized Chinese aliases `/计划`, `/压缩`,
@@ -3246,6 +3254,7 @@ export const Composer = memo(function Composer({
                 actions,
                 onError: () => {
                   pendingBotPickerRef.current = null
+                  BotControls.reset?.()
                   setFailedBotControlsKey(botControlsResetKey)
                 },
               },

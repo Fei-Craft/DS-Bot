@@ -1243,7 +1243,7 @@ test('real popover mousedown + requestAnimationFrame focus restoration respects 
   await React.act(async () => { root.unmount() })
 })
 
-test('SilentErrorBoundary failure hides /model, /permission, and /folder from Bot DM slash menu until reset', () => {
+test('SilentErrorBoundary failure hides /model, /permission, and /folder from Bot DM slash menu and blocks bare slash fallthrough until reset', async () => {
   const roster = makeRoster()
   roster.byId['bot-other'] = {
     ...roster.byId['bot-research'],
@@ -1252,6 +1252,7 @@ test('SilentErrorBoundary failure hides /model, /permission, and /folder from Bo
   }
   const actions = makeActions()
   let shouldCrash = true
+  let sentCount = 0
   const origConsoleError = console.error
   console.error = () => {}
   try {
@@ -1260,7 +1261,7 @@ test('SilentErrorBoundary failure hides /model, /permission, and /folder from Bo
       placeholder: 'Message Research Bot',
       disabled: false,
       running: false,
-      onSend: async () => {},
+      onSend: async () => { sentCount += 1 },
       actions,
       useUi: sel => sel({}),
       useRoster: sel => sel(roster),
@@ -1276,12 +1277,19 @@ test('SilentErrorBoundary failure hides /model, /permission, and /folder from Bo
     let tree = dmMounted.render()
     assert.equal(findOne(tree, n => n.props?.['data-bot-controls'] !== undefined), undefined)
 
-    // Typing `/model`, `/permission`, `/folder` must not expose unavailable BotControls commands
-    for (const cmd of ['/model', '/permission', '/folder']) {
+    // Typing `/model`, `/permission`, `/folder` (and Chinese aliases) must not expose unavailable commands
+    // AND manually submitting them as bare slash commands must preserve the draft instead of calling onSend.
+    for (const cmd of ['/model', '/permission', '/folder', '/模型', '/权限', '/文件夹']) {
       findOne(tree, n => n.type === 'textarea').props.onChange({ target: { value: cmd, selectionStart: cmd.length } })
       tree = dmMounted.render()
       const opt = findOne(tree, n => n.props?.role === 'option' && textOf(n).includes(cmd))
       assert.equal(opt, undefined, `${cmd} is hidden when BotControls failed`)
+      const sendBtn = findOne(tree, n => String(n.props?.className ?? '').includes('dsb-send'))
+      assert.ok(sendBtn, `renders send button for ${cmd}`)
+      await sendBtn.props.onClick()
+      tree = dmMounted.render()
+      assert.equal(sentCount, 0, `${cmd} must not fall through to onSend when BotControls failed`)
+      assert.equal(findOne(tree, n => n.type === 'textarea').props.value, cmd, `${cmd} draft is preserved when BotControls failed`)
     }
 
     // Switching to another Bot resets the failure state and restores commands
@@ -1303,51 +1311,325 @@ test('SilentErrorBoundary failure hides /model, /permission, and /folder from Bo
   }
 })
 
-test('PopupModelMenu after effort change preserves trigger focus on Escape and restores composer focus on outside/scroll dismiss', async () => {
-  const roster = makeRoster()
-  const updates = []
-  const actions = makeActions(updates)
-  const afterPickReasons = []
-  const mounted = mount(mod.BotControls, {
-    bot: roster.byId['bot-research'],
-    roster,
-    actions,
-    onSelectDone: (reason) => { afterPickReasons.push(reason) },
+test('bot-controls-lazy.js resets RetryableLazy after chunk import rejection so switching Bots re-imports and recovers', async () => {
+  const { window: win, document: doc } = installMiniDom()
+  win.innerWidth = 1280
+  win.innerHeight = 800
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+  let importAttempts = 0
+  let failNextImport = true
+  const RealReactBotControls = ({ bot }) => React.createElement('div', {
+    className: 'dsb-bot-controls',
+    'data-bot-controls': '',
+    'data-bot-id': bot?.id ?? '',
   })
 
-  // 1. Adjust effort then dismiss with Escape -> must NOT call onAfterPick (preserves trigger focus)
-  let tree = mounted.render()
-  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
-  tree = mounted.render()
-  findOne(tree, n => n.props?.role === 'slider').props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
-  await new Promise(r => setTimeout(r, 0))
-  tree = mounted.render()
+  // Bundle Composer with bot-controls.js aliased to bot-controls-lazy.js and a controllable rejecting dynamic import
+  const { outputFiles: realRejectFiles } = await build({
+    stdin: {
+      contents: `export { Composer } from './ui/src/composer-area.js'`,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'real-lazy-reject-plugin',
+      setup(bundler) {
+        bundler.onResolve({ filter: /^\.\/bot-controls\.js$/ }, (args) => {
+          if (args.importer.endsWith('composer-area.js')) {
+            return { path: 'patched-bot-controls-lazy.js', namespace: 'patched-lazy' }
+          }
+          return null
+        })
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives.js', namespace: 'lc-stub' }))
+        bundler.onLoad({ filter: /^patched-bot-controls-lazy\.js$/, namespace: 'patched-lazy' }, async () => {
+          const fs = await import('node:fs/promises')
+          const src = await fs.readFile(fileURLToPath(new URL('../ui/src/lazy-client/bot-controls-lazy.js', import.meta.url)), 'utf8')
+          return {
+            contents: src.replace(`() => import('../bot-controls.js')`, `() => globalThis.__importBotControls()`),
+            resolveDir: fileURLToPath(new URL('../ui/src/lazy-client', import.meta.url)),
+            loader: 'js',
+          }
+        })
+        bundler.onLoad({ filter: /.*/, namespace: 'lc-stub' }, () => ({ contents: stubs['primitives.js'], loader: 'js' }))
+      },
+    }],
+  })
+
+  const localMod = { exports: {} }
+  const localSandbox = {
+    module: localMod,
+    exports: localMod.exports,
+    window: win,
+    document: doc,
+    Element: doc.body.constructor.__proto__,
+    navigator: globalThis.navigator,
+    localStorage: globalThis.localStorage,
+    console: { ...console, error: () => {}, warn: () => {} },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    requestAnimationFrame: cb => { cb(); return 1 },
+    cancelAnimationFrame: () => {},
+    require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
+    __importBotControls: () => {
+      importAttempts += 1
+      if (failNextImport) {
+        return Promise.reject(new Error('ChunkLoadError: Failed to fetch dynamically imported module /assets/bot-controls-abc123.js (502)'))
+      }
+      return Promise.resolve({ BotControls: RealReactBotControls })
+    },
+  }
+  localSandbox.globalThis = localSandbox
+  runInNewContext(realRejectFiles[0].text, localSandbox)
+  const { Composer: LazyComposer } = localMod.exports
+
+  const roster = makeRoster()
+  roster.byId['bot-other'] = {
+    ...roster.byId['bot-research'],
+    id: 'bot-other',
+    name: 'Other Bot',
+  }
+  const actions = makeActions()
+  let sentCount = 0
+  const host = doc.createElement('div')
+  doc.body.appendChild(host)
+  const root = createRoot(host)
+  const origConsoleError = console.error
+  console.error = () => {}
+  try {
+    const baseProps = {
+      sessionId: 'bot-research',
+      placeholder: 'Message Research Bot',
+      disabled: false,
+      running: false,
+      onSend: async () => { sentCount += 1 },
+      actions,
+      useUi: sel => sel({}),
+      useRoster: sel => sel(roster),
+      useWork: sel => sel({}),
+      useSessions: sel => sel({}),
+    }
+
+    // 1. Initial mount on bot-research -> chunk import rejects -> SilentErrorBoundary catches & resets RetryableLazy
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, baseProps))
+    })
+    await React.act(async () => { await Promise.resolve(); await Promise.resolve() })
+    assert.equal(importAttempts, 1, 'initial chunk load attempted once')
+    assert.equal(host.querySelector('[data-bot-controls]'), null, 'BotControls hidden after chunk load rejection')
+
+    // 2. While degraded, submitting bare `/folder` must not send a plain message
+    const textarea = host.querySelector('textarea')
+    assert.ok(textarea, 'composer textarea remains usable when BotControls chunk fails')
+    const reactPropsKey = Object.keys(textarea).find(k => k.startsWith('__reactProps$'))
+    await React.act(async () => {
+      textarea[reactPropsKey].onChange({ target: { value: '/folder', selectionStart: 7 } })
+    })
+    const sendBtn = host.querySelector('.dsb-send')
+    const sendPropsKey = Object.keys(sendBtn).find(k => k.startsWith('__reactProps$'))
+    await React.act(async () => {
+      await sendBtn[sendPropsKey].onClick()
+    })
+    assert.equal(sentCount, 0, 'degraded bare /folder does not fall through to onSend')
+    assert.equal(textarea.value, '/folder', 'degraded bare /folder preserves draft')
+
+    // 3. Network recovers and user switches to bot-other -> RetryableLazy was reset, so attempt 2 imports and mounts!
+    failNextImport = false
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, { ...baseProps, sessionId: 'bot-other', placeholder: 'Message Other Bot' }))
+    })
+    await React.act(async () => { await Promise.resolve(); await Promise.resolve() })
+    assert.equal(importAttempts, 2, 'switching Bot after chunk failure re-invokes chunk loader via RetryableLazy.reset()')
+    assert.ok(host.querySelector('[data-bot-controls]'), 'BotControls recovers and renders after chunk load succeeds')
+
+    // 4. Switching back to bot-research also renders recovered BotControls
+    await React.act(async () => {
+      root.render(React.createElement(LazyComposer, baseProps))
+    })
+    await React.act(async () => { await Promise.resolve() })
+    assert.ok(host.querySelector('[data-bot-controls]'), 'BotControls remains healthy when switching back to original Bot')
+
+    await React.act(async () => { root.unmount() })
+  } finally {
+    console.error = origConsoleError
+  }
+})
+
+test('PopupModelMenu after effort change preserves trigger focus on Escape and restores composer focus on outside/scroll dismiss (real popover + fieldRef)', async () => {
+  // Bundle BotControls with the REAL ds-bot/src/client/ui/popover.js (no popover stub)
+  const { outputFiles: realFiles } = await build({
+    stdin: {
+      contents: `export { BotControls } from './ui/src/bot-controls.js'`,
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'real-popover-model-effort-stub',
+      setup(bundler) {
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'primitives.js', namespace: 'rp-stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'rp-stub' }, () => ({ contents: stubs['primitives.js'], loader: 'js' }))
+      },
+    }],
+  })
+
+  const { window: win, document: doc } = installMiniDom()
+  win.innerWidth = 1280
+  win.innerHeight = 800
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const rafQueue = []
+  win.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length }
+  globalThis.requestAnimationFrame = win.requestAnimationFrame
+
+  const realMod = { exports: {} }
+  const realSandbox = {
+    module: realMod,
+    exports: realMod.exports,
+    window: win,
+    document: doc,
+    Element: doc.body.constructor.__proto__,
+    navigator: globalThis.navigator,
+    localStorage: globalThis.localStorage,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: () => {},
+    require: name => (name === 'react' ? React : name === 'react-dom' ? ReactDOM : {}),
+  }
+  realSandbox.globalThis = realSandbox
+  runInNewContext(realFiles[0].text, realSandbox)
+  const { BotControls: RealBotControls } = realMod.exports
+
+  const host = doc.createElement('div')
+  const composerTextarea = doc.createElement('textarea')
+  const outsideInput = doc.createElement('input')
+  const plainDiv = doc.createElement('div')
+  doc.body.appendChild(host)
+  doc.body.appendChild(composerTextarea)
+  doc.body.appendChild(outsideInput)
+  doc.body.appendChild(plainDiv)
+
+  const updates = []
+  const roster = makeRoster()
+  const actions = makeActions(updates)
+  const fieldRef = { current: composerTextarea }
+  const root = createRoot(host)
+
+  await React.act(async () => {
+    root.render(React.createElement(RealBotControls, {
+      bot: roster.byId['bot-research'],
+      roster,
+      actions,
+      fieldRef,
+    }))
+  })
+
+  const makeDomEvent = (type, extra = {}) => ({
+    type,
+    bubbles: true,
+    cancelable: true,
+    defaultPrevented: false,
+    cancelBubble: false,
+    preventDefault() { this.defaultPrevented = true },
+    stopPropagation() { this.cancelBubble = true },
+    ...extra,
+  })
+
+  const flushRaf = async () => {
+    await React.act(async () => {
+      while (rafQueue.length) rafQueue.shift()()
+    })
+  }
+
+  const openAndAdjustEffort = async (key) => {
+    const trigger = host.querySelector('.bt-model-trigger')
+    assert.ok(trigger, 'renders real model trigger')
+    await React.act(async () => {
+      trigger.dispatchEvent(makeDomEvent('click'))
+    })
+    await React.act(async () => { await Promise.resolve() })
+    const slider = doc.body.querySelector('[role="slider"]')
+    assert.ok(slider, 'renders effort slider inside portal menu')
+    slider.focus()
+    const sliderPropsKey = Object.keys(slider).find(k => k.startsWith('__reactProps$'))
+    await React.act(async () => {
+      slider[sliderPropsKey].onKeyDown(makeDomEvent('keydown', { key }))
+    })
+    await React.act(async () => { await Promise.resolve() })
+    return { trigger, slider }
+  }
+
+  // 1. Adjust effort then press Escape -> useAnchoredMenu focuses model trigger; rAF must NOT steal focus to composerTextarea
+  const { trigger: trigger1 } = await openAndAdjustEffort('End')
   assert.equal(updates.length, 1, 'effort update recorded before Escape')
-  sandbox.__lastAnchoredDismiss('escape')
-  tree = mounted.render()
-  assert.deepEqual(afterPickReasons, [], 'Escape after effort change preserves trigger focus without calling onAfterPick')
+  await React.act(async () => {
+    const escEv = makeDomEvent('keydown', { key: 'Escape' })
+    for (const listener of Array.from(win._miniListeners?.get('keydown:0') ?? [])) {
+      listener.call(win, escEv)
+    }
+  })
+  await flushRaf()
+  assert.ok(doc.activeElement === trigger1, 'Escape after effort change keeps focus on model trigger')
 
-  // 2. Adjust effort then dismiss with outside click -> calls onAfterPick('outside')
-  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
-  tree = mounted.render()
-  findOne(tree, n => n.props?.role === 'slider').props.onKeyDown({ key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} })
-  await new Promise(r => setTimeout(r, 0))
-  tree = mounted.render()
-  assert.equal(updates.length, 2, 'effort update recorded before outside dismiss')
-  sandbox.__lastAnchoredDismiss('outside')
-  tree = mounted.render()
-  assert.deepEqual(afterPickReasons, ['outside'], 'outside dismiss after effort change forwards "outside" to onAfterPick')
+  // 2. Adjust effort then click outside onto non-focusable <div> -> focus drops to body, rAF restores focus to composerTextarea
+  await openAndAdjustEffort('ArrowLeft')
+  assert.equal(updates.length, 2, 'effort update recorded before outside non-focusable click')
+  await React.act(async () => {
+    const ev = makeDomEvent('mousedown', { target: plainDiv })
+    plainDiv.dispatchEvent(ev)
+    for (const listener of Array.from(win._miniListeners?.get('mousedown:0') ?? [])) {
+      listener.call(win, ev)
+    }
+    doc.activeElement = doc.body
+  })
+  await flushRaf()
+  assert.ok(doc.activeElement === composerTextarea, 'outside click on non-focusable area after effort change restores focus to composer textarea')
 
-  // 3. Adjust effort then dismiss with scroll -> calls onAfterPick('scroll')
-  findOne(tree, n => String(n.props?.className ?? '').includes('bt-model-trigger')).props.onClick()
-  tree = mounted.render()
-  findOne(tree, n => n.props?.role === 'slider').props.onKeyDown({ key: 'End', preventDefault() {}, stopPropagation() {} })
-  await new Promise(r => setTimeout(r, 0))
-  tree = mounted.render()
-  assert.equal(updates.length, 3, 'effort update recorded before scroll dismiss')
-  sandbox.__lastAnchoredDismiss('scroll')
-  tree = mounted.render()
-  assert.deepEqual(afterPickReasons, ['outside', 'scroll'], 'scroll dismiss after effort change forwards "scroll" to onAfterPick')
+  // 3. Adjust effort then click outside onto external <input> -> focus stays on <input>
+  await openAndAdjustEffort('End')
+  assert.equal(updates.length, 3, 'effort update recorded before outside input click')
+  await React.act(async () => {
+    const ev = makeDomEvent('mousedown', { target: outsideInput })
+    outsideInput.dispatchEvent(ev)
+    for (const listener of Array.from(win._miniListeners?.get('mousedown:0') ?? [])) {
+      listener.call(win, ev)
+    }
+    outsideInput.focus()
+  })
+  await flushRaf()
+  assert.ok(doc.activeElement === outsideInput, 'outside click on external input after effort change preserves input focus')
+
+  // 4. Adjust effort then scroll page -> focus is still on slider inside leaving menu, rAF restores focus to composerTextarea
+  await openAndAdjustEffort('ArrowLeft')
+  assert.equal(updates.length, 4, 'effort update recorded before scroll dismiss')
+  await React.act(async () => {
+    const scrollEv = makeDomEvent('scroll', { target: doc })
+    for (const listener of Array.from(win._miniListeners?.get('scroll:1') ?? [])) {
+      listener.call(win, scrollEv)
+    }
+  })
+  await flushRaf()
+  assert.ok(doc.activeElement === composerTextarea, 'scroll dismiss after effort change restores focus from leaving menu to composer textarea')
+
+  await React.act(async () => { root.unmount() })
 })
 
 test('async bare slash submit ignores stale completion after part rollover or subagent switch', async () => {
