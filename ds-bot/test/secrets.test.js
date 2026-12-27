@@ -166,7 +166,7 @@ function start({ home = mkdtempSync(join(tmpdir(), 'ds-bot-secrets-')), restart 
   }
   const env = (agentId, command = '', name = 'bash', args = {}) => contributors.filter(entry => entry.live).at(-1)?.resolve({ name, agent: { id: agentId, session: { header: { id: agentId } } }, arguments: { command, ...args } }) ?? {}
   const stop = async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) }
-  return { ctx, home, call, tool, view, env, listeners, delivered, streamed, contributors, stop }
+  return { ctx, home, rt, call, tool, view, env, listeners, delivered, streamed, contributors, stop }
 }
 
 // Bootstrap would create a Main Bot when none exists; this team has one, so it only loads.
@@ -175,6 +175,8 @@ test('a card saves a key the Bot never sees, and the shell gets it', async (t) =
   t.after(bench.stop)
   const value = fresh()
 
+  bench.rt.callSeq = (id, callId) => (id === 'b2' && callId === 'call-b2-request_secret' ? 9 : undefined)
+  bench.rt.callTime = (id, callId) => (id === 'b2' && callId === 'call-b2-request_secret' ? 2000 : undefined)
   const asked = await bench.tool('request_secret', { name: 'demo_token', purpose: '测试' }, 'b2')
   assert.equal(asked.concluded, true)
   assert.match(asked.text, /card asking the user for DEMO_TOKEN is on screen/)
@@ -184,6 +186,7 @@ test('a card saves a key the Bot never sees, and the shell gets it', async (t) =
   assert.equal(request.kind, 'fill')
   assert.equal(request.status, 'pending')
   assert.equal(request.callId, 'call-b2-request_secret')
+  assert.deepEqual([request.callSeq, request.callTime], [9, 2000], 'the page can tell its call from a later one with that id')
 
   assert.match((await bench.call('secret-set', { requestId: request.id, value: 'abc' })).error.message, /at least 4/)
   const saved = await bench.call('secret-set', { requestId: request.id, value: `  ${value}\n` })

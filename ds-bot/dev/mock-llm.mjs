@@ -13,7 +13,8 @@
 // Environment: MOCK_PORT, MOCK_LOG, MOCK_DELAY_MS, MOCK_JITTER_MS (random extra latency),
 // MOCK_LOG_CHARS (prompt length kept per log entry), MOCK_SUMMARY_DELAY_MS (handoff notes
 // and backend compaction only), MOCK_NATIVE_SEARCH=off (ignore web_search_* tools and
-// answer like an endpoint without search), MOCK_REJECT_IMAGES=1 (reject requests with images).
+// answer like an endpoint without search), MOCK_REJECT_IMAGES=1 (reject requests with images),
+// MOCK_SAME_IDS=1 (number the calls of every step from call_0 again, as some models do).
 //
 // Commands to a Bot:
 //   建群 名: A, B · 群发[回报] 名: 消息 · 改群 名 公告|管理员|模式|加|踢: 值 · 删群 名
@@ -79,6 +80,7 @@ const SUMMARY_DELAY = Number(process.env.MOCK_SUMMARY_DELAY_MS ?? DELAY)
 const LOG_CHARS = Number(process.env.MOCK_LOG_CHARS ?? 160)
 const WATCH = process.env.MOCK_WATCH ?? ''
 const REJECT_IMAGES = process.env.MOCK_REJECT_IMAGES === '1'
+const SAME_IDS = process.env.MOCK_SAME_IDS === '1'
 // MOCK_LOG_TOOLS=1 records the request's tool names, to compare two Sessions' tool views.
 const LOG_TOOLS = ['1', 'schemas'].includes(process.env.MOCK_LOG_TOOLS)
 const LOG_TOOL_SCHEMAS = process.env.MOCK_LOG_TOOLS === 'schemas'
@@ -329,8 +331,9 @@ function decideCalls(body) {
     return [text(note(sections))]
   }
 
-  // A stopped call's result can share a message with the next group turn, which wins.
-  const fresh = textBlocks(last?.content).some(value => value.trimStart().startsWith('[Group chat'))
+  // A stopped call's result can share a message with the next group turn, which wins; a card
+  // that ended the turn shares it with the next message, so an order there wins too.
+  const fresh = textBlocks(last?.content).some(value => /^(?:\[Group chat|调用\s)/.test(value.trimStart()))
   const result = fresh ? undefined : blocks.find(block => block.type === 'tool_result')
   if (result) {
     const resultText = typeof result.content === 'string' ? result.content : textOf(result.content)
@@ -1102,6 +1105,7 @@ const server = createServer((req, res) => {
       sse(res, { type: 'message_start', message: { id: `mock-${id}`, type: 'message', role: 'assistant', model: body.model ?? 'mock', content: [], usage: { input_tokens: tokens - cached, output_tokens: 0, cache_read_input_tokens: cached } } })
       let index = 0
       let usedTool = false
+      let callCount = 0
       for (const block of out) {
         if (block.type === 'text') {
           if (block.text === '') continue
@@ -1120,7 +1124,7 @@ const server = createServer((req, res) => {
           sse(res, { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: 'mock' } })
         } else {
           usedTool = true
-          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id ?? `call-${BOOT_ID}-${id}-${index}`, name: block.name, input: {} } })
+          sse(res, { type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id ?? (SAME_IDS ? `call_${callCount++}` : `call-${BOOT_ID}-${id}-${index}`), name: block.name, input: {} } })
           sse(res, { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })
         }
         sse(res, { type: 'content_block_stop', index })
