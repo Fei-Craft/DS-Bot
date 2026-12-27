@@ -876,8 +876,7 @@ const isLikelyApostrophe = (text, quotePos, bs, insideSingleQuote) => {
 const closesQuoteDepth = (bs, bsLen) => bs % ((bsLen + 1) * 2) === bsLen
 const createQuoteTracker = (resetOnTab = false) => ({ pos: 0, stack: [], unclosedQuotes: new Map(), resetOnTab })
 const updateQuoteStack = (text, stack, quotePos, quote, bs) => {
-  const top = stack[stack.length - 1]
-  if (quote === "'" && isLikelyApostrophe(text, quotePos, bs, top !== undefined && top.quote === "'")) return
+  if (quote === "'" && isLikelyApostrophe(text, quotePos, bs, stack.some(frame => frame.quote === "'" && closesQuoteDepth(bs, frame.bsLen)))) return
   for (let k = stack.length - 1; k >= 0; k -= 1) {
     if (stack[k].quote === quote && closesQuoteDepth(bs, stack[k].bsLen)) {
       stack.length = k
@@ -957,10 +956,18 @@ const scanNestedQuotedAssignmentEnd = (text, start, tracker) => {
   if (quotedEnd !== undefined) {
     const inner = text.slice(innerStart, quotedEnd.valueEnd)
     if (inner !== '' && EMPTY_DELIM_GAP_RE.test(inner)) return -1
-    let tEnd = quotedEnd.valueEnd
-    while (tEnd > innerStart && isHorizontalSpace(text[tEnd - 1])) tEnd -= 1
-    if (tEnd > innerStart && (text[tEnd - 1] === '=' || text[tEnd - 1] === ':')
-      && TRAILING_ASSIGNMENT_TAIL_RE.test(text.slice(Math.max(innerStart, tEnd - 64), tEnd))) return -1
+    if (
+      openQuote.length === 1
+      && inner !== ''
+      && /^[\s,;:})[\]]/.test(inner)
+      && quotedEnd.closeEnd < text.length
+      && !/[\s,;:})[\]]/.test(text[quotedEnd.closeEnd])
+    ) {
+      let tEnd = quotedEnd.valueEnd
+      while (tEnd > innerStart && isHorizontalSpace(text[tEnd - 1])) tEnd -= 1
+      if (tEnd > innerStart && (text[tEnd - 1] === '=' || text[tEnd - 1] === ':')
+        && TRAILING_ASSIGNMENT_TAIL_RE.test(text.slice(Math.max(innerStart, tEnd - 64), tEnd))) return -1
+    }
     if (openQuote.length === 1 && inner !== '' && /^[,;})[\]]/.test(inner)) {
       const keyMatch = OPENED_QUOTED_KEY_RE.exec(text.slice(quotedEnd.closeEnd, quotedEnd.closeEnd + 44))
       if (keyMatch !== null && text[quotedEnd.closeEnd + keyMatch[0].length] === openQuote) {

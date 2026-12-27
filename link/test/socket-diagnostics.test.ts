@@ -2117,6 +2117,27 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['error="unclosed\nBearer token="SECRET"', ['SECRET'], 'error="unclosed Bearer [hidden]'],
     // Non-backtracking long gap
     [`password: token=",${'1'.repeat(60)}!"`, ['111111'], 'password: [hidden]'],
+    // Base64 `=` / trailing `:` secrets & left-truncated assignment gap safety
+    [`password: token="${'Ym9iOnNlY3JldDE='}"`, ['Ym9iOnNlY3JldDE='], 'password: [hidden]'],
+    ['password: token="YWJjZGVmZ2g="', ['YWJjZGVmZ2g='], 'password: [hidden]'],
+    ['Basic creds="YWxpY2U6cGFzczE="', ['YWxpY2U6cGFzczE='], 'Basic [hidden]'],
+    [`Authorization: Bearer token="${'YWxpY2U6cGFzczE='}"`, ['YWxpY2U6cGFzczE='], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id="k1", sig="Ym9iOnNlY3JldDE="', ['k1', 'Ym9iOnNlY3JldDE='], 'Authorization: Bearer [hidden]'],
+    [`Bearer token="${'AbCdEfGh1234567='}"`, ['AbCdEfGh1234567='], 'Bearer [hidden]'],
+    ['{"msg":"Bearer token=\\"YWJjZGVmZ2g=\\""}', ['YWJjZGVmZ2g='], '{"msg":"Bearer [hidden]"}'],
+    ['password: token="prefix:"', ['prefix:'], 'password: [hidden]'],
+    ['...password: token=" secret="MY_RAW_SECRET"', ['MY_RAW_SECRET'], '...password: [hidden]" secret="[hidden]"'],
+    ['...password: token=",api_key="SECRET"', ['SECRET'], '...password: [hidden]",api_key="[hidden]"'],
+    // Multiline `\t` sentinel must not match as horizontal whitespace
+    ['Failed "password: token=\n" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "password: [hidden] " and "api_key": "[hidden]"'],
+    ['Failed "Bearer token=\n" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "Bearer [hidden] " and "api_key": "[hidden]"'],
+    ['"Bearer\nfoo=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], '"Bearer [hidden]" and "api_key": "[hidden]"'],
+    ['Failed "password:\ntoken=" and "api_key": "SUPER_SECRET"', ['SUPER_SECRET'], 'Failed "password: [hidden]" and "api_key": "[hidden]"'],
+    ['Bearer id="k1",\nfoo="bar"', ['k1'], 'Bearer [hidden], foo="bar"'],
+    // Single-quoted string containing unclosed double quote before closing single quote
+    ['err=\'unexpected " in header\' password: token=\'SUPER_SECRET\'', ['SUPER_SECRET'], 'err=\'unexpected " in header\' password: [hidden]'],
+    ['err=\'unexpected " in header\' Bearer key=\'SUPER_SECRET\'', ['SUPER_SECRET'], 'err=\'unexpected " in header\' Bearer [hidden]'],
+    ['{"err": "msg=\'unexpected \\" in header\' password: token=\'SUPER_SECRET\'"}', ['SUPER_SECRET'], '{"err": "msg=\'unexpected \\" in header\' password: [hidden]"}'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
