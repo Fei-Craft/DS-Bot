@@ -5041,6 +5041,14 @@ export function install(rt) {
     return seq
   }
 
+  // Whom a round works for: `forDuty` when a Bot in its own time asked the group for something.
+  // What opens a round decides that anew. What joins one can only add it, so nothing that comes
+  // in between lifts it but the user's word (`noteRoomUserOrigin`).
+  const noteAskers = (room, posts, { opens = false } = {}) => {
+    const asking = posts.filter(post => (post.externalPost === true && post.quiet !== true) || post.eventSource === true || post.goal !== undefined)
+    if (asking.some(post => post.forDuty === true)) room.forDuty = true
+    else if (opens && asking.length > 0) delete room.forDuty
+  }
   const namedExternalPost = post => post.externalPost === true && isCallRoute(post.route) && (post.mentions?.ids?.length ?? 0) > 0
   const visibleInvitePost = (room, postSeq, posterId, botId, persisted = undefined) => {
     if (!Number.isInteger(postSeq) || isPrivateBot(rt.botOf(posterId))) return false
@@ -9439,6 +9447,7 @@ export function install(rt) {
       }
       const sender = post.botId === undefined ? undefined : rt.botOf(post.botId)
       if (sender !== undefined) {
+        noteAskers(room, [post])
         const text = [post.text, ...(post.files ?? []).map(fileLine)].filter(Boolean).join('\n')
         let loggedSeq
         if (post.failed !== undefined) round.failed.push(sender.name)
@@ -9667,6 +9676,7 @@ export function install(rt) {
     trackRoomSessionOwner(room)
     roomRoundSeq.set(room.id, (roomRoundSeq.get(room.id) ?? 0) + 1)
     rt.roomProgress.set(key, holder)
+    rt.bumpLive?.('work', 'activity')
     rt.publishFeed?.('live', {})
     const queuedRecoveredSeqs = batch
       .map(post => post?.ledgerDispatchSeq)
@@ -9690,6 +9700,7 @@ export function install(rt) {
         const leftover = rt.roomProgress.get(key)
         if (leftover !== undefined && (leftover === holder || leftover === holder.round)) {
           rt.roomProgress.delete(key)
+          rt.bumpLive?.('work', 'activity')
           rt.publishFeed?.('live', {})
         }
         if (!recoveredFinalized) {
@@ -9945,6 +9956,7 @@ export function install(rt) {
 
     const userPosts = posts.filter(userPost)
     const hasUserPost = userPosts.length > 0
+    noteAskers(room, posts, { opens: true })
     if (hasUserPost) {
       const roomIm = rt.captureImOrigin?.(rt.sessionOfRoom(room))
       for (const post of userPosts) noteRoomUserOrigin(room, viaIsIm(post.via) ? roomIm : undefined)
@@ -10317,6 +10329,7 @@ export function install(rt) {
         // Keep `laterPosts` intact in FIFO order behind partially delivered recovered record(s)
         // whose remaining member(s) are still pending/unreadable, and retry them before draining.
         schedulePendingRoomLedgerRetry(room.id, { resetBackoff: true })
+        rt.bumpLive?.('work', 'activity')
         rt.publishFeed?.('live', {})
         void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
       } else {
@@ -10342,6 +10355,7 @@ export function install(rt) {
           } else {
             clearPendingRoomLedgerRetry(room.id)
           }
+          rt.bumpLive?.('work', 'activity')
           rt.publishFeed?.('live', {})
           void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
         }
@@ -10945,6 +10959,7 @@ export function install(rt) {
           }
           drawLine(room, record)
           loggedSeq = record.seq
+          noteAskers(room, [postExtra])
           // The round can close while that write is awaited. `running` is the snapshot found
           // above, so a round that closed meanwhile still reads as open here: ask the live map.
           const live = runningRound(room.id)

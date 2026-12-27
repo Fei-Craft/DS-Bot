@@ -57,6 +57,8 @@ test('wording only the engine has follows the script the reader chose', () => {
     active = ''
     globalThis.document = { documentElement: { lang: 'zh-CN' } }
     assert.equal(engineT('options'), '选项')
+    globalThis.document = { documentElement: { lang: 'zh-Hant' } }
+    assert.equal(engineT('options'), '選項')
   } finally {
     delete globalThis.document
     off()
