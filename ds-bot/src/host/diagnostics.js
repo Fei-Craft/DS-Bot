@@ -37,18 +37,19 @@ const CREDENTIALS = [
 ]
 const BEARER_BASIC_TOKEN_RE = /\b(Bearer|Basic)((?:[ \t\u00A0]|%20|\+)+)(?!\[hidden\])(?:%(?!20|0[9AaDd])[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=*-]){4,}/gi
 const BEARER_PREFIX_RE = /\b(?:Bearer|Basic)(?:[ \t\u00A0]|%20|\+)+/gi
-const KEY_BEFORE_BEARER_RE = /(?:^|([\s"'({[,;?&#]))([A-Za-z][A-Za-z0-9_-]{1,40})[ \t\u00A0]*[:=][ \t\u00A0]*$/
+const KEY_BEFORE_BEARER_RE = /(?:^|([\s"'({[,;?&#]))([A-Za-z][A-Za-z0-9_-]{1,40})[ \t\u00A0]*([:=])[ \t\u00A0]*$/
 const ASSIGN_EQ_KEY_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}=$/
 const ASSIGN_KEY_ONLY_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}$/
 const NESTED_ASSIGNMENT_PREFIX_RE = /[ \t\u00A0]*([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*[:=][ \t\u00A0]*/y
 const STRUCTURAL_DELIM_GAP_RE = /^[\s,;:})[\]{}(]+$/
-const OP_PUNCT_GAP_RE = /^[\s,;:})[\]+|.!?/\\=-]+$/
-const JSON_LITERAL_GAP_RE = /^[\s,;:})[\]{}(]*(?:(?:-?\d+(?:\.\d+)?|true|false|null)(?:[\s,;:})[\]{}(]+(?:-?\d+(?:\.\d+)?|true|false|null))*[\s,;:})[\]{}(]*)?$/
+const PLUS_CONCAT_GAP_RE = /^[\s,;:})[\]]*\+[\s,;:([]*$/
 const PROSE_GAP_RE = /^[\s,;:})[\]]+[a-z]{1,16}(?:[ \t\u00A0]+[a-z]{1,16}){0,4}[\s,;:({[]+$/
 const SHORT_PREP_GAP_RE = /^[\s,;:})[\]]+(?:on|in|at|for|of|to|by|from|with|or|and|as)[\s,;:({[]+$/
 const ATTR_ASSIGN_START_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}=["']/
-const GLUED_ASSIGN_PREFIX_RE = /^[A-Za-z][A-Za-z0-9_-]{1,40}[:=]$/
+const GLUED_ATTR_EQ_RE = /^[A-Za-z][A-Za-z0-9_.-]{0,40}=$/
+const GLUED_SENS_TAIL_RE = /(?:^|[^A-Za-z0-9_])([A-Za-z][A-Za-z0-9_-]{1,40})[:=]$/
 const TRAILING_ASSIGN_KEY_RE = /(?:^|[\s,;({[.<>+"'-])([A-Za-z][A-Za-z0-9_.-]{0,40})[ \t\u00A0]*[:=][ \t\u00A0]*$/
+const PLAIN_LEADING_SPACE_ASSIGN_RE = /^[ \t\u00A0]+[A-Za-z][A-Za-z0-9_.-]{0,40}[ \t\u00A0]*[:=][ \t\u00A0]*$/
 const QUOTED_KEY_IDENT_RE = /^([A-Za-z_$-][A-Za-z0-9_.-]{0,63})/
 // Normalized (lowercase, `_` and `-` stripped) credential keys shared by URL query,
 // percent-encoded query, and standalone key=value / header / JSON redaction (kept aligned
@@ -422,7 +423,7 @@ const scanEncodedQuotedEnd = (text, valueStart, quoteHex, encoded) => {
   let j = valueStart
   while (j < text.length) {
     const ch = text[j]
-    if (ch === '\r' || ch === '\n' || ch === '&' || ch === '#') return undefined
+    if (ch === '\r' || ch === '\n' || ch === '&' || ch === '#' || ch === '"' || ch === "'") return undefined
     if (ch === '%') {
       const hex = hexPairAt(text, j + 1)
       if (hex === undefined) {
@@ -532,7 +533,12 @@ const scanSingleQueryAuthParam = (text, pos, encoded) => {
     if (quoteHex === '22' || quoteHex === '27') {
       const innerStart = valStart + 3
       const quotedEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, encoded)
-      if (quotedEnd !== undefined) return quotedEnd
+      if (quotedEnd !== undefined) {
+        const encInner = text.slice(innerStart, quotedEnd - 3)
+        if (STRUCTURAL_DELIM_GAP_RE.test(encInner) && quotedEnd < text.length && /[A-Za-z0-9_$"']/.test(text[quotedEnd])) return -1
+        return quotedEnd
+      }
+      if (innerStart >= text.length || /^[\s,;:})[\]"']/.test(text[innerStart])) return -1
       const unquotedEnd = scanQueryAuthParamValueEnd(text, innerStart, encoded)
       return unquotedEnd > innerStart ? unquotedEnd : -1
     }
@@ -614,12 +620,19 @@ const isNestedQuoteGap = (text, innerStart, quotedEnd, openQuote, isSensitiveKey
   if (trailing !== null && afterClose !== undefined && !/[\r\n,;:})[\]]/.test(afterClose)) {
     const outerQuoteClose = openQuote.length > 1 && (afterClose === '"' || afterClose === "'")
     if (/^[\s,;:})[\].<>+"']/.test(inner)) {
-      if (!outerQuoteClose && afterClose !== '"' && afterClose !== "'") return true
+      if (
+        !outerQuoteClose
+        && afterClose !== '"'
+        && afterClose !== "'"
+        && (!PLAIN_LEADING_SPACE_ASSIGN_RE.test(inner) || isSensitiveCredentialKey(trailing[1], 'keyValue'))
+      ) {
+        return true
+      }
     } else if (!outerQuoteClose && !/["'.!?]/.test(afterClose) && !isHorizontalSpace(afterClose) && isSensitiveCredentialKey(trailing[1], 'keyValue')) {
       return trailing.index > 0 || inner.length > 64 ? 'unclosed' : true
     }
   }
-  if (/^[,;})[\]]/.test(inner) && /[\s,;:({[]$/.test(inner) && JSON_LITERAL_GAP_RE.test(inner) && quotedKeyStartsAt(text, quotedEnd.closeEnd, openQuote)) return true
+  if (/^[\s,;:})[\]]/.test(inner) && quotedKeyStartsAt(text, quotedEnd.closeEnd, openQuote)) return true
   if (PROSE_GAP_RE.test(inner) && afterClose !== undefined) {
     if (!/[\s,;:})[\]&?#"'`.!?]/.test(afterClose) && !ATTR_ASSIGN_START_RE.test(text.slice(quotedEnd.closeEnd, quotedEnd.closeEnd + 48))) return true
     if (!isSensitiveKey && SHORT_PREP_GAP_RE.test(inner) && isHorizontalSpace(afterClose)) {
@@ -627,17 +640,50 @@ const isNestedQuoteGap = (text, innerStart, quotedEnd, openQuote, isSensitiveKey
       if (follow !== undefined && (follow.closeEnd >= text.length || /[\s,;:})[\]]/.test(text[follow.closeEnd]))) return true
     }
   }
-  return OP_PUNCT_GAP_RE.test(inner) && afterClose !== undefined && /[A-Za-z0-9_$]/.test(afterClose)
+  if (PLUS_CONCAT_GAP_RE.test(inner) && afterClose !== undefined && /[A-Za-z0-9_$]/.test(afterClose)) {
+    const nextSlice = text.slice(quotedEnd.closeEnd, quotedEnd.closeEnd + 64)
+    const nextKey = /^([A-Za-z][A-Za-z0-9_-]{1,40})[ \t\u00A0]*[:=]/.exec(nextSlice)
+    if (startsWithNextHeader(nextSlice) || quotedKeyStartsAt(text, quotedEnd.closeEnd, openQuote) || (nextKey !== null && isSensitiveCredentialKey(nextKey[1], 'keyValue'))) {
+      return true
+    }
+  }
+  return false
 }
 const scanGluedTailEnd = (text, end, queryDelim) => {
   if (end >= text.length || !(/[A-Za-z0-9_/~+-]/.test(text[end]) || (text[end] === '.' && end + 1 < text.length && /[A-Za-z0-9_-]/.test(text[end + 1])))) return end
   const nextEnd = queryDelim !== undefined
     ? (queryDelim === 'encoded' ? scanEncodedQueryValueEnd(text, end) : scanQueryValueEnd(text, end))
     : scanUnquotedKeyValueEnd(text, end, false)
-  if (nextEnd > end) {
-    const q = readQuoteDelimiter(text, nextEnd)
-    if (q !== '' && GLUED_ASSIGN_PREFIX_RE.test(text.slice(end, nextEnd)) && nextEnd + q.length < text.length && !/^[\s,})\];]/.test(text[nextEnd + q.length])) {
+  if (nextEnd <= end) return end
+  const tail = text.slice(end, nextEnd)
+  const q = readQuoteDelimiter(text, nextEnd)
+  if (q !== '' && quotedKeyStartsAt(text, end, q)) return end
+  if (q === '' && tail.endsWith(':') && isHorizontalSpace(text[nextEnd])) {
+    let sp = nextEnd
+    while (isHorizontalSpace(text[sp])) sp += 1
+    const spQ = readQuoteDelimiter(text, sp)
+    const cm = /^([./!_-]?)([A-Za-z][A-Za-z0-9_.-]{0,40}):$/.exec(tail)
+    if (spQ !== '' && cm !== null && sp + spQ.length < text.length && !/^[\s,})\];]/.test(text[sp + spQ.length])) {
+      if (cm[1] !== '_' && isSensitiveCredentialKey(cm[2], 'keyValue')) return end
+      if (isSensitiveCredentialKey(cm[2], 'query')) {
+        const qEnd = scanQuotedEnd(text, sp + spQ.length, spQ)
+        if (qEnd !== undefined && isNestedQuoteGap(text, sp + spQ.length, qEnd, spQ, true) === false) return qEnd.closeEnd
+      }
       return end
+    }
+  }
+  if (q !== '' && nextEnd + q.length < text.length && !/^[,})\];]/.test(text[nextEnd + q.length])) {
+    const am = /^([./!_-]?)([A-Za-z][A-Za-z0-9_.-]{0,40})[:=]$/.exec(tail)
+    if (am !== null) {
+      if (am[1] !== '_' && isSensitiveCredentialKey(am[2], 'keyValue')) return end
+      if (isSensitiveCredentialKey(am[2], 'query')) {
+        const innerStart = nextEnd + q.length
+        const qEnd = scanQuotedEnd(text, innerStart, q, queryDelim)
+        if (qEnd !== undefined && isNestedQuoteGap(text, innerStart, qEnd, q, true) === false) return qEnd.closeEnd
+        const uEnd = scanUnquotedKeyValueEnd(text, innerStart, false)
+        if (uEnd > innerStart) return uEnd
+      }
+      if (tail.endsWith('=') && !/^\s/.test(text[nextEnd + q.length]) && scanQuotedEnd(text, nextEnd + q.length, q, queryDelim) !== undefined) return end
     }
   }
   return nextEnd
@@ -647,7 +693,7 @@ const scanNestedQuotedAssignmentEnd = (text, start, allowColonSpace = true, quer
   let isColon = false
   let afterSep = -1
   let quotePos = -1
-  if (queryDelim === 'encoded') {
+  if (queryDelim !== undefined) {
     const keyMatch = AUTH_PARAM_NAME_RE.exec(text.slice(start, start + 48))
     if (keyMatch === null) return -1
     keyName = keyMatch[0]
@@ -681,17 +727,23 @@ const scanNestedQuotedAssignmentEnd = (text, start, allowColonSpace = true, quer
   }
   const openQuote = readQuoteDelimiter(text, quotePos)
   if (openQuote === '') {
-    if (queryDelim === 'encoded') {
+    if (queryDelim !== undefined) {
+      const isEncoded = queryDelim === 'encoded'
       const quoteHex = text[quotePos] === '%' ? hexPairAt(text, quotePos + 1) : undefined
       if (quoteHex === '22' || quoteHex === '27') {
         const innerStart = quotePos + 3
-        const qEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, true)
-        if (qEnd !== undefined) return qEnd
-        const uEnd = scanEncodedQueryValueEnd(text, innerStart)
+        const qEnd = scanEncodedQuotedEnd(text, innerStart, quoteHex, isEncoded)
+        if (qEnd !== undefined) {
+          const encInner = text.slice(innerStart, qEnd - 3)
+          if (STRUCTURAL_DELIM_GAP_RE.test(encInner) && qEnd < text.length && /[A-Za-z0-9_$"']/.test(text[qEnd])) return -1
+          return qEnd
+        }
+        if (innerStart >= text.length || /^[\s,;:})[\]"']/.test(text[innerStart])) return -1
+        const uEnd = isEncoded ? scanEncodedQueryValueEnd(text, innerStart) : scanQueryValueEnd(text, innerStart)
         return uEnd > innerStart ? uEnd : -1
       }
       if (isColon && isSensitiveCredentialKey(keyName, 'keyValue')) {
-        const uEnd = scanEncodedQueryValueEnd(text, quotePos)
+        const uEnd = isEncoded ? scanEncodedQueryValueEnd(text, quotePos) : scanQueryValueEnd(text, quotePos)
         return uEnd > quotePos ? uEnd : -1
       }
     }
@@ -993,7 +1045,7 @@ const scanSingleAuthParam = (text, pos) => {
     if (quotedEnd !== undefined) {
       const gap = isNestedQuoteGap(text, innerStart, quotedEnd, openQuote, isSensitiveCredentialKey(keyMatch[1], 'query'))
       if (gap === true) return -1
-      if (gap === false) return quotedEnd.closeEnd
+      if (gap === false) return scanGluedTailEnd(text, quotedEnd.closeEnd)
     } else if (innerStart >= text.length || /^[\s,;:})[\]]/.test(text[innerStart])) {
       return -1
     }
@@ -1066,8 +1118,13 @@ const redactBearerBasicTokens = (text) => {
         if (!querySep && isSensitiveCredentialKey(val, 'keyValue')) return match
         const hasSpace = afterVal > matchEnd || isHorizontalSpace(full[afterVal + 1])
         const prev = KEY_BEFORE_BEARER_RE.exec(full.slice(Math.max(0, offset - 64), offset))
-        const prevMode = prev !== null && (prev[1] === '?' || prev[1] === '&' || prev[1] === '#') ? 'query' : 'keyValue'
-        if (querySep || !hasSpace || isSensitiveCredentialKey(val, 'query') || (prev !== null && isSensitiveCredentialKey(prev[2], prevMode))) {
+        const prevIsQuery = prev !== null && (prev[1] === '?' || prev[1] === '&' || prev[1] === '#')
+        const prevSensitive = prev !== null && (
+          prev[3] === '='
+            ? isSensitiveCredentialKey(prev[2], prevIsQuery ? 'query' : 'keyValue')
+            : (!prevIsQuery && isSensitiveCredentialKey(prev[2], 'keyValue'))
+        )
+        if (querySep || !hasSpace || isSensitiveCredentialKey(val, 'query') || prevSensitive) {
           const e = scanNestedQuotedAssignmentEnd(full, valStart, true, querySep ? 'encoded' : undefined)
           if (e > valStart) return defer(e)
         }
@@ -1203,13 +1260,17 @@ const redactKeyValueCredentials = (text, keySpans) => {
       }
     }
     if (!quoted && !isCookie) valueEnd = Math.max(valueEnd, scanNestedQuotedAssignmentEnd(text, valueStart))
-    if (!quoted && text[valueStart] === '%') {
-      const encStart = skipEncodedWhitespace(text, valueStart)
+    if (!quoted && (text[valueStart] === '%' || (text[valueStart] === '+' && (match[0].endsWith(':') || match[0].endsWith('='))))) {
+      const encStart = skipQueryAuthSpaces(text, valueStart)
       const encQ = readQuoteDelimiter(text, encStart)
       if (encQ !== '') {
-        const qEnd = scanQuotedEnd(text, encStart + encQ.length, encQ)
-        if (qEnd !== undefined && isNestedQuoteGap(text, encStart + encQ.length, qEnd, encQ, true) === false) {
-          valueEnd = Math.max(valueEnd, qEnd.closeEnd)
+        const innerStart = encStart + encQ.length
+        const qEnd = scanQuotedEnd(text, innerStart, encQ)
+        if (qEnd !== undefined) {
+          if (isNestedQuoteGap(text, innerStart, qEnd, encQ, true) === false) valueEnd = Math.max(valueEnd, qEnd.closeEnd)
+        } else if (innerStart < text.length && !/^[\s,;:})[\]]/.test(text[innerStart])) {
+          const uEnd = scanQueryValueEnd(text, innerStart)
+          if (uEnd > innerStart) valueEnd = Math.max(valueEnd, uEnd)
         }
       } else if (text[encStart] === '%' && encStart + 3 < text.length && !/^[\s,})\];"']/.test(text[encStart + 3])) {
         const qHex = hexPairAt(text, encStart + 1)
@@ -1220,17 +1281,35 @@ const redactKeyValueCredentials = (text, keySpans) => {
       }
     }
     const rawValue = text.slice(valueStart, valueEnd)
-    const nextIndex = quoted ? scanned.closeEnd : valueEnd
+    let nextIndex = quoted ? scanned.closeEnd : valueEnd
     const valueCore = authSchemePrefix !== '' ? rawValue.slice(authSchemePrefix.length) : rawValue
-    if (!quoted && valueCore.startsWith('[hidden]') && valueCore.length > 8) {
-      const suffix = valueCore.slice(8)
+    const hiddenPrefixLen = valueCore.startsWith('[hidden]') ? 8 : (valueCore.startsWith('sk-[hidden]') ? 11 : 0)
+    if (!quoted && hiddenPrefixLen > 0 && valueCore.length > hiddenPrefixLen) {
+      const rest = valueCore.slice(hiddenPrefixLen)
       const q = readQuoteDelimiter(text, valueEnd)
-      if (
-        q !== ''
-        && GLUED_ASSIGN_PREFIX_RE.test(suffix)
-        && (suffix.endsWith('=') || isSensitiveCredentialKey(suffix.slice(0, -1), 'keyValue'))
-        && valueEnd + q.length < text.length
-        && !/^[\s,})\];]/.test(text[valueEnd + q.length])
+      const hasValidQuote = q !== '' && valueEnd + q.length < text.length && !/^[,})\];]/.test(text[valueEnd + q.length])
+      let hasSpacedVal = false
+      if (q === '' && isHorizontalSpace(text[valueEnd])) {
+        let sp = valueEnd
+        while (isHorizontalSpace(text[sp])) sp += 1
+        hasSpacedVal = sp < text.length && !/^[\r\n,})\];]/.test(text[sp])
+      }
+      const sensTail = GLUED_SENS_TAIL_RE.exec(rest)
+      const hyphenGluedToWord = sensTail !== null && rest[sensTail.index] === '-' && sensTail.index > 0 && /[A-Za-z0-9_]/.test(rest[sensTail.index - 1])
+      if (sensTail !== null && !hyphenGluedToWord && isSensitiveCredentialKey(sensTail[1], 'keyValue') && (hasValidQuote || hasSpacedVal)) {
+        const keyOffsetInRest = sensTail.index + (sensTail[0].length - sensTail[1].length - 1)
+        const cutPos = valueStart + authSchemePrefix.length + hiddenPrefixLen + keyOffsetInRest
+        if (keyOffsetInRest <= 1 && !/[A-Za-z0-9]/.test(rest.slice(0, keyOffsetInRest))) {
+          KEY_VALUE_CANDIDATE_RE.lastIndex = cutPos
+          continue
+        }
+        valueEnd = cutPos
+        nextIndex = cutPos
+      } else if (
+        hiddenPrefixLen === 8
+        && hasValidQuote
+        && GLUED_ATTR_EQ_RE.test(rest)
+        && !/^\s/.test(text[valueEnd + q.length])
         && scanQuotedEnd(text, valueEnd + q.length, q) !== undefined
       ) {
         KEY_VALUE_CANDIDATE_RE.lastIndex = valueStart + authSchemePrefix.length + 8

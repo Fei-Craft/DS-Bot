@@ -2077,6 +2077,52 @@ test('cleanText redacts nested quoted credential assignments with local gap safe
     ['Bearer key1="part1"-mySecretTail', ['part1', 'mySecretTail'], 'Bearer [hidden]'],
     ['{"error": "password: token=\'part1\'base64tail="}', ['part1', 'base64tail='], '{"error": "password: [hidden]"}'],
     ['{"error": "Authorization: Digest realm=\'x\', response=\'part1\'secretTail="}', ['part1', 'secretTail='], '{"error": "Authorization: Digest [hidden]"}'],
+
+    // 6. Inter-record JSON key gaps, query-boundary Bearer colon guards, raw/form-encoded
+    //    Bearer+/Bearer%20, Base64 leading-space/punctuation tails, [hidden] glued rewind,
+    //    adjacent glued keys, and percent-encoded quote JSON boundaries.
+    [`{"error": "Authorization: Basic dXNlcjpwYXNz="} HTTP 401 {"api_key": "${sec}"}`, ['dXNlcjpwYXNz=', sec], '{"error": "Authorization: Basic [hidden]"} HTTP 401 {"api_key": "[hidden]"}'],
+    [`{"error": "token=YWJjZGVm="} HTTP 401 {"api_key": "${sec}"}`, ['YWJjZGVm=', sec], '{"error": "token=[hidden]"} HTTP 401 {"api_key": "[hidden]"}'],
+    [`{"msg": "token=YWJjZGVm="} -> {"password": "${sec}"}`, ['YWJjZGVm=', sec], '{"msg": "token=[hidden]"} -> {"password": "[hidden]"}'],
+    [`{"msg": "%20token:%20"} HTTP 401 {"api_key": "${sec}"}`, [sec], '{"msg": "%20token:[hidden]"} HTTP 401 {"api_key": "[hidden]"}'],
+    [`?token: Bearer mykey: "${sec}"`, ['mykey'], `?token: Bearer [hidden]: "${sec}"`],
+    [`&token: Bearer mykey: "Bearer ${sec}"`, ['mykey', sec], '&token: Bearer [hidden]: "Bearer [hidden]"'],
+    [`#password: Bearer mykey: "Bearer ${sec}"`, ['mykey', sec], '#password: Bearer [hidden]: "Bearer [hidden]"'],
+    [`?key: Bearer mykey: "Bearer ${sec}"`, ['mykey', sec], '?key: Bearer [hidden]: "Bearer [hidden]"'],
+    ['https://example.com/?token=Bearer%20foo:%20"part1 SECRET2"&ok=1', ['part1', 'SECRET2'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['https://example.com/?token=Bearer+foo:+"part1 SECRET2"&ok=1', ['part1', 'SECRET2'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['https://example.com/?authorization=Bearer%20mykey%3A%20%22part1 SECRET2%22&ok=1', ['part1', 'SECRET2'], 'https://example.com/?authorization=[hidden]&ok=1'],
+    [`https://example.com/?authorization=Bearer+token:+"${sec}"&ok=1`, [sec], 'https://example.com/?authorization=[hidden]&ok=1'],
+    [`Bearer+token:+"${sec}"`, [sec], 'Bearer+[hidden]'],
+    [`Bearer+token=+"${sec}"`, [sec], 'Bearer+[hidden]'],
+    [`Basic+password:+"${sec}"`, [sec], 'Basic+[hidden]'],
+    [`https://example.com/?x=Bearer+token:+"${sec}"&ok=1`, [sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    [`https://example.com/?x=Bearer+api_key=+"${sec}"&ok=1`, [sec], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
+    ['Authorization: Bearer mykey=" MY_SECRET_BASE64="tail123', ['MY_SECRET_BASE64', 'tail123'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Digest realm="x", response=" MY_SECRET="tail123', ['MY_SECRET', 'tail123'], 'Authorization: Digest [hidden]'],
+    ['password: mykey=" MY_SECRET_BASE64="tail123', ['MY_SECRET_BASE64', 'tail123'], 'password: [hidden]'],
+    [`Authorization: Digest username="---"MY_SECRET_TAIL, response="${sec}"`, ['MY_SECRET_TAIL', sec], 'Authorization: Digest [hidden]'],
+    [`password: [hidden]${kv('token', '"', ` ${sec}`)}`, [sec], 'password: [hidden]token="[hidden]"'],
+    [`password: [hidden]${kv('token', '"', ` ${sec} `)}`, [sec], 'password: [hidden]token="[hidden]"'],
+    [`password: [hidden]token="${sec}`, [sec], 'password: [hidden]token="[hidden]'],
+    [`password: [hidden]token= "${sec}"`, [sec], 'password: [hidden]token= "[hidden]"'],
+    [`password: ghp_1234567890abcdef/${kv('token', '"', ` ${sec}`)}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]/token="[hidden]"'],
+    [`password: ghp_1234567890abcdef!${kv('token', '"', ` ${sec}`)}`, ['ghp_1234567890abcdef', sec], 'password: [hidden]!token="[hidden]"'],
+    [`password: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig12345678/${kv('token', '"', ` ${sec}`)}`, ['eyJhbGciOiJIUzI1NiJ9', sec], 'password: [hidden]/token="[hidden]"'],
+    ['{"error": "Authorization: Basic alice:token="}', ['alice', 'token='], '{"error": "Authorization: Basic [hidden]"}'],
+    [`password: ${kv('token', '"', sec)}-${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]-token="[hidden]"'],
+    [`password: ${kv('token', '"', sec)}.${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden].token="[hidden]"'],
+    [`password: ${kv('token', '"', sec)}/${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]/token="[hidden]"'],
+    [`password: ${kv('token', '"', sec)}_${kv('token', '"', tok)}`, [sec, tok], 'password: [hidden]'],
+    [`password: ${kv('token', '"', sec)}key: "${tok}"`, [sec, tok], 'password: [hidden]'],
+    [`Bearer foo="${sec}".key="${tok}"`, [sec, tok], 'Bearer [hidden]'],
+    [`password: ${kv('token', '"', sec)}a="${tok}"`, [sec], `password: [hidden]a="${tok}"`],
+    [`Bearer foo="${sec}"a="${tok}"`, [sec], `Bearer [hidden]a="${tok}"`],
+    [`password: ${kv('token', '"', sec)}a.b="hello"`, [sec], 'password: [hidden]a.b="hello"'],
+    ['{"url":"https://example.com/?x=Bearer%20foo%3D%22","note":"safe%22"}', [], '{"url":"https://example.com/?x=Bearer%20[hidden]","note":"safe%22"}'],
+    ['{"url":"https://example.com/?token=Bearer%20foo%3D%22","error":"ECONNREFUSED","detail":"bad%22"}', [], '{"url":"https://example.com/?token=[hidden]","error":"ECONNREFUSED","detail":"bad%22"}'],
+    [`{"msg":"Bearer%20id=%22","api_key":"${sec}","err":"bad%22"}`, [sec], '{"msg":"Bearer%20[hidden]","api_key":"[hidden]","err":"bad%22"}'],
+    ['{"msg":"%3Ftoken%3DBearer%20foo%3D%22","note":"safe%22"}', [], '{"msg":"%3Ftoken%3D[hidden]","note":"safe%22"}'],
   ]
 
   for (const [input, forbidden, expected] of parityCases) {
@@ -2092,12 +2138,23 @@ test('cleanText redacts nested quoted credential assignments with local gap safe
     assert.equal(sanitizeSocketDiagnosticText(linkOut, 4096), expected, `link not idempotent for ${input}`)
   }
 
-  // Stray quote on an earlier line & link baseline multiline flattening (zero regression).
+  // Stray quote on an earlier line, sk- prefix & multiline [hidden] rewind, and link baseline multiline flattening.
+  const skFake = ['sk', '1234567890abcdef123456'].join('-')
+  const skGluedIn = `password: ${skFake}/${kv('token', '"', ` ${sec}`)}`
+  assert.equal(cleanText(skGluedIn, { home: '' }), 'password: sk-[hidden]/token="[hidden]"')
+  assert.equal(cleanText('password: sk-[hidden]/token="[hidden]"', { home: '' }), 'password: sk-[hidden]/token="[hidden]"')
+  assert.equal(sanitizeSocketDiagnosticText(skGluedIn, 512), 'password: [hidden]/token="[hidden]"')
+  const mlHiddenIn = `password: [hidden]token="part1\n${sec}"`
+  const mlHiddenDs = cleanText(mlHiddenIn, { home: '' })
+  assert.equal(mlHiddenDs, `password: [hidden]token="[hidden]\n${sec}"`)
+  assert.equal(cleanText(mlHiddenDs, { home: '' }), mlHiddenDs)
+  assert.equal(sanitizeSocketDiagnosticText(mlHiddenIn, 512), 'password: [hidden]token="[hidden]"')
   const strayOut = cleanText(`Unexpected " in input\n{"password": " ${sec} "}`, { home: '' })
   assert.equal(strayOut, 'Unexpected " in input\n{"password": "[hidden]"}')
   assert.equal(cleanText(strayOut, { home: '' }), strayOut)
   for (const [mlInput, mlForbidden, mlExpected] of [
     [`Unexpected " in input\n{"password": " ${sec} "}`, sec, 'Unexpected " in input {"password": "[hidden]"}'],
+    [`{"error": "token=YWJjZGVm="}\n{"api_key": "${sec}"}`, sec, '{"error": "token=[hidden]"} {"api_key": "[hidden]"}'],
     [`{"password": "line1\n${sec}"}`, sec, '{"password": "[hidden]"}'],
     [`Cookie: sid="p1\n${sec}"; csrf=tok456`, sec, 'Cookie: [hidden]'],
     [`Authorization: Bearer\n  ${sec}`, sec, 'Authorization: Bearer [hidden]'],
