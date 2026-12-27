@@ -2115,12 +2115,47 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     [`Unexpected " in input\npassword: token=",${sec}"`, [sec], 'Unexpected " in input password: [hidden]'],
     [`Unexpected " in input\npassword: token=" ${sec}"`, [sec], 'Unexpected " in input password: [hidden]'],
     [`Unexpected " in input\npassword: token="${sec}`, [sec], 'Unexpected " in input password: [hidden]'],
+    [`Unexpected " in input\n{${jk('password', ` ${sec} `)}}`, [sec], 'Unexpected " in input {"password":"[hidden]"}'],
+    [`Unexpected " in input\n{${jk('password', `:${sec}:`)}}`, [sec], 'Unexpected " in input {"password":"[hidden]"}'],
     [`don't fail: password: token=' ${sec}'`, [sec], "don't fail: password: [hidden]"],
     [`[rb'Basic ${b64}', 502, rb'Bad Gateway']`, [b64], "[rb'Basic [hidden]', 502, rb'Bad Gateway']"],
+    ['Basic msg: "connection refused"', [], 'Basic msg: "connection refused"'],
     ['Basic error: "connection refused"', [], 'Basic [hidden]: "connection refused"'],
     [`Basic error: "Authorization: Bearer token='${sec}'"`, [sec], 'Basic [hidden]: "Authorization: Bearer [hidden]"'],
-    [`Bearer token: "${sec}"`, [sec], 'Bearer token: "[hidden]"'],
+    [`Bearer token: "${sec}"`, [sec], 'Bearer [hidden]'],
+    [`Bearer key: "${sec}"`, [sec], 'Bearer [hidden]'],
     [`Authorization: Bearer key: "${sec}"`, [sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer realm = "k1", sig="${sec}"`, ['k1', sec], 'Authorization: Bearer [hidden]'],
+    [`Bearer token = "${sec}"`, [sec], 'Bearer [hidden]'],
+    [`password: Bearer mykey: "${sec}"`, [sec], 'password: Bearer [hidden]'],
+    [`https://example.com/?x=Bearer%20key:%22${sec}%22&ok=1`, [sec], 'https://example.com/?x=Bearer%20[hidden]&ok=1'],
+
+    [`msg="password: foo=" ${kv('api_key', '"', `!${sec}`)}`, [sec], 'msg="password: [hidden]" api_key="[hidden]"'],
+    [`{ msg: "password: foo=", ${kv('api_key', '"', `.${sec}`)} }`, [sec], '{ msg: "password: [hidden]", api_key="[hidden]" }'],
+    [`"password: foo=".then(${kv('api_key', '"', sec)})`, [sec], '"password: [hidden]".then(api_key="[hidden]")'],
+    [`<tag a="password: foo="><secret ${kv('token', '"', sec)}/>`, [sec], '<tag a="password: [hidden]"><secret token="[hidden]"/>'],
+    [`"Authorization: Basic ${b64}"+${kv('token', '"', sec)}`, [b64, sec], '"Authorization: Basic [hidden]"+token="[hidden]"'],
+    [`msg="Cookie: sid=" ${kv('api_key', '"', `!${sec}`)}`, [sec], 'msg="Cookie: [hidden]" api_key="[hidden]"'],
+    [`Authorization: Bearer mytok= "password": "${sec}"`, [sec], 'Authorization: Bearer [hidden] "password": "[hidden]"'],
+    [`Basic ${b64} "password"="${sec}"`, [b64, sec], 'Basic [hidden] "password"="[hidden]"'],
+    [`Authorization: foo= "${sec}": "TAIL"`, [sec], 'Authorization: [hidden]: "TAIL"'],
+    [`password: foo= "${sec}": "TAIL"`, [sec], 'password: [hidden]: "TAIL"'],
+    [`SyntaxError: missing " here; ${kv('password', '"', ` ${sec}`)}&ok=1`, [sec], 'SyntaxError: missing " here; password="[hidden]"&ok=1'],
+    [`SyntaxError: missing " here; {${jk('password', `:${sec}:`)}}`, [sec], 'SyntaxError: missing " here; {"password":"[hidden]"}'],
+    [`${kv('password', '"', `,${sec}:`)}x`, [sec], 'password="[hidden]"x'],
+    [`${kv('token', '"', `,${sec} `)}foo`, [sec], 'token="[hidden]"foo'],
+    [`${kv('token', '"', ',;')}`, [',;'], 'token="[hidden]"'],
+    [`${kv('password', '"', ';;;')}`, [';;;'], 'password="[hidden]"'],
+    [`{"msg": "password=", "api_key": "${sec}"}`, [sec], '{"msg": "password=", "api_key": "[hidden]"}'],
+    [`...password: foo=" ${kv('api_key', '"', sec)}`, [sec], '...password: [hidden]" api_key="[hidden]"'],
+    [`https://example.com/?token=",${sec} "x`, [sec], 'https://example.com/?token=[hidden]'],
+    [`Authorization: Digest realm="x", response=",${sec} "y`, [sec], 'Authorization: Digest [hidden]'],
+    [`Cookie: a=",${sec} "b; c=d`, [sec], 'Cookie: [hidden]'],
+    [`{"msg":"password: token=',${sec} '","ok":1}`, [sec], '{"msg":"password: [hidden]","ok":1}'],
+    [`Authorization: Bearer\n  ${sec}`, [sec], 'Authorization: Bearer [hidden]'],
+    [`Authorization: Bearer\nX-Api-Key: ${sec}`, [sec], 'Authorization: [hidden] X-Api-Key: [hidden]'],
+    [`Cookie: a=1;\n  b=${sec}`, [sec], 'Cookie: [hidden]'],
+    [`Authorization: Digest realm="x",\n  response="${sec}"`, [sec], 'Authorization: Digest [hidden]'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2132,17 +2167,24 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     assert.equal(sanitizeSocketDiagnosticText(out, 4096), expected, `not idempotent for ${input}`)
   }
 
-  // Linear-time O(N) & ReDoS checks.
+  // Linear-time O(N) & ReDoS checks (including 40KB prefix Cookie/Bearer rewind regression vectors).
   const started = performance.now()
   assert.equal(
     sanitizeSocketDiagnosticText('password: token=",1111111111111111111111111111111111111111!"', 512),
+    'password: [hidden]',
+  )
+  assert.equal(
+    sanitizeSocketDiagnosticText(`password: token=",${'1 '.repeat(10_000)}!"`, 30_000),
     'password: [hidden]',
   )
   sanitizeSocketDiagnosticText('Authorization: Digest a="1" token="[hidden]" '.repeat(2_000), 200_000)
   sanitizeSocketDiagnosticText('password: token="x" '.repeat(4_000), 200_000)
   sanitizeSocketDiagnosticText('Basic error: "Authorization: Bearer token=\'x\'" '.repeat(2_000), 200_000)
   sanitizeSocketDiagnosticText(`${'x'.repeat(40_000)}Authorization: Bearer a="1"${' token="[hidden]"'.repeat(1_000)}`, 200_000)
+  sanitizeSocketDiagnosticText(`${'x'.repeat(40_000)}${'Cookie: a="1"; b="2" '.repeat(2_000)}`, 200_000)
+  sanitizeSocketDiagnosticText(`${'x'.repeat(40_000)}${'Bearer a="1", b="2" '.repeat(2_000)}`, 200_000)
+  sanitizeSocketDiagnosticText('Cookie: a="1"; b="2"\n'.repeat(2_000), 200_000)
   sanitizeSocketDiagnosticText(`SyntaxError: " ${'password: a="'.repeat(8_000)}`, 200_000)
   const elapsed = performance.now() - started
-  assert.ok(elapsed < 250, `nested-quote sanitizeSocketDiagnosticText stress suite must finish in linear time (<250ms), took ${elapsed.toFixed(1)}ms`)
+  assert.ok(elapsed < 300, `nested-quote sanitizeSocketDiagnosticText stress suite must finish in linear time (<300ms), took ${elapsed.toFixed(1)}ms`)
 })
