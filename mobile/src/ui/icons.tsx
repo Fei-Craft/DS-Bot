@@ -94,6 +94,12 @@ export function StopIcon({ size = 14, color }: IconProps) {
   return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: use(color, p.accentInk) },
     h(Rect, { x: 5, y: 5, width: 10, height: 10, rx: 2 }))
 }
+export function MicIcon({ size = 20, color }: IconProps) {
+  const { p } = useTheme()
+  return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h(Rect, { x: 7, y: 2, width: 6, height: 10, rx: 3 }),
+    h(Path, { d: 'M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v3m-3 0h6' }))
+}
 export function DotsIcon({ size = 20, color }: IconProps) {
   const { p } = useTheme()
   return h(Svg, { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: use(color, p.ink2), strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },

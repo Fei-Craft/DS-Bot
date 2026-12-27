@@ -205,6 +205,53 @@ test('android-native plugin wires all Live Activity Kotlin files, permissions, a
   }
 })
 
+test('Android dictation declares microphone access, strips tools:node=remove, and makes speech recognition services visible', () => {
+  const manifest = {
+    manifest: {
+      'uses-permission': [
+        { $: { 'android:name': 'android.permission.CAMERA' } },
+        { $: { 'android:name': 'android.permission.RECORD_AUDIO', 'tools:node': 'remove' } },
+      ],
+      application: [{}],
+    },
+  }
+  patchManifest(manifest)
+  patchManifest(manifest)
+  const recordAudioEntries = manifest.manifest['uses-permission'].filter(entry =>
+    entry.$['android:name'] === 'android.permission.RECORD_AUDIO')
+  assert.equal(recordAudioEntries.length, 1)
+  assert.equal(recordAudioEntries[0].$['tools:node'], undefined)
+  assert.equal(manifest.manifest.queries.flatMap(query => query.intent ?? []).filter(intent =>
+    intent.action?.some(action => action.$['android:name'] === 'android.speech.RecognitionService')).length, 1)
+  assert.ok(KOTLIN_FILES.includes('DsBotSpeechModule.kt'))
+
+  // Also verify duplicate normal + tools:node="remove" entries collapse to a single clean entry.
+  const dupManifest = {
+    manifest: {
+      'uses-permission': [
+        { $: { 'android:name': 'android.permission.RECORD_AUDIO' } },
+        { $: { 'android:name': 'android.permission.RECORD_AUDIO', 'tools:node': 'remove' } },
+      ],
+      application: [{}],
+    },
+  }
+  patchManifest(dupManifest)
+  const dupRecordAudio = dupManifest.manifest['uses-permission'].filter(entry =>
+    entry.$['android:name'] === 'android.permission.RECORD_AUDIO')
+  assert.equal(dupRecordAudio.length, 1)
+  assert.equal(dupRecordAudio[0].$['tools:node'], undefined)
+
+  // Verify app.json's expo-camera config (recordAudioAndroid: false) does not block RECORD_AUDIO.
+  const appJson = JSON.parse(readFileSync(join(__dirname, '../app.json'), 'utf8'))
+  const cameraPluginMod = require('expo-camera/app.plugin')
+  const withCamera = cameraPluginMod.default ?? cameraPluginMod
+  const cameraPlugin = appJson.expo.plugins.find(entry => Array.isArray(entry) && entry[0] === 'expo-camera')
+  assert.ok(cameraPlugin, 'app.json should configure expo-camera')
+  const afterCamera = withCamera(structuredClone(appJson.expo), cameraPlugin[1])
+  assert.equal(afterCamera.android.blockedPermissions, undefined)
+  assert.ok(afterCamera.android.permissions.includes('android.permission.CAMERA'))
+})
+
 test('ios-live-activity plugin patches Info.plist and Xcode project idempotently with full Widget Extension wiring', () => {
   const iosDir = join(__dirname, 'ios-native')
   for (const file of [...new Set([...APP_NATIVE_FILES, ...WIDGET_SWIFT_FILES, 'WidgetInfo.plist'])]) {

@@ -6,6 +6,8 @@ Design: [docs/plans/2026-10-24-mobile-app.md](../docs/plans/2026-10-24-mobile-ap
 
 Pair by scanning the QR code in DS Bot's **Settings → Connect → Phone**. Install dependencies in [`../link`](../link) (`npm ci --prefix ../link`) before building or testing.
 
+On Android, tap the microphone in a chat to dictate a draft. The app asks for microphone access when you first use it. Android's configured speech service transcribes the audio and may use its own online service; DS Bot does not send the audio to your paired computer. The transcript is appended to the editable draft and is not sent until you tap Send.
+
 Use `wss://` for Relay Servers by default. On Android, a `ws://` pairing address must use a private address, an IPv4 link-local address, or loopback. Use it only on a trusted LAN or VPN, and specify the actual WebSocket endpoint (the Android client does not follow redirects). The phone-to-computer link stays end-to-end encrypted, but without TLS observers on the network can see or interfere with the relay connection and its control traffic. HTTP `fetch()` and `<Image>` requests on Android remain restricted to HTTPS (plus loopback, and private/emulator hosts in debug builds for Metro), blocking HTTPS-to-HTTP redirect downgrades.
 
 Use **Edit Bot** to rename a Bot or change its avatar, including Chief, the initial Main Bot. **Group settings** lets you upload or remove a group photo when the connected host supports group avatars.
