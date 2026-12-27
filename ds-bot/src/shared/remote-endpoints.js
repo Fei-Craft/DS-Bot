@@ -53,6 +53,7 @@ export const TEAM_ENDPOINTS = new Set([
   'stop-room-work', 'stop-subagent', 'task-cancel', 'task-note', 'team-workspace',
   'thinking', 'update-bot', 'update-check', 'update-install',
   'update-room', 'usage', 'usage-session', 'usage-summary', 'view-reply',
+  'worker-inspect', 'worker-page', 'worker-send', 'worker-stop',
   'xai-plan', 'xai-plan-cancel', 'xai-plan-models', 'xai-plan-sign-out',
 ])
 

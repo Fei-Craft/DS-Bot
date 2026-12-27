@@ -415,3 +415,52 @@ test('Gmail search finishes faster than sequential metadata fetches under simula
   // Sequential execution would take at least 12 * 40ms = 480ms; 6 workers need 2 batches (~80ms).
   assert.ok(elapsedMs < total * latencyMs * 0.6, `expected concurrent search < ${total * latencyMs * 0.6}ms, got ${elapsedMs.toFixed(1)}ms`)
 })
+
+test('A3-P2-2: Gmail search coalesces concurrent and staggered 401 token refreshes into a single deps.refresh() call', async () => {
+  const ids = Array.from({ length: 8 }, (_, index) => `msg-${index + 1}`)
+  let currentToken = 'expired-token'
+  let refreshCalls = 0
+  let firstBatch401Count = 0
+  const allFirstBatchHit401 = Promise.withResolvers()
+  const releaseLateWorker = Promise.withResolvers()
+
+  const session = connectGmail(account, {
+    token: () => currentToken,
+    refresh: async () => {
+      refreshCalls += 1
+      await new Promise(resolve => setTimeout(resolve, 25))
+      currentToken = 'fresh-token'
+      return true
+    },
+    fetch: async (url, init) => {
+      const parsed = new URL(url)
+      if (parsed.pathname.endsWith('/messages')) {
+        return Response.json({ messages: ids.map(id => ({ id })) })
+      }
+      const id = parsed.pathname.split('/').at(-1)
+      const auth = init.headers?.Authorization
+      if (auth === 'Bearer expired-token') {
+        firstBatch401Count += 1
+        if (firstBatch401Count === 5) allFirstBatchHit401.resolve()
+        if (id === 'msg-6') {
+          // Simulate a staggered worker whose 401 lands AFTER the first refresh already finished.
+          await releaseLateWorker.promise
+          return new Response('unauthorized', { status: 401 })
+        }
+        await allFirstBatchHit401.promise
+        return new Response('unauthorized', { status: 401 })
+      }
+      assert.equal(auth, 'Bearer fresh-token')
+      if (id === 'msg-1') releaseLateWorker.resolve()
+      return Response.json({
+        id,
+        payload: { headers: [{ name: 'Subject', value: `Refreshed ${id}` }] },
+      })
+    },
+  })
+
+  const rows = await session.search({ limit: ids.length })
+  assert.equal(refreshCalls, 1, 'all 6 concurrent/staggered 401 workers must coalesce into a single refresh() call')
+  assert.equal(rows.length, ids.length)
+  assert.deepEqual(rows.map(r => r.subject), ids.map(id => `Refreshed ${id}`))
+})
