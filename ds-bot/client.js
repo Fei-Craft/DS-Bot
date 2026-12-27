@@ -963,7 +963,7 @@ var init_zh = __esm({
       "Edit group avatar": "编辑群聊头像",
       Name: "名字",
       Instructions: "说明",
-      "What this Bot is responsible for…": "这个 Bot 负责什么…",
+      "What this Bot is for…": "这个 Bot 是做什么的…",
       "Pick the model this Bot runs on.": "选择这个 Bot 使用的模型。",
       "This model is not available now. Pick another one.": "这个模型现在不可用，请换一个。",
       "Every message of this Bot runs on it.": "这个 Bot 的每条消息都用它。",
@@ -1471,6 +1471,18 @@ var init_zh = __esm({
       "Cancelling delegated work": "正在取消派出的任务",
       "Leaving a note for {name}": "正在给 {name} 静默留言",
       "Leaving a note": "正在静默留言",
+      "Setting when to come back": "正在约定回来的时间",
+      "Finds its own work": "自己找活干",
+      "What it takes care of": "它负责的事",
+      "What should it take care of? Leave this empty and it asks you.": "让它负责什么？留空的话，它会来问你",
+      "Looks again": "再看一次",
+      "You stopped it": "已被你停下",
+      "{count} done today": "今天做完 {count} 件",
+      "{tokens} tokens": "{tokens} Token",
+      "Working on its own": "自己找活干",
+      "Working on its own: {text}": "自己找活干：{text}",
+      "Back to it: {text}": "回来接着做：{text}",
+      "Back to it": "回来接着做",
       "Couldn't delegate to {name}": "没能派活给 {name}",
       "Paused delegation to": "已暂停派活给",
       "Delegated to": "已派活给",
@@ -1506,6 +1518,7 @@ var init_zh = __esm({
       // Time and usage
       "Today {time}": "今天 {time}",
       "Yesterday {time}": "昨天 {time}",
+      "Tomorrow {time}": "明天 {time}",
       "Ran for {duration}": "本次用时 {duration}",
       "No background work detected": "未检测到后台任务",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot 未记录到这条回复的工具调用或正在运行的后台任务。",
@@ -1862,6 +1875,7 @@ var init_zh = __esm({
       "Search or enter address": "搜索或输入网址",
       "This page didn’t load": "页面没有加载出来",
       "Try again": "重试",
+      "Use Bot Browser": "使用 Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "在这里打开网页，{name} 就能和你一起读。登录状态和 cookie 只属于 {name}，其他 Bot 看不到。",
       "Only http and https addresses open here.": "这里只能打开 http 和 https 地址。",
       "The page crashed.": "页面崩溃了。",
@@ -2027,6 +2041,25 @@ var init_zh = __esm({
       "Update channel": "更新通道",
       Stable: "稳定版",
       Alpha: "Alpha",
+      "Roll back version": "回退版本",
+      "Choose…": "选择…",
+      "Roll back": "回退",
+      "Restart to roll back": "重启回退",
+      "Downloading {version}… {percent}%": "正在下载 {version}… {percent}%",
+      "Could not roll back to {version}.": "未能回退到 {version}。",
+      "Could not roll back.": "未能回退版本。",
+      "Rolling back DS Bot…": "正在回退 DS Bot…",
+      "Rolling back…": "正在回退…",
+      "The rollback did not finish: {reason}": "回退未完成：{reason}",
+      "Current: v{version}": "当前：v{version}",
+      "Loading versions…": "正在加载历史版本…",
+      "Could not load previous versions.": "无法加载历史版本。",
+      "No older versions available.": "没有可回退的旧版本。",
+      "Version rollback is not available for this update source.": "当前更新源不支持版本回退。",
+      "Roll back to v{version}?": "回退到 v{version}？",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "将下载 v{version} 并关闭自动更新，避免自动升回当前版本。",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot 将安装 v{version}，完成后重启 DSH 生效。",
+      "Open release notes for v{version}": "查看 v{version} 更新日志",
       "Automatic updates are off.": "自动更新已关闭。",
       "Checking for updates…": "正在检查更新…",
       "Downloading {version}…": "正在下载 {version}…",
@@ -3664,7 +3697,11 @@ var init_zh = __esm({
       [/^A theme needs a name and its light and dark colors$/, "这个主题缺少名称或浅色、深色的颜色"],
       [/^A theme needs a name$/, "主题需要一个名称"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "主题 $1.$2 必须是 #rrggbb 颜色"],
-      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"]
+      [/^You can keep at most (\d+) themes of your own$/, "自己的主题最多 $1 套"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "插件「$1」未安装在当前配置中。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "插件「$1」已在引擎插件中停用。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "插件「$1」尚未加载。"]
     ];
     LOCAL_AGENT_HOST_ERRORS = [
       [/^(.+?) did not switch to the model (.+?): ([\s\S]+?)(?:\.\s*Pick another model in the Bot's settings\.?)?$/, "$1 无法切换模型 $2：$3。请在 Bot 设置中更换模型"],
@@ -5436,7 +5473,7 @@ var init_ja = __esm({
       "Edit group avatar": "グループのアバターを編集",
       "Name": "名前",
       "Instructions": "指示",
-      "What this Bot is responsible for…": "この Bot の担当・役割…",
+      "What this Bot is for…": "この Bot の役割…",
       "Pick the model this Bot runs on.": "この Bot が使用するモデルを選択します。",
       "This model is not available now. Pick another one.": "このモデルは現在利用できません。別のモデルを選択してください。",
       "Every message of this Bot runs on it.": "この Bot のすべてのメッセージでこのモデルが使用されます。",
@@ -5725,6 +5762,18 @@ var init_ja = __esm({
       "Cancelling delegated work": "依頼タスクをキャンセル中",
       "Leaving a note for {name}": "{name} にメモを残しています",
       "Leaving a note": "メモを残しています",
+      "Setting when to come back": "戻る時刻を決めています",
+      "Finds its own work": "自分で仕事を見つける",
+      "What it takes care of": "任せていること",
+      "What should it take care of? Leave this empty and it asks you.": "何を任せますか？空欄のままなら Bot から聞きます",
+      "Looks again": "次に確認",
+      "You stopped it": "あなたが停止しました",
+      "{count} done today": "今日 {count} 件完了",
+      "{tokens} tokens": "{tokens} トークン",
+      "Working on its own": "自分で見つけた仕事",
+      "Working on its own: {text}": "自分で見つけた仕事：{text}",
+      "Back to it: {text}": "続きに戻りました：{text}",
+      "Back to it": "続きに戻りました",
       "Couldn't delegate to {name}": "{name} に依頼できませんでした",
       "Paused delegation to": "依頼を一時停止：",
       "Delegated to": "依頼先：",
@@ -5759,6 +5808,7 @@ var init_ja = __esm({
       "Sections in this reply: {section}": "この返信の目次：{section}",
       "Today {time}": "今日 {time}",
       "Yesterday {time}": "昨日 {time}",
+      "Tomorrow {time}": "明日 {time}",
       "Ran for {duration}": "実行時間 {duration}",
       "No background work detected": "バックグラウンドの作業を検出できませんでした",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot には、この返信のツール呼び出しや実行中のバックグラウンドタスクの記録がありません。",
@@ -6108,6 +6158,7 @@ var init_ja = __esm({
       "Search or enter address": "検索またはアドレスを入力",
       "This page didn’t load": "このページを読み込めませんでした",
       "Try again": "再試行",
+      "Use Bot Browser": "Bot Browser を使用",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "ここでページを開くと、{name} と一緒に閲覧できます。ログイン状態や Cookie は {name} 専用で、他の Bot からは見えません。",
       "Only http and https addresses open here.": "ここでは http と https のアドレスのみ開けます。",
       "The page crashed.": "ページがクラッシュしました。",
@@ -6267,6 +6318,25 @@ var init_ja = __esm({
       "Update channel": "アップデートチャンネル",
       "Stable": "安定版",
       "Alpha": "Alpha",
+      "Roll back version": "バージョンを戻す",
+      "Choose…": "選択…",
+      "Roll back": "戻す",
+      "Restart to roll back": "再起動して戻す",
+      "Downloading {version}… {percent}%": "{version} をダウンロード中… {percent}%",
+      "Could not roll back to {version}.": "{version} に戻せませんでした。",
+      "Could not roll back.": "バージョンを戻せませんでした。",
+      "Rolling back DS Bot…": "DS Bot を戻しています…",
+      "Rolling back…": "戻しています…",
+      "The rollback did not finish: {reason}": "ロールバックが完了しませんでした：{reason}",
+      "Current: v{version}": "現在：v{version}",
+      "Loading versions…": "バージョンを読み込み中…",
+      "Could not load previous versions.": "以前のバージョンを読み込めませんでした。",
+      "No older versions available.": "戻せる旧バージョンはありません。",
+      "Version rollback is not available for this update source.": "この更新元ではバージョンを戻せません。",
+      "Roll back to v{version}?": "v{version} に戻しますか？",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot は v{version} をダウンロードし、すぐに元に戻らないよう自動更新をオフにします。",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot は v{version} をインストールします。完了後に DSH を再起動すると切り替わります。",
+      "Open release notes for v{version}": "v{version} のリリースノートを開く",
       "Automatic updates are off.": "自動アップデートはオフです。",
       "Checking for updates…": "アップデートを確認中…",
       "Downloading {version}…": "{version} をダウンロード中…",
@@ -8490,7 +8560,11 @@ var init_ja = __esm({
       [/^A theme needs a name and its light and dark colors$/, "テーマには名前とライト・ダークの色が必要です"],
       [/^A theme needs a name$/, "テーマには名前が必要です"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "テーマ $1.$2 は #rrggbb 形式の色にしてください"],
-      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"]
+      [/^You can keep at most (\d+) themes of your own$/, "自分のテーマは最大 $1 個までです"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "プラグイン「$1」はこのプロファイルにインストールされていません。"],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "プラグイン「$1」はエンジンプラグインで無効になっています。"],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "プラグイン「$1」はまだ読み込まれていません。"]
     ];
     DSH_JA = {
       "common": {
@@ -10200,7 +10274,7 @@ var init_ko = __esm({
       "Edit group avatar": "그룹 아바타 편집",
       Name: "이름",
       Instructions: "지침",
-      "What this Bot is responsible for…": "이 Bot이 담당하는 역할…",
+      "What this Bot is for…": "이 Bot의 역할…",
       "Pick the model this Bot runs on.": "이 Bot이 사용할 모델을 선택하세요.",
       "This model is not available now. Pick another one.": "이 모델은 현재 사용할 수 없습니다. 다른 모델을 선택하세요.",
       "Every message of this Bot runs on it.": "이 Bot의 모든 메시지에 이 모델이 사용됩니다.",
@@ -10505,6 +10579,18 @@ var init_ko = __esm({
       "Cancelling delegated work": "위임된 작업 취소 중",
       "Leaving a note for {name}": "{name}에게 메모 남기는 중",
       "Leaving a note": "메모 남기는 중",
+      "Setting when to come back": "돌아올 시간 정하는 중",
+      "Finds its own work": "스스로 할 일 찾기",
+      "What it takes care of": "맡긴 일",
+      "What should it take care of? Leave this empty and it asks you.": "무엇을 맡길까요? 비워 두면 Bot이 물어봅니다",
+      "Looks again": "다시 확인",
+      "You stopped it": "직접 멈춤",
+      "{count} done today": "오늘 {count}건 완료",
+      "{tokens} tokens": "{tokens} 토큰",
+      "Working on its own": "스스로 찾은 일",
+      "Working on its own: {text}": "스스로 찾은 일: {text}",
+      "Back to it: {text}": "이어서 하러 돌아옴: {text}",
+      "Back to it": "이어서 하러 돌아옴",
       "Couldn't delegate to {name}": "{name}에게 위임하지 못했습니다",
       "Paused delegation to": "위임 일시 중지됨:",
       "Delegated to": "작업 위임함:",
@@ -10540,6 +10626,7 @@ var init_ko = __esm({
       // Time and usage
       "Today {time}": "오늘 {time}",
       "Yesterday {time}": "어제 {time}",
+      "Tomorrow {time}": "내일 {time}",
       "Ran for {duration}": "{duration} 동안 실행됨",
       "No background work detected": "백그라운드 작업이 감지되지 않음",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot에 이 답변의 도구 호출이나 실행 중인 백그라운드 작업이 기록되어 있지 않습니다.",
@@ -10896,6 +10983,7 @@ var init_ko = __esm({
       "Search or enter address": "검색 또는 주소 입력",
       "This page didn’t load": "페이지를 불러오지 못했습니다",
       "Try again": "재시도",
+      "Use Bot Browser": "Bot Browser 사용",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "여기서 웹페이지를 열면 {name}이(가) 함께 읽을 수 있습니다. 로그인 상태와 쿠키는 {name}에게만 유지되며 다른 Bot은 볼 수 없습니다.",
       "Only http and https addresses open here.": "여기서는 http 및 https 주소만 열 수 있습니다.",
       "The page crashed.": "페이지에 오류가 발생했습니다.",
@@ -11058,6 +11146,25 @@ var init_ko = __esm({
       "Update channel": "업데이트 채널",
       Stable: "안정판",
       Alpha: "Alpha",
+      "Roll back version": "버전 되돌리기",
+      "Choose…": "선택…",
+      "Roll back": "되돌리기",
+      "Restart to roll back": "다시 시작하여 되돌리기",
+      "Downloading {version}… {percent}%": "{version} 다운로드 중… {percent}%",
+      "Could not roll back to {version}.": "{version}(으)로 되돌리지 못했습니다.",
+      "Could not roll back.": "버전을 되돌리지 못했습니다.",
+      "Rolling back DS Bot…": "DS Bot 되돌리는 중…",
+      "Rolling back…": "되돌리는 중…",
+      "The rollback did not finish: {reason}": "되돌리기를 완료하지 못했습니다: {reason}",
+      "Current: v{version}": "현재: v{version}",
+      "Loading versions…": "버전 불러오는 중…",
+      "Could not load previous versions.": "이전 버전을 불러오지 못했습니다.",
+      "No older versions available.": "되돌릴 수 있는 이전 버전이 없습니다.",
+      "Version rollback is not available for this update source.": "이 업데이트 소스에서는 버전 되돌리기를 지원하지 않습니다.",
+      "Roll back to v{version}?": "v{version}(으)로 되돌릴까요?",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot이 v{version}을(를) 다운로드하고 바로 다시 업데이트되지 않도록 자동 업데이트를 끕니다.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot이 v{version}을(를) 설치합니다. 완료 후 DSH를 다시 시작하면 적용됩니다.",
+      "Open release notes for v{version}": "v{version} 릴리스 노트 열기",
       "Automatic updates are off.": "자동 업데이트가 꺼져 있습니다.",
       "Checking for updates…": "업데이트 확인 중…",
       "Downloading {version}…": "{version} 다운로드 중…",
@@ -13288,7 +13395,11 @@ var init_ko = __esm({
       [/^A theme needs a name and its light and dark colors$/, "테마에는 이름과 라이트·다크 색상이 필요합니다"],
       [/^A theme needs a name$/, "테마에는 이름이 필요합니다"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "테마 $1.$2 은(는) #rrggbb 색상이어야 합니다"],
-      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"]
+      [/^You can keep at most (\d+) themes of your own$/, "내 테마는 최대 $1개까지입니다"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, '플러그인 "$1"이(가) 이 프로필에 설치되어 있지 않습니다.'],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, '플러그인 "$1"이(가) 엔진 플러그인에서 비활성화되어 있습니다.'],
+      [/^Plugin "(.+)" is not loaded yet\.$/, '플러그인 "$1"이(가) 아직 로드되지 않았습니다.']
     ];
     DSH_KO = {
       common: {
@@ -14998,7 +15109,7 @@ var init_es = __esm({
       "Edit group avatar": "Editar avatar del grupo",
       Name: "Nombre",
       Instructions: "Instrucciones",
-      "What this Bot is responsible for…": "De qué se encarga este Bot…",
+      "What this Bot is for…": "Para qué es este Bot…",
       "Pick the model this Bot runs on.": "Elige el modelo con el que funciona este Bot.",
       "This model is not available now. Pick another one.": "Este modelo no está disponible ahora. Elige otro.",
       "Every message of this Bot runs on it.": "Cada mensaje de este Bot se ejecuta con él.",
@@ -15303,6 +15414,18 @@ var init_es = __esm({
       "Cancelling delegated work": "Cancelando tarea delegada",
       "Leaving a note for {name}": "Dejando una nota a {name}",
       "Leaving a note": "Dejando una nota",
+      "Setting when to come back": "Fijando cuándo volver",
+      "Finds its own work": "Busca trabajo por su cuenta",
+      "What it takes care of": "De qué se ocupa",
+      "What should it take care of? Leave this empty and it asks you.": "¿De qué debe ocuparse? Si lo dejas vacío, te lo pregunta.",
+      "Looks again": "Vuelve a mirar",
+      "You stopped it": "Lo detuviste",
+      "{count} done today": "{count} hechos hoy",
+      "{tokens} tokens": "{tokens} tokens",
+      "Working on its own": "Trabajo por su cuenta",
+      "Working on its own: {text}": "Trabajo por su cuenta: {text}",
+      "Back to it: {text}": "De vuelta a: {text}",
+      "Back to it": "De vuelta al trabajo",
       "Couldn't delegate to {name}": "No se pudo delegar a {name}",
       "Paused delegation to": "Delegación pausada para",
       "Delegated to": "Delegado a",
@@ -15338,6 +15461,7 @@ var init_es = __esm({
       // Time and usage
       "Today {time}": "Hoy {time}",
       "Yesterday {time}": "Ayer {time}",
+      "Tomorrow {time}": "Mañana {time}",
       "Ran for {duration}": "Duración: {duration}",
       "No background work detected": "No se detectó trabajo en segundo plano",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot no ha registrado llamadas a herramientas ni tareas activas en segundo plano para esta respuesta.",
@@ -15694,6 +15818,7 @@ var init_es = __esm({
       "Search or enter address": "Buscar o introducir dirección",
       "This page didn’t load": "Esta página no se cargó",
       "Try again": "Intentar de nuevo",
+      "Use Bot Browser": "Usar Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Abre una página aquí y {name} podrá leerla contigo. Los inicios de sesión y las cookies se quedan en {name}; otros Bots nunca los ven.",
       "Only http and https addresses open here.": "Aquí solo se abren direcciones http y https.",
       "The page crashed.": "La página falló.",
@@ -15856,6 +15981,25 @@ var init_es = __esm({
       "Update channel": "Canal de actualización",
       Stable: "Estable",
       Alpha: "Alpha",
+      "Roll back version": "Revertir versión",
+      "Choose…": "Elegir…",
+      "Roll back": "Revertir",
+      "Restart to roll back": "Reiniciar para revertir",
+      "Downloading {version}… {percent}%": "Descargando {version}… {percent}%",
+      "Could not roll back to {version}.": "No se pudo revertir a {version}.",
+      "Could not roll back.": "No se pudo revertir la versión.",
+      "Rolling back DS Bot…": "Revirtiendo DS Bot…",
+      "Rolling back…": "Revirtiendo…",
+      "The rollback did not finish: {reason}": "No se completó la reversión: {reason}",
+      "Current: v{version}": "Actual: v{version}",
+      "Loading versions…": "Cargando versiones…",
+      "Could not load previous versions.": "No se pudieron cargar las versiones anteriores.",
+      "No older versions available.": "No hay versiones anteriores disponibles.",
+      "Version rollback is not available for this update source.": "Esta fuente de actualización no admite revertir versiones.",
+      "Roll back to v{version}?": "¿Revertir a v{version}?",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot descargará v{version} y desactivará las actualizaciones automáticas para no volver a actualizar.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot instalará v{version}. Reinicia DSH al terminar para cambiar.",
+      "Open release notes for v{version}": "Abrir notas de la versión v{version}",
       "Automatic updates are off.": "Las actualizaciones automáticas están desactivadas.",
       "Checking for updates…": "Buscando actualizaciones…",
       "Downloading {version}…": "Descargando {version}…",
@@ -18086,7 +18230,11 @@ var init_es = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un tema necesita un nombre y sus colores claros y oscuros"],
       [/^A theme needs a name$/, "Un tema necesita un nombre"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "El color $1.$2 del tema debe ser #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"]
+      [/^You can keep at most (\d+) themes of your own$/, "Puedes tener como máximo $1 temas propios"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "El plugin «$1» no está instalado en este perfil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "El plugin «$1» está desactivado en Plugins del motor."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "El plugin «$1» aún no se ha cargado."]
     ];
     DSH_ES = {
       common: {
@@ -19785,7 +19933,7 @@ var init_fr = __esm({
       "Edit group avatar": "Modifier l’avatar du groupe",
       "Name": "Nom",
       "Instructions": "Instructions",
-      "What this Bot is responsible for…": "Ce dont ce Bot est responsable…",
+      "What this Bot is for…": "À quoi sert ce Bot…",
       "Pick the model this Bot runs on.": "Choisissez le modèle utilisé par ce Bot.",
       "This model is not available now. Pick another one.": "Ce modèle n’est pas disponible actuellement. Choisissez-en un autre.",
       "Every message of this Bot runs on it.": "Chaque message de ce Bot utilise ce modèle.",
@@ -20074,6 +20222,18 @@ var init_fr = __esm({
       "Cancelling delegated work": "Annulation de la tâche déléguée",
       "Leaving a note for {name}": "Dépôt d’une note pour {name}",
       "Leaving a note": "Dépôt d’une note",
+      "Setting when to come back": "Choix du moment du retour",
+      "Finds its own work": "Trouve du travail de lui-même",
+      "What it takes care of": "Ce dont il s’occupe",
+      "What should it take care of? Leave this empty and it asks you.": "De quoi doit-il s’occuper ? Laissez vide et il vous le demandera.",
+      "Looks again": "Regarde à nouveau",
+      "You stopped it": "Arrêté par vous",
+      "{count} done today": "{count} terminés aujourd’hui",
+      "{tokens} tokens": "{tokens} jetons",
+      "Working on its own": "Travail de sa propre initiative",
+      "Working on its own: {text}": "Travail de sa propre initiative : {text}",
+      "Back to it: {text}": "De retour pour : {text}",
+      "Back to it": "De retour au travail",
       "Couldn't delegate to {name}": "Impossible de déléguer à {name}",
       "Paused delegation to": "Délégation en pause vers",
       "Delegated to": "Délégué à",
@@ -20108,6 +20268,7 @@ var init_fr = __esm({
       "Sections in this reply: {section}": "Sections de cette réponse : {section}",
       "Today {time}": "Aujourd’hui {time}",
       "Yesterday {time}": "Hier {time}",
+      "Tomorrow {time}": "Demain {time}",
       "Ran for {duration}": "Exécuté pendant {duration}",
       "No background work detected": "Aucune tâche en arrière-plan détectée",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot n’a enregistré aucun appel d’outil ni aucune tâche active en arrière-plan pour cette réponse.",
@@ -20457,6 +20618,7 @@ var init_fr = __esm({
       "Search or enter address": "Rechercher ou saisir une adresse",
       "This page didn’t load": "Cette page ne s’est pas chargée",
       "Try again": "Réessayer",
+      "Use Bot Browser": "Utiliser Bot Browser",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Ouvrez une page ici pour que {name} puisse la lire avec vous. Les identifiants et les cookies restent propres à {name} ; les autres Bots n’y ont jamais accès.",
       "Only http and https addresses open here.": "Seules les adresses http et https s’ouvrent ici.",
       "The page crashed.": "La page a planté.",
@@ -20616,6 +20778,25 @@ var init_fr = __esm({
       "Update channel": "Canal de mise à jour",
       "Stable": "Stable",
       "Alpha": "Alpha",
+      "Roll back version": "Revenir à une version",
+      "Choose…": "Choisir…",
+      "Roll back": "Revenir",
+      "Restart to roll back": "Redémarrer pour revenir",
+      "Downloading {version}… {percent}%": "Téléchargement de {version}… {percent}%",
+      "Could not roll back to {version}.": "Impossible de revenir à {version}.",
+      "Could not roll back.": "Impossible de revenir à une version antérieure.",
+      "Rolling back DS Bot…": "Retour de DS Bot…",
+      "Rolling back…": "Retour…",
+      "The rollback did not finish: {reason}": "Le retour n’a pas abouti : {reason}",
+      "Current: v{version}": "Actuelle : v{version}",
+      "Loading versions…": "Chargement des versions…",
+      "Could not load previous versions.": "Impossible de charger les versions antérieures.",
+      "No older versions available.": "Aucune version antérieure disponible.",
+      "Version rollback is not available for this update source.": "Cette source de mise à jour ne permet pas de revenir en arrière.",
+      "Roll back to v{version}?": "Revenir à v{version} ?",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot téléchargera v{version} et désactivera les mises à jour automatiques pour éviter une mise à niveau immédiate.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot installera v{version}. Redémarrez DSH une fois terminé pour basculer.",
+      "Open release notes for v{version}": "Ouvrir les notes de version v{version}",
       "Automatic updates are off.": "Les mises à jour automatiques sont désactivées.",
       "Checking for updates…": "Recherche de mises à jour…",
       "Downloading {version}…": "Téléchargement de {version}…",
@@ -22839,7 +23020,11 @@ var init_fr = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Un thème a besoin d'un nom et de ses couleurs claires et sombres"],
       [/^A theme needs a name$/, "Un thème a besoin d'un nom"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "La couleur $1.$2 du thème doit être au format #rrggbb"],
-      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"]
+      [/^You can keep at most (\d+) themes of your own$/, "Vous pouvez garder au plus $1 thèmes à vous"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "L’extension « $1 » n’est pas installée dans ce profil."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "L’extension « $1 » est désactivée dans Extensions du moteur."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "L’extension « $1 » n’est pas encore chargée."]
     ];
     DSH_FR = {
       "common": {
@@ -24549,7 +24734,7 @@ var init_de = __esm({
       "Edit group avatar": "Gruppenavatar bearbeiten",
       Name: "Name",
       Instructions: "Anweisungen",
-      "What this Bot is responsible for…": "Wofür dieser Bot zuständig ist…",
+      "What this Bot is for…": "Wofür dieser Bot da ist…",
       "Pick the model this Bot runs on.": "Wähle das Modell aus, mit dem dieser Bot läuft.",
       "This model is not available now. Pick another one.": "Dieses Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
       "Every message of this Bot runs on it.": "Jede Nachricht dieses Bots wird damit ausgeführt.",
@@ -24854,6 +25039,18 @@ var init_de = __esm({
       "Cancelling delegated work": "Übergebene Aufgabe wird abgebrochen",
       "Leaving a note for {name}": "Notiz für {name} wird hinterlassen",
       "Leaving a note": "Notiz wird hinterlassen",
+      "Setting when to come back": "Zeitpunkt der Rückkehr wird festgelegt",
+      "Finds its own work": "Sucht sich selbst Arbeit",
+      "What it takes care of": "Worum er sich kümmert",
+      "What should it take care of? Leave this empty and it asks you.": "Worum soll er sich kümmern? Bleibt das leer, fragt er dich.",
+      "Looks again": "Sieht wieder nach",
+      "You stopped it": "Von dir angehalten",
+      "{count} done today": "{count} heute erledigt",
+      "{tokens} tokens": "{tokens} Tokens",
+      "Working on its own": "Arbeit aus eigenem Antrieb",
+      "Working on its own: {text}": "Arbeit aus eigenem Antrieb: {text}",
+      "Back to it: {text}": "Zurück an: {text}",
+      "Back to it": "Zurück an der Arbeit",
       "Couldn't delegate to {name}": "Konnte Aufgabe nicht an {name} übergeben",
       "Paused delegation to": "Aufgabe pausiert für",
       "Delegated to": "Übergeben an",
@@ -24889,6 +25086,7 @@ var init_de = __esm({
       // Time and usage
       "Today {time}": "Heute {time}",
       "Yesterday {time}": "Gestern {time}",
+      "Tomorrow {time}": "Morgen {time}",
       "Ran for {duration}": "Laufzeit {duration}",
       "No background work detected": "Keine Hintergrundarbeit erkannt",
       "DS Bot has no recorded tool call or active background task for this reply.": "DS Bot hat für diese Antwort keinen Werkzeugaufruf und keine aktive Hintergrundaufgabe aufgezeichnet.",
@@ -25245,6 +25443,7 @@ var init_de = __esm({
       "Search or enter address": "Suchen oder Adresse eingeben",
       "This page didn’t load": "Diese Seite konnte nicht geladen werden",
       "Try again": "Erneut versuchen",
+      "Use Bot Browser": "Bot Browser verwenden",
       "Open a page here and {name} can read it with you. Logins and cookies stay with {name}; other Bots never see them.": "Öffne hier eine Webseite, damit {name} sie gemeinsam mit dir lesen kann. Anmeldungen und Cookies gehören nur {name}; andere Bots sehen sie nie.",
       "Only http and https addresses open here.": "Hier können nur http- und https-Adressen geöffnet werden.",
       "The page crashed.": "Die Seite ist abgestürzt.",
@@ -25407,6 +25606,25 @@ var init_de = __esm({
       "Update channel": "Update-Kanal",
       Stable: "Stabil",
       Alpha: "Alpha",
+      "Roll back version": "Version zurücksetzen",
+      "Choose…": "Auswählen…",
+      "Roll back": "Zurücksetzen",
+      "Restart to roll back": "Zum Zurücksetzen neu starten",
+      "Downloading {version}… {percent}%": "{version} wird heruntergeladen… {percent}%",
+      "Could not roll back to {version}.": "Zurücksetzen auf {version} fehlgeschlagen.",
+      "Could not roll back.": "Version konnte nicht zurückgesetzt werden.",
+      "Rolling back DS Bot…": "DS Bot wird zurückgesetzt…",
+      "Rolling back…": "Wird zurückgesetzt…",
+      "The rollback did not finish: {reason}": "Zurücksetzen nicht abgeschlossen: {reason}",
+      "Current: v{version}": "Aktuell: v{version}",
+      "Loading versions…": "Versionen werden geladen…",
+      "Could not load previous versions.": "Frühere Versionen konnten nicht geladen werden.",
+      "No older versions available.": "Keine älteren Versionen verfügbar.",
+      "Version rollback is not available for this update source.": "Diese Update-Quelle unterstützt kein Zurücksetzen.",
+      "Roll back to v{version}?": "Auf v{version} zurücksetzen?",
+      "DS Bot will download v{version} and turn off automatic updates so it won’t update back.": "DS Bot lädt v{version} herunter und deaktiviert automatische Updates, damit es nicht sofort wieder aktualisiert.",
+      "DS Bot will install v{version}. Restart DSH after it finishes to switch.": "DS Bot installiert v{version}. Starte DSH danach neu, um zu wechseln.",
+      "Open release notes for v{version}": "Versionshinweise für v{version} öffnen",
       "Automatic updates are off.": "Automatische Updates sind deaktiviert.",
       "Checking for updates…": "Suche nach Updates…",
       "Downloading {version}…": "{version} wird heruntergeladen…",
@@ -27637,7 +27855,11 @@ var init_de = __esm({
       [/^A theme needs a name and its light and dark colors$/, "Ein Design braucht einen Namen und seine hellen und dunklen Farben"],
       [/^A theme needs a name$/, "Ein Design braucht einen Namen"],
       [/^Theme (light|dark)\.(\w+) must be a #rrggbb color$/, "Die Designfarbe $1.$2 muss eine #rrggbb-Farbe sein"],
-      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"]
+      [/^You can keep at most (\d+) themes of your own$/, "Du kannst höchstens $1 eigene Designs behalten"],
+      // Plugins (plugins/index.js on the host)
+      [/^Plugin "(.+)" is not installed in this profile\.$/, "Das Plugin „$1“ ist in diesem Profil nicht installiert."],
+      [/^Plugin "(.+)" is disabled in Engine plugins\.$/, "Das Plugin „$1“ ist in den Engine-Plugins deaktiviert."],
+      [/^Plugin "(.+)" is not loaded yet\.$/, "Das Plugin „$1“ wurde noch nicht geladen."]
     ];
     DSH_DE = {
       common: {
@@ -29379,6 +29601,7 @@ function clockLabel(time, now3 = Date.now()) {
   const stamp = clock(time);
   if (days === 0) return t("Today {time}", { time: stamp });
   if (days === 1) return t("Yesterday {time}", { time: stamp });
+  if (days === -1) return t("Tomorrow {time}", { time: stamp });
   const sameYear = date.getFullYear() === new Date(now3).getFullYear();
   const day = sameYear ? formatDateCached(date, "wmd", { weekday: "short", month: "short", day: "numeric" }) : formatDateCached(date, "wmdy", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   return `${day} ${stamp}`;
@@ -29534,55 +29757,10 @@ function previewOf(list, id, hiddenTurns = []) {
   for (let index = outline2.length - 1; index >= 0; index -= 1) {
     const entry = outline2[index];
     if (hiddenTurns.includes(entry.turn)) continue;
-    const text = entry.response || entry.prompt || "";
+    const text = entry.response || promptOf(entry);
     if (text !== "") return stripHeader(text).replace(/\s+/g, " ").trim();
   }
   return "";
-}
-function usageOf(list, ids) {
-  let input = 0;
-  let cacheRead = 0;
-  let output = 0;
-  for (const id of ids) {
-    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
-    if (!usage) continue;
-    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
-    cacheRead += usage.cacheReadTokens ?? 0;
-    output += usage.outputTokens ?? 0;
-  }
-  if (input + output === 0) return "";
-  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
-  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
-}
-function percentText(part, whole2) {
-  if (part >= whole2) return "100";
-  for (let places = 0; places < 3; places += 1) {
-    const text = (part / whole2 * 100).toFixed(places);
-    if (Number(text) < 100) return text;
-  }
-  return "99.99";
-}
-function runStatsOf(values) {
-  const stats = values?.sessionStats;
-  const usage = values?.tokenUsage;
-  const pressure = values?.contextPressure;
-  const shown = [];
-  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
-  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
-    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
-    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
-  }
-  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
-  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
-  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
-  if (Number.isFinite(used) && pressure.contextWindow > 0) {
-    shown.push({
-      key: "context",
-      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
-      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
-    });
-  }
-  return shown;
 }
 function mainViewSessionOf(list) {
   const byId = list?.byId;
@@ -29594,7 +29772,7 @@ function mainViewSessionOf(list) {
   }
   return void 0;
 }
-var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart, formatTokens;
+var MENTION_ORIGIN, DRIVE_BACKSLASH_PATH, isEscaped, lineEnd, isBlankLine, WINDOWS_DRIVE_LINK_RE, MAX_DATE_MS, dateFormatters, clock, midnight, daysBefore, contentText, HEADER, promptOf, currentPart, SCHEDULE_CHANGE_FIRST_LINE, isScheduleChangeText, LIVE_VOICE_HEADER_RE, stripLiveVoiceHeader, stripHeader, toolName, SELF_START_ROLES, selfStartLabel, RELAY_ROLES, isRelayContext, stepShows, stepHasReasoning, relayPart;
 var init_text = __esm({
   "src/client/text.js"() {
     init_i18n();
@@ -29619,7 +29797,8 @@ var init_text = __esm({
     midnight = (value) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
     daysBefore = (date, now3) => Math.round((midnight(new Date(now3)) - midnight(date)) / 864e5);
     contentText = (content) => (content ?? []).filter((block) => block?.type === "text").map((block) => typeof block.text === "string" ? stripToolCallTags(block.text) : "").join("\n");
-    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    HEADER = /^\[(Message from|Reply from|Work(?:\s+#W\d+)?(?:\s+from|\s+completed\s+by|\s+cancelled\s+by|\s+·)|Note from|Stopped by|Waiting given up|Group chat|Group post from|Bot team setup|Handoff · part|Secret card|Live voice|Your own time · what you take care of|You are back, as you set)(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/;
+    promptOf = (entry) => /^\[(?:Your own time · what you take care of|You are back, as you set)\]/.test(entry.prompt ?? "") ? "" : entry.prompt ?? "";
     currentPart = (bot) => bot.sessionId ?? bot.id;
     SCHEDULE_CHANGE_FIRST_LINE = /^\[SCHEDULE CHANGE\](?:\r?\n|$)/;
     isScheduleChangeText = (text) => SCHEDULE_CHANGE_FIRST_LINE.test(String(text ?? "").trimStart());
@@ -29627,6 +29806,12 @@ var init_text = __esm({
     stripLiveVoiceHeader = (text) => String(text ?? "").replace(LIVE_VOICE_HEADER_RE, "");
     stripHeader = (text) => text.replace(HEADER, "");
     toolName = (root) => root.name || root.call?.name;
+    SELF_START_ROLES = /* @__PURE__ */ new Set(["own-time", "come-back"]);
+    selfStartLabel = (role, text) => {
+      const named = typeof text === "string" && text !== "";
+      if (role === "come-back") return named ? t("Back to it: {text}", { text }) : t("Back to it");
+      return named ? t("Working on its own: {text}", { text }) : t("Working on its own");
+    };
     RELAY_ROLES = /* @__PURE__ */ new Set(["request", "reply", "stopped", "ask_back", "answer"]);
     isRelayContext = (data) => {
       const source = data?.source;
@@ -29640,7 +29825,6 @@ var init_text = __esm({
     });
     stepHasReasoning = (step) => (step?.blocks ?? []).some((block) => block?.kind === "reasoning" && String(block.text ?? "").trim() !== "");
     relayPart = (data, groupPart) => groupPart === void 0 || (stepHasReasoning(data) ? groupPart === "reasoning" : groupPart === "response");
-    formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
   }
 });
 
@@ -34530,43 +34714,52 @@ function hasNonTailRosterDiff(changed, prevTails) {
   return false;
 }
 var LIVE_ROSTER_FIELDS = [
-  { key: "readOnly", mode: "nullable", fallback: null },
-  { key: "secretStore", mode: "json", fallback: {} },
-  { key: "secrets", mode: "json", fallback: [] },
-  { key: "connectors", mode: "json", fallback: [] },
-  { key: "capabilityStatuses", mode: "json", fallback: {} },
-  { key: "phone", mode: "json", fallback: null },
-  { key: "cloudAuth", mode: "json", fallback: null },
-  { key: "api", mode: "json", fallback: null },
-  { key: "learning", mode: "json", fallback: {} },
-  { key: "learningSettled", mode: "json", fallback: {} },
-  { key: "btwCards", mode: "json", fallback: {} },
-  { key: "sideChats", mode: "json", fallback: {} },
-  { key: "sideAppOpens", mode: "json", fallback: {} },
-  { key: "imStatus", mode: "json", fallback: {} },
-  { key: "imVia", mode: "json", fallback: {} },
-  { key: "apiVia", mode: "json", fallback: {} },
-  { key: "memoryReviews", mode: "json", fallback: {} },
-  { key: "plugins", mode: "json", fallback: null },
-  { key: "inbox", mode: "json", fallback: null },
-  { key: "botTails", mode: "json", fallback: {} },
-  { key: "speech", mode: "boolean", fallback: false },
-  { key: "telemetryPrompt", mode: "boolean", fallback: false },
-  { key: "releaseNotes", mode: "json", fallback: null },
-  { key: "corruptSessions", mode: "json", fallback: {} }
-];
+  ["readOnly", null, "nullable"],
+  "secretStore",
+  ["secrets", []],
+  ["connectors", []],
+  "capabilityStatuses",
+  ["phone", null],
+  ["cloudAuth", null],
+  ["api", null],
+  "learning",
+  "learningSettled",
+  "btwCards",
+  "sideChats",
+  "sideAppOpens",
+  "imStatus",
+  "imVia",
+  "apiVia",
+  "memoryReviews",
+  ["plugins", null],
+  ["inbox", null],
+  "botTails",
+  ["speech", false, "boolean"],
+  ["telemetryPrompt", false, "boolean"],
+  ["releaseNotes", null],
+  "corruptSessions"
+].map((entry) => typeof entry === "string" ? { key: entry, mode: "json", fallback: {} } : { key: entry[0], mode: entry[2] ?? "json", fallback: entry[1] });
+var LIVE_ROSTER_FIELD_MAP = new Map(LIVE_ROSTER_FIELDS.map((field) => [field.key, field]));
+function assignLiveField(next, field, incoming, current2) {
+  if (incoming === void 0) return;
+  if (field.mode === "nullable") {
+    if ((incoming ?? null) !== (current2 ?? null)) next[field.key] = incoming;
+  } else if (field.mode === "boolean") {
+    if (Boolean(incoming) !== Boolean(current2)) next[field.key] = Boolean(incoming);
+  } else if (!deepEqual(incoming, current2 ?? field.fallback)) {
+    next[field.key] = incoming;
+  }
+}
 function diffLiveRosterFields(value, base) {
   const next = {};
-  for (const field of LIVE_ROSTER_FIELDS) {
-    const incoming = value[field.key];
-    if (incoming === void 0) continue;
-    if (field.mode === "nullable") {
-      if ((incoming ?? null) !== (base[field.key] ?? null)) next[field.key] = incoming;
-    } else if (field.mode === "boolean") {
-      if (Boolean(incoming) !== Boolean(base[field.key])) next[field.key] = Boolean(incoming);
-    } else if (!deepEqual(incoming, base[field.key] ?? field.fallback)) {
-      next[field.key] = incoming;
-    }
+  for (const field of LIVE_ROSTER_FIELDS) assignLiveField(next, field, value[field.key], base[field.key]);
+  return next;
+}
+function mergeLiveRosterDelta(value, base) {
+  const next = {};
+  for (const key of Object.keys(value)) {
+    const field = LIVE_ROSTER_FIELD_MAP.get(key);
+    if (field !== void 0) assignLiveField(next, field, value[key], base[key]);
   }
   return next;
 }
@@ -34602,6 +34795,7 @@ function createTeamPull({
   let avatarIncomplete = false;
   let liveKey;
   let appliedRosterLiveKey;
+  let appliedLiveVersions = {};
   let lastSessionQueues;
   const pull = async () => {
     const order = ++pulls;
@@ -34611,13 +34805,16 @@ function createTeamPull({
       since,
       models: known.modelsKey ?? "",
       live: appliedRosterLiveKey,
+      liveVersions: known.ready ? appliedLiveVersions : {},
       locale: language(),
       avatars: "ref"
     });
     if (order < applied) return false;
     applied = order;
+    const isDelta = value.liveDelta === true && value.liveVersions !== null && typeof value.liveVersions === "object" && !Array.isArray(value.liveVersions);
+    const deltaHasChanges = isDelta && Object.keys(value.liveVersions).length > 0;
     const applyLive = () => {
-      const liveSame = liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
+      const liveSame = !isDelta && liveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === liveKey;
       if (value.liveKey !== void 0) liveKey = value.liveKey;
       if (liveSame) return false;
       let changed = false;
@@ -34656,7 +34853,7 @@ function createTeamPull({
           changed = true;
         }
         nextLiveValue = { ...value, sessionQueues: nextQueues };
-      } else {
+      } else if (!isDelta) {
         lastSessionQueues = void 0;
       }
       onLiveValue?.(nextLiveValue);
@@ -34664,17 +34861,18 @@ function createTeamPull({
     };
     const applyLiveOnly = (baseRoster) => {
       const prevLiveKey = appliedRosterLiveKey;
-      const liveChanged = value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
-      const rosterLiveSame = appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
+      const liveChanged = deltaHasChanges || value.liveKey !== void 0 && value.liveKey !== prevLiveKey;
+      const rosterLiveSame = !isDelta && appliedRosterLiveKey !== void 0 && value.liveKey !== void 0 && value.liveKey === appliedRosterLiveKey;
       let nonTailLiveChanged = false;
       let rosterUrgent = false;
       batchSources(() => {
         if (!rosterLiveSame) {
-          const changed = diffLiveRosterFields(value, baseRoster);
+          const changed = isDelta ? mergeLiveRosterDelta(value, baseRoster) : diffLiveRosterFields(value, baseRoster);
           if (Object.keys(changed).length > 0 && baseRoster.ready) {
             rosterUrgent = hasNonTailRosterDiff(changed, baseRoster.botTails);
             roster.set({ ...baseRoster, ...changed });
           }
+          if (deltaHasChanges && baseRoster.ready) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
           if (value.liveKey !== void 0 && baseRoster.ready) appliedRosterLiveKey = value.liveKey;
         }
         nonTailLiveChanged = applyLive();
@@ -34698,11 +34896,23 @@ function createTeamPull({
       store.leaveVisits([...hydrated.bots ?? [], ...hydrated.rooms ?? []].map((entry) => entry.id));
     }
     const sections = foldWrites ? foldWrites.reconcile(hydrated.sections, hydrated.revision) : hydrated.sections;
-    const indexed = indexRoster({ ...hydrated, sections }, latest.ready ? latest : null);
+    const nextState = { ...hydrated, sections };
+    if (nextState.models === void 0 && latest.ready && nextState.modelsKey === latest.modelsKey) {
+      nextState.models = latest.models;
+    }
+    if (isDelta && latest.ready) {
+      for (const field of LIVE_ROSTER_FIELDS) {
+        if (nextState[field.key] === void 0 && latest[field.key] !== void 0) {
+          nextState[field.key] = latest[field.key];
+        }
+      }
+    }
+    const indexed = indexRoster(nextState, latest.ready ? latest : null);
     const removed = collectRemovedChatIds(latest, indexed);
     if (removed.length > 0) onChatsRemoved?.(removed, latest, indexed);
     batchSources(() => {
       roster.set(indexed);
+      if (deltaHasChanges) appliedLiveVersions = { ...appliedLiveVersions, ...value.liveVersions };
       if (value.liveKey !== void 0) appliedRosterLiveKey = value.liveKey;
       applyLive();
     });
@@ -34715,6 +34925,7 @@ function createTeamPull({
     avatarIncomplete = false;
     liveKey = void 0;
     appliedRosterLiveKey = void 0;
+    appliedLiveVersions = {};
     lastSessionQueues = void 0;
   };
   return { pull, reset, avatarRefs };
@@ -41704,6 +41915,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     // Dismiss one blocked-Bot failure notice (`botId`, optional `at`) or a batch (`[{ botId, at }]`).
     dismissBlocked: (botIdOrItems, at3) => after(call2("dismiss-blocked", Array.isArray(botIdOrItems) ? { items: botIdOrItems } : { botId: botIdOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
+    // Call off the return a Bot set for itself (`at` names the one the user saw).
+    cancelComeBack: (botId, at3) => after(call2("come-back-cancel", { botId, at: at3 })),
     // Dismiss one event-alert inbox notice (`ref`, optional `at`) or a batch (`[{ ref, at }]`).
     dismissEventAlert: (refOrItems, at3) => after(call2("dismiss-event-alert", Array.isArray(refOrItems) ? { items: refOrItems } : { ref: refOrItems, ...typeof at3 === "number" && Number.isFinite(at3) ? { at: at3 } : {} })),
     // Escape hatch when continuous context overflow prevents auto-switching, or manual `/new-part`.
@@ -42182,7 +42395,10 @@ function createUpdateController({
 }) {
   const mergeUpdate = (value) => {
     if (!value || typeof value !== "object") return;
-    update.set((previous) => ({ ...previous, ...value, app: previous.app, ownApp: previous.ownApp }));
+    update.set((previous) => {
+      const { action: _action, targetVersion: _targetVersion, ...rest } = previous;
+      return { ...rest, ...value, app: previous.app, ownApp: previous.ownApp };
+    });
   };
   let wakeUpdate = () => {
   };
@@ -42228,8 +42444,10 @@ function createUpdateController({
     let unsubscribeOwn = null;
     const ownAppUpdates = getOwnAppUpdates();
     if (ownAppUpdates?.state && ownAppUpdates.subscribe) {
+      const hasRollback = typeof ownAppUpdates.listVersions === "function" && typeof ownAppUpdates.rollback === "function";
       const takeOwn = (ownApp) => {
-        if (!stopped && ownApp) update.set((previous) => ({ ...previous, ownApp }));
+        if (stopped || !ownApp) return;
+        update.set((previous) => ({ ...previous, ownApp, ownAppCanRollback: hasRollback }));
       };
       void Promise.resolve(ownAppUpdates.state()).then(takeOwn, () => {
       });
@@ -42263,6 +42481,13 @@ function createUpdateController({
       mergeUpdate(value);
       wakeUpdate();
     },
+    listUpdateVersions: async (options) => await call2("update-versions", { fresh: options?.fresh === true }),
+    rollbackUpdate: async (version2) => {
+      const value = await call2("update-rollback", { version: version2 });
+      mergeUpdate(value);
+      wakeUpdate();
+      return value;
+    },
     installDshUpdate: async () => {
       const dsh = await call2("dsh-update-install");
       update.set((previous) => ({ ...previous, dsh }));
@@ -42278,9 +42503,7 @@ function createUpdateController({
     checkOwnApp: async () => {
       await getOwnAppUpdates()?.check?.();
     },
-    installOwnApp: async () => {
-      await getOwnAppUpdates()?.install?.();
-    },
+    installOwnApp: async () => await getOwnAppUpdates()?.install?.(),
     openOwnApp: async () => {
       await getOwnAppUpdates()?.open?.();
     },
@@ -42292,7 +42515,10 @@ function createUpdateController({
     },
     setOwnAppUpdateChannel: async (channel3) => {
       await getOwnAppUpdates()?.setChannel?.(channel3);
-    }
+    },
+    listOwnAppVersions: async (options) => await getOwnAppUpdates()?.listVersions?.({ fresh: options?.fresh === true }) ?? { supported: false, canInstall: false, versions: [] },
+    rollbackOwnApp: async (version2) => await getOwnAppUpdates()?.rollback?.(version2),
+    cancelOwnAppRollback: async () => await getOwnAppUpdates()?.cancelRollback?.()
   };
   return { actions, start };
 }
@@ -43031,6 +43257,7 @@ function assembleTeamActions({
     voiceSetup: (providerId) => host.voiceSetup?.(providerId) ?? null,
     closingReply: (sessionId, turn) => host.closingReply?.(sessionId, turn),
     turnFacts: (sessionId) => host.turnFacts?.(sessionId),
+    refreshCards: () => after(Promise.resolve()),
     watchTurns: (sessionId, listener) => host.watchTurns?.(sessionId, listener) ?? (() => {
     }),
     watchStream: (sessionId, listener) => host.watchStream?.(sessionId, listener) ?? (() => {
@@ -46048,6 +46275,11 @@ html[data-windows-titlebar] body[data-bt-os=macos] .bt-panel [data-window-drag] 
 .bt-drawer-model{display:flex;flex-direction:column}
 .bt-drawer-model .bt-note{margin-top:6px}
 .bt-drawer-permission{display:flex;flex-direction:column}
+.bt-own{display:flex;flex-direction:column;gap:6px}
+.bt-own-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bt-own-head .bt-section-title{margin-bottom:0}
+.bt-own-line{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;line-height:18px}
+.bt-own-line svg{flex:none;color:var(--bt-ink-3)}
 .bt-kv span.bt-perm-danger{color:var(--bt-danger)}
 
 /* Settings: the nav rail and the page, on the window's glass (settings-intent.js). On its
@@ -46467,10 +46699,10 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-plg-grid>.bt-plg-tile{margin:0;padding:10px 12px;border:.5px solid var(--bt-glass-rim);border-radius:12px;background:var(--bt-card);box-shadow:var(--bt-card-shadow)}
 .bt-plg-grid>.bt-plg-tile:hover{border-color:var(--bt-line-2);background:color-mix(in srgb,var(--bt-hover) 40%,var(--bt-card))}
 @container (max-width:520px){.bt-plg-grid{grid-template-columns:minmax(0,1fr)}.bt-plg-stage-body{flex-wrap:wrap;gap:12px}.bt-plg-stage-main{flex:1 1 220px}.bt-plg-stage-end{margin-left:auto}.bt-plg-stage-alert{flex-wrap:wrap}.bt-plg-search{max-width:none}.bt-plg-sources{margin-left:0}}
-.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
+.bt-plg-tile{position:relative;overflow:hidden;box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:60px;padding:10px 12px;border-radius:12px;transition:background-color .12s ease,border-color .12s ease}
 .bt-plg-tile:hover{background:color-mix(in srgb,var(--bt-hover) 55%,transparent)}
 .bt-plg-main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
-:is(.bt-plg-main,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
+:is(.bt-plg-main,.bt-plg-back,.bt-plg-cats button,.bt-plg-sources button,.bt-plg-search-clear,.bt-plg-summary,.bt-plg-btn,.bt-plg-engine-link,.bt-plg-all,.bt-plg-adv-toggle):focus-visible{outline:2px solid var(--bt-accent);outline-offset:2px}
 .bt-plg-icon{--bt-mark-ink:var(--bt-ink);flex:none;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;background:var(--bt-card);box-shadow:inset 0 0 0 .5px var(--bt-line-2)}
 .bt-plg-icon svg{width:22px;height:22px;transition:filter .6s ease,opacity .6s ease}
 .bt-plg-mono{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;background:var(--bt-accent);color:var(--bt-accent-ink);font-size:12px;font-weight:600;line-height:1;filter:hue-rotate(calc(var(--bt-hue,0)*1deg));transition:filter .6s ease,opacity .6s ease}
@@ -46500,20 +46732,24 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-tag[data-tone=warn]{background:color-mix(in srgb,var(--bt-warn) 14%,transparent);color:var(--bt-warn)}
 .bt-plg-note{margin:4px 2px 0;font-size:12px;line-height:18px;color:var(--bt-ink-3)}
 .bt-plg-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
-.bt-plg-subview{display:flex;flex-direction:column;gap:14px}
-.bt-plg-sub-head{display:flex;align-items:center;gap:6px;margin-left:-6px}
+.bt-plg-subview{display:flex;flex-direction:column;gap:12px}
+.bt-plg-subview>.bt-set-section{margin-top:6px}
+.bt-plg-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-plg-sub-head h3{margin:0;font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:0;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-plg-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
+.bt-plg-back>svg{width:14px;height:14px}
 .bt-plg-sub-end{margin-left:auto;display:flex;align-items:center;gap:8px}
 .bt-plg-detail-hero{padding:14px 16px;display:flex;flex-direction:column;gap:10px}
-.bt-plg-detail-top{display:flex;align-items:center;gap:12px}
+.bt-plg-detail-top{display:flex;align-items:center;gap:14px}
 .bt-plg-detail-top .bt-plg-icon svg{width:26px;height:26px}
 .bt-plg-detail-top .bt-plg-mono{width:26px;height:26px;font-size:14px}
 .bt-plg-detail-title{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.bt-plg-detail-name{font-size:15px;line-height:20px;font-weight:600;color:var(--bt-ink)}
+.bt-plg-detail-name{font-size:16px;line-height:22px;font-weight:600;color:var(--bt-ink)}
 .bt-plg-detail-meta{font-size:12px;line-height:16px;color:var(--bt-ink-3)}
 .bt-plg-detail-err{font-size:12px;line-height:16px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-plg-about{margin:0;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
-.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:2px 6px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
+.bt-plg-code{font-family:var(--bt-mono);font-size:12px;line-height:16px;padding:3px 8px;border-radius:6px;background:var(--bt-tag-bg);color:var(--bt-ink);max-width:360px;overflow-wrap:anywhere}
 .bt-plg-link{color:var(--bt-accent);text-decoration:none;font-size:13px;font-weight:500;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bt-plg-link:hover{text-decoration:underline}
 .bt-plg-bot-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -71351,13 +71587,49 @@ function PendingView({ sessionId, view, actions, inline, bare: bare3 = false }) 
     (0, import_react47.createElement)(BlueprintCard, { key: view.id, title: view.title ?? "", view: view.view, onSubmit, onDismiss, busy, sessionId })
   );
 }
+var viewCells = /* @__PURE__ */ new Map();
+function useCardWait({ sessionId, turn, viewId, baseRevision, done, actions }) {
+  const ranHere = (0, import_react47.useRef)(false);
+  const key = viewId === void 0 || turn === void 0 ? void 0 : JSON.stringify([sessionId, turn, viewId]);
+  (0, import_react47.useEffect)(() => {
+    if (key === void 0) return void 0;
+    const cells = viewCells.get(key) ?? /* @__PURE__ */ new Set();
+    viewCells.set(key, cells.add(ranHere));
+    return () => {
+      cells.delete(ranHere);
+      if (cells.size === 0 && viewCells.get(key) === cells) viewCells.delete(key);
+    };
+  }, [key]);
+  const [first = ranHere] = viewCells.get(key) ?? [];
+  const isUpdate = baseRevision !== void 0 || first !== ranHere;
+  if (!done) ranHere.current = true;
+  const isAsking = done && ranHere.current && viewId !== void 0;
+  const [isKnown, setKnown] = (0, import_react47.useState)(false);
+  (0, import_react47.useEffect)(() => {
+    if (!isAsking) return void 0;
+    let isGone = false;
+    void Promise.resolve(actions?.refreshCards?.()).catch(() => {
+    }).then(() => {
+      if (!isGone) setKnown(true);
+    });
+    return () => {
+      isGone = true;
+      setKnown(false);
+    };
+  }, [isAsking, actions]);
+  return viewId !== void 0 && isUpdate && (!done || isAsking && !isKnown);
+}
 function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision, refused, callId, modelCallId = callId, closedAs, args, done, isError, roster, actions, heldCards }) {
   const record = roster.views?.[sessionId];
   const isPending = record !== void 0 && (record.callSessionId ?? sessionId) === sessionId && isWaitingCall(record, { callId, modelCallId, callSeq, callTime });
   const held = isPending && heldCards?.[heldCardKey("view", record.id)] > 0;
   const skipShown = isPending || done && isError;
   const saved = !skipShown && callId !== void 0 ? roster.resolvedViews?.[sessionId] : void 0;
-  const savedResolved = savedView(saved, { turn, step, callTime, revision, refused, viewId: args?.text?.("view_id"), baseRevision: args?.value?.("base_revision"), callId: modelCallId });
+  const viewId = args?.text?.("view_id");
+  const baseRevision = args?.value?.("base_revision");
+  const isWaiting = useCardWait({ sessionId, turn, viewId, baseRevision, done, actions });
+  const known = savedView(saved, { turn, step, callTime, revision, refused, viewId, baseRevision, callId: modelCallId });
+  const savedResolved = known === void 0 && isWaiting && closedAs === void 0 ? null : known;
   const rawView = skipShown || savedResolved !== void 0 ? null : args?.value?.("view") ?? args?.text?.("view");
   const resolved = skipShown || savedResolved === null ? null : savedResolved !== void 0 ? { shown: savedResolved } : resolveViewInput(args?.text?.("title"), rawView);
   const shown = resolved === null ? null : resolved.error === void 0 ? resolved.shown : { error: resolved.error };
@@ -78642,13 +78914,28 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
       (0, import_react62.createElement)(
         Row,
         { label: t("What this Bot does"), stack: true },
-        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is responsible for…"), onSave: (instructions) => save({ instructions }) })
+        (0, import_react62.createElement)(InlineText, { label: t("Instructions"), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t("What this Bot is for…"), onSave: (instructions) => save({ instructions }) })
       )
     ),
     (0, import_react62.createElement)(BotCapabilitiesCard, { bot, roster, actions, run: run2, Card: SettingCard, disabled: readOnly }),
     (0, import_react62.createElement)(BotComputerCard, { bot, roster, actions, run: run2, Card: SettingCard, Row, disabled: readOnly }),
     roster.memory === false ? null : (0, import_react62.createElement)(MemoryCard, { bot, actions }),
     (0, import_react62.createElement)(BotSchedules, { bot, roster, actions }),
+    (0, import_react62.createElement)(
+      SettingCard,
+      null,
+      (0, import_react62.createElement)(SwitchRow, {
+        label: t("Finds its own work"),
+        on: bot.duty?.on === true,
+        disabled: readOnly,
+        onChange: (on2) => save({ duty: { on: on2 } })
+      }),
+      bot.duty?.on === true ? (0, import_react62.createElement)(
+        Row,
+        { label: t("What it takes care of"), stack: true },
+        (0, import_react62.createElement)(InlineText, { label: t("What it takes care of"), value: bot.duty.text, multiline: true, disabled: readOnly, placeholder: t("What should it take care of? Leave this empty and it asks you."), onSave: (text) => save({ duty: { text } }) })
+      ) : null
+    ),
     (0, import_react62.createElement)(
       SettingCard,
       null,
@@ -80572,6 +80859,127 @@ function metaToolTextName(text) {
   }
   const [first = ""] = value.split(/[\s:()[\]]+/);
   return metaToolName(first);
+}
+
+// src/client/repeated-calls.js
+var CALL_ROW_KIND = "ds-bot:tool-call";
+var SAME_ID_KIND = "ds-bot:same-id-calls";
+var keyStart = "";
+var sameIdKey = (callId) => `${keyStart}${callId}`;
+var inStep = (dshDefinition, event) => {
+  const call2 = dshDefinition()?.match(event);
+  const { turn, step } = event.data ?? {};
+  return call2 && Number.isInteger(turn) && Number.isInteger(step) ? { call: call2, turn, step } : null;
+};
+var withState = (context, state) => ({ ...context, state });
+function withCall({ places, size } = { places: /* @__PURE__ */ new Map(), size: 0 }, callId) {
+  const isNewest = places.size === 0 || places.last === size || places.last === size + 1 && places.lastId === callId;
+  const list = isNewest ? places : new Map([...places].filter(([, place]) => place <= size));
+  if (!list.has(callId)) list.set(callId, size + 1);
+  list.last = size + 1;
+  list.lastId = callId;
+  return { seen: { places: list, size: size + 1 }, isRepeated: list.get(callId) <= size };
+}
+function repeatedCallRows(dshDefinition) {
+  const match = (event) => {
+    const found = inStep(dshDefinition, event);
+    return found && { id: JSON.stringify([found.turn, found.step, found.call.id]), role: found.call.role };
+  };
+  return {
+    kind: CALL_ROW_KIND,
+    target: "chat",
+    match: { "assistant/live-chunk": match, "tool/call": match, "tool/result": match },
+    start(context, start, reader) {
+      return {
+        call: dshDefinition().start(context, start, reader),
+        ...withCall(reader.previous(CALL_ROW_KIND)?.state.seen, JSON.parse(context.id)[2])
+      };
+    },
+    update: (context, next) => ({ ...context.state, call: dshDefinition().update(withState(context, context.state.call), next) }),
+    publication: (next) => dshDefinition()?.publication?.(next) ?? "immediate",
+    buildViewNode(context) {
+      if (context.state?.isRepeated) return dshDefinition().buildViewNode(withState(context, context.state.call));
+      const current2 = context.current.get("chat");
+      return !current2 || current2.visibility === "hidden" ? current2 ?? null : { ...current2, visibility: "hidden" };
+    }
+  };
+}
+var stepKey = (turn, step) => `${turn}.${step}`;
+var NO_STEP = stepKey();
+var stepOf = ({ event, location: location2 }) => stepKey(event.data.turn ?? location2.turn?.turn, event.data.step ?? location2.step?.step);
+var asEarlier = (call2, mark2) => ({
+  ...call2,
+  callId: `${call2.callId}@${mark2}`,
+  modelCallId: call2.callId,
+  subCalls: call2.subCalls.map((each) => asEarlier(each, mark2))
+});
+function sameIdCalls(dshDefinition) {
+  const match = (event) => {
+    const call2 = dshDefinition()?.match(event);
+    return call2 ? { id: call2.id, role: "start" } : null;
+  };
+  const callFor = ({ steps, newest }, next) => {
+    const { event } = next;
+    if (event.type === "tool/call") return void 0;
+    if (event.type !== "tool/result") return newest;
+    const step = stepOf(next);
+    if (!steps.has(step) && newest?.step === NO_STEP) {
+      steps.delete(NO_STEP);
+      steps.set(step, Object.assign(newest, { step }));
+    }
+    return steps.get(step);
+  };
+  const follow = (context, state, next) => {
+    const definition = dshDefinition();
+    let call2 = callFor(state, next);
+    if (call2 === void 0) {
+      call2 = { step: stepOf(next), first: next, state: definition.start(withState(context, void 0), next) };
+      if (next.event.type !== "tool/call") call2.state = definition.update(withState(context, call2.state), next);
+      state.steps.set(call2.step, call2);
+      state.newest = call2;
+    } else call2.state = definition.update(withState(context, call2.state), next);
+    return state;
+  };
+  const nodeOf = (context, call2) => dshDefinition()?.buildViewNode({ ...withState(context, call2.state), start: call2.first, current: /* @__PURE__ */ new Map() }) ?? null;
+  return {
+    kind: SAME_ID_KIND,
+    target: "chat",
+    match: { "tool/call": match, "tool/result": match, "tool/ptc-dispatch-start": match, "tool/ptc-dispatch": match },
+    start(context, next) {
+      keyStart = context.key.slice(0, context.key.length - context.id.length);
+      return follow(context, { steps: /* @__PURE__ */ new Map(), newest: void 0 }, next);
+    },
+    update: (context, next) => follow(context, context.state, next),
+    buildViewNode(context) {
+      const { steps, newest } = context.state ?? {};
+      const node = steps?.size > 1 ? nodeOf(context, newest) : null;
+      if (node === null) return context.current.get("chat") ?? null;
+      const callAt = (turn, step) => {
+        const call2 = steps.get(stepKey(turn, step));
+        const root = call2 && nodeOf(context, call2)?.data.root;
+        if (root === void 0 || call2 === newest) return root;
+        if (call2.root !== root) Object.assign(call2, { root, earlier: asEarlier(root, call2.step) });
+        return call2.earlier;
+      };
+      return { ...node, kind: SAME_ID_KIND, visibility: "hidden", data: { callAt } };
+    }
+  };
+}
+function installRepeatedCallRows(uiConversation) {
+  const events = uiConversation?.events;
+  if (typeof events?.register !== "function" || typeof events.entries !== "function") return () => {
+  };
+  const dshDefinition = () => events.entries().find((entry) => entry.kind === "tool-call" && entry.target === "chat");
+  const removers = [sameIdCalls(dshDefinition), repeatedCallRows(dshDefinition)].map((definition) => events.register(definition));
+  return () => {
+    for (const remove of removers.reverse()) remove();
+  };
+}
+function callOf(node, sameId) {
+  const root = node?.data?.root;
+  if (!root || typeof root !== "object") return null;
+  if (sameId?.kind !== SAME_ID_KIND) return root;
+  return sameId.data.callAt(node.location?.turn?.turn, node.location?.step?.step) ?? root;
 }
 
 // src/shared/text-count.js
@@ -86410,9 +86818,11 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "report") {
         return (0, import_react72.createElement)(GroupEvent, { prefix: t("Replies from"), room: roster.roomsById[source.roomId], name: t("a group chat"), roster, actions });
       }
+      if (SELF_START_ROLES.has(source.role) && hiddenTurns?.includes(turn)) return null;
       if (source.role === "resume" || source.resumed === true) return eventText(t("Picked up its work after a restart"));
       if (source.role === "retry" || source.retried === true) return eventText(t("Asked to make the tool call it wrote as text"));
       if (source.role === "continue") return eventText(t("Went on after the failed turn"));
+      if (SELF_START_ROLES.has(source.role)) return eventText(selfStartLabel(source.role, source.note));
       const run2 = relayed ? commRunFromIndex(commRunIndexOf(order, parsedPeers(peers), hiddenTurns), turn) : null;
       if (run2 === "folded") return null;
       const sender = roster.byId[source.senderSessionId] ?? { id: source.senderSessionId, name: source.senderName ?? t("a Bot"), color: "gray" };
@@ -86763,6 +87173,8 @@ function toolActivity(name, arg, findBot2, self) {
       const target = findBot2(arg("name")) ?? findBot2(arg("bot")) ?? (!arg("bot") ? self : void 0);
       return { label: t("Updating {name}", { name: target?.name ?? t("a Bot") }), state: "sending" };
     }
+    case "come_back":
+      return { label: t("Setting when to come back"), state: "working" };
     case "list_bots":
       return { label: t("Checking the team"), state: "searching" };
     case "read_group_chat":
@@ -86987,11 +87399,10 @@ function renderCall(call2, { sessionId, turn, roster, actions, useRoster, useUi,
       return (0, import_react72.createElement)(CellEmpty);
   }
 }
-function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, actions }) {
+function ToolCell({ node, sessionId, openFile, useRoster, useUi, useWork, useHeldCards, useBrowserHolds, useBrowserTabs, useBrowserPages, useComputer, useChatNodeOf, actions }) {
   const roster = useRosterPick(useRoster, TOOL_ROSTER_FIELDS);
   const heldCards = useHeldCards?.((state) => state[sessionId]);
-  const root = node?.data?.root;
-  const safeRoot = root && typeof root === "object" ? root : null;
+  const safeRoot = useChatNodeOf?.(sameIdKey(node?.data?.root?.callId), (sameId) => callOf(node, sameId)) ?? callOf(node);
   const turn = node?.location?.turn?.turn ?? safeRoot?.turn;
   const hidden = isHiddenTurn(roster, sessionId, turn);
   const findBot2 = (nameOrId) => roster?.byId?.[nameOrId] ?? (Array.isArray(roster?.bots) ? roster.bots.find((bot2) => typeof bot2?.name === "string" && bot2.name.toLowerCase() === String(nameOrId ?? "").toLowerCase()) : void 0);
@@ -88364,11 +88775,12 @@ function BootFailed({ actions }) {
     typeof actions.setSurface === "function" ? (0, import_react76.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.setSurface("agent") }, t("Switch to classic Agent mode")) : null
   );
 }
+var SIDEBAR_ROSTER_FIELDS = "ready readOnly mainBotId mainBotIds bots rooms agents sections byId roomsById agentsById agentOf exchangeTurns secretRequests inbox botTails cloudAuth".split(" ");
 function TeamSidebar(props) {
   const { wide, useRoster, useUi, useSessions, actions } = props;
   const listRef = (0, import_react76.useRef)(null);
   const onListScroll = useAutoHideScrollbar();
-  const roster = useRoster((value) => value);
+  const roster = useRosterPick(useRoster, SIDEBAR_ROSTER_FIELDS);
   const markedUnread = useUi((value) => value.unread);
   const leftDrawer = useUi((value) => value.leftDrawer === true);
   const details = useUi((value) => value.details ?? null);
@@ -89251,13 +89663,20 @@ function UpdateButton({ useUpdate, actions }) {
     setError("");
     void actions.installUpdate().catch((failure) => setError(hostText(failure?.message ?? String(failure))));
   };
+  const startRollback = () => {
+    if (!update?.targetVersion || typeof actions.rollbackUpdate !== "function") return;
+    setError("");
+    void actions.rollbackUpdate(update.targetVersion).catch((failure) => setError(hostText(failure?.message ?? String(failure))));
+  };
   const startDsh = () => {
     setDshError("");
     void actions.installDshUpdate().catch((failure) => setDshError(hostText(failure?.message ?? String(failure))));
   };
-  const label = phase === "installing" ? t("Updating DS Bot…") : dshPhase === "installing" ? t("Updating DSH…") : phase === "installed" ? t("DS Bot {version} is installed. Restart DSH to use it.", { version: update.installed ?? update.latest }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : t("DSH {version} is available", { version: dsh?.verified });
+  const isRollback = phase !== "idle" && update?.action === "rollback";
+  const botTargetVersion = phase === "idle" ? update?.latest : update?.installed ?? update?.targetVersion ?? update?.latest;
   const message = error || (phase === "failed" ? update.error : "");
   const dshMessage = dshError || (dshPhase === "failed" ? dsh?.error : "");
+  const label = phase === "installing" ? isRollback ? t("Rolling back DS Bot…") : t("Updating DS Bot…") : dshPhase === "installing" ? t("Updating DSH…") : phase === "installed" ? t("DS Bot {version} is installed. Restart DSH to use it.", { version: botTargetVersion }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : phase === "failed" ? isRollback ? botTargetVersion ? t("Could not roll back to {version}.", { version: botTargetVersion }) : t("Could not roll back.") : message ? t("The update did not finish: {reason}", { reason: hostText(message) }) : t("DS Bot update") : dshPhase === "failed" ? dshMessage ? t("The update did not finish: {reason}", { reason: hostText(dshMessage) }) : t("DSH update") : update?.available ? t("DS Bot {version} is available", { version: update.latest }) : dsh?.verified ? t("DSH {version} is available", { version: dsh.verified }) : t("DS Bot update");
   const dshText = dshPhase === "installed" ? t("Restart DSH to start using DSH {version}.", { version: dsh.installed ?? dsh.verified }) : dsh?.available === false && dsh?.blockedBy ? t("Update DS Bot {version} first.", { version: dsh.blockedBy }) : t("You have {version}.", { version: dsh?.current });
   return (0, import_react76.createElement)(
     import_react76.Fragment,
@@ -89279,19 +89698,30 @@ function UpdateButton({ useUpdate, actions }) {
       update?.available || phase !== "idle" ? (0, import_react76.createElement)(
         import_react76.Fragment,
         null,
-        (0, import_react76.createElement)("div", { className: "bt-update-title" }, phase === "installed" || phase === "updated" ? t("Update installed") : t("DS Bot {version}", { version: update.latest })),
-        (0, import_react76.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? t("Restart DSH to start using DS Bot {version}.", { version: update.installed ?? update.latest }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: update.installed ?? update.latest }) : t("You have {version}.", { version: update.current })),
-        message ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: message })) : null,
+        (0, import_react76.createElement)("div", { className: "bt-update-title" }, (phase === "installed" || phase === "updated") && !isRollback ? t("Update installed") : t("DS Bot {version}", { version: botTargetVersion })),
+        (0, import_react76.createElement)("div", { className: "bt-update-text" }, phase === "installed" ? t("Restart DSH to start using DS Bot {version}.", { version: botTargetVersion }) : phase === "updated" ? t("DS Bot {version} is installed.", { version: botTargetVersion }) : t("You have {version}.", { version: update.current })),
+        message ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, isRollback ? t("The rollback did not finish: {reason}", { reason: hostText(message) }) : t("The update did not finish: {reason}", { reason: hostText(message) })) : null,
         (0, import_react76.createElement)(
           "div",
           { className: "bt-update-actions" },
           update.notesUrl ? (0, import_react76.createElement)("a", { className: "bt-update-notes", href: update.notesUrl, target: "_blank", rel: "noopener noreferrer" }, t("What's new")) : null,
-          phase === "installed" || phase === "updated" ? null : (0, import_react76.createElement)("button", {
+          phase === "installed" || phase === "updated" ? null : isRollback && phase === "failed" ? update.targetVersion && typeof actions.rollbackUpdate === "function" ? (0, import_react76.createElement)("button", { type: "button", className: "bt-update-go", onClick: startRollback }, t("Try again")) : null : (0, import_react76.createElement)("button", {
             type: "button",
             className: "bt-update-go",
             disabled: phase === "installing",
             onClick: start
-          }, phase === "installing" ? t("Updating…") : phase === "failed" ? t("Try again") : t("Update"))
+          }, phase === "installing" ? isRollback ? t("Rolling back…") : t("Updating…") : phase === "failed" ? t("Try again") : t("Update"))
+        )
+      ) : null,
+      isRollback && phase === "failed" && update?.available && update?.latest ? (0, import_react76.createElement)(
+        "div",
+        { className: "bt-update-dsh" },
+        (0, import_react76.createElement)("div", { className: "bt-update-title" }, t("DS Bot {version}", { version: update.latest })),
+        (0, import_react76.createElement)("div", { className: "bt-update-text" }, t("You have {version}.", { version: update.current })),
+        (0, import_react76.createElement)(
+          "div",
+          { className: "bt-update-actions" },
+          (0, import_react76.createElement)("button", { type: "button", className: "bt-update-go", onClick: start }, t("Update"))
         )
       ) : null,
       dshRow ? (0, import_react76.createElement)(
@@ -89299,7 +89729,7 @@ function UpdateButton({ useUpdate, actions }) {
         { className: "bt-update-dsh" },
         (0, import_react76.createElement)("div", { className: "bt-update-title" }, t("DSH {version}", { version: dsh.verified })),
         (0, import_react76.createElement)("div", { className: "bt-update-text" }, dshText),
-        dshMessage ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: dshMessage })) : null,
+        dshMessage ? (0, import_react76.createElement)("div", { className: "bt-update-error", role: "alert" }, t("The update did not finish: {reason}", { reason: hostText(dshMessage) })) : null,
         (0, import_react76.createElement)(
           "div",
           { className: "bt-update-actions" },
@@ -90555,7 +90985,7 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       return void 0;
     }
     let raf = 0;
-    const stepKey2 = `${tourKey}:${index}`;
+    const stepKey3 = `${tourKey}:${index}`;
     const sync2 = () => {
       const box = cardRef.current;
       if (box && box.offsetWidth > 0 && box.offsetHeight > 0) {
@@ -90563,8 +90993,8 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
       }
       const resolved = resolveStep(dialogEl, step);
       const shown = resolved.step ?? step;
-      setResolvedStep((prev2) => prev2?.key === stepKey2 && prev2.step === shown ? prev2 : { key: stepKey2, step: shown });
-      const targetKey = `${stepKey2}:${shown.target}`;
+      setResolvedStep((prev2) => prev2?.key === stepKey3 && prev2.step === shown ? prev2 : { key: stepKey3, step: shown });
+      const targetKey = `${stepKey3}:${shown.target}`;
       if (resolved.targetEl && scrolledRef.current !== targetKey) {
         scrolledRef.current = targetKey;
         resolved.targetEl.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -90602,8 +91032,8 @@ function SettingsTour({ tour, currentPage, dialogRef, hasProviders, onNavigate, 
     };
   }, [active, step, currentPage, dialogRef, tourKey, index]);
   if (!active || !step) return null;
-  const stepKey = `${tourKey}:${index}`;
-  const shownStep = resolvedStep?.key === stepKey ? resolvedStep.step : step;
+  const stepKey2 = `${tourKey}:${index}`;
+  const shownStep = resolvedStep?.key === stepKey2 ? resolvedStep.step : step;
   const activeSpot = step.page && step.page !== currentPage ? null : spot;
   const narrowViewport = typeof window !== "undefined" && typeof window.innerWidth === "number" && window.innerWidth <= 640;
   const fallbackStyle = narrowViewport ? { left: 12, right: 12, bottom: 12 } : { right: 20, bottom: 20 };
@@ -91504,11 +91934,33 @@ var import_react81 = require("react");
 init_i18n();
 var CHEER_MS = 1800;
 var starCount = (count) => new Intl.NumberFormat(dateLocale(), { notation: "compact", maximumFractionDigits: 1 }).format(count);
+function formatReleaseDate(iso) {
+  if (typeof iso !== "string" || iso.trim() === "") return "";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  try {
+    return new Intl.DateTimeFormat(dateLocale(), { year: "numeric", month: "short", day: "numeric" }).format(new Date(ts));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+function isSafeHttpsUrl(url) {
+  if (typeof url !== "string" || url.trim() === "") return false;
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 function botHint(update) {
-  if (update.phase === "installing") return t("Updating DS Bot…");
-  if (update.phase === "installed") return t("Restart DSH to start using DS Bot {version}.", { version: update.installed ?? update.latest });
-  if (update.phase === "updated") return t("DS Bot {version} is installed.", { version: update.installed ?? update.latest });
-  if (update.phase === "failed") return t("The update did not finish: {reason}", { reason: hostText(update.error ?? "") });
+  const isRollback = update.action === "rollback";
+  const version2 = update.installed ?? update.targetVersion ?? update.latest;
+  if (update.phase === "installing") return isRollback ? t("Rolling back DS Bot…") : t("Updating DS Bot…");
+  if (update.phase === "installed") return t("Restart DSH to start using DS Bot {version}.", { version: version2 });
+  if (update.phase === "updated") return t("DS Bot {version} is installed.", { version: version2 });
+  if (update.phase === "failed") {
+    return isRollback ? t("The rollback did not finish: {reason}", { reason: hostText(update.error ?? "") }) : t("The update did not finish: {reason}", { reason: hostText(update.error ?? "") });
+  }
   if (update.available) return t("DS Bot {version} is available", { version: update.latest });
   if (update.source === "app") return t("Updates come with the DS Bot app.");
   if (update.enabled === false) return t("Update checks are off.");
@@ -91521,6 +91973,8 @@ function botHint(update) {
 function ownAppRow(ownApp) {
   if (ownApp === null || typeof ownApp !== "object") return null;
   const version2 = typeof ownApp.version === "string" ? ownApp.version : "";
+  const isRollback = ownApp.action === "rollback";
+  const pct = typeof ownApp.percent === "number" && Number.isFinite(ownApp.percent) && ownApp.percent > 0 ? Math.min(100, Math.floor(ownApp.percent)) : 0;
   switch (ownApp.phase) {
     case "idle":
       return { hint: ownApp.autoUpdate === false ? t("Automatic updates are off.") : null, button: "check" };
@@ -91529,16 +91983,22 @@ function ownAppRow(ownApp) {
     case "current":
       return { hint: t("Up to date"), button: "check" };
     case "downloading":
-      return { hint: t("Downloading {version}…", { version: version2 }), button: null };
+      return {
+        hint: pct > 0 ? t("Downloading {version}… {percent}%", { version: version2, percent: pct }) : t("Downloading {version}…", { version: version2 }),
+        button: isRollback ? "cancel-rollback" : null
+      };
     case "downloaded":
       return {
-        hint: ownApp.autoInstall === false ? t("{version} is ready", { version: version2 }) : t("{version} is ready; it installs when you restart", { version: version2 }),
-        button: "restart"
+        hint: isRollback || ownApp.autoInstall === false ? t("{version} is ready", { version: version2 }) : t("{version} is ready; it installs when you restart", { version: version2 }),
+        button: isRollback ? "restart-rollback" : "restart"
       };
     case "available":
       return { hint: t("{version} is available", { version: version2 }), button: ownApp.canDownload === true ? "download" : "open" };
     case "failed":
-      return { hint: t("Could not check for updates."), button: "check" };
+      return {
+        hint: isRollback ? version2 ? t("Could not roll back to {version}.", { version: version2 }) : t("Could not roll back.") : t("Could not check for updates."),
+        button: "check"
+      };
     default:
       return null;
   }
@@ -91552,10 +92012,229 @@ function dshHint(dsh, shown) {
   return t("Version {version}", { version: dsh.current });
 }
 var linkProps = (href) => ({ className: "bt-soft bt-soft-sm bt-about-link", href, target: "_blank", rel: "noopener noreferrer" });
+function VersionRollbackDialog({
+  open,
+  leaving = false,
+  current: current2 = "",
+  isDesktop = false,
+  loadVersions,
+  onSelectVersion,
+  onClose
+}) {
+  const [loading, setLoading] = (0, import_react81.useState)(false);
+  const [error, setError] = (0, import_react81.useState)("");
+  const [supported, setSupported] = (0, import_react81.useState)(true);
+  const [versions, setVersions] = (0, import_react81.useState)([]);
+  const [tab, setTab] = (0, import_react81.useState)("stable");
+  const [confirmItem, setConfirmItem] = (0, import_react81.useState)(null);
+  const [submitting, setSubmitting] = (0, import_react81.useState)(false);
+  const [confirmShown, confirmLeaving] = useLinger(confirmItem !== null, 160);
+  const heldConfirmRef = (0, import_react81.useRef)(null);
+  if (confirmItem !== null) heldConfirmRef.current = confirmItem;
+  const activeConfirm = confirmItem ?? (confirmShown ? heldConfirmRef.current : null);
+  const listRef = (0, import_react81.useRef)(null);
+  const reqSeqRef = (0, import_react81.useRef)(0);
+  const fetchList = (fresh = false) => {
+    const seq = ++reqSeqRef.current;
+    setLoading(true);
+    setError("");
+    void Promise.resolve().then(() => loadVersions({ fresh })).then(
+      (res) => {
+        if (seq !== reqSeqRef.current) return;
+        const list = Array.isArray(res?.versions) ? res.versions : [];
+        setSupported(res?.supported !== false);
+        setVersions(list);
+        const hasStable2 = list.some((item) => item.prerelease !== true);
+        const hasAlpha2 = list.some((item) => item.prerelease === true);
+        if (!hasStable2 && hasAlpha2) setTab("alpha");
+        else if (hasStable2) setTab("stable");
+        setLoading(false);
+      },
+      () => {
+        if (seq !== reqSeqRef.current) return;
+        setError(t("Could not load previous versions."));
+        setLoading(false);
+      }
+    );
+  };
+  (0, import_react81.useEffect)(() => {
+    if (!open) {
+      setConfirmItem(null);
+      setSubmitting(false);
+      return;
+    }
+    fetchList(false);
+  }, [open]);
+  const { hasStable, hasAlpha, visible } = (0, import_react81.useMemo)(() => {
+    let stableCount = 0;
+    let alphaCount = 0;
+    for (const item of versions) {
+      if (item.prerelease === true) alphaCount += 1;
+      else stableCount += 1;
+    }
+    const list = stableCount > 0 && alphaCount > 0 ? versions.filter((item) => tab === "alpha" ? item.prerelease === true : item.prerelease !== true) : versions;
+    return { hasStable: stableCount > 0, hasAlpha: alphaCount > 0, visible: list };
+  }, [versions, tab]);
+  useScrollFade(listRef, { axis: "y", active: open && !loading && visible.length > 0, syncKey: `${tab}:${visible.length}` });
+  const handlePick = (item) => {
+    if (submitting || confirmItem !== null) return;
+    if (item.canInstall === false) {
+      setSubmitting(true);
+      void Promise.resolve().then(() => onSelectVersion(item)).then(
+        () => {
+          setSubmitting(false);
+          onClose();
+        },
+        (failure) => {
+          setSubmitting(false);
+          setError(hostText(failure?.message ?? String(failure)));
+        }
+      );
+      return;
+    }
+    setConfirmItem(item);
+  };
+  const handleConfirm = () => {
+    if (!confirmItem || submitting) return;
+    const target = confirmItem;
+    setSubmitting(true);
+    void Promise.resolve().then(() => onSelectVersion(target)).then(
+      () => {
+        setSubmitting(false);
+        setConfirmItem(null);
+        onClose();
+      },
+      (failure) => {
+        setSubmitting(false);
+        setConfirmItem(null);
+        setError(hostText(failure?.message ?? String(failure)));
+      }
+    );
+  };
+  return [
+    (0, import_react81.createElement)(
+      Dialog,
+      {
+        key: "picker",
+        variant: "modal",
+        portal: true,
+        open,
+        leaving,
+        title: t("Roll back version"),
+        className: "bt-rb-dialog",
+        onClose: () => {
+          if (!submitting && confirmItem === null) onClose();
+        }
+      },
+      (0, import_react81.createElement)(
+        "div",
+        { className: "bt-rb-bar" },
+        current2 ? (0, import_react81.createElement)("span", { className: "bt-rb-current" }, t("Current: v{version}", { version: current2 })) : (0, import_react81.createElement)("span", null),
+        hasStable && hasAlpha ? (0, import_react81.createElement)(Choice, {
+          label: t("Update channel"),
+          value: tab,
+          options: [["stable", t("Stable")], ["alpha", t("Alpha")]],
+          translate: false,
+          pick: setTab,
+          className: "bt-rb-seg"
+        }) : null
+      ),
+      error ? (0, import_react81.createElement)(
+        "div",
+        { className: "bt-rb-state" },
+        (0, import_react81.createElement)(StatusAlert, { error }),
+        (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => fetchList(true) }, t("Try again"))
+      ) : loading ? (0, import_react81.createElement)("div", { className: "bt-rb-state bt-rb-muted" }, t("Loading versions…")) : !supported ? (0, import_react81.createElement)("div", { className: "bt-rb-state bt-rb-muted" }, t("Version rollback is not available for this update source.")) : visible.length === 0 ? (0, import_react81.createElement)("div", { className: "bt-rb-state bt-rb-muted" }, t("No older versions available.")) : (0, import_react81.createElement)(
+        "div",
+        { ref: listRef, className: "bt-rb-list" },
+        visible.map((item) => {
+          const dateText = formatReleaseDate(item.publishedAt);
+          const safePage = isSafeHttpsUrl(item.page) ? item.page : null;
+          return (0, import_react81.createElement)(
+            "div",
+            { key: item.version, className: "bt-rb-row" },
+            (0, import_react81.createElement)(
+              "div",
+              { className: "bt-rb-info" },
+              (0, import_react81.createElement)(
+                "div",
+                { className: "bt-rb-top" },
+                (0, import_react81.createElement)("span", { className: "bt-rb-ver" }, `v${item.version}`),
+                item.prerelease ? (0, import_react81.createElement)("span", { className: "bt-rb-tag" }, t("Alpha")) : null,
+                dateText ? (0, import_react81.createElement)("span", { className: "bt-rb-date" }, dateText) : null
+              ),
+              item.summary ? (0, import_react81.createElement)("div", { className: "bt-rb-summary" }, item.summary) : null
+            ),
+            (0, import_react81.createElement)(
+              "div",
+              { className: "bt-rb-actions" },
+              safePage ? (0, import_react81.createElement)("a", {
+                className: "bt-icon-btn bt-rb-notes",
+                href: safePage,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                "aria-label": t("Open release notes for v{version}", { version: item.version }),
+                title: t("Open release notes for v{version}", { version: item.version })
+              }, (0, import_react81.createElement)(ArrowUpRightIcon)) : null,
+              (0, import_react81.createElement)("button", {
+                type: "button",
+                className: "bt-soft bt-soft-sm",
+                disabled: submitting,
+                onClick: () => handlePick(item)
+              }, item.canInstall === false ? t("Download") : t("Roll back"))
+            )
+          );
+        })
+      )
+    ),
+    confirmShown && activeConfirm ? (0, import_react81.createElement)(
+      Dialog,
+      {
+        key: "confirm",
+        variant: "confirm",
+        portal: true,
+        open: confirmItem !== null,
+        leaving: confirmLeaving,
+        title: t("Roll back to v{version}?", { version: activeConfirm.version }),
+        onClose: () => {
+          if (!submitting) setConfirmItem(null);
+        },
+        footer: [
+          (0, import_react81.createElement)("button", {
+            key: "cancel",
+            type: "button",
+            className: "bt-soft bt-soft-sm",
+            disabled: submitting || confirmItem === null,
+            onClick: () => setConfirmItem(null)
+          }, t("Cancel")),
+          (0, import_react81.createElement)("button", {
+            key: "go",
+            type: "button",
+            className: "bt-fb-primary",
+            disabled: submitting || confirmItem === null,
+            "aria-busy": submitting || void 0,
+            onClick: handleConfirm
+          }, t("Roll back"))
+        ]
+      },
+      (0, import_react81.createElement)(
+        "p",
+        { className: "bt-rb-confirm-body" },
+        isDesktop ? t("DS Bot will download v{version} and turn off automatic updates so it won’t update back.", { version: activeConfirm.version }) : t("DS Bot will install v{version}. Restart DSH after it finishes to switch.", { version: activeConfirm.version })
+      )
+    ) : null
+  ];
+}
 function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4, Switch: Switch2 = null, onStartTour = null, inlineFeedback = false }) {
   const update = useUpdate((value) => value) ?? {};
   const [checking, setChecking] = (0, import_react81.useState)(false);
+  const [installingOwn, setInstallingOwn] = (0, import_react81.useState)(false);
   const [stars, setStars] = (0, import_react81.useState)(null);
+  const [rollbackOpen, setRollbackOpen] = (0, import_react81.useState)(false);
+  const [rollbackShown, rollbackLeaving] = useLinger(rollbackOpen, 160);
+  (0, import_react81.useEffect)(() => {
+    if (update.ownApp?.phase !== "downloaded") setInstallingOwn(false);
+  }, [update.ownApp?.phase]);
   (0, import_react81.useEffect)(() => {
     let live2 = true;
     actions.repoStars().then((count) => {
@@ -91591,19 +92270,74 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
   const markState = checking ? "searching" : phase === "installing" || dshPhase === "installing" ? "working" : cheer ? "done" : "idle";
   const dshNew = showsDshRow(dsh, update.app);
   const dshShown = dshNew && dsh.available;
+  const installOwn = () => {
+    if (installingOwn) return;
+    setInstallingOwn(true);
+    let started = false;
+    let pending;
+    try {
+      pending = actions.installOwnApp();
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    void run2(Promise.resolve(pending).then((ok) => {
+      started = ok !== false;
+      return ok;
+    })).then((done) => {
+      if (!done || !started) setInstallingOwn(false);
+    });
+  };
   const ownRow = update.source === "app" ? ownAppRow(update.ownApp) : null;
-  const ownControl = ownRow?.button === "restart" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-fb-primary", onClick: () => run2(actions.installOwnApp()) }, t("Restart to update")) : ownRow?.button === "check" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t("Download")) : null;
-  const botControl = ownRow !== null ? ownControl : phase === "installed" || phase === "updated" || update.source === "app" ? null : update.available || phase === "installing" ? (0, import_react81.createElement)(
+  const ownControl = ownRow?.button === "restart" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to update")) : ownRow?.button === "restart-rollback" ? [
+    typeof actions.cancelOwnAppRollback === "function" ? (0, import_react81.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: installingOwn, onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null,
+    (0, import_react81.createElement)("button", { key: "restart", type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to roll back"))
+  ] : ownRow?.button === "cancel-rollback" ? typeof actions.cancelOwnAppRollback === "function" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null : ownRow?.button === "check" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t("Download")) : null;
+  const isPluginRollback = phase !== "idle" && update.action === "rollback";
+  const canRetryPluginRollback = isPluginRollback && phase === "failed" && typeof update.targetVersion === "string" && update.targetVersion !== "" && typeof actions.rollbackUpdate === "function";
+  const botControl = ownRow !== null ? ownControl : phase === "installed" || phase === "updated" || update.source === "app" ? null : canRetryPluginRollback ? [
+    (0, import_react81.createElement)("button", {
+      key: "retry-rollback",
+      ref: update.available ? void 0 : botBtnStable.ref,
+      type: "button",
+      className: update.available ? "bt-soft bt-soft-sm" : "bt-fb-primary",
+      style: update.available ? void 0 : botBtnStable.style,
+      onClick: () => {
+        if (!update.available) botBtnStable.capture();
+        void run2(actions.rollbackUpdate(update.targetVersion));
+      }
+    }, t("Try again")),
+    update.available ? (0, import_react81.createElement)("button", {
+      key: "forward-update",
+      ref: botBtnStable.ref,
+      type: "button",
+      className: "bt-fb-primary",
+      style: botBtnStable.style,
+      onClick: () => {
+        botBtnStable.capture();
+        void run2(actions.installUpdate());
+      }
+    }, t("Update")) : null
+  ] : isPluginRollback && phase === "failed" ? update.available ? (0, import_react81.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, onClick: () => {
+    botBtnStable.capture();
+    void run2(actions.installUpdate());
+  } }, t("Update")) : (0, import_react81.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
+    botBtnStable.capture();
+    check();
+  } }, checking ? t("Checking…") : t("Check for updates")) : update.available || phase === "installing" ? (0, import_react81.createElement)(
     "button",
     { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, disabled: phase === "installing", "aria-busy": phase === "installing" || void 0, onClick: () => {
       botBtnStable.capture();
       void run2(actions.installUpdate());
     } },
-    phase === "installing" ? t("Updating…") : phase === "failed" ? t("Try again") : t("Update")
+    phase === "installing" ? isPluginRollback ? t("Rolling back…") : t("Updating…") : phase === "failed" ? t("Try again") : t("Update")
   ) : (0, import_react81.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
     botBtnStable.capture();
     check();
   } }, checking ? t("Checking…") : t("Check for updates"));
+  const canRollbackDesktop = ownRow !== null && update.ownAppCanRollback !== false && update.ownApp?.canRollback !== false && typeof actions.listOwnAppVersions === "function" && typeof actions.rollbackOwnApp === "function";
+  const canRollbackPlugin = ownRow === null && update.rollbackSupported !== false && (update.source === "registry" || update.source === "git") && typeof actions.listUpdateVersions === "function" && typeof actions.rollbackUpdate === "function";
+  const showRollbackRow = canRollbackDesktop || canRollbackPlugin;
+  const rollbackBusy = ownRow !== null ? update.ownApp?.phase === "downloading" || update.ownApp?.phase === "checking" || installingOwn : phase === "installing" || checking;
   const dshControl = !dshNew || dshPhase === "installed" ? null : dsh.kind === "app" ? dsh.available ? (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openAppUpdates(dsh.verified)) }, t("Open updates")) : null : dsh.available || dshPhase !== "idle" ? (0, import_react81.createElement)(
     "button",
     { ref: dshBtnStable.ref, type: "button", className: "bt-fb-primary", style: dshBtnStable.style, disabled: dshPhase === "installing", "aria-busy": dshPhase === "installing" || void 0, onClick: () => {
@@ -91646,13 +92380,14 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react81.createElement)(
         Row4,
         { label: t("Automatic updates"), settingId: "auto-update" },
-        (0, import_react81.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
+        (0, import_react81.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
       ) : null,
       ownRow !== null && typeof update.ownApp?.channel === "string" && typeof actions.setOwnAppUpdateChannel === "function" ? (0, import_react81.createElement)(
         Row4,
         { label: t("Update channel"), settingId: "update-channel" },
         (0, import_react81.createElement)(SelectMenu, {
           "aria-label": t("Update channel"),
+          disabled: installingOwn,
           value: update.ownApp.channel === "alpha" ? "alpha" : "stable",
           options: [
             { value: "stable", label: t("Stable") },
@@ -91664,6 +92399,16 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
           }
         })
       ) : null,
+      showRollbackRow ? (0, import_react81.createElement)(
+        Row4,
+        { label: t("Roll back version"), settingId: "version-rollback" },
+        (0, import_react81.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: rollbackBusy,
+          onClick: () => setRollbackOpen(true)
+        }, t("Choose…"))
+      ) : null,
       dsh?.current ? (0, import_react81.createElement)(Row4, { label: "DeepSeek Harness", hint: dshHint(dsh, dshShown) }, dshControl) : null
     ),
     (0, import_react81.createElement)(
@@ -91673,7 +92418,17 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       repo ? (0, import_react81.createElement)(Row4, { label: t("Source code"), hint: repo.replace(/^https:\/\//, "") }, (0, import_react81.createElement)("a", linkProps(repo), (0, import_react81.createElement)(GitHubMark), t("Open"))) : null,
       typeof actions.openReleaseNotes === "function" ? (0, import_react81.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openReleaseNotes({ current: update.current ?? null, notesUrl: update.notesUrl ?? null }) }, t("Open"))) : update.notesUrl ? (0, import_react81.createElement)(Row4, { label: t("Release notes"), settingId: "release-notes" }, (0, import_react81.createElement)("a", linkProps(update.notesUrl), t("Open"))) : null,
       inlineFeedback ? null : (0, import_react81.createElement)(Row4, { label: t("Report a problem") }, (0, import_react81.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => actions.openSettings("feedback") }, t("Open")))
-    )
+    ),
+    showRollbackRow && rollbackShown ? (0, import_react81.createElement)(VersionRollbackDialog, {
+      key: "rollback-dialog",
+      open: rollbackOpen,
+      leaving: rollbackLeaving,
+      current: update.current ?? "",
+      isDesktop: canRollbackDesktop,
+      loadVersions: (opts) => canRollbackDesktop ? actions.listOwnAppVersions(opts) : actions.listUpdateVersions(opts),
+      onSelectVersion: (item) => canRollbackDesktop ? actions.rollbackOwnApp(item.version) : actions.rollbackUpdate(item.version),
+      onClose: () => setRollbackOpen(false)
+    }) : null
   ];
 }
 var ABOUT_CSS = `
@@ -91697,6 +92452,29 @@ var ABOUT_CSS = `
 .bt-about-link{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
 .bt-about-link svg{width:14px;height:14px}
 .bt-fb-primary:disabled{opacity:.6;cursor:default;filter:none}
+.bt-rb-dialog{width:min(460px,100%)}
+.bt-rb-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 16px 12px;border-bottom:1px solid var(--bt-line)}
+.bt-rb-current{font-size:12px;line-height:16px;color:var(--bt-ink-2);font-variant-numeric:tabular-nums}
+.bt-rb-seg{flex:none}
+.bt-rb-list{max-height:360px;overflow-y:auto;padding:4px 8px 12px}
+.bt-rb-list[data-fade=top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px);mask-image:linear-gradient(to bottom,transparent,#000 18px)}
+.bt-rb-list[data-fade=bottom]{-webkit-mask-image:linear-gradient(to top,transparent,#000 18px);mask-image:linear-gradient(to top,transparent,#000 18px)}
+.bt-rb-list[data-fade=both]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 18px,#000 calc(100% - 18px),transparent)}
+.bt-rb-row{display:flex;align-items:center;gap:12px;min-height:48px;padding:10px 8px;border-radius:8px;transition:background-color .12s ease}
+.bt-rb-row+.bt-rb-row{border-top:1px solid var(--bt-line);border-top-left-radius:0;border-top-right-radius:0}
+.bt-rb-row:hover{background:var(--bt-hover)}
+.bt-rb-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bt-rb-top{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.bt-rb-ver{font-size:14px;line-height:20px;font-weight:600;color:var(--bt-ink);font-variant-numeric:tabular-nums}
+.bt-rb-tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;background:var(--bt-hover);border:1px solid var(--bt-line);font-size:11px;line-height:16px;font-weight:500;color:var(--bt-ink-2)}
+.bt-rb-date{font-size:12px;line-height:16px;color:var(--bt-ink-3);font-variant-numeric:tabular-nums}
+.bt-rb-summary{font-size:12px;line-height:16px;color:var(--bt-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-rb-actions{flex:none;display:flex;align-items:center;gap:6px}
+.bt-rb-notes{text-decoration:none}
+.bt-rb-notes svg{width:14px;height:14px}
+.bt-rb-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:140px;padding:20px 16px;text-align:center}
+.bt-rb-muted{font-size:13px;line-height:18px;color:var(--bt-ink-2)}
+.bt-rb-confirm-body{margin:12px 16px 4px;font-size:13px;line-height:20px;color:var(--bt-ink-2)}
 @media (prefers-reduced-motion:reduce){.bt-star:hover .bt-star-icon,.bt-star-count{animation:none}}
 `;
 
@@ -94876,7 +95654,7 @@ var CONNECTORS_PAGE_CSS = `
 .bt-app[data-signing] .bt-connector-form-row>.bt-connector-wait{flex-basis:100%}
 .bt-app-empty{margin:24px 0;text-align:center;font-size:13px;color:var(--bt-ink-3)}
 .bt-app-sub{display:flex;flex-direction:column;gap:16px;container-type:inline-size}
-.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-6px}
+.bt-app-sub-head{display:flex;align-items:center;gap:4px;margin-left:-10px}
 .bt-app-sub-head h3{margin:0;font-size:14px;line-height:20px;font-weight:600}
 .bt-conn-detail{display:flex;flex-direction:column;gap:16px}
 .bt-conn-hero{display:flex;align-items:center;gap:14px;padding:4px 2px}
@@ -95087,7 +95865,7 @@ function CreateBot({ roster, actions, start, brief = "", onBack, canGoBack, onCr
         "label",
         { className: "bt-field" },
         (0, import_react89.createElement)("span", { className: "bt-field-label" }, t("Instructions")),
-        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is responsible for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
+        (0, import_react89.createElement)("textarea", { className: "bt-input bt-input-area bt-create-instructions", value: instructions, placeholder: t("What this Bot is for…"), "aria-label": t("Instructions"), onChange: (event) => setInstructions(event.target.value) })
       ),
       (0, import_react89.createElement)(
         "div",
@@ -100211,7 +100989,7 @@ function PluginIcon({ plugin, size = 36 }) {
     "aria-hidden": true
   }, (0, import_react99.createElement)(PluginMark, { plugin }));
 }
-function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, retryDisabled = false, onOpen }) {
+function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onToggle = null, toggleDisabled = false, onRetry = null, onUseBotBrowser = null, retryDisabled = false, onOpen }) {
   const fresh = useJustSwitched(isOff ? "off" : plugin?.id ?? "");
   if (!plugin) return null;
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
@@ -100271,12 +101049,22 @@ function BrowserStage({ plugin, slotStatus, slotError = null, isOff = false, onT
       "div",
       { className: "bt-plg-stage-alert", role: "alert" },
       (0, import_react99.createElement)("span", { className: "bt-plg-stage-alert-text" }, slotError),
-      onRetry ? (0, import_react99.createElement)("button", {
-        type: "button",
-        className: "bt-soft bt-soft-sm",
-        disabled: retryDisabled,
-        onClick: onRetry
-      }, t("Try again")) : null
+      onUseBotBrowser || onRetry ? (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        onUseBotBrowser ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onUseBotBrowser
+        }, t("Use Bot Browser")) : null,
+        onRetry ? (0, import_react99.createElement)("button", {
+          type: "button",
+          className: "bt-soft bt-soft-sm",
+          disabled: retryDisabled,
+          onClick: onRetry
+        }, t("Try again")) : null
+      ) : null
     ) : null
   );
 }
@@ -100289,15 +101077,15 @@ function RefreshGlyph({ spinning }) {
     (0, import_react99.createElement)("path", { d: "M16 3.5v4h-4" })
   );
 }
-function Subview3({ title, onBack, end = null, children }) {
+function Subview3({ title = null, backLabel = null, onBack, end = null, children }) {
   return (0, import_react99.createElement)(
     "div",
     { className: "bt-plg-subview" },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-plg-sub-head" },
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
-      (0, import_react99.createElement)("h3", null, title),
+      backLabel ? (0, import_react99.createElement)("button", { type: "button", className: "bt-plg-back", onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon), backLabel) : (0, import_react99.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Back"), onClick: onBack }, (0, import_react99.createElement)(ChevronLeftIcon)),
+      title ? (0, import_react99.createElement)("h3", null, title) : null,
       end ? (0, import_react99.createElement)("div", { className: "bt-plg-sub-end" }, end) : null
     ),
     children
@@ -100387,7 +101175,7 @@ function PluginAction({ plugin, singleBrowser = false, managerAvailable, busyId,
     onChange: (next) => onToggle(plugin.id, next)
   });
 }
-function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
+function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, hint = null, managerAvailable, busyId, readOnly, onOpen, onActivateSlot, onInstall, onToggle, onCopy, onConsent }) {
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
   const isActive = Boolean(plugin.slot ? plugin.active && plugin.desired !== false : plugin.installed && plugin.enabled);
@@ -100400,7 +101188,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
   const unsupportedSuppressesConsentError = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable";
   const tileSourceKey = sourceKeyOf(plugin);
   const sourceBadge = showSourceMeta && !plugin.installed && !plugin.slot && tileSourceKey && tileSourceKey !== "official" && tileSourceKey !== "bundled-community" ? plugin.sourceName || plugin.sourceId : "";
-  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge;
+  const subtitle = unsupportedSuppressesConsentError ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : plugin.status === "restart-required" ? t("Restart required") : sourceBadge || hint || "";
   const tone = plugin.status === "error" || plugin.status === "unavailable" && (plugin.installed || plugin.desired || plugin.error) || plugin.killed || plugin.status === "unverifiable" || unsupportedPlatform || plugin.error && !showConsentNeeded ? "error" : plugin.status === "restart-required" || showConsentNeeded ? "warn" : void 0;
   const blockedTag = plugin.killed || showConsentNeeded || plugin.status === "unverifiable" || unsupportedPlatform;
   return (0, import_react99.createElement)(
@@ -100441,7 +101229,7 @@ function PluginTile({ plugin, singleBrowser = false, showSourceMeta = false, man
     (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
   );
 }
-function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
+function PluginDetailView({ plugin, bots, singleBrowser = false, suppressHeroError = false, managerAvailable, busyId, readOnly, onBack, onActivateSlot, onInstall, onToggle, onUpdate, onRemove, onBotToggle, onCopy, onConsent, Section: Section2, Row: Row4 }) {
   const [confirmRemove, setConfirmRemove] = (0, import_react99.useState)(false);
   const name = pluginText(plugin, "name") || plugin.name || plugin.id;
   const desc = pluginText(plugin, "description") || plugin.description || "";
@@ -100468,7 +101256,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
   const detailErrText = unsupportedBlocked && plugin.consentRequired && !plugin.killed && plugin.status !== "unverifiable" ? t("Not supported on this platform.") : plugin.error ? pluginErrorText(plugin.error) : unsupportedPlatform ? t("Not supported on this platform.") : "";
   return (0, import_react99.createElement)(
     Subview3,
-    { title: name, onBack },
+    { backLabel: t("Plugins"), onBack },
     (0, import_react99.createElement)(
       "div",
       { className: "bt-set-card bt-plg-detail-hero" },
@@ -100484,7 +101272,7 @@ function PluginDetailView({ plugin, bots, singleBrowser = false, managerAvailabl
         ),
         showConsentBanner ? null : (0, import_react99.createElement)(PluginAction, { plugin, singleBrowser, managerAvailable, busyId, readOnly, onActivateSlot, onInstall, onToggle, onCopy, onConsent })
       ),
-      detailErrText && !showConsentBanner ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
+      detailErrText && !showConsentBanner && !suppressHeroError ? (0, import_react99.createElement)("div", { className: "bt-plg-detail-err", role: "alert" }, detailErrText) : null
     ),
     showConsentBanner ? (0, import_react99.createElement)(
       "div",
@@ -101085,8 +101873,11 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   );
   const singleBrowserMode = allVisibleBrowsers.length <= 1;
   const stagePlugin = activeBrowserPlugin && activeBrowserPlugin.id !== "builtin:readonly" ? activeBrowserPlugin : desiredBrowserPlugin && desiredBrowserPlugin.id !== "builtin:readonly" ? desiredBrowserPlugin : botBrowserPlugin ?? activeBrowserPlugin;
+  const stageIsFallbackForUnlistedDesired = Boolean(
+    !desiredBrowserPlugin && browserSlot?.desired && stagePlugin?.id === "builtin:bot-browser" && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
   const stageIsOff = Boolean(
-    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly")
+    stagePlugin?.id === "builtin:bot-browser" && browserSlot?.active === "builtin:readonly" && (!browserSlot?.desired || browserSlot.desired === "builtin:readonly" || stageIsFallbackForUnlistedDesired)
   );
   const stageSlotStatus = stageIsOff ? "ready" : browserSlot?.status;
   const installedAll = (0, import_react99.useMemo)(
@@ -101149,13 +101940,34 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
     () => generalDiscover.filter((p) => !isRecommendedPlugin(p)),
     [generalDiscover]
   );
+  (0, import_react99.useEffect)(() => {
+    if (!view || loading || !subview?.plugin) return;
+    if (!plugins.some((p) => p.id === subview.plugin)) setSubview(null);
+  }, [view, loading, subview, plugins]);
+  const onlyPlugin = only !== null ? plugins.find((entry) => entry.id === only) ?? null : null;
   const detailPlugin = subview?.plugin ? plugins.find((p) => p.id === subview.plugin) : null;
+  const focusedPlugin = detailPlugin ?? onlyPlugin;
   const inMainView = only === null && !detailPlugin && subview !== "add" && subview !== "installed";
   const showBrowserSection = (category === "all" || category === "browser") && browserList.length > 0;
   const stageShownInMain = inMainView && showBrowserSection && Boolean(stagePlugin) && !normalizedQuery && sourceFilter === "all";
   const browserSlotError = browserSlot?.status === "error" || browserSlot?.status === "unavailable" ? pluginErrorText(browserSlot.error || t("Active browser plugin failed to load.")) : null;
+  const canFallbackToBotBrowser = Boolean(
+    browserSlotError && botBrowserPlugin && botBrowserPlugin.available !== false && !botBrowserPlugin.killed && botBrowserPlugin.status !== "unverifiable" && browserSlot?.desired && browserSlot.desired !== "builtin:bot-browser" && browserSlot.desired !== "builtin:readonly"
+  );
+  const handleUseBotBrowser = canFallbackToBotBrowser ? () => handleActivateSlot("browser", "builtin:bot-browser") : null;
+  const focusedMatchesBrowserSlot = Boolean(
+    focusedPlugin?.slot === "browser" && (focusedPlugin.id === browserSlot?.desired || !desiredBrowserPlugin && focusedPlugin.id === stagePlugin?.id)
+  );
+  const showSlotErrorBanner = Boolean(
+    browserSlotError && !stageShownInMain && (focusedPlugin ? focusedMatchesBrowserSlot : only === null && subview !== "add" && (subview === "installed" || category === "all" || category === "browser"))
+  );
+  const showRestartBanner = Boolean(
+    only === null ? hasPendingRestart : focusedPlugin?.status === "restart-required" || focusedPlugin?.slot === "browser" && browserSlot?.status === "restart-required" && browserSlot?.desired === focusedPlugin.id
+  );
+  const showReadOnlyBanner = Boolean(readOnly && only === null);
+  const showCatalogErrorsBanner = Boolean(catalogErrors.length > 0 && only === null && !detailPlugin);
   const banners = [
-    readOnly ? (0, import_react99.createElement)(
+    showReadOnlyBanner ? (0, import_react99.createElement)(
       "div",
       { key: "ro", className: "bt-plg-banner", "data-tone": "warn", role: "status" },
       (0, import_react99.createElement)("span", null, hostText(roster.readOnly))
@@ -101177,18 +101989,23 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         (0, import_react99.createElement)("button", { type: "button", className: "bt-send bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleApproveBuilds }, t("Approve & install"))
       )
     ) : null,
-    browserSlotError && !stageShownInMain ? (0, import_react99.createElement)(
+    showSlotErrorBanner ? (0, import_react99.createElement)(
       "div",
-      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error" },
+      { key: "slot-err", className: "bt-plg-banner", "data-tone": "error", role: "alert" },
       (0, import_react99.createElement)("span", null, browserSlotError),
-      (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      (0, import_react99.createElement)(
+        "div",
+        { className: "bt-plg-banner-actions" },
+        handleUseBotBrowser ? (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleUseBotBrowser }, t("Use Bot Browser")) : null,
+        (0, import_react99.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly || busyId !== null, onClick: handleRetry }, t("Try again"))
+      )
     ) : null,
-    hasPendingRestart ? (0, import_react99.createElement)(
+    showRestartBanner ? (0, import_react99.createElement)(
       "div",
       { key: "restart", className: "bt-plg-banner", "data-tone": "warn" },
-      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
+      (0, import_react99.createElement)("span", null, browserSlot?.status === "restart-required" && (only === null || focusedPlugin?.slot === "browser") ? t("Restart DS Bot to finish loading the selected browser plugin.") : t("Restart DS Bot to finish applying plugin changes."))
     ) : null,
-    catalogErrors.length > 0 ? (0, import_react99.createElement)(
+    showCatalogErrorsBanner ? (0, import_react99.createElement)(
       "div",
       { key: "cat-err", className: "bt-plg-banner", "data-tone": "warn" },
       (0, import_react99.createElement)("span", null, t("Catalog sync failed: {details}", { details: catalogErrors.map((e) => `${e.sourceId}: ${e.message}`).join("; ") }))
@@ -101204,6 +102021,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
         plugin: detailPlugin,
         bots,
         singleBrowser: singleBrowserMode,
+        suppressHeroError: showSlotErrorBanner && focusedMatchesBrowserSlot,
         managerAvailable: view?.managerAvailable === true,
         busyId,
         readOnly,
@@ -101307,19 +102125,25 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
   }
   if (only !== null) {
     const plugin = plugins.find((entry) => entry.id === only);
-    return (0, import_react99.createElement)("div", { className: "bt-plugins-page" }, banners, plugin ? (0, import_react99.createElement)(PluginTile, {
-      plugin,
-      singleBrowser: singleBrowserMode,
-      managerAvailable: view?.managerAvailable === true,
-      busyId,
-      readOnly,
-      onOpen: (id) => setSubview({ plugin: id }),
-      onActivateSlot: handleActivateSlot,
-      onInstall: handleInstall,
-      onToggle: handleToggle,
-      onCopy: handleCopy,
-      onConsent: handleConsent
-    }) : null);
+    return (0, import_react99.createElement)(
+      "div",
+      { className: "bt-plugins-page" },
+      banners,
+      plugin ? (0, import_react99.createElement)("div", { className: "bt-plg-grid" }, (0, import_react99.createElement)(PluginTile, {
+        plugin,
+        singleBrowser: singleBrowserMode,
+        hint: plugin.slot === "browser" ? t("Browser plugin") : t("Plugin"),
+        managerAvailable: view?.managerAvailable === true,
+        busyId,
+        readOnly,
+        onOpen: (id) => setSubview({ plugin: id }),
+        onActivateSlot: handleActivateSlot,
+        onInstall: handleInstall,
+        onToggle: handleToggle,
+        onCopy: handleCopy,
+        onConsent: handleConsent
+      })) : null
+    );
   }
   const showCategories = availableCategories.length > 2 || category !== "all";
   const visibleCatalogCount = plugins.filter((p) => p.id !== "builtin:readonly").length;
@@ -101427,6 +102251,7 @@ function PluginsPage({ roster, actions, Section: Section2, Row: Row4, only = nul
           onToggle: !stagePlugin.killed && stagePlugin.status !== "unverifiable" && !stagePlugin.consentRequired && (stagePlugin.id === "builtin:bot-browser" || !stageIsOff) ? handleToggle : null,
           toggleDisabled: readOnly || busyId !== null,
           onRetry: handleRetry,
+          onUseBotBrowser: handleUseBotBrowser,
           retryDisabled: readOnly || busyId !== null,
           onOpen: (id) => setSubview({ plugin: id })
         }) : null,
@@ -111389,7 +112214,7 @@ function LiveSettings({ hits, env }) {
   const alone = !live2.moved && found !== "";
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live", "data-live": scope, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
+    { className: "bt-live", "data-live": scope, "data-moved": live2.moved ? "" : void 0, "data-wait": !live2.moved && found === "" && !late ? "" : void 0, "aria-busy": found === "" && !late ? true : void 0 },
     alone ? (0, import_react113.createElement)("style", null, aloneStyle(scope, found)) : null,
     (0, import_react113.createElement)(Trail, { live: live2, title: first.title }),
     live2.error,
@@ -111402,7 +112227,7 @@ function LiveThing({ hit, env }) {
   const live2 = useLive2({ env, start });
   return (0, import_react113.createElement)(
     "div",
-    { className: "bt-live" },
+    { className: "bt-live", "data-moved": live2.moved ? "" : void 0 },
     (0, import_react113.createElement)(Trail, { live: live2, title: hit.title }),
     live2.error,
     (0, import_react113.createElement)("div", { className: "bt-live-page" }, (0, import_react113.createElement)(PageBoundary, null, (0, import_react113.createElement)(LivePage, { live: live2, only: hit.only })))
@@ -111446,15 +112271,21 @@ var SETTINGS_LIVE_CSS = `
 .bt-live-page{display:flex;flex-direction:column;gap:24px;min-width:0;container-type:inline-size}
 .bt-live>.bt-live-page{padding:4px 16px}
 .bt-live>.bt-live-page:has(h3){padding-block:12px 4px}
+.bt-live[data-moved]>.bt-live-page{padding:6px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))>.bt-live-page{padding:10px 16px 14px}
+.bt-live:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back,.bt-live-body:has(>.bt-live-page :is(.bt-plg-sub-head,.bt-app-sub-head))>.bt-live-back{display:none}
 .bt-live-page :is(.bt-app-grid,.bt-plg-grid):has(>:only-child){grid-template-columns:minmax(0,1fr)}
 .bt-live[data-wait]>.bt-live-page{position:absolute;visibility:hidden;pointer-events:none}
 .bt-live-wait{padding:14px 16px;font-size:13px;line-height:18px}
-.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:6px 0 6px 8px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer}
+.bt-live-back{align-self:flex-start;display:inline-flex;align-items:center;gap:4px;margin:10px 0 2px 6px;padding:4px 10px 4px 6px;border:0;border-radius:8px;background:none;color:var(--bt-ink-2);font:inherit;font-size:13px;line-height:18px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.bt-live-body>.bt-live-back{margin:0 0 8px -10px}
 .bt-live-back:hover{background:var(--bt-hover);color:var(--bt-ink)}
 .bt-live-back>svg{width:14px;height:14px}
 .bt-live-body{padding:8px 16px 20px;animation:bt-veil-in .2s ease-out}
 .bt-live .bt-error{margin:8px 16px}
 .bt-live-body .bt-error{margin:0 0 12px}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub)){margin-block:6px 10px;border-radius:12px;border-top:0;background:color-mix(in srgb,var(--bt-card) 72%,var(--bt-main));box-shadow:inset 0 0 0 .5px var(--bt-line)}
+.bt-intent-item:not(:only-child):has(>.bt-live:is([data-moved],[data-open]),>.bt-live>.bt-live-page :is(.bt-plg-subview,.bt-app-sub))+.bt-intent-item{border-top:0}
 `;
 
 // src/client/settings.js
@@ -113013,7 +113844,7 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-set-row,.bt-intent ${CARD}>.bt-set-row:is(:first-child,:last-child),.bt-intent ${CARD}>:is(:first-child,:last-child)>.bt-set-row{border-radius:10px}
 /* Three sizes of heading and no more: the page, a part of it, a group of rows. */
 .bt-intent ${GROUP}{margin:0;padding:0;font-size:13px;line-height:18px;font-weight:500;letter-spacing:.005em;color:var(--bt-ink-2)}
-.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask){margin:0;padding-inline:0}
+.bt-intent :is(.bt-part-head,.bt-ov-head,.bt-about-ask,.bt-plg-sec-head){margin:0;padding-inline:0}
 .bt-intent :is(.bt-set-section,.bt-app-section,.bt-plg-section){gap:4px;margin-top:0}
 .bt-intent .bt-settings-scroll{gap:28px}
 .bt-intent .bt-set-part{gap:24px}
@@ -113031,12 +113862,16 @@ var SETTINGS_LOOK_CSS = `
 .bt-intent .bt-create-looks .bt-colors{grid-template-columns:repeat(auto-fit,minmax(40px,1fr))}
 .bt-intent .bt-pv-row-name{font-size:13px;line-height:18px}
 /* Apps and plugins: a list in two columns, each a name and what can be done with it. */
-.bt-intent :is(.bt-app,.bt-plg-tile){border-color:transparent;background:none;box-shadow:none}
+.bt-intent :is(.bt-app,.bt-plg-tile){border:0;background:none;box-shadow:none}
 .bt-intent :is(.bt-app,.bt-plg-tile):hover{background:var(--bt-hover)}
 .bt-intent :is(.bt-app-grid,.bt-plg-grid){gap:2px 20px;margin-inline:-12px}
 .bt-intent .bt-plg-stage{margin-inline:-12px;border:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-stage-body{padding:10px 12px;border-radius:12px;transition:background-color .12s ease}
 .bt-intent .bt-plg-stage-body:hover{background:var(--bt-hover)}
+.bt-intent .bt-plg-stage-alert{margin-inline:12px}
+.bt-intent .bt-plg-detail-hero{margin-inline:0;padding:2px 0}
+.bt-intent .bt-plg-detail-hero>*+*{border-top:0}
+.bt-intent .bt-app-only .bt-connector-actions>.bt-soft-sm{min-width:72px;height:28px;padding:0 14px;font-size:13px}
 .bt-intent .bt-plg-list{margin-inline:-12px;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible}
 .bt-intent .bt-plg-list>.bt-plg-tile{padding:10px 12px;border-radius:12px}
 .bt-intent .bt-plg-list>.bt-plg-tile+.bt-plg-tile{border-top:0}
@@ -113164,6 +113999,7 @@ var SEARCH_ENTRIES = [
   { id: "about-updates", label: "Updates", group: "About DS Bot", page: "about", icon: "about", settingId: "about-updates", keywords: "check for updates version upgrade latest 更新 检查更新 升级 版本" },
   { id: "auto-update", label: "Automatic updates", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "auto-update", requiresOwnWindow: true, keywords: "auto update automatic download install background 自动更新 自动检查更新" },
   { id: "update-channel", label: "Update channel", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "update-channel", requiresOwnWindow: true, keywords: "update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版" },
+  { id: "version-rollback", label: "Roll back version", group: "About DS Bot", section: "Updates", page: "about", icon: "about", settingId: "version-rollback", keywords: "rollback downgrade previous older version history revert 回退版本 降级 旧版本 历史版本 退回" },
   { id: "settings-guide", label: "Settings guide", group: "About DS Bot", page: "about", icon: "about", settingId: "settings-guide", keywords: "guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程" },
   { id: "release-notes", label: "Release notes", group: "About DS Bot", page: "about", icon: "about", settingId: "release-notes", keywords: "release notes changelog what is new version history 更新日志 变更记录 新版本" },
   { id: "privacy", label: "Privacy", group: "About DS Bot", page: "privacy", icon: "privacy", isPage: true, keywords: "telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭" },
@@ -125236,7 +126072,7 @@ function CommandPalette({ start, token, roster, actions, useSessions }) {
         const entry = outline2[index2];
         if (hidden.includes(entry.turn)) continue;
         for (const role of ["response", "prompt"]) {
-          const text = stripHeader(entry[role] ?? "").replace(/\s+/g, " ").trim();
+          const text = stripHeader(role === "prompt" ? promptOf(entry) : entry.response ?? "").replace(/\s+/g, " ").trim();
           const at3 = text.toLowerCase().indexOf(wanted);
           if (at3 < 0) continue;
           const from = Math.max(0, at3 - 24);
@@ -128089,6 +128925,55 @@ function createFlight(env) {
   };
 }
 
+// src/client/bot-figures.js
+init_i18n();
+var formatTokens = (count) => count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${(count / 1e3).toFixed(1)}K` : String(count);
+function usageOf(list, ids) {
+  let input = 0;
+  let cacheRead = 0;
+  let output = 0;
+  for (const id of ids) {
+    const usage = list.projectionsBySession?.[id]?.values?.tokenUsage;
+    if (!usage) continue;
+    input += (usage.uncachedInputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+    cacheRead += usage.cacheReadTokens ?? 0;
+    output += usage.outputTokens ?? 0;
+  }
+  if (input + output === 0) return "";
+  const hit = input > 0 ? Math.round(cacheRead / input * 100) : 0;
+  return t("{tokens} tok · Cache hit {hit}%", { tokens: formatTokens(input + output), hit });
+}
+function percentText(part, whole2) {
+  if (part >= whole2) return "100";
+  for (let places = 0; places < 3; places += 1) {
+    const text = (part / whole2 * 100).toFixed(places);
+    if (Number(text) < 100) return text;
+  }
+  return "99.99";
+}
+function runStatsOf(values) {
+  const stats = values?.sessionStats;
+  const usage = values?.tokenUsage;
+  const pressure = values?.contextPressure;
+  const shown = [];
+  if (stats?.turns > 0) shown.push({ key: "turns", text: stats.turns === 1 ? t("1 turn") : t("{count} turns", { count: stats.turns }) });
+  if (stats?.decodeMs > 0 && stats.decodeTokens > 0) {
+    const speed = stats.decodeTokens / (stats.decodeMs / 1e3);
+    shown.push({ key: "speed", text: t("{speed} tok/s", { speed: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 }) });
+  }
+  const prompt = (usage?.uncachedInputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0);
+  if (prompt > 0) shown.push({ key: "cache", text: t("Cache hit {hit}%", { hit: percentText(usage.cacheReadTokens ?? 0, prompt) }) });
+  const used = pressure?.projectedTokens ?? pressure?.pressureTokens;
+  if (Number.isFinite(used) && pressure.contextWindow > 0) {
+    shown.push({
+      key: "context",
+      text: t("Context {percent}%", { percent: Math.min(100, Math.round(used / pressure.contextWindow * 100)) }),
+      title: t("{used} of {total} tokens of context in use", { used: formatTokens(used), total: formatTokens(pressure.contextWindow) })
+    });
+  }
+  return shown;
+}
+
 // src/client/browser-menu.js
 var import_react144 = require("react");
 init_i18n();
@@ -128382,6 +129267,41 @@ function PermissionRow({ bot, roster, actions, run: run2 }) {
     (0, import_react146.createElement)(PermissionPicker, { catalog, saved: bot.permission ?? catalog.defaultPreset, repick: bot.permission === void 0, wide: true, onPick: (permission) => run2(actions.updateBot(bot.id, { permission })) })
   );
 }
+function DutyRow({ bot, roster, actions, run: run2 }) {
+  const { duty, nextLook: look, comeBack: back, ownToday: today } = bot;
+  const on2 = duty?.on === true;
+  const readOnly = roster.readOnly === true;
+  const save = (patch) => run2(actions.updateBot(bot.id, { duty: patch }));
+  const line = (Icon, text, side2, end) => (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own-line" },
+    (0, import_react146.createElement)(Icon),
+    (0, import_react146.createElement)("span", { className: "bt-task-line-title", title: text }, text),
+    side2 ? (0, import_react146.createElement)("span", { className: "bt-task-line-when" }, side2) : null,
+    end
+  );
+  return (0, import_react146.createElement)(
+    "div",
+    { className: "bt-own" },
+    (0, import_react146.createElement)(
+      "div",
+      { className: "bt-own-head" },
+      (0, import_react146.createElement)("span", { className: "bt-section-title" }, t("Finds its own work")),
+      (0, import_react146.createElement)(Switch, { label: t("Finds its own work"), on: on2, disabled: readOnly, onChange: (next) => save({ on: next }) })
+    ),
+    on2 ? (0, import_react146.createElement)(About, {
+      title: null,
+      label: t("What it takes care of"),
+      text: duty.text,
+      placeholder: t("What should it take care of? Leave this empty and it asks you."),
+      onSave: readOnly ? void 0 : (text) => save({ text })
+    }) : null,
+    today ? line(CheckIcon, t("{count} done today", { count: today.done }), t("{tokens} tokens", { tokens: formatTokens(today.tokens) })) : null,
+    look?.at > Date.now() ? line(ClockIcon, look.for ?? t("Looks again"), messageClock(look.at)) : null,
+    look?.held ? line(ClockIcon, t("You stopped it"), null, readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => save({ on: true }) }, t("Continue"))) : null,
+    back ? line(ClockIcon, back.for, messageClock(back.at), readOnly ? null : (0, import_react146.createElement)("button", { type: "button", className: "bt-icon-btn", "aria-label": t("Cancel"), onClick: () => run2(actions.cancelComeBack(bot.id, back.at)) }, (0, import_react146.createElement)(CloseIcon))) : null
+  );
+}
 function RunStats({ bot, part, running, actions }) {
   const scope = `${bot.id}:${part ?? ""}`;
   const [read, setRead] = (0, import_react146.useState)(null);
@@ -128508,7 +129428,7 @@ function About({ text, title = "About", label, placeholder, onSave }) {
   return (0, import_react146.createElement)(
     "div",
     null,
-    (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)),
+    title ? (0, import_react146.createElement)("div", { className: "bt-section-title" }, t(title)) : null,
     field ? (0, import_react146.createElement)(InlineText, { label, value: shown, multiline: true, placeholder, autoFocus: editing, className: "bt-input bt-input-area", onSave: save, onDone: () => setEditing(false) }) : (0, import_react146.createElement)("div", {
       ref: body,
       className: "bt-about",
@@ -128812,6 +129732,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           modelOf(bot, roster) ? null : (0, import_react146.createElement)("div", { className: "bt-note" }, t("Pick a model and {name} can start.", { name: bot.name }))
         ),
         (0, import_react146.createElement)(PermissionRow, { key: "permission", bot, roster, actions, run: run2 }),
+        (0, import_react146.createElement)(DutyRow, { key: "duty", bot, roster, actions, run: run2 }),
         (0, import_react146.createElement)(BotConnectors, { key: "connectors", bot, roster, actions, run: run2, disabled: Boolean(roster?.readOnly) }),
         (0, import_react146.createElement)(
           "div",
@@ -128833,7 +129754,7 @@ function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenu
           key: `about:${bot.id}`,
           text: bot.instructions ?? "",
           label: t("Instructions"),
-          placeholder: t("What this Bot is responsible for…"),
+          placeholder: t("What this Bot is for…"),
           onSave: (instructions) => run2(actions.updateBot(bot.id, { instructions }))
         }),
         roster.memory === false ? null : (0, import_react146.createElement)(MemoryRow, { key: "memory", owner: { id: bot.id, name: bot.name }, actions }),
@@ -135230,7 +136151,9 @@ function apply(ctx) {
     call,
     store,
     foldWrites,
-    onLiveValue: (value) => sessionQueues.set(value.sessionQueues),
+    onLiveValue: (value) => {
+      if (value.sessionQueues !== void 0) sessionQueues.set(value.sessionQueues);
+    },
     onChatsRemoved: (gone) => {
       pruneRemovedChatDrafts(gone, questionDrafts);
     },
@@ -136379,6 +137302,18 @@ ${rules.join("\n")}` : rules.join("\n");
     renderSlot: () => null
   });
   const overlayFace = () => ({ ...face2(), dsh: PLUGIN_DSH });
+  const toolFace = (sessionId) => {
+    const binding = ctx.sessions.binding(sessionId);
+    if (binding === void 0) throw new Error(`ds-bot: unknown session "${sessionId}"`);
+    const chat = ctx.uiConversation.binding(binding).target("chat");
+    return { ...face2(), keyedHooks: {
+      chatNodeOf: (key) => {
+        const snapshot = chat.getSnapshot();
+        if (snapshot === void 0) throw new Error("ds-bot: Chat target is unavailable");
+        return snapshot.nodes.source(key);
+      }
+    } };
+  };
   const installShell = () => [
     () => {
       shellSheets += 1;
@@ -136420,7 +137355,8 @@ ${rules.join("\n")}` : rules.join("\n");
     () => shadow("conversation.chat.text-interaction", { key: "quote", priority: BOT_PRIORITY, locale: "messageQuotes", inject: face2 }, TextSelectionAction),
     () => shadow("conversation.chat.node", { key: "assistant-step", priority: BOT_PRIORITY, locale: "chat", inject: assistantFace }, AssistantCell),
     () => shadow("conversation.chat.node", { key: "turn-trigger", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, TriggerCell),
-    () => shadow("conversation.chat.node", { key: "tool-call", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, ToolCell),
+    () => shadow("conversation.chat.node", { key: "tool-call", priority: BOT_PRIORITY, locale: "chat", inject: toolFace }, ToolCell),
+    () => installRepeatedCallRows(ctx.uiConversation),
     () => shadow("conversation.chat.node", { key: "turn-process", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, TurnProcessCell),
     // A failed turn shows what the user can do about it instead of the provider's raw text.
     () => shadow("conversation.chat.node", { key: "turn-error", priority: BOT_PRIORITY, locale: "chat", inject: face2 }, FailureCell),
