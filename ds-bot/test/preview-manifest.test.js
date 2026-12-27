@@ -92,12 +92,29 @@ test('unsafe and unknown servers are skipped individually', () => {
 })
 
 test('inline skill metadata validates YAML flow mapping syntax', () => {
-  for (const meta of ['{author: Example}', '{ author: "Jane", note: "C# } ok" } # comment', '{}']) {
+  for (const meta of [
+    '{author: Example}',
+    '{ author: "Jane", note: "C# } ok" } # comment',
+    '{}',
+    '{\n  author: Example,\n  version: "1.0"\n  }',
+    '{author: Example,\n  version: "1.0"}',
+  ]) {
     const bytes = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + meta + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).components,
       [{ type: 'skill', id: 'demo', dependencies: [] }], meta)
   }
-  for (const badMeta of ['{author: Example', '{author: Example} extra', 'author: Example', '{author: "unterminated}']) {
+  const wrappedBeforeDesc = Buffer.from('---\nname: demo\nmetadata: {\n  author: Example,\n  version: "1.0"\n  }\ndescription: Valid skill\n---\n')
+  assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': wrappedBeforeDesc }).components,
+    [{ type: 'skill', id: 'demo', dependencies: [] }])
+  for (const badMeta of [
+    '{author: Example',
+    '{author: Example} extra',
+    '{author: Example}#missing-space',
+    'author: Example',
+    '{author: "unterminated}',
+    '{\n  author: Example,\n  version: "1.0"',
+    '{\n  author: Example\n  version: "1.0"\n  }',
+  ]) {
     const bytes = Buffer.from('---\nname: demo\ndescription: Valid skill\nmetadata: ' + badMeta + '\n---\n')
     assert.deepEqual(preview('1.1.0', {}, {}, { 'skills/demo/SKILL.md': bytes }).diagnostics,
       ['Skipped invalid skill (demo)', 'No usable components'], badMeta)

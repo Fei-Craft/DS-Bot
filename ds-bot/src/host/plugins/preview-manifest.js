@@ -92,15 +92,28 @@ function manifest(bytes, diagnostics) {
   return { name, version, schemaVersion, presets: root.extensions?.[presetExtension]?.presets }
 }
 
-// Validate a single-line YAML flow mapping for inline `metadata:` frontmatter.
+// Validate a single- or multi-line YAML flow mapping for `metadata:` frontmatter.
 // Scans raw text directly so `#` inside quoted values is not stripped as a comment.
 function validFlowMapping(src) {
   let i = 0
-  const skipWs = () => { while (i < src.length && (src[i] === ' ' || src[i] === '\t')) i++ }
+  const skipWs = () => {
+    while (i < src.length) {
+      if (src[i] === ' ' || src[i] === '\t' || src[i] === '\n') { i++; continue }
+      if (src[i] === '#' && (i === 0 || src[i - 1] === ' ' || src[i - 1] === '\t' || src[i - 1] === '\n')) {
+        while (i < src.length && src[i] !== '\n') i++
+        continue
+      }
+      break
+    }
+  }
   const readQuoted = quote => {
     i++
     while (i < src.length) {
-      if (quote === '"' && src[i] === '\\') { i += 2; continue }
+      if (quote === '"' && src[i] === '\\') {
+        if (i + 1 >= src.length) return false
+        i += 2
+        continue
+      }
       if (quote === "'" && src[i] === "'" && src[i + 1] === "'") { i += 2; continue }
       if (src[i] === quote) { i++; return true }
       i++
@@ -109,9 +122,9 @@ function validFlowMapping(src) {
   }
   const readPlain = () => {
     const start = i
-    while (i < src.length && !',{}[]'.includes(src[i])) {
-      if (src[i] === '#' && i > start && (src[i - 1] === ' ' || src[i - 1] === '\t')) return false
-      if (src[i] === ':' && (i + 1 === src.length || src[i + 1] === ' ' || src[i + 1] === '\t' || ',{}[]'.includes(src[i + 1]))) break
+    while (i < src.length && !',{}[]\n'.includes(src[i])) {
+      if (src[i] === '#' && i > start && (src[i - 1] === ' ' || src[i - 1] === '\t')) break
+      if (src[i] === ':' && (i + 1 === src.length || ' \t\n,{}[]'.includes(src[i + 1]))) break
       i++
     }
     return src.slice(start, i).trim().length > 0
@@ -168,9 +181,8 @@ function validFlowMapping(src) {
   }
   skipWs()
   if (!readMapping()) return false
-  const afterClose = i
   skipWs()
-  return i === src.length || (src[i] === '#' && i > afterClose)
+  return i === src.length
 }
 
 // Read only top-level skill fields. Indented metadata cannot supply a missing name.
@@ -187,7 +199,9 @@ export function parsePluginSkill(id, bytes) {
     block = null
     blockLines = []
   }
-  for (const line of front[1].split('\n')) {
+  const lines = front[1].split('\n')
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx]
     if (!line.trim() || line.startsWith('#')) continue
     if (line.startsWith(' ')) {
       if (block) blockLines.push(line.trim())
@@ -199,8 +213,24 @@ export function parsePluginSkill(id, bytes) {
     const [, key, raw = ''] = match
     let value = raw.trim()
     if (key === 'metadata') {
-      if (value && !value.startsWith('#') && !validFlowMapping(value)) return false
-      values.set(key, value.startsWith('#') ? '' : value)
+      if (!value || value.startsWith('#')) {
+        values.set(key, '')
+        continue
+      }
+      if (!value.startsWith('{')) return false
+      const parts = [value]
+      while (idx + 1 < lines.length) {
+        const next = lines[idx + 1]
+        if (!next.trim() || next.startsWith('#') || next.startsWith(' ') || next.startsWith('\t') || /^\}(?:\s+#.*)?$/u.test(next)) {
+          parts.push(next)
+          idx++
+          continue
+        }
+        break
+      }
+      const flow = parts.join('\n')
+      if (!validFlowMapping(flow)) return false
+      values.set(key, flow)
       continue
     }
     if (/^['"]/u.test(value)) {
