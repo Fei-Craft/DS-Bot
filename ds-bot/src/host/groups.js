@@ -97,14 +97,26 @@ const isLedgerLifecycleEvent = record => (
 )
 const memberLine = record => record !== undefined && record !== null && !isLedgerLifecycleEvent(record) && !SHOWN_ONLY.has(record.kind)
 
+const isSeqCoveredBy = (watermark, gaps, seq) => (
+  Number.isInteger(watermark)
+  && seq <= watermark
+  && !(Array.isArray(gaps) && gaps.includes(seq))
+)
+
 const unseenWindow = (room, memberId) => {
   const seen = Number.isInteger(room.seen?.[memberId]) ? room.seen[memberId] : undefined
   const floor = Number.isInteger(room.cleanFloor?.[memberId]) ? room.cleanFloor[memberId] : undefined
   if (seen === undefined && floor === undefined) {
     return { all: room.log, lines: room.log.slice(-ROOM_FIRST_LOOK) }
   }
-  const since = Math.max(seen ?? 0, floor ?? 0)
-  const all = room.log.filter(line => line.seq > since && line.botId !== memberId)
+  const seenGaps = room.seenGaps?.[memberId]
+  const floorGaps = room.cleanFloorGaps?.[memberId]
+  const all = room.log.filter(line => (
+    Number.isInteger(line.seq)
+    && line.botId !== memberId
+    && !isSeqCoveredBy(seen, seenGaps, line.seq)
+    && !isSeqCoveredBy(floor, floorGaps, line.seq)
+  ))
   return { all, lines: all.slice(-ROOM_DELTA_MAX) }
 }
 const unseenLines = (room, memberId) => unseenWindow(room, memberId).lines
@@ -531,6 +543,7 @@ export function install(rt) {
   const rowsDerivedCache = new WeakMap()
   const handoverIndexCache = new WeakMap()
   const ensureRoomLog = (room) => {
+    if (room === undefined || room === null) return
     room.log ??= []
     if (typeof room.seq !== 'number') {
       room.log = room.log.map((line, index) => ({ ...line, seq: index + 1 }))
@@ -541,8 +554,15 @@ export function install(rt) {
       const book = bookOf(room.id)
       const records = rt.ledger?.records?.(book) ?? []
       const superseded = supersededSeqsOf(records)
-      const { legacySkippedAll } = dispatchedStateOf(records)
+      const ledgerState = getRoomLedgerState(records)
+      const { legacySkippedAll, dispatchedAll, cancelledAll, openPendingBySeq, pendingRecords, cancelledIndex, ledgerIndex } = ledgerState
       const legacyUserEvents = collectLegacyUserEventSeqs(book, records)
+      const writable = rt.readOnly?.() === undefined
+      const persisted = persistedCheck(book)
+      const members = (room.members ?? []).map(rt.botOf).filter(Boolean)
+      const earliestOpenSeq = writable
+        ? earliestOpenPendingSeqOf(room, ledgerState, { superseded, legacyUserEvents, persisted, members })
+        : undefined
       const ahead = rt.ledger.after(book, room.seq)
       if (ahead.length > 0) {
         // #3481: one pass over the recovered rows — spreading every seq into Math.max
@@ -558,12 +578,63 @@ export function install(rt) {
         const tail = []
         for (const record of ahead) {
           if (Number.isInteger(record.seq) && record.seq > max) max = record.seq
-          if (superseded?.has(record.seq) || !memberLine(record) || isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)) continue
+          if (
+            !memberLine(record)
+            || isLegacyColdDuplicateRecord(record, legacySkippedAll, legacyUserEvents)
+          ) continue
+          if (isSupersededDuplicate(record, superseded, ledgerIndex)) continue
+          const isTerminalExcluded = cancelledAll?.has(record.seq) === true
+            || legacySkippedAll?.has(record.seq) === true
+            || isPermanentlyUnverifiablePendingSeq(room.id, record.seq)
+            || isRoomIdentityCancelled(room, { inboxId: record.messageId, rpcId: record.rpcId, cancelledIndex })
+          // Discard cancelled / terminally skipped pending records before deferment or
+          // appending to `tail` so lagging restarts never resurrect them into `room.log`.
+          if (record.dispatch === 'pending' && isTerminalExcluded) continue
+          const isOpenPending = openPendingBySeq.has(record.seq) && dispatchedAll?.has(record.seq) !== true
+          // Also withhold any later pending record (even if already `dispatchedAll`) behind an
+          // earlier still-open pending record so isolated attachments never leak into the earlier
+          // round; `backfillSettledDeferredRoomLog` inserts it in order once earlier rows settle.
+          const isBehindOpenPending = earliestOpenSeq !== undefined
+            && Number.isInteger(record.seq)
+            && record.seq > earliestOpenSeq
+          if (writable && record.dispatch === 'pending' && (isOpenPending || isBehindOpenPending)) {
+            trackDeferredRoomLogSeqs(room.id, [record.seq])
+            continue
+          }
           tail.push(cutLine(record))
           if (tail.length > ROOM_LOG_MAX) tail.shift()
         }
         room.seq = max
         room.log = [...room.log, ...tail].slice(-ROOM_LOG_MAX)
+      }
+      if (writable && pendingRecords.length > 0) {
+        // Reconstruct deferred tracking across restarts when `state.json` already
+        // persisted `room.seq >= pending.seq` while withholding the pending row from
+        // `room.log` (ignoring rows already aged out past `ROOM_LOG_MAX`), including
+        // rows that were already marked `dispatchedAll` in the ledger before their
+        // ordered backfill reached `state.json`.
+        const logFloorSeq = room.log.length >= ROOM_LOG_MAX
+          ? (room.log[room.log.length - ROOM_LOG_MAX]?.seq ?? 0)
+          : -Infinity
+        for (const rec of pendingRecords) {
+          const seq = rec?.seq
+          if (
+            !Number.isInteger(seq)
+            || seq > room.seq
+            || seq < logFloorSeq
+            || cancelledAll?.has(seq) === true
+            || legacySkippedAll?.has(seq) === true
+            || isSupersededDuplicate(rec, superseded, ledgerIndex)
+            || isPermanentlyUnverifiablePendingSeq(room.id, seq)
+            || !memberLine(rec)
+            || isLegacyColdDuplicateRecord(rec, legacySkippedAll, legacyUserEvents)
+            || isRoomIdentityCancelled(room, { inboxId: rec.messageId, rpcId: rec.rpcId, cancelledIndex })
+          ) continue
+          if (!roomLogHasRecord(room.log, rec)) {
+            trackDeferredRoomLogSeqs(room.id, [seq])
+          }
+        }
+        backfillSettledDeferredRoomLog(room)
       }
       pruneLegacyDuplicatesFromRoomLog(room, legacySkippedAll, legacyUserEvents)
       if (rt.readOnly?.() !== undefined) reconciledReadOnlyLen.set(room, records.length)
@@ -600,6 +671,8 @@ export function install(rt) {
     return true
   }
   rt.ensureRoomLog = ensureRoomLog
+  rt.roomCursorSnapshot = (room, ceilingSeq) => roomCursorSnapshot(room, ceilingSeq)
+  rt.advanceRoomCursor = (room, botId, snapshot, options) => advanceRoomCursor(room, botId, snapshot, options)
 
   const enrichedLineText = new WeakMap()
   const memberText = room => (line) => {
@@ -657,6 +730,11 @@ export function install(rt) {
     sessionClaimedGen.delete(roomId)
     unpersistedRoomSupersedes.delete(roomId)
     inFlightRecoveredDispatches.delete(roomId)
+    deferredRoomLogSeqs.delete(roomId)
+    const pendingWritePrefix = `${bookOf(roomId)}:`
+    for (const key of inFlightPendingLineWrites.keys()) {
+      if (key.startsWith(pendingWritePrefix)) inFlightPendingLineWrites.delete(key)
+    }
     failedRoomLedgerHandovers.delete(roomId)
     pendingColdRoomReconstructions.delete(roomId)
     permanentlyUnverifiablePendingSeqs.delete(roomId)
@@ -782,6 +860,10 @@ export function install(rt) {
   // The write each drawn seq queued, so a caller can name it instead of guessing from the
   // book's tail. Dropped as soon as its outcome is known.
   const lineWrites = new Map()
+  // Tracks pending deferred ledger writes whose async flush is still in flight.
+  // Kept separate from `lineWrites` so cross-room FIFO eviction at `ROOM_LOG_MAX`
+  // can never drop an active in-flight pending write and let cursor snapshots skip it.
+  const inFlightPendingLineWrites = new Map()
   // `room.seq` starts at 1 in every room, so a key of the seq alone would collide across rooms.
   // Exported so a test can pin the key space without pretending to drive the whole round.
   const lineWriteKey = (room, seq) => lineWriteKeyOf(room.id, seq)
@@ -838,6 +920,10 @@ export function install(rt) {
       room.seq -= 1
       throw error
     }
+    const isPendingDeferred = record.dispatch === 'pending' && memberLine(record)
+    if (isPendingDeferred) {
+      trackDeferredRoomLogSeqs(room.id, [record.seq])
+    }
     // The write this record queued is the last one of the book right now: `append` returned
     // after pushing it, and nothing else can have appended to this book in between (no await).
     // A caller that must undo its result when the line never lands takes this, never the tail
@@ -850,11 +936,35 @@ export function install(rt) {
       const key = lineWriteKey(room, record.seq)
       lineWrites.set(key, write)
       if (lineWrites.size > ROOM_LOG_MAX) lineWrites.delete(lineWrites.keys().next().value)
-      void write.then(() => lineWrites.delete(key), () => lineWrites.delete(key))
+      if (isPendingDeferred) inFlightPendingLineWrites.set(key, write)
+      const clearFailedPendingWrite = () => {
+        if (!isPendingDeferred) return
+        if (rt.roomOf(room.id) === room || rt.roomOf(room.id) === undefined) {
+          clearDeferredRoomLogSeqs(room.id, [record.seq])
+        }
+        if (pruneRoomCursorGaps(room, [record.seq]) && !disposed && rt.readOnly?.() === undefined && rt.roomOf(room.id) === room) {
+          saveSoon()
+        }
+      }
+      void write.then(
+        () => {
+          if (lineWrites.get(key) === write) lineWrites.delete(key)
+          if (inFlightPendingLineWrites.get(key) === write) inFlightPendingLineWrites.delete(key)
+          if (isPendingDeferred && !persistedCheck(bookOf(room.id))(record)) {
+            clearFailedPendingWrite()
+          }
+        },
+        () => {
+          if (lineWrites.get(key) === write) lineWrites.delete(key)
+          if (inFlightPendingLineWrites.get(key) === write) inFlightPendingLineWrites.delete(key)
+          clearFailedPendingWrite()
+        },
+      )
     }
     return record
   }
   const drawLine = (room, record) => {
+    if (Number.isInteger(record?.seq)) clearDeferredRoomLogSeqs(room.id, [record.seq])
     const projected = projectRoomLine(room, record)
     rt.roomLineAdded?.(room, projected)
     if (!memberLine(record)) return record
@@ -1048,6 +1158,8 @@ export function install(rt) {
     }
     if (!set.has(seq)) {
       set.add(seq)
+      clearDeferredRoomLogSeqs(room.id, [seq])
+      if (pruneRoomCursorGaps(room, [seq])) saveSoon()
       rt.warn?.('ds-bot: holding pending room line #%s in %s without auto-dispatch because %s', seq, room.id, reason)
       rt.noteFailure?.({
         level: 'warn',
@@ -2156,6 +2268,318 @@ export function install(rt) {
     }
     return undefined
   }
+  const roomLogHasRecord = (log, record) => (
+    Array.isArray(log) && record !== undefined && record !== null && log.some(line => (
+      line.seq === record.seq
+      || (typeof record.rpcId === 'string' && record.rpcId !== '' && line.rpcId === record.rpcId)
+      || (typeof record.messageId === 'string' && record.messageId !== '' && line.messageId === record.messageId)
+      || (
+        Number.isInteger(record.eventSeq)
+        && typeof record.eventSession === 'string'
+        && record.eventSession !== ''
+        && line.eventSeq === record.eventSeq
+        && line.eventSession === record.eventSession
+      )
+    ))
+  )
+  const hasSessionTwinInLedger = (record, ledgerIndex) => {
+    if (record === undefined || record === null || ledgerIndex === undefined) return false
+    const rpc = typeof record.rpcId === 'string' ? record.rpcId.trim() : ''
+    if (rpc !== '' && ledgerIndex.sessionSeqByRpc.has(rpc)) return true
+    const inbox = typeof record.messageId === 'string' ? record.messageId.trim() : ''
+    if (inbox !== '' && ledgerIndex.sessionSeqByInbox.has(inbox)) return true
+    if (Number.isInteger(record.eventSeq) && typeof record.eventSession === 'string' && record.eventSession !== '') {
+      if (ledgerIndex.sessionSeqByEvent.get(record.eventSession)?.has(record.eventSeq) === true) return true
+    }
+    return false
+  }
+  const isSupersededDuplicate = (record, superseded, ledgerIndex) => (
+    superseded?.has(record?.seq) === true
+    && (record?.dispatch !== 'pending' || hasSessionTwinInLedger(record, ledgerIndex))
+  )
+  const deferredRoomLogSeqs = new Map()
+  const trackDeferredRoomLogSeqs = (roomId, seqs) => {
+    if (typeof roomId !== 'string' || roomId === '' || !Array.isArray(seqs) || seqs.length === 0) return
+    let set = deferredRoomLogSeqs.get(roomId)
+    if (set === undefined) {
+      set = new Set()
+      deferredRoomLogSeqs.set(roomId, set)
+    }
+    for (const seq of seqs) {
+      if (Number.isInteger(seq)) set.add(seq)
+    }
+  }
+  const trackUnloggedPendingItems = (room, items) => {
+    if (room === undefined || !Array.isArray(items) || items.length === 0) return
+    const seqs = items
+      .filter(item => Number.isInteger(item?.record?.seq) && !roomLogHasRecord(room.log, item.record))
+      .map(item => item.record.seq)
+    if (seqs.length > 0) trackDeferredRoomLogSeqs(room.id, seqs)
+  }
+  const clearDeferredRoomLogSeqs = (roomId, seqs) => {
+    if (typeof roomId !== 'string' || roomId === '') return
+    if (seqs === undefined) {
+      deferredRoomLogSeqs.delete(roomId)
+      return
+    }
+    const set = deferredRoomLogSeqs.get(roomId)
+    if (set === undefined) return
+    for (const seq of seqs) set.delete(seq)
+    if (set.size === 0) deferredRoomLogSeqs.delete(roomId)
+  }
+  const normalizeGapSeqs = (gaps, maxSeq) => {
+    if (!Array.isArray(gaps) || gaps.length === 0) return []
+    const unique = new Set()
+    for (const seq of gaps) {
+      if (Number.isInteger(seq) && seq > 0 && (maxSeq === undefined || seq <= maxSeq)) {
+        unique.add(seq)
+      }
+    }
+    return [...unique].sort((a, b) => a - b)
+  }
+  const mergeCoveredCursor = (prevWatermark, prevGaps, eventWatermark, eventGaps) => {
+    const hasPrev = Number.isInteger(prevWatermark)
+    const safeEventWatermark = Number.isSafeInteger(eventWatermark) ? Math.max(0, eventWatermark) : 0
+    const prevGapSet = new Set(normalizeGapSeqs(prevGaps, hasPrev ? prevWatermark : undefined))
+    const eventGapSet = new Set(normalizeGapSeqs(eventGaps, safeEventWatermark))
+    const newWatermark = hasPrev ? Math.max(prevWatermark, safeEventWatermark) : safeEventWatermark
+    const inPrev = seq => hasPrev && seq <= prevWatermark && !prevGapSet.has(seq)
+    const inEvent = seq => seq <= safeEventWatermark && !eventGapSet.has(seq)
+    const nextGaps = []
+    for (const seq of new Set([...prevGapSet, ...eventGapSet])) {
+      if (seq > 0 && seq <= newWatermark && !inPrev(seq) && !inEvent(seq)) {
+        nextGaps.push(seq)
+      }
+    }
+    nextGaps.sort((a, b) => a - b)
+    return { watermark: newWatermark, gaps: nextGaps }
+  }
+  const writeCursorField = (room, cursorKey, gapsKey, botId, watermark, gaps) => {
+    room[cursorKey] ??= {}
+    room[cursorKey][botId] = watermark
+    if (gaps.length > 0) {
+      room[gapsKey] ??= {}
+      room[gapsKey][botId] = gaps
+    } else if (room[gapsKey] != null) {
+      delete room[gapsKey][botId]
+      if (Object.keys(room[gapsKey]).length === 0) delete room[gapsKey]
+    }
+  }
+  const pruneRoomCursorGaps = (room, seqs) => {
+    if (room === undefined || !Array.isArray(seqs) || seqs.length === 0) return false
+    const drop = new Set(seqs.filter(Number.isInteger))
+    if (drop.size === 0) return false
+    let changed = false
+    for (const key of ['seenGaps', 'cleanFloorGaps']) {
+      const map = room[key]
+      if (map == null || typeof map !== 'object') continue
+      for (const [botId, list] of Object.entries(map)) {
+        if (!Array.isArray(list)) continue
+        const kept = list.filter(seq => Number.isInteger(seq) && !drop.has(seq))
+        if (kept.length === list.length) continue
+        changed = true
+        if (kept.length > 0) map[botId] = kept
+        else delete map[botId]
+      }
+      if (Object.keys(map).length === 0) delete room[key]
+    }
+    return changed
+  }
+  // Pure query: never mutates persisted `room` cursor maps (`seenGaps`, `cleanFloorGaps`)
+  // or `deferredRoomLogSeqs` so snapshot callers (e.g. `recoverGroupNewPart`, `moveOn`,
+  // `recoverNewPart`) preserve transactional rollback and stale-gap persistence detection.
+  const activeDeferredRoomSeqs = (room, ceilingSeq) => {
+    const active = new Set()
+    if (room === undefined) return active
+    const deferredSet = deferredRoomLogSeqs.get(room.id)
+    if (deferredSet === undefined || deferredSet.size === 0) return active
+    const book = bookOf(room.id)
+    const records = rt.ledger?.records?.(book) ?? []
+    const { cancelledAll, legacySkippedAll, cancelledIndex, ledgerIndex } = getRoomLedgerState(records)
+    const superseded = supersededSeqsOf(records)
+    const persisted = persistedCheck(book)
+    const windowFloor = Array.isArray(room.log) && room.log.length >= ROOM_LOG_MAX
+      ? room.log[room.log.length - ROOM_LOG_MAX]?.seq
+      : undefined
+    for (const seq of deferredSet) {
+      if (
+        cancelledAll?.has(seq) === true
+        || legacySkippedAll?.has(seq) === true
+        || isPermanentlyUnverifiablePendingSeq(room.id, seq)
+        || (Number.isInteger(windowFloor) && seq < windowFloor)
+      ) {
+        continue
+      }
+      const rec = rt.ledger?.record?.(book, seq)
+      if (
+        rec === undefined
+        || rec.dispatch !== 'pending'
+        || !memberLine(rec)
+        || roomLogHasRecord(room.log, rec)
+        || isSupersededDuplicate(rec, superseded, ledgerIndex)
+        || isRoomIdentityCancelled(room, { inboxId: rec.messageId, rpcId: rec.rpcId, cancelledIndex })
+      ) {
+        continue
+      }
+      // Treat durably persisted pending rows AND pending rows whose async ledger write is
+      // still in flight (`inFlightPendingLineWrites`) as active deferred gaps: this closes
+      // the TOCTOU window after `appendLine` synchronously bumps `room.seq`, while failed
+      // writes (e.g. EIO) clear `deferredRoomLogSeqs` and prune any recorded cursor gaps on
+      // rejection. Keep settled (non-cancelled) deferred seqs active until
+      // `backfillSettledDeferredRoomLog` actually inserts them into `room.log`, so earlier
+      // rounds never skip a withheld record.
+      if (!persisted(rec) && !inFlightPendingLineWrites.has(lineWriteKey(room, seq))) continue
+      if (ceilingSeq === undefined || seq <= ceilingSeq) active.add(seq)
+    }
+    return active
+  }
+  const roomCursorSnapshot = (room, ceilingSeq) => {
+    const rawSeq = Number.isSafeInteger(room?.seq) ? room.seq : 0
+    const cap = Number.isSafeInteger(ceilingSeq) ? Math.min(rawSeq, Math.max(0, ceilingSeq)) : rawSeq
+    if (room === undefined || cap <= 0) return { watermark: Math.max(0, cap), gaps: [] }
+    const activeDeferred = activeDeferredRoomSeqs(room, cap)
+    if (activeDeferred.size === 0) return { watermark: cap, gaps: [] }
+    // Walk down past any trailing contiguous deferred seqs so `[1..watermark] \ gaps`
+    // equals `[1..cap] \ activeDeferred` with zero gap overhead when deferred rows sit at
+    // the tail, while keeping `watermark` at/above all already-logged seqs when earlier rows
+    // are deferred behind later logged replies.
+    let watermark = cap
+    while (watermark > 0 && activeDeferred.has(watermark)) watermark -= 1
+    const gaps = [...activeDeferred].filter(seq => seq > 0 && seq <= watermark).sort((a, b) => a - b)
+    return { watermark, gaps }
+  }
+  const advanceRoomCursor = (room, botId, snapshot, { cleanFloor = false } = {}) => {
+    if (room === undefined || typeof botId !== 'string' || botId === '') return
+    const cursor = snapshot ?? roomCursorSnapshot(room)
+    const eventWatermark = Number.isSafeInteger(cursor?.watermark) ? cursor.watermark : 0
+    const eventGaps = Array.isArray(cursor?.gaps) ? cursor.gaps : []
+    const prevSeen = Number.isInteger(room.seen?.[botId]) ? room.seen[botId] : undefined
+    const mergedSeen = mergeCoveredCursor(prevSeen, room.seenGaps?.[botId], eventWatermark, eventGaps)
+    writeCursorField(room, 'seen', 'seenGaps', botId, mergedSeen.watermark, mergedSeen.gaps)
+    if (cleanFloor) {
+      const prevFloor = Number.isInteger(room.cleanFloor?.[botId]) ? room.cleanFloor[botId] : undefined
+      const mergedFloor = mergeCoveredCursor(prevFloor, room.cleanFloorGaps?.[botId], eventWatermark, eventGaps)
+      writeCursorField(room, 'cleanFloor', 'cleanFloorGaps', botId, mergedFloor.watermark, mergedFloor.gaps)
+    }
+  }
+  const isPendingRecordFullySettled = (room, seq, rec, { dispatchedAll, dispatchedBots, members }) => {
+    if (dispatchedAll?.has(seq) === true) return true
+    const doneBots = dispatchedBots?.get(seq)
+    if (doneBots === undefined || rec === undefined || rec.hasReferences === true) return false
+    const mentions = mentionsIn(rec.text ?? '', members, [])
+    const invite = resolveUserInvite({ members, adminId: room.admin, mode: room.mode, mentions })
+    const speakers = addressedMembers(invite, members)
+    return speakers.length > 0 && speakers.every(peer => doneBots.has(peer.id))
+  }
+  const earliestOpenPendingSeqOf = (room, ledgerState, { superseded, legacyUserEvents, persisted, members }) => {
+    const { dispatchedAll, dispatchedBots, legacySkippedAll, cancelledIndex, openPendingBySeq, ledgerIndex } = ledgerState
+    let earliestOpenSeq
+    for (const [openSeq, seqRecords] of openPendingBySeq) {
+      if (
+        !Number.isInteger(openSeq)
+        || dispatchedAll?.has(openSeq) === true
+        || isPermanentlyUnverifiablePendingSeq(room.id, openSeq)
+      ) continue
+      const liveRec = seqRecords.find(r => (
+        r.dispatch === 'pending'
+        && memberLine(r)
+        && persisted(r)
+        && !isSupersededDuplicate(r, superseded, ledgerIndex)
+        && !isLegacyColdDuplicateRecord(r, legacySkippedAll, legacyUserEvents)
+        && !isRoomIdentityCancelled(room, { inboxId: r.messageId, rpcId: r.rpcId, cancelledIndex })
+      ))
+      if (liveRec === undefined) continue
+      if (isPendingRecordFullySettled(room, openSeq, liveRec, { dispatchedAll, dispatchedBots, members })) continue
+      if (earliestOpenSeq === undefined || openSeq < earliestOpenSeq) earliestOpenSeq = openSeq
+    }
+    return earliestOpenSeq
+  }
+  const ensureRecordsInRoomLog = (room, recs) => {
+    if (room === undefined || !Array.isArray(recs) || recs.length === 0) return false
+    room.log ??= []
+    const book = bookOf(room.id)
+    const allRecords = rt.ledger?.records?.(book) ?? []
+    const superseded = supersededSeqsOf(allRecords)
+    const { ledgerIndex } = getRoomLedgerState(allRecords)
+    let changed = false
+    for (const record of recs) {
+      if (record === undefined || record === null || !Number.isInteger(record.seq)) continue
+      clearDeferredRoomLogSeqs(room.id, [record.seq])
+      if (isSupersededDuplicate(record, superseded, ledgerIndex) || !memberLine(record)) continue
+      if (record.seq > (room.seq ?? 0)) room.seq = record.seq
+      if (!roomLogHasRecord(room.log, record)) {
+        const line = cutLine(record)
+        const windowFloor = room.log.length >= ROOM_LOG_MAX
+          ? room.log[room.log.length - ROOM_LOG_MAX]?.seq
+          : undefined
+        if (Number.isInteger(windowFloor) && line.seq < windowFloor) {
+          pruneRoomCursorGaps(room, [line.seq])
+          continue
+        }
+        const at = room.log.findIndex(other => Number.isInteger(other.seq) && other.seq > line.seq)
+        room.log = (at === -1 ? [...room.log, line] : [...room.log.slice(0, at), line, ...room.log.slice(at)]).slice(-ROOM_LOG_MAX)
+        changed = true
+      }
+    }
+    return changed
+  }
+  const backfillSettledDeferredRoomLog = (room) => {
+    if (room === undefined || disposed || rt.readOnly?.() !== undefined) return false
+    if (runningRound(room.id) !== undefined || finalizing.has(room.id)) return false
+    const deferredSet = deferredRoomLogSeqs.get(room.id)
+    if (deferredSet === undefined || deferredSet.size === 0) return false
+    const book = bookOf(room.id)
+    const records = rt.ledger?.records?.(book) ?? []
+    const ledgerState = getRoomLedgerState(records)
+    const { dispatchedAll, dispatchedBots, cancelledAll, legacySkippedAll, cancelledIndex, ledgerIndex } = ledgerState
+    const superseded = supersededSeqsOf(records)
+    const legacyUserEvents = collectLegacyUserEventSeqs(book, records)
+    const persisted = persistedCheck(book)
+    const members = (room.members ?? []).map(rt.botOf).filter(Boolean)
+    const earliestOpenSeq = earliestOpenPendingSeqOf(room, ledgerState, { superseded, legacyUserEvents, persisted, members })
+    const windowFloor = Array.isArray(room.log) && room.log.length >= ROOM_LOG_MAX
+      ? room.log[room.log.length - ROOM_LOG_MAX]?.seq
+      : undefined
+    const toInsert = []
+    const prunedTerminal = []
+    for (const seq of [...deferredSet].sort((a, b) => a - b)) {
+      if (
+        cancelledAll?.has(seq) === true
+        || legacySkippedAll?.has(seq) === true
+        || isPermanentlyUnverifiablePendingSeq(room.id, seq)
+        || (Number.isInteger(windowFloor) && seq < windowFloor)
+      ) {
+        deferredSet.delete(seq)
+        prunedTerminal.push(seq)
+        continue
+      }
+      const rec = rt.ledger?.record?.(book, seq)
+      if (
+        rec === undefined
+        || !memberLine(rec)
+        || isSupersededDuplicate(rec, superseded, ledgerIndex)
+        || isRoomIdentityCancelled(room, { inboxId: rec.messageId, rpcId: rec.rpcId, cancelledIndex })
+      ) {
+        deferredSet.delete(seq)
+        // Check exact `seq` rather than identity (`roomLogHasRecord`) so a superseded pending
+        // seq is still pruned from `seenGaps`/`cleanFloorGaps` even when its `session: true`
+        // twin is already present in `room.log` under a higher seq.
+        if (!Array.isArray(room.log) || !room.log.some(line => line.seq === seq)) {
+          prunedTerminal.push(seq)
+        }
+        continue
+      }
+      if (!persisted(rec)) continue
+      if (!isPendingRecordFullySettled(room, seq, rec, { dispatchedAll, dispatchedBots, members })) continue
+      // Wait for any earlier still-open pending record before backfilling a later
+      // settled record so earlier rounds never see later isolated attachments.
+      if (earliestOpenSeq !== undefined && seq > earliestOpenSeq) continue
+      toInsert.push(rec)
+    }
+    if (deferredSet.size === 0) deferredRoomLogSeqs.delete(room.id)
+    const pruned = prunedTerminal.length > 0 ? pruneRoomCursorGaps(room, prunedTerminal) : false
+    return (toInsert.length > 0 ? ensureRecordsInRoomLog(room, toInsert) : false) || pruned
+  }
   const trackRecoveredDispatches = (roomId, seqs) => {
     if (typeof roomId !== 'string' || roomId === '' || !Array.isArray(seqs) || seqs.length === 0) return
     let set = inFlightRecoveredDispatches.get(roomId)
@@ -2413,6 +2837,22 @@ export function install(rt) {
       time: Date.now(),
     })
     if (all && knownDispatchedAll !== undefined) knownDispatchedAll.add(seq)
+    const isTerminalDiscard = cancelled || skipped === 'legacy-round-completed' || skipped === 'permanently-unverifiable'
+    let cursorPruned = false
+    if (all && isTerminalDiscard) {
+      cursorPruned = pruneRoomCursorGaps(room, [seq])
+    }
+    const deferredSet = deferredRoomLogSeqs.get(room.id)
+    if (deferredSet !== undefined && deferredSet.size > 0) {
+      if (deferredSet.has(seq) && all && isTerminalDiscard) {
+        clearDeferredRoomLogSeqs(room.id, [seq])
+      }
+      if (backfillSettledDeferredRoomLog(room) || cursorPruned) {
+        saveSoon()
+      }
+    } else if (cursorPruned) {
+      saveSoon()
+    }
     if (
       !deferRoomLogPrune
       && all
@@ -3800,10 +4240,8 @@ export function install(rt) {
     // PLUS completion/progression evidence past `relayFrom`. A truncated bot-reply-only or
     // modern-only ledger tail has no legacy boundary and must never swallow modern crashes.
     if (!Number.isInteger(maxLegacySettledSeq) || relayFrom > maxLegacySettledSeq) return false
-    const seenValues = Object.values(room?.seen ?? {})
-    const floorValues = Object.values(room?.cleanFloor ?? {})
-    const anyMemberSeenPast = seenValues.some(seq => Number.isInteger(seq) && seq >= relayFrom)
-      || floorValues.some(seq => Number.isInteger(seq) && seq >= relayFrom)
+    const anyMemberSeenPast = Object.entries(room?.seen ?? {}).some(([botId, seq]) => isSeqCoveredBy(seq, room?.seenGaps?.[botId], relayFrom))
+      || Object.entries(room?.cleanFloor ?? {}).some(([botId, seq]) => isSeqCoveredBy(seq, room?.cleanFloorGaps?.[botId], relayFrom))
     const hasBotReplyPast = maxBotReplySeq !== undefined && maxBotReplySeq > relayFrom
     if (!anyMemberSeenPast && !hasBotReplyPast) return false
     if (!hasLifecycleEvents && Number.isInteger(room?.seq) && room.seq >= relayFrom) {
@@ -7324,6 +7762,7 @@ export function install(rt) {
     const peers = room.members.filter(id => id !== member.id).map(rt.botOf).filter(Boolean)
       .map(bot => `${bot.name}${rt.isAdminOf(room, bot.id) ? ' (admin)' : ''}`)
     const leads = rt.isAdminOf(room, member.id)
+    const seenSnapshot = roomCursorSnapshot(room)
     const { all: allUnseen, lines } = unseenWindow(room, member.id)
     const droppedByDelta = Math.max(0, allUnseen.length - lines.length)
     const earlierAll = lines.filter(line => line.seq < round.startSeq)
@@ -7337,17 +7776,11 @@ export function install(rt) {
     if (slot.ledgerDispatchSeqs instanceof Set && slot.ledgerDispatchSeqs.size > 0) {
       const book = bookOf(room.id)
       const present = [...earlier, ...current]
-      const hasLineFor = (rec) => present.some(line => (
-        line.seq === rec.seq
-        || (typeof rec.rpcId === 'string' && rec.rpcId !== '' && line.rpcId === rec.rpcId)
-        || (typeof rec.messageId === 'string' && rec.messageId !== '' && line.messageId === rec.messageId)
-        || (Number.isInteger(rec.eventSeq) && line.eventSeq === rec.eventSeq && line.eventSession === rec.eventSession)
-      ))
       const missing = []
       for (const seq of [...slot.ledgerDispatchSeqs].filter(Number.isInteger).sort((a, b) => a - b)) {
         const rec = (room.log ?? []).find(line => line.seq === seq)
           ?? rt.ledger?.record?.(book, seq)
-        if (rec === undefined || rec.event !== undefined || hasLineFor(rec)) continue
+        if (rec === undefined || rec.event !== undefined || roomLogHasRecord(present, rec)) continue
         const line = cutLine(rec)
         missing.push(line)
         present.push(line)
@@ -7355,10 +7788,14 @@ export function install(rt) {
       if (missing.length > 0) {
         current.push(...missing)
         current.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+        if (seenSnapshot.gaps.length > 0) {
+          const injectedSeqs = new Set(missing.map(line => line.seq).filter(Number.isInteger))
+          seenSnapshot.gaps = seenSnapshot.gaps.filter(seq => !injectedSeqs.has(seq))
+        }
       }
     }
     const owed = results.filter(result => ![...earlier, ...current].some(line => line.seq === result.seq))
-    const spokeThisRound = (room.seen[member.id] ?? 0) >= round.startSeq
+    const spokeThisRound = isSeqCoveredBy(room.seen?.[member.id], room.seenGaps?.[member.id], round.startSeq)
     const overrideInstructions = slot.resultOnly
       ? `These are results of a finished request. Your reply is for the group; names in it do not call anyone. For a distinct next task use delegate_work with follow_up_to "${slot.resultRef}".`
       : slot.workId !== undefined
@@ -7371,7 +7808,7 @@ export function install(rt) {
     const notice = noticeText ? `Group notice (shared instructions for every member):\n${noticeText}` : ''
     const adminText = leads ? adminNote(room) : ''
     const adminMetaText = leads ? adminNote(room, { includeSkillPath: false }) : ''
-    if (round.kickoff) return { text: [members, notice, adminText, roomKickoff(rt.uiLanguage?.())].filter(Boolean).join('\n\n'), images: [], files: [], meta: undefined }
+    if (round.kickoff) return { text: [members, notice, adminText, roomKickoff(rt.uiLanguage?.())].filter(Boolean).join('\n\n'), images: [], files: [], meta: undefined, seenSnapshot }
 
     // Group rules, members list, notice, and admin role are delivered in full once
     // per context epoch (opening turn and after any compaction). Subsequent turns in
@@ -7518,7 +7955,7 @@ export function install(rt) {
         }
       }
     }
-    return { text, images: shown.flatMap(line => line.images ?? []), files, meta: nextMeta }
+    return { text, images: shown.flatMap(line => line.images ?? []), files, meta: nextMeta, seenSnapshot }
   }
 
   async function finishedLines(room, slot) {
@@ -7574,7 +8011,7 @@ export function install(rt) {
     })
   }
 
-  async function roomTurn(room, member, sessionId, { text, images = [], files = [], meta }, note, signal, round, slot, said = [], heard = () => {}, onWork = () => {}, onTurn = () => {}, onDelivered = () => {}, onPrepareDelivery = () => {}) {
+  async function roomTurn(room, member, sessionId, { text, images = [], files = [], meta, seenSnapshot }, note, signal, round, slot, said = [], heard = () => {}, onWork = () => {}, onTurn = () => {}, onDelivered = () => {}, onPrepareDelivery = () => {}) {
     const by = slot.by
     if (signal.aborted) return null
     let ledgerDispatchSeqs = slot.ledgerDispatchSeqs instanceof Set
@@ -7676,7 +8113,10 @@ export function install(rt) {
     }
     const { started } = round
     started.push(turn)
-    const seenAt = room.seq
+    // Snapshot the member's covered watermark + deferred interior gaps so `room.seen` stays
+    // at/above already-logged replies (never replaying them or breaking `spokeThisRound`) while
+    // withheld deferred seqs remain unread until they enter `room.log`.
+    const cursorSnapshot = seenSnapshot ?? roomCursorSnapshot(room)
     const busy = rt.live.get(sessionId)?.turn !== undefined || rt.hasSubagents?.(sessionId) === true
     let deliveryKey = stableLedgerKey
     if (slot.workId !== undefined) {
@@ -8012,7 +8452,7 @@ export function install(rt) {
         return null
       }
       // An in-flight delivery can finish flushing after a clean part advances the cursor.
-      room.seen[member.id] = Math.max(room.seen[member.id] ?? 0, seenAt)
+      advanceRoomCursor(room, member.id, cursorSnapshot)
       if (meta !== undefined) rt.contextRuntime?.setGroupMeta?.(sessionId, meta, { persist: false })
       if (ledgerDispatchSeqs.length > 0 && slot.ledgerDispatchSeqs !== undefined && slot.ledgerDispatchSeqs.size > 0) {
         if (!flushConfirmed) {
@@ -8775,7 +9215,7 @@ export function install(rt) {
         }
       }
       const reply = await roomTurn(
-        room, member, session.id, { text, images: prompt.images, files: prompt.files, meta: prompt.meta }, slot.note ?? 'your turn', signal, round, slot, said,
+        room, member, session.id, { text, images: prompt.images, files: prompt.files, meta: prompt.meta, seenSnapshot: prompt.seenSnapshot }, slot.note ?? 'your turn', signal, round, slot, said,
         line => publish(line, undefined, undefined, { interim: true }),
         onWork,
         (turnNumber) => { finishedTurn = turnNumber },
@@ -9579,6 +10019,8 @@ export function install(rt) {
     liveHeadCleanCache.clear()
     unpersistedRoomSupersedes.clear()
     inFlightRecoveredDispatches.clear()
+    deferredRoomLogSeqs.clear()
+    inFlightPendingLineWrites.clear()
     failedRoomLedgerHandovers.clear()
     pendingColdRoomReconstructions.clear()
     permanentlyUnverifiablePendingSeqs.clear()
@@ -9732,8 +10174,17 @@ export function install(rt) {
             && rt.readOnly?.() === undefined
           if (roomHealthy) {
             const remainingLater = laterPosts.get(room.id) ?? []
+            const releaseRecoveredLaterTracking = () => {
+              const recoveredLaterSeqs = remainingLater
+                .map(post => post?.ledgerDispatchSeq)
+                .filter(Number.isInteger)
+              if (recoveredLaterSeqs.length > 0) untrackRecoveredDispatches(room.id, recoveredLaterSeqs)
+            }
             if (!openingFailed && remainingLater.length > 0 && runningRound(room.id) === undefined && !finalizing.has(room.id)) {
               if (hasBlockingPendingLedgerHead(room, remainingLater)) {
+                // Release in-flight tracking without removing `laterPosts` entries so
+                // their FIFO barrier stays intact for `laterSeqToIndex` on retry.
+                releaseRecoveredLaterTracking()
                 schedulePendingRoomLedgerRetry(room.id)
                 return
               }
@@ -9741,8 +10192,16 @@ export function install(rt) {
               startRound(room, remainingLater, agent)
               return
             }
+            if (openingFailed && remainingLater.length > 0 && runningRound(room.id) === undefined && !finalizing.has(room.id)) {
+              // Release in-flight tracking without stripping `laterPosts` entries so
+              // earlier queued Bot/user posts retain their FIFO position ahead of them.
+              releaseRecoveredLaterTracking()
+            }
             if (openingFailed && (holder.userIdentities.size > 0 || remainingLater.some(post => post?.botId === undefined && post?.kickoff !== true))) {
               pendingColdRoomReconstructions.add(room.id)
+            }
+            if (runningRound(room.id) === undefined && !finalizing.has(room.id) && backfillSettledDeferredRoomLog(room)) {
+              saveSoon()
             }
             if (hasPendingRoomLedgerWork(room)) schedulePendingRoomLedgerRetry(room.id)
             else if (!inFlightRecoveredDispatches.has(room.id)) clearPendingRoomLedgerRetry(room.id)
@@ -9804,23 +10263,13 @@ export function install(rt) {
     if (queued.length > 0 && filtered.length === 0) return
     const posts = filtered.length > 0 ? filtered : [{ text: '' }]
     ensureRoomLog(room)
+    const loggedRecs = []
     for (const post of posts) {
       if (!Number.isInteger(post.logged)) continue
       const loggedRec = rt.ledger?.record?.(bookOf(room.id), post.logged)
-      if (loggedRec === undefined) continue
-      const alreadyInLog = room.log.some(line => (
-        line.seq === loggedRec.seq
-        || (typeof loggedRec.rpcId === 'string' && loggedRec.rpcId !== '' && line.rpcId === loggedRec.rpcId)
-        || (typeof loggedRec.messageId === 'string' && loggedRec.messageId !== '' && line.messageId === loggedRec.messageId)
-        || (Number.isInteger(loggedRec.eventSeq) && line.eventSeq === loggedRec.eventSeq && line.eventSession === loggedRec.eventSession)
-      ))
-      if (!alreadyInLog) {
-        const line = cutLine(loggedRec)
-        const at = Number.isInteger(line.seq) ? room.log.findIndex(other => Number.isInteger(other.seq) && other.seq > line.seq) : -1
-        room.log = (at === -1 ? [...room.log, line] : [...room.log.slice(0, at), line, ...room.log.slice(at)]).slice(-ROOM_LOG_MAX)
-      }
-      if (Number.isInteger(loggedRec.seq) && loggedRec.seq > room.seq) room.seq = loggedRec.seq
+      if (loggedRec !== undefined) loggedRecs.push(loggedRec)
     }
+    if (loggedRecs.length > 0) ensureRecordsInRoomLog(room, loggedRecs)
     // Every post this round took out of the queues is visible to admission dedup from THIS
     // moment — before the first `await` in the opening pipeline — until its child works /
     // invites are durably registered (or the round closes without ever admitting it).
@@ -10337,6 +10786,9 @@ export function install(rt) {
         && !rt.deletingRooms?.has(room.id)
         && rt.roomOf(room.id) === room
         && rt.readOnly?.() === undefined
+      if (roomAlive && runningRound(room.id) === undefined && backfillSettledDeferredRoomLog(room)) {
+        saveSoon()
+      }
       const recoveredSeqSet = recoveredSeqs.length > 0 ? new Set(recoveredSeqs) : undefined
       const hasUnfinishedRecoveredSeq = recoveredSeqSet !== undefined
         && pendingRoomLedgerDispatches(room).some(item => recoveredSeqSet.has(item.record.seq))
@@ -10346,7 +10798,12 @@ export function install(rt) {
         startRound(room, later, agent)
       } else if (!signal.aborted && !stopped && roomAlive && blockedByPendingHead) {
         // Keep `laterPosts` intact in FIFO order behind partially delivered recovered record(s)
-        // whose remaining member(s) are still pending/unreadable, and retry them before draining.
+        // whose remaining member(s) are still pending/unreadable, and release any in-flight
+        // tracking on parked `later` entries so retry recovery is never deadlocked by them.
+        const deferredLaterSeqs = later
+          .map(post => post?.ledgerDispatchSeq)
+          .filter(Number.isInteger)
+        if (deferredLaterSeqs.length > 0) untrackRecoveredDispatches(room.id, deferredLaterSeqs)
         schedulePendingRoomLedgerRetry(room.id, { resetBackoff: true })
         rt.bumpLive?.('work', 'activity')
         rt.publishFeed?.('live', {})
@@ -13457,10 +13914,23 @@ export function install(rt) {
     }
     const hadUnpersistedSupersedes = hasUnpersistedRoomSupersedes(room.id)
     if (initial.length === 0 && !hadUnpersistedSupersedes) {
+      let backfilledDeferred = false
+      if (backfillSettledDeferredRoomLog(room)) {
+        backfilledDeferred = true
+        try {
+          await rt.save()
+        } catch (error) {
+          warnPersistenceError(rt, `saving backfilled room.log for ${room.id}`, error, { disposed })
+        }
+        if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+          clearPendingRoomLedgerRetry(room.id)
+          return 0
+        }
+      }
       // Only skip the post-scan `hasPendingRoomLedgerWork` re-check when zero awaits
       // elapsed since `ledgerSignature()` AND there were no open pending seqs (so no
       // masked pending record could become runnable or be appended mid-await).
-      const zeroAwaitCleanNoPending = cachedCleanLedgerRef !== undefined && !initialHasOpenPending
+      const zeroAwaitCleanNoPending = !backfilledDeferred && cachedCleanLedgerRef !== undefined && !initialHasOpenPending
       const hasPendingWork = zeroAwaitCleanNoPending
         ? (failedRoomLedgerHandovers.has(room.id) || pendingColdRoomReconstructions.has(room.id))
         : hasPendingRoomLedgerWork(room)
@@ -13520,6 +13990,7 @@ export function install(rt) {
           if (evidence?.status === 'ok' && Array.isArray(evidence.events)) {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is not persisted', room.id)
+              trackUnloggedPendingItems(room, initial)
               pendingColdRoomReconstructions.add(room.id)
               schedulePendingRoomLedgerRetry(room.id)
               return 0
@@ -13548,6 +14019,7 @@ export function install(rt) {
           } else if (evidence?.status === 'not_found') {
             if (hasDurableSessionReader && evidence.persisted !== true) {
               rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session absence is not persisted', room.id)
+              trackUnloggedPendingItems(room, initial)
               pendingColdRoomReconstructions.add(room.id)
               schedulePendingRoomLedgerRetry(room.id)
               return 0
@@ -13556,12 +14028,14 @@ export function install(rt) {
             recordSessionRefs(currentRoomSid, undefined, true)
           } else {
             rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence is unreadable: %s', room.id, evidence?.error?.message ?? evidence?.error ?? evidence?.status ?? 'error')
+            trackUnloggedPendingItems(room, initial)
             schedulePendingRoomLedgerRetry(room.id)
             return 0
           }
         } catch (error) {
           if (recoverySignal.aborted) return deferRecoveryOnAbort({ coldRoomUnreadable: idleAgent?.status !== 'running' })
           rt.warn?.('ds-bot: deferring room ledger recovery for %s because room session evidence failed: %s', room.id, error?.message ?? error)
+          trackUnloggedPendingItems(room, initial)
           schedulePendingRoomLedgerRetry(room.id)
           return 0
         }
@@ -13761,6 +14235,17 @@ export function install(rt) {
       beforeMemberCheck.push(item)
     }
     if (beforeMemberCheck.length === 0) {
+      if (backfillSettledDeferredRoomLog(room)) {
+        try {
+          await rt.save()
+        } catch (error) {
+          warnPersistenceError(rt, `saving backfilled room.log for ${room.id}`, error, { disposed })
+        }
+        if (disposed || rt.deletingRooms?.has(room.id) || rt.roomOf(room.id) !== room || rt.readOnly?.() !== undefined) {
+          clearPendingRoomLedgerRetry(room.id)
+          return 0
+        }
+      }
       if (hasPendingRoomLedgerWork(room)) {
         schedulePendingRoomLedgerRetry(room.id)
       } else if (!inFlightRecoveredDispatches.has(room.id)) {
@@ -13802,6 +14287,13 @@ export function install(rt) {
         await rt.ledger.written?.(book)
       } catch (error) {
         warnPersistenceError(rt, `persisting room ledger ${book}`, error, { disposed })
+      }
+      if (backfillSettledDeferredRoomLog(room)) {
+        try {
+          await rt.save()
+        } catch (error) {
+          warnPersistenceError(rt, `saving backfilled room.log for ${room.id}`, error, { disposed })
+        }
       }
     }
     if (recoverySettled()) {
@@ -13849,13 +14341,16 @@ export function install(rt) {
           : (Number.isFinite(rec?.time) ? rec.time : Infinity)
       )
       const runnable = []
-      for (const item of pending) {
+      const deferredFromRunnable = []
+      for (let i = 0; i < pending.length; i += 1) {
+        const item = pending[i]
         const seq = item.record.seq
         recoveryState?.seenPendingSeqs?.add?.(seq)
         if (minBlockedNativeOriginTime !== undefined && orderTimeOfRecord(item.record) >= minBlockedNativeOriginTime) {
           // An earlier persisted native turn could not yet be reconstructed into the ledger
           // (e.g. cold append EIO or concurrent handover): keep its FIFO slot and block later items.
           hasDeferredNativeHead = true
+          deferredFromRunnable.push(...pending.slice(i))
           break
         }
         if (activeBlockingHeads.some((head) => {
@@ -13868,12 +14363,14 @@ export function install(rt) {
           // without durable target delivery proof yet: block strictly later items while still
           // allowing remaining targets of that same head (`head.record.seq === seq`) to proceed.
           hasDeferredInFlightHead = true
+          deferredFromRunnable.push(...pending.slice(i))
           break
         }
         if (recoveringSeqs?.has(seq) === true) {
           // Earlier item is already in-flight with remaining unassigned speaker(s): never
           // double-dispatch it here, and block every later item from overtaking it in FIFO order.
           hasDeferredInFlightHead = true
+          deferredFromRunnable.push(...pending.slice(i))
           break
         }
         if (isPermanentlyUnverifiablePendingItem(item)) {
@@ -13887,10 +14384,12 @@ export function install(rt) {
         }
         if (isColdRowBlockedByUnreadableSession(item.record)) {
           hasUnverifiedLegacyColdRow = true
+          deferredFromRunnable.push(...pending.slice(i))
           break
         }
         if (item.record.hasReferences === true && item.references === undefined) {
           hasMissingReferences = true
+          deferredFromRunnable.push(...pending.slice(i))
           break
         }
         const checkedBotsForSeq = checkedMemberPairs.get(seq)
@@ -13898,6 +14397,7 @@ export function install(rt) {
           // Never dispatch an item (or a newly computed speaker after mid-await mode/admin/member
           // changes) whose member receipts were not checked in this pass.
           hasUncheckedMemberReceipt = true
+          deferredFromRunnable.push(...pending.slice(i))
           break
         }
         const held = new Set([
@@ -13914,7 +14414,10 @@ export function install(rt) {
         if (speakers.length === 0) {
           // Non-terminal holds (in-flight claim or unreadable member receipt proof) block later
           // items from jumping ahead; fully cancelled items are terminal and do not block FIFO.
-          if (hasTransientHold) break
+          if (hasTransientHold) {
+            deferredFromRunnable.push(...pending.slice(i))
+            break
+          }
           continue
         }
         const skipSpeakerIds = new Set(item.skipSpeakerIds ?? [])
@@ -13922,8 +14425,12 @@ export function install(rt) {
         runnable.push({ ...item, speakers, skipSpeakerIds })
         // Partially deliverable item whose remaining target(s) are transiently held may still
         // dispatch its ready speakers now, while strictly later items wait behind it in FIFO order.
-        if (hasTransientHold) break
+        if (hasTransientHold) {
+          deferredFromRunnable.push(...pending.slice(i + 1))
+          break
+        }
       }
+      if (deferredFromRunnable.length > 0) trackUnloggedPendingItems(room, deferredFromRunnable)
       pending = runnable
     }
     if (
@@ -13994,7 +14501,10 @@ export function install(rt) {
         if (firstSeqDrop > 0) batch = batch.slice(0, firstSeqDrop)
       }
     }
-    if (batch.length < pending.length) schedulePendingRoomLedgerRetry(room.id)
+    if (batch.length < pending.length) {
+      trackUnloggedPendingItems(room, pending.slice(batch.length))
+      schedulePendingRoomLedgerRetry(room.id)
+    }
     if (batch.length === 0) return 0
     if (running === undefined && !finalizing.has(room.id)) {
       const currentLater = laterPosts.get(room.id)
@@ -14056,6 +14566,7 @@ export function install(rt) {
         }
         const firstIdx = laterSeqToIndex.get(batch[0].record.seq)
         if (firstIdx !== undefined && firstIdx > 0) {
+          trackUnloggedPendingItems(room, batch)
           const prefix = boundEntries.slice(0, firstIdx)
           if (prefix.every(entry => entry.post?.botId !== undefined || entry.post?.kickoff === true)) {
             const leadingBotPosts = prefix.map(entry => entry.post)
@@ -14095,6 +14606,7 @@ export function install(rt) {
             }
           }
           if (keptBatch.length < batch.length) {
+            trackUnloggedPendingItems(room, batch.slice(keptBatch.length))
             batch = keptBatch
             schedulePendingRoomLedgerRetry(room.id)
           }
@@ -14114,34 +14626,25 @@ export function install(rt) {
         }
       }
     }
-    const batchSeqSet = new Set(batch.map(item => item.record.seq))
-    const currentRoomInbox = rt.roomInbox.get(room.id)
-    if (Array.isArray(currentRoomInbox) && currentRoomInbox.length > 0 && liveRoomAgent?.status !== 'running') {
-      const keptInbox = currentRoomInbox.filter((post) => {
-        if (post?.botId !== undefined) return true
-        const matched = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })
-        return !(matched !== undefined && batchSeqSet.has(matched.seq))
-      })
-      if (keptInbox.length !== currentRoomInbox.length) {
-        if (keptInbox.length > 0) rt.roomInbox.set(room.id, keptInbox)
-        else rt.roomInbox.delete(room.id)
-      }
-    }
-    for (const { record } of batch) {
-      const alreadyInLog = room.log.some(line => (
-        line.seq === record.seq
-        || (typeof record.rpcId === 'string' && record.rpcId !== '' && line.rpcId === record.rpcId)
-        || (typeof record.messageId === 'string' && record.messageId !== '' && line.messageId === record.messageId)
-        || (Number.isInteger(record.eventSeq) && line.eventSeq === record.eventSeq && line.eventSession === record.eventSession)
-      ))
-      if (!alreadyInLog) {
-        const line = cutLine(record)
-        const at = Number.isInteger(line.seq) ? room.log.findIndex(other => Number.isInteger(other.seq) && other.seq > line.seq) : -1
-        room.log = (at === -1 ? [...room.log, line] : [...room.log.slice(0, at), line, ...room.log.slice(at)]).slice(-ROOM_LOG_MAX)
-      }
-      if (Number.isInteger(record.seq) && record.seq > room.seq) room.seq = record.seq
-    }
     const seqs = batch.map(item => item.record.seq)
+    const batchSeqSet = new Set(seqs)
+    const pruneBatchFromRoomInbox = () => {
+      const currentRoomInbox = rt.roomInbox.get(room.id)
+      if (Array.isArray(currentRoomInbox) && currentRoomInbox.length > 0 && liveRoomAgent?.status !== 'running') {
+        const keptInbox = currentRoomInbox.filter((post) => {
+          if (post?.botId !== undefined) return true
+          const matched = findMatchingRoomLedgerDispatchRecord(room.id, { inboxId: post?.messageId, rpcId: post?.rpcId })
+          return !(matched !== undefined && batchSeqSet.has(matched.seq))
+        })
+        if (keptInbox.length !== currentRoomInbox.length) {
+          if (keptInbox.length > 0) rt.roomInbox.set(room.id, keptInbox)
+          else rt.roomInbox.delete(room.id)
+        }
+      }
+    }
+    const ensureBatchInRoomLog = () => {
+      ensureRecordsInRoomLog(room, batch.map(item => item.record))
+    }
     trackRecoveredDispatches(room.id, seqs)
     let handedOff = false
     try {
@@ -14158,6 +14661,8 @@ export function install(rt) {
         ...(skipSpeakerIds !== undefined ? { skipSpeakerIds } : {}),
       }))
       if (canJoinRunning) {
+        pruneBatchFromRoomInbox()
+        ensureBatchInRoomLog()
         for (const item of batch) {
           running.userIdentities ??= new Set()
           for (const key of roomIdentityKeysOf({ inboxId: item.record.messageId, rpcId: item.record.rpcId })) running.userIdentities.add(key)
@@ -14193,16 +14698,23 @@ export function install(rt) {
         return batch.length
       }
       if (finalizing.has(room.id) || running !== undefined) {
+        trackUnloggedPendingItems(room, batch)
         const existingLater = laterPosts.get(room.id) ?? []
         const hasAnyIsolated = runningHasIsolated || recoveredPosts.some(postRequiresIsolatedRound) || existingLater.some(postRequiresIsolatedRound)
         if (hasAnyIsolated && (runningHasIsolated || existingLater.length > 0 || recoveredPosts.length > 1)) {
           schedulePendingRoomLedgerRetry(room.id)
           return 0
         }
+        // Defer inserting into `room.log` until `runRoundFrom` actually starts this
+        // parked round; inserting now would expose a later isolated post (e.g. images)
+        // to the currently starting/running round's `roomPrompt` via `unseenWindow`.
+        pruneBatchFromRoomInbox()
         laterPosts.set(room.id, [...existingLater, ...recoveredPosts])
         handedOff = true
         return batch.length
       }
+      pruneBatchFromRoomInbox()
+      ensureBatchInRoomLog()
       startRound(room, recoveredPosts, agent)
       handedOff = true
       return batch.length
