@@ -754,6 +754,8 @@ test('Subagent card opens child session in viewer, and background job card strea
     })
     // While collapsed, only `job-list` is called (never `job-read`).
     const collapsedTree = outInst.render()
+    const [runningDot] = h.all(collapsedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(runningDot?.props?.['data-state'], 'working')
     await tick()
     assert.equal(collapsedCalls.some(c => c.endpoint === 'job-list'), true)
     assert.equal(collapsedCalls.some(c => c.endpoint === 'job-read'), false)
@@ -768,6 +770,8 @@ test('Subagent card opens child session in viewer, and background job card strea
     for (const fn of feedListeners) fn('jobs', { sessionId: 'parent-1', jobId: 'job-live-2' })
     await tick()
     const finishedTree = outInst.render()
+    const [finishedDot] = h.all(finishedTree, n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(finishedDot?.props?.['data-state'], 'ok')
     const finishedText = h.textOf(finishedTree)
     assert.match(finishedText, /Earlier output was dropped/)
     assert.match(finishedText, /Truncated/)

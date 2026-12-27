@@ -478,6 +478,15 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     || showLivePanel
     || rawResult !== ''
 
+  const rowTone = toolName === 'job_output'
+    ? (effectiveOutputStatus === 'failed' ? 'danger'
+      : effectiveOutputStatus === 'running' ? 'working'
+        : effectiveOutputStatus === 'killed' || effectiveOutputStatus === 'stopping' || parsedOutput?.truncated ? 'warn'
+          : undefined)
+    : toolName === 'job_kill' && parsedKill?.outcome === 'stopping'
+      ? 'warn'
+      : undefined
+
   return h(ToolCardShell, {
     icon: TerminalIcon,
     label: t(JOB_LABELS[toolName] ?? 'Background job'),
@@ -485,6 +494,7 @@ export function JobToolView({ toolName, block, phase, useDisclosure, sessionId, 
     badges,
     phase,
     isError,
+    tone: rowTone,
     duration: formatToolDuration(block, phase),
     expanded: disclosure.expanded,
     onToggle: disclosure.toggle,

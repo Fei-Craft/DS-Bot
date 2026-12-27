@@ -30101,17 +30101,6 @@ var init_collapse = __esm({
 });
 
 // src/client/ui/deep-view-row.js
-function badgeToneOf(node, best = void 0) {
-  if (!node || typeof node !== "object") return best;
-  if (Array.isArray(node)) {
-    let acc2 = best;
-    for (const child of node) acc2 = badgeToneOf(child, acc2);
-    return acc2;
-  }
-  const badgeTone = node.props?.["data-tone"];
-  const acc = (BADGE_TONE_RANK[badgeTone] ?? 0) > (BADGE_TONE_RANK[best] ?? 0) ? badgeTone : best;
-  return node.props?.children ? badgeToneOf(node.props.children, acc) : acc;
-}
 function DeepViewRow({
   icon: icon4 = null,
   label,
@@ -30136,8 +30125,7 @@ function DeepViewRow({
   children = null
 }) {
   const running = phase === "preparing" || phase === "start";
-  const effectiveTone = tone ?? badgeToneOf(badges);
-  const statusState = running ? "working" : isError || effectiveTone === "error" || effectiveTone === "danger" ? "error" : effectiveTone === "warn" ? "alert" : effectiveTone === "muted" ? "muted" : "ok";
+  const statusState = running ? "working" : isError || tone === "error" || tone === "danger" ? "error" : tone === "working" ? "working" : tone === "warn" ? "alert" : tone === "muted" ? "muted" : "ok";
   const interactive = hasBody || typeof onToggle === "function";
   const headContent = [
     (0, import_react7.createElement)(StatusIndicator, {
@@ -30302,7 +30290,7 @@ function IntoTranscript({ blank: blank3 = false, selectors = DEFAULT_COLUMN_SELE
     hostRef.current !== null ? (0, import_react_dom.createPortal)(children, hostRef.current) : children
   );
 }
-var import_react7, import_react_dom, BADGE_TONE_RANK, DEFAULT_COLUMN_SELECTORS;
+var import_react7, import_react_dom, DEFAULT_COLUMN_SELECTORS;
 var init_deep_view_row = __esm({
   "src/client/ui/deep-view-row.js"() {
     import_react7 = require("react");
@@ -30311,7 +30299,6 @@ var init_deep_view_row = __esm({
     init_i18n();
     init_status_indicator();
     init_collapse();
-    BADGE_TONE_RANK = Object.assign(/* @__PURE__ */ Object.create(null), { danger: 3, error: 3, warn: 2, muted: 1 });
     DEFAULT_COLUMN_SELECTORS = Object.freeze({
       center: "[data-bt-center], .dsb-chat",
       flow: "[data-bt-flow]",
@@ -49888,8 +49875,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-bt-os=macos] .bt-le
 .bt-leftcol[data-folding]{overflow:hidden;transition:width ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing}}
 .bt-leftcol[data-folding]>.bt-side{flex:none;width:calc(var(--bt-lc-w) - 24px)}
 .bt-leftcol[data-left=rail][data-folding]>.bt-side{width:var(--bt-lc-w);margin-inline:auto}
-.bt-dot{position:absolute;top:4px;right:6px;border-radius:50%;background:var(--bt-dot-bg,var(--bt-sidebar));box-shadow:0 0 0 1.5px var(--bt-dot-bg,var(--bt-sidebar))}
-:is(.bt-row,.bt-tile,.bt-rail-folder):hover>.bt-dot{--bt-dot-bg:color-mix(in srgb,var(--bt-ink) 5%,var(--bt-sidebar))}
+.bt-dot{position:absolute;top:2px;right:3px}
 .bt-dot-wait{color:var(--bt-warn)}
 
 .bt-head{position:relative;display:flex;justify-content:center;align-items:center;height:40px;flex:none;pointer-events:none}

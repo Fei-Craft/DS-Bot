@@ -162,37 +162,34 @@ test('DeepViewRow maps running, isError, tone, and completed states to StatusInd
   assert.equal(okInd.props.role, undefined)
   assert.equal(okInd.props['aria-label'], undefined)
 
-  // Domain status badges (`data-tone`) must drive StatusIndicator when `tone` is omitted.
-  const dangerBadgeTree = expand(react.createElement(DeepViewRow, {
+  const workingToneTree = expand(react.createElement(DeepViewRow, { label: 'Job output', phase: 'result', tone: 'working' }))
+  const [workingToneInd] = walk(workingToneTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(workingToneInd.props['data-state'], 'working')
+  assert.equal(workingToneInd.props['aria-hidden'], true)
+
+  const errorBeatsWorkingToneTree = expand(react.createElement(DeepViewRow, {
     label: 'Job output',
     phase: 'result',
-    badges: [
-      react.createElement('span', { key: 'st', className: 'dsb-tool-pill', 'data-tone': 'danger' }, 'Failed'),
-      react.createElement('span', { key: 'tr', className: 'dsb-tool-pill', 'data-tone': 'warn' }, 'Truncated'),
-    ],
+    isError: true,
+    tone: 'working',
   }))
-  const [dangerBadgeInd] = walk(dangerBadgeTree, node => node.props?.['data-status-ind'] !== undefined)
-  assert.equal(dangerBadgeInd.props['data-state'], 'error')
+  const [errorBeatsWorkingToneInd] = walk(errorBeatsWorkingToneTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(errorBeatsWorkingToneInd.props['data-state'], 'error')
 
-  const warnBadgeTree = expand(react.createElement(DeepViewRow, {
-    label: 'Web fetch',
+  // Informational/parameter-echo badges (e.g. `Confirmed`, `Foreground`) must not
+  // promote a successful row to `alert` when explicit `tone` is omitted.
+  const infoWarnBadgeTree = expand(react.createElement(DeepViewRow, {
+    label: 'Click',
     phase: 'result',
-    badges: [
-      react.createElement('span', { key: 'code', className: 'dsb-tool-pill', 'data-tone': 'ok' }, '200'),
-      react.createElement('span', { key: 'tr', className: 'dsb-tool-pill', 'data-tone': 'warn' }, 'Truncated'),
-    ],
+    badges: [react.createElement('span', { key: 'confirm', className: 'dsb-tool-pill', 'data-tone': 'warn' }, 'Confirmed')],
   }))
-  const [warnBadgeInd] = walk(warnBadgeTree, node => node.props?.['data-status-ind'] !== undefined)
-  assert.equal(warnBadgeInd.props['data-state'], 'alert')
+  const [infoWarnBadgeInd] = walk(infoWarnBadgeTree, node => node.props?.['data-status-ind'] !== undefined)
+  assert.equal(infoWarnBadgeInd.props['data-state'], 'ok')
 
-  const explicitToneWinsTree = expand(react.createElement(DeepViewRow, {
-    label: 'Explicit',
-    phase: 'result',
-    tone: 'ok',
-    badges: [react.createElement('span', { key: 'tr', className: 'dsb-tool-pill', 'data-tone': 'warn' }, 'Note')],
-  }))
-  const [explicitToneInd] = walk(explicitToneWinsTree, node => node.props?.['data-status-ind'] !== undefined)
-  assert.equal(explicitToneInd.props['data-state'], 'ok')
+  // `.bt-dot` must not paint an opaque `--bt-sidebar` disc over transparent material,
+  // tinted rail trays, or active rail folders.
+  assert.match(SHELL_CSS, /\.bt-dot\{position:absolute;top:2px;right:3px\}/)
+  assert.doesNotMatch(SHELL_CSS, /\.bt-dot\{[^}]*--bt-sidebar/)
 })
 
 test('collapsed rail folder button announces active statusKind in aria-label and renders StatusIndicator', () => {
