@@ -37,6 +37,7 @@ export const CONTROL_PLANE_TOOLS = new Set([
   'schedule_create',
   'group_schedule_create',
   'watch',
+  'come_back',
   'todo_write',
   'create_goal',
   'update_goal',
