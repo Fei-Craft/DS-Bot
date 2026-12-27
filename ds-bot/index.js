@@ -4,10 +4,13 @@
 import { join } from 'node:path'
 import { installSocketTosGuard } from './src/host/socket-tos-guard.js'
 import { installH2IdleGuard } from './src/host/h2-idle-guard.js'
+import { createPrefixTracker } from './src/host/cache-prefix.js'
 import * as diagnostics from './src/host/diagnostics.js'
 import * as branding from './src/host/branding.js'
 import * as telemetry from './src/host/telemetry.js'
 import * as store from './src/host/store.js'
+import * as liveVersions from './src/host/live-versions.js'
+import * as resolvedViews from './src/host/resolved-views.js'
 import * as sessionRecovery from './src/host/session-recovery.js'
 import * as sessionLifecycle from './src/host/session-lifecycle.js'
 import * as contextRuntime from './src/host/context-runtime.js'
@@ -59,6 +62,7 @@ import * as capabilities from './src/host/capabilities.js'
 import * as plugins from './src/host/plugins/index.js'
 import * as learning from './src/host/learning.js'
 import * as schedules from './src/host/schedules.js'
+import * as initiative from './src/host/initiative.js'
 import * as providerGate from './src/host/provider-gate.js'
 import * as usage from './src/host/usage.js'
 import * as update from './src/host/update.js'
@@ -73,6 +77,7 @@ import * as mobile from './src/host/mobile.js'
 import * as feed from './src/host/feed.js'
 import * as fonts from './src/host/fonts.js'
 import * as deepViewAssets from './src/host/deep-view-assets.js'
+import * as mapTiles from './src/host/map-tiles.js'
 import * as sessionFollow from './src/host/session-follow.js'
 import * as sessionControls from './src/host/session-controls.js'
 import * as jobs from './src/host/jobs.js'
@@ -92,6 +97,7 @@ import { installBotCodeMode } from './src/host/bot-code-mode.js'
 import * as deepseekServices from './src/host/deepseek-services.js'
 import * as sideApp from './src/host/side-app.js'
 import * as mentions from './src/host/mentions.js'
+import * as workerSessions from './src/host/worker-sessions.js'
 
 export { COLORS } from './src/host/constants.js'
 export { defineBotPlugin, defineBrowserProvider } from './src/host/plugins/sdk.js'
@@ -104,8 +110,9 @@ export { name, inject } from './src/host/entry.js'
 // store → contextRuntime → coordinationDb → ledger → dshAdapter come first so every
 // module sees `rt.coordDb` and the unified D1–D4 adapter; usage meters model requests
 // after every listener that rewrites them; privacy checks a call before tools do;
-// extraFolders answers an approval ahead of approvals, which would show it to the user.
-const MODULES = [diagnostics, branding, store, sessionRecovery, sessionLifecycle, contextRuntime, coordinationDb, ledger, mentions, dshAdapter, models, providers, permissions, turns, steer, handoffs, requests, sessionPool, delivery, roster, folders, privacy, agents, prompt, timeContext, tools, issueReport, deepseekServices, sideApp, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, parts, botTasks, changes, images, avatarLibrary, appearance, mcpCalls, mcpLazy, secrets, connectors, capabilities, plugins, learning, schedules, browser, browserPlugins, computer, inbox, chatgpt, xaiPlan, providerGate, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, deepViewAssets, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, cloudAuth, phone, im, externalApi, channel, events, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents]
+// extraFolders answers an approval ahead of approvals, which would show it to the user;
+// initiative comes last: it adds a tool and starts turns once everything a turn needs is there.
+const MODULES = [diagnostics, branding, store, liveVersions, resolvedViews, sessionRecovery, sessionLifecycle, contextRuntime, coordinationDb, ledger, mentions, dshAdapter, models, providers, permissions, turns, steer, handoffs, requests, sessionPool, delivery, roster, folders, privacy, agents, workerSessions, prompt, timeContext, tools, issueReport, deepseekServices, sideApp, chatIndex, groups, goals, agentCommands, tasks, approvals, extraFolders, resume, memory, parts, botTasks, changes, images, avatarLibrary, appearance, mcpCalls, mcpLazy, secrets, connectors, capabilities, plugins, learning, schedules, browser, browserPlugins, computer, inbox, chatgpt, xaiPlan, providerGate, usage, update, releaseNotes, dshUpdate, telemetry, thinking, mobile, sessionControls, feed, fonts, deepViewAssets, mapTiles, sessionFollow, jobs, workspacePanel, engineSettings, messageFeedback, cloudAuth, phone, im, externalApi, channel, events, remote, officeSkills, goalSkills, maintenanceSkills, manualSkills, localAgents, initiative]
 
 export function apply(ctx, config = {}) {
   ctx.effect(() => installSocketTosGuard(), 'ds-bot: socket type of service')
@@ -123,6 +130,8 @@ export function createRuntime(ctx, config = {}, codeMode) {
     dshHome,
     home,
     statePath: join(home, 'state.json'),
+    // Runtime-scoped prompt-cache prefix retention & sent-request tracker.
+    prefixTracker: createPrefixTracker(),
     // The Bot-only tools each module defines; tools.js registers them in each
     // Bot Session's own scope, never globally (see shareBotTools).
     teamTools: [],
@@ -135,6 +144,7 @@ export function createRuntime(ctx, config = {}, codeMode) {
       mainRole: config.mainRole ?? 'Chief of Staff',
     },
   }
+  ctx.effect?.(() => () => rt.prefixTracker.dispose(), 'ds-bot: prefix tracker')
   for (const module of MODULES) module.install(rt)
   if (codeMode !== undefined) installBotCodeMode(rt, codeMode)
   rt.installed = true

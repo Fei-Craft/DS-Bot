@@ -289,7 +289,8 @@ function ToolCallBranch({
     inlineApprovalNode,
     h('div', { className: 'dsb-tool-children' },
       subCalls.map((child, index) => h(ToolCallBranch, {
-        key: child?.callId ? `call:${child.callId}` : `sub:${index}`,
+        // An id used again goes to the new call; the earlier one stays mounted, with what was typed.
+        key: child?.callId ? `call:${child.modelCallId ?? child.callId}` : `sub:${index}`,
         block: child,
         turn: effectiveTurn,
         cwd,
