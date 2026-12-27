@@ -2084,10 +2084,14 @@ export interface HostRuntime {
   updateBot: any
   /** @owner src/host/update.js */
   updateCheck: any
+  /** @owner src/host/update.js */
+  updateRollback: any
   /** @owner src/host/roster.js */
   updateRoom: any
   /** @owner src/host/update.js */
   updateStart: any
+  /** @owner src/host/update.js */
+  updateVersions: any
   /** @owner src/host/update.js */
   updateView: any
   /** @owner src/host/handoffs.js */
