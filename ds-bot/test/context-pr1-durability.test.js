@@ -1726,7 +1726,12 @@ test('#3259 R4: reverting to a matching usable preset clears an empty idle pause
   delete entry.resume
   entry.keys = []
   await host.rt.updateBot('b', { agentPreset: 'standard' })
-  assert.ok(await waitFor(() => !host.rt.isPrecommitPaused('b')))
+  // updateBot starts preset recovery in the background. The write can finish after the in-memory pause clears.
+  assert.ok(await waitFor(() => {
+    if (host.rt.isPrecommitPaused('b')) return false
+    const saved = host.state()
+    return saved.switching.b?.precommitPause === undefined && saved.bots.b.failures?.b === undefined
+  }))
   assert.equal(host.state().bots.b.failures?.b, undefined)
   assert.equal(host.rt.chatOf('b'), 'b')
 })
