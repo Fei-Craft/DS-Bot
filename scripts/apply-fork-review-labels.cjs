@@ -127,6 +127,12 @@ function isSupersededByNative(candidate, reviews, matchState) {
   });
 }
 
+function isEditedComment(comment, createdAt) {
+  if (comment.updated_at == null) return false;
+  const updatedAt = Date.parse(comment.updated_at);
+  return !Number.isFinite(updatedAt) || updatedAt > createdAt;
+}
+
 function getLabelBacking({ reviews, comments, timeline, headSha, excludedReviewId, status, reviewedBy }) {
   let lastResetTs = -Infinity;
   const labelLastActor = new Map();
@@ -154,14 +160,19 @@ function getLabelBacking({ reviews, comments, timeline, headSha, excludedReviewI
     const marker = getReviewMarker(other, headSha);
     if (!marker) continue;
     if (isSupersededByNative({ review: other, submittedAt: time }, reviews)) continue;
-    entries.push({ time, id: other.id, marker });
+    entries.push({ time, id: other.id, marker, backed: true });
   }
   for (const comment of comments) {
+    if (!comment || comment.user?.type !== 'User') continue;
     const time = Date.parse(comment.created_at);
     if (!Number.isFinite(time) || time < lastResetTs) continue;
     const marker = parseTrustedReview(comment);
     if (!marker || !matchesReviewHead(marker, headSha, null)) continue;
-    entries.push({ time, id: isId(comment.id) ? comment.id : 0, marker });
+    // pr-triage-labels.yml triggers only on issue_comment creation, not edits, so an
+    // edited comment's current body cannot be trusted as proof that label sync applied it.
+    const edited = isEditedComment(comment, time);
+    if (edited && marker.status === status) continue;
+    entries.push({ time, id: isId(comment.id) ? comment.id : 0, marker, backed: !edited });
   }
   entries.sort((a, b) => (a.time - b.time) || (a.id - b.id));
 
@@ -172,6 +183,7 @@ function getLabelBacking({ reviews, comments, timeline, headSha, excludedReviewI
   const latestDecision = entries.at(-1) || null;
   const statusBackedByReview = Boolean(
     latestDecision &&
+    latestDecision.backed &&
     latestDecision.marker.status === status &&
     !hasManualLabelChange(timeline, latestDecision.time)
   );
@@ -184,6 +196,7 @@ function getLabelBacking({ reviews, comments, timeline, headSha, excludedReviewI
   const reviewedByBackedByReview = Boolean(
     reviewedBy &&
     entries.slice(lastReReviewIdx + 1).some((entry) =>
+      entry.backed &&
       entry.marker.status !== 'review/re-review' &&
       entry.marker.reviewedBy === reviewedBy &&
       !hasManualUnlabelSince(reviewedBy, entry.time)

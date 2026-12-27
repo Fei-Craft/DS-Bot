@@ -593,6 +593,57 @@ describe('Fork PR review relaying', () => {
     assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved'])
   })
 
+  it('post-write rollback does not treat a pre-existing edited comment as approval backing when the fork review loses its marker', async () => {
+    const fixture = forkReviewFixture('approved')
+    fixture.comments.push({
+      id: 90,
+      user: { id: 22, type: 'User' },
+      author_association: 'COLLABORATOR',
+      created_at: '2026-12-14T05:30:00Z',
+      updated_at: '2026-12-14T05:31:00Z',
+      body: `Review: approved\nReviewer: Gemini App (Gemini) @ ${fixture.pr.head.sha.slice(0, 8)}`,
+    })
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origAdd = fixture.github.rest.issues.addLabels
+    let stripped = false
+    fixture.github.rest.issues.addLabels = async (params) => {
+      await origAdd(params)
+      if (!stripped) {
+        stripped = true
+        fixture.review.body = 'Withdrawn'
+      }
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin'])
+  })
+
+  it('post-write rollback preserves approval backed by an unedited approval comment while removing unbacked reviewer label', async () => {
+    const fixture = forkReviewFixture('approved')
+    fixture.review.body = `Review: approved\nReviewer: Codex @ ${fixture.pr.head.sha.slice(0, 8)}`
+    fixture.comments.push({
+      id: 91,
+      user: { id: 22, type: 'User' },
+      author_association: 'COLLABORATOR',
+      created_at: '2026-12-14T05:30:00Z',
+      updated_at: '2026-12-14T05:30:00Z',
+      body: `Review: approved\nReviewer: Gemini App (Gemini) @ ${fixture.pr.head.sha.slice(0, 8)}`,
+    })
+    const receipt = await resolveForkReview(fixture)
+    assert.ok(receipt)
+    const origAdd = fixture.github.rest.issues.addLabels
+    let stripped = false
+    fixture.github.rest.issues.addLabels = async (params) => {
+      await origAdd(params)
+      if (!stripped) {
+        stripped = true
+        fixture.review.body = 'Withdrawn'
+      }
+    }
+    await applyForkReview({ ...fixture, ...receipt })
+    assert.deepEqual([...fixture.labels].sort(), ['agent/devin', 'review/approved'])
+  })
+
   it('does not skip labeling after a same-author inline COMMENTED reply without a Review header', async () => {
     const fixture = forkReviewFixture()
     const receipt = await resolveForkReview(fixture)
