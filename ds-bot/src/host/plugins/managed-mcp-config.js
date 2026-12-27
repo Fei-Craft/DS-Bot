@@ -1,36 +1,17 @@
 import { constants } from 'node:fs'
-import { access, realpath, stat } from 'node:fs/promises'
-import { validateHeaderName } from 'node:http'
-import { delimiter, extname, isAbsolute, join, resolve } from 'node:path'
+import { access, mkdir, realpath, stat } from 'node:fs/promises'
+import { delimiter, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { SENSITIVE_ENV_PATTERN } from './env.js'
+import { checkField, inherited } from './managed-mcp-fields.js'
 import { previewPluginDirectory } from './preview-directory.js'
 import { isManagedPath } from './managed-path.js'
 import { childPathEntry, transportPathEnv } from './user-path.js'
 
-const inherited = /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|LC_CTYPE|ELECTRON_RUN_AS_NODE)$/i
-const reserved = /^(?:PLUGIN_ROOT$|PLUGIN_DATA$|DSH(?:_|$)|DS_BOT(?:_|$)|NODE_|LD_|DYLD_|ELECTRON_|PYTHON|NPM_|BASH_ENV$|ENV$|COMSPEC$|SHELL$|HOME$|USERPROFILE$|SSH_|KUBECONFIG$|DOCKER_|GPG_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i
-const controlled = /^(?:host|connection|keep-alive|content-length|transfer-encoding|upgrade|te|trailer|expect|origin|referer|accept|content-type|mcp-session-id|mcp-protocol-version|last-event-id|forwarded|via|proxy-.*|sec-.*|x-forwarded-.*)$/i
-
-function checkField(transport, field) {
-  if (typeof field !== 'string' || Object.hasOwn(Object.prototype, field) || field === 'prototype') throw new Error('Invalid MCP field')
-  if (transport === 'stdio') {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(field) || reserved.test(field) || inherited.test(field)) throw new Error('Unsafe MCP environment name')
-  } else if (transport === 'streamable-http') {
-    validateHeaderName(field)
-    if (controlled.test(field)) throw new Error('Unsafe MCP header')
-  } else throw new Error('Unsupported MCP transport')
-}
-
 export function assertBindingField(config, field) {
   checkField(config.transport, field)
-  if (config.transport === 'stdio') {
-    if (config.declared.some(key => key.toLowerCase() === field.toLowerCase() && (key !== field || config.env[key] !== ''))) {
-      throw new Error('Conflicting MCP binding')
-    }
-    return
-  }
-  const fields = config.headers
-  if (Object.keys(fields).some(key => key.toLowerCase() === field.toLowerCase() && (key !== field || fields[key] !== ''))) {
+  const fields = config.transport === 'stdio' ? config.env : config.headers
+  const declared = config.transport === 'stdio' ? config.declared : Object.keys(fields)
+  if (declared.some(key => key.toLowerCase() === field.toLowerCase() && (key !== field || fields[key] !== ''))) {
     throw new Error('Conflicting MCP binding')
   }
 }
@@ -84,7 +65,36 @@ async function executable(root, command, searchPath, approvedPath) {
   throw new Error('MCP executable unavailable')
 }
 
-export async function resolveManagedMcp({ component, directory, revision }, dataDirectory, approvedTarget) {
+async function dataCwd(data, cwd, mode) {
+  let dir = await checkedPath(data, true)
+  for (const segment of relative(data, cwd).split(sep).filter(Boolean)) {
+    const next = join(dir, segment)
+    try {
+      await checkedPath(next, true)
+    } catch (error) {
+      if (error.code !== 'ENOENT' || mode === 'require') throw error
+      if (mode === 'create') {
+        await checkedPath(dir, true)
+        try {
+          await mkdir(next, { mode: 0o700 })
+        } catch (failure) {
+          if (failure.code !== 'EEXIST') throw failure
+        }
+        await checkedPath(next, true)
+      }
+    }
+    dir = next
+  }
+  return dir
+}
+
+export async function prepareManagedMcpCwd(config) {
+  if (config.cwdInData) await dataCwd(config.env.PLUGIN_DATA, config.cwd, 'create')
+}
+
+export async function resolveManagedMcp({ component, directory, revision }, dataDirectory, options = {}) {
+  const approvedTarget = typeof options === 'string' ? options : options?.approvedTarget
+  const allowMissingDataCwd = typeof options === 'object' && options?.allowMissingDataCwd === true
   if (component.type !== 'mcp') throw new Error('Expected MCP component')
   let server
   const preview = await previewPluginDirectory(directory, undefined, (id, entry) => {
@@ -104,7 +114,10 @@ export async function resolveManagedMcp({ component, directory, revision }, data
     return value.replace(/\$\{PLUGIN_(ROOT|DATA)\}/gu, (_, name) => name === 'ROOT' ? root : data)
   }
   const cwd = server.cwd ?? './'
-  const working = await checkedPath(cwd.startsWith('./') ? join(root, cwd) : expand(cwd), true)
+  const cwdInData = cwd === '${PLUGIN_DATA}' || cwd.startsWith('${PLUGIN_DATA}/')
+  const working = cwdInData
+    ? await dataCwd(data, expand(cwd), allowMissingDataCwd ? 'validate' : 'require')
+    : await checkedPath(cwd.startsWith('./') ? join(root, cwd) : expand(cwd), true)
   const { value: searchPath } = childPathEntry()
   const approvedPath = approvedTarget === undefined ? undefined : JSON.parse(approvedTarget)[0]
   const command = await executable(root, server.command, searchPath, approvedPath)
@@ -121,7 +134,7 @@ export async function resolveManagedMcp({ component, directory, revision }, data
   env.PLUGIN_ROOT = root
   env.PLUGIN_DATA = data
   Object.assign(env, transportPathEnv({ PATH: searchPath }))
-  const config = { transport, command, declared: Object.keys(server.env ?? {}), args, cwd: working, env }
+  const config = { transport, command, declared: Object.keys(server.env ?? {}), args, cwd: working, cwdInData, env }
   // Keep the actual script as the authorization fingerprint target.
   if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)) config.batch = batchLaunch(command, args)
   return config

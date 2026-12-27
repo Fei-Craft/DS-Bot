@@ -1,4 +1,7 @@
-import { validateHeaderName, validateHeaderValue } from 'node:http'
+import { validateHeaderValue } from 'node:http'
+import { isIP } from 'node:net'
+import { SENSITIVE_ENV_PATTERN } from './env.js'
+import { checkField } from './managed-mcp-fields.js'
 
 const schema = (version, kind) => 'https://agent-plugins.org/schemas/' + version + '/' + kind + '.schema.json'
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -93,29 +96,46 @@ function manifest(bytes, diagnostics) {
 export function parsePluginSkill(id, bytes) {
   if (id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return false
   const front = decode(bytes).replaceAll('\r\n', '\n').match(/^---\n([\s\S]*?)\n---(?:\n|$)/u)
-  if (!front) return false
+  if (!front || front[1].length > 65536) return false
   const values = new Map()
-  let block
+  let block = null
+  let blockLines = []
+  const flushBlock = () => {
+    if (!block) return
+    values.set(block, blockLines.join('\n'))
+    block = null
+    blockLines = []
+  }
   for (const line of front[1].split('\n')) {
     if (!line.trim() || line.startsWith('#')) continue
     if (line.startsWith(' ')) {
-      if (block) values.set(block, values.get(block) + '\n' + line.trim())
+      if (block) blockLines.push(line.trim())
       continue
     }
+    flushBlock()
     const match = /^([\w-]+):(?:\s+(.*))?$/u.exec(line)
     if (!match || values.has(match[1])) return false
     const [, key, raw = ''] = match
-    const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(?:\s+#.*)?\s*$/u.exec(raw)
-    let value = quoted ? raw : raw.replace(/\s+#.*$/u, '').trim()
-    block = /^[|>][-+]?$/u.test(value) ? key : null
+    let value = raw.trim()
     if (/^['"]/u.test(value)) {
+      const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')(?:\s+#.*)?\s*$/u.exec(value)
       if (!quoted) return false
       value = quoted[1] ?? quoted[2].replaceAll("''", "'")
-    } else if (['user-invocable', 'disable-model-invocation'].includes(key)) {
-      if (!['true', 'false'].includes(value)) return false
-    } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+    } else {
+      value = value.replace(/\s+#.*$/u, '').trim()
+      if (!['user-invocable', 'disable-model-invocation'].includes(key)) {
+        if (/^[|>][-+]?$/u.test(value)) {
+          block = key
+          blockLines = []
+        } else if (/^(?:#|\[|\{|null$|~$|true$|false$)/iu.test(value) && key !== 'metadata') return false
+      }
+    }
+    if (['user-invocable', 'disable-model-invocation'].includes(key) && !['true', 'false'].includes(value)) {
+      return false
+    }
     values.set(key, block ? '' : value)
   }
+  flushBlock()
   const description = values.get('description')?.trim()
   if (values.get('name') !== id || !description || description.length > 1024 || (values.get('compatibility') ?? '').length > 500) return false
   return { description, values, content: front.input.slice(front[0].length).trim() }
@@ -137,7 +157,17 @@ function validCwd(cwd, directories) {
 function stdio(server, files, directories) {
   const { command, args = [], env = {}, cwd = './' } = server
   if (!string(command) || !strings(args) || !record(env) || !Object.values(env).every(string)) return null
-  if (Object.keys(env).some(key => /^PLUGIN_(ROOT|DATA)$/iu.test(key)) || !validCwd(cwd, directories)) return null
+  if (!validCwd(cwd, directories) || args.some(arg => arg.includes('\0'))) return null
+  const names = new Set()
+  for (const [key, value] of Object.entries(env)) {
+    try {
+      checkField('stdio', key)
+    } catch {
+      return null
+    }
+    if (SENSITIVE_ENV_PATTERN.test(key) || names.has(key.toUpperCase()) || value.includes('\0')) return null
+    names.add(key.toUpperCase())
+  }
   const bundled = command.startsWith('./')
   const program = bundled ? command.slice(2) : command
   if (!/^[a-zA-Z0-9_+.@/-]+$/u.test(program) || !safePath(program)) return null
@@ -157,11 +187,12 @@ function httpTarget({ url, headers = {} }) {
   try {
     const { hostname, protocol, origin, searchParams } = new URL(url)
     for (const key of searchParams.keys()) if (credentialKey(key)) return null
-    if (protocol === 'http:' && hostname !== 'localhost' && hostname !== '[::1]' && !/^127(?:\.\d+){3}$/u.test(hostname)) return null
+    if (protocol === 'http:' && hostname !== 'localhost' && hostname !== '[::1]' && hostname !== '::1' &&
+      !(isIP(hostname) === 4 && hostname.startsWith('127.'))) return null
     const names = new Set()
     for (const [key, value] of Object.entries(headers)) {
       if (credentialKey(key) || !string(value) || names.has(key.toLowerCase())) return null
-      validateHeaderName(key)
+      checkField('streamable-http', key)
       validateHeaderValue(key, value)
       names.add(key.toLowerCase())
     }

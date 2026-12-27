@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { agentAvatar, botEngineOf, isLocalRoute, routeOf } from '../shared/agent-routes.js'
 import { expandCapabilityNames } from './capabilities.js'
 import { canSelectManaged } from './plugins/managed-mount.js'
 import { previewPluginDirectory } from './plugins/preview-directory.js'
@@ -67,6 +68,18 @@ const effectiveModelOf = bot => bot.model ?? bot.appliedModel
 // A local CLI keeps the saved pick, but the template takes precedence back on a model.
 export const modelPresetOf = bot => bot?.botTemplate?.agentPreset ?? bot?.agentPreset
 
+// Keep a Bot's own picture intact while updating a worn CLI engine badge on engine switch.
+function avatarAfter(bot, target) {
+  if (!bot) return {}
+  const currentEngine = botEngineOf(bot)
+  const worn = currentEngine === undefined ? undefined : agentAvatar(currentEngine)?.image
+  if (worn === undefined || bot.avatar?.image !== worn) return {}
+  const { image: _worn, ...rest } = bot.avatar
+  const logo = isLocalRoute(target) ? agentAvatar(routeOf(target))?.image : undefined
+  if (logo !== undefined) return { avatar: { ...rest, image: logo } }
+  return { avatar: Object.keys(rest).length > 0 ? rest : null }
+}
+
 export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
   const { definition, record } = await readTemplate(rt, key, signal)
   const current = bot ?? form ?? {}
@@ -107,8 +120,10 @@ export async function previewBotTemplate(rt, { key, bot, form, signal } = {}) {
   }
   const managed = rt.plugins.managed
   if (!stillUsable(managed, record)) throw invalid('The Bot template changed. Preview it again.')
+  const modelBefore = (bot ? effectiveModelOf(bot) : current.model) || undefined
+  const presetBefore = (bot ? modelPresetOf(bot) : current.agentPreset) || undefined
   const view = { key, title: definition.title, source: record.packageId, revision: record.fingerprint, generation: record.generation,
-    diff, model, modelBefore: current.model || undefined, preset, presetBefore: current.agentPreset || undefined, recommendations, problems }
+    diff, model, modelBefore, preset, presetBefore, recommendations, problems }
   return { ...view, review: digest(view) }
 }
 
@@ -124,7 +139,8 @@ export async function confirmBotTemplate(rt, input, context) {
   const patch = Object.fromEntries(view.diff.filter(row => !row.keep || input.replace?.includes(row.field))
     .map(row => [row.field, row.candidate]))
   const text = Object.fromEntries(view.diff.map(row => [row.field, row.candidate]))
-  return { ...patch, ...(view.model === undefined || view.model === view.modelBefore ? {} : { model: view.model, changeEngine: true, effort: null }),
+  const modelChanged = view.model !== undefined && view.model !== view.modelBefore
+  return { ...patch, ...(modelChanged ? { model: view.model, changeEngine: true, effort: null, ...avatarAfter(context.bot, view.model) } : {}),
     ...(local || view.preset === undefined ? {} : { agentPreset: view.preset }),
     botTemplate: { key: view.key, title: view.title, text, model: view.model, agentPreset: view.preset,
       requires: view.recommendations.filter(item => item.required).map(({ id, key, name }) => ({ id, key, name })) } }

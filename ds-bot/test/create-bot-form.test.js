@@ -207,6 +207,22 @@ test('the template picker does not let Cancel unlock an in-flight clear', async 
   assert.equal(button('Browse templates').props.disabled, false)
 })
 
+test('BotTemplatePicker renders commit error StatusAlert during selected.pending re-review', async () => {
+  const pendingView = {
+    key: 'pkg:tpl', title: 'Reviewer', source: 'pkg', review: 'rev-1',
+    diff: [], recommendations: [{ id: 'notes', key: 'k1', required: true, status: 'available' }], problems: [],
+  }
+  render({}, {
+    actions: { botTemplates: async () => ({ items: [] }) },
+    selected: { key: 'pkg:tpl', choice: { key: 'pkg:tpl', review: 'rev-1', replace: [] }, pending: pendingView },
+    onConfirm: async () => { throw new Error('Stale template review') },
+    onCancelReview: () => {},
+  }, 'BotTemplatePicker')
+  assert.match(flatten(concrete).join(' '), /Plugins settings/)
+  await button('Apply template').props.onClick()
+  assert.match(flatten(concrete).join(' '), /Stale template review/)
+})
+
 test('the full-column form owns all picker portals but the inline form leaves them to Settings', () => {
   render({ models: MODELS })
   assert.equal(concrete.props['aria-modal'], true)

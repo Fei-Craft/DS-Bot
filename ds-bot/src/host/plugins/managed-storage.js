@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
+import { syncDir } from '../files.js'
 import { previewPluginDirectory } from './preview-directory.js'
-import { stagePlugin } from './managed-snapshot.js'
 import { isManagedPath } from './managed-path.js'
 
 const update = 'update-managed'
@@ -59,38 +59,33 @@ export function dataName(record, botId) {
 export function createManagedStorage({ root, list, commit, assertWritable, stage, verify, checkGeneration }) {
   const data = join(root, 'data')
 
-  // No candidate code runs before publication. Keep the live data untouched until then.
-  async function backup(record, candidate, signal) {
-    if (!record.dataBots.length || !await directory(data)) return
-    for (const bot of record.dataBots) {
-      const name = dataName(record, bot)
-      const source = join(data, name)
-      if (!await directory(source)) continue
-      const copy = join(root, candidate + '-data', name)
+  function removalBatch() {
+    let durable = process.platform === 'win32'
+    return async path => {
+      if (!await directory(path)) return
+      // Only a real deletion depends on the preceding index rename being durable.
+      // syncDir treats filesystems that cannot fsync directories (EINVAL etc.) as a
+      // documented no-op while still propagating real permission and I/O errors.
+      if (!durable) {
+        assertWritable()
+        await syncDir(root)
+        durable = true
+      }
       assertWritable()
-      const parent = join(root, candidate + '-data')
-      if (!await directory(parent)) await mkdir(parent, { mode: 0o700 })
-      await mkdir(copy, { mode: 0o700 })
-      if (!await directory(copy)) throw new Error('Missing managed data backup')
-      await stagePlugin(source, copy, signal, { data: true })
+      await rm(path, { recursive: true, force: true })
     }
   }
 
-  async function remove(path) {
-    if (!await directory(path)) return
-    assertWritable()
-    await rm(path, { recursive: true, force: true })
-  }
-
-  async function discardFiles({ discard, discardBackup }) {
+  async function discardFiles({ discard, discardBackup }, remove) {
     if (!discard) return
     await remove(join(root, discard))
     if (discardBackup) await remove(join(root, discard + '-data'))
   }
 
-  async function cleanup(records, record) {
+  async function removePending(record) {
+    const remove = removalBatch()
     const { purgeData, backup: hasBackup } = record.pendingCleanup
-    await discardFiles(record.pendingCleanup)
+    await discardFiles(record.pendingCleanup, remove)
     if (hasBackup && record.snapshot) await remove(join(root, record.snapshot + '-data'))
     if (record.removed && record.snapshot) {
       await remove(join(root, record.snapshot))
@@ -101,6 +96,10 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     }
     if (purgeData === true) record.dataBots = []
     delete record.pendingCleanup
+  }
+
+  async function cleanup(records, record) {
+    await removePending(record)
     await commit(records)
     return record
   }
@@ -139,7 +138,7 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     try {
       await commit(records, signal)
     } catch (error) {
-      if (dir) await rm(dir, { recursive: true, force: true })
+      if (dir && !error?.published) await rm(dir, { recursive: true, force: true })
       throw error
     }
     return { records, index, prior, next, dir }
@@ -153,7 +152,7 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     try {
       if (discard) {
         record.pendingCleanup = { discard, discardBackup: true }
-        await discardFiles(record.pendingCleanup)
+        await discardFiles(record.pendingCleanup, removalBatch())
         delete record.pendingCleanup
       }
       if (stopped && !prior.removed) {
@@ -204,14 +203,18 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
           const preview = await previewPluginDirectory(input.path, signal)
           if (relative(prior.sourcePath, preview.sourceCandidate) || preview.name !== prior.packageId ||
             preview.fingerprint !== input.fingerprint || !preview.components.length) throw new Error('Invalid managed plugin candidate')
-          await backup(prior, next.transition.candidate, signal)
           record = await stage({ ...next, fingerprint: input.fingerprint }, dir, records, prior, signal)
-          record.pendingCleanup = { discard: prior.removed ? null : prior.snapshot, backup: true }
+          record.pendingCleanup = { discard: prior.removed ? null : prior.snapshot, discardBackup: true, backup: true }
         }
         records[index] = record
-        await commit(records, signal, () => {
-          if (!record.removed && input.terminated(record)) throw new Error('Managed plugin terminated')
-        })
+        try {
+          await commit(records, signal, () => {
+            if (!record.removed && input.terminated(record)) throw new Error('Managed plugin terminated')
+          })
+        } catch (error) {
+          if (error?.published) published = true
+          throw error
+        }
         published = true
         return cleanup(records, record)
       })
@@ -221,35 +224,73 @@ export function createManagedStorage({ root, list, commit, assertWritable, stage
     }
   }
 
-  async function resume(terminated) {
+  async function resume(terminated, warn = () => {}) {
     const records = await list()
+    // A missing index cannot establish ownership. Never sweep based on an empty fallback.
+    if (!records.length) return records
+    assertWritable()
     for (const record of records) {
       if (record.transition) {
         abandonTransition(record)
         await commit(records)
       }
-      if (record.pendingCleanup) {
-        const pending = structuredClone(record)
+      if (!record.removed) {
+        let valid = true
         try {
-          await cleanup(records, record)
-        } catch {
-          Object.assign(record, pending)
-          continue
-        }
-      }
-      if (!record.removed && record.grants.length) {
-        try {
-          if (terminated(record)) throw new Error('Managed plugin terminated')
           await verify(record)
         } catch {
+          valid = false
+          let legacy = false
+          try {
+            const snapshotDir = join(root, record.snapshot)
+            if (await isManagedPath(snapshotDir, true)) {
+              const preview = await previewPluginDirectory(snapshotDir, undefined, undefined, { includeLegacy: true })
+              legacy = !relative(snapshotDir, preview.sourceCandidate) &&
+                preview.legacyFingerprint === record.fingerprint &&
+                preview.name === record.packageId && preview.version === record.version &&
+                preview.components.length === record.components.length &&
+                preview.components.every(({ type, id, dependencies }, i) => {
+                  const component = record.components[i]
+                  return component.type === type && component.id === id &&
+                    JSON.stringify(component.dependencies) === JSON.stringify(dependencies)
+                })
+            }
+          } catch { /* treat as modified snapshot */ }
+          warn(legacy
+            ? 'ds-bot: managed plugin snapshot uses legacy fingerprint; review and update to re-authorize'
+            : 'ds-bot: managed plugin snapshot missing or changed; review the installation')
+        }
+        if (record.grants.length && (!valid || terminated(record))) {
           record.grants = []
           record.generation++
           await commit(records)
         }
+        if (!valid) continue
       }
+      if (record.pendingCleanup) {
+        const pending = structuredClone(record)
+        try {
+          await removePending(record)
+        } catch {
+          Object.assign(record, pending)
+          warn('ds-bot: managed plugin cleanup remains pending')
+          continue
+        }
+        await commit(records)
+      }
+    }
+    // A released snapshot name can be reused. Only the journal above authorizes deletion.
+    const tracked = new Set(records.flatMap(record => [record.snapshot, record.pendingCleanup?.discard]))
+    try {
+      const entries = await readdir(root, { withFileTypes: true })
+      if (entries.some(entry => entry.isDirectory() && /^snapshot-[a-zA-Z0-9]{6}$/u.test(entry.name) && !tracked.has(entry.name))) {
+        warn('ds-bot: retained untracked snapshot directories; ownership is unknown')
+      }
+    } catch {
+      warn('ds-bot: unable to list untracked snapshot directories')
     }
     return records
   }
 
-  return { change, resume }
+  return { change, resume, cleanup }
 }

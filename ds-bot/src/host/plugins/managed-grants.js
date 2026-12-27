@@ -1,41 +1,79 @@
 import { dataName } from './managed-storage.js'
 import { existsSync } from 'node:fs'
 import { mkdir, rmdir } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { decidePluginAuthorization, nextPluginGeneration } from '../feature-plugin-authorization.js'
 import { reviewManagedChange } from './managed-review.js'
 import { describeManagedMcp } from './managed-mcp.js'
 import { canonicalParentPath, isManagedPath } from './managed-path.js'
+import { isManagedMcpOperation } from '../../shared/managed-mcp-operations.js'
 
 function refuse(message = 'Managed plugin authorization unavailable') {
   throw Object.assign(new Error(message), { code: 'bot/refused' })
 }
 
-function operationsFor(type, operations = []) {
+function operationsFor({ type, shortName }, operations = []) {
   if (!Array.isArray(operations)) refuse()
   if (type === 'skill' && !operations.length) return ['skill.read']
-  if (type !== 'mcp' || !operations.every(op => typeof op === 'string' &&
-    /^(?:tools\/call:[\w.-]+|resources\/list|resources\/read:[A-Za-z][A-Za-z\d+.-]*:[^\s*]+)$/u.test(op))) refuse()
+  if (type !== 'mcp' || !operations.every(op => isManagedMcpOperation(shortName, op))) refuse()
   return [...new Set(['connect', 'tools/list', ...operations])]
 }
 
 const matches = (grant, key, botId) => grant.component === key && grant.subject.kind === 'bot' && grant.subject.id === botId
+const transientWriteErrors = new Set(['EAGAIN', 'EBUSY', 'EINTR', 'ENOSPC', 'EMFILE', 'ENFILE', 'ETIMEDOUT'])
+const canRecover = (action, change, denial) => !!denial?.retry && (action === 'uninstall-managed' ||
+  action === 'retry-cleanup-managed' || (action === 'preview-change-managed' && change === 'uninstall-managed'))
 
-export function createManagedGrants(rt, managedStore, kills) {
+export function createManagedGrants(rt, managedStore, kills, occupied = () => []) {
   const store = managedStore()
   const listeners = new Set()
   const pending = new Map()
   const granting = new Map()
+  const dataDirHolders = new Map()
+  const dirHoldKey = (sourceId, botId) => JSON.stringify([sourceId, botId])
+  const holdDataDir = (sourceId, botId) => {
+    const key = dirHoldKey(sourceId, botId)
+    const entry = dataDirHolders.get(key) ?? { count: 0, created: false, keep: false }
+    entry.count += 1
+    dataDirHolders.set(key, entry)
+    return entry
+  }
+  async function releaseHeldDataDir(record, botId, keep) {
+    const key = dirHoldKey(record.sourceId, botId)
+    const entry = dataDirHolders.get(key) ?? { count: 1, created: false, keep: false }
+    entry.count -= 1
+    entry.keep ||= keep
+    if (entry.count > 0) { dataDirHolders.set(key, entry); return }
+    dataDirHolders.delete(key)
+    if (!entry.created || entry.keep) return
+    const inflight = granting.get(record.sourceId)
+    if (inflight) await inflight.promise.catch(() => {})
+    if ((dataDirHolders.get(key)?.count ?? 0) > 0 || granting.has(record.sourceId)) return
+    const live = records.find(r => r.sourceId === record.sourceId) ?? record
+    await releaseDirectory(live, botId).catch(() => {})
+  }
   const reviews = new Map()
   const changing = new Set()
+  const unverified = new WeakSet()
   let records = []
   // Teams without managed installs need no extra disk wait during Agent startup.
-  let initialized = !!rt.home && !existsSync(resolve(rt.home, 'managed-plugins'))
-  // Read-only snapshots do not run crash/kill-list recovery; track that separately.
-  let resumed = false
+  let hasRead = !!rt.home && !existsSync(resolve(rt.home, 'managed-plugins'))
+  // rt.readOnly() is not finalized until rt.load(); writable recovery is proven only by resume()
+  // under the current team write lease so losing and re-acquiring state.lock re-runs recovery.
+  let resumedLease = null
+  let resumeFailed = false
   let loading
   let epoch = 0
   let stopped = false
+
+  function currentLeaseKey() {
+    if (rt.readOnly() !== undefined) return null
+    const lease = typeof rt.teamWriteLease === 'function' ? rt.teamWriteLease() : undefined
+    if (lease && typeof lease === 'object' && (lease.epoch !== undefined || lease.serial !== undefined || lease.access !== undefined)) {
+      return `${lease.epoch ?? ''}:${lease.serial ?? ''}:${lease.access ?? ''}`
+    }
+    return 'writable'
+  }
 
   function refresh() {
     if (!loading) loading = readRecords().finally(() => { loading = undefined })
@@ -44,26 +82,92 @@ export function createManagedGrants(rt, managedStore, kills) {
 
   async function readRecords() {
     const before = epoch
+    let next
+    let recover
+    let leaseKeyAtStart = null
     try {
       await kills.load()
-      const writable = rt.readOnly() === undefined
-      const runResume = writable && !resumed && store.resume
-      const next = runResume
-        ? await managedStore(rt.teamWriteLease()).resume(terminated) : await store.list()
-      if (before === epoch) {
-        records = next.map(item => changing.has(item.sourceId)
-          ? records.find(r => r.sourceId === item.sourceId) ?? item : item)
-        initialized = true
-        if (writable && (runResume || !store.resume)) resumed = true
-      }
-      return records
+      leaseKeyAtStart = currentLeaseKey()
+      recover = leaseKeyAtStart !== null && resumedLease !== leaseKeyAtStart && !!store.resume
+      next = recover
+        ? await managedStore(rt.teamWriteLease()).resume(terminated, message => rt.warn?.(message)) : await store.list()
     } catch (error) {
+      if (recover) {
+        rt.warn?.('ds-bot: managed plugin recovery failed; access remains disabled')
+        resumedLease = null
+        resumeFailed = true
+        // Keep source identities visible in the library with access disabled, and retry
+        // resume() on the next refresh/ready() instead of hiding installed packages.
+        try {
+          const fallback = await store.list()
+          if (before === epoch) {
+            records = fallback
+            hasRead = true
+          }
+          return records
+        } catch {
+          throw error
+        }
+      }
       if (before === epoch) {
         records = []
-        initialized = false
+        hasRead = false
+        resumedLease = null
       }
       throw error
     }
+    if (recover) {
+      if (before === epoch) {
+        resumedLease = currentLeaseKey() === leaseKeyAtStart ? leaseKeyAtStart : null
+        resumeFailed = false
+      } else {
+        // A concurrent write bumped epoch while resume() ran on disk. Do not discard
+        // disk revocations or mark resumed blindly: merge any non-active sources
+        // whose disk state changed and notify their mounts.
+        const currentDisk = await store.list().catch(() => next)
+        const changedSources = []
+        let allSynced = currentLeaseKey() === leaseKeyAtStart
+        const merged = records.map(existing => {
+          const disk = currentDisk.find(item => item.sourceId === existing.sourceId)
+          if (!disk) return existing
+          if (changing.has(disk.sourceId) || granting.has(disk.sourceId)) {
+            allSynced = false
+            return existing
+          }
+          if (disk.generation > existing.generation || disk.removed !== existing.removed ||
+            !!disk.pendingCleanup !== !!existing.pendingCleanup || !!disk.transition !== !!existing.transition) {
+            changedSources.push(disk.sourceId)
+            return disk
+          }
+          return existing
+        })
+        for (const disk of currentDisk) {
+          if (!merged.some(r => r.sourceId === disk.sourceId)) {
+            merged.push(disk)
+            changedSources.push(disk.sourceId)
+          }
+        }
+        records = merged
+        hasRead = true
+        resumedLease = allSynced ? leaseKeyAtStart : null
+        resumeFailed = false
+        for (const sourceId of changedSources) {
+          await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-resume notify failed: %s', error?.message ?? error))
+        }
+        await Promise.all([...pending.keys()].map(sourceId =>
+          reconcileDenial(sourceId, records.find(record => record.sourceId === sourceId)).catch(() => {})))
+        return records
+      }
+    }
+    if (before === epoch) {
+      if (currentLeaseKey() === null) resumedLease = null
+      records = next.map(item => changing.has(item.sourceId)
+        ? records.find(r => r.sourceId === item.sourceId) ?? item : item)
+      hasRead = true
+      await Promise.all([...pending.keys()].map(sourceId =>
+        reconcileDenial(sourceId, next.find(record => record.sourceId === sourceId)).catch(() => {})))
+    }
+    return records
   }
 
   function terminated({ sourceId, packageId, version, fingerprint }) {
@@ -73,7 +177,7 @@ export function createManagedGrants(rt, managedStore, kills) {
   function enabled(record, key, botId) {
     const live = records.find(r => r.sourceId === record.sourceId)
     const denial = pending.get(record.sourceId)
-    return !stopped && !changing.has(record.sourceId) && !!live && !live.pendingCleanup && !live.transition && !live.removed &&
+    return !stopped && !resumeFailed && !changing.has(record.sourceId) && !!live && !live.pendingCleanup && !live.transition && !live.removed &&
       rt.readOnly() === undefined && !!rt.botOf(botId) &&
       live.generation === record.generation && live.fingerprint === record.fingerprint && !terminated(live) &&
       !denial?.blocks(key, botId) && live.grants.some(g => matches(g, key, botId))
@@ -111,8 +215,14 @@ export function createManagedGrants(rt, managedStore, kills) {
   }
 
   function view() {
+    const runtimeOwners = new Map()
+    try {
+      for (const entry of occupied() ?? []) {
+        if (entry?.id) runtimeOwners.set(String(entry.id).toLowerCase(), entry.owner ?? 'occupied')
+      }
+    } catch { /* fallback to persisted conflict state */ }
     return records.map(record => {
-      const { sourceId, packageId, version, fingerprint, generation } = record
+      const { sourceId, sourcePath, packageId, version, fingerprint, generation } = record
       const components = record.components.map(({ key, type, id, shortName, conflict }) => {
         const byBot = new Map()
         for (const grant of record.grants) {
@@ -121,10 +231,15 @@ export function createManagedGrants(rt, managedStore, kills) {
           if (!byBot.has(botId)) byBot.set(botId, { botId, operations: [] })
           byBot.get(botId).operations.push(grant.operation)
         }
-        const reason = changing.has(sourceId) || record.pendingCleanup ? 'pending' : terminated(record) ? 'terminated' : conflict ? 'conflict' : pending.has(sourceId) ? 'pending' : null
-        return { key, type, id, shortName, conflict, grants: [...byBot.values()], ...(reason && { reason }) }
+        const liveConflict = conflict
+          ?? (typeof shortName === 'string' ? runtimeOwners.get(shortName.toLowerCase()) : undefined)
+          ?? (typeof id === 'string' ? runtimeOwners.get(id.toLowerCase()) : undefined)
+          ?? null
+        const effectiveConflict = liveConflict && liveConflict !== key ? liveConflict : null
+        const reason = changing.has(sourceId) || record.pendingCleanup ? 'pending' : terminated(record) ? 'terminated' : effectiveConflict ? 'conflict' : pending.has(sourceId) ? 'pending' : null
+        return { key, type, id, shortName, conflict: effectiveConflict, grants: [...byBot.values()], ...(reason && { reason }) }
       })
-      return { sourceId, packageId, version, fingerprint, generation, components,
+      return { sourceId, sourcePath, packageId, version, fingerprint, generation, components,
         removed: !!record.removed, pendingCleanup: !!(record.pendingCleanup || record.transition),
         tombstones: record.tombstones ?? [], dataBots: record.dataBots ?? [] }
     })
@@ -146,21 +261,66 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (item.conflict || terminated(record) || !rt.botOf(botId)) refuse()
     if (binding !== undefined && (binding?.kind !== 'secret' || item.type !== 'mcp')) refuse()
     let result
+    let created = false
     if (item.type === 'mcp') {
       rt.assertTeamWriteLease(lease, 'managed plugin data')
-      const { dir, created } = await checkedDataDirectory(record, botId, true)
+      const entry = holdDataDir(record.sourceId, botId)
+      let transfer = false
       try {
-        result = await describeManagedMcp(store, item.key, dir, binding)
+        const checked = await checkedDataDirectory(record, botId, true)
+        created = checked.created
+        if (created) entry.created = true
+        result = await describeManagedMcp(store, item.key, checked.dir, binding)
+        if (result.generation !== record.generation || result.revision !== record.fingerprint || terminated(record)) refuse()
+        if (!preview) transfer = true
       } finally {
-        if (created && (preview || !result)) await releaseDirectory(record, botId)
+        if (!transfer) await releaseHeldDataDir(record, botId, false)
       }
-    } else {
-      result = await store.resolveComponent(item.key)
-      if (!result || item.type !== 'skill') refuse()
-      result = { ...result, target: item.key, purpose: 'skill.read' }
+      return { target: result.target, purpose: result.purpose, created: created && !preview, holdingDataDir: !preview }
     }
+    result = await store.resolveComponent(item.key)
+    if (!result || item.type !== 'skill') refuse()
+    result = { ...result, target: item.key, purpose: 'skill.read' }
     if (result.generation !== record.generation || result.revision !== record.fingerprint || terminated(record)) refuse()
-    return { target: result.target, purpose: result.purpose }
+    return { target: result.target, purpose: result.purpose, created: false, holdingDataDir: false }
+  }
+
+  function denialInput(record, denial) {
+    for (const grant of record.grants) {
+      if (grant.subject.kind === 'bot' && grant.operation === 'connect' && denial.blocksGrant(grant)) {
+        denial.directories.add(grant.subject.id)
+      }
+    }
+    return {
+      sourceId: record.sourceId, expectedGeneration: record.generation,
+      grants: record.grants.filter(g => !denial.blocksGrant(g))
+        .map(g => ({ ...g, generation: nextPluginGeneration(record.generation) })),
+    }
+  }
+
+  async function reconcileDenial(sourceId, record) {
+    const denial = pending.get(sourceId)
+    if (stopped || granting.has(sourceId) || !denial?.retry || record?.transition ||
+      (record && record.generation < denial.retry.expectedGeneration)) return
+    if (!record || record.removed || !record.grants.some(denial.blocksGrant)) {
+      clearTimeout(denial.timer)
+      pending.delete(sourceId)
+      await notify(sourceId)
+      return
+    }
+    if (record.generation === denial.retry.expectedGeneration && record.fingerprint === denial.revision) return
+    clearTimeout(denial.timer)
+    if (rt.readOnly() !== undefined) return
+    const lease = rt.teamWriteLease()
+    denial.revision = record.fingerprint
+    denial.retry = denialInput(record, denial)
+    await retryDenial(lease, denial)
+  }
+
+  function retryDenial(lease, denial) {
+    const input = denial.retry
+    denial.retry = undefined
+    return commit(input, lease, denial)
   }
 
   async function commit(input, lease, denial) {
@@ -170,15 +330,12 @@ export function createManagedGrants(rt, managedStore, kills) {
       next = await managedStore(lease).setGrants(input)
     } catch (error) {
       if (!denial) throw error
-      // Keep blocking while waiting for a new lease. Only one caller can claim
-      // the failed write, and it must still match the original disk generation.
       denial.retry = input
-      const transient = ['EAGAIN', 'EBUSY', 'EINTR', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'ETIMEDOUT'].includes(error.code)
-      if (!stopped && pending.get(sourceId) === denial && transient) {
+      if (!stopped && pending.get(sourceId) === denial && transientWriteErrors.has(error.code) && denial.retries < 2) {
+        denial.retries++
         denial.timer = setTimeout(() => {
-          if (stopped || pending.get(sourceId) !== denial || denial.retry !== input) return
-          denial.retry = undefined
-          void commit(input, lease, denial).catch(() => {})
+          if (stopped || granting.has(sourceId) || pending.get(sourceId) !== denial || denial.retry !== input) return
+          void retryDenial(lease, denial).catch(() => {})
         }, 1000)
         denial.timer.unref?.()
       }
@@ -196,24 +353,30 @@ export function createManagedGrants(rt, managedStore, kills) {
         }
       } finally {
         pending.delete(sourceId)
-        await notify(sourceId)
+        await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed notify after denial failed: %s', error?.message ?? error))
       }
       if (cleanupError) throw cleanupError
     } else {
       granting.get(sourceId).resolve(next)
       granting.delete(sourceId)
-      if (!pending.has(sourceId)) await notify(sourceId)
+      // The grant is already committed and enabled; a failed mount cleanup must not
+      // report the grant itself as failed.
+      if (!pending.has(sourceId)) await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-grant notify failed: %s', error?.message ?? error))
     }
     return { managed: view() }
   }
 
   async function change(action, body, record, lease, signal, failed) {
     const { sourceId, generation, sourcePath } = record
-    if (granting.has(sourceId)) refuse()
+    const blocked = () => granting.has(sourceId) ||
+      (pending.has(sourceId) && !canRecover(action, body.change, pending.get(sourceId)))
+    if (blocked()) refuse()
     if (action === 'preview-change-managed') {
       if (record.pendingCleanup || record.transition) refuse()
       const result = await reviewManagedChange(rt, record, body.change, terminated, signal)
-      if (stopped || granting.has(sourceId) || pending.get(sourceId) !== failed || (failed && !failed.retry)) refuse()
+      const live = records.find(r => r.sourceId === sourceId)
+      if (stopped || blocked() || live?.generation !== generation || live.fingerprint !== record.fingerprint ||
+        live.pendingCleanup || live.transition) refuse()
       reviews.set(sourceId, { action: body.change, generation, token: result.token, fingerprint: result.after?.fingerprint })
       return result
     }
@@ -233,7 +396,7 @@ export function createManagedGrants(rt, managedStore, kills) {
         fingerprint: review?.fingerprint, purgeData: action === 'uninstall-managed' && body.purgeData === true,
         terminated, denied: grant => {
           const denial = pending.get(sourceId)
-          return stopped || !!denial?.blocks(grant?.component, grant?.subject.id)
+          return stopped || !!denial?.blocksGrant(grant)
         },
         async stop() {
           const error = (await failed?.cleanup) ?? await cleanup
@@ -245,13 +408,23 @@ export function createManagedGrants(rt, managedStore, kills) {
     } finally {
       await cleanup
       if (!next) next = await store.list().then(rows => rows.find(r => r.sourceId === sourceId), () => undefined)
+      const current = next ?? { ...record, grants: [], pendingCleanup: true }
+      if (!next) unverified.add(current)
       epoch++
-      records = records.map(r => r.sourceId === sourceId ? next ?? { ...r, grants: [], pendingCleanup: true } : r)
-      if (failed && (next?.removed || next?.pendingCleanup || next?.transition)) pending.delete(sourceId)
+      records = records.map(r => r.sourceId === sourceId ? current : r)
+      if (failed && (next?.removed || next?.pendingCleanup || next?.transition ||
+        (next && next.generation !== generation && !next.grants.some(failed.blocksGrant)))) {
+        clearTimeout(failed.timer)
+        if (next && !next.removed) {
+          for (const id of failed.directories) await releaseDirectory(next, id).catch(() => {})
+        }
+        pending.delete(sourceId)
+      }
       changing.delete(sourceId)
       granting.delete(sourceId)
-      writing.resolve(next ?? record)
-      if (!pending.has(sourceId)) await notify(sourceId)
+      writing.resolve(current)
+      if (next && pending.get(sourceId)?.retry) await reconcileDenial(sourceId, next).catch(() => {})
+      else if (!pending.has(sourceId)) await notify(sourceId).catch(error => rt.warn?.('ds-bot: managed post-change notify failed: %s', error?.message ?? error))
     }
     return { managed: view() }
   }
@@ -267,14 +440,22 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (!records.some(r => r.sourceId === sourceId)) {
       await rt.load()
       await refresh()
+    } else if ((!disable && !revoke && resumeFailed) || unverified.has(records.find(r => r.sourceId === sourceId))) {
+      // Re-attempt startup recovery or refresh stale unverified state before judging grants,
+      // without delaying urgent revoke/disable denials behind an in-flight refresh.
+      await refresh().catch(() => {})
+    }
+    if (resumeFailed && !disable && !revoke && action !== 'uninstall-managed' && action !== 'retry-cleanup-managed' &&
+      !(action === 'preview-change-managed' && body.change === 'uninstall-managed')) {
+      refuse('Managed plugin recovery failed')
     }
     const record = records.find(r => r.sourceId === sourceId)
     const failed = pending.get(sourceId)
-    const retryable = failed?.retry && failed.retry.expectedGeneration === expectedGeneration &&
+    const retryable = !changing.has(sourceId) && !record?.pendingCleanup && !record?.transition &&
+      failed?.retry && failed.retry.expectedGeneration === expectedGeneration &&
       failed.revision === record?.fingerprint && (disable || (revoke && !failed.disable && failed.blocks(component, botId)))
-    const uninstall = action === 'uninstall-managed' || (action === 'preview-change-managed' && body.change === 'uninstall-managed')
-    const recovering = uninstall && failed?.retry && !changing.has(sourceId)
-    if (stopped || !record || record.generation !== expectedGeneration || (failed && !recovering && (!retryable || changing.has(sourceId)))) {
+    if (stopped || !record || record.generation !== expectedGeneration ||
+      (failed && !retryable && !canRecover(action, body.change, failed))) {
       refuse('Stale or pending managed plugin change')
     }
     const item = record.components.find(c => c.key === component)
@@ -284,58 +465,133 @@ export function createManagedGrants(rt, managedStore, kills) {
     if (lifecycle) return change(action, body, record, lease, signal, failed)
     if (!disable && !revoke && (changing.has(sourceId) || record.pendingCleanup || record.transition || record.removed)) refuse()
     const generation = nextPluginGeneration(record.generation)
-    const retained = current => disable ? [] : current.grants.filter(g => !matches(g, component, botId))
-      .map(g => ({ ...g, generation: nextPluginGeneration(current.generation) }))
     if (disable || revoke) {
       if (failed) {
         clearTimeout(failed.timer)
-        const input = failed.retry
-        failed.retry = undefined
-        if (failed.disable === disable) return commit(input, lease, failed)
+        if (failed.disable === disable) return retryDenial(lease, failed)
       }
       // A package disable may widen a failed single-Bot denial, never narrow it.
-      const denial = { disable, revision: record.fingerprint, blocks: (key, id) => disable || (key === component && id === botId) }
+      const denial = { disable, revision: record.fingerprint, retries: 0, directories: failed?.directories ?? new Set(),
+        blocks: (key, id) => disable || (key === component && id === botId),
+        blocksGrant: grant => disable || (!!grant && matches(grant, component, botId)) }
       pending.set(sourceId, denial)
       const cleanup = notify(sourceId).then(() => null, error => error)
       denial.cleanup = failed ? Promise.all([failed.cleanup, cleanup]).then(([prior, next]) => prior ?? next) : cleanup
       const writing = granting.get(sourceId)
       const current = writing ? await writing.promise : record
-      if (current.removed || current.pendingCleanup || current.transition ||
-        (writing && current.generation !== record.generation && !current.grants.some(g => denial.blocks(g.component, g.subject.id)))) {
+      if (current.pendingCleanup === true || current.transition) {
+        // An unverified fallback record has empty grants only because list() failed:
+        // keep the pre-wait grants so a single-Bot revoke does not wipe sibling Bots.
+        denial.retry = denialInput(unverified.has(current) ? record : current, denial)
+        refuse('Managed plugin denial is active but has not been saved')
+      }
+      if (current.removed || current.pendingCleanup ||
+        (writing && current.generation !== record.generation && !current.grants.some(denial.blocksGrant))) {
         const error = await denial.cleanup
         pending.delete(sourceId)
         await notify(sourceId)
         if (error) throw error
         return { managed: view() }
       }
-      denial.directories = new Set(current.grants.filter(g => g.operation === 'connect' &&
-        denial.blocks(g.component, g.subject.id)).map(g => g.subject.id))
-      return commit({ sourceId, expectedGeneration: current.generation, grants: retained(current) }, lease, denial)
+      return commit(denialInput(current, denial), lease, denial)
     }
-    const allowed = operationsFor(item.type, operations)
-    const summary = await describe(record, item, botId, binding, lease, action === 'describe-managed')
+    const allowed = operationsFor(item, operations)
+    const { target: describedTarget, purpose, holdingDataDir } = await describe(record, item, botId, binding, lease, action === 'describe-managed')
+    const summary = { target: describedTarget, purpose }
     if (action === 'describe-managed') return summary
-    if (target !== summary.target || pending.has(sourceId) || !rt.botOf(botId)) refuse()
-    const grants = retained(record)
-    for (const operation of allowed) {
-      const request = { component, revision: record.fingerprint, generation, subject: { kind: 'bot', id: botId }, operation, ...summary }
-      const current = { ...request, enabled: true, terminated: terminated(record) }
-      const session = { intent: 'grant', channel: 'local', privacy: 'allowed', group: 'inherit', memberAllowed: true,
-        recipient: botId, hardAllowed: true, readOnly: rt.readOnly() !== undefined }
-      if (decidePluginAuthorization({ request, current, grant: null, session }).decision !== 'manual') refuse()
-      grants.push(request)
-    }
-    if (granting.has(sourceId) || !records.some(r => r.sourceId === sourceId && r.generation === expectedGeneration)) refuse()
-    const writing = Promise.withResolvers()
-    granting.set(sourceId, writing)
+    let committed = false
     try {
-      return await commit({ sourceId, expectedGeneration, grants }, lease)
+      if (target !== summary.target || pending.has(sourceId) || !rt.botOf(botId)) refuse()
+      const grants = record.grants.filter(g => !matches(g, component, botId)).map(g => ({ ...g, generation }))
+      for (const operation of allowed) {
+        const request = { component, revision: record.fingerprint, generation, subject: { kind: 'bot', id: botId }, operation, ...summary }
+        const current = { ...request, enabled: true, terminated: terminated(record) }
+        const session = { intent: 'grant', channel: 'local', privacy: 'allowed', group: 'inherit', memberAllowed: true,
+          recipient: botId, hardAllowed: true, readOnly: rt.readOnly() !== undefined }
+        if (decidePluginAuthorization({ request, current, grant: null, session }).decision !== 'manual') refuse()
+        grants.push(request)
+      }
+      if (granting.has(sourceId) || !records.some(r => r.sourceId === sourceId && r.generation === expectedGeneration)) refuse()
+      const writing = Promise.withResolvers()
+      granting.set(sourceId, writing)
+      try {
+        const result = await commit({ sourceId, expectedGeneration, grants }, lease)
+        committed = true
+        return result
+      } finally {
+        if (granting.get(sourceId) === writing) {
+          granting.delete(sourceId)
+          writing.resolve(record)
+        }
+      }
     } finally {
-      if (granting.get(sourceId) === writing) {
-        granting.delete(sourceId)
-        writing.resolve(record)
+      if (holdingDataDir) await releaseHeldDataDir(record, botId, committed)
+    }
+  }
+
+  async function install(input, lease, signal) {
+    if (!hasRead) await refresh()
+    if (!input?.sourceId && typeof input?.path === 'string') {
+      const requestedPath = resolve(input.path)
+      if (records.some(r => r.sourcePath && !relative(r.sourcePath, requestedPath))) {
+        refuse('Managed plugin source is already registered. Open Installed plugins to update or restore the package instead of installing it again.')
       }
     }
+    const targetedSourceId = typeof input?.sourceId === 'string' && input.sourceId.trim() ? input.sourceId : undefined
+    let heldSourceId
+    let writing
+    let draining
+    let next
+    let failure
+    if (targetedSourceId) {
+      if (granting.has(targetedSourceId) || pending.has(targetedSourceId) || changing.has(targetedSourceId)) {
+        refuse('Stale or pending managed plugin change')
+      }
+      heldSourceId = targetedSourceId
+      writing = Promise.withResolvers()
+      granting.set(targetedSourceId, writing)
+      changing.add(targetedSourceId)
+    }
+    try {
+      next = await managedStore(lease).install({ ...input, async stop(sourceId) {
+        if (heldSourceId !== sourceId) {
+          if (granting.has(sourceId) || pending.has(sourceId) || changing.has(sourceId)) {
+            refuse('Stale or pending managed plugin change')
+          }
+          heldSourceId = sourceId
+          writing = Promise.withResolvers()
+          granting.set(sourceId, writing)
+          changing.add(sourceId)
+        }
+        draining = notify(sourceId).then(() => null, error => error)
+        const error = await draining
+        if (error) throw error
+      } }, signal)
+    } catch (error) {
+      failure = error
+    } finally {
+      const sourceId = heldSourceId ?? targetedSourceId
+      if (!next && sourceId) {
+        next = await store.list().then(rows => rows.find(r => r.sourceId === sourceId), () => undefined)
+      }
+      if (next) {
+        epoch++
+        const index = records.findIndex(r => r.sourceId === next.sourceId)
+        records = [...records]
+        records[index < 0 ? records.length : index] = next
+        hasRead = true
+      }
+      if (sourceId) {
+        changing.delete(sourceId)
+        if (granting.get(sourceId) === writing) granting.delete(sourceId)
+        writing?.resolve(next ?? records.find(r => r.sourceId === sourceId))
+        const current = records.find(r => r.sourceId === sourceId)
+        if (current && pending.get(sourceId)?.retry) await reconcileDenial(sourceId, current).catch(() => {})
+        else if (!pending.has(sourceId)) await notify(sourceId).catch(() => {})
+      }
+    }
+    if (failure) throw failure
+    return { managed: view() }
   }
 
   function dispose() {
@@ -346,13 +602,15 @@ export function createManagedGrants(rt, managedStore, kills) {
 
   const managed = { store, records: () => records, refresh, terminated, enabled, dataDirectory,
     resolveDataDirectory: async (record, botId) => (await checkedDataDirectory(record, botId)).dir,
-    ready: () => {
-      // Read-only windows keep reading the primary's disk state; after lock takeover
-      // resume() must run once for crash cleanup and kill-list revocation.
-      const needsRefresh = !initialized || rt.readOnly() !== undefined || !resumed
-      return needsRefresh ? refresh().catch(() => {}) : undefined
+    ready() {
+      const leaseKey = currentLeaseKey()
+      if (leaseKey === null) {
+        resumedLease = null
+        return refresh().catch(() => {})
+      }
+      return hasRead && (resumedLease === leaseKey || !store.resume) ? undefined : refresh().catch(() => {})
     },
     pending: sourceId => pending.has(sourceId) || changing.has(sourceId),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
-  return { managed, endpoint, view, notify, dispose }
+  return { managed, endpoint, install, view, notify, dispose }
 }

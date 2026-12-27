@@ -47,10 +47,12 @@ test('data staging skips a directory link while package staging rejects it', asy
   await assert.rejects(stagePlugin(data, await mkdtemp(join(root, 'stage-'))), /Unsafe plugin entry/)
 })
 
-test('failed data backup preserves the live data and revalidates prior grants', async t => {
-  const { store, record, data, endpoint, body } = await fixture(t)
+test('failed update preserves live data and revalidates prior grants', async t => {
+  const { store, path, record, data, endpoint, body } = await fixture(t)
   await mkdir(join(data, ...Array(33).fill('d')), { recursive: true })
   const { token } = await endpoint('preview-change-managed', { ...body, change: 'update-managed' })
+  // Mutate the source after preview so update-managed fails and rolls back cleanly.
+  await writeFile(join(path, 'changed'), 'mismatch')
   await assert.rejects(endpoint('update-managed', { ...body, token }), { code: 'bot/refused' })
   const [current] = await store.list()
   assert.equal(current.snapshot, record.snapshot)

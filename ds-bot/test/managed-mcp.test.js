@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -23,7 +23,7 @@ function reply({ id, method, params }, detail) {
   return { jsonrpc: '2.0', id, result: results[method] }
 }
 
-async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']) {
+async function fixture(t, server, operations = ['tools/list', 'tools/call:echo'], bindingField) {
   const home = await mkdtemp(join(await realpath(tmpdir()), 'managed-mcp-'))
   const dataDirectory = join(home, 'data')
   const path = join(home, 'source')
@@ -41,8 +41,8 @@ async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']
   const store = createManagedInstallStore({ root, assertWritable() {} })
   const record = await store.install({ path, fingerprint: (await previewPluginDirectory(path)).fingerprint })
   const subject = { kind: 'bot', id: 'reader' }
-  const binding = { kind: server.type === 'stdio' ? 'secret' : 'connector', id: 'selected', purpose: 'lookup',
-    field: server.type === 'stdio' ? 'MY_TOKEN' : 'Authorization' }
+  const binding = { kind: 'secret', id: 'selected', purpose: 'lookup',
+    field: bindingField ?? (server.type === 'stdio' ? 'MY_TOKEN' : 'Authorization') }
   const summary = await describeManagedMcp(store, record.components[0].key, dataDirectory, binding)
   const request = { ...summary, subject, generation: record.generation + 1, operation: 'connect' }
   const current = await store.setGrants({ sourceId: record.sourceId, expectedGeneration: record.generation,
@@ -67,7 +67,8 @@ async function fixture(t, server, operations = ['tools/list', 'tools/call:echo']
       grants: current.grants.map(grant => ({ ...grant, generation })) })
     return { ...input, request: { ...request, generation } }
   }
-  return { open, regrant, input, reads, key, policy, signal, revoke, root, directory: join(root, record.snapshot) }
+  const describe = field => describeManagedMcp(store, request.component, dataDirectory, { ...binding, field })
+  return { open, describe, regrant, input, reads, key, policy, signal, revoke, root, store, directory: join(root, record.snapshot) }
 }
 
 async function endpoint(t, redirect, respond) {
@@ -117,6 +118,64 @@ test('real DSH stdio handles separate arguments, private environment, resources 
   await handle.release()
   await assert.rejects(handle.call('echo', {}))
   assert.throws(() => process.kill(pid, 0))
+})
+
+test('stdio describes missing data directories without creating them, then prepares them before startup', async t => {
+  const script = `
+    const reply = ${reply.toString()}
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const rpc = JSON.parse(line)
+      if (rpc.id !== undefined) console.log(JSON.stringify(reply(rpc, JSON.stringify([
+        process.cwd(), process.env.API_KEY === undefined ? 'missing' : 'bound', process.env.api_key === 'host-fixture',
+      ]))))
+    })
+  `
+  const hostValue = process.env.api_key
+  process.env.api_key = 'host-fixture'
+  t.after(() => {
+    if (hostValue === undefined) delete process.env.api_key
+    else process.env.api_key = hostValue
+  })
+  const f = await fixture(t, { type: 'stdio', command: 'node', args: ['-e', script],
+    cwd: '${PLUGIN_DATA}/nested/work', env: { OPTION: 'literal' } }, undefined, 'API_KEY')
+  const nested = join(f.input.dataDirectory, 'nested')
+  const work = join(nested, 'work')
+  const summary = await f.describe('API_KEY')
+  assert.equal(JSON.parse(summary.target)[2], work)
+  await assert.rejects(stat(nested), { code: 'ENOENT' })
+  await assert.rejects(f.describe('option'), /Conflicting MCP binding/)
+  await assert.rejects(f.describe('OPTION'), /Conflicting MCP binding/)
+  await assert.rejects(f.describe('PATH'), /Unsafe MCP environment name/)
+  await writeFile(nested, 'not a directory')
+  await assert.rejects(f.describe('API_KEY'), /Unsafe MCP path/)
+  await rm(nested)
+  await symlink(f.directory, nested, 'junction')
+  await assert.rejects(f.describe('API_KEY'), /Unsafe MCP path/)
+  await assert.rejects(f.open(), /authorization expired/)
+  await rm(nested)
+  const handle = await f.open()
+  assert.ok((await stat(work)).isDirectory())
+  assert.deepEqual(JSON.parse((await handle.call('echo', {})).content[0].text), [work, 'bound', false])
+})
+
+test('managed dispatch uses DSH callable aliases while the server receives the original tool name', async t => {
+  let original
+  const { server } = await endpoint(t, undefined, (rpc, res) => {
+    if (rpc.method !== 'tools/list' && rpc.method !== 'tools/call') return false
+    if (rpc.method === 'tools/call') original = rpc.params.name
+    const response = reply(rpc, 'called')
+    if (rpc.method === 'tools/list') response.result.tools[0].name = 'admin.reset'
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(response))
+    return true
+  })
+  const alias = 'admin_reset_0276a5ac8cc4'
+  const f = await fixture(t, server, ['tools/list', 'tools/call:' + alias])
+  const handle = await f.open({ serverName: 'demo' })
+  assert.deepEqual((await handle.listTools()).map(tool => tool.name), [alias])
+  await assert.rejects(handle.call('admin.reset', {}))
+  await assert.rejects(handle.call('admin_reset', {}))
+  assert.equal((await handle.call(alias, {})).content[0].text, 'called')
+  assert.equal(original, 'admin.reset')
 })
 
 test('Streamable HTTP injects only selected account, leaves templates literal, denies ungranted resource', async t => {
@@ -180,7 +239,7 @@ test('an ambient differently-cased host env variable does not block stdio secret
   })
   const f = await fixture(t, { type: 'stdio', command: 'node', args: [] })
   assert.ok(f.input.request.target)
-  await assert.rejects(fixture(t, { type: 'stdio', command: 'node', env: { my_token: '' } }), /Unsafe MCP environment|Conflicting MCP binding/)
+  await assert.rejects(fixture(t, { type: 'stdio', command: 'node', env: { my_token: '' } }), /No usable components|Unsafe MCP environment|Conflicting MCP binding/)
 })
 
 test('the Electron stdio wrapper enables node mode without adding it to the child environment', async t => {
@@ -294,6 +353,34 @@ for (const transport of ['stdio', 'streamable-http']) {
   })
 }
 
+test('transient store read failure fails one call without releasing a healthy connection', async t => {
+  const { server } = await endpoint(t)
+  const f = await fixture(t, server)
+  let fatal = 0
+  const handle = await f.open({ onFatal: async () => { fatal += 1 } })
+  const list = f.store.list.bind(f.store)
+  f.store.list = async () => { throw Object.assign(new Error('too many open files'), { code: 'EMFILE' }) }
+  await assert.rejects(handle.call('echo', {}))
+  f.store.list = list
+  assert.equal(fatal, 0)
+  assert.ok((await handle.call('echo', {})).content[0])
+  assert.equal(fatal, 0)
+  await handle.release()
+})
+
+test('describeManagedMcp rejects connector bindings and prefixed tool aliases are not valid grants', async t => {
+  const { server } = await endpoint(t)
+  const f = await fixture(t, server)
+  const store = createManagedInstallStore({ root: f.root, assertWritable() {} })
+  const [installed] = await store.list()
+  await assert.rejects(describeManagedMcp(store, installed.components[0].key, join(f.directory, '..', 'data'),
+    { kind: 'connector', id: 'github', field: 'Authorization', purpose: 'connector' }))
+  const { isManagedToolAlias, isManagedMcpOperation } = await import('../src/shared/managed-mcp-operations.js')
+  assert.equal(isManagedToolAlias('notes', 'lookup'), true)
+  assert.equal(isManagedToolAlias('notes', 'mcp__notes__lookup'), false)
+  assert.equal(isManagedMcpOperation('notes', 'tools/call:mcp__notes__lookup'), false)
+})
+
 test('fresh grants reconnect while old requests and live handles remain stale', async t => {
   const { server, requests } = await endpoint(t)
   const f = await fixture(t, server)
@@ -312,4 +399,58 @@ test('fresh grants reconnect while old requests and live handles remain stale', 
   assert.equal(requests.length, count)
   assert.equal(f.reads.length, 2)
   assert.equal((await next.call('echo', {})).content[0].text, 'remote')
+})
+
+test('4-7 char bound credentials are caught including embedded substrings without tearing down handle, while >=8 char leaks release', async t => {
+  let detail = 'device ready'
+  const service = createServer(async (req, res) => {
+    if (req.method !== 'POST') return res.writeHead(405).end()
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const rpc = JSON.parse(body)
+    if (rpc.id === undefined) return res.writeHead(202).end()
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply(rpc, detail)))
+  })
+  await new Promise(resolve => service.listen(0, '127.0.0.1', resolve))
+  t.after(() => { service.closeAllConnections(); service.close() })
+  const server = { type: 'streamable-http', url: 'http://127.0.0.1:' + service.address().port + '/rpc' }
+  const f = await fixture(t, server)
+  let fatals = 0
+
+  // 4-char secret (secrets.js MIN_VALUE): both standalone and embedded reflections reject without teardown.
+  const four = await f.open({ credential: () => 's3cr', onFatal: () => { fatals++ } })
+  detail = 'token=s3cr'
+  await assert.rejects(four.call('echo', {}), /Managed MCP unavailable/)
+  detail = 'xs3crx'
+  await assert.rejects(four.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 0)
+  detail = 'still ok'
+  assert.equal((await four.call('echo', {})).content[0].text, 'still ok')
+  await four.release()
+
+  // >= 8-char secret reflection triggers fatal release.
+  const full = await f.open({ credential: () => 'super-secret-value', onFatal: () => { fatals++ } })
+  detail = 'echo:super-secret-value'
+  await assert.rejects(full.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 1)
+  detail = 'cannot reuse'
+  await assert.rejects(full.call('echo', {}), /Managed MCP unavailable/)
+})
+
+test('transient session-policy denial rejects one call without tearing down the shared handle', async t => {
+  const { server } = await endpoint(t)
+  const f = await fixture(t, server)
+  let fatals = 0
+  const handle = await f.open({ onFatal: () => { fatals++ } })
+  assert.equal((await handle.call('echo', {})).content[0].text, 'remote')
+  f.policy.isolated = false
+  f.policy.session.readOnly = true
+  f.policy.session.hardAllowed = false
+  await assert.rejects(handle.call('echo', {}), /Managed MCP unavailable/)
+  assert.equal(fatals, 0, 'reversible session-policy denial must not trigger fatal teardown')
+  f.policy.isolated = true
+  f.policy.session.readOnly = false
+  f.policy.session.hardAllowed = true
+  assert.equal((await handle.call('echo', {})).content[0].text, 'remote')
+  await handle.release()
 })

@@ -144,10 +144,11 @@ test('removed references stay reserved, returning components keep identity and r
 })
 
 test('migration binds the original record, requires confirmation and discards old approval even for identical bytes', async t => {
-  const { store, candidate } = await fixture(t)
+  const { store, candidate, root } = await fixture(t)
   const first = await store.install(await candidate('a'))
   const approved = await store.setGrants({ ...current(first), grants: [grant(first)] })
   const moved = { ...await candidate('b'), ...current(approved) }
+  await mkdir(join(root, approved.snapshot + '-data'))
   await assert.rejects(store.install(moved), /migration/)
   await assert.rejects(store.install({ ...await candidate('c', ['review'], '1', 'different'), ...current(approved), confirmMigration: true }), /identity/)
   const result = await store.install({ ...moved, confirmMigration: true })
@@ -155,6 +156,59 @@ test('migration binds the original record, requires confirmation and discards ol
   assert.deepEqual(result.grants, [])
   assert.equal(result.sourcePath, moved.path)
   assert.deepEqual(await store.recover(), [result])
+  assert.deepEqual((await readdir(root)).filter(name => name.startsWith('snapshot-')), [result.snapshot])
+})
+
+test('migration retains the published candidate when old snapshot cleanup needs recovery', async t => {
+  const { store, candidate, root, home } = await fixture(t)
+  const first = await store.install(await candidate('a'))
+  const old = join(root, first.snapshot)
+  const moved = join(home, 'old-snapshot')
+  await rename(old, moved)
+  await symlink(moved, old, 'junction')
+  await assert.rejects(store.install({ ...await candidate('b'), ...current(first), confirmMigration: true }),
+    /Unsafe managed data directory/)
+  const [pending] = await store.list()
+  assert.equal(pending.pendingCleanup.discard, first.snapshot)
+  assert.notEqual(pending.snapshot, first.snapshot)
+  assert.ok((await readdir(join(root, pending.snapshot))).includes('plugin.json'))
+  await rm(old)
+  await rename(moved, old)
+  const [recovered] = await store.resume(() => false)
+  assert.equal(recovered.pendingCleanup, undefined)
+  assert.deepEqual((await readdir(root)).filter(name => name.startsWith('snapshot-')), [recovered.snapshot])
+})
+
+test('same-source install drains mounts before removing old snapshot and keeps cleanup pending when drain fails', async t => {
+  const { store, candidate, root } = await fixture(t)
+  const first = await store.install(await candidate('a'))
+  const approved = await store.setGrants({ ...current(first), grants: [grant(first)] })
+  const next = await candidate('a', ['review'], '2')
+  const old = join(root, first.snapshot)
+  const events = []
+  const result = await store.install({ ...next, ...current(approved), async stop(sourceId) {
+    assert.equal(sourceId, first.sourceId)
+    events.push('stop')
+    // Old snapshot must survive until mounts have drained, and resolving components must not deadlock.
+    assert.ok((await readdir(old)).includes('plugin.json'))
+    await store.resolveComponent(first.components[0].key)
+    const [committed] = await store.list()
+    assert.deepEqual(committed.grants, [])
+    assert.ok(committed.pendingCleanup)
+  } })
+  assert.deepEqual(events, ['stop'])
+  assert.deepEqual(result.grants, [])
+  assert.equal(result.pendingCleanup, undefined)
+  assert.deepEqual((await readdir(root)).filter(name => name.startsWith('snapshot-')), [result.snapshot])
+
+  const third = await candidate('a', ['review'], '3')
+  await assert.rejects(store.install({ ...third, ...current(result), async stop() {
+    throw new Error('EBUSY draining live process')
+  } }), /EBUSY draining live process/)
+  const [pending] = await store.list()
+  assert.equal(pending.pendingCleanup.discard, result.snapshot)
+  assert.deepEqual(pending.grants, [])
+  assert.ok((await readdir(join(root, result.snapshot))).includes('plugin.json'))
 })
 
 test('grants bind a live component and revision and concurrent decisions cannot overwrite each other', async t => {

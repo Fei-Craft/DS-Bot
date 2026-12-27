@@ -21,6 +21,8 @@ export function isInternalError(error) {
 
 export function errorCode(error) {
   if (typeof error?.code === 'string' && error.code.startsWith('bot/')) return error.code
+  // Losing state.lock is a read-only refusal, not an internal fault to log and diagnose.
+  if (error?.code === 'ELOCKLOST') return 'bot/read-only'
   if (isSessionObservationAbort(error)) return 'bot/unavailable'
   return isInternalError(error) ? 'bot/internal' : 'bot/refused'
 }

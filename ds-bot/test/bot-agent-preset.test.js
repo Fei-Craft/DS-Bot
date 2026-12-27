@@ -203,6 +203,7 @@ test('installed Bot template variants preview, preserve later edits and block ru
     base: { role: 'Reviewer', instructions: 'Check changes.', agentPreset: 'research' },
     concise: { extends: 'base', instructions: 'Keep it short.', capabilities: [{ type: 'skill', id: 'notes' }] },
     detailed: { extends: 'base', instructions: 'Explain the findings.' },
+    pinned_model: { model },
     required: { model, capabilities: [{ type: 'skill', id: 'notes', required: true }] },
     required_backend: { capabilities: [{ type: 'skill', id: 'notes', required: true }] },
     required_mcp: { model, capabilities: [{ type: 'mcp', id: 'demo', required: true }] },
@@ -393,6 +394,62 @@ test('installed Bot template variants preview, preserve later edits and block ru
   assert.equal(fallback.recommendations[0].status, 'incompatible')
   assert.match(await failure('update-bot', { id: reviewer.id, templateChoice: choice(fallback) }), /required Bot template capability is unavailable: notes/)
   await assert.rejects(host.step(host.chatOf(reviewer.id)), /required Bot template capability is unavailable: notes/)
+
+  await t.test('appliedModel preserves effort, updateBot aligns template preset, kickoff defers on requires, avatar updates on switch, and broken preset keeps resume open', async () => {
+    // 1. Bot with model cleared running on appliedModel keeps effort when template pins that same model.
+    const implicit = await ok('create-bot', { name: 'Implicit', model, effort: 'low', templateChoice: null })
+    const implicitBot = host.rt.botOf(implicit.id)
+    delete implicitBot.model
+    implicitBot.appliedModel = model
+    implicitBot.effort = 'low'
+    const sameModelView = await inspect('pinned_model', implicit.id)
+    assert.equal(sameModelView.model, model)
+    assert.equal(sameModelView.modelBefore, model)
+    await ok('update-bot', { id: implicit.id, templateChoice: choice(sameModelView) })
+    assert.equal(implicitBot.effort, 'low', 'effort must not be wiped when effective appliedModel matches template model')
+
+    // 2. Local-agent Bot with preset-only template can align agentPreset to botTemplate.agentPreset, not conflicting stale preset.
+    const localBot = await ok('create-bot', { name: 'LocalPreset', agentPreset: 'writer', templateChoice: null })
+    const localRec = host.rt.botOf(localBot.id)
+    localRec.model = 'local-codex-cli/default'
+    await ok('update-bot', { id: localBot.id, templateChoice: choice(await inspect('preset_only', localBot.id)) })
+    assert.equal(localRec.botTemplate.agentPreset, 'research')
+    assert.equal(localRec.agentPreset, 'writer')
+    assert.match(await failure('update-bot', { id: localBot.id, agentPreset: 'writer' }), /Change or remove the Bot template/)
+    await ok('update-bot', { id: localBot.id, agentPreset: 'research' })
+    assert.equal(localRec.agentPreset, 'research')
+
+    // 3. Engine switch via template updates worn CLI badge avatar while keeping non-badge custom avatars intact.
+    const { agentAvatar } = await import('../src/shared/agent-routes.js')
+    localRec.avatar = { shape: 'circle', image: agentAvatar('local-codex-cli').image }
+    await ok('update-bot', { id: localBot.id, templateChoice: choice(await inspect('pinned_model', localBot.id)) })
+    assert.equal(localRec.model, model)
+    assert.equal(localRec.avatar?.image, undefined, 'worn CLI badge must clear when template switches to a model')
+
+    // 4. Bot created from template with required capabilities defers kickoff greeting instead of firing immediately.
+    const deferred = await ok('create-bot', {
+      name: 'DeferredKickoff', model, templateChoice: choice(await inspect('required', undefined, { model })),
+    })
+    assert.ok(host.rt.botOf(deferred.id).kickoff, 'kickoff must remain deferred while required template capabilities are not enabled')
+
+    // 5. routeRefused does not rewrite template-pinned bot.model.
+    if (typeof host.rt.routeRefused === 'function') {
+      const pinnedBot = host.rt.botOf(localBot.id)
+      pinnedBot.model = model
+      await host.rt.routeRefused(model, pinnedBot)
+      assert.equal(pinnedBot.model, model, 'routeRefused must not rewrite template-pinned model')
+    }
+
+    // 6. Broken template agentPreset returns undefined from resolveOwnedPreset (never throws) so history/resume stay open.
+    const researchRow = host.presetService.__rows().find(r => r.id === 'research')
+    researchRow.broken = 'missing mcp'
+    try {
+      const resolved = await host.rt.resolveOwnedPreset(host.chatOf(writer.id), 'research')
+      assert.equal(resolved, undefined)
+    } finally {
+      delete researchRow.broken
+    }
+  })
 })
 
 const completedTurnEvents = () => [

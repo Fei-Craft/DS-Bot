@@ -99,7 +99,8 @@ function CapabilityForm({ draft, setDraft, items, actions, onClose }) {
       available.length === 0 ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('Save an MCP server or skill first.')))
         : available.map(item => h('label', { key: item.name, className: 'bt-set-row bt-bs-row' },
           h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, item.name)),
-          h('input', { type: 'checkbox', checked: draft.items.includes(item.name), onChange: event => set('items', event.target.checked ? [...draft.items, item.name] : draft.items.filter(name => name !== item.name)) })))) : null,
+          h('input', { type: 'checkbox', checked: draft.items.includes(item.name), disabled: item.managed?.removed && !draft.items.includes(item.name),
+            onChange: event => set('items', event.target.checked ? [...draft.items, item.name] : draft.items.filter(name => name !== item.name)) })))) : null,
     error ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-danger bt-set-hint', role: 'alert' }, error)) : null,
     h('div', { className: 'bt-set-row bt-task-foot' },
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: onClose }, t('Cancel')),
@@ -223,6 +224,7 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
       const needsApproval = (mode !== 'off' || sources.length > 0) && item.kind === 'mcp' && item.transport === 'stdio' && !item.approved
       const hint = mode === 'always' && !needsApproval ? statusText(statuses[item.name]) : undefined
       const catalogOnly = item.builtin || (item.kind === 'pack' && item.items?.some(name => builtinNames.has(name)))
+      if (item.managed?.removed && saved === 'off' && sources.length === 0) return null
       const options = [['catalog', 'In catalog'], ['off', 'Off']]
       if (!catalogOnly) options.unshift(['always', 'Always on'])
       return h('div', { key: item.name, className: 'bt-set-row bt-bs-row bt-bs-stack' },
@@ -233,7 +235,7 @@ export function BotCapabilitiesCard({ bot, roster, actions, run, Card, disabled 
           needsApproval ? h('span', { className: 'bt-set-hint bt-capability-hint' }, t('Needs approval'), ' · ', t('Allow it in Shared capabilities.')) : null,
           hint ? h('span', { className: 'bt-set-hint' }, hint) : null),
         h(Segmented, { label: item.name, value: mode }, options.map(([value, label]) => h('button', {
-          key: value, type: 'button', 'aria-pressed': mode === value, disabled,
+          key: value, type: 'button', 'aria-pressed': mode === value, disabled: disabled || (item.managed?.removed && value !== 'off'),
           onClick: () => choose(item.name, saved, value),
         }, t(label)))))
     }))

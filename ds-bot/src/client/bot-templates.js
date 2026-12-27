@@ -22,7 +22,10 @@ export function TemplatePreview({ view, settings = false, busy, onCancel, onConf
     view.preset ? row(t('Agent preset'), [view.presetBefore, view.preset].filter(Boolean).join(' → ')) : null,
     ...view.recommendations.map((item, index) => row(item.id,
       [item.required ? t('Required') : t('Recommended'), status(item)].join(' · '), index)),
-    view.recommendations.length ? h('p', { className: 'bt-note' }, t('Manage capability access separately in Bot settings.')) : null,
+    view.recommendations.length ? h('p', { className: 'bt-note' },
+      view.recommendations.some(item => item.key)
+        ? t('Grant managed plugin access in Plugins settings, and attach capabilities in Bot settings.')
+        : t('Manage capability access separately in Bot settings.')) : null,
     ...view.problems.map((problem, index) => h(StatusAlert, { key: index, error: hostText(problem) })),
     h(DeepViewActions, { actions: [
       { label: t('Cancel'), disabled: busy, onClick: onCancel },
@@ -81,10 +84,12 @@ export function BotTemplatePicker({ actions, botId, form, current, selected, def
     }
   }
   if (!actions.botTemplates) return null
-  if (selected?.pending) return h(TemplatePreview, {
-    key: selected.pending.review, view: selected.pending, initialReplace: selected.choice.replace,
-    busy, onCancel: onCancelReview, onConfirm: commit,
-  })
+  if (selected?.pending) return h('div', { className: 'bt-field' },
+    h(TemplatePreview, {
+      key: selected.pending.review, view: selected.pending, initialReplace: selected.choice.replace,
+      busy, onCancel: onCancelReview, onConfirm: commit,
+    }),
+    error ? h(StatusAlert, { error }) : null)
   const chosen = selected ?? current
   const activeDefault = selected !== null && defaultKey
   return h('div', { className: 'bt-field' },

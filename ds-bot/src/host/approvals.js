@@ -20,6 +20,7 @@ import {
 import { isFileTool, resolveFileTargets } from './native-targets.js'
 import { ESCALATION } from './extra-folders.js'
 import { hostShutdownSignal } from './resume.js'
+import { installAutoReviewNormalizer } from './auto-review-json.js'
 
 const OUTCOMES = { allow: 'allowed-once', reject: 'rejected' }
 const TERMINAL_WORK_STATUSES = new Set(['done', 'failed', 'stopped'])
@@ -138,6 +139,7 @@ function extractDiagnosticOperand(command) {
 
 export function install(rt) {
   const { ctx } = rt
+  installAutoReviewNormalizer(ctx)
   const pending = new Map()
   // Set while the plugin tears down: a shutdown leaves its approval waits open for the next start.
   let shuttingDown = false
@@ -499,6 +501,10 @@ export function install(rt) {
       if (canAutoAllowFullAccess(request, evidence, options)) return Promise.resolve('allowed-once')
       return requestLocalApproval(request, evidence)
     }
+    if (options?.requireTurn === false && isMandatoryApproval(request, evidence)
+      && rt.isFullAccessSession?.(request?.agent, { requireTurn: false })) {
+      return requestLocalApproval(request, evidence)
+    }
     return actionScope.run(evidence, () => ctx.get('approval').request(request))
   }
 
@@ -743,6 +749,10 @@ export function install(rt) {
       const callId = typeof request.callId === 'string' && request.callId !== '' ? request.callId : undefined
       const activityTurn = owner.sessionId === owner.ownerSessionId ? rt.live?.get(owner.sessionId)?.turn : undefined
       const callTurn = typeof activityTurn === 'number' && Number.isInteger(activityTurn) ? activityTurn : undefined
+      // Managed plugin MCP calls do not have a native DSH tool execution record for
+      // callDetail(); carry their redacted argument snapshot in plugin evidence.
+      const managedArguments = explicit?.kind === 'plugin' && typeof explicit.managedArguments === 'string'
+        ? { code: sanitize(explicit.managedArguments) } : undefined
       const entry = {
         id, sessionId: owner.sessionId, ownerSessionId: owner.ownerSessionId, lineageSessionIds: owner.lineageSessionIds,
         activityTurn,
@@ -757,7 +767,7 @@ export function install(rt) {
         ...(privacy ? { privacy: true } : {}),
         ...(localHumanOnly ? { localHumanOnly: true } : {}),
         ...(evidenceKind !== undefined ? { evidenceKind } : {}),
-        detail: vaultShell ? {} : sanitize(rt.callDetail?.(owner.sessionId, request.callId, owner.ownerSessionId)) ?? {}, at: Date.now(),
+        detail: vaultShell ? {} : managedArguments ?? sanitize(rt.callDetail?.(owner.sessionId, request.callId, owner.ownerSessionId)) ?? {}, at: Date.now(),
       }
       const reviewMode = !directLocal && enabled(owner)
       const automatic = reviewMode && !localHumanOnly
@@ -1225,8 +1235,20 @@ export function install(rt) {
       if (roomId !== undefined ? entry.roomId === roomId && (botId === undefined || entry.botId === botId) : botId === undefined || (entry.botId === botId && entry.roomId === undefined)) entry.cancelReview()
     }
   }
+  // `cancelApprovals(sessionId)` settles pending entries (and aborts active auto-reviews
+  // + registered approval sources) by session lineage, unlike `cancelApprovalReviews`
+  // above which only withdraws auto-review by `{ botId, roomId }`.
+  const offRoomMemberDropped = rt.onRoomMemberDropped?.(({ sessionId, segmentIds, reason }) => {
+    if (sessionId !== undefined) cancelApprovals(sessionId)
+    if (reason === 'drop' && Array.isArray(segmentIds)) {
+      for (const segId of segmentIds) {
+        if (segId !== undefined && segId !== sessionId) cancelApprovals(segId)
+      }
+    }
+  }, { after: true })
   ctx.effect?.(() => () => {
     shuttingDown = true
+    offRoomMemberDropped?.()
     for (const entry of Array.from(pending.values())) entry.cancel?.()
     pending.clear()
     for (const wait of Array.from(activeDirectLocalWaits)) wait.resume()

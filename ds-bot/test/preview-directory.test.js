@@ -4,6 +4,7 @@ import { link, mkdir, mkdtemp, realpath, rm, symlink, truncate, writeFile } from
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { previewPluginDirectory } from '../src/host/plugins/preview-directory.js'
+import { stagePlugin } from '../src/host/plugins/managed-snapshot.js'
 
 async function fixture(t, version = '1.1.0') {
   const base = await mkdtemp(join(await realpath(tmpdir()), 'preview-'))
@@ -32,6 +33,40 @@ for (const version of ['1.0.0', '1.1.0']) {
     assert.notEqual((await previewPluginDirectory(root)).fingerprint, preview.fingerprint)
   })
 }
+
+test('executable bit changes the fingerprint and matches staged snapshot mode', { skip: process.platform === 'win32' }, async t => {
+  const { chmod } = await import('node:fs/promises')
+  const root = await fixture(t)
+  const program = join(root, 'server')
+  await writeFile(program, '#!/bin/sh\n')
+  await chmod(program, 0o600)
+  const plain = (await previewPluginDirectory(root)).fingerprint
+  await chmod(program, 0o700)
+  const executable = (await previewPluginDirectory(root)).fingerprint
+  assert.notEqual(executable, plain)
+  const snapshot = join(dirname(root), 'snapshot')
+  await mkdir(snapshot)
+  await stagePlugin(root, snapshot)
+  assert.equal((await previewPluginDirectory(snapshot)).fingerprint, executable)
+})
+
+test('preview and snapshot agree on filenames containing control characters', async t => {
+  const root = await fixture(t)
+  const snapshot = join(dirname(root), 'snapshot')
+  await mkdir(snapshot)
+  for (const code of process.platform === 'win32' ? [0x7f, 0x85] : [0x1f, 0x7f, 0x85]) {
+    const path = join(root, 'entry' + String.fromCharCode(code))
+    await writeFile(path, '')
+    await assert.rejects(previewPluginDirectory(root), /Invalid plugin path/)
+    await assert.rejects(stagePlugin(root, snapshot), /Invalid plugin path/)
+    await rm(path)
+    await rm(snapshot, { recursive: true })
+    await mkdir(snapshot)
+  }
+  await writeFile(join(root, 'entryé'), '')
+  await previewPluginDirectory(root)
+  await stagePlugin(root, snapshot)
+})
 
 test('hooks alone give an empty preview, malformed root rejects the package', async t => {
   const root = await fixture(t)

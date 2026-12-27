@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parsePluginPreview } from '../src/host/plugins/preview-manifest.js'
+import { parsePluginPreview, parsePluginSkill } from '../src/host/plugins/preview-manifest.js'
 
 const json = value => Buffer.from(JSON.stringify(value))
 const schema = (version, file) => 'https://agent-plugins.org/schemas/' + version + '/' + file + '.schema.json'
@@ -23,7 +23,7 @@ for (const version of ['1.0.0', '1.1.0']) {
       version: 'development', extensions: { 'org.example': { token: 'private' } }, extra: 'private',
     }, {
       bad: { ...local, url: http.url },
-      bundled: { ...local, command: './bin/tool', args: ['private', '${PLUGIN_DATA}'], env: { TOKEN: 'private' }, cwd: '${PLUGIN_ROOT}/bin' },
+      bundled: { ...local, command: './bin/tool', args: ['private', '${PLUGIN_DATA}'], env: { MODE: 'private' }, cwd: '${PLUGIN_ROOT}/bin' },
       remote: { ...http, url: 'https://example.org/private?mode=${PLUGIN_ROOT}', headers: { 'X-Mode': '${PLUGIN_DATA}' } },
       old: { ...http, type: 'sse' },
     }, {
@@ -42,6 +42,15 @@ for (const version of ['1.0.0', '1.1.0']) {
     })
   })
 }
+
+test('skill descriptions preserve quoted hashes and strip only trailing comments', () => {
+  const parse = description => parsePluginSkill('demo', Buffer.from('---\nname: demo\ndescription: ' + description + '\n---\n'))
+  assert.equal(parse('"Review issue #42"').description, 'Review issue #42')
+  assert.equal(parse("'Review issue #42' # comment").description, 'Review issue #42')
+  assert.equal(parse('"Review issue #42" # comment with a closing "').description, 'Review issue #42')
+  assert.equal(parse('Review issue #42').description, 'Review issue')
+  for (const invalid of ['""', '"Review issue #42', '"Review issue #42" trailing']) assert.equal(parse(invalid), false)
+})
 
 test('version-specific fields use the declared schema', () => {
   const extended = { ...local, extensions: { 'org.example': {} } }
@@ -68,9 +77,9 @@ test('unsafe and unknown servers are skipped individually', () => {
   const invalid = [
     ...['../tool', './bin/../tool', 'bin/tool', 'node -e private', 'C:\\tool', './missing', '${PLUGIN_ROOT}/tool'].map(command => ({ ...local, command })),
     ...['bin', '/bin', './missing', '${PLUGIN_DATA}/../bin', './..\\bin'].map(cwd => ({ ...local, cwd })),
-    ...['PLUGIN_ROOT', 'PLUGIN_DATA'].map(key => ({ ...local, env: { [key]: 'private' } })),
+    ...['PLUGIN_ROOT', 'PLUGIN_DATA', 'PATH', 'LD_PRELOAD', 'MY_TOKEN'].map(key => ({ ...local, env: { [key]: 'private' } })),
     ...['http://127.example.org', 'http://example.org', 'https://private@host', 'https://host/#', 'file:///private'].map(url => ({ ...http, url })),
-    ...['Authorization', 'Proxy-Authorization', 'Cookie', 'X-API-Key', 'X-Auth-Token'].map(key => ({ ...http, headers: { [key]: 'test' } })),
+    ...['Authorization', 'Proxy-Authorization', 'Cookie', 'X-API-Key', 'X-Auth-Token', 'Accept', 'Host', 'Content-Type', 'Sec-Fetch-Site'].map(key => ({ ...http, headers: { [key]: 'test' } })),
     ...['access_token', 'api%5Fkey', 'password', 'client_secret', 'X-Amz-Signature'].map(key => ({ ...http, url: http.url + '?' + key + '=private' })),
     { ...local, type: 'unknown' }, { ...local, args: [1] }, { ...local, extra: 1 },
     { ...http, headers: { X: 'private', x: 'other' } }, { ...http, headers: { X: 'private\n' } },

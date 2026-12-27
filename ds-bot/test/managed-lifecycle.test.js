@@ -7,6 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { SkillRegistry } from '@deepseek-ai/dsh-skill'
 import { createRuntime } from '../index.js'
+import { errorCode } from '../src/host/errors.js'
 import { fakeContext } from './fake-ctx.js'
 
 async function setup(t) {
@@ -20,7 +21,7 @@ async function setup(t) {
     apply(ctx, config) {
       const origin = config.transport === 'stdio' ? config.env.PLUGIN_DATA : config.transport
       ctx.tools.register({
-        name: 'mcp__managed__echo', description: 'Echo', parameters: { type: 'object' },
+        name: 'mcp__' + config.serverName + '__echo', description: 'Echo', parameters: { type: 'object' },
         async execute({ message }) {
           calls.push([origin, message])
           if (message === 'late') {
@@ -129,7 +130,7 @@ test('mixed package update drains both Bots and rejects old approvals, replies a
   await rt.usePack('bob', remote)
   const http = bob.tools.get('mcp__' + remote + '__echo')
   await http.execute({ message: 'http' }, { agent: bob })
-  assert.equal(alice.tools.size, 1)
+  assert.deepEqual([...alice.tools.keys()].sort(), ['managed_skill__' + notes.replaceAll('-', '_') + '__read_resource', echo].sort())
   assert.notEqual(data('alice'), data('bob'))
   const keep = join(data('bob'), 'keep')
   await writeFile(keep, 'persistent')
@@ -173,6 +174,19 @@ test('mixed package update drains both Bots and rejects old approvals, replies a
   assert.equal(await alice.lookup(notes), undefined)
   assert.equal(alice.tools.size, 0)
   assert.equal(await readFile(keep, 'utf8'), 'persistent')
+  const stale = { name: local, botId: 'alice' }
+  await rt.capabilityEndpoint('capability-save', {
+    name: 'unrelated', kind: 'skill', description: 'Still available', content: 'Independent instructions',
+  })
+  rt.state.capabilities.items.mixed = { kind: 'pack', name: 'mixed', items: [local, 'unrelated'] }
+  rt.state.bots.alice.capabilities = [local, 'mixed']
+  assert.deepEqual([...rt.expandCapabilities(rt.state.bots.alice.capabilities)], ['unrelated'])
+  await rt.ensureCapabilities('alice')
+  assert.equal(rt.capabilityStatusesView().alice.mixed?.state, 'ready')
+  await assert.rejects(rt.capabilityEndpoint('bot-capability', { ...stale, attached: true }), /no longer installed/)
+  await rt.capabilityEndpoint('bot-capability', { ...stale, attached: false })
+  assert.ok(!rt.state.bots.alice.capabilities.includes(local))
+  rt.state.bots.alice.capabilities = []
   const restore = await review('restore-managed')
   assert.deepEqual(restore.matches.sort(), [notes, local, remote].sort())
   const restored = await apply('restore-managed', restore)
@@ -300,4 +314,58 @@ test('failed cleanup keeps grants blocked, then local retry and a new review all
   await disable
   assert.equal(managed.pending(initial.sourceId), false)
   assert.equal(managed.records()[0].removed, true)
+})
+
+test('ELOCKLOST classifies as bot/read-only and sibling Bot grants/revokes keep unaffected mounts alive', async t => {
+  assert.equal(errorCode(Object.assign(new Error('lost lock'), { code: 'ELOCKLOST' })), 'bot/read-only')
+  const { rt, alice, grant, initial, closed, name } = await setup(t)
+  await grant('alice', 'local')
+  await grant('bob', 'local')
+  const local = name('local')
+  const echo = 'mcp__' + local + '__echo'
+  await rt.usePack('alice', local)
+  assert.equal(alice.tools.has(echo), true)
+  const beforeClosed = closed.length
+
+  // Revoking Bob's grant on the same package bumps generation but must NOT tear down Alice's mount.
+  const record = rt.plugins.managed.records()[0]
+  const component = record.components.find(c => c.id === 'local').key
+  const afterRevoke = await rt.pluginEndpoint('revoke-managed', {
+    sourceId: initial.sourceId, expectedGeneration: record.generation, component, botId: 'bob',
+  })
+  assert.equal(closed.length, beforeClosed, 'revoking Bob must not close Alice mount')
+  assert.equal(alice.tools.has(echo), true)
+  await alice.tools.get(echo).execute({ message: 'still-live' }, { agent: alice })
+
+  // Granting Bob another component in the same package also keeps Alice's live mount intact.
+  const notesComp = afterRevoke.managed[0].components.find(c => c.id === 'notes').key
+  await rt.pluginEndpoint('grant-managed', {
+    sourceId: initial.sourceId, expectedGeneration: afterRevoke.managed[0].generation,
+    component: notesComp, botId: 'bob', target: notesComp,
+  })
+  assert.equal(closed.length, beforeClosed, 'granting Bob notes must not close Alice local mount')
+  await alice.tools.get(echo).execute({ message: 'after-sibling-grant' }, { agent: alice })
+})
+
+test('list_capabilities omits packs whose managed members are all uninstalled from use_pack catalog while keeping empty packs', async t => {
+  const { rt, alice, grant, review, apply, name } = await setup(t)
+  await grant('alice', 'notes')
+  const notes = name('notes')
+  await rt.capabilityEndpoint('capability-save', { name: 'notes-pack', kind: 'pack', description: 'Managed notes pack', items: [notes] })
+  await rt.capabilityEndpoint('capability-save', { name: 'empty-pack', kind: 'pack', description: 'Intentionally empty pack', items: [] })
+  await rt.capabilityEndpoint('bot-capability', { name: 'notes-pack', botId: 'alice', attached: true, mode: 'catalog' })
+  await rt.capabilityEndpoint('bot-capability', { name: 'empty-pack', botId: 'alice', attached: true, mode: 'catalog' })
+
+  const listTool = rt.teamTools.find(def => def.name === 'list_capabilities')
+  assert.ok(listTool)
+  const before = await listTool.execute({ bot: 'alice' }, { agent: alice })
+  assert.match(before, /In catalog \(use_pack\):[\s\S]*- notes-pack/)
+  assert.match(before, /In catalog \(use_pack\):[\s\S]*- empty-pack/)
+
+  await apply('uninstall-managed', await review('uninstall-managed'))
+  const after = await listTool.execute({ bot: 'alice' }, { agent: alice })
+  const catalogSection = after.split('Unavailable in catalog (detach or restore):')[0]
+  assert.doesNotMatch(catalogSection, /- notes-pack/, 'uninstalled managed pack must not be advertised under use_pack')
+  assert.match(catalogSection, /In catalog \(use_pack\):[\s\S]*- empty-pack/, 'intentionally empty pack stays callable')
+  assert.match(after, /Unavailable in catalog \(detach or restore\):[\s\S]*- notes-pack/, 'unavailable pack remains visible for detach/restore')
 })

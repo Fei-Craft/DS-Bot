@@ -13,7 +13,7 @@ import { utf8Bytes } from './handoff-budget.js'
 import { clip as clipText, estimateTokens as defaultEstimateTokens, textOf } from './text.js'
 
 const DEFAULT_TOOL_SKIP = new Set(['ask_user', 'show_view', 'request_secret', 'group_relay', VAULT_SHELL_TOOL])
-const DEFAULT_TOOL_ARG_KEYS = ['path', 'file_path', 'file', 'target', 'command', 'cmd', 'query', 'pattern', 'url', 'to', 'task', 'topic', 'dir', 'cwd', 'title']
+const DEFAULT_TOOL_ARG_KEYS = ['path', 'file_path', 'file', 'target', 'command', 'cmd', 'query', 'pattern', 'url', 'to', 'task', 'topic', 'dir', 'cwd', 'title', 'description', 'name']
 
 // Preserves both the start (context/request) and end (final conclusions/user corrections)
 // of long messages so handoff and checkpoint packs never chop off critical tail instructions.
@@ -53,6 +53,39 @@ export function toolArgSummary(rawArgs, { redact = value => String(value ?? ''),
 // pointing at their originating `tool/call` event and must NOT be skipped.
 export const isReplacementToolResult = event => event?.surfaceOp?.op === 'replace'
 
+function unpackToolInvocation(rawName, rawArgs, { redact, argKeys }) {
+  if (rawName === 'mcp_call') {
+    let parsed = rawArgs
+    if (typeof parsed === 'string') {
+      try { parsed = JSON.parse(parsed) } catch { parsed = null }
+    }
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const targetName = typeof parsed.name === 'string' ? parsed.name.trim() : ''
+      if (targetName.startsWith('mcp__') && targetName.length > 'mcp__'.length) {
+        return {
+          name: targetName,
+          arg: toolArgSummary(parsed.arguments, { redact, argKeys }),
+        }
+      }
+    }
+  }
+  return {
+    name: rawName,
+    arg: toolArgSummary(rawArgs, { redact, argKeys }),
+  }
+}
+
+function ptcDispatchErrorText(data) {
+  if (typeof data?.content === 'string' && data.content.trim() !== '') return data.content
+  if (Array.isArray(data?.content)) {
+    const text = textOf(data.content)
+    if (text.trim() !== '') return text
+  }
+  if (typeof data?.error === 'string' && data.error.trim() !== '') return data.error
+  if (typeof data?.error?.message === 'string' && data.error.message.trim() !== '') return data.error.message
+  return ''
+}
+
 export async function extractToolTrail(events, {
   maxCalls = 18,
   maxTokens = 1_500,
@@ -79,11 +112,24 @@ export async function extractToolTrail(events, {
         }
         continue
       }
-      if (event.type !== 'tool/call') continue
-      const name = event.data?.name
-      if (typeof name !== 'string' || skipNames.has(name)) continue
-      const arg = toolArgSummary(event.data?.arguments, { redact, argKeys })
-      const callId = typeof event.data?.callId === 'string' && event.data.callId !== '' ? event.data.callId : undefined
+      if (event.type === 'tool/ptc-dispatch') {
+        const subCallId = event.data?.subCallId ?? event.data?.callId
+        if (typeof subCallId === 'string' && subCallId !== '' && !results.has(subCallId)) {
+          const failed = event.data?.isError === true || event.data?.ok === false || event.data?.error != null
+          const detail = failed ? redact(ptcDispatchErrorText(event.data)).replace(/\s+/g, ' ').trim().slice(0, 120) : ''
+          results.set(subCallId, failed ? (detail ? `error: ${detail}` : 'error') : 'ok')
+        }
+        continue
+      }
+      if (event.type !== 'tool/call' && event.type !== 'tool/ptc-dispatch-start') continue
+      const rawName = event.data?.name ?? event.data?.toolName
+      if (typeof rawName !== 'string' || rawName === '' || skipNames.has(rawName)) continue
+      const { name, arg } = unpackToolInvocation(rawName, event.data?.arguments, { redact, argKeys })
+      if (skipNames.has(name)) continue
+      const rawCallId = event.type === 'tool/ptc-dispatch-start'
+        ? (event.data?.subCallId ?? event.data?.callId)
+        : event.data?.callId
+      const callId = typeof rawCallId === 'string' && rawCallId !== '' ? rawCallId : undefined
       const outcome = callId !== undefined ? results.get(callId) : undefined
       const head = arg === '' ? name : `${name}(${arg})`
       const idTag = callId !== undefined ? ` [call_id: ${callId}]` : ''

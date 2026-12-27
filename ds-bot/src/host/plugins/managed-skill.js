@@ -41,7 +41,7 @@ async function readFileChecked(path, signal) {
   }
 }
 
-export async function mountManagedSkill({ store, ctx, cwd, request, facts, signal, restricted = false, scriptExecutionAllowed = () => false }) {
+export async function mountManagedSkill({ store, ctx, cwd, request, facts, signal, restricted = false, scriptExecutionAllowed = false, resourceTool }) {
   const scope = scopeOf(ctx)
   if (!scope || request?.subject?.kind !== 'bot' || request.operation !== 'skill.read' || request.target !== request.component) unavailable()
   const skills = ctx.skills
@@ -59,22 +59,31 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   let mounting = true
   function authorize() {
     active.throwIfAborted()
-    const { current, grant, session } = facts(request)
-    if (session?.intent !== 'execute' || decidePluginAuthorization({ request, current, grant, session }).decision !== 'continue' ||
-      (hasScripts && (session.readOnly || (restricted && scriptExecutionAllowed(mounting) !== true)))) unavailable()
+    const liveFacts = facts(request)
+    const { current, grant, session, requestGeneration } = liveFacts
+    const expectedGeneration = requestGeneration ?? request.generation
+    const activeRequest = expectedGeneration === request.generation ? request : { ...request, generation: expectedGeneration }
+    const scriptsAllowed = typeof scriptExecutionAllowed === 'function' ? scriptExecutionAllowed(mounting) === true : scriptExecutionAllowed === true
+    if (session?.intent !== 'execute' || decidePluginAuthorization({ request: activeRequest, current, grant, session }).decision !== 'continue' ||
+      (hasScripts && (restricted || session.readOnly) && !scriptsAllowed)) unavailable()
+    return expectedGeneration
   }
   async function resolve() {
     authorize()
     const entry = await store.resolveComponent(request.component, active)
-    authorize()
+    const expectedGeneration = authorize()
     if (entry?.component.type !== 'skill' || entry.component.key !== request.component ||
-      entry.revision !== request.revision || entry.generation !== request.generation) unavailable()
+      entry.revision !== request.revision || entry.generation !== expectedGeneration) unavailable()
     return entry
   }
   const { directory, component } = await resolve()
   const owner = (await store.list()).find(record => record.sourceId === component.owner)
-  const { current, session } = facts(request)
-  if (!owner?.grants.some(grant => decidePluginAuthorization({ request, current, grant, session }).decision === 'continue')) unavailable()
+  const initialFacts = facts(request)
+  const { current, session } = initialFacts
+  const initialRequest = initialFacts.requestGeneration === undefined || initialFacts.requestGeneration === request.generation
+    ? request
+    : { ...request, generation: initialFacts.requestGeneration }
+  if (!owner?.grants.some(grant => decidePluginAuthorization({ request: initialRequest, current, grant, session }).decision === 'continue')) unavailable()
   const name = component.shortName
   const root = join(directory, 'skills', component.id)
   if (!await isManagedPath(root, true)) unavailable()
@@ -103,7 +112,8 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   }
   const { description, invocation } = parseSkill(component.id, await load('SKILL.md'))
   const provider = 'managed-' + randomUUID()
-  const resourceBase = Object.freeze({ kind: 'opaque', description: provider })
+  const resourceBase = Object.freeze({ kind: 'opaque',
+    description: resourceTool ? `Call ${resourceTool} with the relative resource path.` : provider })
   const summary = { name, description, invocation, source: 'runtime', provider, resourceBase }
   async function read() {
     const { content } = parseSkill(component.id, await load('SKILL.md'))
@@ -113,6 +123,7 @@ export async function mountManagedSkill({ store, ctx, cwd, request, facts, signa
   async function readResource(path) {
     if (typeof path !== 'string' || /[\\:\p{Cc}]/u.test(path) || /^scripts(?:\/|$)/iu.test(path) ||
       path.split('/').some(part => !part || /[. ]$/u.test(part))) unavailable()
+    if (!invocation.modelInvocable && /^skill\.md$/iu.test(path)) unavailable()
     const bytes = await load(path)
     authorize()
     return bytes
