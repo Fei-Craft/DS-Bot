@@ -1122,7 +1122,7 @@ test('legacy resurrecting views.create emitting real created before resolve cann
   const env = fakeAppViewDesktop()
   const gate = deferred()
   const reached = deferred()
-  env.bridge.views.create = async (botId, tabId, url) => {
+  env.bridge.views.create = async (botId, tabId) => {
     reached.resolve()
     await gate.promise
     // Buggy/misbehaving bridge ignores adopt and synchronously emits created before resolving.
@@ -1269,4 +1269,70 @@ test('external self-close emptying the last Bot tab triggers onTabsEmptied so pa
   assert.deepEqual(emptied, ['a'])
   assert.equal(ui.getSnapshot().view, 'details', 'panel falls back to details instead of tab-less browser view')
   stop()
+})
+
+test('background closed never hijacks active blank tab, normal closeTab preserves adjacent tab, and sync sets entry.blankHasContent', async () => {
+  const env = fakeAppViewDesktop()
+  const browsers = createBotBrowsers({ bridge: env.bridge, createSource, storage: env.storage, document: env.doc })
+  for (const [tabId, url] of [['A', 'https://a.example/'], ['B', 'https://b.example/'], ['M', 'https://m.example/']]) {
+    env.seedMain(tabId, 'a', url)
+    env.emit({ type: 'created', botId: 'a', tabId, url, loading: false, live: true })
+  }
+  await tick(); await tick()
+
+  // User opens a blank tab C (not yet placed in main, so main's #active lags on A/M).
+  const blankTab = browsers.openTab('a')
+  assert.equal(browsers.tabs.getSnapshot().a.active, blankTab)
+
+  // Background tab B closes (even if a stale activeTabId arrives): blank tab C stays active!
+  env.liveNative.delete('B')
+  env.emit({ type: 'closed', botId: 'a', tabId: 'B', activeTabId: 'A' })
+  assert.equal(browsers.tabs.getSnapshot().a.active, blankTab, 'background tab close must not hijack active blank tab')
+
+  // Closing normal active middle tab M via closeTab keeps adjacent tab (blankTab), not MRU activeTabId A.
+  browsers.activate('a', 'M')
+  const baseClose = env.bridge.views.close
+  env.bridge.views.close = async (botId, tabId) => {
+    const res = await baseClose(botId, tabId)
+    env.emit({ type: 'closed', botId, tabId, activeTabId: 'A' })
+    return res
+  }
+  await browsers.closeTab('a', 'M')
+  assert.equal(browsers.tabs.getSnapshot().a.active, blankTab, 'local closeTab of normal middle tab preserves adjacent tab over MRU activeTabId')
+
+  // Delayed closed event after local closeTab of an active popup converges to openerId only if user did not switch tabs.
+  env.bridge.views.close = baseClose
+  env.seedMain('P-delay', 'a', 'https://pop.example/')
+  env.emit({ type: 'created', botId: 'a', tabId: 'P-delay', url: 'https://pop.example/', loading: false, live: true })
+  await tick(); await tick()
+  await browsers.closeTab('a', 'P-delay')
+  assert.equal(browsers.tabs.getSnapshot().a.active, blankTab)
+  env.emit({ type: 'closed', botId: 'a', tabId: 'P-delay', activeTabId: 'A', openerId: 'A' })
+  assert.equal(browsers.tabs.getSnapshot().a.active, 'A', 'delayed closed converges local popup close onto openerId')
+
+  // Same delayed path, but user explicitly switched to blankTab before closed arrived: user choice wins.
+  env.seedMain('P-race', 'a', 'https://pop2.example/')
+  env.emit({ type: 'created', botId: 'a', tabId: 'P-race', url: 'https://pop2.example/', loading: false, live: true })
+  await tick(); await tick()
+  await browsers.closeTab('a', 'P-race')
+  browsers.activate('a', 'A')
+  env.emit({ type: 'closed', botId: 'a', tabId: 'P-race', activeTabId: blankTab, openerId: blankTab })
+  assert.equal(browsers.tabs.getSnapshot().a.active, 'A', 'concurrent user tab switch beats delayed popup close openerId')
+
+  // create() after views.sync() propagates entry.blankHasContent = true so later observe preserves about:blank.
+  const baseSync = env.bridge.views.sync
+  env.bridge.views.sync = async (botId) => (await baseSync(botId)).map(v => (
+    v.tabId === 'blank-written' ? { ...v, blankHasContent: true } : v
+  ))
+  env.seedMain('blank-written', 'a', 'about:blank', false)
+  env.emit({ type: 'created', botId: 'a', tabId: 'blank-written', url: 'about:blank', loading: false, live: true, blankHasContent: false })
+  await tick(); await tick(); await tick()
+  assert.equal(browsers.pages.getSnapshot()['blank-written']?.blankHasContent, true)
+  assert.equal(browsers.pages.getSnapshot()['blank-written']?.url, 'about:blank')
+  // Subsequent changed event without blankHasContent (e.g. title update) triggers observe(entry) -> must keep blankHasContent!
+  env.emit({ type: 'changed', botId: 'a', tabId: 'blank-written', url: 'about:blank', title: 'Written', loading: false, live: true, blankHasContent: true })
+  await tick()
+  assert.equal(browsers.pages.getSnapshot()['blank-written']?.blankHasContent, true)
+  assert.equal(browsers.pages.getSnapshot()['blank-written']?.url, 'about:blank')
+  browsers.dispose()
 })

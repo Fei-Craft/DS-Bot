@@ -262,9 +262,13 @@ export class BotViews {
     }
     this.#views.set(tabId, entry)
     const owner = this.#window()
-    if (owner !== undefined && owner !== null) owner.contentView.addChildView(view)
-    // Without a window the view waits for the next one.
-    else this.#waiting.add(tabId)
+    if (owner !== undefined && owner !== null && !owner.isDestroyed?.()) owner.contentView.addChildView(view)
+    // Without a live host window the view waits for the next one; mark waitingSurvivor
+    // since it is not owned by a dying window, so a self-close while windowless runs full teardown.
+    else {
+      entry.waitingSurvivor = true
+      this.#waiting.add(tabId)
+    }
     view.setBounds(rectOf(null))
     view.setVisible(false)
     const contents = view.webContents
@@ -490,12 +494,13 @@ export class BotViews {
     const tabId = randomUUID()
     const loadOptions = precreated ? null : this.#popupLoadOptions(details)
     if (!precreated && loadOptions === null) return fail()
-    // CDP opener identity mirrors native window.opener (absent for noopener/noreferrer),
+    // CDP opener identity mirrors native window.opener (only present on an Electron
+    // precreated webContents without noopener/noreferrer or a detached opener),
     // while entry.openerId stays the UI source tab used to return focus on close.
     const features = String(details?.features ?? '').toLowerCase().split(',').map(part => part.trim().split('=')[0])
     const noopenerRequested = features.includes('noopener') || features.includes('noreferrer')
     const nativeOpenerDetached = precreated !== null && 'opener' in precreated && precreated.opener === null
-    const hasNativeOpener = !noopenerRequested && !nativeOpenerDetached
+    const hasNativeOpener = precreated !== null && !noopenerRequested && !nativeOpenerDetached
     try {
       const view = precreated
         ? new this.#WebContentsView({ webContents: precreated })
@@ -767,7 +772,7 @@ export class BotViews {
         if (this.#saved[botId]) this.#saved[botId] = { ...this.#saved[botId], active: candidate }
       }
     }
-    const nextActiveId = this.#active.get(botId) ?? null
+    const nextActiveId = wasActive ? (this.#active.get(botId) ?? null) : null
     // The view leaves the window too: only closing its contents would keep the child view.
     try { this.#window()?.contentView.removeChildView(entry.view) } catch {}
     if (entry.consolePublishTimer !== null) {
@@ -783,7 +788,7 @@ export class BotViews {
     if ((wasVisible && wasFocused) || (fromDestroyed && wasVisible)) this.#returnFocusToWindow()
     this.#onChange({
       type: 'closed', botId, tabId,
-      ...(nextActiveId && nextActiveId !== tabId ? { activeTabId: nextActiveId } : {}),
+      ...(wasActive && nextActiveId && nextActiveId !== tabId ? { activeTabId: nextActiveId } : {}),
       ...(restoredOpenerId ? { openerId: restoredOpenerId } : {}),
     })
     this.#persist()
@@ -1116,10 +1121,16 @@ export class BotViews {
   #evictable(entry) {
     // Never evict the actively shown tab (even while minimized/locked) so open pages
     // keep live DOM, scroll, and form state; #applyVisibility throttles & mutes it instead.
-    // Nor evict a tab while one of its live popups still references it via window.opener.
+    // Nor evict either side of a live native window.opener link (opener or child popup),
+    // while allowing noopener/noreferrer popups (cdpOpenerId === null / canAccessOpener === false)
+    // and their openers to be evicted normally.
     if (entry.shown === true || entry.busy !== 0 || entry.sessions.size !== 0 || entry.downloads.size !== 0) return false
+    if (entry.cdpOpenerId && entry.canAccessOpener !== false) {
+      const opener = this.#views.get(entry.cdpOpenerId)
+      if (opener && opener.botId === entry.botId && this.#liveContents(opener)) return false
+    }
     for (const other of this.#views.values()) {
-      if (other.openerId === entry.tabId && this.#liveContents(other)) return false
+      if (other.cdpOpenerId === entry.tabId && other.canAccessOpener !== false && this.#liveContents(other)) return false
     }
     return true
   }
@@ -1248,7 +1259,7 @@ export class BotViews {
     const gen = ++entry.blankCheckGen
     Promise.resolve()
       .then(() => (this.#views.get(entry.tabId) === entry && this.#liveContents(entry) === contents && entry.blankCheckGen === gen
-        ? contents.executeJavaScript('Boolean(document.title && document.title.trim()) || Boolean(document.body && document.body.childElementCount > 0)')
+        ? contents.executeJavaScript('Boolean(document.title && document.title.trim()) || Boolean(document.body && (document.body.childElementCount > 0 || (document.body.textContent && document.body.textContent.trim())))')
         : false))
       .then((hasContent) => {
         if (gen !== entry.blankCheckGen || this.#views.get(entry.tabId) !== entry || this.#liveContents(entry) !== contents) return

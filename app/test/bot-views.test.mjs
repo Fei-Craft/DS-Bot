@@ -2719,3 +2719,93 @@ test('popup survivor self-closing after release() performs full CDP/session/save
   manager.attach({ contentView: { addChildView() {}, removeChildView() {} } })
   assert.equal(changes.length, beforeAttachChanges, 'later attach() does not emit or resurrect dead survivor')
 })
+
+test('background close omits activeTabId, windowless self-close runs full teardown, eviction protects live child popups but not noopener, and plain-text about:blank sets blankHasContent', async t => {
+  // 1. Background tab/popup close omits activeTabId and openerId so renderer active tab is never hijacked.
+  const bg = fixture({ maxLiveViews: 10 })
+  t.after(() => bg.manager.dispose())
+  bg.manager.create('a', { tabId: 'A', url: 'https://a.example/' })
+  bg.manager.create('a', { tabId: 'B', url: 'https://b.example/' })
+  bg.manager.place('A', { left: 0, top: 0, width: 800, height: 600 }, true)
+  bg.changes.length = 0
+  await bg.manager.close('a', 'B')
+  const bgClosed = bg.changes.find(c => c.type === 'closed' && c.tabId === 'B')
+  assert.deepEqual(bgClosed, { type: 'closed', botId: 'a', tabId: 'B' }, 'background close omits activeTabId and openerId')
+
+  // 2. Windowless popup/tab created while window() is null runs full teardown on self-close.
+  const dir = mkdtempSync(join(tmpdir(), 'bot-views-windowless-close-'))
+  const statePath = join(dir, 'state.json')
+  const wl = fixture({ statePath, persistDebounceMs: 20, maxLiveViews: 10 })
+  t.after(() => {
+    wl.manager.dispose()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+  wl.manager.create('a', { tabId: 'O', url: 'https://opener.example/' })
+  const openerWc = wl.views[0].webContents
+  const socket = await openSocket(await wl.manager.endpoint('a'))
+  t.after(() => socket.close())
+  const messages = recordSocketMessages(socket)
+  await request(socket, 1, 'Target.setDiscoverTargets', { discover: true })
+
+  wl.manager.release()
+  wl.setWindow(null)
+  const prePopup = new wl.WebContents()
+  openerWc.windowOpenHandler({ url: 'https://windowless.example/pop' }).createWindow({ webContents: prePopup })
+  const wlPopupId = wl.manager.sync('a').find(s => s.tabId !== 'O').tabId
+  const attached = await request(socket, 2, 'Target.attachToTarget', { targetId: wlPopupId, flatten: true })
+  const sessionId = attached.result.sessionId
+  wl.changes.length = 0
+  prePopup.destroyed = true
+  prePopup.emit('destroyed')
+  assert.deepEqual(wl.manager.sync('a').map(s => s.tabId), ['O'], 'windowless popup self-close removes dead target')
+  assert.equal(wl.changes.filter(c => c.type === 'closed' && c.tabId === wlPopupId).length, 1)
+  await waitUntil(() => messages.some(m => m.method === 'Target.detachedFromTarget' && m.params?.sessionId === sessionId), 'windowless self-close emits Target.detachedFromTarget')
+  await waitUntil(() => messages.some(m => m.method === 'Target.targetDestroyed' && m.params?.targetId === wlPopupId), 'windowless self-close emits Target.targetDestroyed')
+  await waitUntil(() => {
+    if (!existsSync(statePath)) return false
+    try {
+      const saved = JSON.parse(readFileSync(statePath, 'utf8'))
+      return saved.bots?.a?.tabs?.length === 1 && saved.bots.a.tabs[0].tabId === 'O'
+    } catch { return false }
+  }, 'windowless self-close drops popup from saved state')
+
+  // 3. Eviction protects a backgrounded child popup with a live native opener, while noopener/noreferrer does not pin opener.
+  const ev = fixture({ maxLiveViews: 1 })
+  t.after(() => ev.manager.dispose())
+  ev.manager.create('a', { tabId: 'O', url: 'https://opener.example/' })
+  const evOpenerWc = ev.views[0].webContents
+  const preChild = new ev.WebContents()
+  evOpenerWc.windowOpenHandler({ url: 'https://2fa.example/' }).createWindow({ webContents: preChild })
+  const childId = ev.manager.sync('a').find(s => s.tabId !== 'O').tabId
+  // Switch back to opener tab (hiding child popup) and open an unrelated tab triggering overflow eviction.
+  ev.manager.place(childId, null, false)
+  ev.manager.place('O', { left: 0, top: 0, width: 800, height: 600 }, true)
+  ev.manager.create('a', { tabId: 'X', url: 'https://x.example/' })
+  assert.ok(ev.manager.sync('a').some(s => s.tabId === childId), 'backgrounded child popup with live native opener must not be evicted')
+  assert.ok(ev.manager.sync('a').some(s => s.tabId === 'O'), 'live opener must stay live')
+
+  const noop = fixture({ maxLiveViews: 2 })
+  t.after(() => noop.manager.dispose())
+  noop.manager.create('a', { tabId: 'O', url: 'https://opener.example/' })
+  noop.manager.place('O', null, false)
+  const preNoop = new noop.WebContents()
+  noop.views[0].webContents.windowOpenHandler({ url: 'https://ext.example/', features: 'popup,noopener' }).createWindow({ webContents: preNoop })
+  const noopId = noop.manager.sync('a').find(s => s.tabId !== 'O').tabId
+  noop.manager.place(noopId, { left: 0, top: 0, width: 800, height: 600 }, true)
+  noop.manager.create('a', { tabId: 'N2', url: 'https://n2.example/' })
+  assert.equal(noop.manager.sync('a').some(s => s.tabId === 'O'), false, 'noopener popup must not pin its hidden opener against eviction')
+
+  // 4. Plain-text document.write() about:blank popup (no child elements, no title) sets blankHasContent.
+  const pt = fixture({ maxLiveViews: 10 })
+  t.after(() => pt.manager.dispose())
+  pt.manager.create('a', { tabId: 'O' })
+  const prePlain = new pt.WebContents()
+  prePlain.executeJavaScript = async (expr) => {
+    const fn = new Function('document', `return (${expr})`)
+    return fn({ title: '', body: { childElementCount: 0, textContent: 'Signed in' } })
+  }
+  pt.views[0].webContents.windowOpenHandler({ url: 'about:blank' }).createWindow({ webContents: prePlain })
+  const plainId = pt.manager.sync('a').find(s => s.tabId !== 'O').tabId
+  prePlain.emit('dom-ready')
+  await waitUntil(() => pt.manager.sync('a').find(s => s.tabId === plainId)?.blankHasContent === true, 'plain-text about:blank sets blankHasContent')
+})

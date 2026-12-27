@@ -176,6 +176,9 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   let resizeLater = 0
   let disposed = false
   let serial = 0
+  // Tracks locally initiated closeTab() calls that removed the active tab before main's
+  // `closed` broadcast arrived, so only that close can converge onto a popup's openerId.
+  const localActiveClosed = new Map()
   const makeGuest = guestFactory ?? (bridge.views
     ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge, botId, tabId), appView: true })
     : ({ document }) => ({ element: document.createElement('webview'), appView: false }))
@@ -189,17 +192,32 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       views.delete(tabId)
       owner.delete(tabId)
       const hadLiveStrip = tabs.getSnapshot()[botId] !== undefined
+      const localClosed = localActiveClosed.get(tabId)
+      localActiveClosed.delete(tabId)
       tabs.set(snapshot => {
         const current = snapshot[botId]
         if (!current) return snapshot
+        const at = current.ids.indexOf(tabId)
         const ids = current.ids.filter(id => id !== tabId)
         if (ids.length === 0) { const next = { ...snapshot }; delete next[botId]; return next }
-        // Prefer main's restored opener/next active tab (dormant opener included) over
-        // blindly picking the rightmost strip tab; also converges a local closeTab that
-        // already removed tabId and picked a neighbor before this event arrived.
-        const restored = (typeof change.activeTabId === 'string' && ids.includes(change.activeTabId) ? change.activeTabId : null)
-          ?? (typeof change.openerId === 'string' && ids.includes(change.openerId) ? change.openerId : null)
-        const active = restored ?? (current.active === tabId ? ids.at(-1) : current.active)
+        const openerTarget = typeof change.openerId === 'string' && ids.includes(change.openerId) ? change.openerId : null
+        let active
+        if (current.active === tabId) {
+          // Prefer a popup's openerId; for external closes (e.g. window.close / CDP), honor
+          // main's activeTabId; for local closeTab of a normal tab, keep adjacent selection.
+          const remoteActive = !closing.has(tabId) && typeof change.activeTabId === 'string' && ids.includes(change.activeTabId)
+            ? change.activeTabId
+            : null
+          const adjacent = at >= 0 ? (ids[Math.min(at, ids.length - 1)] ?? ids.at(-1)) : ids.at(-1)
+          active = openerTarget ?? remoteActive ?? adjacent
+        } else if (localClosed && localClosed.botId === botId && current.active === localClosed.fallbackActive && openerTarget !== null) {
+          // Local closeTab already removed this active popup and picked a neighbor before
+          // main's closed event arrived: converge to openerId if the user has not switched tabs.
+          active = openerTarget
+        } else {
+          // Background close or concurrent user tab switch: never hijack current.active.
+          active = current.active
+        }
         return { ...snapshot, [botId]: { ids, active } }
       })
       pages.set(snapshot => { const { [tabId]: _, ...rest } = snapshot; return rest })
@@ -475,6 +493,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       if (state) {
         const cleanState = normalizeViewChange(state)
         entry.botAttached = cleanState.botAttached === true
+        entry.blankHasContent = cleanState.blankHasContent === true
         if (cleanState.live === false) {
           entry.ready = false
           element.update(cleanState, { silent: true })
@@ -599,6 +618,9 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
         const ids = current.ids.filter(id => id !== tabId)
         // The tab after the closed one takes over; closing the last picks the new last.
         const active = current.active === tabId ? (ids[Math.min(at, ids.length - 1)] ?? null) : current.active
+        if (current.active === tabId && active !== null && !closedIds.has(tabId)) {
+          localActiveClosed.set(tabId, { botId, fallbackActive: active })
+        }
         const next = { ...snapshot }
         if (ids.length === 0) delete next[botId]
         else next[botId] = { ids, active }
@@ -728,6 +750,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   /** A deleted Bot: close its tabs and drop its saved strip. */
   async function forget(botId) {
     ensureTabs(botId)
+    for (const [id, item] of localActiveClosed) if (item.botId === botId) localActiveClosed.delete(id)
     const previous = tabs.getSnapshot()[botId]
     const unclosed = []
     for (const tabId of previous?.ids ?? []) {
@@ -880,6 +903,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
         else void release(entry.tabId)
       }
       appViewEvents?.()
+      localActiveClosed.clear()
       layer?.remove()
     },
   }

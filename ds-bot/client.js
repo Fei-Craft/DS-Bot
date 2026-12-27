@@ -40559,6 +40559,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   let resizeLater = 0;
   let disposed = false;
   let serial2 = 0;
+  const localActiveClosed = /* @__PURE__ */ new Map();
   const makeGuest = guestFactory ?? (bridge3.views ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge3, botId, tabId), appView: true }) : ({ document: document2 }) => ({ element: document2.createElement("webview"), appView: false }));
   const appViewEvents = bridge3.views?.subscribe?.((change) => {
     const { botId, tabId } = change ?? {};
@@ -40570,17 +40571,29 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       views.delete(tabId);
       owner.delete(tabId);
       const hadLiveStrip = tabs.getSnapshot()[botId] !== void 0;
+      const localClosed = localActiveClosed.get(tabId);
+      localActiveClosed.delete(tabId);
       tabs.set((snapshot) => {
         const current2 = snapshot[botId];
         if (!current2) return snapshot;
+        const at3 = current2.ids.indexOf(tabId);
         const ids = current2.ids.filter((id) => id !== tabId);
         if (ids.length === 0) {
           const next = { ...snapshot };
           delete next[botId];
           return next;
         }
-        const restored = (typeof change.activeTabId === "string" && ids.includes(change.activeTabId) ? change.activeTabId : null) ?? (typeof change.openerId === "string" && ids.includes(change.openerId) ? change.openerId : null);
-        const active = restored ?? (current2.active === tabId ? ids.at(-1) : current2.active);
+        const openerTarget = typeof change.openerId === "string" && ids.includes(change.openerId) ? change.openerId : null;
+        let active;
+        if (current2.active === tabId) {
+          const remoteActive = !closing.has(tabId) && typeof change.activeTabId === "string" && ids.includes(change.activeTabId) ? change.activeTabId : null;
+          const adjacent = at3 >= 0 ? ids[Math.min(at3, ids.length - 1)] ?? ids.at(-1) : ids.at(-1);
+          active = openerTarget ?? remoteActive ?? adjacent;
+        } else if (localClosed && localClosed.botId === botId && current2.active === localClosed.fallbackActive && openerTarget !== null) {
+          active = openerTarget;
+        } else {
+          active = current2.active;
+        }
         return { ...snapshot, [botId]: { ids, active } };
       });
       pages.set((snapshot) => {
@@ -40843,6 +40856,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       if (state) {
         const cleanState = normalizeViewChange(state);
         entry.botAttached = cleanState.botAttached === true;
+        entry.blankHasContent = cleanState.blankHasContent === true;
         if (cleanState.live === false) {
           entry.ready = false;
           element.update(cleanState, { silent: true });
@@ -40947,6 +40961,9 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         const at3 = current2.ids.indexOf(tabId);
         const ids = current2.ids.filter((id) => id !== tabId);
         const active = current2.active === tabId ? ids[Math.min(at3, ids.length - 1)] ?? null : current2.active;
+        if (current2.active === tabId && active !== null && !closedIds.has(tabId)) {
+          localActiveClosed.set(tabId, { botId, fallbackActive: active });
+        }
         const next = { ...snapshot };
         if (ids.length === 0) delete next[botId];
         else next[botId] = { ids, active };
@@ -41053,6 +41070,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   }
   async function forget(botId) {
     ensureTabs(botId);
+    for (const [id, item] of localActiveClosed) if (item.botId === botId) localActiveClosed.delete(id);
     const previous = tabs.getSnapshot()[botId];
     const unclosed = [];
     for (const tabId of previous?.ids ?? []) {
@@ -41207,6 +41225,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         else void release2(entry.tabId);
       }
       appViewEvents?.();
+      localActiveClosed.clear();
       layer?.remove();
     }
   };
