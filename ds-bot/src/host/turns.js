@@ -3124,8 +3124,8 @@ export function install(rt) {
 
   // Runs before a deleted Bot leaves the team: stops its sessions/subagents, settles
   // open works owned by this Bot in SQLite + legacy maps, and aborts outgoing works.
-  async function releaseBot(botId, sessionIds) {
-    const deletedBot = rt.botOf(botId)
+  async function releaseBot(botId, sessionIds, botFallback) {
+    const deletedBot = rt.botOf(botId) ?? botFallback
     const deletedName = deletedBot?.name ?? 'The other Bot'
     const text = `${deletedName} was deleted before it could answer your message.`
     const cancelReason = `${deletedName} was deleted before this work finished.`

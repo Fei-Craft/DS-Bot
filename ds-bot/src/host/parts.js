@@ -10732,8 +10732,15 @@ export function install(rt) {
     if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
     const bot = rt.botOf(botId)
     if (bot === undefined) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
-    const existing = recoveringMissing.get(bot.id)
-    if (existing !== undefined) return existing
+    const normalizedMode = mode === 'retry' || mode === 'fresh' ? mode : 'auto'
+    for (;;) {
+      const existing = recoveringMissing.get(bot.id)
+      if (existing === undefined) break
+      if (existing.mode === normalizedMode) return existing.promise
+      await existing.promise.catch(() => {})
+      if (readOnly()) throw Object.assign(new Error('DS Bot is read-only in this window'), { code: 'bot/read-only' })
+      if (rt.botOf(botId) !== bot) throw Object.assign(new Error('Unknown Bot'), { code: 'bot/not-found' })
+    }
     const run = (async () => {
       const lostId = rt.chatOf(bot.id)
       if (switches.has(lostId)) throw Object.assign(new Error('This conversation is already moving to a new part'), { code: 'bot/busy' })
@@ -10933,11 +10940,12 @@ export function install(rt) {
       }
       return { sessionId: freshId, recovered: true }
     })()
-    recoveringMissing.set(bot.id, run)
+    const entry = { mode: normalizedMode, promise: run }
+    recoveringMissing.set(bot.id, entry)
     try {
       return await run
     } finally {
-      if (recoveringMissing.get(bot.id) === run) recoveringMissing.delete(bot.id)
+      if (recoveringMissing.get(bot.id) === entry) recoveringMissing.delete(bot.id)
     }
   }
 

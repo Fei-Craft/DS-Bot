@@ -1835,6 +1835,7 @@ export function install(rt) {
     // release sessions, and await `deleteSegmentNotes`.
     forgetTaskSession(bot?.id)
     if (typeof bot?.id === 'string' && bot.id !== '') reissuedRpcIds.delete(`bot:${bot.id}`)
+    forgetTaskSession(bot?.sessionId)
     forgetTaskSession(rt.chatOf?.(bot?.id))
     for (const task of tasksOf(bot)) {
       rt.cancelApprovals?.(task.sessionId)

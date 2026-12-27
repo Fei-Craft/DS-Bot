@@ -2578,7 +2578,7 @@ test('recoverMissingSession retries unarchiveSession for archived sessions inste
   assert.equal(host.rt.state.bots.helper.sessionMissing, undefined)
 })
 
-test('deleteBot rolls back archived memory if a pre-commit hook or releaseBot fails', async (t) => {
+test('deleteBot rolls back archived memory if a pre-commit hook fails', async (t) => {
   const host = startHost({
     version: 1,
     mainBotIds: ['chief'],
@@ -2594,11 +2594,12 @@ test('deleteBot rolls back archived memory if a pre-commit hook or releaseBot fa
   mkdirSync(activeDir, { recursive: true })
   writeFileSync(join(activeDir, 'MEMORY.md'), '# Flaky memory\n')
 
-  host.rt.releaseBot = async () => {
-    throw new Error('release flush failure')
-  }
+  const off = host.rt.onBotDelete(async () => {
+    throw new Error('pre-commit hook failure')
+  })
+  t.after(off)
 
-  await assert.rejects(() => host.rt.deleteBot('flaky'), /release flush failure/)
+  await assert.rejects(() => host.rt.deleteBot('flaky'), /pre-commit hook failure/)
   assert.ok(host.rt.state.bots.flaky, 'Bot must remain in state.bots')
   assert.equal(host.rt.state.deletedBots.length, 0)
   assert.equal(existsSync(join(activeDir, 'MEMORY.md')), true, 'archived memory must be rolled back to active dir')
@@ -2968,19 +2969,41 @@ test('commitPurgedEntry does not resurrect stale entry after adopt bumps write l
   assert.equal(host.rt.state.deletedBots.some(e => e.id === 'beta'), false, 'stale purge rollback must not resurrect entry after adopt')
 })
 
-test('deleteBot non-lock save failure keeps deleted state in memory, rejects, and client refreshes roster', async (t) => {
+test('deleteBot defers forgetBotTasks/releaseBot until after saveForDelete commits (ELOCKLOST rolls back; non-lock EIO preserves baseline contract and client pulls roster)', async (t) => {
   const host = startHost({
     version: 1,
     mainBotIds: ['chief'],
     bots: {
       chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
-      transient: { id: 'transient', name: 'Transient', role: '', instructions: '', capabilities: [], packs: [] },
+      transient: { id: 'transient', name: 'Transient', role: '', instructions: 'Keep me', capabilities: [], packs: [] },
     },
   })
   t.after(() => host.stop())
   await host.rt.load()
 
+  const activeDir = join(host.home, 'memory', 'bots', 'transient')
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# Transient memory\n')
+
+  const ranAfterCommit = []
+  const origForgetTasks = host.rt.forgetBotTasks
+  const origReleaseBot = host.rt.releaseBot
+  host.rt.forgetBotTasks = (bot) => { ranAfterCommit.push(`tasks:${bot?.id}`); return origForgetTasks?.(bot) }
+  host.rt.releaseBot = async (id, sids, fallback) => { ranAfterCommit.push(`release:${id}`); return origReleaseBot?.(id, sids, fallback) }
+
+  // 1. ELOCKLOST pre-commit abort: rolls back state + memory and does NOT run forgetBotTasks/releaseBot/archiveSession.
   const origSave = host.rt.save
+  host.rt.save = async () => {
+    throw Object.assign(new Error('lock lost during save'), { code: 'ELOCKLOST' })
+  }
+  await assert.rejects(() => host.rt.deleteBot('transient'), /lock lost during save/)
+  assert.ok(host.rt.state.bots.transient, 'ELOCKLOST must roll back Bot into state.bots')
+  assert.equal(host.rt.state.deletedBots.some(e => e.id === 'transient'), false, 'ELOCKLOST must roll back state.deletedBots')
+  assert.equal(existsSync(join(activeDir, 'MEMORY.md')), true, 'ELOCKLOST must roll back archived memory')
+  assert.deepEqual(ranAfterCommit, [], 'forgetBotTasks and releaseBot must not run when saveForDelete aborts with ELOCKLOST')
+  assert.equal(host.archived.includes('transient'), false, 'sessions must not be archived on ELOCKLOST')
+
+  // 2. Non-lock EIO: preserves baseline contract (roster.test.js:1818) — keeps deleted state in memory for next save and stops sessions.
   let failedOnce = false
   host.rt.save = async (opts) => {
     if (!failedOnce) {
@@ -2992,11 +3015,14 @@ test('deleteBot non-lock save failure keeps deleted state in memory, rejects, an
 
   await assert.rejects(() => host.rt.deleteBot('transient'), /simulated transient EIO/)
   host.rt.save = origSave
+  host.rt.forgetBotTasks = origForgetTasks
+  host.rt.releaseBot = origReleaseBot
 
   assert.equal(host.rt.state.bots.transient, undefined)
   assert.equal(host.rt.state.deletedBots.some(e => e.id === 'transient'), true)
+  assert.deepEqual(ranAfterCommit, ['tasks:transient', 'release:transient'])
 
-  // Verify client actions.deleteBot refreshes roster even when delete-bot rejects after partial commit.
+  // Verify client actions.deleteBot refreshes roster even when delete-bot rejects.
   let pulls = 0
   const actions = teamActions({
     call: async () => { throw new Error('simulated transient EIO') },
@@ -3707,6 +3733,192 @@ test('deleteBot defers disk-deleting and state-persisting delete hooks until aft
   assert.equal(existsSync(sideFile), false, 'side chat file must be removed after deleteBot commits')
   assert.equal(existsSync(btwDir), false, 'btw cards directory must be removed after deleteBot commits')
   assert.equal(existsSync(tailFile), false, 'chat tail file must be removed after deleteBot commits')
+})
+
+test('archiveBotMemory defers summary/cache side effects on read-only failure and rejects symlinked bots/archive roots', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  const summaryDir = join(host.home, 'memory', 'summaries')
+  const botDir = join(host.home, 'memory', 'bots', 'helper')
+  mkdirSync(summaryDir, { recursive: true })
+  mkdirSync(botDir, { recursive: true })
+  const summaryFile = join(summaryDir, 'helper.json')
+  writeFileSync(summaryFile, JSON.stringify({ text: 'keep me' }))
+  writeFileSync(join(botDir, 'MEMORY.md'), '# Helper\n')
+
+  // 1. Read-only archiveBotMemory must fail without unlinking summaries.
+  const origReadOnly = host.rt.readOnly
+  host.rt.readOnly = () => 'locked by another process'
+  await assert.rejects(() => host.rt.archiveBotMemory('helper'), /Memory cannot change now/)
+  host.rt.readOnly = origReadOnly
+  assert.equal(existsSync(summaryFile), true, 'summary file must not be unlinked when archiveBotMemory fails read-only')
+  assert.equal(existsSync(join(botDir, 'MEMORY.md')), true, 'bot memory must stay untouched')
+
+  // 2. Symlinked memory/archive must be rejected before rename or summary unlink.
+  const outsideDir = join(host.home, 'outside-archive')
+  mkdirSync(outsideDir, { recursive: true })
+  const archiveLink = join(host.home, 'memory', 'archive')
+  rmSync(archiveLink, { recursive: true, force: true })
+  symlinkSync(outsideDir, archiveLink)
+  await assert.rejects(() => host.rt.archiveBotMemory('helper'), (err) => err?.code === 'bot/invalid-archive')
+  assert.equal(existsSync(summaryFile), true, 'summary file must not be unlinked when archive root is a symlink')
+  assert.equal(existsSync(join(botDir, 'MEMORY.md')), true, 'bot memory must not be moved into symlinked archive')
+  rmSync(archiveLink, { force: true })
+
+  // 3. Offline archiveBotMemory must also reject symlinked memory/archive.
+  const offlineHost = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  }, { memory: false })
+  t.after(() => offlineHost.stop())
+  await offlineHost.rt.load()
+  const offBotDir = join(offlineHost.home, 'memory', 'bots', 'helper')
+  const offOutside = join(offlineHost.home, 'outside-archive')
+  mkdirSync(offBotDir, { recursive: true })
+  mkdirSync(offOutside, { recursive: true })
+  writeFileSync(join(offBotDir, 'MEMORY.md'), '# Offline Helper\n')
+  symlinkSync(offOutside, join(offlineHost.home, 'memory', 'archive'))
+  await assert.rejects(() => offlineHost.rt.archiveBotMemory('helper'), (err) => err?.code === 'bot/invalid-archive')
+  assert.equal(existsSync(join(offBotDir, 'MEMORY.md')), true, 'offline archiveBotMemory must not move into symlinked archive')
+})
+
+test('recoverMissingSession serializes concurrent retry and fresh calls without reusing the wrong mode promise', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      helper: { id: 'helper', name: 'Helper', role: '', instructions: '', capabilities: [], packs: [], sessionMissing: 'helper' },
+    },
+  }, { memory: false })
+  t.after(() => host.stop())
+  await host.rt.load()
+
+  let releaseRetry
+  const retryGate = new Promise((resolve) => { releaseRetry = resolve })
+  host.rt.resolveAgent = async (sid) => {
+    if (sid === 'helper') {
+      await retryGate
+      throw Object.assign(new Error('session missing'), { code: 'session/not-found' })
+    }
+    return { session: { id: sid } }
+  }
+  host.rt.createSession = async () => 'fresh-after-retry'
+
+  const retryPromise = host.rt.recoverMissingSession('helper', { mode: 'retry' })
+  // Yield one tick so retry registers in recoveringMissing before fresh arrives.
+  await new Promise(resolve => setImmediate(resolve))
+  const freshPromise = host.rt.recoverMissingSession('helper', { mode: 'fresh' })
+
+  releaseRetry()
+  await assert.rejects(() => retryPromise, /session missing/)
+  const freshResult = await freshPromise
+  assert.equal(freshResult.sessionId, 'fresh-after-retry', 'concurrent fresh request must not inherit retry rejection')
+  assert.equal(freshResult.recovered, true)
+})
+
+test('purgeExpiredDeletedBots awaits in-flight purgingOps even after entry is temporarily removed from state.deletedBots', async (t) => {
+  const host = startHost({
+    version: 1,
+    mainBotIds: ['chief'],
+    bots: {
+      chief: { id: 'chief', name: 'Chief', role: 'Lead', instructions: '', capabilities: [], packs: [] },
+      oldBot: { id: 'oldBot', name: 'OldBot', role: '', instructions: '', capabilities: [], packs: [] },
+    },
+  })
+  t.after(() => host.stop())
+  await host.rt.load()
+  await host.rt.whenMemoryReady()
+
+  const activeDir = join(host.home, 'memory', 'bots', 'oldBot')
+  mkdirSync(activeDir, { recursive: true })
+  writeFileSync(join(activeDir, 'MEMORY.md'), '# OldBot\n')
+  await host.rt.deleteBot('oldBot')
+  host.rt.state.deletedBots[0].deletedAt = Date.now() - 40 * 24 * 60 * 60 * 1000
+  await host.rt.save({ required: true })
+
+  let releasePurgeMemory
+  const purgeMemoryGate = new Promise((resolve) => { releasePurgeMemory = resolve })
+  let enteredPurgeMemory
+  const enteredPromise = new Promise((resolve) => { enteredPurgeMemory = resolve })
+  const origPurgeMemory = host.rt.purgeBotMemory
+  host.rt.purgeBotMemory = async (archivePath, botId) => {
+    enteredPurgeMemory()
+    await purgeMemoryGate
+    return origPurgeMemory(archivePath, botId)
+  }
+
+  const manualPurge = host.rt.purgeDeletedBot('oldBot')
+  await enteredPromise
+  // By the time purgeBotMemory runs (Phase 2), oldBot is already removed from state.deletedBots.
+  assert.equal(host.rt.state.deletedBots.length, 0)
+
+  let sweepSettled = false
+  const sweepPromise = host.rt.purgeExpiredDeletedBots(Date.now()).then((res) => {
+    sweepSettled = true
+    return res
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sweepSettled, false, 'purgeExpiredDeletedBots must wait for in-flight purgingOps before returning')
+
+  releasePurgeMemory()
+  await manualPurge
+  const sweepResult = await sweepPromise
+  assert.equal(sweepSettled, true)
+  assert.equal(sweepResult.skipped, 0)
+})
+
+test('restore toast copy explicitly mentions event watches across Undo and Settings restore notices', async () => {
+  const notices = []
+  let currentToast = null
+  const actions = teamActions({
+    call: async (endpoint) => {
+      if (endpoint === 'delete-bot') {
+        return { deletedBots: [{ id: 'w', name: 'Watcher', deletedAt: 100 }] }
+      }
+      return { restoredBot: { id: 'w', name: 'Watcher', renamed: false, droppedCapabilities: [] } }
+    },
+    after: p => p,
+    partFor: id => id,
+    roster: {
+      getSnapshot: () => ({
+        byId: { w: { id: 'w', name: 'Watcher' } },
+        deletedBots: [{ id: 'w', name: 'Watcher', deletedAt: 100 }],
+      }),
+      subscribe: () => () => {},
+    },
+    ui: {
+      getSnapshot: () => ({ toast: currentToast }),
+      set: (updater) => {
+        const next = updater({ toast: currentToast })
+        currentToast = next.toast
+        if (currentToast?.text) notices.push(currentToast.text)
+      },
+    },
+    turnClock: { set: () => {}, getSnapshot: () => ({}) },
+  })
+  await actions.deleteBot('w')
+  assert.ok(currentToast?.action?.run, 'Undo action must be present')
+  currentToast.action.run()
+  await new Promise(resolve => setImmediate(resolve))
+  const restoredToast = notices.find(msg => msg.includes('Watcher restored.'))
+  assert.ok(restoredToast, 'restore confirmation toast must be emitted')
+  assert.match(restoredToast, /event watches/i, 'restore toast must mention event watches')
+  assert.match(restoredToast, /re-enable/i, 'restore toast must advise re-enabling if needed')
 })
 
 

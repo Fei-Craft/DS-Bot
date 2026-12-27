@@ -208,21 +208,34 @@ export function install(rt) {
     }
   }
 
-  // Verifies on disk via lstat + realpath that `<memoryRoot>/archive` and `targetArchive`
-  // are regular directories (never symlinks) and that `targetArchive` resolves strictly as
-  // a direct child of the real archive root inside `<memoryRoot>`.
-  const assertRealArchiveDir = async (targetArchive, { allowMissing = false } = {}) => {
+  // Verifies on disk via lstat + realpath that `<memoryRoot>/archive` is a regular
+  // directory (never a symlink) directly inside `<memoryRoot>`.
+  const assertRealArchiveRoot = async ({ allowMissing = false } = {}) => {
     const archiveRoot = resolve(join(root, 'archive'))
     let rootInfo
     try {
       rootInfo = await lstat(archiveRoot)
     } catch (error) {
-      if (allowMissing && error?.code === 'ENOENT') return false
+      if (allowMissing && error?.code === 'ENOENT') return undefined
       throw error
     }
     if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
       throw Object.assign(new Error('Archive root is not a regular directory'), { code: 'bot/invalid-archive' })
     }
+    const realMemoryRoot = await realpath(root)
+    const realArchiveRoot = await realpath(archiveRoot)
+    if (realArchiveRoot === realMemoryRoot || dirname(realArchiveRoot) !== realMemoryRoot || inside(realMemoryRoot, realArchiveRoot) !== realArchiveRoot) {
+      throw Object.assign(new Error('Archive root resolves outside memory root'), { code: 'bot/invalid-archive' })
+    }
+    return realArchiveRoot
+  }
+
+  // Verifies on disk via lstat + realpath that `<memoryRoot>/archive` and `targetArchive`
+  // are regular directories (never symlinks) and that `targetArchive` resolves strictly as
+  // a direct child of the real archive root inside `<memoryRoot>`.
+  const assertRealArchiveDir = async (targetArchive, { allowMissing = false } = {}) => {
+    const realArchiveRoot = await assertRealArchiveRoot({ allowMissing })
+    if (realArchiveRoot === undefined) return false
     let targetInfo
     try {
       targetInfo = await lstat(targetArchive)
@@ -232,11 +245,6 @@ export function install(rt) {
     }
     if (targetInfo.isSymbolicLink() || !targetInfo.isDirectory()) {
       throw Object.assign(new Error('Archive path is not a regular directory'), { code: 'bot/invalid-archive' })
-    }
-    const realMemoryRoot = await realpath(root)
-    const realArchiveRoot = await realpath(archiveRoot)
-    if (realArchiveRoot === realMemoryRoot || dirname(realArchiveRoot) !== realMemoryRoot || inside(realMemoryRoot, realArchiveRoot) !== realArchiveRoot) {
-      throw Object.assign(new Error('Archive root resolves outside memory root'), { code: 'bot/invalid-archive' })
     }
     const realTarget = await realpath(targetArchive)
     if (realTarget === realArchiveRoot || dirname(realTarget) !== realArchiveRoot) {
@@ -542,10 +550,12 @@ export function install(rt) {
       return queued(async () => {
         if (!canWriteNow()) throw Object.assign(new Error('Memory cannot change now'), { code: 'bot/read-only' })
         const lease = captureWriteLease('memory/archive')
-        if (!await existsAsync(dir)) return undefined
+        if (!await assertRealBotDir(dir, { allowMissing: true })) return undefined
         const name = `${safeId(botId)}-${new Date().toISOString().replace(/[:.]/g, '-')}`
         assertWriteLease(lease, 'memory/archive')
+        await assertRealArchiveRoot({ allowMissing: true })
         await mkdir(join(root, 'archive'), { recursive: true })
+        await assertRealArchiveRoot()
         assertWriteLease(lease, 'memory/archive')
         const dest = join(root, 'archive', name)
         await rename(dir, dest)
@@ -2250,40 +2260,43 @@ export function install(rt) {
   function archiveBotMemory(botId) {
     const bot = rt.botOf(botId)
     const sessions = [botId, rt.chatOf(botId), ...(bot?.segments ?? []).map(segment => segment.sessionId), ...(bot?.tasks ?? []).map(task => task.sessionId), ...openSessions(bot), ...rt.groupSessionsOf(botId)].filter(Boolean)
-    for (const sessionId of sessions) renewMemory(sessionId)
-    forgetBotReview?.(sessions)
-    forgetTidyScope?.(scopeKey(ownScope(botId)))
     const dir = dirOf(ownScope(botId))
-    summaries.delete(botId)
-    summaryFailures.delete(botId)
-    news.delete(botId)
-    windows.delete(botId)
-    contextRuntime.clearWindowCache()
-    mainCache.delete(dir)
-    recallCache.delete(dir)
-    tailsRead.delete(join(dir, 'journal.jsonl'))
+    const clearArchivedState = () => {
+      for (const sessionId of sessions) renewMemory(sessionId)
+      forgetBotReview?.(sessions)
+      forgetTidyScope?.(scopeKey(ownScope(botId)))
+      summaries.delete(botId)
+      summaryFailures.delete(botId)
+      news.delete(botId)
+      windows.delete(botId)
+      contextRuntime.clearWindowCache()
+      mainCache.delete(dir)
+      recallCache.delete(dir)
+      tailsRead.delete(join(dir, 'journal.jsonl'))
+    }
     return queued(async () => {
       if (!canWriteNow()) throw Object.assign(new Error('Memory cannot change now'), { code: 'bot/read-only' })
       const lease = captureWriteLease('memory/archive')
       // A change that was interrupted is finished first, so the archive holds it.
       await recoverPending()
       assertWriteLease(lease, 'memory/archive')
-      await unlink(join(root, 'summaries', `${safeId(botId)}.json`)).catch(() => {})
-      if (!await existsAsync(dir)) {
-        mainCache.delete(dir)
-        recallCache.delete(dir)
+      if (!await assertRealBotDir(dir, { allowMissing: true })) {
+        await unlink(join(root, 'summaries', `${safeId(botId)}.json`)).catch(() => {})
+        clearArchivedState()
         await pruneSnapshotsAsync()
           .catch(error => safeWarn('ds-bot: pruning snapshots after archiving %s failed: %s', bot?.name ?? botId, error))
         return
       }
       const name = `${safeId(botId)}-${new Date().toISOString().replace(/[:.]/g, '-')}`
       assertWriteLease(lease, 'memory/archive')
+      await assertRealArchiveRoot({ allowMissing: true })
       await mkdir(join(root, 'archive'), { recursive: true })
+      await assertRealArchiveRoot()
       assertWriteLease(lease, 'memory/archive')
-      await rename(dir, join(root, 'archive', name))
-      mainCache.delete(dir)
-      recallCache.delete(dir)
-      tailsRead.delete(join(dir, 'journal.jsonl'))
+      const dest = join(root, 'archive', name)
+      await rename(dir, dest)
+      await unlink(join(root, 'summaries', `${safeId(botId)}.json`)).catch(() => {})
+      clearArchivedState()
       // The directory has already moved into `archive/`; snapshot pruning is best-effort and
       // must not reject `archiveBotMemory` (which would hide `archivePath` from `deleteBot`).
       await pruneSnapshotsAsync()
@@ -2292,7 +2305,7 @@ export function install(rt) {
       // hide where it went, which the privacy guard needs to keep a private archive closed.
       await journalRow({ id: randomUUID(), time: nextRowTime(), op: 'archive', scope: scopeKey(ownScope(botId)), actor: 'user', actorName: 'user', botName: bot?.name, to: `archive/${name}` }, lease)
         .catch(error => rt.warn('ds-bot: archive of the memory of %s not logged: %s', bot?.name ?? botId, error))
-      return join(root, 'archive', name)
+      return dest
     }).catch((error) => {
       rt.warn('ds-bot: memory of %s not archived: %s', bot?.name ?? botId, error)
       throw error
