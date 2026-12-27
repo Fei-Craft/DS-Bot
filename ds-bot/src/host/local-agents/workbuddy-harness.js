@@ -254,6 +254,10 @@ export class WorkbuddyHarnessEngine {
     // arrived while that child stayed alive: a late close could still detach the
     // id on this peer, so resumeSession must not reuse it there.
     this.unconfirmedCloses = new Map()
+    // `acpSessionId -> { peer, promise }` for wire-level session/close RPCs still
+    // awaiting confirmation independently of any caller timeout, so late replies
+    // clear `unconfirmedCloses` and concurrent close/forget calls deduplicate.
+    this.inFlightCloses = new Map()
     this.catalog = deps.catalog ?? { listed: { modes: [], configOptions: [], models: [] }, writeEpoch: 0, invalidateEpoch: 0 }
     this.listed = this.catalog.listed
     this.commands = new Map()
@@ -339,6 +343,8 @@ export class WorkbuddyHarnessEngine {
   }
 
   async startPeer(epoch = this.epoch) {
+    clearTimeout(this.idleTimer)
+    this.idleTimer = undefined
     const setup = await this.ensureSetup()
     if (epoch !== this.epoch) {
       throw Object.assign(new Error(`${this.name} closed`), { code: 'LOCAL_AGENT_EXIT' })
@@ -421,6 +427,8 @@ export class WorkbuddyHarnessEngine {
       )
       peer.close(error)
       if (this.peer === peer) {
+        clearTimeout(this.idleTimer)
+        this.idleTimer = undefined
         this.peer = undefined
         this.child = undefined
         for (const session of this.sessions.values()) {
@@ -635,6 +643,18 @@ export class WorkbuddyHarnessEngine {
     const turn = session.promptTurn
     if (update.state === 'idle') {
       session.toolCalls.clear()
+      const attachment = update._meta?.['codebuddy.ai/sessionAttachment']
+      const detached = attachment?.state === 'detached'
+      // Detach notices can arrive while idle or after a cancel, not only on a
+      // live uncancelled turn; always retire the local session entry so no
+      // zombie attachment lingers on the shared child.
+      if (detached) {
+        session.dead = true
+        if (this.sessions.get(String(session.dshSessionId)) === session) {
+          this.sessions.delete(String(session.dshSessionId))
+        }
+        this.rearmIdleClose()
+      }
       if (turn !== undefined) {
         if (!turn.cancelled) {
           const rawCalls = positiveInt(update.usage?.calls) ?? positiveInt(update.usage?.requests)
@@ -653,13 +673,7 @@ export class WorkbuddyHarnessEngine {
             }
           }
           const stopReason = update.stopReason ?? 'end_turn'
-          const attachment = update._meta?.['codebuddy.ai/sessionAttachment']
-          if (attachment?.state === 'detached') {
-            session.dead = true
-            if (this.sessions.get(String(session.dshSessionId)) === session) {
-              this.sessions.delete(String(session.dshSessionId))
-            }
-            this.rearmIdleClose()
+          if (detached) {
             session.push({
               type: 'error',
               error: Object.assign(new Error(`the WorkBuddy session detached (${attachment.reason ?? 'unknown reason'}); sign-in state may have changed`), { code: 'LOCAL_AGENT_SESSION_LOST' }),
@@ -831,7 +845,10 @@ export class WorkbuddyHarnessEngine {
 
   sandboxTarget(session, preset) {
     const entry = configEntryOf(session.configOptions ?? [], 'sandbox')
-    if (entry?.type !== 'boolean') return undefined
+    if (entry === undefined) return undefined
+    // If the harness advertises a sandbox axis with an unrecognized non-boolean
+    // shape, fail closed instead of silently skipping sandbox enforcement.
+    if (entry.type !== 'boolean') return { unsupported: true, entry }
     const wanted = preset !== 'danger-full-access'
     return { category: 'sandbox', configId: String(entry.configId ?? entry.id ?? 'sandbox'), value: wanted, entry }
   }
@@ -852,10 +869,11 @@ export class WorkbuddyHarnessEngine {
       if (nowValue !== target.value) throw modeRefused(this.name, preset)
     }
     const sandbox = this.sandboxTarget(session, preset)
+    if (sandbox?.unsupported === true) throw modeRefused(this.name, preset)
     if (sandbox !== undefined && sandbox.entry.currentValue !== sandbox.value) {
       await this.setConfigOption(session, sandbox.configId, sandbox.value, { signal, type: 'boolean' })
       const afterSandbox = configEntryOf(session.configOptions ?? [], 'sandbox')
-      if (afterSandbox?.currentValue !== sandbox.value) throw modeRefused(this.name, preset)
+      if (afterSandbox?.type !== 'boolean' || afterSandbox.currentValue !== sandbox.value) throw modeRefused(this.name, preset)
     }
   }
 
@@ -866,6 +884,7 @@ export class WorkbuddyHarnessEngine {
     const current = this.currentModeValue(session)
     if (target === undefined || current?.configId !== target.configId || current?.value !== target.value) return false
     const sandbox = this.sandboxTarget(session, preset)
+    if (sandbox?.unsupported === true) return false
     if (sandbox !== undefined && sandbox.entry.currentValue !== sandbox.value) return false
     return true
   }
@@ -1027,13 +1046,138 @@ export class WorkbuddyHarnessEngine {
     return serversFor(mcp, mode, this.deps.stdioBridgePath?.() ?? stdioBridgePath())
   }
 
+  // Send session/new, session/resume, or session/fork WITHOUT passing caller
+  // AbortSignal into peer.request(): aborting the wire RPC directly drops late
+  // replies in JsonRpcPeer and leaks an open remote attachment on the shared
+  // child. Instead, race caller abort against the wire RPC and close any late
+  // attachment in the background.
+  async requestOpenRpc(peer, method, params, { timeout, signal, attachedSessionId, forkSourceId } = {}) {
+    signal?.throwIfAborted()
+    const rpcPromise = peer.request(method, params, { timeout })
+    if (signal === undefined) return await rpcPromise
+    let onAbort
+    let callerAborted = false
+    try {
+      return await Promise.race([
+        rpcPromise,
+        new Promise((_, reject) => {
+          onAbort = () => {
+            callerAborted = true
+            reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          }
+          signal.addEventListener('abort', onAbort, { once: true })
+        }),
+      ])
+    } catch (error) {
+      if (callerAborted && peer.closeError === undefined) {
+        const provisionalResume = attachedSessionId !== undefined && this.unconfirmedCloses.get(attachedSessionId) !== peer
+        if (provisionalResume && this.peer === peer) this.unconfirmedCloses.set(attachedSessionId, peer)
+        void rpcPromise.then(
+          (reply) => {
+            if (peer.closeError !== undefined) {
+              if (provisionalResume && this.unconfirmedCloses.get(attachedSessionId) === peer) {
+                this.unconfirmedCloses.delete(attachedSessionId)
+              }
+              return
+            }
+            const leakedId = reply?.sessionId ?? attachedSessionId
+            if (typeof leakedId === 'string' && leakedId !== '' && leakedId !== forkSourceId) {
+              void this.requestRemoteClose(peer, leakedId).catch(() => {})
+            } else if (provisionalResume && this.unconfirmedCloses.get(attachedSessionId) === peer) {
+              this.unconfirmedCloses.delete(attachedSessionId)
+            }
+          },
+          () => {
+            if (provisionalResume && this.unconfirmedCloses.get(attachedSessionId) === peer) {
+              this.unconfirmedCloses.delete(attachedSessionId)
+            }
+          },
+        )
+      }
+      throw error
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  // Send one deduplicated session/close RPC per (peer, acpSessionId) with
+  // timeout: 0 so JsonRpcPeer preserves pending state for slow confirmations.
+  // Callers wait only up to timeoutMs; if that expires while the peer is live,
+  // the id is recorded in unconfirmedCloses until the underlying RPC confirms
+  // (at which point unconfirmedCloses is automatically cleared) or the peer dies.
+  async requestRemoteClose(peer, acpSessionId, { session, timeoutMs = this.closeTimeoutMs } = {}) {
+    if (acpSessionId === undefined || peer === undefined || peer.closeError !== undefined) {
+      if (session !== undefined) session.remoteClosed = true
+      if (acpSessionId !== undefined && this.unconfirmedCloses.get(acpSessionId) === peer) {
+        this.unconfirmedCloses.delete(acpSessionId)
+      }
+      return true
+    }
+    let inflight = this.inFlightCloses.get(acpSessionId)
+    if (inflight === undefined || inflight.peer !== peer) {
+      const entry = { peer, sessions: new Set(), promise: undefined }
+      if (session !== undefined) entry.sessions.add(session)
+      entry.promise = peer.request('session/close', { sessionId: acpSessionId }, { timeout: 0 }).then(
+        () => {
+          for (const target of entry.sessions) target.remoteClosed = true
+          if (this.unconfirmedCloses.get(acpSessionId) === peer) this.unconfirmedCloses.delete(acpSessionId)
+          return { ok: true }
+        },
+        (error) => {
+          const gone = peer.closeError !== undefined || this.peer !== peer
+          if (gone) {
+            for (const target of entry.sessions) target.remoteClosed = true
+            if (this.unconfirmedCloses.get(acpSessionId) === peer) this.unconfirmedCloses.delete(acpSessionId)
+          } else {
+            this.unconfirmedCloses.set(acpSessionId, peer)
+          }
+          return { ok: gone, error }
+        },
+      ).finally(() => {
+        if (this.inFlightCloses.get(acpSessionId) === entry) this.inFlightCloses.delete(acpSessionId)
+      })
+      inflight = entry
+      this.inFlightCloses.set(acpSessionId, inflight)
+    } else if (session !== undefined) {
+      inflight.sessions.add(session)
+    }
+    let timer
+    let timedOut = false
+    try {
+      const result = await Promise.race([
+        inflight.promise,
+        new Promise((resolveTimeout) => {
+          timer = setTimeout(() => {
+            timedOut = true
+            resolveTimeout({ ok: false, timedOut: true })
+          }, timeoutMs)
+          timer.unref?.()
+        }),
+      ])
+      if (timedOut) {
+        const gone = peer.closeError !== undefined || this.peer !== peer
+        if (gone) {
+          if (session !== undefined) session.remoteClosed = true
+          if (this.unconfirmedCloses.get(acpSessionId) === peer) this.unconfirmedCloses.delete(acpSessionId)
+          return true
+        }
+        this.unconfirmedCloses.set(acpSessionId, peer)
+        return false
+      }
+      return result.ok === true
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async newSession(peer, { cwd, mcp, mcpModes, signal }) {
     let lastError
     for (let i = 0; i < mcpModes.length; i++) {
+      signal?.throwIfAborted()
       const mode = mcpModes[i]
       try {
         const params = { cwd, mcpServers: this.mcpServers(mcp, mode) }
-        const reply = await peer.request('session/new', params, { timeout: OPEN_TIMEOUT_MS, signal })
+        const reply = await this.requestOpenRpc(peer, 'session/new', params, { timeout: OPEN_TIMEOUT_MS, signal })
         if (mcp !== undefined && mode !== 'none') this.caps.mcpMode = mode
         return { reply, mcpAttached: mcp !== undefined && mode !== 'none' }
       } catch (error) {
@@ -1049,26 +1193,29 @@ export class WorkbuddyHarnessEngine {
   async forkConversation(peer, { cwd, mcp, resumeId, mcpModes, signal }) {
     if (this.caps.forkSession === false) return { supported: false }
     for (let i = 0; i < mcpModes.length; i++) {
+      signal?.throwIfAborted()
       const mode = mcpModes[i]
       try {
-        const reply = await peer.request('session/fork', {
+        const reply = await this.requestOpenRpc(peer, 'session/fork', {
           sessionId: resumeId,
           cwd,
           mcpServers: this.mcpServers(mcp, mode),
-        }, { timeout: RESUME_TIMEOUT_MS, signal })
+        }, { timeout: RESUME_TIMEOUT_MS, signal, forkSourceId: resumeId })
         // The forked branch must live under its own session id; an answer that
-        // hands back the source id is not a fork and must not be attached.
+        // hands back the source id is a protocol error and must not silently
+        // attach the source or discard context.
         if (reply?.sessionId === undefined || reply?.sessionId === null || reply.sessionId === resumeId) {
-          return { supported: false }
+          throw Object.assign(new Error(`${this.name} fork did not return a distinct session id`), { code: 'LOCAL_AGENT_PROTOCOL' })
         }
         if (mcp !== undefined && mode !== 'none') this.caps.mcpMode = mode
         return { supported: true, reply, mcpAttached: mcp !== undefined && mode !== 'none' }
       } catch (error) {
         if (signal?.aborted) throw error
-        const text = String(error?.message ?? error)
-        if (peer.closeError !== undefined || error?.code === 'LOCAL_AGENT_EXIT' || AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text)) throw error
         if (error?.code === -32601) return { supported: false, error }
-        if (i === mcpModes.length - 1) return { supported: false, error }
+        const text = String(error?.message ?? error)
+        if (peer.closeError !== undefined || error?.code === 'LOCAL_AGENT_EXIT' || error?.code === 'LOCAL_AGENT_PROTOCOL' || mcp === undefined || AUTH_ERROR.test(text) || TIMEOUT_ERROR.test(text) || i === mcpModes.length - 1) {
+          throw error
+        }
       }
     }
     return { supported: false }
@@ -1086,15 +1233,16 @@ export class WorkbuddyHarnessEngine {
     let index = 0
     let busyRetries = 0
     while (index < mcpModes.length) {
+      signal?.throwIfAborted()
       const mode = mcpModes[index]
       try {
         // replayFrom omitted: the harness restores the session state server
         // side, and the adapter replays nothing into a resumed session.
-        const reply = await peer.request('session/resume', {
+        const reply = await this.requestOpenRpc(peer, 'session/resume', {
           sessionId: resumeId,
           cwd,
           mcpServers: this.mcpServers(mcp, mode),
-        }, { timeout: RESUME_TIMEOUT_MS, signal })
+        }, { timeout: RESUME_TIMEOUT_MS, signal, attachedSessionId: resumeId })
         if (mcp !== undefined && mode !== 'none') this.caps.mcpMode = mode
         return { reply, loaded: true, mcpAttached: mcp !== undefined && mode !== 'none' }
       } catch (error) {
@@ -1161,20 +1309,7 @@ export class WorkbuddyHarnessEngine {
         // Await the bounded close: a resume that starts right after this
         // failure must not overtake the detach on a shared child, which would
         // attach the new conversation to a still-held session.
-        if (peer !== undefined && peer.closeError === undefined) {
-          try {
-            await peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs })
-            session.remoteClosed = true
-          } catch {
-            // A timed-out local RPC leaves the detach unconfirmed on a live
-            // shared child: keep remoteClosed false and bar resuming that id on
-            // this peer while a late close could still detach it.
-            if (peer.closeError === undefined && this.peer === peer) this.unconfirmedCloses.set(session.acpSessionId, peer)
-            else session.remoteClosed = true
-          }
-        } else {
-          session.remoteClosed = true
-        }
+        await this.requestRemoteClose(peer, session.acpSessionId, { session })
       }
       session.dead = true
       if (this.sessions.get(String(session.dshSessionId)) === session) {
@@ -1360,11 +1495,22 @@ export class WorkbuddyHarnessEngine {
       // Idle teardown on a shared child closes the adapter's MCP bridge
       // without calling closeSession(); close the remote attachment here so
       // the child does not hold a stale attachment whose MCP endpoint is gone,
-      // while preserving the durable conversation for resume.
+      // while preserving the durable conversation for resume. Only mark
+      // remoteClosed once confirmed (or peer dead) and never duplicate an
+      // already-unconfirmed or in-flight close on the same live peer.
       const peer = session._peer ?? this.peer
-      if (!skipRemoteClose && !session.remoteClosed && session.acpSessionId !== undefined && peer !== undefined && peer.closeError === undefined) {
-        session.remoteClosed = true
-        return peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs }).catch(() => {})
+      if (!skipRemoteClose && !session.remoteClosed && session.acpSessionId !== undefined) {
+        if (peer === undefined || peer.closeError !== undefined) {
+          session.remoteClosed = true
+        } else if (this.unconfirmedCloses.get(session.acpSessionId) === peer || this.inFlightCloses.get(session.acpSessionId)?.peer === peer) {
+          const inflight = this.inFlightCloses.get(session.acpSessionId)
+          if (inflight?.peer === peer) {
+            inflight.sessions.add(session)
+            return inflight.promise.then(() => {})
+          }
+        } else {
+          return this.requestRemoteClose(peer, session.acpSessionId, { session }).then(() => {})
+        }
       }
     }
     return undefined
@@ -1388,15 +1534,7 @@ export class WorkbuddyHarnessEngine {
     // that left or was replaced counts as gone.
     let unloaded = true
     if (!session.remoteClosed) {
-      try {
-        await peer.request('session/close', { sessionId: session.acpSessionId }, { timeout: this.closeTimeoutMs })
-        session.remoteClosed = true
-        this.unconfirmedCloses.delete(session.acpSessionId)
-      } catch {
-        unloaded = peer.closeError !== undefined || this.peer !== peer
-        if (unloaded) session.remoteClosed = true
-        else this.unconfirmedCloses.set(session.acpSessionId, peer)
-      }
+      unloaded = await this.requestRemoteClose(peer, session.acpSessionId, { session })
     }
     if (forget) this.forget(session.dshSessionId, { expectedSession: session, skipRemoteClose: true })
     this.rearmIdleClose()
@@ -1499,13 +1637,15 @@ export class WorkbuddyHarnessEngine {
   // Idle lifecycle: the child exits when nothing used it for a while. The
   // agent keeps its durable sessions; a later open resumes them.
   scheduleIdleClose() {
-    if (this.deps.idleCloseMs === 0 || this.activeProbes > 0) return
+    if (this.deps.idleCloseMs === 0 || this.activeProbes > 0 || this.starting !== undefined) return
     clearTimeout(this.idleTimer)
     this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined
-      // A session or model probe that outlived the window keeps the child: its
-      // end re-arms this timer, so an idle child never stays behind for want of one.
-      if (this.activeProbes > 0 || [...this.sessions.values()].some(session => !session.dead)) return
+      // Never tear down a newly starting child, an active probe, an already-gone
+      // child, or a child with live sessions.
+      if (this.starting !== undefined || this.activeProbes > 0) return
+      if (this.child === undefined && this.peer === undefined) return
+      if ([...this.sessions.values()].some(session => !session.dead)) return
       void this.close({ forceKillAfterMs: PROBE_FORCE_KILL_AFTER_MS }).catch(() => {})
     }, this.deps.idleCloseMs ?? IDLE_CLOSE_MS)
     this.idleTimer.unref?.()
@@ -1548,6 +1688,7 @@ export class WorkbuddyHarnessEngine {
     }
     this.sessions.clear()
     this.unconfirmedCloses.clear()
+    this.inFlightCloses.clear()
     if (peer !== undefined) {
       peer.close(Object.assign(new Error(`${this.name} closed`), { code: 'LOCAL_AGENT_EXIT' }))
     }

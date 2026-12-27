@@ -6,8 +6,8 @@
 // the child may run on. Nothing here reads tokens, account files or the
 // desktop's prompt assets; the overlay keeps only product identity fields the
 // schema marks as client-facing.
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { cleanEnv, PROBE_FORCE_KILL_AFTER_MS, runProbeCommand, withLoopbackNoProxy, withProbeEnv } from './discover.js'
@@ -256,6 +256,7 @@ export function ensureOverlay(productId, {
   exists = existsSync,
   readFile = (file) => readFileSync(file, 'utf8'),
   writeFile = (file, text) => writeFileSync(file, text),
+  rename = (from, to) => renameSync(from, to),
   mkdir = (dir) => mkdirSync(dir, { recursive: true }),
 } = {}) {
   const spec = WORKBUDDY_PRODUCTS[productId]
@@ -288,10 +289,24 @@ export function ensureOverlay(productId, {
   const digest = sha256(sourceText).slice(0, 16)
   const targetDir = join(managedDir, 'workbuddy')
   const path = join(targetDir, `${productId}-${install.version}-${digest}.overlay.json`)
-  if (exists(path)) return { path, overlay, source: 'managed', version: install.version }
+  if (exists(path)) {
+    try {
+      const cached = JSON.parse(readFile(path))
+      if (validateOverlay(cached, spec.applicationName) === undefined) {
+        return { path, overlay: cached, source: 'managed', version: install.version }
+      }
+    } catch { /* corrupt or truncated cached overlay — rewrite atomically below */ }
+  }
   try {
     mkdir(targetDir)
-    writeFile(path, `${JSON.stringify(overlay, null, 2)}\n`)
+    const tempPath = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
+    try {
+      writeFile(tempPath, `${JSON.stringify(overlay, null, 2)}\n`)
+      rename(tempPath, path)
+    } catch (writeError) {
+      try { rmSync(tempPath, { force: true }) } catch {}
+      throw writeError
+    }
     // Stale overlays of the same product only confuse forensics; removing them
     // is safe because a live child already mapped its own copy into memory. The
     // version follows the product id, so matching it keeps one product's id

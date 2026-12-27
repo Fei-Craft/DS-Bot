@@ -165,18 +165,24 @@ test('prompt resolves at the terminal idle, after chunks arrived in order', asyn
     const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
     const order = []
+    let readerDone = false
     const reader = (async () => {
       for (;;) {
         const event = await session.next()
         order.push(event.type)
-        if (event.type === 'done' || event.type === 'error') return
+        if (event.type === 'done' || event.type === 'error') {
+          readerDone = true
+          return
+        }
       }
     })()
     const promptPromise = engine.prompt(session, [{ type: 'text', text: 'hello there' }], {})
-    // The prompt promise must not resolve at the ACK: the events before idle
-    // are what the adapter drains, and they must already be queued.
+    // The prompt promise must not resolve at the ACK: the terminal idle (and
+    // all chunks preceding it) must already have been pushed before prompt()
+    // resolves.
     await promptPromise
     await reader
+    assert.equal(readerDone, true)
     const thoughtAt = order.indexOf('thought')
     const activityAt = order.indexOf('activity')
     const doneAt = order.indexOf('done')
@@ -1043,10 +1049,24 @@ test('prompt advances promptSeq before the frame goes out', async () => {
   try {
     const cwd = tempDir('dsb-wb-cwd-')
     const session = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
-    await engine.prompt(session, [{ type: 'text', text: 'first' }], {})
+    const seqAtSend = []
+    await engine.prompt(session, [{ type: 'text', text: 'first' }], {
+      onBeforeSend: () => { seqAtSend.push(session.promptSeq) },
+    })
+    assert.deepEqual(seqAtSend, [1], 'promptSeq must already be incremented before the wire write')
     assert.equal(session.promptSeq, 1)
-    await engine.prompt(session, [{ type: 'text', text: 'second' }], {})
-    assert.equal(session.promptSeq, 2, 'a prompt that reached the wire is never rolled back as unsent')
+
+    await assert.rejects(
+      engine.prompt(session, [{ type: 'text', text: 'aborted-at-send' }], {
+        onBeforeSend: () => {
+          seqAtSend.push(session.promptSeq)
+          throw new Error('send hook failed')
+        },
+      }),
+      /send hook failed/,
+    )
+    assert.deepEqual(seqAtSend, [1, 2], 'promptSeq stays advanced even when onBeforeSend throws')
+    assert.equal(session.promptSeq, 2, 'a prompt that reached send is never rolled back as unsent')
   } finally {
     await closeEngine(engine)
   }
@@ -1282,5 +1302,196 @@ test('cancel-ack timeout with an unconfirmed session/close never resumes that id
     assert.equal(frames.some(frame => frame.method === 'session/resume' && frame.params.sessionId === wedgedCliId), false)
   } finally {
     await closeEngine(engine)
+  }
+})
+
+test('forget() records unconfirmedCloses on timeout/failure without premature remoteClosed and avoids duplicate close RPCs', async () => {
+  const logFile = join(tempDir('dsb-wb-rec-'), 'wire.jsonl')
+  const engine = makeEngine({
+    fixtureArgs: ['--fail-session-close', '--record', logFile],
+    deps: { closeTimeoutMs: 100 },
+  })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const s1 = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const s2 = await engine.open('s2', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const failedId = s1.acpSessionId
+
+    await engine.forget('s1')
+    assert.notEqual(s1.remoteClosed, true, 'failed forget() must not mark remoteClosed=true on a live peer')
+    assert.equal(engine.unconfirmedCloses.get(failedId), engine.peer, 'failed forget() must record unconfirmedCloses')
+
+    // Resume-only on the same peer must fail closed with LOCAL_AGENT_SESSION_LOST.
+    await assert.rejects(
+      engine.open('s1-again', { cwd, resumeId: failedId, resumeOnly: true, preset: 'workspace-write', requiredPreset: () => undefined }),
+      error => error?.code === 'LOCAL_AGENT_SESSION_LOST',
+    )
+
+    // Calling closeSession() (timeout/failure) followed by forget() must not fire a second session/close.
+    assert.equal(await engine.closeSession(s2), false)
+    await engine.forget('s2')
+    const frames = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    const s2Closes = frames.filter(frame => frame.method === 'session/close' && frame.params.sessionId === s2.acpSessionId)
+    assert.equal(s2Closes.length, 1, 'forget() must not fire a duplicate session/close when already in unconfirmedCloses')
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('slow session/close clears unconfirmedCloses once confirmed so session/resume succeeds afterward', async () => {
+  const engine = makeEngine({
+    fixtureArgs: ['--delay-session-close=220'],
+    deps: { closeTimeoutMs: 80 },
+  })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const s1 = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    const id = s1.acpSessionId
+    const unloaded = await engine.closeSession(s1, { forget: true })
+    assert.equal(unloaded, false, 'caller timed out before slow close finished')
+    assert.equal(engine.unconfirmedCloses.get(id), engine.peer, 'unconfirmed while slow close is still in flight')
+
+    // Wait for the slow session/close reply to arrive on the wire.
+    await delay(300)
+    assert.equal(s1.remoteClosed, true, 'late confirmation marks remoteClosed=true')
+    assert.equal(engine.unconfirmedCloses.has(id), false, 'late confirmation clears unconfirmedCloses')
+
+    const resumed = await engine.open('s1-resumed', { cwd, resumeId: id, resumeOnly: true, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.equal(resumed.acpSessionId, id)
+    assert.equal(resumed.resumed, true)
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('aborting open() mid-session/new closes the late-created remote session instead of leaking it', async () => {
+  const engine = makeEngine()
+  const closedIds = []
+  let resolveNew
+  const peer = {
+    closeError: undefined,
+    request: (method, params) => {
+      if (method === 'session/new') {
+        return new Promise((resolve) => { resolveNew = resolve })
+      }
+      if (method === 'session/close') {
+        closedIds.push(params.sessionId)
+        return Promise.resolve({})
+      }
+      return Promise.resolve({})
+    },
+    notify: () => {},
+  }
+  engine.ensure = async () => peer
+  engine.peer = peer
+
+  const ac = new AbortController()
+  const openPromise = engine.open('s-abort', { cwd: tempDir('dsb-wb-cwd-'), preset: 'workspace-write', requiredPreset: () => undefined, signal: ac.signal })
+  await delay(10)
+  ac.abort(new Error('caller cancelled'))
+  await assert.rejects(openPromise, /caller cancelled/)
+
+  // Late reply arrives after caller aborted: background cleanup must close it.
+  resolveNew({ sessionId: 'wb-leaked-1', configOptions: [] })
+  await delay(20)
+  assert.deepEqual(closedIds, ['wb-leaked-1'])
+})
+
+test('forkConversation surfaces runtime errors instead of silently falling back to session/new', async () => {
+  const engine = makeEngine()
+  const calls = []
+  const peer = {
+    closeError: undefined,
+    request: async (method) => {
+      calls.push(method)
+      if (method === 'session/fork') throw Object.assign(new Error('internal fork error'), { code: -32603 })
+      return { sessionId: 'wb-unexpected' }
+    },
+    notify: () => {},
+  }
+  engine.ensure = async () => peer
+  engine.peer = peer
+  engine.caps.forkSession = true
+
+  await assert.rejects(
+    engine.open('dst', { cwd: tempDir('dsb-wb-cwd-'), resumeId: 'wb-src', forkSession: true, preset: 'workspace-write', requiredPreset: () => undefined }),
+    error => error?.code === -32603,
+  )
+  assert.deepEqual(calls, ['session/fork'], 'runtime fork error must not silently fall back to session/new')
+})
+
+test('detached idle state_update retires the session even when idle or after cancel', () => {
+  const engine = makeEngine()
+  const idleSession = engine.sessionFor('s-idle')
+  idleSession.acpSessionId = 'wb-idle'
+  engine.onStateUpdate(idleSession, {
+    state: 'idle',
+    _meta: { 'codebuddy.ai/sessionAttachment': { state: 'detached', reason: 'auth_changed' } },
+  })
+  assert.equal(idleSession.dead, true)
+  assert.equal(engine.sessions.has('s-idle'), false)
+
+  const cancelledSession = engine.sessionFor('s-cancelled')
+  cancelledSession.acpSessionId = 'wb-cancelled'
+  cancelledSession.promptTurn = { cancelled: true, settle: () => {} }
+  engine.onStateUpdate(cancelledSession, {
+    state: 'idle',
+    _meta: { 'codebuddy.ai/sessionAttachment': { state: 'detached', reason: 'cancelled_detach' } },
+  })
+  assert.equal(cancelledSession.dead, true)
+  assert.equal(engine.sessions.has('s-cancelled'), false)
+})
+
+test('non-boolean sandbox config option fails closed in holdMode and modeHeld', async () => {
+  const engine = makeEngine()
+  const session = engine.sessionFor('s-sb')
+  session.acpSessionId = 'wb-sb'
+  session.preset = 'workspace-write'
+  session.configOptions = [
+    { configId: 'mode', category: 'mode', type: 'select', currentValue: 'acceptEdits', options: [{ value: 'acceptEdits', name: 'Accept Edits' }] },
+    { configId: 'sandbox', category: 'sandbox', type: 'select', currentValue: 'off', options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] },
+  ]
+  assert.equal(engine.modeHeld(session), false, 'unrecognized non-boolean sandbox shape must not count as held')
+  await assert.rejects(engine.holdMode(session), error => error?.code === 'LOCAL_AGENT_MODE')
+})
+
+test('stale idleTimer after child crash cannot kill a newly starting child', async () => {
+  const engine = makeEngine({ deps: { idleCloseMs: 60 } })
+  try {
+    const cwd = tempDir('dsb-wb-cwd-')
+    const s1 = await engine.open('s1', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.ok(engine.idleTimer !== undefined)
+    // Simulate unexpected child crash.
+    const crashedChild = engine.child
+    crashedChild.kill('SIGKILL')
+    await engine.peer.exitPromise
+    assert.equal(engine.idleTimer, undefined, 'child exit must clear leftover idleTimer')
+    assert.equal(s1.dead, true)
+
+    // Re-open slowly while an old timer window would have elapsed.
+    const origStart = engine.startPeer.bind(engine)
+    engine.startPeer = async (epoch) => {
+      await delay(90)
+      return origStart(epoch)
+    }
+    const s2 = await engine.open('s2', { cwd, preset: 'workspace-write', requiredPreset: () => undefined })
+    assert.equal(s2.dead, false)
+  } finally {
+    await closeEngine(engine)
+  }
+})
+
+test('LOCAL_AGENT_SETUP and LOCAL_AGENT_PROTOCOL are registered in shared failure tables', async () => {
+  const { LOCAL_AGENT_FAILURE_CODES, LOCAL_AGENT_HOST_REASON_CODES, FAILURE_SHORT_LABELS, DETAIL_BEARING_CODES } = await import('../src/shared/failure-reason.js')
+  const { isConsecutiveRecoverableCode } = await import('../src/shared/failure-recovery.js')
+  const { failureText, fixesFor } = await import('../src/client/turn-error.js')
+  for (const code of ['LOCAL_AGENT_SETUP', 'LOCAL_AGENT_PROTOCOL']) {
+    assert.equal(LOCAL_AGENT_FAILURE_CODES.has(code), true, `${code} in LOCAL_AGENT_FAILURE_CODES`)
+    assert.equal(LOCAL_AGENT_HOST_REASON_CODES.has(code), true, `${code} in LOCAL_AGENT_HOST_REASON_CODES`)
+    assert.equal(DETAIL_BEARING_CODES.has(code), true, `${code} in DETAIL_BEARING_CODES`)
+    assert.equal(typeof FAILURE_SHORT_LABELS[code], 'string', `${code} in FAILURE_SHORT_LABELS`)
+    assert.equal(isConsecutiveRecoverableCode(code), false, `${code} must not trigger clean-part consecutive recovery`)
+    assert.notEqual(failureText(code, {}), 'This turn failed.', `${code} must have dedicated copy`)
+    assert.deepEqual(fixesFor(code, {}), ['model'], `${code} offers model switch`)
   }
 })

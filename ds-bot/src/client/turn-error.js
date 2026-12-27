@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { currentPart, isHiddenTurn } from './text.js'
-import { CheckIcon, CopyIcon } from './icons.js'
+import { CheckIcon, ChevronRightIcon, CopyIcon } from './icons.js'
+import { SPRING_SLIDE, spring } from './motion.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
 import { extractProviderReason, failureLabelWithStatus, isAuthLikeFailure, knownFailure, shouldShowProviderReason } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
@@ -94,6 +95,8 @@ export function failureText(code, { name, provider, status }) {
     case 'LOCAL_AGENT_ERROR': return t('The local agent ran into an error.')
     case 'LOCAL_AGENT_MODEL': return t('The local agent could not switch to that model. Pick another model.')
     case 'LOCAL_AGENT_MODE': return t('The local agent could not switch to the selected permission mode.')
+    case 'LOCAL_AGENT_SETUP': return t('The local agent setup is incomplete. Check its configuration or pick another model.')
+    case 'LOCAL_AGENT_PROTOCOL': return t('The local agent returned an incompatible protocol response. Update it or pick another model.')
     case 'MODEL_SWITCH_COMPACTION_FAILED': return t("The conversation could not be compacted for this model. Try again or choose another model.")
     case 'TURN_PAUSED_LOOP': return t('{name} paused because tool calls kept failing or repeating. Reply with guidance or click Continue.', { name })
     case 'TURN_PAUSED_SWITCH_LIMIT': return t('{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.', { name })
@@ -122,6 +125,8 @@ export function fixesFor(code, { canSignIn, official, topUp, onAccount = false }
     case 'UNSUPPORTED_CONTENT':
     case 'UNSUPPORTED_REASONING_EFFORT':
     case 'LOCAL_AGENT_MISSING':
+    case 'LOCAL_AGENT_SETUP':
+    case 'LOCAL_AGENT_PROTOCOL':
     case 'LOCAL_AGENT_MODEL': return ['model']
     case INPUT_CONTENT_BLOCKED:
     case TOOL_HISTORY_INVALID:
@@ -210,7 +215,9 @@ export function TechnicalDetails({ facts }) {
     void navigator.clipboard?.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1000) }).catch(() => {})
   }
   return h('details', { className: 'bt-fail-tech' },
-    h('summary', null, t('Technical details')),
+    h('summary', null,
+      h('span', { className: 'bt-fail-tech-chev', 'aria-hidden': true }, h(ChevronRightIcon)),
+      t('Technical details')),
     h('dl', null, facts.map(([name, label, value]) => [h('dt', { key: `${name}:t` }, label), h('dd', { key: `${name}:d` }, value)])),
     h('button', { type: 'button', className: 'bt-mini bt-fail-copy', onClick: copy }, copied ? h(CheckIcon) : h(CopyIcon), copied ? t('Copied') : t('Copy')))
 }
@@ -425,6 +432,8 @@ function groupFailureHint(code) {
     case 'LOCAL_AGENT_ERROR': return t('Ask it to go on, or switch its model.')
     case 'LOCAL_AGENT_MISSING':
     case 'LOCAL_AGENT_SIGNIN':
+    case 'LOCAL_AGENT_SETUP':
+    case 'LOCAL_AGENT_PROTOCOL':
     case 'LOCAL_AGENT_MODE': return t('Check its local agent settings or switch its model.')
     case 'CLIENT_UPGRADE_REQUIRED': return t('Update DS Bot to use this model service.')
     default: return t('Switch its model or ask it to go on.')
@@ -486,8 +495,8 @@ export const TURN_ERROR_CSS = `
 .bt-fail-count{flex:none;display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 6px;margin-top:1px;border-radius:999px;background:var(--bt-danger-soft);color:var(--bt-danger);font-size:11px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .bt-fail[data-settled] .bt-fail-count{margin-top:0}
 .bt-fail-reason{margin-left:15px;padding:6px 10px;border-radius:8px;background:var(--bt-hover);color:var(--bt-ink-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:17px;overflow-wrap:anywhere;user-select:text}
-.bt-fail[data-settled] .bt-fail-reason{background:none;padding:0;font-size:11.5px;line-height:16px;color:var(--bt-ink-3)}
-.bt-fail-hint{margin-left:15px;font-size:12.5px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
+.bt-fail[data-settled] .bt-fail-reason{background:none;padding:0;font-size:12px;line-height:16px;color:var(--bt-ink-3)}
+.bt-fail-hint{margin-left:15px;font-size:12px;line-height:18px;color:var(--bt-ink-2);overflow-wrap:anywhere}
 .bt-fail-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:15px}
 .bt-fail-actions .bt-fail-go{height:28px;padding:0 12px;font:inherit;font-size:12px}
 .bt-fail-link{display:inline-flex;align-items:center;box-sizing:border-box;text-decoration:none}
@@ -495,18 +504,26 @@ export const TURN_ERROR_CSS = `
 .bt-fail .bt-q.bt-model-key{margin:0 0 0 15px;width:auto;padding:0;background:none;box-shadow:none;border-radius:0;animation:none}
 .bt-fail-error{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-danger);overflow-wrap:anywhere}
 .bt-fail-tech{margin-left:15px;font-size:12px;line-height:17px;color:var(--bt-ink-2)}
-.bt-fail-tech summary{width:max-content;cursor:pointer;color:var(--bt-ink-3)}
-.bt-fail-tech summary:hover{color:var(--bt-ink-2)}
+.bt-fail-tech summary{display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:2px 7px 2px 4px;margin-left:-4px;border-radius:6px;list-style:none;width:max-content;cursor:pointer;color:var(--bt-ink-3);transition:background-color .12s ease,color .12s ease}
+.bt-fail-tech summary::-webkit-details-marker{display:none}
+.bt-fail-tech summary:hover{background:var(--bt-hover);color:var(--bt-ink-2)}
+.bt-fail-tech summary:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
+.bt-fail-tech-chev{flex:none;display:inline-flex;align-items:center;color:inherit;transition:${spring(SPRING_SLIDE, 'transform')}}
+.bt-fail-tech-chev svg{width:12px;height:12px}
+.bt-fail-tech[open] .bt-fail-tech-chev{transform:rotate(90deg)}
+@supports selector(::details-content){.bt-fail-tech{interpolate-size:allow-keywords}.bt-fail-tech::details-content{overflow:hidden;block-size:0;opacity:0;transition:block-size ${SPRING_SLIDE.duration}ms ${SPRING_SLIDE.easing},opacity .15s ease,content-visibility ${SPRING_SLIDE.duration}ms allow-discrete}.bt-fail-tech[open]::details-content{block-size:auto;opacity:1}body[data-bt-effects=off] .bt-fail-tech::details-content{transition:none}@media (prefers-reduced-motion:reduce){.bt-fail-tech::details-content{transition:none}}}
+@media (prefers-reduced-motion:reduce){.bt-fail-tech-chev{transition:none}}
+body[data-bt-effects=off] .bt-fail-tech-chev{transition:none}
 .bt-fail-tech dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:6px 0}
 .bt-fail-tech dt{color:var(--bt-ink-3)}
-.bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
+.bt-fail-tech dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .bt-fail-copy{display:inline-flex;align-items:center;gap:4px}
 .bt-fail-copy svg{width:13px;height:13px}
 .bt-event.bt-fail-row{margin:6px auto;max-width:min(580px,92%);text-align:left;box-sizing:border-box}
-.bt-event.bt-fail-row .bt-fail-row-details{font-size:11.5px;line-height:16px;color:var(--bt-ink-2)}
+.bt-event.bt-fail-row .bt-fail-row-details{font-size:12px;line-height:16px;color:var(--bt-ink-2)}
 .bt-event.bt-fail-row .bt-fail-row-details dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 10px;margin:0 0 6px}
 .bt-event.bt-fail-row .bt-fail-row-details dt{color:var(--bt-ink-3)}
 .bt-event.bt-fail-row .bt-fail-row-details dd{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
-.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:11.5px;cursor:pointer}
+.bt-event.bt-fail-row .bt-fail-copy{height:24px;padding:0 8px;border:0;border-radius:6px;background:var(--bt-hover);color:var(--bt-ink-2);font:inherit;font-size:12px;cursor:pointer}
 .bt-event.bt-fail-row .bt-fail-copy:hover{background:var(--bt-active);color:var(--bt-ink)}
 `

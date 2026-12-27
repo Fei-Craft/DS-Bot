@@ -3,7 +3,7 @@
 // and the child environment hygiene. Everything here is a pure function with
 // injected filesystem seams; no real desktop install is touched.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -405,4 +405,45 @@ test('resolveNodeRuntime respects an aborted signal in defaultVersionOf', async 
   controller.abort()
   const result = await resolveNodeRuntime({ override: process.execPath, env: {}, signal: controller.signal })
   assert.match(result.error ?? '', /did not report a version/)
+})
+
+test('ensureOverlay validates cached overlay JSON and rewrites corrupt files atomically', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dsb-wb-ovl-atom-'))
+  const managed = mkdtempSync(join(tmpdir(), 'dsb-wb-ovl-mng-'))
+  try {
+    const cliDir = join(base, 'WorkBuddy', 'versions', '5.12.3', 'resources', 'app.asar.unpacked', 'cli')
+    mkdirSync(cliDir, { recursive: true })
+    writeFileSync(join(cliDir, 'product.json'), JSON.stringify({
+      productName: 'WorkBuddy', applicationName: 'WorkBuddy', productVersion: '5.12.3',
+      networkEnvironment: 'public', deploymentType: 'saas',
+    }))
+    const install = { install: join(base, 'WorkBuddy'), version: '5.12.3', productJson: join(cliDir, 'product.json') }
+    const first = ensureOverlay('workbuddy-desktop', { env: {}, managedDir: managed, install })
+    assert.equal(first.error, undefined)
+
+    // Corrupt the cached file on disk (simulating a truncated half-write) and
+    // verify ensureOverlay detects it and rewrites a valid overlay atomically.
+    writeFileSync(first.path, '{"schemaVersion":1,"kind":"over')
+    const repaired = ensureOverlay('workbuddy-desktop', { env: {}, managedDir: managed, install })
+    assert.equal(repaired.error, undefined)
+    assert.equal(repaired.path, first.path)
+    const parsed = JSON.parse(readFileSync(repaired.path, 'utf8'))
+    assert.equal(parsed.applicationName, 'WorkBuddy')
+    assert.equal(parsed.kind, 'overlay')
+
+    // If atomic rename fails, no stray temp file stays behind.
+    writeFileSync(first.path, '{corrupt')
+    const failed = ensureOverlay('workbuddy-desktop', {
+      env: {},
+      managedDir: managed,
+      install,
+      rename: () => { throw new Error('disk full') },
+    })
+    assert.match(failed.error ?? '', /disk full/)
+    const leftovers = readdirSync(join(managed, 'workbuddy')).filter(name => name.endsWith('.tmp'))
+    assert.deepEqual(leftovers, [], 'failed atomic overlay write must clean up its temp file')
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+    rmSync(managed, { recursive: true, force: true })
+  }
 })

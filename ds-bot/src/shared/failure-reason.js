@@ -18,6 +18,8 @@ export const LOCAL_AGENT_FAILURE_CODES = new Set([
   'LOCAL_AGENT_MODEL',
   'LOCAL_AGENT_MODE',
   'LOCAL_AGENT_SESSION_LOST',
+  'LOCAL_AGENT_SETUP',
+  'LOCAL_AGENT_PROTOCOL',
 ])
 
 // Codes whose raw messages run through the host wrapper/extraction path: sign-in,
@@ -30,6 +32,8 @@ export const LOCAL_AGENT_HOST_REASON_CODES = new Set([
   'LOCAL_AGENT_MODEL',
   'LOCAL_AGENT_MODE',
   'LOCAL_AGENT_SESSION_LOST',
+  'LOCAL_AGENT_SETUP',
+  'LOCAL_AGENT_PROTOCOL',
 ])
 
 // Outer host-constructed local-agent messages that embed an arbitrary inner detail
@@ -80,6 +84,8 @@ export const FAILURE_SHORT_LABELS = {
   LOCAL_AGENT_ERROR: 'The local agent failed',
   LOCAL_AGENT_MODEL: 'The local agent could not switch to that model',
   LOCAL_AGENT_MODE: 'The local agent could not switch permission mode',
+  LOCAL_AGENT_SETUP: 'The local agent setup is incomplete',
+  LOCAL_AGENT_PROTOCOL: 'The local agent returned an incompatible protocol response',
   INVALID_REQUEST: 'The model service refused the request',
   BAD_REQUEST: 'The model service refused the request',
   SERVER: 'The model service failed',
@@ -125,6 +131,8 @@ export const DETAIL_BEARING_CODES = new Set([
   'LOCAL_AGENT_MODEL',
   'LOCAL_AGENT_MODE',
   'LOCAL_AGENT_SESSION_LOST',
+  'LOCAL_AGENT_SETUP',
+  'LOCAL_AGENT_PROTOCOL',
   'COORDINATION',
   'SESSION',
   'SESSION_RESET',
