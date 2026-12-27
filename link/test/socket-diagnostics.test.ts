@@ -2533,6 +2533,72 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
     ['Authorization: Bearer\n, detail="Bad Gateway"', [], 'Authorization: [hidden] , detail="Bad Gateway"'],
     ['https://example.com/?x=Bearer+id=%22k1%22%0A,+sig=%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?x=Bearer+[hidden]&ok=1'],
     ['https://example.com/?authorization=Bearer%20id%3D%22k1%22%0A%2C%20sig%3D%22MY_SECRET%22&ok=1', ['k1', 'MY_SECRET'], 'https://example.com/?authorization=[hidden]&ok=1'],
+    // Round-10 P1/P2 hardening: unclosed leading-space direct/JSON/Bearer/Digest/query quotes, unindented multiline non-Authorization parity, 4/5/6/9/11-backslash quote delimiters, and URL query leading-space quoted credentials.
+    ['password: " SUPER_SECRET_123', ['SUPER_SECRET_123'], 'password: "[hidden]'],
+    ['password=" MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'password="[hidden]'],
+    ['{"msg": "password: \\" MY_UNCLOSED_SEC", "ok": 1}', ['MY_UNCLOSED_SEC'], '{"msg": "password: \\"[hidden]", "ok": 1}'],
+    ['{"msg": "password: ", "safe": "ok"}', [], '{"msg": "password: ", "safe": "ok"}'],
+    ['{"msg": "password: ", "api_key": "SECRET"}', ['SECRET'], '{"msg": "password: ", "api_key": "[hidden]"}'],
+    ['{"msg": "password:\n", "ok": 1}', [], '{"msg": "password: ", "ok": 1}'],
+    ['password: " api_key="SECRET1"', ['SECRET1'], 'password: " api_key="[hidden]"'],
+    ['password: " MYSEC1 api_key="SECRET2"', ['MYSEC1', 'SECRET2'], 'password: [hidden] api_key="[hidden]"'],
+    ['password: " "api_key": "SEC"', ['SEC'], 'password: " "api_key": "[hidden]"'],
+    ['password: " \nSUPER_SECRET_123', ['SUPER_SECRET_123'], 'password: [hidden]'],
+    ['Authorization: Bearer " MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'Authorization: Bearer [hidden]'],
+    ['{"msg": "Authorization: Bearer \\" MY_UNCLOSED_SEC", "ok": 1}', ['MY_UNCLOSED_SEC'], '{"msg": "Authorization: Bearer [hidden]", "ok": 1}'],
+    ['Unexpected " in input; Authorization: Bearer " MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'Unexpected " in input; Authorization: Bearer [hidden]'],
+    ['Unexpected " in input; Authorization: Bearer " MY_SECRET"', ['MY_SECRET'], 'Unexpected " in input; Authorization: Bearer [hidden]'],
+    ['Authorization: Digest username="alice", response=" MY_UNCLOSED_SEC', ['alice', 'MY_UNCLOSED_SEC'], 'Authorization: Digest [hidden]'],
+    ['token: Bearer " MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'token: Bearer [hidden]'],
+    ['password: env: " MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'password: [hidden]'],
+    ['detail="password: " status=500', [], 'detail="password: " status=500'],
+    ['Failed "password: " with error', [], 'Failed "password: " with error'],
+    ['Failed "password: " Connection refused', [], 'Failed "password: " Connection refused'],
+    ['Failed "Authorization: Bearer " with error', [], 'Failed "Authorization: [hidden] " with error'],
+    ['Failed "Authorization: Bearer " with "error"', [], 'Failed "Authorization: [hidden] " with "error"'],
+    ['detail="Authorization: Bearer " status=500', [], 'detail="Authorization: [hidden] " status=500'],
+    ['password:\n"SUPER_SECRET_123"', ['SUPER_SECRET_123'], 'password: "[hidden]"'],
+    ['password:\nSUPER_SECRET_123', ['SUPER_SECRET_123'], 'password: [hidden]'],
+    ['token=\nSUPER_SECRET_123', ['SUPER_SECRET_123'], 'token= [hidden]'],
+    ['token=\n"SUPER_SECRET_123"', ['SUPER_SECRET_123'], 'token= "[hidden]"'],
+    ['password:\n" SUPER_SECRET_123', ['SUPER_SECRET_123'], 'password: "[hidden]'],
+    ['Authorization:\nSUPER_SECRET_123', ['SUPER_SECRET_123'], 'Authorization: [hidden]'],
+    ['token:\nBearer mysecret', ['mysecret'], 'token: Bearer [hidden]'],
+    ['token=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"', ['SUPER_SECRET_123'], 'token=\\\\\\\\"[hidden]\\\\\\\\"'],
+    ['token=\\\\\\\\\\"SUPER_SECRET_123\\\\\\\\\\"', ['SUPER_SECRET_123'], 'token=\\\\\\\\\\"[hidden]\\\\\\\\\\"'],
+    ['token=\\\\\\\\\\\\"SUPER_SECRET_123\\\\\\\\\\\\"', ['SUPER_SECRET_123'], 'token=\\\\\\\\\\\\"[hidden]\\\\\\\\\\\\"'],
+    ['token=\\\\\\\\"SUPER_SECRET_123', ['SUPER_SECRET_123'], 'token=\\\\\\\\"[hidden]'],
+    ['token=\\\\\\\\" SUPER_SECRET_123', ['SUPER_SECRET_123'], 'token=\\\\\\\\"[hidden]'],
+    [JSON.stringify('token=\\\\"SUPER_SECRET_123\\\\"'), ['SUPER_SECRET_123'], JSON.stringify('token=\\\\"[hidden]\\\\"')],
+    [JSON.stringify(JSON.stringify('token=\\\\"SUPER_SECRET_123\\\\"')), ['SUPER_SECRET_123'], JSON.stringify(JSON.stringify('token=\\\\"[hidden]\\\\"'))],
+    [JSON.stringify('token=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"'), ['SUPER_SECRET_123'], JSON.stringify('token=\\\\\\\\"[hidden]\\\\\\\\"')],
+    ['{"msg": "token=\\\\\\\\", "ok": 1}', [], '{"msg": "token=[hidden]", "ok": 1}'],
+    ['{"msg":"token=\\\\","a":"\\\\"}', [], '{"msg":"token=\\\\","a":"\\\\"}'],
+    [JSON.stringify('{"msg":"token=\\\\","a":"\\\\"}'), [], JSON.stringify('{"msg":"token=\\\\","a":"\\\\"}')],
+    ['password: token=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"', ['SUPER_SECRET_123'], 'password: [hidden]'],
+    ['Cookie: sid=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"; b=SEC2', ['SUPER_SECRET_123', 'SEC2'], 'Cookie: [hidden]'],
+    ['Authorization: Bearer \\\\\\\\"SUPER_SECRET_123\\\\\\\\"', ['SUPER_SECRET_123'], 'Authorization: Bearer [hidden]'],
+    ['Authorization: Bearer id=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"', ['SUPER_SECRET_123'], 'Authorization: Bearer [hidden]'],
+    ['https://example.com/?token=" SECRET"&ok=1', ['SECRET'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['https://example.com/?token=" MY_UNCLOSED_SEC&ok=1', ['MY_UNCLOSED_SEC'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['https://example.com/?token=" MY_UNCLOSED_SEC', ['MY_UNCLOSED_SEC'], 'https://example.com/?token=[hidden]'],
+    ['https://example.com/?authorization=Bearer " MY_UNCLOSED_SEC&ok=1', ['MY_UNCLOSED_SEC'], 'https://example.com/?authorization=[hidden]&ok=1'],
+    ['https://example.com/?authorization=Digest username="alice", response=" MY_UNCLOSED_SEC&ok=1', ['alice', 'MY_UNCLOSED_SEC'], 'https://example.com/?authorization=[hidden]&ok=1'],
+    ['https://example.com/?token=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"&ok=1', ['SUPER_SECRET_123'], 'https://example.com/?token=[hidden]&ok=1'],
+    ['https://example.com/?authorization=Bearer id=\\\\\\\\"SUPER_SECRET_123\\\\\\\\"&ok=1', ['SUPER_SECRET_123'], 'https://example.com/?authorization=[hidden]&ok=1'],
+    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22 SECRET%22%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22%20SECRET%22%26ok%3D1', ['SECRET'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22 MY_UNCLOSED_SEC%26ok%3D1', ['MY_UNCLOSED_SEC'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['next=https%3A%2F%2Fexample.com%3Ftoken%3D%22%20MY_UNCLOSED_SEC%26ok%3D1', ['MY_UNCLOSED_SEC'], 'next=https%3A%2F%2Fexample.com%3Ftoken%3D[hidden]%26ok%3D1'],
+    ['{"url": "https://example.com/?token=", "ok": 1}', [], '{"url": "https://example.com/?token=", "ok": 1}'],
+    ['{"url": "https://example.com/?token=\\" SECRET\\"", "ok": 1}', ['SECRET'], '{"url": "https://example.com/?token=[hidden]", "ok": 1}'],
+    ['{"url": "https://example.com/?token=\\" MY_UNCLOSED_SEC", "ok": 1}', ['MY_UNCLOSED_SEC'], '{"url": "https://example.com/?token=[hidden]", "ok": 1}'],
+    ['{"url": "https://example.com/?token=\\" MY_UNCLOSED_SEC&ok=1"}', ['MY_UNCLOSED_SEC'], '{"url": "https://example.com/?token=[hidden]&ok=1"}'],
+    ['GET "https://example.com/?token=" 200 OK', [], 'GET "https://example.com/?token=" 200 OK'],
+    ['Failed "https://example.com/?token=" with "error"', [], 'Failed "https://example.com/?token=" with "error"'],
+    ['{"url": "https://example.com/?token=" , "ok": 1}', [], '{"url": "https://example.com/?token=" , "ok": 1}'],
+    ['Unexpected " in log; https://example.com/?token=" SECRET"&ok=1', ['SECRET'], 'Unexpected " in log; https://example.com/?token=[hidden]&ok=1'],
+    ['Unexpected " in log; https://example.com/?token=" MY_UNCLOSED_SEC&ok=1', ['MY_UNCLOSED_SEC'], 'Unexpected " in log; https://example.com/?token=[hidden]&ok=1'],
   ]
 
   for (const [input, forbidden, expected] of cases) {
@@ -2547,6 +2613,9 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   assert.equal(sanitizeSocketDiagnosticText('missing token:\n"my_field": "connection refused"', 1024), 'missing token: "my_field": "connection refused"')
   assert.equal(sanitizeSocketDiagnosticText('Error: missing password:\nConnection refused by upstream', 1024), 'Error: missing password: Connection refused by upstream')
   assert.equal(sanitizeSocketDiagnosticText('Error: expected Bearer\nConnection refused by upstream', 1024), 'Error: expected Bearer Connection refused by upstream')
+  assert.equal(sanitizeSocketDiagnosticText('Authorization:\nconnection refused', 1024), 'Authorization: connection refused')
+  assert.equal(sanitizeSocketDiagnosticText('Authorization:\nConnection refused by upstream', 1024), 'Authorization: Connection refused by upstream')
+  assert.equal(sanitizeSocketDiagnosticText('password: " \nconnection refused', 1024), 'password: " connection refused')
 
   for (const tripleJson of [
     JSON.stringify(JSON.stringify({ msg: 'token=\\"MY_SECRET\\"' })),
@@ -2629,6 +2698,14 @@ test('sanitizeSocketDiagnosticText redacts nested quoted credential assignments 
   sanitizeSocketDiagnosticText('Cookie=Expires=a Cookie=Path=/ '.repeat(4_000), 1024)
   sanitizeSocketDiagnosticText('password: 123456_api_key = "SEC3" '.repeat(2_000), 1024)
   sanitizeSocketDiagnosticText(`Cookie: a=1; ${'Expires="/a;b" '.repeat(2_000)}}`, 1024)
+  sanitizeSocketDiagnosticText('token=\\\\\\\\"a '.repeat(2_000), 1024)
+  sanitizeSocketDiagnosticText('token=\\\\\\\\\\"a '.repeat(2_000), 1024)
+  sanitizeSocketDiagnosticText('token=\\\\\\\\\\\\"a '.repeat(2_000), 1024)
+  assert.equal(sanitizeSocketDiagnosticText(`token=${'\\'.repeat(50_000)}"SUPER_SECRET`, 1024).includes('SUPER_SECRET'), false)
+  sanitizeSocketDiagnosticText('https://x/?token=" a&'.repeat(2_000), 1024)
+  sanitizeSocketDiagnosticText('next=https%3A%2F%2Fx%3Ftoken%3D%22 a%26'.repeat(2_000), 1024)
+  sanitizeSocketDiagnosticText('password: " a '.repeat(2_000), 1024)
+  sanitizeSocketDiagnosticText('{"msg": "password: \\" a", "b": 1} '.repeat(2_000), 1024)
   const elapsed = performance.now() - started
   assert.ok(elapsed < 2500, `nested quoted assignment sanitizeSocketDiagnosticText must finish in linear time (<2500ms), took ${elapsed.toFixed(1)}ms`)
 })
