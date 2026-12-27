@@ -682,3 +682,34 @@ test('unchanged 501-model listing with a saved model past rank 500 does not appe
   const fifth = mergeDiscovered(fourth.models, remote(...withNew), { identity: 'x', baseline: fourth.baseline, excluded: [], added: fourth.added })
   assert.equal(fifth.models, undefined, 'identical listing after genuine append must stay quiet')
 })
+
+test('retiring a saved model at rank 500 does not block a replacement arrival at rank 500', () => {
+  const initialListing = Array.from({ length: 500 }, (_, i) => [`m-${i}`, { contextWindow: 100 }])
+  const saved = stored(['m-0', { contextWindow: 100 }], ['m-499', { contextWindow: 100 }])
+  const first = mergeDiscovered(saved, remote(...initialListing), undefined, { firstSync: true })
+  assert.equal(first.models, undefined)
+  assert.equal(Object.keys(first.baseline).length, 500)
+
+  // Gateway replaces m-499 at rank 500 with m-500-replacement: the retired saved id
+  // must not reserve a discovery slot or evict live candidates from the baseline.
+  const replacedListing = [...initialListing.slice(0, 499), ['m-500-replacement', { contextWindow: 200 }]]
+  const second = mergeDiscovered(saved, remote(...replacedListing), { identity: 'x', baseline: first.baseline, excluded: [], added: [] })
+  assert.deepEqual(second.models.map(m => m.id), ['m-0', 'm-499', 'm-500-replacement'])
+  assert.equal(Object.keys(second.baseline).length, 500)
+  assert.notEqual(second.baseline['m-500-replacement'], undefined)
+  assert.notEqual(second.baseline['m-498'], undefined, 'live candidate must take priority over absent retired saved id in baseline')
+  assert.equal(second.baseline['m-499'], undefined)
+
+  // Subsequent identical refresh stays quiet (no re-appends of m-498 or duplicates).
+  const third = mergeDiscovered(second.models, remote(...replacedListing), { identity: 'x', baseline: second.baseline, excluded: [], added: second.added })
+  assert.equal(third.models, undefined, 'follow-up identical listing after rank-500 replacement must stay quiet')
+
+  // When capacity permits (<500 live models), absent saved models remain in baseline ahead of stale keys.
+  const smallerListing = Array.from({ length: 499 }, (_, i) => [`m-${i}`, { contextWindow: 100 }])
+  const withStaleKey = { ...first.baseline, 'stale-extra-1': { contextWindow: 50 }, 'stale-extra-2': { contextWindow: 50 } }
+  const retained = mergeDiscovered(saved, remote(...smallerListing), { identity: 'x', baseline: withStaleKey, excluded: [], added: [] })
+  assert.equal(retained.models, undefined)
+  assert.equal(Object.keys(retained.baseline).length, 500)
+  assert.notEqual(retained.baseline['m-499'], undefined, 'absent saved model is retained in baseline when space permits')
+  assert.equal(retained.baseline['stale-extra-1'], undefined)
+})

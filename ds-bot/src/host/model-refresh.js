@@ -134,7 +134,7 @@ function discoveredBaseline(model, id) {
 // and on provider settings keys; matching providers.js's cleanModel rules is not enough.
 const UNSAFE_MODEL_IDS = new Set(['__proto__', 'constructor', 'prototype'])
 
-function pruneBaseline(baseline, merged, candidateRows) {
+function pruneBaseline(baseline, merged, candidateRows, liveIds) {
   const keys = Object.keys(baseline)
   if (keys.length <= MAX_SYNC_MODELS) return baseline
   const pruned = {}
@@ -144,8 +144,12 @@ function pruneBaseline(baseline, merged, candidateRows) {
     pruned[id] = baseline[id]
     count += 1
   }
-  for (const model of merged) keep(model.id)
+  // Under capacity pressure, prioritize live saved models and live discovery
+  // candidates over absent saved models so a retired saved id never evicts a
+  // live candidate out of the baseline; retain absent saved entries when space permits.
+  for (const model of merged) if (liveIds.has(model.id)) keep(model.id)
   for (const row of candidateRows) keep(row.id)
+  for (const model of merged) if (!liveIds.has(model.id)) keep(model.id)
   for (let i = keys.length - 1; i >= 0 && count < MAX_SYNC_MODELS; i -= 1) keep(keys[i])
   return pruned
 }
@@ -164,22 +168,22 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
   const excluded = new Set(record?.excluded ?? [])
   const addedIds = new Set(record?.added ?? [])
   const storedIds = new Set(stored.map(model => model.id))
-  // Count baseline slots occupied by currently stored models (discovered in this round
-  // or already recorded from earlier rounds) so firstSync, append, and pruneBaseline all
-  // share the exact same bounded candidate window and a saved model ranked past
-  // MAX_SYNC_MODELS never evicts a top-500 candidate out of the baseline only for the
-  // next identical refresh to append it as new.
-  let storedBaselineCount = 0
-  const seenStoredBaseline = new Set()
+  // Reserve discovery slots only for saved models present in the live gateway
+  // response so a retired saved model never shrinks the live candidate window
+  // and blocks a new arrival at rank MAX_SYNC_MODELS, while a live saved model
+  // ranked past MAX_SYNC_MODELS still shares the exact same bounded window across
+  // firstSync, append, and pruneBaseline.
+  let storedLiveCount = 0
+  const seenStoredLive = new Set()
   for (const model of stored) {
-    if (storedBaselineCount >= MAX_SYNC_MODELS) break
-    if (seenStoredBaseline.has(model.id)) continue
-    if (rowsById.has(model.id) || (!firstSync && ownProp(baseline, model.id) !== undefined)) {
-      seenStoredBaseline.add(model.id)
-      storedBaselineCount += 1
+    if (storedLiveCount >= MAX_SYNC_MODELS) break
+    if (seenStoredLive.has(model.id)) continue
+    if (rowsById.has(model.id)) {
+      seenStoredLive.add(model.id)
+      storedLiveCount += 1
     }
   }
-  const nonStoredBudget = Math.max(0, MAX_SYNC_MODELS - storedBaselineCount)
+  const nonStoredBudget = Math.max(0, MAX_SYNC_MODELS - storedLiveCount)
   const candidateRows = []
   for (const row of rows) {
     if (candidateRows.length >= nonStoredBudget) break
@@ -288,7 +292,7 @@ export function mergeDiscovered(stored, discovered, record, { firstSync = false,
   const changed = appended.length > 0 || merged.some((model, index) => !sameValue(model, stored[index]))
   return {
     models: changed ? merged : undefined,
-    baseline: pruneBaseline(baseline, merged, candidateRows),
+    baseline: pruneBaseline(baseline, merged, candidateRows, rowsById),
     added: [...addedIds],
   }
 }
