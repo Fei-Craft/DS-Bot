@@ -169,8 +169,13 @@ Object.assign(cookieJar, {
 
 const makeSession = (partition = 'default') => {
   const webRequest = {
+    beforeRequest: null,
     beforeSendHeaders: null,
     headersReceived: null,
+    onBeforeRequest(filterOrListener, maybeListener) {
+      const listener = typeof filterOrListener === 'function' ? filterOrListener : maybeListener
+      webRequest.beforeRequest = typeof listener === 'function' ? listener : null
+    },
     onBeforeSendHeaders(filterOrListener, maybeListener) {
       const listener = typeof filterOrListener === 'function' ? filterOrListener : maybeListener
       webRequest.beforeSendHeaders = typeof listener === 'function' ? listener : null
@@ -183,6 +188,12 @@ const makeSession = (partition = 'default') => {
   return Object.assign(new EventEmitter(), {
     cookies: cookieJar,
     webRequest,
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    setDisplayMediaRequestHandler() {},
+    clearStorageData: async () => {},
+    clearCache: async () => {},
     resolveProxy: async (url) => (typeof state.resolvedProxy === 'function' ? state.resolvedProxy(url) : (state.resolvedProxy ?? 'DIRECT')),
     setProxy: async (config) => {
       state.proxyConfigs.push(config)
@@ -197,10 +208,14 @@ const makeSession = (partition = 'default') => {
 }
 
 const defaultSession = makeSession()
+const partitionSessions = new Map()
 
 export const session = {
   defaultSession,
-  fromPartition: partition => makeSession(partition),
+  fromPartition: (partition) => {
+    if (!partitionSessions.has(partition)) partitionSessions.set(partition, makeSession(partition))
+    return partitionSessions.get(partition)
+  },
 }
 
 export class FakeWindow extends EventEmitter {
