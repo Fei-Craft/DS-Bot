@@ -867,7 +867,7 @@ test('useTeamLink reports onDialState while dialing and polls after inbox-mutati
 
   const beforeDismiss = stateCalls
   await h.render().call('dismiss-blocked', { botId: 'b1', at: 123 })
-  await new Promise(resolve => setTimeout(resolve, 25))
+  await flushAsync()
   assert.ok(stateCalls > beforeDismiss, 'dismiss-blocked triggers state poll when revision is unchanged')
 })
 
@@ -2060,6 +2060,7 @@ test('useTeamLink treats ANDROID_RELAY_TLS_REQUIRED as non-retryable without wip
 })
 
 test('useTeamLink maps bot/read-only errors to a short localized message without host path or pid and refreshes readOnly immediately', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let stateCalls = 0
   let readOnlyNow = false
   const h = mountUseTeamLink({
@@ -2079,7 +2080,7 @@ test('useTeamLink maps bot/read-only errors to a short localized message without
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   const callsBefore = stateCalls
   assert.equal(h.render().team?.readOnly, undefined)
 
@@ -2093,12 +2094,13 @@ test('useTeamLink maps bot/read-only errors to a short localized message without
     },
   )
   assert.ok(h.render().team?.readOnly, 'team.readOnly becomes truthy immediately after bot/read-only refusal')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.ok(stateCalls > callsBefore, 'bot/read-only refusal immediately triggers a fresh state poll')
   assert.equal(h.render().team?.readOnly, 'Opened in another window')
 })
 
 test('useTeamLink callBinary and stage-upload bot/read-only refusals mark team.readOnly and refresh immediately', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let stateCalls = 0
   let readOnlyNow = false
   const h = mountUseTeamLink({
@@ -2118,7 +2120,7 @@ test('useTeamLink callBinary and stage-upload bot/read-only refusals mark team.r
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   const callsBefore = stateCalls
   assert.equal(h.render().team?.readOnly, undefined)
 
@@ -2131,7 +2133,7 @@ test('useTeamLink callBinary and stage-upload bot/read-only refusals mark team.r
     },
   )
   assert.ok(h.render().team?.readOnly, 'callBinary bot/read-only refusal immediately marks team.readOnly')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.ok(stateCalls > callsBefore, 'callBinary bot/read-only refusal immediately triggers a fresh state poll')
   assert.equal(h.render().team?.readOnly, 'Opened in another window')
 
@@ -2152,18 +2154,19 @@ test('useTeamLink callBinary and stage-upload bot/read-only refusals mark team.r
   })
   t.after(h2.cleanup)
   h2.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   const rawCallsBefore = rawStateCalls
   await assert.rejects(
     h2.render().call('stage-upload-start', { name: 'photo.png', size: 1024 }),
     (err: any) => err?.code === 'bot/read-only',
   )
   assert.ok(h2.render().team?.readOnly, 'stage-upload-* bot/read-only refusal immediately marks team.readOnly')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.ok(rawStateCalls > rawCallsBefore, 'stage-upload-* bot/read-only refusal immediately triggers a fresh state poll')
 })
 
 test('useTeamLink ignores stale client bot/read-only refusal after reconnect without poisoning readOnly or forcing rebuild', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let opens = 0
   let stateCalls = 0
   let rejectStaleWrite: ((err: unknown) => void) | undefined
@@ -2192,16 +2195,17 @@ test('useTeamLink ignores stale client bot/read-only refusal after reconnect wit
   })
   t.after(h.cleanup)
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(opens, 1)
 
   // Start a write on client 1 and hold it in flight across a reconnect to client 2.
   const staleWrite = h.render().call('dismiss-blocked', { botId: 'b1', at: 100 })
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await flushAsync()
   assert.ok(rejectStaleWrite, 'stale write on client 1 is in flight')
 
   h.dropLink()
-  await new Promise(resolve => setTimeout(resolve, 30))
+  t.mock.timers.tick(0)
+  await flushAsync()
   assert.equal(opens, 2)
   assert.equal(h.render().team?.revision, 2)
   assert.equal(h.render().team?.readOnly, undefined)
@@ -2210,7 +2214,7 @@ test('useTeamLink ignores stale client bot/read-only refusal after reconnect wit
   // Late bot/read-only refusal from client 1 must not mutate client 2's readOnly or force rebuild.
   rejectStaleWrite!(Object.assign(new Error('stale read-only'), { code: 'bot/read-only' }))
   await assert.rejects(staleWrite, (err: any) => err?.code === 'bot/read-only')
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(h.render().team?.readOnly, undefined, 'stale client refusal must not mark new client team.readOnly')
   assert.equal(stateCalls, stateCallsAfterReconnect, 'stale client refusal must not trigger a poll on the new client')
 
@@ -2218,7 +2222,7 @@ test('useTeamLink ignores stale client bot/read-only refusal after reconnect wit
   // two serialized optimistic writes on the same bot must both succeed and use incremental since === 2.
   const w1 = h.render().call('update-bot', { id: 'b1', model: 'm1' })
   const w2 = h.render().call('update-bot', { id: 'b1', model: 'm2' })
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await flushAsync()
   assert.ok(releaseFirstNewWrite, 'first optimistic write on client 2 is in flight')
   releaseFirstNewWrite!()
   await Promise.all([w1, w2])
@@ -2227,6 +2231,7 @@ test('useTeamLink ignores stale client bot/read-only refusal after reconnect wit
 })
 
 test('useTeamLink detach baseline rollback preserves readOnly after bot/read-only refusal while another optimistic write is in flight', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   let stateCalls = 0
   let rejectFirstWrite: ((err: unknown) => void) | undefined
   let rejectSecondWrite: ((err: unknown) => void) | undefined
@@ -2259,7 +2264,7 @@ test('useTeamLink detach baseline rollback preserves readOnly after bot/read-onl
     h.cleanup()
   })
   h.render()
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAsync()
   assert.equal(stateCalls, 1)
   assert.equal(h.render().team?.readOnly, undefined)
 
@@ -2267,7 +2272,7 @@ test('useTeamLink detach baseline rollback preserves readOnly after bot/read-onl
   blockFollowupPoll = true
   const w1 = h.render().call('update-bot', { id: 'b1', model: 'm1' })
   const w2 = h.render().call('update-bot', { id: 'b2', model: 'm2' })
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await flushAsync()
   assert.ok(rejectFirstWrite && rejectSecondWrite, 'both optimistic writes are in flight')
 
   // First write is refused with bot/read-only -> markReadOnly marks team.readOnly immediately.
