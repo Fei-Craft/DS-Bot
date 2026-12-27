@@ -2183,10 +2183,11 @@ export function install(rt) {
       // Preserve an existing room Session already aligned to the shared provider while
       // its catalog or workspace listing is transiently unavailable; fresh Sessions still
       // fall back to a healthy image-capable route and keep a retry so they realign once
-      // the provider recovers.
+      // the provider recovers. Explicit user picks (`requirePicked`) must never defer
+      // behind a stale shared provider that the group is switching away from.
       if (failed.has(sharedProvider)) {
         deferred = true
-        if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+        if (!requirePicked && await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
       } else {
         const rankedShared = rankRoomEntries(memberRoutes)
         const sharedMemberImage = await firstRoomModel(rankedShared, sessionId, room, probeOptions)
@@ -2199,7 +2200,7 @@ export function install(rt) {
         if (sameProviderLocal.ref !== undefined) return { ref: sameProviderLocal.ref, retry: false }
         if (sharedMemberImage.unknown || sameProviderLocal.unknown) {
           deferred = true
-          if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+          if (!requirePicked && await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
         }
       }
     }
@@ -2219,7 +2220,7 @@ export function install(rt) {
       if (sharedText.ref !== undefined) return { ref: sharedText.ref, retry: false }
       if (sharedText.unknown) {
         deferred = true
-        if (await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
+        if (!requirePicked && await isSessionOnProvider(sessionId, sharedProvider)) return { ref: undefined, retry: true }
       }
     }
     return { ref: fallback, retry: deferred }
@@ -2284,6 +2285,7 @@ export function install(rt) {
           return
         }
         if (ref === undefined) {
+          if (beforeSelect !== undefined) throw new Error(`Model ${room?.model} is not available`)
           if (retry || forced) roomRetry.set(sessionId, forced)
           return
         }
@@ -2395,6 +2397,9 @@ export function install(rt) {
         force: true, beforeSelect: live, explicitEffort: level, persist: false,
         onSelect: () => { sessionTouched = true },
       })
+      if (selection?.requested === undefined || selection?.resolved === undefined) {
+        throw new Error(`Model ${modelRef} could not be applied`)
+      }
       sessionTouched = true
       await rt.save({
         required: true,

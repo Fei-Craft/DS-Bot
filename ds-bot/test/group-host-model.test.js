@@ -1579,3 +1579,103 @@ test('superseded retryModel whose guard flips false during selectOnAgent skips a
   )
   assert.equal(rt.state.sessionModelSelections?.[groupMemberSid]?.resolved?.model, 'v4-max')
 })
+
+test('explicit text-only group pick succeeds cleanly when current shared provider catalog fails, without partial disk saves on refusal', async (t) => {
+  const { rt, ctx, home, selected, stop } = await start()
+  t.after(stop)
+  let deepseekDown = false
+  let otherHasVision = false
+  let refuseOtherText = false
+  const sessionModels = new Map()
+  ctx.llm.listProviders = () => [{ id: 'deepseek' }, { id: 'other' }]
+  ctx.llm.listModels = async (provider) => {
+    if (provider === 'deepseek') {
+      if (deepseekDown) throw new Error('deepseek catalog unavailable')
+      return [{ id: 'v4-flash', name: 'v4-flash', inputModalities: ['text', 'image'] }]
+    }
+    return otherHasVision
+      ? [
+          { id: 'text-only', name: 'Text Only', inputModalities: ['text'] },
+          { id: 'vision', name: 'Vision', inputModalities: ['text', 'image'] },
+        ]
+      : [{ id: 'text-only', name: 'Text Only', inputModalities: ['text'] }]
+  }
+  ctx.llm.resolveModelInfo = async (_provider, model) => (
+    model === 'text-only' ? { inputModalities: ['text'] } : { inputModalities: ['text', 'image'] }
+  )
+  const origSelect = ctx.sessionController.selectModel
+  ctx.sessionController.selectModel = async (sel) => {
+    if (refuseOtherText && sel.provider === 'other' && sel.model === 'text-only') {
+      throw Object.assign(new Error('Refused by session'), { code: 'session/model-unavailable' })
+    }
+    sessionModels.set(sel.sessionId, { provider: sel.provider, model: sel.model })
+    return origSelect(sel)
+  }
+  ctx.sessionController.resolveAgent = async (sessionId) => ({
+    agent: {
+      id: sessionId,
+      session: {
+        id: sessionId,
+        requestHeader: () => {
+          const cur = sessionModels.get(sessionId)
+          return cur ? { config: cur } : undefined
+        },
+      },
+      followup() {},
+    },
+  })
+
+  // Both members (a, b) and the group Session start on shared provider 'deepseek'.
+  const room = await rt.createRoom({ name: 'Pair', members: ['a', 'b'] })
+  assert.equal(sessionModels.get(room.id)?.provider, 'deepseek')
+
+  // Provider 'deepseek' stops listing models.
+  deepseekDown = true
+  rt.dropCatalog()
+  selected.length = 0
+
+  // 1. Background sync still defers while the room Session is already aligned to the failed shared provider.
+  await rt.syncRoomSessions()
+  assert.deepEqual(selected, [], 'background sync must still defer on failed shared provider')
+  assert.equal(rt.roomOf(room.id).model, undefined)
+
+  // 2. If an explicit text-only pick is refused by DSH, neither live room nor saved state.json changes.
+  refuseOtherText = true
+  const savedBeforeRefusal = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  const refused = await rt.channelCall('room-model', { roomId: room.id, ref: 'other/text-only' })
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error.message, 'Refused by session')
+  assert.equal(rt.roomOf(room.id).model, undefined, 'live room.model must stay unchanged on refused pick')
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).rooms[room.id].model,
+    savedBeforeRefusal.rooms[room.id].model,
+    'state.json must not persist room.model when explicit pick fails',
+  )
+  refuseOtherText = false
+
+  // 3. With no healthy image-capable route, an explicit healthy text-only pick switches to other/text-only cleanly.
+  selected.length = 0
+  const okTextOnly = await rt.channelCall('room-model', { roomId: room.id, ref: 'other/text-only' })
+  assert.equal(okTextOnly.ok, true, JSON.stringify(okTextOnly))
+  assert.equal(okTextOnly.value.ref, 'other/text-only')
+  assert.equal(rt.roomOf(room.id).model, 'other/text-only')
+  assert.deepEqual(selected, [`${room.id}:other/text-only`])
+  const savedAfterTextOnly = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(savedAfterTextOnly.rooms[room.id].model, 'other/text-only')
+  assert.deepEqual(savedAfterTextOnly.sessionModelSelections[room.id]?.resolved, { provider: 'other', model: 'text-only' })
+
+  // 4. When another healthy image-capable model exists (other/vision) while deepseek is still down and the
+  //    room Session is on deepseek, picking other/text-only validates other/text-only, applies other/vision
+  //    to preserve group image uploads, and saves other/text-only cleanly on disk.
+  sessionModels.set(room.id, { provider: 'deepseek', model: 'v4-flash' })
+  otherHasVision = true
+  rt.dropCatalog()
+  selected.length = 0
+  const okWithVision = await rt.channelCall('room-model', { roomId: room.id, ref: 'other/text-only' })
+  assert.equal(okWithVision.ok, true, JSON.stringify(okWithVision))
+  assert.equal(rt.roomOf(room.id).model, 'other/text-only')
+  assert.deepEqual(selected, [`${room.id}:other/text-only`, `${room.id}:other/vision`])
+  const savedAfterVision = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8'))
+  assert.equal(savedAfterVision.rooms[room.id].model, 'other/text-only')
+  assert.deepEqual(savedAfterVision.sessionModelSelections[room.id]?.resolved, { provider: 'other', model: 'vision' })
+})
