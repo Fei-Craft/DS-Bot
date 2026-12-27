@@ -317,10 +317,22 @@ export function install(rt) {
     if (drained) inflightMounts.delete(agent)
     clearSettledTimedOutState(agent)
   }
+  const botOfSession = sessionId => (rt.isBotSession?.(sessionId) ? rt.botOf?.(rt.selfOf?.(sessionId)) : undefined)
+  // Shared MCP servers and runtime skills do not reach local-agent CLIs
+  // (docs/plans/2026-11-04-local-agents.md; local-agents/index.js toolsFor).
+  const isLocalAgentBot = (bot) => {
+    if (!bot) return false
+    const ref = bot.model || bot.appliedModel
+    return typeof ref === 'string' && ref !== '' && rt.isLocalAgentRef?.(ref) === true
+  }
+  const isLocalAgentSession = (sessionId, bot = botOfSession(sessionId)) => (
+    isLocalAgentBot(bot)
+    || (typeof sessionId === 'string' && sessionId !== '' && rt.isLocalAgentSession?.(sessionId) === true)
+  )
   const startupSessions = new Map()
   const visibleSessions = new Map()
   const beginVisibleCapabilities = (sessionId) => {
-    if (stopped || !sessionId) return () => {}
+    if (stopped || !sessionId || isLocalAgentSession(sessionId)) return () => {}
     visibleSessions.set(sessionId, (visibleSessions.get(sessionId) ?? 0) + 1)
     let released = false
     return () => {
@@ -1007,7 +1019,7 @@ export function install(rt) {
     }
     const inheritedVia = attached ? [] : [...new Set(capabilities)].filter(inherited)
     const inheritedViaCatalog = attached ? [] : [...new Set(packs)].filter(inherited)
-    if (wasEmpty && capabilities.length > 0) {
+    if (wasEmpty && capabilities.length > 0 && !isLocalAgentBot(bot)) {
       await trackBotAgents(bot)
       void scheduleReconcile()
     }
@@ -1374,9 +1386,12 @@ export function install(rt) {
           const fiber = activeItem.kind === 'skill' ? mountContext.plugin(plugin) : mountContext.plugin(plugin, config)
           mounted.fiber = fiber
           await fiber.await()
-          if (isStale() || agentMounts.get(name) !== mounted) {
+          if (isStale() || agentMounts.get(name) !== mounted || !desiredStillIncludes()) {
             if (agentMounts.get(name) === mounted) agentMounts.delete(name)
             if (mounted.active) await disposeMount(mounted)
+            if (!isStale() && !desiredStillIncludes() && sessionStatuses.get(bot.id)?.get(name)?.has(sessionId)) {
+              clearStatus(bot.id, name, sessionId)
+            }
             return
           }
           statusSet(bot.id, name, sessionId, { state: 'ready' })
@@ -1387,7 +1402,12 @@ export function install(rt) {
             return
           }
           await drop(mounted)
-          if (isStale() || !isMountAttemptCurrent(agent, name, mounted.attempt) || agentMounts.has(name) || !desiredStillIncludes()) return
+          if (isStale() || !isMountAttemptCurrent(agent, name, mounted.attempt) || agentMounts.has(name) || !desiredStillIncludes()) {
+            if (!isStale() && !desiredStillIncludes() && sessionStatuses.get(bot.id)?.get(name)?.has(sessionId)) {
+              clearStatus(bot.id, name, sessionId)
+            }
+            return
+          }
           const message = redact([error, error?.cause].filter(Boolean).map(part => String(part?.message ?? part)).join(': ') || 'Connection failed').slice(0, 300)
           statusSet(bot.id, name, sessionId, { state: 'error', error: message })
           rt.warn('ds-bot: capability %s mount for %s failed: %s', name, sessionId, message)
@@ -1406,6 +1426,7 @@ export function install(rt) {
   }
   const desiredFor = (agent, bot) => {
     const sessionId = agent.session.id
+    if (isLocalAgentSession(sessionId, bot)) return new Set()
     const desired = bot ? expandCapabilityNames(bot.capabilities, library()) : new Set()
     for (const name of catalogOnlyIn(desired)) desired.delete(name)
     const entries = loaded.get(sessionId)
@@ -1428,10 +1449,30 @@ export function install(rt) {
     const sessionId = agent.session.id
     if (stopped || agents.get(sessionId)?.deref() !== agent) return
     const bot = botOfSession(sessionId)
+    const localSession = isLocalAgentSession(sessionId, bot)
     const desired = desiredFor(agent, bot)
+    const hadActiveLocalWork = localSession && (
+      preparations.has(agent)
+      || (mounts.get(agent)?.size ?? 0) > 0
+      || (inflightMounts.get(agent)?.size ?? 0) > 0
+      || activeReconciles.has(agent)
+      || queued.has(agent)
+    )
+    if (localSession) {
+      if (loaded.delete(sessionId)) rt.syncScopedSession?.(sessionId)
+      pendingDrops.delete(sessionId)
+      if (hadActiveLocalWork) bumpAgentGeneration(agent)
+      const preparation = preparations.get(agent)
+      if (preparation) {
+        preparation.abandoned = true
+        preparations.delete(agent)
+        releasePreparationSlot(preparation)
+        cancelPreparationBackgroundAcquire(preparation)
+      }
+    }
     if (bot) {
-      for (const name of sessionStatuses.get(bot.id)?.keys() ?? []) {
-        if (!desired.has(name)) clearStatus(bot.id, name, sessionId)
+      for (const [name, bySession] of sessionStatuses.get(bot.id)?.entries() ?? []) {
+        if (!desired.has(name) && bySession.has(sessionId)) clearStatus(bot.id, name, sessionId)
       }
     } else {
       clearSession(sessionId)
@@ -1443,6 +1484,7 @@ export function install(rt) {
       agentMounts.delete(name)
       void disposeMount(mount)
     }
+    if (desired.size === 0 && agentMounts?.size === 0) mounts.delete(agent)
     const attempts = mountAttempts.get(agent)
     if (attempts) {
       for (const name of attempts.keys()) {
@@ -1455,6 +1497,10 @@ export function install(rt) {
         if (!desired.has(name)) deleteInflightMount(agent, name)
       }
     }
+    if (hadActiveLocalWork) {
+      reconcileStalled.delete(agent)
+      notifyAgentReleased(agent)
+    }
   }
   const safePruneAgent = agent => {
     try {
@@ -1463,10 +1509,25 @@ export function install(rt) {
       // Invalid or dangling capability references are logged once inside reconcileOne.
     }
   }
+  const pruneLocalAgentSession = (sessionId, bot) => {
+    const tracked = agents.get(sessionId)?.deref()
+    if (tracked) {
+      safePruneAgent(tracked)
+      return
+    }
+    if (loaded.delete(sessionId)) rt.syncScopedSession?.(sessionId)
+    pendingDrops.delete(sessionId)
+    if (bot) {
+      for (const [name, bySession] of sessionStatuses.get(bot.id)?.entries() ?? []) {
+        if (bySession.has(sessionId)) clearStatus(bot.id, name, sessionId)
+      }
+    }
+  }
   const reconcileAgent = async (agent, bot) => {
     pruneAgent(agent)
     const sessionId = agent.session.id
     if (!isAgentTracked(agent, sessionId)) return 'completed'
+    if (isLocalAgentSession(sessionId, bot)) return 'completed'
     const generation = agentGenerations.get(agent)
     const desired = desiredFor(agent, bot)
     if (desired.size === 0) {
@@ -1539,11 +1600,11 @@ export function install(rt) {
       }
     }
   }
-  const botOfSession = sessionId => (rt.isBotSession(sessionId) ? rt.botOf(rt.selfOf(sessionId)) : undefined)
   // At most one run waits behind the running one; it reads the latest state when it starts.
   const reconcileOne = agent => {
     safePruneAgent(agent)
     if (!isAgentTracked(agent)) return Promise.resolve('completed')
+    if (isLocalAgentSession(agent.session.id, botOfSession(agent.session.id))) return Promise.resolve('completed')
     if (queued.has(agent)) return chains.get(agent)
     queued.add(agent)
     activeReconciles.add(agent)
@@ -1585,6 +1646,17 @@ export function install(rt) {
     await loadInputs()
     if (stopped) return
     lastReconcileFingerprint = capabilityFingerprint()
+    const agentsSvc = liveAgentsService()
+    if (agentsSvc !== undefined) {
+      for (const bot of Object.values(state.bots ?? {})) {
+        if ((bot.capabilities ?? []).length === 0 || isLocalAgentBot(bot)) continue
+        for (const sessionId of botSessionIds(bot)) {
+          if (agents.get(sessionId)?.deref() !== undefined || isLocalAgentSession(sessionId, bot)) continue
+          const live = agentsSvc.get(sessionId)
+          if (live !== undefined) trackAgent(live)
+        }
+      }
+    }
     const readyAgents = []
     const busyAgents = []
     const idleStalledAgents = []
@@ -1593,6 +1665,7 @@ export function install(rt) {
       const agent = reference.deref()
       if (agent) {
         safePruneAgent(agent)
+        if (isLocalAgentSession(sessionId, botOfSession(sessionId))) continue
         const isStalled = preparations.get(agent)?.timedOut === true || reconcileStalled.has(agent)
         if (isStalled) {
           if (activeReconciles.has(agent) || queued.has(agent)) activeStalledAgents.push(agent)
@@ -2001,7 +2074,7 @@ export function install(rt) {
     if (stopped || agents.get(sessionId)?.deref() !== agent) return
     signal?.throwIfAborted?.()
     safePruneAgent(agent)
-    if (stopped || agents.get(sessionId)?.deref() !== agent) return
+    if (stopped || agents.get(sessionId)?.deref() !== agent || isLocalAgentSession(sessionId, botOfSession(sessionId))) return
     const totalTimeoutMs = ensureTimeoutMs()
     const deadline = Date.now() + totalTimeoutMs
     const isStartup = background || (!foreground && startupSessions.has(sessionId))
@@ -2011,7 +2084,7 @@ export function install(rt) {
         if (stopped || agents.get(sessionId)?.deref() !== agent) return
         signal?.throwIfAborted?.()
         safePruneAgent(agent)
-        if (stopped || agents.get(sessionId)?.deref() !== agent) return
+        if (stopped || agents.get(sessionId)?.deref() !== agent || isLocalAgentSession(sessionId, botOfSession(sessionId))) return
       }
       const remainingMs = firstPass ? totalTimeoutMs : Math.max(0, deadline - Date.now())
       firstPass = false
@@ -2101,6 +2174,7 @@ export function install(rt) {
     if (!bot) return true
     const agent = agents.get(sessionId)?.deref()
     const agentMounts = mounts.get(agent)
+    if (isLocalAgentSession(sessionId, bot)) return !agentMounts?.size && !loaded.get(sessionId)?.size
     if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !agentMounts?.size) return true
     if (!agent) return false
     if (preparations.get(agent) !== undefined || activeReconciles.has(agent)) return false
@@ -2126,6 +2200,10 @@ export function install(rt) {
     if (stopped) return
     const bot = botOfSession(sessionId)
     if (!bot) return
+    if (isLocalAgentSession(sessionId, bot)) {
+      pruneLocalAgentSession(sessionId, bot)
+      return
+    }
     if ((bot.capabilities ?? []).length === 0 && !loaded.get(sessionId)?.size && !mounts.get(agents.get(sessionId)?.deref())?.size) return
     const { visible, ...resolveOpts } = options ?? {}
     const endVisible = visible === true ? beginVisibleCapabilities(sessionId) : undefined
@@ -2266,7 +2344,9 @@ export function install(rt) {
     return resolveCapabilityAgent(sessionId, { quietMissing: true })
   }
   const trackBotAgents = async (bot, { liveOnly = false } = {}) => {
+    if (isLocalAgentBot(bot)) return
     await runBounded(botSessionIds(bot), startupConcurrency(), async sessionId => {
+      if (isLocalAgentSession(sessionId, bot)) return
       await resolveStartupAgent(sessionId, { liveOnly })
     })
   }
@@ -2278,7 +2358,7 @@ export function install(rt) {
     const loadMs = Math.max(0, Math.round(performance.now() - loadStartedAt))
     if (stopped) return
     const allBots = Object.values(state.bots ?? {})
-    const bots = allBots.filter(bot => (bot.capabilities ?? []).length > 0)
+    const bots = allBots.filter(bot => (bot.capabilities ?? []).length > 0 && !isLocalAgentBot(bot))
     const metrics = {
       bots: allBots.length,
       capBots: bots.length,
@@ -2344,7 +2424,8 @@ export function install(rt) {
       await runBounded(bots, startupConcurrency(), async bot => {
         for (const sessionId of botSessionIds(bot)) {
           if (stopped) return
-          if ((botOfSession(sessionId)?.capabilities ?? []).length === 0) continue
+          const liveBot = botOfSession(sessionId)
+          if ((liveBot?.capabilities ?? []).length === 0 || isLocalAgentSession(sessionId, liveBot)) continue
           enterStartupSession(sessionId)
           try {
             const agent = await resolveStartupAgent(sessionId, { liveOnly: true })
@@ -2439,6 +2520,7 @@ export function install(rt) {
     Object.values(state.bots ?? {}).map(bot => [
       bot.id,
       bot.sessionId,
+      isLocalAgentSession(bot.sessionId, bot),
       bot.capabilities,
       bot.packs,
       activeTasksOf(bot).map(task => task.sessionId),
@@ -2866,6 +2948,9 @@ export function install(rt) {
     const bot = botOfSession(sessionId)
     if (!bot) throw new Error('Only Bots on the team can use feature packs.')
     writeCheck()
+    if (isLocalAgentSession(sessionId, bot)) {
+      return `${name} is unavailable on local-agent Bots: shared MCP servers and skills do not reach the local CLI.`
+    }
     if (bot.capabilities?.includes(name)) return `${name} is already always on.`
     if (!bot.packs?.includes(name)) throw new Error(`${name} is not in your feature pack catalog.`)
     const leaves = expandCapabilityNames([name], library())
@@ -2957,8 +3042,9 @@ export function install(rt) {
     const entries = loaded.get(sessionId)
     if (!entries) return
     const bot = botOfSession(sessionId)
+    const localSession = isLocalAgentSession(sessionId, bot)
     for (const name of entries.keys()) {
-      if (pendingDrops.get(sessionId)?.has(name) || !bot?.packs?.includes(name) || !own(library(), name)) entries.delete(name)
+      if (localSession || pendingDrops.get(sessionId)?.has(name) || !bot?.packs?.includes(name) || !own(library(), name)) entries.delete(name)
       else entries.set(name, expandCapabilityNames([name], library()))
     }
     pendingDrops.delete(sessionId)
@@ -2969,9 +3055,11 @@ export function install(rt) {
     const agent = agents.get(sessionId)?.deref()
     if (agent) {
       safePruneAgent(agent)
-      void reconcileOne(agent).catch(error => {
-        if (!stopped) rt.warn('ds-bot: capability reconcile for %s failed: %s', sessionId, redact(error))
-      })
+      if (!localSession) {
+        void reconcileOne(agent).catch(error => {
+          if (!stopped) rt.warn('ds-bot: capability reconcile for %s failed: %s', sessionId, redact(error))
+        })
+      }
     }
   })
   // Computes the pack delta lazily at delivery time against the last entries actually
@@ -3000,6 +3088,10 @@ export function install(rt) {
       signal?.throwIfAborted?.()
       const bot = botOfSession(agent.session.id)
       const sessionId = agent.session.id
+      if (isLocalAgentSession(sessionId, bot)) {
+        safePruneAgent(agent)
+        return
+      }
       if ((bot?.capabilities ?? []).length > 0 || (loaded.get(sessionId)?.size ?? 0) > 0) {
         const isVisible = visibleSessions.has(sessionId)
         await prepare(agent, sessionId, { signal, foreground: isVisible, visible: isVisible })

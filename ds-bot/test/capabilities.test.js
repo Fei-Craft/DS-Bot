@@ -1458,13 +1458,22 @@ test('list_capabilities marks local-agent Bots unavailable instead of ready and 
   await rt.changeCapabilityAttachment('attach', { name: 'bundle', bot: 'LocalCodex' }, 'chief')
   await rt.changeCapabilityAttachment('attach', { name: 'verified-work', bot: 'LocalCodex', mode: 'catalog' }, 'chief')
 
-  // Even after DSH mounts the capabilities as ready on agent.ctx, list_capabilities must report CLI unavailability.
+  // Local-agent Bots must not mount shared MCPs/skills on agent.ctx, and list_capabilities reports CLI unavailability.
   const localAgent = testAgent('local', mounts, skills)
   rt.resolveAgent = async id => (id === 'local' ? localAgent : { session: { id } })
   await created(env)({ agent: localAgent })
-  await rt.usePack('local', 'verified-work')
-  assert.equal(rt.capabilityStatusesView().local['direct-mcp']?.state, 'ready')
-  assert.equal(rt.capabilityStatusesView().local.bundle?.state, 'ready')
+  assert.match(await rt.usePack('local', 'verified-work'), /unavailable on local-agent Bots/)
+  assert.equal(mounts.length, 0)
+  assert.equal(skills.get('local').size, 0)
+  assert.deepEqual(rt.capabilityStatusesView().local, {})
+
+  // Even if a stale or stubbed status map reports ready, list_capabilities still reports CLI unavailability.
+  const origStatusesView = rt.capabilityStatusesView
+  rt.capabilityStatusesView = () => ({
+    ...origStatusesView(),
+    local: { 'direct-mcp': { state: 'ready' }, bundle: { state: 'ready' } },
+  })
+  t.after(() => { rt.capabilityStatusesView = origStatusesView })
 
   const teamView = await list({}, 'chief')
   assert.match(teamView, /- direct-mcp \(mcp\)[^\n]*attached to LocalCodex \(unavailable on local-agent Bots\)/)
