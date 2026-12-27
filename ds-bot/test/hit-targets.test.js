@@ -80,6 +80,7 @@ test('SHELL_CSS defines --bt-hit-min:28px and centralizes compact hit-target ::a
   ]) {
     assert.ok(selectors.includes(required), `centralized hit-target rule must include ${required}`)
   }
+  assert.ok(!selectors.includes('.bt-island-page-dot'), 'centralized hit-target rule must not include decorative .bt-island-page-dot')
 
   // Ensure component stylesheets do not copy-paste the ::after hit-target formula.
   for (const [name, sheet] of [
@@ -95,8 +96,9 @@ test('SHELL_CSS defines --bt-hit-min:28px and centralizes compact hit-target ::a
 
 test('DynamicIsland keeps aria-hidden pagination dots compact without stretching gap', () => {
   assert.match(css.ISLAND_CSS, /:where\(\.bt-island-page-dots\)\{display:inline-flex;align-items:center;gap:4px;padding:0 2px\}/)
-  assert.doesNotMatch(css.ISLAND_CSS, /\.bt-island-page-dot\)::after/)
-  assert.doesNotMatch(css.ISLAND_CSS, /\.bt-island-page-dot:focus-visible/)
+  assert.doesNotMatch(css.ISLAND_CSS, /\.bt-island-page-dot\b[^{]*::after/)
+  assert.doesNotMatch(css.SHELL_CSS, /\.bt-island-page-dot\b[^{]*::after/)
+  assert.doesNotMatch(css.ISLAND_CSS, /\.bt-island-page-dot\b[^{]*:focus-visible/)
 })
 
 test('Compact 28px ::after controls do not shrink on :active press', () => {

@@ -104,11 +104,11 @@ test('ComposerAttachments omits covered zoom button in error state so Tab order 
   assert.equal(errorImgs.length, 1, 'error thumbnail still renders the preview image')
 })
 
-test('Start wizard CSS groups 28px hit targets, keeps vertical clearance in .card-scroll/.models/.opts, and avoids link active shrink', () => {
+test('Start wizard CSS groups 28px hit targets, keeps vertical clearance in .card-scroll/.models/.opts, and avoids link/small active shrink', () => {
   assert.match(startCss, /\.card-scroll\{[^}]*padding:6px 4px;margin:-6px -4px\}/)
   assert.match(startCss, /\.more>\.models\{margin-top:6px\}/)
   assert.match(startCss, /\.more>\.opts\{margin-top:11px\}/)
-  assert.match(startCss, /\.btn:not\(\[data-look=link\]\):active\{scale:\.96\}/)
+  assert.match(startCss, /\.btn:not\(\[data-look=link\],\[data-look=small\]\):active\{scale:\.96\}/)
   assert.match(startCss, /:is\(\.opts label,\.btn\[data-look=link\]\)::after\{content:"";position:absolute;top:50%;left:50%;width:max\(100%,28px\);height:max\(100%,28px\);transform:translate\(-50%,-50%\)\}/)
 })
 
@@ -202,6 +202,11 @@ const startHtml = `<!doctype html>
       <p class="small"><span>Taking too long?</span> <button type="button" class="btn" data-look="link" id="manual-link">Download manually</button></p>
     </div>
   </section>
+
+  <div class="place" id="start-place">
+    <span class="place-text">~/.ds-bot</span>
+    <button type="button" class="btn" data-look="small" id="start-small">Change location…</button>
+  </div>
 </body>
 </html>`
 
@@ -321,19 +326,27 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
       return failures
     })
 
-    // Verify outer-edge press on #start-link delivers click without :active shrink.
-    const linkPt = await page.evaluate(() => {
-      const el = document.getElementById('start-link')
-      window.__linkClicked = false
-      el.addEventListener('click', () => { window.__linkClicked = true }, { once: true })
-      const r = el.getBoundingClientRect()
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 - 13.2 }
-    })
-    await page.mouse.move(linkPt.x, linkPt.y)
-    await page.mouse.down()
-    await page.mouse.up()
-    const linkClicked = await page.evaluate(() => window.__linkClicked)
-    if (!linkClicked) startFailures.push(`#start-link dropped outer-edge click at (${linkPt.x.toFixed(1)},${linkPt.y.toFixed(1)})`)
+    // Verify outer-edge press on #start-link and #start-small delivers click without :active shrink.
+    for (const [id, pointFor] of [
+      ['start-link', r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 - 13.2 })],
+      ['start-small', r => ({ x: r.left + 1, y: r.top + r.height / 2 })],
+    ]) {
+      const pt = await page.evaluate((targetId) => {
+        const el = document.getElementById(targetId)
+        window.__edgeClicked = false
+        el.addEventListener('click', () => { window.__edgeClicked = true }, { once: true })
+        const r = el.getBoundingClientRect()
+        return { left: r.left, top: r.top, width: r.width, height: r.height }
+      }, id)
+      const { x, y } = pointFor(pt)
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      const activeScale = await page.evaluate(targetId => getComputedStyle(document.getElementById(targetId)).scale, id)
+      await page.mouse.up()
+      const clicked = await page.evaluate(() => window.__edgeClicked)
+      if (activeScale !== 'none') startFailures.push(`#${id} shrunk on :active (scale=${activeScale})`)
+      if (!clicked) startFailures.push(`#${id} dropped outer-edge click at (${x.toFixed(1)},${y.toFixed(1)})`)
+    }
 
     assert.deepEqual(startFailures, [], `Start wizard hit-target failures:\n${startFailures.join('\n')}`)
   } finally {

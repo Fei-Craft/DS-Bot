@@ -236,7 +236,7 @@ html[data-sheet=none] .sheet{pointer-events:none}
 /* buttons: .bt-send (primary), .bt-soft, .bt-soft-sm and a text link, ui-standard 10.1 */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;height:36px;padding:0 16px;border:0;border-radius:999px;background:var(--bt-hover);color:var(--bt-ink);font:inherit;font-size:14px;line-height:20px;white-space:nowrap;cursor:pointer;transition:background-color .12s,color .12s,scale var(--spring-tap-ms) var(--spring-tap)}
 .btn:hover{background:color-mix(in srgb,var(--bt-hover),var(--bt-ink) 6%)}
-.btn:not([data-look=link]):active{scale:.96}
+.btn:not([data-look=link],[data-look=small]):active{scale:.96}
 .btn[data-look=primary]{height:40px;background:var(--bt-accent);color:var(--bt-accent-ink)}
 .btn[data-look=primary]:hover{background:color-mix(in srgb,var(--bt-accent),var(--bt-ink) 10%)}
 .btn[data-look=small]{height:28px;padding:0 12px;font-size:13px;line-height:18px}
