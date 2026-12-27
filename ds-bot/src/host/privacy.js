@@ -1343,7 +1343,10 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
   // pinned to pre-assignment values.
   const mutatedBindKeys = new Set()
   const mutatedPsEnvLower = new Set()
-  const inlineAssigned = new Map()
+  // Lazily overlay mid-word `${name:=word}` / `${name=word}` assignments so subsequent
+  // braced operators (e.g. `${x:=$y}`, `${x:-$y}`, `${y:+...}`) see newly assigned values
+  // without mutating the caller's `localVars`.
+  let effectiveVars = localVars
   const addInlineAssigned = (name, vals) => {
     if (!vals || vals.length === 0) return
     const items = []
@@ -1353,63 +1356,64 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       else if (typeof v === 'string') items.push(v)
     }
     if (items.length === 0 && !indet) return
-    const prev = inlineAssigned.get(name)
+    if (effectiveVars === localVars) effectiveVars = createLocalVarOverlay(localVars)
+    const prev = getLocalVarEntry(effectiveVars, name)
+    const prevOverflowed = hasOverflowedVar(effectiveVars, name)
     const merged = prev ? [...prev, ...items] : items
-    inlineAssigned.set(name, packShellVarValues(merged, indet || (prev?.includes(SHELL_VAR_INDETERMINATE) ?? false)))
-  }
-  const mergeInlineAssigned = (name, vals) => {
-    const extra = inlineAssigned.get(name)
-    if (!extra) return vals
-    const items = vals ? [...vals] : []
-    let indet = items.includes(SHELL_VAR_INDETERMINATE)
-    for (const v of extra) {
-      if (v === SHELL_VAR_INDETERMINATE) indet = true
-      else items.push(v)
-    }
-    const packed = packShellVarValues(items, indet)
-    return packed.length > 0 ? packed : vals
+    const prevIndet = prev?.includes(SHELL_VAR_INDETERMINATE) ?? false
+    const packed = packShellVarValues(merged, indet || prevIndet || prevOverflowed)
+    if (packed.length > 0) setLocalVarEntry(effectiveVars, name, packed)
   }
   const recordBracedMutations = (inner, topVals, nestedDepth = 0) => {
+    // Evaluate nested `${...}` first so RHS inner assignments populate `effectiveVars`
+    // before computing a nested outer assignment's value.
+    if (inner.includes('${')) {
+      if (nestedDepth >= MAX_EXPAND_DEPTH) {
+        for (const m of inner.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
+          mutatedBindKeys.add(`sh:${m[1]}`)
+          addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
+        }
+      } else {
+        for (let k = 0; k < inner.length; k += 1) {
+          if (inner[k] === '\\' && k + 1 < inner.length) { k += 1; continue }
+          if (inner[k] !== '$' || inner[k + 1] !== '{') continue
+          let braceDepth = 1
+          let end = -1
+          for (let j = k + 2; j < inner.length; j += 1) {
+            if (inner[j] === '\\' && j + 1 < inner.length) { j += 1; continue }
+            if (inner[j] === '{') braceDepth += 1
+            else if (inner[j] === '}') {
+              braceDepth -= 1
+              if (braceDepth === 0) { end = j; break }
+            }
+          }
+          if (end !== -1) {
+            recordBracedMutations(inner.slice(k + 2, end), undefined, nestedDepth + 1)
+            k = end
+          } else {
+            for (const m of inner.slice(k).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
+              mutatedBindKeys.add(`sh:${m[1]}`)
+              addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
+            }
+            break
+          }
+        }
+      }
+    }
     const topAssign = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=(.*)$/s.exec(inner)
     if (topAssign !== null) {
       const assignName = topAssign[1]
       mutatedBindKeys.add(`sh:${assignName}`)
       if (topVals !== undefined) {
         addInlineAssigned(assignName, topVals)
-      } else if (topAssign[2] !== '' && depth + nestedDepth < MAX_EXPAND_DEPTH) {
-        const expanded = expandShellExprVariantsWithMeta(topAssign[2], vars, pwd, localVars, depth + nestedDepth + 1)
-        const vals = expanded.indeterminate ? [...expanded.values, SHELL_VAR_INDETERMINATE] : expanded.values
-        addInlineAssigned(assignName, vals)
-      }
-    }
-    if (!inner.includes('${')) return
-    if (nestedDepth >= MAX_EXPAND_DEPTH) {
-      for (const m of inner.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
-        mutatedBindKeys.add(`sh:${m[1]}`)
-      }
-      return
-    }
-    for (let k = 0; k < inner.length; k += 1) {
-      if (inner[k] === '\\' && k + 1 < inner.length) { k += 1; continue }
-      if (inner[k] !== '$' || inner[k + 1] !== '{') continue
-      let braceDepth = 1
-      let end = -1
-      for (let j = k + 2; j < inner.length; j += 1) {
-        if (inner[j] === '\\' && j + 1 < inner.length) { j += 1; continue }
-        if (inner[j] === '{') braceDepth += 1
-        else if (inner[j] === '}') {
-          braceDepth -= 1
-          if (braceDepth === 0) { end = j; break }
+      } else if (topAssign[2] !== '') {
+        if (depth + nestedDepth < MAX_EXPAND_DEPTH) {
+          const expanded = expandShellExprVariantsWithMeta(topAssign[2], vars, pwd, effectiveVars, depth + nestedDepth + 1)
+          const vals = expanded.indeterminate ? [...expanded.values, SHELL_VAR_INDETERMINATE] : expanded.values
+          addInlineAssigned(assignName, vals)
+        } else {
+          addInlineAssigned(assignName, [SHELL_VAR_INDETERMINATE])
         }
-      }
-      if (end !== -1) {
-        recordBracedMutations(inner.slice(k + 2, end), undefined, nestedDepth + 1)
-        k = end
-      } else {
-        for (const m of inner.slice(k).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
-          mutatedBindKeys.add(`sh:${m[1]}`)
-        }
-        break
       }
     }
   }
@@ -1490,19 +1494,20 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         if (closeIdx !== -1) {
           const inner = text.slice(i + 2, closeIdx)
           const rawBindKey = rawBindKeyForBraced(inner)
-          let vals = expandBracedShellParam(inner, vars, pwd, localVars, depth)
-          if (rawBindKey !== null && rawBindKey.startsWith('sh:')) {
-            vals = mergeInlineAssigned(rawBindKey.slice(3), vals)
-          }
+          const vals = expandBracedShellParam(inner, vars, pwd, effectiveVars, depth)
           recordBracedMutations(inner, vals)
           if (vals !== undefined) pushVarSegment(i, closeIdx + 1, vals, rawBindKey)
           i = closeIdx
         } else {
           const restText = text.slice(i + 2)
           const topUnclosed = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/.exec(restText)
-          if (topUnclosed !== null) mutatedBindKeys.add(`sh:${topUnclosed[1]}`)
+          if (topUnclosed !== null) {
+            mutatedBindKeys.add(`sh:${topUnclosed[1]}`)
+            addInlineAssigned(topUnclosed[1], [SHELL_VAR_INDETERMINATE])
+          }
           for (const m of restText.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
             mutatedBindKeys.add(`sh:${m[1]}`)
+            addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
           }
         }
         continue
@@ -1511,7 +1516,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       const psVar = PS_ENV_VAR_STICKY_RE.exec(text)
       if (psVar !== null) {
         const end = i + 1 + psVar[0].length
-        const vals = resolveShellVarValues(psVar[1], vars, pwd, localVars, {
+        const vals = resolveShellVarValues(psVar[1], vars, pwd, effectiveVars, {
           caseInsensitive: process.platform === 'win32',
           overflowCaseInsensitive: true,
           unsetOnCaseMiss: process.platform !== 'win32',
@@ -1524,7 +1529,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       const bareVar = BARE_VAR_STICKY_RE.exec(text)
       if (bareVar !== null) {
         const end = i + 1 + bareVar[0].length
-        const vals = mergeInlineAssigned(bareVar[0], resolveShellVarValues(bareVar[0], vars, pwd, localVars))
+        const vals = resolveShellVarValues(bareVar[0], vars, pwd, effectiveVars)
         if (vals !== undefined) pushVarSegment(i, end, vals, `sh:${bareVar[0]}`)
         i = end - 1
       }
@@ -1533,7 +1538,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       const winVar = WIN_VAR_STICKY_RE.exec(text)
       if (winVar !== null) {
         const end = i + winVar[0].length
-        const vals = resolveShellVarValues(winVar[1], vars, pwd, localVars, { caseInsensitive: true })
+        const vals = resolveShellVarValues(winVar[1], vars, pwd, effectiveVars, { caseInsensitive: true })
         if (vals !== undefined) pushVarSegment(i, end, vals, `cmdenv:${winVar[1]}`)
         i = end - 1
       }

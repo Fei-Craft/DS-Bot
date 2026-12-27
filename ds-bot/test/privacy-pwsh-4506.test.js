@@ -556,6 +556,64 @@ test('Mid-word parameter and arithmetic assignments invalidate per-state binding
   }
 })
 
+test('Mid-word chained assignments propagate through subsequent braced operators (#4506 R5 Review P0)', async (t) => {
+  // Unit assertions: `${y:=..}` followed by `${x:=$y}`, `${x:-$y}`, `${z:-$x}`, or nested `${a:-${y:=..}}/${x:=$y}`
+  // must see `..` via a word-local overlay without mutating caller `localVars`.
+  const lvY = new Map([['y', ['safe', '']]])
+  for (const expr of [
+    '${y:=..}/${x:=$y}/../DSH/bot/state.json',
+    '${y:=..}/${x:-$y}/../DSH/bot/state.json',
+    '${a:-${y:=..}}/${x:=$y}/../DSH/bot/state.json',
+  ]) {
+    const meta = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, '/tmp', lvY)
+    assert.ok(
+      meta.indeterminate || meta.values.includes('../../../DSH/bot/state.json'),
+      `expected '../../../DSH/bot/state.json' or indeterminate in ${expr}, got ${JSON.stringify(meta)}`,
+    )
+  }
+  const metaChain3 = expandShellExprVariantsWithMeta('${y:=..}/${x:=$y}/${z:-$x}/DSH/bot/state.json', { home: '/tmp' }, '/tmp', lvY)
+  assert.ok(
+    metaChain3.indeterminate || metaChain3.values.includes('../../../DSH/bot/state.json'),
+    `expected 3-hop chain expansion, got ${JSON.stringify(metaChain3)}`,
+  )
+  // Caller `localVars` must never be mutated by word-local overlay writes.
+  assert.deepEqual([...lvY.keys()], ['y'])
+  assert.deepEqual(lvY.get('y'), ['safe', ''])
+
+  // End-to-end host state guard (`guardHostDataFiles`).
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  for (const [cmd, msgPattern] of [
+    ['if false; then y=safe; fi; cat "${y:=..}/${x:=$y}/../DSH/bot/state.json"', HOST_BLOCK_MSG],
+    ['if false; then y=safe; fi; cat "${y:=..}/${x:-$y}/../DSH/bot/state.json"', HOST_BLOCK_MSG],
+    ['if false; then y=safe; fi; cat "${a:-${y:=..}}/${x:=$y}/../DSH/bot/state.json"', HOST_BLOCK_MSG],
+    ['cat "${y:=..}/${x:=$y}/${z:-$x}/DSH/bot/state.json"', HOST_BLOCK_MSG],
+    ['if false; then y=safe; fi; cat "${y:=..}/${x:=$y}/${z:-$x}/DSH/bot/state.json"', API_BLOCK_MSG],
+  ]) {
+    const res = await hostEnv.run('bash', { command: cmd, workdir: hostEnv.project })
+    assert.equal(res.ran, false, `expected host guard block: ${cmd}\nactual: ${JSON.stringify(res)}`)
+    assert.match(res.error, msgPattern, `unexpected error for ${cmd}: ${res.error}`)
+  }
+  const benignChain = await hostEnv.run('bash', {
+    command: 'if false; then y=safe; fi; cat "${y:=ok}/${x:=$y}/notes.txt"',
+    workdir: hostEnv.project,
+  })
+  assert.deepEqual(benignChain, { ran: true }, `expected benign chained assignment allowed: ${JSON.stringify(benignChain)}`)
+
+  // End-to-end private Bot guard (`guardFiles`).
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+  for (const cmd of [
+    'if false; then y=safe; fi; cat "${y:=..}/${x:=$y}/../diary/notes.txt"',
+    'if false; then y=safe; fi; cat "${y:=..}/${x:-$y}/../diary/notes.txt"',
+    'if false; then y=safe; fi; cat "${a:-${y:=..}}/${x:=$y}/../diary/notes.txt"',
+  ]) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    assert.equal(res.ran, false, `expected private Bot guard block: ${cmd}\nactual: ${JSON.stringify(res)}`)
+    assert.match(res.error, /private Bot/, `unexpected error for ${cmd}: ${res.error}`)
+  }
+})
+
 test('maxOutputLen truncation matches textCapUnsafe wildcard widening (#4506 R5 P2)', () => {
   const longPathPrefix = './'.repeat(2040)
   // Multi-state branch: overflowing `maxOutputLen` with `.bak` tail must widen to '/**', never '/**/*.bak'.
