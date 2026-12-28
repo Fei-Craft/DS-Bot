@@ -576,7 +576,7 @@ describe('CI workflow separation and path classification', () => {
     assert.equal(pub.permissions?.attestations, 'write')
     assert.equal(pubStep?.id, 'publish')
     assert.match(String(pubStep?.run || ''), /docker inspect[\s\S]*RepoDigests[\s\S]*GITHUB_OUTPUT/u)
-    const dockerAttestStep = pub.steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    const dockerAttestStep = pub.steps.find((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@'))
     assert.ok(dockerAttestStep, 'publish-docker.yml publish-docker must attest pushed GHCR images with actions/attest-build-provenance')
     assert.match(String(dockerAttestStep.if || ''), /github\.event_name == 'push'/u, 'publish-docker.yml must not attest scheduled :dev images under main OIDC subject')
     assert.match(String(dockerAttestStep.if || ''), /needs\.test\.outputs\.image_sha == github\.sha/u, 'publish-docker.yml must verify image_sha matches github.sha before attesting')
@@ -609,7 +609,7 @@ describe('CI workflow separation and path classification', () => {
     }
     const alphaPubSteps = alphaWf.jobs.publish.steps
     const alphaPubUploadIdx = alphaPubSteps.findIndex((s) => String(s.run || '').includes('release-upload.mjs'))
-    const alphaPubAttestIdx = alphaPubSteps.findIndex((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    const alphaPubAttestIdx = alphaPubSteps.findIndex((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@'))
     assert.ok(alphaPubAttestIdx >= 0, 'alpha-release.yml publish must attest uploaded binaries')
     assert.ok(alphaPubUploadIdx >= 0 && alphaPubUploadIdx < alphaPubAttestIdx, 'alpha-release.yml publish must attest after uploading assets')
     const alphaPubAttest = alphaPubSteps[alphaPubAttestIdx]
@@ -620,7 +620,7 @@ describe('CI workflow separation and path classification', () => {
     assert.match(String(alphaPubAttest.with?.['subject-path'] || ''), /DS-Bot-\*\.apk/u)
     const alphaX64Steps = alphaWf.jobs['publish-macos-x64'].steps
     const alphaX64UploadIdx = alphaX64Steps.findIndex((s) => String(s.run || '').includes('release-upload.mjs'))
-    const alphaX64AttestIdx = alphaX64Steps.findIndex((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@v'))
+    const alphaX64AttestIdx = alphaX64Steps.findIndex((s) => String(s.uses || '').startsWith('actions/attest-build-provenance@'))
     const alphaX64EditIdx = alphaX64Steps.findIndex((s) => String(s.run || '').includes('gh release edit "$ALPHA_TAG" --notes-file'))
     assert.ok(alphaX64AttestIdx >= 0, 'alpha-release.yml publish-macos-x64 must attest macOS x64 archive')
     assert.ok(alphaX64UploadIdx >= 0 && alphaX64UploadIdx < alphaX64AttestIdx && alphaX64AttestIdx < alphaX64EditIdx, 'alpha-release.yml publish-macos-x64 must attest after upload and before gh release edit')
