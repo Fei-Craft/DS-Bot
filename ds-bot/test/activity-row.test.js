@@ -853,6 +853,31 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     const liveElapsed = findNode(rowLive, n => n.props?.className === 'bt-typing-time')
     assert.equal(liveElapsed.props['aria-hidden'], true, 'ticking Elapsed counter stays hidden from assistive technology')
     assert.match(textOf(liveElapsed), /^· (12|13)s$/, 'live turn keeps its own start time after prepare clears')
+
+    // 6. Reverting livePhrase back to s.lastText within PHRASE_HOLD_MS cancels the pending
+    //    throttle timer so the obsolete intermediate phrase never overwrites the reverted status.
+    state = { running: false, work: { turns: {}, steered: {}, bots: { b1: { since: prepSince, tool: 'capabilities' } } } }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    // Running shell… was just announced at step 5, so Switching to Preparing tools… arms a throttle timer.
+    assert.equal(textOf(findNode(tree, n => n.props?.['data-bt-typing-live'] === '')), 'Running shell…')
+    // Revert back to Running shell… before the throttle timer fires.
+    state = {
+      running: true,
+      live: { 'b1-part-2': { c1: { kind: 'tool', label: 'Running shell', at: liveTurnStart + 1000 } } },
+      work: { turns: { 'b1-part-2': liveTurnStart }, steered: {}, bots: {} },
+    }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    for (const timer of pendingTimers.splice(0)) {
+      if (!timer.cancelled) timer.fn()
+    }
+    tree = render(React.createElement(ActivityIndicator, makeProps()))
+    assert.equal(
+      textOf(findNode(tree, n => n.props?.['data-bt-typing-live'] === '')),
+      'Running shell…',
+      'reverting to the already-announced phrase cancels the stale throttle timer',
+    )
   } finally {
     offLocale()
     unmount()

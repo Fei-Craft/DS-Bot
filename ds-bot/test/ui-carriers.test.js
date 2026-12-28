@@ -535,7 +535,7 @@ test('useIslandLiveRegion throttles rapid polite pod updates, respects livePrior
     tree = render(ui.DynamicIsland, props2)
     assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Awaiting approval · 1', 'highest-priority polite pod wins when throttle window flushes')
 
-    // 3. Unmounting the active higher-priority pod falls back to the remaining active pod instead of clearing.
+    // 3. Unmounting the active higher-priority pod falls back to an unannounced remaining pod.
     const props3 = {
       pill,
       pods: [
@@ -544,7 +544,32 @@ test('useIslandLiveRegion throttles rapid polite pod updates, respects livePrior
     }
     render(ui.DynamicIsland, props3)
     tree = render(ui.DynamicIsland, props3)
-    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (2/3)', 'unmounting active pod falls back to remaining active pod')
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (2/3)', 'unmounting active pod announces unannounced remaining pod')
+
+    // 4. Once that lower-priority pod has already been announced, mounting and then clearing a
+    //    transient higher-priority polite notice must NOT re-announce the unchanged lower-priority pod.
+    const props4 = {
+      pill,
+      pods: [
+        { id: 'todo', node: h(ui.IslandPod, { label: 'Tasks', live: 'polite', livePriority: 1, announcement: 'Tasks (2/3)' }) },
+        { id: 'notice', node: h(ui.IslandPod, { label: 'Memory', live: 'polite', livePriority: 2, announcement: 'Memory updated' }) },
+      ],
+    }
+    render(ui.DynamicIsland, props4)
+    tree = render(ui.DynamicIsland, props4)
+    for (const cb of [...timers.values()]) cb()
+    timers.clear()
+    tree = render(ui.DynamicIsland, props4)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Memory updated')
+
+    render(ui.DynamicIsland, props3)
+    tree = render(ui.DynamicIsland, props3)
+    assert.equal(timers.size, 0, 'clearing higher-priority polite pod leaves no pending throttle timer')
+    assert.equal(
+      textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]),
+      '',
+      'clearing transient higher-priority polite notice clears live region instead of re-announcing unchanged lower-priority pod',
+    )
   } finally {
     globalThis.setTimeout = prevSetTimeout
     globalThis.clearTimeout = prevClearTimeout
@@ -694,6 +719,26 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     currentTree = tree
     assert.equal(tree.props['data-compact'], true)
     assert.equal(topFocusCount, 1, 'outside pointerdown does not steal focus back to .bt-island-top')
+
+    // 8. Hovering, clicking inside a revealed pod (:focus-visible === false so focused stays false),
+    //    and moving pointer away restores focus to .bt-island-top before unmounting podsEl.
+    tree.props.onMouseEnter()
+    tree = render(ui.DynamicIsland, props)
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], undefined)
+    const hoveredPodsNode = findAll(tree, n => n.props?.className === 'bt-goal-pod')[0]
+    if (hoveredPodsNode?.props?.ref) hoveredPodsNode.props.ref.current = fakePodsEl
+    tree.props.onFocus({ target: { matches: () => false } })
+    fakeDoc.activeElement = podChildNode
+    tree.props.onMouseLeave()
+    assert.equal(timers.size, 1)
+    for (const cb of [...timers.values()]) cb()
+    timers.clear()
+    tree = render(ui.DynamicIsland, props)
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], true, 'mouse leave collapses hoverReveal pods')
+    assert.equal(topFocusCount, 2, 'mouse leave restores focus to .bt-island-top instead of dropping it to body')
+    assert.equal(fakeDoc.activeElement, topButton)
   } finally {
     globalThis.setTimeout = prevSetTimeout
     globalThis.clearTimeout = prevClearTimeout

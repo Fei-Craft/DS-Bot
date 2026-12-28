@@ -13,7 +13,6 @@ import { IslandLiveContext, IslandLiveNodes, IslandLiveProvider, IslandLiveScope
 
 export { IslandLiveNodes, IslandLiveProvider, IslandLiveScope, IslandNotice, useIslandLiveRegion }
 
-const ISLAND_EXIT_MS = 230
 const canAnimateExit = () => typeof Element !== 'undefined'
   && typeof Element.prototype?.animate === 'function'
   && !reducedEffects()
@@ -52,7 +51,7 @@ export function useIslandExit(open, panel) {
       const timer = setTimeout(() => {
         setExiting(false)
         lastPanelRef.current = null
-      }, ISLAND_EXIT_MS)
+      }, SPRING_SLIDE.duration)
       return () => clearTimeout(timer)
     }
     lastPanelRef.current = null
@@ -272,6 +271,8 @@ export function DynamicIsland({
   const visiblePods = pods.filter(entry => entry && entry.node !== null && entry.node !== undefined)
   const hasPods = visiblePods.length > 0
   const anyOpen = expanded || visiblePods.some(entry => entry.open === true)
+  const anyOpenRef = useRef(false)
+  anyOpenRef.current = anyOpen
   const revealed = hovered || focused
   const compact = hoverReveal && hasPods && !anyOpen && !revealed
   const resolvedMorphKey = compact ? `compact:${morphKey}` : morphKey
@@ -288,13 +289,34 @@ export function DynamicIsland({
     }
   }, [hoverReveal, hasPods])
 
+  const restoreFocusFromPods = () => {
+    if (typeof document === 'undefined') return
+    const active = document.activeElement
+    const podsEl = podsRef.current ?? island.current?.querySelector?.('.bt-goal-pod')
+    if (active && podsEl?.contains?.(active)) {
+      const topTrigger = island.current?.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])')
+      if (typeof topTrigger?.focus === 'function') {
+        suppressFocusReveal.current = true
+        try {
+          topTrigger.focus()
+        } finally {
+          suppressFocusReveal.current = false
+        }
+      }
+    }
+  }
+
   const onEnter = hoverReveal ? () => {
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
     setHovered(true)
   } : undefined
   const onLeave = hoverReveal ? () => {
     if (leaveTimer.current) clearTimeout(leaveTimer.current)
-    leaveTimer.current = setTimeout(() => { leaveTimer.current = null; setHovered(false) }, 180)
+    leaveTimer.current = setTimeout(() => {
+      leaveTimer.current = null
+      if (!focusedRef.current && !anyOpenRef.current) restoreFocusFromPods()
+      setHovered(false)
+    }, 180)
   } : undefined
   const onFocus = hoverReveal ? (event) => {
     if (suppressFocusReveal.current) return
@@ -323,21 +345,7 @@ export function DynamicIsland({
   const dismissHoverReveal = (reason) => {
     if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
     if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
-    if (reason === 'escape' && typeof document !== 'undefined') {
-      const active = document.activeElement
-      const podsEl = podsRef.current ?? island.current?.querySelector?.('.bt-goal-pod')
-      if (active && podsEl?.contains?.(active)) {
-        const topTrigger = island.current?.querySelector?.('.bt-island-top button:not([disabled]), .bt-island-top [tabindex]:not([tabindex="-1"])')
-        if (typeof topTrigger?.focus === 'function') {
-          suppressFocusReveal.current = true
-          try {
-            topTrigger.focus()
-          } finally {
-            suppressFocusReveal.current = false
-          }
-        }
-      }
-    }
+    if (reason === 'escape') restoreFocusFromPods()
     setHovered(false)
     setFocused(false)
   }

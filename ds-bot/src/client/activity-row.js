@@ -567,7 +567,8 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     const before = shift.current
     shift.current = null
     const scroller = document.querySelector('[data-bt-scroll]')
-    if (before === null || !scroller || reducedMotion()) return
+    // The app eases every change at the tail itself.
+    if (before === null || !scroller || scroller.dataset?.tailEase !== undefined || reducedMotion()) return
     const delta = before - scroller.scrollTop
     if (delta > 0) scroller.querySelector('[data-bt-flow]')?.animate([{ transform: `translateY(${-delta}px)` }, { transform: 'none' }], { duration: 140, easing: 'cubic-bezier(.23,1,.32,1)' })
   }, [phase])
@@ -580,18 +581,23 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
   // reliably announce the initial phrase, and throttle rapid mode/prepare switches.
   const livePhrase = !away && phase === 'in' && shown?.text ? `${shown.text}…` : ''
   const [liveAnnouncement, setLiveAnnouncement] = useState('')
-  const liveAnnounceRef = useRef({ lastText: '', lastAt: 0, timer: null })
+  const liveAnnounceRef = useRef({ lastText: '', lastAt: 0, timer: null, currentPhrase: '' })
   useEffect(() => {
     const s = liveAnnounceRef.current
+    s.currentPhrase = livePhrase
     const clear = () => { if (s.timer) { clearTimeout(s.timer); s.timer = null } }
     const commit = (text, at) => { s.lastText = text; s.lastAt = at; setLiveAnnouncement(text) }
-    if (!livePhrase) { clear(); if (s.lastText !== '' || s.lastAt !== 0) commit('', 0); return undefined }
+    clear()
+    if (!livePhrase) { if (s.lastText !== '' || s.lastAt !== 0) commit('', 0); return undefined }
     if (livePhrase === s.lastText) return undefined
     const now = Date.now()
     const elapsed = now - s.lastAt
-    clear()
     if (s.lastAt === 0 || elapsed >= PHRASE_HOLD_MS) { commit(livePhrase, now); return undefined }
-    s.timer = setTimeout(() => { s.timer = null; commit(livePhrase, Date.now()) }, PHRASE_HOLD_MS - elapsed)
+    s.timer = setTimeout(() => {
+      s.timer = null
+      if (s.currentPhrase !== livePhrase) return
+      commit(livePhrase, Date.now())
+    }, PHRASE_HOLD_MS - elapsed)
     return undefined
   }, [livePhrase])
   useEffect(() => () => {

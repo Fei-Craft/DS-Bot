@@ -623,7 +623,7 @@ export function hasUserInputTurn(log, turn) {
   return Number.isInteger(target) && state.userTurns.has(target)
 }
 
-export function hasVisibleAssistantReply(ev, { events, roster, sessionId, classic = false } = {}) {
+export function hasVisibleAssistantReply(ev, { events, roster, sessionId, classic = false, eventIndex } = {}) {
   if (ev?.type !== 'assistant/message') return false
   const content = ev.data?.message?.content
   if (!Array.isArray(content)) return false
@@ -631,8 +631,8 @@ export function hasVisibleAssistantReply(ev, { events, roster, sessionId, classi
   const turn = ev.data?.turn
   const turnState = cachedBareHandoffState(events)
   if (Array.isArray(events)) {
-    const eventIndex = events.indexOf(ev)
-    if (!rowVisibleAt(turnState, roster, sessionId, turn, eventIndex >= 0 ? eventIndex : undefined)) {
+    const idx = Number.isInteger(eventIndex) ? eventIndex : events.indexOf(ev)
+    if (!rowVisibleAt(turnState, roster, sessionId, turn, idx >= 0 ? idx : undefined)) {
       return false
     }
   }

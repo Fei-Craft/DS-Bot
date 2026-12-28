@@ -2,7 +2,8 @@
 // so keeping them out of motion.js keeps them out of its first load. Import them from motion.js.
 import { createElement as h, useEffect, useLayoutEffect, useRef } from 'react'
 import { reducedEffects, reducedMotion } from './effects.js'
-import { SPRING_LEAD, SPRING_LIST, SPRING_TRAIL, liveSprings } from './springs.js'
+import { findScrollParent, scrollTrackers } from './scroll-track.js'
+import { SPRING_LEAD, SPRING_LIST, SPRING_SHAPE, SPRING_SLIDE, SPRING_TRAIL, glideHome, launch, liveSprings, springFrom } from './springs.js'
 
 const CHOSEN = '[aria-pressed="true"],[aria-selected="true"],[aria-current="page"]'
 
@@ -243,8 +244,8 @@ export function Segmented({ label, value, className, children }) {
 
 // Children of `list` matching `selector` slide from where they were to where a change of
 // `key` put them, on SPRING_LIST, and children that were not there before clear from a
-// blur; `id` names a child across renders. offsetTop ignores transforms, so a slide in
-// flight does not skew the next one.
+// blur; `id` names a child across renders. offsetTop ignores transforms, so glideHome adds
+// what is left of a slide in flight.
 export function useFlip(list, key, selector, id = node => node.dataset.flip) {
   const tops = useRef(null)
   useLayoutEffect(() => {
@@ -262,9 +263,174 @@ export function useFlip(list, key, selector, id = node => node.dataset.flip) {
         const noBlur = reducedEffects()
         node.animate([noBlur ? { opacity: 0 } : { opacity: 0, filter: 'blur(4px)' }, noBlur ? { opacity: 1 } : { opacity: 1, filter: 'blur(0)' }], { duration: 180, easing: 'ease-out' })
       } else if (Math.abs(before - top) > 0.5) {
-        node.animate([{ transform: `translateY(${before - top}px)` }, { transform: 'none' }], { duration: SPRING_LIST.duration, easing: SPRING_LIST.easing })
+        glideHome(node, before - top, SPRING_LIST, y => ({ transform: `translateY(${y}px)` }))
       }
     }
     tops.current = next
   }, [key])
+}
+
+function retainScrollTracker(scroller) {
+  if (!scroller || typeof scroller.addEventListener !== 'function') return () => {}
+  let entry = scrollTrackers.get(scroller)
+  if (!entry) {
+    const record = () => { entry.top = scroller.scrollTop ?? 0 }
+    entry = { top: scroller.scrollTop ?? 0, refs: 0, record }
+    scroller.addEventListener('scroll', record, { passive: true })
+    scroller.addEventListener('pointerdown', record, { passive: true, capture: true })
+    scroller.addEventListener('keydown', record, { passive: true, capture: true })
+    scrollTrackers.set(scroller, entry)
+  }
+  entry.refs += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    entry.refs -= 1
+    if (entry.refs <= 0) {
+      scroller.removeEventListener('scroll', entry.record)
+      scroller.removeEventListener('pointerdown', entry.record, true)
+      scroller.removeEventListener('keydown', entry.record, true)
+      scrollTrackers.delete(scroller)
+    }
+  }
+}
+
+// Where a tracked scroller stood before this commit changed the page. Reading it now would
+// lay the page out first, and a card that has already gone would have pulled it down.
+export const scrollTopBefore = scroller => scrollTrackers.get(scroller)?.top ?? scroller.scrollTop ?? 0
+
+// Restores scrollTop after `node.animate` puts a shrinking card back at `fromH` so a
+// temporary clamp during synchronous `offsetHeight` measurement never causes a frame-1 jump.
+// When `shrunkMax` is provided, only restores if `scrollTop` actually hit that shrunk ceiling
+// (preventing a stale cached `savedTop` from undoing a same-frame programmatic scroll-up).
+export function restoreClampedScrollTop(scroller, savedTop, shrunkMax = null) {
+  if (!scroller || !Number.isFinite(savedTop)) return
+  const current = scroller.scrollTop ?? 0
+  const entry = scrollTrackers.get(scroller)
+  if (shrunkMax !== null && Number.isFinite(shrunkMax) && current < shrunkMax - 1.5) {
+    if (entry) entry.top = current
+    return
+  }
+  if (savedTop <= current + 0.5) return
+  const max = Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0))
+  const next = Math.min(savedTop, max)
+  if (next > current + 0.5) {
+    scroller.scrollTop = next
+    if (entry) entry.top = scroller.scrollTop ?? next
+  }
+}
+
+// `box` changes height smoothly when a change of `key` changes its content, so a surface
+// reshapes around what it holds instead of jumping. Vertical in-flow morphs default to the
+// critically damped SPRING_SLIDE (zero overshoot, so bottom-anchored scrollers never bounce);
+// 2D capsule morphs (`width: true`) keep SPRING_SHAPE. A change that comes mid-morph starts
+// from the size and the speed on screen. The box clips its content meanwhile. The resting height comes
+// from a ResizeObserver: reading it on every render would lay out the page once per render.
+export function useMorph(box, key, { width: morphWidth = false, curve = morphWidth ? SPRING_SHAPE : SPRING_SLIDE, preserveScroll = !morphWidth } = {}) {
+  const last = useRef({ key, height: null, width: null, node: null, observer: null, scroller: null, scrollerChecked: false, releaseScroll: null })
+  useLayoutEffect(() => {
+    const node = box.current
+    const state = last.current
+    if (node !== state.node) {
+      state.observer?.disconnect()
+      state.releaseScroll?.()
+      const scroller = node && preserveScroll ? findScrollParent(node) : null
+      Object.assign(state, {
+        key,
+        height: node ? node.offsetHeight : null,
+        width: node ? node.offsetWidth : null,
+        node,
+        observer: null,
+        scroller,
+        scrollerChecked: Boolean(node?.isConnected),
+        releaseScroll: scroller ? retainScrollTracker(scroller) : null,
+      })
+      if (!node || typeof ResizeObserver !== 'function') return
+      state.observer = new ResizeObserver(([entry]) => {
+        if (node.dataset.morph === undefined) {
+          state.height = entry.borderBoxSize?.[0]?.blockSize ?? node.offsetHeight
+          state.width = entry.borderBoxSize?.[0]?.inlineSize ?? node.offsetWidth
+        }
+      })
+      state.observer.observe(node)
+      return
+    }
+    if (!node || key === state.key) return
+    if (preserveScroll && (!state.scrollerChecked || (state.scroller !== null && !state.scroller.isConnected))) {
+      state.releaseScroll?.()
+      state.scroller = findScrollParent(node)
+      state.scrollerChecked = true
+      state.releaseScroll = state.scroller ? retainScrollTracker(state.scroller) : null
+    }
+    const scroller = preserveScroll ? state.scroller : null
+    const running = typeof node.getAnimations === 'function'
+      ? node.getAnimations().filter(animation => animation.id === 'bt-morph')
+      : []
+    // When mid-morph, the live animation still holds `node`'s height, so `scroller.scrollTop`
+    // is unclamped; otherwise read the cached pre-mutation offset without forcing a flush.
+    const savedTop = scroller
+      ? (running.length > 0 ? (scroller.scrollTop ?? 0) : (scrollTrackers.get(scroller)?.top ?? null))
+      : null
+    const fromH = running.length ? node.offsetHeight : state.height
+    const fromW = running.length ? node.offsetWidth : state.width
+    const flight = running.includes(state.flight?.animation) ? state.flight : null
+    const flown = Number(flight?.animation.currentTime) || 0
+    const speedH = flight ? flight.dh * flight.curveH.speed(flown) : 0
+    const speedW = flight ? flight.dw * flight.curveW.speed(flown) : 0
+    for (const animation of running) animation.cancel()
+    delete node.dataset.morph
+    if (morphWidth) node.style?.removeProperty?.('--bt-morph-w')
+    const toH = node.offsetHeight
+    const toW = node.offsetWidth
+    const dh = fromH !== null && Math.abs(fromH - toH) >= 1
+    const dw = morphWidth && fromW !== null && Math.abs(fromW - toW) >= 1
+    const shrunkMax = dh && toH < fromH && scroller
+      ? Math.max(0, (scroller.scrollHeight ?? 0) - (scroller.clientHeight ?? 0))
+      : null
+    Object.assign(state, { key, height: toH, width: toW })
+    if ((!dh && !dw) || reducedEffects() || typeof node.animate !== 'function') return
+    const start = {}
+    const end = {}
+    if (dh) { start.height = `${fromH}px`; end.height = `${toH}px` }
+    if (dw) {
+      start.width = `${fromW}px`
+      end.width = `${toW}px`
+      node.style?.setProperty?.('--bt-morph-w', `${toW}px`)
+    }
+    node.dataset.morph = ''
+    const clearMorph = () => {
+      delete node.dataset.morph
+      if (morphWidth) node.style?.removeProperty?.('--bt-morph-w')
+    }
+    const travelH = dh ? toH - fromH : 0
+    const travelW = dw ? toW - fromW : 0
+    const curveH = springFrom(curve, travelH, speedH)
+    const curveW = springFrom(curve, travelW, speedW)
+    // Each side keeps its own speed, so a redirected morph samples both into one animation.
+    const redirected = curveH !== curve || curveW !== curve
+    const duration = Math.max(dh ? curveH.duration : 0, dw ? curveW.duration : 0)
+    const frames = redirected ? Array.from({ length: 33 }, (_, index) => {
+      const ms = duration * index / 32
+      return {
+        ...(dh ? { height: `${Math.max(0, fromH + travelH * curveH.progress(ms))}px` } : {}),
+        ...(dw ? { width: `${Math.max(0, fromW + travelW * curveW.progress(ms))}px` } : {}),
+      }
+    }) : [start, end]
+    const animation = launch(node, frames, { duration, easing: redirected ? 'linear' : curve.easing, id: 'bt-morph' })
+    state.flight = { animation, dh: travelH, dw: travelW, curveH, curveW }
+    if (dh && toH < fromH && savedTop !== null) restoreClampedScrollTop(scroller, savedTop, shrunkMax)
+    animation.onfinish = clearMorph
+    animation.oncancel = () => { if (!node.getAnimations().some(other => other.id === 'bt-morph' && other !== animation)) clearMorph() }
+  })
+  useEffect(() => () => {
+    const state = last.current
+    state.observer?.disconnect()
+    state.releaseScroll?.()
+    state.observer = null
+    state.releaseScroll = null
+    state.scroller = null
+    state.scrollerChecked = false
+    state.node = null
+  }, [])
 }

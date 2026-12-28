@@ -3119,7 +3119,124 @@ test('ChatTranscript announces newly arrived room bot replies without announcing
     room.rowsOf()
     await tick()
     assert.equal(liveText(room.rowsOf().tree), 'New reply from Alpha, Beta')
+
+    // Disjoint full-page replacement with strictly newer posts (e.g. >60 messages after reconnect)
+    // announces all unseen senders on the new page rather than only the trailing post.
+    const rawBeforeDisjointNew = String(liveNode(room.rowsOf().tree)?.props?.children?.[0] ?? '')
+    pageItems = [
+      { id: '100', sessionId: 'r1', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Reconnect 1', time: 10000 },
+      { id: '101', sessionId: 'r1', kind: 'bot', botId: 'b2', name: 'Beta', text: 'Reconnect 2', time: 10050 },
+    ]
+    room.emit('hello', {})
+    await tick()
+    room.rowsOf()
+    await tick()
+    const rawAfterDisjointNew = String(liveNode(room.rowsOf().tree)?.props?.children?.[0] ?? '')
+    assert.equal(liveText(room.rowsOf().tree), 'New reply from Alpha, Beta', 'disjoint newer page announces all unseen senders')
+    assert.notEqual(rawAfterDisjointNew, rawBeforeDisjointNew, 'disjoint newer page triggers a fresh live-region announcement')
+
+    // Disjoint replacement with strictly older posts must NOT announce as a new reply.
+    pageItems = [
+      { id: '10', sessionId: 'r1', kind: 'bot', botId: 'b1', name: 'Alpha', text: 'Old archive', time: 500 },
+    ]
+    room.emit('hello', {})
+    await tick()
+    room.rowsOf()
+    await tick()
+    const rawAfterDisjointOld = String(liveNode(room.rowsOf().tree)?.props?.children?.[0] ?? '')
+    assert.equal(rawAfterDisjointOld, rawAfterDisjointNew, 'disjoint older window does not emit a new announcement')
   } finally {
     room.unmount()
+  }
+})
+
+test('ChatTranscript does not carry stale dmWriting across viewedSessionId switches into existing history', async () => {
+  const roster = {
+    ready: true,
+    readOnly: null,
+    prefs: {},
+    byId: {
+      b1: { id: 'b1', name: 'Bot', sessionId: 'b1-part-1', color: '#4d6bfe' },
+    },
+    roomsById: {},
+    agentOf: {},
+    exchangeTurns: {},
+    questions: {},
+  }
+  const sessions = {
+    byId: {
+      'b1-part-1': { id: 'b1-part-1', title: 'Part 1' },
+      'b1-part-2': { id: 'b1-part-2', title: 'Part 2' },
+    },
+    order: ['b1-part-1', 'b1-part-2'],
+  }
+  const makeProps = sessionId => ({
+    sessionId,
+    botId: 'b1',
+    team: {
+      actions: {
+        noteSent() {},
+        send: async () => {},
+        speech: () => undefined,
+        openVoice() {},
+        clearQuote() {},
+        canReferenceChat: () => false,
+        answerQuestion: async () => {},
+        dismissQuestion() {},
+      },
+      hooks: {
+        useRoster: select => select(roster),
+        useSessions: select => select(sessions),
+        useUi: select => select({}),
+        useTurnClock: select => select({}),
+        useSessionStatus: select => select(new Map()),
+      },
+      chat: { on: () => () => {} },
+    },
+  })
+  const inst = mount(makeProps('b1-part-1'))
+  const liveNode = t => all(t, n => n.props?.['data-bt-reply-live'] === '')[0]
+  const liveText = t => String(liveNode(t)?.props?.children?.[0] ?? '').replace(/\u200B/g, '')
+  try {
+    inst.render()
+    await tick()
+    sse.get('b1-part-1')?.push('frame', {
+      type: 'snapshot',
+      header: { id: 'b1-part-1', cwd: '/tmp' },
+      cursor: 0,
+      records: [],
+      hasMore: false,
+    })
+    await tick()
+    inst.render()
+
+    // Session 1 is actively streaming turn 1 step 1.
+    sse.get('b1-part-1')?.push('frame', { type: 'event', event: { type: 'turn/start', seq: 1, time: 100, data: { turn: 1 } } })
+    sse.get('b1-part-1')?.push('frame', { type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', revision: 1, turn: 1, step: 1, startedAfterSeq: 1 } })
+    await tick()
+    inst.render()
+    await tick()
+
+    // Switch viewedSessionId to b1-part-2 while b1-part-1 is still writing; b1-part-2 already has
+    // historical turn 1 step 1 assistant/message. Must NOT falsely announce "New reply from Bot".
+    inst.render(makeProps('b1-part-2'))
+    await tick()
+    sse.get('b1-part-2')?.push('frame', {
+      type: 'snapshot',
+      header: { id: 'b1-part-2', cwd: '/tmp' },
+      cursor: 0,
+      records: [
+        { event: { type: 'turn/start', seq: 1, time: 200, data: { turn: 1 } } },
+        { event: { type: 'assistant/message', seq: 2, time: 201, data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'Existing history reply' }] } } } },
+      ],
+      hasMore: false,
+    })
+    await tick()
+    inst.render(makeProps('b1-part-2'))
+    await tick()
+    const treeAfterSwitch = inst.render(makeProps('b1-part-2'))
+    assert.equal(liveText(treeAfterSwitch), '', 'switching viewedSessionId while old session is streaming must not announce new session history')
+  } finally {
+    inst.unmount()
   }
 })

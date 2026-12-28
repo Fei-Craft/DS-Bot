@@ -6,10 +6,10 @@ import { createContext, createElement as h, Fragment, useContext, useEffect, use
 export const IslandLiveContext = /* @__PURE__ */ createContext(null)
 const POLITE_THROTTLE_MS = 1000
 
-function pickLiveEntry(entries, politeness) {
+function pickLiveEntry(entries, politeness, onlyUnannounced = false) {
   let best = null
   for (const e of entries.values()) {
-    if (e.politeness === politeness && e.text && (!best || e.priority > best.priority || (e.priority === best.priority && e.seq > best.seq))) {
+    if (e.politeness === politeness && e.text && (!onlyUnannounced || !e.announced) && (!best || e.priority > best.priority || (e.priority === best.priority && e.seq > best.seq))) {
       best = e
     }
   }
@@ -17,7 +17,7 @@ function pickLiveEntry(entries, politeness) {
 }
 
 // Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
-// Measures its real scrollWidth so the capsule's SPRING_STRETCH runs between true widths.
+// Measures its real scrollWidth so the capsule's spring runs between true widths.
 export function IslandNotice({ shown, icon = null, label, live = 'polite', livePriority = 2, liveChannel = null, className = '' }) {
   const inner = useRef(null)
   const [width, setWidth] = useState(0)
@@ -62,7 +62,7 @@ export function IslandNotice({ shown, icon = null, label, live = 'polite', liveP
 export function useIslandLiveRegion() {
   const entriesRef = useRef(new Map())
   const seqRef = useRef(0)
-  const metaRef = useRef({ lastAt: 0, timer: null })
+  const metaRef = useRef({ lastAt: 0, timer: null, displayedPoliteToken: null })
   const [liveState, setLiveState] = useState({ polite: '', assertive: '' })
   const clearTimer = () => {
     if (metaRef.current.timer) {
@@ -74,7 +74,16 @@ export function useIslandLiveRegion() {
   const channel = useMemo(() => {
     const setText = (politeness, text) => setLiveState(cur => (cur[politeness] === text ? cur : { ...cur, [politeness]: text }))
     const commit = (politeness) => {
-      const next = pickLiveEntry(entriesRef.current, politeness)?.text ?? ''
+      const best = pickLiveEntry(entriesRef.current, politeness)
+      if (politeness === 'polite') {
+        if (best) {
+          best.announced = true
+          metaRef.current.displayedPoliteToken = best.token
+        } else {
+          metaRef.current.displayedPoliteToken = null
+        }
+      }
+      const next = best?.text ?? ''
       setText(politeness, next)
       return next
     }
@@ -83,6 +92,7 @@ export function useIslandLiveRegion() {
       if (!pickLiveEntry(entriesRef.current, 'polite')) {
         clearTimer()
         meta.lastAt = 0
+        meta.displayedPoliteToken = null
         setText('polite', '')
         return
       }
@@ -101,14 +111,41 @@ export function useIslandLiveRegion() {
         }, POLITE_THROTTLE_MS - elapsed)
       }
     }
+    const settleClearedPolite = (token) => {
+      const meta = metaRef.current
+      clearTimer()
+      const unannounced = pickLiveEntry(entriesRef.current, 'polite', true)
+      const wasDisplayed = meta.displayedPoliteToken === token
+      if (unannounced) {
+        if (wasDisplayed) {
+          unannounced.announced = true
+          meta.displayedPoliteToken = unannounced.token
+          meta.lastAt = Date.now()
+          setText('polite', unannounced.text)
+        } else {
+          schedulePolite()
+        }
+        return
+      }
+      if (!pickLiveEntry(entriesRef.current, 'polite')) {
+        meta.lastAt = 0
+        meta.displayedPoliteToken = null
+        setText('polite', '')
+        return
+      }
+      if (wasDisplayed) {
+        meta.displayedPoliteToken = null
+        setText('polite', '')
+      }
+    }
     return {
       report(token, politeness, text, priority = 0) {
         if (politeness !== 'polite' && politeness !== 'assertive') { this.clear(token); return }
         const prev = entriesRef.current.get(token)
         if (prev && prev.politeness === politeness && prev.text === text && prev.priority === priority) return
-        entriesRef.current.set(token, { politeness, text, priority, seq: ++seqRef.current })
+        entriesRef.current.set(token, { token, politeness, text, priority, seq: ++seqRef.current, announced: false })
         if (prev && prev.politeness !== politeness) {
-          if (prev.politeness === 'polite') schedulePolite()
+          if (prev.politeness === 'polite') settleClearedPolite(token)
           else commit('assertive')
         }
         if (politeness === 'assertive') commit('assertive')
@@ -119,14 +156,7 @@ export function useIslandLiveRegion() {
         if (!prev) return
         entriesRef.current.delete(token)
         if (prev.politeness === 'assertive') { commit('assertive'); return }
-        const remaining = pickLiveEntry(entriesRef.current, 'polite')
-        if (!remaining) {
-          clearTimer()
-          metaRef.current.lastAt = 0
-          setText('polite', '')
-          return
-        }
-        setLiveState(cur => (cur.polite === prev.text ? { ...cur, polite: remaining.text } : cur))
+        settleClearedPolite(token)
       },
     }
   }, [])
