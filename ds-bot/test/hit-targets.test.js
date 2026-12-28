@@ -131,6 +131,65 @@ test('Usage swatches use >= 12px gap so 18px swatches have 2px clearance at 28px
   assert.match(css.USAGE_CSS, /\.bt-us-swatches\{[^}]*gap:12px\b/)
 })
 
+function splitTopLevelCommas(sel) {
+  const out = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i]
+    if (ch === '(') depth++
+    else if (ch === ')' && depth > 0) depth--
+    else if (ch === ',' && depth === 0) {
+      out.push(sel.slice(start, i))
+      start = i + 1
+    }
+  }
+  out.push(sel.slice(start))
+  return out
+}
+
+function findPositionOverrides(src, centralizedClasses) {
+  const hits = []
+  const posDeclRe = /([^{};`]+)\{([^{}]*position\s*:\s*(?:static|absolute|fixed|sticky)\b[^{}]*)\}/g
+  for (const m of src.matchAll(posDeclRe)) {
+    const sel = m[1].trim()
+    const decl = m[2].trim()
+    const candidates = []
+    for (const rawPart of splitTopLevelCommas(sel)) {
+      const topPart = rawPart.trim()
+      if (!topPart || /::[a-z-]+$/i.test(topPart)) continue
+      candidates.push(topPart)
+      const group = topPart.match(/:(?:where|is)\(([^()]+)\)([^()]*)$/)
+      if (group && !/::|[\s>+~]/.test(group[2])) {
+        for (const innerPart of group[1].split(',')) {
+          const trimmed = innerPart.trim()
+          if (trimmed && !/::[a-z-]+$/i.test(trimmed)) candidates.push(trimmed)
+        }
+      }
+    }
+    for (const cls of centralizedClasses) {
+      const targetsSelf = candidates.some((part) => {
+        const idx = part.lastIndexOf(`.${cls}`)
+        if (idx === -1) return false
+        const tail = part.slice(idx + cls.length + 1)
+        return !/^[a-z0-9_-]/.test(tail) && !/::|[\s>+~]/.test(tail)
+      })
+      if (targetsSelf) hits.push(`${sel}{${decl}}`)
+    }
+  }
+  return hits
+}
+
+test('findPositionOverrides catches multiline selectors, comma whitespace, and mixed pseudo-element lists', () => {
+  const classes = ['bt-swatch', 'bt-mini']
+  assert.equal(findPositionOverrides('.bt-swatch,\n.bt-other{position:absolute}', classes).length, 1)
+  assert.equal(findPositionOverrides('.bt-swatch , .bt-other{position:fixed}', classes).length, 1)
+  assert.equal(findPositionOverrides('.bt-swatch, .bt-other::after{position:sticky}', classes).length, 1)
+  assert.equal(findPositionOverrides(':where(.bt-swatch , .bt-other):hover{position:static}', classes).length, 1)
+  assert.equal(findPositionOverrides(':where(.bt-swatch,.bt-mini)::after{position:absolute}', classes).length, 0)
+  assert.equal(findPositionOverrides(':is(.bt-swatch,.bt-mini) .child{position:absolute}', classes).length, 0)
+})
+
 test('Full client CSS cascade does not override centralized :where(...) hit-target ::after or position:relative', () => {
   const centralizedClasses = [
     'bt-hit-target',
@@ -146,7 +205,6 @@ test('Full client CSS cascade does not override centralized :where(...) hit-targ
   ]
   const clientFiles = listJsFiles(join(PLUGIN, 'src', 'client'))
   const conflicts = []
-  const posDeclRe = /([^{};\n]+)\{([^{}]*position\s*:\s*(?:static|absolute|fixed|sticky)\b[^{}]*)\}/g
   for (const file of clientFiles) {
     const src = readFileSync(file, 'utf8')
     const rel = file.slice(PLUGIN.length + 1)
@@ -162,19 +220,8 @@ test('Full client CSS cascade does not override centralized :where(...) hit-targ
     }
     // Guard against overriding position:relative (static/absolute/fixed/sticky) on a centralized hit-target class itself
     // (excluding pseudo-elements such as ::after/::before and descendant/sibling combinators).
-    for (const m of src.matchAll(posDeclRe)) {
-      const sel = m[1].trim()
-      if (/::[a-z-]+$/i.test(sel)) continue
-      const parts = sel.replace(/:(?:where|is)\(/g, '').replace(/\)/g, '').split(',')
-      for (const cls of centralizedClasses) {
-        const targetsSelf = parts.some((part) => {
-          const idx = part.lastIndexOf(`.${cls}`)
-          if (idx === -1) return false
-          const tail = part.slice(idx + cls.length + 1)
-          return !/^[a-z0-9_-]/.test(tail) && !/::|[\s>+~]/.test(tail)
-        })
-        if (targetsSelf) conflicts.push(`${rel}: non-relative position override: ${sel}{${m[2].trim()}}`)
-      }
+    for (const hit of findPositionOverrides(src, centralizedClasses)) {
+      conflicts.push(`${rel}: non-relative position override: ${hit}`)
     }
   }
   assert.deepEqual(conflicts, [], `Found CSS cascade conflicts with centralized :where(...) hit targets:\n${conflicts.join('\n')}`)
