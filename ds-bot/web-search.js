@@ -99,7 +99,7 @@ const httpUrl = (value) => {
 }
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 const reasonOf = error => (error?.cause?.message && error.message === 'fetch failed' ? error.cause.message : error?.message ?? String(error))
-const seconds = ms => `${Math.round(ms / 1000)}s`
+const duration = ms => ms < 1000 ? `${ms}ms` : `${Math.round(ms / 1000)}s`
 const trimSlash = url => url.replace(/\/+$/, '')
 
 const NAMED_ENTITIES = {
@@ -400,11 +400,13 @@ const rpcReplyOf = (messages, id) => messages.find(message => message.id === id)
 // one line and bounded here, exactly like a header error.
 const rpcErrorText = error => clip(plain(str(error?.message) ?? safeJsonText(error)), 200)
 const safeToolLabel = name => clip(plain(name), 80)
-const UNKNOWN_TOOL_RE = /\b(?:unknown\s+tool|invalid\s+tool\s+name|no\s+such\s+tool|tool\s+(?:['"`]?[a-z0-9_.:/-]+['"`]?\s+)?(?:is\s+unknown|(?:is\s+)?not\s+found|does\s+not\s+exist))\b/i
-const isUnknownToolRpcError = (error) => {
+const UNKNOWN_TOOL_RE = /\b(?:unknown\s+tool|invalid\s+tool\s+name|no\s+such\s+tool|tool\s+(?:['"`]?([a-z0-9_.:/-]+)['"`]?\s+)??(?:is\s+unknown|(?:is\s+)?not\s+found|does\s+not\s+exist))\b/i
+const isUnknownToolRpcError = (error, tool) => {
   const code = error?.code
   if (code !== undefined && code !== -32601 && code !== -32602) return false
-  return UNKNOWN_TOOL_RE.test(plain(str(error?.message) ?? ''))
+  // Prefer the unnamed form ("tool is not found") before capturing a tool name.
+  const match = UNKNOWN_TOOL_RE.exec(plain(str(error?.message) ?? ''))
+  return match !== null && (match[1] === undefined || match[1].toLowerCase() === tool.toLowerCase())
 }
 
 // A lone tool may be unrelated. Some older endpoints only advertise a web-search name.
@@ -447,7 +449,7 @@ export function readMcpSources(result, maxSources = 8) {
     if (Array.isArray(payload) && payload.length === 0) ran = true
     else if (showsSearch(payload)) ran = true
   }
-  return { sources: dedupe(sources).slice(0, clamp(maxSources ?? 8, 1, 50)), ran }
+  return { sources: dedupe(sources).slice(0, Math.max(1, maxSources ?? 8)), ran }
 }
 
 const safeJsonText = value => {
@@ -755,20 +757,53 @@ const readHttpError = (text) => {
 const MAX_SEARCH_RESPONSE_BYTES = 10 * 1024 * 1024
 const MEMORY_MAX_ENTRIES = 200
 
-async function readCappedText(response, maxBytes = MAX_SEARCH_RESPONSE_BYTES) {
+// Streamable HTTP can leave the connection open after replying. Keep only the
+// unfinished event, but count every byte (including notifications) against the cap.
+function sseReplyReader(id) {
+  const decoder = new TextDecoder()
+  const separator = /\r?\n\r?\n/g
+  let pending = ''
+  return bytes => {
+    // A CRLF pair can straddle chunks. Recheck only the possible overlap.
+    separator.lastIndex = Math.max(0, pending.length - 3)
+    pending += decoder.decode(bytes, { stream: bytes !== undefined })
+    if (bytes === undefined) pending += '\n\n'
+    let start = 0
+    for (let end; (end = separator.exec(pending)) !== null;) {
+      const event = pending.slice(start, end.index)
+      start = separator.lastIndex
+      const reply = readRpcMessages(event, 'text/event-stream').find(message =>
+        message.id === id && (message.result !== undefined || message.error !== undefined))
+      if (reply) return reply
+    }
+    pending = pending.slice(start)
+    return undefined
+  }
+}
+
+async function readCappedBody(response, maxBytes, rpcId, signal) {
   const declared = Number(response.headers?.get?.('content-length'))
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel?.().catch(() => {})
     throw Object.assign(new Error(`response exceeds ${Math.floor(maxBytes / 1024 / 1024)} MB cap`), { overLimit: true })
   }
   if (response.body && typeof response.body.getReader === 'function') {
+    const readEvent = rpcId !== undefined && /text\/event-stream/i.test(response.headers?.get?.('content-type'))
+      ? sseReplyReader(rpcId) : undefined
     const reader = response.body.getReader()
+    const cancel = () => { reader.cancel().catch(() => {}) }
+    if (readEvent) signal.addEventListener('abort', cancel, { once: true })
     const chunks = []
     let total = 0
     try {
       for (;;) {
+        signal.throwIfAborted()
         const { done, value } = await reader.read()
-        if (done) break
+        signal.throwIfAborted()
+        if (done) {
+          if (readEvent) return { reply: readEvent() }
+          break
+        }
         const bytes = Buffer.isBuffer(value)
           ? value
           : Buffer.from(value.buffer, value.byteOffset, value.byteLength)
@@ -776,21 +811,28 @@ async function readCappedText(response, maxBytes = MAX_SEARCH_RESPONSE_BYTES) {
         if (total > maxBytes) {
           throw Object.assign(new Error(`response exceeds ${Math.floor(maxBytes / 1024 / 1024)} MB cap`), { overLimit: true })
         }
+        if (readEvent) {
+          const reply = readEvent(bytes)
+          if (reply === undefined) continue
+          cancel()
+          return { reply }
+        }
         chunks.push(bytes)
       }
     } catch (error) {
-      await reader.cancel().catch(() => {})
+      cancel()
       throw error
     } finally {
+      if (readEvent) signal.removeEventListener('abort', cancel)
       reader.releaseLock?.()
     }
-    return Buffer.concat(chunks, total).toString('utf8')
+    return { text: Buffer.concat(chunks, total).toString('utf8') }
   }
   const text = await response.text()
   if (Buffer.byteLength(text, 'utf8') > maxBytes) {
     throw Object.assign(new Error(`response exceeds ${Math.floor(maxBytes / 1024 / 1024)} MB cap`), { overLimit: true })
   }
-  return text
+  return { text }
 }
 
 /**
@@ -868,20 +910,23 @@ export function createAutoSearchProvider(deps, config = {}) {
     if (signal instanceof AbortSignal) signals.push(signal)
     if (credential.revoked instanceof AbortSignal) signals.push(credential.revoked)
     try {
+      const requestSignal = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
       const response = await deps.fetch(candidate.url, {
         method: 'POST',
         // Credential-bearing requests never follow redirects (deepseek-harness/packages/web/AGENTS.md).
         redirect: 'error',
         headers,
         body: JSON.stringify(body),
-        signal: signals.length === 1 ? signals[0] : AbortSignal.any(signals),
+        signal: requestSignal,
       })
-      return { response, text: await readCappedText(response, MAX_SEARCH_RESPONSE_BYTES) }
+      const rpcId = response.ok && candidate.transport === 'mcp' ? body.id : undefined
+      const payload = await readCappedBody(response, MAX_SEARCH_RESPONSE_BYTES, rpcId, requestSignal)
+      return { response, ...payload }
     } catch (error) {
       if (signal?.aborted) throw aborted(signal)
       if (credential.revoked?.aborted) return { reason: 'the DeepSeek account sign-in was revoked', final: true }
       if (error?.overLimit === true) return { reason: `answered with a body over ${Math.floor(MAX_SEARCH_RESPONSE_BYTES / 1024 / 1024)} MB`, skip: 'ignored' }
-      return timeout.signal.aborted ? { reason: `timed out after ${seconds(budget)}`, timedOut: true } : { reason: `request failed: ${reasonOf(error)}` }
+      return timeout.signal.aborted ? { reason: `timed out after ${duration(budget)}`, timedOut: true } : { reason: `request failed: ${reasonOf(error)}` }
     } finally {
       clearTimeout(timer)
     }
@@ -934,7 +979,10 @@ export function createAutoSearchProvider(deps, config = {}) {
       const cap = maxTimeout === undefined ? remaining : Math.min(remaining, Math.max(1, maxTimeout))
       return postJson(candidate, credential, headers(sessionId, protocolVersion), body, signal, cap)
     }
-    const contentOf = posted => posted.response.headers?.get?.('content-type') ?? ''
+    const replyOf = (posted, id) => {
+      if ('reply' in posted) return posted.reply
+      return rpcReplyOf(readRpcMessages(posted.text, posted.response.headers?.get?.('content-type')), id)
+    }
     const argumentsOf = () => candidate.request({ query: request.query, maxResults: request.maxResults }).body
     const callTool = (sessionId, protocolVersion, name, id) => post(sessionId, protocolVersion, {
       jsonrpc: '2.0', id, method: 'tools/call',
@@ -944,12 +992,12 @@ export function createAutoSearchProvider(deps, config = {}) {
       if (called.reason !== undefined) return called
       const refusal = await refusalOf(called.response, called.text, credential, candidate)
       if (refusal !== undefined) return refusal
-      const reply = rpcReplyOf(readRpcMessages(called.text, contentOf(called)), id)
+      const reply = replyOf(called, id)
       if (reply === undefined) return { reason: 'answered without a JSON-RPC tools/call reply', skip: 'ignored' }
       const label = safeToolLabel(tool)
       if (reply.error !== undefined) {
         const reason = `the ${label} tool failed: ${rpcErrorText(reply.error)}`
-        return isUnknownToolRpcError(reply.error)
+        return isUnknownToolRpcError(reply.error, tool)
           ? { reason, skip: 'rejected', unknownTool: true }
           : { reason }
       }
@@ -971,31 +1019,30 @@ export function createAutoSearchProvider(deps, config = {}) {
       if (known) return { reason: 'returned no results', final: true, tool }
       return { reason: 'answered without running a search, so it does not seem to support this one', skip: 'ignored' }
     }
-    // The name the service actually registers: the preferred one, a listed tool that
-    // matches an alias, or a compatible lone search tool. Auth/fatal refusals abort discovery.
-    const resolveTool = async (sessionId, protocolVersion) => {
+    const resolveTools = async (sessionId, protocolVersion) => {
       const listed = await post(sessionId, protocolVersion, { jsonrpc: '2.0', id: 3, method: 'tools/list' })
-      if (listed.reason !== undefined) {
-        if (listed.timedOut === true || listed.final === true) return { fatal: listed }
-      } else {
-        const refusal = await refusalOf(listed.response, listed.text, credential, candidate)
-        if (refusal !== undefined) {
-          const status = listed.response.status
-          if (credential.rejected || status === 401 || status === 402 || status === 403 || refusal.final === true) {
-            return { fatal: refusal }
-          }
-        } else {
-          const reply = rpcReplyOf(readRpcMessages(listed.text, contentOf(listed)), 3)
-          const tools = Array.isArray(reply?.result?.tools) ? reply.result.tools : []
-          const names = tools.map(tool => str(tool?.name)).filter(Boolean)
-          const normalized = name => String(name).toLowerCase().replace(/[^a-z0-9]/g, '')
-          const wanted = declared.map(normalized)
-          const match = names.find(name => wanted.includes(normalized(name)))
-          if (match !== undefined) return { tool: match, speculative: false }
-          if (tools.length === 1 && names.length === 1 && acceptsSearch(tools[0], argumentsOf())) return { tool: names[0], speculative: false }
-        }
+      if (listed.reason !== undefined) return { fatal: listed }
+      const aliases = declared.filter(name => name !== preferred)
+      const fallback = { names: aliases, speculative: true }
+      const refusal = await refusalOf(listed.response, listed.text, credential, candidate)
+      if (refusal !== undefined) return refusal.skip === 'absent' ? fallback : { fatal: refusal }
+      const reply = replyOf(listed, 3)
+      if (reply?.error?.code === -32601) return fallback
+      if (!Array.isArray(reply?.result?.tools)) {
+        return { fatal: { reason: reply?.error ? `tools/list failed: ${rpcErrorText(reply.error)}` : 'invalid tools/list reply' } }
       }
-      return { tool: declared.find(name => name !== preferred), speculative: true }
+      const tools = reply.result.tools
+      const normalized = name => name.toLowerCase().replace(/[^a-z0-9]/g, '')
+      const wanted = aliases.map(normalized)
+      // Explicit aliases like web_search_prime and webSearchPrime are different
+      // wire names even though normalization folds them together.
+      const names = [...new Set(tools.map(tool => str(tool?.name)).filter(Boolean))]
+      const matches = names.filter(name => name !== preferred && (aliases.includes(name)
+        || (normalized(name) !== normalized(preferred) && wanted.includes(normalized(name)))))
+      if (matches.length) return { names: matches }
+      if (tools.length === 1 && names.length === 1 && normalized(names[0]) !== normalized(preferred)
+        && acceptsSearch(tools[0], argumentsOf())) return { names }
+      return fallback
     }
 
     const init = await post(undefined, undefined, {
@@ -1006,7 +1053,7 @@ export function createAutoSearchProvider(deps, config = {}) {
     const refusedInit = await refusalOf(init.response, init.text, credential, candidate)
     if (refusedInit !== undefined) return refusedInit
     const sessionId = str(init.response.headers?.get?.('mcp-session-id'))
-    const initReply = rpcReplyOf(readRpcMessages(init.text, contentOf(init)), 1)
+    const initReply = replyOf(init, 1)
     if (initReply?.error !== undefined) return { reason: `initialize failed: ${rpcErrorText(initReply.error)}`, skip: 'rejected' }
     if (initReply === undefined) return { reason: 'answered without a JSON-RPC initialize reply', skip: 'ignored' }
     const rawVersion = initReply.result?.protocolVersion
@@ -1031,19 +1078,25 @@ export function createAutoSearchProvider(deps, config = {}) {
     // Only an explicit unknown/missing-tool error on an unconfirmed name triggers discovery.
     const nameFailure = !known && firstResult.unknownTool === true
     if (!nameFailure || left() <= 0) return firstResult
-    const discovery = await resolveTool(sessionId, protocolVersion)
+    const discovery = await resolveTools(sessionId, protocolVersion)
     if (discovery.fatal !== undefined) return discovery.fatal
-    const resolved = discovery.tool
-    if (resolved === undefined || resolved === preferred) return firstResult
-    if (left() <= 0) return { reason: 'ran out of time before retrying the MCP tool', timedOut: true }
-    const retried = await callTool(sessionId, protocolVersion, resolved, 4)
-    const retriedResult = await failedCall(retried, resolved, 4)
-    if (retriedResult.result !== undefined) return finish(retriedResult.result, resolved)
-    const unsupported = retriedResult.unknownTool === true || retriedResult.skip === 'rejected' || retriedResult.skip === 'ignored'
-    if (retriedResult.skip === 'absent' || (discovery.speculative && unsupported)) {
-      return firstResult
+    let id = 4
+    let failure = firstResult
+    for (const name of discovery.names) {
+      if (left() <= 0) return { reason: 'ran out of time before retrying the MCP tool', timedOut: true }
+      const retried = await callTool(sessionId, protocolVersion, name, id)
+      const outcome = await failedCall(retried, name, id)
+      id++
+      if (outcome.result !== undefined) return finish(outcome.result, name)
+      if (outcome.skip === 'absent') continue
+      if (outcome.unknownTool) {
+        if (!discovery.speculative) failure = outcome
+        continue
+      }
+      if (discovery.speculative && (outcome.skip === 'rejected' || outcome.skip === 'ignored')) return firstResult
+      return outcome
     }
-    return retriedResult
+    return failure
   }
 
   async function attempt(candidate, route, credential, request, signal, budget, known) {

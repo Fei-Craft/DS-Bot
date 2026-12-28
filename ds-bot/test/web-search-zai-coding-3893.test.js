@@ -8,6 +8,8 @@
 // The assertions describe what a user sees: which endpoints the search actually
 // calls, and whether the answer comes back from the plan's search or from a scrape.
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { createAutoSearchProvider, planNative, resolveConfig } from '../web-search.js'
 
@@ -799,3 +801,169 @@ test('#3893 zhipu-coding sets skipProtocolFallback so MCP failures skip /respons
   assert.ok(!calls.some(url => url.endsWith('/responses') || url.endsWith('/v1/messages')),
     `must not probe 404 protocol endpoints after MCP failure: ${calls.join(', ')}`)
 })
+
+test('#3893 MCP consumes the matching SSE reply and closes a live stream before timeout', async t => {
+  const closed = Promise.withResolvers()
+  const server = createServer((req, res) => {
+    req.resume()
+    res.on('close', () => closed.resolve())
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+    res.write(`data: ${jsonRpc(99, {})}\n\n: keepalive\n\n`)
+    const result = { content: [{ type: 'text', text: '[{"title":"搜","link":"https://s.example/"}]' }] }
+    res.write(`data: ${jsonRpc(2, result)}\r\n\r`)
+    setImmediate(() => res.write('\n')) // Deliberately never call end().
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const provider = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    fetch: (url, init) => JSON.parse(init.body).method === 'tools/call'
+      ? fetch(`http://127.0.0.1:${server.address().port}/`, init)
+      : mcpAnswer(init.body),
+  }, { fallback: false, nativeTimeoutMs: 4000 })
+  const start = performance.now()
+  const result = await provider.search({ query: 'glm' })
+  assert.equal(result.sources[0].url, 'https://s.example/')
+  await closed.promise
+  assert.ok(performance.now() - start < 2000)
+})
+
+function discoveryProvider(answer, api = {}) {
+  return createAutoSearchProvider({
+    route: () => ({ ...CN_CODING, baseURL: 'https://search.example/v1' }),
+    resolveKey: async () => 'plan-key',
+    fetch: (url, init) => {
+      const body = JSON.parse(init.body)
+      if (body.method === 'initialize' || body.method === 'notifications/initialized') return mcpAnswer(init.body)
+      return answer(body)
+    },
+  }, { fallback: false, searchApis: [{
+    id: 'custom', hosts: ['search.example'], path: '/search', transport: 'mcp', skipProtocolFallback: true,
+    tool: 'a', toolAliases: ['b', 'c'], body: { query: '$query' }, ...api,
+  }] })
+}
+
+for (const [label, list, expected] of [
+  ['listed preferred and normalized duplicate', () => json({ id: 3, result: { tools: [{ name: 'a' }, { name: 'A' }, { name: 'c' }] } }), ['a', 'c']],
+  ['unsupported list', () => json({}, 404), ['a', 'b', 'c']],
+  ['missing list method', () => json({ id: 3, error: { code: -32601, message: 'Method not found' } }), ['a', 'b', 'c']],
+]) {
+  test(`#3893 MCP skips the failed name and reaches a working alias with ${label}`, async () => {
+    const names = []
+    const provider = discoveryProvider(body => {
+      if (body.method === 'tools/list') return list()
+      names.push(body.params.name)
+      if (body.params.name === 'c') return mcpAnswer(JSON.stringify(body))
+      return body.params.name === 'b' && label === 'missing list method' ? json({}, 404) : unknownPrimary(body.id)
+    })
+    const result = await provider.search({ query: 'glm' })
+    assert.equal(result.sources.length, 1)
+    assert.deepEqual(names, expected)
+  })
+}
+
+test('#3893 explicitly declared snake-case alias remains distinct from its listed camel-case primary', async () => {
+  const names = []
+  const provider = discoveryProvider(body => {
+    if (body.method === 'tools/list') return json({ id: 3, result: { tools: [{ name: 'webSearchPrime' }, { name: 'web_search_prime' }] } })
+    names.push(body.params.name)
+    if (body.params.name === 'webSearchPrime') return json({ id: body.id, error: { code: -32602, message: 'tool webSearchPrime not found' } })
+    return mcpAnswer(JSON.stringify(body))
+  }, { tool: 'webSearchPrime', toolAliases: ['web_search_prime'] })
+  await provider.search({ query: 'glm' })
+  assert.deepEqual(names, ['webSearchPrime', 'web_search_prime'])
+})
+
+test('#3893 custom MCP limits above 50 honor both request and endpoint', async () => {
+  const rows = Array.from({ length: 110 }, (_, i) => ({ title: String(i), link: `https://s.example/${i}` }))
+  const provider = discoveryProvider(() => toolCall({ content: [{ type: 'text', text: JSON.stringify(rows) }] }), { maxResults: 100 })
+  for (const [maxResults, expected] of [[80, 80], [110, 100], [undefined, 8]]) {
+    assert.equal((await provider.search({ query: 'glm', maxResults })).sources.length, expected)
+  }
+})
+
+for (const word of ['result', 'execution', 'query', 'parameter', 'arguments']) {
+  test(`#3893 tool ${word} not found does not trigger discovery or cooldown`, async () => {
+    const methods = []
+    const provider = discoveryProvider(body => {
+      methods.push(body.method)
+      return json({ id: body.id, error: { code: -32602, message: `tool ${word} not found` } })
+    })
+    for (const query of ['first', 'second']) await assert.rejects(provider.search({ query }), /not found/)
+    assert.deepEqual(methods, ['tools/call', 'tools/call'])
+  })
+}
+
+for (const status of [429, 503]) {
+  test(`#3893 tools/list HTTP ${status} stops alias guessing without a cooldown`, async () => {
+    const methods = []
+    const provider = discoveryProvider(body => {
+      methods.push(body.method)
+      if (body.method === 'tools/list') return json({}, status)
+      return unknownPrimary(body.id)
+    })
+    for (const query of ['first', 'second']) await assert.rejects(provider.search({ query }), new RegExp(`HTTP ${status}`))
+    assert.deepEqual(methods, ['tools/call', 'tools/list', 'tools/call', 'tools/list'])
+  })
+}
+
+test('#3893 initialized notification timeout reports the subsecond budget', async () => {
+  const provider = createAutoSearchProvider({
+    route: () => CN_CODING,
+    resolveKey: async () => 'plan-key',
+    now: () => 0,
+    fetch: (url, init) => JSON.parse(init.body).method === 'initialize'
+      ? initializeOk()
+      : new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason))),
+  }, { fallback: false, nativeTimeoutMs: 1000 })
+  await assert.rejects(provider.search({ query: 'glm' }), /timed out after 250ms/)
+})
+
+test('#3893 SSE ignores another request even when the stream ends', async () => {
+  const provider = discoveryProvider(() => SSE(`data: ${jsonRpc(99, { content: [] })}\n\n`))
+  await assert.rejects(provider.search({ query: 'glm' }), /without a JSON-RPC tools\/call reply/)
+})
+
+test('#3893 SSE counts discarded events against the response cap', async () => {
+  let cancelled = false
+  const provider = discoveryProvider(() => SSE(new ReadableStream({
+    start(controller) {
+      const chunk = Buffer.from(`:${'x'.repeat(1024 * 1024)}\n\n`)
+      for (let i = 0; i < 10; i++) controller.enqueue(chunk)
+      controller.enqueue(Buffer.from(`data: ${jsonRpc(2, {})}\n\n`))
+    },
+    cancel() { cancelled = true },
+  })))
+  await assert.rejects(provider.search({ query: 'glm' }), /body over 10 MB/)
+  assert.ok(cancelled)
+})
+
+test('#3893 cancellation releases a pending SSE reader', async () => {
+  const controller = new AbortController()
+  let cancelled = false
+  const provider = discoveryProvider(() => SSE(new ReadableStream({
+    start(stream) {
+      stream.enqueue(Buffer.from(': waiting\n\n'))
+      setImmediate(() => controller.abort())
+    },
+    cancel() { cancelled = true },
+  })))
+  await assert.rejects(provider.search({ query: 'glm' }, controller.signal), { code: 'WEB_ABORTED' })
+  assert.ok(cancelled)
+})
+
+for (const message of ['tool is not found', 'tool "web_search_prime" not found']) {
+  test(`#3893 discovery still recognizes ${message}`, async () => {
+    const names = []
+    const provider = discoveryProvider(body => {
+      if (body.method === 'tools/list') return json({}, 501)
+      names.push(body.params.name)
+      if (body.params.name === 'web_search_prime') return json({ id: body.id, error: { code: -32602, message } })
+      return mcpAnswer(JSON.stringify(body))
+    }, { tool: 'web_search_prime', toolAliases: ['webSearchPrime'] })
+    await provider.search({ query: 'glm' })
+    assert.deepEqual(names, ['web_search_prime', 'webSearchPrime'])
+  })
+}
