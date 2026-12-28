@@ -1703,6 +1703,7 @@ async function restoreBackupArchiveUnlocked({
             cause: originalError,
             rollbackFailures: rb.failures,
             rollbackBackupDir,
+            ...(report.warnings.length > 0 ? { warnings: [...report.warnings] } : {}),
           },
         )
       }
@@ -1782,10 +1783,13 @@ async function restoreBackupArchiveUnlocked({
             fileMode: 0o600,
           })
         } catch (mergeErr) {
-          const rb = await rollbackMergeFiles(rollbackLog)
+          const rb = await rollbackMergeFiles(rollbackLog, { warnings: report.warnings })
           await handleRollbackResult(rb, mergeErr)
           if (!hadExistingHome && existsSync(resolvedHome)) {
             await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+          }
+          if (report.warnings.length > 0 && mergeErr && typeof mergeErr === 'object' && !Array.isArray(mergeErr.warnings)) {
+            mergeErr.warnings = [...report.warnings]
           }
           throw mergeErr
         }
@@ -1840,7 +1844,7 @@ async function restoreBackupArchiveUnlocked({
           }
         }
       } catch (dshError) {
-        const rb = await rollbackMergeFiles(rollbackLog)
+        const rb = await rollbackMergeFiles(rollbackLog, { warnings: report.warnings })
         await handleRollbackResult(rb, dshError)
         if (mode === 'replace') {
           const replaceRollbackFailures = []
@@ -1888,11 +1892,15 @@ async function restoreBackupArchiveUnlocked({
                 cause: dshError,
                 rollbackFailures: replaceRollbackFailures,
                 rollbackBackupDir: preservedPaths[0] ?? backupOldDir ?? backupOldSessionsDir,
+                ...(report.warnings.length > 0 ? { warnings: [...report.warnings] } : {}),
               },
             )
           }
         } else if (!hadExistingHome && existsSync(resolvedHome)) {
           await rm(resolvedHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => {})
+        }
+        if (report.warnings.length > 0 && dshError && typeof dshError === 'object' && !Array.isArray(dshError.warnings)) {
+          dshError.warnings = [...report.warnings]
         }
         throw dshError
       }
@@ -2194,14 +2202,21 @@ export async function moveDirWithExdevFallback(srcDir, dstDir, {
   }
 }
 
-async function rollbackMergeFiles(rollbackLog) {
+export async function rollbackMergeFiles(rollbackLog, { warnings = [], moveDirImpl = moveDirWithExdevFallback } = {}) {
   const failures = []
   for (let i = rollbackLog.length - 1; i >= 0; i -= 1) {
     const entry = rollbackLog[i]
     try {
       if (entry.isDirMove && entry.backupCopy && existsSync(entry.backupCopy)) {
         await mkdir(dirname(entry.dstPath), { recursive: true })
-        await moveDirWithExdevFallback(entry.backupCopy, entry.dstPath, { removeSrc: true })
+        await moveDirImpl(entry.backupCopy, entry.dstPath, {
+          removeSrc: true,
+          onSrcRemoveError: (rmErr) => {
+            const detail = `Failed to remove rollback backup directory "${entry.backupCopy}" after cross-device restore to "${entry.dstPath}": ${rmErr?.message ?? rmErr}`
+            warnings.push(detail)
+            console.warn(`[backup] ${detail}`)
+          },
+        })
       } else if (entry.existed && entry.backupCopy && existsSync(entry.backupCopy)) {
         const tmp = `${entry.dstPath}.rb-${process.pid}-${Date.now()}.tmp`
         try {

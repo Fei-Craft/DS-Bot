@@ -19,6 +19,7 @@ import {
   formatBackupFilename,
   mergeStates,
   moveDirWithExdevFallback,
+  rollbackMergeFiles,
   sanitizeStateForBackup,
   selectPortableManifestEntries,
 } from '../src/host/backup.js'
@@ -3459,6 +3460,52 @@ test('moveDirWithExdevFallback surfaces source removal failure via callback and 
     assert.match(warnings[0], /Failed to remove source directory/)
     assert.ok(warnings[0].includes(src2))
     assert.match(warnings[0], /EACCES/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('rollbackMergeFiles forwards EXDEV source removal errors into warnings', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-rb-exdev-warn-'))
+  try {
+    const backupCopy = join(dir, 'merge-rollback', 'sess-dir-0')
+    const dstPath = join(dir, 'dsh-home', 'sessions', 'grp', 'sess-1')
+    mkdirSync(backupCopy, { recursive: true })
+    writeFileSync(join(backupCopy, 'session.v4.jsonl'), '{"type":"session"}\n')
+
+    const reportWarnings = []
+    const loggedWarnings = []
+    const origWarn = console.warn
+    console.warn = (...args) => loggedWarnings.push(args.join(' '))
+    try {
+      const rb = await rollbackMergeFiles(
+        [{ isDirMove: true, dstPath, backupCopy }],
+        {
+          warnings: reportWarnings,
+          moveDirImpl: (src, dst, opts) => moveDirWithExdevFallback(src, dst, {
+            ...opts,
+            renameImpl: async () => {
+              throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' })
+            },
+            rmImpl: async () => {
+              throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' })
+            },
+          }),
+        },
+      )
+      assert.equal(rb.ok, true)
+      assert.deepEqual(rb.failures, [])
+    } finally {
+      console.warn = origWarn
+    }
+
+    assert.equal(readFileSync(join(dstPath, 'session.v4.jsonl'), 'utf8'), '{"type":"session"}\n')
+    assert.equal(reportWarnings.length, 1)
+    assert.match(reportWarnings[0], /Failed to remove rollback backup directory/)
+    assert.ok(reportWarnings[0].includes(backupCopy))
+    assert.match(reportWarnings[0], /EBUSY/)
+    assert.equal(loggedWarnings.length, 1)
+    assert.ok(loggedWarnings[0].includes(backupCopy))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
