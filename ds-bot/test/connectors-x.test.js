@@ -809,6 +809,14 @@ test('X connector concurrency queue, abort, offFor TOCTOU, disconnect-during-con
   assert.equal(connectRes.ok, false)
   const afterDisc = await call(ctx, 'state')
   assert.equal(afterDisc.value.connectors.connectors.find(c => c.id === 'x').state, 'off')
+
+  // So does closing the dialog before the probe has answered.
+  const closedConnect = call(ctx, 'connector-connect', { id: 'x' })
+  await new Promise(r => setTimeout(r, 10))
+  await call(ctx, 'connector-cancel', { id: 'x' })
+  releaseProbe()
+  assert.equal((await closedConnect).ok, false)
+  assert.equal((await call(ctx, 'state')).value.connectors.connectors.find(c => c.id === 'x').state, 'off')
   blockProbe = false
 
   // Re-connect, launch a long run, and verify ctx.dispose() awaits the in-flight subprocess cleanup.
@@ -1847,4 +1855,26 @@ test('runGrokHeadless does not double-execute the legacy retry when a binary rej
   )
   assert.equal(spawns, 1, 'a --leader-socket rejection fails once instead of pointlessly re-running the same flags')
   rmSync(connectorGrokHome, { recursive: true, force: true, maxRetries: 5 })
+})
+
+test('an install canceled before it starts leaves the saved Grok CLI path', async (t) => {
+  let installs = 0
+  const { ctx, home, rt } = setup({
+    probe: async () => ({ installed: false, signedIn: false }),
+    install: async () => { installs += 1; return new Promise(() => {}) },
+  })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  await call(ctx, 'state')
+  rt.state.connectors = { ...rt.state.connectors, x: { command: '/opt/grok/bin/grok' } }
+  const save = rt.save
+  const saving = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  rt.save = async (...args) => { rt.save = save; saving.resolve(); await gate.promise; return save(...args) }
+  const connect = call(ctx, 'connector-connect', { id: 'x', mode: 'cli', install: true })
+  await saving.promise
+  await call(ctx, 'connector-cancel', { id: 'x' })
+  gate.resolve()
+  assert.equal((await connect).ok, false)
+  assert.equal(installs, 0)
+  assert.equal(rt.state.connectors.x.command, '/opt/grok/bin/grok')
 })
