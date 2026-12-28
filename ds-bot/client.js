@@ -30545,6 +30545,15 @@ var init_live_voice_header = __esm({
   }
 });
 
+// src/shared/worker-source.js
+var WORKER_REF_PREFIX, isWorkerResultSource;
+var init_worker_source = __esm({
+  "src/shared/worker-source.js"() {
+    WORKER_REF_PREFIX = "ws_";
+    isWorkerResultSource = (source) => source?.role === "reply" && typeof source.workRef === "string" && source.workRef.startsWith(WORKER_REF_PREFIX);
+  }
+});
+
 // src/client/text.js
 function linkMentions(text, bots, selfId, time, refs) {
   if (!text || !text.includes("@")) return text;
@@ -30954,6 +30963,7 @@ var init_text = __esm({
     init_mentions();
     init_assistant_text();
     init_live_voice_header();
+    init_worker_source();
     MENTION_ORIGIN = "https://bots.local/";
     DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
     isEscaped = (text, index) => {
@@ -31341,7 +31351,7 @@ var init_transcript_compaction = __esm({
     findBot = (roster, ref) => ref && roster ? roster.byId?.[ref] ?? roster.bots?.find((b2) => typeof b2?.name === "string" && b2.name.toLowerCase() === String(ref).toLowerCase()) : void 0;
     isFoldSessionEv = (r, roster, sid) => Boolean(r && typeof r === "object" && (r.kind === "event" ? FOLD_EVENTS.has(r.eventKind) && !(r.eventKind === "schedule" && typeof r.fullText === "string" && r.fullText.trim() !== "") : r.kind === "tool" && isEventOnlyTool(r.block, roster, sid, r.turn)));
     isWorkerWaiting = (w) => w?.status === "needs_input" || w?.status === "blocked";
-    isVisibleWorkerReceipt = (w) => Boolean(w?.report) && !isWorkerWaiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "partial", "stopped"].includes(w.status));
+    isVisibleWorkerReceipt = (w) => Boolean(w?.report) && !isWorkerWaiting(w) && (!w.delivery || w.delivery === "direct" || ["failed", "needs_verification", "stopped"].includes(w.status) || w.status === "partial" && (w.delivery !== "synthesize" && !(w.delivery === "aggregate" && w.batchClosed) || w.report.errors > 0));
     groupFailureSignature = (r) => !r || typeof r !== "object" ? "" : `${r.botId ?? ""}\0${turnErrorSignature({ code: r.code, status: r.status, message: r.text })}`;
     isFoldableRelay = (r) => Boolean(r && typeof r === "object" && FOLD_RELAYS.has(r.kind) && !(r.kind === "done" && r.changes !== void 0) && !(r.kind === "schedule" && isScheduleChangeText(r.text)));
     isFoldableChatEventRow = (r) => Boolean(r && typeof r === "object" && (r.kind === "event" && FOLD_EVENTS.has(r.role) && !(r.role === "schedule" && (typeof r.text === "string" && r.text.trim() !== "" || typeof r.fullText === "string" && r.fullText.trim() !== "")) || r.kind === "relay" && isFoldableRelay(r.reply)));
@@ -88742,6 +88752,7 @@ init_live_voice_header();
 init_text();
 init_icons();
 init_i18n();
+init_worker_source();
 init_motion();
 init_transcript_compaction();
 init_scroll_fade_measure();
@@ -90294,7 +90305,7 @@ function TriggerCell({ node, sessionId, openFile, useRoster, useSessions, useTur
       if (source.role === "kickoff" || source.role === "room" || source.role === "goal" || source.role === "task-handoff" || source.role === "handback") return null;
       if (source.role === "secret" || deferred) return null;
       if (source.role === "update") return (0, import_react78.createElement)(ProfileUpdateCell, { node });
-      if (source.role === "note" || source.role === "cancelled" || source.silent === true) return null;
+      if (source.role === "note" || source.role === "cancelled" || source.silent === true || isWorkerResultSource(source)) return null;
       if (source.role === "post") {
         if (source.logged !== void 0) return null;
         if (source.failed !== void 0 || source.resumed === true || source.stopped === true || source.done === true || source.resumedPause === true) return null;

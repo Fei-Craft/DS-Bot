@@ -57,6 +57,7 @@ export function install(rt) {
   const insecure = (url) => !/^https:\/\//i.test(String(url))
   let stopped = false
   let queue = Promise.resolve()
+  const activeSettles = new Set()
   // Tells an open window at once: the user is back from the browser and looking at it.
   const bumpConnectors = () => (rt.notifyLive ?? rt.bumpLive)?.('connectors')
   const mounts = createTrackedMap(bumpConnectors)
@@ -471,7 +472,7 @@ export function install(rt) {
       if (mounts.get(id) !== mount) return
       mount.connecting = false
       if (statuses.get(id)?.owner === 'mount') statuses.delete(id)
-      settleRequests(id)
+      await settleRequestsOnMount(id)
     } catch (error) {
       await unmount(id)
       if (stopped || !hasCredential(id)) return
@@ -578,13 +579,14 @@ export function install(rt) {
 
   const deliverCanceledRequests = async (settled, textFor) => {
     for (const { botId, request } of settled) {
+      if (stopped || rt.readOnly?.() !== undefined) return
       await rt.deliver({
         toId: botId,
         role: 'connector',
         text: textFor(request),
         ...(request.callId ? { callId: request.callId } : {}),
         ...(request.rootCallId ? { rootCallId: request.rootCallId } : {}),
-      }).catch(error => rt.warn('ds-bot: connector note to %s failed: %s', botId, reason(error)))
+      }).catch(error => { if (!stopped) rt.warn('ds-bot: connector note to %s failed: %s', botId, reason(error)) })
     }
   }
 
@@ -738,7 +740,7 @@ export function install(rt) {
     const status = statuses.get(id)
     if (status?.owner === 'mount' || status === before.status) statuses.delete(id)
     // It kept running, so no mount tells the Bots that asked for it.
-    if (running && connectorState(id).state === 'ready') void settleRequests(id)
+    if (running && connectorState(id).state === 'ready') await settleRequestsOnMount(id)
   })
 
   function remount(id, shouldRetry) {
@@ -1088,7 +1090,9 @@ export function install(rt) {
         return
       }
       if (resolved === null) {
-        const timer = setTimeout(() => void expire(id, attempt), SIGN_IN_TIMEOUT_MS)
+        const timer = setTimeout(() => {
+          void expire(id, attempt).catch(error => { if (!stopped) rt.warn('ds-bot: connector %s sign-in expiry failed: %s', id, reason(error)) })
+        }, SIGN_IN_TIMEOUT_MS)
         timer.unref?.()
         attempt.timer = timer
         statuses.set(id, { state: 'needs-client', owner: 'sign-in' })
@@ -1115,7 +1119,9 @@ export function install(rt) {
         if (stopped) await endPending(id, undefined, attempt)
         return
       }
-      const timer = setTimeout(() => void expire(id, attempt), SIGN_IN_TIMEOUT_MS)
+      const timer = setTimeout(() => {
+        void expire(id, attempt).catch(error => { if (!stopped) rt.warn('ds-bot: connector %s sign-in expiry failed: %s', id, reason(error)) })
+      }, SIGN_IN_TIMEOUT_MS)
       timer.unref?.()
       Object.assign(attempt, {
         kind: 'browser',
@@ -1208,10 +1214,14 @@ export function install(rt) {
         await endPending(id, { state: 'error', error: said, owner: 'sign-in' }, current)
         return
       }
-      current.timer = setTimeout(() => void poll(), current.interval * 1000)
+      current.timer = setTimeout(() => {
+        void poll().catch(error => { if (!stopped) rt.warn('ds-bot: connector %s sign-in poll failed: %s', id, reason(error)) })
+      }, current.interval * 1000)
       current.timer.unref?.()
     }
-    const timer = setTimeout(() => void poll(), device.interval * 1000)
+    const timer = setTimeout(() => {
+      void poll().catch(error => { if (!stopped) rt.warn('ds-bot: connector %s sign-in poll failed: %s', id, reason(error)) })
+    }, device.interval * 1000)
     timer.unref?.()
     pendings.set(id, {
       ...pending, kind: 'device', device, interval: device.interval,
@@ -1421,23 +1431,78 @@ export function install(rt) {
     : id === 'x'
       ? (xApi?.activeToolNames?.().join(', ') || X_TOOL_NAMES.join(', '))
       : `mcp__${id}__*`)
-  const settleRequests = async (id) => {
-    if (isCatalogCapabilityCollision(id)) return
-    const notes = []
-    for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
-      for (const request of list) {
-        if (request.status !== 'pending' || request.connectorId !== id) continue
-        request.status = 'connected'
-        request.settledAt = Date.now()
-        const entry = entryFor(id)
-        notes.push([botId, `The user connected ${entry?.name ?? id}. Its tools are available as ${toolHint(id)} now. Carry on with what you needed it for.`, request.callId, request.rootCallId])
+  const persistSettledRequests = async (id) => {
+    if (stopped || rt.readOnly?.() !== undefined || isCatalogCapabilityCollision(id)) return []
+    if (pendingRequestsMatching(request => request.connectorId === id).length === 0) return []
+    const notes = await saveTransactional(() => {
+      if (stopped || rt.readOnly?.() !== undefined || isCatalogCapabilityCollision(id)) {
+        return { apply() {}, rollback() {}, result: [] }
       }
+      const matched = pendingRequestsMatching(request => request.connectorId === id)
+      const now = Date.now()
+      const entry = entryFor(id)
+      const hint = toolHint(id)
+      return {
+        apply() {
+          for (const item of matched) {
+            item.request.status = 'connected'
+            item.request.settledAt = now
+          }
+        },
+        rollback() {
+          for (const item of matched) {
+            item.request.status = item.prevStatus
+            if (item.hadSettledAt) item.request.settledAt = item.prevSettledAt
+            else delete item.request.settledAt
+          }
+        },
+        result: matched.map(({ botId, request }) => ({
+          botId,
+          text: `The user connected ${entry?.name ?? id}. Its tools are available as ${hint} now. Carry on with what you needed it for.`,
+          callId: request.callId,
+          rootCallId: request.rootCallId,
+        })),
+      }
+    })
+    return Array.isArray(notes) ? notes : []
+  }
+  const deliverSettledRequests = async (notes) => {
+    if (stopped || rt.readOnly?.() !== undefined || !Array.isArray(notes) || notes.length === 0) return
+    for (const { botId, text, callId, rootCallId } of notes) {
+      if (stopped || rt.readOnly?.() !== undefined) return
+      await rt.deliver({
+        toId: botId,
+        role: 'connector',
+        text,
+        ...(callId ? { callId } : {}),
+        ...(rootCallId ? { rootCallId } : {}),
+      }).catch(error => {
+        if (!stopped) rt.warn('ds-bot: connector note to %s failed: %s', botId, reason(error))
+      })
     }
-    if (notes.length === 0) return
-    await rt.save()
-    for (const [botId, text, callId, rootCallId] of notes) {
-      await rt.deliver({ toId: botId, role: 'connector', text, ...(callId ? { callId } : {}), ...(rootCallId ? { rootCallId } : {}) }).catch(error => rt.warn('ds-bot: connector note to %s failed: %s', botId, error))
+  }
+  const settleRequests = async (id) => {
+    const notes = await persistSettledRequests(id)
+    if (notes.length > 0) await deliverSettledRequests(notes)
+  }
+  const settleRequestsOnMount = async (id) => {
+    let notes = []
+    try {
+      notes = await persistSettledRequests(id)
+    } catch (error) {
+      if (!stopped) rt.warn('ds-bot: connector %s settle requests failed: %s', id, reason(error))
+      return
     }
+    if (notes.length === 0 || stopped || rt.readOnly?.() !== undefined) return
+    let task
+    task = deliverSettledRequests(notes)
+      .catch((error) => {
+        if (!stopped) rt.warn('ds-bot: connector %s settle requests delivery failed: %s', id, reason(error))
+      })
+      .finally(() => {
+        activeSettles.delete(task)
+      })
+    activeSettles.add(task)
   }
 
   rt.teamTools.push(defineTool({
@@ -2164,25 +2229,51 @@ export function install(rt) {
       return { view: connectorsView(), created, skipped }
     },
     async 'connector-request-cancel'(body) {
-      const found = (() => {
+      if (rt.readOnly?.() !== undefined) throw new Error(rt.readOnly())
+      const requestId = String(body.requestId ?? '')
+      const findRequest = () => {
         for (const [botId, list] of Object.entries(state.connectorRequests ?? {})) {
-          const request = list.find(entry => entry.id === String(body.requestId ?? ''))
+          if (!Array.isArray(list)) continue
+          const request = list.find(entry => entry.id === requestId)
           if (request !== undefined) return { botId, request }
         }
         return undefined
-      })()
+      }
+      const found = findRequest()
       if (found === undefined) throw new Error('This request is gone')
       if (found.request.status !== 'pending') throw new Error('This request was already answered')
-      found.request.status = 'canceled'
-      found.request.settledAt = Date.now()
-      await rt.save()
-      await rt.deliver({
-        toId: found.botId,
-        role: 'connector',
-        text: `The user dismissed your request to connect ${entryFor(found.request.connectorId)?.name ?? found.request.connectorId}. Carry on without it, or tell the user what you cannot do without it.`,
-        ...(found.request.callId ? { callId: found.request.callId } : {}),
-        ...(found.request.rootCallId ? { rootCallId: found.request.rootCallId } : {}),
-      }).catch(() => {})
+      const canceled = await saveTransactional(() => {
+        const current = findRequest()
+        if (current === undefined) return { apply() {}, rollback() {}, result: { state: 'gone' } }
+        if (current.request.status !== 'pending') return { apply() {}, rollback() {}, result: { state: 'answered' } }
+        const prevStatus = current.request.status
+        const hadSettledAt = Object.hasOwn(current.request, 'settledAt')
+        const prevSettledAt = current.request.settledAt
+        const now = Date.now()
+        return {
+          apply() {
+            current.request.status = 'canceled'
+            current.request.settledAt = now
+          },
+          rollback() {
+            current.request.status = prevStatus
+            if (hadSettledAt) current.request.settledAt = prevSettledAt
+            else delete current.request.settledAt
+          },
+          result: { state: 'canceled', botId: current.botId, request: current.request },
+        }
+      })
+      if (canceled?.state === 'gone') throw new Error('This request is gone')
+      if (canceled?.state !== 'canceled') throw new Error('This request was already answered')
+      if (!stopped && rt.readOnly?.() === undefined) {
+        await rt.deliver({
+          toId: canceled.botId,
+          role: 'connector',
+          text: `The user dismissed your request to connect ${entryFor(canceled.request.connectorId)?.name ?? canceled.request.connectorId}. Carry on without it, or tell the user what you cannot do without it.`,
+          ...(canceled.request.callId ? { callId: canceled.request.callId } : {}),
+          ...(canceled.request.rootCallId ? { rootCallId: canceled.request.rootCallId } : {}),
+        }).catch(() => {})
+      }
       return true
     },
   }
@@ -2273,12 +2364,12 @@ export function install(rt) {
           rt.warn?.('ds-bot: connectors teardown failed: %s', reason(result.reason))
         }
       }
-      // Give any in-flight reconcile/mountOne task a bounded unwind window without hanging
-      // shutdown on a stuck third-party MCP `fiber.await()`, then sweep any residual
-      // gateway/mount bound during unwind (plus a post-unwind sweep if it settles later).
+      // Give any in-flight reconcile/mountOne/settleRequests task a bounded unwind window
+      // without hanging shutdown on a stuck third-party MCP `fiber.await()`, then sweep any
+      // residual gateway/mount bound during unwind (plus a post-unwind sweep if it settles later).
       let timer
       await Promise.race([
-        queue.catch(() => {}),
+        Promise.allSettled([queue.catch(() => {}), ...activeSettles]),
         new Promise((resolve) => {
           timer = setTimeout(resolve, 250)
           timer.unref?.()
