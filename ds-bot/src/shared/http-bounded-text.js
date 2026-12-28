@@ -1,8 +1,29 @@
 // Shared UTF-8 byte-bounded HTTP response text reader.
+// Uses only standard Uint8Array + TextEncoder/TextDecoder (no Node-only Buffer) so
+// it works identically across Node, React Native (Hermes), and browsers.
 // Checks declared `content-length`, counts UTF-8 bytes across streaming chunks
 // and non-streaming fallbacks, never splits multi-byte UTF-8 sequences when
 // truncating, cancels oversized or early-stopped streams, and lets callers
 // choose overflow handling (`'throw'`, `'truncate'`, or `'null'`).
+
+const textEncoder = new TextEncoder()
+const EMPTY_BYTES = new Uint8Array(0)
+
+function toUint8Array(value) {
+  if (value instanceof Uint8Array) return value
+  if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  return textEncoder.encode(String(value ?? ''))
+}
+
+function concatUint8Arrays(left, right) {
+  if (left.byteLength === 0) return right
+  if (right.byteLength === 0) return left
+  const merged = new Uint8Array(left.byteLength + right.byteLength)
+  merged.set(left, 0)
+  merged.set(right, left.byteLength)
+  return merged
+}
 
 function utf8PrefixByteLength(bytes, maxBytes) {
   if (maxBytes <= 0) return 0
@@ -60,7 +81,7 @@ export async function readBoundedText(
   if (!response?.body || typeof response.body.getReader !== 'function') {
     if (typeof response?.text === 'function') {
       const text = await response.text()
-      const bytes = Buffer.from(text, 'utf8')
+      const bytes = textEncoder.encode(text)
       if (bytes.byteLength > maxBytes) {
         if (onOverflow === 'null') return null
         if (onOverflow === 'truncate') return truncateUtf8Bytes(bytes, maxBytes)
@@ -69,13 +90,13 @@ export async function readBoundedText(
       return text
     }
     if (typeof response?.arrayBuffer === 'function') {
-      const buffer = Buffer.from(await response.arrayBuffer())
-      if (buffer.byteLength > maxBytes) {
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      if (bytes.byteLength > maxBytes) {
         if (onOverflow === 'null') return null
-        if (onOverflow === 'truncate') return truncateUtf8Bytes(buffer, maxBytes)
+        if (onOverflow === 'truncate') return truncateUtf8Bytes(bytes, maxBytes)
         throw overflowError()
       }
-      return buffer.toString('utf8')
+      return new TextDecoder().decode(bytes)
     }
     return ''
   }
@@ -84,7 +105,7 @@ export async function readBoundedText(
   const decoder = new TextDecoder()
   let text = ''
   let emittedBytes = 0
-  let carry = Buffer.alloc(0)
+  let carry = EMPTY_BYTES
   let completed = false
   try {
     for (;;) {
@@ -93,8 +114,8 @@ export async function readBoundedText(
         completed = true
         break
       }
-      const rawChunk = value instanceof Uint8Array ? value : Buffer.from(value ?? '')
-      const combined = carry.length > 0 ? Buffer.concat([carry, rawChunk]) : Buffer.from(rawChunk)
+      const rawChunk = toUint8Array(value)
+      const combined = concatUint8Arrays(carry, rawChunk)
       if (emittedBytes + combined.byteLength > maxBytes) {
         if (onOverflow === 'null') return null
         if (onOverflow === 'truncate') {
@@ -109,7 +130,7 @@ export async function readBoundedText(
         text += decoder.decode(combined.subarray(0, safeEnd))
         emittedBytes += safeEnd
       }
-      carry = safeEnd < combined.byteLength ? Buffer.from(combined.subarray(safeEnd)) : Buffer.alloc(0)
+      carry = safeEnd < combined.byteLength ? combined.slice(safeEnd) : EMPTY_BYTES
       if (typeof stopWhen === 'function' && stopWhen(text)) break
     }
     if (completed && carry.length > 0) text += decoder.decode(carry)
