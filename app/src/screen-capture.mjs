@@ -117,6 +117,7 @@ export function createScreenCapture({
   ipcMain,
   openExternal = async () => {},
   getMainWindow = () => null,
+  isQuitting = () => false,
   platform = process.platform,
   env = process.env,
   preload,
@@ -155,6 +156,7 @@ export function createScreenCapture({
         dataUrl: entry.dataUrl,
         labels: active.labels,
         ...(active.theme ? { theme: active.theme } : {}),
+        ...(initTimeoutMs > 0 ? { previewTimeoutMs: initTimeoutMs } : {}),
       })
       entry.initialized = true
       if (active.overlays.every(e => e.initialized)) {
@@ -239,6 +241,7 @@ export function createScreenCapture({
   }
 
   const restoreMainWindow = (mainWin, wasHidden, wasFullScreen) => {
+    if (isQuitting?.()) return
     if (!mainWin || mainWin.isDestroyed?.()) return
     if (wasHidden) {
       try { mainWin.show?.() } catch {}
@@ -487,6 +490,8 @@ export function createScreenCapture({
         }
 
         const matchedByIndex = new Map()
+        const usedSourceIds = new Set()
+        const sourceKeyOf = (s) => (s?.id !== undefined && String(s.id) !== '' ? String(s.id) : null)
         for (const group of resolutionGroups.values()) {
           const sources = await desktopCapturer.getSources({
             types: ['screen'],
@@ -501,14 +506,21 @@ export function createScreenCapture({
           }
 
           const usedSources = new Set()
+          const isSourceUsed = (s) => {
+            if (usedSources.has(s)) return true
+            const key = sourceKeyOf(s)
+            return key !== null && usedSourceIds.has(key)
+          }
           for (const info of group.items) {
-            let source = sources.find(s => !usedSources.has(s) && s?.display_id !== undefined && String(s.display_id) !== '' && String(s.display_id) === info.displayId)
+            let source = sources.find(s => !isSourceUsed(s) && s?.display_id !== undefined && String(s.display_id) !== '' && String(s.display_id) === info.displayId)
             if (!source && sources.length === displayInfos.length) {
               const positional = sources[info.index]
-              if (positional && !usedSources.has(positional)) source = positional
+              if (positional && !isSourceUsed(positional)) source = positional
             }
             if (!source?.thumbnail || source.thumbnail.isEmpty?.()) continue
             usedSources.add(source)
+            const key = sourceKeyOf(source)
+            if (key !== null) usedSourceIds.add(key)
             matchedByIndex.set(info.index, {
               displayId: info.displayId,
               bounds: info.bounds,
@@ -674,6 +686,9 @@ export function createScreenCapture({
   return {
     capture,
     isActive: () => active !== null,
+    cancelActive() {
+      active?.finish({ ok: false, canceled: true })
+    },
     dispose() {
       active?.finish({ ok: false, canceled: true }, { restore: false })
     },
@@ -1175,7 +1190,15 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
       });
 
       if (api) {
+        let previewTimer = null;
+        const clearPreviewTimer = () => {
+          if (previewTimer !== null) {
+            clearTimeout(previewTimer);
+            previewTimer = null;
+          }
+        };
         api.onInit((payload) => {
+          clearPreviewTimer();
           previewReady = false;
           clearSelection();
           if (payload?.theme === 'dark' || payload?.theme === 'light') {
@@ -1193,27 +1216,35 @@ export function overlayHtml(rawLabels = {}, { theme } = {}) {
             return;
           }
 
+          const previewTimeoutMs = typeof payload?.previewTimeoutMs === 'number' && payload.previewTimeoutMs > 0
+            ? payload.previewTimeoutMs
+            : 5000;
           const expectedSrc = payload.dataUrl;
           let settledLoad = false;
           const markReady = () => {
             if (settledLoad || backdrop.src !== expectedSrc) return;
             settledLoad = true;
+            clearPreviewTimer();
             previewReady = true;
           };
-          const markFailed = () => {
+          const markFailed = (reason) => {
             if (settledLoad || backdrop.src !== expectedSrc) return;
             settledLoad = true;
+            clearPreviewTimer();
             previewReady = false;
-            api.reportError?.('overlay-preview-failed');
+            api.reportError?.(typeof reason === 'string' && reason ? reason : 'overlay-preview-failed');
           };
+          previewTimer = setTimeout(() => {
+            markFailed('overlay-preview-timeout');
+          }, previewTimeoutMs);
           backdrop.onload = () => {
             if (typeof backdrop.decode === 'function') {
-              Promise.resolve(backdrop.decode()).then(markReady, markFailed);
+              Promise.resolve(backdrop.decode()).then(markReady, () => { markFailed('overlay-preview-failed'); });
             } else {
               markReady();
             }
           };
-          backdrop.onerror = markFailed;
+          backdrop.onerror = () => { markFailed('overlay-preview-failed'); };
           backdrop.src = expectedSrc;
           if (backdrop.complete && backdrop.naturalWidth > 0) {
             backdrop.onload();

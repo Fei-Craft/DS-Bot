@@ -52,6 +52,7 @@ function makeFakeEnv({
   fullScreenExitTimeoutMs = 1000,
   initTimeoutMs = 5000,
   throwOnInitSend = false,
+  isQuitting = () => false,
 } = {}) {
   const windows = []
   const ipcListeners = new Map()
@@ -219,6 +220,7 @@ function makeFakeEnv({
     ipcMain,
     openExternal: async (url) => { openedUrls.push(url) },
     getMainWindow: () => mainWin,
+    isQuitting,
     platform,
     env,
     preload: '/app/src/screen-capture-preload.cjs',
@@ -895,6 +897,8 @@ function runOverlayScriptHarness({
     document: docObj,
     Math,
     Promise,
+    setTimeout,
+    clearTimeout,
   })
 
   const dispatchWindow = (type, event = {}) => {
@@ -1353,4 +1357,109 @@ test('Wayland multi-display with empty display_id infers target display from thu
     senderFrame: env.windows[0].webContents.mainFrame,
   })
   assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})
+
+test('isQuitting prevents restoreMainWindow when overlay closes during app shutdown', async () => {
+  let quitting = false
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: true,
+    isQuitting: () => quitting,
+  })
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(env.windows.length, 1)
+  assert.equal(env.mainWin.hides, 1)
+
+  // Simulate Electron closing overlay windows during quit before will-quit fires
+  quitting = true
+  env.windows[0].destroy()
+  const result = await capturePromise
+  assert.deepEqual(result, { ok: false, canceled: true })
+  assert.equal(env.mainWin.shows, 0, 'mainWin must not be shown during app quit')
+  assert.equal(env.mainWin.focuses, 0, 'mainWin must not be focused during app quit')
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false], 'mainWin must not re-enter fullscreen during app quit')
+})
+
+test('cancelActive cancels an active overlay, restores mainWin, and keeps controller reusable', async () => {
+  const env = makeFakeEnv()
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(env.controller.isActive(), true)
+  assert.equal(env.windows.length, 1)
+
+  env.controller.cancelActive()
+  const result = await capturePromise
+  assert.deepEqual(result, { ok: false, canceled: true })
+  assert.equal(env.controller.isActive(), false)
+  assert.equal(env.windows[0].destroyed, true)
+  assert.equal(env.mainWin.shows, 1)
+  assert.equal(env.mainWin.focuses, 1)
+
+  // Controller remains usable after cancelActive (e.g. after system resume/unlock)
+  const secondCapture = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(env.controller.isActive(), true)
+  env.controller.cancelActive()
+  assert.deepEqual(await secondCapture, { ok: false, canceled: true })
+})
+
+test('non-Wayland multi-display tracks usedSourceIds globally across resolution groups', async () => {
+  const displays = [
+    { id: 10, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 },
+    { id: 20, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+  ]
+  const img1 = makeFakeImage(2880, 1800)
+  const img2 = makeFakeImage(1920, 1080)
+  const env = makeFakeEnv({
+    platform: 'linux',
+    env: { XDG_SESSION_TYPE: 'x11' },
+    displays,
+    getSources: async ({ thumbnailSize }) => {
+      if (thumbnailSize.width === 2880) {
+        // Group 1 (display 10) matches source at index 1 by display_id ('screen:10:0')
+        return [
+          { id: 'screen:other:0', display_id: '99', thumbnail: img1 },
+          { id: 'screen:10:0', display_id: '10', thumbnail: img1 },
+        ]
+      }
+      // Group 2 (display 20, index 1) has missing display_id and sources[1] is the SAME source.id 'screen:10:0'
+      return [
+        { id: 'screen:other:0', display_id: '', thumbnail: img2 },
+        { id: 'screen:10:0', display_id: '', thumbnail: img2 },
+      ]
+    },
+  })
+
+  const capturePromise = env.controller.capture()
+  await new Promise(r => setImmediate(r))
+  // Display 20 must NOT reuse 'screen:10:0' already matched to Display 10 in Group 1
+  assert.equal(env.windows.length, 1, 'display 20 must skip already-used source.id across resolution groups')
+  assert.equal(env.windows[0].bounds.x, 0)
+
+  env.controller.cancelActive()
+  assert.deepEqual(await capturePromise, { ok: false, canceled: true })
+})
+
+test('overlayHtml reports overlay-preview-timeout if backdrop decode hangs', async () => {
+  const harness = runOverlayScriptHarness({ width: 1280, height: 800, scaleFactor: 2, autoLoadBackdrop: false })
+  const backdrop = harness.elements.get('backdrop')
+  backdrop.decode = () => new Promise(() => {}) // never resolves or rejects
+
+  harness.triggerInit({
+    dataUrl: 'data:image/jpeg;base64,hanging',
+    scaleFactor: 2,
+    previewTimeoutMs: 25,
+  })
+  backdrop.onload()
+
+  await new Promise(r => setTimeout(r, 60))
+  assert.deepEqual(harness.reportedErrors, ['overlay-preview-timeout'])
+
+  // Selection remains blocked after timeout
+  harness.dispatchStage('mousedown', { button: 0, clientX: 50, clientY: 50, target: harness.elements.get('stage') })
+  harness.dispatchWindow('mousemove', { clientX: 200, clientY: 200 })
+  harness.dispatchWindow('mouseup')
+  assert.equal(harness.confirmed.length, 0)
 })

@@ -1400,19 +1400,6 @@ function handleIpc() {
     if (!fromWindow(event)) return
     void computerCursor.update(entry)
   })
-  let systemSuspended = false
-  let systemLocked = false
-  const syncSystemPaused = () => {
-    botViews?.setSystemPaused(systemSuspended || systemLocked)
-  }
-  const onSuspend = () => { systemSuspended = true; computerCursor.pause(); syncSystemPaused() }
-  const onResume = () => { systemSuspended = false; syncSystemPaused() }
-  const onLockScreen = () => { systemLocked = true; computerCursor.pause(); syncSystemPaused() }
-  const onUnlockScreen = () => { systemLocked = false; syncSystemPaused() }
-  powerMonitor.on('suspend', onSuspend)
-  powerMonitor.on('lock-screen', onLockScreen)
-  powerMonitor.on('resume', onResume)
-  powerMonitor.on('unlock-screen', onUnlockScreen)
   const screenCapture = createScreenCapture({
     BrowserWindow,
     desktopCapturer,
@@ -1424,12 +1411,31 @@ function handleIpc() {
       if (url === MACOS_SCREEN_RECORDING_URL) return electronShell.openExternal(url)
     },
     getMainWindow: () => mainWindow,
+    isQuitting: () => shell.isQuitting(),
     platform: process.platform,
     preload: join(here, 'screen-capture-preload.cjs'),
     log: logs,
   })
+  let systemSuspended = false
+  let systemLocked = false
+  const syncSystemPaused = () => {
+    botViews?.setSystemPaused(systemSuspended || systemLocked)
+  }
+  const onSuspend = () => { systemSuspended = true; computerCursor.pause(); screenCapture.cancelActive(); syncSystemPaused() }
+  const onResume = () => { systemSuspended = false; syncSystemPaused() }
+  const onLockScreen = () => { systemLocked = true; computerCursor.pause(); screenCapture.cancelActive(); syncSystemPaused() }
+  const onUnlockScreen = () => { systemLocked = false; syncSystemPaused() }
+  powerMonitor.on('suspend', onSuspend)
+  powerMonitor.on('lock-screen', onLockScreen)
+  powerMonitor.on('resume', onResume)
+  powerMonitor.on('unlock-screen', onUnlockScreen)
+  const onBeforeQuitCapture = () => {
+    if (shell.isQuitting()) screenCapture.dispose()
+  }
+  app.on('before-quit', onBeforeQuitCapture)
   app.once('will-quit', () => {
     pendingMainAction = undefined
+    app.off?.('before-quit', onBeforeQuitCapture)
     powerMonitor.off?.('suspend', onSuspend)
     powerMonitor.off?.('lock-screen', onLockScreen)
     powerMonitor.off?.('resume', onResume)
