@@ -322,6 +322,34 @@ function MeterRow({ entry, now, datetime, percent, reserveReset = false }) {
       : reserveReset ? h('span', { className: 'bt-la-q-reset', 'aria-hidden': true }) : null)
 }
 
+// The one number a row shows: the window with the least left, which is the one that stops the
+// account first. The rest is in the row's detail card. Its place is held while it loads.
+export function QuotaGlance({ result, loading = false }) {
+  const locale = dateLocale()
+  const percent = useMemo(() => new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 }), [locale])
+  let least = null
+  for (const group of result?.status === 'ok' ? result.groups ?? [] : []) {
+    for (const entry of group.windows ?? []) {
+      if (entry.disabled === true || !Number.isFinite(entry.remainingFraction)) continue
+      if (least === null || entry.remainingFraction < least.entry.remainingFraction) least = { entry, group }
+    }
+  }
+  if (least === null) return loading ? h('span', { className: 'bt-la-glance bt-la-q-meter', 'aria-hidden': true }, h('span', { className: 'bt-la-q-skel' })) : null
+  const { entry, group } = least
+  const label = windowLabel(entry)
+  const value = percent.format(entry.remainingFraction)
+  const width = Math.min(100, Math.max(0, Math.round(entry.remainingFraction * 100)))
+  return h('span', {
+    className: 'bt-la-glance bt-la-q-meter',
+    'data-tone': quotaTone(entry.remainingFraction, false),
+    role: 'img',
+    'aria-label': [group.label, label, value].filter(Boolean).join(' · '),
+  },
+  h('span', { className: 'bt-la-q-name' }, label),
+  h('span', { className: 'bt-la-q-track' }, h('span', { className: 'bt-la-q-fill', style: { width: `${width}%` } })),
+  h('span', { className: 'bt-la-q-pct' }, value))
+}
+
 export function QuotaStrip({ result, loading, onRefresh, compact = false }) {
   const [now, setNow] = useState(() => Date.now())
   const hasReset = result?.status === 'ok' && result.groups?.some(g => g.windows?.some(w => w.resetAt != null))
@@ -670,12 +698,15 @@ export function QuotaHoverRow({
     const target = event?.target
     if (!target || typeof target.closest !== 'function') return false
     if (popRef.current && typeof popRef.current.contains === 'function' && popRef.current.contains(target)) return false
-    return Boolean(target.closest('button, a, input, select, textarea, .bt-la-login'))
+    return Boolean(target.closest('button, a, input, select, textarea, .bt-la-login, .bt-menu'))
   }
 
   const scheduleOpen = (event) => {
     if (!canOpen || isRowInteractive(event)) return
     if (pinnedRef.current || otherPinned(closeNow)) return
+    // A row's menu is open in the same place.
+    const list = anchorRef.current?.closest?.('.bt-set-card') ?? anchorRef.current
+    if (list?.querySelector?.('[aria-haspopup=menu][aria-expanded=true]')) return
     hover.scheduleOpen(false)
   }
 
@@ -695,7 +726,7 @@ export function QuotaHoverRow({
   const onRowClick = (event) => {
     if (!canOpen) return
     if (isRowInteractive(event)) {
-      if (pinnedRef.current) closeNow()
+      closeNow()
       return
     }
     const target = event?.target
@@ -782,7 +813,8 @@ export function QuotaHoverRow({
     }
   }, [open, closeNow])
 
-  if (!supportsQuota && !hasPaths) return children
+  // The same wrapper either way: the row inside keeps its state when a quota or path arrives later.
+  if (!supportsQuota && !hasPaths) return h('div', { ref: anchorRef, className: 'bt-la-item' }, children)
 
   const passThrough = pathsOnly && !pinned
   const popNode = showPopover

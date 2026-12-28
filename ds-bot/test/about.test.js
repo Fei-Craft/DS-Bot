@@ -52,6 +52,7 @@ function page(update) {
   const buttons = find(row?.children ?? [], node => (node.type === 'button' ? [node] : []))
   return {
     hint: row?.props?.hint,
+    hasRow: Boolean(row),
     buttons: buttons.map(node => ({ text: node.children[0], className: node.props.className, click: () => node.props.onClick() })),
     autoSwitch: autoSwitch ? { on: autoSwitch.props.on, toggle: next => autoSwitch.props.onChange(next) } : null,
     channelSelect: channelSelect
@@ -138,10 +139,10 @@ test('update channel dropdown calls setOwnAppUpdateChannel and stays hidden outs
   assert.equal(webView.channelSelect, null)
 })
 
-test('without an app update state the row keeps today\'s text and no button', () => {
+test('without an app update state there is no empty DS Bot row', () => {
   for (const ownApp of [undefined, null, 'checking', {}]) {
     const view = page({ source: 'app', ownApp })
-    assert.equal(view.hint, 'Updates come with the DS Bot app.')
+    assert.equal(view.hasRow, false)
     assert.deepEqual(view.buttons, [])
   }
 })
@@ -433,4 +434,50 @@ test('VersionRollbackDialog catches synchronous loadVersions errors and ignores 
   closingGo.props.onClick()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(selected, [], 'cancelled rollback must not start during 160ms closing linger')
+})
+
+test('Official notices toggle and Announcements row wire to roster.announcements', () => {
+  const find = (node, pick) => (Array.isArray(node) ? node.flatMap(one => find(one, pick))
+    : node && typeof node === 'object' ? [...pick(node), ...find(node.children, pick)] : [])
+  const calls = []
+  const actions = {
+    repoStars: async () => null,
+    openAnnouncements: () => calls.push('openAnnouncements'),
+    setAnnouncementsEnabled: next => calls.push(['setAnnouncementsEnabled', next]),
+  }
+  const tree = AboutPage({
+    useUpdate: s => s({}),
+    roster: { announcements: { enabled: true, disabledByEnv: null, pending: [{ id: 'n1' }] } },
+    actions,
+    run: p => p,
+    Section: 'section',
+    Row: 'row',
+    Switch: 'switch',
+  })
+  const [toggleRow] = find(tree, n => (n.props?.label === 'Official notices' ? [n] : []))
+  const [toggle] = find(toggleRow?.children ?? [], n => (n.type === 'switch' ? [n] : []))
+  assert.equal(toggle?.props?.on, true)
+  assert.equal(toggle?.props?.disabled, false)
+  toggle.props.onChange(false)
+
+  const [anRow] = find(tree, n => (n.props?.label === 'Announcements' ? [n] : []))
+  const [openBtn] = find(anRow?.children ?? [], n => (n.type === 'button' ? [n] : []))
+  assert.equal(openBtn?.children?.[0], 'Open (1)')
+  openBtn.props.onClick()
+  assert.deepEqual(calls, [['setAnnouncementsEnabled', false], 'openAnnouncements'])
+
+  const envTree = AboutPage({
+    useUpdate: s => s({}),
+    roster: { announcements: { enabled: true, disabledByEnv: 'DS_BOT_ANNOUNCEMENTS_DISABLED', pending: [] } },
+    actions,
+    run: p => p,
+    Section: 'section',
+    Row: 'row',
+    Switch: 'switch',
+  })
+  const [envRow] = find(envTree, n => (n.props?.label === 'Official notices' ? [n] : []))
+  const [envToggle] = find(envRow?.children ?? [], n => (n.type === 'switch' ? [n] : []))
+  assert.equal(envRow?.props?.hint, 'Turned off by DS_BOT_ANNOUNCEMENTS_DISABLED.')
+  assert.equal(envToggle?.props?.on, false)
+  assert.equal(envToggle?.props?.disabled, true)
 })
