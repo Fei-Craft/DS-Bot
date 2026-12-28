@@ -2851,6 +2851,7 @@ test('a member question preserves its unshown lead-in in the room and originatin
   await s.rt.teamTools.find(tool => tool.name === 'group_relay').execute({}, { agent: { id: 'r1', inbox: s.agentOf('r1').inbox }, callId: 'question-lead-in', signal: new AbortController().signal })
   await s.flush()
   assert.equal(room.log.filter(line => line.text?.includes('Both routes are safe; A is shorter.')).length, 1)
+  await waitFor(() => s.fake.sent.filter(job => job.text.includes('Both routes are safe; A is shorter.')).length === 1, { label: 'the lead-in reached the IM group' })
   assert.equal(s.fake.sent.filter(job => job.text.includes('Both routes are safe; A is shorter.')).length, 1)
   assert.equal(s.fake.sent.filter(job => job.text.includes('Which route?')).length, 1)
   assert.ok(s.fake.sent.every(job => job.chat.key === 'g1'))
