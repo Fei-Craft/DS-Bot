@@ -4,9 +4,8 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
@@ -730,7 +729,7 @@ test('session_send_message is guarded in tools.js, privacy.js, and script-schedu
   assert.equal(approvalRequests[0].toolName, 'session_send_message')
 
   // 3. script-schedules.js disallows DSH 0.4 mutating/messaging tools inside unattended check scripts.
-  const schedSrc = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/host/script-schedules.js'), 'utf8')
+  const schedSrc = readFileSync(resolve(import.meta.dirname, '../src/host/script-schedules.js'), 'utf8')
   for (const forbidden of ['session_send_message', 'enter_worktree', 'exit_worktree', 'terminal_signal', 'team_task_create', 'team_task_update', 'timeline_reply']) {
     assert.ok(schedSrc.includes(`'${forbidden}'`), `DISALLOWED_SCRIPT_TOOLS missing ${forbidden}`)
   }

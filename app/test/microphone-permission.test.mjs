@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import {
   getMicrophoneAccessStatus,
   installMainSessionPermissionHandlers,
@@ -14,7 +13,7 @@ import {
   WIN_MICROPHONE_SETTINGS_URL,
 } from '../src/microphone-permission.mjs'
 
-const appDir = dirname(dirname(fileURLToPath(import.meta.url)))
+const appDir = dirname(import.meta.dirname)
 const ORIGIN = 'http://127.0.0.1:4123'
 
 test('electron-builder.yml declares macOS NSMicrophoneUsageDescription', () => {
