@@ -19,6 +19,7 @@ import { EarlierUserAttachments } from './user-message.js'
 import { IslandNotice, IslandPod } from './ui/island.js'
 import { WorkerIslandPod } from './worker-island.js'
 import { viewBottom } from './motion.js'
+import { botTintStyle } from '../shared/theme-palette.js'
 import { t } from './i18n.js'
 
 // -------------------------------------------------------------------------
@@ -304,7 +305,7 @@ function followsCleanPart(owner, parts, sessionId) {
   return index > 0 && owner.cleanParts.includes(parts[index - 1])
 }
 
-export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
+export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSession, useActivity, useMemoryNews, useTurnClock, useUi, useLive, useWork, useUserQuestions, useCards, useBrowserHolds, useBrowserPages, useComputer, useFrame, useSidebarPref, useStore, useConversationViews, useConnection, onReconnect, selectView, actions, PendingLearning, todos, dockOwnsForegroundApprovals = false, CleanHistory }) {
   const roster = useRoster(value => value)
   const selectedView = useStore?.(state => state.view)
   const away = useConversationViews?.(views => views.some(view => view.id === selectedView && view.id !== 'chat')) === true
@@ -522,6 +523,16 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     document.body.dataset.btRoom = ''
     return () => { delete document.body.dataset.btRoom }
   }, [isRoomHeader])
+  // The app puts the Bot's tint on `.dsb-chat` (app/ui/src/chat.js); here the body carries it.
+  const tintColor = bot === undefined ? undefined : bot.color ?? 'gray'
+  useEffect(() => {
+    if (tintColor === undefined || typeof document === 'undefined' || document.documentElement?.hasAttribute?.('data-dsb-desktop')) return undefined
+    const { dataset, style } = document.body
+    if (!dataset || !style?.setProperty) return undefined
+    for (const [name, value] of Object.entries(botTintStyle(tintColor))) style.setProperty(name, value)
+    dataset.btBotTint = ''
+    return () => { delete dataset.btBotTint }
+  }, [tintColor])
   const memoryNotice = !away && notice && changed !== null && roster.memory !== false
   const showGoal = room !== undefined && !away && (goal !== undefined || goalCompose)
   const showApprovals = approvalTargetId !== undefined && !away && approvals.length > 0
@@ -642,6 +653,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         useUi,
         useSessionStatus,
         useWork,
+        useUserQuestions,
         useBrowserPages,
         useFrame,
         useSidebarPref,
@@ -827,7 +839,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   const primaryHeader = showIsland
     ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill, topActions: memoryAction })
     : h('div', { className: 'bt-pill-shell', 'data-memory': memoryAction ? 'updated' : undefined }, pill, memoryAction)
-  return h('div', { ref: headRef, className: 'bt-head' },
+  return h('div', { ref: headRef, className: 'bt-head', 'data-bt-session': sessionId || undefined },
     primaryHeader,
     cleanHistory ? h(CleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),

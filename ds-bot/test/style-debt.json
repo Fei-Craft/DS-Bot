@@ -66,7 +66,7 @@
       "!important": 159
     },
     "styles.js": {
-      "!important": 62
+      "!important": 61
     },
     "usage-page.js": {
       "!important": 2
@@ -83,9 +83,6 @@
     "browser-pane.js": {
       "2px": 1,
       "3px": 2
-    },
-    "styles.js": {
-      "1px": 1
     },
     "usage-page.js": {
       "14px": 5,
