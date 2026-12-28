@@ -3755,23 +3755,97 @@ export function parseShellFlow(text) {
   let nextRedir = false
   let quote = null
   let atCmdStart = true
+  let groupDepth = 0 // nesting depth of emitted subshell/substitution push events
+  let timeOptPending = false // immediately after unquoted command-position `time` (one optional `-p`)
+  const caseStack = [] // { depth: groupDepth at case start, phase: 'head'|'pattern'|'action', leadingParenSkipped: boolean }
   const frames = [] // { kind: '$(' | '`', outerQuote: '"' | null }
+
+  const emitPush = () => { events.push({ kind: 'push' }); groupDepth += 1 }
+  const emitPop = () => {
+    events.push({ kind: 'pop' })
+    groupDepth = Math.max(0, groupDepth - 1)
+    while (caseStack.length > 0 && caseStack[caseStack.length - 1].depth > groupDepth) caseStack.pop()
+  }
+  const emitCurrentTokensOnly = () => {
+    if (current.length > 0) events.push({ kind: 'cmd', tokens: current.splice(0), nextSep: '', endOffset: text.length })
+    nextRedir = false
+  }
 
   const flushToken = () => {
     if (!hasToken) return
-    const value = buf
-    current.push({ value, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash })
-    // Shell reserved words / negation / brace-group opener at an actual command position (and unquoted)
-    // keep the NEXT word in command position too (if/then/while/do condition and body lists, `! ((...))`,
-    // `{ ((...)); ...; }`). Argument-position `if` (e.g. `echo if`) has tokenAtCmdStart=false so it never resets.
-    if (tokenAtCmdStart && !tokenQuoted && (SHELL_COMPOUND_PREFIX_KEYWORDS.has(value) || value === 'time')) {
-      atCmdStart = true
-    }
+    const tok = { value: buf, redir: tokenRedir, quoted: tokenQuoted, unquotedHash: tokenUnquotedHash }
+    const value = tok.value
+    const unquoted = !tok.quoted
     buf = ''
     hasToken = false
     tokenRedir = false
     tokenQuoted = false
     tokenUnquotedHash = false
+    current.push(tok)
+
+    const topCase = caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
+    const inTopCase = topCase !== null && topCase.depth === groupDepth
+
+    // Case grammar state machine (never add case/in to SHELL_COMPOUND_PREFIX_KEYWORDS):
+    // head test word -> `in` -> pattern words (not commands) -> pattern `)` (handled at char level)
+    // -> action list -> top-level `;;`/`;&`/`;;&` (char level) or `esac` here.
+    if (inTopCase && topCase.phase === 'head' && unquoted && value === 'in') {
+      topCase.phase = 'pattern'
+      topCase.leadingParenSkipped = false
+      current.length = 0
+      nextRedir = false
+      atCmdStart = false
+      timeOptPending = false
+      return
+    }
+    if (inTopCase && topCase.phase !== 'head' && unquoted && value === 'esac') {
+      current.length = 0
+      current.push(tok)
+      emitCurrentTokensOnly()
+      caseStack.pop()
+      atCmdStart = false
+      timeOptPending = false
+      return
+    }
+    if (inTopCase && (topCase.phase === 'pattern' || topCase.phase === 'head')) {
+      // Pattern words and case test-word tokens are grammar tokens, not simple-command words.
+      current.length = 0
+      nextRedir = false
+      atCmdStart = false
+      timeOptPending = false
+      return
+    }
+
+    if (tokenAtCmdStart && unquoted && value === 'case') {
+      // Emit `case` alone so stripShellCompoundKeywords accounts branchDepth (+1); test word follows.
+      emitCurrentTokensOnly()
+      caseStack.push({ depth: groupDepth, phase: 'head', leadingParenSkipped: false })
+      atCmdStart = false
+      timeOptPending = false
+      return
+    }
+
+    // Command-position `time` enters a one-shot `-p` option state; `-p` ONLY in that state keeps
+    // atCmdStart=true (option words after any other command never do). Bash grammar `time [-p] pipeline`
+    // allows a single `-p` (bash 3.2 rejects `time --` and `time -p -p`, verified in round6/bash-semantics.log).
+    if (tokenAtCmdStart && unquoted && value === 'time') {
+      atCmdStart = true
+      timeOptPending = true
+      return
+    }
+    if (timeOptPending) {
+      timeOptPending = false
+      if (unquoted && value === '-p') {
+        atCmdStart = true
+        return
+      }
+    }
+
+    // Shell reserved words / negation / brace-group opener at an actual command position (and unquoted)
+    // keep the NEXT word in command position too; argument-position `if` has tokenAtCmdStart=false.
+    if (tokenAtCmdStart && unquoted && SHELL_COMPOUND_PREFIX_KEYWORDS.has(value)) {
+      atCmdStart = true
+    }
   }
   const flushSegment = (nextSep = '', endOffset = text.length) => {
     flushToken()
@@ -3823,7 +3897,7 @@ export function parseShellFlow(text) {
           frames.push({ kind: '$(', outerQuote: '"' })
           quote = null
           flushSegment('$(', i)
-          events.push({ kind: 'push' })
+          emitPush()
           atCmdStart = true
           i += 1
         }
@@ -3831,14 +3905,14 @@ export function parseShellFlow(text) {
         frames.push({ kind: '$(', outerQuote: '"' })
         quote = null
         flushSegment('$(', i)
-        events.push({ kind: 'push' })
+        emitPush()
         atCmdStart = true
         i += 1
       } else if (ch === '`') {
         frames.push({ kind: '`', outerQuote: '"' })
         quote = null
         flushSegment('`', i)
-        events.push({ kind: 'push' })
+        emitPush()
         atCmdStart = true
       } else {
         startToken()
@@ -3866,14 +3940,15 @@ export function parseShellFlow(text) {
     if (ch === '$' && text[i + 1] === '(') {
       frames.push({ kind: '$(', outerQuote: null })
       flushSegment('$(', i)
-      events.push({ kind: 'push' })
+      emitPush()
       atCmdStart = true
       i += 1
       continue
     }
     if (ch === ')' && frames.length > 0 && frames[frames.length - 1].kind === '$(') {
+      timeOptPending = false
       flushSegment(')', i)
-      events.push({ kind: 'pop' })
+      emitPop()
       quote = frames.pop().outerQuote
       atCmdStart = false
       continue
@@ -3882,6 +3957,7 @@ export function parseShellFlow(text) {
       // Command-position `((...))` is a bash arithmetic compound command evaluated in the CURRENT
       // shell (not a nested subshell). Represent it as a synthetic arithmetic-expansion cmd event
       // marked `arithCommand` so flow collects its mutations without push/pop overlay loss.
+      timeOptPending = false
       const ar = scanBalancedArithParens(text, i, false)
       if (ar !== null) {
         flushSegment('', i)
@@ -3906,44 +3982,92 @@ export function parseShellFlow(text) {
         continue
       }
     }
+    if (ch === '(' || ch === ')') {
+      if (ch === ')' && hasToken) flushToken()
+      const topCase = caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
+      if (topCase && topCase.depth === groupDepth && topCase.phase === 'pattern') {
+        // Optional leading `(` of `(pattern)` is grammar decoration, NOT a subshell push; pattern `)`
+        // closes ONLY the pattern and NEVER emits a subshell pop (varStack / outer push-pop stay intact).
+        if (ch === '(' && !topCase.leadingParenSkipped && !hasToken && current.length === 0 && text[i + 1] !== '(') {
+          topCase.leadingParenSkipped = true
+          continue
+        }
+        if (ch === ')') {
+          current.length = 0
+          nextRedir = false
+          topCase.phase = 'action'
+          atCmdStart = true
+          timeOptPending = false
+          continue
+        }
+      }
+    }
     if (ch === '(') {
+      timeOptPending = false
       flushSegment('(', i)
-      events.push({ kind: 'push' })
+      emitPush()
       atCmdStart = true
       continue
     }
     if (ch === ')') {
+      timeOptPending = false
       flushSegment(')', i)
-      events.push({ kind: 'pop' })
+      emitPop()
       atCmdStart = false
       continue
     }
     if (ch === '`') {
       flushSegment('`', i)
       if (frames.length > 0 && frames[frames.length - 1].kind === '`') {
-        events.push({ kind: 'pop' })
+        emitPop()
         quote = frames.pop().outerQuote
         atCmdStart = false
       } else {
         frames.push({ kind: '`', outerQuote: null })
-        events.push({ kind: 'push' })
+        emitPush()
         atCmdStart = true
       }
+      timeOptPending = false
       continue
     }
     if (ch === '&' && text[i + 1] === '&') {
+      timeOptPending = false
       flushSegment('&&', i)
       atCmdStart = true
       i += 1
       continue
     }
     if (ch === '|' && text[i + 1] === '|') {
+      timeOptPending = false
       flushSegment('||', i)
       atCmdStart = true
       i += 1
       continue
     }
-    if (ch === ';' || ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
+    if (ch === ';') {
+      // Top-level case action terminator (`;;`, `;&`, `;;&`) starts the next pattern list (only when
+      // outside inner subshells/paren groups: groupDepth === topCase.depth).
+      const topCase = caseStack.length > 0 ? caseStack[caseStack.length - 1] : null
+      if (topCase && topCase.depth === groupDepth && topCase.phase === 'action' && (text[i + 1] === ';' || text[i + 1] === '&')) {
+        flushSegment(';', i)
+        topCase.phase = 'pattern'
+        topCase.leadingParenSkipped = false
+        atCmdStart = false
+        timeOptPending = false
+        if (text[i + 1] === ';') {
+          i += (text[i + 2] === '&' ? 2 : 1)
+        } else {
+          i += 1
+        }
+        continue
+      }
+      timeOptPending = false
+      flushSegment(ch, i)
+      atCmdStart = true
+      continue
+    }
+    if (ch === '\n' || ch === '\r' || ch === '|' || ch === '&') {
+      timeOptPending = false
       flushSegment(ch, i)
       atCmdStart = true
       continue
@@ -4605,34 +4729,58 @@ export function applyShellAssignments(tokens, vars, bases, localVars, { conditio
     return { persistent: true, cmdVars: localVars }
   }
   if (cmd === 'env') {
-    const envAssigns = []
+    // Expand every env argument word left-to-right for side effects; only leading `name=` words before
+    // the utility name are env assignments (later words are utility args, never shell assignments).
+    const targetMap = createLocalVarOverlay(localVars)
+    let hasEnvAssign = false
+    let inUtilityArgs = false
     for (let i = 1; i < tokens.length && !tokens[i].redir; i += 1) {
       const v = tokens[i].value
-      if (v === '-u' || v === '--unset' || v === '-C' || v === '--chdir') { i += 1; continue }
-      if (v.startsWith('-')) continue
-      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(v)
-      if (m === null) break
-      envAssigns.push({ name: m[1], raw: m[2] })
-    }
-    if (envAssigns.length > 0) {
-      const targetMap = createLocalVarOverlay(localVars)
-      for (const assign of envAssigns) {
-        recordLocalVar(targetMap, assign.name, expandRhs(assign.raw, targetMap), {
+      if (!inUtilityArgs && (v === '-u' || v === '--unset' || v === '-C' || v === '--chdir')) {
+        expandRhs(v, targetMap)
+        flushRhsPostVars(targetMap)
+        if (i + 1 < tokens.length && !tokens[i + 1].redir) {
+          expandRhs(tokens[i + 1].value, targetMap)
+          flushRhsPostVars(targetMap)
+          i += 1
+        }
+        continue
+      }
+      if (!inUtilityArgs && v.startsWith('-')) {
+        expandRhs(v, targetMap)
+        flushRhsPostVars(targetMap)
+        continue
+      }
+      const m = !inUtilityArgs ? /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(v) : null
+      if (m !== null) {
+        hasEnvAssign = true
+        recordLocalVar(targetMap, m[1], expandRhs(m[2], targetMap), {
           conditional: true,
-          defaultValues: defaultsFor(assign.name),
+          defaultValues: defaultsFor(m[1]),
         })
         flushRhsPostVars(targetMap)
+      } else {
+        inUtilityArgs = true
+        expandRhs(v, targetMap)
+        flushRhsPostVars(targetMap)
       }
-      return { persistent: false, cmdVars: targetMap }
     }
+    if (hasEnvAssign) return { persistent: false, cmdVars: targetMap }
   }
 
   // Declaration builtins: `export`, `local`, `readonly`, `declare`, `typeset`, `set`, `set-variable`
+  // Expand EVERY argument word left-to-right so non-assignment words (e.g. `z$((++x))`) contribute
+  // their arithmetic side effects to localVars BEFORE later `b=$x` words are expanded. Non-assignment
+  // and option words only merge their expansion postVars (they never write a LHS binding).
   if (cmd === 'export' || cmd === 'local' || cmd === 'readonly' || cmd === 'declare' || cmd === 'typeset' || cmd === 'set') {
     for (let i = 1; i < tokens.length; i += 1) {
       const tok = tokens[i]
       if (tok.redir) continue
-      if (tok.value.startsWith('-') || (cmd === 'set' && /^\/[ap]$/i.test(tok.value))) continue
+      if (tok.value.startsWith('-') || (cmd === 'set' && /^\/[ap]$/i.test(tok.value))) {
+        expandRhs(tok.value, localVars)
+        flushRhsPostVars(localVars)
+        continue
+      }
       const m = /^([A-Za-z_][A-Za-z0-9_]*)(\+?=)(.*)$/s.exec(tok.value)
       if (m !== null) {
         const isAppend = m[2] === '+='
@@ -4641,8 +4789,10 @@ export function applyShellAssignments(tokens, vars, bases, localVars, { conditio
           conditional,
           defaultValues: (conditional || isAppend) ? defaultsFor(m[1]) : undefined,
         })
-        flushRhsPostVars(localVars)
+      } else {
+        expandRhs(tok.value, localVars)
       }
+      flushRhsPostVars(localVars)
     }
     return { persistent: true, cmdVars: localVars }
   }
@@ -5515,7 +5665,7 @@ function isCommandSafeUnderUncertainCwd(tokens, exempt, recursiveInfo, cdInfo, v
   return true
 }
 
-function analyzeShellFlow(rawText, initialBase, vars, {
+export function analyzeShellFlow(rawText, initialBase, vars, {
   initialBases,
   initialPrevBases,
   initialLocalVars = new Map(),

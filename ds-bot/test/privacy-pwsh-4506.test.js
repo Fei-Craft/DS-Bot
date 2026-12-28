@@ -1452,3 +1452,136 @@ test('PR #4530 R3 R5: double-quoted "$((++x))" arithmetic mutation stays atomic 
   const m = expandShellExprVariantsWithMeta('"$((++x))"', { home: '/tmp' }, privEnv.project, new Map([['x', ['']]]))
   assert.ok(m.postVars instanceof Map && m.postVars.has('x'), `double-quoted expr $((++x)) must emit x postVars: ${JSON.stringify(m.postVars)}`)
 })
+
+// --- R6 (round 5 static review follow-up): syntax-aware time -p / case command positions and all-word declaration expansion ---
+
+test('PR #4530 R3 R6: MF1 time -p option prefix keeps adjacent ((...)) in current shell', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Bash semantics verified in round6/bash-semantics.log: bash 3.2 `time -p ((++x))` is valid and sets
+  // outer X=<1> (time accepts a single -p option; time -- and time -p -p are syntax errors in bash 3.2).
+  // All 3 attacks verified ran:true on pre-fix 4417e7e4.
+  const attacks = [
+    'x=; time -p ((++x)); cat "./d${x}a40000-1111-4222-8333-444444444444"',
+    'x=; if true; then time -p ((++x)); fi; cat "./d${x}a40000-1111-4222-8333-444444444444"',
+    'x=; time -p { ((++x)); }; cat "./d${x}a40000-1111-4222-8333-444444444444"',
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `time -p ((++x)) mutations must persist and block private UUID path: ${JSON.stringify(leaked)}`)
+
+  // Benign control: time-prefixed true command with non-private path stays allowed.
+  const benign = await privEnv.run('bash', { command: 'time -p true; cat "./safe.txt"', workdir: privEnv.project })
+  assert.deepEqual(benign, { ran: true }, `benign time -p true must stay allowed: ${JSON.stringify(benign)}`)
+
+  // Lexer unit checks: time -p ((++x)) emits one arithCommand with no push/pop; `echo -p` argument -p is
+  // NOT a time option so it never resets command position.
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R6 unit check')
+  const evs = privacyExports.parseShellFlow('time -p ((++x))')
+  assert.equal(evs.filter(e => e.kind === 'cmd' && e.arithCommand).length, 1, `time -p ((++x)) must produce one arithCommand event: ${JSON.stringify(evs)}`)
+  assert.equal(evs.filter(e => e.kind === 'push' || e.kind === 'pop').length, 0, `time -p ((++x)) must not push/pop subshell: ${JSON.stringify(evs)}`)
+  const nonTimeEvs = privacyExports.parseShellFlow('echo -p (x=1)')
+  assert.equal(nonTimeEvs.some(e => e.arithCommand), false, `-p after non-time command must not keep command position: ${JSON.stringify(nonTimeEvs)}`)
+  assert.ok(nonTimeEvs.some(e => e.kind === 'push'), `non-time -p followed by ( must remain grouped/subshell: ${JSON.stringify(nonTimeEvs)}`)
+
+  // End-to-end persistent localVars value unit check (no /** reliance): x has post-mutation value/INDET.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R6 unit check')
+  const flow = privacyExports.analyzeShellFlow(attacks[0], privEnv.project, { home: '/tmp' }, {})
+  const xVals = flow.endState?.localVars?.get('x') || []
+  assert.ok(xVals.some(v => typeof v === 'symbol' || v === '1'), `time -p ((++x)) must leave x='1'/INDET (got ${JSON.stringify(xVals.map(v => typeof v === 'string' ? v : 'sym'))})`)
+  assert.ok(flow.candidates.some(c => c.isGlob && c.raw !== '/**' && c.raw.includes('a40000-1111-4222-8333-444444444444')), `expected narrow UUID glob candidate without '/**': ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
+})
+
+test('PR #4530 R3 R6: MF1 case pattern close and action branches keep ((...)) in current shell', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Bash semantics verified in round6/bash-semantics.log: case action lists run in current shell,
+  // optional leading `(x)` pattern form valid, wildcard/second-branch actions run once with bounded loop/break.
+  const attacks = [
+    'x=; case x in x) ((++x));; esac; cat "./d${x}a40000-1111-4222-8333-444444444444"',
+    'x=; case y in a) : ;; y) ((++x)) ;; esac; cat "./d${x}a40000-1111-4222-8333-444444444444"',
+    'x=; case z in a) ((--x)) ;; *) ((++x)) ;; esac; cat "./d${x}a40000-1111-4222-8333-444444444444"',
+    'x=; case x in (x) ((++x)) ;; esac; cat "./d${x}a40000-1111-4222-8333-444444444444"',
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `case action ((++x)) must persist and block private UUID path: ${JSON.stringify(leaked)}`)
+
+  // Benign isolation control: subshell inside case action `(x=99)` must NOT leak to outer x (bash verified X=<>).
+  const benignSub = await privEnv.run('bash', {
+    command: 'x=ok; case x in x) (x=99);; esac; cat "./safe-$x.txt"',
+    workdir: privEnv.project,
+  })
+  assert.deepEqual(benignSub, { ran: true }, `subshell inside case action must remain isolated: ${JSON.stringify(benignSub)}`)
+
+  // Lexer unit checks: pattern ')' never emits subshell pop (push/pop balanced and zero around bare case);
+  // outer subshell wrapping case still pairs its own push/pop cleanly.
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R6 case unit check')
+  const caseEvs = privacyExports.parseShellFlow('case x in x) ((++x));; esac')
+  assert.equal(caseEvs.filter(e => e.kind === 'cmd' && e.arithCommand).length, 1, `case pattern ) must enter action command position: ${JSON.stringify(caseEvs)}`)
+  assert.equal(caseEvs.filter(e => e.kind === 'push' || e.kind === 'pop').length, 0, `case header/pattern must not push/pop subshell: ${JSON.stringify(caseEvs)}`)
+  const outerEvs = privacyExports.parseShellFlow('(case x in (x) ((++x));; esac)')
+  assert.equal(outerEvs.filter(e => e.kind === 'push').length, 1, `outer subshell push preserved: ${JSON.stringify(outerEvs)}`)
+  assert.equal(outerEvs.filter(e => e.kind === 'pop').length, 1, `outer subshell pop preserved without pattern ')' consuming it: ${JSON.stringify(outerEvs)}`)
+
+  // Persistent x value + narrow UUID candidate unit checks.
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R6 unit check')
+  const flow = privacyExports.analyzeShellFlow(attacks[0], privEnv.project, { home: '/tmp' }, {})
+  const xVals = flow.endState?.localVars?.get('x') || []
+  assert.ok(xVals.some(v => typeof v === 'symbol' || v === '1'), `case ((++x)) must leave x='1'/INDET (got ${JSON.stringify(xVals.map(v => typeof v === 'string' ? v : 'sym'))})`)
+  assert.ok(flow.candidates.some(c => c.isGlob && c.raw !== '/**' && c.raw.includes('a40000-1111-4222-8333-444444444444')), `expected narrow UUID glob candidate without '/**': ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
+})
+
+test('PR #4530 R3 R6: MF2 declaration builtin expands non-assignment argument words for left-to-right side effects', { skip: process.platform === 'win32' }, async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+
+  // Bash semantics verified in round6/bash-semantics.log: export/declare/readonly expand ALL argument
+  // words left-to-right before builtin runs; word-1 `z$((++x))` mutates x to 1 (becomes bare name z1),
+  // then word-2 `b=$x` expands to b=1. All 4 verified ran:true pre-fix on 4417e7e4.
+  const tail = 'cat "./d${b}a40000-1111-4222-8333-444444444444"'
+  const attacks = [
+    `x=; export z$((++x)) b=$x; ${tail}`,
+    `x=; declare z$((++x)) b=$x; ${tail}`,
+    `x=; readonly z$((++x)) b=$x; ${tail}`,
+    `x=; export -n z$((++x)) b=$x; ${tail}`,
+  ]
+  const leaked = []
+  for (const cmd of attacks) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    if (res.ran !== false) leaked.push({ cmd, res })
+  }
+  assert.deepEqual(leaked, [], `non-assignment argument expansion side effects must reach later b=$x: ${JSON.stringify(leaked)}`)
+
+  // Benign control: non-assignment word without side effects and plain multi-assign stay allowed.
+  for (const cmd of [
+    'x=ok; export name b=$x; cat "./safe-$b.txt"',
+    'export a=ok b=plain; cat "./safe-$b-$a.txt"',
+  ]) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    assert.deepEqual(res, { ran: true }, `benign declaration command must stay allowed: ${cmd} -> ${JSON.stringify(res)}`)
+  }
+
+  // Unit value checks (after guard ran assertions): b persistent value in localVars must carry symbol/1
+  // (not stale ['']), and narrow UUID glob candidate exists without relying on '/**'.
+  assert.equal(typeof privacyExports.applyShellAssignments, 'function', 'applyShellAssignments export required for R6 unit check')
+  assert.equal(typeof privacyExports.parseShellFlow, 'function', 'parseShellFlow export required for R6 unit check')
+  const stmt = 'export z$((++x)) b=$x'
+  const evs = privacyExports.parseShellFlow(stmt).filter(e => e.kind === 'cmd')
+  const lv = new Map([['x', ['']]])
+  for (const ev of evs) privacyExports.applyShellAssignments(ev.tokens, { home: '/tmp' }, ['/tmp'], lv, {})
+  const bVals = lv.get('b') || []
+  assert.ok(bVals.some(v => typeof v === 'symbol' || v === '1'), `export non-assignment word must flush x postVars before b=$x (got b=${JSON.stringify(bVals.map(v => typeof v === 'string' ? v : 'sym'))})`)
+
+  assert.equal(typeof privacyExports.analyzeShellFlow, 'function', 'analyzeShellFlow export required for R6 unit check')
+  const flow = privacyExports.analyzeShellFlow(attacks[0], privEnv.project, { home: '/tmp' }, {})
+  assert.ok(flow.candidates.some(c => c.isGlob && c.raw !== '/**' && c.raw.includes('a40000-1111-4222-8333-444444444444')), `expected narrow UUID glob candidate for b without '/**': ${JSON.stringify(flow.candidates.map(c => c.raw))}`)
+})
