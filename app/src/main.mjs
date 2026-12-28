@@ -362,6 +362,7 @@ let copying
 let relaunching = false
 const copyAbort = new AbortController()
 let modulesLoading
+const registeredIpcModules = new Set()
 let browserGuests
 let botViews
 let activeShortcuts = []
@@ -1402,11 +1403,17 @@ const mainWindowState = {
   clearTrayReloadAsk() { trayReloadAsk = undefined },
 }
 
+function registerIpcOnce(key, register) {
+  if (registeredIpcModules.has(key)) return
+  register()
+  registeredIpcModules.add(key)
+}
+
 function handleIpc() {
   // A throwaway run (DS_BOT_HOME) keeps its folders where it was told.
   const fixed = Boolean(process.env.DS_BOT_HOME)
 
-  registerShellIpc({
+  registerIpcOnce('shell', () => registerShellIpc({
     electron: {
       app,
       BrowserWindow,
@@ -1446,17 +1453,17 @@ function handleIpc() {
       setPlaces: (next) => { places = next },
       saveLocations: (next) => { saveLocations(next) },
     },
-  })
+  }))
 
-  registerBrowserViewsIpc({
+  registerIpcOnce('browser-views', () => registerBrowserViewsIpc({
     IPC,
     ipcMain,
     assertWindow,
     getBrowserGuests: () => browserGuests,
     getBotViews: () => botViews,
-  })
+  }))
 
-  registerCookieImportIpc({
+  registerIpcOnce('cookie-import', () => registerCookieImportIpc({
     IPC,
     BrowserWindow,
     ipcMain,
@@ -1481,9 +1488,9 @@ function handleIpc() {
       seedOriginsInPartition,
     }),
     tx: (...args) => tx(...args),
-  })
+  }))
 
-  registerUpdatesProxyIpc({
+  registerIpcOnce('updates-proxy', () => registerUpdatesProxyIpc({
     IPC,
     ipcMain,
     electronShell,
@@ -1497,9 +1504,9 @@ function handleIpc() {
     proxyPrefsFile,
     setProxyPrefs: (saved) => { proxyPrefs = saved },
     applyProxyToAllSessions,
-  })
+  }))
 
-  registerWorkspaceMediaIpc({
+  registerIpcOnce('workspace-media', () => registerWorkspaceMediaIpc({
     IPC,
     app,
     clipboard,
@@ -1513,7 +1520,7 @@ function handleIpc() {
     getMainWindow: () => mainWindow,
     getHost: () => host,
     tx: (...args) => tx(...args),
-  })
+  }))
 }
 
 // The window that a dialog belongs to: the start window while it shows, then the team window.

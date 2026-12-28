@@ -394,3 +394,434 @@ test('trySideCommandStage passes items to clearUntouchedCommandDraft so attachme
   assert.equal(attachmentClears[0].length, 0)
   assert.equal(ctx[11][11].current.has('blob:side-1'), false)
 })
+
+async function loadRealComposerHarness() {
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `
+        export { Composer, clearFailedSends } from './app/ui/src/composer-area.js'
+        export { ClassicSessionFeedbackDialog } from './app/ui/src/classic-feedback.js'
+        export { FailedSendBar } from './app/ui/src/failed-send-bar.js'
+      `,
+      resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
+      loader: 'js',
+    },
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    nodePaths: [fileURLToPath(new URL('../node_modules', import.meta.url))],
+    write: false,
+    logLevel: 'silent',
+    external: ['react', 'react-dom'],
+    plugins: [{
+      name: 'real-composer-integration-stubs',
+      setup(bundler) {
+        bundler.onResolve({ filter: /dsh-primitives\.js$/ }, () => ({ path: 'dsh-primitives.js', namespace: 'prim-stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'prim-stub' }, () => ({
+          contents: `
+            export const fileExtension = name => /\\.([^./\\\\]+)$/.exec(String(name ?? ''))?.[1] ?? ''
+            export const fileSizeText = bytes => (Number.isFinite(bytes) ? bytes + ' B' : '')
+            export const writeClipboard = async () => true
+            export const MarkdownText = ({ text }) => text
+            export const CopyableText = ({ text }) => text
+            export const Shimmer = ({ children }) => children
+            export const Spinner = () => null
+            export const FishLogo = () => null
+            export const InlineNotice = ({ children }) => children
+            export const Pill = ({ children }) => children
+            export const Button = ({ children }) => children
+            export const Tooltip = ({ children }) => children
+            export const formatDuration = ms => ms + 'ms'
+          `,
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+
+  let activeTree = null
+  let effects = []
+  let idSeq = 0
+  const depsChanged = (prev, next) => {
+    if (!prev || !next || prev.length !== next.length) return true
+    for (let i = 0; i < prev.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true
+    }
+    return false
+  }
+  const slot = (make) => {
+    const idx = activeTree.index++
+    return activeTree.slots[idx] ??= make()
+  }
+  class MiniComponent {
+    constructor(props) { this.props = props; this.state = {} }
+    setState(next) { this.state = { ...this.state, ...(typeof next === 'function' ? next(this.state, this.props) : next) } }
+  }
+  const react = {
+    Component: MiniComponent,
+    Fragment: 'fragment',
+    memo: fn => fn,
+    lazy: fn => fn,
+    Suspense: ({ children }) => children,
+    createContext: value => ({ _v: value, Provider: ({ children }) => children }),
+    useContext: ctx => ctx?._v,
+    useId: () => slot(() => `cs-id-${++idSeq}`),
+    createElement: (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } }),
+    useState: (initial) => {
+      const cell = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
+      return [cell.value, next => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
+    },
+    useRef: initial => slot(() => ({ current: initial })),
+    useEffect: (fn, deps) => {
+      const cell = slot(() => ({ deps: null, cleanup: null }))
+      if (cell.deps === null || deps === undefined || depsChanged(cell.deps, deps)) {
+        cell.deps = deps ?? null
+        effects.push(() => {
+          cell.cleanup?.()
+          const c = fn()
+          cell.cleanup = typeof c === 'function' ? c : null
+        })
+      }
+    },
+    useLayoutEffect: (fn, deps) => react.useEffect(fn, deps),
+    useMemo: (fn, deps) => {
+      const cell = slot(() => ({ deps: null, value: undefined }))
+      if (cell.deps === null || deps === undefined || depsChanged(cell.deps, deps)) {
+        cell.deps = deps ?? null
+        cell.value = fn()
+      }
+      return cell.value
+    },
+    useCallback: (fn, deps) => react.useMemo(() => fn, deps),
+    useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+  }
+
+  const storageMap = new Map()
+  const localStorage = {
+    getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)) },
+    removeItem: k => { storageMap.delete(k) },
+    clear: () => { storageMap.clear() },
+  }
+  const blobUrls = new Set()
+  const revokedUrls = []
+  const FakeURL = class extends URL {}
+  FakeURL.createObjectURL = () => {
+    const u = `blob:real-${blobUrls.size + 1}`
+    blobUrls.add(u)
+    return u
+  }
+  FakeURL.revokeObjectURL = (u) => {
+    revokedUrls.push(u)
+    blobUrls.delete(u)
+  }
+
+  const mod = { exports: {} }
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    require: (id) => {
+      if (id === 'react') return react
+      if (id === 'react-dom') return { createPortal: x => x }
+      throw new Error(`Unexpected require: ${id}`)
+    },
+    console,
+    window: null,
+    document: {
+      activeElement: null,
+      body: {},
+      documentElement: {},
+      querySelector: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    localStorage,
+    navigator: { platform: 'Linux', userAgent: 'node' },
+    URL: FakeURL,
+    Blob,
+    File: class FakeFile {
+      constructor(parts, name, opts = {}) {
+        this._buf = Buffer.concat(parts.map(p => (typeof p === 'string' ? Buffer.from(p) : Buffer.from(p))))
+        this.name = name
+        this.type = opts.type ?? ''
+        this.size = this._buf.length
+      }
+      async arrayBuffer() { return this._buf.buffer.slice(this._buf.byteOffset, this._buf.byteOffset + this._buf.byteLength) }
+    },
+    Uint8Array,
+    TextEncoder,
+    TextDecoder,
+    btoa: str => Buffer.from(str, 'binary').toString('base64'),
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    requestAnimationFrame: fn => { fn(); return 1 },
+    cancelAnimationFrame() {},
+    fetch: async () => new Response(JSON.stringify({ ok: true, value: { id: 'staged-1' } }), { status: 200 }),
+    Date,
+    Promise,
+    Error,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Math,
+  }
+  sandbox.window = sandbox
+  sandbox.globalThis = sandbox
+  sandbox.addEventListener = () => {}
+  sandbox.removeEventListener = () => {}
+  runInNewContext(outputFiles[0].text, sandbox, { filename: 'real-composer-submit.test.cjs' })
+
+  const mount = (Component, initialProps) => {
+    const states = new Map()
+    const renderNode = (node, path) => {
+      if (node === null || node === undefined || typeof node !== 'object') return node
+      if (Array.isArray(node)) return node.map((child, i) => renderNode(child, `${path}.${i}`))
+      if (typeof node.type === 'function') {
+        if (node.type.prototype && typeof node.type.prototype.render === 'function') {
+          const key = `${path}:${node.type.name || 'cls'}:${node.props?.key ?? ''}`
+          let inst = states.get(key)
+          if (!inst) {
+            inst = new node.type(node.props ?? {})
+            states.set(key, inst)
+          } else {
+            inst.props = node.props ?? {}
+          }
+          return renderNode(inst.render(), key)
+        }
+        const key = `${path}:${node.type.name || 'fn'}:${node.props?.key ?? ''}`
+        let inst = states.get(key)
+        if (!inst) {
+          inst = { slots: [], index: 0 }
+          states.set(key, inst)
+        }
+        inst.index = 0
+        const prev = activeTree
+        activeTree = inst
+        let rendered
+        try {
+          rendered = node.type(node.props ?? {})
+        } finally {
+          activeTree = prev
+        }
+        return renderNode(rendered, key)
+      }
+      if (node.props?.children) {
+        return { ...node, props: { ...node.props, children: renderNode(node.props.children, path) } }
+      }
+      return node
+    }
+    let props = initialProps
+    return {
+      render(nextProps = props) {
+        props = nextProps
+        effects = []
+        const out = renderNode({ type: Component, props }, 'root')
+        for (const run of effects.splice(0)) run()
+        return out
+      },
+      unmount() {
+        for (const inst of states.values()) {
+          for (const s of inst.slots ?? []) s?.cleanup?.()
+        }
+        states.clear()
+      },
+    }
+  }
+
+  const findNodes = (node, predicate, out = []) => {
+    if (!node || typeof node !== 'object') return out
+    if (Array.isArray(node)) {
+      for (const item of node) findNodes(item, predicate, out)
+      return out
+    }
+    if (predicate(node)) out.push(node)
+    if (node.props?.children) findNodes(node.props.children, predicate, out)
+    return out
+  }
+
+  const textOf = (node) => {
+    if (node === null || node === undefined || typeof node === 'boolean') return ''
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (typeof node === 'object' && node.props?.children) return textOf(node.props.children)
+    return ''
+  }
+
+  return { ...mod.exports, sandbox, mount, findNodes, textOf, revokedUrls }
+}
+
+test('real Composer hooks wire dr/att/fs/cl tuples end-to-end into runComposerSubmit and composer-submit-slash', async () => {
+  const { Composer, clearFailedSends, sandbox, mount, findNodes, textOf } = await loadRealComposerHarness()
+  clearFailedSends()
+
+  // 1. Draft -> Enter submit -> onSend receives payload -> transport failure surfaces via real useComposerFailedSends.
+  const sentPayloads = []
+  let failNextSend = false
+  const baseProps = (overrides = {}) => ({
+    sessionId: 'sess-real-1',
+    running: false,
+    disabled: false,
+    onSend: async (value, files, options) => {
+      sentPayloads.push({ text: value, files, options })
+      if (failNextSend) {
+        const err = new sandbox.Error('network lost')
+        err.code = 'NETWORK'
+        err.transport = true
+        throw err
+      }
+    },
+    onStop: async () => {},
+    actions: {
+      canReferenceChat: () => false,
+      speech: () => null,
+      canOpenFiles: () => false,
+      canOpenTerminal: () => false,
+      listSessionCommands: async () => [],
+      listSessionSkills: async () => [],
+      listSessionFiles: async () => [],
+      getSessionControls: async () => null,
+      runSessionCommand: async () => true,
+      submitSessionFeedback: async () => true,
+    },
+    feed: { on: () => () => {}, subscribe: () => () => {} },
+    useUi: sel => sel({}),
+    useRoster: sel => sel({
+      ready: true,
+      prefs: {},
+      byId: { 'sess-real-1': { id: 'chat-real-1', botId: 'bot-1', parts: ['sess-real-1'] } },
+      roomsById: {},
+      agentOf: {},
+    }),
+    useWork: sel => sel({ bots: {}, approvals: [] }),
+    useSessions: sel => sel({ ids: [], byId: {} }),
+    useSessionQueues: sel => sel({}),
+    useRescuedDrafts: () => '',
+    useConnection: sel => sel({ status: 'connected' }),
+    ...overrides,
+  })
+
+  const flush = () => new Promise(resolve => setTimeout(resolve, 10))
+  const inst = mount(Composer, baseProps())
+  let tree = inst.render()
+  const textarea = () => findNodes(tree, n => n.type === 'textarea')[0]
+
+  // Type and submit a normal message through real useComposerDrafts -> runComposerSubmit.
+  textarea().props.onChange({ target: { value: 'hello real hooks', selectionStart: 16 } })
+  tree = inst.render()
+  assert.equal(textarea().props.value, 'hello real hooks')
+
+  textarea().props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+  await flush()
+  tree = inst.render()
+  assert.equal(sentPayloads.length, 1)
+  assert.equal(sentPayloads[0].text, 'hello real hooks')
+  assert.equal(textarea().props.value, '', 'real useComposerDrafts tuple must clear textarea on submit')
+
+  // Trigger a transport failure and verify real useComposerFailedSends receives fs[5] pushFailedSend.
+  failNextSend = true
+  textarea().props.onChange({ target: { value: 'will fail over wire', selectionStart: 19 } })
+  tree = inst.render()
+  textarea().props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+  await flush()
+  tree = inst.render()
+  assert.equal(sentPayloads.length, 2)
+  assert.ok(textOf(tree).includes('will fail over wire'), 'real useComposerFailedSends tuple must record and render failed send')
+  inst.unmount()
+
+  // 2. Real Classic slash command (/feedback) through real useComposerClassicControls + real composer-submit-slash.js:
+  //    Verify both untouched execution (opens ClassicSessionFeedbackDialog) and editSeq staleness abort.
+  let releaseCommands
+  let commandsCalls = 0
+  const classicProps = baseProps({
+    sessionId: 'classic-sess-1',
+    actions: {
+      canReferenceChat: () => false,
+      speech: () => null,
+      canOpenFiles: () => false,
+      canOpenTerminal: () => false,
+      sessionCommands: () => {
+        commandsCalls += 1
+        return new Promise((resolve) => { releaseCommands = resolve })
+      },
+      sessionSkills: async () => ({ skills: [] }),
+      sessionFiles: async () => ({ files: [] }),
+      sessionControls: async () => null,
+      runSessionCommand: async () => true,
+      submitSessionFeedback: async () => true,
+    },
+    useRoster: sel => sel({
+      ready: true,
+      prefs: {},
+      byId: {},
+      roomsById: {},
+      agentOf: { 'classic-sess-1': 'agent-1' },
+    }),
+  })
+  const classicInst = mount(Composer, classicProps)
+  tree = classicInst.render()
+  const classicTextarea = () => findNodes(tree, n => n.type === 'textarea')[0]
+
+  // 2a. Edit while ensureClassicCommands is in flight -> real dr[12] editSeqRef increments and aborts opening dialog.
+  classicTextarea().props.onChange({ target: { value: '/feedback', selectionStart: 9 } })
+  tree = classicInst.render()
+  classicTextarea().props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+  for (let i = 0; i < 10 && !releaseCommands; i += 1) await flush()
+  assert.ok(releaseCommands, 'real cl[25] ensureClassicCommands must be invoked by real composer-submit-slash.js')
+  classicTextarea().props.onChange({ target: { value: '/feedback edited draft', selectionStart: 22 } })
+  tree = classicInst.render()
+  releaseCommands({ commands: [{ name: 'feedback' }] })
+  await flush()
+  tree = classicInst.render()
+  assert.equal(classicTextarea().props.value, '/feedback edited draft', 'real dr[12] editSeqRef must protect edited draft')
+  assert.equal(
+    findNodes(tree, n => n.props?.role === 'dialog').length,
+    0,
+    'stale /feedback submit must not open ClassicSessionFeedbackDialog',
+  )
+
+  // 2b. Untouched /feedback submit -> real cl[29] opens ClassicSessionFeedbackDialog and clears draft.
+  classicTextarea().props.onChange({ target: { value: '/feedback', selectionStart: 9 } })
+  tree = classicInst.render()
+  classicTextarea().props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+  await flush()
+  tree = classicInst.render()
+  assert.equal(classicTextarea().props.value, '', 'untouched /feedback must clear real draft')
+  assert.ok(
+    findNodes(tree, n => n.props?.role === 'dialog').length >= 1,
+    'real cl[29] openSessionFeedback must open ClassicSessionFeedbackDialog',
+  )
+  assert.equal(commandsCalls, 1)
+  classicInst.unmount()
+
+  // 3. Real useComposerAttachments upload guard: pending upload blocks submit via att[1]/att[14] and shows error.
+  let releaseUpload
+  sandbox.fetch = () => new Promise((resolve) => {
+    releaseUpload = () => resolve(new Response(JSON.stringify({ ok: true, value: { id: 'staged-99' } }), { status: 200 }))
+  })
+  const attInst = mount(Composer, baseProps({ sessionId: 'sess-att-1', onSend: async () => { sentPayloads.push('unexpected') } }))
+  tree = attInst.render()
+  const fileInput = findNodes(tree, n => n.type === 'input' && n.props?.type === 'file')[0]
+  assert.ok(fileInput, 'real Composer renders file input wired to useComposerAttachments')
+  const fakeFile = new sandbox.File(['hello'], 'note.txt', { type: 'text/plain' })
+  fileInput.props.onChange({ target: { files: [fakeFile], value: 'note.txt' } })
+  await flush()
+  tree = attInst.render()
+  const attTextarea = findNodes(tree, n => n.type === 'textarea')[0]
+  attTextarea.props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} })
+  await flush()
+  tree = attInst.render()
+  assert.ok(
+    textOf(tree).includes('Still uploading'),
+    `expected real att tuple to block submit while uploading, got: ${textOf(tree)}`,
+  )
+  assert.equal(sentPayloads.includes('unexpected'), false)
+  releaseUpload?.()
+  attInst.unmount()
+})

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { registerShellIpc } from '../src/ipc-shell.mjs'
 
@@ -186,4 +187,24 @@ test('registerShellIpc keeps powerMonitor listeners on before-quit and cleans up
   assert.equal(powerMonitor.listenerCount('lock-screen'), 0)
   assert.equal(powerMonitor.listenerCount('resume'), 0)
   assert.equal(powerMonitor.listenerCount('unlock-screen'), 0)
+})
+
+test('main.mjs handleIpc guards all 5 IPC domain registrars with registerIpcOnce for idempotent retries', () => {
+  const mainSource = readFileSync(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  assert.match(mainSource, /const registeredIpcModules = new Set\(\)/)
+  assert.match(mainSource, /function registerIpcOnce\(key, register\)/)
+  const expectedRegistrars = [
+    ['shell', 'registerShellIpc'],
+    ['browser-views', 'registerBrowserViewsIpc'],
+    ['cookie-import', 'registerCookieImportIpc'],
+    ['updates-proxy', 'registerUpdatesProxyIpc'],
+    ['workspace-media', 'registerWorkspaceMediaIpc'],
+  ]
+  for (const [key, fnName] of expectedRegistrars) {
+    assert.match(
+      mainSource,
+      new RegExp(`registerIpcOnce\\('${key}', \\(\\) => ${fnName}\\(`),
+      `handleIpc must wrap ${fnName} with registerIpcOnce('${key}', ...)`,
+    )
+  }
 })
