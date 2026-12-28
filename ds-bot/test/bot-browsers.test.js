@@ -1394,3 +1394,63 @@ test('closeTab closes native view even when renderer views lacks tab after reloa
   assert.equal(browsers.pages.getSnapshot()['blank-clear']?.url, '')
   browsers.dispose()
 })
+
+test('browserCloseTab fires onTabsEmptied once, placeholder close avoids stale localActiveClosed, and closedIds tombstones stay bounded', async () => {
+  // 1. browserCloseTab emptying the last tab invokes onTabsEmptied exactly once (not both in offTabs and after closeTab).
+  const env = fakeAppViewDesktop()
+  const roster = createSource({ ready: true, browser: true, bots: [{ id: 'a' }], byId: { a: { id: 'a' } } })
+  const ui = createSource({ details: 'a', view: 'browser', inbox: false, renaming: false, tab: null, panelYield: false })
+  const emptied = []
+  const call = (endpoint, _payload, signal) => {
+    if (endpoint !== 'browser-wait') return Promise.resolve(true)
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })
+    })
+  }
+  const ctl = createBrowserController({
+    bridge: env.bridge,
+    call,
+    store: { roster, ui },
+    resolveOwner: id => (id === 'a' ? { ownerId: 'a', detailsId: 'a', isClassic: false } : null),
+    yieldBrowser: () => false,
+    onTabsEmptied: (botId) => {
+      emptied.push(botId)
+      ui.set(state => (state.view === 'browser' ? { ...state, view: 'details' } : state))
+    },
+  })
+  const stop = ctl.start()
+  env.seedMain('T1', 'a', 'https://one.example/')
+  env.emit({ type: 'created', botId: 'a', tabId: 'T1', url: 'https://one.example/', loading: false, live: true })
+  await tick(); await tick()
+  await ctl.actions.browserCloseTab('a', 'T1')
+  assert.deepEqual(emptied, ['a'], 'browserCloseTab must trigger onTabsEmptied once')
+  stop()
+
+  // 2. Closing a placeholder tab never created in main must not record localActiveClosed
+  //    (so a stray closed event with that id cannot later hijack active tab), and closedIds
+  //    evicts old tombstones once past its cap while still blocking recent late created events.
+  const env2 = fakeAppViewDesktop()
+  const browsers = createBotBrowsers({ bridge: env2.bridge, createSource, storage: env2.storage, document: env2.doc })
+  env2.seedMain('A', 'a', 'https://a.example/')
+  env2.emit({ type: 'created', botId: 'a', tabId: 'A', url: 'https://a.example/', loading: false, live: true })
+  env2.seedMain('B', 'a', 'https://b.example/')
+  env2.emit({ type: 'created', botId: 'a', tabId: 'B', url: 'https://b.example/', loading: false, live: true })
+  await tick(); await tick()
+  const placeholder = browsers.openTab('a')
+  assert.equal(await browsers.closeTab('a', placeholder), true)
+  assert.equal(browsers.tabs.getSnapshot().a.active, 'B')
+  // Even if a stray closed event referencing placeholder arrived later with openerId 'A',
+  // placeholder was never a native view so active stays 'B'.
+  env2.emit({ type: 'closed', botId: 'a', tabId: placeholder, activeTabId: 'A', openerId: 'A' })
+  assert.equal(browsers.tabs.getSnapshot().a.active, 'B')
+
+  // Emit >512 closed events: the oldest tombstone is evicted while the newest still blocks resurrection.
+  for (let i = 0; i < 520; i += 1) {
+    env2.emit({ type: 'closed', botId: 'a', tabId: `old-${i}` })
+  }
+  env2.emit({ type: 'created', botId: 'a', tabId: 'old-519', url: 'https://recent.example/', loading: false, live: true })
+  assert.equal(browsers.tabs.getSnapshot().a.ids.includes('old-519'), false, 'recent closed tab stays tombstoned')
+  env2.emit({ type: 'created', botId: 'a', tabId: 'old-0', url: 'https://evicted.example/', loading: false, live: true })
+  assert.equal(browsers.tabs.getSnapshot().a.ids.includes('old-0'), true, 'oldest tombstone evicted past bound')
+  browsers.dispose()
+})

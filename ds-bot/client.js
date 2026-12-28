@@ -46283,7 +46283,16 @@ function browserAddress(input) {
 function createBotBrowsers({ bridge: bridge3, createSource: createSource2, storage = globalThis.localStorage, document: doc = globalThis.document, guestFactory }) {
   const views = /* @__PURE__ */ new Map();
   const owner = /* @__PURE__ */ new Map();
+  const MAX_CLOSED_IDS = 512;
   const closedIds = /* @__PURE__ */ new Set();
+  const rememberClosed = (tabId) => {
+    closedIds.delete(tabId);
+    closedIds.add(tabId);
+    if (closedIds.size > MAX_CLOSED_IDS) {
+      const oldest = closedIds.values().next().value;
+      if (oldest !== void 0) closedIds.delete(oldest);
+    }
+  };
   const previewing = /* @__PURE__ */ new Set();
   const tabs = createSource2({});
   const pages = createSource2({});
@@ -46298,14 +46307,23 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   let resizeLater = 0;
   let disposed = false;
   let serial2 = 0;
+  const MAX_LOCAL_ACTIVE_CLOSED = 128;
   const localActiveClosed = /* @__PURE__ */ new Map();
+  const rememberLocalActiveClosed = (tabId, record) => {
+    localActiveClosed.delete(tabId);
+    localActiveClosed.set(tabId, record);
+    if (localActiveClosed.size > MAX_LOCAL_ACTIVE_CLOSED) {
+      const oldest = localActiveClosed.keys().next().value;
+      if (oldest !== void 0) localActiveClosed.delete(oldest);
+    }
+  };
   const usesAppViews = guestFactory === void 0 && Boolean(bridge3.views);
   const makeGuest = guestFactory ?? (bridge3.views ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge3, botId, tabId), appView: true }) : ({ document: document2 }) => ({ element: document2.createElement("webview"), appView: false }));
   const appViewEvents = bridge3.views?.subscribe?.((change) => {
     const { botId, tabId } = change ?? {};
     if (typeof botId !== "string" || botId === "" || typeof tabId !== "string" || tabId === "") return;
     if (change.type === "closed") {
-      closedIds.add(tabId);
+      rememberClosed(tabId);
       const entry2 = views.get(tabId);
       entry2?.stop();
       views.delete(tabId);
@@ -46669,7 +46687,6 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   function openTab(botId, url) {
     ensureTabs(botId);
     const tabId = `t${Date.now().toString(36)}-${++serial2}`;
-    closedIds.delete(tabId);
     owner.set(tabId, botId);
     tabs.set((state) => {
       const own = state[botId] ?? { ids: [], active: null };
@@ -46683,11 +46700,11 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
   async function closeNativeView(botId, tabId) {
     try {
       await bridge3.views.close(botId, tabId);
-      return true;
+      return "closed";
     } catch {
       try {
         const synced = await bridge3.views.sync(botId);
-        return Array.isArray(synced) && !synced.some((view) => view?.tabId === tabId);
+        return Array.isArray(synced) && !synced.some((view) => view?.tabId === tabId) ? "missing" : false;
       } catch {
         return false;
       }
@@ -46703,11 +46720,15 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
       });
       const wasShown = shown === tabId;
       if (wasShown) await show2(null);
-      if (views.get(tabId)?.appView || !views.has(tabId) && usesAppViews) {
-        if (!await closeNativeView(botId, tabId)) {
+      const hadNativeView = views.get(tabId)?.appView === true;
+      let expectMainClosed = hadNativeView;
+      if (hadNativeView || !views.has(tabId) && usesAppViews) {
+        const closeResult = await closeNativeView(botId, tabId);
+        if (!closeResult) {
           if (wasShown && owner.get(tabId) === botId) await show2(tabId, rect);
           return false;
         }
+        expectMainClosed = hadNativeView || closeResult === "closed";
         views.get(tabId)?.stop();
         views.delete(tabId);
       } else await release2(tabId);
@@ -46717,8 +46738,8 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         const at3 = current2.ids.indexOf(tabId);
         const ids = current2.ids.filter((id) => id !== tabId);
         const active2 = current2.active === tabId ? ids[Math.min(at3, ids.length - 1)] ?? null : current2.active;
-        if (current2.active === tabId && active2 !== null && !closedIds.has(tabId)) {
-          localActiveClosed.set(tabId, { botId, fallbackActive: active2 });
+        if (expectMainClosed && current2.active === tabId && active2 !== null && !closedIds.has(tabId)) {
+          rememberLocalActiveClosed(tabId, { botId, fallbackActive: active2 });
         }
         const next = { ...snapshot };
         if (ids.length === 0) delete next[botId];
@@ -46981,6 +47002,7 @@ function createBotBrowsers({ bridge: bridge3, createSource: createSource2, stora
         else void release2(entry.tabId);
       }
       appViewEvents?.();
+      closedIds.clear();
       localActiveClosed.clear();
       layer?.remove();
     }
@@ -48254,18 +48276,16 @@ function createBrowserController({
     const existingHolds = browserHolds.getSnapshot();
     if (existingHolds && Object.keys(existingHolds).length > 0) next.setHolds(existingHolds);
     else browserHolds.set(next.holds.getSnapshot());
-    const tabCounts = new Map(Object.entries(next.tabs.getSnapshot()).map(([id, state]) => [id, state?.ids?.length ?? 0]));
     const offTabs = next.tabs.subscribe(() => {
       if (currentBrowsers !== next) return;
+      const prev = browserTabs.getSnapshot();
       const snapshot = next.tabs.getSnapshot();
       browserTabs.set(snapshot);
       if (onTabsEmptied) {
-        for (const [botId, count] of tabCounts) {
-          if (count > 0 && (snapshot[botId]?.ids?.length ?? 0) === 0) onTabsEmptied(botId);
+        for (const botId in prev) {
+          if (prev[botId]?.ids?.length && !snapshot[botId]?.ids?.length) onTabsEmptied(botId);
         }
       }
-      tabCounts.clear();
-      for (const [botId, state] of Object.entries(snapshot)) tabCounts.set(botId, state?.ids?.length ?? 0);
     });
     const offPages = next.pages.subscribe(() => {
       if (currentBrowsers === next) browserPages.set(next.pages.getSnapshot());
@@ -48420,10 +48440,9 @@ function createBrowserController({
       browserCloseTab: onTabsEmptied ? async (botId, tabId) => {
         const inst = ensureBrowsers();
         if (!inst) return;
+        const hadTabs = Boolean(inst.tabs.getSnapshot()[botId]?.ids?.length);
         await inst.closeTab(botId, tabId);
-        const remaining = inst.tabs.getSnapshot()[botId];
-        if (remaining && remaining.ids.length > 0) return;
-        onTabsEmptied(botId);
+        if (!hadTabs && !inst.tabs.getSnapshot()[botId]?.ids?.length) onTabsEmptied(botId);
       } : (botId, tabId) => ensureBrowsers()?.closeTab(botId, tabId),
       browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
       browserShow: (tabId, box) => ensureBrowsers()?.show(tabId, box),

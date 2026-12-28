@@ -346,6 +346,7 @@ export class BotViews {
         clearTimeout(entry.consolePublishTimer)
         entry.consolePublishTimer = null
       }
+      entry.blankCheckGen += 1
       entry.previewEmulationGen += 1
       entry.previewProcessGen += 1
       entry.debuggerAttached = false
@@ -879,8 +880,10 @@ export class BotViews {
     }
     entry.sessions.clear()
     entry.sessionMaps.clear()
+    entry.blankCheckGen += 1
     entry.previewEmulating = false
     entry.previewEmulationGen += 1
+    entry.previewProcessGen += 1
     this.#releaseDebugger(entry)
     if (closeContents) this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
     if ((wasVisible && wasFocused) || (fromDestroyed && wasVisible)) this.#returnFocusToWindow()
@@ -1266,8 +1269,10 @@ export class BotViews {
     this.#views.delete(entry.tabId)
     this.#waiting.delete(entry.tabId)
     this.#window()?.contentView.removeChildView(entry.view)
+    entry.blankCheckGen += 1
     entry.previewEmulating = false
     entry.previewEmulationGen += 1
+    entry.previewProcessGen += 1
     this.#releaseDebugger(entry)
     if (!destroyed) this.#liveContents(entry)?.close({ waitForBeforeUnload: false })
   }

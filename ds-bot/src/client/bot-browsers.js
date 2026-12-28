@@ -152,9 +152,18 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   const views = new Map()
   /** @type {Map<string, string>} tabId -> owning Bot id */
   const owner = new Map()
-  // Tabs already closed in this window: late created/changed events (or an adoption
-  // race) must not re-populate owner/tabs/pages until an explicit user openTab.
+  // Bounded tombstones for tabs already closed in this window: late created/changed
+  // events (or an adoption race) must not re-populate owner/tabs/pages.
+  const MAX_CLOSED_IDS = 512
   const closedIds = new Set()
+  const rememberClosed = (tabId) => {
+    closedIds.delete(tabId)
+    closedIds.add(tabId)
+    if (closedIds.size > MAX_CLOSED_IDS) {
+      const oldest = closedIds.values().next().value
+      if (oldest !== undefined) closedIds.delete(oldest)
+    }
+  }
   const previewing = new Set()
   // Per Bot: { ids: [tabId...], active: tabId | null }.
   const tabs = createSource({})
@@ -176,9 +185,19 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   let resizeLater = 0
   let disposed = false
   let serial = 0
-  // Tracks locally initiated closeTab() calls that removed the active tab before main's
-  // `closed` broadcast arrived, so only that close can converge onto a popup's openerId.
+  // Tracks locally initiated closeTab() calls for native views whose active tab was
+  // removed before main's `closed` broadcast arrived, so only that close can converge
+  // onto a popup's openerId.
+  const MAX_LOCAL_ACTIVE_CLOSED = 128
   const localActiveClosed = new Map()
+  const rememberLocalActiveClosed = (tabId, record) => {
+    localActiveClosed.delete(tabId)
+    localActiveClosed.set(tabId, record)
+    if (localActiveClosed.size > MAX_LOCAL_ACTIVE_CLOSED) {
+      const oldest = localActiveClosed.keys().next().value
+      if (oldest !== undefined) localActiveClosed.delete(oldest)
+    }
+  }
   const usesAppViews = guestFactory === undefined && Boolean(bridge.views)
   const makeGuest = guestFactory ?? (bridge.views
     ? ({ botId, tabId }) => ({ element: createAppViewProxy(bridge, botId, tabId), appView: true })
@@ -187,7 +206,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
     const { botId, tabId } = change ?? {}
     if (typeof botId !== 'string' || botId === '' || typeof tabId !== 'string' || tabId === '') return
     if (change.type === 'closed') {
-      closedIds.add(tabId)
+      rememberClosed(tabId)
       const entry = views.get(tabId)
       entry?.stop()
       views.delete(tabId)
@@ -579,7 +598,6 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   function openTab(botId, url) {
     ensureTabs(botId)
     const tabId = `t${Date.now().toString(36)}-${++serial}`
-    closedIds.delete(tabId)
     owner.set(tabId, botId)
     tabs.set((state) => {
       const own = state[botId] ?? { ids: [], active: null }
@@ -592,16 +610,17 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
   }
 
   // Only treat a rejected views.close as already-closed when main confirms the tab is
-  // gone (e.g. it self-closed just before close arrived). An assertWindow/IPC failure
-  // leaves main's native view alive, so local tracking must stay to avoid an orphan.
+  // gone (e.g. it self-closed just before close arrived or was an unopened placeholder).
+  // Returns 'closed' when main closed the view, 'missing' when main no longer holds it,
+  // or false when an assertWindow/IPC failure leaves main's native view alive.
   async function closeNativeView(botId, tabId) {
     try {
       await bridge.views.close(botId, tabId)
-      return true
+      return 'closed'
     } catch {
       try {
         const synced = await bridge.views.sync(botId)
-        return Array.isArray(synced) && !synced.some(view => view?.tabId === tabId)
+        return Array.isArray(synced) && !synced.some(view => view?.tabId === tabId) ? 'missing' : false
       } catch {
         return false
       }
@@ -618,11 +637,15 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
       await opening.get(tabId)?.catch(() => {})
       const wasShown = shown === tabId
       if (wasShown) await show(null)
-      if (views.get(tabId)?.appView || (!views.has(tabId) && usesAppViews)) {
-        if (!(await closeNativeView(botId, tabId))) {
+      const hadNativeView = views.get(tabId)?.appView === true
+      let expectMainClosed = hadNativeView
+      if (hadNativeView || (!views.has(tabId) && usesAppViews)) {
+        const closeResult = await closeNativeView(botId, tabId)
+        if (!closeResult) {
           if (wasShown && owner.get(tabId) === botId) await show(tabId, rect)
           return false
         }
+        expectMainClosed = hadNativeView || closeResult === 'closed'
         views.get(tabId)?.stop()
         views.delete(tabId)
       } else await release(tabId)
@@ -635,8 +658,8 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
         const ids = current.ids.filter(id => id !== tabId)
         // The tab after the closed one takes over; closing the last picks the new last.
         const active = current.active === tabId ? (ids[Math.min(at, ids.length - 1)] ?? null) : current.active
-        if (current.active === tabId && active !== null && !closedIds.has(tabId)) {
-          localActiveClosed.set(tabId, { botId, fallbackActive: active })
+        if (expectMainClosed && current.active === tabId && active !== null && !closedIds.has(tabId)) {
+          rememberLocalActiveClosed(tabId, { botId, fallbackActive: active })
         }
         const next = { ...snapshot }
         if (ids.length === 0) delete next[botId]
@@ -920,6 +943,7 @@ export function createBotBrowsers({ bridge, createSource, storage = globalThis.l
         else void release(entry.tabId)
       }
       appViewEvents?.()
+      closedIds.clear()
       localActiveClosed.clear()
       layer?.remove()
     },

@@ -1114,20 +1114,18 @@ export function createBrowserController({
     const existingHolds = browserHolds.getSnapshot()
     if (existingHolds && Object.keys(existingHolds).length > 0) next.setHolds(existingHolds)
     else browserHolds.set(next.holds.getSnapshot())
-    const tabCounts = new Map(Object.entries(next.tabs.getSnapshot()).map(([id, state]) => [id, state?.ids?.length ?? 0]))
     const offTabs = next.tabs.subscribe(() => {
       if (currentBrowsers !== next) return
+      const prev = browserTabs.getSnapshot()
       const snapshot = next.tabs.getSnapshot()
       browserTabs.set(snapshot)
       // External self-close (window.close()) also empties a Bot's strip without going
       // through browserCloseTab: converge the panel away from a tab-less browser view.
       if (onTabsEmptied) {
-        for (const [botId, count] of tabCounts) {
-          if (count > 0 && (snapshot[botId]?.ids?.length ?? 0) === 0) onTabsEmptied(botId)
+        for (const botId in prev) {
+          if (prev[botId]?.ids?.length && !snapshot[botId]?.ids?.length) onTabsEmptied(botId)
         }
       }
-      tabCounts.clear()
-      for (const [botId, state] of Object.entries(snapshot)) tabCounts.set(botId, state?.ids?.length ?? 0)
     })
     const offPages = next.pages.subscribe(() => { if (currentBrowsers === next) browserPages.set(next.pages.getSnapshot()) })
     const offHolds = next.holds.subscribe(() => { if (currentBrowsers === next) browserHolds.set(next.holds.getSnapshot()) })
@@ -1293,10 +1291,9 @@ export function createBrowserController({
         ? async (botId, tabId) => {
             const inst = ensureBrowsers()
             if (!inst) return
+            const hadTabs = Boolean(inst.tabs.getSnapshot()[botId]?.ids?.length)
             await inst.closeTab(botId, tabId)
-            const remaining = inst.tabs.getSnapshot()[botId]
-            if (remaining && remaining.ids.length > 0) return
-            onTabsEmptied(botId)
+            if (!hadTabs && !inst.tabs.getSnapshot()[botId]?.ids?.length) onTabsEmptied(botId)
           }
         : (botId, tabId) => ensureBrowsers()?.closeTab(botId, tabId),
       browserActivate: (botId, tabId) => ensureBrowsers()?.activate(botId, tabId),
