@@ -203,7 +203,7 @@ const validMaxToolsListBytes = (value) => (
     : DEFAULT_MAX_TOOLS_LIST_BYTES
 )
 
-export function createGateway({ credential, readOnly, beforeForward, onTransportLoss, onUnauthorized, unauthorizedMessage, sessionRecovery, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
+export function createGateway({ credential, readOnly, beforeForward, onTransportLoss, onUnauthorized, unauthorizedMessage, sessionRecovery, reportExpiredToolCall = false, reinitTimeoutMs = 30_000, maxToolsListBytes = DEFAULT_MAX_TOOLS_LIST_BYTES, log = () => {} }) {
   maxToolsListBytes = validMaxToolsListBytes(maxToolsListBytes)
   const nonce = randomBytes(24).toString('base64url')
   let server = null
@@ -596,6 +596,18 @@ export function createGateway({ credential, readOnly, beforeForward, onTransport
       return
     }
     if (upstream.statusCode === 401 && req.method === 'POST' && signInAgain(id, body, upstream, res)) return
+    if (reportExpiredToolCall && upstream.statusCode === 404 && matchesSession && session.init !== undefined && !session.closing
+      && rpc?.id != null && rpc.method === 'tools/call') {
+      // DSH retries an HTTP 404 on a new session. The gateway owns that session
+      // recovery, and cannot assume the upstream tool ran no side effects.
+      upstream.resume()
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        jsonrpc: '2.0', id: rpc.id,
+        error: { code: -32000, message: `The ${id} connector session expired during the tool call. Its outcome is unknown.` },
+      }))
+      return
+    }
     if (rpc?.method === 'initialize' && req.headers['mcp-session-id'] === undefined && upstream.statusCode === 200) {
       const idHeader = upstream.headers['mcp-session-id']
       const prev = sessions.get(id)
@@ -679,48 +691,57 @@ export function createGateway({ credential, readOnly, beforeForward, onTransport
     sessions.clear()
     if (closing !== null) {
       closing.closeAllConnections?.()
-      await new Promise(resolve => closing.close(resolve))
+      await new Promise(resolve => closing.close(() => resolve()))
     }
   }
 
   async function startListen(signal) {
-      const listening = createServer((req, res) => {
-        req.on('error', () => res.destroy())
-        res.on('error', () => req.destroy())
-        const found = /^\/c\/([A-Za-z0-9_-]{1,32})/.exec(req.url ?? '')
-        if (found === null || !nonceMatches(req.headers.authorization, nonce)) {
-          res.writeHead(404)
-          res.end()
-          return
-        }
-        handle(found[1], req, res).catch((error) => {
-          if (error?.name !== 'AbortError') log('ds-bot: connector gateway: %s', error?.message ?? error)
-          badGateway(res)
-        })
-      })
-      server = listening
-      listening.on('error', error => log('ds-bot: connector gateway server failed: %s', error?.code ?? 'error'))
-      // Closing a pending server can suppress the listening callback entirely.
-      const pending = new AbortController()
-      const cancel = () => pending.abort()
-      listening.once('close', cancel)
-      try {
-        listening.listen(0, '127.0.0.1', () => {
-          if (server !== listening && listening.listening) listening.close()
-        })
-        await once(listening, 'listening', {
-          signal: signal ? AbortSignal.any([signal, pending.signal]) : pending.signal,
-        })
-        signal?.throwIfAborted()
-        const address = listening.address()
-        if (server !== listening || !address) throw new Error('Gateway startup cancelled')
-        port = address.port
-      } catch (error) {
-        if (server === listening) await close()
-        throw error
-      } finally {
-        listening.off('close', cancel)
+    const listening = createServer((req, res) => {
+      req.on('error', () => res.destroy())
+      res.on('error', () => req.destroy())
+      const found = /^\/c\/([A-Za-z0-9_-]{1,32})/.exec(req.url ?? '')
+      if (found === null || !nonceMatches(req.headers.authorization, nonce)) {
+        res.writeHead(404)
+        res.end()
+        return
       }
+      handle(found[1], req, res).catch((error) => {
+        if (error?.name !== 'AbortError') log('ds-bot: connector gateway: %s', error?.message ?? error)
+        badGateway(res)
+      })
+    })
+    server = listening
+    listening.on('error', error => log('ds-bot: connector gateway server failed: %s', error?.code ?? 'error'))
+    // Closing a pending server can suppress the listening callback entirely.
+    const pending = new AbortController()
+    const cancel = () => pending.abort()
+    listening.once('close', cancel)
+    try {
+      listening.listen(0, '127.0.0.1', () => {
+        if (server !== listening && listening.listening) {
+          listening.closeAllConnections?.()
+          listening.close(() => {})
+        }
+      })
+      await once(listening, 'listening', {
+        signal: signal ? AbortSignal.any([signal, pending.signal]) : pending.signal,
+      })
+      signal?.throwIfAborted()
+      const address = listening.address()
+      if (server !== listening || !address) {
+        if (listening.listening) {
+          listening.closeAllConnections?.()
+          await new Promise(resolve => listening.close(() => resolve()))
+        }
+        throw new Error('Gateway startup cancelled')
+      }
+      port = address.port
+    } catch (error) {
+      if (server === listening) await close()
+      throw error
+    } finally {
+      listening.off('close', cancel)
+    }
   }
 
   return {

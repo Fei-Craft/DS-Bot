@@ -684,7 +684,7 @@ test('blocking QuestionCard rescues unsent custom answers across steps on extern
   // Switching chats unmounts QuestionCard while pendingInteraction is STILL active in sessionStatus -> NO rescue!
   v2.unmount()
   card.unmount()
-  const activeStatus = new Map([['chief', { pendingInteraction: { key: 'req-1', kind: 'question', sessionId: 'chief' } }]])
+  const activeStatus = new Map([['chief', { key: 'req-1', kind: 'question', sessionId: 'chief' }]])
   assert.deepEqual(plain(qd.reconcileBlocking(activeStatus, roster.getSnapshot())), [])
   assert.deepEqual(plain(qd.rescued.getSnapshot()), {})
 
@@ -967,8 +967,8 @@ test('pinned DSH client UI packages satisfy the sessionStatus, PendingQuestion, 
   const questionTypes = harnessPkg('dsh-client-ui-user-questions', 'lib/types/client/contract/slots.d.ts')
   const inputTypes = harnessPkg('dsh-client-ui-conversation', 'lib/types/client/contract/input.d.ts')
 
-  // SessionStatus exposes the single highest-precedence pendingInteraction.
-  assert.match(sessionTypes, /readonly pendingInteraction: SessionPendingInteraction \| undefined;/)
+  // UiSession exposes the single highest-precedence pending interaction per Session.
+  assert.match(sessionTypes, /readonly pendingInteractions: HostObservable<ReadonlyMap<SessionId, SessionPendingInteraction>>;/)
   assert.match(sessionTypes, /readonly key: string;/)
   assert.match(sessionTypes, /readonly kind: string;/)
 
