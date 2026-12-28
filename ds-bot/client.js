@@ -33498,7 +33498,7 @@ function useModalFocusTrap(containerRef, active2 = true, { initialFocusRef, isol
       scheduleSync();
     };
     const onKeyDown = (event) => {
-      if (event.key !== "Tab") return;
+      if (event.defaultPrevented || event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey) return;
       if (hasHigherModalThan(container, doc)) return;
       sync();
       const controls2 = collectFocusableControls(allowedRoots, doc);

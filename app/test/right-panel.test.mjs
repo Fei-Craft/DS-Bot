@@ -6222,6 +6222,29 @@ test('SpreadsheetPreview exposes grid roles, roving tabIndex, Enter/Space select
   assert.equal(malformed.covered.size, 0)
   assert.equal(malformed.originOf.size, 0)
 
+  // Oversized merge ranges are clamped to sheet dimensions and capped when unclamped.
+  const clamped = buildMergeLayout([
+    { r1: 0, c1: 0, r2: 10000, c2: 10000 },
+    { r1: 5, c1: 0, r2: 8, c2: 2 },
+  ], { rowCount: 3, colCount: 2 })
+  assert.deepEqual({ ...clamped.spans.get('0:0') }, { rowSpan: 3, colSpan: 2 })
+  assert.equal(clamped.spans.has('5:0'), false)
+  assert.equal(clamped.covered.size, 5)
+  const capped = buildMergeLayout([{ r1: 0, c1: 0, r2: 10000, c2: 10000 }])
+  assert.equal(capped.spans.size, 0)
+  assert.equal(capped.covered.size, 0)
+
+  // Home/End stay on-row and return null when an entire row is covered by vertical merges from an earlier row.
+  const fullRowCoveredLayout = buildMergeLayout([
+    { r1: 0, c1: 0, r2: 1, c2: 1 },
+    { r1: 0, c1: 2, r2: 1, c2: 2 },
+  ], { rowCount: 3, colCount: 3 })
+  const fullRowCoveredGrid = { rowCount: 3, colCount: 3, ...fullRowCoveredLayout }
+  assert.equal(nextGridCell(1, 0, 'Home', fullRowCoveredGrid), null)
+  assert.equal(nextGridCell(1, 0, 'End', fullRowCoveredGrid), null)
+  assert.equal(nextGridCell(1, 0, 'ArrowLeft', fullRowCoveredGrid), null)
+  assert.equal(nextGridCell(1, 0, 'ArrowRight', fullRowCoveredGrid), null)
+
   const probe = mount(FilePreview)
   try {
     const file = {

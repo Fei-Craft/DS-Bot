@@ -850,6 +850,24 @@ test('useModalFocusTrap ignores inline non-modal alertdialogs and wraps Tab clea
     const selBtn = doc.getElementById('dlg-sel')
     assert.equal(doc.activeElement, firstBtn)
 
+    // Modified Tab shortcuts (Ctrl+Tab, Meta+Tab, Alt+Tab) and already-prevented Tab events must not be hijacked.
+    for (const mods of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const ev = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, ...mods })
+      act(() => { firstBtn.dispatchEvent(ev) })
+      assert.equal(ev.defaultPrevented, false, `Tab with ${Object.keys(mods)[0]} must not be prevented`)
+      assert.equal(doc.activeElement, firstBtn, `Tab with ${Object.keys(mods)[0]} must not move modal focus`)
+    }
+    const upstreamPrevent = (event) => { if (event.key === 'Tab') event.preventDefault() }
+    dom.window.addEventListener('keydown', upstreamPrevent, true)
+    try {
+      const preventedEv = new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      act(() => { firstBtn.dispatchEvent(preventedEv) })
+      assert.equal(preventedEv.defaultPrevented, true)
+      assert.equal(doc.activeElement, firstBtn, 'already-defaultPrevented Tab must not move modal focus')
+    } finally {
+      dom.window.removeEventListener('keydown', upstreamPrevent, true)
+    }
+
     // 2. Open SelectMenu inside the trapped modal, then press Tab.
     act(() => { selBtn.click() })
     const listbox = doc.querySelector('[role="listbox"]')

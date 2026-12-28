@@ -1010,21 +1010,30 @@ function officeUnavailableMessage(reason) {
   }
 }
 
-export function buildMergeLayout(merges) {
+const MAX_MERGE_COVERED_CELLS = 50000
+
+export function buildMergeLayout(merges, { rowCount = Infinity, colCount = Infinity } = {}) {
   const spans = new Map()
   const covered = new Set()
   const originOf = new Map()
+  const maxRow = Number.isInteger(rowCount) && rowCount >= 0 ? rowCount : Infinity
+  const maxCol = Number.isInteger(colCount) && colCount >= 0 ? colCount : Infinity
+  if (maxRow === 0 || maxCol === 0) return { spans, covered, originOf }
   for (const m of merges ?? []) {
     if (!m
       || !Number.isInteger(m.r1) || !Number.isInteger(m.c1)
       || !Number.isInteger(m.r2) || !Number.isInteger(m.c2)
       || m.r1 < 0 || m.c1 < 0 || m.r2 < m.r1 || m.c2 < m.c1) continue
-    const rowSpan = (m.r2 - m.r1) + 1
-    const colSpan = (m.c2 - m.c1) + 1
+    if (m.r1 >= maxRow || m.c1 >= maxCol) continue
+    const r2 = Math.min(m.r2, maxRow - 1)
+    const c2 = Math.min(m.c2, maxCol - 1)
+    const rowSpan = (r2 - m.r1) + 1
+    const colSpan = (c2 - m.c1) + 1
     if (rowSpan === 1 && colSpan === 1) continue
+    if ((rowSpan * colSpan) - 1 > MAX_MERGE_COVERED_CELLS - covered.size) continue
     let overlaps = false
-    for (let r = m.r1; r <= m.r2 && !overlaps; r += 1) {
-      for (let c = m.c1; c <= m.c2; c += 1) {
+    for (let r = m.r1; r <= r2 && !overlaps; r += 1) {
+      for (let c = m.c1; c <= c2; c += 1) {
         const coord = `${r}:${c}`
         if (covered.has(coord) || spans.has(coord)) {
           overlaps = true
@@ -1034,8 +1043,8 @@ export function buildMergeLayout(merges) {
     }
     if (overlaps) continue
     spans.set(`${m.r1}:${m.c1}`, { rowSpan, colSpan })
-    for (let r = m.r1; r <= m.r2; r += 1) {
-      for (let c = m.c1; c <= m.c2; c += 1) {
+    for (let r = m.r1; r <= r2; r += 1) {
+      for (let c = m.c1; c <= c2; c += 1) {
         if (r !== m.r1 || c !== m.c1) {
           const coord = `${r}:${c}`
           covered.add(coord)
@@ -1106,7 +1115,7 @@ export function nextGridCell(rIdx, cIdx, key, { rowCount, colCount, spans, origi
       const target = anchorOf(rIdx, c)
       if (target && target.r === rIdx) return target
     }
-    return anchorOf(rIdx, 0)
+    return null
   }
   if (key === 'End') {
     if (ctrlKey || metaKey) {
@@ -1122,7 +1131,7 @@ export function nextGridCell(rIdx, cIdx, key, { rowCount, colCount, spans, origi
       const target = anchorOf(rIdx, c)
       if (target && target.r === rIdx) return target
     }
-    return anchorOf(rIdx, colCount - 1)
+    return null
   }
   return null
 }
@@ -1155,7 +1164,10 @@ function SpreadsheetPreview({ file }) {
   const colCount = Math.max(0, sheet?.colCount ?? (rows[0]?.length ?? 0))
   const colHeaders = useMemo(() => Array.from({ length: colCount }, (_, idx) => colIndexToLetters(idx)), [colCount])
 
-  const mergeLayout = useMemo(() => buildMergeLayout(sheet?.merges), [sheet])
+  const mergeLayout = useMemo(
+    () => buildMergeLayout(sheet?.merges, { rowCount: rows.length, colCount }),
+    [sheet?.merges, rows.length, colCount],
+  )
 
   if (!sheet) return h('div', { className: 'dsb-rp-empty' }, t('Empty file'))
 
