@@ -28,6 +28,12 @@ export const ZH = {
 }
 
 export const HOST_ERRORS = [
+  [/^Could not connect$/, '连接失败'],
+  [/^Could not reach (.+)\. Check your network and try again\.$/, '连不上 $1，请检查网络后重试。'],
+  [/^(.+) did not accept the connection\. Check the key and try again\.$/, '$1 没有接受这次连接，请检查密钥后重试。'],
+  [/^(.+) is getting too many requests\. Try again in a moment\.$/, '$1 请求太多，稍后再试。'],
+  [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, '$1 没有接受这次连接，请检查账号或密钥是否有权限。'],
+  [/^No MCP server answered at this address\. Check it and try again\.$/, '这个地址没有 MCP 服务器应答，请检查后重试。'],
   [/^No model is available yet\. Add one in Settings\.$/, '还没有可用的模型，请在设置里添加。'],
   [/^The request contains a secret$/, '这句话里有密钥，没有发给模型。'],
   [/^The request contains a saved secret$/, '这句话里有已保存的密钥，没有发给模型。'],

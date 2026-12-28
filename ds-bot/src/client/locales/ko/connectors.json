@@ -34,6 +34,7 @@
   "Collections, requests, and workspaces": "컬렉션, 요청 및 워크스페이스",
   "Command, e.g. npx -y some-mcp": "명령어 (예: npx -y some-mcp)",
   "Commerce": "커머스",
+  "Connect {name}": "{name} 연결",
   "Connected as {account}": "{account} 계정으로 연결됨",
   "Connection method": "연결 방식",
   "Connector addresses must start with https://": "커넥터 주소는 https://로 시작해야 합니다",
@@ -273,6 +274,7 @@
   "{count} connected": "{count}개 연결됨",
   "{count} tools": "도구 {count}개",
   "{count} waiting for approval": "{count}개 승인 대기 중",
+  "{name} is connected": "{name} 연결됨",
   "{name} key": "{name} 키",
   "{name} remote MCP only allows approved clients.": "{name} 원격 MCP는 승인된 클라이언트만 허용합니다.",
   "{name} token": "{name} 토큰"

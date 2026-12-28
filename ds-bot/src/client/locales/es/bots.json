@@ -28,6 +28,7 @@
   "Ask or update": "Preguntar o actualizar",
   "Asks for the secret {name}": "Pide el secreto {name}",
   "Asks to connect {name}": "Pide conectar {name}",
+  "Asks to update the secret {name}": "Pide actualizar el secreto {name}",
   "Automation tasks are off in DSH": "Las tareas de automatización están desactivadas en DSH",
   "Avatar editor": "Editor de avatar",
   "Avatar image is too large": "La imagen de avatar es demasiado grande",

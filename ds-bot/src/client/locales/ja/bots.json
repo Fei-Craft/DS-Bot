@@ -28,6 +28,7 @@
   "Ask or update": "質問または更新",
   "Asks for the secret {name}": "シークレット {name} を求めています",
   "Asks to connect {name}": "{name} への接続を求めています",
+  "Asks to update the secret {name}": "シークレット {name} の更新を求めています",
   "Automation tasks are off in DSH": "DSH の「自動化タスク」がオフになっています",
   "Avatar editor": "アバター編集",
   "Avatar image is too large": "アバター画像のサイズが大きすぎます",

@@ -34,6 +34,7 @@
   "Collections, requests, and workspaces": "Sammlungen, Anfragen und Arbeitsbereiche",
   "Command, e.g. npx -y some-mcp": "Befehl, z. B. npx -y some-mcp",
   "Commerce": "E-Commerce",
+  "Connect {name}": "{name} verbinden",
   "Connected as {account}": "Verbunden als {account}",
   "Connection method": "Verbindungsmethode",
   "Connector addresses must start with https://": "Connector-Adressen müssen mit https:// beginnen",
@@ -273,6 +274,7 @@
   "{count} connected": "{count} verbunden",
   "{count} tools": "{count} Werkzeuge",
   "{count} waiting for approval": "{count} warten auf Freigabe",
+  "{name} is connected": "{name} ist verbunden",
   "{name} key": "{name}-Schlüssel",
   "{name} remote MCP only allows approved clients.": "Der Remote-MCP-Server von {name} lässt nur freigegebene Clients zu.",
   "{name} token": "{name}-Token"

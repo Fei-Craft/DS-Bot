@@ -28,6 +28,7 @@
   "Ask or update": "询问或更新",
   "Asks for the secret {name}": "请求密钥 {name}",
   "Asks to connect {name}": "请求连接 {name}",
+  "Asks to update the secret {name}": "请求更新密钥 {name}",
   "Automation tasks are off in DSH": "DSH 的「自动化任务」没有打开",
   "Avatar editor": "形象编辑",
   "Avatar image is too large": "头像图片太大了",

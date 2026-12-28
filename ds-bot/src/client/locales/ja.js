@@ -28,6 +28,12 @@ export const JA = {
 }
 
 export const HOST_ERRORS_JA = [
+  [/^Could not connect$/, '接続できませんでした'],
+  [/^Could not reach (.+)\. Check your network and try again\.$/, '$1 に接続できません。ネットワークを確認して、もう一度お試しください。'],
+  [/^(.+) did not accept the connection\. Check the key and try again\.$/, '$1 が接続を受け付けませんでした。キーを確認して、もう一度お試しください。'],
+  [/^(.+) is getting too many requests\. Try again in a moment\.$/, '$1 へのリクエストが多すぎます。しばらくしてからもう一度お試しください。'],
+  [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, '$1 が接続を受け付けませんでした。アカウントまたはキーに権限があるか確認してください。'],
+  [/^No MCP server answered at this address\. Check it and try again\.$/, 'このアドレスでは MCP サーバーが応答しませんでした。確認して、もう一度お試しください。'],
   [/^No model is available yet\. Add one in Settings\.$/, '使えるモデルがまだありません。設定で追加してください。'],
   [/^The request contains a secret$/, 'シークレットが含まれているため、モデルには送っていません。'],
   [/^The request contains a saved secret$/, '保存済みのシークレットが含まれているため、モデルには送っていません。'],

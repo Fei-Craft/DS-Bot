@@ -34,6 +34,7 @@
   "Collections, requests, and workspaces": "コレクション、リクエスト、ワークスペース",
   "Command, e.g. npx -y some-mcp": "コマンド（例: npx -y some-mcp）",
   "Commerce": "コマース",
+  "Connect {name}": "{name} を接続",
   "Connected as {account}": "{account} として接続中",
   "Connection method": "接続方法",
   "Connector addresses must start with https://": "コネクタのアドレスは https:// で始める必要があります",
@@ -273,6 +274,7 @@
   "{count} connected": "{count} 件接続済み",
   "{count} tools": "{count} 個のツール",
   "{count} waiting for approval": "{count} 件が承認待ち",
+  "{name} is connected": "{name} を接続しました",
   "{name} key": "{name} キー",
   "{name} remote MCP only allows approved clients.": "{name} のリモート MCP は承認済みクライアントのみ許可しています。",
   "{name} token": "{name} トークン"

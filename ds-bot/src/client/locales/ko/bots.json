@@ -28,6 +28,7 @@
   "Ask or update": "질문 또는 업데이트",
   "Asks for the secret {name}": "시크릿 {name}을(를) 요청합니다",
   "Asks to connect {name}": "{name} 연결을 요청합니다",
+  "Asks to update the secret {name}": "시크릿 {name} 업데이트를 요청합니다",
   "Automation tasks are off in DSH": "DSH에서 \"자동화 작업\"이 꺼져 있습니다",
   "Avatar editor": "아바타 편집",
   "Avatar image is too large": "아바타 이미지가 너무 큽니다",

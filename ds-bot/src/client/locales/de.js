@@ -28,6 +28,12 @@ export const DE = {
 }
 
 export const HOST_ERRORS_DE = [
+  [/^Could not connect$/, 'Verbindung fehlgeschlagen'],
+  [/^Could not reach (.+)\. Check your network and try again\.$/, '$1 ist nicht erreichbar. Prüfe dein Netzwerk und versuche es erneut.'],
+  [/^(.+) did not accept the connection\. Check the key and try again\.$/, '$1 hat die Verbindung nicht akzeptiert. Prüfe den Schlüssel und versuche es erneut.'],
+  [/^(.+) is getting too many requests\. Try again in a moment\.$/, '$1 erhält zu viele Anfragen. Versuche es gleich noch einmal.'],
+  [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, '$1 hat die Verbindung nicht akzeptiert. Prüfe, ob dein Konto oder Schlüssel Zugriff hat.'],
+  [/^No MCP server answered at this address\. Check it and try again\.$/, 'Unter dieser Adresse hat kein MCP-Server geantwortet. Prüfe sie und versuche es erneut.'],
   [/^No model is available yet\. Add one in Settings\.$/, 'Noch kein Modell verfügbar. Füge eines in den Einstellungen hinzu.'],
   [/^The request contains a secret$/, 'Die Anfrage enthält ein Geheimnis und wurde nicht gesendet.'],
   [/^The request contains a saved secret$/, 'Die Anfrage enthält ein gespeichertes Geheimnis und wurde nicht gesendet.'],

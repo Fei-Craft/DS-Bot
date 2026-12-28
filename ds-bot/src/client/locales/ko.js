@@ -28,6 +28,12 @@ export const KO = {
 }
 
 export const HOST_ERRORS_KO = [
+  [/^Could not connect$/, '연결할 수 없습니다'],
+  [/^Could not reach (.+)\. Check your network and try again\.$/, '$1에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요.'],
+  [/^(.+) did not accept the connection\. Check the key and try again\.$/, '$1에서 연결을 허용하지 않았습니다. 키를 확인하고 다시 시도하세요.'],
+  [/^(.+) is getting too many requests\. Try again in a moment\.$/, '$1에 요청이 너무 많습니다. 잠시 후 다시 시도하세요.'],
+  [/^(.+) did not accept the connection\. Check that your account or key has access\.$/, '$1이(가) 연결을 허용하지 않았습니다. 계정이나 키에 권한이 있는지 확인하세요.'],
+  [/^No MCP server answered at this address\. Check it and try again\.$/, '이 주소에서 MCP 서버가 응답하지 않았습니다. 주소를 확인하고 다시 시도하세요.'],
   [/^No model is available yet\. Add one in Settings\.$/, '아직 사용할 수 있는 모델이 없습니다. 설정에서 추가하세요.'],
   [/^The request contains a secret$/, '비밀 값이 있어 모델에 보내지 않았습니다.'],
   [/^The request contains a saved secret$/, '저장된 비밀 값이 있어 모델에 보내지 않았습니다.'],
