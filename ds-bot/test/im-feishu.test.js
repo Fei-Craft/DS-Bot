@@ -386,6 +386,12 @@ test('send drops blank lines at the start and end of the text', async (t) => {
   assert.equal(posts.length, 1)
   assert.equal(posts[0].params.msg_type, 'text')
   assert.equal(JSON.parse(posts[0].params.content).text, 'first\n\nsecond')
+  assert.equal(posts[0].params.uuid, undefined)
+  for (let i = 0; i < 2; i++) {
+    await handle.send({ key: 'oc_1', kind: 'group' }, { text: 'Check result', deliveryKey: 'worker-run' })
+  }
+  const retries = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages?')).slice(1)
+  assert.deepEqual(retries.map(call => call.params.uuid), ['worker-run-0', 'worker-run-0'])
 })
 
 test('sendFile uploads a file as a stream and posts its file_key', async (t) => {
@@ -1451,13 +1457,14 @@ test('Feishu topic cards, text chunks and uploaded media use the same reply targ
   })
   const { handle } = await boot(t, fake)
   const chat = { key: 'oc_group', kind: 'group', topic: { threadId: 'omt_1', messageId: 'om_start' } }
-  const job = { text: 'x'.repeat(4100), buttons: [{ label: 'Yes', data: 'yes' }] }
+  const job = { text: 'x'.repeat(4100), deliveryKey: 'topic', buttons: [{ label: 'Yes', data: 'yes' }] }
   await assert.rejects(handle.send(chat, job), error => error.permanent === false)
   await handle.send(chat, job)
   await handle.sendImage(chat, { data: Buffer.from('png') })
   await handle.sendFile(chat, { name: 'notes.txt', data: Buffer.from('notes') })
   const posts = fake.calls.filter(call => call.path.startsWith('/open-apis/im/v1/messages'))
   assert.deepEqual(posts.map(call => call.params.msg_type), ['text', 'interactive', 'interactive', 'image', 'file'])
+  assert.deepEqual(posts.map(call => call.params.uuid), ['topic-0', 'topic-1', 'topic-1', undefined, undefined])
   for (const { method, path, params } of posts) {
     assert.equal(method, 'POST')
     assert.equal(path, '/open-apis/im/v1/messages/om_start/reply')

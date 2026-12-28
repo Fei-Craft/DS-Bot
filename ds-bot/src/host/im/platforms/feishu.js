@@ -876,7 +876,7 @@ export default {
       }
     }
 
-    const postMessage = (chat, msgType, content) => {
+    const postMessage = (chat, msgType, content, uuid) => {
       const replyTo = chat.topic?.messageId
       const path = replyTo
         ? `/open-apis/im/v1/messages/${encodeURIComponent(replyTo)}/reply`
@@ -884,6 +884,7 @@ export default {
       return rest(path, {
         body: {
           ...(replyTo ? { reply_in_thread: true } : { receive_id: chat.key }),
+          ...(uuid ? { uuid } : {}),
           msg_type: msgType,
           content,
         },
@@ -907,7 +908,8 @@ export default {
             const chunk = chunks[index]
             const interactive = buttons !== undefined && index === chunks.length - 1
             const content = interactive ? card(chunk, buttons) : JSON.stringify({ text: chunk })
-            const sent = await postMessage(chat, interactive ? 'interactive' : 'text', content)
+            const uuid = message?.deliveryKey ? `${message.deliveryKey}-${index}` : undefined
+            const sent = await postMessage(chat, interactive ? 'interactive' : 'text', content, uuid)
             messageId = String(sent?.data?.message_id ?? messageId ?? '')
             count += 1
             if (typeof message === 'object' && message !== null) {
