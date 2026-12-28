@@ -14,17 +14,15 @@ export { botPendingOf } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { reducedMotion } from './activity-row.js'
 import { Shimmer, workPhrase } from './cells.js'
-import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, glideHome, liveSprings, stepMenuFocus, useAutoHideScrollbar, useLinger, useViewport, viewBottom } from './motion.js'
+import { SPRING_GLIDE, SPRING_POP, SPRING_SHAPE, SPRING_SLIDE, SPRING_TAP, glideHome, liveSprings, stepMenuFocus, useAutoHideScrollbar, useViewport, viewBottom } from './motion.js'
 import { hostText, t } from './i18n.js'
 import { agentDisplayName } from './brand.js'
 import {
   botUpdateInstalledLabel,
-  botUpdateRestartText,
   engineAvailableLabel,
   engineInstalledRestartText,
   engineUpdateDialogLabel,
   engineUpdatingLabel,
-  engineVersionHeading,
 } from './brand-update-copy.js'
 import { clientErrors } from './diagnostics.js'
 import { showsDshRow } from './dsh-offer.js'
@@ -1709,6 +1707,19 @@ export function TeamSidebar(props) {
     shown === 'hidden' ? null : h(LeftColumn, { columnRef: leftColRef, mode: shown, width: ourWidth, onGrip: startDrag, leaving }, content))
 }
 
+let updatePopoverPromise = null
+const loadUpdatePopover = () => {
+  if (!updatePopoverPromise) {
+    updatePopoverPromise = import('./update-popover.js')
+      .then(mod => mod.UpdatePopover)
+      .catch((error) => {
+        updatePopoverPromise = null
+        throw error
+      })
+  }
+  return updatePopoverPromise
+}
+
 // The update button at the sidebar's top right: a cloud while a newer DS Bot —
 // or a newer verified DSH — is available, then the install's progress and
 // result. Its card has one row each for the bot and DSH, with their versions,
@@ -1716,49 +1727,27 @@ export function TeamSidebar(props) {
 export function UpdateButton({ useUpdate, actions }) {
   const update = useUpdate(value => value)
   const [open, setOpen] = useState(false)
-  const [shown, leaving] = useLinger(open, 120)
-  const [box, setBox] = useState(null)
+  const [PopoverView, setPopoverView] = useState(null)
   const [error, setError] = useState('')
   const [dshError, setDshError] = useState('')
   const button = useRef(null)
-  useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
+  // Hooks first: an update that turns visible after the sidebar mounted would
+  // otherwise add hooks on a later render and crash the slot.
   useEffect(() => {
-    if (!open) return undefined
-    const onDown = (event) => {
-      if (event.target instanceof Element && (event.target.closest('.bt-update-pop') || button.current?.contains(event.target))) return
-      setOpen(false)
-    }
-    window.addEventListener('mousedown', onDown)
-    return () => { window.removeEventListener('mousedown', onDown) }
-  }, [open])
+    if (!open || PopoverView) return undefined
+    let alive = true
+    void loadUpdatePopover().then((View) => {
+      if (alive && View) setPopoverView(() => View)
+    }, () => {})
+    return () => { alive = false }
+  }, [open, PopoverView])
   const phase = update?.phase ?? 'idle'
   const dsh = update?.dsh
   const dshPhase = dsh?.phase ?? 'idle'
   const dshRow = showsDshRow(dsh, update?.app)
-  // Hooks first: an update that turns visible after the sidebar mounted would
-  // otherwise add hooks on a later render and crash the slot.
-  const tick = useViewport(open)
-  useLayoutEffect(() => {
-    if (!open) return
-    const rect = button.current?.getBoundingClientRect()
-    if (rect) setBox({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 288)), top: rect.bottom + 6 })
-  }, [open, tick])
   if (!update?.available && !dshRow && phase === 'idle' && dshPhase === 'idle') return null
   const cloudPhase = phase === 'installing' || dshPhase === 'installing' ? 'installing' : phase !== 'idle' ? phase : dshPhase
   const toggle = () => setOpen(value => !value)
-  const start = () => {
-    setError('')
-    void actions.installUpdate().catch(failure => setError(hostText(failure?.message ?? String(failure))))
-  }
-  const startRollback = () => {
-    if (!update?.targetVersion || typeof actions.rollbackUpdate !== 'function') return
-    setError('')
-    void actions.rollbackUpdate(update.targetVersion).catch(failure => setError(hostText(failure?.message ?? String(failure))))
-  }
-  const startDsh = () => {
-    setDshError('')
-    void actions.installDshUpdate().catch(failure => setDshError(hostText(failure?.message ?? String(failure))))
-  }
   const isRollback = phase !== 'idle' && update?.action === 'rollback'
   const botTargetVersion = phase === 'idle' ? update?.latest : (update?.installed ?? update?.targetVersion ?? update?.latest)
   const message = error || (phase === 'failed' ? update.error : '')
@@ -1774,53 +1763,28 @@ export function UpdateButton({ useUpdate, actions }) {
               : dshPhase === 'failed' ? (dshMessage ? t('The update did not finish: {reason}', { reason: hostText(dshMessage) }) : engineUpdateDialogLabel())
                 : update?.available ? t('DS Bot {version} is available', { version: update.latest })
                   : dsh?.verified ? engineAvailableLabel(dsh.verified) : t('DS Bot update')
-  const dshText = dshPhase === 'installed'
-    ? engineInstalledRestartText(dsh.installed ?? dsh.verified)
-    : dsh?.available === false && dsh?.blockedBy
-      ? t('Update DS Bot {version} first.', { version: dsh.blockedBy })
-      : t('You have {version}.', { version: dsh?.current })
   return h(Fragment, null,
     h('button', {
       ref: button, type: 'button', className: 'bt-round bt-update', 'data-phase': cloudPhase, 'aria-label': label, title: label,
       'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: toggle,
     }, h(CloudDownloadIcon, { done: phase === 'installed' || phase === 'updated' }), phase === 'failed' || dshPhase === 'failed' ? h('span', { className: 'bt-update-dot', 'aria-hidden': true }) : null),
-    shown && box ? h(Dialog, { variant: 'anchored', dismiss: 'none', portal: true, leaving, label: update?.available || phase !== 'idle' ? t('DS Bot update') : engineUpdateDialogLabel(), style: box, className: 'bt-update-pop' },
-      update?.available || phase !== 'idle' ? h(Fragment, null,
-        h('div', { className: 'bt-update-title' }, (phase === 'installed' || phase === 'updated') && !isRollback ? t('Update installed') : t('DS Bot {version}', { version: botTargetVersion })),
-        h('div', { className: 'bt-update-text' }, phase === 'installed'
-          ? botUpdateRestartText(botTargetVersion)
-          : phase === 'updated' ? t('DS Bot {version} is installed.', { version: botTargetVersion })
-            : t('You have {version}.', { version: update.current })),
-        message ? h('div', { className: 'bt-update-error', role: 'alert' }, isRollback ? t('The rollback did not finish: {reason}', { reason: hostText(message) }) : t('The update did not finish: {reason}', { reason: hostText(message) })) : null,
-        h('div', { className: 'bt-update-actions' },
-          update.notesUrl ? h('a', { className: 'bt-update-notes', href: update.notesUrl, target: '_blank', rel: 'noopener noreferrer' }, t("What's new")) : null,
-          phase === 'installed' || phase === 'updated'
-            ? null
-            : isRollback && phase === 'failed'
-              ? (update.targetVersion && typeof actions.rollbackUpdate === 'function'
-                  ? h('button', { type: 'button', className: 'bt-update-go', onClick: startRollback }, t('Try again'))
-                  : null)
-              : h('button', {
-                  type: 'button', className: 'bt-update-go', disabled: phase === 'installing', onClick: start,
-                }, phase === 'installing' ? (isRollback ? t('Rolling back…') : t('Updating…')) : phase === 'failed' ? t('Try again') : t('Update')))) : null,
-      isRollback && phase === 'failed' && update?.available && update?.latest ? h('div', { className: 'bt-update-dsh' },
-        h('div', { className: 'bt-update-title' }, t('DS Bot {version}', { version: update.latest })),
-        h('div', { className: 'bt-update-text' }, t('You have {version}.', { version: update.current })),
-        h('div', { className: 'bt-update-actions' },
-          h('button', { type: 'button', className: 'bt-update-go', onClick: start }, t('Update')))) : null,
-      dshRow ? h('div', { className: 'bt-update-dsh' },
-        h('div', { className: 'bt-update-title' }, engineVersionHeading(dsh.verified)),
-        h('div', { className: 'bt-update-text' }, dshText),
-        dshMessage ? h('div', { className: 'bt-update-error', role: 'alert' }, t('The update did not finish: {reason}', { reason: hostText(dshMessage) })) : null,
-        h('div', { className: 'bt-update-actions' },
-          dsh.kind === 'app' ? (dsh.available
-            ? h('button', { type: 'button', className: 'bt-update-go', onClick: () => void actions.openAppUpdates(dsh.verified).catch(() => {}) }, t('Open updates'))
-            : null)
-            : !dsh.available && dshPhase === 'idle' ? null
-              : dshPhase === 'installed' ? null
-                : h('button', {
-                  type: 'button', className: 'bt-update-go', disabled: dshPhase === 'installing', onClick: startDsh,
-                }, dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update')))) : null) : null)
+    PopoverView ? h(PopoverView, {
+      open,
+      setOpen,
+      button,
+      update,
+      actions,
+      phase,
+      dsh,
+      dshPhase,
+      dshRow,
+      isRollback,
+      botTargetVersion,
+      message,
+      dshMessage,
+      setError,
+      setDshError,
+    }) : null)
 }
 
 // Account seat of the Settings trigger: the visible label stays for assistive tech only.
