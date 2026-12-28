@@ -52,6 +52,7 @@ export const TEAM_ENDPOINTS = new Set([
   'state', 'stop-agent', 'stop-chat', 'stop-member-work',
   'stop-room-work', 'stop-subagent', 'task-cancel', 'task-note', 'team-workspace',
   'thinking', 'update-bot', 'update-check', 'update-install',
+  'worker-inspect', 'worker-page', 'worker-send', 'worker-stop',
   'update-room', 'usage', 'usage-summary', 'view-reply',
   'xai-plan', 'xai-plan-cancel', 'xai-plan-models', 'xai-plan-sign-out',
 ])
@@ -107,9 +108,16 @@ export const COMPUTER_ONLY_ENDPOINTS = new Set([
   // Opt-in proactive IM delivery rules are managed on the host computer only.
   'im-proactive-list',
   'im-proactive-set',
-  // Live Realtime voice mints short-lived tokens for local computer audio sessions.
+  // Live Realtime & local computer voice audio services stay on this computer.
   'live-realtime-status',
   'live-realtime-session',
+  'voice-status',
+  'voice-config',
+  'voice-synthesize',
+  'voice-transcribe',
+  // On-demand lookup of resolved show_view snapshots for local desktop and plugin cells;
+  // paired phones and browsers receive pre-projected views through chat/room-chat/earlier/feed.
+  'resolved-views',
 ])
 
 // The only computer-prefixed endpoints a paired phone may use. Every other computer-*
@@ -135,6 +143,7 @@ export const COMPUTER_ONLY_PREFIXES = Object.freeze([
   'plugins-',
   'speech-',
   'telemetry-',
+  'announcement-',
   'computer-',
   'events-',
 ])
@@ -164,8 +173,9 @@ export function computerOnlyError(endpoint) {
   if (endpoint.startsWith('workspace-') || endpoint.startsWith('terminal-')) return { code: 'bot/refused', message: 'Workspace files and terminals are available on the computer', details: {} }
   if (endpoint.startsWith('engine-')) return { code: 'bot/refused', message: 'Engine settings are managed on the computer', details: {} }
   if (endpoint.startsWith('plugins-')) return { code: 'bot/refused', message: 'Plugins are managed on the computer', details: {} }
-  if (endpoint.startsWith('speech-')) return { code: 'bot/refused', message: 'Voice input settings and transcription are available on the computer', details: {} }
+  if (endpoint.startsWith('speech-') || endpoint.startsWith('voice-')) return { code: 'bot/refused', message: 'Voice settings and audio services are available on the computer', details: {} }
   if (endpoint.startsWith('telemetry-')) return { code: 'bot/refused', message: 'Privacy and telemetry settings are managed on the computer', details: {} }
+  if (endpoint.startsWith('announcement-')) return { code: 'bot/refused', message: 'Official notices are managed on each device', details: {} }
   if (endpoint === 'folder-pick') return { code: 'bot/refused', message: 'Folders are chosen in a window on the computer', details: {} }
   if (endpoint === 'local-agent-accounts' || endpoint.startsWith('local-agent-login-') || endpoint === 'local-agent-logout') return { code: 'bot/refused', message: 'Local agent accounts and sign-in are managed on the computer', details: {} }
   if (endpoint.startsWith('computer-')) return { code: 'bot/refused', message: 'Computer use is controlled on the computer', details: {} }

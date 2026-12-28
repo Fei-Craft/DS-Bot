@@ -446,6 +446,9 @@ export function install(rt) {
     askWork,
     taskId,
     imOrigin,
+    via,
+    trust,
+    schedule = false,
     failureRequestId,
     coordWorkId,
     coordThroughSeq,
@@ -462,6 +465,8 @@ export function install(rt) {
     byUser,
     onFlushSettled,
   }) {
+    const transition = rt.workModeTransition?.(toId)
+    if (transition) await transition
     const from = rt.botOf(fromId)
     const to = rt.botOf(toId)
     if (to === undefined) throw Object.assign(new Error(`Unknown Bot ${toId}`), { delivered: false })
@@ -532,6 +537,9 @@ export function install(rt) {
       ...(askWork ? { askWork } : {}),
       ...(taskId ? { taskId } : {}),
       ...(imOrigin ? { imOrigin } : {}),
+      ...(via !== undefined ? { via } : {}),
+      ...(trust ? { trust } : {}),
+      ...(schedule === true ? { schedule: true } : {}),
       ...(fromId ? { senderSessionId: fromId } : {}),
       ...(fromPart ? { senderPart: fromPart } : {}),
       ...(replyTo ? { replyTo } : {}),

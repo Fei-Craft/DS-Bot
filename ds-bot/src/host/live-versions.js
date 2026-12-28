@@ -32,8 +32,10 @@ export const LIVE_DOMAINS = Object.freeze([
   'botTails',
   'telemetryPrompt',
   'releaseNotes',
+  'announcements',
   'sideAppOpens',
   'corruptSessions',
+  'resolvedViewsRev',
 ])
 
 export const LIVE_DOMAIN_SET = new Set(LIVE_DOMAINS)
@@ -44,10 +46,12 @@ export const REMOTE_EXCLUDED_LIVE_DOMAINS = new Set([
   'cloudAuth',
   'telemetryPrompt',
   'releaseNotes',
+  'announcements',
   'userQuestions',
   'sessionQueues',
   'sideAppOpens',
   'corruptSessions',
+  'resolvedViewsRev',
 ])
 
 // Explicit cross-domain dependency DAG: bumping an upstream domain automatically

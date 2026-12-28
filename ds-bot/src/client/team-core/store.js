@@ -5,7 +5,7 @@ import { readSidebar, SIDEBAR_MAX, SIDEBAR_MIN, toggledPref, writeSidebar } from
 import { createQuestionDrafts } from '../question-draft.js'
 import { migrateReactionKeys } from '../reaction-key.js'
 import { noteLeft, setUnread, sharedMap, toggleReaction } from '../shared-map.js'
-import { persistAll, restoreAll } from '../side-apps.js'
+import { persistAll, restoreAll } from '../side-apps-core.js'
 import { migrateStorage, STORAGE } from '../storage.js'
 import { readMode } from '../surface.js'
 import { deepEqual } from '../sources.js'
@@ -85,6 +85,7 @@ export function createTeamStore({
     pendingOpen: null,
     settings: null,
     releaseNotes: null,
+    announcements: null,
     memory: null,
     toast: null,
     signIn: null,
