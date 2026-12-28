@@ -996,6 +996,38 @@ test('HeaderSpendPill flags mixed priced/unpriced calls with +/warn and HeaderSp
   openPillBtn.props.onClick()
   tree = draw()
   assert.equal(findAll(tree, n => n.props?.className === 'bt-spend-foot').length, 0)
+
+  // All-unpriced USD daily budget renders explicit 'Unpriced' label instead of '$0.00+',
+  // and popover header displays turns and elapsed duration alongside calls.
+  const unpricedData = {
+    sessionId: 's-unpriced',
+    calls: 2,
+    turns: 2,
+    durationMs: 125_000,
+    totalTokens: 50000,
+    localTokens: 0,
+    localShare: 0,
+    cloudSpend: 0,
+    avoidedCost: 0,
+    unpricedCount: 1,
+    unpricedTokens: 50000,
+    models: [
+      { key: 'acme/custom-x', provider: 'acme', model: 'custom-x', name: 'Custom X', calls: 2, tokens: 50000, cost: null, avoidedCost: 0, priced: false, local: false, source: 'unpriced', updatedAt: null },
+    ],
+    dailyBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, used: 0, usedUsd: 0, unpricedTokens: 50000, pct: 0, warned: false, exceeded: false },
+  }
+  const actions2 = { sessionUsage: async () => unpricedData, openSettings: () => {} }
+  const draw2 = () => harness.render(harness.React.createElement(HeaderSpendPill, { sessionId: 's-unpriced', roster: { prefs: {} }, actions: actions2 }))
+  draw2()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  tree = draw2()
+  const pill2 = findAll(tree, n => n.props?.className === 'bt-spend-pill')[0]
+  pill2.props.onClick()
+  tree = draw2()
+  const headMeta = findAll(tree, n => n.props?.className === 'bt-spend-calls')[0]
+  assert.equal(textOf(headMeta), '2 turns · 2m 5s · 2 calls')
+  const foot2 = findAll(tree, n => n.props?.className === 'bt-spend-foot')[0]
+  assert.match(textOf(foot2), /Daily budget: Unpriced \/ \$10\.00 \(0%\)/)
   harness.unmount()
 })
 

@@ -6,6 +6,7 @@ import { Dialog } from './ui/dialog.js'
 import { useScrollFade } from './ui/scroll-fade.js'
 import { ProviderLogo, matchProviderId } from './provider-logos.js'
 import { DEFAULT_PRICING_UPDATED_AT, compact, formatUsd } from '../shared/usage-data.js'
+import { elapsedLabel } from './text.js'
 import { onUsageUpdated } from './usage-events.js'
 import { t } from './i18n.js'
 
@@ -119,9 +120,17 @@ export function HeaderSpendPill({ sessionId, running = false, roster, actions })
 export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, anchorRef, onClose }) {
   const modelsRef = useRef(null)
   const hasUnpricedBudget = budget?.unit !== 'tokens' && (budget?.unpricedTokens ?? 0) > 0
+  const allUnpricedBudget = hasUnpricedBudget && !((budget?.used ?? 0) > 0)
   const budgetUsedRaw = budget?.unit === 'tokens' ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0)
-  const budgetUsedText = hasUnpricedBudget ? `${budgetUsedRaw}+` : budgetUsedRaw
+  const budgetUsedText = allUnpricedBudget ? t('Unpriced') : (hasUnpricedBudget ? `${budgetUsedRaw}+` : budgetUsedRaw)
   const budgetLimitText = budget?.unit === 'tokens' ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0)
+  const turns = Number.isFinite(data.turns) && data.turns > 0 ? data.turns : 0
+  const durationMs = Number.isFinite(data.durationMs) && data.durationMs >= 1000 ? data.durationMs : 0
+  const metaParts = []
+  if (turns > 0) metaParts.push(turns === 1 ? t('1 turn') : t('{count} turns', { count: turns }))
+  if (durationMs > 0) metaParts.push(elapsedLabel(durationMs))
+  metaParts.push(callsLabel)
+  const metaLabel = metaParts.join(' · ')
   const models = data.models ?? []
   useScrollFade(modelsRef, { axis: 'y', active: models.length > 0, syncKey: models.length })
   const hasCustom = models.some(entry => entry.source === 'custom')
@@ -141,7 +150,7 @@ export function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, call
   },
     h('div', { className: 'bt-spend-head' },
       h('span', { className: 'bt-spend-title' }, t('Conversation spend')),
-      h('span', { className: 'bt-spend-calls' }, callsLabel)),
+      h('span', { className: 'bt-spend-calls' }, metaLabel)),
     h('div', { className: 'bt-spend-summary' },
       h('div', { className: 'bt-spend-tile' },
         h('div', { className: 'bt-spend-val' }, allUnpriced ? h('span', { className: 'bt-spend-badge-warn' }, t('Unpriced')) : formatUsd(data.cloudSpend)),

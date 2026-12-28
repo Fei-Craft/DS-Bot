@@ -866,8 +866,9 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
     ? 'danger'
     : (savedLimit > 0 && rawPct + 1e-9 >= savedWarn ? 'warn' : 'ok')
   const hasUnpricedBudget = savedUnit !== 'tokens' && (status?.unpricedTokens ?? 0) > 0
+  const allUnpricedBudget = hasUnpricedBudget && !(used > 0)
   const formatAmount = value => (savedUnit === 'tokens' ? compact(value) : formatUsd(value))
-  const usedDisplay = hasUnpricedBudget ? `${formatAmount(used)}+` : formatAmount(used)
+  const usedDisplay = allUnpricedBudget ? t('Unpriced') : (hasUnpricedBudget ? `${formatAmount(used)}+` : formatAmount(used))
   const browserTimeZone = () => {
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return undefined }
   }

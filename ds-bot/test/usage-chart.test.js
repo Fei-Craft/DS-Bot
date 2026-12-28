@@ -650,4 +650,22 @@ test('DailyBudgetCard disables cleanly with invalid draft warnAt and flags unpri
   assert.equal(savedPatches.length, 1)
   assert.equal(savedPatches[0].usageBudget.enabled, false)
   assert.equal(savedPatches[0].usageBudget.warnAt, 80)
+
+  // When all USD budget usage is unpriced (usedUsd === 0 and unpricedTokens > 0), show explicit 'Unpriced' instead of '$0.00+'.
+  const allUnpricedView = {
+    ...view,
+    dailyBudget: { enabled: true, unit: 'usd', limit: 10, warnAt: 80, used: 0, usedUsd: 0, usedTokens: 120_000, unpricedTokens: 120_000, pct: 0, warned: false, exceeded: false },
+  }
+  const actions2 = { usage: async () => allUnpricedView, setPrefs: async () => {} }
+  const { harness: harness2, UsagePage: UsagePage2 } = await load()
+  t.after(() => harness2.unmount())
+  const draw2 = () => harness2.render(harness2.React.createElement(UsagePage2, { actions: actions2, roster, active: true }))
+  draw2()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let tree2 = draw2()
+  findAll(tree2, n => n.type === 'button' && textOf(n) === 'Cost')[0].props.onClick()
+  tree2 = draw2()
+  const budgetCard2 = findAll(tree2, n => String(n.props?.className ?? '').includes('bt-us-budget'))[0]
+  assert.ok(budgetCard2)
+  assert.match(textOf(budgetCard2), /Unpriced \/ \$10\.00 \(0%\)/)
 })

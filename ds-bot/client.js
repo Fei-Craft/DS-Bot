@@ -112407,6 +112407,7 @@ var SHORTCUTS_PAGE_CSS = `
 // src/client/header-spend-popover.js
 var import_react113 = require("react");
 init_scroll_fade();
+init_text();
 init_i18n();
 var SpendChevron = () => (0, import_react113.createElement)("svg", { width: 12, height: 12, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, (0, import_react113.createElement)("path", { d: "M4 6l4 4 4-4" }));
 function formatPillUsd(amount) {
@@ -112513,9 +112514,17 @@ function HeaderSpendPill({ sessionId, running = false, roster, actions }) {
 function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel, actions, anchorRef, onClose }) {
   const modelsRef = (0, import_react113.useRef)(null);
   const hasUnpricedBudget = budget?.unit !== "tokens" && (budget?.unpricedTokens ?? 0) > 0;
+  const allUnpricedBudget = hasUnpricedBudget && !((budget?.used ?? 0) > 0);
   const budgetUsedRaw = budget?.unit === "tokens" ? compact(budget.used ?? 0) : formatUsd(budget?.used ?? 0);
-  const budgetUsedText = hasUnpricedBudget ? `${budgetUsedRaw}+` : budgetUsedRaw;
+  const budgetUsedText = allUnpricedBudget ? t("Unpriced") : hasUnpricedBudget ? `${budgetUsedRaw}+` : budgetUsedRaw;
   const budgetLimitText = budget?.unit === "tokens" ? compact(budget.limit ?? 0) : formatUsd(budget?.limit ?? 0);
+  const turns2 = Number.isFinite(data.turns) && data.turns > 0 ? data.turns : 0;
+  const durationMs = Number.isFinite(data.durationMs) && data.durationMs >= 1e3 ? data.durationMs : 0;
+  const metaParts = [];
+  if (turns2 > 0) metaParts.push(turns2 === 1 ? t("1 turn") : t("{count} turns", { count: turns2 }));
+  if (durationMs > 0) metaParts.push(elapsedLabel(durationMs));
+  metaParts.push(callsLabel);
+  const metaLabel = metaParts.join(" · ");
   const models2 = data.models ?? [];
   useScrollFade(modelsRef, { axis: "y", active: models2.length > 0, syncKey: models2.length });
   const hasCustom = models2.some((entry) => entry.source === "custom");
@@ -112536,7 +112545,7 @@ function HeaderSpendPopover({ data, allUnpriced, budget, budgetTone, callsLabel,
       "div",
       { className: "bt-spend-head" },
       (0, import_react113.createElement)("span", { className: "bt-spend-title" }, t("Conversation spend")),
-      (0, import_react113.createElement)("span", { className: "bt-spend-calls" }, callsLabel)
+      (0, import_react113.createElement)("span", { className: "bt-spend-calls" }, metaLabel)
     ),
     (0, import_react113.createElement)(
       "div",
@@ -113574,8 +113583,9 @@ function DailyBudgetCard({ savedBudget, status, readOnly, onSave }) {
   const clampedPct = Math.min(100, Math.max(0, pct));
   const tone = (savedUnit === "tokens" ? used >= savedLimit : used + 1e-9 >= savedLimit) && savedLimit > 0 ? "danger" : savedLimit > 0 && rawPct + 1e-9 >= savedWarn ? "warn" : "ok";
   const hasUnpricedBudget = savedUnit !== "tokens" && (status?.unpricedTokens ?? 0) > 0;
+  const allUnpricedBudget = hasUnpricedBudget && !(used > 0);
   const formatAmount = (value) => savedUnit === "tokens" ? compact(value) : formatUsd(value);
-  const usedDisplay = hasUnpricedBudget ? `${formatAmount(used)}+` : formatAmount(used);
+  const usedDisplay = allUnpricedBudget ? t("Unpriced") : hasUnpricedBudget ? `${formatAmount(used)}+` : formatAmount(used);
   const browserTimeZone = () => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone;
