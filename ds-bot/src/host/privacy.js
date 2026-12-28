@@ -3266,15 +3266,19 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   let braceSession = null // { parts: [{ tok, end, markStart }], fullDiff: number[], substSeq: number }
   let substWord = null // { parts: [{ tok }], ownerEvent: object | null, ownerDepth: number, finished: boolean, hasSubst: boolean, totalLen: number, overflow: boolean }
   const pendingBraceWordOwners = []
+  const activeCmdEventByDepth = new Map()
   let subshellDepth = 0
-  const pushSubshell = () => {
-    events.push({ kind: 'push' })
+  const pushSubshell = (grouping = false) => {
+    events.push({ kind: 'push', ...(grouping ? { grouping: true } : {}) })
     subshellDepth += 1
     afterSubstClose = false
   }
   const popSubshell = () => {
     events.push({ kind: 'pop' })
     subshellDepth = Math.max(0, subshellDepth - 1)
+    for (const depth of [...activeCmdEventByDepth.keys()]) {
+      if (depth > subshellDepth) activeCmdEventByDepth.delete(depth)
+    }
   }
   const MAX_SUBST_WORD_PARTS = 64
   let paramDepth = 0
@@ -3282,6 +3286,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   let prevUnquotedDollar = false
   let nextRedir = false
   let quote = null
+  const dqParamStack = [] // frames for unescaped ${...} inside double quotes: { quote: '"' | null, depth: number }
   const frames = [] // { kind: 'paren' | '`', outerQuote: '"' | null, parenDepth: number, outerBrace: { stack, session, paramDepth } | null }
 
   const mergeBraceSpan = (spans, start, end) => {
@@ -3462,6 +3467,14 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       if (savedWord.parts.length > 0) savedWord.parts[savedWord.parts.length - 1].gapAfter = true
       else savedWord.leadingGap = true
       savedWord.hasSubst = true
+      if (savedWord.ownerEvent === null && current.length === 0) {
+        const activeEv = activeCmdEventByDepth.get(subshellDepth)
+        if (activeEv && activeEv.tokens.length >= 3
+          && !activeEv.tokens[0].quoted && activeEv.tokens[0].value.toLowerCase() === 'for'
+          && !activeEv.tokens[2].redir && activeEv.tokens[2].value.toLowerCase() === 'in') {
+          savedWord.ownerEvent = activeEv
+        }
+      }
       if (savedWord.ownerEvent === null && !pendingBraceWordOwners.includes(savedWord)) {
         pendingBraceWordOwners.push(savedWord)
       }
@@ -3469,6 +3482,10 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     return { stack: savedStack, session: savedSession, paramDepth: savedParamDepth, word: savedWord }
   }
   const restoreBraceFromSubst = (saved) => {
+    afterSubstClose = true
+    inPostSubstCmd = true
+    prevUnquotedDotLen = -1
+    prevUnquotedDollar = false
     if (!saved) return
     braceStack = saved.stack
     braceSession = saved.session
@@ -3476,11 +3493,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     if (saved.word !== null) {
       substWord = saved.word
       continuedWord = true
-      inPostSubstCmd = true
     }
-    afterSubstClose = true
-    prevUnquotedDotLen = -1
-    prevUnquotedDollar = false
   }
   const flushSegment = (nextSep = '', endOffset = text.length) => {
     flushToken()
@@ -3495,6 +3508,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         ...(afterSubstClose ? { afterSubst: true } : {}),
       }
       events.push(ev)
+      if (!activeCmdEventByDepth.has(subshellDepth)) activeCmdEventByDepth.set(subshellDepth, ev)
       // Only claim pending brace words created at this subshell depth so inner `$(...)`
       // non-file commands (e.g. `printf`/`echo`) never steal outer cross-substitution words.
       for (let idx = pendingBraceWordOwners.length - 1; idx >= 0; idx -= 1) {
@@ -3512,6 +3526,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
     if (nextSep === '' || nextSep === ';' || nextSep === '\n' || nextSep === '\r'
       || nextSep === '|' || nextSep === '&&' || nextSep === '||' || nextSep === '&') {
       afterSubstClose = false
+      activeCmdEventByDepth.delete(subshellDepth)
       for (let idx = pendingBraceWordOwners.length - 1; idx >= 0; idx -= 1) {
         if (pendingBraceWordOwners[idx].ownerDepth === subshellDepth) {
           pendingBraceWordOwners.splice(idx, 1)
@@ -3570,13 +3585,50 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
       continue
     }
     if (quote === '"') {
+      const paramFrame = dqParamStack.length > 0 ? dqParamStack[dqParamStack.length - 1] : null
+      if (paramFrame !== null && paramFrame.quote === '"') {
+        if (ch === '"') {
+          paramFrame.quote = null
+        } else if (ch === '\\' && i + 1 < text.length && (text[i + 1] === '"' || text[i + 1] === '\\' || text[i + 1] === '$' || text[i + 1] === '`')) {
+          startToken(i)
+          buf += text[i + 1]
+          i += 1
+        } else if (posixEscape && ch === '\\' && text[i + 1] === '\n') {
+          i += 1
+        } else if (posixEscape && ch === '\\' && text[i + 1] === '\r' && text[i + 2] === '\n') {
+          i += 2
+        } else {
+          startToken(i)
+          buf += ch
+        }
+        continue
+      }
       if (ch === '"') {
-        quote = null
+        if (paramFrame !== null) paramFrame.quote = '"'
+        else quote = null
       } else if (ch === '\\' && i + 1 < text.length && (text[i + 1] === '"' || text[i + 1] === '\\' || text[i + 1] === '$' || text[i + 1] === '`')) {
         startToken(i)
         markBraceLiteral(text[i + 1])
         buf += text[i + 1]
         i += 1
+      } else if (posixEscape && ch === '\\' && text[i + 1] === '\n') {
+        i += 1
+      } else if (posixEscape && ch === '\\' && text[i + 1] === '\r' && text[i + 2] === '\n') {
+        i += 2
+      } else if (ch === '$' && text[i + 1] === '{') {
+        startToken(i)
+        buf += '${'
+        dqParamStack.push({ quote: null, depth: 1 })
+        i += 1
+      } else if (paramFrame !== null && ch === '{') {
+        paramFrame.depth += 1
+        startToken(i)
+        buf += ch
+      } else if (paramFrame !== null && ch === '}') {
+        paramFrame.depth -= 1
+        if (paramFrame.depth <= 0) dqParamStack.pop()
+        startToken(i)
+        buf += ch
       } else if (ch === '$' && text[i + 1] === '(') {
         const outerBrace = saveBraceForSubst()
         frames.push({ kind: 'paren', outerQuote: '"', parenDepth: 0, outerBrace })
@@ -3681,7 +3733,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
         frames[frames.length - 1].parenDepth += 1
       }
       flushSegment('(', i)
-      pushSubshell()
+      pushSubshell(true)
       continue
     }
     if (ch === ')') {
@@ -3837,6 +3889,8 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
   flushSegment('', text.length)
   return events
 }
+
+export { parseShellFlow }
 
 // Splits shell command text into simple-command token arrays. Breaks on unquoted
 // `;`, `\n`, `|`, `&`, `(`, `)`, `` ` ``, and `$(` (even inside double quotes) so
@@ -5312,48 +5366,86 @@ function isForLoopHeader(event, rawTokens, { braceExpansion = false } = {}) {
 }
 
 function expandBraceCommandVerbs(tokens, event, { braceExpansion = false } = {}) {
-  const cmdIdx = skipCommandWrappers(tokens)
-  if (!braceExpansion || cmdIdx === -1) return { cmdIdx, variants: [tokens], opaque: false, expanded: false }
-  const cmdTok = tokens[cmdIdx]
-  const matchingBw = Array.isArray(event?.braceWords)
-    ? event.braceWords.filter(bw => bw.tokenRefs?.includes(cmdTok))
-    : []
-  if (!cmdTok.braceSpans && matchingBw.length === 0) {
-    return { cmdIdx, variants: [tokens], opaque: false, expanded: false }
+  const initialCmdIdx = skipCommandWrappers(tokens)
+  if (!braceExpansion || initialCmdIdx === -1) return { cmdIdx: initialCmdIdx, variants: [tokens], opaque: false, expanded: false }
+  const targetAt = (arr, idx) => {
+    if (idx === -1) return null
+    const tok = arr[idx]
+    const matchingBw = Array.isArray(event?.braceWords)
+      ? event.braceWords.filter(bw => bw.tokenRefs?.includes(tok))
+      : []
+    if (!tok.braceSpans && matchingBw.length === 0) return null
+    return { tok, matchingBw }
   }
-  const verbNames = new Set()
+  if (!targetAt(tokens, initialCmdIdx)) {
+    return { cmdIdx: initialCmdIdx, variants: [tokens], opaque: false, expanded: false }
+  }
+  const MAX_WRAPPER_HOPS = 4
+  const MAX_VERB_VARIANTS = 64
   let opaque = false
-  const collectFrom = (text, spans, literals, overflow = false, hasGap = false) => {
-    if (overflow || hasGap) {
+  let states = [{ tokens, key: '' }]
+  for (let hop = 0; hop < MAX_WRAPPER_HOPS; hop += 1) {
+    let progressed = false
+    const nextStates = []
+    const seenKeys = new Set()
+    for (const state of states) {
+      const cmdIdx = skipCommandWrappers(state.tokens)
+      const target = targetAt(state.tokens, cmdIdx)
+      if (!target) {
+        if (!seenKeys.has(state.key)) { seenKeys.add(state.key); nextStates.push(state) }
+        continue
+      }
+      progressed = true
+      const verbNames = new Set()
+      const collectFrom = (text, spans, literals, overflow = false, hasGap = false) => {
+        if (overflow || hasGap) {
+          opaque = true
+          return
+        }
+        const budget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null }
+        const res = expandBraceTokenPieces(text, spans, budget, literals ?? null)
+        if (res.truncated) {
+          opaque = true
+          return
+        }
+        const pieces = res.pieces.length > 0 ? res.pieces : [{ text, hasBraceGlob: true }]
+        for (const p of pieces) {
+          if (BRACE_SEQ_RE.test(p.text) || p.hasBraceGlob) opaque = true
+          if (p.text !== '') verbNames.add(p.text)
+        }
+      }
+      if (target.tok.braceSpans) {
+        collectFrom(target.tok.value, target.tok.braceSpans, target.tok.braceLiterals ?? null)
+      }
+      for (const bw of target.matchingBw) {
+        collectFrom(bw.value, bw.braceSpans, bw.braceLiterals ?? null, bw.overflow === true, bw.hasGap === true)
+      }
+      for (const verb of verbNames) {
+        const copy = state.tokens.slice()
+        copy[cmdIdx] = { ...target.tok, value: verb, braceSpans: undefined, braceLiterals: undefined }
+        const key = copy.map(t => `${t.value}\u0000${t.braceSpans ? 1 : 0}`).join('\u0001')
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key)
+          nextStates.push({ tokens: copy, key })
+        }
+      }
+      if (verbNames.size === 0 && !seenKeys.has(state.key)) {
+        seenKeys.add(state.key)
+        nextStates.push(state)
+      }
+    }
+    states = nextStates
+    if (states.length > MAX_VERB_VARIANTS) {
       opaque = true
-      return
+      states = states.slice(0, MAX_VERB_VARIANTS)
+      break
     }
-    const budget = { expansions: 0, pieces: 0, chars: 0, truncated: false, resourceOverflow: false, fallback: null }
-    const res = expandBraceTokenPieces(text, spans, budget, literals ?? null)
-    if (res.truncated) {
-      opaque = true
-      return
-    }
-    const pieces = res.pieces.length > 0 ? res.pieces : [{ text, hasBraceGlob: true }]
-    for (const p of pieces) {
-      if (BRACE_SEQ_RE.test(p.text) || p.hasBraceGlob) opaque = true
-      if (p.text !== '') verbNames.add(p.text)
-    }
+    if (!progressed) break
   }
-  if (cmdTok.braceSpans) {
-    collectFrom(cmdTok.value, cmdTok.braceSpans, cmdTok.braceLiterals ?? null)
+  for (const state of states) {
+    if (targetAt(state.tokens, skipCommandWrappers(state.tokens))) opaque = true
   }
-  for (const bw of matchingBw) {
-    collectFrom(bw.value, bw.braceSpans, bw.braceLiterals ?? null, bw.overflow === true, bw.hasGap === true)
-  }
-  const variants = []
-  for (const verb of verbNames) {
-    const copy = tokens.slice()
-    copy[cmdIdx] = { ...cmdTok, value: verb, braceSpans: undefined, braceLiterals: undefined }
-    variants.push(copy)
-  }
-  if (variants.length === 0) variants.push(tokens)
-  return { cmdIdx, variants, opaque, expanded: true }
+  return { cmdIdx: initialCmdIdx, variants: states.map(st => st.tokens), opaque, expanded: true }
 }
 
 function withSyntheticCommandVerb(tokens, cmdIdx, verb) {
@@ -5734,6 +5826,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     : (initialBase !== undefined ? [initialBase] : []))
   let prevCwdSet = new Set(initialPrevBases !== undefined ? [...initialPrevBases].filter(Boolean) : cwdSet)
   const cwdStack = []
+  const pushGroupOnly = []
   let localVars = createLocalVarOverlay(initialLocalVars)
   const varStack = []
   let branchDepth = 0
@@ -5780,6 +5873,12 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
     const event = events[evIdx]
     if (event.kind === 'push') {
+      const groupOnly = powerShell && event.grouping === true
+      pushGroupOnly.push(groupOnly)
+      if (groupOnly) {
+        prevSep = ''
+        continue
+      }
       cwdStack.push({ cwds: new Set(cwdSet), cwdUncertain, andFallback })
       varStack.push(localVars)
       localVars = createLocalVarOverlay(localVars)
@@ -5789,6 +5888,10 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       continue
     }
     if (event.kind === 'pop') {
+      if (pushGroupOnly.pop() === true) {
+        prevSep = ''
+        continue
+      }
       if (cwdStack.length > 0) {
         const saved = cwdStack.pop()
         cwdSet = saved.cwds
@@ -6076,7 +6179,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
           }
         }
       }
-      while (psBlockIdx < psBlocks.length && psBlocks[psBlockIdx].start < event.endOffset) {
+      while (psBlockIdx < psBlocks.length && psBlocks[psBlockIdx].start <= event.endOffset) {
         const block = psBlocks[psBlockIdx]
         psBlockIdx += 1
         let blockCwdUncertain = false
@@ -6110,7 +6213,17 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       const tok = tokens[i]
       if (cdInfo !== null && !braceVerbAmbiguous && !tok.redir) continue
       const val = tok.value
-      if (!val || val.length > 4096) continue
+      if (!val) continue
+      if (val.length > 4096) {
+        const pathLike = /[\\/~:%]/.test(val) || val.includes('..')
+        if ((braceExpansion && tok.braceSpans) || pathLike || tok.redir) {
+          const fallback = pathLike ? '/**' : '**'
+          for (const baseDir of bases) {
+            addCandidate(fallback, baseDir, true, false, false, { anyRoot: fallback === '/**' })
+          }
+        }
+        continue
+      }
       const isCmdVerb = i === 0 && !tok.redir && !tok.continuedWord
       if (isCmdVerb && !/[/\\~%$=]|\.\./.test(val)) continue
       if (exempt.has(i) && !tok.redir && !/[/\\~%$]|\.\./.test(val)) continue
@@ -7015,6 +7128,7 @@ export function install(rt) {
       if (isCode) return seedLocalVars
       let localVars = createLocalVarOverlay(seedLocalVars)
       const varStack = []
+      const pushGroupOnly = []
       let branchDepth = 0
       let loopDepth = 0
       const branchStack = []
@@ -7025,6 +7139,12 @@ export function install(rt) {
       for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
         const event = events[evIdx]
         if (event.kind === 'push') {
+          const groupOnly = powerShell && event.grouping === true
+          pushGroupOnly.push(groupOnly)
+          if (groupOnly) {
+            prevSep = ''
+            continue
+          }
           varStack.push(localVars)
           localVars = createLocalVarOverlay(localVars)
           branchStack.push({ branchDepth, loopDepth })
@@ -7032,6 +7152,10 @@ export function install(rt) {
           continue
         }
         if (event.kind === 'pop') {
+          if (pushGroupOnly.pop() === true) {
+            prevSep = ''
+            continue
+          }
           if (varStack.length > 0) localVars = varStack.pop()
           if (branchStack.length > 0) {
             const saved = branchStack.pop()
@@ -7058,7 +7182,7 @@ export function install(rt) {
           recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
         }
         const { cmdVars } = applyShellAssignments(tokens, activeVars, baseList, localVars, { conditional })
-        while (psBlockIdx < psBlocks.length && psBlocks[psBlockIdx].start < event.endOffset) {
+        while (psBlockIdx < psBlocks.length && psBlocks[psBlockIdx].start <= event.endOffset) {
           const block = psBlocks[psBlockIdx]
           psBlockIdx += 1
           const blockVars = expandSegmentWithVars(block.text, activeVars, cmdVars, depth + 1)

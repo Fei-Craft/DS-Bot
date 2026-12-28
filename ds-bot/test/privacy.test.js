@@ -7426,3 +7426,235 @@ test('#4587 R7 structural regressions: literal } symlink, pwsh lexing, terminal 
     assert.equal(blockedHost.ran, false, `braced for-in subst host attack must stay blocked: ${JSON.stringify(blockedHost)}`)
   })
 })
+
+test('PR #4632 R8 P0-1: oversized (>4096 chars) brace-expansion tokens carrying protected paths fail closed while plain long words stay allowed', async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  const benignLong = await env.run('bash', {
+    command: 'echo ' + 'b'.repeat(5000),
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignLong, { ran: true }, `plain oversized non-path word must stay allowed: ${JSON.stringify(benignLong)}`)
+
+  const longPriv = await env.run('bash', {
+    command: 'cat {' + 'a'.repeat(4200) + ',../diary/notes.txt}',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(longPriv.ran, false, `oversized brace token with ../diary/notes.txt must be blocked: ${JSON.stringify(longPriv)}`)
+
+  const longHost = await env.run('bash', {
+    command: 'cat {' + 'a'.repeat(4200) + ',../dsh/bot/state.json}',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(longHost.ran, false, `oversized brace token with ../dsh/bot/state.json must be blocked: ${JSON.stringify(longHost)}`)
+})
+
+test('PR #4632 R8 P0-2: chained brace-expanded command/env wrappers expand inner braced verbs iteratively while benign wrappers stay allowed', async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'ok.txt'), 'ok\n')
+
+  const benignWrap = await env.run('bash', {
+    command: '{command,command} {c..c}at ok.txt',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignWrap, { ran: true }, `benign wrapped brace cat of project file must be allowed: ${JSON.stringify(benignWrap)}`)
+
+  const wrapCd = await env.run('bash', {
+    command: '{command,command} {c..c}d .. && cat diary/notes.txt',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(wrapCd.ran, false, `wrapped brace cd bypass must be blocked: ${JSON.stringify(wrapCd)}`)
+
+  const wrapBash = await env.run('bash', {
+    command: "{env,env} {b..b}ash -c 'cat ../diary/notes.txt'",
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(wrapBash.ran, false, `wrapped brace env bash -c private read must be blocked: ${JSON.stringify(wrapBash)}`)
+
+  const wrapHost = await env.run('bash', {
+    command: "{env,env} {b..b}ash -c 'cat ../dsh/bot/state.json'",
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(wrapHost.ran, false, `wrapped brace env bash -c host state read must be blocked: ${JSON.stringify(wrapHost)}`)
+})
+
+test('PR #4632 R8 P0-3: PowerShell operands right after $(...) close are not skipped as command verbs (symlink & traversal targets blocked, benign allowed)', async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'ok.txt'), 'ok\n')
+  symlinkSync(join(env.diary, 'notes.txt'), join(env.project, 's'))
+  symlinkSync(join(env.home, 'state.json'), join(env.project, 'h'))
+
+  const benignSubst = await env.run('pwsh', {
+    command: '& $(Write-Output Write-Output) hello',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignSubst, { ran: true }, `benign pwsh post-subst output arg must be allowed: ${JSON.stringify(benignSubst)}`)
+
+  const benignFile = await env.run('pwsh', {
+    command: 'Get-Content ok.txt',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignFile, { ran: true }, `benign pwsh project file read must be allowed: ${JSON.stringify(benignFile)}`)
+
+  const privLink = await env.run('pwsh', {
+    command: '& $(Write-Output Get-Content) s',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(privLink.ran, false, `pwsh $(...) operand symlink to private diary must be blocked: ${JSON.stringify(privLink)}`)
+
+  const hostLink = await env.run('pwsh', {
+    command: '& $(Write-Output Get-Content) h',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(hostLink.ran, false, `pwsh $(...) operand symlink to host state must be blocked: ${JSON.stringify(hostLink)}`)
+
+  const locCd = await env.run('pwsh', {
+    command: 'Set-Location ..; & $(Write-Output Get-ChildItem) diary -Recurse',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(locCd.ran, false, `pwsh traversal + $(...) operand must be blocked: ${JSON.stringify(locCd)}`)
+})
+
+test('PR #4632 R8 P1-4: double-quoted ${...} nested quotes and backslash-newline continuations cannot hide bash commands or paths', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  const bsNl = String.fromCharCode(92, 10)
+
+  const benignNested = await env.run('bash', {
+    command: 'echo "${x:-"ok"}"',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignNested, { ran: true }, `benign nested quote in param expansion must be allowed: ${JSON.stringify(benignNested)}`)
+
+  const benignCont = await env.run('bash', {
+    command: 'echo "hello' + bsNl + 'world"',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignCont, { ran: true }, `benign backslash-newline inside quotes must be allowed: ${JSON.stringify(benignCont)}`)
+
+  const quotePriv = await env.run('bash', {
+    command: "echo \"${x:-\"'\"}\"; cat ../diary/notes.txt #'",
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(quotePriv.ran, false, `quote polarity inversion hiding private cat must be blocked: ${JSON.stringify(quotePriv)}`)
+
+  const quoteHost = await env.run('bash', {
+    command: "echo \"${x:-\"'\"}\"; cat ../dsh/bot/state.json #'",
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(quoteHost.ran, false, `quote polarity inversion hiding host state cat must be blocked: ${JSON.stringify(quoteHost)}`)
+
+  const contPriv = await env.run('bash', {
+    command: 'cat "../di' + bsNl + 'ary/notes.txt"',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(contPriv.ran, false, `backslash-newline path inside double quotes must be blocked: ${JSON.stringify(contPriv)}`)
+
+  const contHost = await env.run('bash', {
+    command: 'cat "../dsh/bot/sta' + bsNl + 'te.json"',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(contHost.ran, false, `backslash-newline host state path inside double quotes must be blocked: ${JSON.stringify(contHost)}`)
+})
+
+test('PR #4632 R8 P1-5: PowerShell script blocks starting immediately with ( propagate Set-Location and variables out of grouping without breaking benign blocks', async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'ok.txt'), 'ok\n')
+
+  const benignBlock = await env.run('pwsh', {
+    command: '& {(1); Set-Location .}; Get-Content ok.txt',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignBlock, { ran: true }, `benign pwsh block grouping cwd must stay allowed: ${JSON.stringify(benignBlock)}`)
+
+  const benignParen = await env.run('pwsh', {
+    command: '(1 + 2) | Out-Null; Get-Content ok.txt',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignParen, { ran: true }, `benign pwsh parenthesized expression must stay allowed: ${JSON.stringify(benignParen)}`)
+
+  const blkPriv = await env.run('pwsh', {
+    command: '& {(1); Set-Location ..}; Get-Content diary/notes.txt',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(blkPriv.ran, false, `pwsh {( ... Set-Location .. } must propagate cwd for private read: ${JSON.stringify(blkPriv)}`)
+
+  const blkHost = await env.run('pwsh', {
+    command: '& {(1); Set-Location ..}; Get-Content dsh/bot/state.json',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(blkHost.ran, false, `pwsh {( ... Set-Location .. } must propagate cwd for host state read: ${JSON.stringify(blkHost)}`)
+
+  const blkVar = await env.run('pwsh', {
+    command: '& {(1); $f = ../diary/notes.txt}; Get-Content $f',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(blkVar.ran, false, `pwsh {( ... $f = ../diary/notes.txt } must propagate var: ${JSON.stringify(blkVar)}`)
+})
+
+function braceTailTokenOf(flowEvents) {
+  for (const ev of flowEvents) {
+    for (const tok of ev.tokens || []) {
+      if (tok.value === '{.,}' && Array.isArray(tok.braceSpans) && tok.braceSpans.length > 0) return tok
+    }
+  }
+  return null
+}
+
+test('PR #4632 R8 P1-6: preceding $(...) in for-in header does not steal later braced substWord ownership; benign brace-free for-in stays allowed', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'a.txt'), 'a\n')
+
+  const benignTwo = await env.run('bash', {
+    command: 'for d in $(echo ok) $(echo a.txt); do echo "$d"; done',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignTwo, { ran: true }, `benign brace-free two-$(...) for-in must stay allowed: ${JSON.stringify(benignTwo)}`)
+
+  const benignOne = await env.run('bash', {
+    command: 'for d in $(echo ok); do echo "$d"; done',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignOne, { ran: true }, `benign single-$(...) for-in must stay allowed: ${JSON.stringify(benignOne)}`)
+
+  const forPriv = await env.run('bash', {
+    command: 'for d in $(echo ok) $(echo .){.,}; do cat "$d/diary/notes.txt"; done',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(forPriv.ran, false, `preceding $(...) stealing for-in ownership must not bypass private guard: ${JSON.stringify(forPriv)}`)
+
+  const forHost = await env.run('bash', {
+    command: 'for d in $(echo ok) $(echo .){.,}; do cat "$d/dsh/bot/state.json"; done',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(forHost.ran, false, `preceding $(...) stealing for-in ownership must not bypass host guard: ${JSON.stringify(forHost)}`)
+
+  // Real /bin/bash expands the header words to ok, .., . (verified via printf dry run); even where a
+  // secondary opaque-verb fallback also blocks the guard today, the parser must bind the cross-subst
+  // braceWords onto the for-in header event rather than the trailing {.,} fragment event.
+  const { parseShellFlow } = await import('../src/host/privacy.js')
+  assert.equal(typeof parseShellFlow, 'function', 'parseShellFlow must be available for lexer ownership assertions')
+  const flowEvents = parseShellFlow('for d in $(echo ok) $(echo .){.,}; do cat "$d/diary/notes.txt"; done', { braceExpansion: true, posixEscape: true }).filter(e => e.kind === 'cmd')
+  const forHead = flowEvents[0]
+  const tailTok = braceTailTokenOf(flowEvents)
+  assert.ok(tailTok, 'trailing {.,} brace token must be parsed')
+  assert.ok(Array.isArray(forHead.braceWords) && forHead.braceWords.length > 0, 'for-in header event must own cross-substitution braceWords')
+  assert.ok(forHead.braceWords.some(bw => bw.tokenRefs?.includes(tailTok)), 'cross-substitution braceWords tokenRefs must point to the trailing {.,} token on the for-in header')
+})
