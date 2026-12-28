@@ -3,7 +3,7 @@ import { AppState, Platform } from 'react-native'
 import type { TeamState } from '../connection.ts'
 import type { ChatTarget } from '../screens/TeamList.tsx'
 import { onPrefsChange, readPrefs } from '../store.ts'
-import { getLang, resolvedLang } from '../ui/i18n.ts'
+import { getLang, getLangLoadError, isSelectLangInFlight, resolvedLang } from '../ui/i18n.ts'
 import { useTeam } from './context.tsx'
 import {
   buildLiveActivityPreviewPayload,
@@ -58,6 +58,9 @@ function clearTimers(): void {
 
 export async function refreshNativeLocaleChannels(): Promise<void> {
   if (Platform.OS !== 'android') return
+  // Never overwrite Android's persisted KEY_LOCALE with a pre-commit or fallback
+  // locale while a language pack load is in flight or failed.
+  if (isSelectLangInFlight() || getLangLoadError() !== null) return
   const pref = getLang()
   await refreshNotificationChannels(pref === 'system' ? 'auto' : pref)
 }

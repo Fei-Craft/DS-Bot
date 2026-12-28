@@ -50,20 +50,36 @@ function useLang(): string | undefined {
     let alive = true
     let hydrated = false
     let lastPrefsLang: LangPref | null = null
+    let lastNativeKey: string | null = null
+    let notifiedDuringSet = false
     setForegroundLanguageActive(true)
-    const syncDisplay = () => {
+    const syncDisplay = (syncNative = true) => {
       if (!alive) return
-      setLangKey(`${getLang()}:${resolvedLang()}`)
-      void refreshNativeLocaleChannels()
+      const nextKey = `${getLang()}:${resolvedLang()}`
+      setLangKey(nextKey)
+      if (
+        syncNative &&
+        !isSelectLangInFlight() &&
+        getLangLoadError() === null &&
+        lastNativeKey !== nextKey
+      ) {
+        lastNativeKey = nextKey
+        void refreshNativeLocaleChannels()
+      }
+    }
+    const onLang = () => {
+      notifiedDuringSet = true
+      syncDisplay()
     }
     const apply = (prefs: Record<string, string>) => {
       if (!alive) return
       const next = normalizeMobileLangPref(prefs.lang) as LangPref
-      // Never cancel a user-initiated async selectLang() in LanguageSettings.
+      // Never cancel a user-initiated async selectLang() in LanguageSettings,
+      // and do not overwrite Android KEY_LOCALE before the in-flight selection settles.
       if (isSelectLangInFlight()) {
         if (!hydrated) {
           hydrated = true
-          syncDisplay()
+          syncDisplay(false)
         }
         return
       }
@@ -80,19 +96,19 @@ function useLang(): string | undefined {
       lastPrefsLang = next
       hydrated = true
       if (isLangLoaded(target)) {
+        notifiedDuringSet = false
         setLang(next)
-        syncDisplay()
+        if (!notifiedDuringSet) syncDisplay()
         return
       }
-      void selectLang(next).then(
-        (applied) => { if (applied) syncDisplay() },
-        () => { syncDisplay() },
-      )
+      // selectLang() notifies onLangChange on both commit and failure; rely on
+      // the subscription below so syncDisplay() is never invoked twice.
+      void selectLang(next).catch(() => {})
     }
+    const offLang = onLangChange(onLang)
     const read = () => void readPrefs().then(apply).catch(() => apply({}))
     read()
     const offPrefs = onPrefsChange(read)
-    const offLang = onLangChange(syncDisplay)
     const appSub = AppState.addEventListener('change', state => {
       if (state !== 'active' || isSelectLangInFlight()) return
       const err = getLangLoadError()
@@ -103,19 +119,13 @@ function useLang(): string | undefined {
           if (!alive || isSelectLangInFlight()) return
           const persisted = normalizeMobileLangPref(prefs.lang) as LangPref
           if (persisted === err.pref) {
-            void selectLang(persisted).then(
-              (applied) => { if (applied) syncDisplay() },
-              () => {},
-            )
+            void selectLang(persisted).catch(() => {})
           }
         }).catch(() => {})
         return
       }
       if (getLang() === 'system' && resolveTargetLocale('system') !== resolvedLang()) {
-        void selectLang('system').then(
-          (applied) => { if (applied) syncDisplay() },
-          () => {},
-        )
+        void selectLang('system').catch(() => {})
       }
     })
     return () => { alive = false; setForegroundLanguageActive(false); offPrefs(); offLang(); appSub.remove() }

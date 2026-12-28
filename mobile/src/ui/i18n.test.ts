@@ -379,4 +379,108 @@ test('cold-start selectLang(system) failure preserves system pref while falling 
   })
 })
 
+test('refreshNativeLocaleChannels skips Android sync while selectLang is in flight or failed', async ctx => {
+  const { registerHooks } = await import('node:module')
+  const calls: string[] = []
+  const state = {
+    inFlight: false,
+    error: null as { pref: string; locale: string; message: string } | null,
+    lang: 'system',
+  }
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (
+        specifier === 'react-native' ||
+        specifier === '../store.ts' ||
+        specifier === '../ui/i18n.ts' ||
+        specifier === './context.tsx' ||
+        specifier === './live-activity-native' ||
+        specifier === './notifications-native'
+      ) {
+        return { url: `mock:la-bridge:${specifier}`, shortCircuit: true }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === 'mock:la-bridge:react-native') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `export const Platform = { OS: 'android' }; export const AppState = { currentState: 'active', addEventListener: () => ({ remove() {} }) }`,
+        }
+      }
+      if (url === 'mock:la-bridge:../store.ts') {
+        return { format: 'module', shortCircuit: true, source: `export const onPrefsChange = () => () => {}; export const readPrefs = async () => ({})` }
+      }
+      if (url === 'mock:la-bridge:../ui/i18n.ts') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const getLang = () => globalThis.__laLocaleState.lang
+            export const resolvedLang = () => globalThis.__laLocaleState.lang === 'system' ? 'en' : globalThis.__laLocaleState.lang
+            export const isSelectLangInFlight = () => globalThis.__laLocaleState.inFlight
+            export const getLangLoadError = () => globalThis.__laLocaleState.error
+            export const t = (s) => s
+            export const withResolvedLocale = (_locale, fn) => fn()
+          `,
+        }
+      }
+      if (url === 'mock:la-bridge:./context.tsx') {
+        return { format: 'module', shortCircuit: true, source: `export const useTeam = () => ({ team: null, computer: null })` }
+      }
+      if (url === 'mock:la-bridge:./live-activity-native') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const clearNativeLiveActivity = async () => false
+            export const getNativeLiveActivityStatus = async () => null
+            export const isNativeLiveActivityAvailable = () => false
+            export const updateNativeLiveActivity = async () => false
+          `,
+        }
+      }
+      if (url === 'mock:la-bridge:./notifications-native') {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: `
+            export const clearIosBadge = async () => {}
+            export const refreshNotificationChannels = async (locale) => { globalThis.__laChannelCalls.push(locale) }
+          `,
+        }
+      }
+      return nextLoad(url, context)
+    },
+  })
+  ;(globalThis as any).__laLocaleState = state
+  ;(globalThis as any).__laChannelCalls = calls
+  ctx.after(() => {
+    hooks.deregister()
+    delete (globalThis as any).__laLocaleState
+    delete (globalThis as any).__laChannelCalls
+  })
+
+  const bridge = await import(`../team/live-activity-bridge.ts?locale-guard=${Date.now()}`) as typeof import('../team/live-activity-bridge.ts')
+
+  // In-flight cold-start selection must not push fallback 'auto' to Android.
+  state.inFlight = true
+  await bridge.refreshNativeLocaleChannels()
+  assert.deepEqual(calls, [])
+
+  // Failed cold-start selection leaves langLoadError non-null and must not overwrite KEY_LOCALE with 'auto'.
+  state.inFlight = false
+  state.error = { pref: 'ja', locale: 'ja', message: 'offline' }
+  await bridge.refreshNativeLocaleChannels()
+  assert.deepEqual(calls, [])
+
+  // Once selection commits cleanly, refreshNativeLocaleChannels syncs the committed pref.
+  state.error = null
+  state.lang = 'ja'
+  await bridge.refreshNativeLocaleChannels()
+  assert.deepEqual(calls, ['ja'])
+})
+
+
 
