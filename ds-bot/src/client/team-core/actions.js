@@ -50,8 +50,18 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     ui.set(state => ({ ...state, details: sessionId, view: 'side', side: chatId ?? null, renaming: false, tab: null, panelYield: yieldTo(state, 'side') }))
   }
   const clearShortcutsPatch = state => (state.shortcuts ? { shortcuts: false } : {})
+  let settingsSession = 0
   // `id` opens one Bot (page 'bots') or one group chat (page 'groups').
-  const openSettings = (page = 'overview', id = null) => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page, id }, menu: null, palette: null, newChat: null })) }
+  const openSettings = (page = 'overview', id = null, options) => {
+    ui.set(state => {
+      // A preview opened over About must start in the selected layout, even when
+      // the existing Settings window has already expanded or is still exiting.
+      if (options?.reopen) settingsSession = Math.max(settingsSession, state.settings?.session ?? 0) + 1
+      const session = options?.reopen ? settingsSession : (state.settings?.session ?? 0)
+      const settings = session ? { page, id, session } : { page, id }
+      return { ...state, ...clearShortcutsPatch(state), settings, menu: null, palette: null, newChat: null }
+    })
+  }
   const MAX_TURN_CLOCK_SESSIONS = 40
   const turnClockOrder = new Set()
   const setTurnClock = (state, sessionId, turns) => {
@@ -204,6 +214,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     openReleaseNotes: (options = {}) => { ui.set(state => ({ ...state, releaseNotes: { mode: 'manual', current: options?.current ?? null, notesUrl: options?.notesUrl ?? null }, menu: null, palette: null })) },
     closeReleaseNotes: () => { ui.set(state => (state.releaseNotes ? { ...state, releaseNotes: null } : state)) },
     claimReleaseNotes: version => after(call('release-notes-claim', { version })),
+    openAnnouncements: () => { ui.set(state => ({ ...state, announcements: { mode: 'manual', token: Date.now() }, menu: null, palette: null })) },
+    closeAnnouncements: () => { ui.set(state => (state.announcements ? { ...state, announcements: null } : state)) },
+    announcementStatus: () => call('announcement-status'),
+    refreshAnnouncements: (force = true) => after(call('announcement-refresh', { force })),
+    dismissAnnouncement: ids => after(call('announcement-dismiss', Array.isArray(ids) ? { ids } : { id: ids })),
+    setAnnouncementsEnabled: enabled => after(call('announcement-set', { enabled })),
     openMemory: (id) => { ui.set(state => ({ ...state, memory: id, menu: null, palette: null })) },
     closeMemory: () => { ui.set(state => (state.memory ? { ...state, memory: null } : state)) },
     openConnectors: () => { ui.set(state => ({ ...state, ...clearShortcutsPatch(state), settings: { page: 'connectors', id: null }, menu: null, palette: null, newChat: null })) },
@@ -461,7 +477,21 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     deleteBot: id => after(call('delete-bot', { id })),
     releasePrivate: id => after(call('private-release', { id })),
     duplicateBot: id => after(call('duplicate-bot', { id })),
-    setPrefs: prefs => after(call('set-prefs', prefs)),
+    setPrefs: (prefs) => after(Promise.resolve(call('set-prefs', prefs)).then((res) => {
+      if (prefs !== null && typeof prefs === 'object' && ('settingsExpanded' in prefs || 'enterToSend' in prefs || 'memoryAutoRecall' in prefs)) {
+        roster.set((state) => {
+          const nextPrefs = { ...state.prefs }
+          if (prefs.settingsExpanded === true) nextPrefs.settingsExpanded = true
+          else if (prefs.settingsExpanded === false || prefs.settingsExpanded === null) delete nextPrefs.settingsExpanded
+          if (prefs.enterToSend === false) nextPrefs.enterToSend = false
+          else if (prefs.enterToSend === true || prefs.enterToSend === null) delete nextPrefs.enterToSend
+          if (prefs.memoryAutoRecall === false) nextPrefs.memoryAutoRecall = false
+          else if (prefs.memoryAutoRecall === true || prefs.memoryAutoRecall === null) delete nextPrefs.memoryAutoRecall
+          return { ...state, prefs: nextPrefs }
+        })
+      }
+      return res
+    })),
     // Plans only: what it returns is shown first and saved through the actions above.
     planSettings: (request, signal) => call('settings-intent', request, signal),
     // Background pictures and a chat's own background (docs/plans/2026-11-21-appearance.md).
@@ -609,7 +639,12 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
     setDeepseekServices: patch => after(call('deepseek-services-config', patch)),
     // One short piece of speech; the caller queues and plays the WAV it gets back.
     synthesizeSpeech: (body, signal) => call('deepseek-synthesize', body, signal),
-    // Live Realtime front-end availability & ephemeral token minting (keys stay on host).
+    // Unified multi-provider voice settings, TTS synthesis, and OpenAI ASR.
+    voiceStatus: () => call('voice-status', {}),
+    setVoiceConfig: patch => after(call('voice-config', patch)),
+    synthesizeVoice: (body, signal) => call('voice-synthesize', body, signal),
+    transcribeVoice: (body, signal) => call('voice-transcribe', body, signal),
+    // Live Realtime front-end availability & ephemeral token / WS relay ticket minting (keys stay on host).
     liveRealtimeStatus: () => call('live-realtime-status', {}),
     createRealtimeSession: (body, signal) => call('live-realtime-session', body ?? {}, signal),
     phoneSet: settings => after(call('phone-set', settings)),
@@ -1013,7 +1048,15 @@ export function createUpdateController({
     openOwnApp: async () => { await getOwnAppUpdates()?.open?.() },
     downloadOwnApp: async () => { await getOwnAppUpdates()?.download?.() },
     setOwnAppAutoUpdate: async (enabled) => { await getOwnAppUpdates()?.setAutoUpdate?.(enabled === true) },
-    setOwnAppUpdateChannel: async (channel) => { await getOwnAppUpdates()?.setChannel?.(channel) },
+    setOwnAppUpdateChannel: async (channel) => {
+      const own = getOwnAppUpdates()
+      if (typeof own?.setChannel !== 'function') throw new Error('Update channel unavailable')
+      const next = await own.setChannel(channel)
+      if (!next || typeof next !== 'object') throw new Error('Update channel unavailable')
+      update.set(previous => ({ ...previous, ownApp: next }))
+      if (next.channel !== channel) throw new Error('Update channel unchanged')
+      return next
+    },
     listOwnAppVersions: async (options) => (
       await getOwnAppUpdates()?.listVersions?.({ fresh: options?.fresh === true })
     ) ?? { supported: false, canInstall: false, versions: [] },
@@ -1591,7 +1634,7 @@ export function startComputerBridge({
 
 // Canonical settings page ids recognized by `selectPanel` in standalone mode.
 export const SETTINGS_PANEL_IDS = new Set([
-  'overview', 'account', 'general', 'shortcuts', 'appearance',
+  'overview', 'account', 'general', 'voice', 'shortcuts', 'appearance',
   'models', 'local-agents', 'bot-models', 'deepseek-services',
   'bots', 'groups', 'schedules',
   'connectors', 'im', 'phone', 'api',
