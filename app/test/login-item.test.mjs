@@ -1321,6 +1321,23 @@ test('DS_BOT_SHELL_DATA isolation remains intact across repeated launches and pa
     })
     assert.deepEqual(winB.reconcile(), { enabled: true, supported: true, reason: null })
     assert.equal(winApp.calls.some(c => c.method === 'set'), false, 'isolated Windows path switch must not call setLoginItemSettings')
+
+    // Isolated Windows path switch when externally disabled must not mutate isolated prefs either.
+    const disabledWinApp = makeFakeApp({ packaged: true, initialOpenAtLogin: false })
+    const winC = createLoginItemManager({
+      app: disabledWinApp,
+      prefsFile: winPrefs,
+      platform: 'win32',
+      execPath: 'D:\\Isolated\\DS Bot.exe',
+      env: { DS_BOT_SHELL_DATA: isolatedWinData },
+    })
+    assert.deepEqual(winC.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(disabledWinApp.calls.some(c => c.method === 'set'), false)
+    assert.deepEqual(
+      readLoginItemPrefs(winPrefs),
+      { openAtLogin: true, lastExecPath: 'C:\\Real\\DS Bot.exe' },
+      'isolated Windows external-disable relocation must not mutate isolated prefs',
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1340,24 +1357,15 @@ test('Linux set() WAL records Exec= path from pre-existing stale .desktop so rec
     // Prefs are missing / openAtLogin: false (no lastExecPath recorded).
     writeLoginItemPrefs(prefsFile, false)
 
-    // Inject a failure during the final prefs commit and during rollback so WAL stays on disk.
-    let prefsLookups = 0
-    const badPrefs = join(dir, 'unwritable-commit')
-    mkdirSync(badPrefs, { recursive: true })
     const manager = createLoginItemManager({
       app: makeFakeApp({ packaged: true }),
-      prefsFile: () => {
-        prefsLookups += 1
-        // Lookup 1 is the initial read + WAL pre-write; fail by pointing to a broken path isn't needed if
-        // we simulate a crash right after applyOs(true) by inspecting WAL pre-written before applyOs.
-        return prefsFile
-      },
+      prefsFile,
       platform: 'linux',
       execPath: newExec,
       env: { XDG_CONFIG_HOME: xdgHome },
       homeDir: join(dir, 'home'),
     })
-    // Verify WAL pre-write captures oldExec from the pre-existing .desktop file:
+    // Spy on WAL pre-write before applyOs(true) overwrites dsbot.desktop to confirm it captures oldExec.
     let walDuringApply = null
     const envSpy = {
       get XDG_CONFIG_HOME() {
@@ -1395,7 +1403,6 @@ test('Linux set() WAL records Exec= path from pre-existing stale .desktop so rec
     assert.deepEqual(manager.reconcile(), { enabled: true, supported: true, reason: null })
     assert.equal(readFileSync(desktopPath, 'utf8'), buildLinuxDesktopEntry(newExec))
     assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: true, lastExecPath: newExec })
-    assert.ok(prefsLookups > 0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

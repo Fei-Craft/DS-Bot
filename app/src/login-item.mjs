@@ -566,7 +566,9 @@ export function createLoginItemManager({
     if (platform === 'win32' && !current.enabled && pathChanged) {
       const previousSettings = app.getLoginItemSettings({ path: saved.lastExecPath })
       if (!previousSettings?.openAtLogin) {
-        writeLoginItemPrefs(prefsPath, false)
+        if (!isolatedShellData) {
+          writeLoginItemPrefs(prefsPath, false)
+        }
         return { enabled: false, supported: true, reason: null }
       }
     }
