@@ -18,7 +18,7 @@ import { AccountSignupCard } from './approval-card.js'
 import { PendingQuestion } from './questions.js'
 import { PendingView } from './widget-cell.js'
 import { SecretCard } from './secret-card.js'
-import { ConnectorCard, MailSendCard } from './connectors.js'
+import { connectAppsOf, ConnectorCard, MailSendCard, useConnect } from './connectors.js'
 import { PendingHandoff } from './handoff-card.js'
 import { PendingComputerHandoff } from './computer.js'
 import { ProposalCard } from './learning-card.js'
@@ -208,11 +208,11 @@ function ItemBody({ item, bot, payload, locked, summary, roster, actions, hooks,
     case 'view':
       return payload ? h(PendingView, { sessionId: item.sessionId, view: payload, actions, inline: true }) : openFallback()
     case 'secret':
-      return payload && bot ? h(SecretCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback()
+      return payload && bot ? h(SecretCard, { key: JSON.stringify([payload.id, payload.kind]), sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback()
     case 'vault-signup':
       return payload && bot ? h(AccountSignupCard, { ask: { ...payload, botName: payload.botName ?? bot.name }, botName: bot.name, actions: guardedActions, readOnly }) : openFallback()
     case 'connector':
-      return payload && bot ? h(ConnectorCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback()
+      return payload && bot ? h(ConnectorCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, actions, inline: true, onConnect: hooks.connect(payload.connectorId) }) : openFallback()
     case 'mail':
       return payload && bot ? h(MailSendCard, { sessionId: payload.sessionId ?? currentPart(bot), bot, request: payload, roster, actions, inline: true }) : openFallback()
     case 'handoff':
@@ -551,7 +551,14 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
   const asks = (useComputer ?? useNothing)(computer => computer?.asks) ?? {}
   const computerHolds = (useComputer ?? useNothing)(computer => computer?.holds) ?? {}
   const browserHolds = (useBrowserHolds ?? useNothing)(holds => holds) ?? {}
-  const hooks = { approvals, asks, computerHolds, browserHolds, browser: { useBrowserTabs, useBrowserPages } }
+  // Held by the pane: an answered card leaves before the dialog has said it is connected.
+  const apps = connectAppsOf(roster)
+  const { start: startConnect, dialog: connectDialog } = useConnect({ apps, mail: roster?.connectors?.mail ?? null, actions, readOnly: Boolean(roster?.readOnly) })
+  const connect = (id) => {
+    const app = apps.find(entry => entry.id === id)
+    return app ? () => startConnect(app) : null
+  }
+  const hooks = { approvals, asks, computerHolds, browserHolds, connect, browser: { useBrowserTabs, useBrowserPages } }
 
   const visible = [...items, ...[...gone.values()].map(entry => entry.item)]
     .filter((item, index, all) => all.findIndex(other => other.id === item.id) === index)
@@ -845,7 +852,7 @@ export function InboxPane({ paneLeft, modal, roster, actions, useSessions, useWo
                         h('span', { className: 'bt-ib-name' }, (entry.bot ?? entry.room).name)),
                       entry.at > 0 ? h(Elapsed, { at: entry.at, className: 'bt-ib-time', dot: false }) : null),
                     entry.preview ? h('span', { className: 'bt-ib-preview' }, entry.preview) : null),
-                  h('span', { className: 'bt-ib-go', 'aria-hidden': true }, h(ChevronRightIcon))))))))))
+                  h('span', { className: 'bt-ib-go', 'aria-hidden': true }, h(ChevronRightIcon))))))))), connectDialog)
 }
 
 export const INBOX_CSS = `

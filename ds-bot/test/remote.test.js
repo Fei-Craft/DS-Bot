@@ -189,7 +189,7 @@ test('Remote feed subscriptions replay active replies after hello without HTTP l
   const target = { botId: 'b1', sessionId: 's1', attemptId: 'active' }
   assert.equal(events[0].event, 'hello')
   assert.deepEqual(events.slice(1), [
-    { event: 'stream', data: { ...target, phase: 'start' } },
+    { event: 'stream', data: { ...target, phase: 'start', turn: 1 } },
     { event: 'stream', data: { ...target, text: 'In flight' } },
   ])
   emit({ type: 'end', outcome: { kind: 'abandoned' } })
