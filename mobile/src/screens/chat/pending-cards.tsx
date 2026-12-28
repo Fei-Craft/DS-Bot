@@ -41,7 +41,14 @@ export function QuestionBody({ question, sessionId, call, p, readOnly = false }:
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
-  useEffect(() => () => { mountedRef.current = false }, [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const activeKeyRef = useRef(draftKey)
+  useEffect(() => {
+    activeKeyRef.current = draftKey
+  }, [draftKey])
   const [settledKey, setSettledKey] = useState<string | null>(null)
   const [error, setError] = useState<{ key: string; message: string } | null>(null)
   const options = question.options ?? []
@@ -50,9 +57,9 @@ export function QuestionBody({ question, sessionId, call, p, readOnly = false }:
   const disabled = busy || settled || readOnly
   const visibleError = error !== null && error.key === draftKey ? error.message : null
 
-  const clearLocalDraft = () => {
-    clearDrafts(drafts, draftKey)
-    if (!mountedRef.current) return
+  const clearLocalDraft = (actionKey: string) => {
+    clearDrafts(drafts, actionKey)
+    if (!mountedRef.current || activeKeyRef.current !== actionKey) return
     setPicked(new Set())
     setCustom('')
   }
@@ -64,13 +71,15 @@ export function QuestionBody({ question, sessionId, call, p, readOnly = false }:
     setBusy(true); setError(null)
     try {
       await call('answer-question', { sessionId, questionId: question.id, answer: { selected, custom: custom.trim() } })
-      clearLocalDraft()
+      clearLocalDraft(actionKey)
       if (mountedRef.current) {
-        setSettledKey(actionKey)
+        if (activeKeyRef.current === actionKey) setSettledKey(actionKey)
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
       }
     } catch (failure) {
-      if (mountedRef.current) setError({ key: actionKey, message: closedOrErrorText(failure, t('This question is no longer open.')) })
+      if (mountedRef.current && activeKeyRef.current === actionKey) {
+        setError({ key: actionKey, message: closedOrErrorText(failure, t('This question is no longer open.')) })
+      }
     } finally {
       busyRef.current = false
       if (mountedRef.current) setBusy(false)
@@ -83,13 +92,13 @@ export function QuestionBody({ question, sessionId, call, p, readOnly = false }:
     setBusy(true); setError(null)
     try {
       await call('dismiss-question', { sessionId, questionId: question.id })
-      clearLocalDraft()
+      clearLocalDraft(actionKey)
       if (mountedRef.current) {
-        setSettledKey(actionKey)
+        if (activeKeyRef.current === actionKey) setSettledKey(actionKey)
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
       }
     } catch (failure) {
-      if (mountedRef.current) {
+      if (mountedRef.current && activeKeyRef.current === actionKey) {
         setError({ key: actionKey, message: closedOrErrorText(failure, t('This question is no longer open.')) })
       }
     } finally {

@@ -314,6 +314,7 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
   const states: any[] = []
   const refs: { current: any }[] = []
   const effectDeps: (unknown[] | undefined)[] = []
+  const effectFns: ((() => void | (() => void)) | undefined)[] = []
   const cleanups: ((() => void) | undefined)[] = []
   let stateCursor = 0
   let refCursor = 0
@@ -349,6 +350,7 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
       },
       useEffect(fn: () => void | (() => void), deps?: unknown[]) {
         const idx = effectCursor++
+        effectFns[idx] = fn
         const prev = effectDeps[idx]
         const changed = deps === undefined || prev === undefined || deps.length !== prev.length || deps.some((d, i) => !Object.is(d, prev[i]))
         if (changed) {
@@ -369,6 +371,19 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
     }
   }
 
+  const replayEffects = () => {
+    for (let i = 0; i < cleanups.length; i++) {
+      cleanups[i]?.()
+      cleanups[i] = undefined
+    }
+    for (let i = 0; i < effectFns.length; i++) {
+      const fn = effectFns[i]
+      if (!fn) continue
+      const cleanup = fn()
+      cleanups[i] = typeof cleanup === 'function' ? cleanup : undefined
+    }
+  }
+
   const unmount = () => {
     unmounted = true
     for (let i = 0; i < cleanups.length; i++) {
@@ -377,7 +392,7 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
     }
   }
 
-  return { activate, flushEffects, unmount, extra, getPostUnmountSetStateCalls: () => postUnmountSetStateCalls }
+  return { activate, flushEffects, replayEffects, unmount, extra, getPostUnmountSetStateCalls: () => postUnmountSetStateCalls }
 }
 
 function mountQuestion(options: {
@@ -408,7 +423,7 @@ function mountQuestion(options: {
     runner.flushEffects()
     return tree
   }
-  return { render, drafts, unmount: runner.unmount }
+  return { render, drafts, replayEffects: runner.replayEffects, unmount: runner.unmount }
 }
 
 function mountNeedsYou(options: {
@@ -443,7 +458,7 @@ function mountNeedsYou(options: {
     runner.flushEffects()
     return tree
   }
-  return { render, ctx, unmount: runner.unmount }
+  return { render, ctx, replayEffects: runner.replayEffects, unmount: runner.unmount }
 }
 
 function mountFunctionNode(el: { type: (...a: any[]) => any; props: any }, extra: Record<string, unknown> = {}) {
@@ -454,7 +469,7 @@ function mountFunctionNode(el: { type: (...a: any[]) => any; props: any }, extra
     runner.flushEffects()
     return tree
   }
-  return { render, unmount: runner.unmount, getPostUnmountSetStateCalls: runner.getPostUnmountSetStateCalls }
+  return { render, replayEffects: runner.replayEffects, unmount: runner.unmount, getPostUnmountSetStateCalls: runner.getPostUnmountSetStateCalls }
 }
 
 function expandShallow(node: any): any {
@@ -1398,4 +1413,186 @@ test('HandoffBody surfaces non-canceled browser-give-back errors, ignores unlock
   await new Promise(resolve => setTimeout(resolve, 10))
   // Verify mountedRef prevented both setError and setBusy(false) after unmount without re-rendering an unmounted instance.
   assert.equal(inflight.getPostUnmountSetStateCalls(), 0, 'setError and setBusy(false) must be skipped after unmount')
+})
+
+test('NeedsYou omits at when blocked item has at: 0 sentinel for both single Dismiss and Dismiss all', async () => {
+  const calls: { endpoint: string; payload: any }[] = []
+  const team = {
+    bots: [
+      { id: 'b1', name: 'Alpha', blocked: { at: 500, summary: 'Err 1' } },
+      { id: 'b2', name: 'Beta', blocked: { at: 600, summary: 'Err 2' } },
+    ],
+    rooms: [],
+    inbox: {
+      items: [
+        // Missing `at` is normalized to 0 by fromInbox; must NOT be sent as `{ at: 0 }`.
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', botId: 'b1', summary: 'Err 1' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', botId: 'b2', at: 600, summary: 'Err 2' },
+      ],
+    },
+  }
+  const screen = mountNeedsYou({
+    team,
+    call: async (endpoint, payload) => {
+      calls.push({ endpoint, payload })
+      return { dismissed: [] }
+    },
+  })
+  try {
+    const list = findNodes(screen.render(), n => n.type === 'SectionList')[0]
+    const fixSection = list.props.sections.find((s: any) => s.group === 'fix')
+    const b1Row = fixSection.data.find((r: any) => r.botId === 'b1')
+    assert.equal(b1Row.at, 0, 'fromInbox normalizes missing at to 0')
+
+    // Single-card Dismiss omits `at` when row.at === 0.
+    const itemBodyEl = findNodes(list.props.renderItem({ item: b1Row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const itemBody = mountFunctionNode(itemBodyEl)
+    const rendered = expandShallow(itemBody.render())
+    const dismissBtn = findNodes(rendered, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+    assert.ok(dismissBtn)
+    dismissBtn.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].endpoint, 'dismiss-blocked')
+    assert.deepEqual(calls[0].payload, { botId: 'b1' })
+    assert.equal('at' in calls[0].payload, false, 'single dismiss omits at when row.at is 0')
+    itemBody.unmount()
+
+    // Bulk Dismiss all omits `at` for row.at === 0 while keeping positive `at`.
+    const header = list.props.renderSectionHeader({ section: fixSection })
+    const dismissAllBtn = findNodes(header, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    assert.ok(dismissAllBtn)
+    dismissAllBtn.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].endpoint, 'dismiss-blocked')
+    assert.deepEqual(calls[1].payload, { items: [{ botId: 'b1' }, { botId: 'b2', at: 600 }] })
+    assert.equal('at' in calls[1].payload.items[0], false, 'batch dismiss omits at when item.at is 0')
+  } finally {
+    screen.unmount()
+  }
+})
+
+test('StrictMode double-effect replay resets mountedRef in ItemBody, NeedsYou, and QuestionBody', async () => {
+  // 1. QuestionBody
+  const q = mountQuestion({
+    question: { id: 'q1', question: 'Pick one?', options: [{ label: 'A' }] },
+    sessionId: 's1',
+    call: async () => { throw new Error('Network down') },
+  })
+  try {
+    q.render()
+    q.replayEffects()
+    const dismissBtn = findNodes(q.render(), n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')[0]
+    dismissBtn.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const afterTree = q.render()
+    const alert = findNodes(afterTree, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
+    assert.equal(alert?.props?.children, 'Network down', 'QuestionBody surfaces error after StrictMode effect replay')
+    const dismissAfter = findNodes(afterTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')[0]
+    assert.equal(dismissAfter.props.disabled, false, 'QuestionBody resets busy after StrictMode effect replay')
+  } finally {
+    q.unmount()
+  }
+
+  // 2. NeedsYou + ItemBody
+  const team = {
+    bots: [
+      { id: 'b1', name: 'Alpha', blocked: { at: 100, summary: 'Err 1' } },
+      { id: 'b2', name: 'Beta', blocked: { at: 200, summary: 'Err 2' } },
+    ],
+    rooms: [],
+    inbox: {
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', botId: 'b1', at: 100, summary: 'Err 1' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', botId: 'b2', at: 200, summary: 'Err 2' },
+      ],
+    },
+  }
+  const screen = mountNeedsYou({
+    team,
+    call: async () => { throw new Error('Offline') },
+  })
+  try {
+    screen.render()
+    screen.replayEffects()
+    const list = findNodes(screen.render(), n => n.type === 'SectionList')[0]
+    const fixSection = list.props.sections.find((s: any) => s.group === 'fix')
+
+    // NeedsYou Dismiss all
+    const header = list.props.renderSectionHeader({ section: fixSection })
+    const dismissAllBtn = findNodes(header, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    dismissAllBtn.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const listAfter = findNodes(screen.render(), n => n.type === 'SectionList')[0]
+    const headerAfter = listAfter.props.renderSectionHeader({ section: listAfter.props.sections[0] })
+    const batchAlert = findNodes(headerAfter, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
+    assert.equal(batchAlert?.props?.children, 'Offline', 'NeedsYou surfaces dismissAllError after StrictMode effect replay')
+    const dismissAllAfter = findNodes(headerAfter, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)[0]
+    assert.equal(dismissAllAfter.props.disabled, false, 'NeedsYou resets dismissingAll after StrictMode effect replay')
+
+    // ItemBody single Dismiss
+    const itemBodyEl = findNodes(listAfter.props.renderItem({ item: fixSection.data[0] }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const itemBody = mountFunctionNode(itemBodyEl)
+    itemBody.render()
+    itemBody.replayEffects()
+    const bodyBefore = expandShallow(itemBody.render())
+    const singleDismiss = findNodes(bodyBefore, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+    singleDismiss.props.onPress()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const bodyAfter = expandShallow(itemBody.render())
+    const rowAlert = findNodes(bodyAfter, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
+    assert.equal(rowAlert?.props?.children, 'Offline', 'ItemBody surfaces error after StrictMode effect replay')
+    const singleDismissAfter = findNodes(bodyAfter, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)[0]
+    assert.equal(singleDismissAfter.props.disabled, false, 'ItemBody resets busy after StrictMode effect replay')
+    itemBody.unmount()
+  } finally {
+    screen.unmount()
+  }
+})
+
+test('QuestionBody does not overwrite new question local input state when previous question dismiss/send resolves in-place', async () => {
+  for (const action of ['dismiss', 'send'] as const) {
+    let resolveInFlight!: () => void
+    const drafts = new Map<string, unknown>([
+      ['question:s1:q1/custom', 'old draft'],
+      ['question:s1:q2/custom', 'new draft'],
+    ])
+    const q = mountQuestion({
+      question: { id: 'q1', question: 'First?', options: [{ label: 'Opt 1' }], multiSelect: true },
+      sessionId: 's1',
+      drafts,
+      call: () => new Promise<void>(resolve => { resolveInFlight = resolve }),
+    })
+    try {
+      const tree1 = q.render()
+      if (action === 'dismiss') {
+        const dismissBtn = findNodes(tree1, n => n.type === 'DeepViewButton' && n.props?.label === 'Dismiss')[0]
+        dismissBtn.props.onPress()
+      } else {
+        const submitBtn = findNodes(tree1, n => n.type === 'DeepViewButton' && n.props?.label === 'Submit')[0]
+        submitBtn.props.onPress()
+      }
+
+      // Same component instance switches in-place to q2 while q1's request is still in flight.
+      const q2 = { id: 'q2', question: 'Second?', options: [{ label: 'Opt 2' }], multiSelect: true }
+      const tree2 = q.render({ question: q2 })
+      const input2 = findNodes(tree2, n => n.type === 'TextInput')[0]
+      input2.props.onChangeText('draft for q2')
+
+      // Resolve q1's in-flight request.
+      resolveInFlight()
+      await new Promise(resolve => setTimeout(resolve, 10))
+
+      const treeAfter = q.render({ question: q2 })
+      assert.equal(drafts.has('question:s1:q1/custom'), false, `${action}: clears old question draft from map`)
+      assert.equal(drafts.has('question:s1:q2/custom'), true, `${action}: preserves new question draft in map`)
+      const inputAfter = findNodes(treeAfter, n => n.type === 'TextInput')[0]
+      assert.equal(inputAfter.props.value, 'draft for q2', `${action}: does not wipe new question local custom input`)
+      const submitAfter = findNodes(treeAfter, n => n.type === 'DeepViewButton' && n.props?.label === 'Submit')[0]
+      assert.equal(submitAfter.props.disabled, false, `${action}: does not settle/disable new question`)
+    } finally {
+      q.unmount()
+    }
+  }
 })

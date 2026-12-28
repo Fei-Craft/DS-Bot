@@ -231,7 +231,10 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
   const [error, setError] = useState<{ key: string; at: number; message: string } | null>(null)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
-  useEffect(() => () => { mountedRef.current = false }, [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const readOnly = Boolean(team?.readOnly)
   const actionDisabled = busy || isRowBusy || readOnly
   const visibleError = error !== null && error.key === row.key && error.at === row.at ? error.message : null
@@ -402,7 +405,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
       const botId = row.botId
       const dismissPayload = {
         botId,
-        ...(Number.isFinite(row.at) ? { at: row.at } : {}),
+        ...(Number.isFinite(row.at) && row.at > 0 ? { at: row.at } : {}),
       }
       return (
         <CompactAction
@@ -470,7 +473,10 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
   const busyRowsRef = useRef<Set<string>>(new Set())
   const [busyRows, setBusyRows] = useState<Set<string>>(() => new Set())
   const mountedRef = useRef(true)
-  useEffect(() => () => { mountedRef.current = false }, [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const readOnly = Boolean(team?.readOnly)
   const seenVer = useSyncExternalStore(subscribeSeen, seenVersion)
   useEffect(() => { refresh?.() }, [refresh])
@@ -604,7 +610,7 @@ export function NeedsYou({ onOpen, onOpenConnector, onViewBrowser }: {
     if (!beginRows(targetKeys)) return
     const payloadItems = validTargets.map(item => ({
       botId: item.botId,
-      ...(Number.isFinite(item.at) ? { at: item.at } : {}),
+      ...(Number.isFinite(item.at) && item.at > 0 ? { at: item.at } : {}),
     }))
     const targetTokens = validTargets.map(item => `${item.key}:${item.at}`)
     const actionScope = `${tab}:${activeWho}`
