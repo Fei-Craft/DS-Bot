@@ -384,16 +384,27 @@ export function createScreenCapture({
           if (requestedFullScreenExit && !didExitFullScreen && !isQuitting?.() && mainWin && !mainWin.isDestroyed?.()) {
             if (typeof mainWin.once === 'function') {
               clearDeferredFullScreenRestore()
+              let lateTimer = null
               const onLateLeave = () => {
                 clearDeferredFullScreenRestore()
                 if (isQuitting?.() || active !== null || mainWin.isDestroyed?.()) return
                 try { mainWin.setFullScreen?.(true) } catch {}
               }
               cancelDeferredFullScreenRestore = () => {
+                if (lateTimer !== null) {
+                  clearTimeout(lateTimer)
+                  lateTimer = null
+                }
                 try { mainWin.removeListener?.('leave-full-screen', onLateLeave) } catch {}
               }
               try {
                 mainWin.once('leave-full-screen', onLateLeave)
+                const graceMs = fullScreenExitTimeoutMs > 0 ? fullScreenExitTimeoutMs : DEFAULT_FULLSCREEN_EXIT_TIMEOUT_MS
+                lateTimer = setTimeout(() => {
+                  lateTimer = null
+                  clearDeferredFullScreenRestore()
+                }, graceMs)
+                lateTimer.unref?.()
               } catch {
                 clearDeferredFullScreenRestore()
               }
@@ -434,8 +445,9 @@ export function createScreenCapture({
           if (settled) return await sessionPromise
           const afterProbeStatus = systemPreferences.getMediaAccessStatus('screen')
           if (afterProbeStatus !== 'granted') {
+            try { await raceWithSession(openExternal(MACOS_SCREEN_RECORDING_URL)) } catch {}
+            if (settled) return await sessionPromise
             session.finish({ ok: false, error: 'permission-denied', status: afterProbeStatus, platform: 'darwin' })
-            try { await openExternal(MACOS_SCREEN_RECORDING_URL) } catch {}
             return await sessionPromise
           }
         }
@@ -744,8 +756,16 @@ export function createScreenCapture({
         if (!wayland && platform === 'darwin' && typeof systemPreferences?.getMediaAccessStatus === 'function') {
           const afterStatus = systemPreferences.getMediaAccessStatus('screen')
           if (afterStatus !== 'granted') {
-            session.finish({ ok: false, error: 'permission-denied', status: afterStatus, platform: 'darwin' })
-            try { await openExternal(MACOS_SCREEN_RECORDING_URL) } catch {}
+            // Restore mainWin before opening System Settings so Settings stays in front,
+            // while keeping the single-flight active lock held until openExternal settles.
+            const hadHidden = didHideMain
+            const hadExitedFullScreen = didExitFullScreen
+            didHideMain = false
+            didExitFullScreen = false
+            restoreMainWindow(mainWin, hadHidden, hadExitedFullScreen)
+            try { await raceWithSession(openExternal(MACOS_SCREEN_RECORDING_URL)) } catch {}
+            if (settled) return await sessionPromise
+            session.finish({ ok: false, error: 'permission-denied', status: afterStatus, platform: 'darwin' }, { restore: false })
             return await sessionPromise
           }
         }

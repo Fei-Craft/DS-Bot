@@ -1901,3 +1901,103 @@ test('Wayland empty display_id resizes stretched thumbnail when target display i
   env.controller.cancelActive()
   assert.deepEqual(await capturePromise, { ok: false, canceled: true })
 })
+
+test('macOS deferred fullscreen restore listener expires after grace window so later manual exit is not bounced back', async () => {
+  const env = makeFakeEnv({
+    platform: 'darwin',
+    mainFullScreen: true,
+    autoLeaveFullScreen: false,
+    fullScreenExitTimeoutMs: 15,
+  })
+  const res = await env.controller.capture()
+  assert.deepEqual(res, { ok: false, error: 'fullscreen-exit-failed' })
+  assert.deepEqual(env.mainWin.fullScreenCalls, [false])
+
+  // Wait past the bounded grace window before emitting a later user-initiated leave-full-screen
+  await new Promise(r => setTimeout(r, 45))
+  env.mainWin.emit('leave-full-screen')
+  assert.deepEqual(
+    env.mainWin.fullScreenCalls,
+    [false],
+    'expired deferred fullscreen restore listener must not bounce window back into fullscreen',
+  )
+})
+
+test('macOS permission-denied holds active capture lock while openExternal is pending on both probe and mid-capture paths', async () => {
+  // 1. Initial TCC probe denial path
+  let resolveOpen1
+  let probeCalls1 = 0
+  let openCalls1 = 0
+  const ctrl1 = createScreenCapture({
+    BrowserWindow: class {},
+    desktopCapturer: { getSources: async () => { probeCalls1++; return [] } },
+    screen: { getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }] },
+    systemPreferences: { getMediaAccessStatus: () => 'denied' },
+    ipcMain: { on() {} },
+    openExternal: () => {
+      openCalls1++
+      return new Promise((resolve) => { resolveOpen1 = resolve })
+    },
+    platform: 'darwin',
+    hideDelayMs: 0,
+    log: { warn() {} },
+  })
+  const first1 = ctrl1.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(openCalls1, 1)
+  assert.equal(ctrl1.isActive(), true, 'active lock must remain held while openExternal is pending')
+  const second1 = await ctrl1.capture()
+  assert.deepEqual(second1, { ok: false, busy: true })
+  assert.equal(probeCalls1, 1, 'concurrent capture during openExternal must not trigger duplicate TCC probe')
+  assert.equal(openCalls1, 1, 'concurrent capture during openExternal must not trigger duplicate openExternal')
+  resolveOpen1()
+  assert.deepEqual(await first1, { ok: false, error: 'permission-denied', status: 'denied', platform: 'darwin' })
+  assert.equal(ctrl1.isActive(), false)
+
+  // 2. Mid-capture revocation path (empty thumbnails -> restore mainWin before openExternal, lock still held)
+  let resolveOpen2
+  let statusCalls2 = 0
+  let openCalls2 = 0
+  const events2 = []
+  const ctrl2 = createScreenCapture({
+    BrowserWindow: class {},
+    desktopCapturer: {
+      getSources: async () => [{ id: 'screen:1:0', display_id: '1', thumbnail: { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) } }],
+    },
+    screen: {
+      getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }],
+      getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+      getDisplayNearestPoint: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 2 }),
+    },
+    systemPreferences: { getMediaAccessStatus: () => (++statusCalls2 === 1 ? 'granted' : 'denied') },
+    ipcMain: { on() {} },
+    openExternal: (url) => {
+      openCalls2++
+      events2.push(`openExternal:${url}`)
+      return new Promise((resolve) => { resolveOpen2 = resolve })
+    },
+    getMainWindow: () => ({
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      isFullScreen: () => false,
+      hide: () => { events2.push('hide') },
+      show: () => { events2.push('show') },
+      focus: () => { events2.push('focus') },
+    }),
+    platform: 'darwin',
+    hideDelayMs: 0,
+    log: { warn() {} },
+  })
+  const first2 = ctrl2.capture()
+  await new Promise(r => setImmediate(r))
+  assert.equal(openCalls2, 1)
+  assert.equal(ctrl2.isActive(), true, 'active lock must remain held while mid-capture openExternal is pending')
+  assert.deepEqual(events2, ['hide', 'show', 'focus', `openExternal:${MACOS_SCREEN_RECORDING_URL}`])
+  assert.deepEqual(await ctrl2.capture(), { ok: false, busy: true })
+  resolveOpen2()
+  assert.deepEqual(await first2, { ok: false, error: 'permission-denied', status: 'denied', platform: 'darwin' })
+  assert.equal(ctrl2.isActive(), false)
+  // No duplicate restore after openExternal settles
+  assert.deepEqual(events2, ['hide', 'show', 'focus', `openExternal:${MACOS_SCREEN_RECORDING_URL}`])
+})

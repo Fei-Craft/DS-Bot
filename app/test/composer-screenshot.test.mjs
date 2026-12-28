@@ -7,7 +7,7 @@ import { build } from 'esbuild'
 const entryCode = `
   export { ComposerPlus } from '../ds-bot/src/client/composer.js'
   export { AgentComposerPlus } from './ui/src/composer-rails.js'
-  export { captureResultToFile } from '../ds-bot/src/client/screen-capture-client.js'
+  export { captureResultToFile, runScreenCapture } from '../ds-bot/src/client/screen-capture-client.js'
 `
 
 const { outputFiles } = await build({
@@ -712,6 +712,35 @@ test('ComposerPlus inline fallback ignores capture results/errors after session 
   pendingResolve({ ok: true, bytes: pngBytes, mime: 'image/png', name: 'unmounted.png' })
   await new Promise(r => setImmediate(r))
   assert.equal(dispatchedChanges, 0, 'screenshot must not dispatch after ComposerPlus unmounts')
+})
+
+test('runScreenCapture invokes onError when main process returns ok:true with empty or invalid bytes', async () => {
+  const errors = []
+  const files = []
+  let finallyCount = 0
+  const harness = makeHarness({
+    captureScreen: async () => ({ ok: true, bytes: new Uint8Array(0), mime: 'image/png', name: 'empty.png' }),
+  })
+  await harness.exports.runScreenCapture({
+    onFile: (f) => { files.push(f) },
+    onError: (msg) => { errors.push(msg) },
+    onFinally: () => { finallyCount += 1 },
+  })
+  assert.equal(files.length, 0)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0], 'Couldn’t capture screen')
+  assert.equal(finallyCount, 1)
+
+  const invalidHarness = makeHarness({
+    captureScreen: async () => ({ ok: true, bytes: 'not-bytes' }),
+  })
+  const invalidErrors = []
+  await invalidHarness.exports.runScreenCapture({
+    onFile: (f) => { files.push(f) },
+    onError: (msg) => { invalidErrors.push(msg) },
+  })
+  assert.equal(files.length, 0)
+  assert.deepEqual(invalidErrors, ['Couldn’t capture screen'])
 })
 
 

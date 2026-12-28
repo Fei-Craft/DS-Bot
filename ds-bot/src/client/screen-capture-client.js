@@ -39,7 +39,10 @@ export async function runScreenCapture({ onFile, fileInput, onError, onFinally }
       return
     }
     const file = captureResultToFile(result)
-    if (!file) return
+    if (!file) {
+      onError?.(t('Couldn’t capture screen'))
+      return
+    }
     if (typeof onFile === 'function') {
       onFile(file)
     } else if (typeof fileInput === 'function' && typeof DataTransfer === 'function') {
