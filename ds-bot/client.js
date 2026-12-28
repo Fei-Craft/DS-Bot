@@ -56475,7 +56475,7 @@ function LevelPicker({ bot, actions, run: run2, disabled }) {
     value: level,
     disabled,
     options: LEVELS.map(([id, label]) => ({ value: id, label: t(label) })),
-    onChange: (next) => run2(actions.computerSetLevel(bot.id, next), { lock: true })
+    onChange: (next) => run2(actions.computerSetLevel(bot.id, next))
   });
 }
 var PROVIDER_TEXT = {
@@ -56526,7 +56526,7 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
       { key, label: t(label) },
       (0, import_react32.createElement)("span", { className: "bt-perm-state", "data-on": granted || void 0 }, granted ? t("Allowed") : t("Not allowed")),
       granted ? null : (0, import_react32.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => {
-        if (!readOnly) void run2(Promise.resolve(actions.computerPermission(key)).then(refresh));
+        if (!readOnly) void run2(Promise.resolve(actions.computerPermission(key)).then(refresh), { lock: false });
       } }, t("Grant"))
     );
   };
@@ -56537,7 +56537,7 @@ function ComputerPage({ roster, actions, run: run2, Section: Section2, Row: Row4
       (0, import_react32.createElement)(
         Row4,
         { label: t("Let Bots use the computer"), settingId: "computer-enabled" },
-        Switch2 === void 0 ? null : (0, import_react32.createElement)(Switch2, { label: t("Let Bots use the computer"), on: computer.enabled === true, disabled: readOnly, onChange: (on2) => run2(actions.computerSetEnabled(on2), { lock: true }) })
+        Switch2 === void 0 ? null : (0, import_react32.createElement)(Switch2, { label: t("Let Bots use the computer"), on: computer.enabled === true, disabled: readOnly, onChange: (on2) => run2(actions.computerSetEnabled(on2)) })
       )
     ),
     computer.enabled ? (0, import_react32.createElement)(
@@ -73701,16 +73701,16 @@ function SecretOptionsCard({ prefs, hasExternal, actions, run: run2, Section: Se
   const accountChanged = accountText.trim() !== savedAccount;
   const setMode = (next) => {
     if (readOnly || next === shellMode || typeof actions.setPrefs !== "function") return;
-    void run2(actions.setPrefs({ secretShellMode: next }), { lock: true });
+    void run2(actions.setPrefs({ secretShellMode: next }));
   };
   const saveAccount = () => {
     if (readOnly || !accountChanged || typeof actions.setPrefs !== "function") return;
-    void run2(actions.setPrefs({ secretProviders: { onepassword: { account: accountText.trim() } } }), { lock: true });
+    void run2(actions.setPrefs({ secretProviders: { onepassword: { account: accountText.trim() } } }));
   };
   const refreshExternal = () => {
     if (readOnly || typeof actions.secretRefreshExternal !== "function") return;
     setRefreshed(false);
-    void run2(actions.secretRefreshExternal()).then((ok) => {
+    void run2(actions.secretRefreshExternal(), { lock: false }).then((ok) => {
       if (ok) setRefreshed(true);
     });
   };
@@ -78970,7 +78970,7 @@ var readFile = (file, as) => new Promise((resolve2, reject) => {
 function OwnThemeActions({ id, theme, prefs, actions, run: run2, disabled = false }) {
   const [renaming, setRenaming] = (0, import_react62.useState)(false);
   const [name, setName] = (0, import_react62.useState)(theme.label);
-  const save = (themes) => run2(actions.setPrefs({ themes }), { lock: true });
+  const save = (themes) => run2(actions.setPrefs({ themes }));
   const exportTheme = async () => {
     const appearance = readAppearance(prefs.appearance);
     const image = appearance.background?.kind === "image" ? (await call("background-picture", { id: appearance.background.image }))?.image : void 0;
@@ -78998,7 +78998,7 @@ function OwnThemeActions({ id, theme, prefs, actions, run: run2, disabled = fals
     (0, import_react62.createElement)("button", { type: "button", className: "bt-look-tact", disabled, onClick: () => {
       if (!disabled) void save({ [newThemeId()]: { ...theme, label: t("{name} copy", { name: theme.label }) } });
     } }, t("Duplicate")),
-    (0, import_react62.createElement)("button", { type: "button", className: "bt-look-tact", onClick: () => run2(exportTheme()) }, t("Export")),
+    (0, import_react62.createElement)("button", { type: "button", className: "bt-look-tact", onClick: () => run2(exportTheme(), { lock: false }) }, t("Export")),
     (0, import_react62.createElement)(TwiceButton, { className: "bt-look-tact", disabled, label: t("Delete"), armedLabel: t("Click again to delete"), act: () => save({ [id]: null }) })
   );
 }
@@ -79010,13 +79010,13 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
   const pick2 = (id) => {
     if (readOnly) return void 0;
     triggerColorMorph();
-    return run2(actions.setPrefs({ theme: id }), { lock: true });
+    return run2(actions.setPrefs({ theme: id }));
   };
   const ownCount = Object.values(themes).filter((theme) => theme.own).length;
   const create = () => {
     if (readOnly) return void 0;
     const base = themes[current2];
-    return run2(actions.setPrefs({ themes: { [newThemeId()]: { label: t("My theme {n}", { n: ownCount + 1 }), light: base.light, dark: base.dark } } }), { lock: true });
+    return run2(actions.setPrefs({ themes: { [newThemeId()]: { label: t("My theme {n}", { n: ownCount + 1 }), light: base.light, dark: base.dark } } }));
   };
   const importFile = async (file) => {
     const text = await readFile(file, "text");
@@ -79049,7 +79049,7 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
     { title: t("Theme") },
     ownWindow ? (0, import_react62.createElement)(Row4, { label: t("Color mode"), settingId: "color-mode" }, (0, import_react62.createElement)(Choice3, { label: t("Color mode"), value: appearance.mode ?? "system", options: MODES3, disabled: readOnly, pick: (id) => {
       triggerColorMorph();
-      return run2(actions.setPrefs({ appearance: { mode: id } }), { lock: true });
+      return run2(actions.setPrefs({ appearance: { mode: id } }));
     } })) : null,
     ownWindow ? null : dshRows.filter((row) => dshRowId(row) === "appearance"),
     (0, import_react62.createElement)(
@@ -79081,7 +79081,7 @@ function ThemeSection({ prefs, actions, run: run2, Section: Section2, Row: Row4,
       { label: t("Accent"), tour: "accent", settingId: "accent" },
       (0, import_react62.createElement)(AccentSwatches, { value: prefs.accent ?? null, fallback: themes.deepseek.light.accent, disabled: readOnly, pick: (accent) => {
         triggerColorMorph();
-        return run2(actions.setPrefs({ accent }), { lock: true });
+        return run2(actions.setPrefs({ accent }));
       } })
     )
   );
@@ -79120,7 +79120,7 @@ function ColorsSection({ prefs, actions, run: run2, Section: Section2, Row: Row4
     };
     const use = !theme.own && (live2.current === current2 || live2.current === id) ? { theme: id } : {};
     triggerColorMorph();
-    return Promise.resolve(run2(actions.setPrefs({ themes: { [id]: next }, ...use, ...extra }), { lock: true })).finally(settle);
+    return Promise.resolve(run2(actions.setPrefs({ themes: { [id]: next }, ...use, ...extra }))).finally(settle);
   };
   const basic = (key) => (colors2, color) => moveBasics(colors2, { [key]: color });
   const own = (key) => (colors2, color) => {
@@ -79430,7 +79430,7 @@ function FontField({ label, value, kind = "ui", save, fonts = [], load, disabled
 function TextSection({ prefs, actions, run: run2, Section: Section2, Row: Row4, ownWindow, dshRows, readOnly = false }) {
   const appearance = readAppearance(prefs.appearance);
   const [fonts, load] = useLocalFonts();
-  const set = (change) => run2(actions.setPrefs({ appearance: change }), { lock: true });
+  const set = (change) => run2(actions.setPrefs({ appearance: change }));
   return (0, import_react62.createElement)(
     Section2,
     { title: t("Text") },
@@ -79558,7 +79558,7 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
   const prefs = roster.prefs ?? {};
   const appearance = readAppearance(prefs.appearance);
   const motion = prefs.motion === "quiet" || prefs.motion === "lively" ? prefs.motion : "normal";
-  const set = (change) => run2(actions.setPrefs({ appearance: change }), { lock: true });
+  const set = (change) => run2(actions.setPrefs({ appearance: change }));
   const [safe2, setSafe] = (0, import_react62.useState)(safeAppearance);
   (0, import_react62.useEffect)(() => onSafeAppearance(setSafe), []);
   const prevColors = (0, import_react62.useRef)({ theme: prefs.theme, accent: prefs.accent });
@@ -79603,16 +79603,16 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
     (0, import_react62.createElement)(
       Section2,
       { key: "messages", title: t("Messages"), tour: "layout" },
-      (0, import_react62.createElement)(Row4, { label: t("Message layout"), settingId: "message-layout" }, (0, import_react62.createElement)(Choice3, { label: t("Message layout"), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: (id) => run2(actions.setPrefs({ layout: id }), { lock: true }) })),
-      layoutOf(prefs) === "flat" ? (0, import_react62.createElement)(Row4, { label: t("Text width"), settingId: "text-width" }, (0, import_react62.createElement)(Slider2, { label: t("Text width"), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (flatWidth) => run2(actions.setPrefs({ flatWidth }), { lock: true }) })) : null,
-      (0, import_react62.createElement)(Row4, { label: t("Bubble width"), settingId: "bubble-width" }, (0, import_react62.createElement)(Slider2, { label: t("Bubble width"), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (width) => run2(actions.setPrefs({ width }), { lock: true }) })),
-      (0, import_react62.createElement)(Row4, { label: t("Show thinking"), settingId: "show-thinking" }, (0, import_react62.createElement)(Switch2, { label: t("Show thinking"), on: thinkingShown(prefs), disabled: readOnly, onChange: (thinking) => run2(actions.setPrefs({ thinking }), { lock: true }) }))
+      (0, import_react62.createElement)(Row4, { label: t("Message layout"), settingId: "message-layout" }, (0, import_react62.createElement)(Choice3, { label: t("Message layout"), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: (id) => run2(actions.setPrefs({ layout: id })) })),
+      layoutOf(prefs) === "flat" ? (0, import_react62.createElement)(Row4, { label: t("Text width"), settingId: "text-width" }, (0, import_react62.createElement)(Slider2, { label: t("Text width"), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (flatWidth) => run2(actions.setPrefs({ flatWidth })) })) : null,
+      (0, import_react62.createElement)(Row4, { label: t("Bubble width"), settingId: "bubble-width" }, (0, import_react62.createElement)(Slider2, { label: t("Bubble width"), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: (width) => `${width}%`, save: (width) => run2(actions.setPrefs({ width })) })),
+      (0, import_react62.createElement)(Row4, { label: t("Show thinking"), settingId: "show-thinking" }, (0, import_react62.createElement)(Switch2, { label: t("Show thinking"), on: thinkingShown(prefs), disabled: readOnly, onChange: (thinking) => run2(actions.setPrefs({ thinking })) }))
     ),
     (0, import_react62.createElement)(
       Section2,
       { key: "motion", title: t("Motion"), tour: "motion", settingId: "motion-section" },
-      (0, import_react62.createElement)(Row4, { label: t("Interface motion"), settingId: "interface-motion" }, (0, import_react62.createElement)(Choice3, { label: t("Interface motion"), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: (id) => run2(actions.setPrefs({ effects: id }), { lock: true }) })),
-      (0, import_react62.createElement)(Row4, { label: t("Bot animation"), settingId: "bot-animation" }, (0, import_react62.createElement)(Choice3, { label: t("Bot animation"), value: motion, disabled: readOnly, options: MOTIONS, className: "bt-motion-seg", pick: (id) => run2(actions.setPrefs({ motion: id }), { lock: true }) }))
+      (0, import_react62.createElement)(Row4, { label: t("Interface motion"), settingId: "interface-motion" }, (0, import_react62.createElement)(Choice3, { label: t("Interface motion"), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: (id) => run2(actions.setPrefs({ effects: id })) })),
+      (0, import_react62.createElement)(Row4, { label: t("Bot animation"), settingId: "bot-animation" }, (0, import_react62.createElement)(Choice3, { label: t("Bot animation"), value: motion, disabled: readOnly, options: MOTIONS, className: "bt-motion-seg", pick: (id) => run2(actions.setPrefs({ motion: id })) }))
     ),
     (0, import_react62.createElement)(
       Section2,
@@ -79620,7 +79620,7 @@ function AppearancePage({ roster, actions, run: run2, Section: Section2, Row: Ro
       (0, import_react62.createElement)(StylesheetField, { value: appearance.css, disabled: readOnly, save: (css) => set({ css }) }),
       (0, import_react62.createElement)(Row4, { label: t("Restore default appearance"), hint: t("Your own themes stay."), settingId: "restore-appearance" }, (0, import_react62.createElement)(RestoreButton, { disabled: readOnly, restore: () => {
         triggerColorMorph();
-        return run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE), { lock: true });
+        return run2(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE));
       } }))
     )
   ];
@@ -79645,7 +79645,7 @@ function PlainChoice({ label, value, options, pick: pick2, disabled = false }) {
   }, t(text))));
 }
 function ChatBackgroundSection({ owner, ownerKind, actions, run: run2, Section: Section2, Row: Row4 = PlainRow, Choice: Choice3 = PlainChoice, disabled = false }) {
-  const save = (background) => run2(actions.setChatBackground({ [ownerKind === "room" ? "roomId" : "botId"]: owner.id, background }), { lock: true });
+  const save = (background) => run2(actions.setChatBackground({ [ownerKind === "room" ? "roomId" : "botId"]: owner.id, background }));
   return (0, import_react62.createElement)(
     Section2,
     { title: t("Chat background") },
@@ -80034,14 +80034,14 @@ function AvatarEditor({ bot, room: room2, actions, run: run2, onClose, leaving =
         type: "button",
         className: "bt-avedit-tab bt-avedit-reset",
         title: room2 ? t("Remove photo") : t("Reset character to default"),
-        onClick: () => run2(reset(), { lock: true })
+        onClick: () => run2(reset())
       }, t("Reset"))
     ),
     tab === "bot" ? (0, import_react66.createElement)(CharacterGrid, {
       look,
       hasPhoto,
-      onShape: (shape) => run2(actions.updateBot(bot.id, { avatar: { shape } }), { lock: true }),
-      onColor: (color) => run2(actions.updateBot(bot.id, { color }), { lock: true })
+      onShape: (shape) => run2(actions.updateBot(bot.id, { avatar: { shape } })),
+      onColor: (color) => run2(actions.updateBot(bot.id, { color }))
     }) : null,
     tab === "upload" ? (0, import_react66.createElement)(
       "div",
@@ -80065,7 +80065,7 @@ function AvatarEditor({ bot, room: room2, actions, run: run2, onClose, leaving =
         "div",
         { className: "bt-actions", style: { justifyContent: "center" } },
         (0, import_react66.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => fileRef.current?.click() }, hasPhoto ? t("Replace") : t("Browse files")),
-        hasPhoto ? (0, import_react66.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(room2 ? reset() : actions.updateBot(bot.id, { avatar: hasShape(bot.avatar?.shape) ? { shape: bot.avatar.shape } : null }), { lock: true }) }, t("Remove photo")) : null
+        hasPhoto ? (0, import_react66.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(room2 ? reset() : actions.updateBot(bot.id, { avatar: hasShape(bot.avatar?.shape) ? { shape: bot.avatar.shape } : null })) }, t("Remove photo")) : null
       ),
       (0, import_react66.createElement)("input", { ref: fileRef, type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true, onChange: (event) => {
         const file = event.target.files?.[0];
@@ -80077,7 +80077,7 @@ function AvatarEditor({ bot, room: room2, actions, run: run2, onClose, leaving =
     // keeps its own copy, and the library keeps its entry.
     tab === "library" ? (0, import_react66.createElement)(AvatarLibraryPanel, {
       actions,
-      onPick: (entry) => run2(savePhoto(entry.image), { lock: true })
+      onPick: (entry) => run2(savePhoto(entry.image))
     }) : null
   );
 }
@@ -80121,23 +80121,23 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
   const inGroup = (roster.rooms ?? []).some((room2) => room2.members?.includes(bot.id));
   const privateHint = t("Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.");
   const privacyHint = bot.private === true ? privateHint : isMainBot2 ? t("A Main Bot cannot be private.") : inGroup ? t("Leave its group chats before making it private.") : !bot.workDir ? t("Choose a working folder of its own first.") : bot.extraDirs?.length ? t("Remove its extra folders first.") : privateHint;
-  const save = (patch) => readOnly ? void 0 : run2(actions.updateBot(bot.id, patch), { lock: true });
+  const save = (patch) => readOnly ? void 0 : run2(actions.updateBot(bot.id, patch));
   const savePreset = (id) => {
     if (readOnly) return;
     const next = presetUpdate(id, bot.agentPreset);
     if (next === void 0 || savingPreset) return;
     setSavingPreset(true);
-    void Promise.resolve(run2(actions.updateBot(bot.id, { agentPreset: next }), { lock: true })).finally(() => setSavingPreset(false));
+    void Promise.resolve(run2(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false));
   };
   const saveCodeMode = (next) => {
     if (readOnly || savingCodeMode) return;
     setSavingCodeMode(true);
     void Promise.resolve(save({ codeMode: next })).finally(() => setSavingCodeMode(false));
   };
-  const duplicate = () => readOnly ? void 0 : run2(actions.duplicateBot(bot.id).then((copy2) => actions.openSession(copy2.id)));
+  const duplicate = () => readOnly ? void 0 : run2(actions.duplicateBot(bot.id).then((copy2) => actions.openSession(copy2.id)), { lock: false });
   const remove = () => {
     if (readOnly) return;
-    if (confirming) void run2(actions.deleteBot(bot.id));
+    if (confirming) void run2(actions.deleteBot(bot.id), { lock: false });
     else setConfirming(true);
   };
   const modelNote = modelHint(bot, roster);
@@ -80300,7 +80300,7 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
         hint: bot.private === true ? t("A private Bot cannot be a Main Bot.") : t("Can create and change Bots, and runs every group chat."),
         on: isMainBot2,
         disabled: readOnly || bot.private === true,
-        onChange: (on2) => run2(actions.setMain(bot.id, on2), { lock: true })
+        onChange: (on2) => run2(actions.setMain(bot.id, on2))
       })
     ),
     // The Main Bot tile is always first and always shown, like in the context menu.
@@ -80308,8 +80308,8 @@ function BotSettingsForm({ bot, roster, actions, run: run2, drawer = false }) {
     isTile ? null : (0, import_react66.createElement)(
       SettingCard,
       { title: t("Sidebar") },
-      (0, import_react66.createElement)(SwitchRow, { label: t("Pin"), on: bot.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(bot.id, { pinned }), { lock: true }) }),
-      isMainBot2 ? null : (0, import_react66.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: bot.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(bot.id, { hidden }), { lock: true }) })
+      (0, import_react66.createElement)(SwitchRow, { label: t("Pin"), on: bot.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(bot.id, { pinned })) }),
+      isMainBot2 ? null : (0, import_react66.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: bot.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(bot.id, { hidden })) })
     ),
     (0, import_react66.createElement)(
       SettingCard,
@@ -91864,13 +91864,13 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
   });
   const load = () => fetchReport().then(() => void 0);
   (0, import_react82.useEffect)(() => {
-    void run2(load());
+    void run2(load(), { lock: false });
   }, []);
   const copyReport = () => run2(fetchReport().then(async (next) => {
     const copied = await copy(next.markdown);
     setNote(copied ? t("Copied the diagnostics.") : t("Could not copy. Select the text below and copy it."));
     if (!copied) setPreview(true);
-  }));
+  }), { lock: false });
   const [issueLink, setIssueLink] = (0, import_react82.useState)(null);
   const openIssue = () => {
     const target = issueWindow();
@@ -91885,12 +91885,12 @@ function FeedbackPage({ actions, run: run2, Section: Section2, Row: Row4 }) {
         setNote(t("The browser blocked the new window."));
       }
       if (!inline && !copied) setPreview(true);
-    }));
+    }), { lock: false });
   };
   const downloadLog = () => run2(actions.diagnosticsLog().then((text) => {
     download2("ds-bot-diagnostics.log", text || "No entries.\n");
     setNote(t("Downloaded the log. Keys, tokens, and your home folder are hidden in it."));
-  }));
+  }), { lock: false });
   const clearLog = () => run2(actions.diagnosticsClear().then(clearClientErrors).then(load).then(() => setNote(t("Cleared the error log."))));
   const browserErrors = clientErrors().map((entry) => ({ ...entry, source: "browser" }));
   const entries3 = [...report?.entries ?? [], ...browserErrors].sort((a, b2) => new Date(b2.time) - new Date(a.time));
@@ -93646,7 +93646,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
   }, [cheer]);
   const check = () => {
     setChecking(true);
-    void run2(actions.checkUpdate()).then((done) => {
+    void run2(actions.checkUpdate(), { lock: false }).then((done) => {
       setChecking(false);
       if (done) setCheer(true);
     });
@@ -93676,15 +93676,15 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
     void run2(Promise.resolve(pending).then((ok) => {
       started = ok !== false;
       return ok;
-    })).then((done) => {
+    }), { lock: false }).then((done) => {
       if (!done || !started) setInstallingOwn(false);
     });
   };
   const ownRow = update.source === "app" ? ownAppRow(update.ownApp) : null;
   const ownControl = ownRow?.button === "restart" ? (0, import_react85.createElement)("button", { type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to update")) : ownRow?.button === "restart-rollback" ? [
-    typeof actions.cancelOwnAppRollback === "function" ? (0, import_react85.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: installingOwn, onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null,
+    typeof actions.cancelOwnAppRollback === "function" ? (0, import_react85.createElement)("button", { key: "cancel", type: "button", className: "bt-soft bt-soft-sm", disabled: installingOwn, onClick: () => run2(actions.cancelOwnAppRollback(), { lock: false }) }, t("Cancel")) : null,
     (0, import_react85.createElement)("button", { key: "restart", type: "button", className: "bt-fb-primary", disabled: installingOwn, "aria-busy": installingOwn || void 0, onClick: installOwn }, t("Restart to roll back"))
-  ] : ownRow?.button === "cancel-rollback" ? typeof actions.cancelOwnAppRollback === "function" ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.cancelOwnAppRollback()) }, t("Cancel")) : null : ownRow?.button === "check" ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp()) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp()) }, t("Download")) : ownRow?.button === "open" ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp()) }, t("Download")) : null;
+  ] : ownRow?.button === "cancel-rollback" ? typeof actions.cancelOwnAppRollback === "function" ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.cancelOwnAppRollback(), { lock: false }) }, t("Cancel")) : null : ownRow?.button === "check" ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.checkOwnApp(), { lock: false }) }, t("Check for updates")) : ownRow?.button === "download" ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.downloadOwnApp(), { lock: false }) }, t("Download")) : ownRow?.button === "open" ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openOwnApp(), { lock: false }) }, t("Download")) : null;
   const isPluginRollback = phase !== "idle" && update.action === "rollback";
   const canRetryPluginRollback = isPluginRollback && phase === "failed" && typeof update.targetVersion === "string" && update.targetVersion !== "" && typeof actions.rollbackUpdate === "function";
   const botControl = ownRow !== null ? ownControl : phase === "installed" || phase === "updated" || update.source === "app" ? null : canRetryPluginRollback ? [
@@ -93696,7 +93696,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       style: update.available ? void 0 : botBtnStable.style,
       onClick: () => {
         if (!update.available) botBtnStable.capture();
-        void run2(actions.rollbackUpdate(update.targetVersion));
+        void run2(actions.rollbackUpdate(update.targetVersion), { lock: false });
       }
     }, t("Try again")),
     update.available ? (0, import_react85.createElement)("button", {
@@ -93707,12 +93707,12 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       style: botBtnStable.style,
       onClick: () => {
         botBtnStable.capture();
-        void run2(actions.installUpdate());
+        void run2(actions.installUpdate(), { lock: false });
       }
     }, t("Update")) : null
   ] : isPluginRollback && phase === "failed" ? update.available ? (0, import_react85.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, onClick: () => {
     botBtnStable.capture();
-    void run2(actions.installUpdate());
+    void run2(actions.installUpdate(), { lock: false });
   } }, t("Update")) : (0, import_react85.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
     botBtnStable.capture();
     check();
@@ -93720,7 +93720,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
     "button",
     { ref: botBtnStable.ref, type: "button", className: "bt-fb-primary", style: botBtnStable.style, disabled: phase === "installing", "aria-busy": phase === "installing" || void 0, onClick: () => {
       botBtnStable.capture();
-      void run2(actions.installUpdate());
+      void run2(actions.installUpdate(), { lock: false });
     } },
     phase === "installing" ? isPluginRollback ? t("Rolling back…") : t("Updating…") : phase === "failed" ? t("Try again") : t("Update")
   ) : (0, import_react85.createElement)("button", { ref: botBtnStable.ref, type: "button", className: "bt-soft bt-soft-sm", style: botBtnStable.style, disabled: checking || update.enabled === false, "aria-busy": checking || void 0, onClick: () => {
@@ -93731,11 +93731,11 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
   const canRollbackPlugin = ownRow === null && update.rollbackSupported !== false && (update.source === "registry" || update.source === "git") && typeof actions.listUpdateVersions === "function" && typeof actions.rollbackUpdate === "function";
   const showRollbackRow = canRollbackDesktop || canRollbackPlugin;
   const rollbackBusy = ownRow !== null ? update.ownApp?.phase === "downloading" || update.ownApp?.phase === "checking" || installingOwn : phase === "installing" || checking;
-  const dshControl = !dshNew || dshPhase === "installed" ? null : dsh.kind === "app" ? dsh.available ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openAppUpdates(dsh.verified)) }, t("Open updates")) : null : dsh.available || dshPhase !== "idle" ? (0, import_react85.createElement)(
+  const dshControl = !dshNew || dshPhase === "installed" ? null : dsh.kind === "app" ? dsh.available ? (0, import_react85.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", onClick: () => run2(actions.openAppUpdates(dsh.verified), { lock: false }) }, t("Open updates")) : null : dsh.available || dshPhase !== "idle" ? (0, import_react85.createElement)(
     "button",
     { ref: dshBtnStable.ref, type: "button", className: "bt-fb-primary", style: dshBtnStable.style, disabled: dshPhase === "installing", "aria-busy": dshPhase === "installing" || void 0, onClick: () => {
       dshBtnStable.capture();
-      void run2(actions.installDshUpdate());
+      void run2(actions.installDshUpdate(), { lock: false });
     } },
     dshPhase === "installing" ? t("Updating…") : dshPhase === "failed" ? t("Try again") : t("Update")
   ) : null;
@@ -93773,7 +93773,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
       ownRow !== null && Switch2 && typeof update.ownApp?.autoUpdate === "boolean" ? (0, import_react85.createElement)(
         Row4,
         { label: t("Automatic updates"), settingId: "auto-update" },
-        (0, import_react85.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2), { lock: true }) })
+        (0, import_react85.createElement)(Switch2, { label: t("Automatic updates"), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: (on2) => run2(actions.setOwnAppAutoUpdate(on2)) })
       ) : null,
       ownRow !== null && typeof update.ownApp?.channel === "string" && typeof actions.setOwnAppUpdateChannel === "function" ? (0, import_react85.createElement)(
         Row4,
@@ -93788,7 +93788,7 @@ function AboutPage({ useUpdate, actions, run: run2, Section: Section2, Row: Row4
           ],
           onChange: (next) => {
             const currentChannel = update.ownApp.channel === "alpha" ? "alpha" : "stable";
-            if (next && next !== currentChannel) void run2(actions.setOwnAppUpdateChannel(next), { lock: true });
+            if (next && next !== currentChannel) void run2(actions.setOwnAppUpdateChannel(next));
           }
         })
       ) : null,
@@ -95932,7 +95932,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
   const remove = (bot, index) => {
     if (readOnly) return;
     const next = (bot.browserGrants ?? []).filter((grant, position) => position !== index && !expired(grant));
-    void run2(actions.updateBot(bot.id, { browserGrants: next.length ? next : null }), { lock: true });
+    void run2(actions.updateBot(bot.id, { browserGrants: next.length ? next : null }));
   };
   const resetForm = () => {
     setBotId(bots[0]?.id ?? "");
@@ -95956,7 +95956,7 @@ function BrowserPage({ roster, actions, run: run2, Section: Section2, Row: Row4 
     setBusy(true);
     void Promise.resolve(run2(actions.updateBot(selectedBot.id, {
       browserGrants: [...(selectedBot.browserGrants ?? []).filter((entry) => !expired(entry)), grant]
-    }), { lock: true })).then((ok) => {
+    }))).then((ok) => {
       if (ok !== false) resetForm();
     }, () => {
     }).finally(() => setBusy(false));
@@ -97657,7 +97657,7 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
   const admin = roster.byId[room2.admin];
   const mode = shownMode(room2, roster);
   const modeHint = ROOM_MODES.find(([id]) => id === mode)?.[2] ?? "";
-  const update = (patch) => readOnly ? void 0 : run2(actions.updateRoom(room2.id, patch), { lock: true });
+  const update = (patch) => readOnly ? void 0 : run2(actions.updateRoom(room2.id, patch));
   const openBot = (id) => {
     if (actions.isSettingsSaving?.()) return;
     actions.closeSettings();
@@ -97793,8 +97793,8 @@ function GroupSettingsForm({ room: room2, roster, actions, run: run2, onDeleted 
     (0, import_react95.createElement)(
       SettingCard,
       { title: t("Sidebar") },
-      (0, import_react95.createElement)(SwitchRow, { label: t("Pin"), on: room2.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(room2.id, { pinned }), { lock: true }) }),
-      (0, import_react95.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: room2.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(room2.id, { hidden }), { lock: true }) })
+      (0, import_react95.createElement)(SwitchRow, { label: t("Pin"), on: room2.pinned === true, disabled: readOnly, onChange: (pinned) => run2(actions.setFlags(room2.id, { pinned })) }),
+      (0, import_react95.createElement)(SwitchRow, { label: t("Hide from sidebar"), hint: t("Search still finds it."), on: room2.hidden === true, disabled: readOnly, onChange: (hidden) => run2(actions.setFlags(room2.id, { hidden })) })
     ),
     (0, import_react95.createElement)(
       SettingCard,
@@ -100885,7 +100885,7 @@ function LocalAgentsPage({ run: run2, readOnly = false }) {
     }, (err) => {
       if (mine === loadSeq.current) setFailed(true);
       throw err;
-    })).then((ok) => {
+    }), { lock: false }).then((ok) => {
       if (!ok) return null;
       if (mine === loadSeq.current) return loaded;
       const latest = latestLoadPromiseRef.current;
@@ -103854,14 +103854,14 @@ function PrivacyPage({ actions, run: run2, Section: Section2, Row: Row4, readOnl
     return next;
   });
   (0, import_react104.useEffect)(() => {
-    void run2(load());
+    void run2(load(), { lock: false });
   }, []);
   const save = (patch) => {
     flashNote("");
     return run2((typeof actions.telemetryUpdate === "function" ? actions.telemetryUpdate(patch) : Promise.resolve(state)).then((next) => {
       setState(next);
       flashNote(t("Saved"));
-    }), { lock: true });
+    }));
   };
   const resetId = () => {
     flashNote("");
@@ -109425,7 +109425,7 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
     let next = null;
     void run2(Promise.resolve().then(() => actions.setDeepseekServices(patch)).then((value) => {
       next = value;
-    }), { lock: true }).then((ok) => {
+    })).then((ok) => {
       if (!alive.current) return;
       if (ok && next) {
         setStatus(next);
@@ -109447,7 +109447,7 @@ function DeepSeekServicesPage({ actions, run: run2, Section: Section2, Row: Row4
       return speech.catalog();
     }).then(readCatalog);
     const steps = flag === "on" ? Promise.resolve().then(configure).then(() => saveFlag(true)) : flag === "off" ? saveFlag(false).then(configure) : Promise.resolve().then(configure);
-    void run2(steps, { lock: true }).finally(() => {
+    void run2(steps).finally(() => {
       if (alive.current) setAsrBusy(false);
     });
   };
@@ -112404,7 +112404,7 @@ function WorkerRoutingSection({ roster, actions, run: run2, readOnly = false }) 
     };
     setSaving(true);
     try {
-      return await run2(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }), { lock: true });
+      return await run2(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }));
     } finally {
       setSaving(false);
     }
@@ -113177,9 +113177,9 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           withEfforts: false,
           disabled: readOnly,
           fallbackModel: roster.defaultModel,
-          onPick: (ref) => run2(actions.setPrefs({ defaultBotModel: ref }), { lock: true })
+          onPick: (ref) => run2(actions.setPrefs({ defaultBotModel: ref }))
         }),
-        prefs.defaultBotModel ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotModel: null }), { lock: true }) }, t("Reset")) : null
+        prefs.defaultBotModel ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotModel: null })) }, t("Reset")) : null
       ),
       (0, import_react117.createElement)(
         SettingRow,
@@ -113190,11 +113190,11 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           dsBotDefault,
           error: presetError,
           onRefresh: refreshPresets,
-          onPick: (defaultBotPreset) => run2(actions.setPrefs({ defaultBotPreset }), { lock: true }),
+          onPick: (defaultBotPreset) => run2(actions.setPrefs({ defaultBotPreset })),
           wide: true,
           disabled: readOnly
         }),
-        prefs.defaultBotPreset ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotPreset: null }), { lock: true }) }, t("Reset")) : null
+        prefs.defaultBotPreset ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ defaultBotPreset: null })) }, t("Reset")) : null
       ),
       ...newBotDsh.map((id) => dshItem(dsh, id))
     ),
@@ -113206,7 +113206,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
       (0, import_react117.createElement)(
         SettingRow,
         { label: t("Enter sends message"), settingId: "enter-send" },
-        (0, import_react117.createElement)(Switch, { label: t("Enter sends message"), on: prefs.enterToSend !== false, disabled: readOnly, onChange: (enterToSend) => run2(actions.setPrefs({ enterToSend }), { lock: true }) })
+        (0, import_react117.createElement)(Switch, { label: t("Enter sends message"), on: prefs.enterToSend !== false, disabled: readOnly, onChange: (enterToSend) => run2(actions.setPrefs({ enterToSend })) })
       ),
       !basicDsh.includes("composer-enter") ? (0, import_react117.createElement)(
         SettingRow,
@@ -113216,13 +113216,13 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           value: runningEnterMode(prefs),
           options: [["queue", "Queue"], ["steer", "Steer"]],
           disabled: readOnly,
-          pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }), { lock: true })
+          pick: (runningEnter) => run2(actions.setPrefs({ runningEnter }))
         })
       ) : dshItem(dsh, "composer-enter"),
       (0, import_react117.createElement)(
         SettingRow,
         { label: t("Always open full settings"), settingId: "settings-expanded" },
-        (0, import_react117.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded }), { lock: true }) })
+        (0, import_react117.createElement)(Switch, { label: t("Always open full settings"), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: (settingsExpanded) => run2(actions.setPrefs({ settingsExpanded })) })
       )
     ),
     (0, import_react117.createElement)(
@@ -113239,9 +113239,9 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
           wide: true,
           withEfforts: false,
           disabled: readOnly,
-          onPick: (ref) => run2(actions.setPrefs({ approvalModel: ref }), { lock: true })
+          onPick: (ref) => run2(actions.setPrefs({ approvalModel: ref }))
         }),
-        prefs.approvalModel ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ approvalModel: null }), { lock: true }) }, t("Follow team default")) : null
+        prefs.approvalModel ? (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: readOnly, onClick: () => run2(actions.setPrefs({ approvalModel: null })) }, t("Follow team default")) : null
       )
     ),
     (0, import_react117.createElement)(LocationsSection, { key: "places", actions, run: run2, readOnly }),
@@ -113279,12 +113279,12 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
         (0, import_react117.createElement)(
           SettingRow,
           { key: "recall", label: t("Bring up related memory"), settingId: "memory-recall" },
-          (0, import_react117.createElement)(Switch, { label: t("Bring up related memory"), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: (memoryAutoRecall) => run2(actions.setPrefs({ memoryAutoRecall }), { lock: true }) })
+          (0, import_react117.createElement)(Switch, { label: t("Bring up related memory"), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: (memoryAutoRecall) => run2(actions.setPrefs({ memoryAutoRecall })) })
         ),
         roster.memoryReviewAvailable === true ? (0, import_react117.createElement)(
           SettingRow,
           { key: "memory-review", label: t("Automatic memory review"), settingId: "memory-review" },
-          (0, import_react117.createElement)(Switch, { label: t("Automatic memory review"), on: roster.memoryReview === true, disabled: readOnly, onChange: (memoryReview) => run2(actions.setPrefs({ memoryReview }), { lock: true }) })
+          (0, import_react117.createElement)(Switch, { label: t("Automatic memory review"), on: roster.memoryReview === true, disabled: readOnly, onChange: (memoryReview) => run2(actions.setPrefs({ memoryReview })) })
         ) : null,
         roster.memoryReviewAvailable === true ? (0, import_react117.createElement)(
           SettingRow,
@@ -113304,7 +113304,7 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
             withEfforts: false,
             disabled: readOnly,
             unsetLabel: t("Use Bot model"),
-            onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }), { lock: true })
+            onPick: (ref) => run2(actions.setPrefs({ memoryReviewModel: ref }))
           })
         ) : null,
         (0, import_react117.createElement)(
@@ -113324,23 +113324,23 @@ function GeneralPage({ roster, actions, run: run2, dsh, openAdvanced = 0, device
             withEfforts: false,
             disabled: readOnly,
             unsetLabel: t("Use Bot model"),
-            onPick: (ref) => run2(actions.setPrefs({ auxiliaryModel: ref }), { lock: true })
+            onPick: (ref) => run2(actions.setPrefs({ auxiliaryModel: ref }))
           })
         ),
         roster.learningAvailable === true ? (0, import_react117.createElement)(
           SettingRow,
           { key: "learning", label: t("Automatic skill & AGENTS.md suggestions"), settingId: "learning" },
-          (0, import_react117.createElement)(Switch, { label: t("Automatic skill & AGENTS.md suggestions"), on: roster.learningEnabled === true, disabled: readOnly, onChange: (learning) => run2(actions.setPrefs({ learning }), { lock: true }) })
+          (0, import_react117.createElement)(Switch, { label: t("Automatic skill & AGENTS.md suggestions"), on: roster.learningEnabled === true, disabled: readOnly, onChange: (learning) => run2(actions.setPrefs({ learning })) })
         ) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => (0, import_react117.createElement)(
           SettingRow,
           { key: scope, label: t(label), settingId: `memory-limit-${scope}` },
-          (0, import_react117.createElement)(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: (value) => run2(actions.setPrefs({ memoryLimits: { [scope]: value } }), { lock: true }) })
+          (0, import_react117.createElement)(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: (value) => run2(actions.setPrefs({ memoryLimits: { [scope]: value } })) })
         )),
         (0, import_react117.createElement)(
           SettingRow,
           { key: "bg", label: t("Background commands after (seconds)"), settingId: "background-after" },
-          (0, import_react117.createElement)(SecondsField, { label: t("Background commands after (seconds)"), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: (backgroundAfterSec) => run2(actions.setPrefs({ backgroundAfterSec }), { lock: true }) })
+          (0, import_react117.createElement)(SecondsField, { label: t("Background commands after (seconds)"), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: (backgroundAfterSec) => run2(actions.setPrefs({ backgroundAfterSec })) })
         ),
         ...more.map((id) => dshItem(dsh, id))
       ] : null)
@@ -113382,7 +113382,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
     }).finally(() => {
       busy.current = false;
       if (mounted2.current) setMoving(false);
-    }), { lock: true });
+    }));
   };
   return (0, import_react117.createElement)(
     SettingSection,
@@ -113396,7 +113396,7 @@ function LocationsSection({ actions, run: run2, readOnly = false }) {
       SettingRow,
       { label: t("Data location"), hint: data.path, settingId: "data-location" },
       data.fixed ? null : (0, import_react117.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: moving || readOnly, onClick: () => {
-        if (!busy.current && !readOnly) void run2(app.moveData(team ?? void 0));
+        if (!busy.current && !readOnly) void run2(app.moveData(team ?? void 0), { lock: false });
       } }, t("Change…"))
     )
   );
@@ -113560,7 +113560,7 @@ function MainBotsSection({ roster, actions, run: run2 }) {
   const toggleMain = (bot, isMain) => {
     if (readOnly) return;
     const turningOn = !isMain;
-    void Promise.resolve(run2(actions.setMain(bot.id, turningOn), { lock: true })).then((ok) => {
+    void Promise.resolve(run2(actions.setMain(bot.id, turningOn))).then((ok) => {
       if (ok === false || !turningOn) return;
       clearTimeout(confirmTimer.current);
       setConfirmed(bot.id);
@@ -113603,7 +113603,7 @@ function MainBotsSection({ roster, actions, run: run2 }) {
         disabled: readOnly,
         options: mains.map((bot) => ({ value: bot.id, label: bot.name })),
         onChange: (id) => {
-          if (!readOnly && id && id !== first?.id) void run2(actions.setMain(id, true, { primary: true }), { lock: true });
+          if (!readOnly && id && id !== first?.id) void run2(actions.setMain(id, true, { primary: true }));
         }
       })
     ) : null
@@ -113904,7 +113904,7 @@ function useLive2({ env, start }) {
     };
   }, []);
   const run2 = (0, import_react118.useCallback)((promise, options) => {
-    const pending = options?.lock && env.trackSave ? env.trackSave(promise) : Promise.resolve(promise);
+    const pending = options?.lock !== false && env.trackSave ? env.trackSave(promise) : Promise.resolve(promise);
     return pending.then(() => {
       if (mounted2.current) setError("");
       return true;
@@ -114239,7 +114239,7 @@ function SettingsPages({ page, id, roster, actions: hostActions, useUpdate, leav
     };
   }, []);
   const run2 = (0, import_react119.useCallback)((promise, options) => {
-    const pending = options?.lock && trackSave ? trackSave(promise) : Promise.resolve(promise);
+    const pending = options?.lock !== false && trackSave ? trackSave(promise) : Promise.resolve(promise);
     return pending.then(() => {
       if (mounted2.current) setError("");
       return true;

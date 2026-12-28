@@ -86,7 +86,7 @@ const cleanups = []
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 
 /** Settings over a team that keeps what is saved, as the host would send it back. */
-async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoster(), refuse = () => undefined, page = 'overview', more = {} } = {}) {
+async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoster(), refuse = () => undefined, page = 'overview', id = null, more = {} } = {}) {
   const asked = []
   const saved = []
   let closed = 0
@@ -95,8 +95,9 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
   const root = createRoot(host)
   let state = roster
   let currentPage = page
+  let currentId = id
   const actions = {
-    openSettings(nextPage) { if (nextPage) { currentPage = nextPage; draw() } },
+    openSettings(nextPage, nextId = null) { if (nextPage) { currentPage = nextPage; currentId = nextId; draw() } },
     closeSettings: () => { closed += 1 }, setSurface() {}, folders: async () => ({ team: '/work' }),
     planSettings: async (request, signal) => { asked.push(request); return plan(request, signal) },
     setPrefs: async (patch) => {
@@ -108,7 +109,7 @@ async function open({ plan = () => ({ items: [], note: '' }), roster = makeRoste
     },
     ...more,
   }
-  const draw = () => root.render(React.createElement(SettingsDialog, { page: currentPage, id: null, roster: state, actions }))
+  const draw = () => root.render(React.createElement(SettingsDialog, { page: currentPage, id: currentId, roster: state, actions }))
   await act(async () => draw())
   const $ = selector => window.document.querySelector(selector)
   const wait = ms => act(async () => { await new Promise(done => setTimeout(done, ms)) })
@@ -850,6 +851,39 @@ test('non-save SettingsPages.run calls stay unlocked while NetworkSection proxy.
   assert.match(general.$('[data-setting="network-proxy"] [role=alert]')?.textContent ?? '', /Could not save/)
   await general.click('.bt-settings-close')
   assert.equal(general.closed(), 1)
+})
+
+test('page-level Bot model selection via ModelMenu acquires settingsSaving and preserves error alerts', async () => {
+  const savingLog = []
+  let rejectModel
+  const ui = await open({
+    page: 'bots',
+    id: 'chief',
+    more: {
+      updateBot: () => new Promise((_, fail) => { rejectModel = () => fail(new Error('Model rejected')) }),
+      setSettingsSaving: value => savingLog.push(value),
+      isSettingsSaving: () => savingLog.at(-1) === true,
+    },
+  })
+  const trigger = ui.$('.bt-model-trigger')
+  assert.ok(trigger, 'Bot model picker trigger is rendered')
+  await act(async () => { trigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  const proOption = [...window.document.querySelectorAll('[role=menuitem], [role=option], button')]
+    .find(node => /\bPro\b/.test(node.textContent ?? '') && node !== trigger)
+  assert.ok(proOption, 'Pro model option is rendered in ModelMenu')
+  await act(async () => { proOption.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  assert.equal(typeof rejectModel, 'function', 'picking a model starts actions.updateBot')
+  assert.equal(savingLog.at(-1), true, 'Bot model save acquires settingsSaving')
+  assert.equal(ui.$('.bt-settings-close').disabled, true)
+  await ui.click('.bt-settings-close')
+  await ui.escape()
+  assert.equal(ui.closed(), 0, 'close is blocked while Bot model save is in flight')
+  await act(async () => rejectModel())
+  assert.equal(savingLog.at(-1), false, 'Bot model save releases settingsSaving on settle')
+  assert.equal(ui.$('.bt-settings-close').disabled, false)
+  assert.match(ui.$('.bt-settings [role=alert]')?.textContent ?? '', /Model rejected/)
+  await ui.click('.bt-settings-close')
+  assert.equal(ui.closed(), 1)
 })
 
 test('LiveSettings re-arms giveUpTimer if a matched row unmounts while late is false', async () => {

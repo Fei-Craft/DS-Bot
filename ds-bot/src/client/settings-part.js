@@ -107,22 +107,22 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           bot: { id: 'new-bots', name: t('New Bots'), model: isLocalRoute(prefs.defaultBotModel) ? undefined : prefs.defaultBotModel },
           roster, actions, run, wide: true, withEfforts: false, disabled: readOnly,
           fallbackModel: roster.defaultModel,
-          onPick: ref => run(actions.setPrefs({ defaultBotModel: ref }), { lock: true }),
+          onPick: ref => run(actions.setPrefs({ defaultBotModel: ref })),
         }),
-        prefs.defaultBotModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotModel: null }), { lock: true }) }, t('Reset')) : null),
+        prefs.defaultBotModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotModel: null })) }, t('Reset')) : null),
       h(SetRow, { label: t('Agent preset'), className: 'bt-set-model', settingId: 'default-agent-preset' },
         h(AgentPresetMenu, {
           value: prefs.defaultBotPreset, presets, dsBotDefault, error: presetError,
-          onRefresh: refreshPresets, onPick: defaultBotPreset => run(actions.setPrefs({ defaultBotPreset }), { lock: true }),
+          onRefresh: refreshPresets, onPick: defaultBotPreset => run(actions.setPrefs({ defaultBotPreset })),
           wide: true, disabled: readOnly,
         }),
-        prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null }), { lock: true }) }, t('Reset')) : null),
+        prefs.defaultBotPreset ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ defaultBotPreset: null })) }, t('Reset')) : null),
       ...newBotDsh.map(id => dshItem(dsh, id))),
     h(WorkerRoutingSection, { key: 'worker-routing', roster, actions, run, readOnly }),
     h(SetSection, { key: 'basics', title: t('Basics') },
       basicDsh.includes('language') ? dshItem(dsh, 'language') : null,
       h(SetRow, { label: t('Enter sends message'), settingId: 'enter-send' },
-        h(Switch, { label: t('Enter sends message'), on: prefs.enterToSend !== false, disabled: readOnly, onChange: enterToSend => run(actions.setPrefs({ enterToSend }), { lock: true }) })),
+        h(Switch, { label: t('Enter sends message'), on: prefs.enterToSend !== false, disabled: readOnly, onChange: enterToSend => run(actions.setPrefs({ enterToSend })) })),
       !basicDsh.includes('composer-enter')
         ? h(SetRow, { label: t('Enter while running'), settingId: 'enter-while-running' },
           h(Choice, {
@@ -130,19 +130,19 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
             value: runningEnterMode(prefs),
             options: [['queue', 'Queue'], ['steer', 'Steer']],
             disabled: readOnly,
-            pick: runningEnter => run(actions.setPrefs({ runningEnter }), { lock: true }),
+            pick: runningEnter => run(actions.setPrefs({ runningEnter })),
           }))
         : dshItem(dsh, 'composer-enter'),
       h(SetRow, { label: t('Always open full settings'), settingId: 'settings-expanded' },
-        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded }), { lock: true }) }))),
+        h(Switch, { label: t('Always open full settings'), on: prefs.settingsExpanded === true, disabled: readOnly, onChange: settingsExpanded => run(actions.setPrefs({ settingsExpanded })) }))),
     h(SetSection, { key: 'approvals', title: t('Approvals') },
       h(SetRow, { label: t('Approval model'), className: 'bt-set-model', settingId: 'approval-model' },
         h(ModelMenu, {
           bot: { id: 'approval-model', name: t('Approval model'), model: prefs.approvalModel || prefs.defaultBotModel || roster.defaultModel },
           roster: { ...roster, models: (roster.models ?? []).filter(model => !isLocalRoute(model.ref)) }, actions, run, wide: true, withEfforts: false, disabled: readOnly,
-          onPick: ref => run(actions.setPrefs({ approvalModel: ref }), { lock: true }),
+          onPick: ref => run(actions.setPrefs({ approvalModel: ref })),
         }),
-        prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null }), { lock: true }) }, t('Follow team default')) : null)),
+        prefs.approvalModel ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => run(actions.setPrefs({ approvalModel: null })) }, t('Follow team default')) : null)),
     h(LocationsSection, { key: 'places', actions, run, readOnly }),
     h(NetworkSection, { key: `network:${deviceSaves}`, trackSave }),
     actions.setSurface && !inAgentMode ? h(SetSection, { key: 'classic-mode', title: t('Mode'), settingId: 'surface-mode' },
@@ -162,9 +162,9 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
       h('span', { className: 'bt-chevron bt-collapse-chevron', 'data-open': advancedOpen || undefined }, h(ChevronDownIcon))),
       h(Collapse, { open: advancedOpen }, advancedOpen ? [
         h(SetRow, { key: 'recall', label: t('Bring up related memory'), settingId: 'memory-recall' },
-          h(Switch, { label: t('Bring up related memory'), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: memoryAutoRecall => run(actions.setPrefs({ memoryAutoRecall }), { lock: true }) })),
+          h(Switch, { label: t('Bring up related memory'), on: prefs.memoryAutoRecall !== false, disabled: readOnly, onChange: memoryAutoRecall => run(actions.setPrefs({ memoryAutoRecall })) })),
         roster.memoryReviewAvailable === true ? h(SetRow, { key: 'memory-review', label: t('Automatic memory review'), settingId: 'memory-review' },
-          h(Switch, { label: t('Automatic memory review'), on: roster.memoryReview === true, disabled: readOnly, onChange: memoryReview => run(actions.setPrefs({ memoryReview }), { lock: true }) })) : null,
+          h(Switch, { label: t('Automatic memory review'), on: roster.memoryReview === true, disabled: readOnly, onChange: memoryReview => run(actions.setPrefs({ memoryReview })) })) : null,
         roster.memoryReviewAvailable === true ? h(SetRow, {
           key: 'memory-review-model', label: t('Automatic memory review model'), className: 'bt-set-model', settingId: 'memory-review-model',
           hint: t('Automatic memory review sends conversation excerpts and relevant saved memory entries to the selected model provider.'),
@@ -174,7 +174,7 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           roster: { models: (roster.models ?? []).filter(model => !isLocalRoute(model.ref)) },
           actions, run, wide: true, withEfforts: false, disabled: readOnly,
           unsetLabel: t('Use Bot model'),
-          onPick: ref => run(actions.setPrefs({ memoryReviewModel: ref }), { lock: true }),
+          onPick: ref => run(actions.setPrefs({ memoryReviewModel: ref })),
         })) : null,
         h(SetRow, {
           key: 'auxiliary-model', label: t('Auxiliary tasks model'), className: 'bt-set-model', settingId: 'auxiliary-model',
@@ -184,14 +184,14 @@ export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0, devic
           roster: { models: (roster.models ?? []).filter(model => !isLocalRoute(model.ref)) },
           actions, run, wide: true, withEfforts: false, disabled: readOnly,
           unsetLabel: t('Use Bot model'),
-          onPick: ref => run(actions.setPrefs({ auxiliaryModel: ref }), { lock: true }),
+          onPick: ref => run(actions.setPrefs({ auxiliaryModel: ref })),
         })),
         roster.learningAvailable === true ? h(SetRow, { key: 'learning', label: t('Automatic skill & AGENTS.md suggestions'), settingId: 'learning' },
-          h(Switch, { label: t('Automatic skill & AGENTS.md suggestions'), on: roster.learningEnabled === true, disabled: readOnly, onChange: learning => run(actions.setPrefs({ learning }), { lock: true }) })) : null,
+          h(Switch, { label: t('Automatic skill & AGENTS.md suggestions'), on: roster.learningEnabled === true, disabled: readOnly, onChange: learning => run(actions.setPrefs({ learning })) })) : null,
         ...MEMORY_SIZES.map(({ scope, label, size }) => h(SetRow, { key: scope, label: t(label), settingId: `memory-limit-${scope}` },
-          h(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: value => run(actions.setPrefs({ memoryLimits: { [scope]: value } }), { lock: true }) }))),
+          h(MemorySize, { label: t(label), value: prefs.memoryLimits?.[scope] ?? size, disabled: readOnly, save: value => run(actions.setPrefs({ memoryLimits: { [scope]: value } })) }))),
         h(SetRow, { key: 'bg', label: t('Background commands after (seconds)'), settingId: 'background-after' },
-          h(SecondsField, { label: t('Background commands after (seconds)'), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: backgroundAfterSec => run(actions.setPrefs({ backgroundAfterSec }), { lock: true }) })),
+          h(SecondsField, { label: t('Background commands after (seconds)'), value: prefs.backgroundAfterSec ?? BACKGROUND_AFTER_SEC, disabled: readOnly, save: backgroundAfterSec => run(actions.setPrefs({ backgroundAfterSec })) })),
         ...more.map(id => dshItem(dsh, id)),
       ] : null)),
   ]
@@ -229,13 +229,13 @@ function LocationsSection({ actions, run, readOnly = false }) {
     }).finally(() => {
       busy.current = false
       if (mounted.current) setMoving(false)
-    }), { lock: true })
+    }))
   }
   return h(SetSection, { title: t('Locations'), className: 'bt-set-places', tour: 'locations', settingId: 'locations' },
     h(SetRow, { label: t('Team workspace'), settingId: 'team-workspace' },
       team === null ? null : h(FolderMenu, { value: team, team: true, actions, run, onPick: pickTeam, disabled: moving || readOnly })),
     data === null ? null : h(SetRow, { label: t('Data location'), hint: data.path, settingId: 'data-location' },
-      data.fixed ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: moving || readOnly, onClick: () => { if (!busy.current && !readOnly) void run(app.moveData(team ?? undefined)) } }, t('Change…'))))
+      data.fixed ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: moving || readOnly, onClick: () => { if (!busy.current && !readOnly) void run(app.moveData(team ?? undefined), { lock: false }) } }, t('Change…'))))
 }
 
 const PROXY_OPTIONS = [
@@ -384,7 +384,7 @@ function MainBotsSection({ roster, actions, run }) {
   const toggleMain = (bot, isMain) => {
     if (readOnly) return
     const turningOn = !isMain
-    void Promise.resolve(run(actions.setMain(bot.id, turningOn), { lock: true })).then((ok) => {
+    void Promise.resolve(run(actions.setMain(bot.id, turningOn))).then((ok) => {
       if (ok === false || !turningOn) return
       clearTimeout(confirmTimer.current)
       setConfirmed(bot.id)
@@ -416,7 +416,7 @@ function MainBotsSection({ roster, actions, run }) {
         value: first?.id ?? '',
         disabled: readOnly,
         options: mains.map(bot => ({ value: bot.id, label: bot.name })),
-        onChange: id => { if (!readOnly && id && id !== first?.id) void run(actions.setMain(id, true, { primary: true }), { lock: true }) },
+        onChange: id => { if (!readOnly && id && id !== first?.id) void run(actions.setMain(id, true, { primary: true })) },
       })) : null)
 }
 

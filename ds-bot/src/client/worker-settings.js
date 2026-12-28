@@ -84,7 +84,7 @@ export function WorkerRoutingSection({ roster, actions, run, readOnly = false })
     }
     setSaving(true)
     try {
-      return await run(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }), { lock: true })
+      return await run(actions.setPrefs({ workerConfig: Object.keys(cleaned).length > 0 ? cleaned : null }))
     } finally { setSaving(false) }
   }
 

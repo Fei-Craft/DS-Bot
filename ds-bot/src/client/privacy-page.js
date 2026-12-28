@@ -31,11 +31,11 @@ export function PrivacyPage({ actions, run, Section, Row, readOnly = false }) {
     }
   }
   const load = () => (typeof actions.telemetryStatus === 'function' ? actions.telemetryStatus() : Promise.resolve(null)).then((next) => { setState(next); return next })
-  useEffect(() => { void run(load()) }, [])
+  useEffect(() => { void run(load(), { lock: false }) }, [])
 
   const save = (patch) => {
     flashNote('')
-    return run((typeof actions.telemetryUpdate === 'function' ? actions.telemetryUpdate(patch) : Promise.resolve(state)).then((next) => { setState(next); flashNote(t('Saved')) }), { lock: true })
+    return run((typeof actions.telemetryUpdate === 'function' ? actions.telemetryUpdate(patch) : Promise.resolve(state)).then((next) => { setState(next); flashNote(t('Saved')) }))
   }
   const resetId = () => {
     flashNote('')

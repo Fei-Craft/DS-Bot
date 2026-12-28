@@ -123,7 +123,7 @@ const readFile = (file, as) => new Promise((resolve, reject) => {
 function OwnThemeActions({ id, theme, prefs, actions, run, disabled = false }) {
   const [renaming, setRenaming] = useState(false)
   const [name, setName] = useState(theme.label)
-  const save = themes => run(actions.setPrefs({ themes }), { lock: true })
+  const save = themes => run(actions.setPrefs({ themes }))
   const exportTheme = async () => {
     const appearance = readAppearance(prefs.appearance)
     const image = appearance.background?.kind === 'image' ? (await call('background-picture', { id: appearance.background.image }))?.image : undefined
@@ -139,7 +139,7 @@ function OwnThemeActions({ id, theme, prefs, actions, run, disabled = false }) {
   return h('span', { className: 'bt-look-tacts' },
     h('button', { type: 'button', className: 'bt-look-tact', disabled, onClick: () => { if (!disabled) setRenaming(true) } }, t('Rename')),
     h('button', { type: 'button', className: 'bt-look-tact', disabled, onClick: () => { if (!disabled) void save({ [newThemeId()]: { ...theme, label: t('{name} copy', { name: theme.label }) } }) } }, t('Duplicate')),
-    h('button', { type: 'button', className: 'bt-look-tact', onClick: () => run(exportTheme()) }, t('Export')),
+    h('button', { type: 'button', className: 'bt-look-tact', onClick: () => run(exportTheme(), { lock: false }) }, t('Export')),
     h(TwiceButton, { className: 'bt-look-tact', disabled, label: t('Delete'), armedLabel: t('Click again to delete'), act: () => save({ [id]: null }) }))
 }
 
@@ -148,12 +148,12 @@ function ThemeSection({ prefs, actions, run, Section, Row, Choice, ownWindow, ds
   const themes = themesOf(prefs)
   const current = themes[prefs.theme] ? prefs.theme : 'deepseek'
   const appearance = readAppearance(prefs.appearance)
-  const pick = (id) => { if (readOnly) return undefined; triggerColorMorph(); return run(actions.setPrefs({ theme: id }), { lock: true }) }
+  const pick = (id) => { if (readOnly) return undefined; triggerColorMorph(); return run(actions.setPrefs({ theme: id })) }
   const ownCount = Object.values(themes).filter(theme => theme.own).length
   const create = () => {
     if (readOnly) return undefined
     const base = themes[current]
-    return run(actions.setPrefs({ themes: { [newThemeId()]: { label: t('My theme {n}', { n: ownCount + 1 }), light: base.light, dark: base.dark } } }), { lock: true })
+    return run(actions.setPrefs({ themes: { [newThemeId()]: { label: t('My theme {n}', { n: ownCount + 1 }), light: base.light, dark: base.dark } } }))
   }
   const importFile = async (file) => {
     // The file is read here, not by the host: its refusal is put in the interface language
@@ -187,7 +187,7 @@ function ThemeSection({ prefs, actions, run, Section, Row, Choice, ownWindow, ds
     await actions.setPrefs(change)
   }
   return h(Section, { title: t('Theme') },
-    ownWindow ? h(Row, { label: t('Color mode'), settingId: 'color-mode' }, h(Choice, { label: t('Color mode'), value: appearance.mode ?? 'system', options: MODES, disabled: readOnly, pick: (id) => { triggerColorMorph(); return run(actions.setPrefs({ appearance: { mode: id } }), { lock: true }) } })) : null,
+    ownWindow ? h(Row, { label: t('Color mode'), settingId: 'color-mode' }, h(Choice, { label: t('Color mode'), value: appearance.mode ?? 'system', options: MODES, disabled: readOnly, pick: (id) => { triggerColorMorph(); return run(actions.setPrefs({ appearance: { mode: id } })) } })) : null,
     ownWindow ? null : dshRows.filter(row => dshRowId(row) === 'appearance'),
     h('div', { className: 'bt-look-themes', 'data-tour': 'theme-grid', 'data-setting': 'theme-picker' },
       Object.entries(themes).map(([id, theme]) => h(ThemeCard, { key: id, id, theme, current, dark, pick, disabled: readOnly },
@@ -197,7 +197,7 @@ function ThemeSection({ prefs, actions, run, Section, Row, Choice, ownWindow, ds
         h('label', { className: 'bt-look-tact', 'data-disabled': readOnly ? '' : undefined }, t('Import…'),
           h('input', { type: 'file', accept: 'application/json,.json,.jsonc', hidden: true, disabled: readOnly, onChange: (event) => { const file = event.target.files?.[0]; event.target.value = ''; if (!readOnly && file) void run(importFile(file)) } })))),
     h(Row, { label: t('Accent'), tour: 'accent', settingId: 'accent' },
-      h(AccentSwatches, { value: prefs.accent ?? null, fallback: themes.deepseek.light.accent, disabled: readOnly, pick: (accent) => { triggerColorMorph(); return run(actions.setPrefs({ accent }), { lock: true }) } })))
+      h(AccentSwatches, { value: prefs.accent ?? null, fallback: themes.deepseek.light.accent, disabled: readOnly, pick: (accent) => { triggerColorMorph(); return run(actions.setPrefs({ accent })) } })))
 }
 
 // The colors of the theme in use, for one mode: accent, background and text first, the
@@ -237,7 +237,7 @@ export function ColorsSection({ prefs, actions, run, Section, Row, Choice, readO
     // The copy is put in use only while its theme still is; another theme picked meanwhile stays.
     const use = !theme.own && (live.current === current || live.current === id) ? { theme: id } : {}
     triggerColorMorph()
-    return Promise.resolve(run(actions.setPrefs({ themes: { [id]: next }, ...use, ...extra }), { lock: true })).finally(settle)
+    return Promise.resolve(run(actions.setPrefs({ themes: { [id]: next }, ...use, ...extra }))).finally(settle)
   }
   const basic = key => (colors, color) => moveBasics(colors, { [key]: color })
   // A color set on its own is where the background and text move it from next time.
@@ -521,7 +521,7 @@ export function FontField({ label, value, kind = 'ui', save, fonts = [], load, d
 function TextSection({ prefs, actions, run, Section, Row, ownWindow, dshRows, readOnly = false }) {
   const appearance = readAppearance(prefs.appearance)
   const [fonts, load] = useLocalFonts()
-  const set = change => run(actions.setPrefs({ appearance: change }), { lock: true })
+  const set = change => run(actions.setPrefs({ appearance: change }))
   return h(Section, { title: t('Text') },
     h(Row, { label: t('Interface font'), settingId: 'ui-font' }, h(FontField, { label: t('Interface font'), kind: 'ui', value: appearance.uiFont, disabled: readOnly, save: uiFont => set({ uiFont }), fonts, load })),
     h(Row, { label: t('Code font'), settingId: 'code-font' }, h(FontField, { label: t('Code font'), kind: 'code', value: appearance.codeFont, disabled: readOnly, save: codeFont => set({ codeFont }), fonts, load })),
@@ -631,7 +631,7 @@ export function AppearancePage({ roster, actions, run, Section, Row, Choice, Swi
   const prefs = roster.prefs ?? {}
   const appearance = readAppearance(prefs.appearance)
   const motion = prefs.motion === 'quiet' || prefs.motion === 'lively' ? prefs.motion : 'normal'
-  const set = change => run(actions.setPrefs({ appearance: change }), { lock: true })
+  const set = change => run(actions.setPrefs({ appearance: change }))
   const [safe, setSafe] = useState(safeAppearance)
   useEffect(() => onSafeAppearance(setSafe), [])
   const prevColors = useRef({ theme: prefs.theme, accent: prefs.accent })
@@ -662,16 +662,16 @@ export function AppearancePage({ roster, actions, run, Section, Row, Choice, Swi
         })) : null,
     ),
     h(Section, { key: 'messages', title: t('Messages'), tour: 'layout' },
-      h(Row, { label: t('Message layout'), settingId: 'message-layout' }, h(Choice, { label: t('Message layout'), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: id => run(actions.setPrefs({ layout: id }), { lock: true }) })),
-      layoutOf(prefs) === 'flat' ? h(Row, { label: t('Text width'), settingId: 'text-width' }, h(Slider, { label: t('Text width'), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: width => `${width}%`, save: flatWidth => run(actions.setPrefs({ flatWidth }), { lock: true }) })) : null,
-      h(Row, { label: t('Bubble width'), settingId: 'bubble-width' }, h(Slider, { label: t('Bubble width'), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: width => `${width}%`, save: width => run(actions.setPrefs({ width }), { lock: true }) })),
-      h(Row, { label: t('Show thinking'), settingId: 'show-thinking' }, h(Switch, { label: t('Show thinking'), on: thinkingShown(prefs), disabled: readOnly, onChange: thinking => run(actions.setPrefs({ thinking }), { lock: true }) }))),
+      h(Row, { label: t('Message layout'), settingId: 'message-layout' }, h(Choice, { label: t('Message layout'), value: layoutOf(prefs), disabled: readOnly, options: LAYOUTS, pick: id => run(actions.setPrefs({ layout: id })) })),
+      layoutOf(prefs) === 'flat' ? h(Row, { label: t('Text width'), settingId: 'text-width' }, h(Slider, { label: t('Text width'), value: flatWidthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: width => `${width}%`, save: flatWidth => run(actions.setPrefs({ flatWidth })) })) : null,
+      h(Row, { label: t('Bubble width'), settingId: 'bubble-width' }, h(Slider, { label: t('Bubble width'), value: widthOf(prefs), ...MESSAGE_WIDTH, disabled: readOnly, format: width => `${width}%`, save: width => run(actions.setPrefs({ width })) })),
+      h(Row, { label: t('Show thinking'), settingId: 'show-thinking' }, h(Switch, { label: t('Show thinking'), on: thinkingShown(prefs), disabled: readOnly, onChange: thinking => run(actions.setPrefs({ thinking })) }))),
     h(Section, { key: 'motion', title: t('Motion'), tour: 'motion', settingId: 'motion-section' },
-      h(Row, { label: t('Interface motion'), settingId: 'interface-motion' }, h(Choice, { label: t('Interface motion'), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: id => run(actions.setPrefs({ effects: id }), { lock: true }) })),
-      h(Row, { label: t('Bot animation'), settingId: 'bot-animation' }, h(Choice, { label: t('Bot animation'), value: motion, disabled: readOnly, options: MOTIONS, className: 'bt-motion-seg', pick: id => run(actions.setPrefs({ motion: id }), { lock: true }) }))),
+      h(Row, { label: t('Interface motion'), settingId: 'interface-motion' }, h(Choice, { label: t('Interface motion'), value: effectsOf(prefs), disabled: readOnly, options: EFFECTS, pick: id => run(actions.setPrefs({ effects: id })) })),
+      h(Row, { label: t('Bot animation'), settingId: 'bot-animation' }, h(Choice, { label: t('Bot animation'), value: motion, disabled: readOnly, options: MOTIONS, className: 'bt-motion-seg', pick: id => run(actions.setPrefs({ motion: id })) }))),
     h(Section, { key: 'advanced', title: t('Advanced') },
       h(StylesheetField, { value: appearance.css, disabled: readOnly, save: css => set({ css }) }),
-      h(Row, { label: t('Restore default appearance'), hint: t('Your own themes stay.'), settingId: 'restore-appearance' }, h(RestoreButton, { disabled: readOnly, restore: () => { triggerColorMorph(); return run(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE), { lock: true }) } }))),
+      h(Row, { label: t('Restore default appearance'), hint: t('Your own themes stay.'), settingId: 'restore-appearance' }, h(RestoreButton, { disabled: readOnly, restore: () => { triggerColorMorph(); return run(actions.setPrefs(DEFAULT_APPEARANCE_CHANGE)) } }))),
   ]
 }
 
@@ -691,7 +691,7 @@ function PlainChoice({ label, value, options, pick, disabled = false }) {
 
 /** A chat's own background, in its Bot or group settings. */
 export function ChatBackgroundSection({ owner, ownerKind, actions, run, Section, Row = PlainRow, Choice = PlainChoice, disabled = false }) {
-  const save = background => run(actions.setChatBackground({ [ownerKind === 'room' ? 'roomId' : 'botId']: owner.id, background }), { lock: true })
+  const save = background => run(actions.setChatBackground({ [ownerKind === 'room' ? 'roomId' : 'botId']: owner.id, background }))
   return h(Section, { title: t('Chat background') },
     h(BackgroundEditor, { value: readAppearance({ background: owner.background }).background, disabled, save, actions, run, Row, Choice }))
 }

@@ -80,7 +80,7 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
   const admin = roster.byId[room.admin]
   const mode = shownMode(room, roster)
   const modeHint = ROOM_MODES.find(([id]) => id === mode)?.[2] ?? ''
-  const update = patch => (readOnly ? undefined : run(actions.updateRoom(room.id, patch), { lock: true }))
+  const update = patch => (readOnly ? undefined : run(actions.updateRoom(room.id, patch)))
   const openBot = (id) => { if (actions.isSettingsSaving?.()) return; actions.closeSettings(); actions.openSession(id) }
   const remove = () => {
     if (readOnly) return
@@ -152,8 +152,8 @@ export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
             : t('No admin yet. An admin can assign work to members, change group settings, and post here.')))),
     h(ChatBackgroundSection, { owner: room, ownerKind: 'room', actions, run, Section: Card, disabled: readOnly }),
     h(Card, { title: t('Sidebar') },
-      h(SwitchRow, { label: t('Pin'), on: room.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(room.id, { pinned }), { lock: true }) }),
-      h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: room.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(room.id, { hidden }), { lock: true }) })),
+      h(SwitchRow, { label: t('Pin'), on: room.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(room.id, { pinned })) }),
+      h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: room.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(room.id, { hidden })) })),
     h(Card, { title: t('Manage') },
       h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', disabled: readOnly, 'data-confirm': confirming || undefined, onClick: remove },
         h('span', { className: 'bt-set-copy' },

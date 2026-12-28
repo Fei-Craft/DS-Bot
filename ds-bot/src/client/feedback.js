@@ -59,13 +59,13 @@ export function FeedbackPage({ actions, run, Section, Row }) {
   // Each action reads the report again, so it holds errors from the last few seconds.
   const fetchReport = () => actions.diagnostics({ client: clientFacts(), clientErrors: clientErrors() }).then((next) => { setReport(next); return next })
   const load = () => fetchReport().then(() => undefined)
-  useEffect(() => { void run(load()) }, [])
+  useEffect(() => { void run(load(), { lock: false }) }, [])
 
   const copyReport = () => run(fetchReport().then(async (next) => {
     const copied = await copy(next.markdown)
     setNote(copied ? t('Copied the diagnostics.') : t('Could not copy. Select the text below and copy it.'))
     if (!copied) setPreview(true)
-  }))
+  }), { lock: false })
   const [issueLink, setIssueLink] = useState(null)
   const openIssue = () => {
     const target = issueWindow()
@@ -84,12 +84,12 @@ export function FeedbackPage({ actions, run, Section, Row }) {
         setNote(t('The browser blocked the new window.'))
       }
       if (!inline && !copied) setPreview(true)
-    }))
+    }), { lock: false })
   }
   const downloadLog = () => run(actions.diagnosticsLog().then((text) => {
     download('ds-bot-diagnostics.log', text || 'No entries.\n')
     setNote(t('Downloaded the log. Keys, tokens, and your home folder are hidden in it.'))
-  }))
+  }), { lock: false })
   const clearLog = () => run(actions.diagnosticsClear().then(clearClientErrors).then(load).then(() => setNote(t('Cleared the error log.'))))
 
   // The report needs the Bot API; this window's own errors show without it.

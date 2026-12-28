@@ -94,7 +94,7 @@ function useLive({ env, start }) {
     return () => { mounted.current = false }
   }, [])
   const run = useCallback((promise, options) => {
-    const pending = options?.lock && env.trackSave ? env.trackSave(promise) : Promise.resolve(promise)
+    const pending = options?.lock !== false && env.trackSave ? env.trackSave(promise) : Promise.resolve(promise)
     return pending
       .then(() => { if (mounted.current) setError(''); return true })
       .catch((failure) => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })

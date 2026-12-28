@@ -207,7 +207,7 @@ export function SettingsPages({ page, id, roster, actions: hostActions, useUpdat
     return () => { mounted.current = false }
   }, [])
   const run = useCallback((promise, options) => {
-    const pending = options?.lock && trackSave ? trackSave(promise) : Promise.resolve(promise)
+    const pending = options?.lock !== false && trackSave ? trackSave(promise) : Promise.resolve(promise)
     return pending
       .then(() => { if (mounted.current) setError(''); return true })
       .catch(failure => { if (mounted.current) setError(failure?.message ?? String(failure)); return false })

@@ -337,7 +337,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
   }, [cheer])
   const check = () => {
     setChecking(true)
-    void run(actions.checkUpdate()).then((done) => { setChecking(false); if (done) setCheer(true) })
+    void run(actions.checkUpdate(), { lock: false }).then((done) => { setChecking(false); if (done) setCheer(true) })
   }
   const phase = update.phase ?? 'idle'
   const dsh = update.dsh
@@ -363,7 +363,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
     void run(Promise.resolve(pending).then((ok) => {
       started = ok !== false
       return ok
-    })).then((done) => {
+    }), { lock: false }).then((done) => {
       if (!done || !started) setInstallingOwn(false)
     })
   }
@@ -373,20 +373,20 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
     : ownRow?.button === 'restart-rollback'
       ? [
           typeof actions.cancelOwnAppRollback === 'function'
-            ? h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: installingOwn, onClick: () => run(actions.cancelOwnAppRollback()) }, t('Cancel'))
+            ? h('button', { key: 'cancel', type: 'button', className: 'bt-soft bt-soft-sm', disabled: installingOwn, onClick: () => run(actions.cancelOwnAppRollback(), { lock: false }) }, t('Cancel'))
             : null,
           h('button', { key: 'restart', type: 'button', className: 'bt-fb-primary', disabled: installingOwn, 'aria-busy': installingOwn || undefined, onClick: installOwn }, t('Restart to roll back')),
         ]
       : ownRow?.button === 'cancel-rollback'
         ? (typeof actions.cancelOwnAppRollback === 'function'
-            ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.cancelOwnAppRollback()) }, t('Cancel'))
+            ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.cancelOwnAppRollback(), { lock: false }) }, t('Cancel'))
             : null)
         : ownRow?.button === 'check'
-          ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.checkOwnApp()) }, t('Check for updates'))
+          ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.checkOwnApp(), { lock: false }) }, t('Check for updates'))
           : ownRow?.button === 'download'
-            ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.downloadOwnApp()) }, t('Download'))
+            ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.downloadOwnApp(), { lock: false }) }, t('Download'))
             : ownRow?.button === 'open'
-              ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.openOwnApp()) }, t('Download'))
+              ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.openOwnApp(), { lock: false }) }, t('Download'))
               : null
   const isPluginRollback = phase !== 'idle' && update.action === 'rollback'
   const canRetryPluginRollback = isPluginRollback
@@ -404,7 +404,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
             type: 'button',
             className: update.available ? 'bt-soft bt-soft-sm' : 'bt-fb-primary',
             style: update.available ? undefined : botBtnStable.style,
-            onClick: () => { if (!update.available) botBtnStable.capture(); void run(actions.rollbackUpdate(update.targetVersion)) },
+            onClick: () => { if (!update.available) botBtnStable.capture(); void run(actions.rollbackUpdate(update.targetVersion), { lock: false }) },
           }, t('Try again')),
           update.available
             ? h('button', {
@@ -413,16 +413,16 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
                 type: 'button',
                 className: 'bt-fb-primary',
                 style: botBtnStable.style,
-                onClick: () => { botBtnStable.capture(); void run(actions.installUpdate()) },
+                onClick: () => { botBtnStable.capture(); void run(actions.installUpdate(), { lock: false }) },
               }, t('Update'))
             : null,
         ]
     : isPluginRollback && phase === 'failed'
       ? (update.available
-          ? h('button', { ref: botBtnStable.ref, type: 'button', className: 'bt-fb-primary', style: botBtnStable.style, onClick: () => { botBtnStable.capture(); void run(actions.installUpdate()) } }, t('Update'))
+          ? h('button', { ref: botBtnStable.ref, type: 'button', className: 'bt-fb-primary', style: botBtnStable.style, onClick: () => { botBtnStable.capture(); void run(actions.installUpdate(), { lock: false }) } }, t('Update'))
           : h('button', { ref: botBtnStable.ref, type: 'button', className: 'bt-soft bt-soft-sm', style: botBtnStable.style, disabled: checking || update.enabled === false, 'aria-busy': checking || undefined, onClick: () => { botBtnStable.capture(); check() } }, checking ? t('Checking…') : t('Check for updates')))
     : update.available || phase === 'installing'
-      ? h('button', { ref: botBtnStable.ref, type: 'button', className: 'bt-fb-primary', style: botBtnStable.style, disabled: phase === 'installing', 'aria-busy': phase === 'installing' || undefined, onClick: () => { botBtnStable.capture(); void run(actions.installUpdate()) } },
+      ? h('button', { ref: botBtnStable.ref, type: 'button', className: 'bt-fb-primary', style: botBtnStable.style, disabled: phase === 'installing', 'aria-busy': phase === 'installing' || undefined, onClick: () => { botBtnStable.capture(); void run(actions.installUpdate(), { lock: false }) } },
           phase === 'installing' ? (isPluginRollback ? t('Rolling back…') : t('Updating…')) : phase === 'failed' ? t('Try again') : t('Update'))
       : h('button', { ref: botBtnStable.ref, type: 'button', className: 'bt-soft bt-soft-sm', style: botBtnStable.style, disabled: checking || update.enabled === false, 'aria-busy': checking || undefined, onClick: () => { botBtnStable.capture(); check() } }, checking ? t('Checking…') : t('Check for updates'))
   const canRollbackDesktop = ownRow !== null
@@ -441,9 +441,9 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
     : (phase === 'installing' || checking)
   const dshControl = !dshNew || dshPhase === 'installed' ? null
     : dsh.kind === 'app'
-      ? dsh.available ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.openAppUpdates(dsh.verified)) }, t('Open updates')) : null
+      ? dsh.available ? h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.openAppUpdates(dsh.verified), { lock: false }) }, t('Open updates')) : null
       : dsh.available || dshPhase !== 'idle'
-        ? h('button', { ref: dshBtnStable.ref, type: 'button', className: 'bt-fb-primary', style: dshBtnStable.style, disabled: dshPhase === 'installing', 'aria-busy': dshPhase === 'installing' || undefined, onClick: () => { dshBtnStable.capture(); void run(actions.installDshUpdate()) } },
+        ? h('button', { ref: dshBtnStable.ref, type: 'button', className: 'bt-fb-primary', style: dshBtnStable.style, disabled: dshPhase === 'installing', 'aria-busy': dshPhase === 'installing' || undefined, onClick: () => { dshBtnStable.capture(); void run(actions.installDshUpdate(), { lock: false }) } },
             dshPhase === 'installing' ? t('Updating…') : dshPhase === 'failed' ? t('Try again') : t('Update'))
         : null
   const repo = update.repoUrl
@@ -464,7 +464,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
       h(Row, { label: 'DS Bot', hint: ownRow?.hint ?? botHint(update) }, botControl, update.available && update.notesUrl ? h('a', linkProps(update.notesUrl), t("What's new")) : null),
       ownRow !== null && Switch && typeof update.ownApp?.autoUpdate === 'boolean'
         ? h(Row, { label: t('Automatic updates'), settingId: 'auto-update' },
-            h(Switch, { label: t('Automatic updates'), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: on => run(actions.setOwnAppAutoUpdate(on), { lock: true }) }))
+            h(Switch, { label: t('Automatic updates'), on: update.ownApp.autoUpdate, disabled: installingOwn, onChange: on => run(actions.setOwnAppAutoUpdate(on)) }))
         : null,
       ownRow !== null && typeof update.ownApp?.channel === 'string' && typeof actions.setOwnAppUpdateChannel === 'function'
         ? h(Row, { label: t('Update channel'), settingId: 'update-channel' },
@@ -478,7 +478,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
               ],
               onChange: next => {
                 const currentChannel = update.ownApp.channel === 'alpha' ? 'alpha' : 'stable'
-                if (next && next !== currentChannel) void run(actions.setOwnAppUpdateChannel(next), { lock: true })
+                if (next && next !== currentChannel) void run(actions.setOwnAppUpdateChannel(next))
               },
             }))
         : null,

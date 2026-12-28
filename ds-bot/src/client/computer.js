@@ -37,7 +37,7 @@ export function LevelPicker({ bot, actions, run, disabled }) {
     value: level,
     disabled,
     options: LEVELS.map(([id, label]) => ({ value: id, label: t(label) })),
-    onChange: next => run(actions.computerSetLevel(bot.id, next), { lock: true }),
+    onChange: next => run(actions.computerSetLevel(bot.id, next)),
   })
 }
 
@@ -84,12 +84,12 @@ export function ComputerPage({ roster, actions, run, Section, Row, Switch }) {
     const granted = state === 'granted' || state === true
     return h(Row, { key, label: t(label) },
       h('span', { className: 'bt-perm-state', 'data-on': granted || undefined }, granted ? t('Allowed') : t('Not allowed')),
-      granted ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(Promise.resolve(actions.computerPermission(key)).then(refresh)) } }, t('Grant')))
+      granted ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: readOnly, onClick: () => { if (!readOnly) void run(Promise.resolve(actions.computerPermission(key)).then(refresh), { lock: false }) } }, t('Grant')))
   }
   return [
     h(Section, { key: 'switch', tour: 'comp-switch' },
       h(Row, { label: t('Let Bots use the computer'), settingId: 'computer-enabled' },
-        Switch === undefined ? null : h(Switch, { label: t('Let Bots use the computer'), on: computer.enabled === true, disabled: readOnly, onChange: on => run(actions.computerSetEnabled(on), { lock: true }) }))),
+        Switch === undefined ? null : h(Switch, { label: t('Let Bots use the computer'), on: computer.enabled === true, disabled: readOnly, onChange: on => run(actions.computerSetEnabled(on)) }))),
     computer.enabled ? h(Section, { key: 'provider', title: t('Computer provider') },
       h(Row, { label: t(providerTitle(provider)), hint: provider.message },
         ['error', 'missing', 'occupied'].includes(provider.state) && actions.computerProviderRetry
