@@ -328,7 +328,7 @@ function revealExpandedGroup(root) {
   return stop
 }
 
-export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', children }) {
+export function EventGroup({ groupKey, items, roster = null, sessionId = '', actions = null, align = 'center', count, bots, preview, className = '', dataAttrs = null, children }) {
   const [open, setOpen] = useState(() => Boolean(groupKey && expandedEventGroups.has(groupKey)))
   const [shownBody, leaving] = useLinger(open, SPRING_SLIDE.duration)
   const rootRef = useRef(null)
@@ -420,6 +420,7 @@ export function EventGroup({ groupKey, items, roster = null, sessionId = '', act
     'data-leaving': leaving ? '' : undefined,
     'data-mode': isChips ? 'chips' : 'list',
     'data-event-count': String(total),
+    ...dataAttrs,
     onKeyDown,
   },
   h('button', { ref: toggleRef, type: 'button', className: 'bt-event-group-toggle', 'aria-expanded': open, onClick: toggle },

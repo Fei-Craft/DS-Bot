@@ -55,6 +55,7 @@ import {
   roomVisible,
   waitsOnMember,
 } from './room-message.js'
+import { sameImOrigin } from './im/origin.js'
 import { createRoomReports } from './room-reports.js'
 import { isScheduleChangeNotice } from './schedules.js'
 import { redactDeep } from './secrets.js'
@@ -1386,13 +1387,25 @@ export function install(rt) {
   const pendingRoomLedgerRetries = new Map()
   const activeRoomLedgerRecoveries = new Map()
 
-  const hasPendingRoomLedgerWork = (room) => (
-    room !== undefined
-    && (pendingRoomLedgerDispatches(room).length > 0
-      || hasUnpersistedRoomSupersedes(room.id)
+  const hasPendingRoomLedgerWork = (room, { excludeInboxEventSeq, excludeInboxRpcId } = {}) => {
+    if (room === undefined) return false
+    if (hasUnpersistedRoomSupersedes(room.id)
       || failedRoomLedgerHandovers.has(room.id)
-      || pendingColdRoomReconstructions.has(room.id))
-  )
+      || pendingColdRoomReconstructions.has(room.id)) return true
+    const pending = pendingRoomLedgerDispatches(room)
+    if (pending.length === 0) return false
+    const excludeRpc = typeof excludeInboxRpcId === 'string' && excludeInboxRpcId.trim() !== ''
+      ? excludeInboxRpcId.trim()
+      : undefined
+    if (!Number.isInteger(excludeInboxEventSeq) && excludeRpc === undefined) return true
+    const roomSid = rt.sessionOfRoom(room)
+    return pending.some(({ record }) => !(
+      (Number.isInteger(excludeInboxEventSeq)
+        && record?.eventSeq === excludeInboxEventSeq
+        && (record?.eventSession === undefined || record.eventSession === roomSid))
+      || (excludeRpc !== undefined && typeof record?.rpcId === 'string' && record.rpcId.trim() === excludeRpc)
+    ))
+  }
 
   const clearPendingRoomLedgerRetry = (roomId) => {
     const entry = pendingRoomLedgerRetries.get(roomId)
@@ -5494,6 +5507,8 @@ export function install(rt) {
   rt.onRoomDelete?.(roomId => {
     clearRoomScanCaches(roomId)
     roomRoundSeq.delete(roomId)
+    pendingIdleOriginClear.delete(roomId)
+    lastRoomTurnInput.delete(roomId)
     forgetRoomSessionOwners(roomId)
     try {
       existingWritableDb()?.deleteExternalGroupInvites?.(roomId)
@@ -5596,7 +5611,7 @@ export function install(rt) {
     const handle = existingDb()
     const ignoredBotIdle = ignoreTaskId !== undefined && ignoreBotId !== undefined && !activeInRoom(room, ignoreBotId, ignoreTaskId)
     for (const work of works) {
-      if (isHeldRoomStatus(work.status)) continue
+      if (isHeldRoomStatus(work.status) || work.apiMeta?.paused === true || work.meta?.paused === true) continue
       if (Array.isArray(memberIds) && !memberIds.includes(work.botId)) continue
       if (waitingForUser?.(room, work.botId) === true) continue
       if (ignoredBotIdle && work.botId === ignoreBotId) continue
@@ -5665,6 +5680,10 @@ export function install(rt) {
           return { cycle: true, target: peer, parentWork: undefined }
         }
       }
+      const roomImOrigin = rt.captureImOrigin?.(rt.sessionOfRoom(room))
+        ?? (typeof rt.cleanRoomReportOrigin === 'function' ? rt.cleanRoomReportOrigin(room.id) : roomReports.roomReportImOrigin(room.id))
+      const roomProactiveReport = roomImOrigin === undefined && rt.hasCleanProactiveRoomReport?.(room.id) === true
+      const mergeOrigin = roomProactiveReport ? { mixed: true } : roomImOrigin
       if (admitted.length === 0) {
         // Everything is a duplicate: merge content into the existing executions where they
         // can honestly consume it — never into a group `room_work` (its inbox is skipped,
@@ -5672,6 +5691,7 @@ export function install(rt) {
         // and never for a duplicate inside the same room, where the mention already stands
         // in the room log the callee reads.
         const kickTargets = []
+        const mergedWorkIds = []
         for (const dup of duplicates) {
           const existing = dup.existing
           if (existing === undefined || existing.roomId === room.id) continue
@@ -5686,14 +5706,19 @@ export function install(rt) {
             senderAddress: `room:${room.id}:${callerBotId}`,
             senderBotId: callerBotId,
             senderName: callerBot?.name ?? 'teammate',
+            extraPayload: { imOrigin: mergeOrigin ?? null },
           })
           dup.merged = merge.merged === true
           dup.mergeSkipped = merge.skipped
-          if (merge.merged === true) kickTargets.push({ botId: dup.peer.id, workId: existing.workId })
+          if (merge.merged === true) {
+            mergedWorkIds.push(existing.workId)
+            kickTargets.push({ botId: dup.peer.id, workId: existing.workId })
+          }
         }
-        return { cycle: false, duplicate: true, duplicates, parentWork: undefined, children: [], kickTargets }
+        return { cycle: false, duplicate: true, duplicates, parentWork: undefined, children: [], kickTargets, mergedWorkIds, mergeOrigin }
       }
       const chainWork = ensureRoomChainWork(handle, room, callerBotId)
+      const parentCreated = parentWork === undefined
       if (parentWork === undefined) {
         const callerId = `rw_caller_${randomUUID()}`
         parentWork = handle.createWork({
@@ -5706,6 +5731,7 @@ export function install(rt) {
           rootWorkId: chainWork.workId,
           roomId: room.id,
           originKind: 'group',
+          ...(roomImOrigin !== undefined ? { imOrigin: roomImOrigin } : {}),
           visibility: isPrivateBot(callerBot) ? 'private' : 'room',
           privacyScoped: isPrivateBot(callerBot),
           sessionId: room.sessions?.[callerBotId],
@@ -5713,11 +5739,24 @@ export function install(rt) {
             kind: CALLER_WORK_KIND,
             roomId: room.id,
             callerBotId,
+            ...(roomImOrigin !== undefined ? { imOrigin: roomImOrigin } : {}),
+            ...(roomProactiveReport ? { proactiveOrigin: true } : {}),
             ...(callerExchangeId ? { callerExchangeId } : {}),
             ...(follows ? { follows } : {}),
           },
         }).work
       }
+      const parentImOrigin = parentCreated ? roomImOrigin : rt.workImOrigin?.(parentWork.workId)
+      const childImOrigin = roomImOrigin !== undefined
+        && parentImOrigin !== undefined
+        && parentImOrigin.mixed !== true
+        && sameImOrigin(parentImOrigin, roomImOrigin)
+        ? roomImOrigin
+        : undefined
+      const childProactiveOrigin = childImOrigin === undefined
+        && roomProactiveReport
+        && parentImOrigin?.mixed !== true
+        && (parentCreated || (parentWork?.meta?.proactiveOrigin === true && rt.coordWorkImOrigin?.(parentWork.workId)?.mixed !== true))
       const rootWorkId = parentWork.rootWorkId ?? chainWork.workId
       const children = []
       for (const { peer } of admitted) {
@@ -5733,6 +5772,7 @@ export function install(rt) {
           parentWorkId: parentWork.workId,
           roomId: room.id,
           originKind: 'group',
+          ...(childImOrigin !== undefined ? { imOrigin: childImOrigin } : {}),
           visibility: isPrivateBot(peer) ? 'private' : 'room',
           privacyScoped: isPrivateBot(peer),
           sessionId: room.sessions?.[peer.id],
@@ -5742,6 +5782,8 @@ export function install(rt) {
             callerBotId,
             calleeBotId: peer.id,
             parentWorkId: parentWork.workId,
+            ...(childImOrigin !== undefined ? { imOrigin: childImOrigin } : {}),
+            ...(childProactiveOrigin ? { proactiveOrigin: true } : {}),
             ...(goalKey !== undefined ? { goalKey } : {}),
             ...(claimKeys.length > 0 ? { claimKeys } : {}),
             ...(follows ? { follows } : {}),
@@ -5760,6 +5802,7 @@ export function install(rt) {
           meta: {
             kind: CALL_WORK_KIND,
             roomId: room.id,
+            ...(childImOrigin !== undefined ? { imOrigin: childImOrigin } : {}),
             ...(follows ? { follows } : {}),
           },
         })
@@ -5768,6 +5811,7 @@ export function install(rt) {
       // Partial fan-out: merge the repeated input into each duplicate's existing execution
       // under the same rules as a full duplicate, so nothing is silently dropped.
       const kickTargets = []
+      const mergedWorkIds = []
       for (const dup of duplicates) {
         const existing = dup.existing
         if (existing === undefined || existing.roomId === room.id) continue
@@ -5782,13 +5826,20 @@ export function install(rt) {
           senderAddress: `room:${room.id}:${callerBotId}`,
           senderBotId: callerBotId,
           senderName: callerBot?.name ?? 'teammate',
+          extraPayload: { imOrigin: mergeOrigin ?? null },
         })
         dup.merged = merge.merged === true
         dup.mergeSkipped = merge.skipped
-        if (merge.merged === true) kickTargets.push({ botId: dup.peer.id, workId: existing.workId })
+        if (merge.merged === true) {
+          mergedWorkIds.push(existing.workId)
+          kickTargets.push({ botId: dup.peer.id, workId: existing.workId })
+        }
       }
-      return { cycle: false, parentWork, children, duplicates, kickTargets }
+      return { cycle: false, parentWork, children, duplicates, kickTargets, mergedWorkIds, mergeOrigin }
     })
+    for (const workId of outcome?.mergedWorkIds ?? []) {
+      rt.mergeWorkImOrigin?.(workId, outcome.mergeOrigin)
+    }
     // The transaction has committed, so merged revisions are durable: wake each callee's
     // scheduler so an idle/queued/waiting existing execution picks its revision up promptly.
     for (const target of outcome?.kickTargets ?? []) {
@@ -5805,7 +5856,9 @@ export function install(rt) {
   // execution under exactly the rules of `openRoomCall` (never into a group `room_work`,
   // never into a paused work, never across caller/room boundaries, nothing merged for a
   // duplicate inside the same room where the post already stands in the room log).
-  const dedupeInviteSpeakers = (room, callerBotId, speakers, goalText, { priorDuplicates, excludeExchangeId, fullText, files } = {}) => {
+  const dedupeInviteSpeakers = (room, callerBotId, speakers, goalText, opts = {}) => {
+    const { priorDuplicates, excludeExchangeId, fullText, files, postOrigin } = opts
+    const hasPostOrigin = Object.hasOwn(opts, 'postOrigin')
     // A post already deduped at admission (a queued cold-round post) never scans or merges
     // again: the admission-time outcome is the single point of decision, so the input is
     // merged exactly once and the same speakers stay excluded however long the post waits.
@@ -5824,6 +5877,15 @@ export function install(rt) {
     const goalKey = normalizeGoalKey(stripLeadingMentions(keySource, roster))
     const claimKeys = extractClaimKeys(keySource)
     if (goalKey === undefined && claimKeys.length === 0) return { speakers, duplicates: [] }
+    const fallbackRoomOrigin = hasPostOrigin
+      ? undefined
+      : (rt.captureImOrigin?.(rt.sessionOfRoom(room))
+        ?? (typeof rt.cleanRoomReportOrigin === 'function' ? rt.cleanRoomReportOrigin(room.id) : roomReports.roomReportImOrigin(room.id)))
+    const mergeOrigin = hasPostOrigin
+      ? postOrigin
+      : (fallbackRoomOrigin === undefined && rt.hasCleanProactiveRoomReport?.(room.id) === true
+        ? { mixed: true }
+        : fallbackRoomOrigin)
     const outcome = handle.transaction(() => {
       const duplicates = []
       const admitted = []
@@ -5836,6 +5898,7 @@ export function install(rt) {
         }
       }
       const kickTargets = []
+      const mergedWorkIds = []
       for (const dup of duplicates) {
         const existing = dup.existing
         if (existing === undefined || existing.roomId === room.id) continue
@@ -5850,16 +5913,25 @@ export function install(rt) {
           senderAddress: `room:${room.id}:${callerBotId}`,
           senderBotId: callerBotId,
           senderName: callerBot?.name ?? 'teammate',
-          ...(Array.isArray(files) && files.length > 0 ? { extraPayload: { files } } : {}),
+          extraPayload: {
+            imOrigin: mergeOrigin ?? null,
+            ...(Array.isArray(files) && files.length > 0 ? { files } : {}),
+          },
         })
         dup.merged = merge.merged === true
         dup.mergeSkipped = merge.skipped
-        if (merge.merged === true && !(existing.kind === 'task' && existing.status === 'idle')) {
-          kickTargets.push({ botId: dup.peer.id, workId: existing.workId })
+        if (merge.merged === true) {
+          mergedWorkIds.push(existing.workId)
+          if (!(existing.kind === 'task' && existing.status === 'idle')) {
+            kickTargets.push({ botId: dup.peer.id, workId: existing.workId })
+          }
         }
       }
-      return { admitted, duplicates, kickTargets }
+      return { admitted, duplicates, kickTargets, mergedWorkIds }
     })
+    for (const workId of outcome?.mergedWorkIds ?? []) {
+      rt.mergeWorkImOrigin?.(workId, mergeOrigin)
+    }
     for (const target of outcome?.kickTargets ?? []) {
       void rt.kickScheduler?.({ botId: target.botId, workId: target.workId })?.catch?.(() => {})
     }
@@ -6679,7 +6751,7 @@ export function install(rt) {
   const isLiveSessionWorkSignal = (sid, { ignoreSessionSwitch } = {}) => {
     if (typeof sid !== 'string' || sid === '') return false
     const liveEntry = rt.live.get(sid)
-    if (liveEntry?.turn !== undefined || liveEntry?.pending !== undefined) return true
+    if (liveEntry?.turn !== undefined || liveEntry?.pending !== undefined || liveEntry?.retrying === true) return true
     if ((rt.runningJobs?.(sid)?.length ?? 0) > 0) return true
     if (rt.waitsForApproval?.(sid) === true || rt.hasPendingApproval?.(sid) === true) return true
     if (rt.hasSubagents?.(sid) === true) return true
@@ -7148,6 +7220,7 @@ export function install(rt) {
     activeInRoom,
     runningRound: roomId => runningRound(roomId),
     isFinalizing: roomId => finalizing.has(roomId),
+    hasPendingRoomPost: roomId => (pendingRoomPosts.get(roomId) ?? 0) > 0,
     isDisposed: () => disposed,
     laterPostsOf: roomId => laterPosts.get(roomId) ?? [],
     bookOf,
@@ -7155,6 +7228,8 @@ export function install(rt) {
     rowOf,
     saveSoon,
     nextRoomSeq,
+    isRoomIdle: room => isRoomTrulyIdle(room),
+    onRoomIdle: room => clearRoomImOriginIfIdle(room),
   })
   const {
     rememberStoppedRelay,
@@ -7175,6 +7250,7 @@ export function install(rt) {
     settleQueuedReportInRound,
     expandScopedReports,
     recordRoundOnReports,
+    clearRoomOriginIfIdle,
     settleRoomReports,
     stopRoomReports,
   } = roomReports
@@ -9072,7 +9148,7 @@ export function install(rt) {
           round.userIdentities ??= new Set()
           for (const key of roomIdentityKeysOf({ inboxId, rpcId })) round.userIdentities.add(key)
           rt.goalUserMessage?.(room.id)
-          const classified = rt.classifyRoomUserSource?.(roomSid, line.source)
+          const classified = rt.classifyRoomUserSource?.(roomSid, line.source, activeRecord?.eventSeq ?? line.eventSeq)
           if (classified?.ignored !== true) {
             const origin = classified !== undefined ? classified.origin : (viaIsIm(line.via) ? rt.captureImOrigin?.(roomSid) : undefined)
             noteRoomUserOrigin(room, origin)
@@ -9468,6 +9544,123 @@ export function install(rt) {
   const roundRuns = new Map()
   rt.roomRounds = roomId => [...(roundRuns.get(roomId) ?? [])]
   const runningRound = roomId => [...rt.roomProgress.values()].find(round => round.roomId === roomId)
+  const pendingIdleOriginClear = new Map()
+  const lastRoomTurnInput = new Map()
+  const hasBlockingRoomInbox = (room, exclude) => {
+    const excludeInboxEventSeq = typeof exclude === 'object' && exclude !== null ? exclude.excludeInboxEventSeq : exclude
+    const excludeInboxRpcId = typeof exclude === 'object' && exclude !== null && typeof exclude.excludeInboxRpcId === 'string' && exclude.excludeInboxRpcId.trim() !== ''
+      ? exclude.excludeInboxRpcId.trim()
+      : undefined
+    const roomSid = rt.sessionOfRoom(room)
+    return (rt.roomInbox.get(room.id) ?? []).some(post => !(
+      !isBotPendingPost(post)
+      && (
+        (Number.isInteger(excludeInboxEventSeq)
+          && post?.eventSeq === excludeInboxEventSeq
+          && (post?.eventSession === undefined || post.eventSession === roomSid))
+        || (excludeInboxRpcId !== undefined && typeof post?.rpcId === 'string' && post.rpcId.trim() === excludeInboxRpcId)
+      )
+    ))
+  }
+  const isRoomTrulyIdle = (room, { ignoreRoomTurn = false, ignoreIncomingTurn = false, excludeInboxEventSeq, excludeInboxRpcId } = {}) => {
+    if (room === undefined || disposed || rt.roomOf(room.id) !== room) return false
+    if (rt.roomActive?.(room.id) === true || runningRound(room.id) !== undefined || finalizing.has(room.id)) return false
+    if ((pendingRoomPosts.get(room.id) ?? 0) > 0) return false
+    if (hasBlockingRoomInbox(room, { excludeInboxEventSeq, excludeInboxRpcId }) || (laterPosts.get(room.id)?.length ?? 0) > 0) return false
+    if (hasPendingRoomLedgerWork(room, { excludeInboxEventSeq, excludeInboxRpcId }) || inFlightRecoveredDispatches.has(room.id)) return false
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      if ((byRoom.get(room.id)?.length ?? 0) > 0) return false
+    }
+    for (const waiter of rt.roomWaiters.values()) {
+      if (waiter.roomId === room.id) return false
+    }
+    if (hasActiveRoomCalls(room.id)) return false
+    if (roomReports.isRoomWorking(room, { ignoreRoomInbox: true }) || roomReports.listActiveReports(room.id).some(r => r.held !== true && r.paused !== true)) {
+      return false
+    }
+    const roomSid = rt.sessionOfRoom(room)
+    if (roomSid !== undefined) {
+      if (!ignoreRoomTurn && !ignoreIncomingTurn) {
+        if (isLiveSessionWorkSignal(roomSid)) return false
+        const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
+        if (roomAgent?.status !== undefined && roomAgent.status !== 'idle') return false
+      } else {
+        if (rt.isSwitchingPart?.(roomSid) === true || rt.isHandingOff?.(roomSid) === true) return false
+        if ((rt.runningJobs?.(roomSid)?.length ?? 0) > 0) return false
+        if (rt.waitsForApproval?.(roomSid) === true || rt.hasPendingApproval?.(roomSid) === true) return false
+        if (rt.hasSubagents?.(roomSid) === true) return false
+        if (rt.state?.questions?.[roomSid] !== undefined || rt.state?.views?.[roomSid] !== undefined) return false
+      }
+      if (!ignoreIncomingTurn) {
+        const roomAgent = ctx.get?.('agents')?.get?.(roomSid)
+        if ((roomAgent?.inbox?.nextStep?.length ?? 0) > 0 || (roomAgent?.inbox?.nextTurn?.length ?? 0) > 0) return false
+      }
+    }
+    for (const botId of room.members) {
+      if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return false
+      if (activeInRoom(room, botId)) return false
+      if ((rt.botOf(botId)?.tasks ?? []).some(task => task && task.roomId === room.id && ['running', 'waiting_work', 'waiting_approval'].includes(task.status))) return false
+      const sid = room.sessions?.[botId]
+      if (sid !== undefined && (retryingRoomSessions.has(sid) || isLiveSessionWorkSignal(sid))) return false
+    }
+    for (const [sid, owner] of rt.groupOwners) {
+      if (owner.roomId === room.id && (retryingRoomSessions.has(sid) || isLiveSessionWorkSignal(sid))) return false
+    }
+    if ([...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)) return false
+    return true
+  }
+  rt.roomHasLiveWork = (roomId, { excludeInboxEventSeq, excludeInboxRpcId } = {}) => {
+    const room = rt.roomOf(roomId)
+    if (room === undefined) return false
+    return !isRoomTrulyIdle(room, { ignoreRoomTurn: true, ignoreIncomingTurn: true, excludeInboxEventSeq, excludeInboxRpcId })
+  }
+  rt.roomHasPendingWork = (roomId, { excludeSessionId, includeRoomCalls = false, excludeInboxEventSeq, excludeInboxRpcId, excludeInFlightLate = true } = {}) => {
+    const room = rt.roomOf(roomId)
+    if (room === undefined) return false
+    if (rt.roomActive?.(room.id) === true || runningRound(room.id) !== undefined || finalizing.has(room.id)) return true
+    if ((pendingRoomPosts.get(room.id) ?? 0) > 0) return true
+    if ((laterPosts.get(room.id)?.length ?? 0) > 0) return true
+    if (hasBlockingRoomInbox(room, { excludeInboxEventSeq, excludeInboxRpcId })) return true
+    if (hasPendingRoomLedgerWork(room, { excludeInboxEventSeq, excludeInboxRpcId }) || inFlightRecoveredDispatches.has(room.id)) return true
+    for (const byRoom of inflightDequeuedPosts.values()) {
+      if ((byRoom.get(room.id)?.length ?? 0) > 0) return true
+    }
+    for (const waiter of rt.roomWaiters.values()) {
+      if (waiter.roomId === room.id) return true
+    }
+    if (roomReports.hasRoomPendingWork?.(room, { includeAllInbox: false, excludeSessionId, excludeInFlightLate }) === true) return true
+    if (includeRoomCalls && hasActiveRoomCalls(room.id)) return true
+    for (const botId of room.members) {
+      if ((activeGroupDeliveries.get(`${room.id}:${botId}`) ?? 0) > 0) return true
+      const sid = room.sessions?.[botId]
+      if (sid !== undefined && sid !== excludeSessionId && retryingRoomSessions.has(sid)) return true
+    }
+    for (const [sid, owner] of rt.groupOwners) {
+      if (owner.roomId === room.id && sid !== excludeSessionId && retryingRoomSessions.has(sid)) return true
+    }
+    return false
+  }
+  rt.taintRoomReportOrigins = (roomId, incomingOrigin, opts) => roomReports.taintRoomReportOrigins(roomId, incomingOrigin, opts)
+  rt.clearRoomOriginState = (roomId) => roomReports.clearRoomOriginState?.(roomId)
+  const clearRoomImOriginIfIdle = (room, { excludeInboxEventSeq, excludeInboxRpcId } = {}) => {
+    if (room === undefined) return
+    if (isRoomTrulyIdle(room, { excludeInboxEventSeq, excludeInboxRpcId })) {
+      pendingIdleOriginClear.delete(room.id)
+      roomReports.clearRoomOriginState?.(room.id)
+      rt.clearImOrigin?.(rt.sessionOfRoom(room))
+      return
+    }
+    // A fast/zero-member round (e.g. a late visible post) can settle before the room's own
+    // `group_relay` turn emits `turn/end`; defer the idle clear until that turn finishes.
+    if (isRoomTrulyIdle(room, { ignoreRoomTurn: true, excludeInboxEventSeq, excludeInboxRpcId })) {
+      const prev = pendingIdleOriginClear.get(room.id)
+      const next = {
+        excludeInboxEventSeq: excludeInboxEventSeq ?? prev?.excludeInboxEventSeq,
+        excludeInboxRpcId: excludeInboxRpcId ?? prev?.excludeInboxRpcId,
+      }
+      pendingIdleOriginClear.set(room.id, next)
+    }
+  }
   // A post whose line landed after its round closed waits here for the next round, which
   // opens right away when nothing else is running. The line is already on the book, so the
   // post carries `logged` and the relay says it without numbering it again.
@@ -10016,6 +10209,7 @@ export function install(rt) {
     }
     adoptedRoomMonitors.clear()
     laterPosts.clear()
+    pendingIdleOriginClear.clear()
     roomStopGen.clear()
     inFlightRoomDrains.clear()
     pendingSessionHandovers.clear()
@@ -10121,6 +10315,7 @@ export function install(rt) {
   }
 
   function startRound(room, queued, agent, key = randomUUID(), anchor) {
+    pendingIdleOriginClear.delete(room.id)
     const { batch, rest } = splitRoundBatch(queued)
     if (rest.length > 0) {
       laterPosts.set(room.id, [...rest, ...(laterPosts.get(room.id) ?? [])])
@@ -10841,7 +11036,9 @@ export function install(rt) {
           }
           rt.bumpLive?.('work', 'activity')
           rt.publishFeed?.('live', {})
-          void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+          void settleRoomReports(room.id)
+            .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
+            .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
         }
       }
     }
@@ -11405,19 +11602,26 @@ export function install(rt) {
       && (noticeOnly
         ? !round.starting && (!round.abort?.signal.aborted || round.slots?.some(slot => slot.id === sender.id))
         : round.nudge !== undefined && !round.closed && !round.abort?.signal.aborted))
-    const openingBotPost = postExtra.late !== true && postExtra.progress !== true && !noticeOnly
+    const openingBotPost = !noticeOnly && (
+      postExtra.reportBack === true
+      || postExtra.externalPost === true
+      || postOrigin !== undefined
+      || (postExtra.late !== true && postExtra.progress !== true)
+    )
 
     if (running !== undefined) {
       const releasePendingPost = enterPendingRoomPost(room.id)
       let loggedSeq
       let callOutcome
       try {
-        if (openingBotPost) rt.taintRoomImOrigin?.(room.id, postOrigin)
+        const taintedIm = openingBotPost
+          ? rt.taintRoomImOrigin?.(room.id, postOrigin, { excludeReportId: postExtra.reportId, proactiveOrigin: postExtra.proactiveOrigin === true }) === true
+          : false
         const { tainted } = openingBotPost
-          ? applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId, wasWorking: true })
+          ? applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId, wasWorking: true, proactiveOrigin: postExtra.proactiveOrigin === true, forceTaint: taintedIm })
           : { tainted: false }
         if (postExtra.reportBack === true) {
-          registerQueuedReport(room, sender, postExtra, { imOrigin, tainted: imOrigin !== undefined && tainted })
+          registerQueuedReport(room, sender, postExtra, { imOrigin, tainted: (imOrigin !== undefined || postExtra.proactiveOrigin === true) && (tainted || taintedIm) })
         }
         if (postExtra.failed !== undefined) {
           running.failed.push(sender.name)
@@ -11429,7 +11633,7 @@ export function install(rt) {
           // The round must not go on as if the book had the line: draw only once it landed.
           // `record.seq` is the number this line took; it is the seq the caller reports, and it
           // is known even when the write later fails (which throws and reports nothing).
-          const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(files.length > 0 ? { files } : {}), ...(postExtra.externalPost === true && Number.isInteger(postExtra.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(postExtra.late !== true && postExtra.progress !== true ? { openingPost: true } : {}) }, undefined, { externalPost: postExtra.externalPost === true, called })
+          const record = appendLine(room, { who: sender.name, botId: sender.id, text: line, route: postExtra.route, ...(files.length > 0 ? { files } : {}), ...(postExtra.externalPost === true && Number.isInteger(postExtra.length) ? { overflow: true } : {}), ...(presented.length > 0 ? { presented } : {}), ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }), ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }), ...(postExtra.duration === undefined ? {} : { duration: postExtra.duration }), ...(openingBotPost ? { openingPost: true } : {}) }, undefined, { externalPost: postExtra.externalPost === true, called })
           const write = lineWrites.get(lineWriteKey(room, record.seq)) ?? rt.ledger.written?.(bookOf(room.id))
           try {
             await write
@@ -11548,28 +11752,53 @@ export function install(rt) {
       ? rt.ledger.hasAnchor(bookOf(room.id))
       : rt.ledger.records(bookOf(room.id)).some(record => record.event === 'anchor')
     if (hasAnchor && isVisibleRoute(postExtra.route) && postExtra.reportBack !== true && postExtra.late !== true && !noticeOnly && postExtra.done !== true && postExtra.stopped !== true && postExtra.failed === undefined) {
-      const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
-      // Nobody waits on this path, so the line is drawn only once the book has it; a refusal
-      // tells the room and stays out of the rows (see rowsView).
-      const record = appendLine(room, {
-        who: sender.name,
-        botId: sender.id,
-        text: line,
-        route: roomVisible(),
-        ...(files.length > 0 ? { files } : {}),
-        ...(presented.length > 0 ? { presented } : {}),
-        ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }),
-        ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }),
-      }, undefined, { externalPost: postExtra.externalPost === true, called })
+      const snapshot = openingBotPost ? snapshotOriginState(room.id) : undefined
+      const hadCleanReportBefore = openingBotPost
+        && ((typeof rt.cleanRoomReportOrigin === 'function' && rt.cleanRoomReportOrigin(room.id) !== undefined)
+          || rt.hasCleanProactiveRoomReport?.(room.id) === true)
+      const taintedIm = openingBotPost
+        ? rt.taintRoomImOrigin?.(room.id, postOrigin, { excludeReportId: postExtra.reportId, proactiveOrigin: postExtra.proactiveOrigin === true }) === true
+        : false
+      const originUpdate = openingBotPost
+        ? applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId, proactiveOrigin: postExtra.proactiveOrigin === true, forceTaint: taintedIm })
+        : { tainted: false, version: undefined }
+      const releasePendingPost = enterPendingRoomPost(room.id)
+      let record
       try {
-        // `written` is part of the ledger contract; only a partial test facade can lack it.
-        await rt.ledger.written?.(bookOf(room.id))
-      } catch (error) {
-        rt.warn('ds-bot: a line said in %s was not saved: %s', room.name, error?.message ?? error)
-        sayUnsaved(room, error)
-        return undefined
+        const line = [text, ...files.map(fileLine)].filter(Boolean).join('\n')
+        // Nobody waits on this path, so the line is drawn only once the book has it; a refusal
+        // tells the room and stays out of the rows (see rowsView).
+        record = appendLine(room, {
+          who: sender.name,
+          botId: sender.id,
+          text: line,
+          route: roomVisible(),
+          ...(openingBotPost ? { openingPost: true } : {}),
+          ...(files.length > 0 ? { files } : {}),
+          ...(presented.length > 0 ? { presented } : {}),
+          ...(postExtra.claims === undefined ? {} : { claims: postExtra.claims }),
+          ...(postExtra.changes === undefined ? {} : { changes: postExtra.changes }),
+        }, undefined, { externalPost: postExtra.externalPost === true, called })
+        try {
+          // `written` is part of the ledger contract; only a partial test facade can lack it.
+          await rt.ledger.written?.(bookOf(room.id))
+        } catch (error) {
+          if (snapshot !== undefined) {
+            const restored = restoreOriginState(room.id, snapshot, originUpdate.version)
+            if (restored && hadCleanReportBefore) rt.clearRoomWebRound?.(room.id)
+          }
+          rt.warn('ds-bot: a line said in %s was not saved: %s', room.name, error?.message ?? error)
+          sayUnsaved(room, error)
+          return undefined
+        }
+        drawLine(room, record)
+      } finally {
+        releasePendingPost()
+        if (openingBotPost) {
+          clearRoomOriginIfIdle(rt.roomOf(room.id))
+        }
+        void settleRoomReports(room.id).catch(err => rt.warn('ds-bot: settling reports after visible post failed: %s', err))
       }
-      drawLine(room, record)
       try {
         await rt.save()
       } catch (error) {
@@ -11595,14 +11824,30 @@ export function install(rt) {
     // (`dedupAdmitted`/`dedupDuplicateIds` travel with it and the round never re-scans or
     // re-merges), their content merges into the existing executions exactly once, and the
     // entry caller learns synchronously whether the post woke anybody at all.
+    const snapshot = openingBotPost ? snapshotOriginState(room.id) : undefined
+    const hadCleanReportBefore = openingBotPost
+      && ((typeof rt.cleanRoomReportOrigin === 'function' && rt.cleanRoomReportOrigin(room.id) !== undefined)
+        || rt.hasCleanProactiveRoomReport?.(room.id) === true)
+    const taintedIm = openingBotPost
+      ? rt.taintRoomImOrigin?.(room.id, postOrigin, { excludeReportId: postExtra.reportId, proactiveOrigin: postExtra.proactiveOrigin === true }) === true
+      : false
+    const originUpdate = openingBotPost
+      ? applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId, proactiveOrigin: postExtra.proactiveOrigin === true, forceTaint: taintedIm })
+      : { tainted: false, version: undefined }
+
     let coldDuplicate = false
+    let dedupMerged = false
     if (!noticeOnly) {
       const opening = openingCall(room, { ...postExtra, botId: sender.id, name: sender.name, text })
       if ((opening.kind === 'call' || opening.kind === 'invite') && opening.speakers.length > 0) {
-        const deduped = dedupeInviteSpeakers(room, sender.id, opening.speakers, text, { excludeExchangeId: exchangeId, fullText: postExtra.fullText, files })
+        const coldMergeOrigin = (originUpdate.tainted || taintedIm || postExtra.proactiveOrigin === true)
+          ? { mixed: true }
+          : postOrigin
+        const deduped = dedupeInviteSpeakers(room, sender.id, opening.speakers, text, { excludeExchangeId: exchangeId, fullText: postExtra.fullText, files, postOrigin: coldMergeOrigin })
         if (deduped.duplicates.length > 0) {
           postExtra.dedupAdmitted = true
           postExtra.dedupDuplicateIds = deduped.duplicates.map(item => item.peer?.id).filter(Boolean)
+          dedupMerged = deduped.duplicates.some(item => item.merged !== false)
           coldDuplicate = deduped.speakers.length === 0
         }
       }
@@ -11610,12 +11855,8 @@ export function install(rt) {
 
     const tracksRelay = externalInviteReply === true || postExtra.reportBack === true
       || (!noticeOnly && (text !== '' || files.length > 0 || presented.length > 0 || openingSpeakers(room, { ...postExtra, botId: sender.id, name: sender.name, text }).length > 0))
-    const snapshot = openingBotPost ? snapshotOriginState(room.id) : undefined
-    const originUpdate = openingBotPost
-      ? applyIncomingOrigin(room, postOrigin, { excludeReportId: postExtra.reportId })
-      : { tainted: false, version: undefined }
     if (postExtra.reportBack === true) {
-      registerQueuedReport(room, sender, postExtra, { imOrigin, tainted: imOrigin !== undefined && originUpdate.tainted })
+      registerQueuedReport(room, sender, postExtra, { imOrigin, tainted: (imOrigin !== undefined || postExtra.proactiveOrigin === true) && (originUpdate.tainted || taintedIm) })
     }
     const tracksChildParent = !coldDuplicate && typeof postExtra.parentWorkId === 'string' && postExtra.parentWorkId !== '' && isCallRoute(postExtra.route)
     if (tracksChildParent) notePendingChildRelay(postExtra.parentWorkId, exchangeId)
@@ -11675,7 +11916,12 @@ export function install(rt) {
         if (tracksChildParent) clearPendingChildRelay(postExtra.parentWorkId, exchangeId)
         if (tracksRelay) roomRelayTaken(room.id, exchangeId)
         if (postExtra.reportId !== undefined) dropRoomReport(postExtra.reportId)
-        if (snapshot !== undefined) restoreOriginState(room.id, snapshot, originUpdate.version)
+        if (snapshot !== undefined && !dedupMerged) {
+          const restored = restoreOriginState(room.id, snapshot, originUpdate.version)
+          if (restored && hadCleanReportBefore) {
+            rt.clearRoomWebRound?.(room.id)
+          }
+        }
         if (tracksRelay || postExtra.reportId !== undefined || snapshot !== undefined) {
           void settleRoomReports(room.id).catch(err => rt.warn('ds-bot: settling reports after withdrawn post failed: %s', err))
         }
@@ -11701,7 +11947,7 @@ export function install(rt) {
       return
     }
     finalizeLateTurnDelivery(info?.exchangeId)
-    enterLate(room.id)
+    enterLate(room.id, sessionId)
     let keepExplicit = false
     const externalInviteReply = externalInviteByExchange(info?.exchangeId) !== undefined
     try {
@@ -11949,8 +12195,10 @@ export function install(rt) {
       // the invites it snapshotted retire exactly now, never before.
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (!keepExplicit && info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
-      leaveLate(room.id)
-      void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+      leaveLate(room.id, sessionId)
+      void settleRoomReports(room.id)
+        .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
+        .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     }
   }
   rt.lateRoomReply = lateRoomReply
@@ -13369,7 +13617,9 @@ export function install(rt) {
       }
     }
     if (goalParkSave !== undefined) await attempt(() => goalParkSave)
-    void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+    void settleRoomReports(room.id)
+      .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
+      .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     if (failures.length > 0) throw failures[0]
     return round || stopped || cancelledDispatches > 0
     } finally {
@@ -13418,7 +13668,7 @@ export function install(rt) {
       return
     }
     clearPresented(room.id, member.id)
-    enterLate(room.id)
+    enterLate(room.id, sessionId)
     try {
       finishExternalInviteExchange(info?.exchangeId, 'failed')
       const workId = activeWorkIdForSession(sessionId, info)
@@ -13446,8 +13696,10 @@ export function install(rt) {
     } finally {
       if (info?.exchangeId !== undefined) finishLateRoomExchange(info.exchangeId)
       if (info?.exchangeId !== undefined) explicitCallsByExchange.delete(info.exchangeId)
-      leaveLate(room.id)
-      void settleRoomReports(room.id).catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
+      leaveLate(room.id, sessionId)
+      void settleRoomReports(room.id)
+        .then(() => { clearRoomImOriginIfIdle(rt.roomOf(room.id)) })
+        .catch(error => rt.warn('ds-bot: settling reports in %s failed: %s', room.name, error))
     }
   }
   rt.lateRoomFailure = lateRoomFailure
@@ -15119,6 +15371,11 @@ export function install(rt) {
     }
     if (event?.type === 'turn/start') {
       sessionTurnSeq.set(sid, (sessionTurnSeq.get(sid) ?? 0) + 1)
+      const startedRoom = rt.roomOf(sid)
+      if (startedRoom !== undefined) {
+        pendingIdleOriginClear.delete(startedRoom.id)
+        lastRoomTurnInput.delete(startedRoom.id)
+      }
       return
     }
     if (event?.type === 'turn/end') {
@@ -15146,11 +15403,33 @@ export function install(rt) {
           if (pendingHandovers.size === 0) pendingSessionHandovers.delete(room.id)
         }
         handoffOrphanedRoomInboxLedgerPosts(room, { ownerSessionId: sid, agent: ctx.get?.('agents')?.get?.(sid) })
+        const abortedOrFailed = event.data?.reason?.kind === 'error' || event.data?.reason?.kind === 'aborted'
+        const turnInput = lastRoomTurnInput.get(room.id)
+        lastRoomTurnInput.delete(room.id)
+        const pendingClear = pendingIdleOriginClear.get(room.id)
+        const hadPending = pendingIdleOriginClear.delete(room.id)
+        if (hadPending || !rt.roomActive(room.id)) {
+          const ignoreOpts = abortedOrFailed && turnInput !== undefined
+            ? { excludeInboxEventSeq: turnInput.eventSeq, excludeInboxRpcId: turnInput.rpcId }
+            : (pendingClear && typeof pendingClear === 'object' ? pendingClear : undefined)
+          queueMicrotask(() => clearRoomImOriginIfIdle(rt.roomOf(room.id), ignoreOpts))
+        }
       }
       wakeSessionTurnWaiters(sid)
       return
     }
     if (event?.type !== 'user/message') return
+    const inputRoom = rt.roomOf(sid)
+    if (inputRoom !== undefined) {
+      const src = event.data?.source
+      if (src?.kind === 'user' || src?.kind === 'schedule' || (src?.kind === SOURCE_KIND && src?.role === 'event')) {
+        const inputRpcId = typeof src?.rpcId === 'string' && src.rpcId.trim() !== '' ? src.rpcId.trim() : undefined
+        const inputSeq = Number.isInteger(event.seq) ? event.seq : undefined
+        if (inputSeq !== undefined || inputRpcId !== undefined) {
+          lastRoomTurnInput.set(inputRoom.id, { eventSeq: inputSeq, rpcId: inputRpcId })
+        }
+      }
+    }
     if (event.data?.source?.kind === SOURCE_KIND && Array.isArray(event.data?.source?.ledgerDispatchSeqs)) {
       const memberRoomId = typeof event.data.source.roomId === 'string' ? event.data.source.roomId : undefined
       const memberRoom = memberRoomId !== undefined ? rt.roomOf(memberRoomId) : undefined
@@ -15269,8 +15548,19 @@ export function install(rt) {
       wakeSessionTurnWaiters(sid)
     }
     if (status !== 'idle') return
+    const idleRoomId = roomIdForAgent(agent)
+    if (idleRoomId !== undefined) {
+      const pendingClear = pendingIdleOriginClear.get(idleRoomId)
+      const hadPending = pendingIdleOriginClear.delete(idleRoomId)
+      if (hadPending || !rt.roomActive(idleRoomId)) {
+        queueMicrotask(() => clearRoomImOriginIfIdle(
+          rt.roomOf(idleRoomId),
+          pendingClear && typeof pendingClear === 'object' ? pendingClear : undefined,
+        ))
+      }
+    }
     if (!rewakeAfterStrippedPreStep.delete(sid)) return
-    wakePendingRoomAgentInbox(roomIdForAgent(agent), agent)
+    wakePendingRoomAgentInbox(idleRoomId, agent)
   })
 
   // Commit Point B: mutual-exclusion gate on DSH's `agent/pre-step` boundary for group room
