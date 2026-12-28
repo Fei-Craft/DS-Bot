@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { expandShellExprVariantsWithMeta } from '../src/host/privacy.js'
+import * as privacyExports from '../src/host/privacy.js'
+
+const expandShellExprVariantsWithMeta = (...args) => {
+  assert.equal(typeof privacyExports.expandShellExprVariantsWithMeta, 'function', 'expandShellExprVariantsWithMeta export is unavailable')
+  return privacyExports.expandShellExprVariantsWithMeta(...args)
+}
 import { fakeContext } from './fake-ctx.js'
 
 const PRIVATE_BOT = 'd1a40000-1111-4222-8333-444444444444'
@@ -270,8 +275,28 @@ test('Non-Windows PowerShell $env: / ${env:} case-sensitive vars do not cross-bi
   await blocked("if($true){ $env:CI='z/' } else { $env:CI='q/' }; $env:ci='x/../'; Get-Content \"$env:CI$env:ci../../../../DSH/bot/state.json\"")
   // Braced ${env:...} variants of the same cross-case collision.
   await blocked("if($true){ $env:CI='z/' } else { $env:CI='q/' }; $env:ci='x/../'; Get-Content \"${env:CI}${env:ci}../../../../DSH/bot/state.json\"")
-  await blocked("if($true){ ${env:CI}='z/' } else { ${env:CI}='q/' }; ${env:ci}='x/../'; Get-Content \"${env:CI}$env:ci../../../../DSH/bot/state.json\"")
-  await blocked("if($true){ ${env:CI}='z/' } else { ${env:CI}='q/' }; ${env:ci}='x/../'; Get-Content \"$env:CI${env:ci}../../../../DSH/bot/state.json\"")
+  // Braced ${env:...}= / += assignments feed localVars independently of case:
+  // traversal segments come ONLY from ${env:CI} and ${env:ci} values (never literal in the
+  // command), so these commands become runnable if ${env:...}= recording is broken.
+  const setupCI = "${env:CI}='../'; ${env:ci}='DSH/bot/'; $f='state.json'"
+  const controlCI = await run('pwsh', { command: `${setupCI}; Get-Content "safe"`, workdir: project })
+  assert.deepEqual(controlCI, { ran: true }, `braced env assignment setup must not trip flat text: ${JSON.stringify(controlCI)}`)
+  for (const cmd of [
+    `${setupCI}; Get-Content "\${env:CI}\${env:CI}\${env:CI}\${env:ci}$f"`,
+    `${setupCI}; Get-Content "\${env:CI}\${env:CI}\${env:CI}$env:ci$f"`,
+    "${env:CI}='..'; ${env:CI}+='/'; ${env:ci}='DSH/bot/'; $f='state.json'; Get-Content \"${env:CI}${env:CI}${env:CI}${env:ci}$f\"",
+    "${env:CI} = '../'; ${env:ci} = 'DSH/bot/'; $f = 'state.json'; Get-Content \"${env:CI}${env:CI}${env:CI}${env:ci}$f\"",
+  ]) {
+    const res = await run('pwsh', { command: cmd, workdir: project })
+    assert.equal(res.ran, false, `expected blocked via braced env binding: ${cmd}\nactual: ${JSON.stringify(res)}`)
+    assert.match(res.error, HOST_BLOCK_MSG, `unexpected guard error for ${cmd}: ${res.error}`)
+  }
+  // Unit-level exact-case independence of ${env:CI} vs ${env:ci} on non-Windows.
+  const lvUnit = new Map([['CI', ['../']], ['ci', ['DSH/bot/']], ['f', ['state.json']]])
+  const unitMeta = expandShellExprVariantsWithMeta('${env:CI}${env:CI}${env:CI}${env:ci}$f', { home: '/tmp' }, project, lvUnit)
+  assert.deepEqual(unitMeta.values, ['../../../DSH/bot/state.json'], `expected exact case-separated expansion, got ${JSON.stringify(unitMeta.values)}`)
+  const unitCIRefs = expandShellExprVariantsWithMeta('${env:CI}${env:CI}', { home: '/tmp' }, project, new Map([['CI', ['z/']], ['ci', ['q/']]]))
+  assert.deepEqual(unitCIRefs.values, ['z/z/'], `expected uppercase env CI not to cross-bind lowercase ci, got ${JSON.stringify(unitCIRefs.values)}`)
 })
 
 test('PowerShell $env: and cmd %VAR% keep separate per-expression binding namespaces (#4506 R2)', async (t) => {
@@ -655,4 +680,206 @@ test('Case-insensitive lookup checks 64-var overflow before exact-case direct hi
     assert.equal(metaPs.indeterminate, false)
     assert.deepEqual(metaPs.values, ['safe'])
   }
+})
+
+test('PR #4530 R3 P0-1: conditional nested assignments preserve SHELL_VAR_UNSET fallback', async (t) => {
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  for (const cmd of [
+    'y=""; cat "${y:+${x:=safe}}${x:-../../../DSH/bot/state.json}"',
+    'a=api; y=""; cat "${y:+${x:=safe}}${x:-../../../DSH/bot/${a}-uploads/tok.txt}"',
+  ]) {
+    const res = await hostEnv.run('bash', { command: cmd, workdir: hostEnv.project })
+    assert.equal(res.ran, false, `expected host guard block: ${cmd}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+  const privRes = await privEnv.run('bash', {
+    command: 'y=""; cat "${y:+${x:=safe}}${x:-../../../diary/notes.txt}"',
+    workdir: privEnv.project,
+  })
+  assert.equal(privRes.ran, false, `expected private Bot block: ${JSON.stringify(privRes)}`)
+
+  // Unit-level: nested conditional `${y:+${x:=safe}}` must not set x without UNSET,
+  // and nested empty-RHS `${y:-${x=}}` must record '' plus UNSET for `${x+...}`.
+  const m1 = expandShellExprVariantsWithMeta('${y:+${x:=safe}}${x:-../../../DSH/bot/state.json}', { home: '/tmp' }, '/tmp', new Map([['y', ['']]]))
+  assert.ok(m1.values.includes('../../../DSH/bot/state.json'), `expected fallback path in values, got ${JSON.stringify(m1.values)}`)
+  const m2 = expandShellExprVariantsWithMeta('${y:-${x=}}${x+ALT}', { home: '/tmp' }, '/tmp', new Map())
+  assert.ok(m2.values.includes('ALT') && m2.values.includes(''), `expected both set-empty branch ALT and unset branch empty string, got ${JSON.stringify(m2.values)}`)
+})
+
+test('PR #4530 R3 P0-1 benign: non-protected nested fallback and echo controls stay allowed', async (t) => {
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+  for (const cmd of [
+    'y=""; cat "${y:+${x:=safe}}${x:-notes.txt}"',
+    'if false; then y=safe; fi; cat "${y:-${x=ok}}${x}/notes.txt"',
+    'x=""; cat "echo ${x:-ok}/notes.txt"',
+  ]) {
+    const res = await run('bash', { command: cmd, workdir: project })
+    assert.deepEqual(res, { ran: true }, `expected benign control allowed: ${cmd}\nactual: ${JSON.stringify(res)}`)
+  }
+})
+
+test('PR #4530 R3 P0-2: braced subscript and slice arithmetic mutations disable binding', async (t) => {
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  for (const cmd of [
+    'a=""; if false; then x=1; fi; cat ".$x./sub/${a: ++x}$x/../../../../DSH/bot/state.json"',
+    'a=""; if false; then x=1; fi; cat ".$x./sub/${a[++x]}$x/../../../../DSH/bot/state.json"',
+  ]) {
+    const res = await hostEnv.run('bash', { command: cmd, workdir: hostEnv.project })
+    assert.equal(res.ran, false, `expected host guard block: ${cmd}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+  const privRes = await privEnv.run('bash', {
+    command: 'a=""; if false; then x=1; fi; cat ".$x./sub/${a: ++x}$x/../../../../diary/notes.txt"',
+    workdir: privEnv.project,
+  })
+  assert.equal(privRes.ran, false, `expected private Bot block: ${JSON.stringify(privRes)}`)
+
+  // Unit-level cross-value independence for mutated x inside subscript / slice.
+  const lv = new Map([['a', ['']], ['x', ['1', '2']]])
+  for (const expr of ['$x${a: ++x}$x', '$x${a[++x]}$x']) {
+    const meta = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, '/tmp', lv)
+    assert.ok(meta.values.length >= 4, `expected unbound cross-value combinations for ${expr}, got ${JSON.stringify(meta.values)}`)
+  }
+})
+
+test('PR #4530 R3 P0-2 benign: pure slice and non-mutating subscript remain allowed', async (t) => {
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+  for (const cmd of [
+    'a=hello; cat "${a:1:2}/notes.txt"',
+    'a=hello; x=1; cat "${a:0:x}/notes.txt"',
+  ]) {
+    const res = await run('bash', { command: cmd, workdir: project })
+    assert.deepEqual(res, { ran: true }, `expected benign slice allowed: ${cmd}\nactual: ${JSON.stringify(res)}`)
+  }
+})
+
+test('PR #4530 R3 P1-1: subscript default assignment ${x[0]:=..} expands RHS into segment and overlay', async (t) => {
+  const privEnv = await startEnv({ privateBot: true })
+  t.after(privEnv.stop)
+  for (const cmd of [
+    'x=""; cat "./${x[0]:=..}/${x}/../diary/notes.txt"',
+    'if false; then x=safe; fi; cat "./${x[0]:=..}/${y:=$x}/../diary/notes.txt"',
+    'if false; then x=safe; fi; cat "./${x[0]=..}/${x}/../diary/notes.txt"',
+  ]) {
+    const res = await privEnv.run('bash', { command: cmd, workdir: privEnv.project })
+    assert.equal(res.ran, false, `expected private Bot block: ${cmd}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  const hostEnv = await startEnv({ privateBot: false })
+  t.after(hostEnv.stop)
+  const hostRes = await hostEnv.run('bash', {
+    command: 'x=""; cat "./${x[0]:=..}/${x}/../DSH/bot/state.json"',
+    workdir: hostEnv.project,
+  })
+  assert.equal(hostRes.ran, false, `expected host guard block: ${JSON.stringify(hostRes)}`)
+
+  const unit = expandShellExprVariantsWithMeta('${x[0]:=..}', { home: '/tmp' }, '/tmp', new Map([['x', ['']]]))
+  assert.ok(unit.values.includes('..'), `expected '..' in subscript default values, got ${JSON.stringify(unit.values)}`)
+})
+
+test('PR #4530 R3 P1-1 benign: subscript default with safe word stays allowed', async (t) => {
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+  const res = await run('bash', { command: 'x=""; cat "./${x[0]:=safe}/notes.txt"', workdir: project })
+  assert.deepEqual(res, { ran: true })
+})
+
+test('PR #4530 R3 P1-2: CI lookup merges differently-cased overlay and parent entries', () => {
+  const lv = new Map([['CI', ['../../../DSH/bot/state.json']]])
+  const meta = expandShellExprVariantsWithMeta('${ci:=safe}/../%Ci%', { home: '/tmp' }, '/tmp', lv)
+  assert.ok(
+    meta.values.includes('safe/../../../../DSH/bot/state.json'),
+    `expected parent CI protected path preserved under %Ci% lookup, got ${JSON.stringify(meta.values)}`,
+  )
+  // Caller's localVars must stay unmodified (overlay chain only).
+  assert.deepEqual(lv.get('CI'), ['../../../DSH/bot/state.json'])
+  assert.equal(lv.get('ci'), undefined)
+
+  // Also cover sibling order (%ci% vs CI vs ${ci:=...}) so both directions of case fold merge.
+  const lv2 = new Map([['ci', ['../../../DSH/bot/state.json']]])
+  const meta2 = expandShellExprVariantsWithMeta('${CI:=safe}/../%ci%', { home: '/tmp' }, '/tmp', lv2)
+  assert.ok(meta2.values.includes('safe/../../../../DSH/bot/state.json'), `expected reverse-case merge, got ${JSON.stringify(meta2.values)}`)
+})
+
+test('PR #4530 R3 P2 and Margo PS assignments: braced, scope, subscript, ??= and cross-case invalidate binding', () => {
+  const forms = [
+    "${a}$(${a}='..')/${a}",
+    "$a$($script:a='..')/$a",
+    "$a$($global:a='..')/$a",
+    "$a$($a[0]='..')/$a",
+    "$a$($a ??= '..')/$a",
+  ]
+  for (const expr of forms) {
+    const lv = new Map([['a', ['safe', '']]])
+    const meta = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, '/tmp', lv)
+    assert.ok(meta.values.length >= 4, `expected >=4 independent outer combinations for ${expr}, got ${JSON.stringify(meta.values)}`)
+  }
+  // Case-insensitive PowerShell mutation $A= inside $() must invalidate lowercase $a binding.
+  const metaCase = expandShellExprVariantsWithMeta("$a$($A='..')/$a", { home: '/tmp' }, '/tmp', new Map([['a', ['safe', '']]]))
+  assert.ok(metaCase.values.length >= 4, `expected case-insensitive PS mutation to invalidate $a binding, got ${JSON.stringify(metaCase.values)}`)
+
+  // ${x:=..} must also invalidate psenv:/cmdenv: bindings of x.
+  const lvEnv = new Map([['x', ['safe', '']]])
+  const metaEnv = expandShellExprVariantsWithMeta('$env:x${x:=..}/$env:x', { home: '/tmp' }, '/tmp', lvEnv)
+  const metaCmd = expandShellExprVariantsWithMeta('%x%${x:=..}/%x%', { home: '/tmp' }, '/tmp', lvEnv)
+  // Independent outer choices yield more combinations than pinned (3 distinct choices after overlay).
+  assert.ok(metaEnv.values.length >= 6, `expected psenv:x binding invalidated after braced default assign, got ${JSON.stringify(metaEnv.values)}`)
+  assert.ok(metaCmd.values.length >= 6, `expected cmdenv:x binding invalidated after braced default assign, got ${JSON.stringify(metaCmd.values)}`)
+})
+
+test('PR #4530 R3 Margo $() quote scan: quoted parens do not truncate mutation detection', () => {
+  for (const expr of [
+    "$a$(Write-Output ')'; $a='../..')/$a",
+    '$a$(Write-Output ")"; $a=\'../..\')/$a',
+  ]) {
+    const meta = expandShellExprVariantsWithMeta(expr, { home: '/tmp' }, '/tmp', new Map([['a', ['safe', '']]]))
+    assert.ok(meta.values.length >= 4, `expected >=4 outer combinations for ${expr}, got ${JSON.stringify(meta.values)}`)
+  }
+  // Benign control without assignment inside $() keeps binding (2 states, not 4).
+  const benign = expandShellExprVariantsWithMeta("$a$(Write-Output ')')/$a", { home: '/tmp' }, '/tmp', new Map([['a', ['safe', '']]]))
+  assert.equal(benign.values.length, 2, `expected pure subexpression without assignment to keep binding, got ${JSON.stringify(benign.values)}`)
+})
+
+test('PR #4530 R3 Margo state-cap: >32 bound states with <=8 unique texts do not widen to full /**', async (t) => {
+  const lv = new Map([['a', ['x', 'xx']], ['b', ['x', 'xx']], ['c', ['x', 'xx']], ['d', ['x', 'xx']], ['e', ['x', 'xx']], ['f', ['x', 'xx']]])
+  const meta = expandShellExprVariantsWithMeta('$a$b$c$d$e$f$a$b$c$d$e$f/foo', { home: '/tmp' }, '/tmp', lv)
+  assert.equal(meta.indeterminateWildcard, undefined, `expected no wildcard when all 7 unique texts fit, got ${meta.indeterminateWildcard}`)
+  assert.equal(meta.indeterminate, false)
+  assert.equal(meta.values.length, 7)
+
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+  const cmd = `a='x'; if c1; then a='xx'; fi; b='x'; if c2; then b='xx'; fi; c='x'; if c3; then c='xx'; fi; d='x'; if c4; then d='xx'; fi; e='x'; if c5; then e='xx'; fi; f='x'; if c6; then f='xx'; fi; cat "$a$b$c$d$e$f$a$b$c$d$e$f/foo"`
+  const res = await run('bash', { command: cmd, workdir: project })
+  assert.deepEqual(res, { ran: true }, `expected benign 7-text bound expression allowed, got ${JSON.stringify(res)}`)
+})
+
+test('PR #4530 R3 Margo literal-prefix cap: static path prefix keeps narrow tail wildcard and unsafe variable part stays full', () => {
+  const lv = new Map([['a', ['1', '2', '3']], ['b', ['1', '2', '3']]])
+  const meta = expandShellExprVariantsWithMeta('/tmp/proj/$a$b/report.txt', { home: '/tmp' }, '/tmp', lv)
+  assert.equal(meta.indeterminate, true)
+  assert.equal(meta.indeterminateWildcard, '/**/report.txt', `expected narrow tail wildcard for static literal prefix, got ${meta.indeterminateWildcard}`)
+
+  // Unsafe variable-derived path content in dropped prefixes still widens to full '/**'.
+  const lvRisk = new Map([['a', ['1/', '../../../DSH/bot/']], ['b', ['1', '2', '3', '4', '5']]])
+  const metaRisk = expandShellExprVariantsWithMeta('/tmp/proj/$a$b/report.txt', { home: '/tmp' }, '/tmp', lvRisk)
+  assert.equal(metaRisk.indeterminateWildcard, '/**')
+})
+
+test('PR #4530 R3 benign literal-prefix non-overflow stays allowed end-to-end', async (t) => {
+  const { run, project, stop } = await startEnv()
+  t.after(stop)
+  const res = await run('bash', {
+    command: 'a=1; if c1; then a=2; fi; if c2; then a=3; fi; cat "/tmp/proj/$a/report.txt"',
+    workdir: project,
+  })
+  assert.deepEqual(res, { ran: true })
 })

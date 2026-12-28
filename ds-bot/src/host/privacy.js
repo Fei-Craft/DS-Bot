@@ -935,20 +935,18 @@ function getLocalVarEntry(map, name) {
 }
 
 function getLocalVarEntryCI(map, lower) {
+  // Merge case-insensitive matches across the whole overlay chain so a child overlay's
+  // lowerMap entry for one casing never shadows parent entries of a different casing.
   let deletedNames
+  const seenKeys = new Set()
+  const out = []
   for (let cur = map; cur !== undefined; cur = cur.parent) {
-    if (deletedNames === undefined) {
-      if (cur.lowerMap) {
-        const mapped = cur.lowerMap.get(lower)
-        if (mapped !== undefined && mapped.length > 0) return mapped
-      } else if (cur.size > 0) {
-        for (const [key, values] of cur) {
-          if (key.toLowerCase() === lower && values.length > 0) return values
-        }
-      }
-    } else if (cur.size > 0) {
+    if (cur.size > 0) {
       for (const [key, values] of cur) {
-        if (!deletedNames.has(key) && key.toLowerCase() === lower && values.length > 0) return values
+        if (seenKeys.has(key)) continue
+        seenKeys.add(key)
+        if (deletedNames?.has(key)) continue
+        if (key.toLowerCase() === lower && values.length > 0) out.push(...values)
       }
     }
     if (cur.deletedVars && cur.deletedVars.size > 0) {
@@ -956,7 +954,7 @@ function getLocalVarEntryCI(map, lower) {
       for (const d of cur.deletedVars) deletedNames.add(d)
     }
   }
-  return undefined
+  return out.length > 0 ? packShellVarValues(out) : undefined
 }
 
 function addOverflowedVar(map, name) {
@@ -1197,8 +1195,15 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   }
   const nameMatch = /^([A-Za-z_][A-Za-z0-9_]*)(.*)$/s.exec(inner)
   if (nameMatch === null) return undefined
-  const [, name, rest] = nameMatch
+  const [, name, rawRest] = nameMatch
   const vals = resolveShellVarValues(name, vars, pwd, localVars)
+  // Support optional array subscript before parameter operators (e.g. ${x[0]:=..}):
+  // `$x` aliases `${x[0]}` in bash, so operators apply to the variable's values.
+  let rest = rawRest
+  if (rest.startsWith('[')) {
+    const subEnd = rest.indexOf(']')
+    if (subEnd !== -1) rest = rest.slice(subEnd + 1)
+  }
   if (rest === '') return vals
 
   const expandWord = word => expandShellExprVariantsWithMeta(word, vars, pwd, localVars, depth + 1)
@@ -1218,6 +1223,8 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
         const expanded = expandWord(word)
         if (expanded.indeterminate) indet = true
         out.push(...expanded.values)
+      } else {
+        out.push('')
       }
     }
     const packed = packShellVarValues(out, indet)
@@ -1310,7 +1317,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
   // Track per-state variable bindings so repeated references to the same variable inside one
   // expression reuse one consistent branch choice instead of multiplying into a Cartesian overflow
   // (e.g. 4x `$ci` inside an `if` block stays 2 states rather than 2^4 = 16 > MAX_EXPAND_VARIANTS).
-  let states = [{ text: '', bound: null }]
+  let states = [{ text: '', varText: '', bound: null }]
   let indeterminate = false
   let lastIndetEnd = -1
   let braceCloseMap = null
@@ -1327,12 +1334,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
     }
     return braceCloseMap.get(openIdx) ?? -1
   }
-  const stateKeyOf = (combined, bound) => {
-    if (bound === null || bound.size === 0) return `0:${combined}`
-    let suffix = ''
-    for (const [k, v] of bound) suffix += `\0${k.length}:${k}=${v.length}:${v}`
-    return `1:${combined.length}:${combined}${suffix}`
-  }
+
   const rawBindKeyForBraced = (inner) => {
     const psBraced = /^env:([A-Za-z_][A-Za-z0-9_]*)$/i.exec(inner)
     if (psBraced !== null) return `psenv:${psBraced[1]}`
@@ -1347,18 +1349,23 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
   // pinned to pre-assignment values.
   const mutatedBindKeys = new Set()
   const mutatedPsEnvLower = new Set()
+  const mutatedPsVarLower = new Set()
   // Lazily overlay mid-word `${name:=word}` / `${name=word}` assignments so subsequent
   // braced operators (e.g. `${x:=$y}`, `${x:-$y}`, `${y:+...}`) see newly assigned values
   // without mutating the caller's `localVars`.
   let effectiveVars = localVars
-  const addInlineAssigned = (name, vals) => {
+  const addInlineAssigned = (name, vals, { conditional = false } = {}) => {
     if (!vals || vals.length === 0) return
     const items = []
     let indet = false
     for (const v of vals) {
       if (v === SHELL_VAR_INDETERMINATE) indet = true
+      else if (v === SHELL_VAR_UNSET) items.push(SHELL_VAR_UNSET)
       else if (typeof v === 'string') items.push(v)
     }
+    // Inside a nested/conditional parameter expansion the assignment may never execute,
+    // so the variable can still be unset afterwards (and keep UNSET from incoming vals).
+    if (conditional) items.push(SHELL_VAR_UNSET)
     if (items.length === 0 && !indet) return
     if (effectiveVars === localVars) effectiveVars = createLocalVarOverlay(localVars)
     const prev = getLocalVarEntry(effectiveVars, name)
@@ -1366,7 +1373,12 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
     const merged = prev ? [...prev, ...items] : items
     const prevIndet = prev?.includes(SHELL_VAR_INDETERMINATE) ?? false
     const packed = packShellVarValues(merged, indet || prevIndet || prevOverflowed)
-    if (packed.length > 0) setLocalVarEntry(effectiveVars, name, packed)
+    if (packed.length > 0) {
+      setLocalVarEntry(effectiveVars, name, packed)
+      mutatedBindKeys.add(`sh:${name}`)
+      mutatedPsVarLower.add(name.toLowerCase())
+      mutatedPsEnvLower.add(name.toLowerCase())
+    }
   }
   const recordBracedMutations = (inner, topVals, nestedDepth = 0) => {
     // Evaluate nested `${...}` first so RHS inner assignments populate `effectiveVars`
@@ -1375,7 +1387,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
       if (nestedDepth >= MAX_EXPAND_DEPTH) {
         for (const m of inner.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
           mutatedBindKeys.add(`sh:${m[1]}`)
-          addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
+          addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE], { conditional: true })
         }
       } else {
         for (let k = 0; k < inner.length; k += 1) {
@@ -1397,31 +1409,41 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
           } else {
             for (const m of inner.slice(k).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=/g)) {
               mutatedBindKeys.add(`sh:${m[1]}`)
-              addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
+              addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE], { conditional: true })
             }
             break
           }
         }
       }
     }
-    const topAssign = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=(.*)$/s.exec(inner)
+    // Braced arithmetic side effects in array subscripts (${var[++x]}) and substring
+    // slices (${var:offset[:length]}, ':' not followed by -, =, ?, or +) disable binding.
+    const arithExpr = /^[A-Za-z_][A-Za-z0-9_]*(?:\[([^\]]*)\]|:(?!-|=|\?|\+)(.*))$/s.exec(inner)
+    if (arithExpr !== null) {
+      if (arithExpr[1] !== undefined) collectArithMutations(arithExpr[1])
+      if (arithExpr[2] !== undefined) collectArithMutations(arithExpr[2])
+    }
+    const topAssign = /^([A-Za-z_][A-Za-z0-9_]*)(\[([^\]]*)\])?:?=(.*)$/s.exec(inner)
     if (topAssign !== null) {
       const assignName = topAssign[1]
+      const rhsRaw = topAssign[4]
+      const hasSubscript = topAssign[2] !== undefined
       mutatedBindKeys.add(`sh:${assignName}`)
-      if (topVals !== undefined) {
-        addInlineAssigned(assignName, topVals)
-      } else if (topAssign[2] !== '') {
-        if (depth + nestedDepth < MAX_EXPAND_DEPTH) {
-          const expanded = expandShellExprVariantsWithMeta(topAssign[2], vars, pwd, effectiveVars, depth + nestedDepth + 1)
-          const vals = expanded.indeterminate ? [...expanded.values, SHELL_VAR_INDETERMINATE] : expanded.values
-          addInlineAssigned(assignName, vals)
-        } else {
-          addInlineAssigned(assignName, [SHELL_VAR_INDETERMINATE])
-        }
+      // For `${name[idx]:=word}` `topVals` may be the pre-assignment array values rather
+      // than the assigned word, so expand RHS explicitly and merge with segment values.
+      if (topVals !== undefined && !hasSubscript) {
+        addInlineAssigned(assignName, topVals, { conditional: nestedDepth > 0 })
+      } else if (depth + nestedDepth < MAX_EXPAND_DEPTH) {
+        const expanded = expandShellExprVariantsWithMeta(rhsRaw, vars, pwd, effectiveVars, depth + nestedDepth + 1)
+        const expandedVals = expanded.indeterminate ? [...expanded.values, SHELL_VAR_INDETERMINATE] : expanded.values
+        const mergedInput = hasSubscript && topVals !== undefined ? [...topVals, ...expandedVals] : expandedVals
+        addInlineAssigned(assignName, mergedInput, { conditional: nestedDepth > 0 })
+      } else {
+        addInlineAssigned(assignName, [SHELL_VAR_INDETERMINATE], { conditional: nestedDepth > 0 })
       }
     }
   }
-  const collectArithMutations = (body) => {
+  function collectArithMutations(body) {
     for (const m of body.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*(?:[+\-*/%&^|]|<<|>>)?=(?!=)/g)) {
       mutatedBindKeys.add(`sh:${m[1]}`)
     }
@@ -1431,33 +1453,65 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
     for (const m of body.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)/g)) {
       mutatedBindKeys.add(`sh:${m[1]}`)
     }
+    for (const m of body.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}\s*(?:=|\+\+|--)/g)) {
+      mutatedBindKeys.add(`sh:${m[1]}`)
+    }
   }
   const collectPsSubMutations = (sub) => {
-    for (const m of sub.matchAll(/\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?\s*\+?=(?!=)/gi)) {
+    for (const m of sub.matchAll(/\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?\s*(?:\?\?=|[+\-*/%]?=(?!=))/gi)) {
       mutatedPsEnvLower.add(m[1].toLowerCase())
     }
-    for (const m of sub.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)\s*(?:[+\-*/%]?=(?!=)|\+\+|--)/g)) {
+    // PowerShell variables are case-insensitive and accept ${name}, scope prefixes
+    // ($script:/$global:/$local:/$private:), element subscripts and ??= assignments.
+    for (const m of sub.matchAll(/\$\{?(?:(?:script|global|local|private):)?([A-Za-z_][A-Za-z0-9_]*)\}?(?:\[[^\]]*\])?\s*(?:\?\?=|[+\-*/%]?=(?!=)|\+\+|--)/gi)) {
       mutatedBindKeys.add(`sh:${m[1]}`)
+      mutatedPsVarLower.add(m[1].toLowerCase())
     }
-    for (const m of sub.matchAll(/(?:\+\+|--)\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    for (const m of sub.matchAll(/(?:\+\+|--)\$\{?(?:(?:script|global|local|private):)?([A-Za-z_][A-Za-z0-9_]*)\}?/gi)) {
       mutatedBindKeys.add(`sh:${m[1]}`)
+      mutatedPsVarLower.add(m[1].toLowerCase())
     }
+  }
+  // Extract the body of `$(...)` or `$((...))` starting after the opener, ignoring
+  // parentheses inside single/double quotes and handling escapes so quoted `)` never
+  // truncates the scanned assignment body early.
+  const sliceQuotedBody = (start, initialDepth, doubleClose) => {
+    let parenDepth = initialDepth
+    let quote = null
+    let end = -1
+    for (let j = start; j < text.length; j += 1) {
+      const ch = text[j]
+      if (quote === "'") {
+        if (ch === "'") quote = null
+        continue
+      }
+      if (quote === '"') {
+        if (ch === '\\' || ch === '`') { j += 1; continue }
+        if (ch === '"') quote = null
+        continue
+      }
+      if (ch === "'" || ch === '"') { quote = ch; continue }
+      if (ch === '\\') { j += 1; continue }
+      if (ch === '(') {
+        parenDepth += 1
+      } else if (ch === ')') {
+        if (doubleClose) {
+          if (parenDepth === 0 && text[j + 1] === ')') { end = j; break }
+          if (parenDepth > 0) parenDepth -= 1
+        } else {
+          parenDepth -= 1
+          if (parenDepth === 0) { end = j; break }
+        }
+      }
+    }
+    return end
   }
   if (text.includes('$(')) {
     for (let k = 0; k < text.length; k += 1) {
       if (text[k] === '\\' && k + 1 < text.length) { k += 1; continue }
       if (text[k] !== '$' || text[k + 1] !== '(') continue
       if (text[k + 2] === '(') {
-        let parenDepth = 0
-        let end = -1
-        for (let j = k + 3; j < text.length; j += 1) {
-          if (text[j] === '\\' && j + 1 < text.length) { j += 1; continue }
-          if (text[j] === '(') parenDepth += 1
-          else if (text[j] === ')') {
-            if (parenDepth === 0 && text[j + 1] === ')') { end = j; break }
-            if (parenDepth > 0) parenDepth -= 1
-          }
-        }
+        const end = sliceQuotedBody(k + 3, 0, true)
         const body = text.slice(k + 3, end === -1 ? text.length : end)
         collectArithMutations(body)
         if (body.includes('$(')) collectPsSubMutations(body)
@@ -1465,16 +1519,7 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         k = end + 1
         continue
       }
-      let parenDepth = 1
-      let end = -1
-      for (let j = k + 2; j < text.length; j += 1) {
-        if (text[j] === '\\' && j + 1 < text.length) { j += 1; continue }
-        if (text[j] === '(') parenDepth += 1
-        else if (text[j] === ')') {
-          parenDepth -= 1
-          if (parenDepth === 0) { end = j; break }
-        }
-      }
+      const end = sliceQuotedBody(k + 2, 1, false)
       const sub = text.slice(k + 2, end === -1 ? text.length : end)
       collectPsSubMutations(sub)
       if (sub.includes('$((')) collectArithMutations(sub)
@@ -1552,8 +1597,11 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
 
   const isMutatedBindKey = (key) => {
     if (mutatedBindKeys.has(key)) return true
-    if (mutatedPsEnvLower.size > 0 && key.startsWith('psenv:')) {
-      return mutatedPsEnvLower.has(key.slice(6).toLowerCase())
+    if (mutatedPsVarLower.size > 0 && key.startsWith('sh:')) {
+      return mutatedPsVarLower.has(key.slice(3).toLowerCase())
+    }
+    if ((key.startsWith('psenv:') || key.startsWith('cmdenv:')) && mutatedPsEnvLower.size > 0) {
+      return mutatedPsEnvLower.has(key.slice(key.indexOf(':') + 1).toLowerCase())
     }
     return false
   }
@@ -1565,63 +1613,68 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
     lastSpanEnd.set(seg.rawBindKey, seg.end)
   }
 
-  const MAX_STATE_CAP = MAX_EXPAND_VARIANTS * 4
+  const stateKeyOf = (combined, bound) => {
+    if (bound === null || bound.size === 0) return `0:${combined}`
+    let suffix = ''
+    for (const [k, v] of bound) suffix += `\0${k.length}:${k}=${v.length}:${v}`
+    return `1:${combined.length}:${combined}${suffix}`
+  }
+  const MAX_STATE_CAP = MAX_EXPAND_VARIANTS * 16
   let forceFullIndetWildcard = false
   const tailForcesFullAfter = (spanEnd) => {
     const tailAfterCap = text.slice(spanEnd)
     return !tailAfterCap || /[$%]/.test(tailAfterCap) || /^[.-]/.test(tailAfterCap)
   }
-  const isTruncatedExpansionUnsafe = (prefix, piece, tailForcesFull) => (
+  // `varPrefix` carries only variable-expanded text (not static literal path prefixes),
+  // so a benign literal path like `/tmp/proj/` never triggers full-wildcard widening.
+  const isTruncatedExpansionUnsafe = (prefix, varPrefix, piece, tailForcesFull) => (
     tailForcesFull
-    || /[\\/~:]/.test(prefix)
+    || /[\\/~:]/.test(varPrefix)
     || /[\\/~:]/.test(piece)
-    || prefix.includes('..')
+    || varPrefix.includes('..')
     || piece.includes('..')
     || (prefix.endsWith('.') && piece.startsWith('.'))
   )
-  const appendChoices = (choices, spanEnd, rawBindKey = null) => {
+  let lastVarSpanEnd = -1
+  const appendChoices = (choices, spanEnd, rawBindKey = null, isVarSeg = false) => {
     const bindKey = rawBindKey !== null && (refCounts.get(rawBindKey) ?? 0) >= 2 ? rawBindKey : null
     const isLastRef = bindKey !== null && lastSpanEnd.get(bindKey) <= spanEnd
     if (states.length === 1 && choices.length === 1 && !(bindKey !== null && states[0].bound?.has(bindKey))) {
       if (states[0].text.length + choices[0].length > maxOutputLen) {
         indeterminate = true
         if (spanEnd > lastIndetEnd) lastIndetEnd = spanEnd
-        if (isTruncatedExpansionUnsafe(states[0].text, choices[0], tailForcesFullAfter(spanEnd))) {
+        if (isTruncatedExpansionUnsafe(states[0].text, states[0].varText, choices[0], tailForcesFullAfter(spanEnd))) {
           forceFullIndetWildcard = true
         }
       } else {
         states[0].text += choices[0]
+        if (isVarSeg) states[0].varText += choices[0]
       }
       return
     }
     const next = []
     const seenNext = new Set()
-    const seenTexts = new Set()
+    const nextTextCounts = new Map()
     let overflowed = false
-    let stateCapHit = false
     let textCapUnsafe = false
     let tailForcesFull
     const getTailForcesFull = () => (tailForcesFull ??= tailForcesFullAfter(spanEnd))
-    outer: for (const state of states) {
+    // Intermediate segments are bounded by state slots (MAX_STATE_CAP) rather than
+    // MAX_EXPAND_VARIANTS: partial prefixes of a bound variable expression may exceed
+    // 8 intermediate texts while the final repeated-variable expansion fits in <=8.
+    for (const state of states) {
       const hasBound = bindKey !== null && state.bound !== null && state.bound.has(bindKey)
       const pieceList = hasBound ? [state.bound.get(bindKey)] : choices
       const shouldBind = bindKey !== null && !hasBound && pieceList.length > 1
       for (const piece of pieceList) {
         if (state.text.length + piece.length > maxOutputLen) {
           overflowed = true
-          if (isTruncatedExpansionUnsafe(state.text, piece, getTailForcesFull())) {
+          if (isTruncatedExpansionUnsafe(state.text, state.varText, piece, getTailForcesFull())) {
             textCapUnsafe = true
           }
           continue
         }
         const combined = state.text + piece
-        if (!seenTexts.has(combined) && seenTexts.size >= MAX_EXPAND_VARIANTS) {
-          overflowed = true
-          if (isTruncatedExpansionUnsafe(state.text, piece, getTailForcesFull())) {
-            textCapUnsafe = true
-          }
-          continue
-        }
         let nextBound = state.bound ?? null
         if (shouldBind) {
           nextBound = new Map(nextBound ?? undefined)
@@ -1634,17 +1687,30 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         if (nextBound !== null && nextBound.size === 0) nextBound = null
         const dedupKey = stateKeyOf(combined, nextBound)
         if (seenNext.has(dedupKey)) continue
+        seenNext.add(dedupKey)
+        const nextVarText = isVarSeg ? state.varText + piece : state.varText
+        const nextState = { text: combined, varText: nextVarText, bound: nextBound }
         if (next.length >= MAX_STATE_CAP) {
           overflowed = true
-          stateCapHit = true
-          break outer
+          // Keep at least one state per unique expanded text rather than breaking early.
+          if (!nextTextCounts.has(combined)) {
+            for (let idx = 0; idx < next.length; idx += 1) {
+              if ((nextTextCounts.get(next[idx].text) ?? 0) > 1) {
+                const oldText = next[idx].text
+                nextTextCounts.set(oldText, nextTextCounts.get(oldText) - 1)
+                next[idx] = nextState
+                nextTextCounts.set(combined, 1)
+                break
+              }
+            }
+          }
+          continue
         }
-        seenNext.add(dedupKey)
-        seenTexts.add(combined)
-        next.push({ text: combined, bound: nextBound })
+        nextTextCounts.set(combined, (nextTextCounts.get(combined) ?? 0) + 1)
+        next.push(nextState)
       }
     }
-    if (stateCapHit || textCapUnsafe) forceFullIndetWildcard = true
+    if (textCapUnsafe) forceFullIndetWildcard = true
     if (overflowed) {
       indeterminate = true
       if (spanEnd > lastIndetEnd) lastIndetEnd = spanEnd
@@ -1667,11 +1733,42 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
     return out.length > 0 ? [...new Set(out)] : ['']
   }
   for (const seg of segments) {
-    if (seg.kind === 'lit') appendChoices([seg.text], seg.end, null)
-    else appendChoices(resolveChoices(seg.vals, seg.fallback, seg.end), seg.end, seg.rawBindKey)
+    if (seg.kind === 'lit') appendChoices([seg.text], seg.end, null, false)
+    else {
+      lastVarSpanEnd = seg.end
+      appendChoices(resolveChoices(seg.vals, seg.fallback, seg.end), seg.end, seg.rawBindKey, true)
+    }
   }
- return {
-    values: [...new Set(states.map(s => s.text))],
+  // Apply the text-variant cap on final expanded texts (deduplicated across internal
+  // binding states), widening only based on dropped candidates' variable-derived text.
+  const finalStates = []
+  const seenFinalTexts = new Set()
+  for (const state of states) {
+    if (!seenFinalTexts.has(state.text)) {
+      seenFinalTexts.add(state.text)
+      finalStates.push(state)
+    }
+  }
+  let values
+  if (finalStates.length > MAX_EXPAND_VARIANTS) {
+    values = finalStates.slice(0, MAX_EXPAND_VARIANTS).map(s => s.text)
+    indeterminate = true
+    const tailEnd = lastVarSpanEnd >= 0 ? lastVarSpanEnd : text.length
+    if (tailEnd > lastIndetEnd) lastIndetEnd = tailEnd
+    if (!forceFullIndetWildcard) {
+      const tailUnsafe = tailForcesFullAfter(tailEnd)
+      for (const item of finalStates.slice(MAX_EXPAND_VARIANTS)) {
+        if (tailUnsafe || /[\\/~:]/.test(item.varText) || item.varText.includes('..')) {
+          forceFullIndetWildcard = true
+          break
+        }
+      }
+    }
+  } else {
+    values = finalStates.map(s => s.text)
+  }
+  return {
+    values,
     indeterminate,
     indeterminateWildcard: indeterminate
       ? (forceFullIndetWildcard ? '/**' : buildIndeterminateWildcard(lastIndetEnd >= 0 ? text.slice(lastIndetEnd) : ''))
@@ -4085,11 +4182,13 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
 
   if (tokens.length === 0) return { persistent: false, cmdVars: localVars }
 
-  // PowerShell `$H = VALUE`, `$env:HOME = VALUE`, `$H += VALUE`
-  if (tokens.length >= 3 && !tokens[0].redir && !tokens[1].redir && !tokens[2].redir
-    && /^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*$/i.test(tokens[0].value)
+  // PowerShell `$H = VALUE`, `$env:HOME = VALUE`, `${env:HOME} = VALUE`, `$H += VALUE`
+  const psTokenMatch = tokens.length >= 3
+    ? /^\$(?:\{env:([A-Za-z_][A-Za-z0-9_]*)\}|(?:env:)?([A-Za-z_][A-Za-z0-9_]*))$/i.exec(tokens[0].value)
+    : null
+  if (tokens.length >= 3 && psTokenMatch !== null && !tokens[0].redir && !tokens[1].redir && !tokens[2].redir
     && (tokens[1].value === '=' || tokens[1].value === '+=')) {
-    const name = tokens[0].value.replace(/^\$(?:env:)?/i, '')
+    const name = psTokenMatch[1] || psTokenMatch[2]
     const rhs = tokens.slice(2).filter(t => !t.redir).map(t => t.value).join(' ')
     const isAppend = tokens[1].value === '+='
     recordLocalVar(localVars, name, expandRhs(rhs), {
@@ -4099,15 +4198,16 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     })
     return { persistent: true, cmdVars: localVars }
   }
-  // PowerShell `$H=VALUE`, `$env:HOME=VALUE`, or `$H+=VALUE`
+  // PowerShell `$H=VALUE`, `$env:HOME=VALUE`, `${env:HOME}=VALUE`, `$H+=VALUE`, `${env:HOME}+=VALUE`
   if (tokens.length >= 1 && !tokens[0].redir) {
-    const psInline = /^\$(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(\+?=)(.*)$/is.exec(tokens[0].value)
+    const psInline = /^\$(?:\{env:([A-Za-z_][A-Za-z0-9_]*)\}|(?:env:)?([A-Za-z_][A-Za-z0-9_]*))(\+?=)(.*)$/is.exec(tokens[0].value)
     if (psInline !== null) {
-      const isAppend = psInline[2] === '+='
-      recordLocalVar(localVars, psInline[1], expandRhs(psInline[3]), {
+      const name = psInline[1] || psInline[2]
+      const isAppend = psInline[3] === '+='
+      recordLocalVar(localVars, name, expandRhs(psInline[4]), {
         append: isAppend,
         conditional,
-        defaultValues: (conditional || isAppend) ? defaultsFor(psInline[1]) : undefined,
+        defaultValues: (conditional || isAppend) ? defaultsFor(name) : undefined,
       })
       return { persistent: true, cmdVars: localVars }
     }
