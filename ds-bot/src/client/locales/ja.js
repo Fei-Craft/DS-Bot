@@ -3842,6 +3842,7 @@ export const JA = {
   "Restart DS Bot to start using version {version}.": "バージョン {version} の使用を開始するには DS Bot を再起動してください。",
   "DS Bot engine {version} is available": "DS Bot エンジン {version} が利用可能です",
   "DS Bot engine {version}": "DS Bot エンジン {version}",
+  "DS Bot stopped before this turn finished.": "このターンが完了する前に DS Bot が停止しました。",
   "Start a clean section": "新しいセクションを開始",
   "Start a clean section for idle Bots here, or add @Bot": "ここで待機中の Bot の新しいセクションを開始するか、@Bot を指定",
   "Begin with a clean context; earlier messages stay searchable": "新しいコンテキストで開始します。以前のメッセージは検索可能です",

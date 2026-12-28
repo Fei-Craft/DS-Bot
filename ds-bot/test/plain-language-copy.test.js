@@ -17,7 +17,8 @@ const { outputFiles } = await build({
       export * from './new-part-model.js'
       export { NEW_PART } from './command-actions.js'
       export { ToolApprovalCard } from './approval-card.js'
-      export { SecretCard } from './secret-card.js'
+      export { SecretCard, SecretsPage } from './secret-card.js'
+      export { failureText } from './turn-error.js'
       export { QueueDockPresenter } from './queue-dock.js'
       export { TECH_DETAILS_CSS } from './tech-details.js'
     `,
@@ -116,6 +117,7 @@ const {
   botUpdateInstalledLabel,
   botUpdateRestartText,
   engineRowLabel,
+  interruptedTurnMessage,
   engineUpdateDialogLabel,
   engineUpdatingLabel,
   engineInstalledRestartText,
@@ -137,6 +139,7 @@ const {
   formatGroupNewPartOutcome,
   ToolApprovalCard,
   SecretCard,
+  SecretsPage,
   QueueDockPresenter,
   TECH_DETAILS_CSS,
 } = mod.exports
@@ -196,6 +199,7 @@ test('brand helper adapts host, agent, preset, and update copy between standalon
     botUpdateInstalledLabel('1.2.3', desktopWin),
     botUpdateRestartText('1.2.3', desktopWin),
     engineRowLabel(desktopWin),
+    interruptedTurnMessage(desktopWin),
     engineUpdateDialogLabel(desktopWin),
     engineUpdatingLabel(desktopWin),
     engineInstalledRestartText('1.2.3', desktopWin),
@@ -218,6 +222,8 @@ test('brand helper adapts host, agent, preset, and update copy between standalon
   assert.match(botUpdateInstalledLabel('1.2.3', pluginWin), /Restart DSH/)
   assert.match(botUpdateRestartText('1.2.3', pluginWin), /Restart DSH/)
   assert.equal(engineRowLabel(pluginWin), 'DeepSeek Harness')
+  assert.equal(interruptedTurnMessage(desktopWin), 'DS Bot stopped before this turn finished.')
+  assert.equal(interruptedTurnMessage(pluginWin), 'DeepSeek Harness stopped before this turn finished.')
   assert.equal(engineUpdateDialogLabel(pluginWin), 'DSH update')
   assert.equal(engineUpdatingLabel(pluginWin), 'Updating DSH…')
 })
@@ -258,6 +264,9 @@ test('brand helper respects explicit __DS_BOT_STANDALONE__ false vs true build f
   assert.equal(standalone.defaultPresetDescription(pluginScope), 'The default for new tasks in DS Bot.')
   assert.equal(standalone.presetFallbackDescription('missing', pluginScope), 'Standard is unavailable (missing); DS Bot will choose the preset.')
   assert.equal(standalone.engineRowLabel(pluginScope), 'Runtime engine')
+  assert.equal(standalone.interruptedTurnMessage(pluginScope), 'DS Bot stopped before this turn finished.')
+  assert.equal(standalone.failureText('INTERRUPTED', { name: 'Chief', provider: 'DeepSeek' }), 'DS Bot stopped before this turn finished.')
+  assert.equal(nonStandalone.failureText('INTERRUPTED', { name: 'Chief', provider: 'DeepSeek' }), 'DeepSeek Harness stopped before this turn finished.')
 })
 
 test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_case/camelCase IDs to plain language', () => {
@@ -326,6 +335,24 @@ test('tool-labels maps built-in tools, namespaced MCP tools, and unknown snake_c
   assert.equal(formatToolApprovalTitle('builtin:read_file', 'Chief'), 'Allow Chief to read files?')
   assert.equal(formatToolApprovalTitle('default:bash', 'Chief'), 'Allow Chief to run this command?')
   assert.equal(formatToolApprovalTitle('builtin:browser_navigate', 'Chief'), 'Allow Chief to use the browser?')
+
+  // Unknown browser_* / computer_* tools must NOT collapse to generic browser/computer copy
+  assert.equal(
+    formatToolApprovalTitle('browser_install_extension', 'Chief'),
+    'Allow Chief to use browser install extension?',
+  )
+  assert.equal(
+    formatToolApprovalTitle('builtin:browser_install_extension', 'Chief'),
+    'Allow Chief to use browser install extension?',
+  )
+  assert.equal(
+    formatToolApprovalTitle('computer_exec', 'Chief'),
+    'Allow Chief to use computer exec?',
+  )
+  assert.equal(
+    formatToolApprovalTitle('default:computer_exec', 'Chief'),
+    'Allow Chief to use computer exec?',
+  )
 })
 
 test('ToolApprovalCard hides raw tool ID inside pure native uncontrolled TechnicalDetails with >=28px hit target', () => {
@@ -791,5 +818,56 @@ test('UpdateButton auto-closes and reports error when popover loading fails, the
   assert.equal(btn.props['aria-expanded'], true)
   assert.equal(attempts, 2)
   assert.equal(allNodes(tree, n => n.type === StubPopover).length, 1)
+})
+
+test('Settings Secrets 1Password TechnicalDetails rows use bt-tech-label and bt-tech-code classes', () => {
+  reset()
+  const Section = ({ title, action, children }) => ({ type: 'section', props: { title, children: [action, children] } })
+  const roster = {
+    bots: [{ id: 'chief', name: 'Chief' }],
+    byId: { chief: { id: 'chief', name: 'Chief' } },
+    secrets: [{
+      name: 'OP_TOKEN',
+      kind: 'external',
+      reference: 'op://Dev/GitHub/token',
+      scope: 'all',
+      purpose: 'GitHub API',
+      createdAt: 1700000000000,
+    }],
+    secretStore: { mode: 'plaintext', locked: false },
+  }
+  const actions = {
+    secretSet: async () => true,
+    secretUpdate: async () => true,
+    secretDelete: async () => true,
+  }
+  const run = fn => Promise.resolve(fn)
+
+  // Initial render: expand the external secret row to inspect ReferenceEditor
+  let tree = render(SecretsPage, { roster, actions, run, Section })
+  const rowToggle = allNodes(tree, n => n.type === 'button' && n.props?.className?.includes('bt-secret-summary'))[0]
+  assert.ok(rowToggle, 'expected secret row toggle button')
+  rowToggle.props.onClick()
+  tree = render(SecretsPage, { roster, actions, run, Section })
+
+  assert.equal(allNodes(tree, n => n.props?.className === 'bt-tech-key').length, 0)
+  assert.equal(allNodes(tree, n => n.props?.className === 'bt-tech-val').length, 0)
+  assert.ok(allNodes(tree, n => n.props?.className === 'bt-tech-label' && textOf(n) === 'Reference format').length >= 1)
+  assert.ok(allNodes(tree, n => n.props?.className === 'bt-tech-code' && textOf(n) === 'op://vault/item/field').length >= 1)
+
+  // Also open AddSecret and switch source to 1Password
+  const addBtn = allNodes(tree, n => n.type === 'button' && textOf(n).includes('Add a key'))[0]
+  assert.ok(addBtn, 'expected Add a key button')
+  addBtn.props.onClick()
+  tree = render(SecretsPage, { roster, actions, run, Section })
+  const opBtn = allNodes(tree, n => n.type === 'button' && textOf(n) === '1Password')[0]
+  assert.ok(opBtn, 'expected 1Password source switch button')
+  opBtn.props.onClick()
+  tree = render(SecretsPage, { roster, actions, run, Section })
+
+  assert.equal(allNodes(tree, n => n.props?.className === 'bt-tech-key').length, 0)
+  assert.equal(allNodes(tree, n => n.props?.className === 'bt-tech-val').length, 0)
+  assert.ok(allNodes(tree, n => n.props?.className === 'bt-tech-label' && textOf(n) === 'Reference format').length >= 2)
+  assert.ok(allNodes(tree, n => n.props?.className === 'bt-tech-code' && textOf(n) === 'op://vault/item/field').length >= 2)
 })
 

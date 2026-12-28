@@ -4281,6 +4281,7 @@ const HOST_ZH = {
   'Restart DS Bot to start using version {version}.': '重启 DS Bot 后开始使用 {version} 版本。',
   'DS Bot engine {version} is available': 'DS Bot 引擎 {version} 可以更新',
   'DS Bot engine {version}': 'DS Bot 引擎 {version}',
+  'DS Bot stopped before this turn finished.': 'DS Bot 中断，本轮未能完成。',
   'Start a clean section': '开启干净上下文',
   'Start a clean section for idle Bots here, or add @Bot': '为这里空闲的 Bot 开启干净上下文，或加 @Bot 指定',
   'Begin with a clean context; earlier messages stay searchable': '从干净的上下文开始；之前的消息仍可搜索',

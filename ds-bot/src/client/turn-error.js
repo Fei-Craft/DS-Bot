@@ -5,6 +5,7 @@ import { SPRING_SLIDE, spring } from './motion.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
 import { extractProviderReason, failureLabelWithStatus, isAuthLikeFailure, knownFailure, shouldShowProviderReason } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
+import { interruptedTurnMessage } from './brand-copy.js'
 import { freshConversationLabel } from './new-part-copy.js'
 import { useRosterPick } from './memo.js'
 import { DeepViewRow } from './ui/deep-view.js'
@@ -69,7 +70,7 @@ export function failureText(code, { name, provider, status }) {
     case 'BAD_REQUEST': return status === undefined
       ? t('The model service refused the request.')
       : t('{provider} refused this request ({status}).', { provider, status })
-    case 'INTERRUPTED': return t('DeepSeek Harness stopped before this turn finished.')
+    case 'INTERRUPTED': return interruptedTurnMessage()
     case 'CONTEXT_WINDOW_EXCEEDED': return t('This conversation no longer fits in the context window. Start a clean section to continue.')
     case 'IMAGE_REQUEST_TOO_LARGE': return t('Image too large for {provider}. Send a smaller image or switch models.', { provider })
     case REQUEST_TOO_LARGE: return status === undefined

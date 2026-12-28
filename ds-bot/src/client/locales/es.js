@@ -3875,6 +3875,7 @@ export const ES = {
   "Restart DS Bot to start using version {version}.": "Reinicia DS Bot para empezar a usar la versión {version}.",
   "DS Bot engine {version} is available": "El motor de DS Bot {version} está disponible",
   "DS Bot engine {version}": "Motor de DS Bot {version}",
+  "DS Bot stopped before this turn finished.": "DS Bot se detuvo antes de que terminara este turno.",
   "Start a clean section": "Iniciar una sección limpia",
   "Start a clean section for idle Bots here, or add @Bot": "Inicia una sección limpia para los Bots inactivos aquí o añade @Bot",
   "Begin with a clean context; earlier messages stay searchable": "Empieza con un contexto limpio; los mensajes anteriores siguen siendo buscables",

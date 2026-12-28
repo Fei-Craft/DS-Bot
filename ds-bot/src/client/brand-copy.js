@@ -79,6 +79,12 @@ export function engineRowLabel(scope) {
   return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t('Runtime engine') : 'DeepSeek Harness'
 }
 
+export function interruptedTurnMessage(scope) {
+  return STANDALONE_BUILD || isStandaloneDesktop(scope)
+    ? t('DS Bot stopped before this turn finished.')
+    : t('DeepSeek Harness stopped before this turn finished.')
+}
+
 export {
   botUpdateInstalledLabel,
   botUpdateRestartText,

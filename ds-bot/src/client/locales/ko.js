@@ -3875,6 +3875,7 @@ export const KO = {
   "Restart DS Bot to start using version {version}.": "버전 {version}을(를) 사용하려면 DS Bot을 다시 시작하세요.",
   "DS Bot engine {version} is available": "DS Bot 엔진 {version} 버전을 사용할 수 있습니다",
   "DS Bot engine {version}": "DS Bot 엔진 {version}",
+  "DS Bot stopped before this turn finished.": "이번 차례가 끝나기 전에 DS Bot이 중지되었습니다.",
   "Start a clean section": "새 파트 시작",
   "Start a clean section for idle Bots here, or add @Bot": "여기서 대기 중인 Bot의 새 파트를 시작하거나 @Bot을 지정하세요",
   "Begin with a clean context; earlier messages stay searchable": "새 컨텍스트로 시작하며 이전 메시지는 계속 검색할 수 있습니다",

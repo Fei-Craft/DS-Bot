@@ -4328,6 +4328,7 @@ var init_zh = __esm({
       "Restart DS Bot to start using version {version}.": "重启 DS Bot 后开始使用 {version} 版本。",
       "DS Bot engine {version} is available": "DS Bot 引擎 {version} 可以更新",
       "DS Bot engine {version}": "DS Bot 引擎 {version}",
+      "DS Bot stopped before this turn finished.": "DS Bot 中断，本轮未能完成。",
       "Start a clean section": "开启干净上下文",
       "Start a clean section for idle Bots here, or add @Bot": "为这里空闲的 Bot 开启干净上下文，或加 @Bot 指定",
       "Begin with a clean context; earlier messages stay searchable": "从干净的上下文开始；之前的消息仍可搜索",
@@ -8386,6 +8387,7 @@ var init_ja = __esm({
       "Restart DS Bot to start using version {version}.": "バージョン {version} の使用を開始するには DS Bot を再起動してください。",
       "DS Bot engine {version} is available": "DS Bot エンジン {version} が利用可能です",
       "DS Bot engine {version}": "DS Bot エンジン {version}",
+      "DS Bot stopped before this turn finished.": "このターンが完了する前に DS Bot が停止しました。",
       "Start a clean section": "新しいセクションを開始",
       "Start a clean section for idle Bots here, or add @Bot": "ここで待機中の Bot の新しいセクションを開始するか、@Bot を指定",
       "Begin with a clean context; earlier messages stay searchable": "新しいコンテキストで開始します。以前のメッセージは検索可能です",
@@ -13335,6 +13337,7 @@ var init_ko = __esm({
       "Restart DS Bot to start using version {version}.": "버전 {version}을(를) 사용하려면 DS Bot을 다시 시작하세요.",
       "DS Bot engine {version} is available": "DS Bot 엔진 {version} 버전을 사용할 수 있습니다",
       "DS Bot engine {version}": "DS Bot 엔진 {version}",
+      "DS Bot stopped before this turn finished.": "이번 차례가 끝나기 전에 DS Bot이 중지되었습니다.",
       "Start a clean section": "새 파트 시작",
       "Start a clean section for idle Bots here, or add @Bot": "여기서 대기 중인 Bot의 새 파트를 시작하거나 @Bot을 지정하세요",
       "Begin with a clean context; earlier messages stay searchable": "새 컨텍스트로 시작하며 이전 메시지는 계속 검색할 수 있습니다",
@@ -18285,6 +18288,7 @@ var init_es = __esm({
       "Restart DS Bot to start using version {version}.": "Reinicia DS Bot para empezar a usar la versión {version}.",
       "DS Bot engine {version} is available": "El motor de DS Bot {version} está disponible",
       "DS Bot engine {version}": "Motor de DS Bot {version}",
+      "DS Bot stopped before this turn finished.": "DS Bot se detuvo antes de que terminara este turno.",
       "Start a clean section": "Iniciar una sección limpia",
       "Start a clean section for idle Bots here, or add @Bot": "Inicia una sección limpia para los Bots inactivos aquí o añade @Bot",
       "Begin with a clean context; earlier messages stay searchable": "Empieza con un contexto limpio; los mensajes anteriores siguen siendo buscables",
@@ -23191,6 +23195,7 @@ var init_fr = __esm({
       "Restart DS Bot to start using version {version}.": "Redémarrez DS Bot pour commencer à utiliser la version {version}.",
       "DS Bot engine {version} is available": "Le moteur DS Bot {version} est disponible",
       "DS Bot engine {version}": "Moteur DS Bot {version}",
+      "DS Bot stopped before this turn finished.": "DS Bot s’est arrêté avant la fin de ce tour.",
       "Start a clean section": "Démarrer une section vierge",
       "Start a clean section for idle Bots here, or add @Bot": "Démarrez une section vierge pour les Bots inactifs ici ou ajoutez @Bot",
       "Begin with a clean context; earlier messages stay searchable": "Commencez avec un contexte vierge ; les messages précédents restent consultables",
@@ -28140,6 +28145,7 @@ var init_de = __esm({
       "Restart DS Bot to start using version {version}.": "Starte DS Bot neu, um Version {version} zu verwenden.",
       "DS Bot engine {version} is available": "DS Bot-Engine {version} ist verfügbar",
       "DS Bot engine {version}": "DS Bot-Engine {version}",
+      "DS Bot stopped before this turn finished.": "DS Bot wurde beendet, bevor dieser Durchgang abgeschlossen war.",
       "Start a clean section": "Neuen Abschnitt starten",
       "Start a clean section for idle Bots here, or add @Bot": "Starte hier einen neuen Abschnitt für freie Bots oder füge @Bot hinzu",
       "Begin with a clean context; earlier messages stay searchable": "Starte mit leerem Kontext; frühere Nachrichten bleiben durchsuchbar",
@@ -58284,8 +58290,8 @@ function classifyTool(toolId) {
   if (FILE_SEARCH_TOOLS.has(key)) return "file-search";
   if (WEB_SEARCH_TOOLS.has(key)) return "web-search";
   if (WEB_FETCH_TOOLS.has(key)) return "web-fetch";
-  if (BROWSER_TOOLS.has(key) || key.startsWith("browser_")) return "browser";
-  if (COMPUTER_TOOLS.has(key) || key.startsWith("computer_")) return "computer";
+  if (BROWSER_TOOLS.has(key)) return "browser";
+  if (COMPUTER_TOOLS.has(key)) return "computer";
   if (CODE_RUN_TOOLS.has(key)) return "code-run";
   if (MAIL_SEND_TOOLS.has(key)) return "mail-send";
   if (MAIL_DRAFT_TOOLS.has(key)) return "mail-draft";
@@ -75843,8 +75849,8 @@ function ReferenceEditor({ secret, onSave, disabled = false }) {
       (0, import_react53.createElement)(
         "div",
         { className: "bt-tech-row" },
-        (0, import_react53.createElement)("span", { className: "bt-tech-key" }, t("Reference format")),
-        (0, import_react53.createElement)("code", { className: "bt-tech-val" }, "op://vault/item/field")
+        (0, import_react53.createElement)("span", { className: "bt-tech-label" }, t("Reference format")),
+        (0, import_react53.createElement)("code", { className: "bt-tech-code" }, "op://vault/item/field")
       )
     )
   );
@@ -75957,8 +75963,8 @@ function AddSecret({ actions, run: run2, onDone }) {
         (0, import_react53.createElement)(
           "div",
           { className: "bt-tech-row" },
-          (0, import_react53.createElement)("span", { className: "bt-tech-key" }, t("Reference format")),
-          (0, import_react53.createElement)("code", { className: "bt-tech-val" }, "op://vault/item/field")
+          (0, import_react53.createElement)("span", { className: "bt-tech-label" }, t("Reference format")),
+          (0, import_react53.createElement)("code", { className: "bt-tech-code" }, "op://vault/item/field")
         )
       )
     ] : (0, import_react53.createElement)("label", { className: "bt-q-field bt-secret-field bt-secret-field-multi" }, (0, import_react53.createElement)(MaskedInput, { value, onChange: setValue, onEnter: save, label: t("Value"), multiline: true })),
@@ -76341,6 +76347,9 @@ function presetFallbackDescription(reason, scope) {
 }
 function engineRowLabel(scope) {
   return STANDALONE_BUILD3 || isStandaloneDesktop(scope) ? t("Runtime engine") : "DeepSeek Harness";
+}
+function interruptedTurnMessage(scope) {
+  return STANDALONE_BUILD3 || isStandaloneDesktop(scope) ? t("DS Bot stopped before this turn finished.") : t("DeepSeek Harness stopped before this turn finished.");
 }
 
 // src/client/bot-draft.js
@@ -86228,7 +86237,7 @@ function failureText(code, { name, provider, status }) {
     case "BAD_REQUEST":
       return status === void 0 ? t("The model service refused the request.") : t("{provider} refused this request ({status}).", { provider, status });
     case "INTERRUPTED":
-      return t("DeepSeek Harness stopped before this turn finished.");
+      return interruptedTurnMessage();
     case "CONTEXT_WINDOW_EXCEEDED":
       return t("This conversation no longer fits in the context window. Start a clean section to continue.");
     case "IMAGE_REQUEST_TOO_LARGE":

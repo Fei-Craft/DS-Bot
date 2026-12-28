@@ -459,8 +459,8 @@ function ReferenceEditor({ secret, onSave, disabled = false }) {
         : saved ? h('div', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Updated.')) : null,
     h(TechnicalDetails, { className: 'bt-secret-tech' },
       h('div', { className: 'bt-tech-row' },
-        h('span', { className: 'bt-tech-key' }, t('Reference format')),
-        h('code', { className: 'bt-tech-val' }, 'op://vault/item/field'))))
+        h('span', { className: 'bt-tech-label' }, t('Reference format')),
+        h('code', { className: 'bt-tech-code' }, 'op://vault/item/field'))))
 }
 
 function SecretRow({ secret, roster, actions, run, open, onToggle, readOnly = false }) {
@@ -540,8 +540,8 @@ function AddSecret({ actions, run, onDone }) {
           }),
           h(TechnicalDetails, { key: 'tech', className: 'bt-secret-tech' },
             h('div', { className: 'bt-tech-row' },
-              h('span', { className: 'bt-tech-key' }, t('Reference format')),
-              h('code', { className: 'bt-tech-val' }, 'op://vault/item/field'))),
+              h('span', { className: 'bt-tech-label' }, t('Reference format')),
+              h('code', { className: 'bt-tech-code' }, 'op://vault/item/field'))),
         ]
       : h('label', { className: 'bt-q-field bt-secret-field bt-secret-field-multi' }, h(MaskedInput, { value, onChange: setValue, onEnter: save, label: t('Value'), multiline: true })),
     h('div', { className: 'bt-secret-row-actions' },
