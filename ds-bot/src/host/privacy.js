@@ -4406,6 +4406,21 @@ export function plainPowerShellAsPosix(text) {
   }
 }
 
+// Skip an unquoted `time` prefix plus optional `-p` / `--` flags (`time`, `time -p`, `time --`).
+// Returns `start + k` past the consumed prefix tokens, or unchanged `start` if not `time`.
+function skipTimePrefixTokens(tokens, start) {
+  if (start < tokens.length && !tokens[start].redir && !tokens[start].quoted
+    && tokens[start].value.toLowerCase() === 'time') {
+    let next = start + 1
+    while (next < tokens.length && !tokens[next].redir && !tokens[next].quoted
+      && (tokens[next].value === '-p' || tokens[next].value === '--')) {
+      next += 1
+    }
+    return next
+  }
+  return start
+}
+
 function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
   let depth = branchDepth
   let loops = loopDepth
@@ -4423,6 +4438,11 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
       }
       if (work === tokens) work = tokens.slice()
       work[start] = { ...tok, value: strippedHead }
+      continue
+    }
+    const afterTime = skipTimePrefixTokens(work, start)
+    if (afterTime !== start) {
+      start = afterTime
       continue
     }
     const lower = tok.value.toLowerCase()
@@ -4450,7 +4470,40 @@ function stripShellCompoundKeywords(tokens, branchDepth, loopDepth = 0) {
   return { tokens: work.slice(start), branchDepth: depth, loopDepth: loops, openedLoop }
 }
 
-function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false } = {}) {
+// Find the end of a PowerShell assignment RHS in unmodified source text `text` starting at
+// `rhsStart`: stops at top-level `;`, newline, pipeline `|`, or a `)` that closes an enclosing
+// `$(...)` / grouping outside RHS parentheses. Honors single quotes (`''` escape), double quotes
+// and PowerShell backtick escapes so quoted `;`/`)`/`+` never terminate the RHS early.
+function scanPsAssignmentRhsEnd(text, rhsStart) {
+  let parenDepth = 0
+  let quote = null
+  for (let i = rhsStart; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote === "'") {
+      if (ch === "'") {
+        if (text[i + 1] === "'") { i += 1; continue }
+        quote = null
+      }
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '`') { i += 1; continue }
+      if (ch === '"') quote = null
+      continue
+    }
+    if (ch === '`') { i += 1; continue }
+    if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '(') { parenDepth += 1; continue }
+    if (ch === ')') {
+      if (parenDepth > 0) { parenDepth -= 1; continue }
+      return i
+    }
+    if (parenDepth === 0 && (ch === ';' || ch === '\n' || ch === '\r' || ch === '|')) return i
+  }
+  return text.length
+}
+
+function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, psRawName, psRawRhs, psRawAppend = false } = {}) {
   const expandRhs = (raw, sourceVars = localVars) => {
     const out = []
     let indeterminate = false
@@ -4470,38 +4523,143 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     return out.length > 0 ? [...new Set(out)] : undefined
   }
 
-  if (tokens.length === 0) return { persistent: false, cmdVars: localVars }
-
-  // PowerShell `+` string concatenation does not require surrounding spaces (`$a+$b`,
-  // `$a +$b`, `$a+ $b`). Split on unquoted structural `+` only (never inside '...' or "...").
+  // Split raw PowerShell RHS on structural `+` ONLY (outside '...', outside "...", and outside
+  // balanced `(...)` groups). Preserves operand quotes so `'a+b'` / `"a+b"` keep literal `+`.
   const splitPsConcatOperands = (raw) => {
     if (typeof raw !== 'string' || !raw.includes('+')) return null
     const parts = []
     let cur = ''
     let quote = null
+    let parenDepth = 0
     for (let i = 0; i < raw.length; i += 1) {
       const ch = raw[i]
       if (quote === "'") {
         cur += ch
-        if (ch === "'") quote = null
+        if (ch === "'") {
+          if (raw[i + 1] === "'") { cur += raw[i + 1]; i += 1; continue }
+          quote = null
+        }
         continue
       }
       if (quote === '"') {
         cur += ch
-        if (ch === '`' || ch === '\\') {
+        if (ch === '`') {
           if (i + 1 < raw.length) { cur += raw[i + 1]; i += 1 }
           continue
         }
         if (ch === '"') quote = null
         continue
       }
+      if (ch === '`') {
+        cur += ch
+        if (i + 1 < raw.length) { cur += raw[i + 1]; i += 1 }
+        continue
+      }
       if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue }
-      if (ch === '+') { parts.push(cur.trim()); cur = ''; continue }
+      if (ch === '(') { parenDepth += 1; cur += ch; continue }
+      if (ch === ')') { parenDepth = Math.max(0, parenDepth - 1); cur += ch; continue }
+      if (ch === '+' && parenDepth === 0) { parts.push(cur.trim()); cur = ''; continue }
       cur += ch
     }
     parts.push(cur.trim())
     return parts.length >= 2 ? parts : null
   }
+  const isWrappedPsParens = (s) => {
+    if (s.length < 2 || s[0] !== '(' || s[s.length - 1] !== ')') return false
+    let depth = 0
+    let quote = null
+    for (let i = 0; i < s.length; i += 1) {
+      const ch = s[i]
+      if (quote === "'") {
+        if (ch === "'") {
+          if (s[i + 1] === "'") i += 1
+          else quote = null
+        }
+        continue
+      }
+      if (quote === '"') {
+        if (ch === '`') i += 1
+        else if (ch === '"') quote = null
+        continue
+      }
+      if (ch === '`') { i += 1; continue }
+      if (ch === "'" || ch === '"') { quote = ch; continue }
+      if (ch === '(') depth += 1
+      else if (ch === ')') {
+        depth -= 1
+        if (depth === 0) return i === s.length - 1
+      }
+    }
+    return false
+  }
+  const evalPsOperand = (rawOp) => {
+    const op = rawOp.trim()
+    if (!op) return { values: [], ok: false }
+    if (op.length >= 2 && op.startsWith("'") && op.endsWith("'")) {
+      return { values: [op.slice(1, -1).replace(/''/g, "'")], ok: true }
+    }
+    if (op.length >= 2 && op.startsWith('"') && op.endsWith('"')) {
+      const inner = op.slice(1, -1).replace(/`(.)/gs, '$1')
+      const vals = expandRhs(inner)
+      const strs = vals.filter(v => v !== SHELL_VAR_INDETERMINATE && v !== SHELL_VAR_UNSET && typeof v === 'string')
+      return { values: strs, ok: strs.length === vals.length && strs.length > 0 }
+    }
+    if (isWrappedPsParens(op)) return evalPsConcatExpr(op.slice(1, -1))
+    if (/\s/.test(op) || op.includes("'") || op.includes('"')) return { values: [], ok: false }
+    const vals = expandRhs(op)
+    const strs = vals.filter(v => v !== SHELL_VAR_INDETERMINATE && v !== SHELL_VAR_UNSET && typeof v === 'string')
+    return { values: strs, ok: strs.length === vals.length && strs.length > 0 }
+  }
+  const evalPsConcatExpr = (raw) => {
+    const parts = splitPsConcatOperands(raw)
+    const operands = parts === null ? [raw.trim()] : parts
+    if (operands.length > 16 || operands.some(op => op === '')) return { values: [], ok: false }
+    let combos = ['']
+    let allOk = true
+    for (const operand of operands) {
+      const r = evalPsOperand(operand)
+      if (!r.ok || r.values.length === 0) allOk = false
+      const next = []
+      for (const left of combos) {
+        for (const right of r.values) {
+          const joined = left + right
+          if (joined.length <= 4096 && next.length < 32) next.push(joined)
+        }
+      }
+      if (next.length === 0) { allOk = false; break }
+      combos = next
+    }
+    return { values: combos, ok: allOk && combos.length > 0 }
+  }
+
+  // Raw PowerShell assignment from analyzeShellFlow (original quotes preserved, RHS already
+  // gathered across grouping/subexpression boundaries so `$a + ($b)` and `($a)+$b` stay whole).
+  if (psRawName !== undefined) {
+    const res = evalPsConcatExpr(String(psRawRhs ?? ''))
+    if (res.values.length > 0) {
+      const vals = packShellVarValues(res.values, !res.ok)
+      recordLocalVar(localVars, psRawName, vals, {
+        append: psRawAppend,
+        conditional: conditional || !res.ok,
+        defaultValues: (conditional || psRawAppend || !res.ok) ? defaultsFor(psRawName) : undefined,
+      })
+    } else if (!String(psRawRhs ?? '').includes('+')) {
+      recordLocalVar(localVars, psRawName, expandRhs(String(psRawRhs ?? '')), {
+        append: psRawAppend,
+        conditional,
+        defaultValues: (conditional || psRawAppend) ? defaultsFor(psRawName) : undefined,
+      })
+    } else {
+      // Never fall back to treating broken `+` expressions as literal paths.
+      recordLocalVar(localVars, psRawName, [SHELL_VAR_INDETERMINATE], {
+        conditional: true,
+        defaultValues: defaultsFor(psRawName),
+      })
+    }
+    return { persistent: true, cmdVars: localVars }
+  }
+
+  if (tokens.length === 0) return { persistent: false, cmdVars: localVars }
   const tryRecordPsConcat = (name, raw, isAppend, conditional) => {
     const parts = splitPsConcatOperands(raw)
     if (parts === null || parts.length > 16 || parts.some(op => op === '' || /\s/.test(op))) return false
@@ -5426,6 +5584,11 @@ function findMatchingLoopEnd(events, startIdx) {
     while (start < toks.length) {
       const tok = toks[start]
       if (tok.redir || tok.quoted) break
+      const afterTime = skipTimePrefixTokens(toks, start)
+      if (afterTime !== start) {
+        start = afterTime
+        continue
+      }
       const lower = tok.value.toLowerCase()
       if (SHELL_LOOP_OPEN_KEYWORDS.has(lower)) {
         loopDepth += 1
@@ -5463,12 +5626,9 @@ function forLoopHeaderTokens(rawTokens) {
       continue
     }
     const lower = tok.value.toLowerCase()
-    if (lower === 'time') {
-      start += 1
-      while (start < rawTokens.length && !rawTokens[start].redir && !rawTokens[start].quoted
-        && (rawTokens[start].value === '-p' || rawTokens[start].value === '--')) {
-        start += 1
-      }
+    const afterTime = skipTimePrefixTokens(rawTokens, start)
+    if (afterTime !== start) {
+      start = afterTime
       continue
     }
     if (SHELL_COMPOUND_PREFIX_KEYWORDS.has(lower)) {
@@ -5997,6 +6157,33 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   }
 
   const events = parseShellFlow(rawText, { braceExpansion, posixEscape })
+  // Pre-gather PowerShell assignments from RAW source text so parenthesized RHS operands
+  // (`$f = $a + ($b)`, `$f = ($a)+$b`) are evaluated as one expression instead of being split
+  // into `$f = $a +` plus separate shell-group events by the POSIX-oriented flow tokenizer.
+  // Inner cmd fragments are skipped in the main loop while push/pop group markers still run.
+  const psRawAssignByEvIdx = new Map()
+  const psAssignInnerCmdIdxs = new Set()
+  if (powerShell) {
+    for (let idx = 0; idx < events.length; idx += 1) {
+      const ev = events[idx]
+      if (ev.kind !== 'cmd' || !Array.isArray(ev.tokens) || ev.tokens.length === 0 || ev.startOffset === undefined) continue
+      const m = /^\s*\$(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\s*(\+?=)\s*/i.exec(rawText.slice(ev.startOffset, ev.startOffset + 160))
+      if (m === null) continue
+      const rhsStart = ev.startOffset + m[0].length
+      const rhsEnd = scanPsAssignmentRhsEnd(rawText, rhsStart)
+      psRawAssignByEvIdx.set(idx, {
+        name: m[1],
+        rhsRaw: rawText.slice(rhsStart, rhsEnd).trim(),
+        isAppend: m[2] === '+=',
+      })
+      for (let j = idx + 1; j < events.length; j += 1) {
+        const sub = events[j]
+        if (sub.kind !== 'cmd') continue
+        if (sub.startOffset >= rhsEnd) break
+        psAssignInnerCmdIdxs.add(j)
+      }
+    }
+  }
   const psBlocks = powerShell && depth < 3 ? extractPowerShellScriptBlocks(rawText) : []
   let psBlockIdx = 0
   for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
@@ -6037,6 +6224,7 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       continue
     }
     const { tokens: rawTokens, nextSep } = event
+    if (powerShell && psAssignInnerCmdIdxs.has(evIdx)) continue
     const prevLoopDepth = loopDepth
     const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth)
     const tokens = stripped.tokens
@@ -6066,7 +6254,11 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       recordLocalVar(localVars, loopVar, expandedWords, { conditional: true })
     }
 
-    const { cmdVars } = applyShellAssignments(tokens, vars, bases, localVars, { conditional })
+    const psRawInfo = powerShell ? psRawAssignByEvIdx.get(evIdx) : undefined
+    const { cmdVars } = applyShellAssignments(tokens, vars, bases, localVars, {
+      conditional,
+      ...(psRawInfo === undefined ? {} : { psRawName: psRawInfo.name, psRawRhs: psRawInfo.rhsRaw, psRawAppend: psRawInfo.isAppend }),
+    })
     const verbInfo = expandBraceCommandVerbs(tokens, event, { braceExpansion })
     const cmdIdx = verbInfo.cmdIdx
     const exempt = verbInfo.expanded ? new Set() : searchPatternTokenIndices(tokens)
@@ -6149,6 +6341,16 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     const printfVarAssign = cmdName === 'printf' && tokens.some((t) => !t.redir && t.value.startsWith('-') && t.value.length > 1 && t.value.includes('v'))
     const longOutputBuiltin = !verbInfo.expanded && (cmdName === 'echo' || (cmdName === 'printf' && !printfVarAssign))
     const longStateBuiltin = !verbInfo.expanded && (cmdName === 'export' || cmdName === 'declare' || cmdName === 'typeset' || cmdName === 'local' || cmdName === 'readonly')
+    // For brace-expanded verbs, exempt >4096 tokens only when every variant is pure output `echo`
+    // (`{echo,}`). Expanded `printf` is conservatively never exempted (flag combos like `-xv` or
+    // mixed variants could write variables via `-v`), nor are export/declare/state builtins.
+    const longExpandedPureEcho = verbInfo.expanded
+      && !verbInfo.opaque
+      && verbInfo.variants.length > 0
+      && verbInfo.variants.every((v) => {
+        const vIdx = skipCommandWrappers(v)
+        return vIdx !== -1 && normalizeCommandName(v[vIdx].value) === 'echo'
+      })
     if (cmdIdx !== -1 && cwdStack.length === 0 && !inPipeline) {
       if (OPAQUE_CWD_COMMANDS.has(cmdName) || verbInfo.opaque) {
         cwdUncertain = true
@@ -6351,7 +6553,10 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       const val = tok.value
       if (!val) continue
       if (val.length > 4096) {
-        if (isNonFileCmd && !tok.redir && (longOutputBuiltin || (!longStateBuiltin && cmdName !== 'printf' && !val.includes('=')))) continue
+        const longExempt = verbInfo.expanded
+          ? longExpandedPureEcho
+          : (longOutputBuiltin || (!longStateBuiltin && cmdName !== 'printf' && !val.includes('=')))
+        if (isNonFileCmd && !tok.redir && longExempt) continue
         const pathLike = /[\\/~:%]/.test(val) || val.includes('..')
         if (val.includes('$') || (braceExpansion && tok.braceSpans) || pathLike || tok.redir) {
           const fallback = (pathLike || val.includes('$')) ? '/**' : '**'

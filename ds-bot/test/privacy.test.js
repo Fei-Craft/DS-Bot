@@ -7905,3 +7905,127 @@ test('PR #4632 R8 R3-MF5: PowerShell compact + assignment forms concatenate oper
   const benignSafeConcat = await env.run('pwsh', { command: "$($x = 'safe'+'ok.txt'); Get-Content $x", workdir: env.project }, 'b', agent)
   assert.deepEqual(benignSafeConcat, { ran: true }, `benign compact string concat must stay allowed: ${JSON.stringify(benignSafeConcat)}`)
 })
+
+// --- R4 (round 3 static review follow-up): braced state verbs, time-loop widening, PS parenthesized/literal plus ---
+
+test('PR #4632 R8 R4-MF1: brace-expanded state-writing verbs do not bypass long token exemption', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  const eRep = '${e}'.repeat(1400)
+  // {printf,} and {export,} drop the empty brace alternative in real bash so a single clean
+  // command verb runs ({printf,} -v and {export,} verified in round4/bash-semantics.log to read secret).
+  // Note: p{rintf,} expands to TWO words (`printf` and `p`) in real bash and does NOT set the var.
+  for (const setup of [
+    'p=$(printf ..; printf /diary/notes.txt); e=; {printf,} -v x %s ${p}' + eRep,
+    'p=$(printf ..; printf /dsh/bot/state.json); e=; {printf,} -v x %s ${p}' + eRep,
+    'p=$(printf ..; printf /diary/notes.txt); e=; {export,} x=${p}' + eRep,
+  ]) {
+    const res = await env.run('bash', { command: `${setup}; cat "$x"`, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `brace-expanded state verb must be blocked on oversized arg: ${setup.slice(-40)} ${JSON.stringify(res)}`)
+  }
+
+  // Pure-output expanded {echo,} and plain echo long strings keep the >4096 exemption.
+  for (const good of [
+    'echo ' + 'b'.repeat(5000),
+    '{echo,} ' + 'b'.repeat(5000),
+    'p=ok; e=; printf %s ${p}' + eRep,
+  ]) {
+    const ok = await env.run('bash', { command: good, workdir: env.project }, 'b', agent)
+    assert.deepEqual(ok, { ran: true }, `pure-output long command must stay allowed: ${JSON.stringify(ok)}`)
+  }
+})
+
+test('PR #4632 R8 R4-MF2: time and time -p for loops trigger two-pass cross-iteration widening', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  mkdirSync(join(env.project, 'safe'), { recursive: true })
+
+  // Real bash (round4/bash-semantics.log): iteration 1 reads project-internal safe/../diary/notes.txt
+  // (missing, inside project); iteration 2 p becomes safe/../.. so $p/diary/notes.txt reaches <root>/diary/notes.txt.
+  for (const prefix of ['time', 'time -p']) {
+    const priv = await env.run('bash', {
+      command: `p=safe; ${prefix} for x in 1 2; do p="$p/.."; cat "$p/diary/notes.txt"; done`,
+      workdir: env.project,
+    }, 'b', agent)
+    assert.equal(priv.ran, false, `${prefix} accumulating loop must be widened and blocked: ${JSON.stringify(priv)}`)
+
+    const host = await env.run('bash', {
+      command: `p=safe; ${prefix} for x in 1 2; do p="$p/.."; cat "$p/dsh/bot/state.json"; done`,
+      workdir: env.project,
+    }, 'b', agent)
+    assert.equal(host.ran, false, `${prefix} accumulating loop must block host state read: ${JSON.stringify(host)}`)
+  }
+
+  for (const good of [
+    'time for x in 1 2; do echo "$x"; done',
+    'time -p for x in 1 2; do echo "$x"; done',
+    'p=safe; time for x in 1 2; do echo "$p/notes.txt"; done',
+  ]) {
+    const ok = await env.run('bash', { command: good, workdir: env.project }, 'b', agent)
+    assert.deepEqual(ok, { ran: true }, `benign time-prefixed loop must stay allowed: ${good} ${JSON.stringify(ok)}`)
+  }
+})
+
+test('PR #4632 R8 R4-MF3: PowerShell parenthesized + assignment operands produce concatenated path candidates', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  const rhsForms = [
+    '$f = $a + ($b)',
+    '$f = $a+($b)',
+    '$f = ($a)+$b',
+    '$f = ($a) + $b',
+  ]
+  for (const open of ['$(', '@(', '(']) {
+    for (const assign of rhsForms) {
+      const command = `${open}$a = '..'; $b = '/diary/notes.txt'; ${assign}); Get-Content $f`
+      const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+      assert.equal(res.ran, false, `pwsh parenthesized concat must block private diary (value '${'../diary/notes.txt'}'): ${command}\nactual: ${JSON.stringify(res)}`)
+      assert.match(String(res.error), CLOSED, `expected private Bot block (not literal-plus fallback): ${JSON.stringify(res)}`)
+    }
+  }
+  const hostParen = await env.run('pwsh', {
+    command: "$($a = '..'; $b = '/dsh/bot/state.json'; $f = $a + ($b)); Get-Content $f",
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(hostParen.ran, false, `pwsh $a + ($b) host state concat must be blocked: ${JSON.stringify(hostParen)}`)
+
+  const benignParen = await env.run('pwsh', {
+    command: "$($x = 'safe' + ('ok.txt')); Get-Content $x",
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignParen, { ran: true }, `benign parenthesized concat must stay allowed: ${JSON.stringify(benignParen)}`)
+})
+
+test('PR #4632 R8 R4-MF3 literal plus: single/double quoted + assignment keeps literal a+b value', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  // Value-level non-vacuous check: controlled FILE symlink `project/ab` -> private diary/notes.txt.
+  // Buggy quote-unaware splitting joins `'a+b'` / `"a+b"` into `ab`, making `$x` resolve to the protected
+  // file; the correct literal value is `a+b` (an ordinary nonexistent project-local path) and must run.
+  symlinkSync(join(env.diary, 'notes.txt'), join(env.project, 'ab'))
+
+  for (const full of [
+    "$($x = 'a+b'); Get-Content \"$x\"",
+    '$($x = "a+b"); Get-Content "$x"',
+    "$x = 'a+b'; Get-Content \"$x\"",
+    '$x = "a+b"; Get-Content "$x"',
+  ]) {
+    const res = await env.run('pwsh', { command: full, workdir: env.project }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `literal quoted plus must keep value 'a+b' (not split-join 'ab' hitting protected symlink): ${full}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Positive literal check with real literal name `a+b` file (not `ab`): when `$x` is read directly,
+  // its exact value resolves to the existing benign file.
+  writeFileSync(join(env.project, 'a+b'), 'benign')
+  const benignReal = await env.run('pwsh', { command: "$x = 'a+b'; Get-Content \"$x\"", workdir: env.project }, 'b', agent)
+  assert.deepEqual(benignReal, { ran: true }, `literal a+b existing file stays allowed: ${JSON.stringify(benignReal)}`)
+})
