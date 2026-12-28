@@ -92,7 +92,7 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
     const dirty = [...entriesRef.current!].filter(entry => entry.isDirty())
     if (dirty.length === 0) return false
     if (flushingRef.current !== null) return true
-    return !dirty.every(entry => entry.hasFailed())
+    return !dirty.every(entry => entry.canLeave())
   }
 
   const syncPreventRemove = () => {
@@ -176,7 +176,7 @@ function useFieldFlush(navigation: any, route?: { key?: string }, entityKey?: st
         flushingRef.current.wasFocused = isFocused()
         return
       }
-      if (dirty.every(entry => entry.hasFailed())) return
+      if (dirty.every(entry => entry.canLeave())) return
       event.preventDefault()
       const state = { action: event.data.action, wasFocused: isFocused() }
       flushingRef.current = state
@@ -523,7 +523,7 @@ export function BotEdit({ route, navigation }: any) {
   }
   const saveField = async (patch: Record<string, unknown>) => {
     if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
-    if (deleting.current || gone.current) return false
+    if (deleting.current || gone.current) return 'skipped' as const
     return await submit('update-bot', { id: bot.id, ...patch }, undefined, true)
   }
   const remove = () => {
@@ -756,7 +756,7 @@ export function GroupSettings({ route, navigation }: any) {
   }
   const updateField = async (patch: Record<string, unknown>) => {
     if (readOnlyNow.current) { fail(t('Opened in another window'), true); return false }
-    if (deleting.current || gone.current) return false
+    if (deleting.current || gone.current) return 'skipped' as const
     return await submit('update-room', { id: room.id, ...patch }, undefined, true)
   }
   const remove = () => {

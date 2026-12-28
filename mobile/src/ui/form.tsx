@@ -197,6 +197,7 @@ export function InputRow({ label, error, end, multiline, disabled, style, ...inp
 export type FieldEntry = {
   isDirty: () => boolean
   hasFailed: () => boolean
+  canLeave: () => boolean
   flush: () => Promise<boolean>
   discard: () => void
 }
@@ -207,7 +208,7 @@ export type FieldRegistry = {
   onChange: () => void
 }
 
-type FieldSaveResult = boolean | 'canceled' | void
+type FieldSaveResult = boolean | 'canceled' | 'skipped' | void
 
 // A saved value edited in place: written when the field, or the page under it, is left.
 // `onSave` answers whether it landed; until it has, the field keeps what was typed.
@@ -217,9 +218,11 @@ export function Field({ label, value, placeholder, multiline, disabled, required
   const [draft, setDraft] = useState<string | null>(null)
   const latest = useRef({ draft, value, disabled, required, onSave, onRevert, registry })
   latest.current = { draft, value, disabled, required, onSave, onRevert, registry }
-  const sending = useRef<{ text: string; promise: Promise<boolean> } | null>(null)
+  const sending = useRef<{ text: string; promise: Promise<boolean>; fromFlush: boolean } | null>(null)
   const refused = useRef<string | null>(null)
+  const canceledOnFlush = useRef<string | null>(null)
   const updateDraft = (next: string | null | ((now: string | null) => string | null)) => {
+    canceledOnFlush.current = null
     if (typeof next === 'function') {
       latest.current.draft = next(latest.current.draft)
       setDraft(next)
@@ -232,28 +235,53 @@ export function Field({ label, value, placeholder, multiline, disabled, required
   const clearDraft = () => {
     const wasRefused = refused.current !== null
     refused.current = null
+    canceledOnFlush.current = null
     updateDraft(null)
     if (wasRefused) latest.current.onRevert?.()
   }
-  const commit = useCallback((leaving: boolean): Promise<boolean> => {
+  const commit = useCallback((mode: 'blur' | 'flush' | 'unmount'): Promise<boolean> => {
     const { draft: typed, value: saved, disabled: off, required: needed, onSave: save } = latest.current
     if (typed === null) return Promise.resolve(true)
     const next = typed.trim()
-    if (off === true || (needed && next === '')) { clearDraft(); return Promise.resolve(true) }
-    if (sending.current !== null && next === sending.current.text) return sending.current.promise
+    if (off === true) { clearDraft(); return Promise.resolve(true) }
+    if (needed && next === '') {
+      const pending = sending.current
+      if (pending === null) { clearDraft(); return Promise.resolve(true) }
+      if (mode === 'flush') pending.fromFlush = true
+      return pending.promise.then(ok => {
+        if (latest.current.draft !== null && latest.current.draft.trim() === '') {
+          if (ok) clearDraft()
+          else {
+            refused.current = null
+            canceledOnFlush.current = null
+            updateDraft(null)
+          }
+        }
+        return ok
+      })
+    }
+    if (sending.current !== null && next === sending.current.text) {
+      if (mode === 'flush') sending.current.fromFlush = true
+      return sending.current.promise
+    }
     if (sending.current === null && next === (saved ?? '')) { clearDraft(); return Promise.resolve(true) }
-    // Its failure was shown on the page: leaving gives it up.
-    if (leaving && next === refused.current) return Promise.resolve(false)
+    // Its failure was shown on the page (or unlock was canceled while leaving): leaving gives it up.
+    if (mode === 'unmount' && (next === refused.current || next === canceledOnFlush.current)) return Promise.resolve(false)
     let raw: Promise<FieldSaveResult>
     try { raw = Promise.resolve(save(next)) }
     catch { raw = Promise.resolve(false) }
-    let write!: { text: string; promise: Promise<boolean> }
+    let write!: { text: string; promise: Promise<boolean>; fromFlush: boolean }
     const promise = raw.catch(() => false as const).then(landed => {
-      const ok = landed !== false && landed !== 'canceled'
+      const ok = landed !== false && landed !== 'canceled' && landed !== 'skipped'
       // A later edit is on its way, and has the last word.
       if (sending.current !== write) return ok
       sending.current = null
+      if (landed === 'skipped') {
+        latest.current.registry?.onChange()
+        return false
+      }
       if (landed === 'canceled') {
+        if (write.fromFlush) canceledOnFlush.current = next
         latest.current.registry?.onChange()
         return false
       }
@@ -266,14 +294,21 @@ export function Field({ label, value, placeholder, multiline, disabled, required
       updateDraft(now => now !== null && now.trim() === next ? null : now)
       return true
     })
-    write = { text: next, promise }
+    write = { text: next, promise, fromFlush: mode === 'flush' }
     sending.current = write
     refused.current = null
+    canceledOnFlush.current = null
     latest.current.registry?.onChange()
     return promise
   }, [])
   const entryRef = useRef<FieldEntry | null>(null)
   if (entryRef.current === null) {
+    const hasFailed = () => {
+      const { draft: typed, value: saved, disabled: off } = latest.current
+      if (off === true || typed === null || refused.current === null) return false
+      if (sending.current === null && typed.trim() === (saved ?? '')) return false
+      return typed.trim() === refused.current
+    }
     entryRef.current = {
       isDirty: () => {
         const { draft: typed, value: saved, disabled: off, required: needed } = latest.current
@@ -283,13 +318,15 @@ export function Field({ label, value, placeholder, multiline, disabled, required
         if (needed && next === '') return false
         return next !== (saved ?? '')
       },
-      hasFailed: () => {
+      hasFailed,
+      canLeave: () => {
+        if (hasFailed()) return true
         const { draft: typed, value: saved, disabled: off } = latest.current
-        if (off === true || typed === null || refused.current === null) return false
+        if (off === true || typed === null || canceledOnFlush.current === null) return false
         if (sending.current === null && typed.trim() === (saved ?? '')) return false
-        return typed.trim() === refused.current
+        return typed.trim() === canceledOnFlush.current
       },
-      flush: () => commit(false),
+      flush: () => commit('flush'),
       discard: () => { clearDraft() },
     }
   }
@@ -304,12 +341,12 @@ export function Field({ label, value, placeholder, multiline, disabled, required
         registry.delete(entry)
         registry.onChange()
       }
-      void commit(true)
+      void commit('unmount')
     }
   }, [registry, commit])
   return (
     <InputRow label={label} value={draft ?? value ?? ''} placeholder={placeholder} multiline={multiline} disabled={disabled} onChangeText={updateDraft}
-      onBlur={() => { void commit(false) }} />
+      onBlur={() => { void commit('blur') }} />
   )
 }
 
