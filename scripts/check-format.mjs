@@ -34,8 +34,8 @@ const EXCLUDED_PATTERNS = [
 
 const BINARY_EXT = /\.(png|jpe?g|gif|ico|icns|webp|bmp|svgz|woff2?|ttf|otf|eot|pdf|zip|tar|gz|tgz|7z|rar|mp3|mp4|wav|ogg|webm|exe|dll|so|dylib|node|wasm|sqlite|db|bin|dat|p12|pem|class|jar|apk|aab|dmg|deb|AppImage)$/i
 
-// Files whose syntax or canonical formatter requires hard tabs.
-const TAB_INDENT_ALLOWED = /(^|\/)(GNUmakefile|Makefile|makefile)(\.[^/]+)?$|\.(go|mk)$/i
+// Files whose syntax or canonical formatter requires hard tabs (matches .editorconfig).
+const TAB_INDENT_ALLOWED = /(^|\/)(Makefile|GNUmakefile|makefile)$|\.(mk|go)$/
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
 

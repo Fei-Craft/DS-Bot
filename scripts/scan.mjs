@@ -11,7 +11,7 @@
 // Git). They hold markers that must not appear in this repository and must not be named in it
 // either, such as a maintainer's machine or account names.
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -294,6 +294,8 @@ function snippet(line, at, length, ranges = extraMatchInfo(line).ranges) {
 function walk(dir) {
   return readdirSync(dir).flatMap(name => {
     const path = join(dir, name)
-    return statSync(path).isDirectory() ? walk(path) : [path]
+    const st = lstatSync(path)
+    if (st.isSymbolicLink()) return []
+    return st.isDirectory() ? walk(path) : [path]
   })
 }

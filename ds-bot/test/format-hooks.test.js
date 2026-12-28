@@ -124,11 +124,15 @@ test('checkBuffer enforces .editorconfig rules, *.md/*.cmd modes, and Makefile/*
   assert.deepEqual(checkBuffer('start.cmd', Buffer.from('@echo off\nexit /b 0\n'), { staged: true }), [])
   const cmdBareCr = checkBuffer('start.cmd', Buffer.from('@echo off\rexit /b 0\r\n'), { staged: true })
   assert.ok(cmdBareCr.some((v) => v.rule === 'end_of_line'))
-  // Makefiles and Go files require hard tabs.
+  // Makefiles and Go files require hard tabs (exact match with .editorconfig).
   assert.deepEqual(checkBuffer('Makefile', Buffer.from('all:\n\techo ok\n')), [])
   assert.deepEqual(checkBuffer('sub/GNUmakefile', Buffer.from('all:\n\techo ok\n')), [])
+  assert.deepEqual(checkBuffer('makefile', Buffer.from('all:\n\techo ok\n')), [])
   assert.deepEqual(checkBuffer('rules.mk', Buffer.from('all:\n\techo ok\n')), [])
   assert.deepEqual(checkBuffer('cmd/main.go', Buffer.from('package main\nfunc main() {\n\tprintln("ok")\n}\n')), [])
+  assert.ok(checkBuffer('Makefile.dev', Buffer.from('all:\n\techo ok\n')).some((v) => v.rule === 'indent_style'))
+  assert.ok(checkBuffer('cmd/main.GO', Buffer.from('package main\nfunc main() {\n\tprintln("ok")\n}\n')).some((v) => v.rule === 'indent_style'))
+  assert.ok(checkBuffer('rules.MK', Buffer.from('all:\n\techo ok\n')).some((v) => v.rule === 'indent_style'))
   assert.deepEqual(checkBuffer('bin/data', Buffer.from([0x00, 0x01, 0x02])), [])
 
   const bom = checkBuffer('src/bom.js', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('x\n')]))
@@ -291,6 +295,15 @@ test('pre-commit hook strictly checks staged snapshot for format and leak-scan v
   const reverseTypechangeCommit = runGit(repo, ['commit', '-m', 'typechange regular file back to dangling symlink'])
   assert.equal(reverseTypechangeCommit.status, 0, `file->symlink typechange failed: ${reverseTypechangeCommit.stderr}\n${reverseTypechangeCommit.stdout}`)
 
+  // 9b. Replacing a required root metadata file (e.g. LICENSE) with a dangling symlink must not crash scan.mjs with ENOENT.
+  gitOk(repo, ['update-index', '--replace', '--cacheinfo', `120000,${targetSha},LICENSE`])
+  const metaSymlinkCommit = runGit(repo, ['commit', '-m', 'replace LICENSE with dangling symlink'])
+  assert.notEqual(metaSymlinkCommit.status, 0, 'replacing LICENSE with a dangling symlink must be blocked by scan.mjs')
+  assert.doesNotMatch(`${metaSymlinkCommit.stdout}\n${metaSymlinkCommit.stderr}`, /ENOENT/)
+  assert.match(`${metaSymlinkCommit.stdout}\n${metaSymlinkCommit.stderr}`, /no LICENSE at the root/)
+  gitOk(repo, ['reset', 'HEAD', 'LICENSE'])
+  gitOk(repo, ['checkout', '--', 'LICENSE'])
+
   // 10. Intent-to-add (`git add -N`) entries are ignored by --staged and pre-commit.
   writeFileSync(join(repo, 'intent-only.js'), '')
   gitOk(repo, ['add', '-N', 'intent-only.js'])
@@ -377,10 +390,54 @@ test('full-tree check-format.mjs respects core.autocrlf=true without relaxing eo
   assert.match(`${idxCrlfRes.stdout}\n${idxCrlfRes.stderr}`, /end_of_line/)
 })
 
+test('setup-hooks.mjs is idempotent and refuses to overwrite custom core.hooksPath without --force', () => {
+  const repo = createHookTestRepo()
+
+  // Already configured to .githooks -> succeeds idempotently.
+  const idempotent = runNode(repo, ['scripts/setup-hooks.mjs'])
+  assert.equal(idempotent.status, 0, `idempotent setup-hooks failed: ${idempotent.stderr}\n${idempotent.stdout}`)
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.githooks')
+
+  // Local custom core.hooksPath -> refused without --force, preserved, then overwritten with --force.
+  gitOk(repo, ['config', '--local', 'core.hooksPath', '.custom-hooks'])
+  const refuseLocal = runNode(repo, ['scripts/setup-hooks.mjs'])
+  assert.notEqual(refuseLocal.status, 0, 'setup-hooks must refuse to overwrite custom local core.hooksPath without --force')
+  assert.match(refuseLocal.stderr, /--force/)
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.custom-hooks')
+
+  const forceLocal = runNode(repo, ['scripts/setup-hooks.mjs', '--force'])
+  assert.equal(forceLocal.status, 0, `setup-hooks --force failed: ${forceLocal.stderr}\n${forceLocal.stdout}`)
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.githooks')
+
+  // Global custom core.hooksPath with no local setting -> refused without --force, overridden with --force.
+  gitOk(repo, ['config', '--local', '--unset', 'core.hooksPath'])
+  const globalCfgDir = tempDir('ds-bot-hooks-global-')
+  const globalCfg = join(globalCfgDir, 'gitconfig')
+  writeFileSync(globalCfg, '[core]\n  hooksPath = /custom/global/hooks\n')
+  const envWithGlobal = { ...gitEnv(), GIT_CONFIG_GLOBAL: globalCfg }
+
+  const refuseGlobal = spawnSync(process.execPath, ['scripts/setup-hooks.mjs'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: envWithGlobal,
+  })
+  assert.notEqual(refuseGlobal.status, 0, 'setup-hooks must refuse to override custom global core.hooksPath without --force')
+  assert.match(refuseGlobal.stderr, /--force/)
+
+  const forceGlobal = spawnSync(process.execPath, ['scripts/setup-hooks.mjs', '--force'], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: envWithGlobal,
+  })
+  assert.equal(forceGlobal.status, 0, `setup-hooks --force with global hooksPath failed: ${forceGlobal.stderr}\n${forceGlobal.stdout}`)
+  assert.equal(gitOk(repo, ['config', '--local', '--get', 'core.hooksPath']).trim(), '.githooks')
+})
+
 test('check.sh and test.yml include format, build-link, and scan checks', () => {
   const checkSh = readFileSync(join(REPO, 'ds-bot', 'dev', 'check.sh'), 'utf8')
   assert.match(checkSh, /node scripts\/build-link\.mjs --check/)
   assert.match(checkSh, /scripts\/scan\.mjs/)
+  assert.match(checkSh, /step_scan\(\)\s*\{[\s\S]*?trap 'rm -rf "\$tmp"' EXIT/)
 
   const testYml = readFileSync(join(REPO, '.github', 'workflows', 'test.yml'), 'utf8')
   assert.match(testYml, /name:\s*Check formatting\s*\n\s*if:\s*github\.event_name != 'workflow_dispatch' \|\| inputs\.ref == '' \|\| hashFiles\('scripts\/check-format\.mjs'\) != ''\s*\n\s*run:\s*node scripts\/check-format\.mjs/)

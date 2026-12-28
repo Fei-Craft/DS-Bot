@@ -91,6 +91,8 @@ step_scan() {
   tmpbase="${TMPDIR:-/tmp}"
   tmpbase="${tmpbase%/}"
   tmp="$(mktemp -d "${tmpbase:-/tmp}/ds-bot-check-scan.XXXXXX")" || return 1
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'rm -rf "$tmp"; exit 130' INT TERM
   status=1
   if mkdir -p "$tmp/tree" && git -C "$ROOT" archive --format=tar HEAD > "$tmp/tree.tar" && (cd "$tmp/tree" && tar -xf -) < "$tmp/tree.tar"; then
     node "$ROOT/scripts/scan.mjs" "$tmp/tree"

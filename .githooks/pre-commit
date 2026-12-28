@@ -39,21 +39,33 @@ fi
 # Heavy working-tree checks (oxlint, bundle --check) remain in dev/check.sh and CI.
 PATHS_FILE="$WORK/paths.z"
 node --input-type=module -e '
+  import { execFileSync } from "node:child_process";
   import { getStagedEntries } from "./scripts/check-format.mjs";
   for (const { path } of getStagedEntries(process.cwd())) {
     process.stdout.write(path + "\0");
   }
+  const rawMeta = execFileSync("git", [
+    "-c", "core.quotepath=false",
+    "ls-files", "--stage", "-z", "--",
+    "LICENSE",
+    "ds-bot/package.json",
+    "ds-bot/LICENSE",
+    "README.md",
+    "README.zh.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
+    "AGENTS.md",
+    ".gitignore",
+  ], { cwd: process.cwd(), encoding: "utf8" });
+  for (const rec of rawMeta.split("\0")) {
+    if (!rec) continue;
+    const tab = rec.indexOf("\t");
+    if (tab === -1) continue;
+    const mode = rec.slice(0, rec.indexOf(" "));
+    if (mode === "120000" || mode === "160000") continue;
+    process.stdout.write(rec.slice(tab + 1) + "\0");
+  }
 ' > "$PATHS_FILE"
-git ls-files -z -- \
-  LICENSE \
-  ds-bot/package.json \
-  ds-bot/LICENSE \
-  README.md \
-  README.zh.md \
-  CONTRIBUTING.md \
-  CHANGELOG.md \
-  AGENTS.md \
-  .gitignore >> "$PATHS_FILE"
 git checkout-index --force --prefix="$SCAN_DIR/" -z --stdin < "$PATHS_FILE"
 
 node scripts/scan.mjs "$SCAN_DIR"
