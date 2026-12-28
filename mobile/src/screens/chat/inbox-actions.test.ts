@@ -10,6 +10,8 @@ const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8'
 
 let hooks: ReturnType<typeof registerHooks> | undefined
 let QuestionBodyFn: any
+let ApprovalBodyFn: any
+let PendingTailCardFn: any
 let NeedsYouFn: any
 
 before(async () => {
@@ -268,6 +270,8 @@ before(async () => {
   ;(globalThis as any).__qHooks = {}
   const pendingMod = await import('./pending-cards.tsx')
   QuestionBodyFn = pendingMod.QuestionBody
+  ApprovalBodyFn = pendingMod.ApprovalBody
+  PendingTailCardFn = pendingMod.PendingTailCard
   const needsYouMod = await import('../NeedsYou.tsx')
   NeedsYouFn = needsYouMod.NeedsYou
 })
@@ -1109,4 +1113,169 @@ test('ShellB NeedsSheet nests NeedsStack for BotBrowser and ApprovalBody keeps R
   assert.doesNotMatch(approvalBody, /Always allow|choice:\s*'always'|answer\('always'\)/)
   assert.match(approvalBody, /label=\{t\('Reject'\)\}/)
   assert.match(approvalBody, /label=\{t\('Allow once'\)\}/)
+})
+
+test('PendingTailCard forwards readOnly to all mutating card bodies and ApprovalBody surfaces read-only errors', async () => {
+  const calls: string[] = []
+  let viewed = 0
+  const call = async (endpoint: string) => { calls.push(endpoint); return true }
+  const specs: { label: string; spec: any; expectButtonsDisabled: string[] }[] = [
+    {
+      label: 'approval',
+      spec: { kind: 'approval', approval: { id: 'a1', tool: 'Bash', reason: 'Run cmd', answerable: true } },
+      expectButtonsDisabled: ['Reject', 'Allow once'],
+    },
+    {
+      label: 'secret',
+      spec: { kind: 'secret', botName: 'Alpha', secret: { id: 'sec1', kind: 'allow', name: 'API_KEY', purpose: 'Call API' } },
+      expectButtonsDisabled: ['Cancel', 'Allow'],
+    },
+    {
+      label: 'handoff',
+      spec: { kind: 'handoff', botId: 'b1', handoff: { callId: 'c1', reason: 'Sign in' } },
+      expectButtonsDisabled: ['Skip', 'Done'],
+    },
+    {
+      label: 'learning',
+      spec: { kind: 'learning', proposal: { id: 'l1', kind: 'skill', action: 'create', name: 'helper', content: 'line1' } },
+      expectButtonsDisabled: ['Decline', 'Approve'],
+    },
+    {
+      label: 'computer-ask',
+      spec: { kind: 'computer-ask', ask: { id: 'ca1', botId: 'b1', botName: 'Alpha', appName: 'Safari' } },
+      expectButtonsDisabled: ['Deny', 'This time', 'Always'],
+    },
+    {
+      label: 'mail',
+      spec: { kind: 'mail', request: { id: 'm1', to: 'a@b.com', subject: 'Hi', body: 'Hello' } },
+      expectButtonsDisabled: ['Discard', 'Send'],
+    },
+    {
+      label: 'connector',
+      spec: { kind: 'connector', botName: 'Alpha', request: { id: 'cn1', connectorId: 'slack', name: 'Slack' } },
+      expectButtonsDisabled: ['Dismiss'],
+    },
+  ]
+
+  for (const entry of specs) {
+    const tail = mountFunctionNode({
+      type: PendingTailCardFn,
+      props: { spec: entry.spec, p: palette, readOnly: true, onViewBrowser: () => { viewed += 1 }, call },
+    })
+    const cardTree = tail.render()
+    const bodyEl = findNodes(cardTree, n => typeof n.type === 'function')[0]
+    assert.ok(bodyEl, `${entry.label} renders body inside DeepViewCard`)
+    assert.equal(bodyEl.props.readOnly, true, `${entry.label} receives readOnly=true`)
+    const body = mountFunctionNode(bodyEl)
+    const bodyTree = body.render()
+    for (const btnLabel of entry.expectButtonsDisabled) {
+      const btn = findNodes(bodyTree, n => n.type === 'DeepViewButton' && n.props?.label === btnLabel)[0]
+      assert.ok(btn, `${entry.label} renders ${btnLabel}`)
+      assert.equal(btn.props.disabled, true, `${entry.label} ${btnLabel} is disabled in readOnly mode`)
+      btn.props.onPress()
+    }
+    if (entry.label === 'handoff') {
+      const viewBtn = findNodes(bodyTree, n => n.type === 'DeepViewButton' && n.props?.label === 'View')[0]
+      assert.ok(viewBtn, 'handoff View button still renders in readOnly mode')
+      assert.notEqual(viewBtn.props.disabled, true, 'handoff View navigation stays enabled in readOnly mode')
+      viewBtn.props.onPress()
+      assert.equal(viewed, 1)
+    }
+    body.unmount()
+    tail.unmount()
+  }
+
+  // BtwTailCard disables dismiss and blocks btw-delete in readOnly mode.
+  const btwTail = mountFunctionNode({
+    type: PendingTailCardFn,
+    props: { spec: { kind: 'btw', sessionId: 's1', card: { id: 'btw1', question: 'Quick?', answer: 'Yes' } }, p: palette, readOnly: true, call },
+  })
+  const btwEl = btwTail.render()
+  assert.equal(btwEl.props.readOnly, true)
+  const btwMounted = mountFunctionNode(btwEl)
+  const btwCard = btwMounted.render()
+  assert.equal(btwCard.props.dismissDisabled, true, 'BtwTailCard disables dismiss in readOnly mode')
+  btwCard.props.onDismiss()
+  btwMounted.unmount()
+  btwTail.unmount()
+  assert.equal(calls.length, 0, 'no write RPC fires from PendingTailCard in readOnly mode')
+
+  // ApprovalBody surfaces read-only error message instead of misleading "no longer open" copy,
+  // while still showing "This approval is no longer open." for bot/stale failures.
+  const roApproval = mountFunctionNode({
+    type: ApprovalBodyFn,
+    props: {
+      approval: { id: 'a1', tool: 'Bash', reason: 'Run cmd', answerable: true },
+      call: async () => {
+        throw Object.assign(new Error('This window is read-only. Close the other DS Bot window to make changes here.'), { code: 'bot/read-only' })
+      },
+      p: palette,
+    },
+  })
+  const allowBtn = findNodes(roApproval.render(), n => n.type === 'DeepViewButton' && n.props?.label === 'Allow once')[0]
+  allowBtn.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const roAlert = findNodes(roApproval.render(), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
+  assert.equal(roAlert?.props?.children, 'This window is read-only. Close the other DS Bot window to make changes here.')
+  roApproval.unmount()
+
+  const staleApproval = mountFunctionNode({
+    type: ApprovalBodyFn,
+    props: {
+      approval: { id: 'a2', tool: 'Bash', reason: 'Run cmd', answerable: true },
+      call: async () => {
+        throw Object.assign(new Error('This approval is no longer open'), { code: 'bot/stale' })
+      },
+      p: palette,
+    },
+  })
+  const staleBtn = findNodes(staleApproval.render(), n => n.type === 'DeepViewButton' && n.props?.label === 'Allow once')[0]
+  staleBtn.props.onPress()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const staleAlert = findNodes(staleApproval.render(), n => n.type === 'Text' && n.props?.accessibilityRole === 'alert')[0]
+  assert.equal(staleAlert?.props?.children, 'This approval is no longer open.')
+  staleApproval.unmount()
+})
+
+test('NeedsYou hides Dismiss and Dismiss all on web when canCallEndpoint("dismiss-blocked", Platform.OS) is false', () => {
+  const team = {
+    bots: [
+      { id: 'b1', name: 'Alpha', blocked: { at: 100, summary: 'Err 1' } },
+      { id: 'b2', name: 'Beta', blocked: { at: 200, summary: 'Err 2' } },
+    ],
+    rooms: [],
+    inbox: {
+      items: [
+        { id: 'blocked:b1', kind: 'blocked', group: 'fix', botId: 'b1', at: 100, summary: 'Err 1' },
+        { id: 'blocked:b2', kind: 'blocked', group: 'fix', botId: 'b2', at: 200, summary: 'Err 2' },
+      ],
+    },
+  }
+  const screen = mountNeedsYou({
+    team,
+    platform: 'web',
+    canCall: (endpoint, os) => endpoint !== 'dismiss-blocked' && canCallEndpoint(endpoint, os),
+    call: async () => true,
+  })
+  try {
+    const tree = screen.render()
+    const list = findNodes(tree, n => n.type === 'SectionList')[0]
+    const fixSection = list.props.sections.find((s: any) => s.group === 'fix')
+    const header = list.props.renderSectionHeader({ section: fixSection })
+    const dismissAllBtns = findNodes(header, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss all').length > 0)
+    assert.equal(dismissAllBtns.length, 0, 'Dismiss all is hidden when dismiss-blocked is disallowed on web')
+
+    const row = fixSection.data[0]
+    const itemBodyEl = findNodes(list.props.renderItem({ item: row }), n => typeof n.type === 'function' && n.type.name === 'ItemBody')[0]
+    const itemBody = mountFunctionNode(itemBodyEl, {
+      platform: 'web',
+      canCallEndpoint: (endpoint: string, os?: string) => endpoint !== 'dismiss-blocked' && canCallEndpoint(endpoint, os),
+    })
+    const rendered = expandShallow(itemBody.render())
+    const dismissBtns = findNodes(rendered, n => n.type === 'Pressable' && findNodes(n, t => t.type === 'Text' && t.props?.children === 'Dismiss').length > 0)
+    assert.equal(dismissBtns.length, 0, 'single-card Dismiss is hidden when dismiss-blocked is disallowed on web')
+    itemBody.unmount()
+  } finally {
+    screen.unmount()
+  }
 })

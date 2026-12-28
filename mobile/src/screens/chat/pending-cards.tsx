@@ -17,6 +17,14 @@ import type { TailCardSpec } from './tail-model.ts'
 type Call = (endpoint: string, payload?: unknown) => Promise<unknown>
 const type = typeScale
 
+function closedOrErrorText(failure: unknown, closedFallback: string): string {
+  const code = (failure as { code?: unknown })?.code
+  if (code !== 'bot/not-found' && code !== 'bot/stale' && failure instanceof Error && failure.message) {
+    return failure.message
+  }
+  return closedFallback
+}
+
 // The pending card bodies. Every one of them renders content and controls only —
 // never its own frame: the chat tail wraps them in DeepViewCard, and the Needs-you
 // inbox drops the same body into its own row layout, so one implementation serves
@@ -61,8 +69,8 @@ export function QuestionBody({ question, sessionId, call, p, readOnly = false }:
         setSettledKey(actionKey)
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
       }
-    } catch {
-      if (mountedRef.current) setError({ key: actionKey, message: t('This question is no longer open.') })
+    } catch (failure) {
+      if (mountedRef.current) setError({ key: actionKey, message: closedOrErrorText(failure, t('This question is no longer open.')) })
     } finally {
       busyRef.current = false
       if (mountedRef.current) setBusy(false)
@@ -82,7 +90,7 @@ export function QuestionBody({ question, sessionId, call, p, readOnly = false }:
       }
     } catch (failure) {
       if (mountedRef.current) {
-        setError({ key: actionKey, message: failure instanceof Error && failure.message ? failure.message : t('This question is no longer open.') })
+        setError({ key: actionKey, message: closedOrErrorText(failure, t('This question is no longer open.')) })
       }
     } finally {
       busyRef.current = false
@@ -136,15 +144,16 @@ export function QuestionBody({ question, sessionId, call, p, readOnly = false }:
 // exit path. The secret's name always shows as a monospace chip with its purpose,
 // on both entry points, so an Allow is never blind; an allow without a name cannot
 // be approved at all (fail-closed).
-export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest; botName?: string; call: Call; p: Palette }) {
+export function SecretBody({ secret, botName, call, p, readOnly = false }: { secret: SecretRequest; botName?: string; call: Call; p: Palette; readOnly?: boolean }) {
   const [value, setValue] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const busyRef = useRef(false)
   const [error, setError] = useState('')
   const allow = secret.kind === 'allow'
   const replace = secret.kind === 'replace'
   const trimmedName = (secret.name ?? '').trim()
   const canAnswer = canCallEndpoint(allow ? 'secret-allow' : 'secret-set', Platform.OS)
+  const busy = submitting || readOnly
   useSensitiveWipe(() => setValue(''))
   useEffect(() => {
     setValue('')
@@ -152,9 +161,9 @@ export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest
   }, [secret.id, secret.kind])
 
   const send = async (endpoint: string, payload: Record<string, unknown>) => {
-    if (busyRef.current || (!canAnswer && endpoint !== 'secret-cancel')) return
+    if (busyRef.current || readOnly || (!canAnswer && endpoint !== 'secret-cancel')) return
     busyRef.current = true
-    setBusy(true)
+    setSubmitting(true)
     setError('')
     try {
       // The plaintext leaves memory the moment it is handed over, whatever the
@@ -165,7 +174,7 @@ export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest
     } finally {
       setValue('')
       busyRef.current = false
-      setBusy(false)
+      setSubmitting(false)
     }
   }
   const save = () => {
@@ -184,7 +193,7 @@ export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest
       {secret.purpose ? <Text style={[type.small, { color: p.ink2, marginTop: 6 }]}>{secret.purpose}</Text> : null}
       {(allow || replace) && scope ? <Text style={[type.caption, { color: p.ink3, marginTop: 4 }]}>{scope}</Text> : null}
       {!allow && canAnswer ? (
-        <TextInput style={[styles.secretInput, { color: p.ink, borderColor: p.line }]} value={value} onChangeText={setValue}
+        <TextInput style={[styles.secretInput, { color: p.ink, borderColor: p.line }]} value={value} editable={!busy} onChangeText={setValue}
           placeholder={replace ? t('New value of {name}', { name: trimmedName }) : t('Value of {name}', { name: trimmedName })} placeholderTextColor={p.ink3}
           autoCapitalize="none" autoCorrect={false} secureTextEntry />
       ) : null}
@@ -195,12 +204,12 @@ export function SecretBody({ secret, botName, call, p }: { secret: SecretRequest
         <DeepViewButton label={t('Cancel')} variant="secondary" disabled={busy} onPress={cancel} p={p} />
         {canAnswer ? (
           allow ? (
-            <DeepViewButton label={busy ? t('Allowing…') : t('Allow')} variant="primary"
+            <DeepViewButton label={submitting ? t('Allowing…') : t('Allow')} variant="primary"
               disabled={busy || trimmedName === ''}
               accessibilityHint={trimmedName !== '' ? t('Let {bot} use {name}?', { bot: botName ?? t('the Bot'), name: trimmedName }) : undefined}
               onPress={() => void send('secret-allow', {})} p={p} />
           ) : (
-            <DeepViewButton label={replace ? (busy ? t('Updating…') : t('Update')) : (busy ? t('Saving…') : t('Save'))} variant="primary" disabled={busy || value.trim() === ''} onPress={save} p={p} />
+            <DeepViewButton label={replace ? (submitting ? t('Updating…') : t('Update')) : (submitting ? t('Saving…') : t('Save'))} variant="primary" disabled={busy || value.trim() === ''} onPress={save} p={p} />
           )
         ) : null}
       </View>
@@ -225,49 +234,56 @@ export function secretTitle(secret: SecretRequest, botName: string): string {
 }
 
 // ---------------------------------------------------------------------------
-export function ConnectorBody({ request, onConnect, call, p }: {
+export function ConnectorBody({ request, onConnect, call, p, readOnly = false }: {
   request: ConnectorRequest
   onConnect?: (connectorId: string) => void
   call: Call
   p: Palette
+  readOnly?: boolean
 }) {
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const busyRef = useRef(false)
+  const [error, setError] = useState<string | null>(null)
   const mobileSupported = connectorCanConnectOnMobile(request.connectorId)
   const canConnect = mobileSupported && onConnect !== undefined
+  const disabled = busy || readOnly
   const dismiss = async () => {
-    if (busy) return
+    if (busyRef.current || readOnly) return
+    busyRef.current = true
     setBusy(true)
-    setFailed(false)
+    setError(null)
     try { await call('connector-request-cancel', { requestId: request.id }) }
-    catch { setFailed(true) }
-    finally { setBusy(false) }
+    catch (failure) { setError(closedOrErrorText(failure, t('This approval is no longer open.'))) }
+    finally { busyRef.current = false; setBusy(false) }
   }
   return (
     <View>
       {request.purpose ? <Text style={[type.small, { color: p.ink2 }]}>{request.purpose}</Text> : null}
       {!canConnect ? <Text style={[type.small, { color: p.ink2, marginTop: 8 }]}>{mobileSupported ? t('Answer on the computer.') : t('Set up your mailbox on the computer.')}</Text> : null}
       <View style={styles.answerRow}>
-        <DeepViewButton label={t('Dismiss')} variant="secondary" disabled={busy} onPress={() => void dismiss()} p={p} />
-        {canConnect ? <DeepViewButton label={t('Connect')} variant="primary" disabled={busy} onPress={() => onConnect?.(request.connectorId)} p={p} /> : null}
+        <DeepViewButton label={t('Dismiss')} variant="secondary" disabled={disabled} onPress={() => void dismiss()} p={p} />
+        {canConnect ? <DeepViewButton label={t('Connect')} variant="primary" disabled={disabled} onPress={() => { if (!disabled) onConnect?.(request.connectorId) }} p={p} /> : null}
       </View>
-      {failed ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{t('This approval is no longer open.')}</Text> : null}
+      {error !== null ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
     </View>
   )
 }
 
 // ---------------------------------------------------------------------------
-export function MailBody({ request, call, p }: { request: MailRequest; call: Call; p: Palette }) {
+export function MailBody({ request, call, p, readOnly = false }: { request: MailRequest; call: Call; p: Palette; readOnly?: boolean }) {
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const busyRef = useRef(false)
+  const [error, setError] = useState<string | null>(null)
   const canAnswer = canCallEndpoint('mail-send-answer', Platform.OS)
+  const disabled = busy || readOnly
   const answer = async (choice: 'send' | 'cancel') => {
-    if (busy || !canAnswer) return
+    if (busyRef.current || readOnly || !canAnswer) return
+    busyRef.current = true
     setBusy(true)
-    setFailed(false)
+    setError(null)
     try { await call('mail-send-answer', { requestId: request.id, choice }) }
-    catch { setFailed(true) }
-    finally { setBusy(false) }
+    catch (failure) { setError(closedOrErrorText(failure, t('This approval is no longer open.'))) }
+    finally { busyRef.current = false; setBusy(false) }
   }
   const rawAttachments = request.attachmentDetails?.length ? request.attachmentDetails : (request.attachments ?? [])
   const attachments = rawAttachments
@@ -292,23 +308,28 @@ export function MailBody({ request, call, p }: { request: MailRequest; call: Cal
         <Text style={[type.small, { color: p.ink2, marginTop: 8 }]}>{t('Not available from a browser. Use the phone app or the computer.')}</Text>
       ) : (
         <View style={styles.answerRow}>
-          <DeepViewButton label={t('Discard')} variant="secondary" disabled={busy} onPress={() => void answer('cancel')} p={p} />
-          <DeepViewButton label={t('Send')} variant="primary" disabled={busy} onPress={() => void answer('send')} p={p} />
+          <DeepViewButton label={t('Discard')} variant="secondary" disabled={disabled} onPress={() => void answer('cancel')} p={p} />
+          <DeepViewButton label={t('Send')} variant="primary" disabled={disabled} onPress={() => void answer('send')} p={p} />
         </View>
       )}
-      {failed ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{t('This approval is no longer open.')}</Text> : null}
+      {error !== null ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
     </View>
   )
 }
 
 // ---------------------------------------------------------------------------
-export function ApprovalBody({ approval, call, p }: { approval: Approval; call: Call; p: Palette }) {
+export function ApprovalBody({ approval, call, p, readOnly = false }: { approval: Approval; call: Call; p: Palette; readOnly?: boolean }) {
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const busyRef = useRef(false)
+  const [error, setError] = useState<string | null>(null)
+  const disabled = busy || readOnly
   const answer = async (choice: 'allow' | 'reject') => {
-    setBusy(true); setFailed(false)
+    if (busyRef.current || readOnly) return
+    busyRef.current = true
+    setBusy(true); setError(null)
     try { await call('approval-answer', { id: approval.id, choice }); void Haptics.notificationAsync(choice === 'allow' ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Warning) }
-    catch { setFailed(true) } finally { setBusy(false) }
+    catch (failure) { setError(closedOrErrorText(failure, t('This approval is no longer open.'))) }
+    finally { busyRef.current = false; setBusy(false) }
   }
   return (
     <View accessibilityLabel={t('{name} is waiting for your approval', { name: '' })}>
@@ -318,11 +339,11 @@ export function ApprovalBody({ approval, call, p }: { approval: Approval; call: 
       {approval.detail?.code ? <Text selectable style={[type.small, { color: p.ink3, marginTop: 6, fontFamily: Platform.OS === 'ios' ? 'Menlo' : MONO }]} numberOfLines={3}>{approval.detail.code}</Text> : null}
       {approval.answerable === true
         ? <View style={styles.answerRow}>
-            <DeepViewButton label={t('Reject')} variant="secondary" disabled={busy} onPress={() => void answer('reject')} p={p} />
-            <DeepViewButton label={t('Allow once')} variant="primary" disabled={busy} onPress={() => void answer('allow')} p={p} />
+            <DeepViewButton label={t('Reject')} variant="secondary" disabled={disabled} onPress={() => void answer('reject')} p={p} />
+            <DeepViewButton label={t('Allow once')} variant="primary" disabled={disabled} onPress={() => void answer('allow')} p={p} />
           </View>
         : <Text style={[type.small, { color: p.ink2, marginTop: 8 }]}>{t('Answer on the computer.')}</Text>}
-      {failed ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{t('This approval is no longer open.')}</Text> : null}
+      {error !== null ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
     </View>
   )
 }
@@ -330,13 +351,14 @@ export function ApprovalBody({ approval, call, p }: { approval: Approval; call: 
 // ---------------------------------------------------------------------------
 // Computer use asks, one card per ask, gated by the same endpoint allowlist the web
 // client enforces: a browser shows the read-only note instead of dead buttons.
-export function ComputerAskBody({ ask, call, p }: { ask: { id: string; botId: string; botName?: string; appName?: string }; call: Call; p: Palette }) {
+export function ComputerAskBody({ ask, call, p, readOnly = false }: { ask: { id: string; botId: string; botName?: string; appName?: string }; call: Call; p: Palette; readOnly?: boolean }) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [error, setError] = useState('')
   const canAnswer = canCallEndpoint('computer-app-answer', Platform.OS)
+  const disabled = busy || readOnly
   const answer = (outcome: 'deny' | 'once' | 'always') => {
-    if (busyRef.current || !canAnswer) return
+    if (busyRef.current || readOnly || !canAnswer) return
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -351,22 +373,23 @@ export function ComputerAskBody({ ask, call, p }: { ask: { id: string; botId: st
   return (
     <View>
       <View style={styles.answerRowNoMargin}>
-        <DeepViewButton label={t('Deny')} variant="secondary" disabled={busy} onPress={() => answer('deny')} p={p} />
-        <DeepViewButton label={t('This time')} variant="secondary" disabled={busy} onPress={() => answer('once')} p={p} />
-        <DeepViewButton label={t('Always')} variant="primary" disabled={busy} onPress={() => answer('always')} p={p} />
+        <DeepViewButton label={t('Deny')} variant="secondary" disabled={disabled} onPress={() => answer('deny')} p={p} />
+        <DeepViewButton label={t('This time')} variant="secondary" disabled={disabled} onPress={() => answer('once')} p={p} />
+        <DeepViewButton label={t('Always')} variant="primary" disabled={disabled} onPress={() => answer('always')} p={p} />
       </View>
       {error !== '' ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
     </View>
   )
 }
 
-export function ComputerHoldBody({ botId, hold, call, p }: { botId: string; hold: { reason?: string; note?: string }; call: Call; p: Palette }) {
+export function ComputerHoldBody({ botId, hold, call, p, readOnly = false }: { botId: string; hold: { reason?: string; note?: string }; call: Call; p: Palette; readOnly?: boolean }) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [error, setError] = useState('')
   const canAnswer = canCallEndpoint('computer-hold-answer', Platform.OS)
+  const disabled = busy || readOnly
   const answer = (outcome: 'skip' | 'done') => {
-    if (busyRef.current) return
+    if (busyRef.current || readOnly || !canAnswer) return
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -381,8 +404,8 @@ export function ComputerHoldBody({ botId, hold, call, p }: { botId: string; hold
         <Text style={[type.small, { color: p.ink2, marginTop: 8 }]}>{t('Not available from a browser. Use the phone app or the computer.')}</Text>
       ) : (
         <View style={styles.answerRow}>
-          <DeepViewButton label={t('Skip')} variant="secondary" disabled={busy} onPress={() => answer('skip')} p={p} />
-          <DeepViewButton label={t("I'm done")} variant="primary" disabled={busy} onPress={() => answer('done')} p={p} />
+          <DeepViewButton label={t('Skip')} variant="secondary" disabled={disabled} onPress={() => answer('skip')} p={p} />
+          <DeepViewButton label={t("I'm done")} variant="primary" disabled={disabled} onPress={() => answer('done')} p={p} />
         </View>
       )}
       {error !== '' ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
@@ -391,26 +414,30 @@ export function ComputerHoldBody({ botId, hold, call, p }: { botId: string; hold
 }
 
 // ---------------------------------------------------------------------------
-export function HandoffBody({ handoff, botId, onView, call, p }: {
+export function HandoffBody({ handoff, botId, onView, call, p, readOnly = false }: {
   handoff: { callId: string; reason?: string; note?: string }
   botId: string
   onView?: () => void
   call: Call
   p: Palette
+  readOnly?: boolean
 }) {
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const disabled = busy || readOnly
   const answer = (outcome: string) => {
-    if (busy) return
+    if (busyRef.current || readOnly) return
+    busyRef.current = true
     setBusy(true)
-    void call('browser-give-back', { botId, outcome, callId: handoff.callId }).catch(() => {}).finally(() => setBusy(false))
+    void call('browser-give-back', { botId, outcome, callId: handoff.callId }).catch(() => {}).finally(() => { busyRef.current = false; setBusy(false) })
   }
   return (
     <View>
       {handoff.note || handoff.reason ? <Text style={[type.small, { color: p.ink2 }]}>{handoff.note ?? handoff.reason}</Text> : null}
       <View style={styles.answerRow}>
         {onView !== undefined ? <DeepViewButton label={t('View')} variant="secondary" onPress={onView} p={p} /> : null}
-        <DeepViewButton label={t('Skip')} variant="secondary" disabled={busy} onPress={() => answer('skip')} p={p} />
-        <DeepViewButton label={t('Done')} variant="primary" disabled={busy} onPress={() => answer('done')} p={p} />
+        <DeepViewButton label={t('Skip')} variant="secondary" disabled={disabled} onPress={() => answer('skip')} p={p} />
+        <DeepViewButton label={t('Done')} variant="primary" disabled={disabled} onPress={() => answer('done')} p={p} />
       </View>
     </View>
   )
@@ -420,14 +447,15 @@ export function HandoffBody({ handoff, botId, onView, call, p }: {
 const LEARNING_COLLAPSE_ROWS = 8
 const LEARNING_MONO = Platform.OS === 'ios' ? 'Menlo' : MONO
 
-export function LearningBody({ proposal, call, p }: { proposal: LearningProposal; call: Call; p: Palette }) {
+export function LearningBody({ proposal, call, p, readOnly = false }: { proposal: LearningProposal; call: Call; p: Palette; readOnly?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [showAll, setShowAll] = useState(false)
   const busyRef = useRef(false)
   const canAnswer = canCallEndpoint('learning-answer', Platform.OS)
+  const disabled = busy || readOnly
   const answer = async (approve: boolean) => {
-    if (busyRef.current) return
+    if (busyRef.current || readOnly || !canAnswer) return
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -471,8 +499,8 @@ export function LearningBody({ proposal, call, p }: { proposal: LearningProposal
         <Text style={[type.small, { color: p.ink2, marginTop: 8 }]}>{t('Not available from a browser. Use the phone app or the computer.')}</Text>
       ) : (
         <View style={styles.answerRow}>
-          <DeepViewButton label={t('Decline')} variant="secondary" disabled={busy} onPress={() => void answer(false)} p={p} />
-          <DeepViewButton label={t('Approve')} variant="primary" disabled={busy} onPress={() => void answer(true)} p={p} />
+          <DeepViewButton label={t('Decline')} variant="secondary" disabled={disabled} onPress={() => void answer(false)} p={p} />
+          <DeepViewButton label={t('Approve')} variant="primary" disabled={disabled} onPress={() => void answer(true)} p={p} />
         </View>
       )}
     </View>
@@ -491,13 +519,14 @@ export function learningTitle(proposal: LearningProposal): string {
 export { blockedActions, failureText, offersModelFix } from './failure-copy.ts'
 import { blockedActions, blockedFailureMessage, failureCardActions, failureText } from './failure-copy.ts'
 
-export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, call, p }: {
+export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, call, p, readOnly = false }: {
   bot: Bot
   onOpenProviders: () => void
   onOpenBotDetails: () => void
   onTopUp: () => void
   call?: Call
   p: Palette
+  readOnly?: boolean
 }) {
   const blocked = bot.blocked!
   const actions = blockedActions(blocked, blocked.provider ?? '')
@@ -508,7 +537,7 @@ export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, c
   useEffect(() => () => { mountedRef.current = false }, [])
   const canNewPart = actions.newPart && call !== undefined && canCallEndpoint('new-part', Platform.OS)
   const startNewPart = async () => {
-    if (!canNewPart || busyRef.current) return
+    if (!canNewPart || busyRef.current || readOnly) return
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -533,7 +562,7 @@ export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, c
       <View style={styles.answerRowNoMargin}>
         {actions.key ? <DeepViewButton label={actions.keyLabel} variant="primary" onPress={onOpenProviders} p={p} /> : null}
         {actions.topUp ? <DeepViewButton label={t('Top up ↗')} variant="primary" onPress={onTopUp} p={p} /> : null}
-        {canNewPart ? <DeepViewButton label={busy ? t('Starting a new part…') : t('Start a new part')} variant="primary" disabled={busy} onPress={() => void startNewPart()} p={p} /> : null}
+        {canNewPart ? <DeepViewButton label={busy ? t('Starting a new part…') : t('Start a new part')} variant="primary" disabled={busy || readOnly} onPress={() => void startNewPart()} p={p} /> : null}
         <DeepViewButton label={t('Pick another model')} variant={hasPrimary ? 'secondary' : 'primary'} onPress={onOpenBotDetails} p={p} />
       </View>
       {error !== '' ? <Text accessibilityRole="alert" style={[type.small, { color: p.danger, marginTop: 8 }]}>{error}</Text> : null}
@@ -544,13 +573,14 @@ export function BlockedBody({ bot, onOpenProviders, onOpenBotDetails, onTopUp, c
 // A turn failure the Bot does not sit blocked on (a local agent that would not switch
 // models, a transient service error): the same repair card shows what went wrong from
 // `bot.failures`, which keeps the upstream message `bot.blocked` never carries.
-export function FailureBody({ failure, botId, sessionId, onOpenBotDetails, call, p }: {
+export function FailureBody({ failure, botId, sessionId, onOpenBotDetails, call, p, readOnly = false }: {
   failure: { code?: string; message?: string; provider?: string; status?: number }
   botId: string
   sessionId: string
   onOpenBotDetails: () => void
   call: Call
   p: Palette
+  readOnly?: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
@@ -559,7 +589,7 @@ export function FailureBody({ failure, botId, sessionId, onOpenBotDetails, call,
   const actions = failureCardActions(failure.code, Platform.OS)
   // A paused turn goes on through the desktop card's Continue (channel.js `resume`).
   const resume = () => {
-    if (busyRef.current) return
+    if (busyRef.current || readOnly) return
     busyRef.current = true
     setBusy(true)
     setError('')
@@ -572,7 +602,7 @@ export function FailureBody({ failure, botId, sessionId, onOpenBotDetails, call,
       {reason !== '' ? <Text selectable style={[type.small, { color: p.ink2 }]}>{reason}</Text> : null}
       {actions.resume || actions.modelFix ? (
         <View style={reason !== '' ? styles.answerRow : styles.answerRowNoMargin}>
-          {actions.resume ? <DeepViewButton label={busy ? t('Continuing…') : t('Continue')} variant="primary" disabled={busy} onPress={resume} p={p} /> : null}
+          {actions.resume ? <DeepViewButton label={busy ? t('Continuing…') : t('Continue')} variant="primary" disabled={busy || readOnly} onPress={resume} p={p} /> : null}
           {actions.modelFix ? <DeepViewButton label={t('Pick another model')} variant="secondary" onPress={onOpenBotDetails} p={p} /> : null}
         </View>
       ) : null}
@@ -629,7 +659,7 @@ export function PendingTailCard({ spec, p, indent = false, readOnly = false, onO
       return (
         <DeepViewCard variant="active" tone="alert" indent={indent} p={p}
           title={failureText(spec.bot.blocked?.code ?? '', spec.bot.name, spec.providerName ?? spec.bot.blocked?.provider ?? '', spec.bot.blocked?.status)}>
-          <BlockedBody bot={spec.bot} call={call} p={p}
+          <BlockedBody bot={spec.bot} call={call} p={p} readOnly={readOnly}
             onOpenProviders={() => onOpenProviders?.()} onOpenBotDetails={() => onOpenBotDetails?.()} onTopUp={() => onTopUp?.()} />
         </DeepViewCard>
       )
@@ -637,7 +667,7 @@ export function PendingTailCard({ spec, p, indent = false, readOnly = false, onO
       return (
         <DeepViewCard variant="active" tone="alert" indent={indent} p={p}
           title={failureText(spec.failure.code ?? '', spec.botName, spec.providerName ?? spec.failure.provider ?? '', spec.failure.status, { canContinue: failureCardActions(spec.failure.code, Platform.OS).resume })}>
-          <FailureBody failure={spec.failure} botId={spec.botId} sessionId={spec.sessionId} call={call} p={p}
+          <FailureBody failure={spec.failure} botId={spec.botId} sessionId={spec.sessionId} call={call} p={p} readOnly={readOnly}
             onOpenBotDetails={() => onOpenBotDetails?.()} />
         </DeepViewCard>
       )
@@ -645,27 +675,27 @@ export function PendingTailCard({ spec, p, indent = false, readOnly = false, onO
       return (
         <DeepViewCard variant="active" indent={indent} p={p}
           title={t('Allow {name} to use {app}?', { name: spec.ask.botName ?? t('the Bot'), app: spec.ask.appName ?? '' })}>
-          <ComputerAskBody ask={spec.ask} call={call} p={p} />
+          <ComputerAskBody ask={spec.ask} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'computer-hold':
       return (
         <DeepViewCard variant="active" indent={indent} p={p} title={t('Computer handoff')}>
-          <ComputerHoldBody botId={spec.botId} hold={spec.hold} call={call} p={p} />
+          <ComputerHoldBody botId={spec.botId} hold={spec.hold} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'learning':
       return (
         <DeepViewCard variant="active" indent={indent} p={p} title={learningTitle(spec.proposal)}
           badge={<DeepViewBadge label={t('Awaiting approval')} p={p} />}>
-          <LearningBody proposal={spec.proposal} call={call} p={p} />
+          <LearningBody proposal={spec.proposal} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'approval':
       return (
         <DeepViewCard variant="active" indent={indent} p={p} title={spec.approval.tool || t('Approval')}
           detail={spec.approval.taskTitle ? <Text style={[type.caption, { color: p.ink2, marginTop: 2 }]} numberOfLines={1}>{spec.approval.taskTitle}</Text> : undefined}>
-          <ApprovalBody approval={spec.approval} call={call} p={p} />
+          <ApprovalBody approval={spec.approval} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'question':
@@ -678,26 +708,26 @@ export function PendingTailCard({ spec, p, indent = false, readOnly = false, onO
     case 'secret':
       return (
         <DeepViewCard variant="active" indent={indent} p={p} title={secretTitle(spec.secret, spec.botName ?? t('the Bot'))}>
-          <SecretBody key={`${spec.secret.id}:${spec.secret.kind ?? ''}`} secret={spec.secret} botName={spec.botName} call={call} p={p} />
+          <SecretBody key={`${spec.secret.id}:${spec.secret.kind ?? ''}`} secret={spec.secret} botName={spec.botName} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'connector':
       return (
         <DeepViewCard variant="active" indent={indent} p={p}
           title={t('{bot} needs {name}', { bot: spec.botName ?? t('the Bot'), name: spec.request.name || spec.request.connectorId })}>
-          <ConnectorBody request={spec.request} onConnect={onOpenConnector} call={call} p={p} />
+          <ConnectorBody request={spec.request} onConnect={onOpenConnector} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'mail':
       return (
         <DeepViewCard variant="active" indent={indent} p={p} title={spec.request.subject || t('Send email')}>
-          <MailBody request={spec.request} call={call} p={p} />
+          <MailBody request={spec.request} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'handoff':
       return (
         <DeepViewCard variant="active" indent={indent} p={p} title={t('Browser handoff')}>
-          <HandoffBody handoff={spec.handoff} botId={spec.botId} onView={onViewBrowser} call={call} p={p} />
+          <HandoffBody handoff={spec.handoff} botId={spec.botId} onView={onViewBrowser} call={call} p={p} readOnly={readOnly} />
         </DeepViewCard>
       )
     case 'view':
@@ -711,7 +741,7 @@ export function PendingTailCard({ spec, p, indent = false, readOnly = false, onO
         </DeepViewCard>
       )
     case 'btw':
-      return <BtwTailCard spec={spec} p={p} indent={indent} call={call} />
+      return <BtwTailCard spec={spec} p={p} indent={indent} call={call} readOnly={readOnly} />
     default:
       return null
   }
@@ -719,18 +749,20 @@ export function PendingTailCard({ spec, p, indent = false, readOnly = false, onO
 
 // An aside's delete lives on the card frame (44×44, aligned with the desktop's card
 // dismiss), not on a small inline button inside the body.
-function BtwTailCard({ spec, p, indent, call }: { spec: Extract<TailCardSpec, { kind: 'btw' }>; p: Palette; indent: boolean; call: Call }) {
+function BtwTailCard({ spec, p, indent, call, readOnly = false }: { spec: Extract<TailCardSpec, { kind: 'btw' }>; p: Palette; indent: boolean; call: Call; readOnly?: boolean }) {
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const drop = () => {
-    if (busy) return
+    if (busyRef.current || readOnly) return
+    busyRef.current = true
     setBusy(true)
-    void call('btw-delete', { sessionId: spec.sessionId, cardId: spec.card.id }).catch(() => {}).finally(() => setBusy(false))
+    void call('btw-delete', { sessionId: spec.sessionId, cardId: spec.card.id }).catch(() => {}).finally(() => { busyRef.current = false; setBusy(false) })
   }
   return (
     <DeepViewCard variant="active" indent={indent} p={p}
       title={spec.card.question ?? t('Aside')}
       detail={spec.card.question !== undefined ? <Text style={[type.caption, { color: p.ink3, marginTop: 2 }]}>{t('Aside')}</Text> : undefined}
-      onDismiss={drop} dismissDisabled={busy} dismissLabel={t('Delete aside')}>
+      onDismiss={drop} dismissDisabled={busy || readOnly} dismissLabel={t('Delete aside')}>
       <BtwBody card={spec.card} p={p} />
     </DeepViewCard>
   )

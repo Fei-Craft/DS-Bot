@@ -283,7 +283,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
         <View style={styles.bodyStack}>
           <Text style={[styles.cardTitle, { color: p.ink }]}>{approval.tool || t('Approval')}</Text>
           {approval.taskTitle ? <Text style={[typeScale.caption, { color: p.ink2 }]} numberOfLines={1}>{approval.taskTitle}</Text> : null}
-          <ApprovalBody approval={approval} call={call} p={p} />
+          <ApprovalBody approval={approval} call={call} p={p} readOnly={readOnly} />
         </View>
       )
     }
@@ -295,7 +295,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
           <Text style={[styles.cardTitle, { color: p.ink }]}>
             {t('Allow {name} to use {app}?', { name: bot.name, app: ask.appName ?? '' })}
           </Text>
-          <ComputerAskBody ask={{ ...ask, botName: bot.name }} call={call} p={p} />
+          <ComputerAskBody ask={{ ...ask, botName: bot.name }} call={call} p={p} readOnly={readOnly} />
         </View>
       )
     }
@@ -325,7 +325,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
       return (
         <View style={styles.bodyStack}>
           <Text style={[styles.cardTitle, { color: p.ink }]}>{secretTitle(request, bot.name)}</Text>
-          <SecretBody key={`${request.id}:${request.kind ?? ''}`} secret={request} botName={bot.name} call={call} p={p} />
+          <SecretBody key={`${request.id}:${request.kind ?? ''}`} secret={request} botName={bot.name} call={call} p={p} readOnly={readOnly} />
         </View>
       )
     }
@@ -337,7 +337,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
           <Text style={[styles.cardTitle, { color: p.ink }]}>
             {t('{bot} needs {name}', { bot: bot.name, name: request.name || request.connectorId })}
           </Text>
-          <ConnectorBody request={request} onConnect={onOpenConnector} call={call} p={p} />
+          <ConnectorBody request={request} onConnect={onOpenConnector} call={call} p={p} readOnly={readOnly} />
         </View>
       )
     }
@@ -347,7 +347,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
       return (
         <View style={styles.bodyStack}>
           <Text selectable style={[styles.cardTitle, { color: p.ink }]}>{request.subject || t('Send email')}</Text>
-          <MailBody request={request} call={call} p={p} />
+          <MailBody request={request} call={call} p={p} readOnly={readOnly} />
         </View>
       )
     }
@@ -376,6 +376,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
             onView={onViewBrowser !== undefined ? () => onViewBrowser(bot) : undefined}
             call={call}
             p={p}
+            readOnly={readOnly}
           />
         </View>
       )
@@ -429,7 +430,7 @@ function ItemBody({ row, bot, team, call, onOpen, onOpenConnector, onViewBrowser
       return (
         <View style={styles.bodyStack}>
           <Text style={[styles.cardTitle, { color: p.ink }]}>{learningTitle(proposal)}</Text>
-          <LearningBody proposal={proposal} call={call} p={p} />
+          <LearningBody proposal={proposal} call={call} p={p} readOnly={readOnly} />
         </View>
       )
     }
