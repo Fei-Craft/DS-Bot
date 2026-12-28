@@ -19,7 +19,7 @@ class DsBotSystemBarsModule(reactContext: ReactApplicationContext) :
   }
 
   @Volatile
-  private var lastLightButtons: Boolean? = null
+  private var lastLightBar: Boolean? = null
 
   init {
     reactContext.addLifecycleEventListener(this)
@@ -33,27 +33,33 @@ class DsBotSystemBarsModule(reactContext: ReactApplicationContext) :
   }
 
   override fun onHostResume() {
-    lastLightButtons?.let { applyNavigationBarStyle(it) }
+    lastLightBar?.let { applyNavigationBarStyle(it) }
   }
 
   override fun onHostPause() {}
 
   override fun onHostDestroy() {}
 
+  /**
+   * @param lightBar true for a light navigation bar (dark icons),
+   *   false for a dark navigation bar (light icons), matching
+   *   WindowInsetsControllerCompat.isAppearanceLightNavigationBars.
+   */
   @ReactMethod
-  fun setNavigationBarStyle(lightButtons: Boolean) {
-    lastLightButtons = lightButtons
-    applyNavigationBarStyle(lightButtons)
+  fun setNavigationBarStyle(lightBar: Boolean) {
+    lastLightBar = lightBar
+    applyNavigationBarStyle(lightBar)
   }
 
-  private fun applyNavigationBarStyle(lightButtons: Boolean) {
+  private fun applyNavigationBarStyle(lightBar: Boolean) {
     val activity = reactApplicationContext.currentActivity ?: return
     activity.runOnUiThread {
+      if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
       val window = activity.window ?: return@runOnUiThread
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         window.isNavigationBarContrastEnforced = false
       }
-      WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = lightButtons
+      WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = lightBar
     }
   }
 }

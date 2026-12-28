@@ -1,13 +1,15 @@
 import { createContext, useContext, useMemo } from 'react'
 import { Modal, Platform, Pressable, StyleSheet, View, type ModalProps, type StyleProp, type ViewStyle } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { InSheet, useInSheet } from '../nav/in-sheet.ts'
 import { t } from './i18n.ts'
 import {
   ALL_SAFE_EDGES,
   NO_APPLIED_EDGES,
   modalTranslucentProps,
+  resolveModalContextState,
   resolveModalInsetPadding,
+  resolveModalInsets,
   resolveScreenInsets,
   type AppliedEdges,
   type SafeEdge,
@@ -109,9 +111,29 @@ export function SafeModal(props: SafeModalProps) {
   const insets = useSafeAreaInsets()
   const androidBars = modalTranslucentProps(Platform.OS)
   const variant = props.variant ?? 'custom'
+  const includeBottom = props.variant === 'fullscreen' ? Boolean(props.includeBottom) : false
   const resolvedTransparent = props.transparent ?? (variant === 'sheet' || variant === 'card')
   const resolvedStatusBarTranslucent = props.statusBarTranslucent ?? androidBars.statusBarTranslucent
   const resolvedNavBarTranslucent = props.navigationBarTranslucent ?? androidBars.navigationBarTranslucent
+  const modalInsets = resolveModalInsets({
+    insets,
+    initialInsets: initialWindowMetrics?.insets,
+    platform: Platform.OS,
+    presentationStyle: props.presentationStyle,
+  })
+  const modalContext = resolveModalContextState({
+    variant,
+    platform: Platform.OS,
+    presentationStyle: props.presentationStyle,
+    includeBottom,
+  })
+  const isolateContext = (content: React.ReactNode) => (
+    <AppliedEdgesContext.Provider value={modalContext.appliedEdges}>
+      <InSheet.Provider value={modalContext.inSheet}>
+        {content}
+      </InSheet.Provider>
+    </AppliedEdgesContext.Provider>
+  )
 
   if (props.variant === 'fullscreen') {
     const {
@@ -119,7 +141,7 @@ export function SafeModal(props: SafeModalProps) {
       variant: _variant,
       contentStyle,
       backgroundColor,
-      includeBottom = false,
+      includeBottom: _includeBottom,
       transparent: _transparent,
       statusBarTranslucent: _statusBarTranslucent,
       navigationBarTranslucent: _navigationBarTranslucent,
@@ -128,7 +150,7 @@ export function SafeModal(props: SafeModalProps) {
       ...rest
     } = props
     const padding = resolveModalInsetPadding({
-      insets,
+      insets: modalInsets,
       variant: 'fullscreen',
       platform: Platform.OS,
       presentationStyle,
@@ -143,9 +165,11 @@ export function SafeModal(props: SafeModalProps) {
         navigationBarTranslucent={resolvedNavBarTranslucent}
         onRequestClose={onRequestClose}
       >
-        <View style={[{ flex: 1, backgroundColor: backgroundColor ?? p.main }, padding, contentStyle]}>
-          {children}
-        </View>
+        {isolateContext(
+          <View style={[{ flex: 1, backgroundColor: backgroundColor ?? p.main }, padding, contentStyle]}>
+            {children}
+          </View>,
+        )}
       </Modal>
     )
   }
@@ -166,12 +190,13 @@ export function SafeModal(props: SafeModalProps) {
       ...rest
     } = props
     const padding = resolveModalInsetPadding({
-      insets,
+      insets: modalInsets,
       variant: 'sheet',
       platform: Platform.OS,
       presentationStyle,
       bottomOffset,
     })
+    const onDismiss = backdropCloseHandler(onRequestClose)
     return (
       <Modal
         {...rest}
@@ -181,14 +206,19 @@ export function SafeModal(props: SafeModalProps) {
         navigationBarTranslucent={resolvedNavBarTranslucent}
         onRequestClose={onRequestClose}
       >
-        <View style={[styles.sheetBackdrop, { backgroundColor: backdropColor ?? 'rgba(0,0,0,0.35)' }, padding, backdropStyle]}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={backdropCloseHandler(onRequestClose)}
-            accessibilityLabel={dismissLabel ?? t('Close')}
-          />
-          {children}
-        </View>
+        {isolateContext(
+          <View style={[styles.sheetBackdrop, { backgroundColor: backdropColor ?? 'rgba(0,0,0,0.35)' }, padding, backdropStyle]}>
+            {onDismiss ? (
+              <Pressable
+                style={StyleSheet.absoluteFill}
+                onPress={onDismiss}
+                accessibilityRole="button"
+                accessibilityLabel={dismissLabel ?? t('Close')}
+              />
+            ) : null}
+            {children}
+          </View>,
+        )}
       </Modal>
     )
   }
@@ -209,12 +239,13 @@ export function SafeModal(props: SafeModalProps) {
       ...rest
     } = props
     const padding = resolveModalInsetPadding({
-      insets,
+      insets: modalInsets,
       variant: 'card',
       platform: Platform.OS,
       presentationStyle,
       basePadding,
     })
+    const onDismiss = backdropCloseHandler(onRequestClose)
     return (
       <Modal
         {...rest}
@@ -224,14 +255,19 @@ export function SafeModal(props: SafeModalProps) {
         navigationBarTranslucent={resolvedNavBarTranslucent}
         onRequestClose={onRequestClose}
       >
-        <View style={[styles.cardBackdrop, { backgroundColor: backdropColor ?? 'rgba(0,0,0,0.4)' }, padding, backdropStyle]}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={backdropCloseHandler(onRequestClose)}
-            accessibilityLabel={dismissLabel ?? t('Close')}
-          />
-          {children}
-        </View>
+        {isolateContext(
+          <View style={[styles.cardBackdrop, { backgroundColor: backdropColor ?? 'rgba(0,0,0,0.4)' }, padding, backdropStyle]}>
+            {onDismiss ? (
+              <Pressable
+                style={StyleSheet.absoluteFill}
+                onPress={onDismiss}
+                accessibilityRole="button"
+                accessibilityLabel={dismissLabel ?? t('Close')}
+              />
+            ) : null}
+            {children}
+          </View>,
+        )}
       </Modal>
     )
   }
@@ -255,7 +291,7 @@ export function SafeModal(props: SafeModalProps) {
       navigationBarTranslucent={resolvedNavBarTranslucent}
       onRequestClose={onRequestClose}
     >
-      {children}
+      {isolateContext(children)}
     </Modal>
   )
 }

@@ -2,19 +2,142 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
 import {
   ALL_SAFE_EDGES,
   NO_APPLIED_EDGES,
   modalTranslucentProps,
+  resolveModalContextState,
   resolveModalInsetPadding,
+  resolveModalInsets,
   resolveScreenInsets,
   syncAndroidSystemBars,
+  type EdgeInsets,
 } from './safe-area-layout.ts'
 
 const ANDROID_PORTRAIT_3BTN = { top: 36, bottom: 48, left: 0, right: 0 }
 const ANDROID_LANDSCAPE_CUTOUT = { top: 24, bottom: 24, left: 44, right: 48 }
 const IOS_PORTRAIT = { top: 59, bottom: 34, left: 0, right: 0 }
 const WEB_ZERO = { top: 0, bottom: 0, left: 0, right: 0 }
+
+type VNode = { type: unknown; props: Record<string, any> }
+const jsx = (type: unknown, props: Record<string, any>) => ({ type, props })
+const isVNode = (value: unknown): value is VNode => typeof value === 'object' && value !== null && 'props' in value
+
+function loadSafeAreaModule({
+  platform,
+  insets,
+  initialInsets = null,
+}: {
+  platform: 'android' | 'ios' | 'web'
+  insets: EdgeInsets
+  initialInsets?: EdgeInsets | null
+}) {
+  const contextStacks = new Map<symbol, unknown[]>()
+  const createContext = <T,>(defaultValue: T) => {
+    const id = Symbol('context')
+    const Provider = { __contextProvider: id }
+    return { __contextId: id, _defaultValue: defaultValue, Provider }
+  }
+  const useContext = <T,>(ctx: { __contextId: symbol; _defaultValue: T }): T => {
+    const stack = contextStacks.get(ctx.__contextId)
+    return stack && stack.length > 0 ? (stack[stack.length - 1] as T) : ctx._defaultValue
+  }
+
+  const react = {
+    createContext,
+    useContext,
+    useMemo: <T,>(fn: () => T) => fn(),
+  }
+
+  const inSheetCtx = createContext(false)
+  const inSheetMod = {
+    InSheet: inSheetCtx,
+    useInSheet: () => useContext(inSheetCtx),
+  }
+
+  const layoutMod = {
+    ALL_SAFE_EDGES,
+    NO_APPLIED_EDGES,
+    modalTranslucentProps,
+    resolveModalContextState,
+    resolveModalInsetPadding,
+    resolveModalInsets,
+    resolveScreenInsets,
+  }
+
+  const exportsObj: Record<string, any> = {}
+  const source = readFileSync(new URL('./safe-area.tsx', import.meta.url), 'utf8')
+  runInNewContext(
+    ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    }).outputText,
+    {
+      exports: exportsObj,
+      require: (name: string) => ({
+        'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+        react,
+        'react-native': {
+          Modal: 'Modal',
+          Platform: { OS: platform },
+          Pressable: 'Pressable',
+          StyleSheet: { create: (styles: unknown) => styles, absoluteFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 } },
+          View: 'View',
+        },
+        'react-native-safe-area-context': {
+          initialWindowMetrics: initialInsets ? { insets: initialInsets } : null,
+          useSafeAreaInsets: () => insets,
+        },
+        '../nav/in-sheet.ts': inSheetMod,
+        './i18n.ts': { t: (s: string) => s },
+        './safe-area-layout.ts': layoutMod,
+        './tokens.ts': { useTheme: () => ({ p: { main: '#111111' }, dark: false }) },
+      } as Record<string, unknown>)[name] ?? {},
+    },
+  )
+
+  const renderTree = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(renderTree).filter(v => v !== null && v !== undefined && typeof v !== 'boolean')
+    if (!isVNode(value)) return value
+    if (typeof value.type === 'object' && value.type !== null && '__contextProvider' in value.type) {
+      const id = (value.type as { __contextProvider: symbol }).__contextProvider
+      const stack = contextStacks.get(id) ?? []
+      stack.push(value.props.value)
+      contextStacks.set(id, stack)
+      try {
+        return renderTree(value.props.children)
+      } finally {
+        stack.pop()
+      }
+    }
+    if (typeof value.type === 'function') {
+      return renderTree((value.type as (props: Record<string, any>) => unknown)(value.props))
+    }
+    return {
+      type: value.type,
+      props: {
+        ...value.props,
+        children: value.props.children === undefined ? undefined : renderTree(value.props.children),
+      },
+    }
+  }
+
+  const flattenNodes = (value: unknown): VNode[] => {
+    if (Array.isArray(value)) return value.flatMap(flattenNodes)
+    if (!isVNode(value)) return []
+    return [value, ...flattenNodes(value.props.children)]
+  }
+
+  return {
+    SafeScreen: exportsObj.SafeScreen,
+    SafeModal: exportsObj.SafeModal,
+    InSheet: inSheetCtx,
+    useInSheet: inSheetMod.useInSheet,
+    renderTree,
+    flattenNodes,
+  }
+}
 
 test('resolveScreenInsets applies top, bottom, left, and right insets on Android in portrait and landscape', () => {
   const portrait = resolveScreenInsets({
@@ -206,6 +329,10 @@ test('migrated screens and modals use shared safe-area primitives without hardco
   const releaseNotes = read('./ReleaseNotesModal.tsx')
   assert.match(releaseNotes, /<SafeModal[\s\S]*variant="card"/)
 
+  const announcements = read('./AnnouncementModal.tsx')
+  assert.match(announcements, /<SafeModal[\s\S]*variant="card"/)
+  assert.doesNotMatch(announcements, /<Modal[\s>]/)
+
   const chat = read('../screens/Chat.tsx')
   assert.match(chat, /import \{ SafeModal as Modal \} from '\.\.\/ui\/safe-area\.tsx'/)
   assert.match(chat, /<Modal\s+variant="fullscreen"\s+includeBottom\s+visible=\{preview !== null\}/)
@@ -213,6 +340,10 @@ test('migrated screens and modals use shared safe-area primitives without hardco
 
   const manage = read('../screens/manage.tsx')
   assert.match(manage, /paddingBottom:\s*PAGE_INSET \+ insets\.bottom/)
+  const newBotSlice = manage.slice(manage.indexOf('export function NewBot'), manage.indexOf('export function NewGroup'))
+  assert.doesNotMatch(newBotSlice, /useSafeAreaInsets\(/)
+  const newGroupSlice = manage.slice(manage.indexOf('export function NewGroup'), manage.indexOf('export function BotDetails'))
+  assert.doesNotMatch(newGroupSlice, /useSafeAreaInsets\(/)
 
   // Only a single ThemeContext-driven useAndroidSystemBars call should exist in App.tsx
   // so toggling dark mode with a custom team theme cannot be overwritten by a parent root effect.
@@ -226,6 +357,181 @@ test('migrated screens and modals use shared safe-area primitives without hardco
   // pass GestureResponderEvent into ModalProps['onRequestClose'].
   const safeArea = read('./safe-area.tsx')
   assert.match(safeArea, /export type SafeModalProps =/)
-  assert.match(safeArea, /onPress=\{backdropCloseHandler\(onRequestClose\)\}/)
   assert.doesNotMatch(safeArea, /onPress=\{onRequestClose as/)
+})
+
+test('SafeScreen render tree deduplicates insets across nested SafeScreen via AppliedEdgesContext', () => {
+  const { SafeScreen, renderTree, flattenNodes } = loadSafeAreaModule({
+    platform: 'android',
+    insets: ANDROID_LANDSCAPE_CUTOUT,
+  })
+  const tree = renderTree(
+    jsx(SafeScreen, {
+      edges: ['top', 'left', 'right'],
+      children: jsx(SafeScreen, {
+        children: jsx('Child', {}),
+      }),
+    }),
+  )
+  const views = flattenNodes(tree).filter(n => n.type === 'View')
+  assert.equal(views.length, 2)
+  assert.deepEqual(
+    {
+      paddingTop: views[0].props.style[0].paddingTop,
+      paddingBottom: views[0].props.style[0].paddingBottom,
+      paddingLeft: views[0].props.style[0].paddingLeft,
+      paddingRight: views[0].props.style[0].paddingRight,
+    },
+    { paddingTop: 24, paddingBottom: 0, paddingLeft: 44, paddingRight: 48 },
+  )
+  assert.deepEqual(
+    {
+      paddingTop: views[1].props.style[0].paddingTop,
+      paddingBottom: views[1].props.style[0].paddingBottom,
+      paddingLeft: views[1].props.style[0].paddingLeft,
+      paddingRight: views[1].props.style[0].paddingRight,
+    },
+    { paddingTop: 0, paddingBottom: 24, paddingLeft: 0, paddingRight: 0 },
+  )
+})
+
+test('SafeModal forwards Android translucent props, orders backdrop Pressable before children, and guards missing onRequestClose', () => {
+  const android = loadSafeAreaModule({
+    platform: 'android',
+    insets: ANDROID_PORTRAIT_3BTN,
+  })
+  const closeCalls: unknown[][] = []
+  const withClose = android.renderTree(
+    jsx(android.SafeModal, {
+      variant: 'card',
+      visible: true,
+      onRequestClose: (...args: unknown[]) => { closeCalls.push(args) },
+      children: jsx('CardBody', {}),
+    }),
+  ) as VNode
+  assert.equal(withClose.type, 'Modal')
+  assert.equal(withClose.props.transparent, true)
+  assert.equal(withClose.props.statusBarTranslucent, true)
+  assert.equal(withClose.props.navigationBarTranslucent, true)
+
+  const backdrop = withClose.props.children as VNode
+  assert.equal(backdrop.type, 'View')
+  assert.equal(Array.isArray(backdrop.props.children), true)
+  assert.equal(backdrop.props.children[0].type, 'Pressable')
+  assert.equal(backdrop.props.children[0].props.accessibilityRole, 'button')
+  assert.equal(backdrop.props.children[0].props.accessibilityLabel, 'Close')
+  assert.equal(backdrop.props.children[1].type, 'CardBody')
+
+  // Pressing the backdrop must not leak GestureResponderEvent into onRequestClose.
+  backdrop.props.children[0].props.onPress({ nativeEvent: { locationX: 1 } })
+  assert.deepEqual(closeCalls, [[]])
+
+  // Without onRequestClose, no interactive Close Pressable should be rendered.
+  const withoutClose = android.renderTree(
+    jsx(android.SafeModal, {
+      variant: 'sheet',
+      visible: true,
+      children: jsx('SheetBody', {}),
+    }),
+  ) as VNode
+  const sheetBackdrop = withoutClose.props.children as VNode
+  const pressables = android.flattenNodes(sheetBackdrop).filter(n => n.type === 'Pressable')
+  assert.equal(pressables.length, 0)
+})
+
+test('SafeModal isolates AppliedEdgesContext and InSheet across modal windows and guards iOS pageSheet top inset', () => {
+  const iosFromSheet = loadSafeAreaModule({
+    platform: 'ios',
+    insets: { top: 0, bottom: 34, left: 0, right: 0 },
+    initialInsets: IOS_PORTRAIT,
+  })
+
+  // 1. Non-pageSheet card modal opened from inside an iOS pageSheet (where insets.top === 0)
+  // falls back to initialWindowMetrics.insets.top so it clears the status bar / Dynamic Island.
+  const cardTree = iosFromSheet.renderTree(
+    jsx(iosFromSheet.InSheet.Provider, {
+      value: true,
+      children: jsx(iosFromSheet.SafeModal, {
+        variant: 'card',
+        visible: true,
+        children: jsx('CardBody', {}),
+      }),
+    }),
+  ) as VNode
+  assert.equal(cardTree.props.statusBarTranslucent, undefined)
+  assert.equal(cardTree.props.navigationBarTranslucent, undefined)
+  const cardBackdrop = cardTree.props.children as VNode
+  assert.equal(cardBackdrop.props.style[2].paddingTop, IOS_PORTRAIT.top + 16)
+
+  // 2. pageSheet fullscreen modal still suppresses top padding on iOS.
+  const pageSheetTree = iosFromSheet.renderTree(
+    jsx(iosFromSheet.SafeModal, {
+      variant: 'fullscreen',
+      presentationStyle: 'pageSheet',
+      visible: true,
+      children: jsx('ReaderBody', {}),
+    }),
+  ) as VNode
+  const pageSheetContainer = pageSheetTree.props.children as VNode
+  assert.equal(pageSheetContainer.props.style[1].paddingTop, 0)
+
+  // 3. variant="custom" resets AppliedEdgesContext & InSheet so nested SafeScreen applies full insets.
+  const android = loadSafeAreaModule({
+    platform: 'android',
+    insets: ANDROID_LANDSCAPE_CUTOUT,
+  })
+  let observedInSheet: boolean | null = null
+  const InSheetProbe = () => {
+    observedInSheet = android.useInSheet()
+    return jsx('Probe', {})
+  }
+  const customModalTree = android.renderTree(
+    jsx(android.InSheet.Provider, {
+      value: true,
+      children: jsx(android.SafeScreen, {
+        edges: ['top', 'left', 'right'],
+        children: jsx(android.SafeModal, {
+          variant: 'custom',
+          visible: true,
+          children: jsx(android.SafeScreen, {
+            children: jsx(InSheetProbe, {}),
+          }),
+        }),
+      }),
+    }),
+  )
+  assert.equal(observedInSheet, false)
+  const customViews = android.flattenNodes(customModalTree).filter(n => n.type === 'View')
+  const innerCustomView = customViews[customViews.length - 1]
+  assert.deepEqual(
+    {
+      paddingTop: innerCustomView.props.style[0].paddingTop,
+      paddingBottom: innerCustomView.props.style[0].paddingBottom,
+      paddingLeft: innerCustomView.props.style[0].paddingLeft,
+      paddingRight: innerCustomView.props.style[0].paddingRight,
+    },
+    { paddingTop: 24, paddingBottom: 24, paddingLeft: 44, paddingRight: 48 },
+  )
+
+  // 4. variant="fullscreen" marks applied edges so nested SafeScreen only adds unapplied bottom inset.
+  const fullscreenModalTree = android.renderTree(
+    jsx(android.SafeModal, {
+      variant: 'fullscreen',
+      visible: true,
+      children: jsx(android.SafeScreen, {
+        children: jsx('Inner', {}),
+      }),
+    }),
+  )
+  const fullscreenViews = android.flattenNodes(fullscreenModalTree).filter(n => n.type === 'View')
+  const innerFullscreenView = fullscreenViews[fullscreenViews.length - 1]
+  assert.deepEqual(
+    {
+      paddingTop: innerFullscreenView.props.style[0].paddingTop,
+      paddingBottom: innerFullscreenView.props.style[0].paddingBottom,
+      paddingLeft: innerFullscreenView.props.style[0].paddingLeft,
+      paddingRight: innerFullscreenView.props.style[0].paddingRight,
+    },
+    { paddingTop: 0, paddingBottom: 24, paddingLeft: 0, paddingRight: 0 },
+  )
 })

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { safeHttpsUrl } from '../../../ds-bot/src/shared/release-notes.js'
 import {
   selectAnnouncementLocale,
@@ -14,6 +14,7 @@ import {
 } from '../team/announcements.ts'
 import { useMobileReleaseNotes } from '../team/release-notes.ts'
 import { getLang, t } from './i18n.ts'
+import { SafeModal } from './safe-area.tsx'
 import { radius, shadow, type, useTheme } from './tokens.ts'
 
 function activeLocale(): string {
@@ -153,15 +154,14 @@ export function AnnouncementModal({
   const canRefresh = modal.mode === 'manual' && state.effectiveEnabled
 
   return (
-    <Modal
+    <SafeModal
+      variant="card"
       visible={visible}
-      transparent
       animationType="fade"
+      backdropColor="rgba(0,0,0,0.4)"
       onRequestClose={handleClose}
     >
-      <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={handleClose} />
-        <View style={[styles.card, { backgroundColor: p.main, borderColor: p.line2 }, shadow(4)]}>
+      <View style={[styles.card, { backgroundColor: p.main, borderColor: p.line2 }, shadow(4)]}>
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
               <View style={styles.titleRow}>
@@ -274,19 +274,11 @@ export function AnnouncementModal({
             </View>
           </View>
         </View>
-      </View>
-    </Modal>
+    </SafeModal>
   )
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
   card: {
     width: '100%',
     maxWidth: 440,

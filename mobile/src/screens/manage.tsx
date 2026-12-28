@@ -430,7 +430,6 @@ function PickGrid({ columns, ids, name, picked, disabled = false, onPick, draw }
 
 export function NewBot({ navigation }: any) {
   const { p, dark } = useTheme()
-  const insets = useSafeAreaInsets()
   const { team } = useTeam()
   const { once, error, busy } = useWrite(navigation)
   const [name, setName] = useState('')
@@ -668,7 +667,6 @@ export function GroupSettings({ route, navigation }: any) {
 
 export function NewGroup({ navigation }: any) {
   const { p, dark } = useTheme()
-  const insets = useSafeAreaInsets()
   const { team } = useTeam()
   const { once, error, busy } = useWrite(navigation)
   const [picked, setPicked] = useState<Set<string>>(new Set())

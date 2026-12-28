@@ -6,7 +6,7 @@ import { syncAndroidSystemBars } from './safe-area-layout.ts'
 export { syncAndroidSystemBars }
 
 interface SystemBarsNativeModule {
-  setNavigationBarStyle?: (lightButtons: boolean) => void
+  setNavigationBarStyle?: (lightBar: boolean) => void
 }
 
 export function useAndroidSystemBars(dark: boolean, backgroundColor: string): void {

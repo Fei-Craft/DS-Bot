@@ -128,6 +128,69 @@ export function resolveModalInsetPadding({
   }
 }
 
+export function resolveModalInsets({
+  insets,
+  initialInsets,
+  platform,
+  presentationStyle,
+}: {
+  insets: EdgeInsets
+  initialInsets?: EdgeInsets | null
+  platform: string
+  presentationStyle?: string
+}): EdgeInsets {
+  if (platform === 'ios' && presentationStyle !== 'pageSheet' && initialInsets) {
+    return {
+      top: Math.max(insets.top, initialInsets.top),
+      bottom: insets.bottom,
+      left: insets.left,
+      right: insets.right,
+    }
+  }
+  return insets
+}
+
+const ALL_APPLIED_EDGES: AppliedEdges = {
+  top: true,
+  bottom: true,
+  left: true,
+  right: true,
+}
+
+const TOP_AND_SIDES_APPLIED_EDGES: AppliedEdges = {
+  top: true,
+  bottom: false,
+  left: true,
+  right: true,
+}
+
+export function resolveModalContextState({
+  variant,
+  platform,
+  presentationStyle,
+  includeBottom = false,
+}: {
+  variant: SafeModalVariant
+  platform: string
+  presentationStyle?: string
+  includeBottom?: boolean
+}): { appliedEdges: AppliedEdges; inSheet: boolean } {
+  const inSheet = platform === 'ios' && presentationStyle === 'pageSheet'
+  if (variant === 'custom') {
+    return { appliedEdges: NO_APPLIED_EDGES, inSheet }
+  }
+  if (variant === 'fullscreen') {
+    return {
+      appliedEdges: includeBottom ? ALL_APPLIED_EDGES : TOP_AND_SIDES_APPLIED_EDGES,
+      inSheet,
+    }
+  }
+  return {
+    appliedEdges: ALL_APPLIED_EDGES,
+    inSheet,
+  }
+}
+
 export function modalTranslucentProps(platform: string): {
   statusBarTranslucent?: boolean
   navigationBarTranslucent?: boolean
@@ -152,7 +215,7 @@ export function syncAndroidSystemBars({
   backgroundColor: string
   platform: string
   setBackgroundColorAsync: (color: string) => Promise<void> | void
-  setNavigationBarStyle?: (lightButtons: boolean) => void
+  setNavigationBarStyle?: (lightBar: boolean) => void
 }): void {
   if (platform !== 'android') return
   try {
@@ -162,8 +225,7 @@ export function syncAndroidSystemBars({
   }
   try {
     // Android's WindowInsetsControllerCompat.isAppearanceLightNavigationBars
-    // uses true for dark icons on a light background and false for light icons
-    // on a dark background.
+    // uses true for a light bar (dark icons) and false for a dark bar (light icons).
     setNavigationBarStyle?.(!dark)
   } catch {
     // Ignore when running on older builds without the native module.
