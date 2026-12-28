@@ -876,7 +876,13 @@ test('group-new-part (live-session moveOn, sessionless, missing-session) and con
 test('group-new-part deferred seenGaps/cleanFloorGaps persist across restart and exclude pre-reset seq 3 even BEFORE seq 2 recovers', async (t) => {
   const imgDeferred = { attachmentId: 'att-img-np-r2', mimeType: 'image/png', name: 'np-restart-2.png' }
   const home = mkdtempSync(join(tmpdir(), 'dsb-group-new-part-restart-'))
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }))
+  const bootedHosts = []
+  t.after(async () => {
+    for (const host of bootedHosts) {
+      await host.ctx.dispose().catch(() => {})
+    }
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
 
   const initialTeam = baseTeam({
     bots: {
@@ -957,7 +963,9 @@ test('group-new-part deferred seenGaps/cleanFloorGaps persist across restart and
     ctx.sessions = { flush: async () => {} }
     const rt = apply(ctx, { home, github: false })
     rt.applyPermission = async () => {}
-    return { ctx, rt, agents }
+    const host = { ctx, rt, agents }
+    bootedHosts.push(host)
+    return host
   }
 
   // Host 1: run `/new-part` for sessionless b2 while seq 2 is deferred behind logged seq 3, then dispose.
@@ -969,7 +977,6 @@ test('group-new-part deferred seenGaps/cleanFloorGaps persist across restart and
 
   // Host 2 (real restart on same home): verify persisted seenGaps/cleanFloorGaps and pre-recovery isolation.
   const h2 = boot()
-  t.after(() => h2.ctx.dispose())
   const delivered = []
   const memberEvents = new Map()
   h2.ctx.sessionPersistence = {
