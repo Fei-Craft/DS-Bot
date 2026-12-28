@@ -145,6 +145,7 @@ const EAGER_IMPORTERS = new Set([
   'ds-bot/src/client/error-boundary.js',
   'ds-bot/src/client/team-core/actions.js',
   'ds-bot/src/client/transcript-tail.js',
+  'ds-bot/src/client/user-message.js',
   'app/ui/src/api.js',
   'app/ui/src/app.js',
   'app/ui/src/chat.js',
@@ -190,6 +191,7 @@ const SCOPED_LAZY_ALIASES = new Map([
   ['speech.js', lazyTarget('speech-lazy.js')],
   ['text-annotation.js', lazyTarget('text-annotation-lazy.js')],
   ['todo-island.js', lazyTarget('todo-island-lazy.js')],
+  ['ui/dialog.js', lazyTarget('dialog-lazy.js')],
   ['voice.js', lazyTarget('voice-lazy.js')],
   ['transcript-grouping.js', lazyTarget('transcript-grouping-lazy.js')],
   ['turn-error.js', lazyTarget('turn-error-lazy.js')],
@@ -212,6 +214,7 @@ const UI_LAZY_ALIASES = new Map([
   ['composer-rails.js', lazyTarget('composer-rails-lazy.js')],
   ['failed-send-bar.js', lazyTarget('failed-send-bar-lazy.js')],
   ['image-lightbox.js', lazyTarget('image-lightbox-lazy.js')],
+  ['markdown-image.js', lazyTarget('markdown-image-lazy.js')],
   ['queue-dock.js', lazyTarget('queue-dock-lazy.js')],
   ['session-rare-rows.js', lazyTarget('session-rare-rows-lazy.js')],
   ['text-selection-overlay.js', lazyTarget('text-selection-overlay-lazy.js')],
@@ -488,7 +491,7 @@ export default defineConfig({
             {
               name: 'ds-bot-core',
               tags: ['$initial'],
-              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|dialog|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
+              test: /ds-bot[\\/]src[\\/](?:client[\\/](?:api|rpc-error|sources|storage|enter-key|draft-keep|diagnostics|i18n|text|icons|line-icon|inks|motion|springs|effects|overlay-hooks|popup-ownership|shortcuts-model|sidebar-order|style-install|css-scale|frame-layout|chat-room|cell-empty|memo|lru|reaction-key|message-jump|fold|turn-reasoning|session-mentions|characters|mark-states|mark|reload-action|image-cache|request-registry|transcript-tail|approval-match|ui[\\/](?:file-rows|layers|hover|scroll-fade|index))|shared[\\/](?:mentions|assistant-text|conversation-order|appearance|secret-mask|presented-files|meta-tools|inks|lru|characters|mark-states))\.js$/,
               priority: 15,
             },
             {
