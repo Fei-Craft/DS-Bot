@@ -121,6 +121,7 @@ test('apply registers listeners and effects in a fixed order', (t) => {
     'on workspace/session-archived',
     'effect ds-bot: session pool',
     'effect ds-bot: delivery',
+    'effect ds-bot: roster after-delete hooks',
     'effect ds-bot: privacy cache',
     'on tools/execute',
     'on session-manager/session-deleted',
