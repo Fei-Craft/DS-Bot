@@ -1152,7 +1152,7 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
   }
   const execution = evidence.kind === 'tool' ? evidence : evidence.execution
   const isShell = tool => ['bash', 'pwsh', VAULT_SHELL_TOOL].includes(tool)
-  if (evidence.kind === 'tool' || isShell(request.toolName) || isFileTool(request.toolName) || evidence.kind === 'recycle-bin-delete') {
+  if (evidence.kind === 'tool' || isShell(request.toolName) || evidence.kind === 'recycle-bin-delete') {
     if (isShell(execution?.tool ?? request.toolName)) {
       // A native shell action without its host-resolved execution scope cannot be judged.
       if (!execution || typeof execution.cwd !== 'string' || !isAbsolute(execution.cwd) || !validateEvidence) {
@@ -1160,7 +1160,8 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
       }
       if (evidence.kind === 'recycle-bin-delete') {
         if (typeof evidence.cwd !== 'string' || !isAbsolute(evidence.cwd)
-          || !Array.isArray(evidence.paths) || evidence.paths.length === 0) {
+          || !Array.isArray(evidence.paths) || evidence.paths.length === 0
+          || evidence.paths.some(path => typeof path !== 'string' || path.trim() === '')) {
           throw reviewError('target-unknown', 'The recycle bin delete targets are unavailable; review it manually')
         }
         const [nativeCwdReal, recycleCwdReal] = await Promise.all([
@@ -1171,7 +1172,7 @@ export async function reviewApproval(rt, { request, owner, evidence, validateEvi
           throw reviewError('target-unknown', 'The recycle bin delete directory does not match the native execution directory; review it manually')
         }
       }
-    } else if (isFileTool(execution?.tool ?? request.toolName)) {
+    } else if (isFileTool(execution?.tool ?? (evidence.kind === 'recycle-bin-delete' ? request.toolName : undefined))) {
       // A native file tool needs every target bound to a real path; without them the
       // target is unknown and guessing is not an option.
       if (!execution || !Array.isArray(execution.targets) || execution.targets.length === 0 || !validateEvidence) {

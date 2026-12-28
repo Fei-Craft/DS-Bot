@@ -1317,3 +1317,41 @@ test('Auto-review inspects shell cmd and script aliases for hard-floor checks an
   assert.equal(payload.action.command, 'rm notes.txt')
   assert.deepEqual(payload.action.targets, [extraFile])
 })
+
+test('recycle-bin shell approval rejects non-string/blank evidence paths and external-agent file tool names stay isolated', async t => {
+  const s = setupV2(t, { reply: review({ risk: 'low', auth: 'high', evidence: ['1'], outcome: 'allow' }) })
+  const extraDir = join(s.scratch, 'shell-paths-dir')
+  mkdirSync(extraDir, { recursive: true })
+
+  for (const [label, paths] of [['blank', ['   ']], ['non-string', [42]]]) {
+    const callId = `rb-shell-bad-path-${label}`
+    await s.listeners.get('tools/pre-execute')(
+      { agent: s.agents.b, name: 'bash', callId, arguments: { command: 'rm notes.txt', workdir: extraDir } },
+      async () => {},
+    )
+    const req = s.rt.requestActionApproval(
+      { agent: s.agents.b, toolName: 'bash', callId, reason: 'Delete file?' },
+      { kind: 'recycle-bin-delete', cwd: extraDir, paths, arguments: { command: 'rm notes.txt', workdir: extraDir } },
+      { allowFullAccess: true },
+    )
+    const entry = await s.waitManual()
+    assert.equal(entry.review.reasonCode, 'target-unknown', label)
+    assert.equal(s.calls.length, 0, label)
+    s.rt.answerApproval(entry.id, 'reject')
+    assert.equal(await req, 'rejected')
+  }
+
+  // External-agent approval carrying toolName `'apply_patch'` must not be misrouted into native file-tool checks.
+  const extReq = await s.rt.requestActionApproval(
+    { agent: s.agents.b, toolName: 'apply_patch', reason: 'Apply patch?' },
+    {
+      kind: 'external-agent',
+      runtime: 'codex',
+      cwd: s.project,
+      action: { tool: 'apply_patch', path: join(s.project, 'a.txt'), input: '*** Begin Patch\n*** End Patch' },
+    },
+    { allowFullAccess: true },
+  )
+  assert.equal(extReq, 'allowed-once')
+  assert.equal(s.calls.length, 1)
+})

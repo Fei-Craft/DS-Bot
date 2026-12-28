@@ -26,15 +26,16 @@ const SHELL_FIELDS = {
   pwsh: ['command', 'cmd', 'script'],
   vault_shell: ['command'],
   terminal_send: ['text', 'input', 'command', 'cmd'],
-  terminal_open: ['command', 'cmd', 'script'],
+  terminal_open: ['command', 'cmd', 'script', 'args'],
 }
+const MAX_PENDING_TERMINALS = 256
 const DELETE_VERBS = new Set(['rm', 'unlink', 'rmdir', 'del', 'erase', 'rd', 'remove-item', 'ri'])
 const PS_VERBS = new Set(['remove-item', 'ri'])
 const CMD_VERBS = new Set(['del', 'erase', 'rd'])
 const NESTED_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'pwsh', 'powershell', 'cmd'])
 const INTERPRETERS = new Set(['python', 'python2', 'python3', 'node', 'nodejs', 'perl', 'ruby', 'php', 'osascript', 'deno', 'bun'])
 const JS_INTERPRETERS = new Set(['node', 'nodejs', 'deno', 'bun'])
-const DELETE_SNIPPET = /\b(unlinkSync|rmSync|rmdirSync|removeSync|os\.remove|os\.unlink|shutil\.rmtree|fs\.rm|fs\.unlink|fs\.rmdir|File\.Delete|Directory\.Delete|\.unlink\(|Remove-Item|unlink|rmdir)\b/
+const DELETE_SNIPPET = /\b(unlinkSync|rmSync|rmdirSync|removeSync|os\.remove|os\.unlink|os\.system|shutil\.rmtree|rmtree|fs\.rm|fs\.unlink|fs\.rmdir|(?:fs\.)?promises\.(?:rm|unlink|rmdir)|File\.Delete|Directory\.Delete|\.unlink\(|Remove-Item|unlink|rmdir)\b|\bimport\s*\{[^}]*\brm\b[^}]*\}\s*from\s*['"](?:node:)?fs(?:\/promises)?['"]|\b(?:const|let|var)\s*\{[^}]*\brm\b[^}]*\}\s*=\s*require\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)|\bfrom\s+os\s+import\s+[^\n;]*\b(?:remove|unlink|rmdir)\b|\bfrom\s+shutil\s+import\s+[^\n;]*\brmtree\b/
 // PowerShell .NET static calls spell the separator `::` on a File/Directory type
 // literal (e.g. [System.IO.File]::Delete(...)), and instance calls invoke
 // `.Delete()` on a variable or parenthesized expression (`$f.Delete()`, `(Get-Item x).Delete()`).
@@ -75,6 +76,9 @@ const CONTROL_PREFIXES = new Set(['if', 'while', 'until', 'then', 'do', 'else', 
 const CONDITIONAL_WORDS = new Set(['if', 'then', 'else', 'elif', '!'])
 const COMPOUND_SEPARATORS = new Set(['||', '&&', '|', '|&', '&'])
 const COMPOUND_STARTERS = new Set(['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', '}', 'time'])
+const COMPOUND_BLOCK_KIND = { if: 'if', while: 'loop', until: 'loop', for: 'loop', case: 'case' }
+const COMPOUND_CLOSE_KIND = { fi: 'if', done: 'loop', esac: 'case' }
+const COMPOUND_INTRO_PREFIXES = new Set(['then', 'else', 'elif', 'do', '!', 'time'])
 // Reserved words that still leave the next word in command position. `((` there
 // is an arithmetic command, the same as at the start of a segment.
 const ARITH_INTRO = new Set(['time', 'coproc'])
@@ -646,15 +650,66 @@ function scanCommand(command, tool = 'bash') {
     }
     current.tokens.push(built)
   }
-  const pipeGroups = []
+  const groupStack = []
+  let lastClosedGroup
+  const propagateGroupRedirections = (start, end, redirections) => {
+    const stdinRedirs = redirections.filter(r => r.fd === 0)
+    if (stdinRedirs.length === 0) return
+    for (let idx = start; idx < end; idx += 1) {
+      segments[idx].redirections = [...stdinRedirs, ...segments[idx].redirections]
+    }
+  }
+  const popGroup = (expectedKind) => {
+    if (groupStack.length === 0) return undefined
+    if (expectedKind !== undefined && groupStack[groupStack.length - 1].kind !== expectedKind) return undefined
+    return groupStack.pop()
+  }
   const pushSegment = (separator) => {
     pushToken()
     const hasContent = current.tokens.length > 0 || current.redirections.length > 0
     current.separator = separator
+    if (!windows) {
+      let openerIdx = 0
+      while (openerIdx < current.tokens.length) {
+        const tok = current.tokens[openerIdx]
+        if (tok.quoted || tok.escaped) break
+        if (COMPOUND_INTRO_PREFIXES.has(tok.text)) { openerIdx += 1; continue }
+        const blockKind = COMPOUND_BLOCK_KIND[tok.text]
+        if (blockKind !== undefined) {
+          groupStack.push({ kind: blockKind, piped: current.piped, start: segments.length })
+        }
+        break
+      }
+    }
+    if (!windows && current.tokens.length === 0 && current.redirections.length > 0 && lastClosedGroup !== undefined) {
+      propagateGroupRedirections(lastClosedGroup.start, lastClosedGroup.end, current.redirections)
+    }
     if (hasContent) segments.push(current)
-    if (separator === '(' || separator === '{') pipeGroups.push(!hasContent && current.piped)
-    if (separator === ')' || separator === '}') pipeGroups.pop()
-    const piped = separator === '|' || separator === '|&' || pipeGroups.some(Boolean)
+    let closedGroup
+    if (!windows && current.tokens.length > 0) {
+      const lastTok = current.tokens[current.tokens.length - 1]
+      const closeKind = !lastTok.quoted && !lastTok.escaped ? COMPOUND_CLOSE_KIND[lastTok.text] : undefined
+      if (closeKind !== undefined) {
+        const popped = popGroup(closeKind)
+        if (popped !== undefined) {
+          closedGroup = { start: popped.start, end: segments.length }
+          if (current.redirections.length > 0) {
+            propagateGroupRedirections(popped.start, segments.length - 1, current.redirections)
+          }
+        }
+      }
+    }
+    if (separator === '(' || separator === '{') {
+      groupStack.push({ kind: separator, piped: !hasContent && current.piped, start: segments.length })
+    }
+    if (separator === ')' || separator === '}') {
+      const popped = popGroup(separator === ')' ? '(' : '{')
+      if (popped !== undefined) {
+        closedGroup = { start: popped.start, end: segments.length }
+      }
+    }
+    lastClosedGroup = closedGroup
+    const piped = separator === '|' || separator === '|&' || groupStack.some(entry => entry.piped)
       || (!hasContent && current.piped && separator !== ')' && separator !== '}')
     current = { tokens: [], redirections: [], piped }
     redirecting = undefined
@@ -901,19 +956,26 @@ function scanCommand(command, tool = 'bash') {
     if (!windows && char === '(' && command[i + 1] === '(' && arithmeticHere()) {
       if (token !== '') pushToken()
       const span = arithSpan(command, i - 1, { windows, powershell, inDoubleQuote: false })
-      tokenSingleQuoted = false
-      if (span.kind === 'arith') {
-        token += command.slice(i, span.end + 1)
-        adopt(span)
-        tokenArithmetic = true
-        i = span.end
-      } else {
-        tokenOpen = true
-        token += command.slice(i)
-        adopt(span)
-        i = command.length - 1
+      if (span.kind !== 'sub') {
+        tokenSingleQuoted = false
+        if (span.kind === 'arith') {
+          token += command.slice(i, span.end + 1)
+          adopt(span)
+          tokenArithmetic = true
+          i = span.end
+        } else {
+          tokenOpen = true
+          token += command.slice(i)
+          adopt(span)
+          i = command.length - 1
+        }
+        pushToken()
+        continue
       }
-      pushToken()
+    }
+    if (powershell && char === '&' && command[i + 1] !== '&'
+      && current.tokens.length === 0 && token === '' && !tokenQuoted) {
+      current.tokens.push({ text: '&', psCall: true })
       continue
     }
     if (char === '|' || char === '&') {
@@ -1005,6 +1067,7 @@ function timingOptionWidth(name, option) {
 
 function peel(tokens, tool) {
   let i = 0
+  let sawExec = false
   while (i < tokens.length) {
     const text = tokens[i].text
     if (assignmentPrefix(tokens[i])) { i += 1; continue }
@@ -1035,6 +1098,7 @@ function peel(tokens, tool) {
     }
     if (name === 'command' || name === 'builtin' || name === 'nohup' || name === 'exec') {
       const start = i
+      if (name === 'exec') sawExec = true
       i += 1
       while (i < tokens.length && tokens[i].text.startsWith('-') && tokens[i].text !== '-') {
         const option = tokens[i].text
@@ -1136,7 +1200,7 @@ function peel(tokens, tool) {
     }
     return { name, rest: tokens.slice(i + 1), token: tokens[i] }
   }
-  return { name: undefined, rest: [], token: undefined }
+  return { name: undefined, rest: [], token: undefined, ...(sawExec ? { execOnly: true } : {}) }
 }
 
 function joinedScript(parts) {
@@ -1310,11 +1374,12 @@ function interpreterScriptSource(name, rest) {
   return { stdin: true }
 }
 
-function stdinRedirect({ redirections, piped }) {
+function stdinRedirect({ redirections, piped }, inheritedStdin) {
   const opaque = { opaqueInput: true }
-  if (!redirections?.length) return piped ? opaque : undefined
+  const initial = piped ? opaque : inheritedStdin
+  if (!redirections?.length) return initial
   const sources = new Map()
-  if (piped) sources.set(0, opaque)
+  if (initial !== undefined) sources.set(0, initial)
   for (const redirect of redirections) {
     if (redirect.herestring || redirect.heredoc) sources.set(redirect.fd, redirect)
     else if (redirect.duplicate && /^\d+-?$/.test(redirect.text)) {
@@ -1343,9 +1408,8 @@ function literalCommandWords(script, tool) {
   return true
 }
 
-function shellStyle(tool, verb, rest) {
+function shellStyle(tool, verb) {
   if (tool === 'pwsh' || tool === 'powershell' || PS_VERBS.has(verb)) return 'ps'
-  if (rest.some(token => /^-(force|fo|recurse|rec|literalpath|lp|erroraction|ea)$/i.test(token.text))) return 'ps'
   if (tool === 'cmd' || CMD_VERBS.has(verb)) return 'cmd'
   return 'unix'
 }
@@ -1612,6 +1676,11 @@ function balancedBrace(text, start) {
         i = end
         continue
       }
+      if (char === '$' && text[i + 1] === '(' && text[i + 2] === '(') {
+        const span = arithSpan(text, i, { ...ctx, inDoubleQuote: true })
+        if (span.kind === 'arith') { i = span.end; continue }
+        if (span.kind !== 'sub') return -1
+      }
       if ((char === '$' && text[i + 1] === '(') || char === '`') {
         const end = substitutionEnd(text, i, ctx)
         if (end === -1 || end <= i) return -1
@@ -1634,6 +1703,11 @@ function balancedBrace(text, start) {
       i = end
       wordComplex = true
       continue
+    }
+    if (char === '$' && text[i + 1] === '(' && text[i + 2] === '(') {
+      const span = arithSpan(text, i, { ...ctx, inDoubleQuote: false })
+      if (span.kind === 'arith') { i = span.end; wordComplex = true; continue }
+      if (span.kind !== 'sub') return -1
     }
     if ((char === '$' && text[i + 1] === '(') || char === '`') {
       const end = substitutionEnd(text, i, ctx)
@@ -1942,6 +2016,11 @@ function substitutionEnd(text, start, { windows, powershell }) {
         i = end
         continue
       }
+      if (!windows && char === '$' && text[i + 1] === '(' && text[i + 2] === '(') {
+        const span = arithSpan(text, i, { windows, powershell, inDoubleQuote: true })
+        if (span.kind === 'arith') { i = span.end; continue }
+        if (span.kind !== 'sub') return -1
+      }
       if ((char === '$' && text[i + 1] === '(') || (!windows && char === '`')) {
         const end = substitutionEnd(text, i, { windows, powershell })
         if (end === -1) return -1
@@ -1978,6 +2057,11 @@ function substitutionEnd(text, start, { windows, powershell }) {
       wordComplex = true
       continue
     }
+    if (!windows && char === '$' && text[i + 1] === '(' && text[i + 2] === '(') {
+      const span = arithSpan(text, i, { windows, powershell, inDoubleQuote: false })
+      if (span.kind === 'arith') { i = span.end; wordComplex = true; continue }
+      if (span.kind !== 'sub') return -1
+    }
     if ((char === '$' && text[i + 1] === '(') || (!windows && char === '`')) {
       const end = substitutionEnd(text, i, { windows, powershell })
       if (end === -1) return -1
@@ -1994,6 +2078,10 @@ function substitutionEnd(text, start, { windows, powershell }) {
         i = hereString.end
         continue
       }
+    }
+    if (char === "'" && powershell && word !== '' && !wordComplex) {
+      word += char
+      continue
     }
     if (char === '"' || char === "'") { quote = char; wordComplex = true; continue }
     if ((windows ? /\s/ : SHELL_WHITE).test(char)) {
@@ -2056,6 +2144,11 @@ function substitutionEnd(text, start, { windows, powershell }) {
       continue
     }
     if (char === '(') {
+      if (!windows && text[i + 1] === '(' && commandStart && word === '' && !wordComplex) {
+        const span = arithSpan(text, i - 1, { windows, powershell, inDoubleQuote: false })
+        if (span.kind === 'arith') { i = span.end; commandStart = false; continue }
+        if (span.kind !== 'sub') return -1
+      }
       if (finishWord() === -1) return -1
       const top = topCase()
       if (!windows && top !== undefined && top.depth === depth && top.phase === 'pattern' && !top.started) {
@@ -2166,10 +2259,21 @@ function indirectCommandIsUnsafe(tokens, tool, depth) {
     || peeled.name === 'git' || NESTED_SHELLS.has(peeled.name) || INTERPRETERS.has(peeled.name)
 }
 
-function classifySegment(segment, tool, depth) {
+function classifySegment(segment, tool, depth, inheritedStdin) {
   const tokens = segment.tokens ?? []
   if (tokens.length === 0) return passthroughOrSubstitution(segment, tool, depth)
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
+  if (tokens[0]?.psCall === true) {
+    if (tokens.length === 1) {
+      if (segment.separator === '{') return passthroughOrSubstitution(segment, tool, depth)
+      return refuse('a PowerShell dynamic call expression could not be checked')
+    }
+    const target = tokens[1]
+    if (target.substitution || target.opaque || target.open || (!target.singleQuoted && target.text.includes('$'))) {
+      return refuse('a PowerShell dynamic call target could not be checked')
+    }
+    return classifySegment({ ...segment, tokens: tokens.slice(1) }, tool, depth + 1, inheritedStdin)
+  }
   const peeled = peel(tokens, tool)
   if (tool === 'cmd' && /^(?:del|erase|rd|rmdir)\//i.test(peeled.token?.text ?? '')) return refuse('attached cmd delete switches are ambiguous')
   if (peeled.problem) return refuse(peeled.problem)
@@ -2181,13 +2285,13 @@ function classifySegment(segment, tool, depth) {
     const split = scanCommand(peeled.splitToken.text, tool)
     if (peeled.splitToken.substitution || /[\\$]/.test(peeled.splitToken.text)
       || split.length > 1 || split.some(part => part.redirections.length > 0)
-      || classifySegment({ ...segment, tokens: [{ text: 'env' }, ...(split[0]?.tokens ?? []), ...peeled.rest] }, tool, depth + 1).action !== 'passthrough') {
+      || classifySegment({ ...segment, tokens: [{ text: 'env' }, ...(split[0]?.tokens ?? []), ...peeled.rest] }, tool, depth + 1, inheritedStdin).action !== 'passthrough') {
       return refuse('env -S around a delete or an opaque command was not run')
     }
     return passthroughOrSubstitution(segment, tool, depth)
   }
   if (peeled.wrap === 'chdir' || peeled.wrap === 'timing') {
-    const inner = classifySegment({ ...segment, tokens: peeled.rest }, tool, depth + 1)
+    const inner = classifySegment({ ...segment, tokens: peeled.rest }, tool, depth + 1, inheritedStdin)
     if (inner.action !== 'passthrough') return refuse(peeled.wrap === 'timing'
       ? `${peeled.name} setup could not be guaranteed before a delete`
       : `${peeled.name} changing directories around a delete was not run`)
@@ -2203,7 +2307,7 @@ function classifySegment(segment, tool, depth) {
       ?? refuse('a command name is not literal, so it was not run')
   }
   if (name === 'timeout') {
-    const inner = classifySegment({ ...segment, tokens: rest }, tool, depth + 1)
+    const inner = classifySegment({ ...segment, tokens: rest }, tool, depth + 1, inheritedStdin)
     return refuseSubstitutions(segmentParts(segment), tool, depth) ?? inner
   }
   if (name === 'coproc') return refuse('an asynchronous coprocess was not run')
@@ -2248,7 +2352,7 @@ function classifySegment(segment, tool, depth) {
   if (['trap', 'alias', 'source', '.', 'eval', 'invoke-expression', 'iex'].includes(name)) {
     return refuse('a command that changes or reinterprets shell input could not be checked')
   }
-  const stdin = (INTERPRETERS.has(name) || NESTED_SHELLS.has(name)) ? stdinRedirect(segment) : undefined
+  const stdin = (INTERPRETERS.has(name) || NESTED_SHELLS.has(name)) ? stdinRedirect(segment, inheritedStdin) : undefined
   if (INTERPRETERS.has(name)) {
     const source = interpreterScriptSource(name, rest)
     if (source.process || (source.stdin && stdin?.opaqueInput)) return refuse('interpreter code from a pipe or file could not be checked, so it was not run')
@@ -2283,8 +2387,14 @@ function classifySegment(segment, tool, depth) {
     if (scriptToken?.text === undefined) return passthrough()
     if (scriptToken.opaque === true) return refuse('a quoted string could not be read literally, so it was not run')
     if (scriptToken.open === true) return refuse('a command substitution was not closed, so it was not run')
-    const inner = syntaxOnly(classifyCommand(scriptToken.text, { tool: nestedTool }, depth + 1))
-    if (inner.action !== 'passthrough') return inner
+    const nestedInheritedStdin = source.token !== undefined ? stdin : undefined
+    const inner = syntaxOnly(classifyCommand(scriptToken.text, { tool: nestedTool, inheritedStdin: nestedInheritedStdin }, depth + 1))
+    if (inner.action !== 'passthrough') {
+      if (nestedInheritedStdin !== undefined && inner.action === 'trash') {
+        return refuse('a nested shell command reading inherited standard input contains a delete, so it was not run')
+      }
+      return inner
+    }
     if (!literalCommandWords(scriptToken.text, nestedTool)) {
       return refuse('a nested shell script is not literal, so it was not run')
     }
@@ -2297,7 +2407,7 @@ function classifySegment(segment, tool, depth) {
   if (hidden !== undefined) return hidden
   if (peeled.token?.braceExpansion) return refuse('brace expansions are not moved; pass one explicit path at a time')
   if (!DELETE_VERBS.has(name)) return passthrough()
-  const style = shellStyle(tool, name, rest)
+  const style = shellStyle(tool, name)
   if (style === 'ps') return parsePowerShell(rest)
   if (style === 'cmd') return parseCmd(name, rest)
   if (rest.some(token => token.braceExpansion)) return refuse('brace expansions are not moved; pass one explicit path at a time')
@@ -2317,34 +2427,40 @@ function isSyntaxMarker(tokens) {
 // A loop is refused only when some segment inside it actually deletes, or when
 // the command word itself is expanded (`do "$cmd"`). A read such as
 // `for f in a.txt; do echo "$f"; done` stays on the real shell.
-function refuseLoop(segments, tool, depth) {
+function refuseLoop(segments, tool, depth, inheritedStdin) {
   let depthLoop = 0
+  let activeStdin = inheritedStdin
   for (const segment of segments) {
     const tokens = segment.tokens ?? []
     if (tokens.length === 0) continue
+    const peeled = peel(tokens, tool)
+    if (peeled.execOnly === true && (segment.redirections ?? []).some(r => r.fd === 0)) {
+      const execRedir = stdinRedirect(segment)
+      activeStdin = execRedir === undefined ? undefined : { opaqueInput: true }
+    }
     const first = commandName(tokens[0].text)
     const opens = LOOP_KEYWORDS.has(first)
     if (opens) depthLoop += 1
     if (depthLoop > 0) {
-      const decision = classifySegment(segment, tool, depth)
+      const decision = classifySegment(segment, tool, depth, activeStdin)
       if (decision.action === 'trash' || decision.action === 'refuse') {
         return refuse('a delete inside a loop was not run; run the delete as one explicit path at a time')
       }
-      const command = peel(tokens, tool).token
+      const command = peeled.token
       // `(( ... ))` is arithmetic, not a command name. Substitutions inside it
       // were already refused by classifySegment.
       if (command !== undefined && command.arithmetic !== true && command.substitution === true) {
         return refuse('a loop command is not a literal name, so it was not run')
       }
     }
-    if (depthLoop > 0 && commandName(peel(tokens, tool).name) === 'done') depthLoop -= 1
+    if (depthLoop > 0 && commandName(peeled.name) === 'done') depthLoop -= 1
   }
   return undefined
 }
 
 // What a shell command would delete. `passthrough` keeps the real tool.
 // `trash` is only explicit paths. `refuse` is a delete this module will not run.
-export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
+export function classifyCommand(command, { tool = 'bash', inheritedStdin } = {}, depth = 0) {
   if (tool === 'cmd' && command?.includes('^')) return refuse('cmd caret escapes cannot be checked literally')
   if (tool === 'cmd' && /%[^%]+%|![^!]+!/.test(command)) return refuse('cmd variable expansion cannot be checked literally')
   if (depth > MAX_SHELL_DEPTH) return refuse('a nested delete was too deep to check, so it was not run')
@@ -2361,17 +2477,23 @@ export function classifyCommand(command, { tool = 'bash' } = {}, depth = 0) {
       data.substitution = false
     }
   }
-  const loop = refuseLoop(segments, tool, depth)
+  const loop = refuseLoop(segments, tool, depth, inheritedStdin)
   if (loop !== undefined) return loop
   const ops = []
   let other = false
   let compound = false
+  let activeStdin = inheritedStdin
   for (const segment of segments) {
     const tokens = segment.tokens ?? []
     const first = tokens[0]
     compound ||= COMPOUND_SEPARATORS.has(segment.separator) || (first && !first.quoted && !first.escaped && CONDITIONAL_WORDS.has(first.text))
     if (isSyntaxMarker(tokens) && (segment.redirections ?? []).length === 0) continue
-    const decision = classifySegment(segment, tool, depth)
+    const peeled = tokens.length > 0 ? peel(tokens, tool) : undefined
+    if (peeled?.execOnly === true && (segment.redirections ?? []).some(r => r.fd === 0)) {
+      const execRedir = stdinRedirect(segment)
+      activeStdin = execRedir === undefined ? undefined : { opaqueInput: true }
+    }
+    const decision = classifySegment(segment, tool, depth, activeStdin)
     if (decision.action === 'refuse') return decision
     if (decision.action === 'trash') ops.push(...decision.ops)
     else other = true
@@ -2492,9 +2614,37 @@ export function parsePatchOperations(input, parser = parsePatch) {
   }
 }
 
-function commandText(name, args) {
+function quoteShellArg(value, tool) {
+  const text = String(value)
+  if (tool === 'pwsh' || tool === 'powershell') {
+    if (text.includes("'") && !/["$`]/.test(text)) return `"${text}"`
+    return `'${text.replace(/'/g, "''")}'`
+  }
+  return `'${text.replace(/'/g, "'\\''")}'`
+}
+
+function commandText(name, args, tool = 'bash') {
   const fields = SHELL_FIELDS[name]
   if (fields === undefined || args === null || typeof args !== 'object') return undefined
+  if (name === 'terminal_open') {
+    let base
+    for (const field of ['command', 'cmd', 'script']) {
+      const value = args[field]
+      if (typeof value === 'string' && value.trim() !== '') { base = value; break }
+    }
+    const rawArgs = args.args
+    if (Array.isArray(rawArgs) && rawArgs.length > 0) {
+      const quotedArgs = rawArgs.map(item => quoteShellArg(item, tool)).join(' ')
+      const prog = base !== undefined
+        ? (/\s/.test(base) ? quoteShellArg(base, tool) : base)
+        : tool
+      return `${prog} ${quotedArgs}`
+    }
+    if (typeof rawArgs === 'string' && rawArgs.trim() !== '') {
+      return base !== undefined ? `${base} ${rawArgs}` : `${tool} ${rawArgs}`
+    }
+    return base
+  }
   for (const field of fields) {
     const value = args[field]
     if (name === 'terminal_send' && typeof value === 'string' && value !== '') return value
@@ -2595,10 +2745,11 @@ async function resolveDeletePath(base, path) {
 // Where a relative delete resolves. The live folder the host tracks for the
 // Session (rt.sessionFolder follows working_directory changes) outranks the
 // static cwd written when the Session was created; the header is only the
-// fallback. A shell workdir or cwd is resolved from that base, after ~ expansion,
-// the way the shell tool resolves a relative workdir. A persistent terminal runs
-// its own shell with its own current directory, which the host cannot observe,
-// so terminal_send refuses relative delete paths instead of guessing.
+// fallback. Native shell tools (`bash`, `pwsh`, `vault_shell`) accept `workdir`,
+// matching `approvals.js` and `privacy.js`; `terminal_open` accepts `cwd`. A
+// persistent terminal runs its own shell with its own current directory, which
+// the host cannot observe, so terminal_send refuses relative delete paths instead
+// of guessing.
 async function cwdOf(rt, exec) {
   const session = exec.agent?.session
   const id = session?.id ?? exec.agent?.id
@@ -2607,9 +2758,9 @@ async function cwdOf(rt, exec) {
   const base = (typeof folder === 'string' && folder !== '' ? folder : undefined) ?? headerCwd
   if (!SHELL_TOOLS.has(exec?.name)) return base && resolveDeletePath('.', base)
   const args = exec.arguments ?? {}
-  const raw = typeof args.workdir === 'string' && args.workdir !== ''
-    ? args.workdir
-    : typeof args.cwd === 'string' && args.cwd !== '' ? args.cwd : undefined
+  const raw = exec.name === 'terminal_open'
+    ? (typeof args.cwd === 'string' && args.cwd !== '' ? args.cwd : undefined)
+    : (typeof args.workdir === 'string' && args.workdir !== '' ? args.workdir : undefined)
   if (raw === undefined) return base && resolveDeletePath('.', base)
   const expanded = expandDeleteHome(raw)
   if (isAbsolute(expanded)) return resolveDeletePath('.', expanded)
@@ -3520,6 +3671,46 @@ export function install(rt, { platform = process.platform } = {}) {
   const { ctx } = rt
   const trashRoot = () => trashRootOf(rt.home)
   const pendingTerminals = new Map()
+  const terminalLocks = new Map()
+  const setPendingTerminal = (key, value) => {
+    if (!pendingTerminals.has(key) && pendingTerminals.size >= MAX_PENDING_TERMINALS) {
+      const oldest = pendingTerminals.keys().next().value
+      if (oldest !== undefined) pendingTerminals.delete(oldest)
+    }
+    pendingTerminals.delete(key)
+    pendingTerminals.set(key, value)
+  }
+  const withTerminalLock = async (key, signal, fn) => {
+    const prev = terminalLocks.get(key)
+    let release
+    const current = new Promise((resolveLock) => { release = resolveLock })
+    const tail = prev ? prev.then(() => current, () => current) : current
+    terminalLocks.set(key, tail)
+    tail.then(() => {
+      if (terminalLocks.get(key) === tail) terminalLocks.delete(key)
+    })
+    try {
+      if (prev) {
+        if (signal?.aborted) throw signal.reason ?? new Error('Aborted')
+        if (signal) {
+          await new Promise((resolveWait, rejectWait) => {
+            const onAbort = () => rejectWait(signal.reason ?? new Error('Aborted'))
+            signal.addEventListener('abort', onAbort, { once: true })
+            prev.then(
+              () => { signal.removeEventListener('abort', onAbort); resolveWait() },
+              () => { signal.removeEventListener('abort', onAbort); resolveWait() },
+            )
+          })
+        } else {
+          await prev
+        }
+      }
+      if (signal?.aborted) throw signal.reason ?? new Error('Aborted')
+      return await fn()
+    } finally {
+      release()
+    }
+  }
 
   ctx.on('tools/execute', async function recycleBinExecute(exec, next) {
     const name = exec?.name
@@ -3529,77 +3720,83 @@ export function install(rt, { platform = process.platform } = {}) {
     const terminalKey = typeof terminalId === 'string' && terminalId !== ''
       ? `${sessionIds(exec)[0] ?? ''}\0${terminalId}`
       : undefined
-    if (name === 'terminal_close' || (name === 'terminal_signal' && exec.arguments?.signal === 'SIGINT')) {
-      const result = await next()
-      if (!result?.isError) pendingTerminals.delete(terminalKey)
-      return result
-    }
-    try {
-      if (name === 'apply_patch') {
-        const input = exec.arguments?.input
-        if (typeof input !== 'string' || input === '') return next()
-        const operations = parsePatchOperations(input)
-        // A patch the real parser cannot read is apply_patch's error to give.
-        if (operations === null) return next()
-        const split = splitPatchDeletes(input, operations ?? undefined)
-        if (split.stripped !== split.deletes.length) {
-          return fail('The recycle bin is on, so this delete was not run. The patch deletes could not be separated from the other changes, so nothing was changed.')
-        }
-        if (split.deletes.length === 0) return next()
-        if (split.hasOtherOps) {
-          return fail('The recycle bin is on, so this patch was not run. Put Delete File sections in a separate patch.')
-        }
-        if (!writableNow(rt, exec)) return fail('The session is not writable, so the delete was not run.')
-        return await commitDelete(rt, exec, [{ paths: split.deletes, recursive: false, force: false, dirOnly: false }], trashRoot(), platform)
-      }
-      if (!SHELL_TOOLS.has(name)) return next()
-      const incoming = commandText(name, exec.arguments)
-      const pending = name === 'terminal_send' ? (pendingTerminals.get(terminalKey) ?? '') : ''
-      if (incoming === undefined && pending === '') return next()
-      const submit = exec.arguments?.submit !== false
-      const terminalInput = name === 'terminal_send' ? processTerminalInput(pending, incoming ?? '', submit) : undefined
-      if (terminalInput?.overflow) return fail('The terminal input is too long to verify, so it was not sent.')
-      const command = terminalInput?.checkText ?? incoming
-      // vault_shell and the terminal tools run PowerShell on Windows. An
-      // explicit bash tool stays bash.
-      const tool = name === 'pwsh' || (name !== 'bash' && platform === 'win32') ? 'pwsh' : 'bash'
-      const decision = classifyCommand(command, { tool })
-      if (decision.action === 'passthrough') {
-        if (terminalInput?.nextPendingInput && terminalKey === undefined) {
-          return fail('A terminal session ID is required to verify partial input, so it was not sent.')
-        }
+    const runExecution = async () => {
+      if (name === 'terminal_close' || (name === 'terminal_signal' && exec.arguments?.signal === 'SIGINT')) {
         const result = await next()
-        if (terminalInput !== undefined && !result?.isError) {
-          if (terminalInput.nextPendingInput === '') pendingTerminals.delete(terminalKey)
-          else pendingTerminals.set(terminalKey, terminalInput.nextPendingInput)
-        }
+        if (!result?.isError && terminalKey !== undefined) pendingTerminals.delete(terminalKey)
         return result
       }
-      if (decision.action === 'refuse') {
-        return fail(`The recycle bin is on, so this delete was not run. ${decision.reason}.`)
-      }
-      if (name === 'terminal_open') {
-        return fail('The recycle bin is on, so this delete was not run. Opening a terminal cannot carry a delete command, because it would not create a terminal session. Run the delete with bash, pwsh, or apply_patch, or send it after the terminal is open.')
-      }
-      if (name === 'terminal_send') {
-        if (!submit || pending !== '' || terminalInput.nextPendingInput !== '') {
-          return fail('The recycle bin is on, so this delete was not run. Clear pending terminal input and use bash, pwsh, or apply_patch.')
+      try {
+        if (name === 'apply_patch') {
+          const input = exec.arguments?.input
+          if (typeof input !== 'string' || input === '') return next()
+          const operations = parsePatchOperations(input)
+          // A patch the real parser cannot read is apply_patch's error to give.
+          if (operations === null) return next()
+          const split = splitPatchDeletes(input, operations ?? undefined)
+          if (split.stripped !== split.deletes.length) {
+            return fail('The recycle bin is on, so this delete was not run. The patch deletes could not be separated from the other changes, so nothing was changed.')
+          }
+          if (split.deletes.length === 0) return next()
+          if (split.hasOtherOps) {
+            return fail('The recycle bin is on, so this patch was not run. Put Delete File sections in a separate patch.')
+          }
+          if (!writableNow(rt, exec)) return fail('The session is not writable, so the delete was not run.')
+          return await commitDelete(rt, exec, [{ paths: split.deletes, recursive: false, force: false, dirOnly: false }], trashRoot(), platform)
         }
-        const relative = decision.ops.some(op => op.paths.some(token => !literalAbsolute(token, platform)))
-        if (relative) {
-          return fail('The terminal current directory is unknown. Use bash, pwsh, or apply_patch instead.')
+        if (!SHELL_TOOLS.has(name)) return next()
+        // vault_shell and the terminal tools run PowerShell on Windows. An
+        // explicit bash tool stays bash.
+        const tool = name === 'pwsh' || (name !== 'bash' && platform === 'win32') ? 'pwsh' : 'bash'
+        const incoming = commandText(name, exec.arguments, tool)
+        const pending = name === 'terminal_send' && terminalKey !== undefined ? (pendingTerminals.get(terminalKey) ?? '') : ''
+        if (incoming === undefined && pending === '') return next()
+        const submit = exec.arguments?.submit !== false
+        const terminalInput = name === 'terminal_send' ? processTerminalInput(pending, incoming ?? '', submit) : undefined
+        if (terminalInput?.overflow) return fail('The terminal input is too long to verify, so it was not sent.')
+        const command = terminalInput?.checkText ?? incoming
+        const decision = classifyCommand(command, { tool })
+        if (decision.action === 'passthrough') {
+          if (terminalInput?.nextPendingInput && terminalKey === undefined) {
+            return fail('A terminal session ID is required to verify partial input, so it was not sent.')
+          }
+          const result = await next()
+          if (terminalInput !== undefined && !result?.isError && terminalKey !== undefined) {
+            if (terminalInput.nextPendingInput === '') pendingTerminals.delete(terminalKey)
+            else setPendingTerminal(terminalKey, terminalInput.nextPendingInput)
+          }
+          return result
         }
-        return fail('A terminal delete cannot return a live viewport. Use bash, pwsh, or apply_patch instead.')
+        if (decision.action === 'refuse') {
+          return fail(`The recycle bin is on, so this delete was not run. ${decision.reason}.`)
+        }
+        if (name === 'terminal_open') {
+          return fail('The recycle bin is on, so this delete was not run. Opening a terminal cannot carry a delete command, because it would not create a terminal session. Run the delete with bash, pwsh, or apply_patch, or send it after the terminal is open.')
+        }
+        if (name === 'terminal_send') {
+          if (!submit || pending !== '' || terminalInput.nextPendingInput !== '') {
+            return fail('The recycle bin is on, so this delete was not run. Clear pending terminal input and use bash, pwsh, or apply_patch.')
+          }
+          const relative = decision.ops.some(op => op.paths.some(token => !literalAbsolute(token, platform)))
+          if (relative) {
+            return fail('The terminal current directory is unknown. Use bash, pwsh, or apply_patch instead.')
+          }
+          return fail('A terminal delete cannot return a live viewport. Use bash, pwsh, or apply_patch instead.')
+        }
+        if (!writableNow(rt, exec)) return fail('The session is not writable, so the delete was not run.')
+        return await commitDelete(rt, exec, decision.ops, trashRoot(), platform)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, {
+          error: true,
+          tool: name,
+        })
       }
-      if (!writableNow(rt, exec)) return fail('The session is not writable, so the delete was not run.')
-      return await commitDelete(rt, exec, decision.ops, trashRoot(), platform)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      return resultOf(`The recycle bin is on, so this delete was not run. ${message}`, {
-        error: true,
-        tool: name,
-      })
     }
+    if ((name === 'terminal_send' || name === 'terminal_close' || name === 'terminal_signal') && terminalKey !== undefined) {
+      return withTerminalLock(terminalKey, exec.signal, runExecution)
+    }
+    return runExecution()
   })
 
   ctx.effect(() => ctx.systemPrompt.section({

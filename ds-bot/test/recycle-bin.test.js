@@ -3146,3 +3146,150 @@ test('named file delete works in a write+execute-only (0300) directory on Linux'
   assert.equal(payloads.length, 1)
   assert.equal(readFileSync(payloads[0].path, 'utf8'), 'drop-content')
 })
+
+test('compound stdin redirections, piped keyword blocks, exec fd-0 redirects, and nested shell -c with stdin cannot bypass recycle bin', () => {
+  for (const command of [
+    "(bash) <<< 'rm victim.txt'",
+    "{ sh; } <<'EOF'\nrm victim.txt\nEOF",
+    "(python3) <<< \"import os; os.remove('victim.txt')\"",
+    "if true; then bash; fi <<< 'rm victim.txt'",
+    "echo 'rm victim.txt' | if true; then bash; fi",
+    "echo 'rm victim.txt' | case x in x) bash ;; esac",
+    "exec 0<<<'rm victim.txt'; bash",
+    "exec 0<<<'rm victim.txt'; for i in 1; do bash; done",
+    "bash -c 'sh' <<< 'rm victim.txt'",
+    "bash -c 'exec sh' <<< 'rm victim.txt'",
+    "echo 'rm victim.txt' | bash -c 'sh'",
+    "bash -c 'python3' <<< \"import os; os.remove('victim.txt')\"",
+  ]) {
+    assert.equal(classifyCommand(command).action, 'refuse', command)
+  }
+  for (const command of [
+    "(bash) <<< 'echo ok'",
+    "{ sh; } <<'EOF'\necho ok\nEOF",
+    "echo ok | if true; then cat; fi",
+    "bash -c 'cat' <<< 'rm victim.txt'",
+    "exec 3>/dev/null; echo ok",
+  ]) {
+    assert.equal(classifyCommand(command).action, 'passthrough', command)
+  }
+})
+
+test('PowerShell call operator & (expr) and dynamic targets are refused while literal calls classify accurately', () => {
+  for (const command of [
+    '& ("Re" + "move-Item") victim.txt',
+    '& ("r" + "m") victim.txt',
+    '& (Get-Command rm) victim.txt',
+    '&("rm") victim.txt',
+    '& $cmd victim.txt',
+    '& "$cmd" victim.txt',
+  ]) {
+    assert.equal(classifyCommand(command, { tool: 'pwsh' }).action, 'refuse', command)
+  }
+  assert.equal(classifyCommand("& 'Remove-Item' notes.txt", { tool: 'pwsh' }).action, 'trash')
+  assert.equal(classifyCommand("& 'Write-Output' hi", { tool: 'pwsh' }).action, 'passthrough')
+  assert.equal(classifyCommand('& { Write-Output hi }', { tool: 'pwsh' }).action, 'passthrough')
+})
+
+test('top-level nested bash subshells, arithmetic << inside substitutions, and PowerShell bare-word apostrophes parse accurately', () => {
+  // Top-level nested bash subshells are not unclosed arithmetic commands.
+  assert.equal(classifyCommand('((echo a) && echo b)').action, 'passthrough')
+  assert.equal(classifyCommand('((cd sub && npm test) && echo ok)').action, 'passthrough')
+  assert.equal(classifyCommand('((rm victim.txt) && echo b)').action, 'refuse')
+
+  // Bitwise left-shift << inside $((...)) and ((...)) must not be misread as heredoc inside $(...) or ${ ... }.
+  for (const command of [
+    'echo $(echo $((1 << EOF)); rm secret.txt\nEOF\n)',
+    'echo "$(echo $((1 << EOF)); rm secret.txt\nEOF\n)"',
+    'echo $( ((1 << EOF)); rm secret.txt\nEOF\n)',
+    'echo ${ echo $((1 << EOF)); rm secret.txt\nEOF\n; }',
+  ]) {
+    assert.equal(classifyCommand(command).action, 'refuse', command)
+  }
+  assert.equal(classifyCommand('echo $(echo $((1 << 2)))').action, 'passthrough')
+
+  // PowerShell bare-word apostrophe inside $(...) does not swallow subsequent Remove-Item.
+  assert.equal(classifyCommand('Write-Output "$(Write-Output it\'s; Remove-Item secret.txt)"', { tool: 'pwsh' }).action, 'refuse')
+  assert.equal(classifyCommand('Write-Output "$(Write-Output it\'s)"', { tool: 'pwsh' }).action, 'passthrough')
+})
+
+test('DELETE_SNIPPET catches named/promise/os.system inline deletes and bash rejects PowerShell-abbreviated rm flags', () => {
+  for (const command of [
+    'node -e "import { rm } from \'node:fs/promises\'; await rm(\'target.txt\')"',
+    'node -e "require(\'fs\').promises.rm(\'target.txt\')"',
+    'node -e "const { rm } = require(\'node:fs/promises\'); rm(\'target.txt\')"',
+    'python3 -c "from os import remove; remove(\'target.txt\')"',
+    'python3 -c "from shutil import rmtree; rmtree(\'dir\')"',
+    'python3 -c "import os; os.system(\'rm target.txt\')"',
+  ]) {
+    assert.equal(classifyCommand(command).action, 'refuse', command)
+  }
+
+  // In bash, PowerShell-style abbreviated flags are invalid rm flags and must be refused, not trashed.
+  assert.equal(classifyCommand('rm -force notes.txt', { tool: 'bash' }).action, 'refuse')
+  assert.equal(classifyCommand('rm -rec dir', { tool: 'bash' }).action, 'refuse')
+  // In PowerShell, rm alias with -Force still routes to trash.
+  assert.equal(classifyCommand('rm -Force notes.txt', { tool: 'pwsh' }).action, 'trash')
+})
+
+test('terminal_open inspects args and concurrent terminal_send calls serialize per terminal', async t => {
+  const env = harness({ platform: 'linux' })
+  t.after(env.stop)
+  const victim = join(env.workspace, 'important.txt')
+  writeFileSync(victim, 'stay')
+
+  // 1. terminal_open with args carrying a delete command is refused without delegating.
+  for (const args of [
+    { command: 'bash', args: ['-c', 'rm important.txt'] },
+    { command: 'rm', args: ['important.txt'] },
+    { args: ['-c', 'rm important.txt'] },
+    { command: 'bash', args: '-c "rm important.txt"' },
+  ]) {
+    let called = false
+    const res = await env.run(execOf('terminal_open', env.workspace, args), async () => { called = true; return { isError: false } })
+    assert.equal(called, false, JSON.stringify(args))
+    assert.equal(res.isError, true, JSON.stringify(args))
+  }
+  // Benign terminal_open with args delegates normally.
+  let benignCalled = false
+  const benignRes = await env.run(execOf('terminal_open', env.workspace, { command: 'bash', args: ['-l'] }), async () => {
+    benignCalled = true
+    return { isError: false }
+  })
+  assert.equal(benignCalled, true)
+  assert.equal(benignRes.isError, false)
+
+  // 2. Concurrent terminal_send calls for the same terminal session serialize so split `r` + `m important.txt` is caught.
+  let releaseFirst
+  const firstEntered = new Promise(resolveEntered => {
+    releaseFirst = resolveEntered
+  })
+  let resolveNext
+  const firstNextGate = new Promise(r => { resolveNext = r })
+  let secondDelegated = false
+  const p1 = env.run(
+    execOf('terminal_send', env.workspace, { sessionId: 'term-lock-1', text: 'r', submit: false }),
+    async () => {
+      releaseFirst()
+      await firstNextGate
+      return { isError: false }
+    },
+  )
+  await firstEntered
+  const p2 = env.run(
+    execOf('terminal_send', env.workspace, { sessionId: 'term-lock-1', text: 'm important.txt', submit: true }),
+    async () => {
+      secondDelegated = true
+      return { isError: false }
+    },
+  )
+  // Yield briefly to prove p2 waits on the per-terminal lock instead of racing ahead.
+  await new Promise(r => setTimeout(r, 25))
+  assert.equal(secondDelegated, false, 'second terminal_send must wait for first lock')
+  resolveNext()
+  const [r1, r2] = await Promise.all([p1, p2])
+  assert.equal(r1.isError, false)
+  assert.equal(r2.isError, true)
+  assert.equal(secondDelegated, false, 'combined split rm command must not be delegated')
+  assert.equal(existsSync(victim), true)
+})
