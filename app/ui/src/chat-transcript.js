@@ -15,6 +15,7 @@ import { EMPTY_AUTO_FILL_PAGE_SIZE, SessionTranscript, UserAttachments, baseTurn
 import { hasUserInputTurn, isBareHandoffTurn, resolvePendingInboxUsers } from './session-transcript.js'
 import { resolveSubagentCatalog } from './subagent-job-tool-views.js'
 import { SubagentLineageBar } from './subagent-viewer.js'
+import { useTailEase } from './use-tail-ease.js'
 import { UserMessageText } from './user-text.js'
 
 // The chat follows its end while the user is this close to it.
@@ -1706,6 +1707,7 @@ export const Transcript = memo(function Transcript({
       observer.disconnect()
     }
   }, [messageJump, scrollerRef, pinTail])
+  useTailEase(scrollerRef, activeSessionId, writeScrollTop, [messageJump, pinTail])
 
   const onScroll = () => {
     const node = scrollerRef.current
@@ -2507,6 +2509,7 @@ export const Transcript = memo(function Transcript({
       ref: scrollerRef,
       className: 'dsb-scroll',
       'data-bt-scroll': '',
+      'data-tail-ease': '',
       'data-bt-following-tail': following ? 'true' : 'false',
       'data-empty-hero': !viewingSubagent && showAgentHero ? '' : undefined,
       tabIndex: -1,
