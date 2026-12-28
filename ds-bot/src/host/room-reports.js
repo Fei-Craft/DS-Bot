@@ -115,8 +115,12 @@ export function createRoomReports(rt, deps) {
   const isStoppedRelay = post => post?.goal !== 'draft'
     && ((typeof post?.exchangeId === 'string' && stoppedRelays.has(post.exchangeId))
       || (typeof post?.reportId === 'string' && stoppedRelays.has(post.reportId)))
-  const isBotPendingPost = post => post !== undefined
+  const isCancelablePost = post => post !== undefined
     && ((post.botId !== undefined && post.stopped !== true) || post.goal === 'nudge' || post.goal === 'resume')
+
+  // Stop must still drain marked relays from queues, but they cannot keep a room busy.
+  const isBotPendingPost = post => isCancelablePost(post)
+    && ((post.goal !== 'nudge' && post.goal !== 'resume') || !isStoppedRelay(post))
 
   const noteRoomRelayQueued = (roomId, exchangeId, reportId, goalCheckId, goal) => {
     if (typeof roomId !== 'string' || typeof exchangeId !== 'string' || exchangeId === '') return
@@ -125,7 +129,8 @@ export function createRoomReports(rt, deps) {
     const relay = { reportId, goalCheckId }
     if (goal !== undefined) latestGoalRelay.set(goal, relay)
     map.set(exchangeId, relay)
-    if (goalCheckId !== undefined) return () => queuedRelays.get(roomId)?.get(exchangeId) === relay
+    if (goal !== undefined) return () => queuedRelays.get(roomId)?.get(exchangeId) === relay
+      && latestGoalRelay.get(goal) === relay
   }
   const hasQueuedGoalCheck = (roomId, goalId) => {
     for (const relay of queuedRelays.get(roomId)?.values() ?? []) {
@@ -1345,6 +1350,7 @@ export function createRoomReports(rt, deps) {
     rememberStoppedRelay,
     isStoppedRelay,
     isBotPendingPost,
+    isCancelablePost,
     noteRoomRelayQueued,
     hasQueuedGoalCheck,
     roomRelayTaken,

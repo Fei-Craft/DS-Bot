@@ -364,5 +364,6 @@ export function install(rt) {
     throw notFound(`Unknown endpoint job-${name}`)
   }
 
+  rt.attachJobEvents = attachEvents
   rt.jobEndpoint = jobEndpoint
 }

@@ -592,7 +592,8 @@ export function install(rt) {
     if (isStaleGoalRelay()) return
     const stillQueued = kind === 'draft' ? undefined
       : rt.noteRoomRelayQueued?.(room.id, exchangeId, undefined, nudge ? goalId : undefined, goal)
-    const canSend = () => !isStaleGoalRelay() && (!nudge || (canDriveGoal(room, goal) && stillQueued?.() !== false))
+    const canSend = () => !isStaleGoalRelay() && stillQueued?.() !== false
+      && (!nudge || canDriveGoal(room, goal))
     let queued = false
     try {
       // A room can commit a new part while the relay agent is being activated.
@@ -604,11 +605,11 @@ export function install(rt) {
           agent = await rt.resolveAgent(targetSession)
         } catch (error) {
           if (!canSend()) return
-          if (nudge && rt.sessionOfRoom(room) !== targetSession) continue
+          if (kind !== 'draft' && rt.sessionOfRoom(room) !== targetSession) continue
           throw error
         }
         if (!canSend()) return
-        if (nudge && rt.sessionOfRoom(room) !== targetSession) continue
+        if (kind !== 'draft' && rt.sessionOfRoom(room) !== targetSession) continue
         // Save and session lookup can both yield to member work. Record the
         // deferral before finally withdraws and refunds this unsent relay.
         if (nudge && deferGoalCheckIfBusy(room, goal)) return
@@ -788,7 +789,9 @@ export function install(rt) {
         if (room.goal === goal) return goalSettled(room, { deferredOnly: true })
       }).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
     }
+    if (jobOwners.size > 0) rt.attachJobEvents?.()
     const busy = late !== undefined
+      || hasActiveRoomRound(room.id)
       || (rt.workingInRoom?.(room) ?? []).length > 0
       || room.members.some(id => rt.live.get(rt.own(room.sessions, id))?.retrying === true)
       || [...(rt.switchJobs?.() ?? [])].some(job => job.roomId === room.id)
@@ -866,8 +869,11 @@ export function install(rt) {
     goal.nudges += 1
     goal.revision += 1
     goal.updatedAt = Date.now()
+    const revision = goal.revision
     await rt.save()
-    if (!canDriveGoal(room, goal)) return
+    // A user post resets the check budget. Task-only edits advance the
+    // revision but keep the attempt, so they must not swallow its relay.
+    if (!canDriveGoal(room, goal) || (goal.revision !== revision && goal.nudges === 0)) return
     try {
       await queueGoalRelay(room, 'nudge', '[Goal check]', 'DS Bot', undefined, { stopGen: entryStopGen, goalId })
     } catch (error) {

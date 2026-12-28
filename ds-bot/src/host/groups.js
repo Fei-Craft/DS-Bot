@@ -7726,6 +7726,7 @@ export function install(rt) {
     rememberStoppedRelay,
     isStoppedRelay,
     isBotPendingPost,
+    isCancelablePost,
     noteRoomRelayQueued,
     hasQueuedGoalCheck,
     roomRelayTaken,
@@ -10118,9 +10119,10 @@ export function install(rt) {
   }
 
   const stoppingRoomWork = new Map()
-  const whileStoppingRoomWork = async (roomId, stop) => {
+  const whileStoppingRoomWork = async (roomId, stop, settleGoal = false) => {
     let stopping = stoppingRoomWork.get(roomId)
     if (stopping === undefined) stoppingRoomWork.set(roomId, stopping = { count: 0, callers: new Set() })
+    stopping.allowGoalSettle ||= settleGoal
     stopping.count += 1
     try {
       return await stop()
@@ -10133,7 +10135,7 @@ export function install(rt) {
           retryEmptyRoomCallers(room)
           for (const parentId of stopping.callers) closeEmptyRoomCaller(room, parentId)
           // Replay a suppressed call settlement only for the goal it belonged to.
-          if (!disposed && stopping.settleGoal && stopping.settleGoal === room.goal && room.goal.idle !== true) {
+          if (!disposed && stopping.allowGoalSettle && stopping.settleGoal && stopping.settleGoal === room.goal && room.goal.idle !== true) {
             void rt.goalSettled?.(room).catch(error => rt.warn('ds-bot: goal settle in %s failed: %s', room.name, error))
           }
         }
@@ -10177,7 +10179,7 @@ export function install(rt) {
       : undefined
     const roomSid = rt.sessionOfRoom(room)
     return (rt.roomInbox.get(room.id) ?? []).some(post => !(
-      !isBotPendingPost(post)
+      !isCancelablePost(post)
       && (
         (Number.isInteger(excludeInboxEventSeq)
           && post?.eventSeq === excludeInboxEventSeq
@@ -13573,7 +13575,7 @@ export function install(rt) {
   }
   rt.stopMemberWork = async (roomId, botId, { settleGoal = false, wake = true, parkGoal = wake && !settleGoal, scope } = {}) => {
     try {
-      return await whileStoppingRoomWork(roomId, () => stopMemberWork(roomId, botId, { wake, parkGoal, scope }))
+      return await whileStoppingRoomWork(roomId, () => stopMemberWork(roomId, botId, { wake, parkGoal, scope }), settleGoal)
     } finally {
       const room = rt.roomOf(roomId)
       if (room !== undefined && !stoppingRoomWork.has(roomId)) {
@@ -13595,7 +13597,7 @@ export function install(rt) {
     const cancelPending = (list) => {
       const kept = []
       for (const post of list) {
-        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) {
+        if (isCancelablePost(post) && !isFreshPostStopBotPost(post)) {
           rememberStoppedRelay(post.exchangeId)
           rememberStoppedRelay(post.reportId)
           stoppedDequeuedPosts.add(post)
@@ -13615,7 +13617,7 @@ export function install(rt) {
       const list = byRoom.get(room.id)
       if (!Array.isArray(list) || list.length === 0) continue
       for (const post of list) {
-        if (isBotPendingPost(post) && !isFreshPostStopBotPost(post)) {
+        if (isCancelablePost(post) && !isFreshPostStopBotPost(post)) {
           rememberStoppedRelay(post.exchangeId)
           rememberStoppedRelay(post.reportId)
           stoppedDequeuedPosts.add(post)
@@ -14194,7 +14196,7 @@ export function install(rt) {
       const list = byRoom.get(room.id)
       if (!Array.isArray(list) || list.length === 0) continue
       for (const post of list) {
-        if (isBotPendingPost(post)) {
+        if (isCancelablePost(post)) {
           rememberStoppedRelay(post.exchangeId)
           rememberStoppedRelay(post.reportId)
           stoppedDequeuedPosts.add(post)

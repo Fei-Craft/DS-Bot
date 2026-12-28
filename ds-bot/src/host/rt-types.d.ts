@@ -146,6 +146,8 @@ export interface HostRuntime {
   attachFoldedMcpToToolSet: any
   /** @owner src/host/mcp-lazy.js */
   attachFoldedMcpToToolStep: any
+  /** @owner src/host/jobs.js */
+  attachJobEvents: any
   /** @owner src/host/delivery.js */
   attachLong: any
   /** @owner src/host/store.js */
