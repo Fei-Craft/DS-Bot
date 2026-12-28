@@ -11897,6 +11897,11 @@ export function install(rt) {
       if (owner === undefined) return
       const text = stripOwnName(owner.member.name, reply)
       try {
+        // Publish held narration first, without binding it to the handoff's exchange.
+        if (steps !== '') {
+          await postStep(sessionId, undefined, steps)
+            .catch(error => rt.warn('ds-bot: step lines of %s not posted before the reply: %s', owner.member.name, error?.message ?? error))
+        }
         if (!isPass(text)) await postToRoom(owner.room, owner.member, text, { late: true, route: roomVisible() })
       } finally {
         await retireBareHandoff(sessionId, info)
