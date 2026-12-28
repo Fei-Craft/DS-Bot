@@ -327,6 +327,13 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
     })
 
     // Verify outer-edge press on #start-link and #start-small delivers click without :active shrink.
+    const springTapMs = await page.evaluate(() => {
+      const raw = getComputedStyle(document.documentElement).getPropertyValue('--spring-tap-ms').trim()
+      const val = parseFloat(raw)
+      if (!Number.isFinite(val)) return 290
+      return raw.endsWith('ms') ? val : raw.endsWith('s') ? val * 1000 : val
+    })
+    const settleMs = Math.ceil(springTapMs) + 30
     for (const [id, pointFor] of [
       ['start-link', r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 - 13.2 })],
       ['start-small', r => ({ x: r.left + 1, y: r.top + r.height / 2 })],
@@ -341,8 +348,8 @@ test('Desktop shell and start wizard hit targets reach 28x28px without overlap, 
       const { x, y } = pointFor(pt)
       await page.mouse.move(x, y)
       await page.mouse.down()
-      // Wait past start.css --spring-tap-ms (290ms) so any regressed :active scale transition settles before mouseup.
-      await page.waitForTimeout(320)
+      // Wait past start.css --spring-tap-ms so any regressed :active scale transition settles before mouseup.
+      await page.waitForTimeout(settleMs)
       const activeScale = await page.evaluate(targetId => getComputedStyle(document.getElementById(targetId)).scale, id)
       await page.mouse.up()
       const clicked = await page.evaluate(() => window.__edgeClicked)

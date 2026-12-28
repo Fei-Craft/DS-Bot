@@ -20,6 +20,7 @@ async function loadClientCss() {
         "export { SIDEBAR_CSS } from './src/client/sidebar.js'",
         "export { THEME_CARD_CSS } from './src/client/theme-card.js'",
         "export { USAGE_CSS } from './src/client/usage-page.js'",
+        "export { SPRING_TAP } from './src/client/springs.js'",
       ].join('\n'),
       resolveDir: PLUGIN,
     },
@@ -259,6 +260,7 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
     })
 
     // Verify outer-edge pointer press (mousedown + mouseup) delivers click without :active shrinking the 28px box.
+    const settleMs = Math.ceil(css.SPRING_TAP.duration) + 30
     const edgeClickFailures = []
     for (const id of ['sw2', 'mini-btn', 'avtab2']) {
       const point = await page.evaluate((elId) => {
@@ -275,8 +277,24 @@ test('ds-bot compact UI hit targets reach 28x28px without neighbor overlap, clip
       }, id)
       await page.mouse.move(point.x, point.y)
       await page.mouse.down()
+      // Wait past SPRING_TAP.duration so any regressed :active scale/transform transition settles before mouseup.
+      await page.waitForTimeout(settleMs)
+      const activeMotion = await page.evaluate((elId) => {
+        const cs = getComputedStyle(document.getElementById(elId))
+        return { scale: cs.scale, transform: cs.transform }
+      }, id)
       await page.mouse.up()
       const clicked = await page.evaluate(() => window.__clicked)
+      if (activeMotion.scale !== 'none') {
+        edgeClickFailures.push(`#${id} shrunk on :active (scale=${activeMotion.scale})`)
+      }
+      const m = activeMotion.transform.match(/^matrix\(([^)]+)\)$/)
+      if (m) {
+        const [a, b, c, d] = m[1].split(',').map(Number)
+        if (Math.hypot(a, b) < 1 - 1e-3 || Math.hypot(c, d) < 1 - 1e-3) {
+          edgeClickFailures.push(`#${id} shrunk on :active (transform=${activeMotion.transform})`)
+        }
+      }
       if (!clicked) edgeClickFailures.push(`#${id} dropped outer-edge click at (${point.x.toFixed(1)},${point.y.toFixed(1)}) during :active press`)
     }
 
