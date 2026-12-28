@@ -1372,6 +1372,90 @@ test('EarlierUser with UserMessageText does not double-fold a 2,354-char quote o
   }
 })
 
+test('TextSelectionOverlay preserves skipMountCaptureRef suppression across effect re-runs', async () => {
+  const container = document.createElement('div')
+  const msg = document.createElement('div')
+  msg.className = 'bt-msg'
+  const textNode = document.createTextNode('Context menu suppressed text')
+  msg.appendChild(textNode)
+  container.appendChild(msg)
+  document.body.appendChild(container)
+
+  const makeEvent = (type, extras = {}) => {
+    const ev = new window.Event(type, { bubbles: true })
+    Object.assign(ev, extras)
+    return ev
+  }
+
+  const previousSelection = window.getSelection
+  window.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => 'Context menu suppressed text',
+    getRangeAt: () => ({
+      startContainer: textNode,
+      endContainer: textNode,
+      commonAncestorContainer: msg,
+      getBoundingClientRect: () => ({ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }),
+      getClientRects: () => [{ top: 120, bottom: 140, left: 100, right: 260, width: 160, height: 20 }],
+    }),
+    removeAllRanges() {},
+  })
+
+  const skipMountCaptureRef = { current: true }
+  const containerRef = { current: container }
+  const insertQuoteRef = { current: () => true }
+  const actions = { reportError() {} }
+  const useRoster = select => select({ byId: { 's-rerun': { id: 'bot-1' } }, roomsById: {} })
+  let mountCalls = 0
+
+  const view = mountDom(React.createElement(TextSelectionOverlay, {
+    sessionId: 's-rerun',
+    containerRef,
+    insertQuoteRef,
+    canQuote: true,
+    actions,
+    useRoster,
+    skipMountCaptureRef,
+    onMount: () => { mountCalls += 1 },
+  }))
+  try {
+    assert.equal(mountCalls, 1)
+    assert.equal(skipMountCaptureRef.current, false)
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'initial mount with skipMountCaptureRef suppresses pill')
+
+    // Re-running the mount effect (e.g., StrictMode double-mount or changing onMount identity)
+    // must keep context-menu suppression intact instead of drawing the pill over the native menu.
+    await React.act(async () => {
+      view.rerender(React.createElement(TextSelectionOverlay, {
+        sessionId: 's-rerun',
+        containerRef,
+        insertQuoteRef,
+        canQuote: true,
+        actions,
+        useRoster,
+        skipMountCaptureRef,
+        onMount: () => { mountCalls += 1 },
+      }))
+    })
+    assert.equal(mountCalls, 2)
+    assert.equal(document.body.querySelector('.bt-selection-action'), null, 'effect re-run must keep native context menu suppression intact')
+
+    // A fresh left-click mousedown + mouseup clears suppression and displays the pill.
+    await React.act(async () => {
+      document.dispatchEvent(makeEvent('mousedown', { button: 0 }))
+      document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+    })
+    assert.ok(document.body.querySelector('.bt-selection-action'), 'fresh left-click after effect re-run opens pill')
+  } finally {
+    view.unmount()
+    window.getSelection = previousSelection
+    container.remove()
+  }
+})
+
 test.after(() => {
   dom.restore?.()
 })

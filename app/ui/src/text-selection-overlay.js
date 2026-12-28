@@ -43,6 +43,8 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
   const hostRef = useRef(null)
   const seqRef = useRef(0)
   const interactingRef = useRef(false)
+  const contextMenuOpenRef = useRef(false)
+  const contextSelectionRef = useRef(null)
 
   const dismiss = useCallback(() => {
     interactingRef.current = false
@@ -89,21 +91,21 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
 
   useEffect(() => {
     interactingRef.current = false
+    contextMenuOpenRef.current = false
+    contextSelectionRef.current = null
     dismiss()
   }, [sessionId, dismiss])
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
-    let contextMenuOpen = false
-    let contextSelection = null
     const readRawSelection = () => window.getSelection?.()?.toString?.() ?? ''
     const isInHost = (node) => Boolean(hostRef.current && node && hostRef.current.contains(node))
     const capture = (event) => {
       if (event?.type === 'mouseup' && isContextClick(event)) return
-      if (event?.type === 'keyup' && (isContextMenuKey(event) || (event.key === 'Shift' && contextMenuOpen))) return
-      if (contextMenuOpen && readRawSelection() === contextSelection) return
-      contextMenuOpen = false
-      contextSelection = null
+      if (event?.type === 'keyup' && (isContextMenuKey(event) || (event.key === 'Shift' && contextMenuOpenRef.current))) return
+      if (contextMenuOpenRef.current && readRawSelection() === contextSelectionRef.current) return
+      contextMenuOpenRef.current = false
+      contextSelectionRef.current = null
       if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
       const found = readContainerSelection(containerRef.current, window.getSelection?.())
       if (!found) {
@@ -129,18 +131,18 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     // the floating pill bar so it does not overlap the native menu.
     const onContextMenu = (event) => {
       if (isInHost(event?.target) || isInHost(document.activeElement) || interactingRef.current) return
-      contextMenuOpen = true
-      contextSelection = readRawSelection()
+      contextMenuOpenRef.current = true
+      contextSelectionRef.current = readRawSelection()
       setSelection(prev => (prev ? null : prev))
       setBox(prev => (prev ? null : prev))
     }
     const onMouseDown = (event) => {
       if (isContextClick(event)) {
-        contextMenuOpen = true
-        contextSelection = readRawSelection()
+        contextMenuOpenRef.current = true
+        contextSelectionRef.current = readRawSelection()
       } else {
-        contextMenuOpen = false
-        contextSelection = null
+        contextMenuOpenRef.current = false
+        contextSelectionRef.current = null
       }
     }
     document.addEventListener('mouseup', capture)
@@ -151,10 +153,11 @@ export const TextSelectionOverlay = memo(function TextSelectionOverlay({ session
     const skipMountCapture = Boolean(skipMountCaptureRef?.current)
     if (skipMountCaptureRef) skipMountCaptureRef.current = false
     // If mounted lazily after the user already finished a text selection, capture it immediately,
-    // unless a right-click / contextmenu just opened the native menu.
+    // unless a right-click / contextmenu just opened the native menu. Storing suppression in
+    // component refs preserves it across StrictMode double-mounts or effect re-runs.
     if (skipMountCapture) {
-      contextMenuOpen = true
-      contextSelection = readRawSelection()
+      contextMenuOpenRef.current = true
+      contextSelectionRef.current = readRawSelection()
     } else {
       capture({ type: 'mount' })
     }

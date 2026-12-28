@@ -447,16 +447,20 @@ function ReferenceEditor({ secret, onSave, disabled = false }) {
         className: 'bt-input bt-secret-ref-input',
         disabled,
         'aria-label': t('1Password reference'),
-        placeholder: 'op://vault/item/field',
+        placeholder: t('Paste 1Password secret reference'),
         value: reference,
         spellCheck: false,
         autoComplete: 'off',
         onChange: event => { if (!disabled) { setReference(event.target.value); setSaved(false) } },
       }),
       h('button', { type: 'button', className: 'bt-soft bt-soft-sm', disabled: disabled || !ready, onClick: save }, t('Save'))),
-    trimmed !== '' && !validOpRef(trimmed) ? h('div', { className: 'bt-set-hint' }, t('Use op://vault/item/field.'))
+    trimmed !== '' && !validOpRef(trimmed) ? h('div', { className: 'bt-set-hint' }, t('Enter a valid 1Password secret reference.'))
       : secret.externalError ? h('div', { className: 'bt-secret-error', role: 'alert' }, secret.externalError)
-        : saved ? h('div', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Updated.')) : null)
+        : saved ? h('div', { className: 'bt-set-hint bt-secret-ok', role: 'status' }, h(CheckIcon), t('Updated.')) : null,
+    h(TechnicalDetails, { className: 'bt-secret-tech' },
+      h('div', { className: 'bt-tech-row' },
+        h('span', { className: 'bt-tech-key' }, t('Reference format')),
+        h('code', { className: 'bt-tech-val' }, 'op://vault/item/field'))))
 }
 
 function SecretRow({ secret, roster, actions, run, open, onToggle, readOnly = false }) {
@@ -518,20 +522,27 @@ function AddSecret({ actions, run, onDone }) {
     h('input', { className: 'bt-input', 'aria-label': t('Key name'), placeholder: t('NAME, e.g. GITHUB_TOKEN'), value: name, spellCheck: false, autoComplete: 'off', autoFocus: true, onChange: event => setName(event.target.value.toUpperCase()) }),
     h('input', { className: 'bt-input', 'aria-label': t('What it is for'), placeholder: t('What it is for'), value: purpose, autoComplete: 'off', onChange: event => setPurpose(event.target.value) }),
     source === 'onepassword'
-      ? h('input', {
-          className: 'bt-input bt-secret-ref-input',
-          'aria-label': t('1Password reference'),
-          placeholder: 'op://vault/item/field',
-          value: reference,
-          spellCheck: false,
-          autoComplete: 'off',
-          onChange: event => setReference(event.target.value),
-          onKeyDown: (event) => {
-            if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
-            event.preventDefault()
-            save()
-          },
-        })
+      ? [
+          h('input', {
+            key: 'ref',
+            className: 'bt-input bt-secret-ref-input',
+            'aria-label': t('1Password reference'),
+            placeholder: t('Paste 1Password secret reference'),
+            value: reference,
+            spellCheck: false,
+            autoComplete: 'off',
+            onChange: event => setReference(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
+              event.preventDefault()
+              save()
+            },
+          }),
+          h(TechnicalDetails, { key: 'tech', className: 'bt-secret-tech' },
+            h('div', { className: 'bt-tech-row' },
+              h('span', { className: 'bt-tech-key' }, t('Reference format')),
+              h('code', { className: 'bt-tech-val' }, 'op://vault/item/field'))),
+        ]
       : h('label', { className: 'bt-q-field bt-secret-field bt-secret-field-multi' }, h(MaskedInput, { value, onChange: setValue, onEnter: save, label: t('Value'), multiline: true })),
     h('div', { className: 'bt-secret-row-actions' },
       h('span', { className: 'bt-set-hint' }, t('New keys are for all Bots; narrow it down afterwards.')),

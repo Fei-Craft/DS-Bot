@@ -4336,5 +4336,15 @@ const HOST_ZH = {
   'Allow updating memory?': '允许更新记忆吗？',
   'Allow {name} to manage scheduled tasks?': '允许 {name} 管理定时任务吗？',
   'Allow managing scheduled tasks?': '允许管理定时任务吗？',
+  'This conversation no longer fits in the context window. Start a clean section to continue.': '这段对话已超出上下文窗口。开启干净上下文即可继续。',
+  'This request is too large for {provider}. Start a clean section or send less content.': '这条请求对 {provider} 来说太大。请开启干净上下文或减少内容。',
+  '{provider} rejected this request because it is too large ({status}). Start a clean section or send less content.': '{provider} 拒绝了这条请求，因为内容过大（{status}）。请开启干净上下文或减少内容。',
+  'This conversation has an incomplete tool call in its history. Start a clean section to continue.': '这段对话的历史记录中存在未完成的工具调用。开启干净上下文即可继续。',
+  'The conversation history could not be replayed. Start a clean section to continue.': '无法重放这段对话的历史记录。开启干净上下文即可继续。',
+  'Starting a clean section…': '正在开启干净上下文…',
+  'Failed {count} times in a row. Starting a clean section can clear stuck context or upstream blocks.': '已连续失败 {count} 次。开启干净上下文可清除卡住的上下文或上游拦截。',
+  'Switch to a larger-context model or start a clean section.': '切换到更大上下文窗口的模型，或开启干净上下文。',
+  'Start a clean section for this Bot to continue.': '为该 Bot 开启干净上下文即可继续。',
+  'Edit the input or start a clean section.': '修改输入内容，或开启干净上下文。',
 }
 Object.assign(ZH, HOST_ZH)

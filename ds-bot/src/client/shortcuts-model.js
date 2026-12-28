@@ -1,3 +1,4 @@
+import { agentDisplayName } from './brand.js'
 import { isImeComposing } from './enter-key.js'
 import { orderedTeamEntries } from './sidebar-order.js'
 import { sectionCollapsed } from './sources.js'
@@ -863,14 +864,14 @@ export function visibleSidebarTargets(roster, sessionsById = {}, activeId = null
   }
   for (const entry of ordered) {
     if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
-      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? 'DSH Agent' })
+      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? agentDisplayName() })
     }
   }
   for (const section of sections) {
     if (sectionCollapsed(section, sectionFolds)) continue
     for (const entry of ordered) {
       if (entry.item.sectionId === section.id) {
-        targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? 'DSH Agent' })
+        targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? agentDisplayName() })
       }
     }
   }

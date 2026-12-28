@@ -4382,7 +4382,17 @@ var init_zh = __esm({
       "Allow {name} to update memory?": "允许 {name} 更新记忆吗？",
       "Allow updating memory?": "允许更新记忆吗？",
       "Allow {name} to manage scheduled tasks?": "允许 {name} 管理定时任务吗？",
-      "Allow managing scheduled tasks?": "允许管理定时任务吗？"
+      "Allow managing scheduled tasks?": "允许管理定时任务吗？",
+      "This conversation no longer fits in the context window. Start a clean section to continue.": "这段对话已超出上下文窗口。开启干净上下文即可继续。",
+      "This request is too large for {provider}. Start a clean section or send less content.": "这条请求对 {provider} 来说太大。请开启干净上下文或减少内容。",
+      "{provider} rejected this request because it is too large ({status}). Start a clean section or send less content.": "{provider} 拒绝了这条请求，因为内容过大（{status}）。请开启干净上下文或减少内容。",
+      "This conversation has an incomplete tool call in its history. Start a clean section to continue.": "这段对话的历史记录中存在未完成的工具调用。开启干净上下文即可继续。",
+      "The conversation history could not be replayed. Start a clean section to continue.": "无法重放这段对话的历史记录。开启干净上下文即可继续。",
+      "Starting a clean section…": "正在开启干净上下文…",
+      "Failed {count} times in a row. Starting a clean section can clear stuck context or upstream blocks.": "已连续失败 {count} 次。开启干净上下文可清除卡住的上下文或上游拦截。",
+      "Switch to a larger-context model or start a clean section.": "切换到更大上下文窗口的模型，或开启干净上下文。",
+      "Start a clean section for this Bot to continue.": "为该 Bot 开启干净上下文即可继续。",
+      "Edit the input or start a clean section.": "修改输入内容，或开启干净上下文。"
     };
     Object.assign(ZH, HOST_ZH);
   }
@@ -8431,6 +8441,16 @@ var init_ja = __esm({
       "Allow updating memory?": "メモリの更新を許可しますか？",
       "Allow {name} to manage scheduled tasks?": "{name} にスケジュール済みタスクの管理を許可しますか？",
       "Allow managing scheduled tasks?": "スケジュール済みタスクの管理を許可しますか？",
+      "This conversation no longer fits in the context window. Start a clean section to continue.": "この会話はコンテキストウィンドウに収まりきらないため、新しいセクションを開始して続行してください。",
+      "This request is too large for {provider}. Start a clean section or send less content.": "このリクエストは {provider} に対して大きすぎます。新しいセクションを開始するか、内容を減らしてください。",
+      "{provider} rejected this request because it is too large ({status}). Start a clean section or send less content.": "{provider} はリクエストが大きすぎるため拒否しました（{status}）。新しいセクションを開始するか、内容を減らしてください。",
+      "This conversation has an incomplete tool call in its history. Start a clean section to continue.": "この会話の履歴に未完了のツール呼び出しがあります。新しいセクションを開始して続行してください。",
+      "The conversation history could not be replayed. Start a clean section to continue.": "会話履歴を再生できませんでした。新しいセクションを開始して続行してください。",
+      "Starting a clean section…": "新しいセクションを開始しています…",
+      "Failed {count} times in a row. Starting a clean section can clear stuck context or upstream blocks.": "{count} 回連続で失敗しました。新しいセクションを開始すると、詰まったコンテキストや上流ブロックを解消できる場合があります。",
+      "Switch to a larger-context model or start a clean section.": "より大きなコンテキストのモデルに切り替えるか、新しいセクションを開始してください。",
+      "Start a clean section for this Bot to continue.": "続行するには、この Bot で新しいセクションを開始してください。",
+      "Edit the input or start a clean section.": "入力を編集するか、新しいセクションを開始してください。",
       "OpenSSH not found": "OpenSSH が見つかりません",
       "Exposes port on all interfaces; use a wss:// proxy": "すべてのインターフェースにポートを公開します。wss:// プロキシと併用してください",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "公式リレー、カスタムリレーサーバー、Tailscale、または SSH トンネルを選択します。",
@@ -13370,6 +13390,16 @@ var init_ko = __esm({
       "Allow updating memory?": "메모리 업데이트를 허용할까요?",
       "Allow {name} to manage scheduled tasks?": "{name}이(가) 예약된 작업을 관리하도록 허용할까요?",
       "Allow managing scheduled tasks?": "예약된 작업 관리를 허용할까요?",
+      "This conversation no longer fits in the context window. Start a clean section to continue.": "이 대화가 컨텍스트 창을 초과했습니다. 계속하려면 새 파트를 시작하세요.",
+      "This request is too large for {provider}. Start a clean section or send less content.": "이 요청은 {provider}에 너무 큽니다. 새 파트를 시작하거나 내용을 줄여 보내세요.",
+      "{provider} rejected this request because it is too large ({status}). Start a clean section or send less content.": "{provider}이(가) 요청이 너무 크다는 이유로 거부했습니다({status}). 새 파트를 시작하거나 내용을 줄여 보내세요.",
+      "This conversation has an incomplete tool call in its history. Start a clean section to continue.": "이 대화 기록에 완료되지 않은 도구 호출이 있습니다. 계속하려면 새 파트를 시작하세요.",
+      "The conversation history could not be replayed. Start a clean section to continue.": "대화 기록을 재생할 수 없습니다. 계속하려면 새 파트를 시작하세요.",
+      "Starting a clean section…": "새 파트를 시작하는 중…",
+      "Failed {count} times in a row. Starting a clean section can clear stuck context or upstream blocks.": "{count}번 연속 실패했습니다. 새 파트를 시작하면 막힌 컨텍스트나 업스트림 차단을 해소할 수 있습니다.",
+      "Switch to a larger-context model or start a clean section.": "더 큰 컨텍스트 모델로 전환하거나 새 파트를 시작하세요.",
+      "Start a clean section for this Bot to continue.": "계속하려면 이 Bot에서 새 파트를 시작하세요.",
+      "Edit the input or start a clean section.": "입력을 수정하거나 새 파트를 시작하세요.",
       "OpenSSH not found": "OpenSSH를 찾을 수 없습니다",
       "Exposes port on all interfaces; use a wss:// proxy": "모든 인터페이스에 포트가 노출됩니다. wss:// 프록시와 함께 사용하세요",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "공식 릴레이, 사용자 지정 릴레이 서버, Tailscale 또는 SSH 터널을 선택하세요.",
@@ -18310,6 +18340,16 @@ var init_es = __esm({
       "Allow updating memory?": "¿Permitir actualizar la memoria?",
       "Allow {name} to manage scheduled tasks?": "¿Permitir que {name} gestione tareas programadas?",
       "Allow managing scheduled tasks?": "¿Permitir gestionar tareas programadas?",
+      "This conversation no longer fits in the context window. Start a clean section to continue.": "Esta conversación ya no cabe en la ventana de contexto. Inicia una nueva sección para continuar.",
+      "This request is too large for {provider}. Start a clean section or send less content.": "Esta solicitud es demasiado grande para {provider}. Inicia una nueva sección o envía menos contenido.",
+      "{provider} rejected this request because it is too large ({status}). Start a clean section or send less content.": "{provider} rechazó esta solicitud porque es demasiado grande ({status}). Inicia una nueva sección o envía menos contenido.",
+      "This conversation has an incomplete tool call in its history. Start a clean section to continue.": "Esta conversación tiene una llamada a herramienta incompleta en su historial. Inicia una nueva sección para continuar.",
+      "The conversation history could not be replayed. Start a clean section to continue.": "No se pudo reproducir el historial de la conversación. Inicia una nueva sección para continuar.",
+      "Starting a clean section…": "Iniciando una nueva sección…",
+      "Failed {count} times in a row. Starting a clean section can clear stuck context or upstream blocks.": "Falló {count} veces seguidas. Iniciar una nueva sección puede limpiar el contexto atascado o bloqueos del proveedor.",
+      "Switch to a larger-context model or start a clean section.": "Cambia a un modelo con mayor contexto o inicia una nueva sección.",
+      "Start a clean section for this Bot to continue.": "Inicia una nueva sección para que este Bot continúe.",
+      "Edit the input or start a clean section.": "Edita la entrada o inicia una nueva sección.",
       "OpenSSH not found": "No se encontró OpenSSH",
       "Exposes port on all interfaces; use a wss:// proxy": "Expone el puerto en todas las interfaces; usa un proxy wss://",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Elige el relé oficial, un servidor de relé personalizado, Tailscale o un túnel SSH.",
@@ -23206,6 +23246,16 @@ var init_fr = __esm({
       "Allow updating memory?": "Autoriser la mise à jour de la mémoire ?",
       "Allow {name} to manage scheduled tasks?": "Autoriser {name} à gérer les tâches planifiées ?",
       "Allow managing scheduled tasks?": "Autoriser la gestion des tâches planifiées ?",
+      "This conversation no longer fits in the context window. Start a clean section to continue.": "Cette conversation dépasse la fenêtre de contexte. Démarrez une nouvelle section pour continuer.",
+      "This request is too large for {provider}. Start a clean section or send less content.": "Cette requête est trop volumineuse pour {provider}. Démarrez une nouvelle section ou envoyez moins de contenu.",
+      "{provider} rejected this request because it is too large ({status}). Start a clean section or send less content.": "{provider} a refusé cette requête car elle est trop volumineuse ({status}). Démarrez une nouvelle section ou envoyez moins de contenu.",
+      "This conversation has an incomplete tool call in its history. Start a clean section to continue.": "Cette conversation contient un appel d’outil incomplet dans son historique. Démarrez une nouvelle section pour continuer.",
+      "The conversation history could not be replayed. Start a clean section to continue.": "L’historique de conversation n’a pas pu être rejoué. Démarrez une nouvelle section pour continuer.",
+      "Starting a clean section…": "Démarrage d’une nouvelle section…",
+      "Failed {count} times in a row. Starting a clean section can clear stuck context or upstream blocks.": "Échec {count} fois de suite. Démarrer une nouvelle section peut effacer un contexte bloqué ou un blocage en amont.",
+      "Switch to a larger-context model or start a clean section.": "Passez à un modèle avec plus de contexte ou démarrez une nouvelle section.",
+      "Start a clean section for this Bot to continue.": "Démarrez une nouvelle section pour que ce Bot continue.",
+      "Edit the input or start a clean section.": "Modifiez votre message ou démarrez une nouvelle section.",
       "OpenSSH not found": "OpenSSH introuvable",
       "Exposes port on all interfaces; use a wss:// proxy": "Expose le port sur toutes les interfaces ; utilisez un proxy wss://",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Choisissez le relais officiel, un serveur relais personnalisé, Tailscale ou un tunnel SSH.",
@@ -28145,6 +28195,16 @@ var init_de = __esm({
       "Allow updating memory?": "Aktualisieren des Gedächtnisses erlauben?",
       "Allow {name} to manage scheduled tasks?": "Darf {name} geplante Aufgaben verwalten?",
       "Allow managing scheduled tasks?": "Verwalten geplanter Aufgaben erlauben?",
+      "This conversation no longer fits in the context window. Start a clean section to continue.": "Diese Unterhaltung passt nicht mehr ins Kontextfenster. Starte einen neuen Abschnitt, um fortzufahren.",
+      "This request is too large for {provider}. Start a clean section or send less content.": "Diese Anfrage ist für {provider} zu groß. Starte einen neuen Abschnitt oder sende weniger Inhalt.",
+      "{provider} rejected this request because it is too large ({status}). Start a clean section or send less content.": "{provider} hat diese Anfrage abgelehnt, weil sie zu groß ist ({status}). Starte einen neuen Abschnitt oder sende weniger Inhalt.",
+      "This conversation has an incomplete tool call in its history. Start a clean section to continue.": "Diese Unterhaltung enthält einen unvollständigen Werkzeugaufruf im Verlauf. Starte einen neuen Abschnitt, um fortzufahren.",
+      "The conversation history could not be replayed. Start a clean section to continue.": "Der Gesprächsverlauf konnte nicht wiedergegeben werden. Starte einen neuen Abschnitt, um fortzufahren.",
+      "Starting a clean section…": "Neuer Abschnitt wird gestartet…",
+      "Failed {count} times in a row. Starting a clean section can clear stuck context or upstream blocks.": "{count}-mal hintereinander fehlgeschlagen. Ein neuer Abschnitt kann feststeckenden Kontext oder Upstream-Blockaden lösen.",
+      "Switch to a larger-context model or start a clean section.": "Wechsle zu einem Modell mit größerem Kontext oder starte einen neuen Abschnitt.",
+      "Start a clean section for this Bot to continue.": "Starte einen neuen Abschnitt für diesen Bot, um fortzufahren.",
+      "Edit the input or start a clean section.": "Bearbeite die Eingabe oder starte einen neuen Abschnitt.",
       "OpenSSH not found": "OpenSSH nicht gefunden",
       "Exposes port on all interfaces; use a wss:// proxy": "Gibt den Port auf allen Schnittstellen frei; nutze einen wss://-Proxy",
       "Choose official relay, a custom relay server, Tailscale mesh, or an SSH tunnel.": "Wähle das offizielle Relay, einen eigenen Relay-Server, Tailscale oder einen SSH-Tunnel.",
@@ -34421,6 +34481,28 @@ var init_assistant_text = __esm({
   }
 });
 
+// src/client/brand.js
+function isStandaloneDesktop(scope) {
+  if (scope !== void 0) {
+    if (!scope || typeof scope !== "object") return false;
+    return Boolean(scope.dsBotApp);
+  }
+  if (STANDALONE_BUILD) return true;
+  const win = defaultScope();
+  return Boolean(win?.dsBotApp ?? globalThis.dsBotApp);
+}
+function agentDisplayName(scope) {
+  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Classic Agent") : "DSH Agent";
+}
+var STANDALONE_BUILD, defaultScope;
+var init_brand = __esm({
+  "src/client/brand.js"() {
+    init_i18n();
+    STANDALONE_BUILD = typeof __DS_BOT_STANDALONE__ === "boolean" && __DS_BOT_STANDALONE__;
+    defaultScope = () => typeof window === "undefined" ? globalThis : window;
+  }
+});
+
 // src/client/text.js
 function linkMentions(text, bots, selfId, time, refs) {
   if (!text || !text.includes("@")) return text;
@@ -34829,6 +34911,7 @@ var init_text = __esm({
     init_i18n();
     init_mentions();
     init_assistant_text();
+    init_brand();
     MENTION_ORIGIN = "https://bots.local/";
     DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
     isEscaped = (text, index) => {
@@ -46461,6 +46544,12 @@ function needsIdleSample(computer, settings) {
   return Object.values(computer?.bots ?? {}).some((entry) => entry?.waitingFor === "user-idle") || Object.values(settings?.bots ?? {}).some((bot) => bot?.level === "foreground" || bot?.level === "full");
 }
 
+// src/client/queue-copy.js
+init_i18n();
+var queueSendNowLabel = (running, canSendIdle) => running || !canSendIdle ? t("Send now") : t("Send queued message");
+var queueSendNowTitle = (running, canSendIdle) => running ? t("Send now (interrupts the current turn)") : canSendIdle ? void 0 : t("Only while a turn is running");
+var queueSendNowError = (running) => running ? t("Couldn’t send the queued message right now. Try again.") : t("Couldn’t send the queued message. Try again.");
+
 // src/client/send-request.js
 function newSendRequestId() {
   return globalThis.crypto?.randomUUID?.() ?? `send-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -48231,7 +48320,7 @@ function assembleTeamActions({
         }
       };
       const reportSteerError = () => {
-        actions.reportError(new Error(t("Couldn’t steer the queued messages. Try again.")), "steer-queue");
+        actions.reportError(new Error(queueSendNowError(true)), "steer-queue");
       };
       await host.steerQueued(sessionId, { tryBotBatch, reportSteerError, actions });
     },
@@ -74258,7 +74347,7 @@ function ReferenceEditor({ secret, onSave, disabled = false }) {
         className: "bt-input bt-secret-ref-input",
         disabled,
         "aria-label": t("1Password reference"),
-        placeholder: "op://vault/item/field",
+        placeholder: t("Paste 1Password secret reference"),
         value: reference,
         spellCheck: false,
         autoComplete: "off",
@@ -74271,7 +74360,17 @@ function ReferenceEditor({ secret, onSave, disabled = false }) {
       }),
       (0, import_react52.createElement)("button", { type: "button", className: "bt-soft bt-soft-sm", disabled: disabled || !ready, onClick: save }, t("Save"))
     ),
-    trimmed2 !== "" && !validOpRef(trimmed2) ? (0, import_react52.createElement)("div", { className: "bt-set-hint" }, t("Use op://vault/item/field.")) : secret.externalError ? (0, import_react52.createElement)("div", { className: "bt-secret-error", role: "alert" }, secret.externalError) : saved ? (0, import_react52.createElement)("div", { className: "bt-set-hint bt-secret-ok", role: "status" }, (0, import_react52.createElement)(CheckIcon), t("Updated.")) : null
+    trimmed2 !== "" && !validOpRef(trimmed2) ? (0, import_react52.createElement)("div", { className: "bt-set-hint" }, t("Enter a valid 1Password secret reference.")) : secret.externalError ? (0, import_react52.createElement)("div", { className: "bt-secret-error", role: "alert" }, secret.externalError) : saved ? (0, import_react52.createElement)("div", { className: "bt-set-hint bt-secret-ok", role: "status" }, (0, import_react52.createElement)(CheckIcon), t("Updated.")) : null,
+    (0, import_react52.createElement)(
+      TechnicalDetails,
+      { className: "bt-secret-tech" },
+      (0, import_react52.createElement)(
+        "div",
+        { className: "bt-tech-row" },
+        (0, import_react52.createElement)("span", { className: "bt-tech-key" }, t("Reference format")),
+        (0, import_react52.createElement)("code", { className: "bt-tech-val" }, "op://vault/item/field")
+      )
+    )
   );
 }
 function SecretRow({ secret, roster, actions, run: run2, open, onToggle, readOnly = false }) {
@@ -74360,20 +74459,33 @@ function AddSecret({ actions, run: run2, onDone }) {
     (0, import_react52.createElement)(SourceSwitch, { value: source, onChange: setSource }),
     (0, import_react52.createElement)("input", { className: "bt-input", "aria-label": t("Key name"), placeholder: t("NAME, e.g. GITHUB_TOKEN"), value: name, spellCheck: false, autoComplete: "off", autoFocus: true, onChange: (event) => setName(event.target.value.toUpperCase()) }),
     (0, import_react52.createElement)("input", { className: "bt-input", "aria-label": t("What it is for"), placeholder: t("What it is for"), value: purpose, autoComplete: "off", onChange: (event) => setPurpose(event.target.value) }),
-    source === "onepassword" ? (0, import_react52.createElement)("input", {
-      className: "bt-input bt-secret-ref-input",
-      "aria-label": t("1Password reference"),
-      placeholder: "op://vault/item/field",
-      value: reference,
-      spellCheck: false,
-      autoComplete: "off",
-      onChange: (event) => setReference(event.target.value),
-      onKeyDown: (event) => {
-        if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
-        event.preventDefault();
-        save();
-      }
-    }) : (0, import_react52.createElement)("label", { className: "bt-q-field bt-secret-field bt-secret-field-multi" }, (0, import_react52.createElement)(MaskedInput, { value, onChange: setValue, onEnter: save, label: t("Value"), multiline: true })),
+    source === "onepassword" ? [
+      (0, import_react52.createElement)("input", {
+        key: "ref",
+        className: "bt-input bt-secret-ref-input",
+        "aria-label": t("1Password reference"),
+        placeholder: t("Paste 1Password secret reference"),
+        value: reference,
+        spellCheck: false,
+        autoComplete: "off",
+        onChange: (event) => setReference(event.target.value),
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          save();
+        }
+      }),
+      (0, import_react52.createElement)(
+        TechnicalDetails,
+        { key: "tech", className: "bt-secret-tech" },
+        (0, import_react52.createElement)(
+          "div",
+          { className: "bt-tech-row" },
+          (0, import_react52.createElement)("span", { className: "bt-tech-key" }, t("Reference format")),
+          (0, import_react52.createElement)("code", { className: "bt-tech-val" }, "op://vault/item/field")
+        )
+      )
+    ] : (0, import_react52.createElement)("label", { className: "bt-q-field bt-secret-field bt-secret-field-multi" }, (0, import_react52.createElement)(MaskedInput, { value, onChange: setValue, onEnter: save, label: t("Value"), multiline: true })),
     (0, import_react52.createElement)(
       "div",
       { className: "bt-secret-row-actions" },
@@ -74703,24 +74815,8 @@ var SECRET_CSS = `
 @media (prefers-reduced-motion:reduce){.bt-secret-glide{transition:none}.bt-secret-check,.bt-secret-done,.bt-secret-ok,.bt-secret-edit{animation:none}}
 `;
 
-// src/client/brand.js
-init_i18n();
-var STANDALONE_BUILD = typeof __DS_BOT_STANDALONE__ === "boolean" && __DS_BOT_STANDALONE__;
-var defaultScope = () => typeof window === "undefined" ? globalThis : window;
-function isStandaloneDesktop(scope) {
-  if (scope !== void 0) {
-    if (!scope || typeof scope !== "object") return false;
-    return Boolean(scope.dsBotApp);
-  }
-  if (STANDALONE_BUILD) return true;
-  const win = defaultScope();
-  return Boolean(win?.dsBotApp ?? globalThis.dsBotApp);
-}
-function agentDisplayName(scope) {
-  return STANDALONE_BUILD || isStandaloneDesktop(scope) ? t("Classic Agent") : "DSH Agent";
-}
-
 // src/client/brand-copy.js
+init_brand();
 init_i18n();
 var STANDALONE_BUILD2 = typeof __DS_BOT_STANDALONE__ === "boolean" && __DS_BOT_STANDALONE__;
 var defaultScope2 = () => typeof window === "undefined" ? globalThis : window;
@@ -84867,6 +84963,7 @@ init_text();
 init_icons();
 init_motion();
 init_i18n();
+init_new_part_copy();
 init_deep_view();
 var OFFICIAL = "deepseek-official";
 var ACCOUNT = "deepseek-account";
@@ -84914,15 +85011,15 @@ function failureText(code, { name, provider, status }) {
     case "INTERRUPTED":
       return t("DeepSeek Harness stopped before this turn finished.");
     case "CONTEXT_WINDOW_EXCEEDED":
-      return t("This conversation no longer fits in the context window. Start a new part to continue.");
+      return t("This conversation no longer fits in the context window. Start a clean section to continue.");
     case "IMAGE_REQUEST_TOO_LARGE":
       return t("Image too large for {provider}. Send a smaller image or switch models.", { provider });
     case REQUEST_TOO_LARGE:
-      return status === void 0 ? t("This request is too large for {provider}. Start a new part or send less content.", { provider }) : t("{provider} rejected this request because it is too large ({status}). Start a new part or send less content.", { provider, status });
+      return status === void 0 ? t("This request is too large for {provider}. Start a clean section or send less content.", { provider }) : t("{provider} rejected this request because it is too large ({status}). Start a clean section or send less content.", { provider, status });
     case TOOL_HISTORY_INVALID:
-      return t("This conversation has an incomplete tool call in its history. Start a new part to continue.");
+      return t("This conversation has an incomplete tool call in its history. Start a clean section to continue.");
     case "INVALID_REPLAY_STATE":
-      return t("The conversation history could not be replayed. Start a new part to continue.");
+      return t("The conversation history could not be replayed. Start a clean section to continue.");
     case "UNKNOWN_MODEL":
       return t("This model is unavailable or not found. Pick another model.");
     case "MODEL_UNSUPPORTED":
@@ -85020,7 +85117,7 @@ var FIX_LABELS = {
   "sign-in": (signedIn) => signedIn ? t("Use the DeepSeek account") : t("Sign in with a DeepSeek account"),
   "use-account": () => t("Use a DeepSeek account instead"),
   "sign-in-again": () => t("Sign in again"),
-  "new-part": (code) => code === INPUT_CONTENT_BLOCKED ? t("Start a clean part") : t("Start a new part"),
+  "new-part": () => freshConversationLabel(),
   model: () => t("Pick another model"),
   "top-up": () => t("Top up ↗")
 };
@@ -85224,7 +85321,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
       return (0, import_react73.createElement)("a", { key: fix, className: `${className} bt-fail-link`, href: data.code === "ACCOUNT_QUOTA" ? topUp : TOP_UP_URL, target: "_blank", rel: "noopener noreferrer" }, FIX_LABELS[fix]());
     }
     if (fix === "new-part") {
-      return (0, import_react73.createElement)("button", { key: fix, type: "button", className, disabled: switching !== "idle", onClick: () => startNewPart() }, switching === "idle" ? FIX_LABELS[fix](data.code) : t("Starting a new part…"));
+      return (0, import_react73.createElement)("button", { key: fix, type: "button", className, disabled: switching !== "idle", onClick: () => startNewPart() }, switching === "idle" ? FIX_LABELS[fix](data.code) : t("Starting a clean section…"));
     }
     const toggles = keyHere && (fix === "key" || fix === "rekey");
     return (0, import_react73.createElement)("button", { key: fix, type: "button", className, "aria-expanded": toggles ? keying : void 0, onClick: () => runs[fix]() }, FIX_LABELS[fix](signedIn));
@@ -85237,7 +85334,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
     className: "bt-soft bt-soft-sm",
     disabled: switching !== "idle",
     onClick: () => startNewPart({ clean: true })
-  }, switching === "idle" ? t("Start a clean part") : t("Starting a new part…")) : null;
+  }, switching === "idle" ? freshConversationLabel() : t("Starting a clean section…")) : null;
   const row = retryFirst ? [retryButton(true), ...fixes.map((fix) => button(fix, false)), cleanPartButton] : [...fixes.map((fix, index) => button(fix, index === 0)), retrying ? retryButton(false) : null, cleanPartButton];
   if (!row.some(Boolean)) return settled();
   return (0, import_react73.createElement)(
@@ -85245,7 +85342,7 @@ function FailureCell({ node, sessionId, useRoster, useTurnClock, actions }) {
     { className: "bt-fail", role: "status" },
     (0, import_react73.createElement)("div", { className: "bt-fail-head" }, (0, import_react73.createElement)("span", { className: "bt-fail-dot", "aria-hidden": true }), (0, import_react73.createElement)("span", { className: "bt-fail-text" }, text), repeatBadge),
     reason ? (0, import_react73.createElement)("div", { className: "bt-fail-reason", "data-provider-reason": "" }, reason) : null,
-    repeatedCleanPart ? (0, import_react73.createElement)("div", { className: "bt-fail-hint" }, t("Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.", { count: repeatedCount })) : null,
+    repeatedCleanPart ? (0, import_react73.createElement)("div", { className: "bt-fail-hint" }, t("Failed {count} times in a row. Starting a clean section can clear stuck context or upstream blocks.", { count: repeatedCount })) : null,
     (0, import_react73.createElement)("div", { className: "bt-fail-actions" }, row),
     keying && keyHere ? (0, import_react73.createElement)(ModelKeyCard, { model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
     error ? (0, import_react73.createElement)("div", { className: "bt-fail-error", role: "alert" }, error) : null,
@@ -85267,17 +85364,17 @@ function groupFailureHint(code) {
     case "LOCAL_AGENT_QUOTA":
       return t("Top up the account or switch its model.");
     case "CONTEXT_WINDOW_EXCEEDED":
-      return t("Switch to a larger-context model or start a new part.");
+      return t("Switch to a larger-context model or start a clean section.");
     case "IMAGE_REQUEST_TOO_LARGE":
     case "REQUEST_TOO_LARGE":
       return t("Send less content or switch its model.");
     case "TOOL_HISTORY_INVALID":
     case "INVALID_REPLAY_STATE":
-      return t("Start a new part for this Bot to continue.");
+      return t("Start a clean section for this Bot to continue.");
     case "INPUT_CONTENT_BLOCKED":
     case "CONTENT_POLICY":
     case "CONTENT_REFUSED":
-      return t("Edit the input or start a clean part.");
+      return t("Edit the input or start a clean section.");
     case "UNKNOWN_MODEL":
     case "MODEL_UNSUPPORTED":
     case "NO_ADAPTER":
@@ -90260,6 +90357,7 @@ init_text();
 init_icons();
 init_motion();
 init_i18n();
+init_brand();
 init_overlay_hooks();
 var MAX_COLLAPSE_RETRIES = 3;
 function useMarkedUnread(id, active2, marked2, actions) {
@@ -110816,6 +110914,7 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
 }
 
 // src/client/shortcuts-model.js
+init_brand();
 init_enter_key();
 init_text();
 var STORAGE_KEY = STORAGE.shortcuts;
@@ -111519,14 +111618,14 @@ function visibleSidebarTargets(roster, sessionsById = {}, activeId = null, secti
   }
   for (const entry of ordered) {
     if (!entry.item.sectionId || !sectionSet.has(entry.item.sectionId)) {
-      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
+      targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? agentDisplayName() });
     }
   }
   for (const section of sections) {
     if (sectionCollapsed(section, sectionFolds)) continue;
     for (const entry of ordered) {
       if (entry.item.sectionId === section.id) {
-        targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? "DSH Agent" });
+        targets.push({ kind: entry.kind, id: entry.item.id, name: entry.item.name ?? agentDisplayName() });
       }
     }
   }
@@ -111929,6 +112028,7 @@ var SHORTCUTS_PAGE_CSS = `
 var import_react115 = require("react");
 init_icons();
 init_motion();
+init_brand();
 init_i18n();
 init_popup_ownership();
 init_overlay_hooks();
@@ -112068,7 +112168,7 @@ function ownerFace(owner, roster) {
   if (owner.kind === "agent") {
     return {
       kind: "agent",
-      name: owner.name || "DSH Agent",
+      name: owner.name || agentDisplayName(),
       sub: owner.deleted ? t("Deleted") : "",
       paint: "var(--bt-us-rest)",
       glyph: (size) => (0, import_react115.createElement)("span", { className: "bt-us-glyph bt-us-agent", style: { width: size, height: size } }, (0, import_react115.createElement)(import_dsh_client_ui_primitives.FishLogo, { size: Math.round(size * 0.56) }))
@@ -128779,6 +128879,7 @@ init_text();
 init_icons();
 init_motion();
 init_i18n();
+init_brand();
 var PALETTE_EXIT_MS = 160;
 function CommandPalette({ start, token, roster, actions, useSessions }) {
   const [query, setQuery] = (0, import_react142.useState)(start ?? "");
@@ -130979,6 +131080,7 @@ init_icons();
 init_overlay_hooks();
 init_motion();
 init_i18n();
+init_brand();
 var SECTION_COLORS = ["blue", "orange", "green", "violet", "rose"];
 var SUBMENU_CLOSE_MS = 150;
 function newSectionAction(entryId, actions) {
@@ -137645,12 +137747,6 @@ function installBotMentionRule(userText, roster) {
   };
 }
 
-// src/client/queue-copy.js
-init_i18n();
-var queueSendNowLabel = (running, canSendIdle) => running || !canSendIdle ? t("Send now") : t("Send queued message");
-var queueSendNowTitle = (running, canSendIdle) => running ? t("Send now (interrupts the current turn)") : canSendIdle ? void 0 : t("Only while a turn is running");
-var queueSendNowError = (running) => running ? t("Couldn’t send the queued message right now. Try again.") : t("Couldn’t send the queued message. Try again.");
-
 // src/client/queue-dock.js
 var import_react161 = require("react");
 init_enter_key();
@@ -138148,6 +138244,7 @@ function PasteGuard({ sessionId, inputActions, useInput, useUi, actions }) {
 var DSH_PASTE_CSS = `[data-composer-card] [data-bt-paste]{display:none!important}`;
 
 // src/client/approval-notices.js
+init_brand();
 init_i18n();
 function noticeApprovals({ work, roster, shownSession, chatCovered = () => false, openSession, since = Date.now() }) {
   if (typeof window !== "undefined" && typeof window.dsBotApp?.notify === "function") return () => {
@@ -138167,7 +138264,7 @@ function noticeApprovals({ work, roster, shownSession, chatCovered = () => false
       if (document.visibilityState === "visible" && document.hasFocus() && shownSession() === place && !chatCovered()) continue;
       const { byId, roomsById } = roster.getSnapshot();
       const room2 = entry.roomId ? roomsById[entry.roomId] : void 0;
-      const name = entry.botId ? byId[entry.botId]?.name ?? t("A Bot") : "DSH Agent";
+      const name = entry.botId ? byId[entry.botId]?.name ?? t("A Bot") : agentDisplayName();
       const note = new Notification(t("{name} is waiting for your approval", { name }), {
         body: [room2?.name, entry.tool].filter(Boolean).join(" · "),
         tag: `ds-bot-approval-${entry.id}`

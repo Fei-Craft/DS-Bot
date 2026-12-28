@@ -5,6 +5,7 @@ import { BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { FishLogo } from './dsh-primitives.js'
 import { CalendarIcon, ChatsIcon, ChevronLeftIcon, ChevronRightIcon, PaletteIcon } from './icons.js'
 import { reducedMotion, useGlide } from './motion.js'
+import { agentDisplayName } from './brand.js'
 import { dateLocale, language, t } from './i18n.js'
 import { PROVIDER_LOGO_CSS, ProviderLogo, matchProviderId } from './provider-logos.js'
 import { ownedPopups } from './popup-ownership.js'
@@ -159,7 +160,7 @@ function ownerFace(owner, roster) {
   }
   if (owner.kind === 'agent') {
     return {
-      kind: 'agent', name: owner.name || 'DSH Agent', sub: owner.deleted ? t('Deleted') : '',
+      kind: 'agent', name: owner.name || agentDisplayName(), sub: owner.deleted ? t('Deleted') : '',
       paint: 'var(--bt-us-rest)',
       glyph: size => h('span', { className: 'bt-us-glyph bt-us-agent', style: { width: size, height: size } }, h(FishLogo, { size: Math.round(size * 0.56) })),
     }

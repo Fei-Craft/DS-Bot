@@ -3,6 +3,7 @@
 import { dateLocale, t } from './i18n.js'
 import { resolvedMentionSpans } from '../shared/mentions.js'
 import { stripToolCallTags } from '../shared/assistant-text.js'
+export { agentDisplayName } from './brand.js'
 
 export { stripToolCallTags }
 

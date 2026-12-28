@@ -4,7 +4,7 @@ import { t } from '../../../ds-bot/src/client/i18n.js'
 import { lruSet } from '../../../ds-bot/src/shared/lru.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../../../ds-bot/src/client/rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../../../ds-bot/src/client/send-request.js'
-import { currentPart } from '../../../ds-bot/src/client/text.js'
+import { agentDisplayName, currentPart } from '../../../ds-bot/src/client/text.js'
 import { Transcript, adaptRoomItem, adaptRoomItems, mergeIncrementalItems, mergeLatestPage } from './chat-transcript.js'
 import { ChatTail } from './chat-tail.js'
 import {
@@ -334,7 +334,7 @@ export function Chat({ sessionId, team, registry, classic = false, sessionContro
   const classicData = useMemo(() => classicSessionId ? createClassicSessionData(classicSessionId) : null, [classicSessionId])
   const classicTabs = useClassicTab()
   const traceActive = Boolean(classicData && classicTabs.tab === 'trace')
-  const name = bot?.name ?? room?.name ?? (isAgent ? 'DSH Agent' : '')
+  const name = bot?.name ?? room?.name ?? (isAgent ? agentDisplayName() : '')
 
   const [dragging, setDragging] = useState(false)
   const [draggingWorkspaceFile, setDraggingWorkspaceFile] = useState(false)

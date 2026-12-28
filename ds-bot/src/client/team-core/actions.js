@@ -7,6 +7,7 @@ import { sameVersion } from '../dsh-offer.js'
 import { t } from '../i18n.js'
 import { lookOf } from '../mark.js'
 import { needsIdleSample } from '../polling.js'
+import { queueSendNowError } from '../queue-copy.js'
 import { DELIVERY_PHASE, deliveryPhaseOf } from '../rpc-error.js'
 import { newSendRequestId, updateSendRequest } from '../send-request.js'
 import { FILE_TABS_MAX, closeFileTab, getSideApp, isFileApp, isSideApp, openFileTab, parseDescriptor, reopenBody, setTabMode, tabFromDescriptor } from '../side-apps.js'
@@ -1699,7 +1700,7 @@ export function assembleTeamActions({
         }
       }
       const reportSteerError = () => {
-        actions.reportError(new Error(t('Couldn’t steer the queued messages. Try again.')), 'steer-queue')
+        actions.reportError(new Error(queueSendNowError(true)), 'steer-queue')
       }
       await host.steerQueued(sessionId, { tryBotBatch, reportSteerError, actions })
     },

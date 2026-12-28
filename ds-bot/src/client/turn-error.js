@@ -5,6 +5,7 @@ import { SPRING_SLIDE, spring } from './motion.js'
 import { ModelKeyCard, manageModels } from './model-menu.js'
 import { extractProviderReason, failureLabelWithStatus, isAuthLikeFailure, knownFailure, shouldShowProviderReason } from './diagnostics.js'
 import { hostText, t } from './i18n.js'
+import { freshConversationLabel } from './new-part-copy.js'
 import { useRosterPick } from './memo.js'
 import { DeepViewRow } from './ui/deep-view.js'
 import { isConsecutiveRecoverableCode } from '../shared/failure-recovery.js'
@@ -69,13 +70,13 @@ export function failureText(code, { name, provider, status }) {
       ? t('The model service refused the request.')
       : t('{provider} refused this request ({status}).', { provider, status })
     case 'INTERRUPTED': return t('DeepSeek Harness stopped before this turn finished.')
-    case 'CONTEXT_WINDOW_EXCEEDED': return t('This conversation no longer fits in the context window. Start a new part to continue.')
+    case 'CONTEXT_WINDOW_EXCEEDED': return t('This conversation no longer fits in the context window. Start a clean section to continue.')
     case 'IMAGE_REQUEST_TOO_LARGE': return t('Image too large for {provider}. Send a smaller image or switch models.', { provider })
     case REQUEST_TOO_LARGE: return status === undefined
-      ? t('This request is too large for {provider}. Start a new part or send less content.', { provider })
-      : t('{provider} rejected this request because it is too large ({status}). Start a new part or send less content.', { provider, status })
-    case TOOL_HISTORY_INVALID: return t('This conversation has an incomplete tool call in its history. Start a new part to continue.')
-    case 'INVALID_REPLAY_STATE': return t('The conversation history could not be replayed. Start a new part to continue.')
+      ? t('This request is too large for {provider}. Start a clean section or send less content.', { provider })
+      : t('{provider} rejected this request because it is too large ({status}). Start a clean section or send less content.', { provider, status })
+    case TOOL_HISTORY_INVALID: return t('This conversation has an incomplete tool call in its history. Start a clean section to continue.')
+    case 'INVALID_REPLAY_STATE': return t('The conversation history could not be replayed. Start a clean section to continue.')
     case 'UNKNOWN_MODEL': return t('This model is unavailable or not found. Pick another model.')
     case 'MODEL_UNSUPPORTED': return t('This model is not supported by {provider}. Pick another model.', { provider })
     case 'UNSUPPORTED_CONTENT': return t('This model does not support part of this message (such as an image or attachment).')
@@ -146,7 +147,7 @@ const FIX_LABELS = {
   'sign-in': signedIn => (signedIn ? t('Use the DeepSeek account') : t('Sign in with a DeepSeek account')),
   'use-account': () => t('Use a DeepSeek account instead'),
   'sign-in-again': () => t('Sign in again'),
-  'new-part': code => code === INPUT_CONTENT_BLOCKED ? t('Start a clean part') : t('Start a new part'),
+  'new-part': () => freshConversationLabel(),
   model: () => t('Pick another model'),
   'top-up': () => t('Top up ↗'),
 }
@@ -356,7 +357,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
       return h('a', { key: fix, className: `${className} bt-fail-link`, href: data.code === 'ACCOUNT_QUOTA' ? topUp : TOP_UP_URL, target: '_blank', rel: 'noopener noreferrer' }, FIX_LABELS[fix]())
     }
     if (fix === 'new-part') {
-      return h('button', { key: fix, type: 'button', className, disabled: switching !== 'idle', onClick: () => startNewPart() }, switching === 'idle' ? FIX_LABELS[fix](data.code) : t('Starting a new part…'))
+      return h('button', { key: fix, type: 'button', className, disabled: switching !== 'idle', onClick: () => startNewPart() }, switching === 'idle' ? FIX_LABELS[fix](data.code) : t('Starting a clean section…'))
     }
     const toggles = keyHere && (fix === 'key' || fix === 'rekey')
     return h('button', { key: fix, type: 'button', className, 'aria-expanded': toggles ? keying : undefined, onClick: () => runs[fix]() }, FIX_LABELS[fix](signedIn))
@@ -370,7 +371,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
         className: 'bt-soft bt-soft-sm',
         disabled: switching !== 'idle',
         onClick: () => startNewPart({ clean: true }),
-      }, switching === 'idle' ? t('Start a clean part') : t('Starting a new part…'))
+      }, switching === 'idle' ? freshConversationLabel() : t('Starting a clean section…'))
     : null
   const row = retryFirst
     ? [retryButton(true), ...fixes.map(fix => button(fix, false)), cleanPartButton]
@@ -380,7 +381,7 @@ export function FailureCell({ node, sessionId, useRoster, useTurnClock, actions 
   return h('div', { className: 'bt-fail', role: 'status' },
     h('div', { className: 'bt-fail-head' }, h('span', { className: 'bt-fail-dot', 'aria-hidden': true }), h('span', { className: 'bt-fail-text' }, text), repeatBadge),
     reason ? h('div', { className: 'bt-fail-reason', 'data-provider-reason': '' }, reason) : null,
-    repeatedCleanPart ? h('div', { className: 'bt-fail-hint' }, t('Failed {count} times in a row. Starting a clean part can clear stuck context or upstream blocks.', { count: repeatedCount })) : null,
+    repeatedCleanPart ? h('div', { className: 'bt-fail-hint' }, t('Failed {count} times in a row. Starting a clean section can clear stuck context or upstream blocks.', { count: repeatedCount })) : null,
     h('div', { className: 'bt-fail-actions' }, row),
     keying && keyHere ? h(ModelKeyCard, { model: { provider, providerName: providerName(roster, provider) }, actions, onSaved: () => setKeying(false) }) : null,
     error ? h('div', { className: 'bt-fail-error', role: 'alert' }, error) : null,
@@ -398,14 +399,14 @@ function groupFailureHint(code) {
     case 'QUOTA':
     case 'ACCOUNT_QUOTA':
     case 'LOCAL_AGENT_QUOTA': return t('Top up the account or switch its model.')
-    case 'CONTEXT_WINDOW_EXCEEDED': return t('Switch to a larger-context model or start a new part.')
+    case 'CONTEXT_WINDOW_EXCEEDED': return t('Switch to a larger-context model or start a clean section.')
     case 'IMAGE_REQUEST_TOO_LARGE':
     case 'REQUEST_TOO_LARGE': return t('Send less content or switch its model.')
     case 'TOOL_HISTORY_INVALID':
-    case 'INVALID_REPLAY_STATE': return t('Start a new part for this Bot to continue.')
+    case 'INVALID_REPLAY_STATE': return t('Start a clean section for this Bot to continue.')
     case 'INPUT_CONTENT_BLOCKED':
     case 'CONTENT_POLICY':
-    case 'CONTENT_REFUSED': return t('Edit the input or start a clean part.')
+    case 'CONTENT_REFUSED': return t('Edit the input or start a clean section.')
     case 'UNKNOWN_MODEL':
     case 'MODEL_UNSUPPORTED':
     case 'NO_ADAPTER':
