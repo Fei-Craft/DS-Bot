@@ -3,9 +3,11 @@
 // 2. Retryable React.lazy boundaries for Terminal, SettingsDialog, and Settings pages.
 // 3. Locale load failure diagnostics & retryability; deep-link scroll settle on late sibling resize.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 
@@ -3475,5 +3477,49 @@ test('PR #4185 R5 P1: openBrowser keeps waiting across a same-Bot segment switch
     }
   } finally {
     delete globalThis.__TEST_DEFERRED_BROWSERS_LOAD__
+  }
+})
+
+test('a failed load of the math copy code is tried again from a new address on the next copy', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ds-bot-math-copy-'))
+  const chunk = pathToFileURL(join(dir, 'math-copy-abc123.js')).href
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  writeFileSync(join(dir, 'math-copy-abc123.js'), 'export const serializeMathCopySelection = () => import.meta.url')
+  const code = await memoizedBuild('math-render-copy-retry', {
+    stdin: { contents: "export { ensureKatex, serializeMathCopySelection } from './ui/src/math-render.js'", resolveDir: appDir, loader: 'js' },
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    write: false,
+    logLevel: 'silent',
+    nodePaths: [`${appDir}/node_modules`],
+    plugins: [{
+      name: 'failing-math-copy',
+      setup(bundler) {
+        bundler.onResolve({ filter: /^(?:katex|\.\/math-copy\.js)$/ }, args => ({ path: args.path, namespace: 'stub' }))
+        bundler.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({
+          contents: args.path === 'katex'
+            ? 'export const renderToString = tex => tex'
+            : 'throw new Error(`Failed to fetch dynamically imported module: ${globalThis.__TEST_MATH_COPY_URL__}`)',
+          loader: 'js',
+        }))
+      },
+    }],
+  })
+  globalThis.__TEST_MATH_COPY_URL__ = chunk
+  try {
+    writeFileSync(join(dir, 'bundle.js'), code)
+    const { ensureKatex, serializeMathCopySelection } = await import(pathToFileURL(join(dir, 'bundle.js')).href)
+    assert.notEqual(await ensureKatex(), null, 'math still renders without its copy code')
+    assert.equal(serializeMathCopySelection(), null, 'this copy stays native and asks for the code again')
+    let from = null
+    for (let i = 0; i < 100 && from === null; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      from = serializeMathCopySelection()
+    }
+    assert.match(String(from), /\/math-copy-abc123\.js\?retry=1$/, 'the retry must not reuse the failed address')
+  } finally {
+    delete globalThis.__TEST_MATH_COPY_URL__
+    rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -7,11 +7,13 @@ import { attention } from 'micromark-core-commonmark'
 import { unicodePunctuation } from 'micromark-util-character'
 import { classifyCharacter } from 'micromark-util-classify-character'
 import { codes, constants } from 'micromark-util-symbol'
+import { createChunkLoader } from './retryable-lazy.js'
 
 let katexApi = null
 let katexLoadPromise = null
 let mathCopy = null
 let mathCopyPromise = null
+let mathCopyFailures = 0
 let styleLoader = null
 const KATEX_CACHE_MAX = 512
 const katexHtmlCache = new Map()
@@ -24,10 +26,18 @@ export function isKatexLoaded() {
   return katexApi !== null
 }
 
+const loadMathCopyChunk = createChunkLoader(
+  () => import('./math-copy.js'),
+  /\/math-copy(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+
 function loadMathCopy() {
-  mathCopyPromise ??= import('./math-copy.js')
+  mathCopyPromise ??= loadMathCopyChunk(mathCopyFailures)
     .then((mod) => { mathCopy = mod })
-    .catch(() => { mathCopyPromise = null })
+    .catch(() => {
+      mathCopyFailures += 1
+      mathCopyPromise = null
+    })
   return mathCopyPromise
 }
 
@@ -725,6 +735,6 @@ export const MathExpression = memo(function MathExpression({ tex, display = fals
  */
 export function serializeMathCopySelection(selection, container) {
   if (mathCopy !== null) return mathCopy.serializeMathCopySelection(selection, container)
-  if (katexLoadPromise !== null) void loadMathCopy()
+  if (mathCopyFailures > 0) void loadMathCopy()
   return null
 }
