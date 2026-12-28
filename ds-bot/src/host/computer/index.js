@@ -1392,6 +1392,10 @@ export function install(rt) {
       const direct = tools.get('cua', agent)
       if (direct !== undefined) return direct
     }
+    if (typeof tools?.getRegistration === 'function') {
+      const reg = tools.getRegistration('cua', agent)
+      if (reg && typeof reg.execute === 'function') return reg
+    }
     if (typeof tools?.registrations?.get === 'function') {
       const reg = tools.registrations.get('cua', agent)
       if (reg !== undefined) return reg
@@ -2198,8 +2202,8 @@ export function install(rt) {
       if (win === undefined || !Number.isFinite(win.x) || !Number.isFinite(win.y) || !Number.isFinite(win.w) || !Number.isFinite(win.h)) return
       const common = { pid: win.pid, windowId }
       const hasPoint = Number.isFinite(params.x) && Number.isFinite(params.y)
-      if (hasPoint && params.relative === true) {
-        // Thousandths of the window — verified against the real provider.
+      if (hasPoint && (params.normalized === true || params.relative === true)) {
+        // Thousandths of the window — verified against the real provider (0.4.0 renamed `relative` to `normalized`).
         publishCursor(botId, { ...common, x: win.x + params.x * win.w / 999, y: win.y + params.y * win.h / 999, mode: 'point', ripple: RIPPLE_METHODS.has(call.method) })
         return
       }

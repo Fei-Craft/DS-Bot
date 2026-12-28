@@ -9,11 +9,12 @@ import { boundedDispatchStage, dispatchStageTimeout, positiveTimeoutMs, safeDisp
 import { isTransientTurnFailure, TERMINAL_WORK_STATUSES } from './coordination-db.js'
 import { isContextOnlySource } from './context-messages.js'
 import { isSqliteBusyError, isWriteLeaseLossError, warnPersistenceError } from './errors.js'
+import { sameImOrigin } from './im/origin.js'
 import { headOf, textOf } from './text.js'
-import { ensureSessionInboxFlushed, markSessionInboxDirty, serviceOf, unwrapService } from './services.js'
+import { ensureSessionInboxFlushed, hasSessionEventsReader, markSessionInboxDirty, readSessionEventsPage, serviceOf, unwrapService } from './services.js'
 import { isMissingSessionError, threadOfPart } from './threads.js'
 import { providerRetryAfterMsOf } from './overload.js'
-import { answerSender, BLOCKING_CODES } from './turns.js'
+import { answerSender, BLOCKING_CODES, turnFailure } from './turns.js'
 import { terminalWorkResultText } from './work-result.js'
 
 const isWakingPreStepMessage = (msg) => {
@@ -77,6 +78,7 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
   let targetTurn = wantedTurn
   let currentTurn
   let currentTurnStartSeq
+  let stepStarted = false
   let currentAssistantTexts = []
   let currentToolCalls = 0
   let openTools = new Map()
@@ -198,6 +200,7 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
     if (event.type === 'turn/start') {
       currentTurn = event.data?.turn
       currentTurnStartSeq = event.seq
+      stepStarted = false
       currentAssistantTexts = []
       currentToolCalls = 0
       openTools = new Map()
@@ -209,6 +212,7 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
       continue
     }
 
+    if (event.type === 'step/start') stepStarted = true
     if (event.type === 'user/message') {
       if (event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') continue
       const src = event.data?.source
@@ -245,6 +249,9 @@ export function inspectDeliveryStatusFromEvents(events, query, options = {}) {
     if (event.type === 'turn/end') {
       if (targetTurn !== undefined && currentTurn === targetTurn) {
         finalizeBoundTurn(event.data?.reason, event.seq)
+        if (state === 'claimed' && !stepStarted && !consumed && event.data?.reason?.kind === 'interrupted') {
+          boundTurnSummary.restorableClaim = true
+        }
       }
       currentTurn = undefined
     }
@@ -426,6 +433,63 @@ export function createPersistedSessionFileProbe(resolveRoots, { scan = scanPersi
 
 export function install(rt) {
   const { ctx } = rt
+  const claimedInputs = new WeakMap()
+
+  ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
+    const source = message?.source
+    if (!agent?.session || !Number.isInteger(turn)) return
+    const sid = agent.session.id
+    const isCoordWork = source?.coordWorkId !== undefined
+    const isBotOrRoom = typeof rt.isBotSession === 'function'
+      ? (rt.isBotSession(sid) || rt.roomOf?.(sid) !== undefined)
+      : (rt.roomOf?.(sid) !== undefined || rt.selfOf?.(sid) !== undefined)
+    const isUserInput = source?.kind === 'user' && source.rpcId !== undefined && isBotOrRoom
+    if (!isCoordWork && !isUserInput) return
+    const batch = claimedInputs.get(agent.session)
+    if (batch?.turn === turn) batch.messages.push(message)
+    else claimedInputs.set(agent.session, { agent, turn, messages: [message] })
+  })
+  ctx.on('session/event', (session, event) => {
+    if (event?.type === 'step/start') {
+      const batch = claimedInputs.get(session)
+      if (batch !== undefined && batch.turn === event.data?.turn) claimedInputs.delete(session)
+      return
+    }
+    if (event?.type !== 'turn/end') return
+    const batch = claimedInputs.get(session)
+    if (batch === undefined || batch.turn !== event.data?.turn) return
+    claimedInputs.delete(session)
+    const reason = event.data.reason
+    if (reason?.kind !== 'error') return
+    const failure = turnFailure(reason.error)
+    // DSH returns unopened claims before publishing turn/end (only when step/start
+    // never opened). Remove only non-transient returned inputs still pending, after
+    // Session publication releases its append guard.
+    queueMicrotask(() => {
+      if (disposed || rt.readOnly?.() !== undefined) return
+      for (const message of batch.messages) {
+        const isCoordWork = message.source?.coordWorkId !== undefined
+        const userInput = !isCoordWork && message.source?.kind === 'user'
+        const active = activeClaims.get(session.id)
+        if (!userInput && (!BLOCKING_CODES.has(failure.code) || !infoMatchesClaim(message.source, active)
+          || !sourceClaimsDeliveryKey(message.source, active.deliveryKey))) continue
+        if (userInput && isTransientTurnFailure(failure)) continue
+        try {
+          if (!batch.agent.inbox.remove(message.id)) continue
+          markSessionInboxDirty(session)
+        } catch (error) {
+          rt.warn?.('ds-bot: failed to discard returned claim in %s: %s', session.id, error?.message ?? error)
+          continue
+        }
+        if (userInput) continue
+        notifyTurnLifecycle({
+          type: 'turn/failed', sessionId: session.id, turn: batch.turn, reasonKind: 'error',
+          failure, toolCount: 0, hadUserMessage: false, verifiedConsumed: false,
+          verifiedDeliveryKey: active.deliveryKey, verifiedWorkId: active.workId, verifiedThroughSeq: active.throughSeq,
+        })
+      }
+    })
+  })
 
   /** @type {Set<(event: any) => void>} */
   const workSettledListeners = new Set()
@@ -1307,15 +1371,9 @@ export function install(rt) {
   const dshCapabilities = (agent) => {
     const ctrlCaps = ctx.sessionController?.capabilities
     const agentCaps = agent?.capabilities
-    const query = ctx.get?.('sessionQuery')
     return Object.freeze({
       zeroWakeNote: Boolean(ctrlCaps?.zeroWakeNote || agentCaps?.zeroWakeNote || typeof agent?.appendNote === 'function'),
-      idempotency: Boolean(
-        ctrlCaps?.idempotency
-        || agentCaps?.idempotency
-        || typeof ctx.sessionController?.deliveryStatus === 'function'
-        || typeof query?.queryDeliveryStatus === 'function',
-      ),
+      idempotency: Boolean(ctrlCaps?.idempotency || agentCaps?.idempotency),
       beforePrompt: Boolean(ctrlCaps?.beforePrompt),
       beforeSend: Boolean(ctrlCaps?.beforeSend || agentCaps?.beforeSend),
       yieldTurn: Boolean(ctrlCaps?.yieldTurn || agentCaps?.yieldTurn),
@@ -5136,14 +5194,14 @@ export function install(rt) {
         obs?.[Symbol.dispose]?.()
       }
     }
-    if (typeof ctx.sessionController?.page === 'function') {
+    if (hasSessionEventsReader(ctx.sessionController)) {
       const pages = []
       let beforeSeq
       let truncated = false
       const effectiveSignal = signal ?? new AbortController().signal
       try {
         for (let i = 0; i < 20; i += 1) {
-          const page = await ctx.sessionController.page({
+          const page = await readSessionEventsPage(ctx.sessionController, {
             address: { kind: 'session', sessionId },
             ...(beforeSeq !== undefined ? { beforeSeq } : {}),
             maxMessages: 200,
@@ -7400,7 +7458,7 @@ export function install(rt) {
       }
     }
     if (typeof sessionQuery?.observeSession === 'function') return true
-    if (typeof ctx.sessionController?.page === 'function') return true
+    if (hasSessionEventsReader(ctx.sessionController)) return true
     return false
   }
 
@@ -9075,9 +9133,9 @@ export function install(rt) {
       // Collect attachments strictly from the part being delivered so plain-message
       // images/files never leak onto a secret card receipt (which would disqualify
       // the receipt from card-answer folding).
-      const buildPartMessage = (part) => {
+      const buildPartMessage = (part, liveWork = work) => {
         const msgs = part.messages
-        const body = formatInboxBatch(work, msgs)
+        const body = formatInboxBatch(liveWork, msgs)
         const partImages = msgs.flatMap(m => (Array.isArray(m.payload?.images) ? m.payload.images : []))
         const partFiles = msgs.flatMap(m => [
           ...(Array.isArray(m.payload?.files) ? m.payload.files : []),
@@ -9085,15 +9143,252 @@ export function install(rt) {
         ])
         const lastMsg = msgs.at(-1)
         const msgPayload = lastMsg?.payload ?? {}
-        const extraSource = msgPayload.source && typeof msgPayload.source === 'object' ? msgPayload.source : {}
+        const extraSource = msgPayload.source && typeof msgPayload.source === 'object' ? { ...msgPayload.source } : {}
+        delete extraSource.imOrigin
+        delete extraSource.imOriginMixed
         const resolvedRole = msgPayload.role
           ?? msgPayload.callMeta?.role
           ?? msgPayload.workMeta?.role
           ?? (lastMsg?.kind === 'ask' ? 'ask_back' : lastMsg?.kind === 'answer' ? 'answer' : lastMsg?.kind === 'result' ? 'reply' : 'request')
-        const resolvedRoomId = msgPayload.roomId ?? msgPayload.workMeta?.roomId ?? work.roomId
-        const resolvedImOrigin = msgPayload.imOrigin ?? msgPayload.workMeta?.imOrigin ?? work.imOrigin
+        const resolvedRoomId = msgPayload.roomId ?? msgPayload.workMeta?.roomId ?? liveWork.roomId
+        const workApiMeta = liveWork.apiMeta && typeof liveWork.apiMeta === 'object' ? liveWork.apiMeta : undefined
+        const workMeta = liveWork.meta && typeof liveWork.meta === 'object' ? liveWork.meta : undefined
+        const isForegroundWork = liveWork.kind === 'foreground'
+        let batchMixed = false
+        let batchExplicitNull = false
+        let batchHasReturn = false
+        let batchHasReparentedStripped = false
+        let batchReturnOmitsOrigin = false
+        let batchReviseOmitsOrigin = false
+        const batchReturnRefGroups = []
+        let batchOrigin
+        let batchEffectiveOrigin
+        let batchHasPlain = false
+        let batchHasProactive = false
+        const lookupMessageCoordInfo = (p, role) => {
+          if (role !== 'reply' && role !== 'report') return { origin: undefined, proactive: false }
+          const replyTo = typeof p.replyTo === 'string' && p.replyTo !== ''
+            ? p.replyTo
+            : (typeof p.source?.replyTo === 'string' && p.source.replyTo !== '' ? p.source.replyTo : undefined)
+          const reportId = typeof p.reportId === 'string' && p.reportId !== ''
+            ? p.reportId
+            : (typeof p.source?.reportId === 'string' && p.source.reportId !== '' ? p.source.reportId : undefined)
+          const callIds = [...new Set([
+            typeof p.coordCallId === 'string' && p.coordCallId !== '' ? p.coordCallId : undefined,
+            typeof p.source?.coordCallId === 'string' && p.source.coordCallId !== '' ? p.source.coordCallId : undefined,
+            typeof p.callId === 'string' && p.callId !== '' ? p.callId : undefined,
+            typeof p.source?.callId === 'string' && p.source.callId !== '' ? p.source.callId : undefined,
+          ].filter(Boolean))]
+          const check = (candidate) => {
+            if (!candidate || typeof candidate !== 'object') return undefined
+            return candidate.mixed === true ? { mixed: true } : candidate
+          }
+          const isCleanProactiveWork = (candidateWork) => {
+            if (!candidateWork || candidateWork.meta?.proactiveOrigin !== true) return false
+            if (rt.workImOrigin?.(candidateWork.workId)?.mixed === true || rt.coordWorkImOrigin?.(candidateWork.workId)?.mixed === true) return false
+            if (candidateWork.apiMeta?.imOriginMixed === true || candidateWork.apiMeta?.imOrigin?.mixed === true) return false
+            if (candidateWork.meta?.imOriginMixed === true || candidateWork.meta?.imOrigin?.mixed === true) return false
+            return true
+          }
+          const originsFound = []
+          let proactive = false
+          const collectOrigin = (raw) => {
+            const checked = check(raw)
+            if (checked !== undefined) originsFound.push(checked)
+          }
+          for (const key of [...new Set([replyTo, reportId].filter(Boolean))]) {
+            collectOrigin(rt.coordWorkImOrigin?.(key))
+            collectOrigin(rt.coordWorkImOrigin?.(`room-report:${key}`))
+            collectOrigin(rt.workImOrigin?.(key))
+            collectOrigin(rt.workImOrigin?.(`room-report:${key}`))
+            collectOrigin(rt.imReplyOrigin?.(key))
+            if (!coordDb.isClosed?.()) {
+              const directWork = coordDb.getWork?.(key)
+              const reportWork = coordDb.getWork?.(`room-report:${key}`)
+              if (isCleanProactiveWork(directWork) || isCleanProactiveWork(reportWork)) proactive = true
+            }
+          }
+          for (const callId of callIds) {
+            collectOrigin(rt.coordWorkImOrigin?.(callId))
+            if (!coordDb.isClosed?.()) {
+              const call = coordDb.getCall?.(callId)
+              if (call !== undefined && call.childWorkId) {
+                collectOrigin(rt.coordWorkImOrigin?.(call.childWorkId))
+                collectOrigin(rt.workImOrigin?.(call.childWorkId))
+                collectOrigin(rt.imReplyOrigin?.(call.childWorkId))
+                if (isCleanProactiveWork(coordDb.getWork?.(call.childWorkId))) proactive = true
+              }
+            }
+          }
+          let mergedOrigin
+          for (const candidate of originsFound) {
+            if (candidate.mixed === true) return { origin: { mixed: true }, proactive: false }
+            if (mergedOrigin === undefined) mergedOrigin = candidate
+            else if (!sameImOrigin(mergedOrigin, candidate)) return { origin: { mixed: true }, proactive: false }
+          }
+          if (mergedOrigin !== undefined && proactive) return { origin: { mixed: true }, proactive: false }
+          return { origin: mergedOrigin, proactive }
+        }
+        for (const msg of msgs) {
+          const p = msg?.payload ?? {}
+          const role = p.role ?? p.callMeta?.role ?? p.workMeta?.role
+            ?? (msg?.kind === 'ask' ? 'ask_back' : msg?.kind === 'answer' ? 'answer' : msg?.kind === 'result' ? 'reply' : 'request')
+          const mMixed = p.imOrigin?.mixed === true
+            || p.workMeta?.imOrigin?.mixed === true
+            || p.imOriginMixed === true
+            || p.workMeta?.imOriginMixed === true
+          if (mMixed) {
+            batchMixed = true
+            continue
+          }
+          if (role === 'reply' || role === 'report') {
+            batchHasReturn = true
+            const refReplyTo = typeof p.replyTo === 'string' && p.replyTo !== ''
+              ? p.replyTo
+              : (typeof p.source?.replyTo === 'string' && p.source.replyTo !== '' ? p.source.replyTo : undefined)
+            const refReportId = typeof p.reportId === 'string' && p.reportId !== ''
+              ? p.reportId
+              : (typeof p.source?.reportId === 'string' && p.source.reportId !== '' ? p.source.reportId : undefined)
+            const refCoordCallId = typeof p.coordCallId === 'string' && p.coordCallId !== ''
+              ? p.coordCallId
+              : (typeof p.source?.coordCallId === 'string' && p.source.coordCallId !== '' ? p.source.coordCallId : undefined)
+            const refCallId = typeof p.callId === 'string' && p.callId !== ''
+              ? p.callId
+              : (typeof p.source?.callId === 'string' && p.source.callId !== '' ? p.source.callId : undefined)
+            batchReturnRefGroups.push([...new Set([
+              refCoordCallId,
+              refCallId,
+              refReplyTo,
+              refReportId,
+              refReplyTo !== undefined ? `room-report:${refReplyTo}` : undefined,
+              refReplyTo !== undefined ? `call:report:${refReplyTo}` : undefined,
+              refReportId !== undefined ? `room-report:${refReportId}` : undefined,
+              refReportId !== undefined ? `call:report:${refReportId}` : undefined,
+            ].filter(Boolean))])
+          }
+          const reparentedStripped = isForegroundWork
+            && typeof p.reparentedFrom === 'string'
+            && p.reparentedFrom !== ''
+            && !Object.hasOwn(p, 'imOrigin')
+          if (reparentedStripped) batchHasReparentedStripped = true
+          const mExplicitNull = reparentedStripped
+            || (Object.hasOwn(p, 'imOrigin') && p.imOrigin === null)
+            || (p.workMeta && typeof p.workMeta === 'object' && Object.hasOwn(p.workMeta, 'imOrigin') && p.workMeta.imOrigin === null)
+          if (mExplicitNull) {
+            batchExplicitNull = true
+            batchHasPlain = true
+            continue
+          }
+          const rawMOrigin = p.imOrigin !== undefined ? p.imOrigin : p.workMeta?.imOrigin
+          const cleanInlineOrigin = rawMOrigin && typeof rawMOrigin === 'object' && rawMOrigin.mixed !== true
+            ? rawMOrigin
+            : undefined
+          const coordInfo = msg?.kind !== 'revise' && (role === 'reply' || role === 'report')
+            ? lookupMessageCoordInfo(p, role)
+            : { origin: undefined, proactive: false }
+          const coordMOrigin = coordInfo.origin
+          if (coordMOrigin?.mixed === true) {
+            batchMixed = true
+            continue
+          }
+          if (
+            cleanInlineOrigin !== undefined
+            && (coordInfo.proactive || (coordMOrigin !== undefined && !sameImOrigin(cleanInlineOrigin, coordMOrigin)))
+          ) {
+            batchMixed = true
+            continue
+          }
+          const effectiveMOrigin = cleanInlineOrigin ?? (coordMOrigin && typeof coordMOrigin === 'object' ? coordMOrigin : undefined)
+          if (cleanInlineOrigin === undefined && (role === 'report' || role === 'reply' || msg?.kind === 'revise')) {
+            batchReturnOmitsOrigin = true
+          }
+          if (cleanInlineOrigin === undefined && msg?.kind === 'revise') {
+            batchReviseOmitsOrigin = true
+          }
+          if (effectiveMOrigin === undefined) {
+            if (coordInfo.proactive || p.proactiveOrigin === true || p.workMeta?.proactiveOrigin === true) {
+              batchHasProactive = true
+            } else {
+              batchHasPlain = true
+            }
+          } else {
+            if (batchEffectiveOrigin === undefined) {
+              batchEffectiveOrigin = effectiveMOrigin
+            } else if (!sameImOrigin(batchEffectiveOrigin, effectiveMOrigin)) {
+              batchMixed = true
+            }
+            if (cleanInlineOrigin !== undefined) {
+              if (batchOrigin === undefined) {
+                batchOrigin = cleanInlineOrigin
+              } else if (!sameImOrigin(batchOrigin, cleanInlineOrigin)) {
+                batchMixed = true
+              }
+            }
+          }
+        }
+        if (batchEffectiveOrigin !== undefined && (batchHasPlain || batchHasProactive)) {
+          batchMixed = true
+        }
+        if (batchHasProactive && batchHasPlain) {
+          batchMixed = true
+        }
+        const workOriginMixed = !isForegroundWork && (
+          workApiMeta?.imOriginMixed === true
+          || workApiMeta?.imOrigin?.mixed === true
+          || workMeta?.imOriginMixed === true
+          || workMeta?.imOrigin?.mixed === true
+          || liveWork.imOrigin?.mixed === true
+          || rt.workImOrigin?.(liveWork.workId)?.mixed === true
+          || rt.coordWorkImOrigin?.(liveWork.workId)?.mixed === true
+        )
+        const hasApiMetaOrigin = !isForegroundWork && workApiMeta !== undefined && Object.hasOwn(workApiMeta, 'imOrigin')
+        const hasMetaOrigin = !isForegroundWork && workMeta !== undefined && Object.hasOwn(workMeta, 'imOrigin')
+        const workOriginExplicitNull = hasApiMetaOrigin
+          ? workApiMeta.imOrigin === null
+          : (hasMetaOrigin && workMeta.imOrigin === null)
+        const rawWorkAuthoritative = isForegroundWork
+          ? undefined
+          : (workOriginMixed
+            ? { mixed: true }
+            : (hasApiMetaOrigin
+              ? (workApiMeta.imOrigin === null ? undefined : workApiMeta.imOrigin)
+              : (hasMetaOrigin
+                ? (workMeta.imOrigin === null ? undefined : workMeta.imOrigin)
+                : liveWork.imOrigin)))
+        const workOriginAuthoritative = rawWorkAuthoritative && typeof rawWorkAuthoritative === 'object'
+          ? rawWorkAuthoritative
+          : undefined
+        const workIsProactive = !isForegroundWork && workMeta?.proactiveOrigin === true
+        const payloadConflictsWork = batchEffectiveOrigin !== undefined
+          && workOriginAuthoritative !== undefined
+          && workOriginAuthoritative.mixed !== true
+          && !sameImOrigin(batchEffectiveOrigin, workOriginAuthoritative)
+        const proactiveConflictsWork = (batchHasProactive
+          && workOriginAuthoritative !== undefined
+          && workOriginAuthoritative.mixed !== true)
+          || (workIsProactive && batchEffectiveOrigin !== undefined)
+        const explicitNullConflictsWork = batchExplicitNull
+          && ((workOriginAuthoritative !== undefined && workOriginAuthoritative.mixed !== true) || workIsProactive)
+        const explicitNullReturn = batchExplicitNull && (batchHasReparentedStripped || batchHasReturn)
+        const plainConflictsProactiveWork = workIsProactive && batchHasPlain
+        const reviseConflictsWork = batchReviseOmitsOrigin
+          && ((workOriginAuthoritative !== undefined && workOriginAuthoritative.mixed !== true) || workIsProactive)
+        const resolvedImOrigin = (workOriginMixed || batchMixed || payloadConflictsWork || proactiveConflictsWork || explicitNullConflictsWork || explicitNullReturn || plainConflictsProactiveWork || reviseConflictsWork)
+          ? { mixed: true }
+          : (workOriginExplicitNull || batchExplicitNull || batchReturnOmitsOrigin
+            ? undefined
+            : (batchOrigin ?? workOriginAuthoritative))
+        const mixedMultiBatch = batchMixed && msgs.length > 1
+        const batchReturnRefs = !mixedMultiBatch && batchHasProactive && batchReturnRefGroups.length > 1
+          ? batchReturnRefGroups
+          : undefined
+        if (mixedMultiBatch) {
+          delete extraSource.replyTo
+          delete extraSource.callId
+          delete extraSource.rootCallId
+        }
         const resolvedWorkRef = msgPayload.workRef ?? msgPayload.source?.workRef ?? work.workRef
-        const resolvedReplyTo = msgPayload.replyTo ?? msgPayload.source?.replyTo
+        const resolvedReplyTo = mixedMultiBatch ? undefined : (msgPayload.replyTo ?? msgPayload.source?.replyTo)
         const resolvedSenderName = msgPayload.senderName ?? msgPayload.source?.senderName ?? rt.botOf?.(lastMsg?.senderBotId)?.name
         const resolvedLength = typeof msgPayload.length === 'number'
           ? msgPayload.length
@@ -9105,8 +9400,8 @@ export function install(rt) {
           ? work.workId
           : (typeof msgPayload.work === 'string' && !msgPayload.work.startsWith('fg:') ? msgPayload.work : undefined)
         const exchangeId = msgPayload.exchangeId ?? deliveryKey
-        const resolvedCallId = typeof msgPayload.callId === 'string' && msgPayload.callId !== '' ? msgPayload.callId : undefined
-        const resolvedRootCallId = typeof msgPayload.rootCallId === 'string' && msgPayload.rootCallId !== '' ? msgPayload.rootCallId : undefined
+        const resolvedCallId = mixedMultiBatch ? undefined : (typeof msgPayload.callId === 'string' && msgPayload.callId !== '' ? msgPayload.callId : undefined)
+        const resolvedRootCallId = mixedMultiBatch ? undefined : (typeof msgPayload.rootCallId === 'string' && msgPayload.rootCallId !== '' ? msgPayload.rootCallId : undefined)
         return createUserMessage({
           content: [
             { type: 'text', text: body || '(continue work)' },
@@ -9132,6 +9427,7 @@ export function install(rt) {
             ...(resolvedRoomId ? { roomId: resolvedRoomId } : {}),
             ...(resolvedWorkRef ? { workRef: resolvedWorkRef } : {}),
             ...(resolvedReplyTo ? { replyTo: resolvedReplyTo } : {}),
+            ...(batchReturnRefs !== undefined ? { batchReturnRefGroups: batchReturnRefs } : {}),
             ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}),
             ...(resolvedImOrigin ? { imOrigin: resolvedImOrigin } : {}),
             ...(resolvedLength !== undefined ? { length: resolvedLength } : {}),
@@ -9140,9 +9436,6 @@ export function install(rt) {
           },
         })
       }
-      const partMessage = buildPartMessage(selectedPart)
-      const useSteer = (partMessages.at(-1)?.payload ?? {}).steer === true && cliCap?.supportsSteer !== false
-
       const latestBeforeSend = coordDb.getWork(work.workId)
       const stillOwnsClaim = latestBeforeSend?.status === 'running'
         && latestBeforeSend.claimToken === claimToken
@@ -9174,6 +9467,8 @@ export function install(rt) {
       if (!sessionGuard.isValid() || isSessionKnownArchived(sessionId)) {
         return reconcileRetiredDispatchBeforeSend()
       }
+      const partMessage = buildPartMessage(selectedPart, latestBeforeSend)
+      const useSteer = (partMessages.at(-1)?.payload ?? {}).steer === true && cliCap?.supportsSteer !== false
       sendAttempted = true
       claimRecord.admitted = true
       claimRecord.verifyingSend = true
@@ -12407,7 +12702,7 @@ export function install(rt) {
         return { status: 'error', error }
       }
     }
-    if (typeof ctx.sessionController?.page === 'function' && typeof rt.eventsBackwards === 'function') {
+    if (hasSessionEventsReader(ctx.sessionController) && typeof rt.eventsBackwards === 'function') {
       try {
         const collected = []
         const read = {}
