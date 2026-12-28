@@ -1,15 +1,16 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import { CellEmpty } from './cell-empty.js'
 import { t } from './i18n.js'
-import { reducedMotion, useMorph } from './motion.js'
-import { AnsweredCell, clearJustAnswered, closedLabel, noteJustAnswered, sameCardContainer, useAnswerMorph, useFoldCard } from './questions.js'
+import { reducedEffects, reducedMotion, useMorph } from './motion.js'
+import { AnsweredCell, cardScene, clearJustAnswered, closedLabel, noteJustAnswered, sameCardContainer, useAnswerMorph, useFoldCard } from './questions.js'
 import { useDockHold } from './card-hold.js'
 import { SettledHandoff } from './handoff-card.js'
 import { SettledComputerHandoff } from './computer.js'
 import { heldCardKey } from './sources.js'
 import { DEEP_VIEW_CSS } from '../deep-view/styles.js'
 import { isWaitingCall } from '../shared/closed-cards.js'
-import { savedView } from '../shared/view-in-place.js'
+import { savedView, savedViewQuery } from '../shared/view-in-place.js'
+import { useResolvedViews } from './resolved-views.js'
 import { asText, choiceValue, groupedText, inputDefault, resolve, resolveViewInput, viewInputs, viewScope } from '../deep-view/core.js'
 import { BlueprintCard, SettledViewBody, ViewMenuList, WidgetView } from './deep-view-blueprint.js'
 import { wrapCellBoundary } from './error-boundary.js'
@@ -202,7 +203,7 @@ export function PendingView({ sessionId, view, actions, inline, bare = false }) 
         if (current.dataset) current.dataset.claimed = ''
         setAnswered(view.id)
         return true
-      })
+      }, reducedEffects() ? null : cardScene(boxRef.current?.firstElementChild))
     }
     void runAction({
       make: () => actions.answerView(sessionId, view.id, action, values),
@@ -258,12 +259,15 @@ export function WidgetCell({ sessionId, turn, step, callSeq, callTime, revision,
   const held = isPending && heldCards?.[heldCardKey('view', record.id)] > 0
   const skipShown = isPending || (done && isError)
   // Display-only and closed interactive cards draw from the recorded call arguments,
-  // or the persisted resolved snapshot when the call drew or updated a view with a `view_id`.
-  const saved = !skipShown && callId !== undefined ? roster.resolvedViews?.[sessionId] : undefined
+  // or the persisted resolved snapshot loaded on demand when the call drew or updated a view with a `view_id`.
   const viewId = args?.text?.('view_id')
   const baseRevision = args?.value?.('base_revision')
+  const viewCall = { turn, step, callTime, revision, refused, done, viewId, baseRevision, callId: modelCallId }
+  const query = !skipShown && callId !== undefined ? savedViewQuery(viewCall) : null
+  const refreshKey = done ? `${modelCallId ?? ''}:${step ?? revision ?? callTime ?? ''}:${revision ?? ''}` : ''
+  const { saved, loading: loadingSaved } = useResolvedViews({ sessionId, query, roster, actions, done, refreshKey })
   const isWaiting = useCardWait({ sessionId, turn, viewId, baseRevision, done, actions })
-  const known = savedView(saved, { turn, step, callTime, revision, refused, viewId, baseRevision, callId: modelCallId })
+  const known = loadingSaved ? null : savedView(saved, viewCall)
   const savedResolved = known === undefined && isWaiting && closedAs === undefined ? null : known
   const rawView = skipShown || savedResolved !== undefined ? null : (args?.value?.('view') ?? args?.text?.('view'))
   const resolved = skipShown || savedResolved === null ? null : (savedResolved !== undefined ? { shown: savedResolved } : resolveViewInput(args?.text?.('title'), rawView))

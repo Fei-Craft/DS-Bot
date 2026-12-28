@@ -1,6 +1,6 @@
 // Keep the workspace builders and their pending/retry state in the lazy panel.
 // Closing a document can restore its workspace without loading tabs on the cold path.
-import { createElement as h, useEffect, useMemo, useState } from 'react'
+import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { BotPanel as SharedBotPanel } from '../../../../ds-bot/src/client/browser-pane.js'
 import { t } from '../../../../ds-bot/src/client/i18n.js'
 import { createChunkLoader } from '../retryable-lazy.js'
@@ -12,10 +12,21 @@ const loadRightPanelTabs = createChunkLoader(
 
 // A late/failed chunk must not turn an open workspace into an empty panel.
 const pendingLabels = { files: 'Files', terminal: 'Terminal', changes: 'Changes' }
-function pendingWorkspaceTabs(panel, entries, collapseFailed) {
+function pendingWorkspaceTabs(panel, entries, collapseFailed, hasSubjectDetails = true) {
   const ids = Array.isArray(panel?.tabs) ? panel.tabs : (panel?.tab ? [panel.tab] : [])
-  // The real builder always retains these tabs. A failed import cannot prove the workspace empty.
-  if (collapseFailed && !ids.some(id => id === 'files' || id === 'terminal' || (id === 'changes' && panel?.changes))) return EMPTY_LIST
+  // Mirror buildWorkspaceTabs without importing its icons into the fallback.
+  if (collapseFailed && !ids.some(id => {
+    if (typeof id !== 'string') return false
+    if (id === 'files' || id === 'terminal') return true
+    if (id === 'changes') return panel?.changes
+    if (id === 'preview' || id.startsWith('preview:')) {
+      const path = panel?.previews?.[id]?.path
+      return (typeof path === 'string' && path !== '') ||
+        (id === 'preview' && typeof panel.file === 'string' && panel.file !== '')
+    }
+    return entries.some(entry => typeof entry?.id === 'string' && id === `plugin:${entry.id}` &&
+      entry.component && (entry.meta?.teamOnly !== true || hasSubjectDetails))
+  })) return EMPTY_LIST
   return ids.filter(id => typeof id === 'string' && id !== '').map(id => {
     const key = pendingLabels[id]
     let label
@@ -40,34 +51,66 @@ export function createBotPanel(loadTabs = loadRightPanelTabs) {
     const [mod, setMod] = useState(loaded)
     const [exhausted, setExhausted] = useState(false)
     const collapseFailed = exhausted && props.pane?.collapseEmpty && props.pane.view === 'workspace'
+    const { panelOpen, refreshNonce } = workspace ?? {}
+    const tab = panel?.tab
+    const count = panel?.tabs?.length ?? 0
+    const plugins = pluginEntries.length
+    const previous = useRef(null)
+    const burst = useRef(null)
     useEffect(() => {
-      if (!needsTabs) setExhausted(false)
-      if (!needsTabs || mod !== null) return undefined
-      let active = true
-      const load = async () => {
-        for (let remaining = 3; active && remaining > 0; remaining--) {
-          let next
-          try {
-            next = loaded ?? await loadTabs(nextAttempt++)
-          } catch {
-            // Keep placeholders after this burst until tabs are needed again.
-            continue
-          }
-          if (active) {
-            loaded = next
-            setMod(next)
-          }
-          return
-        }
-        // A temporary restore can give up, but keep a user-opened workspace intact.
-        if (active) setExhausted(true)
+      if (!needsTabs || mod !== null) {
+        setExhausted(false)
+        return undefined
       }
-      void load()
-      return () => { active = false }
+      // Keep one request in flight. Multiple user actions during a failed
+      // burst buy one more burst, and closing the panel cancels that intent.
+      const request = { running: false, queued: false, load }
+      async function load() {
+        request.running = true
+        setExhausted(false)
+        do {
+          request.queued = false
+          for (let remaining = 3; burst.current === request && remaining > 0; remaining--) {
+            let next
+            try {
+              next = loaded ?? await loadTabs(nextAttempt++)
+            } catch {
+              continue
+            }
+            if (burst.current === request) {
+              loaded = next
+              setMod(next)
+            }
+            return
+          }
+        } while (burst.current === request && request.queued)
+        request.running = false
+        if (burst.current === request) setExhausted(true)
+      }
+      burst.current = request
+      void request.load()
+      return () => { burst.current = null }
     }, [needsTabs, mod])
+    useEffect(() => {
+      const prev = previous.current
+      previous.current = { needsTabs, panelOpen, tab, count, plugins, refreshNonce }
+      const request = burst.current
+      if (!request || !prev?.needsTabs || !needsTabs) return
+      if (prev.panelOpen && !panelOpen) {
+        request.queued = false
+        return
+      }
+      const userAction = panelOpen && (!prev.panelOpen || (tab != null && tab !== prev.tab) ||
+        count > prev.count || refreshNonce !== prev.refreshNonce)
+      if (request.running) {
+        if (userAction) request.queued = true
+      } else if (userAction || plugins > prev.plugins) {
+        void request.load()
+      }
+    }, [needsTabs, panelOpen, tab, count, refreshNonce, plugins])
     const tabs = useMemo(
       () => mod ? mod.buildWorkspaceTabs(panel, pluginEntries, { hasSubjectDetails })
-        : needsTabs ? pendingWorkspaceTabs(panel, pluginEntries, collapseFailed) : EMPTY_LIST,
+        : needsTabs ? pendingWorkspaceTabs(panel, pluginEntries, collapseFailed, hasSubjectDetails) : EMPTY_LIST,
       [mod, needsTabs, collapseFailed, panel, pluginEntries, hasSubjectDetails, localeVersion],
     )
     const menuItems = useMemo(

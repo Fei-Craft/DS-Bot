@@ -1002,6 +1002,8 @@ export function App({ initialTeam } = {}) {
   const workspace = useMemo(() => ({
     panel: rightPanel,
     pluginEntries: rightPluginEntries,
+    panelOpen,
+    refreshNonce: rightPanelRefreshNonce,
     hasSubjectDetails: Boolean(chat),
     localeVersion,
     browserId: inClassicMode && browserEnabled && typeof actions.browserShow === 'function' ? CLASSIC_BROWSER_OWNER : null,
@@ -1025,7 +1027,7 @@ export function App({ initialTeam } = {}) {
           refreshNonce: rightPanelRefreshNonce,
           closeActiveTerminalRef,
         }))),
-  }), [rightPluginEntries, localeVersion, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, team, readOnly, chat, terminalFocusNonce, consumeTerminalFocus, rightPanelRefreshNonce])
+  }), [panelOpen, rightPluginEntries, localeVersion, rightPanel, inClassicMode, browserEnabled, actions, closeWorkspace, shown, team, readOnly, chat, terminalFocusNonce, consumeTerminalFocus, rightPanelRefreshNonce])
   const dialogCaps = capabilitiesOf({ browser: browserEnabled }, surfaceMode)
   // Key the conversation by stable Bot/room id so segment rollovers and initial roster
   // hydration on a rolled-over segment both preserve unsent drafts and composer focus.
