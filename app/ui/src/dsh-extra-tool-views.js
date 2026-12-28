@@ -191,7 +191,7 @@ export function AskQuestionToolView({ block, phase, useDisclosure }) {
     badges,
     phase,
     isError,
-    tone: statusMeta.tone ?? 'muted',
+    tone: statusMeta.tone ?? (parsed.status === 'unknown' ? 'ok' : 'muted'),
     duration: formatToolDuration(block, phase),
     expanded: disclosure.expanded,
     onToggle: disclosure.toggle,
@@ -420,9 +420,8 @@ function workflowStatusTone(status) {
   const s = String(status ?? '').trim().toLowerCase()
   if (s === 'completed' || s === 'done') return 'ok'
   if (s === 'failed' || s === 'blocked') return 'danger'
-  if (s === 'running' || s === 'active' || s === 'in_progress') return 'working'
   if (s === 'paused') return 'warn'
-  if (s === 'pending' || s === 'cancelled' || s === 'canceled') return 'muted'
+  if (s === 'running' || s === 'active' || s === 'in_progress' || s === 'pending' || s === 'cancelled' || s === 'canceled') return 'muted'
   return undefined
 }
 

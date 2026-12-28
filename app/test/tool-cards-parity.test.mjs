@@ -1115,11 +1115,11 @@ test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, ent
     assert.match(exitTxt, /\.worktrees\/feat-x/)
     exitInst.unmount()
 
-    // 4. GoalWorkflowToolView and TeamTaskToolView pass explicit tone so non-error failed/blocked/active/paused/pending/cancelled rows map accurately, and prefer result JSON status over request args when phase === 'result'.
+    // 4. GoalWorkflowToolView and TeamTaskToolView pass explicit tone so non-error failed/blocked/active/paused/pending/cancelled rows map accurately, prefer result JSON status over request args when phase === 'result', and keep frozen active/running/in_progress snapshots non-spinning ('muted') while in-flight calls still show 'working'.
     const extraCases = [
       ['get_goal', {}, { status: 'failed' }, 'error'],
-      ['get_goal', {}, { status: 'running' }, 'working'],
-      ['create_goal', {}, { status: 'active' }, 'working'],
+      ['get_goal', {}, { status: 'running' }, 'muted'],
+      ['create_goal', {}, { status: 'active' }, 'muted'],
       ['get_goal', {}, { status: 'paused' }, 'alert'],
       ['get_goal', {}, { status: 'pending' }, 'muted'],
       ['get_goal', {}, { status: 'cancelled' }, 'muted'],
@@ -1127,7 +1127,7 @@ test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, ent
       ['update_goal', { status: 'completed' }, { status: 'paused' }, 'alert'],
       ['team_task_get', {}, { status: 'failed' }, 'error'],
       ['team_task_get', {}, { status: 'blocked' }, 'error'],
-      ['team_task_get', {}, { status: 'in_progress' }, 'working'],
+      ['team_task_get', {}, { status: 'in_progress' }, 'muted'],
       ['team_task_get', {}, { status: 'paused' }, 'alert'],
       ['team_task_get', {}, { status: 'pending' }, 'muted'],
       ['team_task_get', {}, { status: 'cancelled' }, 'muted'],
@@ -1150,6 +1150,51 @@ test('DSH 0.2.3 forward-compat tool cards: document_*, list_agents capacity, ent
       assert.equal(dot?.props?.['data-state'], expectedState, `${toolName} (${payload.status}) should map to ${expectedState}`)
       inst.unmount()
     }
+    const inFlightGoal = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'start',
+        block: h.makeBlock('create_goal', { title: 'Ship', status: 'active' }, { phase: 'start' }),
+      },
+      cwd: '/ws',
+    })
+    const [inFlightDot] = h.all(inFlightGoal.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(inFlightDot?.props?.['data-state'], 'working', 'in-flight create_goal still shows working spinner')
+    inFlightGoal.unmount()
+
+    // 5. AskQuestionToolView aligns unknown non-error ('Completed') with 'ok' while keeping 'cancelled' as 'muted'.
+    const askUnknown = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'result',
+        block: h.makeBlock('ask_user_question', { questions: [{ id: 'q1', question: 'Continue?' }] }, {
+          content: [{ type: 'text', text: 'unstructured legacy text' }],
+        }),
+      },
+      cwd: '/ws',
+    })
+    const [askUnknownDot] = h.all(askUnknown.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(askUnknownDot?.props?.['data-state'], 'ok', 'unknown non-error ask_user_question (Completed) maps to ok')
+    askUnknown.unmount()
+
+    const askCancelled = h.mount(ToolCallCard, {
+      registry,
+      entry: {
+        kind: 'tool',
+        phase: 'result',
+        block: h.makeBlock('ask_user_question', { questions: [{ id: 'q1', question: 'Continue?' }] }, {
+          isError: true,
+          error: { code: 'ASK_CANCELLED' },
+          content: [{ type: 'text', text: 'Cancelled by user' }],
+        }),
+      },
+      cwd: '/ws',
+    })
+    const [askCancelledDot] = h.all(askCancelled.render(), n => n.props?.['data-status-ind'] !== undefined)
+    assert.equal(askCancelledDot?.props?.['data-state'], 'muted', 'cancelled ask_user_question maps to muted')
+    askCancelled.unmount()
   } finally {
     dispose()
   }
