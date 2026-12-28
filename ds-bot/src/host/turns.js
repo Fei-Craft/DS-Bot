@@ -2505,6 +2505,13 @@ export function install(rt) {
     return true
   }
 
+  const isBareHandoff = info => info?.handoff === true && info.resume !== true
+  const isNoticeOrHandoff = info => info?.handoffNotice === true || isBareHandoff(info)
+  // A notice borrows the exchange id for cleanup, but never answers the forwarded call.
+  const joinsTurn = (entry, source) => (expectsReply(source) || source.role === 'room') && !answersUser(source)
+    && (source.exchangeId !== entry.info?.exchangeId || (source.role === 'room' && isNoticeOrHandoff(entry.info)))
+    && !entry.joined?.some(joined => joined.info.exchangeId === source.exchangeId)
+
   const backgroundNotice = source => source?.kind === 'subagent-settled' || source?.kind === 'agent-message'
     || (source?.kind === 'tool-jobs' && source.form === 'notice')
 
@@ -2551,10 +2558,10 @@ export function install(rt) {
             const source = ev.data?.source
             if (source?.kind === SOURCE_KIND && (source.role === 'task-handoff' || source.silent === true || source.role === 'note' || source.role === 'cancelled' || source.role === 'stopped')) continue
             entry.hadUserMessage = true
-            const bare = info => info?.handoff === true && info.resume !== true
-            if (bare(source)) {
+            if (isBareHandoff(source)) {
               if (!opened) bareHandoffSource = source
               else if (entry.backgroundNotice && !entry.info) entry.info = { ...source, handoffNotice: true }
+              else rt.noteOrphanedHandoffExchange?.(sessionId, source)
             } else if (backgroundNotice(source) && !opened && isGroupMemberSession(sessionId, bareHandoffSource)) {
               opened = true
               entry.opened = true
@@ -2581,9 +2588,7 @@ export function install(rt) {
                   entry.userInput = true
                   if (Number.isInteger(entry.turn)) unmarkExchangeTurn(sessionId, entry.turn)
                 }
-              } else if (source?.kind === SOURCE_KIND && (expectsReply(source) || source.role === 'room') && !answersUser(source)
-                && source.exchangeId !== entry.info?.exchangeId
-                && !(entry.joined ?? []).some(joined => joined.info.exchangeId === source.exchangeId)) {
+              } else if (source?.kind === SOURCE_KIND && joinsTurn(entry, source)) {
                 const blocks = Array.isArray(ev.data?.content) ? ev.data.content : []
                 const text = textOf(blocks).replace(/^\[(?:[^\r\n]*\]\r?\n|[^\]\r\n]*\])/, '')
                 const images = blocks.filter(block => block?.type === 'image' && block.attachment !== undefined && !block.offloaded).map(block => block.attachment)
@@ -4760,9 +4765,8 @@ export function install(rt) {
   }
 
   function updateUserMessageTurnState(id, groupOwner, entry, event, source) {
-    const bare = info => info?.handoff === true && info.resume !== true
     const opened = entry.opened === true
-    if (entry.turn !== undefined && !bare(source)
+    if (entry.turn !== undefined && !isBareHandoff(source)
       && (source?.kind === 'user' || source?.kind === REPLY_KIND || source?.kind === 'schedule' || source?.kind === SOURCE_KIND)) {
       entry.opened = true
     }
@@ -4780,16 +4784,17 @@ export function install(rt) {
     }
     const isHumanUserInput = source?.kind === 'user' || source?.kind === REPLY_KIND
     if (entry.turn !== undefined && (isHumanUserInput || source?.kind === 'schedule' || source?.kind === SOURCE_KIND)) {
-      if (bare(source)) {
+      if (isBareHandoff(source)) {
         if (entry.answers) {
           if (entry.backgroundNotice && entry.info === undefined) entry.info = { ...source, handoffNotice: true }
+          else rt.noteOrphanedHandoffExchange?.(id, source)
           return { bareStop: true, opened }
         }
         setActivity(id, undefined)
       } else {
         entry.answers = true
         if (!opened) entry.backgroundNotice = false
-        if (!opened && bare(entry.info)) {
+        if (!opened && isBareHandoff(entry.info)) {
           rt.noteOrphanedHandoffExchange?.(id, entry.info)
           unmarkExchangeTurn(id, entry.turn)
           entry.info = undefined
@@ -4804,7 +4809,7 @@ export function install(rt) {
       entry.backgroundNotice = !entry.answers || entry.backgroundNotice
       entry.opened = true
       entry.answers = true
-      if (bare(entry.info)) {
+      if (isBareHandoff(entry.info)) {
         unmarkExchangeTurn(id, entry.turn)
         entry.info = { ...entry.info, handoffNotice: true }
       }
@@ -4950,9 +4955,7 @@ export function install(rt) {
       // Arrived mid-turn for a different work than the one currently running:
       // defer handback until the running turn finishes instead of losing it.
       entry.later = [...(entry.later ?? []), { info: source, ...extractRelayPayload(event.data.content) }]
-    } else if ((expectsReply(source) || source.role === 'room') && !answersUser(source)
-      && source.exchangeId !== entry.info?.exchangeId
-      && !(entry.joined ?? []).some(joined => joined.info.exchangeId === source.exchangeId)) {
+    } else if (joinsTurn(entry, source)) {
       // A request that lands inside a running turn is answered in its own hidden turn
       // once the running turn finishes so the sender never receives the wrong turn's text.
       entry.joined = [...(entry.joined ?? []), { info: source, ...extractRelayPayload(event.data.content) }]
@@ -5342,10 +5345,8 @@ export function install(rt) {
         userInput: true,
       }
     }
-    // A notice with a joined call is not itself a reply to that call.
-    const info = entry.info ?? (entry.backgroundNotice && entry.joined?.some(item => item.info.role === 'room')
-      ? { handoffNotice: true }
-      : undefined)
+    // Even a standalone notice must not claim a member's active work or files.
+    const info = entry.info ?? (entry.backgroundNotice ? { handoffNotice: true } : undefined)
     const given = rt.givenBy?.(id)
     const byItself = given?.duty === true
     if (byItself) rt.initiativeSpent?.(id, entry.tokens ?? 0)
@@ -5448,7 +5449,7 @@ export function install(rt) {
 
   function handleSuppressedTurnEnd(id, groupOwner, snap, reason, failure, claimedRoomSources) {
     rt.dropRoomStepEcho?.(id)
-    rt.clearGroupPresented?.(id)
+    if (!isNoticeOrHandoff(snap.info)) rt.clearGroupPresented?.(id)
     // Joined and later items are redelivered on their own and do not close this
     // turn's room info or pre-step claimed room sources.
     if (!snap.switched) {
@@ -5891,9 +5892,9 @@ export function install(rt) {
         void Promise.resolve(rt.lateRoomReply?.(id, info ?? {}, split.reply, { shown, toolCount: workToolCount, turn, duration, steps: split.steps }))
           .catch(error => rt.warn('ds-bot: a late reply in %s was lost: %s', id, error))
       } else {
-        rt.clearGroupPresented?.(id)
+        if (!isNoticeOrHandoff(info)) rt.clearGroupPresented?.(id)
         settleUncommittedClaimedRooms(id, claimedRoomSources, failure)
-        if (!(info?.handoff === true && info.resume !== true) && reason?.reason?.kind !== 'disposed') {
+        if (!isNoticeOrHandoff(info) && reason?.reason?.kind !== 'disposed') {
           rt.warn(
             'ds-bot: group turn aborted without posting (session=%s exchange=%s reason=%s)',
             id,
@@ -6123,6 +6124,7 @@ export function install(rt) {
           continue
         }
       }
+      const roomWork = request.info.workId ?? request.info.work
       void trackHandback(id, deliverTurnWork(id, {
         fromId: request.info.senderSessionId,
         toId: rt.selfOf(id),
@@ -6133,7 +6135,7 @@ export function install(rt) {
         role: request.info.role,
         exchangeId: request.info.exchangeId,
         ...(request.info.workRef ? { workRef: request.info.workRef } : {}),
-        ...(request.info.role === 'room' ? { roomId: request.info.roomId, askedBy: request.info.askedBy, resultRef: request.info.resultRef, ...(request.info.workId ? { work: request.info.workId } : {}), ...(request.info.batchKey ? { batchKey: request.info.batchKey } : {}), ...(request.info.resumedUpstream ? { resumedUpstream: true } : {}), note: 'you read this call during your last task; answer it now' } : {}),
+        ...(request.info.role === 'room' ? { roomId: request.info.roomId, askedBy: request.info.askedBy, resultRef: request.info.resultRef, ...(roomWork ? { work: roomWork } : {}), ...(request.info.batchKey ? { batchKey: request.info.batchKey } : {}), ...(request.info.resumedUpstream ? { resumedUpstream: true } : {}), note: 'you read this call during your last task; answer it now' } : {}),
         ...(request.info.senderRoomId ? { fromRoomId: request.info.senderRoomId } : {}),
         ...(request.info.senderPart ? { fromPart: request.info.senderPart } : {}),
         ...coordDeliveryFields(request.info),
@@ -6184,6 +6186,10 @@ export function install(rt) {
       }
     }
     const suppressed = snap.suppressedSubagent || snap.suppressedToolJobs
+    // Aborted and suppressed turns bypass the late reply and failure handlers.
+    if (!snap.switched && isBareHandoff(snap.info) && (suppressed || reason?.kind === 'aborted') && reason?.reason?.kind !== 'disposed') {
+      rt.noteOrphanedHandoffExchange?.(id, snap.info)
+    }
     if (suppressed && handleSuppressedTurnEnd(id, groupOwner, snap, reason, failure, claimedRoomSources)) return
     recordTurnEndFailureSignals(id, session, failure)
     if (snap.switched) {

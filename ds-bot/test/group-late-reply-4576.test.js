@@ -402,6 +402,10 @@ test('Issue #4576 controls: removed member, settled task, wrong bot, unmapped se
   assert.ok(removedWarnings.some(w => w.includes('ex-removed-1') && w.includes('not_in_room')))
   assert.ok(removedWarnings.every(w => !w.includes(removedBody)))
   assert.equal(host.rt.roomOf('r1').log.filter(line => line.text?.includes(removedBody)).length, 0)
+  for (const body of [taskBody, unmappedBody, wrongBotBody, abortedBody, removedBody]) {
+    assert.ok(!JSON.stringify(host.rt.roomOf('r1').log).includes(body))
+    assert.ok(!JSON.stringify(host.agentOf('r1').calls).includes(body))
+  }
   // Also make sure a non-empty late reply on the settled/running call didn't leak.
   assert.equal(host.rt.coordDb.getWork(work.workId)?.status, 'running')
 })
@@ -844,15 +848,18 @@ test('R2: aborting a clarification from an archived caller settles its open ask'
   assert.equal(rt.coordDb.getWork(source.coordWorkId).status, 'stopped')
 })
 
-for (const same of [true, false]) {
-  test('R2: Runtime loss forwards ' + (same ? 'the original exchange' : 'a different exchange') + ' before orphan cleanup', async t => {
+for (const mode of ['original', 'unrelated', 'forwarded']) {
+  test((mode === 'forwarded' ? 'R4: ' : 'R2: ') + 'Runtime loss checks the ' + mode + ' exchange before orphan cleanup', async t => {
     const { host, callMessage, work } = await openLongDelegation(t)
     const { agentOf, ctx, rt } = host
     const agent = agentOf('gb')
     const fresh = agentOf('s-new')
     ctx.sessionController.page = async () => ({ messages: [], items: [], events: [], hasMore: false })
-    const exchangeId = same ? callMessage.source.exchangeId : 'different'
-    const unread = { ...callMessage, role: 'user', id: 'm2', source: { ...callMessage.source, exchangeId } }
+    const exchangeId = mode === 'original' ? callMessage.source.exchangeId : 'different'
+    const source = mode === 'unrelated'
+      ? { kind: SOURCE_KIND, role: 'room', roomId: 'r1', exchangeId }
+      : { ...callMessage.source, exchangeId }
+    const unread = { ...callMessage, role: 'user', id: 'm2', source }
     Object.assign(agent.session, { deriveMessages: () => [unread], seq: 1, eventAt: () => undefined, toolHistory: () => [] })
     Object.assign(agent, { status: 'idle', whenIdle: async () => {}, runMaintenance: async job => job(AbortSignal.timeout(10000)) })
     fresh.session.deriveMessages = () => [...fresh.calls]
@@ -873,9 +880,17 @@ for (const same of [true, false]) {
     assert.equal(fresh.calls[0].source.handoff, true)
     assert.equal(fresh.calls[0].source.resume, undefined)
     assert.equal(fresh.calls[1].source.exchangeId, exchangeId)
-    assert.equal(noted.mock.callCount(), same ? 0 : 1)
+    assert.equal(noted.mock.callCount(), mode === 'original' ? 0 : 1)
     assert.equal(duringSwitch, 'running')
-    assert.equal(rt.coordDb.getWork(work.workId).status, same ? 'running' : 'needs_verification')
+    assert.equal(rt.coordDb.getWork(work.workId).status, mode === 'unrelated' ? 'needs_verification' : 'running')
+    if (mode === 'forwarded') {
+      assert.equal(fresh.calls[1].source.idempotencyKey, work.activeDeliveryKey)
+      const delivered = host.begin('s-new')
+      await rt.flushOrphanedHandoffExchanges('r1', 'b')
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+      await rt.lateRoomReply('s-new', delivered.source, 'Forwarded answer')
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+    }
   })
 }
 
@@ -1016,24 +1031,30 @@ test('R3: archived steer cut carries the exchange through the following turn', a
   assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
 })
 
+async function replayTurn(host, id, messages) {
+  const agent = host.agentOf(id)
+  host.rt.live.clear()
+  agent.status = 'running'
+  agent.session.snapshotEvents = () => [
+    { type: 'turn/start', data: { turn: 1 } },
+    ...messages.map(data => ({ type: 'user/message', data })),
+  ]
+  host.ctx.get('agents').list = () => [agent]
+  await host.rt.adoptLiveTurnMaps()
+}
+
 for (const scenario of ['archived', 'notice first', 'handoff first']) {
   test('R3: adopt running ' + scenario + ' turn after reload', async t => {
     const { host, callMessage, work } = await openLongDelegation(t)
-    const { ctx, rt } = host
+    const { rt } = host
     await switchWriterPart(host)
     const archived = scenario === 'archived'
     const id = archived ? 'gb' : 'gb-2'
-    const agent = host.agentOf(id)
     const bare = handoffFor(callMessage.source.exchangeId)
     const messages = archived ? [callMessage.source] : scenario === 'notice first' ? [toolNotice, bare] : [bare, toolNotice]
-    rt.live.delete(id)
-    agent.status = 'running'
-    agent.session.snapshotEvents = () => [
-      { type: 'turn/start', data: { turn: 1 } },
-      ...messages.map(source => ({ type: 'user/message', data: { source, content: [] } })),
-    ]
-    ctx.get('agents').list = () => [agent]
-    await rt.adoptLiveTurnMaps()
+    // The old part is gone. Only the queued call protects a non-archived notice.
+    if (!archived) host.agentOf(id).inbox.nextTurn.push(callMessage)
+    await replayTurn(host, id, messages.map(source => ({ source, content: [] })))
     assert.equal(rt.live.get(id)?.info?.exchangeId, bare.exchangeId)
     const seen = t.mock.method(rt, 'lateRoomReply')
     host.finish(id, 'Adopted result')
@@ -1122,4 +1143,122 @@ test('R3 private: a tool notice does not take over a direct request on reload', 
   ctx.get('agents').list = () => [agent]
   await rt.adoptLiveTurnMaps()
   assert.equal(rt.live.get('b')?.info?.exchangeId, request.exchangeId)
+})
+
+for (const mode of ['same id', 'new id', 'reload']) {
+  test('R4: a forwarded call joining a passing notice survives with ' + mode, async t => {
+    const { host, callMessage, bare, work } = await switchedCall(t)
+    const { rt } = host
+    const id = 'gb-2'
+    const source = mode === 'new id'
+      ? { ...callMessage.source, exchangeId: 'new', idempotencyKey: 'room-call:' + work.workId + ':new' }
+      : callMessage.source
+    const messages = [bare, toolNotice, source, source].map(source => ({ source, content: callMessage.content }))
+    if (mode === 'reload') {
+      await replayTurn(host, id, messages)
+    } else {
+      host.beginWithSource(id, bare)
+      for (const message of messages.slice(1)) host.emit(id, 'user/message', message)
+    }
+    const pending = Promise.withResolvers()
+    const dispatch = t.mock.method(rt, 'deliver', () => pending.promise)
+    try {
+      host.finish(id, '[PASS]')
+      assert.deepEqual(dispatch.mock.calls.map(c => c.arguments[0].exchangeId), [source.exchangeId])
+      await rt.flushOrphanedHandoffExchanges('r1', 'b')
+      assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+      assert.equal(dispatch.mock.calls[0].arguments[0].work, work.workId)
+      host.agentOf(id).inbox.nextTurn.push({ source })
+    } finally {
+      pending.resolve()
+      dispatch.mock.restore()
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    host.agentOf(id).inbox.nextTurn.length = 0
+    await rt.lateRoomReply(id, source, 'Deferred answer')
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'done')
+    assert.equal(rt.roomOf('r1').log.filter(line => line.text?.includes('Deferred answer')).length, 1)
+  })
+}
+
+for (const mode of ['late', 'abort', 'suppress', 'reload']) {
+  test('R4: abandoned handoff is retired on ' + mode, async t => {
+    const { host, bare, work } = await switchedCall(t)
+    const { rt } = host
+    const busy = { kind: SOURCE_KIND, role: 'request', exchangeId: 'busy' }
+    if (mode === 'reload') {
+      await replayTurn(host, 'gb-2', [busy, bare].map(source => ({ source, content: [] })))
+    } else {
+      host.beginWithSource('gb-2', mode === 'late' ? busy : bare)
+      if (mode === 'late') host.emit('gb-2', 'user/message', { source: bare, content: [] })
+      if (mode === 'suppress') rt.live.get('gb-2').suppressedToolJobs = true
+    }
+    host.finish('gb-2', undefined, { kind: mode === 'abort' ? 'aborted' : 'completed' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'needs_verification')
+  })
+}
+
+for (const mode of ['abort', 'suppress', 'notice']) {
+  test('R4: ' + mode + ' leaves files and work for the original answer', async t => {
+    const { host, callMessage, work } = await openLongDelegation(t)
+    const { rt } = host
+    const dir = mkdtempSync(join(tmpdir(), 'ds-bot-4576-file-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const path = join(dir, 'report.txt')
+    writeFileSync(path, 'report')
+    host.emit('gb', 'deliverables/presented', { files: [{ path }] })
+    await switchWriterPart(host)
+    host.beginWithSource('gb-2', mode === 'notice' ? toolNotice : handoffFor(callMessage.source.exchangeId))
+    if (mode === 'suppress') rt.live.get('gb-2').suppressedSubagent = true
+    const seen = t.mock.method(rt, 'lateRoomReply')
+    host.finish('gb-2', 'Background result', { kind: mode === 'abort' ? 'aborted' : 'completed' })
+    if (mode === 'notice') {
+      await seen.mock.calls[0].result
+      const post = host.agentOf('r1').calls.find(m => JSON.stringify(m.content).includes('Background result'))
+      assert.ok(post)
+      assert.equal(post.source.presented, undefined)
+    }
+    assert.equal(rt.coordDb.getWork(work.workId).status, 'running')
+    await rt.lateRoomReply('gb', callMessage.source, 'Original answer')
+    assert.ok(rt.roomOf('r1').log.some(line => line.text?.includes('Original answer') && line.presented?.some(file => file.path === path)))
+  })
+}
+
+for (const mode of ['read-only', 'write failure']) {
+  test('R4: retain the orphan and waiter when storage reports ' + mode, async t => {
+    const { rt, workId, waiter, exchangeId, done } = await waitingWriter(t)
+    rt.live.get('gb').switched = true
+    const resolved = t.mock.method(waiter, 'resolve')
+    if (mode === 'read-only') {
+      const readOnly = t.mock.method(rt, 'readOnly', () => 'read-only')
+      await rt.flushOrphanedHandoffExchanges('r1', 'b')
+      readOnly.mock.restore()
+    } else {
+      const pause = t.mock.method(rt.coordDb, 'pauseWork', () => { throw new Error('write failed') })
+      await assert.rejects(rt.flushOrphanedHandoffExchanges('r1', 'b'), /write failed/)
+      pause.mock.restore()
+    }
+    assert.equal(rt.coordDb.getWork(workId).status, 'running')
+    assert.equal(resolved.mock.callCount(), 0)
+    assert.ok(rt.roomWaiters.has(exchangeId))
+    await rt.flushOrphanedHandoffExchanges('r1', 'b')
+    assert.equal(rt.coordDb.getWork(workId).status, 'needs_verification')
+    assert.equal(resolved.mock.callCount(), 1)
+    await settle(() => done() !== undefined)
+  })
+}
+
+test('R4: a failed notice passes the failure to the joined round before orphan cleanup', async t => {
+  const { host, rt, exchangeId, waiter, done } = await waitingWriter(t)
+  rt.live.get('gb').switched = true
+  const failed = t.mock.method(waiter, 'fail')
+  const resolved = t.mock.method(waiter, 'resolve')
+  host.beginWithSource('gb-2', handoffFor(exchangeId))
+  host.emit('gb-2', 'user/message', { source: toolNotice, content: [] })
+  host.emit('gb-2', 'user/message', host.agentOf('gb').calls.at(-1))
+  host.finish('gb-2', undefined, { kind: 'error', error: { code: 'API_ERROR', message: 'boom' } })
+  assert.equal(failed.mock.calls[0]?.arguments[0].code, 'API_ERROR')
+  assert.equal(resolved.mock.callCount(), 0)
+  await settle(() => done() !== undefined)
 })
