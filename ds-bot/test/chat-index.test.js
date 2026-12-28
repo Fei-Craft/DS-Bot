@@ -370,3 +370,70 @@ test('browseOwnChat does not touch a closed SQLite handle if disposed during bac
   const [res] = await Promise.all([browsePromise, disposePromise])
   assert.ok(Array.isArray(res.lines))
 })
+
+test('a forgetChatIndexSession during an in-flight message catchUp keeps the messages', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-forget-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const disposers = []
+  let releasePage
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: {
+        page: async () => {
+          await new Promise(resolve => { releasePage = resolve })
+          return { records: [{ event: { seq: 0, time: 1, text: 'CANARY_FORGET_4715 message' } }], hasMore: false }
+        },
+      },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    partLines: async function* () {},
+    resolveAgent: async () => ({ session: { seq: 1 } }),
+    historyEntry: event => ({ text: event.text, who: 'user', keepAnswers: true }),
+    clock: time => String(time),
+    warn: (...args) => { throw new Error(`unexpected warn: ${args.join(' ')}`) },
+  }
+  install(rt)
+  const pending = rt.searchOwnChat('b', 'CANARY_FORGET_4715')
+  while (releasePage === undefined) await new Promise(resolve => setTimeout(resolve, 5))
+  rt.forgetChatIndexSession('s1')
+  releasePage()
+  const found = await pending
+  assert.ok(found.lines.length > 0, 'the messages read before the forget are still indexed')
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(home, 'chat-index.sqlite'))
+  try {
+    assert.ok(db.prepare('SELECT count(*) AS n FROM messages WHERE session = ?').get('s1').n > 0)
+  } finally { db.close() }
+})
+
+test('fallback scans skip purged sessions instead of returning cleared content', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-chat-index-purge-'))
+  const disposers = []
+  const { historyEntry } = await import('../src/host/parts.js')
+  const rt = {
+    home,
+    ctx: {
+      effect: fn => disposers.push(fn()),
+      sessionController: { page: async () => ({ records: [{ event: { seq: 0, time: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'CANARY_PURGE_4715 message' }] } } }], hasMore: false }) },
+    },
+    partsOf: () => [{ sessionId: 's1', number: 1, startedAt: 0 }],
+    partLines: async function* () {
+      yield { seq: 0, time: 1, text: 'CANARY_PURGE_4715 message', who: 'user' }
+    },
+    resolveAgent: async () => ({ session: { seq: 1 } }),
+    historyEntry: (event, group) => historyEntry(event, group),
+    clock: time => String(time),
+    warn: (...args) => { throw new Error(`unexpected warn: ${args.join(' ')}`) },
+  }
+  install(rt)
+  t.after(async () => {
+    await Promise.all(disposers.splice(0).map(close => close()))
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  assert.ok((await rt.searchOwnChat('b', 'CANARY_PURGE_4715')).lines.length > 0, 'the part is searchable before the clear')
+  await rt.purgeChatIndexSessions(['s1'])
+  await Promise.all(disposers.splice(0).map(close => close()))
+  assert.deepEqual((await rt.searchOwnChat('b', 'CANARY_PURGE_4715')).lines, [], 'the log fallback no longer returns cleared content')
+})

@@ -4726,11 +4726,13 @@ export function install(rt) {
               await rt.save().catch(() => {})
             }
           } else {
-            await rt.moveSchedules?.(sessionId, cleanupTarget, { resolveTarget: () => threadTargetOf(sessionId, owner) })
+            const finishSchedules = await rt.moveSchedules?.(sessionId, cleanupTarget, { stopActivity: true, resolveTarget: () => threadTargetOf(sessionId, owner) })
             try {
               await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true })
+              finishSchedules?.()
             } catch (archiveError) {
               if (!isSessionArchiveTerminal(sessionId, archiveError)) throw archiveError
+              finishSchedules?.()
             }
             rt.forgetLocalAgentSession?.(sessionId)
             rt.releaseSession?.(sessionId, { reason: 'group-new-part' })
@@ -4740,8 +4742,11 @@ export function install(rt) {
           }
         } catch (error) {
           if (unloaded(error)) return { driftedKeys, driftedSameKey, wokeSessions }
-          const { stalled: cleanupStalled } = recordSwitchingFailure(sessionId, owner, error, { surfaceOnStall: false })
-          if (!cleanupStalled) retryNeeded = true
+          if (error?.code === 'schedule/pending') rt.warn('ds-bot: retired part %s waits for the schedule service before its archive retry', sessionId)
+          else {
+            const { stalled: cleanupStalled } = recordSwitchingFailure(sessionId, owner, error, { surfaceOnStall: false })
+            if (!cleanupStalled) retryNeeded = true
+          }
           await rt.save().catch(() => {})
           rt.warn('ds-bot: retired group part %s was not archived yet: %s', sessionId, error)
         } finally {
@@ -5417,7 +5422,7 @@ export function install(rt) {
 
   function startSwitch(agent, { idle = false, resume = false, carry = [], carriedIds, info, joined, overflow = false, contentBlocked = false, blockedRoomSeq: recoveryRoomSeq, blockedRoomCursor: recoveryRoomCursor, manualClean = false, allowStalled = false, runtimeLost = false, toolHistoryRepair = false, failed, bare = false, folder = false, cutoff = false, engine = false, preset = false, hard = overflow || contentBlocked || manualClean || runtimeLost || toolHistoryRepair || folder || engine || cutoff || preset } = {}) {
     const place = placeOf(agent.id)
-    if (place === undefined || switches.has(agent.id) || readOnly()) return false
+    if (place === undefined || switches.has(agent.id) || clearingSessions.has(agent.id) || readOnly()) return false
     if (!manualClean && !allowStalled && isStalledSwitchingEntry(agent.id)) return false
     if (idle && !isAgentIdle(agent)) return false
     if (idle && (!hard || manualClean)) {
@@ -11000,9 +11005,11 @@ export function install(rt) {
         if (!isLostGroupSessionError(error)) throw error
         agent = undefined
       }
-      if (agent !== undefined) {
+      const signals = activeWorkSignals(agent ?? { id: currentId })
+      if (agent === undefined) {
+        if (signals.hasLiveActivity || signals.hasDelegatedWorkWait) throw busyTurn()
+      } else {
         if (!isAgentIdle(agent)) throw busyTurn()
-        const signals = activeWorkSignals(agent)
         if (signals.hasDelegatedWorkWait && signals.reasons.length === 1 && signals.reasons[0] === 'waiting-work') {
           throw Object.assign(new Error('Wait for the delegated work to finish before starting a new part'), { code: 'bot/busy' })
         }
@@ -11019,12 +11026,13 @@ export function install(rt) {
       }
       const dir = rt.workDirOf({ botId: bot.id })
       const presetAtCreation = bot.agentPreset
+      const permissionAtClear = bot.permission
       const archiveUnusedFresh = freshId => ctx.workspaceRegistry.archiveSession(freshId, { stopActivity: true })
         .catch(error => rt.warn('ds-bot: unused fresh part of %s not archived: %s', bot.name, error))
       let freshId
       try {
         freshId = await rt.createSession(bot.name, { dir, bot })
-        const picked = await freshRoute(bot, undefined, freshId, dir)
+        const picked = await freshRoute(bot, agent?.session, freshId, dir)
         if (picked !== undefined) await selectRoute({ name: bot.name }, freshId, picked)
         await rt.applyPermission(bot, freshId, undefined)
           .catch(error => rt.warn('ds-bot: permission for the new part of %s not applied: %s', bot.name, error))
@@ -11032,7 +11040,7 @@ export function install(rt) {
         if (freshId !== undefined) await archiveUnusedFresh(freshId)
         throw error
       }
-      const isStale = () => readOnly() || rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== currentId
+      const isStale = () => readOnly() || rt.botOf(bot.id) !== bot || rt.chatOf(bot.id) !== currentId || bot.permission !== permissionAtClear
       const staleError = () => Object.assign(new Error('This chat changed while it was being cleared. Try again.'), { code: 'bot/stale' })
       // Inputs that reached the old chat while the fresh part was created abort the clear
       // instead of being cleared with it: sends are refused by now, but IM bridges, peers,
@@ -11075,7 +11083,7 @@ export function install(rt) {
         const snap = (object, key, options) => {
           if (object != null) undo.push(snapshotValue(object, key, options))
         }
-        for (const key of ['sessionId', 'segments', 'cacheAffinitySessionId', 'cacheAffinityId', 'foregroundNoteGeneration', 'agentPresetDefaultPending', 'failures', 'blocked', 'sessionMissing', 'retiredChatSessions']) {
+        for (const key of ['sessionId', 'segments', 'cacheAffinitySessionId', 'cacheAffinityId', 'foregroundNoteGeneration', 'agentPresetDefaultPending', 'failures', 'blocked', 'sessionMissing', 'retiredChatSessions', 'memoryClearGeneration']) {
           snap(bot, key, { array: key === 'segments' || key === 'agentPresetDefaultPending' || key === 'retiredChatSessions' })
         }
         if (bot.failures != null) {
@@ -11122,6 +11130,7 @@ export function install(rt) {
           else task.inheritedSegments = kept
         }
         bot.retiredChatSessions = [...new Set([...(Array.isArray(bot.retiredChatSessions) ? bot.retiredChatSessions : []), ...oldSids])]
+        bot.memoryClearGeneration = (bot.memoryClearGeneration ?? 0) + 1
         for (const sid of oldSids) {
           state.switching[sid] = { botId: bot.id, archiveOnly: true, since }
           for (const key of ['questions', 'views', 'resolvedViews', 'closedCards', 'closedCardSeqs', 'exchangeTurns']) {
@@ -11170,13 +11179,17 @@ export function install(rt) {
       }
       if (!commitCalled) commit()
       if (staleOnCommit) {
-        try {
-          await rt.save({ required: true, syncRename: true })
-          // Only recycle the fresh part once disk points away from it again: archiving
-          // it after a failed compensating save would strand the chat pointer.
-          await archiveUnusedFresh(freshId)
-        } catch {
-          rt.warn('ds-bot: stale clear of %s could not re-sync state; the fresh part stays live', bot.name)
+        if (readOnly()) {
+          rt.warn('ds-bot: stale clear of %s happened while read-only; the fresh part stays live', bot.name)
+        } else {
+          try {
+            await rt.save({ required: true, syncRename: true })
+            // Only recycle the fresh part once disk points away from it again: archiving
+            // it after a failed compensating save would strand the chat pointer.
+            await archiveUnusedFresh(freshId)
+          } catch {
+            rt.warn('ds-bot: stale clear of %s could not re-sync state; the fresh part stays live', bot.name)
+          }
         }
         throw staleError()
       }
@@ -11199,14 +11212,19 @@ export function install(rt) {
       for (const oldSid of oldSids) {
         try { await rt.moveSilentNotes?.(oldSid, freshId) } catch (error) { rt.warn('ds-bot: silent notes of cleared part %s not moved: %s', oldSid, error) }
         let ready = true
+        let finishSchedules
         try {
-          await rt.moveSchedules?.(oldSid, freshId, { resolveTarget: () => rt.chatOf(bot.id) })
+          finishSchedules = await rt.moveSchedules?.(oldSid, freshId, { stopActivity: true, resolveTarget: () => rt.chatOf(bot.id) })
         } catch (error) {
           ready = false
-          rt.warn('ds-bot: schedules of cleared part %s not moved yet: %s', oldSid, error)
-          if (state.switching[oldSid] !== undefined) {
-            const { stalled } = recordSwitchingFailure(oldSid, state.switching[oldSid], error, { surfaceOnStall: false })
-            if (!stalled) scheduleHeldBackRetry()
+          if (error?.code === 'schedule/pending') {
+            rt.warn('ds-bot: schedules of cleared part %s wait for the schedule service', oldSid)
+          } else {
+            rt.warn('ds-bot: schedules of cleared part %s not moved yet: %s', oldSid, error)
+            if (state.switching[oldSid] !== undefined) {
+              const { stalled } = recordSwitchingFailure(oldSid, state.switching[oldSid], error, { surfaceOnStall: false })
+              if (!stalled) scheduleHeldBackRetry()
+            }
           }
         }
         if (!ready) continue
@@ -11234,6 +11252,7 @@ export function install(rt) {
           }
         }
         if (archivedOk) {
+          finishSchedules?.()
           rt.forgetLocalAgentSession?.(oldSid)
           rt.releaseSession?.(oldSid, { reason: 'part-switched' })
           switchFailures.delete(oldSid)
@@ -11245,6 +11264,11 @@ export function install(rt) {
         await rt.save().catch(error => rt.warn('ds-bot: cleared chat cleanup state not saved: %s', error))
       }
       for (const { sessionId, kind, card } of pendingCards) {
+        try {
+          rt.closeCard?.(sessionId, card, 'dismissed', undefined, { record: false })
+        } catch (error) {
+          rt.warn('ds-bot: pending %s of cleared part %s not closed: %s', kind, sessionId, error)
+        }
         try {
           rt.resolveUserQuestionWait?.({ sessionId, kind, cardId: card?.id, callId: card?.callId, status: 'cancelled', resolution: { dismissed: true } })
         } catch (error) {
@@ -11264,27 +11288,36 @@ export function install(rt) {
         let cleared = false
         let moved = false
         let registrationSaved = true
+        let guardFailed = false
         if (bot.private === true) {
           bot.archiving = true
-          await rt.save().catch(error => rt.warn('ds-bot: archive guard for %s not saved: %s', bot.name, error))
-        }
-        try {
-          const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, { sessions: oldSids })
-          moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
-          if (moved && bot.private === true) {
-            bot.archivePath = memoryArchivePath
-            bot.archivePaths = [...new Set([...(Array.isArray(bot.archivePaths) ? bot.archivePaths : []), memoryArchivePath])]
-          }
-          cleared = !hadMemory || moved
-        } catch (error) {
-          rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
-        } finally {
-          if (bot.private === true) {
+          try {
+            await rt.save()
+          } catch (error) {
+            guardFailed = true
             delete bot.archiving
-            await rt.save().catch(error => {
-              registrationSaved = false
-              rt.warn('ds-bot: cleared memory registration of %s not saved: %s', bot.name, error)
-            })
+            rt.warn('ds-bot: archive guard for %s not saved; the memory stays in place: %s', bot.name, error)
+          }
+        }
+        if (!guardFailed) {
+          try {
+            const memoryArchivePath = await rt.archiveBotMemory?.(bot.id, { sessions: oldSids })
+            moved = typeof memoryArchivePath === 'string' && memoryArchivePath !== ''
+            if (moved && bot.private === true) {
+              bot.archivePath = memoryArchivePath
+              bot.archivePaths = [...new Set([...(Array.isArray(bot.archivePaths) ? bot.archivePaths : []), memoryArchivePath])]
+            }
+            cleared = !hadMemory || moved
+          } catch (error) {
+            rt.warn('ds-bot: memory of %s not cleared: %s', bot.name, error)
+          } finally {
+            if (bot.private === true) {
+              delete bot.archiving
+              await rt.save().catch(error => {
+                registrationSaved = false
+                rt.warn('ds-bot: cleared memory registration of %s not saved: %s', bot.name, error)
+              })
+            }
           }
         }
         memoryCleared = cleared && registrationSaved

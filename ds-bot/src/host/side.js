@@ -81,6 +81,7 @@ export function install(rt) {
   const writeBot = (botId) => {
     const run = writing.then(async () => {
       if (sideDir === undefined || !writes() || dropped.has(botId) || rt.botOf(botId) === undefined) return
+      if (chats.get(botId) === undefined) return
       const path = botFile(botId)
       await mkdir(sideDir, { recursive: true })
       const temp = `${path}.${process.pid}.tmp`
@@ -259,6 +260,7 @@ export function install(rt) {
     const { botId } = locatePrivate(rt, raw, GROUP_REFUSAL)
     if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     const list = await readBot(botId)
+    if (rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
     const chat = newChat(botId)
     list.push(chat)
     await persist(botId)
@@ -313,6 +315,7 @@ export function install(rt) {
       chat.entries.push(entry)
       chat.updatedAt = entry.createdAt
       await persist(botId)
+      if (controller.signal.aborted || rt.isClearingBot?.(botId) === true) throw Object.assign(new Error('This chat is being cleared. Try again after it finishes.'), { code: 'bot/busy' })
       // Unload keeps the saved entry for the next owner. Deletion already removed it.
       if (abandoned(botId) || !alive(botId, chat, entry)) {
         if (disposing && present(botId, chat, entry)) return { chatId: chat.id, entryId: id }
@@ -408,8 +411,13 @@ export function install(rt) {
     chats.delete(botId)
     await writing.catch(() => {})
     if (sideDir !== undefined && writes()) {
-      await rm(botFile(botId), { force: true })
-        .catch(error => rt.warn('ds-bot: side chats of %s not removed: %s', botId, error))
+      try {
+        await rm(botFile(botId), { force: true })
+      } catch (error) {
+        rt.warn('ds-bot: side chats of %s not removed: %s', botId, error)
+        chats.set(botId, [])
+        await writeBot(botId).catch(() => {})
+      }
     }
   }
 

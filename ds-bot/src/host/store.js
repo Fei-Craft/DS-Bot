@@ -2160,9 +2160,9 @@ export function install(rt) {
   // answered by a message) stays in the chat, read-only: by the Session where it
   // was asked, its call id and how it closed. A card answered on the card shows
   // on its reply message.
-  const closeCard = (sessionId, card, outcome, input) => {
+  const closeCard = (sessionId, card, outcome, input, { record = true } = {}) => {
     cardClosedRegistry.emit({ sessionId, card, outcome, input })
-    if (typeof card?.callId !== 'string') return
+    if (!record || typeof card?.callId !== 'string') return
     const target = typeof card.callSessionId === 'string' ? card.callSessionId : sessionId
     state.closedCards[target] = { ...own(state.closedCards, target), [card.callId]: outcome }
     const exact = closedCardKeys(card)

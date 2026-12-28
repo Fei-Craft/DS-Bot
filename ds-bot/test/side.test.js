@@ -665,3 +665,54 @@ test('a chat being cleared refuses new side questions until clearing ends', asyn
   await rt.sideJoin(chatOf(rt, asked.chatId).entries.at(-1).id)
   assert.equal(chatsOf(rt, 'b1').length, 1, 'the chat keeps working once clearing ends')
 })
+
+test('a clear that starts while a side chat is being read does not create a ghost chat', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt } = h
+  const made = await rt.sideNew({ sessionId: 's-now' })
+  await rt.sideAsk({ sessionId: 's-now', chatId: made.chatId, text: 'before clear' })
+  const chatsBefore = chatsOf(rt, 'b1').length
+  const fileBefore = chatsFile(h.home)
+  const outcomes = [false, false, true]
+  rt.isClearingBot = () => (outcomes.length > 0 ? outcomes.shift() : true)
+  await assert.rejects(rt.sideNew({ sessionId: 's-now' }), error => error?.code === 'bot/busy')
+  assert.equal(chatsOf(rt, 'b1').length, chatsBefore, 'no chat is created once the clear has started')
+  assert.deepEqual(chatsFile(h.home), fileBefore, 'the saved chats are untouched')
+})
+
+test('a side question that races the clear fails instead of returning a dead entry', async (t) => {
+  const h = await setup()
+  t.after(h.stop)
+  const { rt } = h
+  const made = await rt.sideNew({ sessionId: 's-now' })
+  const origSave = rt.save
+  let flipped = false
+  rt.save = async (...args) => {
+    const out = await origSave(...args)
+    if (!flipped) {
+      flipped = true
+      rt.isClearingBot = () => true
+    }
+    return out
+  }
+  await assert.rejects(rt.sideAsk({ sessionId: 's-now', chatId: made.chatId, text: 'racing the clear' }), error => error?.code === 'bot/busy')
+  rt.isClearingBot = () => false
+  const chat = chatOf(rt, made.chatId)
+  assert.equal((chat.entries ?? []).length, 0, 'the racing entry does not stay in the chat')
+  assert.equal(chatsFile(h.home).at(-1).entries.length, 0, 'the saved file has no racing entry either')
+})
+
+test('side chats that cannot be deleted do not come back from the file', async (t) => {
+  const h = await setup({
+    side: {
+      b1: [{ id: 'chat', botId: 'b1', createdAt: 1, updatedAt: 10, entries: [{ id: 'e1', question: 'Q?', answer: 'A', status: 'done', createdAt: 5 }] }],
+    },
+  })
+  t.after(h.stop)
+  const { rt, home } = h
+  rmSync(join(home, 'side', 'b1.json'), { force: true })
+  mkdirSync(join(home, 'side', 'b1.json'))
+  await rt.clearBotSideChats('b1')
+  assert.equal(chatsOf(rt, 'b1').length, 0, 'the in-memory chats are gone even when the file cannot be removed')
+})

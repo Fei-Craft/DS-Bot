@@ -53,6 +53,7 @@ test('clearing a Bot chat replaces its parts with an empty session and keeps eve
   assert.equal(bot.foregroundNoteGeneration, freshId)
   assert.equal(bot.agentPresetDefaultPending, undefined, 'old parts leave the default-preset pending list; the fresh part already runs the default')
   assert.equal(bot.agentPresetDefault, true)
+  assert.equal(bot.memoryClearGeneration, 1)
   assert.deepEqual(bot.failures, { 'g-b1-1': { code: 'KEEP', consecutive: 1 } })
   assert.equal(bot.blocked, undefined)
   assert.equal(bot.sessionMissing, undefined)
@@ -118,6 +119,7 @@ test('clearing a Bot chat replaces its parts with an empty session and keeps eve
   const disk = readJson(join(home, 'state.json'))
   assert.equal(disk.bots.b1.sessionId, freshId)
   assert.deepEqual(disk.bots.b1.retiredChatSessions, ['dm-2', 'dm-1'])
+  assert.equal(disk.bots.b1.memoryClearGeneration, 1)
   assert.deepEqual(disk.switching, {})
   assert.equal(disk.bots.b2.sessionId, 'dm-b2')
   assert.equal(disk.rooms.r1.sessions.b1, 'g-b1-1')
@@ -201,6 +203,7 @@ test('clearing a Bot chat replaces its parts with an empty session and keeps eve
   assert.equal(viewBot.sessionId, freshId)
   assert.deepEqual(viewBot.parts, [])
   assert.equal('retiredChatSessions' in viewBot, false)
+  assert.equal('memoryClearGeneration' in viewBot, false)
   assert.equal(viewBot.preview ?? '', '')
   assert.doesNotMatch(JSON.stringify(state.value.bots), /CANARY_TAIL_PREVIEW/)
   assert.equal(state.value.btwCards.b1, undefined)
@@ -258,6 +261,24 @@ test('sends to the old chat are refused while the clear runs, and the marker cle
   assert.equal(reply.ok, true, JSON.stringify(reply))
   assert.equal(rt.isClearingSession('dm-2'), false, 'the marker is gone once the clear settles')
   assert.equal(rt.isClearingSession(reply.value.sessionId), false)
+})
+
+test('cleared question and view cards close their waiters without writing card history', async (t) => {
+  const h = openClearingHost(t)
+  const { rt } = h
+  await rt.load()
+  const closed = []
+  rt.onCardClosed(entry => closed.push(entry))
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  assert.deepEqual(closed.map(entry => [entry.sessionId, entry.card?.id, entry.outcome]).sort(), [
+    ['dm-1', 'v-1', 'dismissed'],
+    ['dm-2', 'q-2', 'dismissed'],
+  ])
+  assert.equal(rt.state.questions['dm-2'], undefined)
+  assert.equal(rt.state.views['dm-1'], undefined)
+  assert.deepEqual(Object.keys(rt.state.closedCards), ['dm-b2'], 'the cleared parts leave no closed-card history behind')
+  assert.deepEqual(Object.keys(rt.state.closedCardSeqs), ['dm-b2'])
 })
 
 test('input that reaches the old chat during the clear aborts it and recycles the fresh part', async (t) => {

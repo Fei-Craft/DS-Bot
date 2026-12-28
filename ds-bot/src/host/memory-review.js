@@ -718,9 +718,11 @@ export function installReview(rt, memory) {
   async function reviewChat(seen, signal, attempt) {
     const bot = rt.botOf(reviewOf(seen.sessionId)?.botId ?? seen.botId)
     if (bot === undefined) return
+    const clearGeneration = bot.memoryClearGeneration ?? 0
     const canReview = () => {
       const current = rt.botOf(bot.id)
-      return current !== undefined && current.failures?.[seen.sessionId]?.code !== INPUT_CONTENT_BLOCKED
+      return current !== undefined && (current.memoryClearGeneration ?? 0) === clearGeneration
+        && current.failures?.[seen.sessionId]?.code !== INPUT_CONTENT_BLOCKED
     }
     if (!canReview()) return
     const since = (await cursorsAsync())[seen.key]

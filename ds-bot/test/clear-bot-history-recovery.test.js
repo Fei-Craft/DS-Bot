@@ -216,7 +216,15 @@ test('a failed state save rolls everything back, archives the unused fresh sessi
   assert.deepEqual(after.closedCards, before.closedCards)
   assert.deepEqual(after.closedCardSeqs, before.closedCardSeqs)
   assert.deepEqual(after.exchangeTurns, before.exchangeTurns)
-  assert.deepEqual(readJson(join(home, 'state.json')), diskBefore, 'the file on disk is untouched')
+  const diskAfter = readJson(join(home, 'state.json'))
+  assert.equal(diskAfter.bots.b1.sessionId, diskBefore.bots.b1.sessionId, 'the file on disk keeps the old chat pointer')
+  assert.equal(diskAfter.bots.b1.retiredChatSessions, undefined)
+  assert.deepEqual(diskAfter.bots.b1.segments.map(segment => segment.sessionId), ['dm-1'])
+  assert.deepEqual(diskAfter.switching, diskBefore.switching)
+  assert.deepEqual(diskAfter.questions, diskBefore.questions)
+  assert.deepEqual(diskAfter.views, diskBefore.views)
+  assert.deepEqual(diskAfter.exchangeTurns, diskBefore.exchangeTurns)
+  assert.deepEqual(diskAfter.bots.b1.tasks, diskBefore.bots.b1.tasks)
 
   assert.equal(existsSync(join(home, 'btw', 'b1')), true)
   assert.equal(existsSync(join(home, 'side', 'b1.json')), true)
@@ -296,7 +304,7 @@ test('a changed chat noticed at commit time archives the fresh session and keeps
   assert.equal(rt.state.questions['dm-2'].id, 'q-2')
 })
 
-test('a host that turns read-only at commit time archives the fresh session and leaves the chat as it was', async (t) => {
+test('a host that turns read-only at commit time keeps the fresh part live and leaves the chat as it was', async (t) => {
   const h = openClearingHost(t)
   const { rt, archived, created, warnings } = h
   await rt.load()
@@ -316,7 +324,7 @@ test('a host that turns read-only at commit time archives the fresh session and 
   const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
   assert.equal(reply.ok, false)
   assert.equal(reply.error.code, 'bot/stale')
-  assert.deepEqual(archived, [created[0].sessionId])
+  assert.equal(archived.includes(created[0].sessionId), false, 'no compensating save is attempted while read-only, so the fresh part stays live')
   assert.equal(rt.state.bots.b1.sessionId, 'dm-2')
   assert.deepEqual(rt.state.bots.b1.segments.map(segment => segment.sessionId), ['dm-1'])
   assert.equal(rt.state.bots.b1.retiredChatSessions, undefined)
@@ -326,9 +334,8 @@ test('a host that turns read-only at commit time archives the fresh session and 
   assert.equal(existsSync(join(h.home, 'chat-tails', 'b1.json')), true)
   assert.equal(existsSync(join(h.home, 'segment-notes', 'dm-1.md')), true)
   const disk = readJson(join(h.home, 'state.json'))
-  assert.equal(disk.bots.b1.sessionId, 'dm-2')
-  assert.equal(disk.bots.b1.retiredChatSessions, undefined)
-  assert.deepEqual(noise(warnings), [])
+  assert.equal(disk.bots.b1.sessionId, created[0].sessionId, 'the staged snapshot was published before the commit went stale')
+  assert.ok(warnings.some(line => line.includes('stale clear of Chief happened while read-only')))
 })
 
 test('a compensating save that still fails keeps the fresh part live instead of archiving it', async (t) => {
@@ -518,4 +525,116 @@ test('clearing a Bot that never started a conversation leaves other Bots untouch
   const saved = JSON.parse(readFileSync(join(h.home, 'state.json'), 'utf8'))
   assert.deepEqual(saved.bots.b1.retiredChatSessions, ['dm-2'])
   assert.equal(saved.bots.b2.sessionId, 'dm-b2')
+})
+
+test('a schedule service that is still attaching does not burn the archive retry budget', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, archived } = h
+  await rt.load()
+  const calls = []
+  let finishCalled = false
+  const origMove = rt.moveSchedules
+  rt.moveSchedules = (fromId, toId, opts = {}) => {
+    calls.push([fromId, toId, opts])
+    if (fromId === 'dm-2') {
+      return Promise.reject(Object.assign(new Error('schedule service is still attaching'), { code: 'schedule/pending' }))
+    }
+    return Promise.resolve(() => { finishCalled = true })
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+  const pending = rt.state.switching['dm-2']
+  assert.ok(pending, 'the not-yet-archived part keeps its retry record')
+  assert.equal(pending.archiveOnly, true)
+  assert.equal(pending.attempts, undefined, 'waiting for the schedule service consumes no retry attempts')
+  assert.equal(pending.stalled, undefined)
+  assert.equal(archived.includes('dm-2'), false)
+  assert.ok(calls.find(([fromId]) => fromId === 'dm-2')?.[2].stopActivity === true, 'the clear moves schedules with stopActivity')
+  rt.moveSchedules = origMove
+  await rt.heldBack()
+  assert.equal(finishCalled, true, 'the schedule finalize callback runs after the archive')
+  assert.equal(archived.includes('dm-2'), true, 'the held-back retry archives the part once schedules attach')
+  assert.equal(rt.state.switching['dm-2'], undefined)
+})
+
+test('a manual new part cannot start while the chat is being cleared', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, ctx } = h
+  await rt.load()
+  let releaseCreate
+  const gate = new Promise(resolve => { releaseCreate = resolve })
+  const original = ctx.sessionController.create.bind(ctx.sessionController)
+  ctx.sessionController.create = async request => {
+    await gate
+    return original(request)
+  }
+  const clearing = rt.channelCall('clear-bot-history', { botId: 'b1' })
+  const untilMarked = async () => {
+    for (let i = 0; i < 250 && rt.isClearingSession('dm-2') !== true; i++) await new Promise(resolve => setTimeout(resolve, 20))
+    return rt.isClearingSession('dm-2') === true
+  }
+  assert.equal(await untilMarked(), true)
+  await assert.rejects(rt.recoverNewPart('b1', 'dm-2', { manual: true }), /Could not start a new part right now/)
+  releaseCreate()
+  const reply = await clearing
+  assert.equal(reply.ok, true, JSON.stringify(reply))
+})
+
+test('a permission change during the clear aborts it instead of publishing a stale preset', async (t) => {
+  const h = openClearingHost(t)
+  const { rt, archived, created } = h
+  await rt.load()
+  const origSave = rt.save
+  rt.save = (opts) => {
+    if (opts?.stage && typeof opts.commit === 'function') {
+      return origSave({
+        ...opts,
+        commit() {
+          rt.state.bots.b1.permission = 'read-only'
+          return opts.commit()
+        },
+      })
+    }
+    return origSave(opts)
+  }
+  const reply = await rt.channelCall('clear-bot-history', { botId: 'b1' })
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error.code, 'bot/stale')
+  assert.deepEqual(archived, [created[0].sessionId], 'the unused fresh part was recycled')
+  assert.equal(rt.state.bots.b1.sessionId, 'dm-2')
+  assert.equal(rt.state.bots.b1.permission, 'read-only', 'the concurrent permission edit survives')
+  assert.equal(rt.state.bots.b1.retiredChatSessions, undefined)
+})
+
+test('a lost session with open delegated waits is refused instead of silently cleared', async (t) => {
+  const h = openClearingHost(t)
+  const { rt } = h
+  await rt.load()
+  const origResolve = rt.resolveAgent
+  rt.resolveAgent = async (sessionId, ...rest) => {
+    if (sessionId === 'dm-2') throw Object.assign(new Error('session dm-2 not found'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+    return origResolve(sessionId, ...rest)
+  }
+  const waits = [{ waitId: 'w-1', workId: 'work-1', required: true, kind: 'call' }]
+  rt.existingCoordDb = () => ({
+    isClosed: () => false,
+    getWorkBySessionId: () => ({ workId: 'work-1', status: 'waiting' }),
+    getForegroundWork: () => undefined,
+    listWaits: ({ status }) => (status === 'open' ? waits : []),
+    listInbox: () => [],
+  })
+  const error = await rt.clearBotHistory('b1').then(() => null, e => e)
+  assert.ok(error, 'the clear is refused')
+  assert.equal(error.code, 'bot/busy')
+  assert.match(error.message, /current turn/)
+  rt.existingCoordDb = () => ({
+    isClosed: () => false,
+    getWorkBySessionId: () => undefined,
+    getForegroundWork: () => undefined,
+    listWaits: () => [],
+    listInbox: () => [],
+  })
+  const reply = await rt.clearBotHistory('b1')
+  assert.equal(reply.sessionId !== undefined, true, 'with no open waits a lost session can still be cleared')
+  assert.equal(rt.state.bots.b1.retiredChatSessions.includes('dm-2'), true)
 })

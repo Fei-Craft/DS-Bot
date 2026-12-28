@@ -766,7 +766,7 @@ export function install(rt) {
           const via = entry.who === 'user' ? entry.via ?? imChannelNameOfSource(event.data?.source) ?? '' : ''
           if (entry.text !== '') index.insert(entry.text, part.sessionId, event.seq, event.time ?? 0, entry.who, via)
         }
-        if ((forgetGen.get(part.sessionId) ?? 0) !== gen || purgedSessions.has(part.sessionId)) {
+        if (purgedSessions.has(part.sessionId)) {
           index.db.exec('ROLLBACK')
           return
         }
@@ -1246,6 +1246,9 @@ export function install(rt) {
   }
 
   async function scanBrowsePart(part, parts, { group, maxSeq, beforeSeq, afterSeq, limit, includeTools }) {
+    if (purgedSessions.has(part.sessionId)) {
+      return { part, lines: [], firstSeq: undefined, lastSeq: undefined, hasEarlier: false, hasLater: false, capped: false, failed: false }
+    }
     const signal = AbortSignal.timeout(HISTORY_TIMEOUT_MS)
     const allEntries = []
     let failed = false
@@ -1532,6 +1535,7 @@ export function install(rt) {
     const failedParts = []
     const sessions = scoped.map(part => part.sessionId)
     for (const part of [...scoped].reverse()) {
+      if (purgedSessions.has(part.sessionId)) continue
       const events = []
       try {
         for await (const event of eventsBackwards(part.sessionId, signal, HISTORY_SCAN_PAGES, undefined, part.throughSeq)) {
@@ -1819,6 +1823,7 @@ export function install(rt) {
     const scanParts = pinnedPart !== undefined ? [pinnedPart] : [...parts].reverse()
     const mergedFailedParts = [...failedParts]
     for (const part of scanParts) {
+      if (purgedSessions.has(part.sessionId)) continue
       let matchedResult
       let matchedName
       let matchedArgs = ''
@@ -1874,6 +1879,7 @@ export function install(rt) {
     const failedParts = []
     let capped = false
     for (const part of [...parts].reverse()) {
+      if (purgedSessions.has(part.sessionId)) continue
       const read = {}
       try {
         for await (const line of rt.partLines(part.sessionId, signal, { group, pages: HISTORY_SCAN_PAGES, read, throughSeq: part.throughSeq })) {

@@ -926,3 +926,34 @@ test('R5 P2: queued group review encountering wrap-up inside runNext polls until
   assert.equal(JSON.parse(r.read('reviewed.json'))['group:r1'], 4)
   assert.match(r.read('groups', 'r1', 'MEMORY.md'), /Queued group review survived wrap-up/)
 })
+
+// A clear of the Bot's chat history bumps the Bot's memory clear generation; a
+// review that was already waiting on the model when that happened must drop its
+// findings instead of writing old-chat-derived entries into the fresh memory.
+test('a review that was in flight when the chat was cleared drops its findings', async (t) => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let held = true
+  const r = start({
+    cursors: { 'chat:b2': 9 },
+    replies: async () => {
+      if (held) {
+        await gate
+        held = false
+        return JSON.stringify({ changes: [{ op: 'add', text: 'STALE_FROM_CLEARED_CHAT note' }] })
+      }
+      return JSON.stringify({ changes: [] })
+    },
+    history: { b2: chatLog() },
+  })
+  t.after(() => r.stop())
+  await r.call('state', {})
+  r.ctx.emit('agent/status', idleOf('b2'))
+  await requestsReached(r, 1)
+  r.rt.state.bots.b2.memoryClearGeneration = 1
+  release()
+  await reviewed(r)
+  const memoryFile = join(r.home, 'memory', 'bots', 'b2', 'MEMORY.md')
+  const saved = existsSync(memoryFile) ? readFileSync(memoryFile, 'utf8') : ''
+  assert.doesNotMatch(saved, /STALE_FROM_CLEARED_CHAT/, 'the in-flight review must not write into the cleared memory')
+})
