@@ -9,6 +9,7 @@ import { cleanAvatarImage } from './avatar.js'
 import { mergeCapabilityLibrary } from './catalog-skills.js'
 import { replaceFile } from './files.js'
 import { ROOM_MAX_MEMBERS, ROOM_MODES, ROOM_NAME_MAX, ROOM_NOTICE_MAX, ROOM_TODO_MAX, ROOM_TODO_TEXT_MAX, ROLE_MAX, SECTION_COLORS, SECTION_NAME_MAX } from './constants.js'
+import { serviceOf } from './services.js'
 import { currentColor, isColor, normalize, unquote } from './text.js'
 import { comparePinOrder, reorderIdList } from '../shared/conversation-order.js'
 import { nameProblem } from '../shared/mentions.js'
@@ -538,8 +539,11 @@ export function install(rt) {
     const { sessionId } = await (rt.createManagedSession ?? ctx.sessionController.create.bind(ctx.sessionController))({ ...place, ...preset })
     try {
       await (rt.withSessionLease ?? ((_id, fn) => fn()))(sessionId, async () => {
+        if (typeof serviceOf(ctx, 'sessionTitle')?.rename !== 'function') return
         const agent = await rt.resolveAgent(sessionId)
-        await ctx.sessionTitle.rename(agent.session, title)
+        const sessionTitle = serviceOf(ctx, 'sessionTitle')
+        if (typeof sessionTitle?.rename !== 'function') return
+        await sessionTitle.rename(agent.session, title)
       })
     } catch (error) {
       // The Session is already on disk, but this create never returns its id, so the
@@ -1099,10 +1103,13 @@ export function install(rt) {
     let permission
     let permissionRestarts
     try {
-      if (nextName !== undefined) {
+      if (nextName !== undefined && typeof serviceOf(ctx, 'sessionTitle')?.rename === 'function') {
         const agent = await rt.resolveAgent(rt.chatOf(id))
-        await ctx.sessionTitle.rename(agent.session, nextName)
-        renamedSession = agent.session
+        const sessionTitle = serviceOf(ctx, 'sessionTitle')
+        if (typeof sessionTitle?.rename === 'function') {
+          await sessionTitle.rename(agent.session, nextName)
+          renamedSession = agent.session
+        }
       }
       permission = patch.permission === undefined ? undefined : await rt.prepareBotPermission(bot, patch.permission)
       do {
@@ -1123,7 +1130,10 @@ export function install(rt) {
     } catch (error) {
       if (renamedSession !== undefined && liveBot(id)) {
         try {
-          await ctx.sessionTitle.rename(renamedSession, bot.name)
+          const sessionTitle = serviceOf(ctx, 'sessionTitle')
+          if (typeof sessionTitle?.rename === 'function') {
+            await sessionTitle.rename(renamedSession, bot.name)
+          }
         } catch (restoreError) {
           rt.warn('ds-bot: title for %s not restored: %s', bot.name, restoreError)
         }
@@ -1729,8 +1739,12 @@ export function install(rt) {
 
   async function retitleRoom(room) {
     try {
+      if (typeof serviceOf(ctx, 'sessionTitle')?.rename !== 'function') return
       const agent = await rt.resolveAgent(rt.sessionOfRoom(room))
-      await ctx.sessionTitle.rename(agent.session, room.name)
+      if (!agent?.session) return
+      const sessionTitle = serviceOf(ctx, 'sessionTitle')
+      if (typeof sessionTitle?.rename !== 'function') return
+      await sessionTitle.rename(agent.session, room.name)
     } catch (error) {
       rt.warn('ds-bot: group title for %s not updated: %s', room.name, error)
     }
