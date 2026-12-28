@@ -1035,8 +1035,10 @@ function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = f
     if (caseInsensitive && hasOverflowedVar(localVars, name, { caseInsensitive: true })) {
       return [SHELL_VAR_INDETERMINATE]
     }
-    const direct = getLocalVarEntry(localVars, name)
-    if (direct !== undefined && direct.length > 0) return direct
+    if (!caseInsensitive) {
+      const direct = getLocalVarEntry(localVars, name)
+      if (direct !== undefined && direct.length > 0) return direct
+    }
     if (hasOverflowedVar(localVars, name)) return [SHELL_VAR_INDETERMINATE]
     // Overflow markers only mean the value is unknown: keep them fail-closed regardless of
     // case without conflating differently-cased tracked variable values.
@@ -1061,9 +1063,20 @@ function resolveShellVarValues(name, vars, pwd, localVars, { caseInsensitive = f
 
 function buildIndeterminateWildcard(tail) {
   if (!tail || /[$%]/.test(tail)) return '/**'
-  const slashed = tail.replace(/\\/g, '/')
-  if (slashed.startsWith('/')) return `/**${slashed}`
-  return `/**/*${slashed}`
+  const slashed = tail.replace(/\\/g, '/').replace(/\/{2,}/g, '/')
+  // Canonicalize POSIX no-op `.` segments so downstream matchers (which default to
+  // optionalDot:false) and bounded symlink walkers match the real canonical target.
+  // Navigation `..` segments or an empty canonical tail cannot be narrowed safely -> '/**'.
+  const cleanSegs = []
+  for (const seg of slashed.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') return '/**'
+    cleanSegs.push(seg)
+  }
+  if (cleanSegs.length === 0) return '/**'
+  const canonicalTail = cleanSegs.join('/')
+  if (slashed.startsWith('/')) return `/**/${canonicalTail}`
+  return `/**/*${canonicalTail}`
 }
 
 let passwdHomeCache = null
@@ -1165,6 +1178,33 @@ function stripShellSuffix(value, pat, longest) {
   return value
 }
 
+// Return the index of the ']' matching `text[openIdx]` ('['), skipping nested brackets
+// (e.g. arithmetic `b[0]` or `b[c[0]]`), quoted strings and backslash escapes; -1 if unclosed.
+function findBalancedSubscriptEnd(text, openIdx) {
+  let depth = 0
+  let quote = null
+  for (let j = openIdx; j < text.length; j += 1) {
+    const ch = text[j]
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '\\') { j += 1; continue }
+      if (ch === '"') quote = null
+      continue
+    }
+    if (ch === '\\') { j += 1; continue }
+    if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '[') depth += 1
+    else if (ch === ']') {
+      depth -= 1
+      if (depth === 0) return j
+    }
+  }
+  return -1
+}
+
 function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   if (inner === '') return undefined
   if (depth >= MAX_EXPAND_DEPTH) return [SHELL_VAR_INDETERMINATE]
@@ -1201,7 +1241,7 @@ function expandBracedShellParam(inner, vars, pwd, localVars, depth) {
   // `$x` aliases `${x[0]}` in bash, so operators apply to the variable's values.
   let rest = rawRest
   if (rest.startsWith('[')) {
-    const subEnd = rest.indexOf(']')
+    const subEnd = findBalancedSubscriptEnd(rest, 0)
     if (subEnd !== -1) rest = rest.slice(subEnd + 1)
   }
   if (rest === '') return vals
@@ -1416,60 +1456,76 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         }
       }
     }
-    // Braced arithmetic side effects in array subscripts (${var[++x]}) and substring
-    // slices (${var:offset[:length]}, ':' not followed by -, =, ?, or +) disable binding.
-    const arithExpr = /^[A-Za-z_][A-Za-z0-9_]*(?:\[([^\]]*)\]|:(?!-|=|\?|\+)(.*))$/s.exec(inner)
-    if (arithExpr !== null) {
-      if (arithExpr[1] !== undefined) collectArithMutations(arithExpr[1])
-      if (arithExpr[2] !== undefined) collectArithMutations(arithExpr[2])
-    }
-    const topAssign = /^([A-Za-z_][A-Za-z0-9_]*)(\[([^\]]*)\])?:?=(.*)$/s.exec(inner)
-    if (topAssign !== null) {
-      const assignName = topAssign[1]
-      const rhsRaw = topAssign[4]
-      const hasSubscript = topAssign[2] !== undefined
-      mutatedBindKeys.add(`sh:${assignName}`)
-      // For `${name[idx]:=word}` `topVals` may be the pre-assignment array values rather
-      // than the assigned word, so expand RHS explicitly and merge with segment values.
-      if (topVals !== undefined && !hasSubscript) {
-        addInlineAssigned(assignName, topVals, { conditional: nestedDepth > 0 })
-      } else if (depth + nestedDepth < MAX_EXPAND_DEPTH) {
-        const expanded = expandShellExprVariantsWithMeta(rhsRaw, vars, pwd, effectiveVars, depth + nestedDepth + 1)
-        const expandedVals = expanded.indeterminate ? [...expanded.values, SHELL_VAR_INDETERMINATE] : expanded.values
-        const mergedInput = hasSubscript && topVals !== undefined ? [...topVals, ...expandedVals] : expandedVals
-        addInlineAssigned(assignName, mergedInput, { conditional: nestedDepth > 0 })
-      } else {
-        addInlineAssigned(assignName, [SHELL_VAR_INDETERMINATE], { conditional: nestedDepth > 0 })
+    // Braced arithmetic side effects in array subscripts and substring slices (':' not
+    // followed by -, =, ?, or +) must handle parameter-operator suffixes (`${a[++x]:-}`) and
+    // nested subscripts (`b[0]`) via a balanced scan rather than an anchored regex.
+    const headMatch = /^([A-Za-z_][A-Za-z0-9_]*)(.*)$/s.exec(inner)
+    if (headMatch !== null) {
+      const assignName = headMatch[1]
+      let rest = headMatch[2]
+      let subscript
+      if (rest.startsWith('[')) {
+        const subEnd = findBalancedSubscriptEnd(rest, 0)
+        if (subEnd !== -1) {
+          subscript = rest.slice(1, subEnd)
+          rest = rest.slice(subEnd + 1)
+        }
+      }
+      if (subscript !== undefined) collectArithMutations(subscript)
+      const isSlice = rest.startsWith(':') && !/^[-=?+]/.test(rest.slice(1))
+      if (isSlice) collectArithMutations(rest.slice(1))
+
+      const topAssign = isSlice ? null : /^(?::?=)(.*)$/s.exec(rest)
+      if (topAssign !== null) {
+        const rhsRaw = topAssign[1]
+        const hasSubscript = subscript !== undefined
+        mutatedBindKeys.add(`sh:${assignName}`)
+        // For `${name[idx]:=word}` `topVals` may be the pre-assignment array values rather
+        // than the assigned word, so expand RHS explicitly and merge with segment values.
+        if (topVals !== undefined && !hasSubscript) {
+          addInlineAssigned(assignName, topVals, { conditional: nestedDepth > 0 })
+        } else if (depth + nestedDepth < MAX_EXPAND_DEPTH) {
+          const expanded = expandShellExprVariantsWithMeta(rhsRaw, vars, pwd, effectiveVars, depth + nestedDepth + 1)
+          const expandedVals = expanded.indeterminate ? [...expanded.values, SHELL_VAR_INDETERMINATE] : expanded.values
+          const mergedInput = hasSubscript && topVals !== undefined ? [...topVals, ...expandedVals] : expandedVals
+          addInlineAssigned(assignName, mergedInput, { conditional: nestedDepth > 0 })
+        } else {
+          addInlineAssigned(assignName, [SHELL_VAR_INDETERMINATE], { conditional: nestedDepth > 0 })
+        }
       }
     }
   }
   function collectArithMutations(body) {
-    for (const m of body.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*(?:[+\-*/%&^|]|<<|>>)?=(?!=)/g)) {
-      mutatedBindKeys.add(`sh:${m[1]}`)
+    const nestedSub = '(?:\\[(?:[^\\[\\]]|\\[[^\\]]*\\])*\\])?'
+    const assignRe = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)${nestedSub}\\s*(?:[+\\-*/%&^|]|<<|>>)?=(?!=)`, 'g')
+    for (const m of body.matchAll(assignRe)) {
+      addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
     }
     for (const m of body.matchAll(/(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
-      mutatedBindKeys.add(`sh:${m[1]}`)
+      addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
     }
     for (const m of body.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)/g)) {
-      mutatedBindKeys.add(`sh:${m[1]}`)
+      addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
     }
     for (const m of body.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}\s*(?:=|\+\+|--)/g)) {
-      mutatedBindKeys.add(`sh:${m[1]}`)
+      addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
     }
   }
   const collectPsSubMutations = (sub) => {
     for (const m of sub.matchAll(/\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?\s*(?:\?\?=|[+\-*/%]?=(?!=))/gi)) {
-      mutatedPsEnvLower.add(m[1].toLowerCase())
+      addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
     }
     // PowerShell variables are case-insensitive and accept ${name}, scope prefixes
     // ($script:/$global:/$local:/$private:), element subscripts and ??= assignments.
+    // Merging SHELL_VAR_INDETERMINATE into the word-local overlay represents conservative
+    // post-mutation values for later references (not merely unbinding pre-mutation values).
     for (const m of sub.matchAll(/\$\{?(?:(?:script|global|local|private):)?([A-Za-z_][A-Za-z0-9_]*)\}?(?:\[[^\]]*\])?\s*(?:\?\?=|[+\-*/%]?=(?!=)|\+\+|--)/gi)) {
-      mutatedBindKeys.add(`sh:${m[1]}`)
       mutatedPsVarLower.add(m[1].toLowerCase())
+      addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
     }
     for (const m of sub.matchAll(/(?:\+\+|--)\$\{?(?:(?:script|global|local|private):)?([A-Za-z_][A-Za-z0-9_]*)\}?/gi)) {
-      mutatedBindKeys.add(`sh:${m[1]}`)
       mutatedPsVarLower.add(m[1].toLowerCase())
+      addInlineAssigned(m[1], [SHELL_VAR_INDETERMINATE])
     }
   }
   // Extract the body of `$(...)` or `$((...))` starting after the opener, ignoring
@@ -1692,7 +1748,11 @@ export function expandShellExprVariantsWithMeta(text, vars, pwd, localVars, dept
         const nextState = { text: combined, varText: nextVarText, bound: nextBound }
         if (next.length >= MAX_STATE_CAP) {
           overflowed = true
-          // Keep at least one state per unique expanded text rather than breaking early.
+          // State slots are full: any skipped or replaced state loses its binding combination
+          // for later segments. Even if unique texts are spread into slots, partial varText of
+          // surviving states cannot represent all dropped branches, so fail closed to '/**'.
+          // (`MAX_STATE_CAP` counts internal bound-state slots, not final unique texts.)
+          forceFullIndetWildcard = true
           if (!nextTextCounts.has(combined)) {
             for (let idx = 0; idx < next.length; idx += 1) {
               if ((nextTextCounts.get(next[idx].text) ?? 0) > 1) {
