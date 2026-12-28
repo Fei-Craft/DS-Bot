@@ -28,7 +28,11 @@ export const DSH_RETURN_CSS = `
 // DOM element level where DSH declares each token (CSS custom properties resolve var()
 // on the declaring element before inheritance), and adapts DSH's own shell frame.
 export const DSH_SHELL_CSS = `
-:root{--bt-left-inset:0px;--bt-chrome-top:var(--dsh-frame-chrome-top,0px);--bt-top-clearance:var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:var(--dsh-windows-titlebar-height,0px);--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
+@property --bt-chrome-top{syntax:"<length>";inherits:true;initial-value:0px}
+@property --bt-top-clearance{syntax:"<length>";inherits:true;initial-value:0px}
+@property --bt-titlebar-h{syntax:"<length>";inherits:true;initial-value:0px}
+:root{--bt-left-inset:0px;--bt-host-chrome-top:0px;--bt-chrome-top:max(var(--dsh-frame-chrome-top,0px),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-top-clearance:max(var(--dsh-frame-top-clearance,var(--dsh-windows-titlebar-height,0px)),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-overlay-top:var(--dsh-frame-overlay-top,32px);--bt-titlebar-h:max(var(--dsh-windows-titlebar-height,0px),env(titlebar-area-height,0px),var(--bt-host-chrome-top,0px));--bt-reply-font-default:var(--dsh-font-family-text-default,sans-serif)}
+html[data-fullscreen]{--bt-chrome-top:0px;--bt-top-clearance:0px;--bt-titlebar-h:0px}
 html body{--bt-content-fs:var(--dsh-content-font-size,14px);--bt-reply-font:var(--dsh-font-family-text);--bt-mono:var(--dsh-font-family-code,var(--dsh-font-mono,ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace))}
 [class*="_body"],[class*="_embeddedBody"]{--bt-chat-w:var(--dsh-chat-content-width,748px);--bt-composer-max-w:var(--dsh-composer-card-max-width,748px);--bt-composer-side:var(--dsh-composer-side-clearance,0px);--bt-composer-dock-inset:var(--dsh-composer-dock-inset,8px)}
 [class*="_composerStack"]{--bt-composer-gap:var(--dsh-composer-stack-gap,8px)}
@@ -78,7 +82,7 @@ html[data-platform=darwin] .bt-side-top button{-webkit-app-region:no-drag}
    shell.leading seat (narrow drawers <768px and collapsed macOS frames, which also carries
    DSH's New Session button on desktop). Left visible, the leading opener bleeds through
    translucent Bot sidebars and stays underneath our top buttons. */
-[class*="_logoRow"]>[class*="_toggle"],[class*="_topStrip"]>[class*="_toggle"],[data-shell-leading],[data-sidebar-opener]{display:none!important}
+[class*="_logoRow"] [class*="_toggle"],[class*="_topStrip"] [class*="_toggle"],[data-sidebar-toggle],[data-shell-leading],[data-sidebar-opener]{display:none!important}
 [class*="_footArea"]{grid-template-columns:auto minmax(0,1fr);grid-auto-flow:row dense;align-items:center;gap:4px 9px;padding:8px 6px 6px!important}
 html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"])>[class*="_footArea"]{display:grid!important}
 [class*="_footArea"]>[class*="_footerActions"],[class*="_footArea"]>[class*="_footerActions"]>div,[class*="_footArea"]>[class*="_footerActions"]>div>[data-slot-item]{display:contents!important}
@@ -109,13 +113,18 @@ export const DSH_CONVERSATION_CSS = `
 [data-trigger-menu] [role=option]>span{text-align:left}
 [data-conversation-scroll]{--bt-composer-h:var(--dsh-composer-height,152px);--bt-composer-inset:var(--dsh-composer-height,152px)}
 [class*="_scroll"]>[class*="_column"]::before{content:var(--bt-first-sep,none);display:block;flex:none;height:28px;margin:17px 0 12px;font-size:12px;line-height:28px;text-align:center;color:var(--bt-ink-2);white-space:nowrap}
+/* Keep step-process bodies visible because DSH's useSearchableHidden applies
+   hidden="until-found" (UA content-visibility: hidden), which would hide inline
+   DS Bot cards and replies. content-visibility is non-inherited, so individual
+   .bt-bubble/.bt-ububble rows still keep content-visibility: auto in styles.js
+   while avoiding issue 3625 blank unpainted message bodies inside process groups. */
 [data-step-process]>div:first-child{display:none!important}
 [data-step-process]>[data-step-process-body]{display:block!important;content-visibility:visible!important;max-height:none!important;overflow:visible!important;mask-image:none!important;scrollbar-gutter:auto!important}
-[data-step-process]:has(.bt-secret)>div:first-child{display:none!important}
-[data-step-process]:has(.bt-secret)>[data-step-process-body]{display:block!important;content-visibility:visible!important;max-height:none!important;overflow:visible!important;mask-image:none!important;scrollbar-gutter:auto!important}
 :is([data-step-process],[data-turn-process-hidden])[hidden]{content-visibility:visible!important}
-[class*="_flowItem"]:has(> [data-slot="conversation.chat.node"]:empty, > [data-slot="conversation.chat.node"][data-bt-emptied]){display:none!important}
-[data-step-process]:has(> [data-step-process-body] [data-slot="conversation.chat.node"][data-bt-emptied]):not(:has(> [data-step-process-body] [data-slot="conversation.chat.node"]:not([data-bt-emptied]))){display:none!important}
+/* adapter-dsh.js mirrors CellEmpty's data-bt-emptied onto _flowItem and
+   [data-step-process] so hiding empty tool groups avoids descendant :has(). */
+[class*="_flowItem"][data-bt-emptied],[class*="_flowItem"]:has(> [data-slot="conversation.chat.node"]:empty){display:none!important}
+[data-step-process][data-bt-emptied]{display:none!important}
 [class*="_header"]:has(.bt-head){border-bottom-color:transparent!important;box-shadow:none!important}
 header[class*="_header"]:has(.bt-head){position:absolute!important;top:0;left:0;right:0;z-index:8;display:flex!important;padding:10px 0 0!important;background:transparent!important;pointer-events:none;justify-content:center}
 header[class*="_header"]:has(.bt-head)::before{content:"";position:absolute;inset:0 0 auto;height:calc(74px + env(safe-area-inset-top,0px));background:linear-gradient(to bottom,var(--bt-main) 0%,var(--bt-main) calc(28px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 78%,transparent) calc(52px + env(safe-area-inset-top,0px)),color-mix(in srgb,var(--bt-main) 0%,transparent) 100%);pointer-events:none;z-index:-1}
