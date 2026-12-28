@@ -1605,14 +1605,17 @@ test('SettingsIntent surfaces macOS requires-approval guidance instead of report
     await ui.click('.bt-intent-apply')
     await ui.wait(10)
 
-    // Must not falsely transition to phase="done" ("1 setting changed") while OS approval is pending.
+    // Must not falsely transition to phase="done" ("1 setting changed") while OS approval is pending,
+    // and must render a non-error status hint (not a red bt-danger alert or stuck retry Apply button).
     assert.equal(ui.$('.bt-intent').dataset.phase, 'plan')
-    const alert = ui.$('[data-setting="intent:launch-at-login"] [role="alert"]')
-    assert.ok(alert, 'renders inline approval-pending alert on launch-at-login row')
-    assert.match(alert.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    assert.equal(ui.$('[data-setting="intent:launch-at-login"] [role="alert"]'), null, 'must not render red error alert for pending OS approval')
+    assert.equal(ui.$('.bt-intent-apply'), null, 'must converge pending row to live state and hide Apply retry button')
+    const status = ui.$('[data-setting="intent:launch-at-login"] [role="status"]')
+    assert.ok(status, 'renders inline approval-pending status hint on launch-at-login row')
+    assert.match(status.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
     await ui.close()
 
-    // Re-opening and searching Launch at login while reason is already requires-approval shows the hint immediately.
+    // Re-opening and searching Launch at login while reason is already requires-approval shows the status hint immediately.
     const ui2 = await open()
     await ui2.wait(10)
     await ui2.type('Launch at login')
@@ -1622,6 +1625,20 @@ test('SettingsIntent surfaces macOS requires-approval guidance instead of report
     assert.ok(row)
     assert.match(row.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
     await ui2.close()
+
+    // When a plan proposes turning Launch at login ON while reason is already requires-approval,
+    // the status hint takes precedence over "Now Off".
+    const ui3 = await open({
+      plan: async () => ({ items: [{ id: 'launch-at-login', value: true }] }),
+    })
+    await ui3.wait(10)
+    await ui3.type('turn on launch at login')
+    await ui3.enter()
+    await ui3.wait(10)
+    const planStatus = ui3.$('[data-setting="intent:launch-at-login"] [role="status"]')
+    assert.ok(planStatus, 'status hint is not masked by "Now Off" on a planned row')
+    assert.match(planStatus.textContent, /Approve DS Bot in System Settings → Login Items to finish enabling\./)
+    await ui3.close()
   } finally {
     if (prevApp === undefined) delete globalThis.dsBotApp
     else globalThis.dsBotApp = prevApp

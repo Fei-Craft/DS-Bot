@@ -421,8 +421,9 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
       save: async (enabled) => {
         const result = await setLoginItemEnabled(enabled)
         if (enabled && result?.reason === 'requires-approval') {
-          throw new Error(t('Approve DS Bot in System Settings → Login Items to finish enabling.'))
+          return { pending: t('Approve DS Bot in System Settings → Login Items to finish enabling.') }
         }
+        return undefined
       },
     } : null,
     telemetry: tel && typeof actions.telemetryUpdate === 'function' ? { value: tel, save: async (patch) => { setTelemetry(await actions.telemetryUpdate(patch)); onSaved() } } : null,
@@ -511,9 +512,10 @@ function ControlRow({ row, control, catalog, roster, actions, set, failure, disa
         control.bot ? h(BotAvatar, { bot: control.bot, size: 22, badge: false, live: false }) : h(RoomAvatar, { room: control.room, roster, size: 22 }),
         h('span', null, `${owner.name} · ${control.label}`))
     : control.label
+  const statusHint = control.hint ? h('span', { role: 'status' }, control.hint) : null
   const line = h(SettingRow, {
     label,
-    hint: failure ? h('span', { className: 'bt-danger', role: 'alert' }, failure) : (now ?? control.hint ?? null),
+    hint: failure ? h('span', { className: 'bt-danger', role: 'alert' }, failure) : (statusHint ?? now ?? null),
     className: `bt-intent-row${control.kind === 'model' ? ' bt-set-model' : ''}${now ? ' bt-intent-new' : ''}`,
     settingId: `intent:${order}`,
   }, control.themes ? null : h(ControlField, { control, value, models: catalog.models, roster, actions, set, disabled, planned: proposed }))
@@ -745,22 +747,29 @@ export function SettingsIntent({ context: base, useUpdate, leaving = false, onOp
   const commit = async (changes, after) => {
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph()
     const before = changes.map(({ control }) => ({ control, value: control.value }))
-    const { saved, failed } = await saveChanges(changes)
+    const { saved, pending, failed } = await saveChanges(changes)
     const kept = new Set(saved.map(({ control }) => control.id))
     setFailures(Object.fromEntries(failed.map(({ control, message }) => [control.id, hostText(message)])))
-    after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) })
+    after({ pending, failed, undo: before.filter(({ control }) => kept.has(control.id)) })
   }
   const apply = () => {
     if (proposals.length === 0 || readOnly || phase !== 'plan' || proposals.some(({ control }) => control.busy === true)) return
     if (proposals.some(({ control }) => control.id === 'launch-at-login') && readLoginItemState().busy) return
     setPhase('saving')
-    void commit(proposals, ({ failed, undo: saved }) => {
+    void commit(proposals, ({ pending, failed, undo: saved }) => {
       // A second try after a refusal is still the same round: Undo takes all of it back.
       const undo = [...(done?.undo ?? []), ...saved]
-      if (failed.length > 0) {
-        // Saved rows leave, with their Undo; what was refused stays with its reason.
+      if (failed.length > 0 || pending.length > 0) {
+        // Saved rows leave, with their Undo; failed rows stay proposed for retry;
+        // pending rows (e.g. macOS Login Items approval) converge to their live state
+        // with their non-error status hint and exit retry mode.
         const refused = new Set(failed.map(({ control }) => control.id))
-        setRows(list => list.filter(row => refused.has(row.id) || !('proposed' in row)))
+        const awaiting = new Set(pending.map(({ control }) => control.id))
+        setRows(list => list.flatMap((row) => {
+          if (refused.has(row.id) || !('proposed' in row)) return [row]
+          if (awaiting.has(row.id)) return [{ id: row.id }]
+          return []
+        }))
         setDone(undo.length > 0 ? { count: undo.length, undo } : null)
         setPhase('plan')
         return

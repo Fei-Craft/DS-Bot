@@ -113,8 +113,23 @@ test('Windows packaged app uses process.execPath and PORTABLE_EXECUTABLE_FILE wh
       lastExecPath: 'C:\\Program Files\\DS Bot\\DS Bot.exe',
     })
 
-    // Portable executable path takes precedence on Windows and re-registers when path changes.
-    const portableApp = makeFakeApp({ packaged: true })
+    // Portable executable path takes precedence on Windows and re-registers when path changes
+    // while the previous path is still enabled in Windows.
+    const registeredPaths = new Set(['C:\\Program Files\\DS Bot\\DS Bot.exe'])
+    const portableCalls = []
+    const portableApp = {
+      isPackaged: true,
+      calls: portableCalls,
+      getLoginItemSettings(options) {
+        portableCalls.push({ method: 'get', options })
+        return { openAtLogin: registeredPaths.has(options?.path) }
+      },
+      setLoginItemSettings(settings) {
+        portableCalls.push({ method: 'set', settings })
+        if (settings.openAtLogin) registeredPaths.add(settings.path)
+        else registeredPaths.delete(settings.path)
+      },
+    }
     const portable = createLoginItemManager({
       app: portableApp,
       prefsFile,
@@ -1112,8 +1127,10 @@ test('Linux WAL recovery restoring v1 pendingDesktopContent on v2 preserves save
       homeDir: join(dir, 'home'),
     })
 
-    // First reconcile() finishes WAL recovery: restores v1 desktop content and preserves v1 lastExecPath.
-    assert.deepEqual(upgraded.reconcile(), { enabled: true, supported: true, reason: null })
+    // First reconcile() finishes WAL recovery: restores v1 desktop content, preserves v1 lastExecPath,
+    // and returns live get() state (enabled: false on v2 since the restored file points to v1).
+    assert.deepEqual(upgraded.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(upgraded.get(), { enabled: false, supported: true, reason: null })
     assert.equal(readFileSync(desktopPath, 'utf8'), v1DesktopContent)
     assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: true, lastExecPath: v1Exec })
 
@@ -1197,5 +1214,227 @@ test('Linux WAL recovery does not overwrite or unlink an unreadable pre-existing
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Windows reconcile() respects external disable even after install-path relocation', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const oldPath = 'C:\\Old\\DS Bot.exe'
+    const newPath = 'D:\\New\\DS Bot.exe'
+    const registeredPaths = new Set([oldPath])
+    const calls = []
+    const winApp = {
+      isPackaged: true,
+      getLoginItemSettings(options) {
+        calls.push({ method: 'get', options })
+        return { openAtLogin: registeredPaths.has(options?.path) }
+      },
+      setLoginItemSettings(settings) {
+        calls.push({ method: 'set', settings })
+        if (settings.openAtLogin) registeredPaths.add(settings.path)
+        else registeredPaths.delete(settings.path)
+      },
+    }
+
+    writeLoginItemPrefs(prefsFile, true, oldPath)
+    // User disables/deletes the startup entry externally while the app is closed.
+    registeredPaths.clear()
+
+    const relocated = createLoginItemManager({
+      app: winApp,
+      prefsFile,
+      platform: 'win32',
+      execPath: newPath,
+      env: {},
+    })
+    assert.deepEqual(relocated.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(calls.some(c => c.method === 'set'), false, 'must not re-register after external disable')
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: false })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('DS_BOT_SHELL_DATA isolation remains intact across repeated launches and path changes', () => {
+  const dir = makeTempDir()
+  try {
+    // Linux: launch A matches real system .desktop (enabled-current), then launch B uses a different path.
+    const xdgHome = join(dir, 'xdg-iso-two-launch')
+    const isolatedLinuxData = join(dir, 'isolated-linux')
+    const linuxPrefs = join(isolatedLinuxData, LOGIN_ITEM_PREFS_FILE)
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    const pathA = '/opt/dsbot-a.AppImage'
+    const pathB = '/opt/dsbot-b.AppImage'
+    const originalDesktop = buildLinuxDesktopEntry(pathA)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    writeFileSync(desktopPath, originalDesktop)
+
+    const linuxA = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile: linuxPrefs,
+      platform: 'linux',
+      execPath: '/tmp/.mount_a/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: pathA, DS_BOT_SHELL_DATA: isolatedLinuxData },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(linuxA.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(readLoginItemPrefs(linuxPrefs), { openAtLogin: false })
+
+    const linuxB = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile: linuxPrefs,
+      platform: 'linux',
+      execPath: '/tmp/.mount_b/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome, APPIMAGE: pathB, DS_BOT_SHELL_DATA: isolatedLinuxData },
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(linuxB.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), originalDesktop, 'second isolated launch must not overwrite real .desktop')
+
+    // Even if isolated prefs already had openAtLogin: true for pathA, launch B must not overwrite OS .desktop.
+    writeLoginItemPrefs(linuxPrefs, true, pathA)
+    assert.deepEqual(linuxB.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), originalDesktop, 'isolated saved openAtLogin must not overwrite real .desktop')
+
+    // Windows: isolated instance must neither write openAtLogin: true on first launch nor call setLoginItemSettings on path switch.
+    const isolatedWinData = join(dir, 'isolated-win')
+    const winPrefs = join(isolatedWinData, LOGIN_ITEM_PREFS_FILE)
+    const winApp = makeFakeApp({ packaged: true, initialOpenAtLogin: true })
+    const winA = createLoginItemManager({
+      app: winApp,
+      prefsFile: winPrefs,
+      platform: 'win32',
+      execPath: 'C:\\Real\\DS Bot.exe',
+      env: { DS_BOT_SHELL_DATA: isolatedWinData },
+    })
+    assert.deepEqual(winA.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.deepEqual(readLoginItemPrefs(winPrefs), { openAtLogin: false })
+    assert.equal(winApp.calls.some(c => c.method === 'set'), false)
+
+    writeLoginItemPrefs(winPrefs, true, 'C:\\Real\\DS Bot.exe')
+    const winB = createLoginItemManager({
+      app: winApp,
+      prefsFile: winPrefs,
+      platform: 'win32',
+      execPath: 'D:\\Isolated\\DS Bot.exe',
+      env: { DS_BOT_SHELL_DATA: isolatedWinData },
+    })
+    assert.deepEqual(winB.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.equal(winApp.calls.some(c => c.method === 'set'), false, 'isolated Windows path switch must not call setLoginItemSettings')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Linux set() WAL records Exec= path from pre-existing stale .desktop so recovery stays consistent with get()', () => {
+  const dir = makeTempDir()
+  try {
+    const xdgHome = join(dir, 'xdg-wal-stale-exec')
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const desktopPath = join(xdgHome, 'autostart', LINUX_DESKTOP_FILE)
+    const oldExec = '/old/dsbot'
+    const newExec = '/new/dsbot'
+    const oldDesktop = buildLinuxDesktopEntry(oldExec)
+    mkdirSync(join(xdgHome, 'autostart'), { recursive: true })
+    writeFileSync(desktopPath, oldDesktop)
+    // Prefs are missing / openAtLogin: false (no lastExecPath recorded).
+    writeLoginItemPrefs(prefsFile, false)
+
+    // Inject a failure during the final prefs commit and during rollback so WAL stays on disk.
+    let prefsLookups = 0
+    const badPrefs = join(dir, 'unwritable-commit')
+    mkdirSync(badPrefs, { recursive: true })
+    const manager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile: () => {
+        prefsLookups += 1
+        // Lookup 1 is the initial read + WAL pre-write; fail by pointing to a broken path isn't needed if
+        // we simulate a crash right after applyOs(true) by inspecting WAL pre-written before applyOs.
+        return prefsFile
+      },
+      platform: 'linux',
+      execPath: newExec,
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: join(dir, 'home'),
+    })
+    // Verify WAL pre-write captures oldExec from the pre-existing .desktop file:
+    let walDuringApply = null
+    const envSpy = {
+      get XDG_CONFIG_HOME() {
+        if (walDuringApply === null && existsSync(prefsFile)) {
+          const parsed = readLoginItemPrefs(prefsFile)
+          if (typeof parsed.pendingTarget === 'boolean') walDuringApply = parsed
+        }
+        return xdgHome
+      },
+    }
+    const spyManager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: newExec,
+      env: envSpy,
+      homeDir: join(dir, 'home'),
+    })
+    assert.deepEqual(spyManager.set(true), { enabled: true, supported: true, reason: null })
+    assert.equal(walDuringApply?.pendingTarget, true)
+    assert.equal(walDuringApply?.lastExecPath, oldExec, 'WAL rollbackLastExecPath must use Exec= from existing .desktop')
+    assert.equal(walDuringApply?.pendingDesktopContent, oldDesktop)
+
+    // Simulate crash recovery with that WAL on disk: reconcile() restores oldDesktop, persists oldExec,
+    // returns enabled: false matching get(), and next reconcile() migrates to newExec instead of disabling.
+    writeLoginItemPrefs(prefsFile, true, newExec, {
+      pendingTarget: true,
+      pendingDesktopContent: oldDesktop,
+    })
+    assert.deepEqual(manager.reconcile(), { enabled: false, supported: true, reason: null })
+    assert.deepEqual(manager.get(), { enabled: false, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), oldDesktop)
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: true, lastExecPath: oldExec })
+
+    assert.deepEqual(manager.reconcile(), { enabled: true, supported: true, reason: null })
+    assert.equal(readFileSync(desktopPath, 'utf8'), buildLinuxDesktopEntry(newExec))
+    assert.deepEqual(readLoginItemPrefs(prefsFile), { openAtLogin: true, lastExecPath: newExec })
+    assert.ok(prefsLookups > 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('set() preserves an existing unfinished pendingTarget WAL when autostart recovery still fails', () => {
+  const dir = makeTempDir()
+  try {
+    const prefsFile = join(dir, LOGIN_ITEM_PREFS_FILE)
+    const xdgHome = join(dir, 'xdg-wal-preserve')
+    const hiddenContent = '[Desktop Entry]\nType=Application\nName=DS Bot\nExec=/opt/dsbot\nHidden=true\n'
+    writeLoginItemPrefs(prefsFile, false, null, {
+      pendingTarget: false,
+      pendingDesktopContent: hiddenContent,
+    })
+
+    // Make the autostart target path unwriteable by placing a directory at dsbot.desktop.
+    const autostartDir = join(xdgHome, 'autostart')
+    mkdirSync(join(autostartDir, LINUX_DESKTOP_FILE), { recursive: true })
+
+    const manager = createLoginItemManager({
+      app: makeFakeApp({ packaged: true }),
+      prefsFile,
+      platform: 'linux',
+      execPath: '/opt/dsbot',
+      env: { XDG_CONFIG_HOME: xdgHome },
+      homeDir: join(dir, 'home'),
+    })
+
+    assert.throws(() => manager.set(true))
+    assert.deepEqual(
+      readLoginItemPrefs(prefsFile),
+      { openAtLogin: false, pendingTarget: false, pendingDesktopContent: hiddenContent },
+      'failed set() must not erase prior unfinished pendingTarget / pendingDesktopContent WAL',
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 
 

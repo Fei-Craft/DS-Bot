@@ -383,16 +383,21 @@ export async function saveChanges(changes) {
     batches.get(key).changes.push(change)
   }
   const saved = []
+  const pending = []
   const failed = []
   for (const batch of batches.values()) {
     try {
-      await batch.save(batch.changes.map(({ control, value }) => control.part(value)))
-      saved.push(...batch.changes)
+      const result = await batch.save(batch.changes.map(({ control, value }) => control.part(value)))
+      if (result && typeof result === 'object' && typeof result.pending === 'string' && result.pending !== '') {
+        pending.push(...batch.changes.map(change => ({ ...change, message: result.pending })))
+      } else {
+        saved.push(...batch.changes)
+      }
     } catch (error) {
       failed.push(...batch.changes.map(change => ({ ...change, message: error?.message ?? String(error) })))
     }
   }
-  return { saved, failed }
+  return { saved, pending, failed }
 }
 
 /** A value in words, for the line that says what a setting is now. */

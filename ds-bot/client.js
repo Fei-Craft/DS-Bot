@@ -120360,16 +120360,21 @@ async function saveChanges(changes) {
     batches2.get(key).changes.push(change);
   }
   const saved = [];
+  const pending = [];
   const failed = [];
   for (const batch of batches2.values()) {
     try {
-      await batch.save(batch.changes.map(({ control, value }) => control.part(value)));
-      saved.push(...batch.changes);
+      const result = await batch.save(batch.changes.map(({ control, value }) => control.part(value)));
+      if (result && typeof result === "object" && typeof result.pending === "string" && result.pending !== "") {
+        pending.push(...batch.changes.map((change) => ({ ...change, message: result.pending })));
+      } else {
+        saved.push(...batch.changes);
+      }
     } catch (error) {
       failed.push(...batch.changes.map((change) => ({ ...change, message: error?.message ?? String(error) })));
     }
   }
-  return { saved, failed };
+  return { saved, pending, failed };
 }
 function valueText(control, value, models2 = []) {
   if (value === null || value === void 0 || value === "") {
@@ -120762,8 +120767,9 @@ function useDevice({ actions, ownWindow, useUpdate, askEpoch, onSaved }) {
       save: async (enabled) => {
         const result = await setLoginItemEnabled(enabled);
         if (enabled && result?.reason === "requires-approval") {
-          throw new Error(t("Approve DS Bot in System Settings → Login Items to finish enabling."));
+          return { pending: t("Approve DS Bot in System Settings → Login Items to finish enabling.") };
         }
+        return void 0;
       }
     } : null,
     telemetry: tel && typeof actions.telemetryUpdate === "function" ? { value: tel, save: async (patch) => {
@@ -120864,9 +120870,10 @@ function ControlRow({ row, control, catalog, roster, actions, set, failure, disa
     control.bot ? (0, import_react123.createElement)(BotAvatar, { bot: control.bot, size: 22, badge: false, live: false }) : (0, import_react123.createElement)(RoomAvatar, { room: control.room, roster, size: 22 }),
     (0, import_react123.createElement)("span", null, `${owner.name} · ${control.label}`)
   ) : control.label;
+  const statusHint2 = control.hint ? (0, import_react123.createElement)("span", { role: "status" }, control.hint) : null;
   const line = (0, import_react123.createElement)(SettingRow, {
     label,
-    hint: failure ? (0, import_react123.createElement)("span", { className: "bt-danger", role: "alert" }, failure) : now3 ?? control.hint ?? null,
+    hint: failure ? (0, import_react123.createElement)("span", { className: "bt-danger", role: "alert" }, failure) : statusHint2 ?? now3 ?? null,
     className: `bt-intent-row${control.kind === "model" ? " bt-set-model" : ""}${now3 ? " bt-intent-new" : ""}`,
     settingId: `intent:${order2}`
   }, control.themes ? null : (0, import_react123.createElement)(ControlField, { control, value, models: catalog.models, roster, actions, set, disabled, planned: proposed }));
@@ -121075,20 +121082,25 @@ function SettingsIntent({ context: base, useUpdate, leaving = false, onOpen, onC
   const commit = async (changes, after) => {
     if (changes.some(({ control }) => control.recolors)) triggerColorMorph();
     const before = changes.map(({ control }) => ({ control, value: control.value }));
-    const { saved, failed } = await saveChanges(changes);
+    const { saved, pending, failed } = await saveChanges(changes);
     const kept = new Set(saved.map(({ control }) => control.id));
     setFailures(Object.fromEntries(failed.map(({ control, message }) => [control.id, hostText(message)])));
-    after({ failed, undo: before.filter(({ control }) => kept.has(control.id)) });
+    after({ pending, failed, undo: before.filter(({ control }) => kept.has(control.id)) });
   };
   const apply2 = () => {
     if (proposals.length === 0 || readOnly || phase !== "plan" || proposals.some(({ control }) => control.busy === true)) return;
     if (proposals.some(({ control }) => control.id === "launch-at-login") && readLoginItemState().busy) return;
     setPhase("saving");
-    void commit(proposals, ({ failed, undo: saved }) => {
+    void commit(proposals, ({ pending, failed, undo: saved }) => {
       const undo2 = [...done?.undo ?? [], ...saved];
-      if (failed.length > 0) {
+      if (failed.length > 0 || pending.length > 0) {
         const refused = new Set(failed.map(({ control }) => control.id));
-        setRows((list2) => list2.filter((row) => refused.has(row.id) || !("proposed" in row)));
+        const awaiting = new Set(pending.map(({ control }) => control.id));
+        setRows((list2) => list2.flatMap((row) => {
+          if (refused.has(row.id) || !("proposed" in row)) return [row];
+          if (awaiting.has(row.id)) return [{ id: row.id }];
+          return [];
+        }));
         setDone(undo2.length > 0 ? { count: undo2.length, undo: undo2 } : null);
         setPhase("plan");
         return;

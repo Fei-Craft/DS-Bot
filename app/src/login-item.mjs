@@ -353,7 +353,14 @@ export function createLoginItemManager({
     const blocked = unsupportedState()
     if (blocked !== null) return blocked
     const prefsPath = resolvePrefsFile()
-    const previousPrefs = readLoginItemPrefs(prefsPath)
+    let previousPrefs = readLoginItemPrefs(prefsPath)
+    if (typeof previousPrefs.pendingTarget === 'boolean') {
+      // Complete any unfinished rollback from an earlier interrupted set() before
+      // overwriting the WAL; if recovery still fails (e.g. unwritable autostart dir),
+      // fail fast so the prior WAL record remains intact on disk.
+      reconcile()
+      previousPrefs = readLoginItemPrefs(prefsPath)
+    }
     const currentExecPath = resolveExecutablePath({ platform, execPath, env })
     const targetPath = enabled ? currentExecPath : null
 
@@ -363,7 +370,12 @@ export function createLoginItemManager({
     const rollbackTarget = platform === 'linux'
       ? linuxSnapshotRollbackTarget(previousLinuxSnapshot, previousPrefs.openAtLogin)
       : previous.enabled
-    const rollbackLastExecPath = rollbackTarget ? (previousPrefs.lastExecPath ?? currentExecPath) : null
+    const previousLinuxExecPath = platform === 'linux' && previousLinuxSnapshot?.exists === true
+      ? parseDesktopExecArgv0(parseLinuxDesktopEntry(previousLinuxSnapshot.content).Exec)
+      : null
+    const rollbackLastExecPath = rollbackTarget
+      ? (previousLinuxExecPath ?? previousPrefs.lastExecPath ?? currentExecPath)
+      : null
 
     // Pre-write pendingTarget (WAL) before mutating OS state so an unwritable prefs disk
     // fails before touching the OS, and an interruption between applyOs() and the final
@@ -418,9 +430,14 @@ export function createLoginItemManager({
         }
       }
       if (osMatchesPrevious) {
-        // OS is back to its previous state; clear the pre-written pendingTarget.
+        // OS is back to its previous state; restore previousPrefs (preserving any
+        // pre-existing unfinished WAL fields if present).
         try {
-          writeLoginItemPrefs(prefsPath, previousPrefs.openAtLogin, previousPrefs.lastExecPath ?? null)
+          writeLoginItemPrefs(prefsPath, previousPrefs.openAtLogin, previousPrefs.lastExecPath ?? null, {
+            pendingTarget: typeof previousPrefs.pendingTarget === 'boolean' ? previousPrefs.pendingTarget : null,
+            pendingDesktopContent: typeof previousPrefs.pendingDesktopContent === 'string' ? previousPrefs.pendingDesktopContent : null,
+            pendingDesktopUnreadable: previousPrefs.pendingDesktopUnreadable === true,
+          })
         } catch { /* best-effort when prefs disk is unwritable */ }
       }
       throw error
@@ -442,6 +459,11 @@ export function createLoginItemManager({
       const restoredDesktop = platform === 'linux' && typeof saved.pendingDesktopContent === 'string'
       if (restoredDesktop) {
         writeFileAtomic(linuxAutostartFile({ env, homeDir }), saved.pendingDesktopContent)
+        const restoredExecPath = target
+          ? (parseDesktopExecArgv0(parseLinuxDesktopEntry(saved.pendingDesktopContent).Exec) ?? saved.lastExecPath ?? currentExecPath)
+          : null
+        writeLoginItemPrefs(prefsPath, target, restoredExecPath)
+        return get()
       } else if (platform === 'linux') {
         const entry = readLinuxDesktopEntryState(linuxAutostartFile({ env, homeDir }), currentExecPath)
         if (saved.pendingDesktopUnreadable === true || entry.status === 'unreadable') {
@@ -455,9 +477,7 @@ export function createLoginItemManager({
       } else {
         applyOs(target)
       }
-      const nextExecPath = target
-        ? (restoredDesktop ? (saved.lastExecPath ?? currentExecPath) : currentExecPath)
-        : null
+      const nextExecPath = target ? currentExecPath : null
       writeLoginItemPrefs(prefsPath, target, nextExecPath)
       return { enabled: target, supported: true, reason: null }
     }
@@ -476,15 +496,19 @@ export function createLoginItemManager({
           return { enabled: true, supported: true, reason: null }
         }
         if (entry.status === 'enabled-current') {
-          writeLoginItemPrefs(prefsPath, true, currentExecPath)
+          if (!isolatedShellData) {
+            writeLoginItemPrefs(prefsPath, true, currentExecPath)
+          }
           return { enabled: true, supported: true, reason: null }
         }
         return { enabled: false, supported: true, reason: null }
       }
       const current = get()
       if (current.enabled) {
-        if (!isolatedShellData) applyOs(true)
-        writeLoginItemPrefs(prefsPath, true, currentExecPath)
+        if (!isolatedShellData) {
+          applyOs(true)
+          writeLoginItemPrefs(prefsPath, true, currentExecPath)
+        }
         return { enabled: true, supported: true, reason: null }
       }
       return current
@@ -514,19 +538,23 @@ export function createLoginItemManager({
         return { enabled: false, supported: true, reason: null }
       }
       if (entry.status !== 'enabled-current') {
+        if (isolatedShellData) {
+          return { enabled: false, supported: true, reason: null }
+        }
         applyOs(true)
       }
-      if (!hasRecordedPath || pathChanged) {
+      if (!isolatedShellData && (!hasRecordedPath || pathChanged)) {
         writeLoginItemPrefs(prefsPath, true, currentExecPath)
       }
       return { enabled: true, supported: true, reason: null }
     }
 
     // On Windows and macOS, respect external OS-level disabling when the executable path
-    // has not changed; only re-register on first write or after an upgrade/relocation.
+    // has not changed; on Windows, also check the previous path before migrating across
+    // relocation so an external disable followed by install-directory change is respected.
     const current = get()
     if (platform === 'darwin' && current.reason === 'requires-approval') {
-      if (!hasRecordedPath || pathChanged) {
+      if (!isolatedShellData && (!hasRecordedPath || pathChanged)) {
         writeLoginItemPrefs(prefsPath, true, currentExecPath)
       }
       return current
@@ -535,10 +563,20 @@ export function createLoginItemManager({
       writeLoginItemPrefs(prefsPath, false)
       return { enabled: false, supported: true, reason: null }
     }
+    if (platform === 'win32' && !current.enabled && pathChanged) {
+      const previousSettings = app.getLoginItemSettings({ path: saved.lastExecPath })
+      if (!previousSettings?.openAtLogin) {
+        writeLoginItemPrefs(prefsPath, false)
+        return { enabled: false, supported: true, reason: null }
+      }
+    }
     if (!current.enabled || pathChanged) {
+      if (isolatedShellData) {
+        return current
+      }
       applyOs(true)
     }
-    if (!hasRecordedPath || pathChanged) {
+    if (!isolatedShellData && (!hasRecordedPath || pathChanged)) {
       writeLoginItemPrefs(prefsPath, true, currentExecPath)
     }
     return { enabled: true, supported: true, reason: null }
