@@ -116,6 +116,7 @@ const sameBubbles = (a, b) => sameStringList(a.texts, b.texts)
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
   && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
+  && a.roster?.prefs?.voice === b.roster?.prefs?.voice
 
 // `lead` (a sender avatar in group chats) sits beside the last bubble, in the same
 // row, so it lines up with the bubble whether or not reactions hang below it.
@@ -228,6 +229,7 @@ const sameBubble = (a, b) => a.text === b.text
   && sameMentionBots(a.roster?.bots, b.roster?.bots)
   && a.roster?.byId?.[a.selfId]?.name === b.roster?.byId?.[b.selfId]?.name
   && a.roster?.prefs?.deepseekServices === b.roster?.prefs?.deepseekServices
+  && a.roster?.prefs?.voice === b.roster?.prefs?.voice
 
 // `lang` is compared in `sameBubble` to invalidate memoization on language switches;
 // `mdLabels()` is already content-addressed per language so Bubble reads it directly.
@@ -344,6 +346,7 @@ export function ReadAloudButton({ readKey, text, roster, actions, className = 'b
       text,
       prefs: roster?.prefs,
       synthesizeSpeech: actions?.synthesizeSpeech,
+      synthesizeVoice: actions?.synthesizeVoice,
       onError: message => actions?.notice?.(t(message), { tone: 'warn' }),
     })
   }

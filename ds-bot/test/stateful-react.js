@@ -167,3 +167,37 @@ export function makeStatefulReact() {
   }
   return { React, render, unmount }
 }
+
+// Just enough of a window for an anchored menu to open: `attachMenus` (the second argument
+// of `render`) gives each menu trigger a place on screen.
+export const menuWindow = () => ({
+  innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+})
+export function attachMenus(node) {
+  if (Array.isArray(node)) { node.forEach(attachMenus); return }
+  if (!node || typeof node !== 'object') return
+  const ref = node.props?.ref
+  if (node.props?.['aria-haspopup'] === 'menu' && ref && typeof ref === 'object') {
+    ref.current = { contains: () => false, focus() {}, getBoundingClientRect: () => ({ left: 900, right: 928, top: 100, bottom: 128, width: 28, height: 28 }) }
+  }
+  for (const child of node.children ?? []) attachMenus(child)
+}
+export const menuDocument = () => ({ body: null, activeElement: null, addEventListener() {}, removeEventListener() {} })
+function nodesOf(node, match, out = []) {
+  if (Array.isArray(node)) { for (const child of node) nodesOf(child, match, out); return out }
+  if (!node || typeof node !== 'object') return out
+  if (match(node)) out.push(node)
+  return nodesOf(node.children ?? [], match, out)
+}
+const words = node => (typeof node === 'object' && node !== null ? (Array.isArray(node) ? node : node.children ?? []).map(words).join('') : String(node ?? ''))
+export const menuTrigger = (tree, name) => nodesOf(tree, node => node.type === 'button' && node.props?.['aria-label'] === `${name} actions`)[0]
+/** Opens the menu of the row called `name`; `draw` renders with `attachMenus`. */
+export function openMenu(draw, name) {
+  menuTrigger(draw(), name).props.onClick()
+  draw() // places the menu
+  return nodesOf(draw(), node => node.props?.role === 'menuitem').map(node => ({ label: words(node), choose: () => node.props.onClick() }))
+}
+export const chooseMenu = (draw, name, label) => openMenu(draw, name).find(item => item.label === label).choose()
+/** Presses the confirming button of the open confirmation. */
+export const confirmDialog = draw => nodesOf(draw(), node => node.type === 'button' && node.props?.['data-confirm'] !== undefined)[0].props.onClick()
