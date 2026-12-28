@@ -52,6 +52,7 @@ function page(update) {
   const buttons = find(row?.children ?? [], node => (node.type === 'button' ? [node] : []))
   return {
     hint: row?.props?.hint,
+    hasRow: Boolean(row),
     buttons: buttons.map(node => ({ text: node.children[0], className: node.props.className, click: () => node.props.onClick() })),
     autoSwitch: autoSwitch ? { on: autoSwitch.props.on, toggle: next => autoSwitch.props.onChange(next) } : null,
     channelSelect: channelSelect
@@ -138,10 +139,10 @@ test('update channel dropdown calls setOwnAppUpdateChannel and stays hidden outs
   assert.equal(webView.channelSelect, null)
 })
 
-test('without an app update state the row keeps today\'s text and no button', () => {
+test('without an app update state there is no empty DS Bot row', () => {
   for (const ownApp of [undefined, null, 'checking', {}]) {
     const view = page({ source: 'app', ownApp })
-    assert.equal(view.hint, 'Updates come with the DS Bot app.')
+    assert.equal(view.hasRow, false)
     assert.deepEqual(view.buttons, [])
   }
 })
