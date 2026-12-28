@@ -62,7 +62,7 @@ export function ViewBlueprintBody({ sessionId, id, draftId, root, settledAnswer,
   unframed?: boolean
   onSettled?: () => void
 }) {
-  const draftKey = viewDraftKey(sessionId, { id }, draftId)
+  const draftKey = viewDraftKey(sessionId, { id }, draftId, { displayOnly })
   const drafts = useDrafts()
   const [inputs, setInputs] = usePersistentState<Map<string, unknown>>(draftKey, () => {
     const defaults = collectInputs(root)

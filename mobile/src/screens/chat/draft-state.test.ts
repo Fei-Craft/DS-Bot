@@ -187,7 +187,7 @@ test('ChatView uses external per-chat drafts, keeps secrets local, and unifies v
   assert.match(read('../NeedsYou.tsx'), /viewDraftIdentity\(view, 'tail'\)/)
   assert.match(read('../NeedsYou.tsx'), /inboxRowDraftKey\(hostId, row, bot\?\.sessionId, target\)/)
   assert.match(read('../NeedsYou.tsx'), /keepHostDrafts\(hostId, 'question:'/)
-  assert.match(read('./view.tsx'), /viewDraftKey\(sessionId, \{ id \}, draftId\)/)
+  assert.match(read('./view.tsx'), /viewDraftKey\(sessionId, \{ id \}, draftId, \{ displayOnly \}\)/)
 })
 
 test('inbox background task cards use isolated :inbox: maps so ChatView keepDrafts cannot evict them', () => {
@@ -335,5 +335,38 @@ test('subscribeDraftEntry notifies listeners when clearDrafts or keepDrafts remo
   const src = readFileSync(new URL('./draft-state.ts', import.meta.url), 'utf8')
   assert.match(src, /return subscribeDraftEntry\(drafts, key, \(\) => \{/)
   assert.match(src, /drafts\.set\(key, resolved\)[\s\S]*?notifyDraftEntry\(drafts, key\)/)
+})
+
+test('display-only view drafts use display-view: prefix so keepDrafts(view:) and team polls never reset them', () => {
+  const displayKey = viewDraftKey('s1', {}, 'row-display-1', { displayOnly: true })
+  const pendingKey = viewDraftKey('s1', { id: 'v-pending-1' }, 'row-pending-1')
+  assert.equal(displayKey, 'display-view:s1:row-display-1')
+  assert.equal(pendingKey, 'view:s1:v-pending-1')
+
+  const drafts = new Map<string, unknown>([
+    [displayKey!, new Map([['slider', 42]])],
+    [`${displayKey!}/form`, { note: 'keep me' }],
+    [pendingKey!, new Map([['choice', 'a']])],
+  ])
+  let displayNotifies = 0
+  let pendingNotifies = 0
+  const unsubDisplay = subscribeDraftEntry(drafts, displayKey!, () => { displayNotifies += 1 })
+  const unsubPending = subscribeDraftEntry(drafts, pendingKey!, () => { pendingNotifies += 1 })
+  try {
+    keepDrafts(drafts, 'view:', [])
+    assert.equal(drafts.has(displayKey!), true, 'keepDrafts(view:) must preserve display-only view state')
+    assert.equal(drafts.has(`${displayKey!}/form`), true, 'keepDrafts(view:) must preserve display-only child state')
+    assert.equal(displayNotifies, 0, 'display-only view subscribers must not be notified by pending view pruning')
+    assert.equal(drafts.has(pendingKey!), false, 'settled pending view must still be pruned')
+    assert.equal(pendingNotifies, 1)
+  } finally {
+    unsubDisplay()
+    unsubPending()
+  }
+
+  const chatSrc = readFileSync(new URL('../Chat.tsx', import.meta.url), 'utf8')
+  const needsYouSrc = readFileSync(new URL('../NeedsYou.tsx', import.meta.url), 'utf8')
+  assert.match(chatSrc, /const teamReady = team !== null[\s\S]*?\[teamReady, archived, drafts, questionsSig, viewsSig\]/)
+  assert.match(needsYouSrc, /const teamReady = team !== null[\s\S]*?\[teamReady, hostId, drafts, questionDraftSig, viewDraftSig\]/)
 })
 

@@ -1168,7 +1168,7 @@ test('Chat.tsx deliver guards teardown generation, outbox quota rejection, failu
   assert.match(src, /await readChat\(call, kind, id\)[\s\S]*?if \(!outboxOf\(key\)\.some\(o => o\.item\.localId === localId\)\)/)
   assert.match(src, /void abortHostStagedAttachment\(hostId, \{ id: stagedId \}, call\)/)
   assert.match(src, /if \(entry\.item\.local === 'sending'\) return/)
-  assert.match(src, /useEffect\(\(\) => \{\s*if \(team === null \|\| archived\) return\s*keepDrafts\(drafts, 'question:'/)
+  assert.match(src, /const teamReady = team !== null\s*useEffect\(\(\) => \{\s*if \(!teamReady \|\| archived\) return\s*keepDrafts\(drafts, 'question:'/)
   assert.match(src, /code === 'bot\/stale'/)
   assert.match(src, /void abortOutboxAttachments\(hostId, entry\.attachments, call, false\)/)
 
@@ -1866,6 +1866,120 @@ test('confirmed stage-upload-abort prevents subsequent failed duplicate aborts f
   assert.equal(closedCalls, 1, 'committed staged id must still be aborted even if uploadId-only abort succeeded earlier')
   assert.equal(pendingHostAbortCount(hostA), 1)
   assert.equal(hostAttachmentBytes(hostA, 'disk'), fortyMiB)
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('uploadId-only abort confirmation must not drop a queued { uploadId, id } pending abort', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-asym-pending'
+  const fileSize = 512 * 1024
+  const item = makeItem('f-asym', { kind: 'file', size: fileSize })
+
+  let resolveUploadOnly!: () => void
+  const slowUploadOnlyCall = () => new Promise<void>(resolve => { resolveUploadOnly = resolve })
+  const failingCall = async () => { throw new Error('TRANSPORT_CLOSED') }
+
+  // 1. Start an uploadId-only abort while final chunk is in flight.
+  const uploadOnlyPromise = abortHostStagedAttachment(hostA, { uploadId: 'u-asym-1' }, slowUploadOnlyCall)
+
+  // 2. Final chunk reply arrives with committed stagedId; its abort fails and queues { uploadId, id }.
+  await abortOutboxStagedTarget(hostA, { item, status: 'ready', progress: 1, handle: {} }, { uploadId: 'u-asym-1', id: 's-asym-1' }, failingCall, true)
+  assert.equal(pendingHostAbortCount(hostA), 1)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), fileSize)
+
+  // 3. The earlier uploadId-only abort resolves (e.g. host returned aborted: false after finalizeUpload).
+  resolveUploadOnly()
+  await uploadOnlyPromise
+  assert.equal(pendingHostAbortCount(hostA), 1, 'resolving { uploadId } must not drop queued { uploadId, id }')
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), fileSize)
+
+  // 4. A duplicate uploadId-only abort hitting isAbortConfirmed must also not drop queued { uploadId, id }.
+  await abortHostStagedAttachment(hostA, { uploadId: 'u-asym-1' }, async () => ({}))
+  assert.equal(pendingHostAbortCount(hostA), 1, 'isAbortConfirmed({ uploadId }) must not drop queued { uploadId, id }')
+
+  // 5. Reconnect flush must still abort the committed stagedId and release quota.
+  const flushed: Array<{ uploadId?: string; id?: string }> = []
+  await flushPendingHostAborts(hostA, async (ep, payload) => {
+    if (ep === 'stage-upload-abort') flushed.push(payload as { uploadId?: string; id?: string })
+    return {}
+  })
+  assert.equal(flushed.length, 1)
+  assert.equal(flushed[0].id, 's-asym-1')
+  assert.equal(pendingHostAbortCount(hostA), 0)
+  assert.equal(hostAttachmentBytes(hostA, 'disk'), 0)
+
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+})
+
+test('clearAllDraftAttachments offline fallback synchronously queues pending aborts for concurrent onBeforeClose flush', async () => {
+  await clearAllDraftAttachments()
+  clearPendingHostAborts()
+  const hostA = 'host-signout-race'
+  const chatDraft = `${hostA}:bot:draft`
+  const chatOutbox = `${hostA}:bot:outbox`
+  const itemDraft = makeItem('f-so-draft', { kind: 'file', size: 1024 })
+  const itemOutbox = makeItem('f-so-outbox', { kind: 'file', size: 2048 })
+
+  let rejectOfflineDraft!: (err: Error) => void
+  let rejectOfflineOutbox!: (err: Error) => void
+  const detachedCall = (ep: string, payload?: unknown) => {
+    if (ep === 'stage-upload-abort') {
+      const target = payload as { id?: string }
+      return new Promise((_, reject) => {
+        if (target.id === 's-so-draft') rejectOfflineDraft = reject
+        else rejectOfflineOutbox = reject
+      })
+    }
+    return Promise.resolve({})
+  }
+
+  enqueueDraftAttachments(chatDraft, [itemDraft], {
+    call: detachedCall,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+    uploadFn: async () => ({ id: 's-so-draft', kind: 'file', size: 1024 }),
+  })
+  enqueueDraftAttachments(chatOutbox, [itemOutbox], {
+    call: detachedCall,
+    canChunkUpload: true,
+    canAttachImages: true,
+    canAttachFiles: true,
+    maxImageBytes: 25 * 1024 * 1024,
+    maxFileBytes: 50 * 1024 * 1024,
+    uploadFn: async () => ({ id: 's-so-outbox', kind: 'file', size: 2048 }),
+  })
+  await flush()
+  const taken = takeDraftAttachments(chatOutbox)
+  assert.equal(taken.length, 1)
+
+  // Explicit sign-out calls clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
+  // before onBeforeClose('cloud-auth') resolves loadCloudSession().
+  const clearPromise = clearAllDraftAttachments(undefined, undefined, { clearOutbox: true })
+
+  // Synchronously (before detachedCall rejects), pendingHostAborts must already contain both staged IDs.
+  assert.equal(pendingHostAbortCount(hostA), 2, 'offline fallback must enqueue pending aborts synchronously')
+
+  // Concurrent onBeforeClose('cloud-auth') flushes via live rawCall BEFORE detachedCall rejects.
+  const flushedIds: string[] = []
+  await flushPendingHostAborts(hostA, async (ep, payload) => {
+    if (ep === 'stage-upload-abort') flushedIds.push((payload as { id: string }).id)
+    return {}
+  })
+  assert.deepEqual(flushedIds.sort(), ['s-so-draft', 's-so-outbox'])
+  assert.equal(pendingHostAbortCount(hostA), 0)
+
+  // Now the detached fallback calls reject with offline(); they must not re-enqueue already-confirmed aborts.
+  rejectOfflineDraft(new Error('offline'))
+  rejectOfflineOutbox(new Error('offline'))
+  await clearPromise
+  assert.equal(pendingHostAbortCount(hostA), 0, 'late offline rejections must not re-enqueue confirmed aborts')
 
   await clearAllDraftAttachments()
   clearPendingHostAborts()

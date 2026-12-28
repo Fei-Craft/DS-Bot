@@ -378,11 +378,21 @@ function releaseInflightAbort(reservation: InflightHostAbort | undefined): void 
   if (reservation.activeCount <= 0) inflightHostAborts.delete(reservation)
 }
 
+function pendingAbortSatisfiedBy(
+  entry: { uploadId?: string; id?: string },
+  confirmed: { uploadId?: string; id?: string },
+): boolean {
+  if (entry.id !== undefined) {
+    return confirmed.id !== undefined && entry.id === confirmed.id
+  }
+  return entry.uploadId !== undefined && confirmed.uploadId !== undefined && entry.uploadId === confirmed.uploadId
+}
+
 function removeMatchingPendingAborts(hostId: string | undefined, target: { uploadId?: string; id?: string }): void {
   if (!hostId) return
   const list = pendingHostAborts.get(hostId)
   if (list === undefined) return
-  const remaining = list.filter(entry => !abortTargetsMatch(entry, target))
+  const remaining = list.filter(entry => !pendingAbortSatisfiedBy(entry, target))
   if (remaining.length === 0) pendingHostAborts.delete(hostId)
   else if (remaining.length !== list.length) pendingHostAborts.set(hostId, remaining)
 }
@@ -392,7 +402,7 @@ function sendAbortWithRetry(
   target: { uploadId?: string; id?: string },
   call?: AttachmentCall,
   abortFn?: AttachmentAbortFn,
-  options?: { quota?: PendingAbortQuota; reserveUntilConfirmed?: boolean },
+  options?: { quota?: PendingAbortQuota; reserveUntilConfirmed?: boolean; enqueuePendingBeforeCall?: boolean },
 ): Promise<void> {
   if (!target.uploadId && !target.id) return Promise.resolve()
   const now = Date.now()
@@ -403,6 +413,9 @@ function sendAbortWithRetry(
   if (call === undefined) {
     enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
     return Promise.resolve()
+  }
+  if (options?.enqueuePendingBeforeCall === true) {
+    enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
   }
   let reservation: InflightHostAbort | undefined
   if (
@@ -608,7 +621,7 @@ function abortAndCleanup(
   abortFn?: AttachmentAbortFn,
   cleanupLocal = true,
   hostId?: string,
-  abortOptions?: { quota?: PendingAbortQuota; reserveUntilConfirmed?: boolean },
+  abortOptions?: { quota?: PendingAbortQuota; reserveUntilConfirmed?: boolean; enqueuePendingBeforeCall?: boolean },
 ): Promise<void> {
   attachment.handle?.abort?.abort()
   if (attachment.abort !== undefined && attachment.abort !== attachment.handle?.abort) {
@@ -682,7 +695,11 @@ function patchAttachment(chatKey: string, id: string, patch: Partial<DraftAttach
   notify(chatKey)
 }
 
-function evictChatEntry(chatKey: string, overrideCall?: AttachmentCall): Promise<void>[] {
+function evictChatEntry(
+  chatKey: string,
+  overrideCall?: AttachmentCall,
+  options?: { enqueuePendingBeforeCall?: boolean },
+): Promise<void>[] {
   const chatEntry = entries.get(chatKey)
   if (chatEntry === undefined) return []
   entries.delete(chatKey)
@@ -692,7 +709,11 @@ function evictChatEntry(chatKey: string, overrideCall?: AttachmentCall): Promise
   const aborts: Promise<void>[] = []
   for (const attachment of chatEntry.attachments) {
     const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
-    aborts.push(abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota, reserveUntilConfirmed: true }))
+    aborts.push(abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, {
+      quota,
+      reserveUntilConfirmed: true,
+      enqueuePendingBeforeCall: options?.enqueuePendingBeforeCall,
+    }))
   }
   notify(chatKey)
   return aborts
@@ -1631,7 +1652,7 @@ export function clearAllDraftAttachments(
     const hostCall = call !== undefined && (callHostId === undefined || callHostId === entry.hostId)
       ? call
       : undefined
-    aborts.push(...evictChatEntry(key, hostCall))
+    aborts.push(...evictChatEntry(key, hostCall, { enqueuePendingBeforeCall: hostCall === undefined }))
   }
   for (const [attachment, info] of [...inflightOutbox.entries()]) {
     inflightOutbox.delete(attachment)
@@ -1645,7 +1666,11 @@ export function clearAllDraftAttachments(
       stagedBytes: info.stagedBytes,
       expiresAt: (committedAt ?? Date.now()) + HOST_STAGED_TTL_MS,
     }
-    aborts.push(abortAndCleanup(attachment, hostCall ?? info.call, info.abortFn, clearOutbox, info.hostId, { quota, reserveUntilConfirmed: true }))
+    aborts.push(abortAndCleanup(attachment, hostCall ?? info.call, info.abortFn, clearOutbox, info.hostId, {
+      quota,
+      reserveUntilConfirmed: true,
+      enqueuePendingBeforeCall: hostCall === undefined,
+    }))
   }
   if (clearOutbox) {
     for (const listener of [...clearAllListeners]) {

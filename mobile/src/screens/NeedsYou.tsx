@@ -461,21 +461,22 @@ export function NeedsYou({ onOpen, onOpenConnector }: {
   const roomById = useMemo(() => new Map(rooms.map(room => [room.id, room])), [rooms])
 
   const items = useMemo(() => pendingItemsOf(team), [team])
+  const teamReady = team !== null
   const questionDraftSig = Object.entries(team?.questions ?? {}).map(([sid, q]) => `${sid}:${q.id}`).join()
   const viewDraftKeys = Object.entries(team?.views ?? {})
     .map(([sid, v]) => viewDraftKey(sid, v, 'tail'))
     .filter((key): key is string => key !== undefined)
   const viewDraftSig = viewDraftKeys.join()
   useEffect(() => {
-    if (team === null) return
-    const waitingQuestions = Object.entries(team.questions ?? {}).map(([sid, q]) => `question:${sid}:${q.id}`)
+    if (!teamReady) return
+    const waitingQuestions = Object.entries(team?.questions ?? {}).map(([sid, q]) => `question:${sid}:${q.id}`)
     keepDrafts(drafts, 'question:', waitingQuestions)
     keepDrafts(drafts, 'view:', viewDraftKeys)
     if (hostId !== '') {
       keepHostDrafts(hostId, 'question:', waitingQuestions)
       keepHostDrafts(hostId, 'view:', viewDraftKeys, { inboxOnly: true })
     }
-  }, [team, hostId, drafts, questionDraftSig, viewDraftSig])
+  }, [teamReady, hostId, drafts, questionDraftSig, viewDraftSig])
   const gone = useLeaving(items)
   const visible = useMemo(() => {
     const seenKeys = new Set<string>()

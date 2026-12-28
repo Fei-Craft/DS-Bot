@@ -1117,11 +1117,12 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
   }, [inlineViews, tailViews])
   const questionsSig = questions.map(q => `${q.sessionId}:${q.question.id}`).join()
   const viewsSig = waitingViewKeys.join()
+  const teamReady = team !== null
   useEffect(() => {
-    if (team === null || archived) return
+    if (!teamReady || archived) return
     keepDrafts(drafts, 'question:', questions.map(q => `question:${q.sessionId}:${q.question.id}`))
     keepDrafts(drafts, 'view:', waitingViewKeys)
-  }, [team, archived, drafts, questionsSig, viewsSig])
+  }, [teamReady, archived, drafts, questionsSig, viewsSig])
 
   const rowsRef = useRef(rows)
   rowsRef.current = rows

@@ -175,9 +175,12 @@ export function viewDraftKey(
   sessionId: string,
   view?: { id?: string; callId?: string } | null,
   rowKey?: string,
+  options?: { displayOnly?: boolean },
 ): string | undefined {
   const identity = viewDraftIdentity(view, rowKey)
-  return identity === undefined ? undefined : `view:${sessionId}:${identity}`
+  if (identity === undefined) return undefined
+  const prefix = options?.displayOnly === true ? 'display-view' : 'view'
+  return `${prefix}:${sessionId}:${identity}`
 }
 
 const DraftContext = createContext<Drafts | null>(null)
