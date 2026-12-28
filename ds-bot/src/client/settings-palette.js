@@ -20,6 +20,7 @@ export const SEARCH_ENTRIES = [
   { id: 'general', label: 'General', group: 'General', page: 'general', icon: 'general', isPage: true, keywords: 'basics language workspace 通用 基础 语言 工作区' },
   { id: 'default-model', label: 'Default model', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-model', keywords: 'new bots model default 默认模型 新建 机器人 模型' },
   { id: 'default-agent-preset', label: 'Agent preset', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'default-agent-preset', keywords: 'new bots team default preset agent 新建 默认预设 预设 角色' },
+  { id: 'worker-routing', label: 'Worker routing', group: 'General', page: 'general', icon: 'general', settingId: 'worker-routing', keywords: 'router worker executor profile routing 执行器 路由 工作会话' },
   { id: 'permission', label: 'Default permissions', group: 'General', section: 'New Bots', page: 'general', icon: 'general', settingId: 'permission', requiresDshItem: 'permission', keywords: 'permission permissions default preset sandbox approval full access workspace read only 权限 默认权限 预设 沙箱 审批 只读 完全访问' },
   { id: 'language', label: 'Language', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'language', requiresDshItem: 'language', keywords: 'language locale english chinese japanese korean french german spanish ui 语言 界面语言 中文 英文 简体 繁体 日语 韩语 切换语言' },
   { id: 'enter-send', label: 'Enter sends message', group: 'General', section: 'Basics', page: 'general', icon: 'general', settingId: 'enter-send', keywords: 'input keyboard enter send newline 回车 发送 换行 输入' },
@@ -97,7 +98,7 @@ export const SEARCH_ENTRIES = [
   { id: 'schedules', label: 'Scheduled tasks', group: 'Team', page: 'schedules', icon: 'schedules', isPage: true, keywords: 'cron timer automation schedule task 定时任务 计划任务 周期 自动执行' },
 
   // Connect
-  { id: 'connectors', label: 'Connectors', group: 'Extensions', page: 'connectors', icon: 'connectors', isPage: true, keywords: 'github mail email mailbox notion figma linear slack mcp 连接器 邮箱 应用 集成' },
+  { id: 'connectors', label: 'Connectors', group: 'Extensions', page: 'connectors', icon: 'connectors', isPage: true, keywords: 'github gitlab mail email mailbox notion linear feishu posthog tavily firecrawl mcp 连接器 飞书 邮箱 应用 集成' },
   { id: 'im', label: 'IM', group: 'Connect', page: 'im', icon: 'im', isPage: true, keywords: 'wechat weixin feishu dingtalk wecom qq telegram discord slack 微信 飞书 钉钉 企微 企业微信 聊天软件 即时通讯' },
   { id: 'phone', label: 'Phone', group: 'Connect', page: 'phone', icon: 'phone', isPage: true, keywords: 'mobile app qr relay tailscale ssh android ios remote 手机 二维码 远控 配对 移动端' },
   { id: 'phone-access', label: 'Phone access', group: 'Connect', section: 'Phone', page: 'phone', icon: 'phone', settingId: 'phone-access', keywords: 'phone access remote enable mobile 手机访问 开启手机远控 远程访问' },
@@ -139,6 +140,7 @@ export const SEARCH_ENTRIES = [
   { id: 'about-updates', label: 'Updates', group: 'About DS Bot', page: 'about', icon: 'about', settingId: 'about-updates', keywords: 'check for updates version upgrade latest 更新 检查更新 升级 版本' },
   { id: 'auto-update', label: 'Automatic updates', group: 'About DS Bot', section: 'Updates', page: 'about', icon: 'about', settingId: 'auto-update', requiresOwnWindow: true, keywords: 'auto update automatic download install background 自动更新 自动检查更新' },
   { id: 'update-channel', label: 'Update channel', group: 'About DS Bot', section: 'Updates', page: 'about', icon: 'about', settingId: 'update-channel', requiresOwnWindow: true, keywords: 'update channel stable alpha beta preview release 更新通道 稳定版 内测版 测试版' },
+  { id: 'version-rollback', label: 'Roll back version', group: 'About DS Bot', section: 'Updates', page: 'about', icon: 'about', settingId: 'version-rollback', keywords: 'rollback downgrade previous older version history revert 回退版本 降级 旧版本 历史版本 退回' },
   { id: 'settings-guide', label: 'Settings guide', group: 'About DS Bot', page: 'about', icon: 'about', settingId: 'settings-guide', keywords: 'guide walkthrough tour tutorial onboarding replay 设置引导 新手引导 教程' },
   { id: 'release-notes', label: 'Release notes', group: 'About DS Bot', page: 'about', icon: 'about', settingId: 'release-notes', keywords: 'release notes changelog what is new version history 更新日志 变更记录 新版本' },
   { id: 'privacy', label: 'Privacy', group: 'About DS Bot', page: 'privacy', icon: 'privacy', isPage: true, keywords: 'telemetry analytics usage crash bug error log dsh session log opt out 隐私 遥测 统计 崩溃 错误 日志 数据 关闭' },

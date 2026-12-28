@@ -406,10 +406,12 @@ body[data-ds-dark-theme] .bt-q{--bt-q-edge:color-mix(in srgb,var(--bt-ink) 16%,t
 .bt-dialog-log .bt-q-inline{margin:8px 0 4px}
 .bt-q-hold{width:100%;display:flex}
 /* A pending card the settled reply already claimed hides in the same frame so the fold-in never shows two copies. */
-.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed]{display:none}
+.bt-q-inline:has(>.bt-q-hold[data-claimed]),.bt-q-inline[data-claimed],.bt-q-inline:has(>[data-bt-empty]:only-child){display:none}
 .bt-q-hold>.bt-q{margin:0;max-width:min(550px,86%)}
 .bt-q-hold>.bt-q.bt-q-wide{max-width:var(--bt-chat-w,748px)}
 .bt-q-settled{animation:none}
+.bt-q-inline:has(>.bt-q-ghost){position:relative}
+.bt-q-inline>.bt-q.bt-q-ghost{position:absolute;margin:0;max-width:none;overflow:hidden;background:none;box-shadow:none;animation:none;pointer-events:none}
 .bt-q-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
 .bt-q-head-row{display:flex;align-items:center;gap:4px;min-width:0}
 .bt-q-head-row>.bt-q-head{flex:1 1 auto}
@@ -489,7 +491,7 @@ body[data-bt-layout=flat] .dsb-tool{max-width:calc(var(--bt-flat-w,1) * 100%)}
 .dsb-tool-head-row{display:flex;align-items:center;gap:4px;min-width:0}
 .dsb-tool-head-row>.dsb-tool-head{flex:1 1 auto;min-width:0;width:auto}
 .dsb-tool-head-action{flex:none;display:inline-flex;align-items:center;padding-right:8px}
-.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:11.5px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
+.dsb-tool-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;min-width:28px;padding:0 10px;border:0;border-radius:6px;background:var(--bt-hover);box-shadow:inset 0 0 0 1px var(--bt-line);color:var(--bt-ink);font:inherit;font-size:12px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .dsb-tool-action:hover:not(:disabled){background:var(--bt-active);color:var(--bt-accent)}
 .dsb-tool-action:focus-visible{outline:2px solid var(--bt-accent);outline-offset:1px}
 .dsb-tool-head{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:6px 10px;border:0;background:none;color:var(--bt-ink);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box;transition:background-color .12s ease}

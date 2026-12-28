@@ -10,8 +10,8 @@ import { access, mkdir, unlink } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { replaceFile, writeFileFlushed } from './files.js'
 import { within } from './folders.js'
-import { looksLikeKey, looksSecret, writtenIn } from './memory.js'
-import { splitRef } from './text.js'
+import { SUMMARY_MAX_TOKENS, looksLikeKey, looksSecret, writtenIn } from './memory.js'
+import { estimateTokens, splitRef } from './text.js'
 import { isLocalAgentRoute } from './local-agents/engines.js'
 import { canBotEditCapability, validateCapabilityName } from './capabilities.js'
 import { BUILTIN_CAPABILITIES } from './catalog-skills.js'
@@ -415,9 +415,12 @@ export function skillProblem(proposal, { skills, learned, editable, packInherite
   const { action } = proposal
   if (action === 'none') return undefined
   if (action !== 'create' && action !== 'update' && action !== 'retire') return `unknown action ${String(action)}`
+  if (typeof proposal.name !== 'string') return 'the skill name must be a string'
   let name
+  const rawName = proposal.name.trim()
+  const existingSkill = Object.hasOwn(skills, rawName) ? skills[rawName] : undefined
   try {
-    name = validateCapabilityName(proposal.name)
+    name = validateCapabilityName(rawName, undefined, { allowExisting: (action === 'update' || action === 'retire') && existingSkill?.kind === 'skill' })
   } catch (error) {
     return error.message
   }
@@ -617,6 +620,7 @@ export function install(rt) {
   let stopped = false
   let writing = Promise.resolve()
   const persist = () => {
+    rt.bumpLive?.('learning', 'learningSettled', 'inbox')
     if (stopped) return writing
     if (stuck !== undefined) {
       if (!warnedStuck) {
@@ -746,6 +750,37 @@ export function install(rt) {
     if (rt.isPrivate?.(botId) === true) return true
     return Array.isArray(state.privateArchives) && state.privateArchives.some(entry => entry?.id === botId)
   }
+  const isProvenNonPrivateBotId = (botId) => {
+    if (typeof botId !== 'string' || botId === '') return false
+    if (isPrivateOrArchivedPrivate(botId)) return false
+    const liveBot = rt.botOf(botId)
+    if (liveBot === undefined) return false
+    return liveBot.private !== true && rt.isPrivate?.(botId) !== true
+  }
+  const isExplicitPrivateDecline = entry => (
+    entry?.private === true || isPrivateOrArchivedPrivate(entry?.botId)
+  )
+  // Private-origin declines stay isolated to their originating Private Bot while it is
+  // Private; non-private Bots (and other Private Bots) never receive explicitly-private
+  // declines in their prompts, preventing both cross-provider leakage and proposal taint.
+  // Legacy declines without explicit `private: true/false` remain visible and fail closed
+  // on cross-provider routing via `isDeclinePrivacyRestricted`.
+  const canSeeDecline = (botId, entry) => (
+    !isExplicitPrivateDecline(entry)
+    || (isPrivateOrArchivedPrivate(botId) && entry?.botId === botId)
+  )
+  const isDeclinePrivacyRestricted = entry => (
+    isExplicitPrivateDecline(entry)
+    || (entry?.private !== false && !isProvenNonPrivateBotId(entry?.botId))
+  )
+  // Fail closed on prompt-level cross-provider routing for legacy/deleted-Bot records
+  // or proposals whose `botId` is present and not proven non-private, without falsely
+  // stamping `private: true` onto newly created Public Bot proposals.
+  const isBotOwnedItemPrivacyRestricted = item => (
+    item?.private === true
+    || isPrivateOrArchivedPrivate(item?.botId)
+    || (item?.botId !== undefined && item?.private !== false && !isProvenNonPrivateBotId(item?.botId))
+  )
   const agentsQueueKey = (folder, botId, botIsPrivate) => (botIsPrivate ? `private:${botId}:${folder}` : folder)
   const agentsQueueFolder = (key, group) => {
     if (typeof group?.folder === 'string' && group.folder !== '') return group.folder
@@ -808,7 +843,40 @@ export function install(rt) {
     savedItems: state.capabilities?.items,
   }, name, botId)
 
-  async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], queuedAgentsLines = [], instructions, memoryLines = [], signal } = {}) {
+  const fitsAuxiliaryWindow = async (bot, system, text, { privacyRestricted = false, crossProviderText } = {}) => {
+    const auxRef = splitRef(state.prefs?.auxiliaryModel)
+    if (!auxRef?.model) return true
+    if (typeof rt.usableWindowFor !== 'function') return true
+    const withAux = await rt.usableWindowFor(bot, { includeAuxiliary: true, privacyRestricted, maxOutputTokens: SUMMARY_MAX_TOKENS }).catch(() => undefined)
+    if (withAux === undefined) return true
+    const ownOnly = await rt.usableWindowFor(bot, { includeAuxiliary: false, maxOutputTokens: SUMMARY_MAX_TOKENS }).catch(() => undefined)
+    // Only bypass the auxiliary model when it actually narrows the usable window below
+    // the Bot's own window (or below the default when own window is undeclared).
+    if (ownOnly !== undefined && withAux >= ownOnly) return true
+    const ownProvider = (splitRef(bot?.model) ?? splitRef(bot?.appliedModel))?.provider
+    const measuredText = crossProviderText !== undefined && ownProvider !== undefined && ownProvider !== auxRef.provider
+      ? crossProviderText
+      : text
+    const estimatedTokens = estimateTokens(system) + estimateTokens(measuredText)
+    return estimatedTokens <= Math.floor(withAux * 0.85)
+  }
+
+  const learningShot = async (bot, system, text, tag, options = {}) => {
+    options.signal?.throwIfAborted?.()
+    if (typeof rt.auxiliaryShot !== 'function') return rt.botShot(bot, system, text, tag, options)
+    const fits = await fitsAuxiliaryWindow(bot, system, text, {
+      privacyRestricted: options.privacyRestricted === true,
+      crossProviderText: options.crossProviderText,
+    })
+    options.signal?.throwIfAborted?.()
+    if (!fits) {
+      const { validate: _validate, privacyRestricted: _privacyRestricted, taskLabel: _taskLabel, ...botOpts } = options
+      return rt.botShot(bot, system, text, tag, botOpts)
+    }
+    return rt.auxiliaryShot(bot, system, text, tag, options)
+  }
+
+  async function reviewSkill(bot, records, { agentsMd, pendingAgentsEdits = [], queuedAgentsLines = [], instructions, memoryLines = [], signal, privacyRestricted: extraPrivacyRestricted = false, promptPrivacyRestricted = false } = {}) {
     const skills = skillsOf()
     const learned = learnedOf(bot)
     const teamLearnedCount = teamLearnedCountOf(skills)
@@ -828,7 +896,8 @@ export function install(rt) {
     const updatable = learned.filter(editable)
     const retireable = learned.filter(name => !updatable.includes(name) && !packInherited(name))
     const library = Object.values(skills).filter(item => !updatable.includes(item.name)).map(item => ({ name: item.name, description: item.description }))
-    const text = skillRequest({
+    const declinedSkills = data().declined.filter(entry => entry.kind !== 'agents' && canSeeDecline(bot.id, entry))
+    const skillRequestArgs = {
       bot,
       lines: records.map(item => item.text),
       learned: updatable.map(name => skills[name]),
@@ -837,7 +906,7 @@ export function install(rt) {
       teamLearnedCount,
       teamLimit: settings.teamLearnedMax,
       library,
-      declined: data().declined.filter(entry => entry.kind !== 'agents'),
+      declined: declinedSkills,
       agentsMd,
       pendingAgentsEdits,
       queuedAgentsLines,
@@ -845,8 +914,48 @@ export function install(rt) {
       memoryLines,
       language: writtenIn(ownerBodies(records), rt.uiLanguage?.()),
       limit: settings.learnedMax,
-    })
-    const reply = await rt.botShot(bot, skillSystem(), text, { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-skill:${bot.id}` }, { signal })
+    }
+    const text = skillRequest(skillRequestArgs)
+    const crossProviderText = instructions !== undefined || Boolean(bot.role)
+      ? skillRequest({ ...skillRequestArgs, bot: { ...bot, role: '' }, instructions: undefined })
+      : undefined
+    // Separate intrinsic source privacy (stamped onto the resulting proposal so
+    // private-origin proposals stay private even across toggles or declines) from
+    // prompt-level privacy (which also fails closed when team-wide declined entries
+    // include Private/unproven records so this shot never crosses providers via
+    // auxiliaryModel without permanently tainting Public Bot proposals).
+    const sourcePrivate = Boolean(extraPrivacyRestricted)
+      || isPrivateOrArchivedPrivate(bot.id)
+      || records.some(item => item?.private === true || isPrivateOrArchivedPrivate(item?.botId))
+    const privacyRestricted = sourcePrivate
+      || Boolean(promptPrivacyRestricted)
+      || records.some(isBotOwnedItemPrivacyRestricted)
+      || declinedSkills.some(isDeclinePrivacyRestricted)
+    const isValidSkillReply = (raw) => {
+      const parsed = parseJson(raw)
+      if (parsed === undefined) return false
+      if (['description', 'content', 'why'].some(key => {
+        const value = parsed?.[key]
+        return typeof value === 'string' && (rt.redactSecrets?.(value) ?? value) !== value
+      })) {
+        return true
+      }
+      const problem = skillProblem(parsed, { skills, learned, editable, packInherited, limit: settings.learnedMax, teamLearnedCount, teamLimit: settings.teamLearnedMax })
+      return problem === undefined || problem === 'it looks like it holds a secret'
+    }
+    const reply = await learningShot(
+      bot,
+      skillSystem(),
+      text,
+      { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-skill:${bot.id}` },
+      {
+        signal,
+        validate: isValidSkillReply,
+        privacyRestricted,
+        taskLabel: 'learning review',
+        ...(crossProviderText !== undefined ? { crossProviderText } : {}),
+      },
+    )
     const proposal = parseJson(reply)
     if (['description', 'content', 'why'].some(key => {
       const value = proposal?.[key]
@@ -868,6 +977,7 @@ export function install(rt) {
       kind: 'skill',
       action: proposal.action,
       botId: bot.id,
+      ...(sourcePrivate ? { private: true } : {}),
       at: Date.now(),
       name,
       description: proposal.action === 'retire' ? (previous?.description ?? '') : proposal.description.trim(),
@@ -882,7 +992,7 @@ export function install(rt) {
     }
   }
 
-  async function reviewAgents(bot, folder, current, records, { signal, trimOnly = false, hygiene, instructions = [] } = {}) {
+  async function reviewAgents(bot, folder, current, records, { signal, trimOnly = false, hygiene, instructions = [], privacyRestricted: queuePrivacyRestricted = false } = {}) {
     await rt.loadSecrets?.()
     if (rt.groupVaultUnavailable?.() === true) return VAULT_SKIPPED
     if (typeof current === 'string' && current !== '' && scrubReference(current) !== current) {
@@ -891,8 +1001,41 @@ export function install(rt) {
     }
     const language = records.length > 0 ? writtenIn(ownerBodies(records), rt.uiLanguage?.()) : rt.uiLanguage?.()
     const enforceTrim = trimOnly || (current !== undefined && current.length >= settings.agentsTrimThreshold)
-    const request = agentsRequest({ folder, current, lines: records.map(item => item.text), declined: data().declined, language, trimOnly: enforceTrim, trimThreshold: settings.agentsTrimThreshold, staleDays: settings.agentsHygieneStaleDays, hygiene, instructions })
-    const reply = await rt.botShot(bot, agentsSystem({ trimOnly: enforceTrim, hygiene: hygiene !== undefined }), request, { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-agents:${bot.id}` }, { signal })
+    const declinedAgents = data().declined.filter(entry => entry.kind === 'agents' && entry.folder === folder && canSeeDecline(bot.id, entry))
+    const agentsRequestArgs = { folder, current, lines: records.map(item => item.text), declined: declinedAgents, language, trimOnly: enforceTrim, trimThreshold: settings.agentsTrimThreshold, staleDays: settings.agentsHygieneStaleDays, hygiene, instructions }
+    const request = agentsRequest(agentsRequestArgs)
+    const crossProviderText = Array.isArray(instructions) && instructions.length > 0
+      ? agentsRequest({ ...agentsRequestArgs, instructions: [] })
+      : undefined
+    const sourcePrivate = queuePrivacyRestricted === true
+      || isPrivateOrArchivedPrivate(bot.id)
+      || records.some(item => item?.private === true || isPrivateOrArchivedPrivate(item?.botId))
+    const privacyRestricted = sourcePrivate
+      || records.some(isBotOwnedItemPrivacyRestricted)
+      || declinedAgents.some(isDeclinePrivacyRestricted)
+    const isValidAgentsReply = (raw) => {
+      const parsed = agentsAnswer(raw, current)
+      if (parsed === undefined || parsed === null || typeof parsed !== 'object') return false
+      if (parsed.action === 'none') return true
+      if (Array.isArray(parsed.edits) && parsed.edits.some(edit => [edit?.text, edit?.why].some(value => typeof value === 'string' && (rt.redactSecrets?.(value) ?? value) !== value))) {
+        return true
+      }
+      const problem = agentsProblem(parsed, current, { trimOnly: enforceTrim, trimThreshold: settings.agentsTrimThreshold })
+      return problem === undefined || problem === 'it looks like it holds a secret'
+    }
+    const reply = await learningShot(
+      bot,
+      agentsSystem({ trimOnly: enforceTrim, hygiene: hygiene !== undefined }),
+      request,
+      { sessionId: rt.chatOf(bot.id), kind: 'memory', cacheKey: `mem-learn-agents:${bot.id}` },
+      {
+        signal,
+        validate: isValidAgentsReply,
+        privacyRestricted,
+        taskLabel: 'learning review',
+        ...(crossProviderText !== undefined ? { crossProviderText } : {}),
+      },
+    )
     const answer = agentsAnswer(reply, current)
     if (answer === undefined || answer === null || typeof answer !== 'object') throw new Error('the answer is not a JSON object')
     if (Array.isArray(answer.edits) && answer.edits.some(edit => [edit?.text, edit?.why].some(value => typeof value === 'string' && rt.redactSecrets(value) !== value))) {
@@ -910,6 +1053,7 @@ export function install(rt) {
       id: randomUUID(),
       kind: 'agents',
       botId: bot.id,
+      ...(sourcePrivate ? { private: true } : {}),
       at: Date.now(),
       folder,
       path: join(folder, 'AGENTS.md'),
@@ -1052,7 +1196,7 @@ export function install(rt) {
     for (const item of records) {
       queue.records.push({
         botId: bot.id,
-        ...(botIsPrivate ? { private: true } : {}),
+        ...(botIsPrivate || item.private === true ? { private: true } : {}),
         text: item.text,
         owner: item.owner === true,
         time: item.time,
@@ -1245,9 +1389,11 @@ export function install(rt) {
             if (ownerSpoke && settings.requireSignal !== false) {
               const added = countSubstantiveOwnerTurns(records)
               if (added > 0) {
+                const botIsPrivate = rt.isPrivate?.(botId) === true
                 const taggedIncoming = read.flatMap(entry => (entry.work ?? []).map(item => ({
                   text: item.text,
                   owner: item.owner === true,
+                  ...(botIsPrivate ? { private: true } : {}),
                   time: item.time,
                   seq: item.seq,
                   sessionId: entry.sessionId,
@@ -1436,7 +1582,11 @@ export function install(rt) {
               const instructions = await ownAgentsInstructions(bot)
               if (stopped) return made
               if (!active()) break
-              const proposal = await reviewAgents(bot, folder, current, selected, { signal, instructions })
+              const proposal = await reviewAgents(bot, folder, current, selected, {
+                signal,
+                instructions,
+                privacyRestricted: queueIsPrivate || selected.some(item => item.private === true || isPrivateOrArchivedPrivate(item.botId)),
+              })
               if (stopped) return made
               if (!active()) break
               if (proposal === VAULT_SKIPPED) break
@@ -1523,28 +1673,43 @@ export function install(rt) {
           await rt.loadSecrets?.()
           if (stopped) return made
           if (!active() || rt.groupVaultUnavailable?.() === true) break
-          const pendingAgentsEdits = Object.values(store.proposals)
+          const pendingAgentsProposals = Object.values(store.proposals)
             .filter(entry => entry.kind === 'agents'
               && authorizedFolders.has(entry.folder)
-              && (entry.botId === bot.id || !isPrivateOrArchivedPrivate(entry.botId)))
+              && (entry.botId === bot.id || (entry.private !== true && !isPrivateOrArchivedPrivate(entry.botId))))
+          const pendingAgentsEdits = pendingAgentsProposals
             .flatMap(entry => (entry.edits ?? []).map(edit => ({
               ...edit,
               text: scrubReference(edit.text ?? ''),
               old: scrubReference(edit.old ?? ''),
             })))
-          const queuedAgentsLines = Object.entries(store.agentsPending)
+          const queuedAgentsItems = Object.entries(store.agentsPending)
             .filter(([qKey, q]) => {
               const qFolder = agentsQueueFolder(qKey, q)
               if (!authorizedFolders.has(qFolder)) return false
               return !isPrivateAgentsQueue(qKey, q) || q?.botId === bot.id
             })
-            .flatMap(([, q]) => (q?.records ?? []).filter(item =>
-              isOwnerRecord(item)
-              && (item.botId === bot.id || (item.private !== true && !isPrivateOrArchivedPrivate(item.botId))),
-            ))
-            .map(item => scrubReference(item.text).trim())
-            .filter(Boolean)
+            .flatMap(([qKey, q]) => {
+              const fromPrivateQueue = isPrivateAgentsQueue(qKey, q)
+              return (q?.records ?? [])
+                .filter(item =>
+                  isOwnerRecord(item)
+                  && (item.botId === bot.id || (item.private !== true && !isPrivateOrArchivedPrivate(item.botId))),
+                )
+                .map(item => ({
+                  text: scrubReference(item.text).trim(),
+                  private: fromPrivateQueue || item.private === true || isPrivateOrArchivedPrivate(item.botId),
+                  promptPrivate: fromPrivateQueue || isBotOwnedItemPrivacyRestricted(item),
+                }))
+            })
+            .filter(item => Boolean(item.text))
             .slice(-12)
+          const queuedAgentsLines = queuedAgentsItems.map(item => item.text)
+          const queuedSourcePrivate = pendingAgentsProposals.some(entry => entry?.private === true || isPrivateOrArchivedPrivate(entry?.botId))
+            || queuedAgentsItems.some(item => item.private)
+          const queuedPromptPrivate = queuedSourcePrivate
+            || pendingAgentsProposals.some(isBotOwnedItemPrivacyRestricted)
+            || queuedAgentsItems.some(item => item.promptPrivate)
           const proposal = await reviewSkill(bot, records, {
             agentsMd,
             pendingAgentsEdits,
@@ -1552,6 +1717,8 @@ export function install(rt) {
             instructions,
             memoryLines,
             signal,
+            privacyRestricted: queuedSourcePrivate,
+            promptPrivacyRestricted: queuedPromptPrivate,
           })
           if (stopped) return made
           if (!active()) break
@@ -1741,14 +1908,16 @@ export function install(rt) {
   }
   ctx.on?.('workspace/session-archived', ({ sessionId }) => {
     if (typeof sessionId !== 'string') return
+    if (rt.isSessionReleaseDeferred?.(sessionId) === true) return
     started.delete(sessionId)
     noted.delete(sessionId)
     forgetSessionCursors(sessionId)
   })
-  rt.onSessionReleased?.((id) => {
+  rt.onSessionReleased?.((id, { reason } = {}) => {
     started.delete(id)
     noted.delete(id)
-  })
+    if (reason !== 'idle-unload') forgetSessionCursors(id)
+  }, { includeActiveOwnerOnArchive: true })
 
   // The user's answer to a card. Serialized per proposal id so double-clicks or
   // concurrent windows cannot run applySkill / applyAgents twice for the same proposal.
@@ -1772,9 +1941,24 @@ export function install(rt) {
       }
       if (approve !== true) {
         settle('declined')
+        const declinedByPrivate = proposal.private === true || isPrivateOrArchivedPrivate(proposal.botId)
         const decline = proposal.kind === 'agents'
-          ? { kind: 'agents', folder: proposal.folder, edits: proposal.edits.map(({ op, text, old }) => ({ op, text, old })), at: Date.now() }
-          : { action: proposal.action, name: proposal.name, description: proposal.description, at: Date.now() }
+          ? {
+            kind: 'agents',
+            folder: proposal.folder,
+            edits: proposal.edits.map(({ op, text, old }) => ({ op, text, old })),
+            botId: proposal.botId,
+            private: declinedByPrivate,
+            at: Date.now(),
+          }
+          : {
+            action: proposal.action,
+            name: proposal.name,
+            description: proposal.description,
+            botId: proposal.botId,
+            private: declinedByPrivate,
+            at: Date.now(),
+          }
         store.declined = [...store.declined, decline].slice(-settings.declinedMax)
         await persist()
         rt.inboxChanged?.()

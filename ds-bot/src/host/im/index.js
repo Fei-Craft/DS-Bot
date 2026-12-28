@@ -8,11 +8,13 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { replaceFile, syncDirRequired } from '../files.js'
+import { createTrackedMap } from '../live-versions.js'
 import { viewCardImText } from '../parts.js'
 import { isScheduleChangeNotice } from '../schedules.js'
+import { stripReasoning } from '../text.js'
 import { imPlatform, IM_PLATFORMS } from '../../shared/im-platforms.js'
 import { inlineUntrusted } from '../../shared/quoted-text-fence.js'
-import { isSilentTurnText, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
+import { isSilentTurnText, isTakenBack, REPLY_KIND, shouldHideSilentText, SOURCE_KIND } from '../constants.js'
 import { IM_CHANNEL_SOURCE_KIND, isContextOnlySource } from '../context-messages.js'
 import { normalizeImOrigin, sameImChat, sameImOrigin } from './origin.js'
 import { extractLocalMarkdownFiles, extractLocalMarkdownImages, MAX_OUTBOUND_FILE_BYTES, MAX_OUTBOUND_FILES, prepareOutboundReply } from './outbound-images.js'
@@ -21,6 +23,8 @@ import { adapters } from './platforms/index.js'
 import { boundedFetch } from './platforms/media.js'
 import { imViewChoices } from './view-choices.js'
 import { imViewFormText, isLegacyImViewFormAnswer, parseImViewForm } from './view-form.js'
+import { turnFailure } from '../turns.js'
+import { extractTurnUsage, formatCompactTokens, formatElapsed, formatHelperErrorNotice, formatTruncationNotice, formatTurnErrorNotice, matchImSlashCommand, sanitizeImReason } from './turn-notice.js'
 
 const RECONCILE_MS = 15_000
 const RUNTIME_SAVE_MS = 400
@@ -94,6 +98,15 @@ const secretField = key => key.replace(/[A-Z]/g, char => `_${char}`).toUpperCase
 export function install(rt) {
   const { ctx, state } = rt
   const imDir = join(rt.home, 'im')
+  const platformLoginStores = new Map()
+  const loginStoreFor = (platformId) => {
+    let store = platformLoginStores.get(platformId)
+    if (store === undefined) {
+      store = new Map()
+      platformLoginStores.set(platformId, store)
+    }
+    return store
+  }
   const langKey = () => {
     const label = String(rt.uiLanguage?.() ?? '')
     if (label.startsWith('Traditional Chinese')) return 'zh-TW'
@@ -115,8 +128,55 @@ export function install(rt) {
         connected: `Connected — you can talk to ${values.target} now.`,
         stopped: 'Stopped.',
         idle: 'Nothing is running.',
-        backgroundRetired: '/background is retired. Send a message directly to queue it, or use /steer <message>.',
+        backgroundRetired: '/background is retired. Messages now steer a running turn by default; use /queue <message> to queue for the next turn.',
         steerUsage: 'Write a message after /steer.',
+        queueUsage: 'Write a message after /queue.',
+        help: [
+          'Available IM commands:',
+          '• /status — show running state, model, and context usage',
+          '• /new — start a fresh conversation part (keeps memory)',
+          '• /stop — stop the current running turn',
+          '• /queue <message> — queue a message for the next turn (ordinary messages steer by default)',
+          '• /steer <message> — interrupt and steer the running turn',
+          '• /card <code> <answer> — answer an interactive form card',
+          '• /help — show this list',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `Running (${values.elapsed})` : 'Running',
+        statusIdle: 'Idle',
+        statusSwitching: 'Starting a new conversation part',
+        statusWaitingCard: 'Waiting for your reply on a card',
+        statusPaused: 'Paused',
+        statusModel: `Model: ${values.model}`,
+        statusContext: `Context: ${values.context}`,
+        statusQueued: `Queued messages: ${values.count}`,
+        statusFailedSends: `Failed outbound messages: ${values.count}`,
+        statusLastError: `Last error: ${values.detail}`,
+        statusBusyModeSteer: 'Busy turn mode: steer (use /queue <message> to queue)',
+        statusMembers: `Members (${values.count}): ${values.names}`,
+        statusGroupMode: `Group mode: ${values.mode}`,
+        newPartStarted: `Started a fresh conversation part with ${values.target}. Memory is kept.`,
+        newPartAlreadyFresh: 'This conversation is already fresh.',
+        newPartBusy: 'A turn is still running. Send /stop first, then /new.',
+        newPartWaitingWork: 'Delegated work is still running. Wait for it to finish before sending /new.',
+        newPartSwitching: 'A new conversation part is already being started.',
+        newPartReadOnly: 'DS Bot is read-only on this host, so a new conversation part cannot be started right now.',
+        newPartUnavailable: 'Starting a new conversation part is not available on this host.',
+        newPartFailed: `Could not start a new conversation part: ${values.reason}`,
+        newPartGroupStarted: `Started a fresh conversation part for ${values.count} group member(s). Memory is kept.`,
+        newPartGroupPartial: `Started a fresh conversation part for ${values.switched} member(s); skipped: ${values.skipped}.`,
+        newPartGroupBusy: `Members are still running (${values.skipped}). Send /stop first, then /new.`,
+        cutOffPartial: `⚠️ Reply cut off at the output token limit${values.detail ?? ''}. Send "continue" to resume.`,
+        cutOffEmpty: `⚠️ Reached the output token limit before writing a reply${values.detail ?? ''}. Send "continue" or /new.`,
+        cutOffReasoning: `incl. ${values.count} reasoning`,
+        turnErrorAuth: '⚠️ Model authentication failed. Check the API key or sign-in status in DS Bot.',
+        turnErrorRateLimit: '⚠️ Model is rate-limited or busy right now. Please try again in a moment.',
+        turnErrorOverflow: '⚠️ Context window limit reached. Send /new to start a fresh conversation part.',
+        turnErrorContentPolicy: '⚠️ Request was refused by the model\'s content policy. Send /new if the conversation stays blocked.',
+        turnErrorNetwork: '⚠️ Model request timed out or lost connection. Please try again.',
+        turnErrorGeneric: `⚠️ Reply failed (${values.detail}). Try again or send /new.`,
+        turnErrorGenericBare: '⚠️ Reply failed due to a model error. Try again or send /new.',
+        helperErrorRefusal: '⚠️ Background helper declined the task.',
+        helperErrorGeneric: `⚠️ Background helper failed (${values.detail}).`,
         stale: 'This card was already answered.',
         noFile: 'This file cannot be sent here; send it on the computer.',
         greeting: `Hello, I am ${values.name}.`,
@@ -143,8 +203,55 @@ export function install(rt) {
         connected: `已连接，现在可以和 ${values.target} 说话了。`,
         stopped: '已停下。',
         idle: '现在没有在做的活。',
-        backgroundRetired: '/background 已下线。直接发消息会排队处理，或用 /steer <内容> 插话。',
+        backgroundRetired: '/background 已下线。忙时直接发消息默认插话，如需排队到下一轮请用 /queue <内容>。',
         steerUsage: '请在 /steer 后写要插话的内容。',
+        queueUsage: '请在 /queue 后写要排队的内容。',
+        help: [
+          '可用 IM 指令：',
+          '• /status — 查看运行状态、模型与上下文用量',
+          '• /new — 开启新对话段（保留记忆）',
+          '• /stop — 停止当前正在运行的回合',
+          '• /queue <内容> — 排队到下一轮处理（普通消息忙时默认插话）',
+          '• /steer <内容> — 插话打断并引导当前回合',
+          '• /card <编号> <内容> — 回复表单卡片',
+          '• /help — 查看此帮助列表',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `运行中（${values.elapsed}）` : '运行中',
+        statusIdle: '空闲',
+        statusSwitching: '正在切换新对话段',
+        statusWaitingCard: '等待你回复卡片',
+        statusPaused: '已暂停',
+        statusModel: `模型：${values.model}`,
+        statusContext: `上下文：${values.context}`,
+        statusQueued: `排队消息：${values.count} 条`,
+        statusFailedSends: `待重试外发失败：${values.count} 条`,
+        statusLastError: `最近报错：${values.detail}`,
+        statusBusyModeSteer: '忙时策略：默认插话（排队请用 /queue <内容>）',
+        statusMembers: `成员（${values.count}）：${values.names}`,
+        statusGroupMode: `群模式：${values.mode}`,
+        newPartStarted: `已为 ${values.target} 开启新对话段，原有记忆已保留。`,
+        newPartAlreadyFresh: '当前对话已经是全新段落。',
+        newPartBusy: '当前回合仍在运行，请先发 /stop 再发 /new。',
+        newPartWaitingWork: '尚有委派任务在运行，请等其完成后再发 /new。',
+        newPartSwitching: '正在切换新对话段，请稍候。',
+        newPartReadOnly: '当前主机处于只读模式，暂时无法开启新对话段。',
+        newPartUnavailable: '当前主机暂不支持开启新对话段。',
+        newPartFailed: `开启新对话段失败：${values.reason}`,
+        newPartGroupStarted: `已为群内 ${values.count} 位成员开启新对话段，原有记忆已保留。`,
+        newPartGroupPartial: `已为 ${values.switched} 位成员开启新对话段；已跳过：${values.skipped}。`,
+        newPartGroupBusy: `群成员仍在运行（${values.skipped}），请先发 /stop 再发 /new。`,
+        cutOffPartial: `⚠️ 回复已达到输出 token 上限${values.detail ?? ''}，内容可能不完整。发送「继续」可接着生成。`,
+        cutOffEmpty: `⚠️ 尚未输出正文即达到输出 token 上限${values.detail ?? ''}。可发送「继续」或 /new。`,
+        cutOffReasoning: `含思考 ${values.count}`,
+        turnErrorAuth: '⚠️ 模型鉴权失败，请在 DS Bot 中检查 API 密钥或登录状态。',
+        turnErrorRateLimit: '⚠️ 模型当前限流或繁忙，请稍后重试。',
+        turnErrorOverflow: '⚠️ 上下文长度已达上限，发送 /new 开启新对话段即可继续。',
+        turnErrorContentPolicy: '⚠️ 请求被模型内容安全策略拒绝；若后续持续受阻可发送 /new 开启新段。',
+        turnErrorNetwork: '⚠️ 模型请求超时或网络中断，请稍后重试。',
+        turnErrorGeneric: `⚠️ 回复失败（${values.detail}），请重试或发送 /new。`,
+        turnErrorGenericBare: '⚠️ 模型调用失败，请重试或发送 /new。',
+        helperErrorRefusal: '⚠️ 后台助手拒绝了该任务。',
+        helperErrorGeneric: `⚠️ 后台助手执行失败（${values.detail}）。`,
         stale: '这张卡已经答过了。',
         noFile: '这个文件发不过去，请在电脑上发。',
         greeting: `你好，我是 ${values.name}。`,
@@ -171,8 +278,55 @@ export function install(rt) {
         connected: `已連線，現在可以和 ${values.target} 說話了。`,
         stopped: '已停下。',
         idle: '現在沒有在做的活。',
-        backgroundRetired: '/background 已下線。直接發訊息會排隊處理，或用 /steer <內容> 插話。',
+        backgroundRetired: '/background 已下線。忙時直接發訊息預設插話，如需排隊到下一輪請用 /queue <內容>。',
         steerUsage: '請在 /steer 後寫要插話的內容。',
+        queueUsage: '請在 /queue 後寫要排隊的內容。',
+        help: [
+          '可用 IM 指令：',
+          '• /status — 查看執行狀態、模型與上下文用量',
+          '• /new — 開啟新對話段（保留記憶）',
+          '• /stop — 停止目前正在執行的回合',
+          '• /queue <內容> — 排隊到下一輪處理（一般訊息忙時預設插話）',
+          '• /steer <內容> — 插話打斷並引導目前回合',
+          '• /card <編號> <內容> — 回覆表單卡片',
+          '• /help — 查看此說明列表',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `執行中（${values.elapsed}）` : '執行中',
+        statusIdle: '閒置',
+        statusSwitching: '正在切換新對話段',
+        statusWaitingCard: '等待你回覆卡片',
+        statusPaused: '已暫停',
+        statusModel: `模型：${values.model}`,
+        statusContext: `上下文：${values.context}`,
+        statusQueued: `排隊訊息：${values.count} 則`,
+        statusFailedSends: `待重試外發失敗：${values.count} 則`,
+        statusLastError: `最近錯誤：${values.detail}`,
+        statusBusyModeSteer: '忙時策略：預設插話（排隊請用 /queue <內容>）',
+        statusMembers: `成員（${values.count}）：${values.names}`,
+        statusGroupMode: `群模式：${values.mode}`,
+        newPartStarted: `已為 ${values.target} 開啟新對話段，原有記憶已保留。`,
+        newPartAlreadyFresh: '目前對話已經是全新段落。',
+        newPartBusy: '目前回合仍在執行，請先傳 /stop 再傳 /new。',
+        newPartWaitingWork: '尚有委派任務在執行，請等其完成後再傳 /new。',
+        newPartSwitching: '正在切換新對話段，請稍候。',
+        newPartReadOnly: '目前主機處於唯讀模式，暫時無法開啟新對話段。',
+        newPartUnavailable: '目前主機暫不支援開啟新對話段。',
+        newPartFailed: `開啟新對話段失敗：${values.reason}`,
+        newPartGroupStarted: `已為群內 ${values.count} 位成員開啟新對話段，原有記憶已保留。`,
+        newPartGroupPartial: `已為 ${values.switched} 位成員開啟新對話段；已略過：${values.skipped}。`,
+        newPartGroupBusy: `群成員仍在執行（${values.skipped}），請先傳 /stop 再傳 /new。`,
+        cutOffPartial: `⚠️ 回覆已達到輸出 token 上限${values.detail ?? ''}，內容可能不完整。傳送「繼續」可接著生成。`,
+        cutOffEmpty: `⚠️ 尚未輸出正文即達到輸出 token 上限${values.detail ?? ''}。可傳送「繼續」或 /new。`,
+        cutOffReasoning: `含思考 ${values.count}`,
+        turnErrorAuth: '⚠️ 模型驗證失敗，請在 DS Bot 中檢查 API 金鑰或登入狀態。',
+        turnErrorRateLimit: '⚠️ 模型目前限流或繁忙，請稍後重試。',
+        turnErrorOverflow: '⚠️ 上下文長度已達上限，傳送 /new 開啟新對話段即可繼續。',
+        turnErrorContentPolicy: '⚠️ 請求被模型內容安全策略拒絕；若後續持續受阻可傳送 /new 開啟新段。',
+        turnErrorNetwork: '⚠️ 模型請求逾時或網路中斷，請稍後重試。',
+        turnErrorGeneric: `⚠️ 回覆失敗（${values.detail}），請重試或傳送 /new。`,
+        turnErrorGenericBare: '⚠️ 模型呼叫失敗，請重試或傳送 /new。',
+        helperErrorRefusal: '⚠️ 背景助手拒絕了該任務。',
+        helperErrorGeneric: `⚠️ 背景助手執行失敗（${values.detail}）。`,
         stale: '這張卡已經答過了。',
         noFile: '這個檔案傳不過去，請在電腦上傳。',
         greeting: `你好，我是 ${values.name}。`,
@@ -199,8 +353,55 @@ export function install(rt) {
         connected: `接続しました。${values.target} と話せます。`,
         stopped: '停止しました。',
         idle: '実行中のタスクはありません。',
-        backgroundRetired: '/background は廃止されました。そのままメッセージを送ると順番に処理されます。割り込む場合は /steer <メッセージ> を使ってください。',
+        backgroundRetired: '/background は廃止されました。実行中のメッセージは既定で割り込み（steer）になります。次のターンに並べるには /queue <メッセージ> を使ってください。',
         steerUsage: '/steer の後にメッセージを入力してください。',
+        queueUsage: '/queue の後にメッセージを入力してください。',
+        help: [
+          '利用可能な IM コマンド：',
+          '• /status — 実行状態・モデル・コンテキスト使用量を表示',
+          '• /new — 新しい会話パートを開始（記憶は保持）',
+          '• /stop — 実行中のターンを停止',
+          '• /queue <メッセージ> — 次のターンにキュー登録（通常送信は既定で割り込み）',
+          '• /steer <メッセージ> — 実行中のターンに割り込んで指示',
+          '• /card <コード> <回答> — フォームカードに回答',
+          '• /help — この一覧を表示',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `実行中（${values.elapsed}）` : '実行中',
+        statusIdle: '待機中',
+        statusSwitching: '新しい会話パートに切替中',
+        statusWaitingCard: 'カードの回答待ち',
+        statusPaused: '一時停止中',
+        statusModel: `モデル：${values.model}`,
+        statusContext: `コンテキスト：${values.context}`,
+        statusQueued: `キュー内のメッセージ：${values.count} 件`,
+        statusFailedSends: `送信失敗（再送待ち）：${values.count} 件`,
+        statusLastError: `直近のエラー：${values.detail}`,
+        statusBusyModeSteer: '実行中モード：既定で割り込み（並べる場合は /queue <メッセージ>）',
+        statusMembers: `メンバー（${values.count}）：${values.names}`,
+        statusGroupMode: `グループモード：${values.mode}`,
+        newPartStarted: `${values.target} との新しい会話パートを開始しました（記憶は保持されます）。`,
+        newPartAlreadyFresh: 'この会話はすでに新しい状態です。',
+        newPartBusy: 'ターンが実行中です。先に /stop を送ってから /new を送ってください。',
+        newPartWaitingWork: '委任タスクが実行中です。完了後に /new を送ってください。',
+        newPartSwitching: 'すでに新しい会話パートを開始中です。',
+        newPartReadOnly: 'このホストは読み取り専用のため、新しい会話パートを開始できません。',
+        newPartUnavailable: 'このホストでは新しい会話パートを開始できません。',
+        newPartFailed: `新しい会話パートを開始できませんでした：${values.reason}`,
+        newPartGroupStarted: `グループ内 ${values.count} 名の新しい会話パートを開始しました（記憶は保持されます）。`,
+        newPartGroupPartial: `${values.switched} 名を新しいパートに切り替えました。スキップ：${values.skipped}。`,
+        newPartGroupBusy: `メンバーが実行中です（${values.skipped}）。先に /stop を送ってから /new を送ってください。`,
+        cutOffPartial: `⚠️ 出力トークン上限に達したため途中で切れました${values.detail ?? ''}。「続けて」と送ると再開します。`,
+        cutOffEmpty: `⚠️ 本文出力前に出力トークン上限に達しました${values.detail ?? ''}。「続けて」または /new を送ってください。`,
+        cutOffReasoning: `思考 ${values.count} 含む`,
+        turnErrorAuth: '⚠️ モデル認証に失敗しました。DS Bot で API キーまたはログイン状態を確認してください。',
+        turnErrorRateLimit: '⚠️ モデルがレート制限または混雑中です。しばらくしてから再試行してください。',
+        turnErrorOverflow: '⚠️ コンテキスト上限に達しました。/new で新しい会話パートを開始してください。',
+        turnErrorContentPolicy: '⚠️ モデルのコンテンツポリシーにより拒否されました。続く場合は /new を送ってください。',
+        turnErrorNetwork: '⚠️ モデルリクエストがタイムアウトまたは切断されました。再試行してください。',
+        turnErrorGeneric: `⚠️ 応答に失敗しました（${values.detail}）。再試行するか /new を送ってください。`,
+        turnErrorGenericBare: '⚠️ モデルエラーにより応答に失敗しました。再試行するか /new を送ってください。',
+        helperErrorRefusal: '⚠️ バックグラウンドヘルパーがタスクを辞退しました。',
+        helperErrorGeneric: `⚠️ バックグラウンドヘルパーが失敗しました（${values.detail}）。`,
         stale: 'このカードは回答済みです。',
         noFile: 'このファイルはここでは送信できません。PC から送信してください。',
         greeting: `こんにちは、${values.name} です。`,
@@ -227,8 +428,55 @@ export function install(rt) {
         connected: `연결되었습니다. 이제 ${values.target}와(과) 대화할 수 있습니다.`,
         stopped: '중지되었습니다.',
         idle: '진행 중인 작업이 없습니다.',
-        backgroundRetired: '/background 명령은 종료되었습니다. 메시지를 그대로 보내면 대기열에 추가되며, 끼어들려면 /steer <메시지>를 사용하세요.',
+        backgroundRetired: '/background 명령은 종료되었습니다. 실행 중 메시지를 보내면 기본적으로 끼어들기(steer)로 전달되며, 다음 턴에 대기시키려면 /queue <메시지>를 사용하세요.',
         steerUsage: '/steer 뒤에 보낼 메시지를 입력해 주세요.',
+        queueUsage: '/queue 뒤에 대기시킬 메시지를 입력해 주세요.',
+        help: [
+          '사용 가능한 IM 명령어:',
+          '• /status — 실행 상태, 모델 및 컨텍스트 사용량 확인',
+          '• /new — 새 대화 파트 시작 (기억 유지)',
+          '• /stop — 현재 실행 중인 턴 중지',
+          '• /queue <메시지> — 다음 턴 대기열에 추가 (일반 메시지는 기본 끼어들기)',
+          '• /steer <메시지> — 실행 중인 턴에 끼어들어 방향 지정',
+          '• /card <코드> <답변> — 폼 카드에 응답',
+          '• /help — 이 목록 보기',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `실행 중 (${values.elapsed})` : '실행 중',
+        statusIdle: '대기 중',
+        statusSwitching: '새 대화 파트로 전환 중',
+        statusWaitingCard: '카드 응답 대기 중',
+        statusPaused: '일시 중지됨',
+        statusModel: `모델: ${values.model}`,
+        statusContext: `컨텍스트: ${values.context}`,
+        statusQueued: `대기 중인 메시지: ${values.count}개`,
+        statusFailedSends: `전송 실패(재시도 대기): ${values.count}개`,
+        statusLastError: `최근 오류: ${values.detail}`,
+        statusBusyModeSteer: '실행 중 모드: 기본 끼어들기 (대기열은 /queue <메시지>)',
+        statusMembers: `멤버 (${values.count}): ${values.names}`,
+        statusGroupMode: `그룹 모드: ${values.mode}`,
+        newPartStarted: `${values.target}와(과) 새 대화 파트를 시작했습니다. 기억은 유지됩니다.`,
+        newPartAlreadyFresh: '이 대화는 이미 새 상태입니다.',
+        newPartBusy: '현재 턴이 실행 중입니다. 먼저 /stop을 보낸 뒤 /new를 보내세요.',
+        newPartWaitingWork: '위임된 작업이 실행 중입니다. 완료된 후 /new를 보내세요.',
+        newPartSwitching: '이미 새 대화 파트를 시작하는 중입니다.',
+        newPartReadOnly: '이 호스트는 읽기 전용이어서 새 대화 파트를 시작할 수 없습니다.',
+        newPartUnavailable: '이 호스트에서는 새 대화 파트를 시작할 수 없습니다.',
+        newPartFailed: `새 대화 파트를 시작하지 못했습니다: ${values.reason}`,
+        newPartGroupStarted: `그룹 멤버 ${values.count}명의 새 대화 파트를 시작했습니다. 기억은 유지됩니다.`,
+        newPartGroupPartial: `${values.switched}명의 새 대화 파트를 시작했습니다. 건너뜀: ${values.skipped}.`,
+        newPartGroupBusy: `멤버가 아직 실행 중입니다 (${values.skipped}). 먼저 /stop 후 /new를 보내세요.`,
+        cutOffPartial: `⚠️ 출력 토큰 한도에 도달하여 답변이 잘렸습니다${values.detail ?? ''}. "계속"을 보내 이어서 받으세요.`,
+        cutOffEmpty: `⚠️ 본문을 작성하기 전에 출력 토큰 한도에 도달했습니다${values.detail ?? ''}. "계속" 또는 /new를 보내세요.`,
+        cutOffReasoning: `추론 ${values.count} 포함`,
+        turnErrorAuth: '⚠️ 모델 인증에 실패했습니다. DS Bot에서 API 키 또는 로그인 상태를 확인하세요.',
+        turnErrorRateLimit: '⚠️ 모델 요청 한도 초과 또는 혼잡 상태입니다. 잠시 후 다시 시도해 주세요.',
+        turnErrorOverflow: '⚠️ 컨텍스트 한도에 도달했습니다. /new로 새 대화 파트를 시작하세요.',
+        turnErrorContentPolicy: '⚠️ 모델 콘텐츠 정책에 의해 거부되었습니다. 계속 막히면 /new를 보내세요.',
+        turnErrorNetwork: '⚠️ 모델 요청 시간이 초과되었거나 연결이 끊겼습니다. 다시 시도해 주세요.',
+        turnErrorGeneric: `⚠️ 응답에 실패했습니다 (${values.detail}). 다시 시도하거나 /new를 보내세요.`,
+        turnErrorGenericBare: '⚠️ 모델 오류로 응답에 실패했습니다. 다시 시도하거나 /new를 보내세요.',
+        helperErrorRefusal: '⚠️ 백그라운드 도우미가 작업을 거절했습니다.',
+        helperErrorGeneric: `⚠️ 백그라운드 도우미 실행 실패 (${values.detail}).`,
         stale: '이미 응답한 카드입니다.',
         noFile: '이 파일은 여기서 보낼 수 없습니다. 컴퓨터에서 보내 주세요.',
         greeting: `안녕하세요, ${values.name}입니다.`,
@@ -255,8 +503,55 @@ export function install(rt) {
         connected: `Conectado — ya puedes hablar con ${values.target}.`,
         stopped: 'Detenido.',
         idle: 'No hay nada en curso.',
-        backgroundRetired: '/background se ha retirado. Envía un mensaje directamente para ponerlo en cola, o usa /steer <mensaje>.',
+        backgroundRetired: '/background se ha retirado. Los mensajes ahora redirigen el turno activo por defecto; usa /queue <mensaje> para ponerlo en cola.',
         steerUsage: 'Escribe un mensaje después de /steer.',
+        queueUsage: 'Escribe un mensaje después de /queue.',
+        help: [
+          'Comandos de IM disponibles:',
+          '• /status — ver estado, modelo y uso de contexto',
+          '• /new — iniciar una nueva parte de conversación (conserva la memoria)',
+          '• /stop — detener el turno en curso',
+          '• /queue <mensaje> — encolar para el siguiente turno (los mensajes normales redirigen por defecto)',
+          '• /steer <mensaje> — interrumpir y redirigir el turno en curso',
+          '• /card <código> <respuesta> — responder a una tarjeta',
+          '• /help — mostrar esta lista',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `En curso (${values.elapsed})` : 'En curso',
+        statusIdle: 'Inactivo',
+        statusSwitching: 'Iniciando una nueva parte',
+        statusWaitingCard: 'Esperando tu respuesta en una tarjeta',
+        statusPaused: 'En pausa',
+        statusModel: `Modelo: ${values.model}`,
+        statusContext: `Contexto: ${values.context}`,
+        statusQueued: `Mensajes en cola: ${values.count}`,
+        statusFailedSends: `Envíos fallidos pendientes: ${values.count}`,
+        statusLastError: `Último error: ${values.detail}`,
+        statusBusyModeSteer: 'Modo ocupado: redirigir (usa /queue <mensaje> para encolar)',
+        statusMembers: `Miembros (${values.count}): ${values.names}`,
+        statusGroupMode: `Modo de grupo: ${values.mode}`,
+        newPartStarted: `Se inició una nueva parte de conversación con ${values.target}. La memoria se conserva.`,
+        newPartAlreadyFresh: 'Esta conversación ya está limpia.',
+        newPartBusy: 'Hay un turno en curso. Envía /stop primero y luego /new.',
+        newPartWaitingWork: 'Hay trabajo delegado en curso. Espera a que termine antes de enviar /new.',
+        newPartSwitching: 'Ya se está iniciando una nueva parte de conversación.',
+        newPartReadOnly: 'DS Bot está en modo solo lectura en este equipo; no se puede iniciar una nueva parte.',
+        newPartUnavailable: 'Iniciar una nueva parte no está disponible en este equipo.',
+        newPartFailed: `No se pudo iniciar una nueva parte: ${values.reason}`,
+        newPartGroupStarted: `Se inició una nueva parte para ${values.count} miembro(s) del grupo. La memoria se conserva.`,
+        newPartGroupPartial: `Nueva parte iniciada para ${values.switched} miembro(s); omitidos: ${values.skipped}.`,
+        newPartGroupBusy: `Hay miembros en curso (${values.skipped}). Envía /stop primero y luego /new.`,
+        cutOffPartial: `⚠️ Respuesta cortada al límite de tokens de salida${values.detail ?? ''}. Envía "continuar" para seguir.`,
+        cutOffEmpty: `⚠️ Se alcanzó el límite de tokens de salida antes de responder${values.detail ?? ''}. Envía "continuar" o /new.`,
+        cutOffReasoning: `incl. ${values.count} de razonamiento`,
+        turnErrorAuth: '⚠️ Falló la autenticación del modelo. Revisa la clave API o el inicio de sesión en DS Bot.',
+        turnErrorRateLimit: '⚠️ El modelo está limitado u ocupado ahora. Inténtalo de nuevo en un momento.',
+        turnErrorOverflow: '⚠️ Se alcanzó el límite de contexto. Envía /new para iniciar una nueva parte.',
+        turnErrorContentPolicy: '⚠️ La solicitud fue rechazada por la política de contenido del modelo. Envía /new si sigue bloqueada.',
+        turnErrorNetwork: '⚠️ La solicitud al modelo agotó el tiempo o perdió conexión. Inténtalo de nuevo.',
+        turnErrorGeneric: `⚠️ Error al responder (${values.detail}). Inténtalo de nuevo o envía /new.`,
+        turnErrorGenericBare: '⚠️ Error del modelo al responder. Inténtalo de nuevo o envía /new.',
+        helperErrorRefusal: '⚠️ El asistente en segundo plano rechazó la tarea.',
+        helperErrorGeneric: `⚠️ Falló el asistente en segundo plano (${values.detail}).`,
         stale: 'Esta tarjeta ya fue respondida.',
         noFile: 'Este archivo no se puede enviar por aquí; envíalo desde el ordenador.',
         greeting: `Hola, soy ${values.name}.`,
@@ -283,8 +578,55 @@ export function install(rt) {
         connected: `Connecté — vous pouvez maintenant parler à ${values.target}.`,
         stopped: 'Arrêté.',
         idle: 'Rien n’est en cours.',
-        backgroundRetired: '/background a été retiré. Envoyez un message directement pour le mettre en file d’attente, ou utilisez /steer <message>.',
+        backgroundRetired: '/background a été retiré. Les messages réorientent désormais le tour en cours par défaut ; utilisez /queue <message> pour le mettre en file d’attente.',
         steerUsage: 'Écrivez un message après /steer.',
+        queueUsage: 'Écrivez un message après /queue.',
+        help: [
+          'Commandes IM disponibles :',
+          '• /status — voir l’état, le modèle et le contexte',
+          '• /new — démarrer une nouvelle partie (mémoire conservée)',
+          '• /stop — arrêter le tour en cours',
+          '• /queue <message> — mettre en file pour le tour suivant (par défaut, les messages réorientent)',
+          '• /steer <message> — interrompre et réorienter le tour en cours',
+          '• /card <code> <réponse> — répondre à une carte',
+          '• /help — afficher cette liste',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `En cours (${values.elapsed})` : 'En cours',
+        statusIdle: 'Inactif',
+        statusSwitching: 'Démarrage d’une nouvelle partie',
+        statusWaitingCard: 'En attente de votre réponse à une carte',
+        statusPaused: 'En pause',
+        statusModel: `Modèle : ${values.model}`,
+        statusContext: `Contexte : ${values.context}`,
+        statusQueued: `Messages en file : ${values.count}`,
+        statusFailedSends: `Envois échoués : ${values.count}`,
+        statusLastError: `Dernière erreur : ${values.detail}`,
+        statusBusyModeSteer: 'Mode occupé : réorientation (utilisez /queue <message> pour mettre en file)',
+        statusMembers: `Membres (${values.count}) : ${values.names}`,
+        statusGroupMode: `Mode de groupe : ${values.mode}`,
+        newPartStarted: `Nouvelle partie démarrée avec ${values.target}. La mémoire est conservée.`,
+        newPartAlreadyFresh: 'Cette conversation est déjà vierge.',
+        newPartBusy: 'Un tour est encore en cours. Envoyez /stop puis /new.',
+        newPartWaitingWork: 'Un travail délégué est en cours. Attendez la fin avant d’envoyer /new.',
+        newPartSwitching: 'Une nouvelle partie est déjà en cours de création.',
+        newPartReadOnly: 'DS Bot est en lecture seule sur cet hôte ; impossible de démarrer une nouvelle partie.',
+        newPartUnavailable: 'Le démarrage d’une nouvelle partie n’est pas disponible sur cet hôte.',
+        newPartFailed: `Impossible de démarrer une nouvelle partie : ${values.reason}`,
+        newPartGroupStarted: `Nouvelle partie démarrée pour ${values.count} membre(s) du groupe. La mémoire est conservée.`,
+        newPartGroupPartial: `Nouvelle partie démarrée pour ${values.switched} membre(s) ; ignorés : ${values.skipped}.`,
+        newPartGroupBusy: `Des membres sont encore actifs (${values.skipped}). Envoyez /stop puis /new.`,
+        cutOffPartial: `⚠️ Réponse coupée à la limite de tokens de sortie${values.detail ?? ''}. Envoyez « continuer » pour poursuivre.`,
+        cutOffEmpty: `⚠️ Limite de tokens de sortie atteinte avant toute réponse${values.detail ?? ''}. Envoyez « continuer » ou /new.`,
+        cutOffReasoning: `dont ${values.count} de raisonnement`,
+        turnErrorAuth: '⚠️ Échec d’authentification du modèle. Vérifiez la clé API ou la connexion dans DS Bot.',
+        turnErrorRateLimit: '⚠️ Le modèle est limité ou surchargé. Réessayez dans un instant.',
+        turnErrorOverflow: '⚠️ Limite de contexte atteinte. Envoyez /new pour démarrer une nouvelle partie.',
+        turnErrorContentPolicy: '⚠️ Requête refusée par la politique de contenu du modèle. Envoyez /new si la conversation reste bloquée.',
+        turnErrorNetwork: '⚠️ Délai dépassé ou connexion perdue avec le modèle. Réessayez.',
+        turnErrorGeneric: `⚠️ Échec de la réponse (${values.detail}). Réessayez ou envoyez /new.`,
+        turnErrorGenericBare: '⚠️ Échec de la réponse suite à une erreur du modèle. Réessayez ou envoyez /new.',
+        helperErrorRefusal: '⚠️ L’assistant en arrière-plan a refusé la tâche.',
+        helperErrorGeneric: `⚠️ Échec de l’assistant en arrière-plan (${values.detail}).`,
         stale: 'Cette carte a déjà reçu une réponse.',
         noFile: 'Ce fichier ne peut pas être envoyé ici ; envoyez-le depuis l’ordinateur.',
         greeting: `Bonjour, je suis ${values.name}.`,
@@ -311,8 +653,55 @@ export function install(rt) {
         connected: `Verbunden — du kannst jetzt mit ${values.target} sprechen.`,
         stopped: 'Gestoppt.',
         idle: 'Aktuell läuft nichts.',
-        backgroundRetired: '/background wurde eingestellt. Sende eine Nachricht direkt für die Warteschlange oder nutze /steer <Nachricht>.',
+        backgroundRetired: '/background wurde eingestellt. Nachrichten steuern laufende Runden jetzt standardmäßig um; nutze /queue <Nachricht> für die Warteschlange.',
         steerUsage: 'Schreibe eine Nachricht nach /steer.',
+        queueUsage: 'Schreibe eine Nachricht nach /queue.',
+        help: [
+          'Verfügbare IM-Befehle:',
+          '• /status — Status, Modell und Kontextverbrauch anzeigen',
+          '• /new — neuen Gesprächsabschnitt starten (Erinnerung bleibt erhalten)',
+          '• /stop — laufende Runde stoppen',
+          '• /queue <Nachricht> — für die nächste Runde einreihen (normale Nachrichten steuern standardmäßig um)',
+          '• /steer <Nachricht> — laufende Runde unterbrechen und umsteuern',
+          '• /card <Code> <Antwort> — Formular-Karte beantworten',
+          '• /help — diese Übersicht anzeigen',
+        ].join('\n'),
+        statusRunning: values.elapsed ? `Läuft (${values.elapsed})` : 'Läuft',
+        statusIdle: 'Bereit',
+        statusSwitching: 'Neuer Gesprächsabschnitt wird gestartet',
+        statusWaitingCard: 'Wartet auf Antwort zu einer Karte',
+        statusPaused: 'Pausiert',
+        statusModel: `Modell: ${values.model}`,
+        statusContext: `Kontext: ${values.context}`,
+        statusQueued: `In Warteschlange: ${values.count}`,
+        statusFailedSends: `Fehlgeschlagene Sendungen: ${values.count}`,
+        statusLastError: `Letzter Fehler: ${values.detail}`,
+        statusBusyModeSteer: 'Modus bei Aktivität: Umsteuern (/queue <Nachricht> zum Einreihen)',
+        statusMembers: `Mitglieder (${values.count}): ${values.names}`,
+        statusGroupMode: `Gruppenmodus: ${values.mode}`,
+        newPartStarted: `Neuer Gesprächsabschnitt mit ${values.target} gestartet. Erinnerung bleibt erhalten.`,
+        newPartAlreadyFresh: 'Dieses Gespräch ist bereits frisch.',
+        newPartBusy: 'Es läuft noch eine Runde. Sende zuerst /stop und dann /new.',
+        newPartWaitingWork: 'Delegierte Arbeit läuft noch. Warte auf den Abschluss vor /new.',
+        newPartSwitching: 'Ein neuer Gesprächsabschnitt wird bereits gestartet.',
+        newPartReadOnly: 'DS Bot ist auf diesem Host schreibgeschützt; kein neuer Abschnitt möglich.',
+        newPartUnavailable: 'Neuen Gesprächsabschnitt starten ist auf diesem Host nicht verfügbar.',
+        newPartFailed: `Neuer Gesprächsabschnitt fehlgeschlagen: ${values.reason}`,
+        newPartGroupStarted: `Neuer Gesprächsabschnitt für ${values.count} Gruppenmitglied(er) gestartet. Erinnerung bleibt erhalten.`,
+        newPartGroupPartial: `Neuer Abschnitt für ${values.switched} Mitglied(er) gestartet; übersprungen: ${values.skipped}.`,
+        newPartGroupBusy: `Mitglieder laufen noch (${values.skipped}). Sende zuerst /stop und dann /new.`,
+        cutOffPartial: `⚠️ Antwort am Ausgabetoken-Limit abgeschnitten${values.detail ?? ''}. Sende „weiter“ zum Fortsetzen.`,
+        cutOffEmpty: `⚠️ Ausgabetoken-Limit vor der Antwort erreicht${values.detail ?? ''}. Sende „weiter“ oder /new.`,
+        cutOffReasoning: `inkl. ${values.count} Reasoning`,
+        turnErrorAuth: '⚠️ Modell-Authentifizierung fehlgeschlagen. Prüfe API-Schlüssel oder Anmeldung in DS Bot.',
+        turnErrorRateLimit: '⚠️ Modell ist ausgelastet oder im Rate-Limit. Bitte gleich erneut versuchen.',
+        turnErrorOverflow: '⚠️ Kontextlimit erreicht. Sende /new für einen neuen Gesprächsabschnitt.',
+        turnErrorContentPolicy: '⚠️ Anfrage von der Inhaltsrichtlinie des Modells abgelehnt. Sende /new, falls es blockiert bleibt.',
+        turnErrorNetwork: '⚠️ Modellanfrage abgebrochen oder Zeitüberschreitung. Bitte erneut versuchen.',
+        turnErrorGeneric: `⚠️ Antwort fehlgeschlagen (${values.detail}). Erneut versuchen oder /new senden.`,
+        turnErrorGenericBare: '⚠️ Antwort wegen eines Modellfehlers fehlgeschlagen. Erneut versuchen oder /new senden.',
+        helperErrorRefusal: '⚠️ Hintergrund-Helfer hat die Aufgabe abgelehnt.',
+        helperErrorGeneric: `⚠️ Hintergrund-Helfer fehlgeschlagen (${values.detail}).`,
         stale: 'Diese Karte wurde bereits beantwortet.',
         noFile: 'Diese Datei kann hier nicht gesendet werden; sende sie am Computer.',
         greeting: `Hallo, ich bin ${values.name}.`,
@@ -905,9 +1294,11 @@ export function install(rt) {
   // ------------------------------------------------------------------ send out
   /** @type {Map<string, {handle:any, queues:Map<string, {jobs:any[], retry?:any}>}>} */
   const runners = new Map()
-  const statuses = new Map()
+  const bumpImStatus = () => rt.bumpLive?.('imStatus')
+  const statuses = createTrackedMap(bumpImStatus)
   /** @type {Map<string, Map<string, {state:string, error?:string, at:number}>>} */
-  const sendStatuses = new Map()
+  const sendStatuses = createTrackedMap(bumpImStatus)
+  const manualWorkerRetries = createTrackedMap(bumpImStatus)
   const failedSends = new Map()
   const pendingSends = new Map()
   const outboundWork = new Set()
@@ -961,16 +1352,19 @@ export function install(rt) {
       if (byChat === undefined) return
       byChat.delete(chatKey)
       if (byChat.size === 0) sendStatuses.delete(id)
+      rt.bumpLive?.('imStatus')
       return
     }
     let byChat = sendStatuses.get(id)
     if (byChat === undefined) sendStatuses.set(id, byChat = new Map())
     const error = typeof next.error === 'string' && next.error !== '' ? rt.redactSecrets(next.error) : next.error
     byChat.set(chatKey, { ...next, error, at: Date.now() })
+    rt.bumpLive?.('imStatus')
   }
   const combinedStatus = (id) => {
     const adapter = statuses.get(id)
     if (adapter?.state === 'error' || adapter?.state === 'off') return adapter
+    if (manualWorkerRetries.has(id)) return { ...adapter, state: 'error', error: 'Worker receipt awaiting retry' }
     const byChat = sendStatuses.get(id)
     if (byChat !== undefined && byChat.size > 0) {
       let picked
@@ -1012,6 +1406,9 @@ export function install(rt) {
   // A live chat keeps answering the IM chat that opened the turn, but a switching or
   // archived part's approval is no longer that chat's alone.
   const nonImInput = new Set()
+  // Sessions whose current turn the Bot started by itself: nobody in the messaging chat asked
+  // for it, so what the user writes into it elsewhere takes it out of that chat.
+  const selfStarted = new Set()
   // Group member Session → the IM group origin of the pure IM round its current turn took
   // (`{ mixed: true }` once any other input joined). The origin stays on the group relay,
   // so a member whose part starts switching mid-round reads it from here.
@@ -1303,7 +1700,7 @@ export function install(rt) {
     if (list !== undefined) {
       while (list.length > FAILED_SENDS_MAX_PER_CHAT) {
         const dropped = list.shift()
-        void Promise.resolve(dropped?.onDrop?.()).catch(() => {})
+        void Promise.resolve((dropped?.onEvict ?? dropped?.onDrop)?.()).catch(() => {})
       }
       if (list.length === 0) {
         failedSends.get(id)?.delete(chatKey)
@@ -1358,12 +1755,18 @@ export function install(rt) {
     }
     const alias = (kind, id) => createHmac('sha256', attributionKey).update(JSON.stringify([conn.id, kind, id])).digest('hex').slice(0, 12)
     const pairedName = conn.paired?.find(peer => peer.id === msg.sender.id)?.name
-    const senderIds = [msg.sender.id]
-    const sender = label(pairedName, senderIds) || label(msg.sender.name, senderIds) || `participant ${alias('sender', msg.sender.id)}`
-    if (msg.chat.kind !== 'group') return `Sender ${JSON.stringify(sender)} in a direct chat.`
-    const groupIds = [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)]
-    const group = label(chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
-    return `Sender ${JSON.stringify(sender)} in group chat ${JSON.stringify(group)}.`
+    const inGroup = msg.chat.kind === 'group'
+    const qqGroup = inGroup && conn.platform === 'qq'
+    const groupIds = inGroup ? [msg.chat.key, msg.sender.id, ...(conn.paired ?? []).map(peer => peer.id)] : []
+    const senderIds = qqGroup ? groupIds : [msg.sender.id]
+    const name = label(pairedName, senderIds) || label(msg.sender.name, senderIds)
+    const sender = name || `participant ${alias('sender', msg.sender.id)}`
+    if (!inGroup) return `Sender ${JSON.stringify(sender)} in a direct chat.`
+    // QQ nicknames can collide or change. Keep the same opaque tag even when a name is available.
+    const tag = qqGroup && name ? ` (participant ${alias('sender', msg.sender.id)})` : ''
+    // A legacy QQ chat title may still be the OpenID of a member who has since unpaired.
+    const group = label(qqGroup ? msg.chat.title : chat.title, groupIds) || `group ${alias('chat', msg.chat.key)}`
+    return `Sender ${JSON.stringify(sender)}${tag} in group chat ${JSON.stringify(group)}.`
   }
   const rememberRequestChannel = (requestId, conn, attribution) => {
     const channel = channelNameOfConnection(conn)
@@ -1382,19 +1785,39 @@ export function install(rt) {
     const entry = origins.get(sessionId)
     if (entry === undefined) return undefined
     const token = randomUUID()
-    resumedOrigins.set(token, { ...entry, activeOn: sessionId })
+    resumedOrigins.set(token, { ...entry, activeOn: sessionId, ...(selfStarted.has(sessionId) ? { selfStarted: true } : {}) })
     while (resumedOrigins.size > RESUMED_ORIGINS_MAX) resumedOrigins.delete(resumedOrigins.keys().next().value)
     return token
   }
-  const captureImOrigin = (sessionId) => {
+  const currentAccount = entry => {
+    const conn = entry && connections()[entry.connId]
+    return Boolean(conn) && (entry.accountEpoch ?? 0) === (conn.accountEpoch ?? 0)
+  }
+  const captureImOrigin = (sessionId, workerRoomId) => {
     if (sessionId === undefined || mixed.has(sessionId)) return undefined
-    return normalizeImOrigin(origins.get(sessionId))
+    let entry = origins.get(sessionId)
+    if (workerRoomId !== undefined) {
+      // A member's assignment, not whichever IM chat currently owns the relay.
+      const round = memberRoundOrigins.get(sessionId)
+      const room = rt.roomOf(workerRoomId)
+      if (!room || !round?.origin || round.mixed || round.roomId !== workerRoomId
+        || round.origin.binding !== `room:${workerRoomId}` || roomWebRounds.has(workerRoomId)) return undefined
+      const sid = rt.sessionOfRoom(room)
+      if (nonImTurn.has(sessionId) || mixed.has(sid) || apiOrigins.has(sid) || nonImTurn.has(sid)
+        || (origins.has(sid) && !sameImChat(origins.get(sid), round.origin))) return undefined
+      entry = round.origin
+    }
+    // Pin the account that originated the request, never a later occupant
+    // of the connection with the same sender, chat and Bot binding.
+    if (!currentAccount(entry)) return undefined
+    return { ...normalizeImOrigin(entry), accountEpoch: entry.accountEpoch ?? 0 }
   }
   const originFromSaved = (entry) => {
     if (entry?.mixed === true) return undefined
     if (entry?.connId === undefined || entry?.chatKey === undefined) return undefined
     const conn = Object.values(connections()).find(item => item.id === entry.connId)
     if (conn === undefined || !runners.has(conn.id)) return undefined
+    if (!currentAccount(entry)) return undefined
     if (entry.senderId !== undefined && !paired(conn, entry.senderId)) return undefined
     const chat = conn.chats?.[entry.chatKey]
     if (chat === undefined) return undefined
@@ -1404,7 +1827,7 @@ export function install(rt) {
   const peekImOrigin = (sessionId, token) => {
     const entry = token === undefined ? undefined : resumedOrigins.get(token)
     if (entry === undefined) return
-    claimOrigin(sessionId, entry.connId, entry.chatKey, entry.senderId, entry.binding)
+    claimOrigin(sessionId, entry.connId, entry.chatKey, entry.senderId, entry.binding, entry.accountEpoch ?? 0)
     if (!mixed.has(sessionId)) entry.activeOn = sessionId
   }
   const dropImOrigin = (token) => {
@@ -1413,8 +1836,9 @@ export function install(rt) {
   const detachHeldOrigin = (sessionId) => {
     for (const held of resumedOrigins.values()) if (held.activeOn === sessionId) held.activeOn = undefined
   }
-  const claimOrigin = (sessionId, connId, chatKey, senderId, binding) => {
+  const claimOrigin = (sessionId, connId, chatKey, senderId, binding, accountEpoch = connections()[connId]?.accountEpoch ?? 0) => {
     if (sessionId === undefined || connId === undefined) return
+    if (!currentAccount({ connId, accountEpoch })) return dropOrigin(sessionId)
     if (apiOrigins.has(sessionId)) {
       markWithheldOrigin(sessionId, 'API turn cannot claim an IM origin', platformOfOrigin(connId))
       return
@@ -1424,7 +1848,7 @@ export function install(rt) {
       return
     }
     const previous = origins.get(sessionId)
-    if (previous !== undefined && (previous.connId !== connId || previous.chatKey !== chatKey || previous.senderId !== senderId)) {
+    if (previous !== undefined && (!sameImChat(previous, { connId, chatKey, accountEpoch }) || previous.senderId !== senderId)) {
       dropOrigin(sessionId)
       return
     }
@@ -1438,7 +1862,7 @@ export function install(rt) {
       const conn = Object.values(connections()).find(item => item.id === connId)
       bound = conn === undefined ? undefined : bindingOf(conn, chatKey)
     }
-    origins.set(sessionId, { connId, chatKey, senderId, binding: bound, at: Date.now() })
+    origins.set(sessionId, { connId, chatKey, senderId, binding: bound, accountEpoch, at: Date.now() })
     proactiveTurns.delete(sessionId)
     const claimedRoom = rt.roomOf(sessionId)
     if (claimedRoom !== undefined) roomWebRounds.delete(claimedRoom.id)
@@ -1465,6 +1889,7 @@ export function install(rt) {
     mixed.delete(sessionId)
     nonImTurn.delete(sessionId)
     nonImInput.delete(sessionId)
+    selfStarted.delete(sessionId)
     memberRoundOrigins.delete(sessionId)
     withheldOrigins.delete(sessionId)
     proactiveTurns.delete(sessionId)
@@ -1577,7 +2002,7 @@ export function install(rt) {
    */
   const originOf = (sessionId) => {
     const entry = sessionId === undefined ? undefined : origins.get(sessionId)
-    if (entry === undefined) return undefined
+    if (!currentAccount(entry)) return undefined
     const conn = Object.values(connections()).find(item => item.id === entry.connId)
     if (conn === undefined || !runners.has(conn.id)) return undefined
     if (entry.senderId !== undefined && !paired(conn, entry.senderId)) return undefined
@@ -1610,7 +2035,8 @@ export function install(rt) {
     // `sessionId` lets the card-answer durability pre-check scan the right session
     // even after the answered question or view has left the state.
     rememberRequestChannel(requestId, conn, attribution)
-    requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
+    requests.set(requestId, { connId: conn.id, chatKey, senderId, binding: bindingOf(conn, chatKey), accountEpoch: conn.accountEpoch ?? 0,
+      at: Date.now(), ...(roomCardOrigin === undefined ? {} : { roomCardOrigin }), ...(sessionId === undefined ? {} : { sessionId }) })
     while (requests.size > REQUESTS_MAX) requests.delete(requests.keys().next().value)
   }
   const restoreCardRoomOrigin = (sessionId, saved) => {
@@ -1714,13 +2140,20 @@ export function install(rt) {
   // forwarded from a background task, archived/switching segment, or a dispatched group report
   // must never claim an unrelated foreground Web or IM turn on this Bot.
   const shouldClaimApprovalChat = (conn, chat, entry) => {
-    if (entry === undefined || entry.taskId !== undefined || isArchivedOrSwitchingApproval(entry)) return false
+    if (entry === undefined || entry.taskId !== undefined || entry.workerId !== undefined || isArchivedOrSwitchingApproval(entry)) return false
     const target = conn.chats?.[chat.key]?.target ?? (chat.kind === 'direct' ? { botId: conn.botId } : undefined)
     if (target === undefined) return false
     if (target.roomId !== undefined) return entry.roomId === target.roomId
     return entry.roomId === undefined && entry.botId === target.botId
   }
   const approvalOrigin = (entry) => {
+    if (entry.workerId) {
+      const owner = rt.approvalById?.(entry.id)?.ownerSessionId ?? entry.sessionId
+      const worker = rt.workerOwners?.get(owner)
+      if (worker?.id !== entry.workerId || worker.runId !== entry.workerRun || worker.status !== 'running'
+        || worker.botId !== entry.botId || worker.roomId !== entry.roomId) return undefined
+      return verifiedApprovalOrigin(entry, originFromSaved(worker.imOrigin))
+    }
     if (isArchivedOrSwitchingApproval(entry)) return archivedApprovalOrigin(entry)
     const raw = entry.id === undefined ? undefined : rt.approvalById?.(entry.id)
     const ownerSid = entry.ownerSessionId ?? raw?.ownerSessionId ?? entry.sessionId
@@ -2056,10 +2489,109 @@ export function install(rt) {
     })
   }
   const sendText = (conn, chat, body, buttons, after) => enqueueAfterStage(conn, chat.key, { chat, text: body, buttons, after })
+  // Local ledger recovery and IM delivery have different commit points.
+  // Keep the row through connection startup, backoff and manual retry. Only
+  // one job per Worker may enter the adapter queue until its predecessor settles.
+  const workerSends = new Map()
+  const workerTarget = ({ imOrigin: saved, roomId, botId }) => {
+    const conn = connections()[saved.connId]
+    if (!conn || saved.mixed || saved.binding !== (roomId ? `room:${roomId}` : `bot:${botId}`)
+      || bindingOf(conn, saved.chatKey) !== saved.binding
+      || !currentAccount(saved)
+      || (saved.senderId !== undefined && !paired(conn, saved.senderId))
+      || !rt.botOf(botId) || rt.deletingBots?.has(botId)
+      || (roomId && (!rt.roomOf(roomId)?.members.includes(botId) || rt.deletingRooms?.has(roomId)))) return
+    return conn
+  }
+  function flushWorkerIm(retryConnId) {
+    if (stopped || !hasWriteLease()) return
+    try {
+      const outbox = readableCoordDb()?.workers
+      if (!outbox) return
+      const seen = new Set()
+      const pending = outbox.pendingRoomIm()
+      manualWorkerRetries.clear()
+      for (const w of pending) {
+        const { id, runId, imOrigin: saved } = w
+        if (seen.has(id)) continue
+        const conn = workerTarget(w)
+        if (!conn || workerSends.get(runId) === 'settled') {
+          outbox.ackRoom(runId)
+          workerSends.delete(runId)
+          continue
+        }
+        seen.add(id)
+        if (w.imRetry && conn.id !== retryConnId && !workerSends.has(runId)) {
+          manualWorkerRetries.set(conn.id, true)
+          continue
+        }
+        const runner = runners.get(conn.id)
+        if (workerSends.has(runId) || !runner?.handle || !isRunnerEpochLive(conn.id, runner)) continue
+        const epoch = runtimeEpoch
+        const lease = captureWriteLease()
+        const current = () => !stopped && epoch === runtimeEpoch && verifyWriteLease(lease, conn.id, false)
+          && readableCoordDb()?.workers === outbox
+        const finish = () => {
+          if (!current()) return
+          // Retry only the SQLite acknowledgement if that write fails.
+          workerSends.set(runId, 'settled')
+          flushWorkerIm()
+        }
+        let attempted = false
+        workerSends.set(runId, 'queued')
+        enqueueAfterStage(conn, saved.chatKey, {
+          chat: { ...conn.chats[saved.chatKey], key: saved.chatKey },
+          text: w.imText, deliveryKey: runId,
+          beforeSend: () => {
+            if (!current() || workerSends.get(runId) !== 'queued') return false
+            const live = workerTarget(w)
+            if (!live || live.enabled === false) return false
+            // Persist uncertainty before handing off to the adapter. A new
+            // writer cannot tell whether an interrupted send reached the chat.
+            try {
+              outbox.parkRoomIm(runId)
+              attempted = true
+              return true
+            } catch (error) {
+              rt.warn('ds-bot: could not persist Worker IM retry: %s', error.message)
+              return false
+            }
+          },
+          after: finish,
+          // A queued receipt that never entered send() stays in SQLite for
+          // reconnect, not in the manual retry queue as well.
+          releaseUnsent: () => {
+            if (attempted) return false
+            if (current()) workerSends.delete(runId)
+            return true
+          },
+          // Only the in-memory job was evicted, not the user's receipt.
+          onEvict: () => {
+            if (!current()) return
+            workerSends.delete(runId)
+            manualWorkerRetries.set(conn.id, true)
+          },
+          onDrop: () => {
+            if (epoch !== runtimeEpoch || workerSends.get(runId) !== 'queued') return
+            workerSends.delete(runId)
+            if (!current()) return
+            // A dropped transport job is not a delivery confirmation. Only
+            // discard an invalid destination; never auto-repeat an unknown send.
+            if (!workerTarget(w)) return flushWorkerIm()
+            if (!attempted) return
+            manualWorkerRetries.set(conn.id, true)
+            rt.warn('ds-bot: Worker IM receipt awaiting manual retry for run %s', runId)
+          },
+        })
+      }
+    } catch (error) {
+      rt.warn('ds-bot: pending Worker IM delivery: %s', error.message)
+    }
+  }
   const sendTo = (conn, chatKey, chat, body, buttons, after) => enqueueAfterStage(conn, chatKey, { chat, text: body, buttons, after })
   const originStillValid = (connId, chatKey, runner, senderId, binding) => {
     const liveConn = fresh(connId)
-    if (stopped || liveConn === undefined || runners.get(connId) !== runner || runner?.stopped) return undefined
+    if (!isRunnerEpochLive(connId, runner) || liveConn === undefined) return undefined
     if (senderId !== undefined && !paired(liveConn, senderId)) return undefined
     if (liveConn.chats?.[chatKey] === undefined) return undefined
     if (binding !== undefined && bindingOf(liveConn, chatKey) !== binding) return undefined
@@ -2118,6 +2650,189 @@ export function install(rt) {
       for (const image of prepared.images) enqueue(liveConn, chatKey, { chat: where, image })
       for (const file of prepared.files) enqueue(liveConn, chatKey, { chat: where, file })
     })
+  }
+  // Delivers host-generated notices (turn errors, output-limit cutoffs) strictly
+  // after any in-flight staged reply without running local media extraction on
+  // upstream error strings.
+  const sendNotice = (origin, body, { prefix = '' } = {}) => {
+    if (typeof body !== 'string' || body.trim() === '') return
+    const { conn, chatKey, chat, senderId, binding } = origin
+    const where = { key: chatKey, kind: chat.kind, title: chat.title }
+    const runner = runners.get(conn.id)
+    const textBody = `${prefix}${body}`
+    const stageKey = `${conn.id}:${chatKey}`
+    if (!outboundStages.has(stageKey)) {
+      const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
+      if (liveConn !== undefined) enqueue(liveConn, chatKey, { chat: where, text: textBody })
+      return
+    }
+    afterStage(conn, chatKey, () => {
+      const liveConn = originStillValid(conn.id, chatKey, runner, senderId, binding)
+      if (liveConn !== undefined) enqueue(liveConn, chatKey, { chat: where, text: textBody })
+    })
+  }
+
+  const resolveWindowBounded = async (session) => {
+    if (session === undefined || typeof rt.contextRuntime?.resolveWindow !== 'function') return undefined
+    let timer
+    try {
+      return await Promise.race([
+        Promise.resolve(rt.contextRuntime.resolveWindow(session, { cacheMs: 60_000 })).catch(() => undefined),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(undefined), 800)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  const buildImStatusReply = async (conn, chat, target) => {
+    const failedCount = failedSends.get(conn.id)?.get(chat.key)?.length ?? 0
+    if (target.botId !== undefined) {
+      const bot = rt.botOf(target.botId)
+      const sessionId = rt.chatOf(target.botId)
+      const agent = ctx.get?.('agents')?.get?.(sessionId)
+      const session = agent?.session
+      const work = rt.workView?.()?.[target.botId]
+      const liveEntry = rt.live?.get?.(sessionId)
+      const switching = rt.isSwitchingPart?.(sessionId) === true
+      const running = work !== undefined || agent?.status === 'running' || liveEntry?.turn !== undefined
+      const hasOpenCard = rt.own?.(state.questions, sessionId) !== undefined
+        || rt.own?.(state.views, sessionId) !== undefined
+        || (rt.approvalsView?.() ?? []).some(entry => entry.botId === target.botId && entry.roomId === undefined && entry.taskId === undefined)
+      const since = work?.since ?? liveEntry?.since
+      const elapsed = running && !hasOpenCard && Number.isFinite(since) ? formatElapsed(Date.now() - since) : ''
+      const stateLabel = switching
+        ? text('statusSwitching')
+        : hasOpenCard
+          ? text('statusWaitingCard')
+          : running
+            ? text('statusRunning', { elapsed })
+            : text('statusIdle')
+      const lines = [`**${bot?.name ?? target.botId}** — ${stateLabel}`]
+      const routeConfig = session?.requestHeader?.()?.config
+      const routeModel = routeConfig?.provider && routeConfig?.model
+        ? `${routeConfig.provider}/${routeConfig.model}`
+        : (typeof bot?.model === 'string' && bot.model.trim() !== '' ? bot.model.trim() : state.prefs?.defaultModel)
+      if (typeof routeModel === 'string' && routeModel.trim() !== '') {
+        lines.push(text('statusModel', { model: sanitizeImReason(routeModel, { redact: rt.redactSecrets, maxLen: 80 }) }))
+      }
+      const tokens = session !== undefined ? rt.sessionTokens?.(session) : undefined
+      if (Number.isFinite(tokens) && tokens >= 0) {
+        const resolved = await resolveWindowBounded(session)
+        const win = Number.isFinite(resolved?.window) && resolved.window > 0 ? resolved.window : undefined
+        const contextStr = win !== undefined
+          ? `${formatCompactTokens(tokens)} / ${formatCompactTokens(win)} tokens (${Math.min(100, Math.round((tokens / win) * 100))}%)`
+          : `${formatCompactTokens(tokens)} tokens`
+        lines.push(text('statusContext', { context: contextStr }))
+      }
+      const queuedCount = (agent?.inbox?.nextTurn?.length ?? 0) + (agent?.inbox?.nextStep?.length ?? 0)
+      if (queuedCount > 0) lines.push(text('statusQueued', { count: queuedCount }))
+      if (failedCount > 0) lines.push(text('statusFailedSends', { count: failedCount }))
+      const lastFailure = bot?.failures?.[sessionId]
+      if (lastFailure !== undefined) {
+        const detail = sanitizeImReason(
+          `${lastFailure.code ?? ''}${lastFailure.status ? ` ${lastFailure.status}` : ''}${lastFailure.message ? `: ${lastFailure.message}` : ''}`.trim(),
+          { redact: rt.redactSecrets, maxLen: 120 },
+        )
+        if (detail !== '') lines.push(text('statusLastError', { detail }))
+      }
+      lines.push(text('statusBusyModeSteer'))
+      return lines.join('\n')
+    }
+    const room = rt.roomOf(target.roomId)
+    const activeMembers = (rt.roomWorkView?.()?.[target.roomId] ?? [])
+      .map(item => rt.botOf(item.botId)?.name ?? item.botId)
+      .filter(Boolean)
+    const roomRunning = rt.roomActive?.(target.roomId) === true || activeMembers.length > 0
+    const stateLabel = roomRunning
+      ? (activeMembers.length > 0 ? `${text('statusRunning')} (${activeMembers.join(', ')})` : text('statusRunning'))
+      : room?.paused
+        ? text('statusPaused')
+        : text('statusIdle')
+    const lines = [`**${room?.name ?? target.roomId}** — ${stateLabel}`]
+    const memberNames = (room?.members ?? []).map(id => rt.botOf(id)?.name ?? id).filter(Boolean)
+    if (memberNames.length > 0) {
+      lines.push(text('statusMembers', { count: memberNames.length, names: memberNames.join(', ') }))
+    }
+    if (typeof room?.mode === 'string' && room.mode !== '') {
+      lines.push(text('statusGroupMode', { mode: room.mode }))
+    }
+    if (failedCount > 0) lines.push(text('statusFailedSends', { count: failedCount }))
+    return lines.join('\n')
+  }
+
+  const handleNewPartCommand = async (conn, chat, target, persistInboundSeen, inboundEpoch, inboundRunner) => {
+    assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+    if (target.botId !== undefined) {
+      if (typeof rt.recoverNewPart !== 'function') {
+        await sendText(conn, chat, text('newPartUnavailable'))
+        await persistInboundSeen()
+        return
+      }
+      try {
+        await rt.recoverNewPart(target.botId, rt.chatOf(target.botId), { manual: true, clean: true })
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        // Persist seen BEFORE replying so a crash or transient send failure never replays /new twice.
+        await persistInboundSeen()
+        await sendText(conn, chat, text('newPartStarted', { target: targetName(conn, target) ?? 'Bot' }))
+      } catch (error) {
+        if (error?.code === 'ELOCKLOST' || error?.staleRunner === true) throw error
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        const msg = String(error?.message ?? error)
+        const reply = /Wait for the current turn to finish/i.test(msg)
+          ? text('newPartBusy')
+          : /Wait for the delegated work to finish/i.test(msg)
+            ? text('newPartWaitingWork')
+            : /already moving to a new part/i.test(msg)
+              ? text('newPartSwitching')
+              : /read-only/i.test(msg)
+                ? text('newPartReadOnly')
+                : text('newPartFailed', { reason: sanitizeImReason(msg, { redact: rt.redactSecrets, maxLen: 140 }) || 'error' })
+        await persistInboundSeen()
+        await sendText(conn, chat, reply)
+      }
+      return
+    }
+    if (typeof rt.recoverGroupNewPart !== 'function') {
+      await sendText(conn, chat, text('newPartUnavailable'))
+      await persistInboundSeen()
+      return
+    }
+    try {
+      const res = await rt.recoverGroupNewPart(target.roomId)
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+      const switched = Array.isArray(res?.switched) ? res.switched : []
+      const skipped = Array.isArray(res?.skipped) ? res.skipped : []
+      await persistInboundSeen()
+      const namesOf = (list) => list.map(item => item?.name ?? item?.botId).filter(Boolean).join(', ')
+      const busySkipped = skipped.filter(item => item?.reason === 'busy')
+      const switchingSkipped = skipped.filter(item => item?.reason === 'switching')
+      const failedSkipped = skipped.filter(item => item?.reason !== 'busy' && item?.reason !== 'switching')
+      const reply = switched.length > 0 && skipped.length === 0
+        ? text('newPartGroupStarted', { count: switched.length })
+        : switched.length > 0 && skipped.length > 0
+          ? text('newPartGroupPartial', { switched: switched.length, skipped: namesOf(skipped) || String(skipped.length) })
+          : busySkipped.length > 0
+            ? text('newPartGroupBusy', { skipped: namesOf(busySkipped) || String(busySkipped.length) })
+            : switchingSkipped.length > 0 && failedSkipped.length === 0
+              ? text('newPartSwitching')
+              : failedSkipped.length > 0
+                ? text('newPartFailed', { reason: sanitizeImReason(namesOf(failedSkipped), { redact: rt.redactSecrets, maxLen: 140 }) || 'error' })
+                : text('newPartAlreadyFresh')
+      await sendText(conn, chat, reply)
+    } catch (error) {
+      if (error?.code === 'ELOCKLOST' || error?.staleRunner === true) throw error
+      assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+      const msg = String(error?.message ?? error)
+      const reply = /read-only/i.test(msg)
+        ? text('newPartReadOnly')
+        : text('newPartFailed', { reason: sanitizeImReason(msg, { redact: rt.redactSecrets, maxLen: 140 }) || 'error' })
+      await persistInboundSeen()
+      await sendText(conn, chat, reply)
+    }
   }
   const isPresentedImagePath = (rawPath) => {
     const cleaned = String(rawPath ?? '').trim().replace(/\\/g, '/')
@@ -2249,7 +2964,8 @@ export function install(rt) {
   const rememberWeixinRequest = async (conn, requestId, chatKey, senderId, attribution) => {
     // DSH can restore its queued prompt after a restart. Commit the route
     // before handing it the request so the two cannot be saved in the wrong order.
-    const entry = { chatKey, senderId, binding: bindingOf(conn, chatKey), pairedAt: conn.paired?.find(peer => peer.id === senderId)?.at }
+    const entry = { chatKey, senderId, binding: bindingOf(conn, chatKey), accountEpoch: conn.accountEpoch ?? 0,
+      pairedAt: conn.paired?.find(peer => peer.id === senderId)?.at }
     const recent = conn.weixinRequests = { ...conn.weixinRequests, [requestId]: entry }
     const ids = Object.keys(recent)
     for (let i = 0; i < ids.length - WEIXIN_REQUESTS_KEEP; i++) delete recent[ids[i]]
@@ -3034,13 +3750,43 @@ export function install(rt) {
         await persistInboundSeen()
         return
       }
-      if (/^\/start(?:@\S+)?\s*$/.test(body)) {
+      const slash = matchImSlashCommand(body, { kind: msg.chat.kind, accountName: conn.account?.name })
+      if (slash?.name === 'start') {
         const name = target === undefined ? undefined : targetName(conn, target)
         await sendText(conn, msg.chat, name === undefined ? text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound') : text('greeting', { name }))
         await persistInboundSeen()
         return
       }
-      if (/^\/stop(?:@\S+)?\s*$/.test(body)) {
+      if (slash?.name === 'help') {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        await sendText(conn, msg.chat, text('help'))
+        await persistInboundSeen()
+        return
+      }
+      if (slash?.name === 'status') {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        if (target === undefined) {
+          await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
+          return
+        }
+        const statusReply = await buildImStatusReply(conn, msg.chat, target)
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        await sendText(conn, msg.chat, statusReply)
+        await persistInboundSeen()
+        return
+      }
+      if (slash?.name === 'new') {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+        if (target === undefined) {
+          await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
+          return
+        }
+        await handleNewPartCommand(conn, msg.chat, target, persistInboundSeen, inboundEpoch, inboundRunner)
+        return
+      }
+      if (slash?.name === 'stop') {
         assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
@@ -3054,7 +3800,8 @@ export function install(rt) {
         await sendText(conn, msg.chat, text(stopped ? 'stopped' : 'idle'))
         return
       }
-      if (/^\/(?:background|bg)(?:@\S+)?\s*$/.test(body)) {
+      if (slash?.name === 'background') {
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         if (target === undefined) {
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
           await persistInboundSeen()
@@ -3064,23 +3811,42 @@ export function install(rt) {
         await sendText(conn, msg.chat, text('backgroundRetired'))
         return
       }
-      let promptMode = 'queue'
+      let explicitPromptMode
       let effectiveBody = body
-      const steerCommand = /^\/steer(?:@\S+)?(?:\s+([\s\S]*))?$/.exec(body)
-      if (steerCommand !== null) {
+      if (slash?.name === 'queue') {
         if (target === undefined) {
+          const prior = await checkPriorImAdmission()
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+          if (prior) return
           await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
           await persistInboundSeen()
           return
         }
-        const steerText = (steerCommand[1] ?? '').trim()
-        if (steerText === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0) {
+        if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+          await sendText(conn, msg.chat, text('queueUsage'))
+          await persistInboundSeen()
+          return
+        }
+        effectiveBody = slash.arg
+        explicitPromptMode = 'queue'
+      } else if (slash?.name === 'steer') {
+        if (target === undefined) {
+          const prior = await checkPriorImAdmission()
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
+          if (prior) return
+          await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
+          await persistInboundSeen()
+          return
+        }
+        if (slash.arg === '' && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
+          assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
           await sendText(conn, msg.chat, text('steerUsage'))
           await persistInboundSeen()
           return
         }
-        effectiveBody = steerText
-        if (target.botId !== undefined) promptMode = 'steer'
+        effectiveBody = slash.arg
+        explicitPromptMode = 'steer'
       }
       if (NUMBERS.test(body) && (msg.images ?? []).length === 0 && (msg.files ?? []).length === 0 && msg.quote === undefined) {
         const picked = body.trim().split(/\s+/).map(Number)
@@ -3154,31 +3920,37 @@ export function install(rt) {
       const priorOrdinary = await checkPriorImAdmission()
       assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
       if (priorOrdinary) return
-      if (target === undefined) {
+      const liveConnNow = fresh(conn.id) ?? conn
+      const liveChatNow = liveConnNow.chats?.[msg.chat.key]
+      const liveTarget = resolveTarget(liveConnNow, liveChatNow)
+      if (liveTarget === undefined) {
         await sendText(conn, msg.chat, text(msg.chat.kind === 'group' ? 'unboundGroup' : 'unbound'))
         return
       }
-      const sessionId = target.botId ?? target.roomId
+      const sessionId = liveTarget.botId ?? liveTarget.roomId
       let requestId
       try {
-        // The receipt has to sit on the Session that takes the message. A group's own
-        // Session moves on to a fresh part (`room.sessionId`) while `room.id` stays the
-        // first one, so uploading under the id leaves the receipt on a Session the
-        // message never reaches and DSH drops the file (#1121).
-        const uploadTo = target.botId !== undefined
-          ? rt.chatOf(target.botId)
-          : rt.sessionOfRoom(rt.roomOf(target.roomId))
         const content = []
         // A quoted reply goes in as the quoted message, then what the user said:
         // commands above are read from the reply alone.
-        const quoted = msg.quote === undefined ? undefined : await quotedText(conn, msg.chat.key, msg.quote)
+        const quoted = msg.quote === undefined ? undefined : await quotedText(liveConnNow, msg.chat.key, msg.quote)
+        if (msg.quote !== undefined) assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         const said = quoted === undefined ? effectiveBody : composeQuoted(effectiveBody, quoted)
         if (said !== '') content.push({ type: 'text', text: said })
         for (const image of msg.images ?? []) content.push({ type: 'image', mediaType: image.mediaType, data: image.data })
-        const env = await envFor(conn)
+        const env = await envFor(liveConnNow)
+        assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
         for (const file of msg.files ?? []) {
           assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
           try {
+            // The receipt has to sit on the Session that takes the message. A group's own
+            // Session moves on to a fresh part (`room.sessionId`) while `room.id` stays the
+            // first one, so uploading under the id leaves the receipt on a Session the
+            // message never reaches and DSH drops the file (#1121). Resolve freshly before
+            // each upload so part rotation during earlier awaits does not leave a stale id.
+            const uploadTo = liveTarget.botId !== undefined
+              ? rt.chatOf(liveTarget.botId)
+              : rt.sessionOfRoom(rt.roomOf(liveTarget.roomId))
             const receiptId = await env.uploadFile(uploadTo, file)
             content.push({ type: 'file', receiptId })
           } catch {
@@ -3190,17 +3962,59 @@ export function install(rt) {
           releaseInboundSeen()
           return
         }
-        const attribution = imAttribution(conn, msg, chat)
+        const attribution = imAttribution(liveConnNow, msg, liveChatNow)
         requestId = inboundKey !== ''
           ? `im:${conn.platform}:${inboundKey}`
           : `im:${conn.platform}:${randomUUID()}`
         // The turn this starts belongs to this chat: its replies go back here and nowhere else.
         assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-        if (conn.platform === 'weixin') await rememberWeixinRequest(conn, requestId, msg.chat.key, msg.sender.id, attribution)
-        else rememberRequest(requestId, conn, msg.chat.key, msg.sender.id, { attribution })
+        if (conn.platform === 'weixin') await rememberWeixinRequest(liveConnNow, requestId, msg.chat.key, msg.sender.id, attribution)
+        else rememberRequest(requestId, liveConnNow, msg.chat.key, msg.sender.id, { attribution })
         assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner)
-        const delivered = await rt.sendUser({ sessionId, content, requestId, mode: promptMode })
-        if (!waitingForUser(target)) pulseTyping(conn, msg.chat.key, chat)
+        // Busy-turn default for Bot targets is `steer` (#4090) ONLY when this exact
+        // connection, chat, and sender still own a clean live IM turn on that Bot's
+        // current foreground session at dispatch time (after all async I/O). Idle turns,
+        // other IM users/chats, Desktop/Web turns, API turns, and group rooms default to
+        // `queue` so ordinary IM messages never trigger cross-user `mixed` reply drops or
+        // hijack/leak concurrent turns from other channels.
+        const canDefaultSteerFor = (botId, expectedSid) => {
+          if (botId === undefined) return false
+          if (!isRunnerEpochLive(conn.id, inboundRunner) || runtimeEpoch !== inboundEpoch) return false
+          const currentConn = fresh(conn.id)
+          if (currentConn === undefined || currentConn !== conn || currentConn.enabled === false || !paired(currentConn, msg.sender.id)) return false
+          const currentBinding = bindingOf(currentConn, msg.chat.key)
+          if (currentBinding !== `bot:${botId}`) return false
+          const targetSid = rt.chatOf(botId)
+          if (targetSid === undefined) return false
+          if (expectedSid !== undefined && targetSid !== expectedSid) return false
+          const liveOrigin = origins.get(targetSid)
+          return liveOrigin !== undefined
+            && liveOrigin.binding === currentBinding
+            && !mixed.has(targetSid)
+            && !nonImTurn.has(targetSid)
+            && !nonImInput.has(targetSid)
+            && !apiOrigins.has(targetSid)
+            && liveOrigin.connId === currentConn.id
+            && liveOrigin.chatKey === msg.chat.key
+            && liveOrigin.senderId === msg.sender.id
+        }
+        const promptMode = explicitPromptMode === 'queue'
+          ? 'queue'
+          : explicitPromptMode === 'steer'
+            ? (liveTarget.botId !== undefined ? 'steer' : 'queue')
+            : (canDefaultSteerFor(liveTarget.botId) ? 'steer' : 'queue')
+        const canSteer = explicitPromptMode === undefined && promptMode === 'steer'
+          ? (sid) => canDefaultSteerFor(liveTarget.botId, sid)
+          : undefined
+        const delivered = await rt.sendUser({
+          sessionId,
+          content,
+          requestId,
+          mode: promptMode,
+          ...(canSteer === undefined ? {} : { canSteer }),
+          beforePrompt: () => assertInboundWriteLease(conn.id, inboundEpoch, conn, inboundRunner),
+        })
+        if (!waitingForUser(liveTarget)) pulseTyping(liveConnNow, msg.chat.key, liveChatNow)
         // Persist `conn.seenInbound` ONLY after the exact receiving DSH Session confirms
         // flush() === true (or a cold on-disk session already holds `requestId`), never by
         // resolving the logical Bot/room id whose foreground may have moved since prompt admission.
@@ -4215,7 +5029,7 @@ export function install(rt) {
     const dropped = []
     for (const [chatKey, queue] of runner.queues) {
       clearSendRetry(queue)
-      const rest = queue.jobs.splice(queue.sending ? 1 : 0)
+      const rest = queue.jobs.splice(queue.sending ? 1 : 0).filter(job => !job.releaseUnsent?.())
       const pending = pendingSends.get(id)?.get(chatKey)
       if (!dropOnly && queue.sending && queue.stoppedSend === undefined) {
         let resolve
@@ -4299,6 +5113,7 @@ export function install(rt) {
         }
       }
       if (!hasWriteLease() && Object.keys(conns).length > 0) lockResetNeedsSync = true
+      flushWorkerIm()
       await diffCards()
     })
     syncing = run.catch(() => {})
@@ -4365,8 +5180,8 @@ export function install(rt) {
   // connection across several awaits (account swap, removal). Two overlapping
   // calls on the same connection interleave their mutation steps — one swap's
   // stop/reset/mutate sequence torn apart by the other — so they run one
-  // behind the other through this promise queue. The map never shrinks
-  // (ids are never reused), so a finished tail stays as the chain head.
+  // behind the other through this promise queue. Finished tails are pruned
+  // once no newer operation is queued behind them.
   const connectionOps = new Map()
   // The async-local operation context is what makes the per-connection mutex
   // re-entrant instead of deadlocking: updateConnection ends with a sync(),
@@ -4385,7 +5200,11 @@ export function install(rt) {
       () => connOpContext.run({ id }, op),
       () => connOpContext.run({ id }, op),
     )
-    connectionOps.set(id, run.catch(() => {}))
+    const settled = run.catch(() => {})
+    connectionOps.set(id, settled)
+    settled.finally(() => {
+      if (connectionOps.get(id) === settled) connectionOps.delete(id)
+    })
     return run
   }
 
@@ -5361,7 +6180,8 @@ export function install(rt) {
         if (runners.has(conn.id)) await stop(conn.id)
         await sync({ retryRecoveryId: conn.id })
       }
-      if (!runners.has(conn.id) || !isRunnerEpochLive(conn.id, runners.get(conn.id))) return true
+      if (!isRunnerEpochLive(conn.id, runners.get(conn.id))) return true
+      flushWorkerIm(conn.id)
       const chats = failedSends.get(conn.id)
       failedSends.delete(conn.id)
       const runner = runners.get(conn.id)
@@ -5404,6 +6224,7 @@ export function install(rt) {
       const bot = rt.botOf(String(body.botId ?? ''))
       if (bot === undefined) throw new Error('Choose a Bot first')
       const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, { get: () => ({}), set: () => {} })
+      env.logins = loginStoreFor(platform.id)
       const login = await adapter.loginStart(env)
       return { loginId: login.loginId, qr: login.qr, expiresAt: login.expiresAt, botId: bot.id }
     },
@@ -5414,6 +6235,7 @@ export function install(rt) {
       const bot = rt.botOf(String(body.botId ?? ''))
       if (bot === undefined) throw new Error('Choose a Bot first')
       const env = await envFor({ id: 'im_login', platform: platform.id, settings: {}, secrets: {} }, { get: () => ({}), set: () => {} })
+      env.logins = loginStoreFor(platform.id)
       const login = await adapter.loginWait(String(body.loginId ?? ''), env)
       if (login.status !== 'done') return { status: login.status }
       // Confirmed: create the connection with the platform credentials the
@@ -5611,6 +6433,7 @@ export function install(rt) {
         for (let i = 0; i < keys.length - IM_VIA_SEQS_MAX; i += 1) delete seqs[keys[i]]
       }
       imVia.set(sessionId, seqs)
+      rt.bumpLive?.('imVia')
     }
     // Unknown requests cannot claim a chat. Consumed requests are ignored above,
     // including redelivery after their turn ended; they must not claim it again.
@@ -5620,13 +6443,13 @@ export function install(rt) {
       const { conn, entry } = savedRequest
       entry.consumedOn = sessionId
       void rt.save().catch(() => {})
-      claimOrigin(sessionId, conn.id, entry.chatKey, entry.senderId, entry.binding)
+      claimOrigin(sessionId, conn.id, entry.chatKey, entry.senderId, entry.binding, entry.accountEpoch ?? 0)
     } else if (asked === undefined) dropOrigin(sessionId, platform)
     else {
       consumedRequests.add(rpcId)
       if (consumedRequests.size > CONSUMED_REQUESTS_KEEP) consumedRequests.delete(consumedRequests.values().next().value)
-      restoreCardRoomOrigin(sessionId, asked.roomCardOrigin)
-      claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding)
+      if (currentAccount(asked)) restoreCardRoomOrigin(sessionId, asked.roomCardOrigin)
+      claimOrigin(sessionId, asked.connId, asked.chatKey, asked.senderId, asked.binding, asked.accountEpoch ?? 0)
     }
     pulseTypingForSession(sessionId)
   }
@@ -5656,13 +6479,47 @@ export function install(rt) {
     return Object.fromEntries([...imVia.entries()].map(([sessionId, seqs]) => [sessionId, { ...seqs }]))
   }
 
+  // Per-session turn signal snapshots for IM truncation/error notices, because
+  // `turns.js` clears `entry.usage`/`entry.texts` before `im` sees `turn/end`.
+  const TURN_SIGNALS_MAX = 500
+  const MEMBER_CUTOFF_TTL_MS = 30_000
+  const RAW_CUT_OFF_EMPTY_RE = /^\[cut off at the model's output limit(?:: (\d+) of (\d+) output tokens)? before it wrote anything\]$/
+  const RAW_CUT_OFF_PARTIAL_RE = /(?:^|\n\n)\[cut off at the model's output limit(?:: (\d+) of (\d+) output tokens)?; the answer is not complete\]$/
+  const turnSignals = new Map()
+  const recentMemberCutoffs = new Map()
+  const recordTurnSignal = (sessionId, value) => {
+    if (turnSignals.has(sessionId)) turnSignals.delete(sessionId)
+    turnSignals.set(sessionId, value)
+    while (turnSignals.size > TURN_SIGNALS_MAX) {
+      turnSignals.delete(turnSignals.keys().next().value)
+    }
+  }
+  const recordMemberCutoff = (key, value) => {
+    if (recentMemberCutoffs.has(key)) recentMemberCutoffs.delete(key)
+    recentMemberCutoffs.set(key, value)
+    while (recentMemberCutoffs.size > TURN_SIGNALS_MAX) {
+      recentMemberCutoffs.delete(recentMemberCutoffs.keys().next().value)
+    }
+  }
+  const consumeMemberCutoff = (roomId, botId) => {
+    const key = `${roomId}\0${botId}`
+    const held = recentMemberCutoffs.get(key)
+    if (held === undefined) return undefined
+    recentMemberCutoffs.delete(key)
+    return Date.now() - held.at <= MEMBER_CUTOFF_TTL_MS ? held : undefined
+  }
+
   // ----------------------------------------------------------------- outbound
   const offSessionEvent = ctx.on('session/event', (session, event) => {
     if (stopped) return
     if (event.type === 'turn/start') {
+      if (rt.chatOwners.has(session.id) || rt.groupOwners.has(session.id)) {
+        recordTurnSignal(session.id, { turn: event.data?.turn, usage: undefined, wroteText: false })
+      }
       turnWork.set(session.id, { turn: event.data?.turn, jobs: new Map(), children: new Map() })
       nonImTurn.delete(session.id)
       nonImInput.delete(session.id)
+      selfStarted.delete(session.id)
       memberRoundOrigins.delete(session.id)
       const room = rt.roomOf(session.id)
       if (room === undefined) {
@@ -5718,6 +6575,9 @@ export function install(rt) {
         // previous turn's origin.
         const isTaskReport = source?.kind === SOURCE_KIND && source.role === 'task-report'
           && typeof source.taskId === 'string'
+        // What a Bot does on its own goes to the chat the user last worked with it from.
+        const isSelfStart = source?.kind === SOURCE_KIND && (source.role === 'own-time' || source.role === 'come-back' || source.duty === true)
+          && imOrigin !== null && typeof imOrigin === 'object'
         const isDispatchReturn = source?.kind === SOURCE_KIND && (source.role === 'reply' || source.role === 'report')
           && (typeof source.replyTo === 'string' || typeof source.coordCallId === 'string' || (imOrigin !== null && typeof imOrigin === 'object'))
         const isOpeningPost = source?.kind === SOURCE_KIND && source.role === 'post' && source.openingPost === true
@@ -5745,8 +6605,10 @@ export function install(rt) {
         } else if (typeof imOrigin === 'string') {
           const resumed = resumedOrigins.get(imOrigin)
           resumedOrigins.delete(imOrigin)
+          // Still what the Bot started itself: the user may yet join it from elsewhere.
+          if (resumed?.selfStarted === true) selfStarted.add(session.id)
           if (resumed === undefined) dropOrigin(session.id)
-          else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding)
+          else claimOrigin(session.id, resumed.connId, resumed.chatKey, resumed.senderId, resumed.binding, resumed.accountEpoch ?? 0)
         } else if (isTaskReport) {
           // Resolve the persisted `imOrigin` from `rt.coordDb` (`works`) or legacy `task.imOrigin`
           // so deferred redelivery and post-restart recovery never lose the IM chat claim.
@@ -5755,6 +6617,9 @@ export function install(rt) {
           const saved = taskReportImOrigin(source.taskId, imOrigin)
           const roomId = typeof source.roomId === 'string' && source.roomId !== '' ? source.roomId : undefined
           restoreSavedOrigin(session.id, saved, { roomId, requireBinding: false, dropWhenUnsaved: false })
+        } else if (isSelfStart) {
+          selfStarted.add(session.id)
+          restoreSavedOrigin(session.id, normalizeCoordImOrigin(imOrigin), { requireBinding: true, dropWhenUnsaved: true })
         } else if (isDispatchReturn) {
           // Restore the originating IM chat when a Bot reply or group report returns for
           // work dispatched from an IM turn (#1836, #1894), consulting `rt.coordDb`
@@ -5846,6 +6711,7 @@ export function install(rt) {
                 }
               }
             } else {
+              if ((source?.kind === 'user' || source?.kind === REPLY_KIND) && selfStarted.delete(session.id)) dropOrigin(session.id)
               if (!origins.has(session.id)) nonImTurn.add(session.id)
               nonImInput.add(session.id)
               proactiveTurns.delete(session.id)
@@ -5855,7 +6721,61 @@ export function install(rt) {
         }
       }
     }
+    if (event.type === 'assistant/message' && (rt.chatOwners.has(session.id) || rt.groupOwners.has(session.id))) {
+      let sig = turnSignals.get(session.id)
+      if (sig === undefined) {
+        sig = { turn: event.data?.turn, usage: undefined, wroteText: false }
+        recordTurnSignal(session.id, sig)
+      }
+      const usage = extractTurnUsage(event.data)
+      if (usage !== undefined) {
+        const hasPositive = (u) => (u?.outputTokens ?? 0) > 0 || (u?.reasoningTokens ?? 0) > 0
+        if (hasPositive(usage) || !hasPositive(sig.usage)) sig.usage = usage
+      }
+      const blocks = Array.isArray(event.data?.message?.content) ? event.data.message.content : []
+      if (blocks.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '' && !shouldHideSilentText(block.text, false))) {
+        sig.wroteText = true
+      }
+    }
     if (event.type === 'turn/end') {
+      const sig = turnSignals.get(session.id)
+      turnSignals.delete(session.id)
+      const reason = event.data?.reason
+      const wasMixed = mixed.has(session.id)
+      const wasNonIm = nonImTurn.has(session.id)
+      const wasNonImInput = nonImInput.has(session.id)
+      const wasApi = apiOrigins.has(session.id)
+      const turnOrigin = originOf(session.id)
+      const memberRound = memberRoundOrigins.get(session.id)
+      const botIdForTurn = rt.chatOwners.get(session.id)
+      const groupOwner = rt.groupOwners.get(session.id)
+      const autoRecovering = rt.live?.get(session.id)?.lastSwitched === true
+        || rt.isSwitchingPart?.(session.id) === true
+      const preferUsage = (primary, fallback) => {
+        const hasPositive = (u) => (u?.outputTokens ?? 0) > 0 || (u?.reasoningTokens ?? 0) > 0
+        return hasPositive(primary) ? primary : (hasPositive(fallback) ? fallback : (primary ?? fallback))
+      }
+      if (!wasMixed && !wasNonIm && !wasNonImInput && !wasApi && !autoRecovering && (reason?.kind === 'max-tokens' || reason?.kind === 'error')) {
+        if (botIdForTurn !== undefined && !rt.taskOwners?.has(session.id) && turnOrigin !== undefined) {
+          if (reason.kind === 'max-tokens') {
+            const usage = preferUsage(extractTurnUsage(event.data), sig?.usage)
+            const maxTokens = session.requestHeader?.()?.config?.maxTokens
+            sendNotice(turnOrigin, formatTruncationNotice({ usage, maxTokens, wroteText: sig?.wroteText === true, text }))
+          } else {
+            const failure = turnFailure(reason.error ?? reason.failure)
+            sendNotice(turnOrigin, formatTurnErrorNotice(failure, { redact: rt.redactSecrets, text }))
+          }
+        } else if (groupOwner !== undefined && reason.kind === 'max-tokens'
+          && memberRound !== undefined && memberRound.mixed !== true && !roomWebRounds.has(memberRound.roomId)) {
+          // Group member `max-tokens` replies are published by `turns.js` + `groups.js`
+          // through `onRoomLine` with the raw English bracket marker; stash token usage
+          // here so `onRoomLine` upgrades that single line cleanly instead of posting a
+          // duplicate truncation notice.
+          const usage = preferUsage(extractTurnUsage(event.data), sig?.usage)
+          const maxTokens = session.requestHeader?.()?.config?.maxTokens
+          recordMemberCutoff(`${groupOwner.roomId}\0${groupOwner.botId}`, { usage, maxTokens, at: Date.now() })
+        }
+      }
       // A background job or subagent started in a clean IM turn outlives it: carry
       // its launch origin past this turn's end so a settlement notice arriving in a
       // later turn can still reach the originating chat (#2033). A turn whose origin
@@ -5887,6 +6807,7 @@ export function install(rt) {
       turnWork.delete(session.id)
       nonImTurn.delete(session.id)
       nonImInput.delete(session.id)
+      selfStarted.delete(session.id)
       memberRoundOrigins.delete(session.id)
       // A group's own Session ends its relay turn at once while its members keep
       // working and post later; only a Bot's turn ending ends the chat's claim. A
@@ -5908,7 +6829,7 @@ export function install(rt) {
     if (botId === undefined || rt.taskOwners?.has(session.id)) {
       // A group's own chat has no Bot of its own (onRoomLine handles it), and a background
       // task reports back through its foreground chat rather than streaming raw lines to IM.
-      imVia.delete(session.id)
+      if (imVia.delete(session.id)) rt.bumpLive?.('imVia')
       return
     }
     const origin = originOf(session.id)
@@ -5992,7 +6913,8 @@ export function install(rt) {
         warnWithheldOrigin(session.id, event.data?.turn ?? turnWork.get(session.id)?.turn)
         continue
       }
-      if (item.kind === 'bot' && shouldHideSilentText(body, silentBotTurn)) continue
+      const said = stripReasoning(body)
+      if (item.kind === 'bot' && (shouldHideSilentText(said, silentBotTurn) || (liveEntry?.userInput !== true && isTakenBack(said, liveInfo?.role)))) continue
       sendReply(origin, body, { sessionId: session.id, botId })
     }
   })
@@ -6009,14 +6931,29 @@ export function install(rt) {
   }
 
   const offRoomLine = rt.onRoomLine((room, line) => {
-    if (stopped) return
+    // Worker outbox delivery uses only the origin pinned at dispatch.
+    if (stopped || line.workerRun !== undefined) return
     if (line.questionId !== undefined || line.viewId !== undefined) return
+    const roomSessionId = room.sessionId ?? room.id
+    if (line.kind === 'notice' && (line.reason === 'failed' || line.reason === 'helper-failed')) {
+      if (roomWebRounds.has(room.id)) return
+      if (line.reason === 'helper-failed' && line.stopReason === 'aborted') return
+      const origin = originOf(roomSessionId)
+      if (origin === undefined) return
+      const whoName = (Array.isArray(line.names) && line.names.length > 0 ? line.names.join(', ') : undefined)
+        ?? rt.botOf(line.about)?.name
+        ?? 'DS Bot'
+      const notice = line.reason === 'failed'
+        ? formatTurnErrorNotice({ code: line.code, status: line.status, message: line.message ?? line.detail }, { redact: rt.redactSecrets, text })
+        : formatHelperErrorNotice({ stopReason: line.stopReason, detail: line.detail }, { redact: rt.redactSecrets, text })
+      sendNotice(origin, notice, { prefix: `**${whoName}**: ` })
+      return
+    }
     const hasText = typeof line.text === 'string' && line.text.trim() !== ''
     const presentedFiles = Array.isArray(line.presented)
       ? line.presented.filter(file => typeof file?.path === 'string' && file.path.trim() !== '')
       : []
     if (line.botId === undefined || line.kind !== undefined || (!hasText && presentedFiles.length === 0)) return
-    const roomSessionId = room.sessionId ?? room.id
     let rawImText
     if (pendingRoomImText !== null && pendingRoomImText.roomId === room.id && pendingRoomImText.botId === line.botId) {
       rawImText = pendingRoomImText.text
@@ -6039,18 +6976,43 @@ export function install(rt) {
       warnWithheldOrigin(roomSessionId, turnWork.get(roomSessionId)?.turn)
       return
     }
+    let sentReplyText = false
+    let cutoffNotice
     if (hasText) {
       const body = rawImText !== undefined
         ? (rt.redactGroupVault?.(roomSessionId, rawImText) ?? rawImText)
         : line.text
-      sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+      const emptyCutoff = RAW_CUT_OFF_EMPTY_RE.exec(body)
+      const partialCutoff = emptyCutoff === null ? RAW_CUT_OFF_PARTIAL_RE.exec(body) : null
+      if (emptyCutoff !== null) {
+        const meta = consumeMemberCutoff(room.id, line.botId)
+        const usage = meta?.usage ?? (emptyCutoff[1] !== undefined ? { outputTokens: Number(emptyCutoff[1]) } : undefined)
+        const maxTokens = meta?.maxTokens ?? (emptyCutoff[2] !== undefined ? Number(emptyCutoff[2]) : undefined)
+        cutoffNotice = formatTruncationNotice({ usage, maxTokens, wroteText: false, text })
+      } else if (partialCutoff !== null) {
+        const meta = consumeMemberCutoff(room.id, line.botId)
+        const usage = meta?.usage ?? (partialCutoff[1] !== undefined ? { outputTokens: Number(partialCutoff[1]) } : undefined)
+        const maxTokens = meta?.maxTokens ?? (partialCutoff[2] !== undefined ? Number(partialCutoff[2]) : undefined)
+        const trimmedBody = body.slice(0, partialCutoff.index)
+        if (trimmedBody !== '') {
+          sendReply(origin, trimmedBody, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+          sentReplyText = true
+        }
+        cutoffNotice = formatTruncationNotice({ usage, maxTokens, wroteText: trimmedBody !== '', text })
+      } else {
+        sendReply(origin, body, { sessionId: roomSessionId, botId: line.botId, prefix: `**${line.who}**: ` })
+        sentReplyText = true
+      }
     }
     if (presentedFiles.length > 0) {
       sendPresented(origin, presentedFiles, {
         sessionId: roomSessionId,
         botId: line.botId,
-        prefix: hasText ? '' : `**${line.who}**:`,
+        prefix: sentReplyText ? '' : `**${line.who}**:`,
       })
+    }
+    if (cutoffNotice !== undefined) {
+      sendNotice(origin, cutoffNotice, { prefix: `**${line.who}**: ` })
     }
   })
 
@@ -6107,6 +7069,8 @@ export function install(rt) {
 
   const clearRuntimeCacheSync = () => {
     runtimeEpoch += 1
+    workerSends.clear()
+    manualWorkerRetries.clear()
     const pendingWrites = [...runtimeWriteChains.values()]
     for (const held of runtimes.values()) {
       if (held.timer !== undefined) {
@@ -6257,6 +7221,8 @@ export function install(rt) {
     offAdopted?.()
     offRefresh?.()
     clearInterval(interval)
+    turnSignals.clear()
+    recentMemberCutoffs.clear()
     resumedOrigins.clear()
     launchOrigins.clear()
     taintedCoordWorks.clear()
@@ -6266,6 +7232,8 @@ export function install(rt) {
     proactiveTainted.clear()
     proactiveSentKeys.clear()
     typingInFlight.clear()
+    for (const store of platformLoginStores.values()) store.clear()
+    platformLoginStores.clear()
     disposePromise = Promise.all([...runners.keys()].map(id => stop(id))).then(async () => {
       await drainOutboundBounded()
       inFlightCards.clear()
@@ -6309,7 +7277,10 @@ export function install(rt) {
     return [id, { state: status.state, ...(status.error !== undefined ? { error: status.error } : {}), at: status.at }]
   }))
 
-  Object.assign(rt, { imView, imStatusView, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+  const imStats = () => ({ connectionOps: connectionOps.size })
+
+  Object.assign(rt, { imView, imStatusView, imStats, imViaView, questionImWithheld, imEndpoint, imProactiveList, imProactiveSet, imProactiveRoutes, imDeliverProactiveNotify, imWhenIdle, holdImOrigin, peekImOrigin, dropImOrigin, captureImOrigin, coordWorkImOrigin, clearImOrigin, clearRoomWebRound, taintRoomImOrigin, classifyRoomUserSource,
+    flushWorkerIm,
     taskReportHasImOrigin: taskId => taskReportImOrigin(taskId)?.connId !== undefined,
   })
 }

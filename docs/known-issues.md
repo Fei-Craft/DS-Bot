@@ -4,12 +4,12 @@ English | [中文](known-issues.zh.md)
 
 ## Figma remote MCP cannot be connected directly
 
-Figma's remote MCP server (`https://mcp.figma.com/mcp`) only allows clients approved in the Figma MCP catalog and rejects Dynamic Client Registration from unlisted clients with `HTTP 403 Forbidden` ([#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)). Custom Figma OAuth apps cannot request the `mcp:connect` scope either.
+Figma's remote MCP server (`https://mcp.figma.com/mcp`) only allows clients approved in the Figma MCP catalog and rejects Dynamic Client Registration from unlisted clients with `HTTP 403 Forbidden` ([#1217](https://github.com/Fei-Craft/DS-Bot/issues/1217)). Custom Figma OAuth apps cannot request the `mcp:connect` scope either, so Figma is not listed in the built-in Connectors catalog.
 
 **Workaround (official local MCP server):**
 
 1. In the **Figma desktop app**, enable the Dev Mode local MCP server (requires a Dev or Full seat; listens at `http://127.0.0.1:3845/mcp` by default).
-2. In DS Bot, open **Settings → Connectors → Design → Figma** and click **Add local server** (or open **Custom → Address**, enter `http://127.0.0.1:3845/mcp`, and leave **Sign in** off).
+2. In DS Bot, open **Settings → Connectors → Custom → Address**, enter a **Name** (for example, `Figma`) and **Server address** `http://127.0.0.1:3845/mcp`, leave **Sign in** off, and click **Add**.
 
 ## Kiro CLI models are missing behind a local proxy (macOS)
 
@@ -41,20 +41,20 @@ If a session fails to load with `tool/result is outside an open turn` or `tool/r
    ```sh
    # Optional: run fail-all diagnostics to list every violation before repairing
    npm exec --legacy-peer-deps --package=ds-bot \
-     --package=@deepseek-ai/cordis@4.1.0 \
-     --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session-format-catalog@0.2.2-rc.5 \
+     --package=@deepseek-ai/cordis@4.3.0 \
+     --package=@deepseek-ai/dsh-error@0.4.0-rc.1 \
+     --package=@deepseek-ai/dsh-scope@0.4.0-rc.1 \
+     --package=@deepseek-ai/dsh-session@0.4.0-rc.1 \
+     --package=@deepseek-ai/dsh-session-format-catalog@0.4.0-rc.1 \
      -- ds-bot repair-session --check "/path/to/session.v4.jsonl.zstd"
 
    # Write a validated repaired copy without touching the original
    npm exec --legacy-peer-deps --package=ds-bot \
-     --package=@deepseek-ai/cordis@4.1.0 \
-     --package=@deepseek-ai/dsh-error@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-scope@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session@0.2.2-rc.5 \
-     --package=@deepseek-ai/dsh-session-format-catalog@0.2.2-rc.5 \
+     --package=@deepseek-ai/cordis@4.3.0 \
+     --package=@deepseek-ai/dsh-error@0.4.0-rc.1 \
+     --package=@deepseek-ai/dsh-scope@0.4.0-rc.1 \
+     --package=@deepseek-ai/dsh-session@0.4.0-rc.1 \
+     --package=@deepseek-ai/dsh-session-format-catalog@0.4.0-rc.1 \
      -- ds-bot repair-session "/path/to/session.v4.jsonl.zstd" "/path/to/repaired.zstd"
    ```
 

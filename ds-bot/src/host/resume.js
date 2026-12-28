@@ -11,6 +11,7 @@ import { textOf } from './text.js'
 import { isActiveTask } from './threads.js'
 import { isTerminalTaskStatus } from '../shared/task-status.js'
 import { terminalWorkResultText } from './work-result.js'
+import { hasSessionEventsReader } from './services.js'
 
 export const RESUME_DELAY_MS = 3000
 const STARTUP_DELIVERY_CONCURRENCY = 3
@@ -682,7 +683,7 @@ export function install(rt) {
   // Keep only a Session/turn pointer, and verify the original input in DSH after a crash.
   const pendingForegroundInputs = new Set()
   rt.ctx?.on?.('session/event', (session, event) => {
-    if (disposed || typeof rt.ctx.sessionController?.page !== 'function' || rt.readOnly?.() !== undefined) return
+    if (disposed || !hasSessionEventsReader(rt.ctx?.sessionController) || rt.readOnly?.() !== undefined) return
     const sessionId = session?.id
     const starting = event.type === 'turn/start' && pendingForegroundInputs.delete(sessionId)
     const opened = event.type === 'user/message' && isForegroundInput(event.data?.source)
@@ -710,7 +711,7 @@ export function install(rt) {
 
   async function foregroundRecoveries(coordDb) {
     const recoveries = []
-    if (typeof rt.ctx?.sessionController?.page !== 'function' || typeof rt.eventsBackwards !== 'function') return recoveries
+    if (!hasSessionEventsReader(rt.ctx?.sessionController) || typeof rt.eventsBackwards !== 'function') return recoveries
     for (const bot of Object.values(rt.state?.bots ?? {})) {
       if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) break
       const tracked = coordDb.getForegroundWork(bot.id)?.meta?.directTurn
@@ -923,6 +924,10 @@ export function install(rt) {
         let deliveryStatus
         try {
           deliveryStatus = await queryStartupDeliveryStatus(sessionId, query)
+          if (deliveryStatus?.restorableClaim === true) {
+            // Unlike group calls, startup coordination can adopt this exact delivery from the restored inbox.
+            deliveryStatus = { ...deliveryStatus, status: 'queued' }
+          }
         } catch (error) {
           if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) return
           const corrupt = rt.isCorruptSessionError?.(error)
@@ -1248,6 +1253,7 @@ export function install(rt) {
         })
       }
       await rt.reconcileTasksAfterRestart?.(liveTaskSessions)
+      await rt.recoverWorkers?.()
       recovery.legacyTasksRecovered = true
       if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) return
       await rt.settleRoomBatches?.()
@@ -1305,6 +1311,13 @@ export function install(rt) {
       } catch (error) {
         rt.warn?.('ds-bot: starved-waiter invariant sweep failed: %s', error?.message ?? error)
       }
+      try {
+        const heldRecovery = rt.recoverUnarchivedHeldWorks?.({ coordDb, force: true, concurrency: deliveryConcurrency })
+        if (heldRecovery?.promise !== undefined) await heldRecovery.promise
+      } catch (error) {
+        rt.warn?.('ds-bot: recovering unarchived held works on startup failed: %s', error?.message ?? error)
+      }
+      if (disposed || coordDb.isClosed() || rt.readOnly?.() !== undefined) return
       await rt.kickScheduler?.()
     })().finally(() => {
       if (startupRecovery === recovery) startupRecovery = null

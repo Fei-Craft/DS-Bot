@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { connect as connectTcp } from 'node:net'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { createRuntime, defineBotPlugin, defineBrowserProvider } from '../index.js'
+import { selfSigned } from './fixtures/self-signed.mjs'
 import {
   createCatalogManager,
   parsePluginRegistry,
@@ -784,7 +787,7 @@ test('real DSH ToolsService + SystemPromptService + Cordis provide contract', as
   rt.hideBotUnusedTools(agentA)
   rt.hideBotUnusedTools(agentB)
 
-  const namesOf = agent => root.tools.schemas(agent).map(s => s.name)
+  const namesOf = agent => root.tools.getAll(agent).map(s => s.name)
 
   // Under builtin:readonly: `acme_b_open` (global) is masked, `read_browser` (scoped) is present.
   await rt.plugins.setSlot('browser', 'builtin:readonly')
@@ -2788,6 +2791,10 @@ test('resolveSessionContext maps a group\'s own Session and its archived parts t
   assert.ok(host, 'general native plugin should mount and expose its host')
 
   const resolve = id => host.resolveSessionContext(id)
+  rt.workerOwners.set('ws-a', { botId: 'bot-a', roomId: 'room-1' })
+  assert.deepEqual(resolve('ws-a'), {
+    sessionId: 'ws-a', botId: 'bot-a', botName: 'Alpha', roomId: 'room-1', roomName: 'Crew',
+  })
   const roomCtx = resolve('room-1')
   assert.deepEqual(
     { sessionId: roomCtx.sessionId, botId: roomCtx.botId, roomId: roomCtx.roomId, roomName: roomCtx.roomName },
@@ -3080,11 +3087,13 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
   await fourth.rt.load()
   await fourth.rt.reconcilePlugins()
 
-  // Start an out-of-queue slot switch that blocks inside disableDshSlotBundle -> pm.setBundleEnabled.
+  // Start a slot switch that blocks inside disableDshSlotBundle -> pm.setBundleEnabled.
   const slotSwitchPromise = fourth.call('plugins-slot-set', { slot: 'browser', id: 'builtin:refs' })
   await outOfQueueWriteEnteredPromise
 
-  // Simultaneously run a pure local mount on reconcileQueue that pauses mid-mount.
+  // Registering a native plugin while plugins-slot-set is in flight stays serialized on the
+  // unified plugin queue instead of interleaving mid-mutation, then starts once the switch ends.
+  let localMountStarted = false
   let localMountEntered
   const localMountEnteredPromise = new Promise((resolve) => { localMountEntered = resolve })
   let releaseLocalMount
@@ -3095,23 +3104,27 @@ test('plugin teardown does not deadlock on a lock-blocked pm.setBundleEnabled an
     name: 'Async Local',
     category: 'tools',
     async mount() {
+      localMountStarted = true
       localMountEntered()
       await localMountGate
       return { dispose() { localMountDisposed += 1 } }
     },
   }))
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(localMountStarted, false, 'background reconcile must wait behind an in-flight host mutation')
+
+  releaseOutOfQueueWrite()
   await localMountEnteredPromise
 
-  // Teardown must NOT skip draining reconcileQueue just because the out-of-queue PM write is pending.
+  // Teardown must drain the active local mount before returning and dispose it cleanly.
   let fourthStopped = false
   const fourthStopPromise = fourth.stop().then(() => { fourthStopped = true })
   await new Promise(resolve => setTimeout(resolve, 40))
-  assert.equal(fourthStopped, false, 'out-of-queue disableDshSlotBundle must not skip draining reconcileQueue')
+  assert.equal(fourthStopped, false, 'teardown must drain an active local reconcile before returning')
   releaseLocalMount()
   await fourthStopPromise
-  assert.equal(localMountDisposed, 1, 'local mount finishing during teardown must be disposed cleanly')
-  releaseOutOfQueueWrite()
   await slotSwitchPromise
+  assert.equal(localMountDisposed, 1, 'local mount finishing during teardown must be disposed cleanly')
 })
 
 test('native slot provider re-enable during teardown avoids a writer-lock deadlock and late mounts are disposed', async (t) => {
@@ -4329,6 +4342,118 @@ test('resolveProxyForUrl respects HTTPS_PROXY, NO_PROXY, and routes registry fet
   assert.equal(seenConnects.length, 1, 'private-IP DNS target must never reach proxy CONNECT')
   assert.ok(privateSnap.errors.some(e => /private IP/i.test(e.message)))
 
+  // RFC 2544 (198.18.0.0/15) & IPv6 transition-address & Desktop public-bridge alignment:
+  // literal URL and direct DNS reject 198.18.0.0/15, Azure metadata 168.63.129.16, multi-dot
+  // local/private hosts, and IPv6 NAT64/SIIT/6to4 encodings, while explicit HTTPS_PROXY
+  // tolerates TUN fake-IP local DNS and routes via CONNECT (upgrading to DS_BOT_PUBLIC_HTTPS_PROXY).
+  assert.throws(() => validateRegistryUrl('https://198.18.0.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://168.63.129.16/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://192.0.0.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://192.0.2.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://198.51.100.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://203.0.113.1/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://localhost../registry.json'), /local or private/i)
+  assert.throws(() => validateRegistryUrl('https://10.0.0.1../registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[64:ff9b::198.18.0.1]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[64:ff9b::168.63.129.16]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[::ffff:0:198.18.0.1]/registry.json'), /private IP/i)
+  assert.throws(() => validateRegistryUrl('https://[2002:c612:0001::1]/registry.json'), /private IP/i)
+
+  // Shared proxy env resolver parity with resolveProbeProxyUrl & im/platforms/socket.js:
+  // scheme-less host:port, whitespace + *. NO_PROXY rules, standalone DS_BOT_PUBLIC_HTTPS_PROXY
+  // precedence over HTTP_PROXY, and ALL_PROXY ignored.
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: '127.0.0.1:7890',
+    })?.href,
+    'http://127.0.0.1:7890/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: '*.githubusercontent.com   example.org',
+    }),
+    null,
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      ALL_PROXY: 'http://127.0.0.1:7890',
+    }),
+    null,
+  )
+
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: '',
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      HTTP_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://dsbot-public:pub@127.0.0.1:43210/',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: '',
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    }),
+    null,
+    'blank lowercase https_proxy shadows uppercase HTTPS_PROXY (undici/ssrf parity)',
+  )
+  assert.equal(
+    resolveProxyForUrl('https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json', {
+      https_proxy: 'http://corp-proxy.example:3128',
+      HTTPS_PROXY: 'http://dsbot:main@127.0.0.1:43210',
+      DS_BOT_PUBLIC_HTTPS_PROXY: 'http://dsbot-public:pub@127.0.0.1:43210',
+    })?.href,
+    'http://corp-proxy.example:3128/',
+  )
+
+  const directFakeIpMgr = createCatalogManager({
+    cachePath: join(home, 'cache-direct-fakeip.json'),
+    dnsLookup: async () => [{ address: '198.18.7.6', family: 4 }],
+    env: { DS_BOT_PLUGIN_REGISTRY: 'https://fakeip-direct.example.com/registry.json' },
+  })
+  const directFakeIpSnap = await directFakeIpMgr.load({ force: true })
+  assert.ok(directFakeIpSnap.errors.some(e => /private IP/i.test(e.message)), 'direct catalog DNS via httpsGetPinned must reject RFC 2544 198.18.0.0/15')
+
+  const servfailProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-proxy-servfail.json'),
+    dnsLookup: async () => { throw Object.assign(new Error('SERVFAIL'), { code: 'SERVFAIL' }) },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+      HTTPS_PROXY: `http://127.0.0.1:${port}`,
+    },
+  })
+  const servfailSnap = await servfailProxyMgr.load({ force: true })
+  assert.equal(seenConnects.length, 1, 'non-fallback DNS error (SERVFAIL) must fail closed before proxy CONNECT')
+  assert.ok(servfailSnap.errors.some(e => /SERVFAIL/.test(e.message)))
+
+  const proxiedFakeIpMgr = createCatalogManager({
+    cachePath: join(home, 'cache-proxy-fakeip.json'),
+    dnsLookup: async () => [{ address: '198.18.7.6', family: 4 }],
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: 'https://raw.githubusercontent.com/Fei-Craft/ds-bot-plugins/main/registry.json',
+      HTTPS_PROXY: `http://127.0.0.1:${port}`,
+    },
+  })
+  await proxiedFakeIpMgr.load({ force: true })
+  assert.equal(seenConnects.length, 2, 'explicit HTTPS_PROXY tolerates TUN fake-IP DNS and proceeds to CONNECT')
+
   // End-to-end CONNECT tunnel proof: when proxy replies 200 Connection Established for an
   // unresolvable host, TLS ClientHello MUST flow over the established tunnel socket (not bypass).
   const tunneledChunks = []
@@ -4604,6 +4729,203 @@ test('catalog enforces official-only featured/verified trust boundary, case-inse
     'dsh:dsh-enhance',
     'dsh:dsh-reflex',
   ])
+})
+
+test('catalog httpsGetViaProxy completes end-to-end TLS secureConnect, redirects, hanging DNS timeout, and HTTPS proxy cert verification', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'ds-bot-catalog-e2e-proxy-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+
+  const regCert = selfSigned('registry.example')
+  const wrongCert = selfSigned('other-host.example')
+  const registryPayload = JSON.stringify({
+    schemaVersion: 1,
+    plugins: [{
+      id: 'dsh:proxied-e2e-plugin',
+      name: 'Proxied E2E Plugin',
+      description: 'Fetched over real TLS CONNECT tunnel',
+      category: 'tools',
+      kind: 'dsh',
+      install: { packageName: 'proxied-e2e-plugin', spec: 'proxied-e2e-plugin@1.0.0' },
+    }],
+  })
+
+  const regServer = createHttpsServer({ key: regCert.key, cert: regCert.cert }, (req, res) => {
+    if (req.url === '/redirect.json') {
+      res.writeHead(302, { Location: '/registry.json' })
+      res.end()
+      return
+    }
+    if (req.url === '/oversized.json') {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': String(9 * 1024 * 1024) })
+      res.end('{}')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(registryPayload)
+  })
+  const regPort = await new Promise((resolve, reject) => {
+    regServer.once('error', reject)
+    regServer.listen(0, '127.0.0.1', () => resolve(regServer.address().port))
+  })
+  t.after(() => { regServer.closeAllConnections?.(); return new Promise(done => regServer.close(() => done())) })
+
+  let wrongServerReqs = 0
+  const wrongServer = createHttpsServer({ key: wrongCert.key, cert: wrongCert.cert }, (_req, res) => {
+    wrongServerReqs += 1
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(registryPayload)
+  })
+  const wrongPort = await new Promise((resolve, reject) => {
+    wrongServer.once('error', reject)
+    wrongServer.listen(0, '127.0.0.1', () => resolve(wrongServer.address().port))
+  })
+  t.after(() => { wrongServer.closeAllConnections?.(); return new Promise(done => wrongServer.close(() => done())) })
+
+  const routes = new Map([
+    [`registry.example:${regPort}`, regPort],
+    [`registry.example:${wrongPort}`, wrongPort],
+  ])
+  const openSockets = new Set()
+  const attachTunnel = (server) => {
+    const seen = []
+    server.on('connect', (req, clientSocket, head) => {
+      seen.push(req.url)
+      openSockets.add(clientSocket)
+      clientSocket.once('close', () => openSockets.delete(clientSocket))
+      clientSocket.on('error', () => clientSocket.destroy())
+      const targetPort = routes.get(req.url)
+      if (!targetPort) {
+        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+        return
+      }
+      const upstream = connectTcp({ host: '127.0.0.1', port: targetPort }, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head?.length) upstream.write(head)
+        clientSocket.pipe(upstream)
+        upstream.pipe(clientSocket)
+      })
+      openSockets.add(upstream)
+      upstream.once('close', () => openSockets.delete(upstream))
+      upstream.on('error', () => clientSocket.destroy())
+      upstream.on('close', () => clientSocket.destroy())
+      clientSocket.on('close', () => upstream.destroy())
+    })
+    return seen
+  }
+
+  const httpProxy = createHttpServer((_req, res) => { res.writeHead(405); res.end() })
+  const httpProxySeen = attachTunnel(httpProxy)
+  const httpProxyPort = await new Promise((resolve, reject) => {
+    httpProxy.once('error', reject)
+    httpProxy.listen(0, '127.0.0.1', () => resolve(httpProxy.address().port))
+  })
+  t.after(() => {
+    for (const sock of openSockets) sock.destroy()
+    httpProxy.closeAllConnections?.()
+    return new Promise(done => httpProxy.close(() => done()))
+  })
+
+  const ipProxyCert = selfSigned('127.0.0.1')
+  const httpsProxy = createHttpsServer({ key: ipProxyCert.key, cert: ipProxyCert.cert }, (_req, res) => { res.writeHead(405); res.end() })
+  const httpsProxySeen = attachTunnel(httpsProxy)
+  const httpsProxyPort = await new Promise((resolve, reject) => {
+    httpsProxy.once('error', reject)
+    httpsProxy.listen(0, '127.0.0.1', () => resolve(httpsProxy.address().port))
+  })
+  t.after(() => {
+    httpsProxy.closeAllConnections?.()
+    return new Promise(done => httpsProxy.close(() => done()))
+  })
+
+  const fakeIpLookup = async () => [{ address: '198.18.7.6', family: 4 }]
+
+  // 1) Real 200 JSON fetch + 302 redirect over HTTP CONNECT proxy completing secureConnect & socket teardown
+  const okMgr = createCatalogManager({
+    cachePath: join(home, 'cache-ok.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/redirect.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const okSnap = await okMgr.load({ force: true })
+  assert.deepEqual(okSnap.errors, [])
+  assert.ok(okSnap.entries.some(e => e.id === 'dsh:proxied-e2e-plugin'))
+  assert.deepEqual(httpProxySeen, [`registry.example:${regPort}`, `registry.example:${regPort}`])
+  for (let i = 0; i < 20 && openSockets.size > 0; i += 1) await delay(25)
+  assert.equal(openSockets.size, 0, 'completed proxied catalog fetch must tear down tunnel sockets')
+
+  // 2) Oversized proxied response (> 8 MB Content-Length) fails closed
+  const bigMgr = createCatalogManager({
+    cachePath: join(home, 'cache-big.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/oversized.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const bigSnap = await bigMgr.load({ force: true })
+  assert.ok(bigSnap.errors.some(e => /exceeds 8 MB/i.test(e.message)))
+
+  // 3) Target TLS hostname mismatch over proxy rejects BEFORE sending inner HTTP GET
+  const badHostMgr = createCatalogManager({
+    cachePath: join(home, 'cache-badhost.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [wrongCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${wrongPort}/registry.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const badHostSnap = await badHostMgr.load({ force: true })
+  assert.ok(badHostSnap.errors.length > 0)
+  assert.equal(wrongServerReqs, 0, 'TLS hostname mismatch must reject before HTTP GET reaches target')
+
+  // 4) Hanging local DNS (>1s) bounds at ~1s and succeeds over proxy
+  const t0 = Date.now()
+  const hangDnsMgr = createCatalogManager({
+    cachePath: join(home, 'cache-hangdns.json'),
+    dnsLookup: () => new Promise(() => {}),
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/registry.json`,
+      HTTPS_PROXY: `http://127.0.0.1:${httpProxyPort}`,
+    },
+  })
+  const hangSnap = await hangDnsMgr.load({ force: true })
+  assert.deepEqual(hangSnap.errors, [])
+  assert.ok(hangSnap.entries.some(e => e.id === 'dsh:proxied-e2e-plugin'))
+  assert.ok(Date.now() - t0 < 4_000, 'bounded local DNS pre-check must not starve proxied catalog fetch')
+
+  // 5) IP-literal HTTPS proxy succeeds with trusted CA and fails closed before CONNECT when untrusted
+  const untrustedHttpsProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-untrusted-proxy.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/registry.json`,
+      HTTPS_PROXY: `https://127.0.0.1:${httpsProxyPort}`,
+    },
+  })
+  const untrustedSnap = await untrustedHttpsProxyMgr.load({ force: true })
+  assert.ok(untrustedSnap.errors.length > 0)
+  assert.deepEqual(httpsProxySeen, [], 'untrusted HTTPS proxy must fail TLS handshake before CONNECT')
+
+  const trustedHttpsProxyMgr = createCatalogManager({
+    cachePath: join(home, 'cache-trusted-proxy.json'),
+    dnsLookup: fakeIpLookup,
+    tlsOptions: { ca: [regCert.cert, ipProxyCert.cert] },
+    env: {
+      DS_BOT_PLUGIN_REGISTRY: `https://registry.example:${regPort}/registry.json`,
+      HTTPS_PROXY: `https://127.0.0.1:${httpsProxyPort}`,
+    },
+  })
+  const trustedSnap = await trustedHttpsProxyMgr.load({ force: true })
+  assert.deepEqual(trustedSnap.errors, [])
+  assert.ok(trustedSnap.entries.some(e => e.id === 'dsh:proxied-e2e-plugin'))
+  assert.deepEqual(httpsProxySeen, [`registry.example:${regPort}`])
 })
 
 test('saved MCP browser slot reconciles automatically across cold startup and in-place HMR reload (#2730)', async (t) => {
@@ -5341,4 +5663,602 @@ test('onPluginsStoreSync handles in-flight A->B->A reverts, mid-pass B->C edits,
   assert.ok(recoverSync, 'returning to writable schedules recovery reconcileAll')
   await recoverSync
   assert.ok(host2.rt.plugins.getActiveMount('plugin:mcp:startup-general-guard'), 'general plugin remounts after write access returns')
+})
+
+test('uninstalled retired dsh:dsh-ego-browser auto-heals back to Bot Browser and stays hidden even when a stale official registry lists it', async (t) => {
+  const legacySnapshot = {
+    id: 'dsh:dsh-ego-browser',
+    name: 'Ego Lite Browser',
+    description: 'Legacy retired browser snapshot',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'dsh',
+    toolPrefixes: ['ego_'],
+    install: { packageName: 'dsh-ego-browser', spec: 'dsh-ego-browser' },
+  }
+  const staleOfficialFetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => 'application/json' },
+    async text() {
+      return JSON.stringify({
+        schemaVersion: 1,
+        plugins: [legacySnapshot],
+      })
+    },
+  })
+
+  // Case 1: Non-custom uninstalled retired Ego Lite auto-heals to built-in Bot Browser on reconcile,
+  // prunes its dead snapshot/slotPackage/legacy browser.active, and stays hidden against a stale official catalog.
+  const s1 = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      browser: { active: 'dsh:dsh-ego-browser' },
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: 'dsh-ego-browser' } },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: { 'dsh:dsh-ego-browser': { ...legacySnapshot } },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: {
+      browserPaneEnv: { DS_BOT_APP: '1' },
+      browserPaneIpc: { send() {} },
+      pluginCatalogFetch: staleOfficialFetch,
+      pluginCatalogDnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(s1.stop)
+  await s1.rt.load()
+  await s1.rt.reconcilePlugins()
+  const healed = await s1.call('plugins-list', { refresh: true })
+  assert.equal(healed.ok, true)
+  assert.equal(healed.value.slots.browser.active, 'builtin:bot-browser')
+  assert.equal(healed.value.slots.browser.status, 'ready')
+  assert.equal(healed.value.slots.browser.error, null)
+  assert.equal(s1.rt.state.plugins.slots.browser, 'builtin:bot-browser')
+  assert.equal(s1.rt.state.plugins.slotPackages?.browser, undefined)
+  assert.equal(s1.rt.state.plugins.snapshots['dsh:dsh-ego-browser'], undefined)
+  assert.equal(s1.rt.state.browser?.active, undefined)
+  assert.equal(
+    healed.value.plugins.some(p => p.id === 'dsh:dsh-ego-browser'),
+    false,
+    'retired uninstalled dsh-ego-browser must not appear even if a stale official catalog still lists it',
+  )
+
+  // Case 2: Explicitly user-added custom dsh-ego-browser is NOT silently discarded when missing.
+  const sCustom = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        enabled: {},
+        offFor: {},
+        custom: { 'dsh:dsh-ego-browser': { ...legacySnapshot, name: 'My Custom Ego' } },
+        snapshots: {},
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sCustom.stop)
+  await sCustom.rt.load()
+  await sCustom.rt.reconcilePlugins()
+  const customView = await sCustom.call('plugins-list', {})
+  assert.equal(customView.ok, true)
+  assert.equal(customView.value.slots.browser.status, 'unavailable')
+  assert.match(customView.value.slots.browser.error, /Plugin "dsh-ego-browser" is not installed in this profile\./)
+  // Case 3: Save failure during auto-heal rolls back in-memory mutations and falls back cleanly without aborting reconcile.
+  const sFail = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      browser: { active: 'dsh:dsh-ego-browser' },
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: 'dsh-ego-browser' } },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: { 'dsh:dsh-ego-browser': { ...legacySnapshot } },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sFail.stop)
+  await sFail.rt.load()
+  const origSave = sFail.rt.save
+  sFail.rt.save = async () => { throw new Error('ENOSPC') }
+  try {
+    await sFail.rt.reconcilePlugins()
+  } finally {
+    sFail.rt.save = origSave
+  }
+  assert.equal(sFail.rt.state.plugins.slots.browser, 'dsh:dsh-ego-browser', 'failed save rolls back slots.browser')
+  assert.ok(sFail.rt.state.plugins.snapshots['dsh:dsh-ego-browser'], 'failed save rolls back snapshot')
+  assert.equal(sFail.rt.state.browser.active, 'dsh:dsh-ego-browser', 'failed save rolls back legacy browser.active')
+  const failView = await sFail.call('plugins-list', {})
+  assert.equal(failView.value.slots.browser.status, 'unavailable', 'falls back cleanly without throwing out of reconcileAll')
+})
+
+test('uninstalled non-retired orphaned catalog snapshot is removable while desired and disappears after switching to Bot Browser', async (t) => {
+  const orphanSnapshot = {
+    id: 'dsh:acme-removed-browser',
+    name: 'Acme Removed Browser',
+    description: 'Orphaned browser snapshot no longer in catalog',
+    category: 'browser',
+    slot: 'browser',
+    kind: 'dsh',
+    toolPrefixes: ['acme_'],
+    install: { packageName: 'acme-removed-browser', spec: 'acme-removed-browser' },
+  }
+  const makeState = () => ({
+    version: 1,
+    mainBotIds: ['bot-1'],
+    bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+    rooms: {},
+    plugins: {
+      slots: { browser: 'dsh:acme-removed-browser' },
+      enabled: {},
+      offFor: {},
+      custom: {},
+      snapshots: { 'dsh:acme-removed-browser': { ...orphanSnapshot } },
+      sources: [],
+      knownPrefixes: {},
+      customRegistries: { 'acme-removed-browser': true },
+      consent: {},
+    },
+  })
+
+  // Case 1: Switching away to Bot Browser clears the unavailable error and hides the orphaned ghost snapshot.
+  const s1 = startRuntime({
+    state: makeState(),
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(s1.stop)
+  await s1.rt.load()
+  await s1.rt.reconcilePlugins()
+  const before = await s1.call('plugins-list', {})
+  assert.equal(before.ok, true)
+  assert.equal(before.value.slots.browser.status, 'unavailable')
+  assert.match(before.value.slots.browser.error, /Plugin "acme-removed-browser" is not installed in this profile\./)
+  const ghostBefore = before.value.plugins.find(p => p.id === 'dsh:acme-removed-browser')
+  assert.ok(ghostBefore, 'still visible while selected as desired slot so the user can inspect or remove it')
+  assert.equal(ghostBefore.installed, false)
+  assert.equal(ghostBefore.removable, true, 'orphaned non-catalog snapshot must be removable when uninstalled')
+
+  const switched = await s1.call('plugins-slot-set', { slot: 'browser', id: 'builtin:bot-browser' })
+  assert.equal(switched.ok, true)
+  assert.equal(switched.value.slots.browser.active, 'builtin:bot-browser')
+  assert.equal(switched.value.slots.browser.status, 'ready')
+  assert.equal(
+    switched.value.plugins.some(p => p.id === 'dsh:acme-removed-browser'),
+    false,
+    'uninstalled orphaned snapshot must not linger as an unremovable ghost after switching away',
+  )
+
+  // Case 2: Removing the orphaned snapshot directly resets browser slot to built-in Bot Browser and deletes snapshot.
+  const s2 = startRuntime({
+    state: makeState(),
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(s2.stop)
+  await s2.rt.load()
+  await s2.rt.reconcilePlugins()
+  const removed = await s2.call('plugins-remove', { id: 'dsh:acme-removed-browser' })
+  assert.equal(removed.ok, true)
+  assert.equal(removed.value.slots.browser.active, 'builtin:bot-browser')
+  assert.equal(removed.value.slots.browser.status, 'ready')
+  assert.equal(s2.rt.state.plugins.snapshots['dsh:acme-removed-browser'], undefined)
+  assert.equal(s2.rt.state.plugins.customRegistries?.['acme-removed-browser'], undefined, 'removing an already-absent orphaned snapshot also cleans customRegistries')
+  assert.equal(removed.value.plugins.some(p => p.id === 'dsh:acme-removed-browser'), false)
+})
+
+test('retired auto-heal preserves still-installed sibling package records, survives concurrent browser switch, and reports Bot Browser availability', async (t) => {
+  // 1. Co-installed sibling protection on shared DSH host:
+  // When `dsh-ego-browser` is uninstalled while `@dshworks/dsh-ego-browser` remains installed,
+  // auto-heal cleans only the missing package's ownership/provenance and keeps the sibling's records intact.
+  const siblingBundle = {
+    name: '@dshworks/dsh-ego-browser',
+    official: false,
+    availability: 'profile',
+    version: '0.1.0',
+    enabled: false,
+    installed: true,
+    optional: false,
+    removable: true,
+    updatable: false,
+    rows: [],
+    overrides: [],
+  }
+  const sSibling = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: 'dsh-ego-browser' } },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        managedBundles: {
+          'dsh-ego-browser': true,
+          '@dshworks/dsh-ego-browser': true,
+        },
+        trustedOfficialBundles: {
+          'dsh-ego-browser': { spec: 'dsh-ego-browser', trustedAt: '2026-12-01T00:00:00.000Z' },
+          '@dshworks/dsh-ego-browser': { spec: '@dshworks/dsh-ego-browser', trustedAt: '2026-12-01T00:00:00.000Z' },
+        },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: { ownWindow: false, browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [{ ...siblingBundle }] } } },
+  })
+  t.after(sSibling.stop)
+  await sSibling.rt.load()
+  await sSibling.rt.reconcilePlugins()
+  assert.equal(sSibling.rt.state.plugins.slots.browser, 'builtin:bot-browser')
+  assert.equal(sSibling.rt.state.plugins.slotPackages?.browser, undefined)
+  assert.equal(sSibling.rt.state.plugins.managedBundles['dsh-ego-browser'], undefined, 'missing package ownership is pruned')
+  assert.equal(sSibling.rt.state.plugins.trustedOfficialBundles['dsh-ego-browser'], undefined, 'missing package provenance is pruned')
+  assert.equal(sSibling.rt.state.plugins.managedBundles['@dshworks/dsh-ego-browser'], true, 'still-installed sibling ownership must be preserved')
+  assert.ok(sSibling.rt.state.plugins.trustedOfficialBundles['@dshworks/dsh-ego-browser'], 'still-installed sibling provenance must be preserved')
+
+  // 2. Concurrent browser switch during a failing or delayed auto-heal save never loses the user's new selection.
+  for (const mode of ['fail', 'succeed']) {
+    const altBundle = {
+      name: 'alt-browser',
+      official: false,
+      availability: 'profile',
+      version: '1.0.0',
+      enabled: true,
+      installed: true,
+      optional: false,
+      removable: true,
+      updatable: false,
+      rows: [],
+      overrides: [],
+    }
+    const sRace = startRuntime({
+      state: {
+        version: 1,
+        mainBotIds: ['bot-1'],
+        bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+        rooms: {},
+        plugins: {
+          slots: { browser: 'dsh:dsh-ego-browser' },
+          slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: 'dsh-ego-browser' } },
+          enabled: {},
+          offFor: {},
+          custom: {},
+          snapshots: {},
+          sources: [],
+          knownPrefixes: {},
+          consent: {},
+        },
+      },
+      config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+      services: {
+        pluginManager: {
+          async listBundles() { return [{ ...altBundle }] },
+          async setBundleEnabled(name, enabled) {
+            if (name === altBundle.name) altBundle.enabled = enabled
+            return { changed: true, application: 'applied', target: name, enabled }
+          },
+        },
+      },
+    })
+    t.after(sRace.stop)
+    await sRace.rt.load()
+    const origSave = sRace.rt.save
+    let releaseHealSave
+    let healSaveStarted
+    const healStartedPromise = new Promise(resolve => { healSaveStarted = resolve })
+    let intercepted = false
+    sRace.rt.save = (opts) => {
+      if (!intercepted && typeof opts?.stage === 'function') {
+        intercepted = true
+        healSaveStarted()
+        return new Promise((resolve, reject) => {
+          releaseHealSave = () => {
+            if (mode === 'fail') reject(new Error('ENOSPC'))
+            else origSave(opts).then(resolve, reject)
+          }
+        })
+      }
+      return origSave(opts)
+    }
+
+    const reconcilePromise = sRace.rt.reconcilePlugins()
+    await healStartedPromise
+    // Switch browser to `builtin:readonly` while auto-heal save is in flight.
+    // Unified plugin op serialization queues `plugins-slot-set` strictly behind the active
+    // reconcile pass so auto-heal and user mutations never interleave; once auto-heal settles
+    // (whether it fails or succeeds), the user's switch executes next and wins.
+    const switchPromise = sRace.call('plugins-slot-set', { slot: 'browser', id: 'builtin:readonly' })
+    await delay(15)
+    assert.equal(sRace.rt.state.plugins.slots.browser, 'dsh:dsh-ego-browser', 'queued slot switch must not interleave mid-reconcile')
+    releaseHealSave()
+    const [switchRes] = await Promise.all([switchPromise, reconcilePromise])
+    sRace.rt.save = origSave
+
+    assert.equal(switchRes.ok, true, `concurrent switch must succeed when auto-heal save ends in ${mode}`)
+    assert.equal(sRace.rt.state.plugins.slots.browser, 'builtin:readonly', `slot must retain user selection (${mode})`)
+    assert.equal(switchRes.value.slots.browser.active, 'builtin:readonly', `active mount must match user selection (${mode})`)
+    const persisted = JSON.parse(readFileSync(join(sRace.home, 'state.json'), 'utf8'))
+    assert.equal(persisted.plugins.slots.browser, 'builtin:readonly', `state.json must preserve user selection (${mode})`)
+  }
+
+  // 3. Built-in Bot Browser exposes real backend availability in `plugins-list`
+  // so the UI only offers `Use Bot Browser` recovery when Bot Browser can actually mount.
+  const sHeadless = startRuntime({
+    config: {
+      browserPaneEnv: {},
+      browserPaneIpc: null,
+      browserExecutablePath: join(tmpdir(), `ds-bot-missing-browser-${Date.now()}`),
+    },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sHeadless.stop)
+  await sHeadless.rt.load()
+  const headlessView = await sHeadless.call('plugins-list', {})
+  assert.equal(headlessView.ok, true)
+  const headlessBotBrowser = headlessView.value.plugins.find(p => p.id === 'builtin:bot-browser')
+  assert.equal(headlessBotBrowser?.available, false, 'Bot Browser reports available=false when no relay, playwrightUrl, or executable exists')
+
+  const sDesktop = startRuntime({
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sDesktop.stop)
+  await sDesktop.rt.load()
+  const desktopView = await sDesktop.call('plugins-list', {})
+  assert.equal(desktopView.ok, true)
+  const desktopBotBrowser = desktopView.value.plugins.find(p => p.id === 'builtin:bot-browser')
+  assert.equal(desktopBotBrowser?.available, true, 'Bot Browser reports available=true when desktop relay is available')
+
+  // 4. Scoped Ego Lite alias (`@dshworks/dsh-ego-browser`) bound in `slotPackages` without a snapshot
+  // auto-heals cleanly instead of mistaking its unchanged binding for a concurrent switch.
+  const sScopedAlias = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: { browser: 'dsh:dsh-ego-browser' },
+        slotPackages: { browser: { id: 'dsh:dsh-ego-browser', packageName: '@dshworks/dsh-ego-browser' } },
+        enabled: {},
+        offFor: {},
+        custom: {},
+        snapshots: {},
+        managedBundles: { '@dshworks/dsh-ego-browser': true },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    config: { browserPaneEnv: { DS_BOT_APP: '1' }, browserPaneIpc: { send() {} } },
+    services: { pluginManager: { async listBundles() { return [] } } },
+  })
+  t.after(sScopedAlias.stop)
+  await sScopedAlias.rt.load()
+  await sScopedAlias.rt.reconcilePlugins()
+  const scopedView = await sScopedAlias.call('plugins-list', {})
+  assert.equal(scopedView.ok, true)
+  assert.equal(scopedView.value.slots.browser.active, 'builtin:bot-browser', 'uninstalled scoped Ego Lite alias with no snapshot must auto-heal to Bot Browser')
+  assert.equal(scopedView.value.slots.browser.status, 'ready')
+  assert.equal(sScopedAlias.rt.state.plugins.slots.browser, 'builtin:bot-browser')
+  assert.equal(sScopedAlias.rt.state.plugins.slotPackages?.browser, undefined)
+  assert.equal(sScopedAlias.rt.state.plugins.managedBundles['@dshworks/dsh-ego-browser'], undefined)
+})
+
+test('A3-P1: refreshBundles skips pruning on non-array listBundles(), does not mutate store while read-only, and isolates multi-profile bundleTools/trustedOfficialBundles ownership', async (t) => {
+  // 1. Non-array listBundles() response must never wipe bundleTools or trustedOfficialBundles.
+  let listReturn = [
+    {
+      name: '@deepseek-ai/dsh-official-tool',
+      official: true,
+      availability: 'profile',
+      version: '1.0.0',
+      source: '@deepseek-ai/dsh-official-tool@1.0.0',
+      enabled: true,
+      installed: true,
+      removable: true,
+      tools: ['official_prefixless_run'],
+      rows: [],
+      overrides: [],
+    },
+  ]
+  const hNonArray = startRuntime({
+    state: {
+      version: 1,
+      mainBotIds: ['bot-1'],
+      bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+      rooms: {},
+      plugins: {
+        slots: {},
+        enabled: {},
+        offFor: { 'dsh:@deepseek-ai/dsh-official-tool': ['bot-1'] },
+        custom: {},
+        snapshots: {},
+        bundleTools: { '@deepseek-ai/dsh-official-tool': ['official_prefixless_run'] },
+        trustedOfficialBundles: {
+          '@deepseek-ai/dsh-official-tool': { version: '1.0.0', source: '@deepseek-ai/dsh-official-tool@1.0.0' },
+        },
+        sources: [],
+        knownPrefixes: {},
+        consent: {},
+      },
+    },
+    services: {
+      profileContext: { name: 'ds-bot', dir: '/tmp/profile-dsbot' },
+      pluginManager: { async listBundles() { return listReturn } },
+    },
+  })
+  t.after(hNonArray.stop)
+  await hNonArray.rt.load()
+  await hNonArray.rt.reconcilePlugins()
+  assert.deepEqual(hNonArray.rt.state.plugins.bundleTools['@deepseek-ai/dsh-official-tool'], ['official_prefixless_run'])
+  assert.deepEqual(hNonArray.rt.state.plugins.bundleToolProfiles['@deepseek-ai/dsh-official-tool'], ['name:ds-bot'])
+  assert.deepEqual(hNonArray.rt.state.plugins.trustedOfficialProfiles['@deepseek-ai/dsh-official-tool'], ['name:ds-bot'])
+
+  // Transient malformed non-array response from pluginManager.listBundles().
+  listReturn = { error: 'transient IPC failure' }
+  await hNonArray.rt.reconcilePlugins()
+  assert.deepEqual(
+    hNonArray.rt.state.plugins.bundleTools['@deepseek-ai/dsh-official-tool'],
+    ['official_prefixless_run'],
+    'non-array listBundles() must not wipe bundleTools',
+  )
+  assert.deepEqual(
+    hNonArray.rt.state.plugins.trustedOfficialBundles['@deepseek-ai/dsh-official-tool'],
+    { version: '1.0.0', source: '@deepseek-ai/dsh-official-tool@1.0.0' },
+    'non-array listBundles() must not wipe trustedOfficialBundles',
+  )
+  assert.equal(hNonArray.rt.isPluginToolBlockedForBot('bot-1', 'official_prefixless_run'), true)
+
+  // 2. Multi-profile isolation: Host B (profile `desktop`) sharing state.json must NOT wipe
+  // bundleTools / trustedOfficialBundles owned by Host A (profile `ds-bot`), and read-only
+  // refreshBundles() must never mutate store state.
+  const sharedHome = mkdtempSync(join(tmpdir(), 'ds-bot-a3-p1-shared-'))
+  t.after(() => rmSync(sharedHome, { recursive: true, force: true }))
+  writeFileSync(join(sharedHome, 'state.json'), JSON.stringify({
+    version: 1,
+    mainBotIds: ['bot-1'],
+    bots: { 'bot-1': { id: 'bot-1', name: 'Chief', role: 'Lead', capabilities: [], packs: [] } },
+    rooms: {},
+    plugins: {
+      slots: {},
+      enabled: {},
+      offFor: { 'dsh:pkg-only-dsbot': ['bot-1'], 'dsh:pkg-both': ['bot-1'] },
+      custom: {},
+      snapshots: {},
+      bundleTools: {
+        'pkg-only-dsbot': ['dsbot_only_tool'],
+        'pkg-both': ['both_profiles_tool'],
+      },
+      trustedOfficialBundles: {
+        'pkg-only-dsbot': { version: '1.0.0', source: 'pkg-only-dsbot@1.0.0' },
+        'pkg-both': { version: '2.0.0', source: 'pkg-both@2.0.0' },
+      },
+      sources: [],
+      knownPrefixes: {},
+      consent: {},
+    },
+  }))
+
+  let dsbotBundles = [
+    { name: 'pkg-only-dsbot', official: true, availability: 'profile', version: '1.0.0', source: 'pkg-only-dsbot@1.0.0', enabled: true, installed: true, removable: true, rows: [], overrides: [] },
+    { name: 'pkg-both', official: true, availability: 'profile', version: '2.0.0', source: 'pkg-both@2.0.0', enabled: true, installed: true, removable: true, rows: [], overrides: [] },
+  ]
+  const startShared = (profileName, getBundles) => {
+    const ctx = fakeContext({
+      services: {
+        profileContext: { name: profileName, dir: `/tmp/profile-${profileName}` },
+        pluginManager: { async listBundles() { return getBundles() } },
+      },
+    })
+    const rt = createRuntime(ctx, {
+      home: sharedHome,
+      pluginFetch: async () => { throw new Error('offline') },
+      browserExecutablePath: process.execPath,
+    })
+    return { ctx, rt, stop: () => ctx.dispose() }
+  }
+
+  // Host A (`ds-bot`) claims ownership of both installed packages.
+  const hostA = startShared('ds-bot', () => dsbotBundles)
+  await hostA.rt.load()
+  await hostA.rt.reconcilePlugins()
+  await hostA.rt.save({ required: true })
+  assert.deepEqual(hostA.rt.state.plugins.bundleToolProfiles['pkg-only-dsbot'], ['name:ds-bot'])
+  assert.deepEqual(hostA.rt.state.plugins.bundleToolProfiles['pkg-both'], ['name:ds-bot'])
+
+  // Host B (`desktop`, read-only while another live dsh process holds state.lock) has ONLY
+  // `pkg-both`, NOT `pkg-only-dsbot`: read-only refreshBundles() must NOT mutate Host B's store.
+  await hostA.stop()
+  const lockPath = join(sharedHome, 'state.lock')
+  writeFileSync(lockPath, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'host-a-owner' }))
+  let desktopBundles = [
+    { name: 'pkg-both', official: true, availability: 'profile', version: '2.0.0', source: 'pkg-both@2.0.0', enabled: true, installed: true, removable: true, rows: [], overrides: [] },
+  ]
+  const hostBReadOnly = startShared('desktop', () => desktopBundles)
+  await hostBReadOnly.rt.load()
+  assert.ok(hostBReadOnly.rt.readOnly(), 'Host B must start read-only while another host holds state.lock')
+  await hostBReadOnly.rt.plugins.buildPluginsView({ refreshCatalog: false })
+  assert.deepEqual(hostBReadOnly.rt.state.plugins.bundleTools['pkg-only-dsbot'], ['dsbot_only_tool'], 'read-only host must not prune in-memory bundleTools')
+  assert.deepEqual(hostBReadOnly.rt.state.plugins.trustedOfficialBundles['pkg-only-dsbot'], { version: '1.0.0', source: 'pkg-only-dsbot@1.0.0' })
+  await hostBReadOnly.stop()
+
+  // Release other host's lock so Host B (`desktop`) becomes the writable host.
+  rmSync(lockPath, { force: true })
+  const hostBWritable = startShared('desktop', () => desktopBundles)
+  await hostBWritable.rt.load()
+  assert.equal(hostBWritable.rt.readOnly(), undefined)
+  await hostBWritable.rt.reconcilePlugins()
+  await hostBWritable.rt.save({ required: true })
+  assert.deepEqual(
+    hostBWritable.rt.state.plugins.bundleTools['pkg-only-dsbot'],
+    ['dsbot_only_tool'],
+    'writable Host B (`desktop`) must preserve bundleTools owned by Host A (`ds-bot`)',
+  )
+  assert.deepEqual(
+    hostBWritable.rt.state.plugins.trustedOfficialBundles['pkg-only-dsbot'],
+    { version: '1.0.0', source: 'pkg-only-dsbot@1.0.0' },
+    'writable Host B (`desktop`) must preserve trustedOfficialBundles owned by Host A (`ds-bot`)',
+  )
+  assert.deepEqual(hostBWritable.rt.state.plugins.bundleToolProfiles['pkg-both'], ['name:ds-bot', 'name:desktop'])
+  assert.equal(hostBWritable.rt.isPluginToolBlockedForBot('bot-1', 'dsbot_only_tool'), true)
+
+  // Host B uninstalls `pkg-both` -> releases `name:desktop` only, keeping entries for `name:ds-bot`.
+  desktopBundles = []
+  await hostBWritable.rt.reconcilePlugins()
+  await hostBWritable.rt.save({ required: true })
+  assert.deepEqual(hostBWritable.rt.state.plugins.bundleTools['pkg-both'], ['both_profiles_tool'])
+  assert.deepEqual(hostBWritable.rt.state.plugins.bundleToolProfiles['pkg-both'], ['name:ds-bot'])
+  assert.ok(hostBWritable.rt.state.plugins.trustedOfficialBundles['pkg-both'])
+  await hostBWritable.stop()
+
+  // Host A (`ds-bot`) now uninstalls both packages -> last owner releases them and prunes cleanly + invalidates denial cache.
+  dsbotBundles = []
+  const hostA2 = startShared('ds-bot', () => dsbotBundles)
+  t.after(() => hostA2.stop())
+  await hostA2.rt.load()
+  assert.equal(hostA2.rt.isPluginToolBlockedForBot('bot-1', 'dsbot_only_tool'), true)
+  await hostA2.rt.reconcilePlugins()
+  assert.equal(hostA2.rt.state.plugins.bundleTools['pkg-only-dsbot'], undefined, 'owning profile uninstall must prune bundleTools')
+  assert.equal(hostA2.rt.state.plugins.bundleTools['pkg-both'], undefined)
+  assert.equal(hostA2.rt.state.plugins.trustedOfficialBundles['pkg-only-dsbot'], undefined, 'owning profile uninstall must prune trustedOfficialBundles')
+  assert.equal(hostA2.rt.state.plugins.trustedOfficialBundles['pkg-both'], undefined)
+  assert.equal(hostA2.rt.isPluginToolBlockedForBot('bot-1', 'dsbot_only_tool'), false, 'pruning bundleTools must invalidate denial-rule cache')
 })
