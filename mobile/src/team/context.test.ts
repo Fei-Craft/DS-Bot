@@ -188,6 +188,9 @@ before(async () => {
             export const useEffect = (...args) => globalThis.__teamCtxTest.useEffect(...args)
             export const useMemo = (...args) => globalThis.__teamCtxTest.useMemo(...args)
             export const useRef = (...args) => globalThis.__teamCtxTest.useRef(...args)
+            export const useCallback = (fn) => fn
+            export const useState = (init) => [typeof init === 'function' ? init() : init, () => {}]
+            export const useSyncExternalStore = (_subscribe, getSnapshot) => getSnapshot()
           `,
         }
       }

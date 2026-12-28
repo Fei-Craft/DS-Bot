@@ -81,10 +81,11 @@ interface InflightOutboxEntry {
   abortFn?: AttachmentAbortFn
 }
 
-interface PendingAbortQuota {
+export interface PendingAbortQuota {
   kind: AttachmentKind
   pool: AttachmentQuotaPool
   stagedBytes: number
+  expiresAt?: number
 }
 
 interface PendingHostAbort {
@@ -97,6 +98,8 @@ interface PendingHostAbort {
 
 interface InflightHostAbort {
   hostId: string
+  uploadId?: string
+  id?: string
   quota: PendingAbortQuota
 }
 
@@ -116,6 +119,11 @@ export interface ClearAllDraftAttachmentsOptions {
    * intact so the user can retry after signing back in.
    */
   clearOutbox?: boolean
+  /**
+   * Optional hostId scoping the `call` override so a single-host RPC client
+   * is never used to abort staged IDs belonging to other hosts.
+   */
+  callHostId?: string
 }
 
 const EMPTY: DraftAttachment[] = []
@@ -217,6 +225,34 @@ function touchEntry(chatKey: string): AttachmentChatEntry | undefined {
   return entry
 }
 
+function quotaOfAttachment(
+  attachment: DraftAttachment,
+  fallbackCanChunkUpload: boolean,
+  committedAt?: number,
+): PendingAbortQuota | undefined {
+  if (!occupiesHostQuota(attachment) && attachment.pool === undefined && attachment.stagedBytes === undefined) {
+    return undefined
+  }
+  const pool = attachmentPoolOf(attachment, fallbackCanChunkUpload)
+  const stagedBytes = attachmentStagedBytesOf(attachment, fallbackCanChunkUpload)
+  const stagedAt = committedAt ?? attachment.handle?.stagedAt
+  return {
+    kind: attachment.item.kind,
+    pool,
+    stagedBytes,
+    expiresAt: (stagedAt ?? Date.now()) + HOST_STAGED_TTL_MS,
+  }
+}
+
+function abortTargetsMatch(
+  a: { uploadId?: string; id?: string },
+  b: { uploadId?: string; id?: string },
+): boolean {
+  if (a.id !== undefined && b.id !== undefined && a.id === b.id) return true
+  if (a.uploadId !== undefined && b.uploadId !== undefined && a.uploadId === b.uploadId) return true
+  return false
+}
+
 function enqueuePendingAbort(
   hostId: string | undefined,
   target: { uploadId?: string; id?: string },
@@ -228,12 +264,22 @@ function enqueuePendingAbort(
   const now = Date.now()
   if (expiresAt <= now) return
   const list = (pendingHostAborts.get(hostId) ?? []).filter(entry => entry.expiresAt > now)
-  const existing = list.find(entry => entry.uploadId === target.uploadId && entry.id === target.id)
+  const existing = list.find(entry => abortTargetsMatch(entry, target))
   if (existing === undefined) {
     list.push({ uploadId: target.uploadId, id: target.id, expiresAt, abortFn, quota })
     while (list.length > MAX_PENDING_HOST_ABORTS) list.shift()
-  } else if (existing.quota === undefined && quota !== undefined) {
-    existing.quota = quota
+  } else {
+    if (existing.uploadId === undefined && target.uploadId !== undefined) existing.uploadId = target.uploadId
+    if (existing.id === undefined && target.id !== undefined) existing.id = target.id
+    if (existing.quota === undefined && quota !== undefined) {
+      existing.quota = quota
+    } else if (existing.quota !== undefined && quota !== undefined) {
+      if (quota.expiresAt !== undefined) {
+        existing.quota.expiresAt = existing.quota.expiresAt !== undefined
+          ? Math.min(existing.quota.expiresAt, quota.expiresAt)
+          : quota.expiresAt
+      }
+    }
   }
   pendingHostAborts.set(hostId, list)
 }
@@ -250,10 +296,21 @@ function sendAbortWithRetry(
     enqueuePendingAbort(hostId, target, abortFn, undefined, options?.quota)
     return Promise.resolve()
   }
+  const now = Date.now()
   let reservation: InflightHostAbort | undefined
-  if (options?.reserveUntilConfirmed === true && options.quota !== undefined && hostId) {
-    reservation = { hostId, quota: options.quota }
-    inflightHostAborts.add(reservation)
+  if (
+    options?.reserveUntilConfirmed === true
+    && options.quota !== undefined
+    && hostId
+    && (options.quota.expiresAt === undefined || options.quota.expiresAt > now)
+  ) {
+    const alreadyReserved = [...inflightHostAborts].some(entry => (
+      entry.hostId === hostId && abortTargetsMatch(entry, target)
+    ))
+    if (!alreadyReserved) {
+      reservation = { hostId, uploadId: target.uploadId, id: target.id, quota: options.quota }
+      inflightHostAborts.add(reservation)
+    }
   }
   const request = abortFn !== undefined
     ? Promise.resolve(abortFn(call, target))
@@ -271,8 +328,40 @@ export function abortHostStagedAttachment(
   target: { uploadId?: string; id?: string },
   call?: AttachmentCall,
   abortFn?: AttachmentAbortFn,
+  options?: { quota?: PendingAbortQuota; reserveUntilConfirmed?: boolean },
 ): Promise<void> {
-  return sendAbortWithRetry(hostId, target, call, abortFn)
+  return sendAbortWithRetry(hostId, target, call, abortFn, options)
+}
+
+export function abortOutboxStagedTarget(
+  hostId: string,
+  attachment: DraftAttachment,
+  target: { uploadId?: string; id?: string },
+  call?: AttachmentCall,
+  fallbackCanChunkUpload = true,
+): Promise<void> {
+  const info = inflightOutbox.get(attachment)
+  const committedAt = info?.committedAt ?? attachment.handle?.stagedAt
+  const quota: PendingAbortQuota = info !== undefined
+    ? {
+      kind: info.kind,
+      pool: info.pool,
+      stagedBytes: info.stagedBytes,
+      expiresAt: (committedAt ?? Date.now()) + HOST_STAGED_TTL_MS,
+    }
+    : {
+      kind: attachment.item.kind,
+      pool: attachmentPoolOf(attachment, fallbackCanChunkUpload),
+      stagedBytes: attachmentStagedBytesOf(attachment, fallbackCanChunkUpload),
+      expiresAt: (committedAt ?? Date.now()) + HOST_STAGED_TTL_MS,
+    }
+  return sendAbortWithRetry(
+    hostId,
+    target,
+    call ?? info?.call,
+    call !== undefined ? undefined : info?.abortFn,
+    { quota, reserveUntilConfirmed: true },
+  )
 }
 
 export function isOutboxAttachmentTracked(attachment: DraftAttachment): boolean {
@@ -385,8 +474,8 @@ export function flushPendingHostAborts(hostId: string, call: AttachmentCall): Pr
     if (entry.expiresAt <= now) continue
     const target = { uploadId: entry.uploadId, id: entry.id }
     let reservation: InflightHostAbort | undefined
-    if (entry.quota !== undefined) {
-      reservation = { hostId, quota: entry.quota }
+    if (entry.quota !== undefined && (entry.quota.expiresAt ?? entry.expiresAt) > now) {
+      reservation = { hostId, uploadId: entry.uploadId, id: entry.id, quota: entry.quota }
       inflightHostAborts.add(reservation)
     }
     const request = entry.abortFn !== undefined
@@ -440,10 +529,12 @@ export function abortOutboxAttachments(
   const aborts: Promise<void>[] = []
   for (const attachment of attachments) {
     const info = inflightOutbox.get(attachment)
+    const committedAt = info?.committedAt ?? attachment.handle?.stagedAt
+    const quotaExpiresAt = (committedAt ?? Date.now()) + HOST_STAGED_TTL_MS
     const quota: PendingAbortQuota | undefined = info !== undefined
-      ? { kind: info.kind, pool: info.pool, stagedBytes: info.stagedBytes }
+      ? { kind: info.kind, pool: info.pool, stagedBytes: info.stagedBytes, expiresAt: quotaExpiresAt }
       : (attachment.pool !== undefined && attachment.stagedBytes !== undefined
-        ? { kind: attachment.item.kind, pool: attachment.pool, stagedBytes: attachment.stagedBytes }
+        ? { kind: attachment.item.kind, pool: attachment.pool, stagedBytes: attachment.stagedBytes, expiresAt: quotaExpiresAt }
         : undefined)
     inflightOutbox.delete(attachment)
     aborts.push(
@@ -489,7 +580,8 @@ function evictChatEntry(chatKey: string, overrideCall?: AttachmentCall): Promise
   const abortFn = chatEntry.transport.abortFn
   const aborts: Promise<void>[] = []
   for (const attachment of chatEntry.attachments) {
-    aborts.push(abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId))
+    const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
+    aborts.push(abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota }))
   }
   notify(chatKey)
   return aborts
@@ -514,7 +606,8 @@ function evictChatKind(chatKey: string, kind: AttachmentKind, overrideCall?: Att
   const abortFn = chatEntry.transport.abortFn
   for (const attachment of evicted) {
     removeQueued(chatKey, attachment.item.id)
-    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId)
+    const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
+    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota })
   }
   notify(chatKey)
 }
@@ -541,7 +634,8 @@ function evictChatPool(chatKey: string, pool: AttachmentQuotaPool, overrideCall?
   const abortFn = chatEntry.transport.abortFn
   for (const attachment of evicted) {
     removeQueued(chatKey, attachment.item.id)
-    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId)
+    const quota = quotaOfAttachment(attachment, chatEntry.transport.canChunkUpload)
+    void abortAndCleanup(attachment, call, abortFn, true, chatEntry.hostId, { quota })
   }
   notify(chatKey)
 }
@@ -555,11 +649,11 @@ function totalHostPendingAbortsByKind(hostId: string, kind: AttachmentKind): num
     if (active.length === 0) pendingHostAborts.delete(hostId)
     else if (active.length !== list.length) pendingHostAborts.set(hostId, active)
     for (const entry of active) {
-      if (entry.quota?.kind === kind) total += 1
+      if (entry.quota?.kind === kind && (entry.quota.expiresAt ?? entry.expiresAt) > now) total += 1
     }
   }
   for (const entry of inflightHostAborts) {
-    if (entry.hostId === hostId && entry.quota.kind === kind) total += 1
+    if (entry.hostId === hostId && entry.quota.kind === kind && (entry.quota.expiresAt ?? Infinity) > now) total += 1
   }
   return total
 }
@@ -573,11 +667,11 @@ function totalHostPendingAbortBytesByPool(hostId: string, pool: AttachmentQuotaP
     if (active.length === 0) pendingHostAborts.delete(hostId)
     else if (active.length !== list.length) pendingHostAborts.set(hostId, active)
     for (const entry of active) {
-      if (entry.quota?.pool === pool) total += entry.quota.stagedBytes
+      if (entry.quota?.pool === pool && (entry.quota.expiresAt ?? entry.expiresAt) > now) total += entry.quota.stagedBytes
     }
   }
   for (const entry of inflightHostAborts) {
-    if (entry.hostId === hostId && entry.quota.pool === pool) total += entry.quota.stagedBytes
+    if (entry.hostId === hostId && entry.quota.pool === pool && (entry.quota.expiresAt ?? Infinity) > now) total += entry.quota.stagedBytes
   }
   return total
 }
@@ -780,7 +874,21 @@ function pumpUploads(): void {
       callBinary: transport.callBinary,
       canChunkUpload,
       signal: abort.signal,
-      abortStaged: (target) => sendAbortWithRetry(chatEntry.hostId, target, transport.call, abortFn),
+      abortStaged: (target) => sendAbortWithRetry(
+        chatEntry.hostId,
+        target,
+        transport.call,
+        abortFn,
+        {
+          quota: {
+            kind: entry.item.kind,
+            pool,
+            stagedBytes,
+            expiresAt: (handle.stagedAt ?? Date.now()) + HOST_STAGED_TTL_MS,
+          },
+          reserveUntilConfirmed: true,
+        },
+      ),
       onUploadId: (uploadId) => {
         handle.uploadId = uploadId
         patchAttachment(job.chatKey, job.id, { uploadId })
@@ -804,7 +912,23 @@ function pumpUploads(): void {
     void promise.then((staged) => {
       handle.uploadId = undefined
       if (abort.signal.aborted) {
-        if (staged.id) void sendAbortWithRetry(chatEntry.hostId, { id: staged.id }, transport.call, abortFn)
+        if (staged.id) {
+          void sendAbortWithRetry(
+            chatEntry.hostId,
+            { id: staged.id },
+            transport.call,
+            abortFn,
+            {
+              quota: {
+                kind: entry.item.kind,
+                pool,
+                stagedBytes,
+                expiresAt: Date.now() + HOST_STAGED_TTL_MS,
+              },
+              reserveUntilConfirmed: true,
+            },
+          )
+        }
         return
       }
       const committedAt = Date.now()
@@ -1174,7 +1298,15 @@ export function removeDraftAttachment(chatKey: string, id: string, call?: Attach
   const target = chatEntry.attachments.find(entry => entry.item.id === id)
   if (target === undefined) return
   removeQueued(chatKey, id)
-  void abortAndCleanup(target, call ?? chatEntry.transport.call, chatEntry.transport.abortFn, true, chatEntry.hostId)
+  const quota = quotaOfAttachment(target, chatEntry.transport.canChunkUpload)
+  void abortAndCleanup(
+    target,
+    call ?? chatEntry.transport.call,
+    chatEntry.transport.abortFn,
+    true,
+    chatEntry.hostId,
+    { quota, reserveUntilConfirmed: true },
+  )
   const remaining = chatEntry.attachments.filter(entry => entry.item.id !== id)
   if (remaining.length === 0) {
     entries.delete(chatKey)
@@ -1310,10 +1442,17 @@ export function clearHostDraftAttachments(
   for (const [attachment, info] of [...inflightOutbox.entries()]) {
     if (info.hostId !== hostId) continue
     inflightOutbox.delete(attachment)
+    const committedAt = info.committedAt ?? attachment.handle?.stagedAt
+    const quota: PendingAbortQuota = {
+      kind: info.kind,
+      pool: info.pool,
+      stagedBytes: info.stagedBytes,
+      expiresAt: (committedAt ?? Date.now()) + HOST_STAGED_TTL_MS,
+    }
     // Keep the local cached file alive for in-flight outbox entries on host switch so the
     // failed outbox bubble in Chat.tsx can be retried after switching back; Chat.tsx runs
     // `item.cleanup?.()` when the outbox row eventually settles, is discarded, or on sign-out.
-    aborts.push(abortAndCleanup(attachment, call ?? info.call, info.abortFn, false, hostId))
+    aborts.push(abortAndCleanup(attachment, call ?? info.call, info.abortFn, false, hostId, { quota, reserveUntilConfirmed: true }))
   }
   return awaitBounded(aborts, timeoutMs)
 }
@@ -1325,13 +1464,27 @@ export function clearAllDraftAttachments(
 ): Promise<void> {
   globalTeardownGeneration += 1
   const clearOutbox = options?.clearOutbox ?? false
+  const callHostId = options?.callHostId
   const aborts: Promise<void>[] = []
-  for (const key of [...entries.keys()]) {
-    aborts.push(...evictChatEntry(key, call))
+  for (const [key, entry] of [...entries.entries()]) {
+    const hostCall = call !== undefined && (callHostId === undefined || callHostId === entry.hostId)
+      ? call
+      : undefined
+    aborts.push(...evictChatEntry(key, hostCall))
   }
   for (const [attachment, info] of [...inflightOutbox.entries()]) {
     inflightOutbox.delete(attachment)
-    aborts.push(abortAndCleanup(attachment, call ?? info.call, info.abortFn, clearOutbox, info.hostId))
+    const hostCall = call !== undefined && (callHostId === undefined || callHostId === info.hostId)
+      ? call
+      : undefined
+    const committedAt = info.committedAt ?? attachment.handle?.stagedAt
+    const quota: PendingAbortQuota = {
+      kind: info.kind,
+      pool: info.pool,
+      stagedBytes: info.stagedBytes,
+      expiresAt: (committedAt ?? Date.now()) + HOST_STAGED_TTL_MS,
+    }
+    aborts.push(abortAndCleanup(attachment, hostCall ?? info.call, info.abortFn, clearOutbox, info.hostId, { quota, reserveUntilConfirmed: true }))
   }
   if (clearOutbox) {
     for (const listener of [...clearAllListeners]) {

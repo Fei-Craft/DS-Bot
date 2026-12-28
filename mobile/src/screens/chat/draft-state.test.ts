@@ -280,3 +280,28 @@ test('retainChatDrafts prevents LRU eviction of mounted draft maps and trims onc
   clearAllChatDrafts()
 })
 
+test('retainChatDrafts re-attaches a Map evicted between render and effect commit, or notifies if replaced', () => {
+  clearAllChatDrafts()
+  const key = 'host-a:bot:render-gap'
+  const renderedMap = draftsForChat(key)
+  renderedMap.set('question:s1:q1/custom', 'before-effect')
+
+  // Simulate >CARD_DRAFTS_KEPT other chats evicting `key` before its passive effect runs.
+  for (let i = 0; i < CARD_DRAFTS_KEPT + 2; i += 1) {
+    draftsForChat(`host-a:bot:other-${i}`)
+  }
+  assert.equal(hasChatDrafts(key), false)
+
+  // When passive effect commits, retainChatDrafts(key, renderedMap) re-attaches renderedMap.
+  const release = retainChatDrafts(key, renderedMap)
+  try {
+    assert.equal(hasChatDrafts(key), true)
+    assert.equal(draftsForChat(key), renderedMap)
+    assert.equal(renderedMap.get('question:s1:q1/custom'), 'before-effect')
+  } finally {
+    release()
+  }
+
+  clearAllChatDrafts()
+})
+

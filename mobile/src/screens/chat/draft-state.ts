@@ -90,8 +90,19 @@ function evictInactiveDrafts(limit = CARD_DRAFTS_KEPT): void {
   }
 }
 
-export function retainChatDrafts(chatKey: string): () => void {
+export function retainChatDrafts(chatKey: string, map?: Drafts): () => void {
   mountedDraftCounts.set(chatKey, (mountedDraftCounts.get(chatKey) ?? 0) + 1)
+  if (map !== undefined) {
+    const current = chatDrafts.get(chatKey)
+    if (current === undefined) {
+      // Re-attach if an eviction ran between render and passive effect commit.
+      chatDrafts.set(chatKey, map)
+    } else if (current !== map) {
+      // Another Map replaced chatKey before mount; notify so useChatDrafts
+      // re-syncs to the indexed Map instead of writing into a detached one.
+      notifyDraftStore()
+    }
+  }
   touchChatDrafts(chatKey)
   return () => {
     const next = (mountedDraftCounts.get(chatKey) ?? 0) - 1
@@ -146,7 +157,7 @@ export function clearAllChatDrafts(): void {
 export function useChatDrafts(chatKey: string): Drafts {
   const version = useSyncExternalStore(subscribeChatDrafts, chatDraftsVersion)
   const drafts = useMemo(() => ensureChatDrafts(chatKey), [chatKey, version])
-  useEffect(() => retainChatDrafts(chatKey), [chatKey])
+  useEffect(() => retainChatDrafts(chatKey, drafts), [chatKey, drafts])
   return drafts
 }
 

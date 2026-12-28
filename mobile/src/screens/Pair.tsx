@@ -27,7 +27,7 @@ import { t } from '../ui/i18n.ts'
 import { CloudProviderIcon } from '../ui/icons.tsx'
 import { radius, type as typeScale, useTheme } from '../ui/tokens.ts'
 import { CloudSignInPending } from './CloudSignInPending.tsx'
-import { clearAllDraftAttachments } from './chat/draft-attachments.ts'
+import { clearAllDraftAttachments, clearHostDraftAttachments } from './chat/draft-attachments.ts'
 import { clearAllChatDrafts } from './chat/draft-state.ts'
 
 const PROVIDER_LABELS: Record<CloudAuthProviderId, string> = {
@@ -214,7 +214,11 @@ export function Pair({ identity, offer, onPaired, onCancel }: { identity: PhoneI
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
-                    void clearAllDraftAttachments(computer !== null ? call : undefined, undefined, { clearOutbox: true })
+                    const clearCurrent = computer !== null
+                      ? clearHostDraftAttachments(computer.hostDeviceId, call)
+                      : Promise.resolve()
+                    void clearCurrent
+                      .then(() => clearAllDraftAttachments(undefined, undefined, { clearOutbox: true }))
                       .then(() => {
                         clearAllChatDrafts()
                         return signOutCloudAuth()

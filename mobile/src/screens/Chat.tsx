@@ -33,8 +33,8 @@ import { splitChatViews, viewFocusKey, viewReminderLabel } from './chat/inline-v
 import { learningForChat } from './chat/learning.ts'
 import { Composer, type DraftAttachment } from './chat/composer.tsx'
 import {
-  abortHostStagedAttachment,
   abortOutboxAttachments,
+  abortOutboxStagedTarget,
   hostTeardownGeneration,
   isOutboxAttachmentTracked,
   markOutboxAttachmentStaged,
@@ -45,7 +45,7 @@ import {
 import { newPartCommand, pageArchived, sendPart } from './chat/new-part.ts'
 import { canCallEndpoint } from '../../../ds-bot/src/shared/browser-endpoints.js'
 import { shouldOpenSideAfterSubmit, type LocalSlashAction } from './chat/composer-picker.ts'
-import { uploadAttachment } from '../team/upload.ts'
+import { abortStagedAttachment, uploadAttachment } from '../team/upload.ts'
 import { queueStagedSend } from './chat/staged-send.ts'
 import { createOutboxHistory, keepSame, keysOf, outboxWindow, reconcileOutbox, sendBaseline, type Outgoing } from './chat/rows.ts'
 import { startChainedPoll } from './chat/polling.ts'
@@ -662,7 +662,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           try {
             stagedId = (await inflight).id
             if (tornDown() || !isOutboxAttachmentTracked(att)) {
-              if (stagedId) void abortHostStagedAttachment(hostId, { id: stagedId }, call)
+              if (stagedId) void abortOutboxStagedTarget(hostId, att, { id: stagedId }, call, canChunkUpload)
               stagedId = undefined
               throw new Error('Cancelled')
             }
@@ -701,7 +701,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
               callBinary,
               canChunkUpload,
               signal: abort.signal,
-              abortStaged: (target) => abortHostStagedAttachment(hostId, target, call),
+              abortStaged: (target) => abortOutboxStagedTarget(hostId, att, target, call, canChunkUpload),
               onUploadId: (uploadId) => {
                 handle.uploadId = uploadId
                 att.uploadId = uploadId
@@ -711,7 +711,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
             handle.uploadId = undefined
             att.uploadId = undefined
             if (abort.signal.aborted || tornDown() || !isOutboxAttachmentTracked(att)) {
-              if (stagedId) void abortHostStagedAttachment(hostId, { id: stagedId }, call)
+              if (stagedId) void abortOutboxStagedTarget(hostId, att, { id: stagedId }, call, canChunkUpload)
               stagedId = undefined
               throw new Error('Cancelled')
             }
@@ -761,9 +761,43 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
         ...(files.length > 0 ? { files } : {}),
       })
       releaseOutboxAttachments(entry.attachments)
+      for (const att of entry.attachments) {
+        att.stagedId = undefined
+        if (att.handle !== undefined) att.handle.stagedId = undefined
+      }
+      // Best-effort abort for sent stagedIds: on a normal send the host already consumed them
+      // (no-op), while on a duplicate-requestId retry (`alreadyAdmitted` + `restoreClaimed`)
+      // this immediately frees the restored staged copies instead of leaking them for 30 min.
+      for (const stagedId of [...images, ...files]) {
+        void abortStagedAttachment(call, { id: stagedId })
+      }
       if (saved === true) setOutbox(key, list => list.map(o => o.item.localId === localId ? { ...o, confirmedAfter: lastRead } : o))
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
       if (key === latestKey.current) void latest.current(generation.current)
+    }
+    const sendWithStaleRetry = async () => {
+      try {
+        await sendMessage()
+      } catch (firstFailure) {
+        const isStale = (firstFailure as { code?: string } | null)?.code === 'bot/stale'
+        if (
+          !isStale
+          || entry.attachments.length === 0
+          || tornDown()
+          || !outboxOf(key).some(o => o.item.localId === localId)
+        ) {
+          throw firstFailure
+        }
+        // A pre-staged attachment expired on the host (clock skew / TTL) or was evicted by
+        // another client; abort any remaining staged IDs, keep local files, and re-upload once.
+        await abortOutboxAttachments(hostId, entry.attachments, call, false)
+        if (tornDown() || !outboxOf(key).some(o => o.item.localId === localId)) throw firstFailure
+        const retracked = trackOutboxAttachments(key, entry.attachments, { call, canChunkUpload, translate: t })
+        if (!retracked.ok) {
+          throw new Error(retracked.error ?? t('Too much attachment data is currently sending. Try again in a moment.'))
+        }
+        await sendMessage()
+      }
     }
     try {
       if (entry.attachments.length > 0) {
@@ -775,7 +809,7 @@ export function ChatView({ bot, room, agent, focus, focusToken, header, onMissin
           if (!outboxOf(key).some(o => o.item.localId === localId)) return
           if (tornDown()) throw new Error('Cancelled')
           const release = acquireTransferHold()
-          try { await sendMessage() } finally { release() }
+          try { await sendWithStaleRetry() } finally { release() }
         })
       } else {
         await sendMessage()
