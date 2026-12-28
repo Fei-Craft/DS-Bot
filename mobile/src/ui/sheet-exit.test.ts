@@ -31,7 +31,10 @@ test('one that fails neither stops the others nor goes unseen', t => {
   assert.throws(() => later[0]!(), /broken/)
 })
 
-test('the app changes language, which rebuilds every page, only once the picker has gone', () => {
+test('the app changes language, which rebuilds every page, without a sheet leaving over it', () => {
   const settings = readFileSync(new URL('../screens/Settings.tsx', import.meta.url), 'utf8')
-  assert.match(settings, /label=\{t\('Language'\)\}[^\n]*onPick=\{next => afterSheets\(\(\) => \{ set\('lang', next\); setLang\(next\)/)
+  const languageScreen = readFileSync(new URL('../screens/LanguageSettings.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(settings, /<ChoiceRow(?:(?!\/>)[\s\S])*?label=\{t\('Language'\)\}/)
+  assert.match(settings, /<Row\s+label=\{t\('Language'\)\}(?:(?!\/>)[\s\S])*?onPress=\{\(\) => navigation\?\.navigate\('Language'\)\}/)
+  assert.doesNotMatch(languageScreen, /\b(BottomSheet|ChoiceRow)\b/)
 })
