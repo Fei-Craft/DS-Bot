@@ -78,7 +78,7 @@ async function start({ fail = {}, services = {}, home: reuse, state: seed = TEAM
       const nextTurn = [...saved[sessionId]?.nextTurn ?? []]
       agents.set(sessionId, {
         id: sessionId,
-        session: { id: sessionId, seq: 0, header: { cwd: cwds.get(sessionId) ?? team }, requestHeader: () => undefined, deriveMessages: () => [] },
+        session: { id: sessionId, seq: 0, header: { cwd: cwds.get(sessionId) ?? team }, requestHeader: () => undefined, deriveMessages: () => [], toolHistory: () => [] },
         ctx: { tools: { register: () => () => {} } },
         calls,
         status: 'idle',
@@ -473,11 +473,14 @@ for (const failure of ['successor refusal', 'disk full', 'plugin unload']) {
   })
 }
 
+// These cases assert zero warnings, including on hosts without Chromium.
+const offlineTeam = { ...TEAM, plugins: { slots: { browser: 'builtin:readonly' } } }
+
 test('a move that fails while the plugin unloads hands its input back to the part it left', async (t) => {
   // Flush 1 checkpoints the parked input on the old part, flush 2 writes the fresh
   // part's handoff, and flush 3 moves the input.
   const fail = { flush: 3 }
-  const host = await start({ fail, services })
+  const host = await start({ fail, services, state: offlineTeam })
   t.after(host.stop)
   host.agentOf('b').inbox.nextTurn.push(said('h1', 'waiting input', 'e-held'))
   await moveWriter(host, [said('m1', 'Now build it', 'e-carry'), said('m2', 'and this too', 'e-carry2')])
@@ -498,7 +501,7 @@ test('a move that fails while the plugin unloads hands its input back to the par
 
 test('a move that never started keeps carry and one pause note in the inbox; a retry adds none', async (t) => {
   const fail = { create: true, flush: true }
-  const host = await start({ fail, services })
+  const host = await start({ fail, services, state: offlineTeam })
   t.after(host.stop)
   await moveWriter(host, [said('m1', 'keep me', 'e1')])
   await until(() => host.infos.some(line => line.includes('plugin unloaded')))

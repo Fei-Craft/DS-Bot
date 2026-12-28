@@ -1945,8 +1945,66 @@ test('snapshot pruning retains persisted workspace CLI threads without a Bot own
   assert.equal(sessions.workspace?.cliSessionId, 'original')
   assert.equal(sessions.added?.cliSessionId, 'concurrent')
 
+  ctx.sessionQuery = { listSessions: async () => [null, {}, { header: {} }] }
+  await rt.pruneMemorySnapshots()
+  assert.equal(sessions.workspace?.cliSessionId, 'original', 'a partial listing cannot prove deletion')
+
+  ctx.sessionQuery.listSessions = async () => { throw new Error('query offline') }
   ctx.sessionPersistence = { list: async () => [{ header: { id: 'workspace' } }] }
   await rt.pruneMemorySnapshots()
   assert.equal(sessions.workspace?.cliSessionId, 'original')
   assert.equal(sessions.added, undefined, 'a later complete listing can confirm deletion')
+})
+
+test('overlapping sweeps share a bounded inventory and disposal releases a stuck provider', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsb-inventory-'))
+  const ctx = fakeContext()
+  const stuck = Promise.withResolvers()
+  t.after(async () => {
+    stuck.resolve([])
+    await ctx.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const rt = createRuntime(ctx, { home, memoryReview: false })
+  await rt.load()
+  await rt.pruneMemorySnapshots()
+  const sessions = rt.state.localAgents.sessions
+  sessions.cold = { route: 'local-antigravity', cliSessionId: 'original' }
+  const deadline = new AbortController()
+  const timeout = AbortSignal.timeout
+  const timer = t.mock.method(AbortSignal, 'timeout', ms => ms === 15_000 ? deadline.signal : timeout(ms))
+  const signals = []
+  const started = Promise.withResolvers()
+  ctx.sessionQuery = { listSessions(signal) {
+    signals.push(signal)
+    started.resolve()
+    return stuck.promise
+  } }
+  const first = rt.pruneMemorySnapshots()
+  await started.promise
+  // Make the second sweep reach the pending query before the next event-loop turn.
+  const restore = patchFsp('readdir', () => async () => [])
+  t.after(restore)
+  sessions.added = { route: 'local-antigravity', cliSessionId: 'concurrent' }
+  const second = rt.pruneMemorySnapshots()
+  await new Promise(resolve => setImmediate(resolve))
+  timer.mock.restore()
+  deadline.abort()
+  await Promise.all([first, second])
+  assert.equal(signals.length, 1)
+  assert.equal(sessions.added?.cliSessionId, 'concurrent')
+  assert.equal(signals[0].aborted, true)
+  assert.equal(sessions.cold?.cliSessionId, 'original')
+
+  const pending = Promise.withResolvers()
+  delete ctx.sessionQuery
+  ctx.sessionPersistence = { list({ signal }) {
+    pending.resolve(signal)
+    return stuck.promise
+  } }
+  const pruning = rt.pruneMemorySnapshots()
+  const signal = await pending.promise
+  await Promise.all([ctx.dispose(), pruning])
+  assert.equal(signal.aborted, true)
+  assert.equal(sessions.cold?.cliSessionId, 'original')
 })
