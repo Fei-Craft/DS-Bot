@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { DEFAULT_CORE_TOOLS, LoopbackMcp, META_CALL_TOOL, META_LIST_TOOLS, flattenSchema, packMcpTools } from '../src/host/local-agents/mcp.js'
 import { ENGINES, engineOf, localTeamCall } from '../src/host/local-agents/engines.js'
@@ -387,7 +386,7 @@ const TIER1_CORE_TOOLS = [
 
 const packedBytesOf = tools => tools.reduce((sum, tool) => sum + Buffer.byteLength(JSON.stringify(tool), 'utf8'), 0)
 
-const HOST_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'host')
+const HOST_DIR = join(import.meta.dirname, '..', 'src', 'host')
 const readStringLiterals = (source, constName) => {
   const match = new RegExp(`const\\s+${constName}\\s*=\\s*\\[([^\\]]+)\\]`, 'u').exec(source)
   assert.ok(match, `expected constant ${constName} to exist in source`)

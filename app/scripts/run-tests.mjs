@@ -5,10 +5,9 @@
 // starve runners or trip the per-file timeout.
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { hasTestConcurrencyArg, isCliEntrypoint, runNodeTests } from '../../scripts/run-node-tests.mjs'
 
-const APP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
+const APP_ROOT = dirname(import.meta.dirname)
 const TEST_DIR = join(APP_ROOT, 'test')
 const TEST_BROWSER_HELPER = join(TEST_DIR, 'helpers', 'test-browser.mjs')
 const BASE_ARGS = ['--import', './test/reset-env.mjs', '--test', '--test-timeout=120000', '--test-force-exit']
