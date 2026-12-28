@@ -219,6 +219,9 @@ class ClaudeSession {
     this.turnSawStreamEvent = false
     this.turnHasAssistantOutput = false
     this.turnUsage = undefined
+    this.streamMessageId = null
+    this.streamBlocks = []
+    this.streamBlockByIndex = new Map()
     this.resultTimer = undefined
   }
 
@@ -519,26 +522,50 @@ class ClaudeSession {
         if (wasRetrying && !this.engine.toolRunning(this)) this.emit({ type: 'idle' })
         this.turnSawStreamEvent = true
         const inner = event.event
+        const blockIndex = Number.isSafeInteger(inner?.index) ? inner.index : null
         switch (inner?.type) {
-          case 'message_start':
+          case 'message_start': {
             this.cancelResultTimer()
+            const msgId = typeof inner.message?.id === 'string' && inner.message.id !== '' ? inner.message.id : null
             this.inMessage = true
+            if (msgId !== null) this.lastMessageId = msgId
             this.messageHasToolUse = false
             this.messageStopReason = null
             this.messageStopped = false
+            this.resetStreamState(msgId)
             this.recordTurnUsage(inner.message?.usage)
             break
-          case 'content_block_start':
+          }
+          case 'content_block_start': {
             this.cancelResultTimer()
-            if (inner.content_block?.type === 'tool_use') {
+            const blockType = inner.content_block?.type
+            if (blockType === 'tool_use') {
               this.messageHasToolUse = true
               this.turnHasAssistantOutput = false
+            } else if (blockType === 'text' || blockType === 'thinking') {
+              const initial = blockType === 'text' ? inner.content_block?.text : inner.content_block?.thinking
+              this.recordStreamBlockStart(blockIndex, blockType, typeof initial === 'string' ? initial : '')
             }
             break
-          case 'content_block_delta':
-          case 'content_block_stop':
+          }
+          case 'content_block_delta': {
             this.cancelResultTimer()
+            const delta = inner.delta
+            if (delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text !== '') {
+              this.recordStreamDelta(blockIndex, 'text', delta.text)
+            } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking !== '') {
+              this.recordStreamDelta(blockIndex, 'thinking', delta.thinking)
+            }
             break
+          }
+          case 'content_block_stop': {
+            this.cancelResultTimer()
+            const entry = blockIndex !== null
+              ? this.streamBlockByIndex.get(blockIndex)
+              : this.streamBlocks.findLast(item => item.index === null && !item.closed)
+            if (entry !== undefined) entry.closed = true
+            break
+          }
           case 'message_delta':
             this.cancelResultTimer()
             if (typeof inner.delta?.stop_reason === 'string') this.messageStopReason = inner.delta.stop_reason
@@ -560,10 +587,10 @@ class ClaudeSession {
         // what the context holds now. A subagent's (parent_tool_use_id) is its own.
         const usage = event.message?.usage
         const wasRetrying = topLevel && this.retryingApi
+        const msgId = topLevel && typeof event.message?.id === 'string' && event.message.id !== '' ? event.message.id : null
         if (topLevel) {
           this.retryingApi = false
           this.cancelResultTimer()
-          const msgId = typeof event.message?.id === 'string' && event.message.id !== '' ? event.message.id : null
           if (msgId !== null && msgId !== this.lastMessageId) {
             this.lastMessageId = msgId
             if (!this.inMessage) {
@@ -575,15 +602,58 @@ class ClaudeSession {
         }
         if (this.cancelledPrompts > 0) break
         if (usage !== undefined && topLevel) {
-          if (typeof event.message?.id === 'string' && event.message.id !== '') this.turnCalls.add(event.message.id)
+          if (msgId !== null) this.turnCalls.add(msgId)
           this.recordTurnUsage(usage)
           const used = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].reduce((sum, key) => sum + (usage[key] ?? 0), 0)
           if (used > 0) this.emit({ type: 'context', used })
         }
-        for (const block of event.message?.content ?? []) {
-          if (block.type === 'text') this.emit({ type: 'text', text: block.text ?? '' })
-          else if (block.type === 'thinking') this.emit({ type: 'thought', text: block.thinking ?? '' })
-          else if (block.type === 'tool_use') {
+        // Finalized assistant frames replay text/thinking already streamed via
+        // top-level stream_event deltas for the same message; deduplicate only
+        // matching top-level blocks so subagents and unstreamed blocks emit intact.
+        // Live deltas are emitted append-only as they arrive for low latency, so if
+        // a non-standard multi-block finalized frame appends a retroactive suffix to
+        // an earlier block after a later block already streamed, that suffix emits
+        // upon arrival; standard Claude Code streams finalize each block in order.
+        const blocks = Array.isArray(event.message?.content) ? event.message.content : []
+        const canDedup = topLevel
+          && this.streamBlocks.length > 0
+          && (msgId !== null
+            ? msgId === this.streamMessageId
+            : this.streamMessageId === null && (this.inMessage || this.messageStopped))
+        const indexAligned = canDedup
+          && blocks.length > 1
+          && this.streamBlockByIndex.size === this.streamBlocks.length
+          && blocks.every((block, idx) => {
+            const entry = this.streamBlockByIndex.get(idx)
+            return entry === undefined || entry.type === block?.type
+          })
+        const frameStopReason = typeof event.message?.stop_reason === 'string' && event.message.stop_reason !== ''
+          ? event.message.stop_reason
+          : null
+        const usedInFrame = new Set()
+        for (let blockIdx = 0; blockIdx < blocks.length; blockIdx += 1) {
+          const block = blocks[blockIdx]
+          if (block?.type === 'text') {
+            const raw = typeof block.text === 'string' ? block.text : ''
+            const text = canDedup
+              ? this.unstreamedBlockText('text', raw, {
+                  alignedIndex: indexAligned ? blockIdx : null,
+                  usedInFrame,
+                  isIntermediateSnapshot: frameStopReason === null,
+                })
+              : raw
+            if (text !== '') this.emit({ type: 'text', text })
+          } else if (block?.type === 'thinking') {
+            const raw = typeof block.thinking === 'string' ? block.thinking : ''
+            const text = canDedup
+              ? this.unstreamedBlockText('thinking', raw, {
+                  alignedIndex: indexAligned ? blockIdx : null,
+                  usedInFrame,
+                  isIntermediateSnapshot: frameStopReason === null,
+                })
+              : raw
+            if (text !== '') this.emit({ type: 'thought', text })
+          } else if (block?.type === 'tool_use') {
             // Shells, subagents and custom tools may change cwd without reporting it.
             if (!CWD_PRESERVING_TOOLS.has(block.name)) this.cwd = undefined
             const team = String(block.name ?? '').startsWith('mcp__dsbot__')
@@ -655,6 +725,7 @@ class ClaudeSession {
             this.messageStopReason = null
           }
         }
+        if (sawToolResult && !this.inMessage && this.streamBlocks.every(entry => entry.consumed)) this.resetStreamState()
         // Once the last open tool completes, restore the normal idle window and
         // clear any stale tool indicator (same as AcpEngine on terminal tool_call_update).
         if (sawToolResult && hadOpenTool && this.cancelledPrompts === 0 && !this.engine.toolRunning(this)) {
@@ -921,6 +992,112 @@ class ClaudeSession {
     }
   }
 
+  resetStreamState(msgId = null) {
+    this.streamMessageId = msgId
+    this.streamBlocks = []
+    this.streamBlockByIndex.clear()
+  }
+
+  emitStreamBlock(type, text) {
+    if (type === 'text') {
+      if (!this.messageHasToolUse) this.turnHasAssistantOutput = true
+      this.emit({ type: 'text', text })
+    } else if (type === 'thinking') {
+      this.emit({ type: 'thought', text })
+    }
+  }
+
+  recordStreamBlockStart(index, type, initialText) {
+    let entry = index !== null ? this.streamBlockByIndex.get(index) : undefined
+    if (entry === undefined || entry.type !== type || entry.closed || entry.consumed) {
+      entry = { index, type, text: '', closed: false, consumed: false, snapshotOnly: false }
+      this.streamBlocks.push(entry)
+      if (index !== null) this.streamBlockByIndex.set(index, entry)
+    }
+    if (initialText !== '') {
+      entry.text += initialText
+      this.emitStreamBlock(type, initialText)
+    }
+  }
+
+  recordStreamDelta(index, type, text) {
+    let entry = index !== null
+      ? this.streamBlockByIndex.get(index)
+      : this.streamBlocks.findLast(item => item.index === null && item.type === type && !item.closed)
+    if (entry === undefined || entry.type !== type || entry.closed) {
+      entry = { index, type, text: '', closed: false, consumed: false, snapshotOnly: false }
+      this.streamBlocks.push(entry)
+      if (index !== null) this.streamBlockByIndex.set(index, entry)
+    } else if (entry.consumed) {
+      // An intermediate assistant snapshot arrived before content_block_stop and
+      // matched the streamed prefix so far; keep accumulating on this same open
+      // entry so the finalized assistant frame matches the full cumulative text.
+      entry.consumed = false
+      entry.snapshotOnly = false
+    }
+    entry.text += text
+    this.emitStreamBlock(type, text)
+  }
+
+  unstreamedBlockText(type, finalText, { alignedIndex = null, usedInFrame = null, isIntermediateSnapshot = false } = {}) {
+    const isAvailable = entry => entry !== undefined
+      && entry.type === type
+      && !usedInFrame?.has(entry)
+      && (!entry.consumed || entry.snapshotOnly)
+    const consume = (entry, suffix) => {
+      usedInFrame?.add(entry)
+      entry.consumed = true
+      entry.snapshotOnly = !entry.closed && isIntermediateSnapshot
+      if (entry.snapshotOnly && suffix !== '') entry.text = finalText
+      return suffix
+    }
+    if (alignedIndex !== null) {
+      const indexed = this.streamBlockByIndex.get(alignedIndex)
+      if (isAvailable(indexed)) {
+        if (indexed.text === '') return consume(indexed, finalText)
+        const suffix = suffixAfterStreamed(indexed.text, finalText)
+        if (suffix !== null) return consume(indexed, suffix)
+      }
+    }
+    if (finalText === '') {
+      const empty = this.streamBlocks.find(entry => isAvailable(entry) && entry.text === '')
+      if (empty !== undefined) consume(empty, '')
+      return ''
+    }
+    const exact = this.streamBlocks.find(entry => isAvailable(entry) && entry.text === finalText)
+    if (exact !== undefined) return consume(exact, '')
+    let bestPrefix
+    for (const entry of this.streamBlocks) {
+      if (!isAvailable(entry) || entry.text === '') continue
+      if (!(finalText.startsWith(entry.text) || entry.text.startsWith(finalText))) continue
+      if (isCloserCandidate(entry.text, bestPrefix?.text, finalText)) bestPrefix = entry
+    }
+    if (bestPrefix !== undefined) {
+      return consume(bestPrefix, finalText.length > bestPrefix.text.length ? finalText.slice(bestPrefix.text.length) : '')
+    }
+    // Some Claude Code / proxy streams emit leading or trailing whitespace in
+    // deltas that the finalized assistant block strips; match after trimming
+    // only when the streamed block actually carried edge whitespace.
+    let bestTrimmed
+    let bestTrimmedText
+    for (const entry of this.streamBlocks) {
+      if (!isAvailable(entry) || entry.text === '') continue
+      const trimmed = entry.text.trim()
+      if (trimmed === '' || trimmed === entry.text) continue
+      if (!(finalText === trimmed || finalText.startsWith(trimmed) || trimmed.startsWith(finalText))) continue
+      if (isCloserCandidate(trimmed, bestTrimmedText, finalText)) {
+        bestTrimmed = entry
+        bestTrimmedText = trimmed
+      }
+    }
+    if (bestTrimmed !== undefined) {
+      return consume(bestTrimmed, finalText.length > bestTrimmedText.length ? finalText.slice(bestTrimmedText.length) : '')
+    }
+    const empty = this.streamBlocks.find(entry => isAvailable(entry) && entry.text === '')
+    if (empty !== undefined) return consume(empty, finalText)
+    return finalText
+  }
+
   resetTurnState() {
     this.cancelResultTimer()
     this.turnCalls.clear()
@@ -938,6 +1115,7 @@ class ClaudeSession {
     this.turnSawStreamEvent = false
     this.turnHasAssistantOutput = false
     this.turnUsage = undefined
+    this.resetStreamState()
   }
 
   noteAssistantBlocks(blocks) {
@@ -1209,6 +1387,28 @@ function claudeContent(blocks) {
     }
   }
   return out.length > 0 ? out : [{ type: 'text', text: '' }]
+}
+
+function isCloserCandidate(candidateText, bestText, finalText) {
+  if (bestText === undefined) return true
+  const candDiff = Math.abs(candidateText.length - finalText.length)
+  const bestDiff = Math.abs(bestText.length - finalText.length)
+  if (candDiff !== bestDiff) return candDiff < bestDiff
+  const candIsPrefixOfFinal = finalText.startsWith(candidateText)
+  const bestIsPrefixOfFinal = finalText.startsWith(bestText)
+  return candIsPrefixOfFinal && !bestIsPrefixOfFinal
+}
+
+function suffixAfterStreamed(streamedText, finalText) {
+  if (finalText === '' || streamedText === finalText) return ''
+  if (finalText.startsWith(streamedText)) return finalText.slice(streamedText.length)
+  if (streamedText.startsWith(finalText)) return ''
+  const trimmed = streamedText.trim()
+  if (trimmed !== '' && trimmed !== streamedText) {
+    if (finalText === trimmed || trimmed.startsWith(finalText)) return ''
+    if (finalText.startsWith(trimmed)) return finalText.slice(trimmed.length)
+  }
+  return null
 }
 
 const positiveInt = value => (Number.isSafeInteger(value) && value > 0 ? value : undefined)
