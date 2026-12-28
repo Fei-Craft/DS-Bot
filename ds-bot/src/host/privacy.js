@@ -4503,6 +4503,54 @@ function scanPsAssignmentRhsEnd(text, rhsStart) {
   return text.length
 }
 
+// True only when a PowerShell inner `cmd` fragment inside an assignment RHS is provably a pure
+// operand value: a simple $var / $env:var reference, a quoted string literal (no $() or @()
+// subexpression in double quotes), a numeric literal, or outer parens wrapping one such operand.
+// Anything else (nested assignment with `=`, command call, $()/@() subexpression, pipe `|`, `;`,
+// `&`, redirection, or unprovable bare text) is NOT pure and must keep normal flow analysis.
+function isPsPureOperandFragment(rawFragment) {
+  let s = String(rawFragment ?? '').trim()
+  if (!s || s.length > 1024) return false
+  for (let unwrap = 0; unwrap < 8; unwrap += 1) {
+    if (/^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*$/i.test(s) || /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(s)) return true
+    if (/^\d+(?:\.\d+)?$/.test(s)) return true
+    if (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'") {
+      return !s.slice(1, -1).replace(/''/g, '').includes("'")
+    }
+    if (s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') {
+      const inner = s.slice(1, -1).replace(/`[\s\S]/g, '').replace(/""/g, '')
+      return !inner.includes('"') && !inner.includes('$(') && !inner.includes('@(')
+    }
+    if (s[0] !== '(' || s[s.length - 1] !== ')') return false
+    let depth = 0
+    let quote = null
+    let wrapped = true
+    for (let i = 0; i < s.length; i += 1) {
+      const ch = s[i]
+      if (quote === "'") {
+        if (ch === "'") { if (s[i + 1] === "'") i += 1; else quote = null }
+        continue
+      }
+      if (quote === '"') {
+        if (ch === '`') { i += 1; continue }
+        if (ch === '"') quote = null
+        continue
+      }
+      if (ch === '`') { i += 1; continue }
+      if (ch === "'" || ch === '"') { quote = ch; continue }
+      if (ch === '(') depth += 1
+      else if (ch === ')') {
+        depth -= 1
+        if (depth < 0 || (depth === 0 && i !== s.length - 1)) { wrapped = false; break }
+      }
+    }
+    if (!wrapped || depth !== 0 || quote !== null) return false
+    s = s.slice(1, -1).trim()
+    if (!s) return false
+  }
+  return false
+}
+
 function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, psRawName, psRawRhs, psRawAppend = false } = {}) {
   const expandRhs = (raw, sourceVars = localVars) => {
     const out = []
@@ -6160,7 +6208,8 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   // Pre-gather PowerShell assignments from RAW source text so parenthesized RHS operands
   // (`$f = $a + ($b)`, `$f = ($a)+$b`) are evaluated as one expression instead of being split
   // into `$f = $a +` plus separate shell-group events by the POSIX-oriented flow tokenizer.
-  // Inner cmd fragments are skipped in the main loop while push/pop group markers still run.
+  // Only pure operand inner cmd fragments are skipped in the main loop (already evaluated by
+  // the outer assignment); side-effecting inner events still run, while push/pop stay balanced.
   const psRawAssignByEvIdx = new Map()
   const psAssignInnerCmdIdxs = new Set()
   if (powerShell) {
@@ -6180,7 +6229,13 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         const sub = events[j]
         if (sub.kind !== 'cmd') continue
         if (sub.startOffset >= rhsEnd) break
-        psAssignInnerCmdIdxs.add(j)
+        // Suppress only pure operand fragments so `$b` is not re-expanded as a bare command;
+        // nested assignments, command calls, and complex inner events run normally in source
+        // order (after the outer assignment, before commands at offset >= rhsEnd), persisting
+        // their localVars updates and path candidates. Group push/pop events are never added.
+        if (isPsPureOperandFragment(rawText.slice(sub.startOffset, sub.endOffset))) {
+          psAssignInnerCmdIdxs.add(j)
+        }
       }
     }
   }

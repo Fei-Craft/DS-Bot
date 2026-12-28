@@ -8029,3 +8029,101 @@ test('PR #4632 R8 R4-MF3 literal plus: single/double quoted + assignment keeps l
   const benignReal = await env.run('pwsh', { command: "$x = 'a+b'; Get-Content \"$x\"", workdir: env.project }, 'b', agent)
   assert.deepEqual(benignReal, { ran: true }, `literal a+b existing file stays allowed: ${JSON.stringify(benignReal)}`)
 })
+
+// --- R5 (round 4 static review follow-up): inner RHS events must not swallow nested side effects ---
+
+test('PR #4632 R8 R5: nested assignment inside concat RHS parens persists variable side effects', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Non-vacuous pre-fix leaks: pre-seeding $b to a benign known value ('init') plus an unquoted `..`
+  // keeps outer $f determinate, so neither the indeterminate '/**' wildcard nor an expanded old $b
+  // path rescues the command; skipping inner `$b=..` leaves $b='init' and misses ../diary/notes.txt.
+  for (const command of [
+    '$b=\'init\'; $a=\'\'; $f = $a + ($b=..); Get-Content "$b/diary/notes.txt"',
+    '$b=\'init\'; $a=\'x\'; $f = $a + ($b=..); Get-Content "$b/diary/notes.txt"',
+    '$b=\'init\'; $f = ($b=..); Get-Content "$b/diary/notes.txt"',
+    '$b=\'init\'; $a=\'\'; $f = $a + ($b=..); Get-Content "$b/dsh/bot/state.json"',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `nested ($b=..) must persist $b for following read: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
+
+  // Reviewer's exact string form: already closed pre-fix by outer $f indeterminate / inner expansion
+  // backstops; kept here as a guard-level closure lock alongside the non-vacuous PoCs above.
+  const exact = await env.run('pwsh', {
+    command: '$a=\'\'; $f = $a + ($b=\'..\'); Get-Content "$b/diary/notes.txt"',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(exact.ran, false, `review exact nested assignment form must stay blocked: ${JSON.stringify(exact)}`)
+  assert.match(String(exact.error), CLOSED)
+})
+
+test('PR #4632 R8 R5: file command inside concat RHS operand parens is not skipped', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Non-vacuous pre-fix leaks: compact comma-argument form inside plain `(...)` has no whitespace,
+  // so outer evalPsOperand evaluates it deterministically (no '/**' indeterminate wildcard rescue),
+  // while skipping inner `Get-Content,...` drops the inner read entirely even when $f is never read.
+  for (const command of [
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $a=\'\'; $f = $a + (Get-Content,$g1$g2)',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = (Get-Content,$g1$g2)',
+    '$f = (Get-Content,../diary/notes.txt)',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `inner file command must be analyzed even when $f is never read: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
+  }
+
+  const host = await env.run('pwsh', {
+    command: '$g1=\'..\'; $g2=\'/dsh/bot/state.json\'; $f = (Get-Content,$g1$g2)',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(host.ran, false, `inner Get-Content host state read must be blocked: ${JSON.stringify(host)}`)
+
+  // Reviewer's exact space-separated form: already closed pre-fix by the outer $f indeterminate
+  // '/**' glob backstop (the same backstop also closes benign `$f = (Write-Output hello)` pre-fix).
+  const exact = await env.run('pwsh', {
+    command: '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $a=\'\'; $f = $a + (Get-Content "$g1$g2")',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(exact.ran, false, `review exact inner Get-Content form must stay blocked: ${JSON.stringify(exact)}`)
+})
+
+test('PR #4632 R8 R5: pure operand parenthesized concat on private path stays closed', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  for (const command of [
+    '$a=\'..\'; $b=\'/diary/notes.txt\'; $f = $a + ($b); Get-Content $f',
+    '$a=\'..\'; $b=\'/diary/notes.txt\'; $f=$a+($b); Get-Content $f',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `pure operand concat must stay blocked: ${command} ${JSON.stringify(res)}`)
+    assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
+  }
+})
+
+test('PR #4632 R8 R5: benign pure operand parenthesized fragments stay allowed', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+
+  for (const command of [
+    '$a=\'safe\'; $b=\'.txt\'; $f = $a + ($b); Get-Content $f',
+    '$f = \'safe\' + (\'.txt\'); Get-Content $f',
+    '$f = (\'safe.txt\'); Get-Content $f',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.deepEqual(res, { ran: true }, `benign pure operand fragment must stay allowed and not run as standalone command: ${command} ${JSON.stringify(res)}`)
+  }
+})
