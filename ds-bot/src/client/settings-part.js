@@ -16,6 +16,7 @@ import { WorkerRoutingSection } from './worker-settings.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { isLocalRoute } from '../shared/agent-routes.js'
 import { noteClientError } from './diagnostics.js'
+import { formatRestoredBotToast } from './team-core/bot-recycle-bin-actions.js'
 import { t } from './i18n.js'
 import { runningEnterMode } from './enter-key.js'
 import { PREFERENCE_ITEMS, SettingsPreferences } from './settings-preferences.js'
@@ -517,16 +518,7 @@ function RecentlyDeletedSection({ roster, actions, run }) {
     setPendingRetention(null)
     setBusy(`restore:${entry.id}`)
     void Promise.resolve(run(actions.restoreBot(entry.id, entry.deletedAt).then((restored) => {
-      const restoredName = restored?.restoredBot?.name ?? entry.name
-      const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : []
-      const sessionWarning = restored?.restoredBot?.sessionWarning === true
-      const baseText = dropped.length > 0
-        ? t('{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.', { name: restoredName, capabilities: dropped.join(', ') })
-        : t('{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.', { name: restoredName })
-      const text = sessionWarning
-        ? `${baseText} ${t('Chat history could not be unarchived; open the Bot to retry or start a fresh chat.')}`
-        : baseText
-      actions.notice?.(text, { tone: 'info' })
+      actions.notice?.(formatRestoredBotToast(restored, entry.name), { tone: 'info' })
     }))).finally(() => setBusy(null))
   }
   const confirmPurgeNow = (entry) => {

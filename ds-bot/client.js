@@ -29610,6 +29610,56 @@ var init_failure_reason = __esm({
   }
 });
 
+// src/client/diagnostics-report.js
+function extractReason(raw, code, status) {
+  if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
+  const extracted = extractFailureReason(raw, { code, max: false });
+  if (extracted === "") return "";
+  const text = LOCAL_AGENT_HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
+  return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
+}
+function clientFacts() {
+  return {
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    language: language(),
+    userAgent: navigator.userAgent
+  };
+}
+function failureLabel(code, message, status) {
+  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
+  return knownFailure(code) ?? (message || code || t("Unknown error"));
+}
+function failureLabelWithStatus(code, status, message) {
+  const authLike = isAuthLikeFailure(code, status);
+  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractReason(message, code, status) || message || code || t("Unknown error"));
+  if (status === void 0 || status === null || status === "") return base;
+  const codeText = String(status);
+  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
+}
+function issueUrl(base, { what = "", diagnostics }) {
+  const text = what.trim().slice(0, WHAT_MAX);
+  const title = text.split("\n")[0].slice(0, 80);
+  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
+  const full2 = build(diagnostics);
+  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
+  const facts2 = build(`${diagnostics.split("\n\n")[0]}
+
+${REST_NOTE}`);
+  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
+}
+var knownFailure, URL_LIMIT, WHAT_MAX, PASTE_NOTE, REST_NOTE;
+var init_diagnostics_report = __esm({
+  "src/client/diagnostics-report.js"() {
+    init_i18n();
+    init_failure_reason();
+    knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
+    URL_LIMIT = 7e3;
+    WHAT_MAX = 2e3;
+    PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
+    REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
+  }
+});
+
 // src/client/diagnostics.js
 function noteClientError(where, error) {
   if (error !== null && typeof error === "object") {
@@ -29629,13 +29679,6 @@ function noteClientError(where, error) {
   entries.push({ time: now3, level: "error", text, ...code ? { code } : {} });
   if (entries.length > MAX) entries.splice(0, entries.length - MAX);
 }
-function clientFacts() {
-  return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
-    language: language(),
-    userAgent: navigator.userAgent
-  };
-}
 function extractProviderReason(raw, code, status) {
   if (isAuthLikeFailure(code, status) || typeof raw !== "string") return "";
   const extracted = extractFailureReason(raw, { code, max: false });
@@ -29643,33 +29686,12 @@ function extractProviderReason(raw, code, status) {
   const text = HOST_REASON_CODES.has(code) ? localAgentHostText(extracted) : extracted;
   return text.length > PROVIDER_REASON_MAX ? `${text.slice(0, PROVIDER_REASON_MAX - 1).trimEnd()}…` : text;
 }
-function failureLabel(code, message, status) {
-  if (isAuthLikeFailure(code, status)) return knownFailure("AUTH");
-  return knownFailure(code) ?? (message || code || t("Unknown error"));
-}
-function failureLabelWithStatus(code, status, message) {
-  const authLike = isAuthLikeFailure(code, status);
-  const base = authLike ? knownFailure("AUTH") : knownFailure(code) ?? (extractProviderReason(message, code, status) || message || code || t("Unknown error"));
-  if (status === void 0 || status === null || status === "") return base;
-  const codeText = String(status);
-  return base.includes(`(${codeText})`) ? base : `${base} (${codeText})`;
-}
-function issueUrl(base, { what = "", diagnostics }) {
-  const text = what.trim().slice(0, WHAT_MAX);
-  const title = text.split("\n")[0].slice(0, 80);
-  const build = (body) => `${base}?${new URLSearchParams({ template: "bug.yml", ...title ? { title } : {}, ...text ? { what: text } : {}, diagnostics: body })}`;
-  const full2 = build(diagnostics);
-  if (full2.length <= URL_LIMIT) return { url: full2, inline: true };
-  const facts2 = build(`${diagnostics.split("\n\n")[0]}
-
-${REST_NOTE}`);
-  return { url: facts2.length <= URL_LIMIT ? facts2 : build(PASTE_NOTE), inline: false };
-}
-var MAX, REPEAT_MS, entries, noted, markNoted, quietly, clearClientErrors, clientErrors, HOST_REASON_CODES, knownFailure, URL_LIMIT, WHAT_MAX, PASTE_NOTE, REST_NOTE;
+var MAX, REPEAT_MS, entries, noted, markNoted, quietly, clearClientErrors, clientErrors, HOST_REASON_CODES, knownFailure2;
 var init_diagnostics = __esm({
   "src/client/diagnostics.js"() {
     init_i18n();
     init_failure_reason();
+    init_diagnostics_report();
     MAX = 30;
     REPEAT_MS = 5 * 60 * 1e3;
     entries = [];
@@ -29684,11 +29706,7 @@ var init_diagnostics = __esm({
     };
     clientErrors = () => entries.map((entry) => entry.count > 1 ? { ...entry, text: `${entry.text} (×${entry.count})` } : { ...entry });
     HOST_REASON_CODES = LOCAL_AGENT_HOST_REASON_CODES;
-    knownFailure = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
-    URL_LIMIT = 7e3;
-    WHAT_MAX = 2e3;
-    PASTE_NOTE = "DS Bot copied the diagnostics to the clipboard. Paste them here.";
-    REST_NOTE = "The recent errors do not fit in the link. DS Bot copied the diagnostics to the clipboard: paste them below this line.";
+    knownFailure2 = (code) => Object.hasOwn(FAILURE_SHORT_LABELS, code ?? "") ? t(FAILURE_SHORT_LABELS[code]) : void 0;
   }
 });
 
@@ -30444,6 +30462,34 @@ var init_assistant_text = __esm({
   }
 });
 
+// src/client/summary-blocks.js
+function summaryBlocks(text) {
+  const blocks2 = [];
+  let paragraph = [];
+  const flush = () => {
+    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
+    paragraph = [];
+  };
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.trim().replace(/\*\*|__/g, "");
+    const heading = /^#{1,6}\s+(.+)$/.exec(line);
+    if (heading) {
+      flush();
+      blocks2.push({ kind: "h", text: heading[1].trim() });
+    } else if (line === "") {
+      flush();
+    } else {
+      paragraph.push(line.replace(/^[-*•]\s+/, ""));
+    }
+  }
+  flush();
+  return blocks2;
+}
+var init_summary_blocks = __esm({
+  "src/client/summary-blocks.js"() {
+  }
+});
+
 // src/client/text.js
 function linkMentions(text, bots, selfId, time, refs) {
   if (!text || !text.includes("@")) return text;
@@ -30715,28 +30761,6 @@ function latestMemoryChange(news, ids) {
   const at3 = (id) => news?.[id]?.seen ? news[id].at ?? 0 : 0;
   return ids.reduce((best, id) => at3(id) > at3(best) ? id : best, ids[0] ?? null);
 }
-function summaryBlocks(text) {
-  const blocks2 = [];
-  let paragraph = [];
-  const flush = () => {
-    if (paragraph.length > 0) blocks2.push({ kind: "p", text: paragraph.join(" ") });
-    paragraph = [];
-  };
-  for (const raw of String(text ?? "").split("\n")) {
-    const line = raw.trim().replace(/\*\*|__/g, "");
-    const heading = /^#{1,6}\s+(.+)$/.exec(line);
-    if (heading) {
-      flush();
-      blocks2.push({ kind: "h", text: heading[1].trim() });
-    } else if (line === "") {
-      flush();
-    } else {
-      paragraph.push(line.replace(/^[-*•]\s+/, ""));
-    }
-  }
-  flush();
-  return blocks2;
-}
 function isHiddenTurn(roster, sessionId, turn) {
   if (sessionId === void 0 || turn === void 0) return false;
   return (roster.exchangeTurns[sessionId] ?? []).includes(turn);
@@ -30852,6 +30876,7 @@ var init_text = __esm({
     init_i18n();
     init_mentions();
     init_assistant_text();
+    init_summary_blocks();
     MENTION_ORIGIN = "https://bots.local/";
     DRIVE_BACKSLASH_PATH = /^[A-Za-z]:\\/;
     isEscaped = (text, index) => {
@@ -35697,6 +35722,118 @@ var init_worker_result = __esm({
     init_worker_island();
     init_worker_island();
     visibleReceipt = isVisibleWorkerReceipt;
+  }
+});
+
+// src/client/team-core/bot-recycle-bin-actions.js
+var bot_recycle_bin_actions_exports = {};
+__export(bot_recycle_bin_actions_exports, {
+  formatRestoredBotToast: () => formatRestoredBotToast,
+  runDeleteBot: () => runDeleteBot,
+  runEmptyDeletedBots: () => runEmptyDeletedBots
+});
+function formatRestoredBotToast(restored, fallbackName) {
+  const restoredName = restored?.restoredBot?.name ?? fallbackName;
+  const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
+  const sessionWarning = restored?.restoredBot?.sessionWarning === true;
+  const baseText = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.", { name: restoredName });
+  return sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to retry or start a fresh chat.")}` : baseText;
+}
+function watchUndoGeneration({ undoWatch, roster, ui, token, targetId, targetDeletedAt, minRevision }) {
+  undoWatch.off?.();
+  undoWatch.off = void 0;
+  if (targetDeletedAt === void 0 || typeof roster?.subscribe !== "function") return;
+  const check = () => {
+    const curToast = ui.getSnapshot?.()?.toast;
+    if (curToast?.token !== token) {
+      undoWatch.off?.();
+      undoWatch.off = void 0;
+      return;
+    }
+    const snap = roster.getSnapshot?.();
+    if (minRevision !== void 0 && !(Number.isFinite(snap?.revision) && snap.revision >= minRevision)) return;
+    const deletedList = snap?.deletedBots;
+    if (Array.isArray(deletedList) && !deletedList.some((item) => item.id === targetId && item.deletedAt === targetDeletedAt)) {
+      undoWatch.off?.();
+      undoWatch.off = void 0;
+      ui.set((cur) => cur.toast?.token === token ? { ...cur, toast: null } : cur);
+    }
+  };
+  undoWatch.off = roster.subscribe(check);
+}
+async function runDeleteBot({ id, call: call2, after, roster, ui, noteClientError: noteClientError2, undoWatch }) {
+  const botName = roster.getSnapshot().byId?.[id]?.name ?? t("Bot");
+  let result;
+  try {
+    result = await after(call2("delete-bot", { id }));
+  } catch (error) {
+    await after(Promise.resolve()).catch(() => {
+    });
+    throw error;
+  }
+  const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0;
+  const deleteRevision = Number.isFinite(result?.revision) ? result.revision : void 0;
+  const deletedEntry = (result?.deletedBots ?? roster.getSnapshot().deletedBots ?? []).find((item) => item.id === id);
+  const deletedAt = Number.isFinite(deletedEntry?.deletedAt) ? deletedEntry.deletedAt : void 0;
+  const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  ui.set((state) => ({
+    ...state,
+    toast: {
+      text: hasWarnings ? t("{name} moved to Recently deleted (some cleanup steps failed; check logs)", { name: botName }) : t("{name} moved to Recently deleted", { name: botName }),
+      tone: "info",
+      action: {
+        label: t("Undo"),
+        run: () => {
+          undoWatch.off?.();
+          undoWatch.off = void 0;
+          if (deletedAt !== void 0) {
+            const snap = roster.getSnapshot();
+            const snapshotFresh = deleteRevision === void 0 || Number.isFinite(snap?.revision) && snap.revision >= deleteRevision;
+            const currentDeleted = snap?.deletedBots;
+            if (snapshotFresh && Array.isArray(currentDeleted) && !currentDeleted.some((item) => item.id === id && item.deletedAt === deletedAt)) {
+              ui.set((cur) => cur.toast?.token === undoToken ? { ...cur, toast: null } : cur);
+              return;
+            }
+          }
+          void after(call2("restore-bot", deletedAt === void 0 ? { id } : { id, deletedAt })).then((restored) => {
+            const fallbackName = roster.getSnapshot().byId?.[id]?.name ?? botName;
+            const text = formatRestoredBotToast(restored, fallbackName);
+            ui.set((cur) => cur.toast?.token !== void 0 && cur.toast.token !== undoToken ? cur : {
+              ...cur,
+              toast: {
+                text,
+                tone: "info",
+                token: Date.now()
+              }
+            });
+          }, (error) => {
+            noteClientError2("restore-bot", error);
+            ui.set((cur) => ({
+              ...cur,
+              toast: { text: error?.message ?? String(error), token: Date.now() }
+            }));
+          });
+        }
+      },
+      token: undoToken
+    }
+  }));
+  watchUndoGeneration({ undoWatch, roster, ui, token: undoToken, targetId: id, targetDeletedAt: deletedAt, minRevision: deleteRevision });
+  return result;
+}
+async function runEmptyDeletedBots({ targets, call: call2, after }) {
+  try {
+    const body = Array.isArray(targets) ? targets.every((item) => item !== null && typeof item === "object") ? { entries: targets } : { ids: targets } : void 0;
+    return await after(call2("empty-deleted-bots", body));
+  } catch (error) {
+    await after(Promise.resolve()).catch(() => {
+    });
+    throw error;
+  }
+}
+var init_bot_recycle_bin_actions = __esm({
+  "src/client/team-core/bot-recycle-bin-actions.js"() {
+    init_i18n();
   }
 });
 
@@ -46896,29 +47033,8 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     return next;
   };
   const sectionSaves = /* @__PURE__ */ new Map();
-  let offUndoWatch;
-  const watchUndoGeneration = (token, targetId, targetDeletedAt, minRevision) => {
-    offUndoWatch?.();
-    offUndoWatch = void 0;
-    if (targetDeletedAt === void 0 || typeof roster?.subscribe !== "function") return;
-    const check = () => {
-      const curToast = ui.getSnapshot?.()?.toast;
-      if (curToast?.token !== token) {
-        offUndoWatch?.();
-        offUndoWatch = void 0;
-        return;
-      }
-      const snap = roster.getSnapshot?.();
-      if (minRevision !== void 0 && !(Number.isFinite(snap?.revision) && snap.revision >= minRevision)) return;
-      const deletedList = snap?.deletedBots;
-      if (Array.isArray(deletedList) && !deletedList.some((item) => item.id === targetId && item.deletedAt === targetDeletedAt)) {
-        offUndoWatch?.();
-        offUndoWatch = void 0;
-        ui.set((cur) => cur.toast?.token === token ? { ...cur, toast: null } : cur);
-      }
-    };
-    offUndoWatch = roster.subscribe(check);
-  };
+  const undoWatch = { off: void 0 };
+  const loadRecycleBin = () => Promise.resolve().then(() => (init_bot_recycle_bin_actions(), bot_recycle_bin_actions_exports));
   const saveSection = async (payload) => {
     const { id, collapsed } = payload;
     if (typeof id !== "string" || !id || typeof collapsed !== "boolean" || Object.keys(payload).some((key) => key !== "id" && key !== "collapsed")) {
@@ -47338,79 +47454,14 @@ function teamActions({ call: call2, after, partFor, roster, ui, live: live2, car
     },
     setTeamWorkspace: (path2) => after(call2("team-workspace", { path: path2 })),
     deleteBot: async (id) => {
-      const botName = roster.getSnapshot().byId?.[id]?.name ?? t("Bot");
-      let result;
-      try {
-        result = await after(call2("delete-bot", { id }));
-      } catch (error) {
-        await after(Promise.resolve()).catch(() => {
-        });
-        throw error;
-      }
-      const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0;
-      const deleteRevision = Number.isFinite(result?.revision) ? result.revision : void 0;
-      const deletedEntry = (result?.deletedBots ?? roster.getSnapshot().deletedBots ?? []).find((item) => item.id === id);
-      const deletedAt = Number.isFinite(deletedEntry?.deletedAt) ? deletedEntry.deletedAt : void 0;
-      const undoToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      ui.set((state) => ({
-        ...state,
-        toast: {
-          text: hasWarnings ? t("{name} moved to Recently deleted (some cleanup steps failed; check logs)", { name: botName }) : t("{name} moved to Recently deleted", { name: botName }),
-          tone: "info",
-          action: {
-            label: t("Undo"),
-            run: () => {
-              offUndoWatch?.();
-              offUndoWatch = void 0;
-              if (deletedAt !== void 0) {
-                const snap = roster.getSnapshot();
-                const snapshotFresh = deleteRevision === void 0 || Number.isFinite(snap?.revision) && snap.revision >= deleteRevision;
-                const currentDeleted = snap?.deletedBots;
-                if (snapshotFresh && Array.isArray(currentDeleted) && !currentDeleted.some((item) => item.id === id && item.deletedAt === deletedAt)) {
-                  ui.set((cur) => cur.toast?.token === undoToken ? { ...cur, toast: null } : cur);
-                  return;
-                }
-              }
-              void after(call2("restore-bot", deletedAt === void 0 ? { id } : { id, deletedAt })).then((restored) => {
-                const restoredName = restored?.restoredBot?.name ?? roster.getSnapshot().byId?.[id]?.name ?? botName;
-                const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
-                const sessionWarning = restored?.restoredBot?.sessionWarning === true;
-                const baseText = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.", { name: restoredName });
-                const text = sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to retry or start a fresh chat.")}` : baseText;
-                ui.set((cur) => cur.toast?.token !== void 0 && cur.toast.token !== undoToken ? cur : {
-                  ...cur,
-                  toast: {
-                    text,
-                    tone: "info",
-                    token: Date.now()
-                  }
-                });
-              }, (error) => {
-                noteClientError("restore-bot", error);
-                ui.set((cur) => ({
-                  ...cur,
-                  toast: { text: error?.message ?? String(error), token: Date.now() }
-                }));
-              });
-            }
-          },
-          token: undoToken
-        }
-      }));
-      watchUndoGeneration(undoToken, id, deletedAt, deleteRevision);
-      return result;
+      const { runDeleteBot: runDeleteBot2 } = await loadRecycleBin();
+      return runDeleteBot2({ id, call: call2, after, roster, ui, noteClientError, undoWatch });
     },
     restoreBot: (id, deletedAt) => after(call2("restore-bot", Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
     purgeDeletedBot: (id, deletedAt) => after(call2("purge-deleted-bot", Number.isFinite(deletedAt) ? { id, deletedAt } : { id })),
     emptyDeletedBots: async (targets) => {
-      try {
-        const body = Array.isArray(targets) ? targets.every((item) => item !== null && typeof item === "object") ? { entries: targets } : { ids: targets } : void 0;
-        return await after(call2("empty-deleted-bots", body));
-      } catch (error) {
-        await after(Promise.resolve()).catch(() => {
-        });
-        throw error;
-      }
+      const { runEmptyDeletedBots: runEmptyDeletedBots2 } = await loadRecycleBin();
+      return runEmptyDeletedBots2({ targets, call: call2, after });
     },
     releasePrivate: (id) => after(call2("private-release", { id })),
     duplicateBot: (id) => after(call2("duplicate-bot", { id })),
@@ -49043,18 +49094,7 @@ function resolveThemes(prefs, custom = {}) {
   return { ...BUILT_IN_THEMES, ...custom, ...own };
 }
 
-// src/client/themes.js
-var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
-var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
-.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
-var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
-var SIDEBAR_TINT = 0.4;
-var FLOATING = 0.94;
-var round = (alpha) => Math.round(alpha * 100) / 100;
-var washColor = (mode, alpha) => rgba(mode.bg, alpha);
-var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
-var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
-var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+// src/client/theme-edit.js
 var BACKGROUND_STARTS = { color: { light: "#dfe6f5", dark: "#1d2433" }, from: "#9ab6ff", to: "#f7c6d9" };
 var VSCODE_DEFAULTS = { dark: "#1e1e1e", light: "#ffffff", accent: "#4d6bfe" };
 var channels = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
@@ -49147,9 +49187,24 @@ function deriveThemeMode(canvasHex, accentHex, appearance) {
     userText: accentInk(accent)
   };
 }
+
+// src/client/themes.js
+var fontFace = ({ file, style, weight, range }) => `@font-face{font-family:"${REPLY_FAMILY}";src:url(${FONT_ROUTE}/${file}) format("woff2");font-style:${style};font-weight:${weight};font-display:swap;unicode-range:${FONT_RANGES[range]}}`;
+var SERIF_REPLIES = `${REPLY_FACES.map(fontFace).join("\n")}
+.bt-look-bot,.bt-model-dock .bt-bubble,.bt-bubble .bt-md,.bt-bubble .bt-md :is(h1,h2,h3,h4,h5,h6,th,td){font-family:var(--bt-reply-font,"${REPLY_FAMILY}","Source Han Serif SC","Noto Serif CJK SC","Songti SC"),var(--bt-reply-font-default,sans-serif)}`;
+var THEMES = { ...BUILT_IN_THEMES, fei: { ...BUILT_IN_THEMES.fei, css: SERIF_REPLIES } };
+var SIDEBAR_TINT = 0.4;
+var FLOATING = 0.94;
+var round = (alpha) => Math.round(alpha * 100) / 100;
+var washColor = (mode, alpha) => rgba(mode.bg, alpha);
+var surfaceVars = (mode, alpha) => `--bt-pane:transparent;--bt-wash:${washColor(mode, alpha)};--bt-skin-main:${rgba(mode.bg, FLOATING)};--bt-skin-sidebar:${rgba(mode.sidebar, SIDEBAR_TINT)};--bt-skin-card:${rgba(mode.card, round(Math.max(FLOATING, alpha + 0.06)))}`;
+var surfaceColors = (theme) => ({ light: { bg: "transparent", sidebar: rgba(theme.light.sidebar, SIDEBAR_TINT) }, dark: { bg: "transparent", sidebar: rgba(theme.dark.sidebar, SIDEBAR_TINT) } });
+var veilColors = (alpha) => ({ light: rgba("#ffffff", alpha), dark: rgba("#000000", alpha) });
+var channels2 = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+var distance2 = (a, b2) => Math.max(...channels2(a).map((value, index) => Math.abs(value - channels2(b2)[index])));
 var CHART_INKS = ["tangerine", "green", "violet", "sky", "rose", "yellow", "brown"];
 function chartInks(accent, dark) {
-  const taken = (ink) => isHex(accent) && distance(INKS[ink][dark ? 1 : 0], accent) < 40;
+  const taken = (ink) => isHex(accent) && distance2(INKS[ink][dark ? 1 : 0], accent) < 40;
   return [
     ...CHART_INKS.filter((ink) => !taken(ink)).map((ink) => `var(--bt-ink-${ink})`),
     ...CHART_INKS.filter(taken).map((ink) => `color-mix(in srgb,var(--bt-ink-${ink}) 45%,var(--bt-ink))`)
@@ -85128,6 +85183,33 @@ function peekEarlierPage(sessionId) {
   return entries3?.[0]?.page ?? null;
 }
 
+// src/client/goal-event-text.js
+init_i18n();
+function goalEventText(reply) {
+  switch (reply?.event) {
+    case "draft":
+      return t("Setting a goal");
+    case "start":
+      return t("Goal set: {title} · {count} stages", { title: reply.title, count: reply.count });
+    case "pass":
+      return reply.next === void 0 ? t("All {count} stages passed", { count: reply.count }) : t("Stage {n} passed · now stage {m}: {next}", { n: reply.stage, m: (reply.stage ?? 0) + 1, next: reply.next });
+    case "rework":
+      return t("Stage {n} sent back for rework", { n: reply.stage });
+    case "revise":
+      return t("Goal updated");
+    case "pause":
+      return t("Goal paused");
+    case "resume":
+      return t("Goal resumed");
+    case "complete":
+      return t("Goal reached: {title}", { title: reply.title });
+    case "stop":
+      return t("Goal stopped");
+    default:
+      return reply?.title ?? "";
+  }
+}
+
 // src/client/goal-model.js
 init_i18n();
 var REPORTED = /* @__PURE__ */ new Set(["reported", "done"]);
@@ -85175,30 +85257,6 @@ function goalView(goal, { roster = {}, roomWork = [] } = {}) {
     faces,
     stages: stageViews
   };
-}
-function goalEventText(reply) {
-  switch (reply?.event) {
-    case "draft":
-      return t("Setting a goal");
-    case "start":
-      return t("Goal set: {title} · {count} stages", { title: reply.title, count: reply.count });
-    case "pass":
-      return reply.next === void 0 ? t("All {count} stages passed", { count: reply.count }) : t("Stage {n} passed · now stage {m}: {next}", { n: reply.stage, m: (reply.stage ?? 0) + 1, next: reply.next });
-    case "rework":
-      return t("Stage {n} sent back for rework", { n: reply.stage });
-    case "revise":
-      return t("Goal updated");
-    case "pause":
-      return t("Goal paused");
-    case "resume":
-      return t("Goal resumed");
-    case "complete":
-      return t("Goal reached: {title}", { title: reply.title });
-    case "stop":
-      return t("Goal stopped");
-    default:
-      return reply?.title ?? "";
-  }
 }
 
 // src/shared/failure-recovery.js
@@ -85339,7 +85397,7 @@ function failureText(code, { name, provider, status }) {
     case "TURN_PAUSED_SWITCH_LIMIT":
       return t("{name} paused after switching conversation parts several times without stopping. Reply with guidance or click Continue.", { name });
     default:
-      return knownFailure(code) ?? t("This turn failed.");
+      return knownFailure2(code) ?? t("This turn failed.");
   }
 }
 function fixesFor(code, { canSignIn, official, topUp, onAccount = false }) {
@@ -111230,6 +111288,118 @@ function OverviewPage({ roster, actions, run: run2, icons, hasProviders, needsMo
   ];
 }
 
+// src/client/shortcuts-display.js
+var MOUSE_CODES = /* @__PURE__ */ new Set(["MouseBack", "MouseForward"]);
+function defaultMac() {
+  if (typeof navigator === "undefined") return false;
+  return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
+}
+function resolveMods(binding, mac) {
+  if (!binding) return { meta: false, ctrl: false, alt: false, shift: false };
+  return {
+    meta: mac ? Boolean(binding.mod) : false,
+    ctrl: mac ? Boolean(binding.ctrl) : Boolean(binding.mod || binding.ctrl),
+    alt: Boolean(binding.alt),
+    shift: Boolean(binding.shift)
+  };
+}
+var SHORTCUT_GROUPS = [
+  { id: "navigation", label: "Navigation" },
+  { id: "panels", label: "Panels" },
+  { id: "conversation", label: "Conversation" },
+  { id: "application", label: "Application" },
+  { id: "chats", label: "Quick switch" }
+];
+function bindingToDshModifiers(binding) {
+  if (!binding) return [];
+  const mods = [];
+  if (binding.mod) mods.push("primary");
+  if (binding.ctrl) mods.push("control");
+  if (binding.alt) mods.push("alt");
+  if (binding.shift) mods.push("shift");
+  return mods;
+}
+function pluginShortcutDefaults(def) {
+  const code = def?.defaultBinding?.code;
+  if (!code || MOUSE_CODES.has(code)) return {};
+  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
+  const webModifiers = def?.plugin?.webModifiers;
+  return {
+    "desktop:macos": { code, modifiers: desktopModifiers },
+    "desktop:windows": { code, modifiers: desktopModifiers },
+    "desktop:linux": { code, modifiers: desktopModifiers },
+    ...webModifiers ? {
+      "web:macos": { code, modifiers: webModifiers },
+      "web:windows": { code, modifiers: webModifiers }
+    } : {}
+  };
+}
+var CODE_LABELS = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Space: "Space",
+  Enter: "Enter",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Escape: "Esc",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Home: "Home",
+  End: "End",
+  PageUp: "PgUp",
+  PageDown: "PgDn",
+  MouseBack: "Mouse Back",
+  MouseForward: "Mouse Forward"
+};
+function codeLabel(code) {
+  if (!code) return "";
+  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
+  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
+  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
+  return CODE_LABELS[code] ?? code;
+}
+function formatBindingCaps(binding, mac = defaultMac()) {
+  if (!binding || !binding.code) return [];
+  const mods = resolveMods(binding, mac);
+  const caps = [];
+  if (mac) {
+    if (mods.ctrl) caps.push("⌃");
+    if (mods.alt) caps.push("⌥");
+    if (mods.shift) caps.push("⇧");
+    if (mods.meta) caps.push("⌘");
+  } else {
+    if (mods.ctrl) caps.push("Ctrl");
+    if (mods.alt) caps.push("Alt");
+    if (mods.shift) caps.push("Shift");
+    if (mods.meta) caps.push("Meta");
+  }
+  caps.push(codeLabel(binding.code));
+  return caps;
+}
+function formatBindingAria(binding, mac = defaultMac()) {
+  if (!binding || !binding.code || MOUSE_CODES.has(binding.code)) return void 0;
+  const mods = resolveMods(binding, mac);
+  const parts = [];
+  if (mods.ctrl) parts.push("Control");
+  if (mods.alt) parts.push("Alt");
+  if (mods.shift) parts.push("Shift");
+  if (mods.meta) parts.push("Meta");
+  parts.push(codeLabel(binding.code));
+  return parts.join("+");
+}
+
 // src/client/shortcuts-model.js
 init_enter_key();
 init_text();
@@ -111240,16 +111410,9 @@ function isMacPlatform() {
 }
 var MOUSE_BACK_CODE = "MouseBack";
 var MOUSE_FORWARD_CODE = "MouseForward";
-var MOUSE_CODES = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
-var isMouseBindingCode = (code) => MOUSE_CODES.has(code);
-var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES.has(binding.code));
-var SHORTCUT_GROUPS = [
-  { id: "navigation", label: "Navigation" },
-  { id: "panels", label: "Panels" },
-  { id: "conversation", label: "Conversation" },
-  { id: "application", label: "Application" },
-  { id: "chats", label: "Quick switch" }
-];
+var MOUSE_CODES2 = /* @__PURE__ */ new Set([MOUSE_BACK_CODE, MOUSE_FORWARD_CODE]);
+var isMouseBindingCode = (code) => MOUSE_CODES2.has(code);
+var isMouseBinding = (binding) => Boolean(binding && MOUSE_CODES2.has(binding.code));
 var b = (code, { mod = false, ctrl = false, alt = false, shift = false } = {}) => ({
   code,
   mod: Boolean(mod),
@@ -111342,30 +111505,6 @@ var SHORTCUT_BY_ID = Object.fromEntries(SHORTCUT_DEFS.map((def) => [def.id, def]
 function shortcutsForHost(host = "desktop") {
   return SHORTCUT_DEFS.filter((def) => Array.isArray(def.hosts) && def.hosts.includes(host));
 }
-function bindingToDshModifiers(binding) {
-  if (!binding) return [];
-  const mods = [];
-  if (binding.mod) mods.push("primary");
-  if (binding.ctrl) mods.push("control");
-  if (binding.alt) mods.push("alt");
-  if (binding.shift) mods.push("shift");
-  return mods;
-}
-function pluginShortcutDefaults(def) {
-  const code = def?.defaultBinding?.code;
-  if (!code || isMouseBindingCode(code)) return {};
-  const desktopModifiers = def?.plugin?.desktopModifiers ?? bindingToDshModifiers(def.defaultBinding);
-  const webModifiers = def?.plugin?.webModifiers;
-  return {
-    "desktop:macos": { code, modifiers: desktopModifiers },
-    "desktop:windows": { code, modifiers: desktopModifiers },
-    "desktop:linux": { code, modifiers: desktopModifiers },
-    ...webModifiers ? {
-      "web:macos": { code, modifiers: webModifiers },
-      "web:windows": { code, modifiers: webModifiers }
-    } : {}
-  };
-}
 var MODIFIER_CODES = /* @__PURE__ */ new Set([
   "ShiftLeft",
   "ShiftRight",
@@ -111395,35 +111534,35 @@ var RESERVED_MOD_CODES = /* @__PURE__ */ new Set([
 ]);
 var RESERVED_MAC_MOD_CODES = /* @__PURE__ */ new Set(["KeyM", "KeyR", "Minus", "Equal"]);
 var FUNCTION_CODE = /^F(?:[1-9]|1[0-2])$/;
-var CODE_LABELS = {
-  Backquote: "`",
-  Minus: "-",
-  Equal: "=",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Backslash: "\\",
-  Semicolon: ";",
-  Quote: "'",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-  Space: "Space",
-  Enter: "Enter",
-  Tab: "Tab",
-  Backspace: "Backspace",
-  Delete: "Delete",
-  Escape: "Esc",
-  ArrowUp: "↑",
-  ArrowDown: "↓",
-  ArrowLeft: "←",
-  ArrowRight: "→",
-  Home: "Home",
-  End: "End",
-  PageUp: "PgUp",
-  PageDown: "PgDn",
-  MouseBack: "Mouse Back",
-  MouseForward: "Mouse Forward"
-};
+var NAMED_CODES = /* @__PURE__ */ new Set([
+  "Backquote",
+  "Minus",
+  "Equal",
+  "BracketLeft",
+  "BracketRight",
+  "Backslash",
+  "Semicolon",
+  "Quote",
+  "Comma",
+  "Period",
+  "Slash",
+  "Space",
+  "Enter",
+  "Tab",
+  "Backspace",
+  "Delete",
+  "Escape",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "MouseBack",
+  "MouseForward"
+]);
 var KEY_TO_CODE = {
   "`": "Backquote",
   "~": "Backquote",
@@ -111459,7 +111598,7 @@ function codeOfEvent(event) {
     if (KEY_TO_CODE[key]) return KEY_TO_CODE[key];
   }
   if (FUNCTION_CODE.test(key)) return key;
-  if (key in CODE_LABELS) return key;
+  if (NAMED_CODES.has(key)) return key;
   return "";
 }
 function resolveModifiers(binding, mac = isMacPlatform()) {
@@ -111500,42 +111639,6 @@ function bindingsEqual(a, b2, mac = isMacPlatform()) {
   if (a === b2) return true;
   if (!a || !b2) return false;
   return bindingKey(a, mac) === bindingKey(b2, mac);
-}
-function codeLabel(code) {
-  if (!code) return "";
-  if (code.startsWith("Key") && code.length === 4) return code.slice(3);
-  if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
-  if (code.startsWith("Numpad")) return `Num${code.slice(6)}`;
-  return CODE_LABELS[code] ?? code;
-}
-function formatBindingCaps(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code) return [];
-  const mods = resolveModifiers(binding, mac);
-  const caps = [];
-  if (mac) {
-    if (mods.ctrl) caps.push("⌃");
-    if (mods.alt) caps.push("⌥");
-    if (mods.shift) caps.push("⇧");
-    if (mods.meta) caps.push("⌘");
-  } else {
-    if (mods.ctrl) caps.push("Ctrl");
-    if (mods.alt) caps.push("Alt");
-    if (mods.shift) caps.push("Shift");
-    if (mods.meta) caps.push("Meta");
-  }
-  caps.push(codeLabel(binding.code));
-  return caps;
-}
-function formatBindingAria(binding, mac = isMacPlatform()) {
-  if (!binding || !binding.code || isMouseBindingCode(binding.code)) return void 0;
-  const mods = resolveModifiers(binding, mac);
-  const parts = [];
-  if (mods.ctrl) parts.push("Control");
-  if (mods.alt) parts.push("Alt");
-  if (mods.shift) parts.push("Shift");
-  if (mods.meta) parts.push("Meta");
-  parts.push(codeLabel(binding.code));
-  return parts.join("+");
 }
 function isCommandAvailable(def, {
   hasSurface = true,
@@ -114401,6 +114504,7 @@ init_icons();
 init_collapse();
 init_controls();
 init_diagnostics();
+init_bot_recycle_bin_actions();
 init_i18n();
 init_enter_key();
 var PAGES = /* @__PURE__ */ new Set(["overview", "account", "general", "shortcuts", "appearance", "models", "local-agents", "bot-models", "deepseek-services", "bots", "groups", "schedules", "connectors", "plugins", "im", "phone", "api", "computer", "browser", "web-search", "capabilities", "secrets", "usage", "about", "privacy", "feedback"]);
@@ -115000,12 +115104,7 @@ function RecentlyDeletedSection({ roster, actions, run: run2 }) {
     setPendingRetention(null);
     setBusy(`restore:${entry.id}`);
     void Promise.resolve(run2(actions.restoreBot(entry.id, entry.deletedAt).then((restored) => {
-      const restoredName = restored?.restoredBot?.name ?? entry.name;
-      const dropped = Array.isArray(restored?.restoredBot?.droppedCapabilities) ? restored.restoredBot.droppedCapabilities : [];
-      const sessionWarning = restored?.restoredBot?.sessionWarning === true;
-      const baseText = dropped.length > 0 ? t("{name} restored. Removed unavailable capabilities: {capabilities}. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.", { name: restoredName, capabilities: dropped.join(", ") }) : t("{name} restored. Secrets, schedules, group chats, event watches, browser profiles, and auxiliary history were not preserved; re-attach or re-enable if needed.", { name: restoredName });
-      const text = sessionWarning ? `${baseText} ${t("Chat history could not be unarchived; open the Bot to retry or start a fresh chat.")}` : baseText;
-      actions.notice?.(text, { tone: "info" });
+      actions.notice?.(formatRestoredBotToast(restored, entry.name), { tone: "info" });
     }))).finally(() => setBusy(null));
   };
   const confirmPurgeNow = (entry) => {
