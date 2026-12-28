@@ -945,6 +945,9 @@ test('a script finishes the calls it did not await, and its closing line names w
   assert.match(each, /^started\n\[Script completed · .* · 4 calls · (?:log|no log)/)
 
   assert.match(await run("tools.write({ path: 'full' })\nreturn 'ok'"), /^ok\n\[Script completed · .*1 call · failed after the script returned: tools\.write: disk full/)
+  const caughtOut = await run("tools.write({ path: 'full' }).catch(e => text('handled: ' + e.message))\nreturn 'ok'")
+  assert.match(caughtOut, /handled: tools\.write: disk full/)
+  assert.doesNotMatch(caughtOut, /failed after the script returned/)
   assert.match(await run("tools.write({ path: 'c' })\nexit()"), /\[Script completed · .*1 call · 1 unfinished call cancelled/)
   assert.ok(!written.includes('c'))
   // One that is over before the log of an earlier call is written counts too.
