@@ -319,6 +319,8 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
   let refCursor = 0
   let effectCursor = 0
   let pendingEffects: { idx: number; fn: () => void | (() => void) }[] = []
+  let unmounted = false
+  let postUnmountSetStateCalls = 0
 
   const activate = () => {
     stateCursor = 0
@@ -335,6 +337,7 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
         const idx = stateCursor++
         if (!(idx in states)) states[idx] = typeof init === 'function' ? (init as () => unknown)() : init
         const set = (next: unknown) => {
+          if (unmounted) postUnmountSetStateCalls += 1
           states[idx] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(states[idx]) : next
         }
         return [states[idx], set]
@@ -367,13 +370,14 @@ function createHookRunner(extra: Record<string, unknown> = {}) {
   }
 
   const unmount = () => {
+    unmounted = true
     for (let i = 0; i < cleanups.length; i++) {
       cleanups[i]?.()
       cleanups[i] = undefined
     }
   }
 
-  return { activate, flushEffects, unmount, extra }
+  return { activate, flushEffects, unmount, extra, getPostUnmountSetStateCalls: () => postUnmountSetStateCalls }
 }
 
 function mountQuestion(options: {
@@ -450,7 +454,7 @@ function mountFunctionNode(el: { type: (...a: any[]) => any; props: any }, extra
     runner.flushEffects()
     return tree
   }
-  return { render, unmount: runner.unmount }
+  return { render, unmount: runner.unmount, getPostUnmountSetStateCalls: runner.getPostUnmountSetStateCalls }
 }
 
 function expandShallow(node: any): any {
@@ -1124,7 +1128,9 @@ test('BotBrowser enforces team.readOnly on action buttons and surfaces non-cance
   assert.match(botBrowser, /if \(busyRef\.current \|\| readOnly\) return/)
   assert.doesNotMatch(botBrowser, /\.catch\(\(\) => \{\}\)/)
   assert.match(botBrowser, /err\?\.code === 'unlock\/canceled'/)
-  assert.match(botBrowser, /accessibilityRole="alert"[^>]*>\{actionError\}/)
+  assert.match(botBrowser, /actionSeqRef\.current !== seq/)
+  assert.match(botBrowser, /const visibleActionError = actionError\?\.botId === bot\.id \? actionError\.message : null/)
+  assert.match(botBrowser, /accessibilityRole="alert"[^>]*>\{visibleActionError\}/)
   for (const label of ['Done', 'Skip', 'Give back', 'Take over', 'Stop']) {
     assert.match(
       botBrowser,
@@ -1390,9 +1396,6 @@ test('HandoffBody surfaces non-canceled browser-give-back errors, ignores unlock
   inflight.unmount()
   rejectInFlight(new Error('Host offline'))
   await new Promise(resolve => setTimeout(resolve, 10))
-  // Because mountedRef prevented setError and setBusy(false), busy remains true and no alert was stored.
-  const afterTree = inflight.render()
-  assert.equal(findNodes(afterTree, n => n.type === 'Text' && n.props?.accessibilityRole === 'alert').length, 0)
-  const doneAfter = findNodes(afterTree, n => n.type === 'DeepViewButton' && n.props?.label === 'Done')[0]
-  assert.equal(doneAfter.props.disabled, true, 'setBusy(false) was skipped after unmount')
+  // Verify mountedRef prevented both setError and setBusy(false) after unmount without re-rendering an unmounted instance.
+  assert.equal(inflight.getPostUnmountSetStateCalls(), 0, 'setError and setBusy(false) must be skipped after unmount')
 })
