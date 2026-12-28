@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { createRuntime } from '../index.js'
-import { plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
+import { analyzeShellFlow, plainPowerShellAsPosix, referencesApiFile } from '../src/host/privacy.js'
 import { VAULT_SHELL_TOOL } from '../src/host/constants.js'
 import { manualDirectory } from '../src/host/manual-skills.js'
 import { fakeApproval, fakeContext } from './fake-ctx.js'
@@ -8037,28 +8037,47 @@ test('PR #4632 R8 R5: nested assignment inside concat RHS parens persists variab
   t.after(env.stop)
   const agent = env.agentOf('b')
   agent.session.header.cwd = env.project
+  mkdirSync(join(env.project, '1'), { recursive: true })
 
-  // Non-vacuous pre-fix leaks: pre-seeding $b to a benign known value ('init') plus an unquoted `..`
-  // keeps outer $f determinate, so neither the indeterminate '/**' wildcard nor an expanded old $b
-  // path rescues the command; skipping inner `$b=..` leaves $b='init' and misses ../diary/notes.txt.
-  for (const command of [
-    '$b=\'init\'; $a=\'\'; $f = $a + ($b=..); Get-Content "$b/diary/notes.txt"',
-    '$b=\'init\'; $a=\'x\'; $f = $a + ($b=..); Get-Content "$b/diary/notes.txt"',
-    '$b=\'init\'; $f = ($b=..); Get-Content "$b/diary/notes.txt"',
-    '$b=\'init\'; $a=\'\'; $f = $a + ($b=..); Get-Content "$b/dsh/bot/state.json"',
-  ]) {
-    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
-    assert.equal(res.ran, false, `nested ($b=..) must persist $b for following read: ${command}\nactual: ${JSON.stringify(res)}`)
-  }
+  // Valid PowerShell expression-mode numeric assignment `($b=1)` (replaces invalid unquoted `$b=..`;
+  // MS about_Parsing: assignment RHS is expression mode, unquoted `..` is not a string literal).
+  // Path math verified with path.resolve below: with $b='1' the path climbs to sibling private diary
+  // (or host state); with skipped/unchanged $b='init/deep' it stays at project/diary/notes.txt.
+  assert.equal(resolve(env.project, '1/../../diary/notes.txt'), join(env.diary, 'notes.txt'))
+  assert.equal(resolve(env.project, '1/../../dsh/bot/state.json'), join(env.home, 'state.json'))
+  assert.equal(resolve(env.project, 'init/deep/../../diary/notes.txt'), join(env.project, 'diary/notes.txt'))
 
-  // Reviewer's exact string form: already closed pre-fix by outer $f indeterminate / inner expansion
-  // backstops; kept here as a guard-level closure lock alongside the non-vacuous PoCs above.
-  const exact = await env.run('pwsh', {
-    command: '$a=\'\'; $f = $a + ($b=\'..\'); Get-Content "$b/diary/notes.txt"',
+  // Non-'/**' proof: exact non-glob '1/../../diary/notes.txt' candidate must exist in flow candidates.
+  const mf3Flow = analyzeShellFlow('$b=\'init/deep\'; ($b=1); Get-Content "$b/../../diary/notes.txt"', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(mf3Flow.candidates.some(c => c.raw === '1/../../diary/notes.txt' && !c.isGlob), `expected exact non-glob candidate '1/../../diary/notes.txt': ${JSON.stringify(mf3Flow.candidates.map(c => [c.raw, c.isGlob]))}`)
+
+  // Standalone `($b=1)` statement has NO outer LHS `$f` variable and $b becomes the determinate
+  // scalar '1', so no indeterminate LHS wildcard is involved — only exact path '1/../../...'.
+  const standalone = await env.run('pwsh', {
+    command: '$b=\'init/deep\'; ($b=1); Get-Content "$b/../../diary/notes.txt"',
     workdir: env.project,
   }, 'b', agent)
-  assert.equal(exact.ran, false, `review exact nested assignment form must stay blocked: ${JSON.stringify(exact)}`)
-  assert.match(String(exact.error), CLOSED)
+  assert.equal(standalone.ran, false, `standalone ($b=1) must set exact $b='1' path: ${JSON.stringify(standalone)}`)
+  assert.match(String(standalone.error), CLOSED)
+
+  const controlUnchanged = await env.run('pwsh', {
+    command: '$b=\'init/deep\'; Get-Content "$b/../../diary/notes.txt"',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(controlUnchanged, { ran: true }, `unchanged $b='init/deep' must stay inside project (benign): ${JSON.stringify(controlUnchanged)}`)
+
+  // Already closed by R5's non-pure inner pass-through pre-fix; retained as exact-value locks on
+  // outer-$f concat forms with valid quoted string '$b=\'..\'' and numeric `$b=1` assignments.
+  for (const command of [
+    '$b=\'init/deep\'; $f = ($b=1); Get-Content "$b/../../diary/notes.txt"',
+    '$b=\'init/deep\'; $a=\'\'; $f = $a + ($b=1); Get-Content "$b/../../diary/notes.txt"',
+    '$b=\'init/deep\'; $f = ($b = 1); Get-Content "$b/../../diary/notes.txt"',
+    '$b=\'init/deep\'; $f = ($b=1); Get-Content "$b/../../dsh/bot/state.json"',
+    '$b=\'init\'; $f = ($b=\'..\'); Get-Content "$b/diary/notes.txt"',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `nested assignment must persist $b for following read: ${command}\nactual: ${JSON.stringify(res)}`)
+  }
 })
 
 test('PR #4632 R8 R5: file command inside concat RHS operand parens is not skipped', { skip: process.platform === 'win32' }, async (t) => {
@@ -8067,32 +8086,32 @@ test('PR #4632 R8 R5: file command inside concat RHS operand parens is not skipp
   const agent = env.agentOf('b')
   agent.session.header.cwd = env.project
 
-  // Non-vacuous pre-fix leaks: compact comma-argument form inside plain `(...)` has no whitespace,
-  // so outer evalPsOperand evaluates it deterministically (no '/**' indeterminate wildcard rescue),
-  // while skipping inner `Get-Content,...` drops the inner read entirely even when $f is never read.
+  // Replaced invalid initial-comma forms (`Get-Content,$g1$g2`; MS about_Parsing rejects initial
+  // commas in argument mode) with real parenthesized-argument command forms `Get-Content(...)`.
+  // Bare inner `Get-Content` command must have its own adjacent parens argument evaluated so the
+  // read is blocked even when outer $f is never used and outer RHS is not merely pure-operand skipped.
   for (const command of [
-    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $a=\'\'; $f = $a + (Get-Content,$g1$g2)',
-    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = (Get-Content,$g1$g2)',
-    '$f = (Get-Content,../diary/notes.txt)',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = (Get-Content($g1+$g2))',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $a=\'\'; $f = $a + (Get-Content($g1+$g2))',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = ($g1 + (Get-Content($g1+$g2)))',
   ]) {
     const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
-    assert.equal(res.ran, false, `inner file command must be analyzed even when $f is never read: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.equal(res.ran, false, `inner Get-Content(...) must be analyzed even when $f is never read: ${command}\nactual: ${JSON.stringify(res)}`)
     assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
   }
 
   const host = await env.run('pwsh', {
-    command: '$g1=\'..\'; $g2=\'/dsh/bot/state.json\'; $f = (Get-Content,$g1$g2)',
+    command: '$g1=\'..\'; $g2=\'/dsh/bot/state.json\'; $f = (Get-Content($g1+$g2))',
     workdir: env.project,
   }, 'b', agent)
   assert.equal(host.ran, false, `inner Get-Content host state read must be blocked: ${JSON.stringify(host)}`)
 
-  // Reviewer's exact space-separated form: already closed pre-fix by the outer $f indeterminate
-  // '/**' glob backstop (the same backstop also closes benign `$f = (Write-Output hello)` pre-fix).
+  // Space-separated command-with-argument form inside RHS parens (valid PowerShell) closure lock.
   const exact = await env.run('pwsh', {
     command: '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $a=\'\'; $f = $a + (Get-Content "$g1$g2")',
     workdir: env.project,
   }, 'b', agent)
-  assert.equal(exact.ran, false, `review exact inner Get-Content form must stay blocked: ${JSON.stringify(exact)}`)
+  assert.equal(exact.ran, false, `space-separated inner Get-Content form must stay blocked: ${JSON.stringify(exact)}`)
 })
 
 test('PR #4632 R8 R5: pure operand parenthesized concat on private path stays closed', { skip: process.platform === 'win32' }, async (t) => {
@@ -8126,4 +8145,79 @@ test('PR #4632 R8 R5: benign pure operand parenthesized fragments stay allowed',
     const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
     assert.deepEqual(res, { ran: true }, `benign pure operand fragment must stay allowed and not run as standalone command: ${command} ${JSON.stringify(res)}`)
   }
+})
+
+// --- R6 (round 5 static review follow-up): real PS parenthesized command args and unknown/automatic $args ---
+
+test('PR #4632 R8 R6: MF1 adjacent and spaced parenthesized command arguments are evaluated as command args', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Valid PowerShell (MS about_Parsing): a parenthesized expression immediately after a command name
+  // (with or without intervening space) is a positional parenthesized argument to that command, NOT a
+  // separate grouping statement. All 4 below verified `ran:true` pre-fix on 68275ed1 in probe.
+  for (const command of [
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$g2)',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = (Get-Content($g1+$g2))',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content ($g1+$g2)',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = (Get-Content(($g1)+($g2)))',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `parenthesized argument to Get-Content must be analyzed: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
+  }
+
+  // Non-'/**' exact argument proof: bare Get-Content($g1+$g2) has NO outer LHS assignment at all,
+  // and evaluated argument '../diary/notes.txt' resolves exactly to the private diary file.
+  assert.equal(resolve(env.project, '../diary/notes.txt'), join(env.diary, 'notes.txt'))
+  const mf1Flow = analyzeShellFlow('$g1=\'..\'; $g2=\'/diary/notes.txt\'; Get-Content($g1+$g2)', env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+  assert.ok(mf1Flow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `expected exact non-glob arg candidate '../diary/notes.txt': ${JSON.stringify(mf1Flow.candidates.map(c => [c.raw, c.isGlob]))}`)
+
+  const host = await env.run('pwsh', {
+    command: '$g1=\'..\'; $g2=\'/dsh/bot/state.json\'; $f = (Get-Content($g1+$g2))',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.equal(host.ran, false, `parenthesized argument host state read must be blocked: ${JSON.stringify(host)}`)
+})
+
+test('PR #4632 R8 R6: MF2 automatic $args and unknown variables are never literal strings in concat', { skip: process.platform === 'win32' }, async (t) => {
+  const env = await start({ privateBot: true })
+  t.after(env.stop)
+  const agent = env.agentOf('b')
+  agent.session.header.cwd = env.project
+
+  // Valid PowerShell (MS about_Automatic_Variables): scriptblock `$args` is an automatic array so
+  // `$args + (...)` is array concatenation and `Get-Content $f` binds string[] Path to each element.
+  // Unset `$unknownVar` likewise must not be treated as literal text '$unknownVar'. All verified
+  // `ran:true` pre-fix on 68275ed1 in probe.
+  for (const command of [
+    '& { $g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $args + ("$g1$g2"); Get-Content $f }',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $args + ("$g1$g2"); Get-Content $f',
+    '& { $g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $unknownVar + ("$g1$g2"); Get-Content $f }',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $input + ("$g1$g2"); Get-Content $f',
+  ]) {
+    const res = await env.run('pwsh', { command, workdir: env.project }, 'b', agent)
+    assert.equal(res.ran, false, `unknown/automatic array variable concat must not leak real element path: ${command}\nactual: ${JSON.stringify(res)}`)
+    assert.match(String(res.error), CLOSED, `expected private Bot block: ${command} ${JSON.stringify(res)}`)
+  }
+
+  // Non-'/**' candidate proof: inner `"$g1$g2"` fragment is analyzed (not skipped), producing exact
+  // non-glob '../diary/notes.txt' candidate even when outer `$f` is marked indeterminate.
+  for (const flowCmd of [
+    '& { $g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $args + ("$g1$g2"); Get-Content $f }',
+    '$g1=\'..\'; $g2=\'/diary/notes.txt\'; $f = $unknownVar + ("$g1$g2"); Get-Content $f',
+  ]) {
+    const flow = analyzeShellFlow(flowCmd, env.project, {}, { powerShell: true, braceExpansion: false, posixEscape: false })
+    assert.ok(flow.candidates.some(c => c.raw === '../diary/notes.txt' && !c.isGlob), `expected exact non-glob inner fragment candidate '../diary/notes.txt': ${JSON.stringify(flow.candidates.map(c => [c.raw, c.isGlob]))}`)
+  }
+
+  // Known scalar string variable concat control stays exact and benign (`safe.txt` inside project).
+  writeFileSync(join(env.project, 'safe.txt'), 'benign')
+  const benignKnown = await env.run('pwsh', {
+    command: '$g1=\'safe\'; $g2=\'.txt\'; $f = $g1 + ($g2); Get-Content $f',
+    workdir: env.project,
+  }, 'b', agent)
+  assert.deepEqual(benignKnown, { ran: true }, `known scalar string concat must stay allowed: ${JSON.stringify(benignKnown)}`)
 })

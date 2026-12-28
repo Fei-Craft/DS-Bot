@@ -3920,7 +3920,7 @@ function parseShellFlow(text, { braceExpansion = true, posixEscape = braceExpans
 }
 
 // Exported for lexer ownership unit tests and flow inspection only (not a public plugin API).
-export { parseShellFlow }
+export { parseShellFlow, analyzeShellFlow }
 
 // Splits shell command text into simple-command token arrays. Breaks on unquoted
 // `;`, `\n`, `|`, `&`, `(`, `)`, `` ` ``, and `$(` (even inside double quotes) so
@@ -4503,55 +4503,44 @@ function scanPsAssignmentRhsEnd(text, rhsStart) {
   return text.length
 }
 
-// True only when a PowerShell inner `cmd` fragment inside an assignment RHS is provably a pure
-// operand value: a simple $var / $env:var reference, a quoted string literal (no $() or @()
-// subexpression in double quotes), a numeric literal, or outer parens wrapping one such operand.
-// Anything else (nested assignment with `=`, command call, $()/@() subexpression, pipe `|`, `;`,
-// `&`, redirection, or unprovable bare text) is NOT pure and must keep normal flow analysis.
-function isPsPureOperandFragment(rawFragment) {
-  let s = String(rawFragment ?? '').trim()
-  if (!s || s.length > 1024) return false
-  for (let unwrap = 0; unwrap < 8; unwrap += 1) {
-    if (/^\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*$/i.test(s) || /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(s)) return true
-    if (/^\d+(?:\.\d+)?$/.test(s)) return true
-    if (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'") {
-      return !s.slice(1, -1).replace(/''/g, '').includes("'")
-    }
-    if (s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') {
-      const inner = s.slice(1, -1).replace(/`[\s\S]/g, '').replace(/""/g, '')
-      return !inner.includes('"') && !inner.includes('$(') && !inner.includes('@(')
-    }
-    if (s[0] !== '(' || s[s.length - 1] !== ')') return false
-    let depth = 0
-    let quote = null
-    let wrapped = true
-    for (let i = 0; i < s.length; i += 1) {
-      const ch = s[i]
-      if (quote === "'") {
-        if (ch === "'") { if (s[i + 1] === "'") i += 1; else quote = null }
-        continue
+// PowerShell automatic variables whose runtime value is an array/object/enumerator or non-string
+// scalar (never treat as a plain scalar string in concat). Names are compared case-insensitively.
+const PS_NON_SCALAR_AUTOMATIC_VARS = new Set([
+  'args', 'input', '_', 'psitem', 'matches', 'null', 'true', 'false', 'error', 'psversiontable',
+])
+
+// Return index of the `)` matching `(` at openIdx in raw PowerShell text, or -1 when unbalanced.
+// Honors single quotes (`''` escape), double quotes and backtick escapes so quoted parens never count.
+function scanPsParenClose(text, openIdx) {
+  let depth = 0
+  let quote = null
+  for (let i = openIdx; i < text.length; i += 1) {
+    const ch = text[i]
+    if (quote === "'") {
+      if (ch === "'") {
+        if (text[i + 1] === "'") { i += 1; continue }
+        quote = null
       }
-      if (quote === '"') {
-        if (ch === '`') { i += 1; continue }
-        if (ch === '"') quote = null
-        continue
-      }
+      continue
+    }
+    if (quote === '"') {
       if (ch === '`') { i += 1; continue }
-      if (ch === "'" || ch === '"') { quote = ch; continue }
-      if (ch === '(') depth += 1
-      else if (ch === ')') {
-        depth -= 1
-        if (depth < 0 || (depth === 0 && i !== s.length - 1)) { wrapped = false; break }
-      }
+      if (ch === '"') quote = null
+      continue
     }
-    if (!wrapped || depth !== 0 || quote !== null) return false
-    s = s.slice(1, -1).trim()
-    if (!s) return false
+    if (ch === '`') { i += 1; continue }
+    if (ch === "'" || ch === '"') { quote = ch; continue }
+    if (ch === '(') depth += 1
+    else if (ch === ')') {
+      depth -= 1
+      if (depth === 0) return i
+      if (depth < 0) return -1
+    }
   }
-  return false
+  return -1
 }
 
-function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, psRawName, psRawRhs, psRawAppend = false } = {}) {
+function applyShellAssignments(tokens, vars, bases, localVars, { conditional = false, psRawName, psRawRhs, psRawAppend = false, psEvalOut = null } = {}) {
   const expandRhs = (raw, sourceVars = localVars) => {
     const out = []
     let indeterminate = false
@@ -4640,6 +4629,28 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     }
     return false
   }
+  // True when raw contains a PowerShell variable reference whose value/type is NOT fully modeled
+  // as scalar strings: automatic/non-scalar vars ($args, $input, $_, $Matches, $null, ...), or
+  // variables neither bound in localVars (to string values without INDET) nor bound scalar builtins.
+  // Never let expandRhs's literal text fallback turn `$args` into a fake exact string '$args'.
+  const hasUnmodeledPsVar = (raw) => {
+    const scan = String(raw ?? '').replace(/`[\s\S]/g, '')
+    const varRe = /\$\{?(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}?/gi
+    for (const m of scan.matchAll(varRe)) {
+      if (/^\$(?:\{)?env:/i.test(m[0])) continue
+      const name = m[1]
+      const lower = name.toLowerCase()
+      if (PS_NON_SCALAR_AUTOMATIC_VARS.has(lower)) return true
+      const vals = getLocalVarEntryCI(localVars, lower) ?? getLocalVarEntry(localVars, name)
+      if (vals !== undefined) {
+        if (vals.length === 0 || vals.some(v => typeof v !== 'string')) return true
+        continue
+      }
+      const hasBuiltinScalar = bases.some(b => typeof lookupShellVar(name, vars, b) === 'string')
+      if (!hasBuiltinScalar) return true
+    }
+    return false
+  }
   const evalPsOperand = (rawOp) => {
     const op = rawOp.trim()
     if (!op) return { values: [], ok: false }
@@ -4647,6 +4658,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       return { values: [op.slice(1, -1).replace(/''/g, "'")], ok: true }
     }
     if (op.length >= 2 && op.startsWith('"') && op.endsWith('"')) {
+      if (hasUnmodeledPsVar(op.slice(1, -1))) return { values: [], ok: false }
       const inner = op.slice(1, -1).replace(/`(.)/gs, '$1')
       const vals = expandRhs(inner)
       const strs = vals.filter(v => v !== SHELL_VAR_INDETERMINATE && v !== SHELL_VAR_UNSET && typeof v === 'string')
@@ -4654,6 +4666,7 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
     }
     if (isWrappedPsParens(op)) return evalPsConcatExpr(op.slice(1, -1))
     if (/\s/.test(op) || op.includes("'") || op.includes('"')) return { values: [], ok: false }
+    if (hasUnmodeledPsVar(op)) return { values: [], ok: false }
     const vals = expandRhs(op)
     const strs = vals.filter(v => v !== SHELL_VAR_INDETERMINATE && v !== SHELL_VAR_UNSET && typeof v === 'string')
     return { values: strs, ok: strs.length === vals.length && strs.length > 0 }
@@ -4678,6 +4691,10 @@ function applyShellAssignments(tokens, vars, bases, localVars, { conditional = f
       combos = next
     }
     return { values: combos, ok: allOk && combos.length > 0 }
+  }
+  if (psEvalOut !== null) {
+    psEvalOut.evalPsOperand = evalPsOperand
+    psEvalOut.evalPsConcatExpr = evalPsConcatExpr
   }
 
   // Raw PowerShell assignment from analyzeShellFlow (original quotes preserved, RHS already
@@ -6208,33 +6225,32 @@ function analyzeShellFlow(rawText, initialBase, vars, {
   // Pre-gather PowerShell assignments from RAW source text so parenthesized RHS operands
   // (`$f = $a + ($b)`, `$f = ($a)+$b`) are evaluated as one expression instead of being split
   // into `$f = $a +` plus separate shell-group events by the POSIX-oriented flow tokenizer.
-  // Only pure operand inner cmd fragments are skipped in the main loop (already evaluated by
-  // the outer assignment); side-effecting inner events still run, while push/pop stay balanced.
+  // Inner `cmd` fragments are NEVER skipped (R6): pure-looking fragments such as `"$g1$g2"` can be
+  // the real array/concat element that outer `evalPsConcatExpr` cannot model exactly (`$args` etc.).
+  // Also record PowerShell parenthesized command arguments `cmd(...)` / `cmd (...)` (bare `(` right
+  // after a non-assignment command head, flushed with nextSep `'('`) so the argument expression is
+  // evaluated as an operand of THAT command rather than only a separate grouping event.
   const psRawAssignByEvIdx = new Map()
-  const psAssignInnerCmdIdxs = new Set()
+  const psParenArgByEvIdx = new Map()
   if (powerShell) {
     for (let idx = 0; idx < events.length; idx += 1) {
       const ev = events[idx]
       if (ev.kind !== 'cmd' || !Array.isArray(ev.tokens) || ev.tokens.length === 0 || ev.startOffset === undefined) continue
       const m = /^\s*\$(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\s*(\+?=)\s*/i.exec(rawText.slice(ev.startOffset, ev.startOffset + 160))
-      if (m === null) continue
-      const rhsStart = ev.startOffset + m[0].length
-      const rhsEnd = scanPsAssignmentRhsEnd(rawText, rhsStart)
-      psRawAssignByEvIdx.set(idx, {
-        name: m[1],
-        rhsRaw: rawText.slice(rhsStart, rhsEnd).trim(),
-        isAppend: m[2] === '+=',
-      })
-      for (let j = idx + 1; j < events.length; j += 1) {
-        const sub = events[j]
-        if (sub.kind !== 'cmd') continue
-        if (sub.startOffset >= rhsEnd) break
-        // Suppress only pure operand fragments so `$b` is not re-expanded as a bare command;
-        // nested assignments, command calls, and complex inner events run normally in source
-        // order (after the outer assignment, before commands at offset >= rhsEnd), persisting
-        // their localVars updates and path candidates. Group push/pop events are never added.
-        if (isPsPureOperandFragment(rawText.slice(sub.startOffset, sub.endOffset))) {
-          psAssignInnerCmdIdxs.add(j)
+      if (m !== null) {
+        const rhsStart = ev.startOffset + m[0].length
+        const rhsEnd = scanPsAssignmentRhsEnd(rawText, rhsStart)
+        psRawAssignByEvIdx.set(idx, {
+          name: m[1],
+          rhsRaw: rawText.slice(rhsStart, rhsEnd).trim(),
+          isAppend: m[2] === '+=',
+        })
+      }
+      if (m === null && ev.nextSep === '(' && typeof ev.endOffset === 'number'
+        && rawText[ev.endOffset] === '(' && events[idx + 1]?.kind === 'push' && events[idx + 1].grouping === true) {
+        const closeIdx = scanPsParenClose(rawText, ev.endOffset)
+        if (closeIdx !== -1) {
+          psParenArgByEvIdx.set(idx, { innerRaw: rawText.slice(ev.endOffset + 1, closeIdx) })
         }
       }
     }
@@ -6279,7 +6295,6 @@ function analyzeShellFlow(rawText, initialBase, vars, {
       continue
     }
     const { tokens: rawTokens, nextSep } = event
-    if (powerShell && psAssignInnerCmdIdxs.has(evIdx)) continue
     const prevLoopDepth = loopDepth
     const stripped = stripShellCompoundKeywords(rawTokens, branchDepth, loopDepth)
     const tokens = stripped.tokens
@@ -6310,9 +6325,11 @@ function analyzeShellFlow(rawText, initialBase, vars, {
     }
 
     const psRawInfo = powerShell ? psRawAssignByEvIdx.get(evIdx) : undefined
+    const psEvalOut = powerShell ? {} : null
     const { cmdVars } = applyShellAssignments(tokens, vars, bases, localVars, {
       conditional,
       ...(psRawInfo === undefined ? {} : { psRawName: psRawInfo.name, psRawRhs: psRawInfo.rhsRaw, psRawAppend: psRawInfo.isAppend }),
+      ...(psEvalOut !== null ? { psEvalOut } : {}),
     })
     const verbInfo = expandBraceCommandVerbs(tokens, event, { braceExpansion })
     const cmdIdx = verbInfo.cmdIdx
@@ -6390,6 +6407,22 @@ function analyzeShellFlow(rawText, initialBase, vars, {
         }))
         : (cmdName !== '' && NON_FILE_SHELL_COMMANDS.has(cmdName))
     )
+    // PowerShell parenthesized command argument `Get-Content($g1+$g2)` / `Get-Content ($g1+$g2)`:
+    // evaluate the balanced parens expression with the PS concat/operand evaluator and feed the
+    // resulting argument values into this command's own path candidates (independent of outer LHS).
+    const psParenArg = powerShell && cmdIdx !== -1 ? psParenArgByEvIdx.get(evIdx) : undefined
+    if (psParenArg !== undefined && psEvalOut?.evalPsConcatExpr) {
+      const argRes = psEvalOut.evalPsConcatExpr(psParenArg.innerRaw)
+      if (argRes.ok && argRes.values.length > 0) {
+        for (const baseDir of bases) {
+          for (const argVal of argRes.values) {
+            if (typeof argVal === 'string' && argVal) pushSubCands(argVal, baseDir, cmdVars, false, isNonFileCmd)
+          }
+        }
+      } else if (!isNonFileCmd) {
+        for (const baseDir of bases) addCandidate('/**', baseDir, true, false, false, { anyRoot: true })
+      }
+    }
     // Only pure-output echo / non--v printf (and non-assignment non-file commands) get the
     // >4096 non-file token exemption; state-writing builtins (export/declare/typeset/local/
     // readonly and printf -v) can persist a variable later read by cat, so never exempt them.
