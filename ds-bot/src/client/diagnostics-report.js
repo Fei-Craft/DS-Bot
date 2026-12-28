@@ -4,10 +4,11 @@
 import { language } from './i18n.js'
 
 export function clientFacts() {
+  const win = typeof window === 'undefined' ? globalThis : window
   return {
-    surface: globalThis.dsBotApp ? 'DS Bot Desktop' : globalThis.dsBotPlugins ? 'DS Bot Web' : window.dshDesktop ? 'DSH Desktop' : 'DSH Web',
+    surface: globalThis.dsBotApp ? 'DS Bot Desktop' : globalThis.dsBotPlugins ? 'DS Bot Web' : win?.dshDesktop ? 'DSH Desktop' : 'DSH Web',
     language: language(),
-    userAgent: navigator.userAgent,
+    userAgent: typeof navigator === 'undefined' ? '' : navigator.userAgent,
   }
 }
 

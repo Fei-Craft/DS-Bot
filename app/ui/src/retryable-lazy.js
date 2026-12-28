@@ -184,7 +184,8 @@ export function createRetryableLazy(loadModule, pickExport) {
     )
   }
   RetryableLazy.isLoaded = () => resolved !== null
-  RetryableLazy.reset = () => {
+  RetryableLazy.reset = (expectedAttempt) => {
+    if (expectedAttempt !== undefined && attempt !== expectedAttempt) return
     if (Inner === null && resolved === null && inflight === null && lastLoadedAttempt !== attempt && hadRendered) return
     attempt += 1
     Inner = null

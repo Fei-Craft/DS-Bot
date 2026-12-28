@@ -8,14 +8,16 @@ const defaultScope = () => (typeof window === 'undefined' ? globalThis : window)
 
 /**
  * Returns true when running inside the standalone DS Bot desktop app (`window.dsBotApp`).
- * When an explicit `scope` is passed (for tests), reads only from that scope.
+ * Explicit `scope` overrides apply only when `__DS_BOT_STANDALONE__` is unset/false;
+ * standalone Vite builds short-circuit on `STANDALONE_BUILD` to stay consistent with
+ * `agentDisplayName` and `brand-copy.js`.
  */
 export function isStandaloneDesktop(scope) {
+  if (STANDALONE_BUILD) return true
   if (scope !== undefined) {
     if (!scope || typeof scope !== 'object') return false
     return Boolean(scope.dsBotApp)
   }
-  if (STANDALONE_BUILD) return true
   const win = defaultScope()
   return Boolean(win?.dsBotApp ?? globalThis.dsBotApp)
 }

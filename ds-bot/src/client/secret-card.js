@@ -100,12 +100,16 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
   const long = value.trim().length >= MIN_VALUE
   const refReady = validOpRef(reference)
   const ready = usingExternal ? refReady : long
+  const autoOpenTech = () => {
+    if (techOpen) return
+    setTechOpen(true)
+    setTechAutoOpened(true)
+  }
   const save = () => {
     if (!ready || busy) {
       // Triggered by Enter-key submit via DeepViewFields onSubmit (the Save button is disabled while !ready).
       if (usingExternal && reference !== '' && !refReady && !busy) {
-        setTechOpen(true)
-        setTechAutoOpened(true)
+        autoOpenTech()
       }
       return
     }
@@ -184,8 +188,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
         : reference
       if (nextRef !== reference) setReference(nextRef)
       if (nextRef !== '' && !validOpRef(nextRef)) {
-        setTechOpen(true)
-        setTechAutoOpened(true)
+        autoOpenTech()
       }
     }
     setReplacing(true)
@@ -235,8 +238,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
           hold()
           setSource(next)
           if (next === 'onepassword' && reference !== '' && !validOpRef(reference) && !techDismissed) {
-            setTechOpen(true)
-            setTechAutoOpened(true)
+            autoOpenTech()
           }
         },
         className: 'bt-secret-seg-compact',
@@ -273,8 +275,7 @@ export function SecretCard({ sessionId, bot, request, roster, actions, inline = 
                 const nextTarget = event?.relatedTarget
                 if (nextTarget && cardRef.current?.contains?.(nextTarget)) return
                 if (reference !== '' && !refReady && !techDismissed) {
-                  setTechOpen(true)
-                  setTechAutoOpened(true)
+                  autoOpenTech()
                 }
               },
             }

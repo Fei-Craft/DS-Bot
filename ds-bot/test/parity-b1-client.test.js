@@ -106,6 +106,16 @@ test('clientFacts reports DS Bot Web when running standalone app/ui without Elec
 
     globalThis.window = {}
     assert.equal(clientFacts().surface, 'DSH Web')
+
+    delete globalThis.window
+    assert.equal(clientFacts().surface, 'DSH Web')
+
+    globalThis.dshDesktop = {}
+    try {
+      assert.equal(clientFacts().surface, 'DSH Desktop')
+    } finally {
+      delete globalThis.dshDesktop
+    }
   } finally {
     if (prevApp === undefined) delete globalThis.dsBotApp
     else globalThis.dsBotApp = prevApp

@@ -258,8 +258,11 @@ test('brand helper respects explicit __DS_BOT_STANDALONE__ false vs true build f
   assert.equal(standalone.agentDisplayName(), 'Classic Agent')
   assert.equal(standalone.hostName(), 'DS Bot')
   assert.equal(standalone.isDshPluginDesktop(), false)
-  // All brand-copy helpers stay consistent in a STANDALONE_BUILD=true bundle even when an explicit DSH scope is passed.
+  // All brand helpers stay consistent in a STANDALONE_BUILD=true bundle even when an explicit DSH scope is passed.
   const pluginScope = { dshDesktop: {} }
+  assert.equal(standalone.isStandaloneDesktop({ dsBotApp: false }), true)
+  assert.equal(standalone.isStandaloneDesktop(pluginScope), true)
+  assert.equal(standalone.agentDisplayName({ dsBotApp: false }), 'Classic Agent')
   assert.equal(standalone.isDshPluginDesktop(pluginScope), false)
   assert.equal(standalone.hostName(pluginScope), 'DS Bot')
   assert.equal(standalone.emptyModelsHint(pluginScope), "Add a provider and a model in Settings first, or pick one in the Bot's chat later.")
@@ -541,6 +544,17 @@ test('SecretCard uses plain-language copy by default and hides $DSH_SECRET_* and
     allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'],
     true,
     'clicking Technical details after in-card blur must open cleanly on first click',
+  )
+  // Blurring outside while Technical details was manually opened must NOT flip it to auto-opened
+  // (typing a valid op:// reference afterward must leave the manually opened disclosure open).
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onBlur({ relatedTarget: { tagName: 'DIV' } })
+  opTree = render(SecretCard, regularProps)
+  allNodes(opTree, n => n.type === 'input' && n.props['aria-label'] === '1Password reference')[0].props.onChange({ target: { value: 'op://Private/Stripe/credential' } })
+  opTree = render(SecretCard, regularProps)
+  assert.equal(
+    allNodes(opTree, n => n.type === 'button' && textOf(n).includes('Technical details'))[0].props['aria-expanded'],
+    true,
+    'manually opened Technical details must stay open after blur + entering a valid reference',
   )
   // 3) Right-click (button: 2), non-primary pointer, pointercancel, or non-blurring pointerup
   //    on a card button MUST NOT leave stale state that suppresses a later outside blur.
@@ -987,6 +1001,26 @@ test('createUpdatePopoverLoader busts failed chunk URLs with incrementing ?retry
   await assert.rejects(() => loaderFromPerf(), /Failed to fetch/)
   assert.equal(await loaderFromPerf(), StubPopover)
   assert.deepEqual(perfCalls, [
+    { kind: 'bare' },
+    { kind: 'url', url: 'dsh-app://bundle/assets/update-popover-xyz789.js?retry=1' },
+  ])
+
+  // 3. Missing UpdatePopover export rejects with an error, captures the chunk URL, and retries with ?retry=1.
+  const missingExportCalls = []
+  const loaderMissingExport = createUpdatePopoverLoader(
+    () => {
+      missingExportCalls.push({ kind: 'bare' })
+      return Promise.resolve({})
+    },
+    (url) => {
+      missingExportCalls.push({ kind: 'url', url })
+      return Promise.resolve({ UpdatePopover: StubPopover })
+    },
+  )
+
+  await assert.rejects(() => loaderMissingExport(), /did not export UpdatePopover/)
+  assert.equal(await loaderMissingExport(), StubPopover)
+  assert.deepEqual(missingExportCalls, [
     { kind: 'bare' },
     { kind: 'url', url: 'dsh-app://bundle/assets/update-popover-xyz789.js?retry=1' },
   ])

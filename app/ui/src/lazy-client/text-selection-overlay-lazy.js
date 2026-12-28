@@ -55,10 +55,15 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
     const skipMountCaptureRef = useRef(false)
     const contextSelectionRef = useRef(null)
     const skipIdlePreloadRef = useRef(false)
+    const armedAttemptRef = useRef(undefined)
 
     const onOverlayError = useCallback(() => {
       skipIdlePreloadRef.current = true
-      OverlayComponent.reset?.()
+      const failedAttempt = armedAttemptRef.current
+      armedAttemptRef.current = undefined
+      if (failedAttempt === undefined || OverlayComponent.attempt?.() === failedAttempt) {
+        OverlayComponent.reset?.(failedAttempt)
+      }
       setArmed(false)
     }, [])
 
@@ -95,6 +100,7 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
       const arm = () => {
         if (!active || loading) return
         if (OverlayComponent.isLoaded?.()) {
+          armedAttemptRef.current = OverlayComponent.attempt?.()
           active = false
           setArmed(true)
           return
@@ -102,7 +108,7 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
         const startAttempt = OverlayComponent.attempt?.()
         const resetFailedAttempt = () => {
           if (startAttempt !== undefined && OverlayComponent.attempt?.() !== startAttempt) return
-          OverlayComponent.reset?.()
+          OverlayComponent.reset?.(startAttempt)
         }
         loading = true
         void Promise.resolve(OverlayComponent.preload?.()).then((loaded) => {
@@ -112,6 +118,7 @@ export function createLazyTextSelectionOverlay(OverlayComponent = LazyOverlay) {
             return
           }
           if (!active) return
+          armedAttemptRef.current = OverlayComponent.attempt?.() ?? startAttempt
           active = false
           setArmed(true)
         }, () => {

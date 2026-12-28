@@ -1755,8 +1755,7 @@ export function createUpdatePopoverLoader(
         .then((mod) => {
           const view = mod?.UpdatePopover ?? null
           if (!view) {
-            attempt += 1
-            inflight = null
+            throw new Error('UpdatePopover module did not export UpdatePopover')
           }
           return view
         })
@@ -1792,7 +1791,10 @@ export function UpdateButton({ useUpdate, actions, loadPopover = loadUpdatePopov
     void loadPopover().then((View) => {
       if (!alive) return
       if (View) setPopoverView(() => View)
-      else setOpen(false)
+      else {
+        setOpen(false)
+        actions?.reportError?.(new Error('UpdatePopover module did not export UpdatePopover'), 'update')
+      }
     }, (loadError) => {
       if (!alive) return
       setOpen(false)

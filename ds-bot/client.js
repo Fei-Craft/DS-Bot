@@ -29933,10 +29933,11 @@ var init_i18n = __esm({
 
 // src/client/diagnostics-report.js
 function clientFacts() {
+  const win = typeof window === "undefined" ? globalThis : window;
   return {
-    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : window.dshDesktop ? "DSH Desktop" : "DSH Web",
+    surface: globalThis.dsBotApp ? "DS Bot Desktop" : globalThis.dsBotPlugins ? "DS Bot Web" : win?.dshDesktop ? "DSH Desktop" : "DSH Web",
     language: language(),
-    userAgent: navigator.userAgent
+    userAgent: typeof navigator === "undefined" ? "" : navigator.userAgent
   };
 }
 function issueUrl(base, { what = "", diagnostics }) {
@@ -31056,11 +31057,11 @@ var init_live_voice_header = __esm({
 
 // src/client/brand.js
 function isStandaloneDesktop(scope) {
+  if (STANDALONE_BUILD) return true;
   if (scope !== void 0) {
     if (!scope || typeof scope !== "object") return false;
     return Boolean(scope.dsBotApp);
   }
-  if (STANDALONE_BUILD) return true;
   const win = defaultScope();
   return Boolean(win?.dsBotApp ?? globalThis.dsBotApp);
 }
@@ -76308,11 +76309,15 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
   const long = value.trim().length >= MIN_VALUE;
   const refReady = validOpRef(reference);
   const ready = usingExternal ? refReady : long;
+  const autoOpenTech = () => {
+    if (techOpen) return;
+    setTechOpen(true);
+    setTechAutoOpened(true);
+  };
   const save = () => {
     if (!ready || busy) {
       if (usingExternal && reference !== "" && !refReady && !busy) {
-        setTechOpen(true);
-        setTechAutoOpened(true);
+        autoOpenTech();
       }
       return;
     }
@@ -76386,8 +76391,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       const nextRef = reference === "" && typeof secret.reference === "string" && secret.reference !== "" ? secret.reference : reference;
       if (nextRef !== reference) setReference(nextRef);
       if (nextRef !== "" && !validOpRef(nextRef)) {
-        setTechOpen(true);
-        setTechAutoOpened(true);
+        autoOpenTech();
       }
     }
     setReplacing(true);
@@ -76442,8 +76446,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
       hold();
       setSource(next);
       if (next === "onepassword" && reference !== "" && !validOpRef(reference) && !techDismissed) {
-        setTechOpen(true);
-        setTechAutoOpened(true);
+        autoOpenTech();
       }
     },
     className: "bt-secret-seg-compact"
@@ -76477,8 +76480,7 @@ function SecretCard({ sessionId, bot, request: request2, roster, actions, inline
         const nextTarget = event?.relatedTarget;
         if (nextTarget && cardRef.current?.contains?.(nextTarget)) return;
         if (reference !== "" && !refReady && !techDismissed) {
-          setTechOpen(true);
-          setTechAutoOpened(true);
+          autoOpenTech();
         }
       }
     } : {
@@ -94553,8 +94555,7 @@ function createUpdatePopoverLoader(importChunk = () => Promise.resolve().then(()
       inflight = Promise.resolve().then(() => bustedUrl ? importUrl(bustedUrl) : importChunk()).then((mod) => {
         const view = mod?.UpdatePopover ?? null;
         if (!view) {
-          attempt += 1;
-          inflight = null;
+          throw new Error("UpdatePopover module did not export UpdatePopover");
         }
         return view;
       }).catch((error) => {
@@ -94581,7 +94582,10 @@ function UpdateButton({ useUpdate, actions, loadPopover = loadUpdatePopover }) {
     void loadPopover().then((View) => {
       if (!alive) return;
       if (View) setPopoverView(() => View);
-      else setOpen(false);
+      else {
+        setOpen(false);
+        actions?.reportError?.(new Error("UpdatePopover module did not export UpdatePopover"), "update");
+      }
     }, (loadError) => {
       if (!alive) return;
       setOpen(false);

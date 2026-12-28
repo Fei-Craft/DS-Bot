@@ -1302,6 +1302,60 @@ test('LazyTextSelectionOverlay allows Ctrl+A keyboard selection (Control release
       if (origPlatform) Object.defineProperty(navigator, 'platform', origPlatform)
       else delete navigator.platform
     }
+
+    // 8. Concurrent instances sharing a createRetryableLazy singleton scope error-boundary resets
+    //    to the failing attempt so a second instance failing on a stale attempt does not clobber
+    //    the already-advanced attempt.
+    let sharedThrow = false
+    const SharedLazy = createRetryableLazy(
+      () => Promise.resolve({
+        TextSelectionOverlay() {
+          if (sharedThrow) throw new Error('shared instance boom')
+          return React.createElement('div', { className: 'shared-ok' })
+        },
+      }),
+      mod => mod.TextSelectionOverlay,
+    )
+    const SharedWrapper = createLazyTextSelectionOverlay(SharedLazy)
+    const origSharedErr = console.error
+    console.error = () => {}
+    const sharedView1 = mountDom(React.createElement(SharedWrapper, {
+      sessionId: 's-shared-1',
+      containerRef: { current: container },
+    }))
+    const sharedView2 = mountDom(React.createElement(SharedWrapper, {
+      sessionId: 's-shared-2',
+      containerRef: { current: container },
+    }))
+    try {
+      // Arm both instances on attempt 0.
+      await React.act(async () => {
+        document.dispatchEvent(makeEvent('mouseup', { button: 0 }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(SharedLazy.attempt(), 0)
+      // Trigger a render error in both instances on attempt 0: attempt must advance only once (0 -> 1).
+      sharedThrow = true
+      await React.act(async () => {
+        sharedView1.rerender(React.createElement(SharedWrapper, {
+          sessionId: 's-shared-1-boom',
+          containerRef: { current: container },
+        }))
+        sharedView2.rerender(React.createElement(SharedWrapper, {
+          sessionId: 's-shared-2-boom',
+          containerRef: { current: container },
+        }))
+        await new Promise(resolve => setImmediate(resolve))
+      })
+      assert.equal(SharedLazy.attempt(), 1, 'concurrent error-boundary catches on the same attempt must only advance attempt once')
+      // Calling reset with a stale expectedAttempt is a no-op.
+      SharedLazy.reset(0)
+      assert.equal(SharedLazy.attempt(), 1)
+    } finally {
+      console.error = origSharedErr
+      sharedView1.unmount()
+      sharedView2.unmount()
+    }
   } finally {
     globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct
     window.requestIdleCallback = origRIC
