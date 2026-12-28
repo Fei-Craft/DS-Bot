@@ -739,7 +739,90 @@ test('DynamicIsland hoverReveal expands on focus, stays open while focus remains
     assert.equal(tree.props['data-compact'], true, 'mouse leave collapses hoverReveal pods')
     assert.equal(topFocusCount, 2, 'mouse leave restores focus to .bt-island-top instead of dropping it to body')
     assert.equal(fakeDoc.activeElement, topButton)
+
+    // 9. Toggling hasPods to false clears pending leaveTimer/blurTimer so a stale timer
+    //    cannot collapse a freshly revealed island when pods return within 180ms.
+    tree.props.onMouseEnter()
+    tree = render(ui.DynamicIsland, props)
+    currentTree = tree
+    tree.props.onMouseLeave()
+    tree.props.onFocus({ target: { matches: sel => sel === ':focus-visible' } })
+    tree = render(ui.DynamicIsland, props)
+    currentTree = tree
+    tree.props.onBlur({ relatedTarget: outsideNode })
+    assert.equal(timers.size, 1, 'blurTimer is pending before hasPods toggles false')
+    tree = render(ui.DynamicIsland, { ...props, pods: [] })
+    currentTree = tree
+    assert.equal(timers.size, 0, 'clearing hasPods cancels pending leaveTimer/blurTimer')
+    tree = render(ui.DynamicIsland, props)
+    currentTree = tree
+    tree.props.onMouseEnter()
+    tree = render(ui.DynamicIsland, props)
+    currentTree = tree
+    assert.equal(tree.props['data-compact'], undefined, 're-revealed island stays open')
   } finally {
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})
+
+test('standalone DynamicIsland provides IslandLiveContext to IslandNotice inside pill', () => {
+  const { ui, h, render } = loadUi()
+  const props = {
+    pill: h('button', { type: 'button', className: 'bt-pill' },
+      h(ui.IslandNotice, { shown: true, icon: h('svg'), label: 'Memory updated' })),
+    pods: [{ id: 'p1', node: h(ui.IslandPod, { label: 'Tasks (1/2)', live: 'polite', livePriority: 1 }) }],
+  }
+  render(ui.DynamicIsland, props)
+  const tree = render(ui.DynamicIsland, props)
+  const pillBtn = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-pill')[0]
+  assert.ok(pillBtn, 'pill button rendered')
+  assert.equal(findAll(pillBtn, n => n.props?.role === 'status' || n.props?.role === 'alert').length, 0,
+    'IslandNotice inside standalone DynamicIsland pill must not mount role="status" inside <button>')
+  const polite = findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]
+  assert.ok(polite, 'standalone DynamicIsland mounts polite IslandLiveNodes')
+  assert.equal(textOf(polite), 'Memory updated', 'IslandNotice routes its announcement to DynamicIsland live region')
+})
+
+test('IslandPod updating liveText to empty clears its token instead of re-announcing a lower-priority pod', () => {
+  const { ui, h, render } = loadUi()
+  const prevNow = Date.now
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  let now = 5000
+  const timers = new Map()
+  let nextId = 1
+  const Host = ({ showHigh, highText }) => h(ui.IslandLiveProvider, null,
+    h(ui.IslandPod, { label: 'Tasks (1/2)', live: 'polite', livePriority: 1 }),
+    showHigh ? h(ui.IslandPod, { label: highText, live: 'polite', livePriority: 3 }) : null)
+
+  try {
+    Date.now = () => now
+    globalThis.setTimeout = (cb) => { const id = nextId++; timers.set(id, cb); return id }
+    globalThis.clearTimeout = (id) => { timers.delete(id) }
+
+    // 1. Mount low-priority pod first and wait for it to announce.
+    render(Host, { showHigh: false, highText: '' })
+    let tree = render(Host, { showHigh: false, highText: '' })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (1/2)')
+
+    // 2. Mount higher-priority pod alongside it after throttle window.
+    now += 1500
+    render(Host, { showHigh: true, highText: 'Alert' })
+    tree = render(Host, { showHigh: true, highText: 'Alert' })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Alert')
+
+    // 3. Clear higher-priority pod text to '' while keeping live='polite'.
+    now += 1500
+    render(Host, { showHigh: true, highText: '' })
+    tree = render(Host, { showHigh: true, highText: '' })
+    for (const cb of [...timers.values()]) cb()
+    timers.clear()
+    tree = render(Host, { showHigh: true, highText: '' })
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), '',
+      'clearing high-priority pod text must not re-announce already-announced lower-priority pod')
+  } finally {
+    Date.now = prevNow
     globalThis.setTimeout = prevSetTimeout
     globalThis.clearTimeout = prevClearTimeout
   }

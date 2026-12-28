@@ -35166,7 +35166,7 @@ function pickLiveEntry(entries3, politeness, onlyUnannounced = false) {
   }
   return best;
 }
-function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite", livePriority = 2, liveChannel = null, className = "" }) {
+function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite", livePriority = 2, liveChannel = null, ariaHidden = false, className = "" }) {
   const inner = (0, import_react14.useRef)(null);
   const [width, setWidth] = (0, import_react14.useState)(0);
   (0, import_react14.useLayoutEffect)(() => {
@@ -35195,7 +35195,7 @@ function IslandNotice({ shown, icon: icon4 = null, label, live: live2 = "polite"
     "span",
     {
       className: className ? `bt-pill-mem ${className}` : "bt-pill-mem",
-      "aria-hidden": liveRole || !shown ? true : void 0,
+      "aria-hidden": ariaHidden || liveRole || !shown ? true : void 0,
       style: { "--bt-mem-w": `${width}px` }
     },
     (0, import_react14.createElement)(
@@ -35460,7 +35460,7 @@ function IslandPod({
   (0, import_react15.useEffect)(() => {
     if (!liveChannel) return void 0;
     const token = podTokenRef.current;
-    if (!liveRole) {
+    if (!liveRole || !liveText) {
       liveChannel.clear(token);
       return void 0;
     }
@@ -35601,6 +35601,14 @@ function DynamicIsland({
   }, []);
   (0, import_react15.useEffect)(() => {
     if (!hoverReveal || !hasPods) {
+      if (leaveTimer.current) {
+        clearTimeout(leaveTimer.current);
+        leaveTimer.current = null;
+      }
+      if (blurTimer.current) {
+        clearTimeout(blurTimer.current);
+        blurTimer.current = null;
+      }
       setHovered(false);
       setFocused(false);
     }
@@ -35685,6 +35693,7 @@ function DynamicIsland({
   };
   const canDismiss = (anyOpen || dismissible) && typeof onClose === "function" || hoverReveal && hasPods && revealed;
   const hasTop = pill !== null && pill !== void 0 || Boolean(compact2 && compactBadge);
+  const topEl = hasTop ? (0, import_react15.createElement)("div", { className: "bt-island-top" }, pill, compact2 ? compactBadge : null) : null;
   const podsEl = compact2 || !hasPods ? null : (0, import_react15.createElement)(
     "div",
     { ref: podsRef, className: "bt-goal-pod" },
@@ -35695,7 +35704,7 @@ function DynamicIsland({
       entry.node
     ))
   );
-  const wrappedPods = !parentLive ? (0, import_react15.createElement)(IslandLiveContext.Provider, { value: ownLive.channel }, podsEl) : podsEl;
+  const contentEl = !parentLive ? (0, import_react15.createElement)(IslandLiveContext.Provider, { value: ownLive.channel }, topEl, podsEl) : (0, import_react15.createElement)(import_react15.Fragment, null, topEl, podsEl);
   return (0, import_react15.createElement)(
     "div",
     {
@@ -35711,8 +35720,7 @@ function DynamicIsland({
       ...dataAttrs
     },
     canDismiss ? (0, import_react15.createElement)(IslandDismiss, { island, close: handleDismiss }) : null,
-    hasTop ? (0, import_react15.createElement)("div", { className: "bt-island-top" }, pill, compact2 ? compactBadge : null) : null,
-    wrappedPods,
+    contentEl,
     !parentLive ? (0, import_react15.createElement)(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }) : null
   );
 }
@@ -127248,6 +127256,7 @@ function memberWorkCount({ room: room2, bot, roomWork = [], roomApprovalsRaw = [
 var import_react138 = require("react");
 init_icons();
 init_motion();
+init_island_live();
 init_island();
 init_i18n();
 var NO_WORK3 = { bots: {}, rooms: {}, approvals: [] };
@@ -127597,13 +127606,32 @@ function approvalSummary(approvals) {
 }
 function ApprovalIslandPod({ approvals, open, room: room2, targetId = room2?.id, actions, readOnly = false }) {
   const hasApprovals = Boolean(approvals && approvals.length > 0);
+  const summary = hasApprovals ? approvalSummary(approvals) : null;
+  const liveText = summary ? approvals.length > 1 ? `${summary.label} (${approvals.length})` : summary.label : "";
+  const liveChannel = (0, import_react138.useContext)(IslandLiveContext);
+  const podTokenRef = (0, import_react138.useRef)(null);
+  if (!podTokenRef.current) podTokenRef.current = /* @__PURE__ */ Symbol("approval-island-pod");
+  (0, import_react138.useEffect)(() => {
+    if (!liveChannel) return void 0;
+    const token = podTokenRef.current;
+    if (!liveText) {
+      liveChannel.clear(token);
+      return void 0;
+    }
+    liveChannel.report(token, "polite", liveText, 3);
+    return void 0;
+  }, [liveChannel, liveText]);
+  (0, import_react138.useEffect)(() => () => {
+    liveChannel?.clear(podTokenRef.current);
+  }, [liveChannel]);
   const panelSlot = useIslandExit(hasApprovals && open, hasApprovals ? (0, import_react138.createElement)(
     "div",
     { className: "bt-apv-panel", role: "region", "aria-label": t("Waiting for your approval") },
     approvals.map((item) => item.kind === "computer-app" ? (0, import_react138.createElement)(ComputerAppApprovalCard, { key: `c:${item.id}`, ask: item.ask, bot: item.bot, actions, showBot: true, readOnly }) : (0, import_react138.createElement)(ApprovalCard, { key: `t:${item.id}`, approval: item.approval, bot: item.bot, actions, showBot: true, readOnly }))
   ) : null);
   if (!hasApprovals) return null;
-  const { bots, label } = approvalSummary(approvals);
+  const { bots, label } = summary;
+  const liveRegion = !liveChannel && liveText ? (0, import_react138.createElement)("span", { className: "bt-sr", role: "status", "aria-live": "polite", "aria-atomic": "true" }, liveText) : null;
   return (0, import_react138.createElement)(
     import_react138.Fragment,
     null,
@@ -127631,6 +127659,7 @@ function ApprovalIslandPod({ approvals, open, room: room2, targetId = room2?.id,
       ) : null,
       (0, import_react138.createElement)("span", { className: "bt-goal-chev", "aria-hidden": true }, (0, import_react138.createElement)(ChevronDownIcon))
     ),
+    liveRegion,
     panelSlot
   );
 }
@@ -130979,8 +131008,8 @@ function useMemoryNotice(ids, useMemoryNews) {
   }, [seen]);
   return shown;
 }
-function MemoryNotice({ shown, liveChannel }) {
-  return (0, import_react141.createElement)(IslandNotice, { shown, icon: (0, import_react141.createElement)(MemoryIcon), label: t("Memory updated"), liveChannel });
+function MemoryNotice({ shown, live: live2 = "polite", liveChannel = null, ariaHidden = false }) {
+  return (0, import_react141.createElement)(IslandNotice, { shown, icon: (0, import_react141.createElement)(MemoryIcon), label: t("Memory updated"), live: live2, liveChannel, ariaHidden });
 }
 function ConnectionIslandPod({ status, onReconnect }) {
   if (!status || status === "connected") return null;
@@ -131364,6 +131393,20 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
   }, [podRows]);
   const headRef = (0, import_react141.useRef)(null);
   const islandLive = useIslandLiveRegion();
+  const memoryNoticeTokenRef = (0, import_react141.useRef)(null);
+  if (!memoryNoticeTokenRef.current) memoryNoticeTokenRef.current = /* @__PURE__ */ Symbol("memory-notice");
+  (0, import_react141.useEffect)(() => {
+    const token = memoryNoticeTokenRef.current;
+    if (!memoryNotice) {
+      islandLive.channel.clear(token);
+      return void 0;
+    }
+    islandLive.channel.report(token, "polite", t("Memory updated"), 2);
+    return void 0;
+  }, [islandLive.channel, memoryNotice]);
+  (0, import_react141.useEffect)(() => () => {
+    islandLive.channel.clear(memoryNoticeTokenRef.current);
+  }, [islandLive.channel]);
   const pill = (0, import_react141.createElement)(
     "button",
     {
@@ -131384,7 +131427,7 @@ function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus, useSe
       (0, import_react141.createElement)("span", { className: "bt-pill-name" }, name)
     ) : (0, import_react141.createElement)("span", { className: "bt-pill-name" }, away ? t("Back to chat") : bot?.name ?? room2?.name ?? (title || t("New chat")), !away && bot?.engine ? (0, import_react141.createElement)(AgentBadge, { engine: bot.engine }) : null),
     goalShown && view?.number !== void 0 ? (0, import_react141.createElement)("span", { className: "bt-pill-count" }, `${view.number}/${view.count}`) : null,
-    (0, import_react141.createElement)(MemoryNotice, { shown: memoryNotice, liveChannel: islandLive.channel }),
+    (0, import_react141.createElement)(MemoryNotice, { shown: memoryNotice, live: "off", ariaHidden: true }),
     (0, import_react141.createElement)("span", { className: "bt-pill-go", "aria-hidden": true }, (0, import_react141.createElement)(GoArrow))
   );
   const approvalPod = showApprovals ? (0, import_react141.createElement)(ApprovalIslandPod, { approvals, open: approvalOpen, room: room2, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null;

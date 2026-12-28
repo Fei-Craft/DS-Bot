@@ -18,7 +18,7 @@ function pickLiveEntry(entries, politeness, onlyUnannounced = false) {
 
 // Transient horizontal stretch notice inside the main capsule (e.g. "Memory updated").
 // Measures its real scrollWidth so the capsule's spring runs between true widths.
-export function IslandNotice({ shown, icon = null, label, live = 'polite', livePriority = 2, liveChannel = null, className = '' }) {
+export function IslandNotice({ shown, icon = null, label, live = 'polite', livePriority = 2, liveChannel = null, ariaHidden = false, className = '' }) {
   const inner = useRef(null)
   const [width, setWidth] = useState(0)
   useLayoutEffect(() => {
@@ -45,7 +45,7 @@ export function IslandNotice({ shown, icon = null, label, live = 'polite', liveP
   }, [channel])
   const pill = h('span', {
     className: className ? `bt-pill-mem ${className}` : 'bt-pill-mem',
-    'aria-hidden': liveRole || !shown ? true : undefined,
+    'aria-hidden': ariaHidden || liveRole || !shown ? true : undefined,
     style: { '--bt-mem-w': `${width}px` },
   },
   h('span', { className: 'bt-pill-mem-in', ref: inner },

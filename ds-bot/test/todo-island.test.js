@@ -11,7 +11,7 @@ const { outputFiles } = await build({
       export { TodoIslandPod, hasActiveTodos } from './src/client/todo-island.js'
       export { ComputerIslandPod } from './src/client/computer.js'
       export { LearningIslandPod } from './src/client/learning-card.js'
-      export { MemberWorkIslandPod } from './src/client/member-status.js'
+      export { ApprovalIslandPod, MemberWorkIslandPod } from './src/client/member-status.js'
     `,
     resolveDir: fileURLToPath(new URL('..', import.meta.url)),
     loader: 'js',
@@ -69,6 +69,9 @@ function createRenderer() {
     URLSearchParams,
     setTimeout,
     clearTimeout,
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    MutationObserver: class { observe() {} disconnect() {} },
     document: { body: { dataset: {}, style: { getPropertyValue: () => '', setProperty: () => {}, removeProperty: () => {} } }, documentElement: { hasAttribute: () => false }, addEventListener: () => {}, removeEventListener: () => {}, querySelector: () => null },
     window: { addEventListener: () => {}, removeEventListener: () => {}, visualViewport: null },
     require: (name) => {
@@ -330,7 +333,7 @@ test('HeaderPill member-work pod expands/collapses cleanly, yields immediately t
 
 test('all ds-bot IslandPod callers emit polite or assertive live announcements via IslandPod', () => {
   const {
-    exports: { ConnectionIslandPod, ComputerIslandPod, LearningIslandPod, MemberWorkIslandPod, TodoIslandPod },
+    exports: { ApprovalIslandPod, ConnectionIslandPod, ComputerIslandPod, LearningIslandPod, MemberWorkIslandPod, TodoIslandPod },
     expand,
     findAll,
     textOf,
@@ -426,4 +429,120 @@ test('all ds-bot IslandPod callers emit polite or assertive live announcements v
   assert.equal(todoLive.props.role, 'status')
   assert.equal(todoLive.props['aria-live'], 'polite')
   assert.equal(textOf(todoLive), 'Active task (1/2)')
+
+  // 6. ApprovalIslandPod: polite status announcement (fallback .bt-sr outside IslandLiveProvider).
+  const apvTree = expand({
+    type: ApprovalIslandPod,
+    props: {
+      approvals: [{ id: 'ap-1', kind: 'tool', approval: { id: 'ap-1', tool: 'bash' }, bot: roster.byId.a }],
+      open: false,
+      room: roster.roomsById.r1,
+      actions: {},
+    },
+    children: [],
+  })
+  const apvBtn = findAll(apvTree, n => n.type === 'button' && n.props?.className === 'bt-apv-bar')[0]
+  assert.ok(apvBtn, 'ApprovalIslandPod renders its interactive button')
+  assert.equal(findAll(apvBtn, n => n.props?.role === 'status').length, 0, 'no role="status" inside approval button')
+  const apvLive = findAll(apvTree, n => n.props?.className === 'bt-sr')[0]
+  assert.equal(apvLive.props.role, 'status')
+  assert.equal(apvLive.props['aria-live'], 'polite')
+  assert.equal(textOf(apvLive), 'Alpha is waiting for your approval')
+})
+
+test('HeaderPill routes ApprovalIslandPod to IslandLiveNodes and keeps MemoryNotice stable across showIsland transitions', () => {
+  const { exports: { HeaderPill }, expand, findAll, textOf, effects } = createRenderer()
+  const flush = () => { while (effects.length) effects.shift()?.() }
+  const hook = value => (select => select(value))
+  const roster = {
+    bots: [{ id: 'a', name: 'Alpha', sessionId: 'a' }],
+    byId: {
+      a: { id: 'a', name: 'Alpha', sessionId: 'a' },
+      b: { id: 'b', name: 'Beta', sessionId: 'b' },
+    },
+    roomsById: {
+      r1: { id: 'r1', name: '#ops', members: ['a', 'b'] },
+    },
+    exchangeTurns: {},
+    questions: {},
+  }
+  const renderHeader = ({ sessionId = 'a', memorySeen = 0, todos = [], work = { bots: {}, rooms: {}, approvals: [] } }) => {
+    const out = expand({
+      type: HeaderPill,
+      props: {
+        sessionId,
+        useRoster: hook(roster),
+        useSessions: hook({ byId: {} }),
+        useSessionStatus: hook(new Map()),
+        useSession: hook({}),
+        useActivity: hook({}),
+        useMemoryNews: hook(memorySeen ? { a: { seen: memorySeen } } : {}),
+        useTurnClock: hook({}),
+        useUi: hook({}),
+        useLive: hook({}),
+        useWork: hook(work),
+        useComputer: hook({ asks: {} }),
+        todos,
+        actions: new Proxy({}, { get: () => () => {} }),
+      },
+      children: [],
+    })
+    flush()
+    return out
+  }
+
+  // 1. MemoryNotice active while showIsland is false.
+  const seen = Date.now()
+  renderHeader({ sessionId: 'a', memorySeen: seen, todos: [] })
+  renderHeader({ sessionId: 'a', memorySeen: seen, todos: [] })
+  let tree = renderHeader({ sessionId: 'a', memorySeen: seen, todos: [] })
+  const pill1 = findAll(tree, n => n.type === 'button' && n.props?.className === 'bt-pill')[0]
+  assert.ok(pill1)
+  assert.equal(findAll(pill1, n => n.props?.role === 'status' || n.props?.role === 'alert').length, 0)
+  const memSpan = findAll(pill1, n => String(n.props?.className ?? '').includes('bt-pill-mem'))[0]
+  assert.equal(memSpan?.props?.['aria-hidden'], true)
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Memory updated')
+
+  // 2. While MemoryNotice is active, a lower-priority todo pod appears (showIsland flips false -> true).
+  //    Because MemoryNotice reporting is anchored in HeaderPill, it is not cleared/remounted.
+  renderHeader({ sessionId: 'a', memorySeen: seen, todos: [{ content: 'Check logs', status: 'in_progress' }] })
+  tree = renderHeader({ sessionId: 'a', memorySeen: seen, todos: [{ content: 'Check logs', status: 'in_progress' }] })
+  assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Memory updated')
+
+  // 3. Group approval pod announces via IslandLiveNodes with priority 3 over member work (priority 1).
+  const roomCtx = createRenderer()
+  const flushRoom = () => { while (roomCtx.effects.length) roomCtx.effects.shift()?.() }
+  const work = {
+    bots: {},
+    rooms: { r1: [{ botId: 'b', since: 300, tool: 'edit' }] },
+    approvals: [{ id: 'ap-1', botId: 'a', roomId: 'r1', tool: 'bash', answerable: true, at: 250 }],
+  }
+  const renderRoom = () => {
+    const out = roomCtx.expand({
+      type: roomCtx.exports.HeaderPill,
+      props: {
+        sessionId: 'r1',
+        useRoster: hook(roster),
+        useSessions: hook({ byId: {} }),
+        useSessionStatus: hook(new Map()),
+        useSession: hook({}),
+        useActivity: hook({}),
+        useMemoryNews: hook({}),
+        useTurnClock: hook({}),
+        useUi: hook({}),
+        useLive: hook({}),
+        useWork: hook(work),
+        useComputer: hook({ asks: {} }),
+        todos: [],
+        actions: new Proxy({}, { get: () => () => {} }),
+      },
+      children: [],
+    })
+    flushRoom()
+    return out
+  }
+  renderRoom()
+  const roomTree = renderRoom()
+  const polite = roomCtx.findAll(roomTree, n => n.props?.['data-bt-island-live'] === 'polite')[0]
+  assert.equal(roomCtx.textOf(polite), 'Alpha is waiting for your approval')
 })

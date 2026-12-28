@@ -140,7 +140,7 @@ export function IslandPod({
   useEffect(() => {
     if (!liveChannel) return undefined
     const token = podTokenRef.current
-    if (!liveRole) {
+    if (!liveRole || !liveText) {
       liveChannel.clear(token)
       return undefined
     }
@@ -284,6 +284,8 @@ export function DynamicIsland({
   }, [])
   useEffect(() => {
     if (!hoverReveal || !hasPods) {
+      if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = null }
+      if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null }
       setHovered(false)
       setFocused(false)
     }
@@ -356,15 +358,16 @@ export function DynamicIsland({
   const canDismiss = ((anyOpen || dismissible) && typeof onClose === 'function')
     || (hoverReveal && hasPods && revealed)
   const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge)
+  const topEl = hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null
   const podsEl = compact || !hasPods
     ? null
     : h('div', { ref: podsRef, className: 'bt-goal-pod' },
         visiblePods.map((entry, idx) => h(Fragment, { key: entry.id ?? idx },
           idx > 0 ? h('span', { className: 'bt-island-sep', 'aria-hidden': true }) : null,
           entry.node)))
-  const wrappedPods = !parentLive
-    ? h(IslandLiveContext.Provider, { value: ownLive.channel }, podsEl)
-    : podsEl
+  const contentEl = !parentLive
+    ? h(IslandLiveContext.Provider, { value: ownLive.channel }, topEl, podsEl)
+    : h(Fragment, null, topEl, podsEl)
 
   return h('div', {
     ref: island,
@@ -379,8 +382,7 @@ export function DynamicIsland({
     ...dataAttrs,
   },
   canDismiss ? h(IslandDismiss, { island, close: handleDismiss }) : null,
-  hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null,
-  wrappedPods,
+  contentEl,
   !parentLive ? h(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }) : null)
 }
 

@@ -1,10 +1,11 @@
-import { createElement as h, Fragment, useState } from 'react'
+import { createElement as h, Fragment, useContext, useEffect, useRef, useState } from 'react'
 import { BotMark, RoomAvatar, colorOf, toolState } from './mark.js'
 import { inkText } from '../shared/inks.js'
 import { ChevronDownIcon, ChevronRightIcon } from './icons.js'
 import { Elapsed, Shimmer, workPhrase } from './cells.js'
 import { SPRING_TAP, spring } from './motion.js'
 import { AppAccessCard, ToolApprovalCard } from './approval-card.js'
+import { IslandLiveContext } from './ui/island-live.js'
 import { IslandPanel, IslandPod, useIslandExit } from './ui/island.js'
 import { t } from './i18n.js'
 import { OPEN, STATUS_KEY, taskUrgency } from './task-board.js'
@@ -397,6 +398,26 @@ function approvalSummary(approvals) {
 // (for a group chat or a Bot with background-task approvals).
 export function ApprovalIslandPod({ approvals, open, room, targetId = room?.id, actions, readOnly = false }) {
   const hasApprovals = Boolean(approvals && approvals.length > 0)
+  const summary = hasApprovals ? approvalSummary(approvals) : null
+  const liveText = summary
+    ? (approvals.length > 1 ? `${summary.label} (${approvals.length})` : summary.label)
+    : ''
+  const liveChannel = useContext(IslandLiveContext)
+  const podTokenRef = useRef(null)
+  if (!podTokenRef.current) podTokenRef.current = Symbol('approval-island-pod')
+  useEffect(() => {
+    if (!liveChannel) return undefined
+    const token = podTokenRef.current
+    if (!liveText) {
+      liveChannel.clear(token)
+      return undefined
+    }
+    liveChannel.report(token, 'polite', liveText, 3)
+    return undefined
+  }, [liveChannel, liveText])
+  useEffect(() => () => {
+    liveChannel?.clear(podTokenRef.current)
+  }, [liveChannel])
   const panelSlot = useIslandExit(hasApprovals && open, hasApprovals
     ? h('div', { className: 'bt-apv-panel', role: 'region', 'aria-label': t('Waiting for your approval') },
         approvals.map(item => (item.kind === 'computer-app'
@@ -404,7 +425,10 @@ export function ApprovalIslandPod({ approvals, open, room, targetId = room?.id, 
           : h(ApprovalCard, { key: `t:${item.id}`, approval: item.approval, bot: item.bot, actions, showBot: true, readOnly }))))
     : null)
   if (!hasApprovals) return null
-  const { bots, label } = approvalSummary(approvals)
+  const { bots, label } = summary
+  const liveRegion = !liveChannel && liveText
+    ? h('span', { className: 'bt-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, liveText)
+    : null
   return h(Fragment, null,
     h('button', {
       type: 'button', className: 'bt-apv-bar', 'aria-expanded': open,
@@ -419,6 +443,7 @@ export function ApprovalIslandPod({ approvals, open, room, targetId = room?.id, 
         h(BotMark, { bot, size: 18, state: 'alert' }))),
       bots.length > FACES_MAX ? h('span', { className: 'bt-goal-more' }, `+${bots.length - FACES_MAX}`) : null) : null,
     h('span', { className: 'bt-goal-chev', 'aria-hidden': true }, h(ChevronDownIcon))),
+    liveRegion,
     panelSlot)
 }
 

@@ -50,8 +50,8 @@ function useMemoryNotice(ids, useMemoryNews) {
 }
 
 // The notice the pill stretches to show via the canonical `IslandNotice` carrier.
-function MemoryNotice({ shown, liveChannel }) {
-  return h(IslandNotice, { shown, icon: h(MemoryIcon), label: t('Memory updated'), liveChannel })
+function MemoryNotice({ shown, live = 'polite', liveChannel = null, ariaHidden = false }) {
+  return h(IslandNotice, { shown, icon: h(MemoryIcon), label: t('Memory updated'), live, liveChannel, ariaHidden })
 }
 
 export function ConnectionIslandPod({ status, onReconnect }) {
@@ -467,6 +467,20 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
   }, [podRows])
   const headRef = useRef(null)
   const islandLive = useIslandLiveRegion()
+  const memoryNoticeTokenRef = useRef(null)
+  if (!memoryNoticeTokenRef.current) memoryNoticeTokenRef.current = Symbol('memory-notice')
+  useEffect(() => {
+    const token = memoryNoticeTokenRef.current
+    if (!memoryNotice) {
+      islandLive.channel.clear(token)
+      return undefined
+    }
+    islandLive.channel.report(token, 'polite', t('Memory updated'), 2)
+    return undefined
+  }, [islandLive.channel, memoryNotice])
+  useEffect(() => () => {
+    islandLive.channel.clear(memoryNoticeTokenRef.current)
+  }, [islandLive.channel])
   const pill = h('button', {
     type: 'button', className: 'bt-pill', 'data-panel-opener': '', 'aria-expanded': away ? undefined : detailsOpen, 'data-memory': memoryNotice ? 'updated' : undefined,
     'aria-label': away ? t('Back to chat') : memoryNotice ? t('Memory updated. Open {name}\'s memory', { name: roster.byId[changed]?.name ?? name }) : t('View conversation details'),
@@ -481,7 +495,7 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
         h('span', { className: 'bt-pill-name' }, name))
       : h('span', { className: 'bt-pill-name' }, away ? t('Back to chat') : bot?.name ?? room?.name ?? (title || t('New chat')), !away && bot?.engine ? h(AgentBadge, { engine: bot.engine }) : null),
     goalShown && view?.number !== undefined ? h('span', { className: 'bt-pill-count' }, `${view.number}/${view.count}`) : null,
-    h(MemoryNotice, { shown: memoryNotice, liveChannel: islandLive.channel }),
+    h(MemoryNotice, { shown: memoryNotice, live: 'off', ariaHidden: true }),
     h('span', { className: 'bt-pill-go', 'aria-hidden': true }, h(GoArrow)))
   const approvalPod = showApprovals ? h(ApprovalIslandPod, { approvals, open: approvalOpen, room, targetId: approvalTargetId, actions, readOnly: Boolean(roster.readOnly) }) : null
   const goalIsland = showIsland
