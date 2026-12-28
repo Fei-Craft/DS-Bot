@@ -2274,4 +2274,44 @@ describe('finding the team', () => {
     assert.equal(existsSync(join(workspace, 'imported.txt')), false)
     assert.equal(JSON.parse(readFileSync(join(to, 'bot', 'state.json'), 'utf8')).bots.old1.name, 'Existing')
   })
+
+  test('replace: true preserves .env and user-updated .credentials.yaml written after prepareKeys', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'ds-bot-replace-key-race-'))
+    t.after(() => {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+      rmSync(root, { recursive: true, force: true })
+    })
+    const from = join(root, 'dsh')
+    const to = join(root, 'data')
+    const workspace = join(root, 'workspace')
+
+    write(join(from, 'bot', 'state.json'), JSON.stringify({ bots: { dsh1: { id: 'dsh1', name: 'Imported' } }, rooms: {} }))
+    write(join(from, '.env'), 'FROM_KEY=1\n')
+    write(join(from, '.credentials.yaml'), 'version: 1\nrecords:\n  deepseek/default:\n    apiKey: from-key\n')
+    write(join(to, 'bot', 'state.json'), JSON.stringify({ bots: { old1: { id: 'old1', name: 'Existing' } }, rooms: {} }))
+    write(join(to, '.credentials.yaml'), 'version: 1\nrecords:\n  client-connection/grant: host-only\n')
+
+    const realRename = disk.promises.rename
+    t.mock.method(disk.promises, 'rename', async (src, dst) => {
+      const result = await realRename(src, dst)
+      if (src === join(to, 'bot') && typeof dst === 'string' && dst.includes('bot-backup-')) {
+        writeFileSync(join(to, '.env'), 'CONCURRENT_USER_ENV=1\n')
+        writeFileSync(join(to, '.credentials.yaml'), 'version: 1\nrecords:\n  openai/default:\n    apiKey: user-added\n')
+      }
+      return result
+    })
+    const { importTeam: importWithReplaceKeyRace } = await import('../src/import.mjs?replace-key-race')
+
+    const summary = await importWithReplaceKeyRace({ from, to, workspace, replace: true })
+    assert.equal(readFileSync(join(to, '.env'), 'utf8'), 'CONCURRENT_USER_ENV=1\n')
+    assert.match(readFileSync(join(to, '.credentials.yaml'), 'utf8'), /user-added/u)
+    assert.doesNotMatch(readFileSync(join(to, '.credentials.yaml'), 'utf8'), /from-key/u)
+    assert.equal(readJson(join(to, 'bot', 'state.json')).bots.dsh1.name, 'Imported')
+    assert.deepEqual(summary.keys, [])
+    assert.deepEqual(summary.keptKeys, ['.credentials.yaml', '.env'])
+    const persisted = readJson(join(to, 'bot', 'imported.json'))
+    assert.deepEqual(persisted.keys, [])
+    assert.deepEqual(persisted.keptKeys, ['.credentials.yaml', '.env'])
+  })
 })

@@ -438,16 +438,35 @@ async function commitKeys(stage, planned, rollback) {
   const kept = []
   for (const { name, staged, target, replaceExisting } of planned) {
     let saved
-    if (rollback !== undefined && existsSync(target)) {
-      saved = join(rollback.keysBackupDir, name)
-      await mkdir(dirname(saved), { recursive: true })
-      await rename(target, saved)
-      rollback.keysBackedUp = true
-    }
-    if (rollback !== undefined) rollback.keys.push({ target, saved })
     if (rollback !== undefined) {
-      await rename(staged, target)
+      if (existsSync(target)) {
+        if (!replaceExisting || name !== '.credentials.yaml' || !(await onlyHostRecords(target))) {
+          kept.push(name)
+          continue
+        }
+        saved = join(rollback.keysBackupDir, name)
+        await mkdir(dirname(saved), { recursive: true })
+        await rename(target, saved)
+        rollback.keysBackedUp = true
+      }
+      try {
+        await rename(staged, target)
+      } catch (error) {
+        if (saved !== undefined) {
+          try {
+            await rename(saved, target)
+          } catch {
+            rollback.keys.push({ target, saved })
+          }
+        }
+        throw error
+      }
+      rollback.keys.push({ target, saved })
     } else {
+      if (replaceExisting && existsSync(target) && (name !== '.credentials.yaml' || !(await onlyHostRecords(target)))) {
+        kept.push(name)
+        continue
+      }
       try {
         await cp(staged, target, { force: replaceExisting, errorOnExist: !replaceExisting })
       } catch (error) {
@@ -461,6 +480,17 @@ async function commitKeys(stage, planned, rollback) {
     if (process.platform !== 'win32') await chmod(target, 0o600)
   }
   return kept
+}
+
+async function recordNewlyKeptKeys(summary, stage, newlyKept) {
+  if (newlyKept.length === 0) return
+  const keptSet = new Set(newlyKept)
+  summary.keys = summary.keys.filter(name => !keptSet.has(name))
+  for (const name of newlyKept) {
+    if (!summary.keptKeys.includes(name)) summary.keptKeys.push(name)
+  }
+  console.warn(`DS Bot: the import kept the ${newlyKept.join(' and ')} that the data location has`)
+  await writeFile(join(stage, 'bot', 'imported.json'), `${JSON.stringify(summary, null, 2)}\n`)
 }
 
 async function copyNewEntries(fromDir, toDir, created, signal) {
@@ -793,15 +823,7 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
     }
     signal?.throwIfAborted()
     const newlyKept = await commitKeys(stage, plannedKeys)
-    if (newlyKept.length > 0) {
-      const keptSet = new Set(newlyKept)
-      summary.keys = summary.keys.filter(name => !keptSet.has(name))
-      for (const name of newlyKept) {
-        if (!summary.keptKeys.includes(name)) summary.keptKeys.push(name)
-      }
-      console.warn(`DS Bot: the import kept the ${newlyKept.join(' and ')} that the data location has`)
-      await writeFile(join(stage, 'bot', 'imported.json'), `${JSON.stringify(summary, null, 2)}\n`)
-    }
+    await recordNewlyKeptKeys(summary, stage, newlyKept)
     let modelPatchWritten = false
     if (modelPatch !== undefined) {
       await writeModelPatch(modelPatch)
@@ -863,7 +885,8 @@ async function copyThroughStage({ found, from, to, workspace, profile, dsh, curr
       await rename(targetBot, backupPath)
       rollback.botBackedUp = true
     }
-    await commitKeys(stage, plannedKeys, rollback)
+    const newlyKept = await commitKeys(stage, plannedKeys, rollback)
+    await recordNewlyKeptKeys(summary, stage, newlyKept)
     await moveSessionDirs(stage, to, sessions, signal, rollback)
     signal?.throwIfAborted()
     if (existsSync(join(stage, 'attachments'))) {
