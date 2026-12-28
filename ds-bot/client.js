@@ -35059,14 +35059,21 @@ function useIslandLiveRegion() {
       const elapsed = now3 - meta.lastAt;
       if (meta.lastAt === 0 || elapsed >= POLITE_THROTTLE_MS) {
         clearTimer();
-        if (commit("polite")) meta.lastAt = now3;
+        if (commit("polite")) {
+          meta.lastAt = now3;
+          if (pickLiveEntry(entriesRef.current, "polite", true)) schedulePolite();
+        }
         return;
       }
       if (!meta.timer) {
         meta.timer = setTimeout(() => {
           meta.timer = null;
-          if (commit("polite")) meta.lastAt = Date.now();
-          else if (!pickLiveEntry(entriesRef.current, "polite")) meta.lastAt = 0;
+          if (commit("polite")) {
+            meta.lastAt = Date.now();
+            if (pickLiveEntry(entriesRef.current, "polite", true)) schedulePolite();
+          } else if (!pickLiveEntry(entriesRef.current, "polite")) {
+            meta.lastAt = 0;
+          }
         }, POLITE_THROTTLE_MS - elapsed);
       }
     };
@@ -35081,6 +35088,7 @@ function useIslandLiveRegion() {
           meta.displayedPoliteToken = unannounced.token;
           meta.lastAt = Date.now();
           setPoliteAnnouncement(unannounced.text);
+          if (pickLiveEntry(entriesRef.current, "polite", true)) schedulePolite();
         } else {
           schedulePolite();
         }
@@ -35347,10 +35355,10 @@ function IslandPager({ count, index, onStep, onSelect = null, label = "", keyboa
     }, (0, import_react15.createElement)(ChevronRightIcon))
   );
 }
-function IslandDismiss({ island, close }) {
+function IslandDismiss({ island, close, priority = ESCAPE_PRIORITY.ISLAND }) {
   const closeRef = (0, import_react15.useRef)(close);
   closeRef.current = close;
-  useEscape(() => closeRef.current?.("escape"), true, { priority: ESCAPE_PRIORITY.ISLAND });
+  useEscape(() => closeRef.current?.("escape"), true, { priority });
   (0, import_react15.useEffect)(() => {
     const onDown = (event) => {
       if (!island.current?.contains(event.target)) closeRef.current?.("pointer");
@@ -35521,7 +35529,9 @@ function DynamicIsland({
     if ((anyOpen || dismissible) && typeof onClose === "function") onClose();
     if (hoverReveal) dismissHoverReveal(reason);
   };
-  const canDismiss = (anyOpen || dismissible) && typeof onClose === "function" || hoverReveal && hasPods && revealed;
+  const hasOpenDismiss = (anyOpen || dismissible) && typeof onClose === "function";
+  const canDismiss = hasOpenDismiss || hoverReveal && hasPods && revealed;
+  const dismissPriority = hasOpenDismiss ? ESCAPE_PRIORITY.ISLAND : ESCAPE_PRIORITY.PANEL;
   const hasTop = pill !== null && pill !== void 0 || Boolean(compact2 && compactBadge);
   const topEl = hasTop ? (0, import_react15.createElement)("div", { className: "bt-island-top" }, pill, compact2 ? compactBadge : null) : null;
   const podsEl = !hasPods ? null : (0, import_react15.createElement)(
@@ -35557,7 +35567,7 @@ function DynamicIsland({
       onBlur,
       ...dataAttrs
     },
-    canDismiss ? (0, import_react15.createElement)(IslandDismiss, { island, close: handleDismiss }) : null,
+    canDismiss ? (0, import_react15.createElement)(IslandDismiss, { island, close: handleDismiss, priority: dismissPriority }) : null,
     contentEl,
     !parentLive ? (0, import_react15.createElement)(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }) : null
   );
@@ -91946,7 +91956,7 @@ function ActivityIndicator({ sessionId, away = false, useRoster, useSessionStatu
     "aria-atomic": "true",
     "data-bt-typing-live": ""
   }, liveAnnouncement);
-  if (!host || phase === null || !shown) return liveStatus;
+  if (!host || phase === null || !shown) return (0, import_react79.createElement)(import_react79.Fragment, null, liveStatus, null);
   const exiting = phase === "out";
   const elapsedAt = moveAt !== 0 ? moveAt : preparing ? dmPrep.since || turnAt || runAt.current : Math.max(turnAt ?? runAt.current, inputAt);
   const textContent = [

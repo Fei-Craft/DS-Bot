@@ -5,6 +5,7 @@ import { loadClientBundle, makeStatefulReact } from './stateful-react.js'
 const code = await loadClientBundle(`
   export * from './src/client/ui/index.js'
   export { BlueprintCard } from './src/client/deep-view-blueprint.js'
+  export { ESCAPE_PRIORITY, useEscape } from './src/client/overlay-hooks.js'
 `)
 
 function loadUi(extraGlobals = {}) {
@@ -991,4 +992,134 @@ test('DynamicIsland hoverReveal transfers focus on Shift+Tab onto compactBadge a
   assert.equal(fakeDoc.activeElement, podBtn, 'activeElement is inside island instead of dropped to body')
   assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Background task running',
     'revealing island does not remount pods or replay/toggle unchanged live announcement')
+})
+
+test('useIslandLiveRegion drains concurrent polite pods across throttle windows without stranding or stale replay', () => {
+  const prevNow = Date.now
+  const prevSetTimeout = globalThis.setTimeout
+  const prevClearTimeout = globalThis.clearTimeout
+  let now = 20_000
+  const timers = new Map()
+  let nextTimerId = 1
+  const { ui, h, render } = loadUi()
+  const pill = h('button', { type: 'button', className: 'bt-pill' }, 'Bot')
+
+  try {
+    Date.now = () => now
+    globalThis.setTimeout = (cb, ms) => {
+      const id = nextTimerId++
+      timers.set(id, { cb, ms })
+      return id
+    }
+    globalThis.clearTimeout = (id) => { timers.delete(id) }
+    const flushOne = () => {
+      const batch = [...timers.entries()]
+      for (const [id, entry] of batch) {
+        timers.delete(id)
+        now += entry.ms
+        entry.cb()
+      }
+    }
+
+    // 1. Initial polite pod announces immediately at t=0.
+    const props1 = {
+      pill,
+      pods: [
+        { id: 'todo', node: h(ui.IslandPod, { label: 'Tasks', live: 'polite', livePriority: 1, announcement: 'Tasks (1/3)' }) },
+      ],
+    }
+    render(ui.DynamicIsland, props1)
+    let tree = render(ui.DynamicIsland, props1)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Tasks (1/3)')
+
+    // 2. Within the 1s throttle window, two concurrent polite pods report: Approval (priority 3) and Connection (priority 4).
+    now += 150
+    const props2 = {
+      pill,
+      pods: [
+        { id: 'todo', node: h(ui.IslandPod, { label: 'Tasks', live: 'polite', livePriority: 1, announcement: 'Tasks (1/3)' }) },
+        { id: 'approval', node: h(ui.IslandPod, { label: 'Approval', live: 'polite', livePriority: 3, announcement: 'Alice is waiting for your approval' }) },
+        { id: 'conn', node: h(ui.IslandPod, { label: 'Connection', live: 'polite', livePriority: 4, announcement: 'Reconnecting…' }) },
+      ],
+    }
+    render(ui.DynamicIsland, props2)
+    tree = render(ui.DynamicIsland, props2)
+    assert.equal(timers.size, 1, 'single throttle timer armed for concurrent polite entries')
+
+    // 3. First throttle flush announces highest-priority Connection AND re-arms timer for remaining Approval.
+    flushOne()
+    tree = render(ui.DynamicIsland, props2)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Reconnecting…')
+    assert.equal(timers.size, 1, 'remaining unannounced polite entry re-arms throttle timer instead of stranding')
+
+    // 4. Second throttle flush drains Approval while Connection stays mounted; no further timer remains.
+    flushOne()
+    tree = render(ui.DynamicIsland, props2)
+    assert.equal(textOf(findAll(tree, n => n.props?.['data-bt-island-live'] === 'polite')[0]), 'Alice is waiting for your approval')
+    assert.equal(timers.size, 0, 'all unannounced polite entries drained')
+
+    // 5. Clearing Connection later does NOT replay stale Approval or Todo.
+    const props3 = {
+      pill,
+      pods: [
+        { id: 'todo', node: h(ui.IslandPod, { label: 'Tasks', live: 'polite', livePriority: 1, announcement: 'Tasks (1/3)' }) },
+        { id: 'approval', node: h(ui.IslandPod, { label: 'Approval', live: 'polite', livePriority: 3, announcement: 'Alice is waiting for your approval' }) },
+      ],
+    }
+    render(ui.DynamicIsland, props3)
+    tree = render(ui.DynamicIsland, props3)
+    assert.equal(timers.size, 0, 'no stale replay timer after clearing higher-priority pod')
+  } finally {
+    Date.now = prevNow
+    globalThis.setTimeout = prevSetTimeout
+    globalThis.clearTimeout = prevClearTimeout
+  }
+})
+
+test('DynamicIsland hoverReveal Escape priority yields to open Dialog/Drawer and still collapses when no modal is open', () => {
+  const winListeners = new Map()
+  const fakeWin = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set())
+      winListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn) },
+  }
+  const fakeDoc = {
+    activeElement: null,
+    body: null,
+    addEventListener() {},
+    removeEventListener() {},
+  }
+  const { ui, h, render } = loadUi({ document: fakeDoc, window: fakeWin })
+  const pill = h('button', { type: 'button', className: 'bt-pill' }, 'Bot')
+  const pods = [{ id: 't1', node: h(ui.IslandPod, { label: 'Task', onClick: () => {} }) }]
+
+  let dialogOpen = true
+  let dialogClosed = 0
+  function Harness() {
+    ui.useEscape(() => { dialogClosed += 1; dialogOpen = false }, dialogOpen, { priority: ui.ESCAPE_PRIORITY.DIALOG })
+    return h(ui.DynamicIsland, { hoverReveal: true, pill, pods })
+  }
+
+  let tree = render(Harness, {})
+  // Reveal island by hover while Dialog is open.
+  tree.props.onMouseEnter()
+  tree = render(Harness, {})
+  assert.equal(tree.props['data-compact'], undefined, 'island is hover-revealed')
+
+  // First Escape closes Dialog (priority 0) instead of collapsing hover-revealed island (priority -1).
+  const dispatchEscape = () => {
+    const ev = { key: 'Escape', defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, stopPropagation() {} }
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(ev)
+  }
+  dispatchEscape()
+  tree = render(Harness, {})
+  assert.equal(dialogClosed, 1, 'foreground Dialog closed first on Escape')
+  assert.equal(tree.props['data-compact'], undefined, 'hover-revealed island stayed open while Dialog consumed Escape')
+
+  // Second Escape (with Dialog closed) collapses the hover-revealed island.
+  dispatchEscape()
+  tree = render(Harness, {})
+  assert.equal(tree.props['data-compact'], true, 'subsequent Escape collapses hover-revealed island once no Dialog is open')
 })

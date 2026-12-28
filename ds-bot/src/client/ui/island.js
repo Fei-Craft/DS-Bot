@@ -219,10 +219,10 @@ export function IslandPager({ count, index, onStep, onSelect = null, label = '',
     }, h(ChevronRightIcon)))
 }
 
-function IslandDismiss({ island, close }) {
+function IslandDismiss({ island, close, priority = ESCAPE_PRIORITY.ISLAND }) {
   const closeRef = useRef(close)
   closeRef.current = close
-  useEscape(() => closeRef.current?.('escape'), true, { priority: ESCAPE_PRIORITY.ISLAND })
+  useEscape(() => closeRef.current?.('escape'), true, { priority })
   useEffect(() => {
     const onDown = (event) => {
       if (!island.current?.contains(event.target)) closeRef.current?.('pointer')
@@ -387,8 +387,9 @@ export function DynamicIsland({
     if ((anyOpen || dismissible) && typeof onClose === 'function') onClose()
     if (hoverReveal) dismissHoverReveal(reason)
   }
-  const canDismiss = ((anyOpen || dismissible) && typeof onClose === 'function')
-    || (hoverReveal && hasPods && revealed)
+  const hasOpenDismiss = (anyOpen || dismissible) && typeof onClose === 'function'
+  const canDismiss = hasOpenDismiss || (hoverReveal && hasPods && revealed)
+  const dismissPriority = hasOpenDismiss ? ESCAPE_PRIORITY.ISLAND : ESCAPE_PRIORITY.PANEL
   const hasTop = (pill !== null && pill !== undefined) || Boolean(compact && compactBadge)
   const topEl = hasTop ? h('div', { className: 'bt-island-top' }, pill, compact ? compactBadge : null) : null
   // Keep pods mounted while compact (visually hidden & inert) so live IslandPod status
@@ -423,7 +424,7 @@ export function DynamicIsland({
     onBlur,
     ...dataAttrs,
   },
-  canDismiss ? h(IslandDismiss, { island, close: handleDismiss }) : null,
+  canDismiss ? h(IslandDismiss, { island, close: handleDismiss, priority: dismissPriority }) : null,
   contentEl,
   !parentLive ? h(IslandLiveNodes, { polite: ownLive.polite, assertive: ownLive.assertive }) : null)
 }

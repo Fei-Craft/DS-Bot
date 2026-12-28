@@ -3011,6 +3011,22 @@ test('ChatTranscript suppresses [PASS] and Bot-triggered silent filler announcem
     await tick()
     tree()
     assert.equal(liveText(tree()), 'New reply from Bot', 'real reply after silent step announces once')
+
+    // Turn 3: non-streaming / batched assistant/message arriving without an observed dmWriting=true render.
+    const rawBeforeNonStream = String(liveNode(tree())?.props?.children?.[0] ?? '')
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 9, time: 300, data: { turn: 3, step: 1, message: { content: [{ type: 'text', text: '[PASS]' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    assert.equal(String(liveNode(tree())?.props?.children?.[0] ?? ''), rawBeforeNonStream, 'non-streaming hidden [PASS] must not announce')
+
+    pushFrame({ type: 'event', event: { type: 'assistant/message', seq: 10, time: 301, data: { turn: 3, step: 2, message: { content: [{ type: 'text', text: 'Batched non-streaming reply' }] } } } })
+    await tick()
+    await tick()
+    tree()
+    const rawAfterNonStream = String(liveNode(tree())?.props?.children?.[0] ?? '')
+    assert.equal(liveText(tree()), 'New reply from Bot', 'non-streaming visible reply announces')
+    assert.notEqual(rawAfterNonStream, rawBeforeNonStream, 'non-streaming visible reply emits a fresh live-region announcement')
   } finally {
     unmount()
   }

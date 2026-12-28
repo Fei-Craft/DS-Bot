@@ -115,14 +115,21 @@ export function useIslandLiveRegion() {
       const elapsed = now - meta.lastAt
       if (meta.lastAt === 0 || elapsed >= POLITE_THROTTLE_MS) {
         clearTimer()
-        if (commit('polite')) meta.lastAt = now
+        if (commit('polite')) {
+          meta.lastAt = now
+          if (pickLiveEntry(entriesRef.current, 'polite', true)) schedulePolite()
+        }
         return
       }
       if (!meta.timer) {
         meta.timer = setTimeout(() => {
           meta.timer = null
-          if (commit('polite')) meta.lastAt = Date.now()
-          else if (!pickLiveEntry(entriesRef.current, 'polite')) meta.lastAt = 0
+          if (commit('polite')) {
+            meta.lastAt = Date.now()
+            if (pickLiveEntry(entriesRef.current, 'polite', true)) schedulePolite()
+          } else if (!pickLiveEntry(entriesRef.current, 'polite')) {
+            meta.lastAt = 0
+          }
         }, POLITE_THROTTLE_MS - elapsed)
       }
     }
@@ -137,6 +144,7 @@ export function useIslandLiveRegion() {
           meta.displayedPoliteToken = unannounced.token
           meta.lastAt = Date.now()
           setPoliteAnnouncement(unannounced.text)
+          if (pickLiveEntry(entriesRef.current, 'polite', true)) schedulePolite()
         } else {
           schedulePolite()
         }

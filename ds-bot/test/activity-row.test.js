@@ -779,6 +779,8 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     // 1. Pre-turn DM preparation (running: false, no [data-bt-running] slot yet) renders Preparing tools in English.
     let tree = render(React.createElement(ActivityIndicator, makeProps()))
     tree = render(React.createElement(ActivityIndicator, makeProps()))
+    assert.equal(tree.type, React.Fragment, 'active ActivityIndicator returns Fragment root')
+    assert.equal(tree.children?.[0]?.props?.['data-bt-typing-live'], '', 'live-region span stays at Fragment index 0 while active')
     const rowEn = findNode(tree, n => n.props?.className === 'bt-typing')
     assert.ok(rowEn, 'DM ActivityIndicator must render during pre-turn capabilities preparation even while running is false')
     assert.equal(textOf(findNode(rowEn, n => n.props?.className === 'bt-typing-label')), 'Preparing tools…')
@@ -800,6 +802,8 @@ test('ActivityIndicator renders localized DM Preparing tools before running beco
     }
     tree = render(React.createElement(ActivityIndicator, makeProps()))
     tree = render(React.createElement(ActivityIndicator, makeProps()))
+    assert.equal(tree.type, React.Fragment, 'idle ActivityIndicator keeps the same Fragment root so React does not remount the live-region DOM node')
+    assert.equal(tree.children?.[0]?.props?.['data-bt-typing-live'], '', 'live-region span stays at Fragment index 0 while idle')
     assert.equal(findNode(tree, n => n.props?.className === 'bt-typing'), null, 'DM ActivityIndicator must hide after preparation clears')
     const idleLive = findNode(tree, n => n.props?.['data-bt-typing-live'] === '')
     assert.ok(idleLive, 'pre-mounted polite live region stays mounted while idle')

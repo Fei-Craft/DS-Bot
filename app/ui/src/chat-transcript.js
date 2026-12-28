@@ -1923,7 +1923,7 @@ export const Transcript = memo(function Transcript({
     const classic = Boolean(isClassic)
     if (isRoom || !Array.isArray(events)) {
       dmAssistantMetaCacheRef.current = null
-      return { count: 0, maxSeq: -1, allMaxSeq: -1 }
+      return { count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1 }
     }
     const prev = dmAssistantMetaCacheRef.current
     if (
@@ -1940,6 +1940,8 @@ export const Transcript = memo(function Transcript({
         let count = prev.count
         let maxSeq = prev.maxSeq
         let allMaxSeq = prev.allMaxSeq
+        let maxEventSeq = prev.maxEventSeq
+        if (typeof lastEv?.seq === 'number' && lastEv.seq > maxEventSeq) maxEventSeq = lastEv.seq
         if (lastEv?.type === 'assistant/message') {
           if (typeof lastEv.seq === 'number' && lastEv.seq > allMaxSeq) allMaxSeq = lastEv.seq
           if (hasVisibleAssistantReply(lastEv, { events, roster: dmRosterScope, sessionId: dmDisplaySessionId, classic, eventIndex: lastIndex })) {
@@ -1947,15 +1949,17 @@ export const Transcript = memo(function Transcript({
             if (typeof lastEv.seq === 'number' && lastEv.seq > maxSeq) maxSeq = lastEv.seq
           }
         }
-        dmAssistantMetaCacheRef.current = { events, sessionId: dmDisplaySessionId, rosterScope: dmRosterScope, classic, count, maxSeq, allMaxSeq }
-        return { count, maxSeq, allMaxSeq }
+        dmAssistantMetaCacheRef.current = { events, sessionId: dmDisplaySessionId, rosterScope: dmRosterScope, classic, count, maxSeq, allMaxSeq, maxEventSeq }
+        return { count, maxSeq, allMaxSeq, maxEventSeq }
       }
     }
     let count = 0
     let maxSeq = -1
     let allMaxSeq = -1
+    let maxEventSeq = -1
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i]
+      if (typeof ev?.seq === 'number' && ev.seq > maxEventSeq) maxEventSeq = ev.seq
       if (ev?.type !== 'assistant/message') continue
       if (typeof ev.seq === 'number' && ev.seq > allMaxSeq) allMaxSeq = ev.seq
       if (hasVisibleAssistantReply(ev, { events, roster: dmRosterScope, sessionId: dmDisplaySessionId, classic, eventIndex: i })) {
@@ -1963,8 +1967,8 @@ export const Transcript = memo(function Transcript({
         if (typeof ev.seq === 'number' && ev.seq > maxSeq) maxSeq = ev.seq
       }
     }
-    dmAssistantMetaCacheRef.current = { events, sessionId: dmDisplaySessionId, rosterScope: dmRosterScope, classic, count, maxSeq, allMaxSeq }
-    return { count, maxSeq, allMaxSeq }
+    dmAssistantMetaCacheRef.current = { events, sessionId: dmDisplaySessionId, rosterScope: dmRosterScope, classic, count, maxSeq, allMaxSeq, maxEventSeq }
+    return { count, maxSeq, allMaxSeq, maxEventSeq }
   }, [isRoom, dmChat.log?.events, dmRosterScope, dmDisplaySessionId, isClassic])
   const dmReplyRef = useRef({
     sessionId: viewedSessionId,
@@ -1976,38 +1980,40 @@ export const Transcript = memo(function Transcript({
     count: dmMatches ? dmAssistantMeta.count : 0,
     maxSeq: dmMatches ? dmAssistantMeta.maxSeq : -1,
     allMaxSeq: dmMatches ? dmAssistantMeta.allMaxSeq : -1,
+    maxEventSeq: dmMatches ? dmAssistantMeta.maxEventSeq : -1,
     pending: null,
   })
   useEffect(() => {
     if (isRoom) {
-      dmReplyRef.current = { sessionId: null, synced: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, pending: null }
+      dmReplyRef.current = { sessionId: null, synced: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
       return
     }
     const prev = dmReplyRef.current
-    const { count, maxSeq, allMaxSeq } = dmAssistantMeta
+    const { count, maxSeq, allMaxSeq, maxEventSeq } = dmAssistantMeta
     if (prev.sessionId !== viewedSessionId) {
       setReplyAnnouncement('')
       if (!dmMatches) {
-        dmReplyRef.current = { sessionId: viewedSessionId, synced: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, pending: null }
+        dmReplyRef.current = { sessionId: viewedSessionId, synced: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
         return
       }
-      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, pending: null }
+      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq, pending: null }
       return
     }
     if (!dmMatches) {
-      dmReplyRef.current = { sessionId: viewedSessionId, synced: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, pending: null }
+      dmReplyRef.current = { sessionId: viewedSessionId, synced: false, writing: false, turn: null, step: null, startedAfterSeq: null, count: 0, maxSeq: -1, allMaxSeq: -1, maxEventSeq: -1, pending: null }
       return
     }
     if (!prev.synced) {
-      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, pending: null }
+      dmReplyRef.current = { sessionId: viewedSessionId, synced: !dmChat.loading, writing: dmWriting, turn: dmWritingTurn, step: dmWritingStep, startedAfterSeq: dmWritingStartedAfterSeq, count, maxSeq, allMaxSeq, maxEventSeq, pending: null }
       return
     }
     let pending = dmChat.terminalError ? null : prev.pending
     let baseCount = prev.count
     let baseSeq = prev.maxSeq
     let baseAllSeq = prev.allMaxSeq
+    let baseEventSeq = prev.maxEventSeq
     if (dmWriting) {
-      if (!prev.writing) { setReplyAnnouncement(''); baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; pending = null }
+      if (!prev.writing) { setReplyAnnouncement(''); baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; baseEventSeq = maxEventSeq; pending = null }
     } else {
       if (prev.writing && !dmChat.terminalError) {
         pending = { turn: prev.turn, step: prev.step, startedAfterSeq: prev.startedAfterSeq, count: prev.count, maxSeq: prev.maxSeq, allMaxSeq: prev.allMaxSeq }
@@ -2051,8 +2057,18 @@ export const Transcript = memo(function Transcript({
           // announce the already-settled silent step.
           pending = null
         }
+      } else if (
+        !pending
+        && !prev.writing
+        && !dmChat.loading
+        && !dmChat.paging
+        && !dmChat.terminalError
+        && maxSeq >= 0
+        && maxSeq > Math.max(prev.maxSeq, prev.allMaxSeq, prev.maxEventSeq)
+      ) {
+        announceReply(bot?.name)
       }
-      if (!pending) { baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq }
+      if (!pending) { baseCount = count; baseSeq = maxSeq; baseAllSeq = allMaxSeq; baseEventSeq = maxEventSeq }
     }
     dmReplyRef.current = {
       sessionId: viewedSessionId,
@@ -2064,6 +2080,7 @@ export const Transcript = memo(function Transcript({
       count: baseCount,
       maxSeq: baseSeq,
       allMaxSeq: baseAllSeq,
+      maxEventSeq: baseEventSeq,
       pending,
     }
   }, [isRoom, viewedSessionId, dmMatches, dmDisplaySessionId, dmWriting, dmWritingTurn, dmWritingStep, dmWritingStartedAfterSeq, dmAssistantMeta, dmChat.loading, dmChat.paging, dmChat.terminalError, dmChat.log?.events, dmRosterScope, isClassic, bot?.name, name])

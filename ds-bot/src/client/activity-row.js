@@ -611,7 +611,7 @@ export function ActivityIndicator({ sessionId, away = false, useRoster, useSessi
     'aria-atomic': 'true',
     'data-bt-typing-live': '',
   }, liveAnnouncement)
-  if (!host || phase === null || !shown) return liveStatus
+  if (!host || phase === null || !shown) return h(Fragment, null, liveStatus, null)
   const exiting = phase === 'out'
   const elapsedAt = moveAt !== 0 ? moveAt : preparing ? (dmPrep.since || turnAt || runAt.current) : Math.max(turnAt ?? runAt.current, inputAt)
   const textContent = [
