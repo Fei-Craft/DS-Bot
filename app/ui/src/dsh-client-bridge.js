@@ -663,6 +663,10 @@ function createThemeBridge(doc = typeof document !== 'undefined' ? document : nu
     if (desiredSurface.has('--dsw-alias-label-primary')) {
       declarations.push('  color: var(--dsw-alias-label-primary, var(--bt-ink));')
     }
+    const scheme = activeScheme()
+    if (scheme !== domScheme()) {
+      declarations.push('  background-color: var(--dsw-alias-bg-base);', `  color-scheme: ${scheme};`)
+    }
     if (desiredSurface.has('--dsw-font-family')) {
       declarations.push('  font-family: var(--dsw-font-family);')
     }

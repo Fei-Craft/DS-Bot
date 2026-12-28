@@ -527,6 +527,9 @@ test('#3923 picking the other scheme paints readable base tokens and undoes them
   assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), undefined, 'opposite-scheme base stays off body.style')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-bg-base'), '#141414', 'the dark base matches DS Bot DeepSeek dark')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-label-primary'), '#f2f2f2')
+  assert.equal(surfaceToken(fakeDoc, 'color'), 'var(--dsw-alias-label-primary, var(--bt-ink))')
+  assert.equal(surfaceToken(fakeDoc, 'background-color'), 'var(--dsw-alias-bg-base)')
+  assert.equal(surfaceToken(fakeDoc, 'color-scheme'), 'dark')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-label-dimmed'), 'rgba(242,242,242,0.36)')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-menu-icon'), 'rgba(242,242,242,0.6)')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-state-warn-primary'), '#f0b84a')
@@ -979,11 +982,21 @@ test('#3923 opposite-scheme light base on dark host covers text, border, surface
   assert.equal(fakeDoc.inlineStyle.get('--dsw-alias-bg-base'), undefined, 'opposite-scheme light base stays off body.style')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-bg-base'), '#fcfcfc')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-label-primary'), '#141414')
+  assert.equal(surfaceToken(fakeDoc, 'color'), 'var(--dsw-alias-label-primary, var(--bt-ink))')
+  assert.equal(surfaceToken(fakeDoc, 'background-color'), 'var(--dsw-alias-bg-base)')
+  assert.equal(surfaceToken(fakeDoc, 'color-scheme'), 'light')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-label-dimmed'), 'rgba(20,20,20,0.36)')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-menu-icon'), 'rgba(20,20,20,0.6)')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-state-warn-primary'), '#8a5a00')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-state-error-primary'), '#E02135')
   assert.equal(surfaceToken(fakeDoc, '--dsw-alias-border-l1'), 'rgba(20,20,20,0.08)')
+
+  // A label-only override should keep the surface transparent once the schemes match.
+  theme.overrideTokens('labels', { '--dsw-alias-label-primary': { light: '#222222', dark: '#eeeeee' } })
+  theme.setTheme('dark')
+  assert.equal(surfaceToken(fakeDoc, '--dsw-alias-label-primary'), '#eeeeee')
+  assert.equal(surfaceToken(fakeDoc, 'background-color'), undefined)
+  assert.equal(surfaceToken(fakeDoc, 'color-scheme'), undefined)
 })
 
 test('#3923 plugin theme and text font overrides stay scoped to plugin surfaces without polluting body or Deep View', async t => {
