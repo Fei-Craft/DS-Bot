@@ -36,6 +36,7 @@ export function createRoomReports(rt, deps) {
     nextRoomSeq,
     isRoomIdle,
     onRoomIdle,
+    wakeGroupReportParent,
   } = deps
 
   const db = () => rt.coordDb ?? null
@@ -817,6 +818,7 @@ export function createRoomReports(rt, deps) {
       return
     }
     let text
+    let reportUntrusted = false
     if (deleted) {
       text = `Group "${room.name}" was deleted before it finished.`
     } else if (neverStarted || report.neverStarted === true) {
@@ -845,8 +847,17 @@ export function createRoomReports(rt, deps) {
         // Read the room book directly instead of groupRows: late member replies are logged
         // with `session: true` (so the group chat does not draw them twice), and must still
         // be included in the report to the poster, while user lines and other opening posts stay out.
-        const allRows = rt.ledger.range(book, from, room.seq)
+        const allRecords = rt.ledger.range(book, from, room.seq)
           .filter(record => record.openingPost !== true && !(record.session === true && record.botId === undefined))
+        const scopedRecords = Array.isArray(report.ids)
+          ? allRecords.filter(record => report.ids.includes(record.botId))
+          : allRecords
+        reportUntrusted = scopedRecords.some(record => record?.trust === 'external'
+          || record?.trust === 'external_untrusted'
+          || record?.eventSource === true
+          || record?.via !== undefined
+          || record?.imOrigin !== undefined)
+        const allRows = allRecords
           .map(rowOf)
           .filter(Boolean)
         const rows = Array.isArray(report.ids) ? allRows.filter(row => report.ids.includes(row.botId)) : allRows
@@ -960,9 +971,11 @@ export function createRoomReports(rt, deps) {
       const resultMeta = {
         role: 'report',
         roomId: room.id,
+        roomName: room.name,
         replyTo: reportKey,
         ...(report.id !== reportKey ? { reportId: report.id } : {}),
         renderedText,
+        ...(reportUntrusted ? { trust: 'external_untrusted' } : {}),
         ...(target ? { sessionId: target } : {}),
         ...(long?.files ? { files: long.files } : {}),
         ...(long?.length !== undefined ? { length: long.length, ...(Number.isFinite(long?.displayLength) ? { displayLength: long.displayLength } : {}) } : {}),
@@ -1045,6 +1058,14 @@ export function createRoomReports(rt, deps) {
       }
       for (const parentId of kickIds) {
         if (!writeLease.isStillValid()) return
+        const parentWork = liveHandle.getWork(parentId)
+        // Group-managed `room_work` (`originKind === 'group'`) is orchestrated exclusively
+        // by `groups.js`; `dsh-adapter.js` always yields it back to `waiting` (`deferred`).
+        // Route its wake straight into `groups.js` while keeping non-group callers on `kickScheduler`.
+        if (parentWork?.kind === 'room_work' && parentWork.originKind === 'group' && typeof wakeGroupReportParent === 'function') {
+          await wakeGroupReportParent(parentId, { writeLease }).catch(error => rt.warn('ds-bot: waking group report parent %s for %s failed: %s', parentId, report.name, error))
+          continue
+        }
         await rt.kickScheduler({ workId: parentId }).catch(error => rt.warn('ds-bot: kicking scheduler for group report to %s failed: %s', report.name, error))
       }
       return
