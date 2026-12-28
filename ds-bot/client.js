@@ -51425,9 +51425,11 @@ body[data-ds-dark-theme] .bt-main-pill[aria-pressed=true]{background:color-mix(i
 .bt-ov-face{position:relative;display:inline-flex;margin-bottom:2px}
 .bt-ov-face-dot{position:absolute;right:-2px;bottom:-2px;width:10px;height:10px;border-radius:50%;background:var(--bt-warn);box-shadow:0 0 0 2px var(--bt-card)}
 .bt-ov-bot-name{max-width:100%;font-size:13px;line-height:18px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bt-ov-bot-model{display:flex;align-items:baseline;justify-content:center;max-width:100%;font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap}
-.bt-ov-bot-model .bt-model-name{font:inherit;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.bt-ov-bot-model .bt-model-provider{font:inherit;flex:none}
+.bt-ov-bot-model{display:flex;align-items:baseline;justify-content:center;max-width:100%;font-size:11px;line-height:16px;color:var(--bt-ink-3);white-space:nowrap;overflow:hidden}
+.bt-ov-bot-model .bt-model-name{font:inherit;flex:0 1 auto;flex-shrink:1000;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model .bt-model-sep{flex:0 1 auto;min-width:0;overflow:hidden;white-space:pre}
+.bt-ov-bot-model .bt-model-provider{font:inherit;flex:0 1 auto;min-width:0;max-width:70%;overflow:hidden;text-overflow:ellipsis}
+.bt-ov-bot-model .bt-model-status{font:inherit;flex:0 0 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .bt-ov-new,.bt-ov-more{justify-content:center;background:none;box-shadow:none;border-style:dashed;border-color:var(--bt-line-2);color:var(--bt-ink-2)}
 .bt-ov-new svg{width:20px;height:20px}
 .bt-ov-more-count{font-size:17px;line-height:24px;font-weight:600;color:var(--bt-ink)}
@@ -51585,9 +51587,11 @@ button.bt-set-row:hover .bt-collapse-chevron{color:var(--bt-ink-2)}
 .bt-set-proxy-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-top:.5px solid var(--bt-line)}
 .bt-set-hint.bt-danger,.bt-set-note.bt-danger{color:var(--bt-danger)}
 .bt-set-bot{flex:1;display:flex;align-items:center;gap:10px;min-width:0}
-.bt-set-bot-model{display:flex;align-items:baseline;flex:0 1 auto;min-width:0;max-width:40%;white-space:nowrap}
-.bt-set-bot-model .bt-model-name{font:inherit;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.bt-set-bot-model .bt-model-provider{font:inherit;color:inherit;flex:none}
+.bt-set-bot-model{display:flex;align-items:baseline;flex:0 1 auto;min-width:0;max-width:40%;white-space:nowrap;overflow:hidden}
+.bt-set-bot-model .bt-model-name{font:inherit;flex:0 1 auto;flex-shrink:1000;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model .bt-model-sep{flex:0 1 auto;min-width:0;overflow:hidden;white-space:pre}
+.bt-set-bot-model .bt-model-provider{font:inherit;color:inherit;flex:0 1 auto;min-width:0;max-width:70%;overflow:hidden;text-overflow:ellipsis}
+.bt-set-bot-model .bt-model-status{font:inherit;color:inherit;flex:0 0 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .bt-set-bot>.bt-row-title{flex:none;max-width:60%}
 .bt-set-bot .bt-tag{flex:0 1 auto;min-width:0}
 .bt-browser-note{margin:0;padding:12px 16px;color:var(--bt-ink-2);font-size:12px;line-height:18px}
@@ -96798,28 +96802,37 @@ function summarizeModelChange(results) {
 var import_react88 = require("react");
 init_icons();
 init_i18n();
+var providerLabelOf = (roster, shown) => {
+  if (!shown.served) return void 0;
+  return groupModels(roster?.models).find(([, list]) => list.some((model) => model.ref === shown.ref))?.[0];
+};
 var modelLineParts = (bot, roster) => {
   const shown = modelOf(bot, roster);
   if (shown === void 0) return void 0;
-  const provider = isLocalRoute(shown.ref) ? void 0 : shown.provider;
+  const provider = isLocalRoute(shown.ref) ? void 0 : providerLabelOf(roster, shown) ?? shown.provider;
   return { name: shown.name, provider, served: shown.served };
 };
-var modelLine = (bot, roster) => {
+var modelLineSegments = (bot, roster) => {
   const parts = modelLineParts(bot, roster);
-  if (parts === void 0) return t("No model picked yet");
-  const base = parts.provider ? `${parts.name} · ${parts.provider}` : parts.name;
-  return parts.served ? base : t("{model} (not available)", { model: base });
+  if (parts === void 0) return void 0;
+  const segments = [{ key: "name", className: "bt-model-name", text: parts.name }];
+  if (parts.provider) segments.push({ key: "provider", className: "bt-model-provider", text: parts.provider });
+  if (!parts.served) segments.push({ key: "status", className: "bt-model-status", text: t("Unavailable") });
+  return segments;
+};
+var modelLine = (bot, roster) => {
+  const segments = modelLineSegments(bot, roster);
+  return segments === void 0 ? t("No model picked yet") : segments.map((segment) => segment.text).join(" · ");
 };
 var modelLineNodes = (bot, roster) => {
-  const parts = modelLineParts(bot, roster);
-  if (parts === void 0) return t("No model picked yet");
-  const name = parts.served ? parts.name : t("{model} (not available)", { model: parts.name });
-  if (!parts.provider) return [(0, import_react88.createElement)("span", { key: "name", className: "bt-model-name" }, name)];
-  return [
-    (0, import_react88.createElement)("span", { key: "name", className: "bt-model-name" }, name),
-    " · ",
-    (0, import_react88.createElement)("span", { key: "provider", className: "bt-model-provider" }, parts.provider)
-  ];
+  const segments = modelLineSegments(bot, roster);
+  if (segments === void 0) return t("No model picked yet");
+  const nodes = [];
+  for (const segment of segments) {
+    if (nodes.length > 0) nodes.push((0, import_react88.createElement)("span", { key: `sep-${segment.key}`, className: "bt-model-sep" }, " · "));
+    nodes.push((0, import_react88.createElement)("span", { key: segment.key, className: segment.className }, segment.text));
+  }
+  return nodes;
 };
 var modelName = (entry, catalog) => {
   const name = entry.name ?? entry.ref;

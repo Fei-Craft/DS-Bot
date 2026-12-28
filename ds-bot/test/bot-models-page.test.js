@@ -39,6 +39,7 @@ const textOf = (node, out = []) => {
   return out
 }
 const hasText = (node, text) => textOf(node).includes(text)
+const shapeOf = node => typeof node === 'string' ? node : [node.props.className, textOf(node).join('')]
 
 const MODELS = [
   { ref: 'official/flash', provider: 'official', providerName: 'DeepSeek', name: 'Flash' },
@@ -80,7 +81,7 @@ test('the page unifies batch toolbar and Bot list in one Section, hiding local-a
 
 test('a Bot with no model shows the team default, one whose model is gone says so', () => {
   assert.equal(modelLine({ id: 'n', name: 'N' }, roster), 'No model picked yet')
-  assert.equal(modelLine({ id: 'g', name: 'G', model: 'official/gone' }, roster), 'gone · official (not available)')
+  assert.equal(modelLine({ id: 'g', name: 'G', model: 'official/gone' }, roster), 'gone · official · Unavailable')
   assert.equal(modelLine({ id: 'c', name: 'C', model: 'official/pro' }, roster), 'Pro · DeepSeek')
 })
 
@@ -95,25 +96,51 @@ test('the model line names its provider so same-name models stay apart, while a 
   assert.equal(modelLine({ id: 'l', model: 'local-claude-code/default' }, twins), 'CLI default')
 })
 
-test('the model line renders the provider in its own span so the ellipsis cannot eat it, keeping the full line as the title', () => {
+test('the model line renders the provider and the unavailable marker in their own spans, and the title reads exactly what the spans say', () => {
   const twins = { models: [
     { ref: 'acme/sonnet', provider: 'acme', providerName: 'Acme Gateway', name: 'Sonnet' },
     { ref: 'beta/sonnet', provider: 'beta', providerName: 'Beta Proxy', name: 'Sonnet' },
     { ref: 'local-claude-code/default', provider: 'local-claude-code', providerName: 'Claude Code', name: 'CLI default' },
   ] }
-  const shapeOf = node => typeof node === 'string' ? node : [node.props.className, textOf(node).join('')]
+  const lineOf = (bot, models) => textOf(modelLineNodes(bot, models)).join('')
+  for (const bot of [
+    { id: 'a', model: 'acme/sonnet' },
+    { id: 'l', model: 'local-claude-code/default' },
+    { id: 'g', name: 'G', model: 'official/gone' },
+    { id: 'n', name: 'N' },
+  ]) {
+    const models = bot.model === 'acme/sonnet' || bot.model === 'local-claude-code/default' ? twins : roster
+    assert.equal(modelLine(bot, models), lineOf(bot, models), `${bot.id}: the title and the rendered spans agree`)
+  }
   assert.deepEqual(Array.from(modelLineNodes({ id: 'a', model: 'acme/sonnet' }, twins), shapeOf), [
     ['bt-model-name', 'Sonnet'],
-    ' · ',
+    ['bt-model-sep', ' · '],
     ['bt-model-provider', 'Acme Gateway'],
   ])
   assert.deepEqual(Array.from(modelLineNodes({ id: 'l', model: 'local-claude-code/default' }, twins), shapeOf), [
     ['bt-model-name', 'CLI default'],
   ])
+  // The unavailable marker sits after the provider, outside the ellipsized model name.
   assert.deepEqual(Array.from(modelLineNodes({ id: 'g', name: 'G', model: 'official/gone' }, roster), shapeOf), [
-    ['bt-model-name', 'gone (not available)'],
-    ' · ',
+    ['bt-model-name', 'gone'],
+    ['bt-model-sep', ' · '],
     ['bt-model-provider', 'official'],
+    ['bt-model-sep', ' · '],
+    ['bt-model-status', 'Unavailable'],
+  ])
+})
+
+test('two providers that share a display name stay apart in the model line by their provider id', () => {
+  const same = { models: [
+    { ref: 'gw-a/sonnet', provider: 'gw-a', providerName: 'Gateway', name: 'Sonnet' },
+    { ref: 'gw-b/sonnet', provider: 'gw-b', providerName: 'Gateway', name: 'Sonnet' },
+  ] }
+  assert.equal(modelLine({ id: 'a', model: 'gw-a/sonnet' }, same), 'Sonnet · Gateway (gw-a)')
+  assert.equal(modelLine({ id: 'b', model: 'gw-b/sonnet' }, same), 'Sonnet · Gateway (gw-b)')
+  assert.deepEqual(Array.from(modelLineNodes({ id: 'b', model: 'gw-b/sonnet' }, same), shapeOf), [
+    ['bt-model-name', 'Sonnet'],
+    ['bt-model-sep', ' · '],
+    ['bt-model-provider', 'Gateway (gw-b)'],
   ])
 })
 

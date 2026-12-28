@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useState } from 'react'
 import { BotAvatar } from './mark.js'
 import { AgentBadge } from './agent-badge.js'
 import { CheckIcon } from './icons.js'
-import { ModelMenu, modelOf } from './model-menu.js'
+import { ModelMenu, groupModels, modelOf } from './model-menu.js'
 import { isLocalRoute, routeOf } from '../shared/agent-routes.js'
 import { SKIP_LOCAL_AGENT, modelRefOf, runModelChange, summarizeModelChange } from './bot-model-batch.js'
 import { t } from './i18n.js'
@@ -11,31 +11,48 @@ import { t } from './i18n.js'
 // Bots together. How a Bot runs belongs to the Bot, so a Bot on a local agent is listed
 // but cannot be selected; it changes only in its own settings.
 
+// The provider label the model menu's group heading uses for this model: its display
+// name, plus the provider id when two providers answer to the same name.
+const providerLabelOf = (roster, shown) => {
+  if (!shown.served) return undefined
+  return groupModels(roster?.models).find(([, list]) => list.some(model => model.ref === shown.ref))?.[0]
+}
+
 export const modelLineParts = (bot, roster) => {
   const shown = modelOf(bot, roster)
   if (shown === undefined) return undefined
   // A local-agent row already names the agent with its badge and tag, so the provider would repeat it.
-  const provider = isLocalRoute(shown.ref) ? undefined : shown.provider
+  const provider = isLocalRoute(shown.ref) ? undefined : (providerLabelOf(roster, shown) ?? shown.provider)
   return { name: shown.name, provider, served: shown.served }
 }
 
-export const modelLine = (bot, roster) => {
+// The line as segments: the model name first, then the provider, then the unavailable
+// marker. The string and the spans below both read it, so the title always says what the
+// line shows, and a narrow line ellipsizes the model name before the provider or the
+// marker trailing it.
+const modelLineSegments = (bot, roster) => {
   const parts = modelLineParts(bot, roster)
-  if (parts === undefined) return t('No model picked yet')
-  const base = parts.provider ? `${parts.name} · ${parts.provider}` : parts.name
-  return parts.served ? base : t('{model} (not available)', { model: base })
+  if (parts === undefined) return undefined
+  const segments = [{ key: 'name', className: 'bt-model-name', text: parts.name }]
+  if (parts.provider) segments.push({ key: 'provider', className: 'bt-model-provider', text: parts.provider })
+  if (!parts.served) segments.push({ key: 'status', className: 'bt-model-status', text: t('Unavailable') })
+  return segments
+}
+
+export const modelLine = (bot, roster) => {
+  const segments = modelLineSegments(bot, roster)
+  return segments === undefined ? t('No model picked yet') : segments.map(segment => segment.text).join(' · ')
 }
 
 export const modelLineNodes = (bot, roster) => {
-  const parts = modelLineParts(bot, roster)
-  if (parts === undefined) return t('No model picked yet')
-  const name = parts.served ? parts.name : t('{model} (not available)', { model: parts.name })
-  if (!parts.provider) return [h('span', { key: 'name', className: 'bt-model-name' }, name)]
-  return [
-    h('span', { key: 'name', className: 'bt-model-name' }, name),
-    ' · ',
-    h('span', { key: 'provider', className: 'bt-model-provider' }, parts.provider),
-  ]
+  const segments = modelLineSegments(bot, roster)
+  if (segments === undefined) return t('No model picked yet')
+  const nodes = []
+  for (const segment of segments) {
+    if (nodes.length > 0) nodes.push(h('span', { key: `sep-${segment.key}`, className: 'bt-model-sep' }, ' · '))
+    nodes.push(h('span', { key: segment.key, className: segment.className }, segment.text))
+  }
+  return nodes
 }
 
 // A model's name, with its provider when another usable model shares the name.
